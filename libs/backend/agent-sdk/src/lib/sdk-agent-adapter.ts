@@ -69,6 +69,7 @@ import type { SentryService } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from './di/tokens';
 import {
   CHILD_LIMIT_RECORD_VERSION,
+  narrowerChildLevel,
   type SessionChildLimit,
 } from './permission/child-limit-record';
 import { resolveChildResume } from './permission/restore-child-limit';
@@ -2032,6 +2033,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
       knownSessionChild?: boolean;
       /** See `ExecuteQueryConfig.continuationRedelivery`. */
       continuationRedelivery?: boolean;
+      /** See `AgentSessionResumeConfig.resolvePermissionLevel`. */
+      resolvePermissionLevel?: () => PermissionLevel | undefined;
     },
   ): Promise<
     AsyncIterable<FlatStreamEventUnion> & {
@@ -2069,6 +2072,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
       knownSessionChild?: boolean;
       /** See `ExecuteQueryConfig.continuationRedelivery`. */
       continuationRedelivery?: boolean;
+      /** See `AgentSessionResumeConfig.resolvePermissionLevel`. */
+      resolvePermissionLevel?: () => PermissionLevel | undefined;
     },
     started: LeaseHolder = {},
   ): Promise<
@@ -2288,12 +2293,27 @@ export class SdkAgentAdapter implements IAgentAdapter {
       sessionId as string,
       storedMetadata,
       routingId,
-      config?.permissionLevel,
+      config?.resolvePermissionLevel?.() ?? config?.permissionLevel,
     );
     const permissionLevel =
       restoredPlan.level ??
       config?.permissionLevel ??
       (botAdmission.isBot ? botAdmission.policyInitialLevel : undefined);
+    // A later change can narrow the level of a child, never widen it.
+    const latestLevel = config?.resolvePermissionLevel;
+    const resolvePermissionLevel =
+      latestLevel &&
+      (() => {
+        const level = narrowerChildLevel(restoredPlan.level, latestLevel());
+        // A child at yolo starts with no limit policy and with project
+        // settings and hooks. A lower level needs a new preparation.
+        if (restoredPlan.level === 'yolo' && level !== 'yolo') {
+          throw new SdkError(
+            'The permission level of this child session changed while it started. Try again.',
+          );
+        }
+        return level;
+      });
     started.lease = this.installRestoredLease(
       routingId,
       sessionId as string,
@@ -2326,6 +2346,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       mcpServerRunning,
       enhancedPromptsContent,
       permissionLevel,
+      ...(resolvePermissionLevel ? { resolvePermissionLevel } : {}),
       pathToClaudeCodeExecutable: effectiveCliJsPath || undefined,
       includePartialMessages,
       authEnvOverride: effectiveAuthEnv,
@@ -2926,6 +2947,22 @@ export class SdkAgentAdapter implements IAgentAdapter {
 
   queuedInputCount(sessionId: SessionId): number {
     return this.sessionLifecycle.queuedInputCount(sessionId);
+  }
+
+  batchesPeerNotices(sessionId: SessionId): boolean {
+    return this.sessionLifecycle.find(sessionId as string) !== undefined;
+  }
+
+  isTurnQueued(sessionId: SessionId, hook: () => string | undefined): boolean {
+    const rec = this.sessionLifecycle.find(sessionId as string);
+    return (
+      rec?.messageQueue.some((turn) => turn.renderAtDelivery === hook) ?? false
+    );
+  }
+
+  peerNoticeKey(sessionId: SessionId): string {
+    const rec = this.sessionLifecycle.find(sessionId as string);
+    return rec?.realSessionId ?? rec?.tabId ?? (sessionId as string);
   }
 
   async sendMessageToSession(

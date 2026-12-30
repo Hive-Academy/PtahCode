@@ -1778,5 +1778,27 @@ describe('TabManagerService — intent-named mutators', () => {
       expect(tab?.titleOrigin).toBe('user');
       expect(tab?.status).toBe('streaming');
     });
+
+    it('setTabProvider records and clears providerId before claudeSessionId is attached', () => {
+      const id = service.createTab('codex');
+      service.setTabProvider(id, 'openai-codex');
+      expect(service.tabs().find((t) => t.id === id)?.providerId).toBe(
+        'openai-codex',
+      );
+      service.attachSession(id, SESS_123);
+      expect(service.tabs().find((t) => t.id === id)?.providerId).toBe(
+        'openai-codex',
+      );
+
+      const resetId = service.createTab('failed');
+      service.setTabProvider(resetId, 'ptah-pi');
+      expect(service.tabs().find((t) => t.id === resetId)?.providerId).toBe(
+        'ptah-pi',
+      );
+      service.setTabProvider(resetId, undefined);
+      expect(
+        service.tabs().find((t) => t.id === resetId)?.providerId,
+      ).toBeUndefined();
+    });
   });
 });

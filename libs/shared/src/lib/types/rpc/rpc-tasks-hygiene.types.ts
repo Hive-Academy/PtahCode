@@ -13,11 +13,7 @@ import { z } from 'zod';
 import type { TaskStatus } from '../task-spec.types';
 
 export type DoctorBatchRowKind =
-  | 'repair'
-  | 'adopt'
-  | 'merged'
-  | 'superseded'
-  | 'artifacts';
+  'repair' | 'adopt' | 'merged' | 'superseded' | 'artifacts';
 
 /** Carrier defects a `repair` row fixes. */
 export type DoctorBatchCarrierDefect =
@@ -91,7 +87,10 @@ export function retirementSuccessors(
   const links = new Map<string, string>();
   for (const row of rows) {
     if (!isDoctorBatchRetirementKind(row.kind)) continue;
-    const successor = row.evidence.kind === 'superseded' ? row.evidence.supersededBy : row.supersededBy;
+    const successor =
+      row.evidence.kind === 'superseded'
+        ? row.evidence.supersededBy
+        : row.supersededBy;
     // A selected retirement without an outgoing edge remains a durable destination.
     if (successor) links.set(row.taskId, successor);
   }
@@ -100,13 +99,19 @@ export function retirementSuccessors(
     if (resolved.has(origin)) continue;
     const visited = new Set<string>();
     let current = origin;
-    while (links.has(current) && !resolved.has(current) && !visited.has(current)) {
+    while (
+      links.has(current) &&
+      !resolved.has(current) &&
+      !visited.has(current)
+    ) {
       visited.add(current);
       const next = links.get(current);
       if (!next || invalidEdges.has(current)) break;
       current = next;
     }
-    const survivor = links.has(current) ? resolved.get(current) ?? null : current;
+    const survivor = links.has(current)
+      ? (resolved.get(current) ?? null)
+      : current;
     for (const id of visited) resolved.set(id, survivor);
   }
   return resolved;
@@ -133,10 +138,7 @@ export interface DoctorBatchPlan {
 }
 
 export type DoctorBatchSkipReason =
-  | 'changed-since-preview'
-  | 'not-on-base'
-  | 'queue-cap'
-  | 'unknown-row';
+  'changed-since-preview' | 'not-on-base' | 'queue-cap' | 'unknown-row';
 
 export interface DoctorBatchItemOutcome {
   rowId: string;
@@ -188,7 +190,9 @@ export type TasksHygieneFailure = { ok: false; error: TasksHygieneError };
 const workspaceRoot = z.string().min(1).optional();
 const batchId = z.string().regex(/^\d{8}-\d{6}$/);
 
-export const TasksHygienePlanParamsSchema = z.object({ workspaceRoot }).strict();
+export const TasksHygienePlanParamsSchema = z
+  .object({ workspaceRoot })
+  .strict();
 export const TasksHygieneApplyParamsSchema = z
   .object({
     workspaceRoot,
@@ -196,8 +200,12 @@ export const TasksHygieneApplyParamsSchema = z
     rowIds: z.array(z.string().min(1).max(512)).max(2000),
   })
   .strict();
-export const TasksHygieneUndoParamsSchema = z.object({ workspaceRoot, batchId }).strict();
-export const TasksHygieneDiffParamsSchema = z.object({ workspaceRoot, batchId }).strict();
+export const TasksHygieneUndoParamsSchema = z
+  .object({ workspaceRoot, batchId })
+  .strict();
+export const TasksHygieneDiffParamsSchema = z
+  .object({ workspaceRoot, batchId })
+  .strict();
 /**
  * Restore one archived/retired task (TASK_2026_2412 0e.9): remove the archived
  * label and clear superseded_by. Status is only rewritten when the carrier is
@@ -215,19 +223,36 @@ export const TasksHygieneRestoreParamsSchema = z
   })
   .strict();
 
-export type TasksHygienePlanParams = z.infer<typeof TasksHygienePlanParamsSchema>;
-export type TasksHygieneApplyParams = z.infer<typeof TasksHygieneApplyParamsSchema>;
-export type TasksHygieneUndoParams = z.infer<typeof TasksHygieneUndoParamsSchema>;
-export type TasksHygieneDiffParams = z.infer<typeof TasksHygieneDiffParamsSchema>;
-export type TasksHygieneRestoreParams = z.infer<typeof TasksHygieneRestoreParamsSchema>;
+export type TasksHygienePlanParams = z.infer<
+  typeof TasksHygienePlanParamsSchema
+>;
+export type TasksHygieneApplyParams = z.infer<
+  typeof TasksHygieneApplyParamsSchema
+>;
+export type TasksHygieneUndoParams = z.infer<
+  typeof TasksHygieneUndoParamsSchema
+>;
+export type TasksHygieneDiffParams = z.infer<
+  typeof TasksHygieneDiffParamsSchema
+>;
+export type TasksHygieneRestoreParams = z.infer<
+  typeof TasksHygieneRestoreParamsSchema
+>;
 
-export type TasksHygienePlanResult = { ok: true; plan: DoctorBatchPlan } | TasksHygieneFailure;
-export type TasksHygieneApplyResult = { ok: true; result: DoctorBatchResult } | TasksHygieneFailure;
+export type TasksHygienePlanResult =
+  { ok: true; plan: DoctorBatchPlan } | TasksHygieneFailure;
+export type TasksHygieneApplyResult =
+  { ok: true; result: DoctorBatchResult } | TasksHygieneFailure;
 export type TasksHygieneUndoResult =
-  | { ok: true; batchId: string; commitSha: string }
-  | TasksHygieneFailure;
+  { ok: true; batchId: string; commitSha: string } | TasksHygieneFailure;
 export type TasksHygieneDiffResult =
-  | { ok: true; files: Array<{ path: string; patch: string }>; truncated: boolean }
+  | {
+      ok: true;
+      files: Array<{ path: string; patch: string }>;
+      truncated: boolean;
+      /** Files of the commit are left out because this caller may not read them. */
+      someFilesHidden?: true;
+    }
   | TasksHygieneFailure;
 export interface TasksHygieneRestoreSuccess {
   ok: true;
@@ -243,8 +268,7 @@ export interface TasksHygieneRestoreSuccess {
 }
 
 export type TasksHygieneRestoreResult =
-  | TasksHygieneRestoreSuccess
-  | TasksHygieneFailure;
+  TasksHygieneRestoreSuccess | TasksHygieneFailure;
 
 /**
  * Whether a doctor batch row kind is a retirement action (`merged`,

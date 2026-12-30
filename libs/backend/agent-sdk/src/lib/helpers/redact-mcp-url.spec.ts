@@ -111,4 +111,22 @@ describe('redactMcpErrorText', () => {
     expect(redactMcpErrorText('spawn ENOENT')).toBe('spawn ENOENT');
     expect(redactMcpErrorText('')).toBe('');
   });
+
+  it('masks backslash-escaped and multi-word quoted secret assignments up to the closing quote', () => {
+    const out = redactMcpErrorText(
+      'curl -d "{\\"password\\":\\"fake-curl-pass-11\\"}" ' +
+        'bash -c "export DB_PASSWORD=\\"fake-bash-pass-22\\"" ' +
+        '{"stdout":"{\\"password\\":\\"fake-nested-pass-33\\"}"} ' +
+        'DB_PASSWORD="two words secret-44" OTHER=ok',
+    );
+
+    expect(out).not.toContain('fake-curl-pass-11');
+    expect(out).not.toContain('fake-bash-pass-22');
+    expect(out).not.toContain('fake-nested-pass-33');
+    expect(out).not.toContain('two words');
+    expect(out).not.toContain('secret-44');
+    expect(out).toContain('curl -d "{\\"password\\":\\"***redacted***\\"}"');
+    expect(out).toContain('export DB_PASSWORD=\\"***redacted***\\"');
+    expect(out).toContain('DB_PASSWORD="***redacted***" OTHER=ok');
+  });
 });

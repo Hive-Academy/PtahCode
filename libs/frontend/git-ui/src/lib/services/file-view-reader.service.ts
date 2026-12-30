@@ -22,6 +22,7 @@ const KNOWN_FAILURE_REASONS = new Set<FileViewFailureReason>([
   'binary',
   'unsupported-encoding',
   'unreadable',
+  'not-available-remotely',
 ]);
 
 const BLOCKED_REASONS = new Set<FileViewFailureReason>([
@@ -29,6 +30,7 @@ const BLOCKED_REASONS = new Set<FileViewFailureReason>([
   'no-base-root',
   'root-not-open',
   'outside-roots',
+  'not-available-remotely',
 ]);
 
 const GENERIC_READ_ERROR = 'This file could not be opened in the viewer.';

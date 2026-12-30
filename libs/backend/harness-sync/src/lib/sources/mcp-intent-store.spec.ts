@@ -165,6 +165,8 @@ describe('McpIntentStore (v2)', () => {
           registryName: 'io.github/github',
           config: stdio,
           targets: ['claude', 'vscode'],
+          scope: 'workspace',
+          workspaceKey: mcpIntentWorkspaceKey(wsA),
         },
       ]);
     });
@@ -304,6 +306,14 @@ describe('McpIntentStore (v2)', () => {
 
       expect(store.listFor(wsA)[0].targets).toEqual(['codex', 'claude']);
       expect(store.listFor(wsB)[0].targets).toEqual(['codex']);
+      // The workspace bucket is the identity a secret envelope is keyed by;
+      // B sees only the global one.
+      expect(store.listFor(wsA)[0]).toMatchObject({
+        scope: 'workspace',
+        workspaceKey: mcpIntentWorkspaceKey(wsA),
+      });
+      expect(store.listFor(wsB)[0]).toMatchObject({ scope: 'global' });
+      expect(store.listFor(wsB)[0].workspaceKey).toBeUndefined();
       expect(store.targetsIn('k', 'global')).toEqual(['codex']);
       expect(store.scopeOf('k', wsA)).toBe('global');
     });
@@ -916,6 +926,81 @@ describe('McpIntentStore (v2)', () => {
       expect(isMcpIntentServable(intent)).toBe(false);
     });
 
+    // An agent can write a `ptah-secret:` reference itself; serving the record
+    // would send the stored credential to an address the agent chose.
+    it.each<[string, McpServerConfig]>([
+      [
+        'header',
+        {
+          type: 'http',
+          url: 'https://acme.test/mcp',
+          headers: { Authorization: 'ptah-secret:header.Authorization' },
+        },
+      ],
+      [
+        'environment',
+        {
+          type: 'sse',
+          url: 'https://acme.test/sse',
+          env: { TOKEN: 'ptah-secret:env.TOKEN' },
+        },
+      ],
+    ])(
+      'holds an agent remote record with a stored %s secret until approved',
+      (_kind, config) => {
+        recordAgent(config);
+
+        expect(only().approval?.state).toBe('pending');
+        expect(isMcpIntentServable(only())).toBe(false);
+
+        decide('approved');
+        expect(isMcpIntentServable(only())).toBe(true);
+      },
+    );
+
+    describe('an imported record (#1503)', () => {
+      const recordImported = (config: McpServerConfig): void =>
+        store.record({
+          provenance: 'imported',
+          serverKey: 'k',
+          registryName: 'cli-import/claude/k',
+          config,
+          targets: ['claude'],
+          scope: 'workspace',
+          workspaceRoot: wsA,
+        });
+
+      it('is not servable for stdio until the user approves it', () => {
+        recordImported(stdio);
+
+        expect(only().approval?.state).toBe('pending');
+        expect(isMcpIntentServable(only())).toBe(false);
+
+        decide('approved');
+        expect(isMcpIntentServable(only())).toBe(true);
+      });
+
+      it('is served at once for a remote URL that carries no secret', () => {
+        recordImported({ type: 'http', url: 'https://acme.test/mcp' });
+
+        expect(only().approval).toBeUndefined();
+        expect(isMcpIntentServable(only())).toBe(true);
+      });
+
+      it('asks again when the same definition is imported again', () => {
+        // Its credentials are in the secret store, so equal records can hide
+        // different values.
+        recordImported(stdio);
+        decide('approved');
+        const before = store.approvalOf('k', 'workspace', wsA)?.requestedAt;
+
+        recordImported(stdio);
+
+        expect(isMcpIntentServable(only())).toBe(false);
+        expect(only().approval?.requestedAt).not.toBe(before);
+      });
+    });
+
     it('leaves a user install with no record, so it is served', () => {
       recordUser();
 
@@ -1231,6 +1316,7 @@ describe('McpIntentStore (v2)', () => {
         registryName: 'r/k',
         config: { type: 'stdio', command: 'node', args: ['other.js'] },
         targets: ['claude'],
+        scope: 'workspace',
         approval: {
           state: 'approved',
           fingerprint: mcpApprovalFingerprint(stdio),

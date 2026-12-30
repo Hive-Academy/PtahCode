@@ -24,7 +24,8 @@ agent, every subagent and every CLI lane. Repeat them in any task prompt you han
   not message other sessions about a "slot". `node scripts/verify.mjs --status` shows the slot
   holders, the queue and the free memory. A slot whose process is dead or older than 120 minutes
   is taken over automatically.
-  - Tune per shell: `PTAH_VERIFY_SLOTS` (default 2; 1 restores one check at a time),
+  - `PTAH_VERIFY_SLOTS` (default 2) sets the slot count; do not set it in a session, because a
+    waiter that wants one slot holds back the queue until the lock is empty. Tune per shell:
     `PTAH_VERIFY_MIN_FREE_GB` (default 5), `PTAH_VERIFY_SETTLE_SEC` (default 30).
 - `npm run verify` runs lint/typecheck with 2 Nx tasks (override with
   `PTAH_VERIFY_LINT_PARALLEL`) before tests with 1 Nx task and 2 Jest workers
@@ -38,9 +39,9 @@ agent, every subagent and every CLI lane. Repeat them in any task prompt you han
 - Jest worktrees share a cache location, with separate entries per worktree. Defaults are
   `$XDG_CACHE_HOME/ptah-jest` (Linux, usually `~/.cache/ptah-jest`), `~/Library/Caches/ptah-jest`
   (macOS) and `%LOCALAPPDATA%\ptah-jest` (Windows). Override with `PTAH_JEST_CACHE_DIR`.
-  Maintenance rotates above 5 GB of allocated files or seven days. It keeps the two newest
-  generations and removes an older one once its successor is three hours old and its Jest runs have exited.
-  At 2.9 GB/hour, usage is estimated at 9–14 GB with no hard limit.
+  Maintenance rotates above 5 GB of allocated files or seven days. It always keeps the newest
+  generation and removes any other one once no live Jest run pins it and its direct successor is
+  at least 15 minutes old. `npm run verify` warns below 10 GB free disk (`PTAH_VERIFY_MIN_FREE_DISK_GB`).
 - Never run workspace-wide checks, and never `nx run-many` across projects you did not change.
 - Never run `build`, `serve`, `dev`, `e2e` or `package` targets unless the user asks for it.
   Exception: agents must run mandatory visual checks for UI changes (see "Product focus: Electron
@@ -64,8 +65,11 @@ runs every suite, so do not run the full test target after each edit.
   wider) before a push. Push, then read the PR checks with `gh pr checks <n>` and `gh run view
 --log-failed`, and fix the failures that CI reports. Run a local full gate only when the
   user asks for it or when CI cannot run.
-- Before a push, run only the inner loop above, or the focused checks below, for the files that
-  changed.
+- Before a push, check the files that changed with the inner loop above, or the focused checks
+  below, and no wider.
+- Before a push, also run `npm run preflight` on the committed tree (fast CI guards and whole-tree
+  guard specs, about 60 s). The pre-push hook then runs only the fast guards (about 10 s) and
+  runs the whole-tree specs itself when no pass is recorded for that HEAD.
 - CLI lanes do not run `npm run verify` or `nx`. Use the project’s
   `jest.config.ts` or `jest.config.cjs` for focused tests:
   `node scripts/verify.mjs --exec --task <name> -- npx jest --config <config> --runInBand --coverage=false --runTestsByPath <specs>`.
@@ -198,9 +202,9 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
     running blocks for at most 30 minutes after CI for `<sha>` ends. This bot rule does not
     apply to GitGuardian or to any other check run.
   - No confirmed defect is open.
-  Follow a merge order that the user or a program task set. A child session started with
-  `ptah_session_start` does not use this authorization: it reports to its parent that the
-  pull request is ready, and the parent merges.
+    Follow a merge order that the user or a program task set. A child session started with
+    `ptah_session_start` does not use this authorization: it reports to its parent that the
+    pull request is ready, and the parent merges.
 - It does not permit force pushes, history rewrites, branch deletion, or worktree removal.
   Keep the branch and worktree until the user authorizes cleanup. A public release or a store
   submission, such as a merge to `release/electron`, needs the explicit approval of the user
@@ -209,9 +213,12 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
 ### CI results that do not block
 
 - A job of a run for the current head SHA that was not started ("The job was not acquired by
-  Runner") is not a failure. Start its failed jobs again (`gh run rerun <id> --failed`)
-  when that run ends. Never start a run of an older head again: the CI concurrency group
-  then cancels the run of the current head. A run cancelled by a newer push needs nothing.
+  Runner") is not a failure. For a pull request run of the CI workflow,
+  `.github/workflows/rerun-unacquired.yml` starts its failed jobs again when the run ends: do
+  not do that by hand. Use `gh run rerun <id> --failed` only when such a job is still left
+  after that workflow finished (it can retry only once, and it skips other workflows and fork
+  pull requests). Never start a run of an older head again: the CI concurrency group then
+  cancels the run of the current head. A run cancelled by a newer push needs nothing.
 - A test fails only by a timeout or a timing assertion, and the pull request changes neither
   its project nor a project that it depends on. This is a known slow test. Start the job
   again once. If it fails again, examine it as a real defect. Record each such test as a
@@ -250,6 +257,26 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   request, state. The session that changes the state of a phase updates the row in the same
   pull request. A side task records the program in `relatesTo`.
 
+## Working under full load
+
+When a front desk session coordinates several sessions, these rules narrow the push authorization.
+
+- State: `.ptah/tmp/factory-state.md` in the main checkout (git-ignored, front desk writes it)
+  holds push order, holds, priority, disk alarm and temporary rules. Every session, subagent and
+  lane reads it at start, before each push and before each heavy check.
+- Precedence: the user's words, then the newer of a front desk message and that file.
+- Push only on an explicit "push <branch>" from the front desk to your session. A condition
+  ("push when it is green") is not that word: report that it is met and wait.
+- While you wait, do not poll or sit idle: review your diff, write PR text, read CI logs, plan.
+  Watch CI with one background watcher, every 3 minutes or more.
+- At most one heavy check per session, lanes included. With your own `TMPDIR`, set
+  `PTAH_VERIFY_LOCK_DIR` to the shared lock folder.
+- Never cancel a run on `main` or on another branch.
+- Below the disk alarm, start no heavy check and tell the front desk. Remove only build output
+  in your own worktrees.
+- Hand off at the budget banner, after a milestone, never during a commit or push. Quote each
+  pending order exactly. Report SHAs and states at each milestone.
+
 ## CLI lanes: always spawn them in yolo
 
 - Every `ptah_agent_spawn` call passes `permission: 'yolo'`. A lane runs unattended, so any
@@ -272,8 +299,8 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   The pre-commit hook is lint-staged only, so it is fast.
 - Run `git push` (chained with `gh pr create` when a PR is due) as one background command
   (the Bash tool's `run_in_background`) and continue with other work; act on the result when
-  it completes. The pre-push hook runs di-lint and the Electron `validate-deps` build gate on
-  every push. A failed gate needs a fix commit on top, then push again. The hook takes the
+  it completes. The pre-push hook runs the preflight (which includes di-lint) and the Electron
+  `validate-deps` build gate on every push. A failed gate needs a fix commit on top, then push again. The hook takes the
   same verify lock as `npm run verify`, so a push can wait in the queue behind another check.
 
 ## Repo-local fleet rules

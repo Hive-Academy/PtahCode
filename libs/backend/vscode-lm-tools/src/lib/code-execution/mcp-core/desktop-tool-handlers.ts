@@ -201,13 +201,32 @@ function valueSuccessReply(value: unknown): DesktopToolReply {
   };
 }
 
+const SAFE_ERROR_PATH_SEGMENTS: ReadonlySet<string> = new Set([
+  'monitorId',
+  'x',
+  'y',
+  'width',
+  'height',
+  'button',
+  'clickCount',
+  'deltaX',
+  'deltaY',
+  'path',
+  'keys',
+  'text',
+  'entry',
+]);
+
 function formatSchemaPath(pathSegments: readonly PropertyKey[]): string {
   const safeSegments = pathSegments
     .filter(
       (segment): segment is string | number =>
         typeof segment === 'string' || typeof segment === 'number',
     )
-    .map((segment) => String(segment));
+    .map((segment) => {
+      if (typeof segment === 'number') return String(segment);
+      return SAFE_ERROR_PATH_SEGMENTS.has(segment) ? segment : '<key>';
+    });
   return safeSegments.length > 0 ? safeSegments.join('.') : '(root)';
 }
 
@@ -434,6 +453,19 @@ function copyCapabilities(raw: unknown): DesktopCapabilities | undefined {
   };
 }
 
+function capMonitorsKeepingPrimary(
+  monitors: readonly MonitorInfo[],
+): readonly MonitorInfo[] {
+  if (monitors.length <= MAX_MONITORS) {
+    return monitors;
+  }
+  const primaryIndex = monitors.findIndex((monitor) => monitor.isPrimary);
+  if (primaryIndex < 0 || primaryIndex < MAX_MONITORS) {
+    return monitors.slice(0, MAX_MONITORS);
+  }
+  return [...monitors.slice(0, MAX_MONITORS - 1), monitors[primaryIndex]];
+}
+
 function handleCaptureNotVerified(
   schema: z.ZodType,
   args: unknown,
@@ -510,7 +542,7 @@ async function dispatchDesktopOperation(
       }
       const formatted: MonitorInfo[] = [];
       const seenIds = new Set<string>();
-      for (const rawMonitor of result['value'].slice(0, MAX_MONITORS)) {
+      for (const rawMonitor of result['value']) {
         const monitor = copyAndFormatMonitor(rawMonitor);
         if (!monitor || seenIds.has(monitor.id)) {
           return fixedErrorReply('backend-failure', operation);
@@ -518,7 +550,7 @@ async function dispatchDesktopOperation(
         seenIds.add(monitor.id);
         formatted.push(monitor);
       }
-      return valueSuccessReply(formatted);
+      return valueSuccessReply(capMonitorsKeepingPrimary(formatted));
     }
 
     case DESKTOP_CAPTURE_SCREEN_TOOL_NAME:

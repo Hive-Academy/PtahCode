@@ -3,7 +3,10 @@ import {
   BOT_PROMPT_MAX_LENGTH,
   BOT_RUNS_MAX_LIMIT,
   BotIdSchema,
+  BotMessageFilesSchema,
+  BotMessageImagesSchema,
   BotResolvedConfigSchema,
+  BotRunChannelSchema,
   BotRunKindSchema,
   BotRunSourceSchema,
   BotRunStateSchema,
@@ -12,6 +15,7 @@ import {
 } from '@ptah-extension/shared';
 import {
   BotRunRepositoryError,
+  type BotRunAttachments,
   type ClaimRolloverRunInput,
   type StoredBotConversation,
   type StoredBotRun,
@@ -122,6 +126,7 @@ export const runRowSchema = z.object({
   kind: BotRunKindSchema,
   trigger: z.literal('manual'),
   source: BotRunSourceSchema,
+  channel: BotRunChannelSchema.nullable(),
   state: BotRunStateSchema,
   prompt: PromptSchema,
   client_message_id: NonBlankTextSchema,
@@ -136,6 +141,45 @@ export const runRowSchema = z.object({
   ended_at: NonNegativeIntSchema.nullable(),
   sdk_session_id: NonBlankTextSchema.nullable(),
 });
+
+export const attachmentRowSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('file'),
+    ordinal: NonNegativeIntSchema,
+    path: z.string(),
+    mime: z.null(),
+    bytes: z.null(),
+  }),
+  z.object({
+    kind: z.literal('image'),
+    ordinal: NonNegativeIntSchema,
+    path: z.null(),
+    mime: z.string(),
+    bytes: z.string(),
+  }),
+]);
+
+/** Validates enqueue attachments with the `bots:message` bounds; absent lists are empty. */
+export function parseAttachmentsInput(
+  input: Partial<BotRunAttachments> | undefined,
+): BotRunAttachments {
+  return {
+    files: parseOrInvalid(BotMessageFilesSchema, [...(input?.files ?? [])]),
+    images: parseOrInvalid(BotMessageImagesSchema, [...(input?.images ?? [])]),
+  };
+}
+
+/** Decodes the `bot_run_attachments` rows of one run, ordered by kind then ordinal. */
+export function decodeAttachments(rows: unknown[]): BotRunAttachments {
+  const files: string[] = [];
+  const images: Array<{ data: string; mediaType: string }> = [];
+  for (const raw of rows) {
+    const row = parseOrInvalid(attachmentRowSchema, raw);
+    if (row.kind === 'file') files.push(row.path);
+    else images.push({ data: row.bytes, mediaType: row.mime });
+  }
+  return { files, images };
+}
 
 /** Validates and normalizes {@link ClaimRolloverRunInput}, mapping failures to `'invalid'`. */
 export function parseClaimRolloverRunInput(
@@ -222,6 +266,7 @@ export function decodeRun(raw: unknown): StoredBotRun {
     kind: row.kind,
     trigger: row.trigger,
     source: row.source,
+    channel: row.channel,
     state: row.state,
     prompt: row.prompt,
     clientMessageId: row.client_message_id,

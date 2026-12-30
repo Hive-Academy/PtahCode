@@ -241,3 +241,8 @@ quick unnamed helpers.
 ## Questions for the user
 
 Q4 and Q5 in `TASK_2026_2661_764f/implementation-plan.md` (one list for both tasks).
+
+Answered on 2026-12-29: Q4 (a), one file at a time with a preview, the file never changes; Q5 (a),
+the prompt appears in the calling chat and no answer means deny. See the answers table in
+`TASK_2026_2661_764f/implementation-plan.md`. The retirement step (G26-6) still needs its own
+approval.

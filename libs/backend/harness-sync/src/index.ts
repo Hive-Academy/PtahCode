@@ -252,6 +252,7 @@ export {
   MCP_INTENT_VERSION,
   defaultMcpIntentPath,
   isMcpIntentServable,
+  mcpIntentWorkspaceKey,
   type HarnessMcpIntent,
   type McpIntentApprovalInput,
   type McpIntentRecordInput,

@@ -11,6 +11,8 @@ import type { UtilityProcess } from 'electron';
 import { NativeWindowsJobAssigner } from '@ptah-extension/windows-job-native';
 import { piProcessFactory } from './pi-isolation';
 import { createPiWorkerJobs } from './pi-worker-job';
+import { signalPid } from '../safe-pid';
+import { waitForPidFile } from './pi-test-pids';
 import { PiHistory } from './pi-history';
 import { fork, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -900,6 +902,8 @@ describe('pinned Pi worker', () => {
         allowed.add('./pi-protocol');
         allowed.add('./pi-worker-shells');
       }
+      // The pid guard has no imports, so the worker bundle stays small.
+      if (file === 'pi-worker-shells.ts') allowed.add('../safe-pid');
       if (file !== 'pi-worker-shells.ts') expect(imports).toContain('zod');
       expect(
         imports.filter((name) => !isBuiltin(name) && !allowed.has(name)),
@@ -941,6 +945,10 @@ describe('pinned Pi worker', () => {
       journal,
       generation: () => 1,
       selection: () => request,
+      // The worker answers the cancel over IPC. Give a slow runner the time to
+      // acknowledge it: this test proves that an acknowledged cancel leaves the
+      // session reusable, so the stop deadline must not decide the outcome.
+      cancelAckMs: 30_000,
       describe: async () => ({
         instructions: request.instructions ?? '',
         toolProfile: request.toolProfile,
@@ -1921,18 +1929,10 @@ setTimeout(() => {}, 30000);
         await h.stream(await h.next('inference'), completion('Started.'));
         expect(await h.next('settled')).toMatchObject({ status: 'completed' });
 
-        const deadline = Date.now() + 5_000;
-        while (Date.now() < deadline) {
-          if (existsSync(pidFile)) {
-            const parsed = Number(readFileSync(pidFile, 'utf8').trim());
-            if (Number.isSafeInteger(parsed) && parsed > 1) {
-              jobPid = parsed;
-              break;
-            }
-          }
-          await new Promise((resolve) => setTimeout(resolve, 20));
-        }
-        if (jobPid === undefined) throw new Error('Missing spawned job PID');
+        jobPid = await waitForPidFile(pidFile, {
+          attempts: 250,
+          intervalMs: 20,
+        });
         const spawnedPid = jobPid;
         expect(() => process.kill(spawnedPid, 0)).not.toThrow();
 
@@ -1959,7 +1959,7 @@ setTimeout(() => {}, 30000);
       } finally {
         if (jobPid !== undefined) {
           try {
-            process.kill(jobPid, 'SIGKILL');
+            signalPid(jobPid, 'SIGKILL');
           } catch {
             // degradation-audit: cleanup — test child already exited.
           }

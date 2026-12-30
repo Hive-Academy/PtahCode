@@ -1,6 +1,8 @@
 import type { LaneEnvelopeKind, LaneStopReason } from '@ptah-extension/shared';
 
 export interface LaneEventItem {
+  /** Unique per event; the events of one joined batch share a `messageId`. */
+  readonly key: string;
   readonly kind: LaneEnvelopeKind;
   readonly status?: string;
   readonly verdict?: string;
@@ -26,4 +28,12 @@ export interface LaneEventRow {
 
 export type LaneSlot =
   | { readonly kind: 'row'; readonly row: LaneEventRow }
-  | { readonly kind: 'merged'; readonly rowKey: string };
+  | { readonly kind: 'merged'; readonly rowKey: string }
+  | {
+      /** One message with several lane notices (`Notices while you were busy`). */
+      readonly kind: 'joined';
+      /** Rows that start here; empty when each part continues the preceding row. */
+      readonly rows: readonly LaneEventRow[];
+      /** Text of the carried "Not new" section. */
+      readonly carried?: string;
+    };

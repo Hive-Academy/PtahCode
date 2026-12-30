@@ -6,11 +6,7 @@
  */
 
 export type AntigravitySlashCommandKind =
-  | 'local-clear'
-  | 'native'
-  | 'native-compact'
-  | 'template'
-  | 'unknown';
+  'local-clear' | 'native' | 'native-compact' | 'template' | 'unknown';
 
 export interface ProviderAvailableCommand {
   readonly name: string;
@@ -22,6 +18,15 @@ export interface AntigravitySlashTemplateRef {
   readonly folded: string;
   readonly scope: 'project' | 'user';
   readonly description: string;
+  /**
+   * The file that the description was read from: its real path and identity.
+   * It is for file checks in the host only: never send it to a remote caller.
+   */
+  readonly file?: {
+    readonly realPath: string;
+    readonly dev: number;
+    readonly ino: number;
+  };
 }
 
 export type AntigravitySlashResolution =
@@ -67,8 +72,14 @@ export const ANTIGRAVITY_COLD_START_CHAT_COMMANDS: readonly ProviderAvailableCom
       name: 'boost',
       description: 'Deep thinking, planning, and rigorous verification',
     },
-    { name: 'schedule', description: 'Run an instruction on a schedule or timer' },
-    { name: 'browser', description: 'Interact with web pages and web applications' },
+    {
+      name: 'schedule',
+      description: 'Run an instruction on a schedule or timer',
+    },
+    {
+      name: 'browser',
+      description: 'Interact with web pages and web applications',
+    },
   ];
 
 const VALID_COMMAND_NAME_REGEX = /^[A-Za-z][A-Za-z0-9._:-]{0,127}$/;
@@ -99,18 +110,20 @@ export function isProviderSlashTraversal(text: string): boolean {
  */
 export function parseProviderSlashCommand(
   text: string,
-): { readonly name: string; readonly folded: string; readonly args: string } | undefined {
+):
+  | { readonly name: string; readonly folded: string; readonly args: string }
+  | undefined {
   const trimmed = text.trim();
   if (!trimmed.startsWith('/')) {
     return undefined;
   }
   const spaceIndex = trimmed.search(/\s/);
-  const name = spaceIndex === -1 ? trimmed.slice(1) : trimmed.slice(1, spaceIndex);
+  const name =
+    spaceIndex === -1 ? trimmed.slice(1) : trimmed.slice(1, spaceIndex);
   if (!isValidProviderSlashCommandName(name)) {
     return undefined;
   }
-  const args =
-    spaceIndex === -1 ? '' : trimmed.slice(spaceIndex + 1).trim();
+  const args = spaceIndex === -1 ? '' : trimmed.slice(spaceIndex + 1).trim();
   return {
     name,
     folded: name.toLowerCase(),

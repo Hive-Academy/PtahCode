@@ -14,7 +14,11 @@
 import { injectable, inject } from 'tsyringe';
 import { resolve } from 'node:path';
 import { TOKENS, RpcUserError } from '@ptah-extension/vscode-core';
-import type { Logger, RpcHandler, SubagentRegistryService } from '@ptah-extension/vscode-core';
+import type {
+  Logger,
+  RpcHandler,
+  SubagentRegistryService,
+} from '@ptah-extension/vscode-core';
 import {
   SDK_TOKENS,
   type SessionMetadata,
@@ -24,12 +28,16 @@ import {
 } from '@ptah-extension/agent-sdk';
 import {
   CLI_AGENT_RUNTIME_TOKENS,
+  hasUndeliveredWakingCompletion,
   SessionChildRegistry,
   type AgentProcessManager,
   type ISessionHandoff,
   type ISessionHandoffChain,
 } from '@ptah-extension/cli-agent-runtime';
-import { PLATFORM_TOKENS, type LiveChatSessionResolver } from '@ptah-extension/platform-core';
+import {
+  PLATFORM_TOKENS,
+  type LiveChatSessionResolver,
+} from '@ptah-extension/platform-core';
 import type {
   RpcMethodName,
   RpcMethodResult,
@@ -51,14 +59,24 @@ type WorkGroup = NonNullable<WorkStatus['work']>[number];
 type WorkItem = NonNullable<WorkGroup['items']>[number];
 
 function workItem(id: string, ...parts: (string | undefined)[]): WorkItem {
-  const label = parts.map((part) => part?.trim().split(/[\r\n]/, 1)[0]).filter(Boolean).join(': ') || id;
+  const label =
+    parts
+      .map((part) => part?.trim().split(/[\r\n]/, 1)[0])
+      .filter(Boolean)
+      .join(': ') || id;
   const chars = Array.from(label);
-  return { id, label: chars.length > 60 ? chars.slice(0, 59).join('') + '…' : label };
+  return {
+    id,
+    label: chars.length > 60 ? chars.slice(0, 59).join('') + '…' : label,
+  };
 }
 type WorkSources = {
   lifecycle?: Pick<SessionLifecycleManager, 'find'>;
   turns?: Pick<SessionTurnStateRegistry, 'get'>;
-  subagents?: Pick<SubagentRegistryService, 'recheckBackground' | 'getRunningBySession' | 'getBackgroundAgents'>;
+  subagents?: Pick<
+    SubagentRegistryService,
+    'recheckBackground' | 'getRunningBySession' | 'getBackgroundAgents'
+  >;
   stream?: Pick<ChatStreamBroadcaster, 'isStreaming'>;
   lanes?: Pick<AgentProcessManager, 'listTrackedAgents'>;
   runtime?: LiveChatSessionResolver;
@@ -74,74 +92,144 @@ export function readHandoffWorkStatus(
     const owners = [...new Set([sessionId, tabId])];
     const record = sources.lifecycle?.find(tabId);
     const bySession = sources.lifecycle?.find(sessionId);
-    if (record !== bySession || (record &&
-      (record.tabId !== tabId || record.realSessionId !== sessionId))) {
+    if (
+      record !== bySession ||
+      (record && (record.tabId !== tabId || record.realSessionId !== sessionId))
+    ) {
       return { state: 'unknown' };
     }
 
     const work: WorkGroup[] = [];
     const add = (kind: WorkGroup['kind'], entries: readonly WorkItem[]) => {
       const unique = new Map(entries.map((item) => [item.id, item]));
-      if (unique.size) work.push({ kind, ids: [...unique.keys()], items: [...unique.values()] });
+      if (unique.size)
+        work.push({
+          kind,
+          ids: [...unique.keys()],
+          items: [...unique.values()],
+        });
     };
     const turn = sources.turns?.get(sessionId);
-    const descriptions = new Map(turn?.backgroundTasks.map((task) => [task.id, task.description]));
+    const descriptions = new Map(
+      turn?.backgroundTasks.map((task) => [task.id, task.description]),
+    );
     if (sources.subagents) {
       const registry = sources.subagents;
       for (const id of owners) registry.recheckBackground(id);
-      add('subagent', owners.flatMap((id) => [
-        ...registry.getRunningBySession(id),
-        ...registry.getBackgroundAgents(id),
-      ]).map((agent) => workItem(agent.toolCallId, agent.agentType,
-        descriptions.get(agent.taskId ?? agent.agentId) || agent.teammateName)));
+      add(
+        'subagent',
+        owners
+          .flatMap((id) => [
+            ...registry.getRunningBySession(id),
+            ...registry.getBackgroundAgents(id),
+          ])
+          .map((agent) =>
+            workItem(
+              agent.toolCallId,
+              agent.agentType,
+              descriptions.get(agent.taskId ?? agent.agentId) ||
+                agent.teammateName,
+            ),
+          ),
+      );
     }
     const lanes = sources.lanes?.listTrackedAgents();
-    add('lane', (lanes ?? []).filter((lane) =>
-      (lane.status === 'starting' || lane.status === 'running') &&
-      !!lane.parentSessionId && owners.includes(lane.parentSessionId),
-    ).map((lane) => workItem(lane.agentId, lane.ptahCliName || lane.displayName || lane.role || lane.cli, lane.task)));
-    add('child', (sources.children?.childrenOf(owners) ?? [])
-      .filter((child) => !child.terminalStatus || child.heldCompletion)
-      .map((child) => workItem(child.childSessionId, child.label)));
+    add(
+      'lane',
+      (lanes ?? [])
+        .filter(
+          (lane) =>
+            (lane.status === 'starting' || lane.status === 'running') &&
+            !!lane.parentSessionId &&
+            owners.includes(lane.parentSessionId),
+        )
+        .map((lane) =>
+          workItem(
+            lane.agentId,
+            lane.ptahCliName || lane.displayName || lane.role || lane.cli,
+            lane.task,
+          ),
+        ),
+    );
+    add(
+      'child',
+      (sources.children?.childrenOf(owners) ?? [])
+        .filter(
+          (child) =>
+            !child.terminalStatus || hasUndeliveredWakingCompletion(child),
+        )
+        .map((child) => workItem(child.childSessionId, child.label)),
+    );
 
     let queryQuiet: boolean;
     if (record?.query) {
       const hold = record.activityHold;
       const turnOpen = hold && 'isTurnOpen' in hold && hold.isTurnOpen === true;
-      if (record.turnInFlight || record.messageQueue.length || record.awaitingEcho ||
-          record.promotingFollowUpId || turnOpen || turn?.phase === 'generating') {
+      if (
+        record.turnInFlight ||
+        record.messageQueue.length ||
+        record.awaitingEcho ||
+        record.promotingFollowUpId ||
+        turnOpen ||
+        turn?.phase === 'generating'
+      ) {
         add('turn', [workItem('current turn')]);
       }
-      add('background-task', turn?.backgroundTasks.map((task) => workItem(task.id, task.description)) ?? []);
+      add(
+        'background-task',
+        turn?.backgroundTasks.map((task) =>
+          workItem(task.id, task.description),
+        ) ?? [],
+      );
       const liveWork = hold?.readLiveWork?.({ includeWakeups: false });
       const knownIds = new Set(work.flatMap((group) => group.ids));
-      add('sdk-work', (liveWork ?? []).filter((id) => !knownIds.has(id))
-        .map((id) => workItem(id, descriptions.get(id) || `background tool ${id}`)));
+      add(
+        'sdk-work',
+        (liveWork ?? [])
+          .filter((id) => !knownIds.has(id))
+          .map((id) =>
+            workItem(id, descriptions.get(id) || `background tool ${id}`),
+          ),
+      );
       const attached = owners.some((id) => sources.stream?.isStreaming(id));
-      queryQuiet = attached && !record.ending && !record.abortController.signal.aborted &&
-        (turn?.phase === 'idle' || turn?.phase === 'sleeping') && liveWork !== undefined;
+      queryQuiet =
+        attached &&
+        !record.ending &&
+        !record.abortController.signal.aborted &&
+        (turn?.phase === 'idle' || turn?.phase === 'sleeping') &&
+        liveWork !== undefined;
     } else {
       // Native sessions do not create an SDK query. A resumed tab can also
       // have no query while its tracked lanes and children are still live.
       const resolved = sources.runtime?.resolve(tabId);
-      if (resolved?.kind === 'ambiguous' || (resolved?.kind === 'resolved' &&
+      if (
+        resolved?.kind === 'ambiguous' ||
+        (resolved?.kind === 'resolved' &&
           (resolved.session.sessionId !== sessionId ||
-           (resolved.session.tabId ?? resolved.session.sessionId) !== tabId))) {
+            (resolved.session.tabId ?? resolved.session.sessionId) !== tabId))
+      ) {
         return { state: 'unknown' };
       }
-      const native = resolved?.kind === 'resolved' && resolved.session.runtime !== 'claude-sdk';
+      const native =
+        resolved?.kind === 'resolved' &&
+        resolved.session.runtime !== 'claude-sdk';
       if (native && turn?.phase === 'generating') {
         add('turn', [workItem('current turn')]);
       }
       queryQuiet = !record?.ending && (!!sources.lifecycle || native);
     }
     if (work.length) return { state: 'busy', work };
-    return { state: queryQuiet && sources.subagents && lanes ? 'quiet' : 'unknown' };
+    return {
+      state: queryQuiet && sources.subagents && lanes ? 'quiet' : 'unknown',
+    };
   } catch {
     return { state: 'unknown' };
   }
 }
-const UNAVAILABLE: HandoffStatusResult = { state: 'unavailable', successorSessionId: null };
+const UNAVAILABLE: HandoffStatusResult = {
+  state: 'unavailable',
+  successorSessionId: null,
+};
 
 const LOG_PREFIX = '[SessionHandoffChain]';
 
@@ -207,11 +295,19 @@ export class SessionHandoffChainRpcHandlers {
   private handoffWorkStatus(params: unknown): WorkStatus {
     const parsed = SessionHandoffStatusParamsSchema.safeParse(params);
     if (!parsed.success) {
-      throw new RpcUserError('Invalid session:handoffWorkStatus params', 'INVALID_PARAMS');
+      throw new RpcUserError(
+        'Invalid session:handoffWorkStatus params',
+        'INVALID_PARAMS',
+      );
     }
     return readHandoffWorkStatus(parsed.data, {
-      lifecycle: this.lifecycle, turns: this.turns, subagents: this.subagents,
-      stream: this.stream, lanes: this.lanes, runtime: this.runtime, children: this.children,
+      lifecycle: this.lifecycle,
+      turns: this.turns,
+      subagents: this.subagents,
+      stream: this.stream,
+      lanes: this.lanes,
+      runtime: this.runtime,
+      children: this.children,
     });
   }
 

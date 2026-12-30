@@ -7,6 +7,7 @@ import type { ProviderSession } from '@ptah-extension/provider-session-contracts
 import {
   MAX_IMAGE_SIZE_BYTES,
   SessionId,
+  isBase64Text,
   type AgentModelInfo,
   type AgentSessionResumeConfig,
   type AgentSessionStartConfig,
@@ -1128,8 +1129,8 @@ function typedSlash(
 /** At most this many images per turn, as the chat image picker allows. */
 export const PROVIDER_SESSION_MAX_TURN_IMAGES = 10;
 
-/** Canonical base64: the alphabet, at most two padding characters, whole quads. */
-const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+/** Longest base64 text (whole quads) of an image within `MAX_IMAGE_SIZE_BYTES`. */
+const MAX_IMAGE_BASE64_CHARS = 4 * Math.ceil(MAX_IMAGE_SIZE_BYTES / 3);
 
 /** Decoded bytes of a canonical base64 string. */
 function decodedBytes(data: string): number {
@@ -1149,7 +1150,13 @@ const turnImagesSchema = z
       data: z
         .string()
         .min(1)
-        .refine((data) => data.length % 4 === 0 && BASE64.test(data), {
+        // Size first. `abort` ends the chain: zod v4 otherwise still runs the
+        // refinements below on an oversize string.
+        .max(MAX_IMAGE_BASE64_CHARS, {
+          abort: true,
+          message: 'image is too large',
+        })
+        .refine((data) => isBase64Text(data, { wholeQuads: true }), {
           message: 'image data is not base64',
         })
         .refine((data) => decodedBytes(data) <= MAX_IMAGE_SIZE_BYTES, {

@@ -18,6 +18,8 @@
 // Every run takes a slot of the machine-wide lock in scripts/verify-lock.mjs
 // first. There are PTAH_VERIFY_SLOTS slots (default 2). A second concurrent
 // run starts only while PTAH_VERIFY_MIN_FREE_GB of memory is free (default 5).
+// A waiter whose lower slot limit lets later ones pass it for
+// PTAH_VERIFY_MAX_WAIT_SEC (default 600) makes the lock drain until it starts.
 // Lint/typecheck run with 2 Nx tasks by default (PTAH_VERIFY_LINT_PARALLEL);
 // tests run with 1 Nx task and 2 Jest workers (jest.preset.js). Mixed runs
 // finish lint/typecheck first, then tests, under the same lock slot.
@@ -32,6 +34,7 @@ import {
   TOKEN_ENV,
   acquire,
   describe,
+  drainingTicket,
   formatGb,
   freeMemory,
   lockPaths,
@@ -41,12 +44,14 @@ import {
   recordChild,
   slotCount,
 } from './verify-lock.mjs';
+import { diskStatus, lowDiskWarning } from './verify-disk.mjs';
 import jestCache from './jest-cache.cjs';
 import { planPhases } from './verify-args.mjs';
 import { isLinkedWorktree, nxChildEnv } from './verify-nx-env.mjs';
 import { observeExit, stopWithFallback } from './lib/kill-tree.mjs';
 
 const require = createRequire(import.meta.url);
+const repoRoot = path.resolve(import.meta.dirname, '..');
 const log = (message) =>
   console.log(`[verify ${new Date().toISOString()}] ${message}`);
 
@@ -132,6 +137,8 @@ function spawnCommand(command, args, env) {
 }
 
 function printStatus() {
+  if (!process.env.CI)
+    for (const line of diskStatus({ repoRoot })) console.log(line);
   console.log(`lock dir: ${lockPaths().dir}`);
   console.log(
     `slots: ${slotCount()}, free memory: ${formatGb(freeMemory())} (a second run needs ${formatGb(minFreeBytes())})`,
@@ -143,9 +150,33 @@ function printStatus() {
     console.log(`slot ${slot}: ${describe(holder)}`);
   const queue = readQueue();
   if (!queue.length) console.log('queue: empty');
-  queue.forEach((ticket, i) =>
-    console.log(`queue ${i + 1}: ${describe(ticket)}`),
-  );
+  const now = Date.now();
+  queue.forEach((ticket, i) => {
+    const waited = ticket.unreadable
+      ? ''
+      : `, waiting ${Math.floor((now - ticket.startedAt) / 60_000)} min`;
+    console.log(`queue ${i + 1}: ${describe(ticket)}${waited}`);
+  });
+  // Ask for each queued check with its own limit and max wait, not ours.
+  const starved =
+    holders &&
+    queue
+      .map(
+        (ticket, i) =>
+          typeof ticket.slots === 'number' &&
+          drainingTicket({
+            tickets: queue.slice(0, i),
+            holders,
+            slots: ticket.slots,
+            maxWait: ticket.maxWait,
+            now,
+          }),
+      )
+      .find(Boolean);
+  if (starved)
+    console.log(
+      `drain: queued checks with a higher slot limit behind ${describe(starved)} take no new slot until it starts`,
+    );
 }
 
 async function main() {
@@ -235,6 +266,8 @@ async function main() {
     log(`lock slot ${lock.slot} acquired after ${waited}s: ${task}`);
   }
   if (daemonDisabled) log('linked worktree: running Nx with NX_DAEMON=false');
+  if (!lock.reentrant && !process.env.CI)
+    for (const line of lowDiskWarning({ repoRoot })) log(line);
 
   const runStart = Date.now();
   // Every phase runs even when an earlier one failed, so one verify reports

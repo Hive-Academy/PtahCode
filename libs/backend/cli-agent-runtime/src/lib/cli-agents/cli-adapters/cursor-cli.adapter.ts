@@ -20,7 +20,11 @@ import type {
   LaneTurnContent,
   LaneTurnSettings,
 } from '@ptah-extension/shared';
-import { completedTurnTelemetry, turnIdentity } from '@ptah-extension/shared';
+import {
+  completedTurnTelemetry,
+  redactDesktopToolInput,
+  turnIdentity,
+} from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
   LaneTurnSettingRefusal,
@@ -62,7 +66,8 @@ interface CursorMcpServerConfig {
 }
 
 /** `SettingSource` from `@cursor/sdk` (`dist/esm/agent/options.d.ts`). */
-type CursorSettingSource = 'project' | 'user' | 'team' | 'mdm' | 'plugins' | 'all';
+type CursorSettingSource =
+  'project' | 'user' | 'team' | 'mdm' | 'plugins' | 'all';
 
 interface CursorAgentOptions {
   apiKey?: string;
@@ -120,13 +125,27 @@ type CursorSdkMessage =
     }
   | { type: 'request'; request_id: string }
   | { type: 'task'; status?: string; text?: string }
-  | { type: 'usage'; agent_id: string; run_id: string; usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; totalTokens: number } };
+  | {
+      type: 'usage';
+      agent_id: string;
+      run_id: string;
+      usage: {
+        inputTokens: number;
+        outputTokens: number;
+        cacheReadTokens: number;
+        cacheWriteTokens: number;
+        totalTokens: number;
+      };
+    };
 
 interface CursorRun {
   readonly id: string;
   readonly agentId: string;
   stream(): AsyncGenerator<CursorSdkMessage, void>;
-  wait(): Promise<{ usage?: Extract<CursorSdkMessage, { type: 'usage' }>['usage']; model?: CursorModelSelection }>;
+  wait(): Promise<{
+    usage?: Extract<CursorSdkMessage, { type: 'usage' }>['usage'];
+    model?: CursorModelSelection;
+  }>;
   readonly usage?: Extract<CursorSdkMessage, { type: 'usage' }>['usage'];
   cancel(): Promise<void>;
 }
@@ -134,7 +153,10 @@ interface CursorRun {
 /** `@cursor/sdk` `SDKUserMessage`: text plus inline images (`options.d.ts`). */
 interface CursorUserMessage {
   readonly text: string;
-  readonly images?: readonly { readonly data: string; readonly mimeType: string }[];
+  readonly images?: readonly {
+    readonly data: string;
+    readonly mimeType: string;
+  }[];
 }
 
 interface CursorSdkAgent {
@@ -302,40 +324,82 @@ export class CursorCliAdapter implements CliAdapter {
    * makes interrupt-then-resume on the SAME agent id the best mechanism here.
    */
   capabilities(): CliAdapterManifest {
-    const unverified = (reason: string) => ({ state: 'unsupported' as const, reason, networkModes: [] });
+    const unverified = (reason: string) => ({
+      state: 'unsupported' as const,
+      reason,
+      networkModes: [],
+    });
     return {
       messaging: {
-        steer: { state: 'unsupported', reason: 'Cursor SDK has no live steer channel.' },
+        steer: {
+          state: 'unsupported',
+          reason: 'Cursor SDK has no live steer channel.',
+        },
         interrupt: { state: 'supported' },
         continuation: { state: 'supported' },
         resume: { state: 'supported' },
       },
       roleChannel: this.roleChannel,
       permissionModes: {
-        plan: unverified('Cursor SDK plan mode has no local no-mutation proof.'),
+        plan: unverified(
+          'Cursor SDK plan mode has no local no-mutation proof.',
+        ),
         ask: unverified('Cursor SDK exposes no verified ask policy binding.'),
-        'auto-edit': unverified('Cursor SDK exposes no verified scoped edit policy binding.'),
-        yolo: { state: 'supported', nativeMode: 'agent with sandbox disabled', networkModes: ['allow'] },
+        'auto-edit': unverified(
+          'Cursor SDK exposes no verified scoped edit policy binding.',
+        ),
+        yolo: {
+          state: 'supported',
+          nativeMode: 'agent with sandbox disabled',
+          networkModes: ['allow'],
+        },
       },
       networkModes: {
         allow: { state: 'supported' },
-        deny: { state: 'unsupported', reason: 'No verified general network sandbox exists.' },
+        deny: {
+          state: 'unsupported',
+          reason: 'No verified general network sandbox exists.',
+        },
       },
-      limitReader: { state: 'no-reliable-source', reason: 'No reliable noninteractive limit source exists.' },
+      limitReader: {
+        state: 'no-reliable-source',
+        reason: 'No reliable noninteractive limit source exists.',
+      },
       mcp: { state: 'supported' },
       turnInput: {
         // Per send (A8): the agent and its session stay; the next send carries the model.
         model: { state: 'supported', appliesAt: 'next-turn' },
-        effort: { state: 'unsupported', reason: 'Cursor model effort parameters are not known to Ptah.' },
+        effort: {
+          state: 'unsupported',
+          reason: 'Cursor model effort parameters are not known to Ptah.',
+        },
         images: { state: 'supported', onSteer: false },
-        files: { state: 'unsupported', reason: 'Cursor lanes take no attached files per turn.' },
-        commands: { state: 'unsupported', reason: 'Cursor lanes take no slash commands.' },
-        skills: { state: 'unsupported', reason: 'Cursor lanes do not expose skills to the composer.' },
+        files: {
+          state: 'unsupported',
+          reason: 'Cursor lanes take no attached files per turn.',
+        },
+        commands: {
+          state: 'unsupported',
+          reason: 'Cursor lanes take no slash commands.',
+        },
+        skills: {
+          state: 'unsupported',
+          reason: 'Cursor lanes do not expose skills to the composer.',
+        },
       },
-      usage: { timing: 'turn-end', reason: 'Cursor reports usage once, when the turn ends.' },
+      usage: {
+        timing: 'turn-end',
+        reason: 'Cursor reports usage once, when the turn ends.',
+      },
       prompts: {
-        approvals: { state: 'unsupported', reason: 'Cursor SDK exposes no verified ask policy binding.' },
-        questions: { state: 'unsupported', reason: 'Cursor SDK lane questions do not reach Ptah.' },
+        approvals: {
+          state: 'unsupported',
+          reason: 'Cursor SDK exposes no verified ask policy binding.',
+        },
+        questions: {
+          state: 'unsupported',
+          reason: 'Cursor SDK lane questions do not reach Ptah.',
+        },
       },
     };
   }
@@ -380,7 +444,9 @@ export class CursorCliAdapter implements CliAdapter {
       .filter((m) => typeof m.id === 'string' && m.id.length > 0)
       .map((m) => ({ id: m.id, name: m.displayName ?? m.id }));
     if (mapped.length === 0) {
-      this.logger?.warn('[CursorCliAdapter] Cursor models.list() returned no models');
+      this.logger?.warn(
+        '[CursorCliAdapter] Cursor models.list() returned no models',
+      );
     }
     return mapped;
   }
@@ -462,7 +528,8 @@ export class CursorCliAdapter implements CliAdapter {
           const agentOptions: CursorAgentOptions = {
             apiKey,
             model: { id: options.model ?? DEFAULT_CURSOR_MODEL },
-            local: { cwd: options.workingDirectory,
+            local: {
+              cwd: options.workingDirectory,
               // No ambient Cursor settings layers: the SDK then loads no
               // project or user `.cursor/mcp.json` and no plugin MCP, so the
               // lane sees only the inline `ptah` server, whose gateway serves
@@ -470,8 +537,13 @@ export class CursorCliAdapter implements CliAdapter {
               // default today; it is explicit so a default change cannot
               // bring duplicate servers back.
               settingSources: [],
-              ...(options.permission === 'yolo' ? { sandboxOptions: { enabled: false } } : {}) },
-            ...(options.permission === 'yolo' ? { mode: 'agent' as const } : {}),
+              ...(options.permission === 'yolo'
+                ? { sandboxOptions: { enabled: false } }
+                : {}),
+            },
+            ...(options.permission === 'yolo'
+              ? { mode: 'agent' as const }
+              : {}),
           };
           if (options.mcpPort && options.mcpToken) {
             agentOptions.mcpServers = {
@@ -503,7 +575,13 @@ export class CursorCliAdapter implements CliAdapter {
 
         const run = await agent.send(
           images.length > 0
-            ? { text: prompt, images: images.map((image) => ({ data: image.data, mimeType: image.mediaType })) }
+            ? {
+                text: prompt,
+                images: images.map((image) => ({
+                  data: image.data,
+                  mimeType: image.mediaType,
+                })),
+              }
             : prompt,
           ...(sendModel ? [{ model: { id: sendModel } }] : []),
         );
@@ -512,7 +590,8 @@ export class CursorCliAdapter implements CliAdapter {
         const textTracker = { last: '' };
         const seenToolCalls = new Set<string>();
         let reportedModel = 'cursor/unknown';
-        let latestUsage: Extract<CursorSdkMessage, { type: 'usage' }> | undefined;
+        let latestUsage:
+          Extract<CursorSdkMessage, { type: 'usage' }> | undefined;
 
         for await (const message of run.stream()) {
           if (abortController.signal.aborted) {
@@ -540,15 +619,39 @@ export class CursorCliAdapter implements CliAdapter {
           } catch {
             // degradation-audit: optional-capability - the completed stream already has usage;
             // a failed SDK wait cannot invalidate a completed turn.
-            this.logger?.warn('[CursorCliAdapter] run.wait failed after stream completion');
+            this.logger?.warn(
+              '[CursorCliAdapter] run.wait failed after stream completion',
+            );
           }
           const usage = latestUsage?.usage ?? settled?.usage ?? run.usage;
           reportedModel = settled?.model?.id ?? reportedModel;
           emitStreamSegment({
-            type: 'info', content: usage ? 'Cursor turn usage.' : 'Cursor turn telemetry unavailable.',
-            ...(usage ? { usageScope: 'turn' as const, usage: { model: reportedModel, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cacheReadTokens: usage.cacheReadTokens, cacheWriteTokens: usage.cacheWriteTokens, totalTokens: usage.totalTokens } } : {}),
-            turnTelemetry: completedTurnTelemetry({ ...turnIdentity({ provider: 'cursor',
-              turnId: latestUsage?.run_id ?? run.id, modelId: reportedModel, source: 'sdk' }), usage }),
+            type: 'info',
+            content: usage
+              ? 'Cursor turn usage.'
+              : 'Cursor turn telemetry unavailable.',
+            ...(usage
+              ? {
+                  usageScope: 'turn' as const,
+                  usage: {
+                    model: reportedModel,
+                    inputTokens: usage.inputTokens,
+                    outputTokens: usage.outputTokens,
+                    cacheReadTokens: usage.cacheReadTokens,
+                    cacheWriteTokens: usage.cacheWriteTokens,
+                    totalTokens: usage.totalTokens,
+                  },
+                }
+              : {}),
+            turnTelemetry: completedTurnTelemetry({
+              ...turnIdentity({
+                provider: 'cursor',
+                turnId: latestUsage?.run_id ?? run.id,
+                modelId: reportedModel,
+                source: 'sdk',
+              }),
+              usage,
+            }),
           });
         }
 
@@ -577,7 +680,10 @@ export class CursorCliAdapter implements CliAdapter {
      * Start a turn and keep a handle on it, so `interrupt` can wait for the
      * stream consumer to unwind before the caller resumes on the same agent.
      */
-    const startTurn = (prompt: string, images?: LaneTurnContent['images']): Promise<number> => {
+    const startTurn = (
+      prompt: string,
+      images?: LaneTurnContent['images'],
+    ): Promise<number> => {
       const turn = runTurn(prompt, images);
       activeTurn = turn;
       void turn.finally(() => {
@@ -639,7 +745,10 @@ export class CursorCliAdapter implements CliAdapter {
       getSessionId: () => capturedAgentId,
       setAgentId: () => {},
       supportsContinuation: () => true,
-      continue: (message: string, content?: LaneTurnContent): Promise<ContinuationOutcome> =>
+      continue: (
+        message: string,
+        content?: LaneTurnContent,
+      ): Promise<ContinuationOutcome> =>
         Promise.resolve({
           done: startTurn(
             buildTaskPrompt(
@@ -657,9 +766,14 @@ export class CursorCliAdapter implements CliAdapter {
             content?.images,
           ),
         }),
-      applyTurnSettings: async (settings: LaneTurnSettings): Promise<LaneTurnSettingsResult> => {
+      applyTurnSettings: async (
+        settings: LaneTurnSettings,
+      ): Promise<LaneTurnSettingsResult> => {
         if (settings.reasoningEffort !== undefined)
-          throw new LaneTurnSettingRefusal('reasoningEffort', 'Cursor model effort parameters are not known to Ptah.');
+          throw new LaneTurnSettingRefusal(
+            'reasoningEffort',
+            'Cursor model effort parameters are not known to Ptah.',
+          );
         const { model } = settings;
         if (model !== undefined) {
           let known: CliModelInfo[];
@@ -677,18 +791,29 @@ export class CursorCliAdapter implements CliAdapter {
             ]);
           } catch {
             // degradation-audit: reported - the refusal tells the user the model was not changed; listModels logs the redacted cause.
-            throw new LaneTurnSettingRefusal('model', 'Cursor models could not be read; the model was not changed.');
+            throw new LaneTurnSettingRefusal(
+              'model',
+              'Cursor models could not be read; the model was not changed.',
+            );
           } finally {
             clearTimeout(timer);
           }
           if (known.length > 0 && !known.some((entry) => entry.id === model))
-            throw new LaneTurnSettingRefusal('model', `Cursor has no model "${model}".`);
+            throw new LaneTurnSettingRefusal(
+              'model',
+              `Cursor has no model "${model}".`,
+            );
           sendModel = model;
         }
-        return { ...(model !== undefined ? { model } : {}), appliesAt: 'next-turn' };
+        return {
+          ...(model !== undefined ? { model } : {}),
+          appliesAt: 'next-turn',
+        };
       },
       // Images ride on every send (`SDKUserMessage.images`).
-      turnInputSupport: () => ({ images: { state: 'supported', onSteer: false } }),
+      turnInputSupport: () => ({
+        images: { state: 'supported', onSteer: false },
+      }),
       listTurnOptions: async (): Promise<LaneTurnOptionsCatalog> => {
         const currentModel = sendModel ?? options.model;
         return {
@@ -859,9 +984,10 @@ export class CursorCliAdapter implements CliAdapter {
     emitOutput: (data: string) => void,
     emitSegment: (segment: CliOutputSegment) => void,
   ): void {
+    const safeInput = redactDesktopToolInput(name, input);
     const inputObj =
-      input && typeof input === 'object'
-        ? (input as Record<string, unknown>)
+      safeInput && typeof safeInput === 'object'
+        ? (safeInput as Record<string, unknown>)
         : undefined;
     const summary = inputObj ? this.summarizeToolInput(name, inputObj) : '';
     emitOutput(`\n**Tool:** \`${name}\`${summary ? ` ${summary}` : ''}\n`);

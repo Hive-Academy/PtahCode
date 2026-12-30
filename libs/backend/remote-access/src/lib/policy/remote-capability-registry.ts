@@ -165,6 +165,7 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'bots:create': HOST_ONLY,
   'bots:update': HOST_ONLY,
   'bots:start': HOST_ONLY,
+  'bots:open': HOST_ONLY,
   'bots:message': HOST_ONLY,
   'bots:stop': HOST_ONLY,
   'bots:status': HOST_ONLY,
@@ -259,6 +260,10 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'mcpDirectory:install': HOST_ONLY,
   'mcpDirectory:setStdioApproval': HOST_ONLY,
   'mcpDirectory:makeGlobal': HOST_ONLY,
+  // Reads the other CLIs' config files and records servers the host runs, so
+  // only the desktop host's own user may start or confirm it.
+  'mcpDirectory:scanImportSources': HOST_ONLY,
+  'mcpDirectory:importCliServers': HOST_ONLY,
   'agent:installCli': HOST_ONLY,
   'ptahCli:create': HOST_ONLY,
   'ptahCli:update': HOST_ONLY,

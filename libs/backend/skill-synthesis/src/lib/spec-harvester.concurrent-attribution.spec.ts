@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SpecHarvesterService } from './spec-harvester.service';
 import { SkillInvocationEventStore } from './skill-invocation-event.store';
+import type { TaskCompletionLedger } from './completion/task-completion-ledger.port';
 
 interface BetterSqliteDb {
   exec(sql: string): void;
@@ -91,7 +92,10 @@ function createEventsDb(): BetterSqliteDb {
 
 function makeRealStore(db: BetterSqliteDb): SkillInvocationEventStore {
   const connection = { db, vecExtensionLoaded: false, isOpen: true };
-  return new SkillInvocationEventStore(makeLogger() as never, connection as never);
+  return new SkillInvocationEventStore(
+    makeLogger() as never,
+    connection as never,
+  );
 }
 
 interface VerdictRow {
@@ -191,12 +195,30 @@ describe('SpecHarvesterService — end-to-end concurrent-task attribution (task 
   let store: SkillInvocationEventStore;
   let svc: SpecHarvesterService;
 
-  function harvester(): SpecHarvesterService {
+  function harvester(ledger?: TaskCompletionLedger): SpecHarvesterService {
     return new SpecHarvesterService(
       makeLogger() as never,
       { getWorkspaceRoot: () => root } as never,
       store as never,
+      undefined,
+      ledger,
     );
+  }
+
+  /** A merged close-out record for one task, read from this workspace. */
+  function mergedLedger(taskId: string): TaskCompletionLedger {
+    return {
+      readMerged: async () => ({
+        kind: 'ok',
+        repoKey: 'test-repo',
+        repositoryRoots: [root],
+        memoryRoot: null,
+        merged: new Map([
+          [taskId, { prNumber: 1, prUrl: 'https://example.test/pull/1' }],
+        ]),
+      }),
+      requestRescan: () => undefined,
+    };
   }
 
   beforeEach(async () => {
@@ -219,8 +241,22 @@ describe('SpecHarvesterService — end-to-end concurrent-task attribution (task 
     'two overlapping-window tasks, same slug, distinct task ids -> each takes its own verdict',
     async () => {
       // Overlapping windows: 401 = [1_000, 3_000], 402 = [2_000, 4_000].
-      await writeSpecForSlug(specsRoot, 'TASK_2026_401', slug, 'APPROVED', 1_000, 3_000);
-      await writeSpecForSlug(specsRoot, 'TASK_2026_402', slug, 'REJECTED', 2_000, 4_000);
+      await writeSpecForSlug(
+        specsRoot,
+        'TASK_2026_401',
+        slug,
+        'APPROVED',
+        1_000,
+        3_000,
+      );
+      await writeSpecForSlug(
+        specsRoot,
+        'TASK_2026_402',
+        slug,
+        'REJECTED',
+        2_000,
+        4_000,
+      );
 
       // Every event lands in the overlap zone [2_000, 3_000]; only the task id
       // can tell them apart.
@@ -230,19 +266,29 @@ describe('SpecHarvesterService — end-to-end concurrent-task attribution (task 
       // Never claimed: an unstamped legacy event and the same task id in
       // another workspace.
       recordRun(store, slug, 2_300, null, root);
-      recordRun(store, slug, 2_400, 'TASK_2026_401', join(tmpdir(), 'another-repo'));
+      recordRun(
+        store,
+        slug,
+        2_400,
+        'TASK_2026_401',
+        join(tmpdir(), 'another-repo'),
+      );
 
       const result = await svc.harvest();
 
       expect(result).toMatchObject({ harvested: 2, reconciled: 3 });
       expect(rowByTask(db, slug, 'TASK_2026_401', root)).toMatchObject({
-        succeeded: 1, verdict_source: 'spec:TASK_2026_401',
+        succeeded: 1,
+        verdict_source: 'spec:TASK_2026_401',
       });
       expect(rowByTask(db, 'some-skill', 'TASK_2026_401', root)).toMatchObject({
-        succeeded: 1, verdict_source: 'spec:TASK_2026_401',
+        succeeded: 1,
+        verdict_source: 'spec:TASK_2026_401',
       });
       expect(rowByTask(db, slug, 'TASK_2026_402', root)).toMatchObject({
-        succeeded: 0, is_error: 0, verdict_source: 'spec:TASK_2026_402',
+        succeeded: 0,
+        is_error: 0,
+        verdict_source: 'spec:TASK_2026_402',
       });
       const untouched = db
         .prepare(
@@ -257,52 +303,125 @@ describe('SpecHarvesterService — end-to-end concurrent-task attribution (task 
     },
   );
 
-  maybe('a cancelled task fails its events even with an approving review', async () => {
-    await writeSpecForSlug(specsRoot, 'TASK_2026_421', slug, 'APPROVED', 1_000, 3_000, 'cancelled');
-    recordRun(store, slug, 2_100, 'TASK_2026_421', root);
+  maybe(
+    'a cancelled task defers its events until a merged record lets the approving review decide',
+    async () => {
+      await writeSpecForSlug(
+        specsRoot,
+        'TASK_2026_421',
+        slug,
+        'APPROVED',
+        1_000,
+        3_000,
+        'cancelled',
+      );
+      recordRun(store, slug, 2_100, 'TASK_2026_421', root);
 
-    expect(await svc.harvest()).toMatchObject({ reconciled: 1 });
-    expect(rowByTask(db, slug, 'TASK_2026_421', root)).toMatchObject({
-      succeeded: 0, verdict_source: 'spec:TASK_2026_421',
-    });
-  });
+      // No merged record: the carrier fallback is deferred, never stamped failed.
+      expect(await svc.harvest()).toMatchObject({
+        reconciled: 0,
+        reasons: { 'cancelled-awaiting-merge': 1 },
+      });
+      expect(rowByTask(db, slug, 'TASK_2026_421', root)).toMatchObject({
+        succeeded: 1,
+        reconciled_at: null,
+        verdict_source: null,
+      });
 
-  maybe('reconciling twice across both concurrent specs stays idempotent', async () => {
-    await writeSpecForSlug(specsRoot, 'TASK_2026_411', slug, 'APPROVED', 1_000, 3_000);
-    await writeSpecForSlug(specsRoot, 'TASK_2026_412', slug, 'REJECTED', 2_000, 4_000);
-    recordRun(store, slug, 2_100, 'TASK_2026_411', root);
-    recordRun(store, slug, 2_200, 'TASK_2026_412', root);
+      // The merged record arrives: the approving work review now decides the row.
+      expect(
+        await harvester(mergedLedger('TASK_2026_421')).harvest(),
+      ).toMatchObject({
+        alreadyHarvested: 1,
+        reconciled: 1,
+      });
+      expect(rowByTask(db, slug, 'TASK_2026_421', root)).toMatchObject({
+        succeeded: 1,
+        verdict_source: 'spec:TASK_2026_421',
+        reconciled_at: expect.any(Number),
+      });
+    },
+  );
 
-    expect(await svc.harvest()).toMatchObject({ reconciled: 2 });
-    const before = [rowByTask(db, slug, 'TASK_2026_411', root), rowByTask(db, slug, 'TASK_2026_412', root)];
+  maybe(
+    'reconciling twice across both concurrent specs stays idempotent',
+    async () => {
+      await writeSpecForSlug(
+        specsRoot,
+        'TASK_2026_411',
+        slug,
+        'APPROVED',
+        1_000,
+        3_000,
+      );
+      await writeSpecForSlug(
+        specsRoot,
+        'TASK_2026_412',
+        slug,
+        'REJECTED',
+        2_000,
+        4_000,
+      );
+      recordRun(store, slug, 2_100, 'TASK_2026_411', root);
+      recordRun(store, slug, 2_200, 'TASK_2026_412', root);
 
-    expect(await svc.harvest()).toMatchObject({ harvested: 0, reconciled: 0 });
-    expect([rowByTask(db, slug, 'TASK_2026_411', root), rowByTask(db, slug, 'TASK_2026_412', root)]).toEqual(before);
-  });
+      expect(await svc.harvest()).toMatchObject({ reconciled: 2 });
+      const before = [
+        rowByTask(db, slug, 'TASK_2026_411', root),
+        rowByTask(db, slug, 'TASK_2026_412', root),
+      ];
 
-  maybe('overlapping manual and auto harvests reconcile each event exactly once', async () => {
-    await writeSpecForSlug(specsRoot, 'TASK_2026_431', slug, 'APPROVED', 1_000, 3_000);
-    await writeSpecForSlug(specsRoot, 'TASK_2026_432', slug, 'REJECTED', 2_000, 4_000);
-    for (let i = 0; i < 5; i++) {
-      recordRun(store, slug, 2_100 + i, 'TASK_2026_431', root);
-      recordRun(store, slug, 2_200 + i, 'TASK_2026_432', root);
-    }
+      expect(await svc.harvest()).toMatchObject({
+        harvested: 0,
+        reconciled: 0,
+      });
+      expect([
+        rowByTask(db, slug, 'TASK_2026_411', root),
+        rowByTask(db, slug, 'TASK_2026_412', root),
+      ]).toEqual(before);
+    },
+  );
 
-    const [manual, auto] = await Promise.all([
-      svc.harvest(undefined, { trigger: 'manual' }),
-      harvester().harvest(undefined, { trigger: 'auto' }),
-    ]);
+  maybe(
+    'overlapping manual and auto harvests reconcile each event exactly once',
+    async () => {
+      await writeSpecForSlug(
+        specsRoot,
+        'TASK_2026_431',
+        slug,
+        'APPROVED',
+        1_000,
+        3_000,
+      );
+      await writeSpecForSlug(
+        specsRoot,
+        'TASK_2026_432',
+        slug,
+        'REJECTED',
+        2_000,
+        4_000,
+      );
+      for (let i = 0; i < 5; i++) {
+        recordRun(store, slug, 2_100 + i, 'TASK_2026_431', root);
+        recordRun(store, slug, 2_200 + i, 'TASK_2026_432', root);
+      }
 
-    expect(manual.reconciled + auto.reconciled).toBe(10);
-    const counts = db
-      .prepare(
-        `SELECT task_id, succeeded, COUNT(*) AS n FROM skill_invocation_events
+      const [manual, auto] = await Promise.all([
+        svc.harvest(undefined, { trigger: 'manual' }),
+        harvester().harvest(undefined, { trigger: 'auto' }),
+      ]);
+
+      expect(manual.reconciled + auto.reconciled).toBe(10);
+      const counts = db
+        .prepare(
+          `SELECT task_id, succeeded, COUNT(*) AS n FROM skill_invocation_events
          WHERE reconciled_at IS NOT NULL GROUP BY task_id, succeeded ORDER BY task_id`,
-      )
-      .all();
-    expect(counts).toEqual([
-      { task_id: 'TASK_2026_431', succeeded: 1, n: 5 },
-      { task_id: 'TASK_2026_432', succeeded: 0, n: 5 },
-    ]);
-  });
+        )
+        .all();
+      expect(counts).toEqual([
+        { task_id: 'TASK_2026_431', succeeded: 1, n: 5 },
+        { task_id: 'TASK_2026_432', succeeded: 0, n: 5 },
+      ]);
+    },
+  );
 });

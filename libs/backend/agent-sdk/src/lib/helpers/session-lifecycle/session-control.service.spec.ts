@@ -29,7 +29,10 @@ import type {
 
 import { formatExplicitUserStopContext } from '@ptah-extension/shared';
 import { SessionControl } from './session-control.service';
-import { NoActivityWatchdog, ProviderTurnEndError } from '../no-activity-watchdog';
+import {
+  NoActivityWatchdog,
+  ProviderTurnEndError,
+} from '../no-activity-watchdog';
 import { SdkAdapterEvents } from '../sdk-adapter-events.service';
 import { SessionRegistry } from './session-registry.service';
 import { UnattendedSessionPolicyRegistry } from '../../permission/unattended-session-policy.registry';
@@ -164,11 +167,19 @@ function makeCredentialBuilder() {
 describe('SessionControl provider end ownership', () => {
   it('cleans up by the old session id only when another session has the tab', async () => {
     const h = makeHarness();
-    const record = h.registry.register(KEY, makeConfig(), new AbortController());
+    const record = h.registry.register(
+      KEY,
+      makeConfig(),
+      new AbortController(),
+    );
     h.registry.bindRealSessionId(KEY, 'old-session-id');
     record.tabHandedOver = true;
     await expect(
-      h.control.endSessionIfTokenMatches('old-session-id' as SessionId, record.token, 'internal-abort'),
+      h.control.endSessionIfTokenMatches(
+        'old-session-id' as SessionId,
+        record.token,
+        'internal-abort',
+      ),
     ).resolves.toBe(true);
     expect(h.cleanupPendingPermissions.mock.calls).toEqual([
       ['old-session-id', { keepPlanMode: true }],
@@ -178,60 +189,96 @@ describe('SessionControl provider end ownership', () => {
   it('keeps the live query and MCP subject during config refresh until a root result', async () => {
     const revoke = jest.fn();
     const h = makeHarness(null, null, revoke);
-    const record = h.registry.register(KEY, makeConfig(), new AbortController());
+    const record = h.registry.register(
+      KEY,
+      makeConfig(),
+      new AbortController(),
+    );
     const interrupt = jest.fn();
     record.query = { interrupt } as never;
     h.registry.markTurnStarted(record);
 
-    await expect(h.control.endSessionIfTokenMatches(KEY_ID, record.token, 'config-reinit'))
-      .resolves.toBe(false);
+    await expect(
+      h.control.endSessionIfTokenMatches(KEY_ID, record.token, 'config-reinit'),
+    ).resolves.toBe(false);
     expect(interrupt).not.toHaveBeenCalled();
     expect(revoke).not.toHaveBeenCalled();
     expect(record.abortController.signal.aborted).toBe(false);
     expect(h.cleanupPendingPermissions).not.toHaveBeenCalled();
 
     h.registry.markTurnEnded(KEY);
-    await expect(h.control.endSessionIfTokenMatches(KEY_ID, record.token, 'config-reinit'))
-      .resolves.toBe(true);
+    await expect(
+      h.control.endSessionIfTokenMatches(KEY_ID, record.token, 'config-reinit'),
+    ).resolves.toBe(true);
     expect(interrupt).not.toHaveBeenCalled();
     expect(record.abortController.signal.aborted).toBe(true);
     expect(revoke).toHaveBeenCalledWith(KEY);
   });
 
-  it.each(['user-stop', 'unknown'] as const)('only attributes a trusted explicit stop (%s)', async (cause) => {
-    const { control, registry, notifyAll } = makeHarness();
-    const sdkId = 'sdk-explicit';
-    const record = registry.register(KEY, makeConfig(), new AbortController(), sdkId);
-    registry.markTurnStarted(record);
+  it.each(['user-stop', 'unknown'] as const)(
+    'only attributes a trusted explicit stop (%s)',
+    async (cause) => {
+      const { control, registry, notifyAll } = makeHarness();
+      const sdkId = 'sdk-explicit';
+      const record = registry.register(
+        KEY,
+        makeConfig(),
+        new AbortController(),
+        sdkId,
+      );
+      registry.markTurnStarted(record);
 
-    await control.endSession(KEY_ID, cause);
-    expect(notifyAll).toHaveBeenCalledWith(expect.objectContaining({ cause }));
+      await control.endSession(KEY_ID, cause);
+      expect(notifyAll).toHaveBeenCalledWith(
+        expect.objectContaining({ cause }),
+      );
 
-    const resumed = registry.register('new-tab', makeConfig(), new AbortController(), sdkId);
-    expect(registry.takeStopContext(resumed)).toBe(
-      cause === 'user-stop' ? formatExplicitUserStopContext() : undefined,
-    );
-    expect(registry.takeStopContext(resumed)).toBeUndefined();
-  });
+      const resumed = registry.register(
+        'new-tab',
+        makeConfig(),
+        new AbortController(),
+        sdkId,
+      );
+      expect(registry.takeStopContext(resumed)).toBe(
+        cause === 'user-stop' ? formatExplicitUserStopContext() : undefined,
+      );
+      expect(registry.takeStopContext(resumed)).toBeUndefined();
+    },
+  );
 
   describe('an automatic continuation the CLI never answered', () => {
     function yieldContinuation(
       registry: ReturnType<typeof makeHarness>['registry'],
       redelivers = true,
     ) {
-      const record = registry.register(KEY, makeConfig(), new AbortController(), 'sdk-phantom');
+      const record = registry.register(
+        KEY,
+        makeConfig(),
+        new AbortController(),
+        'sdk-phantom',
+      );
       record.redeliversContinuation = redelivers;
       const guard = registry.falseCancellation;
       guard.observe(record, {
         type: 'user',
         session_id: 'sdk-phantom',
-        message: { role: 'user', content: [{
-          type: 'tool_result', tool_use_id: 'toolu_x', is_error: true,
-          content: "The user doesn't want to take this action right now. STOP.",
-        }] },
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'toolu_x',
+              is_error: true,
+              content:
+                "The user doesn't want to take this action right now. STOP.",
+            },
+          ],
+        },
       } as never);
       const admission = guard.observe(record, {
-        type: 'result', subtype: 'success', session_id: 'sdk-phantom',
+        type: 'result',
+        subtype: 'success',
+        session_id: 'sdk-phantom',
       } as never);
       expect(admission?.admit()).toBe(true);
       admission?.yielded();
@@ -242,29 +289,69 @@ describe('SessionControl provider end ownership', () => {
       const { control, registry, notifyAll } = makeHarness();
       const { text } = yieldContinuation(registry);
       await control.endSession(KEY_ID, 'stream-exit');
-      expect(notifyAll).toHaveBeenCalledWith(expect.objectContaining({
-        cause: 'stream-exit',
-        pendingContinuation: { tabId: KEY, text, yieldedAt: expect.any(Number) },
-      }));
+      expect(notifyAll).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cause: 'stream-exit',
+          permissionLevel: 'ask',
+          pendingContinuation: {
+            tabId: KEY,
+            text,
+            yieldedAt: expect.any(Number),
+          },
+        }),
+      );
     });
 
     it('does not report it when the session ran at another level than the global one', async () => {
-      const { control, registry, notifyAll, getPermissionLevel } = makeHarness();
+      const { control, registry, notifyAll, getPermissionLevel } =
+        makeHarness();
       yieldContinuation(registry); // the record runs at `ask`
       getPermissionLevel.mockReturnValue('yolo');
       await control.endSession(KEY_ID, 'stream-exit');
-      expect(notifyAll).toHaveBeenCalledWith(expect.not.objectContaining({
-        pendingContinuation: expect.anything(),
-      }));
+      expect(notifyAll).toHaveBeenCalledWith(
+        expect.not.objectContaining({
+          pendingContinuation: expect.anything(),
+        }),
+      );
     });
+
+    it.each([
+      ['equals', 'plan', 'plan', true],
+      ['differs from', 'plan', 'yolo', false],
+    ] as const)(
+      'for a query started at an explicit level that %s the global one, reports it: %s',
+      async (_relation, level, global, reported) => {
+        const { control, registry, notifyAll, getPermissionLevel } =
+          makeHarness();
+        const { record, text } = yieldContinuation(registry);
+        record.permissionLevel = level;
+        getPermissionLevel.mockReturnValue(global);
+        await control.endSession(KEY_ID, 'stream-exit');
+        expect(notifyAll).toHaveBeenCalledWith(
+          reported
+            ? expect.objectContaining({
+                pendingContinuation: {
+                  tabId: KEY,
+                  text,
+                  yieldedAt: expect.any(Number),
+                },
+              })
+            : expect.not.objectContaining({
+                pendingContinuation: expect.anything(),
+              }),
+        );
+      },
+    );
 
     it('does not report it for a gateway, child, handoff or named-account query', async () => {
       const { control, registry, notifyAll } = makeHarness();
       yieldContinuation(registry, false);
       await control.endSession(KEY_ID, 'stream-exit');
-      expect(notifyAll).toHaveBeenCalledWith(expect.not.objectContaining({
-        pendingContinuation: expect.anything(),
-      }));
+      expect(notifyAll).toHaveBeenCalledWith(
+        expect.not.objectContaining({
+          pendingContinuation: expect.anything(),
+        }),
+      );
     });
 
     it.each(['user-stop', 'tab-close', 'no-activity-timeout'] as const)(
@@ -273,9 +360,11 @@ describe('SessionControl provider end ownership', () => {
         const { control, registry, notifyAll } = makeHarness();
         yieldContinuation(registry);
         await control.endSession(KEY_ID, cause);
-        expect(notifyAll).toHaveBeenCalledWith(expect.not.objectContaining({
-          pendingContinuation: expect.anything(),
-        }));
+        expect(notifyAll).toHaveBeenCalledWith(
+          expect.not.objectContaining({
+            pendingContinuation: expect.anything(),
+          }),
+        );
       },
     );
   });
@@ -284,7 +373,11 @@ describe('SessionControl provider end ownership', () => {
     jest.useFakeTimers();
     try {
       const { control, registry, notifyAll } = makeHarness();
-      const record = registry.register(KEY, makeConfig(), new AbortController());
+      const record = registry.register(
+        KEY,
+        makeConfig(),
+        new AbortController(),
+      );
       const onTimeout = jest.fn();
       const watchdog = new NoActivityWatchdog(180_000, onTimeout);
       record.activityHold = watchdog;
@@ -296,48 +389,84 @@ describe('SessionControl provider end ownership', () => {
       await disposing;
       expect(onTimeout).not.toHaveBeenCalled();
       expect(notifyAll).toHaveBeenCalledTimes(1);
-      expect(notifyAll).toHaveBeenCalledWith(expect.objectContaining({ cause: 'host-shutdown' }));
+      expect(notifyAll).toHaveBeenCalledWith(
+        expect.objectContaining({ cause: 'host-shutdown' }),
+      );
     } finally {
       jest.useRealTimers();
     }
   });
 
-  it.each([true, false])('publishes a single typed end and records whether retry was zero-event (%s)', async (zeroEvents) => {
-    const { control, registry, notifyAll } = makeHarness();
-    const controller = new AbortController();
-    const sdkId = 'sdk-original';
-    const rec = registry.register(KEY, makeConfig(), controller, sdkId);
-    const watchdog = new NoActivityWatchdog(180_000, jest.fn());
-    rec.activityHold = watchdog;
-    if (!zeroEvents) {
-      watchdog.observe({
-        type: 'system',
-        subtype: 'background_tasks_changed',
-        session_id: sdkId,
-        uuid: '00000000-0000-0000-0000-000000000001',
-        tasks: [{ task_id: 'monitor', task_type: 'monitor', description: 'Monitor', ambient: true }],
-      });
-    }
-    const failure = new ProviderTurnEndError('provider-no-response');
-    expect(registry.recordProviderTurnEnd(rec, failure)).toBe(true);
-    controller.abort(failure);
+  it.each([true, false])(
+    'publishes a single typed end and records whether retry was zero-event (%s)',
+    async (zeroEvents) => {
+      const { control, registry, notifyAll } = makeHarness();
+      const controller = new AbortController();
+      const sdkId = 'sdk-original';
+      const rec = registry.register(KEY, makeConfig(), controller, sdkId);
+      const watchdog = new NoActivityWatchdog(180_000, jest.fn());
+      rec.activityHold = watchdog;
+      if (!zeroEvents) {
+        watchdog.observe({
+          type: 'system',
+          subtype: 'background_tasks_changed',
+          session_id: sdkId,
+          uuid: '00000000-0000-0000-0000-000000000001',
+          tasks: [
+            {
+              task_id: 'monitor',
+              task_type: 'monitor',
+              description: 'Monitor',
+              ambient: true,
+            },
+          ],
+        });
+      }
+      const failure = new ProviderTurnEndError('provider-no-response');
+      expect(registry.recordProviderTurnEnd(rec, failure)).toBe(true);
+      controller.abort(failure);
 
-    expect(await control.endSessionIfTokenMatches(KEY_ID, rec.token, 'provider-error')).toBe(true);
-    expect(await control.endSessionIfTokenMatches(KEY_ID, rec.token, 'provider-error')).toBe(false);
-    expect(notifyAll).toHaveBeenCalledTimes(1);
-    expect(notifyAll).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: sdkId,
-      cause: 'provider-no-response',
-      startedAt: failure.startedAt,
-      zeroOutwardEvents: zeroEvents,
-    }));
+      expect(
+        await control.endSessionIfTokenMatches(
+          KEY_ID,
+          rec.token,
+          'provider-error',
+        ),
+      ).toBe(true);
+      expect(
+        await control.endSessionIfTokenMatches(
+          KEY_ID,
+          rec.token,
+          'provider-error',
+        ),
+      ).toBe(false);
+      expect(notifyAll).toHaveBeenCalledTimes(1);
+      expect(notifyAll).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: sdkId,
+          cause: 'provider-no-response',
+          startedAt: failure.startedAt,
+          zeroOutwardEvents: zeroEvents,
+        }),
+      );
 
-    const unrelated = registry.register(KEY, makeConfig(), new AbortController(), 'sdk-different');
-    expect(registry.takeStopContext(unrelated)).toBeUndefined();
-    const resumed = registry.register('new-tab', makeConfig(), new AbortController(), sdkId);
-    expect(registry.takeStopContext(resumed)).toBe(failure.message);
-    expect(registry.takeStopContext(resumed)).toBeUndefined();
-  });
+      const unrelated = registry.register(
+        KEY,
+        makeConfig(),
+        new AbortController(),
+        'sdk-different',
+      );
+      expect(registry.takeStopContext(unrelated)).toBeUndefined();
+      const resumed = registry.register(
+        'new-tab',
+        makeConfig(),
+        new AbortController(),
+        sdkId,
+      );
+      expect(registry.takeStopContext(resumed)).toBe(failure.message);
+      expect(registry.takeStopContext(resumed)).toBeUndefined();
+    },
+  );
 });
 
 describe('SessionControl end causes', () => {
@@ -374,7 +503,9 @@ describe('SessionControl end causes', () => {
       const h = makeHarness();
       const rec = h.registry.register(KEY, makeConfig(), new AbortController());
       rec.turnInFlight = true;
-      rec.query = { interrupt: jest.fn(() => new Promise<void>(() => undefined)) } as never;
+      rec.query = {
+        interrupt: jest.fn(() => new Promise<void>(() => undefined)),
+      } as never;
       const ending = Promise.all([
         h.control.interruptCurrentTurn(KEY_ID, 'host-stop'),
         h.control.endSession(KEY_ID, 'parent-stop'),
@@ -390,7 +521,14 @@ describe('SessionControl end causes', () => {
     const h = makeHarness();
     const rec = h.registry.register(KEY, makeConfig(), new AbortController());
     let finishInterrupt: (() => void) | undefined;
-    rec.query = { interrupt: jest.fn(() => new Promise<void>((resolve) => { finishInterrupt = resolve; })) } as never;
+    rec.query = {
+      interrupt: jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            finishInterrupt = resolve;
+          }),
+      ),
+    } as never;
     const ending = h.control.endSession(KEY_ID, 'unknown');
     await Promise.resolve();
     h.registry.register(KEY, makeConfig(), new AbortController());
@@ -410,6 +548,7 @@ describe('SessionControl end causes', () => {
       sessionId: KEY,
       workspaceRoot: '/tmp/test',
       cause: expected,
+      permissionLevel: 'ask',
     });
   });
 
@@ -469,8 +608,10 @@ describe('SessionControl MCP credential teardown', () => {
     expect(revoke).toHaveBeenCalledWith(KEY);
     expect(h.registry.find(KEY)).toBeUndefined();
     const operations = h.registry.falseCancellation.recentAborts(rec);
-    expect(operations.map(({ origin }) => origin))
-      .toEqual(['control.interrupt-current-turn', 'control.retire-interrupted-record']);
+    expect(operations.map(({ origin }) => origin)).toEqual([
+      'control.interrupt-current-turn',
+      'control.retire-interrupted-record',
+    ]);
     expect(operations[1]).toMatchObject({
       operationId: operations[0]?.operationId,
       turnId: operations[0]?.turnId,
@@ -609,7 +750,10 @@ describe('SessionControl.interruptCurrentTurn', () => {
       rec.activityHold = watchdog;
       let finishInterrupt: (() => void) | undefined;
       rec.query = {
-        interrupt: () => new Promise<void>((resolve) => { finishInterrupt = resolve; }),
+        interrupt: () =>
+          new Promise<void>((resolve) => {
+            finishInterrupt = resolve;
+          }),
       } as typeof rec.query;
       registry.markTurnStarted(rec);
       watchdog.start();
@@ -620,12 +764,17 @@ describe('SessionControl.interruptCurrentTurn', () => {
       expect(onTimeout).not.toHaveBeenCalled();
       finishInterrupt?.();
       await expect(interrupt).resolves.toBe(true);
-      expect(registry.takeStopContext(rec)).toBe(formatExplicitUserStopContext());
+      expect(registry.takeStopContext(rec)).toBe(
+        formatExplicitUserStopContext(),
+      );
 
       registry.markTurnStarted(rec);
       // The quiet window and its one grace window (TASK_2026_2574).
       jest.advanceTimersByTime(2 * 180_000);
-      expect(onTimeout).toHaveBeenCalledWith('provider-no-response', expect.any(Number));
+      expect(onTimeout).toHaveBeenCalledWith(
+        'provider-no-response',
+        expect.any(Number),
+      );
     } finally {
       jest.useRealTimers();
     }
@@ -745,13 +894,21 @@ describe('SessionControl.interruptForQueuedFollowUp — send-now stop cause', ()
     const record = jest.spyOn(h.events, 'recordStopCause');
     const rec = inFlight(h, () => Promise.resolve());
 
-    await expect(h.control.interruptForQueuedFollowUp(KEY_ID)).resolves.toBe(true);
+    await expect(h.control.interruptForQueuedFollowUp(KEY_ID)).resolves.toBe(
+      true,
+    );
 
     const interrupt = rec.query?.interrupt as unknown as jest.Mock;
     expect(h.registry.falseCancellation.recentAborts(rec)).toEqual([
       {
-        sessionId: KEY, tabId: KEY, turnId: expect.any(String), turnSequence: 0, toolUseIds: [],
-        origin: 'control.interrupt-for-queued-follow-up', stopCause: 'send-now', operationId: expect.any(String),
+        sessionId: KEY,
+        tabId: KEY,
+        turnId: expect.any(String),
+        turnSequence: 0,
+        toolUseIds: [],
+        origin: 'control.interrupt-for-queued-follow-up',
+        stopCause: 'send-now',
+        operationId: expect.any(String),
       },
     ]);
     expect(record).toHaveBeenCalledWith([KEY], 'send-now');
@@ -797,7 +954,9 @@ describe('SessionControl.interruptForQueuedFollowUp — send-now stop cause', ()
     const h = makeHarness();
     inFlight(h, () => Promise.reject(new Error('interrupt failed')));
 
-    await expect(h.control.interruptForQueuedFollowUp(KEY_ID)).resolves.toBe(false);
+    await expect(h.control.interruptForQueuedFollowUp(KEY_ID)).resolves.toBe(
+      false,
+    );
 
     expect(h.events.peekStopCause(KEY)).toBeUndefined();
     expect(h.events.takeStopCause(KEY)).toBeUndefined();
@@ -806,7 +965,13 @@ describe('SessionControl.interruptForQueuedFollowUp — send-now stop cause', ()
   it('does not clear a replacement record stop cause after a failed interrupt', async () => {
     const h = makeHarness();
     let fail: ((error: Error) => void) | undefined;
-    inFlight(h, () => new Promise<void>((_resolve, reject) => { fail = reject; }));
+    inFlight(
+      h,
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
     const pending = h.control.interruptForQueuedFollowUp(KEY_ID);
     h.registry.register(KEY, makeConfig(), new AbortController());
     h.events.recordStopCause([KEY], 'runtime-cap');
@@ -820,7 +985,13 @@ describe('SessionControl.interruptForQueuedFollowUp — send-now stop cause', ()
   it('keeps a newer cause on the same record after a failed interrupt', async () => {
     const h = makeHarness();
     let fail: ((error: Error) => void) | undefined;
-    inFlight(h, () => new Promise<void>((_resolve, reject) => { fail = reject; }));
+    inFlight(
+      h,
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
     const pending = h.control.interruptForQueuedFollowUp(KEY_ID);
     // A cause-bearing interrupt of the same record while send-now waits.
     h.events.recordStopCause([KEY], 'runtime-cap');
@@ -836,7 +1007,9 @@ describe('SessionControl.interruptForQueuedFollowUp — send-now stop cause', ()
     const rec = h.registry.register(KEY, makeConfig(), new AbortController());
     rec.query = { interrupt: jest.fn().mockResolvedValue(undefined) } as never;
 
-    await expect(h.control.interruptForQueuedFollowUp(KEY_ID)).resolves.toBe(false);
+    await expect(h.control.interruptForQueuedFollowUp(KEY_ID)).resolves.toBe(
+      false,
+    );
 
     expect(h.events.takeStopCause(KEY)).toBeUndefined();
   });
@@ -912,6 +1085,7 @@ describe('SessionControl.endSessionIfTokenMatches', () => {
       sessionId: KEY,
       workspaceRoot: '/tmp/test',
       cause: 'unknown',
+      permissionLevel: 'ask',
     });
   });
 
@@ -1759,8 +1933,15 @@ describe('SessionControl.setSessionPermissionLevel and a limited child', () => {
     const control = new SessionControl(
       h.logger,
       h.registry,
-      { cleanupPendingPermissions: jest.fn(), getPermissionLevel: jest.fn(() => 'ask') } as unknown as ISdkPermissionHandler,
-      { beginSessionTeardown: jest.fn(), endSessionTeardown: jest.fn(), markAllInterrupted: jest.fn() } as unknown as SubagentRegistryService,
+      {
+        cleanupPendingPermissions: jest.fn(),
+        getPermissionLevel: jest.fn(() => 'ask'),
+      } as unknown as ISdkPermissionHandler,
+      {
+        beginSessionTeardown: jest.fn(),
+        endSessionTeardown: jest.fn(),
+        markAllInterrupted: jest.fn(),
+      } as unknown as SubagentRegistryService,
       { resolve: (m: string) => m } as unknown as IModelResolver,
       { notifyAll: jest.fn() } as unknown as SessionEndCallbackRegistry,
       null,

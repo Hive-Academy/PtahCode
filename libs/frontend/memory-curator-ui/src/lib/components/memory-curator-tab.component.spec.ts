@@ -15,10 +15,11 @@ import {
 import { MemoryGraphStateService } from '../services/memory-graph-state.service';
 import { MemoryRpcService } from '../services/memory-rpc.service';
 import { MemoryDiagnosticsStateService } from '../services/memory-diagnostics-state.service';
+import { TimelineStateService } from '../services/timeline-state.service';
+import { VecEmbedderRecoveryService } from '../services/vec-embedder-recovery.service';
 
 import { MemoryCuratorTabComponent } from './memory-curator-tab.component';
 import { MemoryGraphViewComponent } from './graph/memory-graph-view.component';
-import { KnowledgeLibraryPaneComponent } from './knowledge-library-pane.component';
 
 @Component({
   selector: 'ptah-memory-graph-view',
@@ -33,25 +34,6 @@ function stubGraphView(): void {
   TestBed.overrideComponent(MemoryCuratorTabComponent, {
     remove: { imports: [MemoryGraphViewComponent] },
     add: { imports: [StubMemoryGraphViewComponent] },
-  });
-}
-
-/**
- * The real pane reads its own `KnowledgeStateService`, which this TestBed does
- * not provide. The chip and the switch are what this suite is about; the pane
- * itself is covered by `knowledge-library-pane.component.spec.ts`.
- */
-@Component({
-  selector: 'ptah-knowledge-library-pane',
-  standalone: true,
-  template: '<div data-testid="knowledge-library-stub"></div>',
-})
-class StubKnowledgeLibraryPaneComponent {}
-
-function stubKnowledgeLibraryPane(): void {
-  TestBed.overrideComponent(MemoryCuratorTabComponent, {
-    remove: { imports: [KnowledgeLibraryPaneComponent] },
-    add: { imports: [StubKnowledgeLibraryPaneComponent] },
   });
 }
 
@@ -76,6 +58,7 @@ function diagnosticsStateStub(): Partial<MemoryDiagnosticsStateService> {
     storage: signal(null).asReadonly(),
     loading: signal(false).asReadonly(),
     error: signal(null).asReadonly(),
+    loadError: signal(null).asReadonly(),
     hasActiveSession: signal(false).asReadonly(),
     curatorRunning: signal(false).asReadonly(),
     startPolling: jest.fn(),
@@ -119,9 +102,13 @@ function indexingServiceStub(
   } as unknown as Partial<WorkspaceIndexingService>;
 }
 
-function vscodeServiceStub(isElectron: boolean): Partial<VSCodeService> {
+function vscodeServiceStub(
+  isElectron: boolean,
+  isRemoteClient = false,
+): Partial<VSCodeService> {
   return {
     config: signal({ isElectron }),
+    isRemoteClient,
     postMessage: jest.fn(),
   } as unknown as Partial<VSCodeService>;
 }
@@ -235,13 +222,10 @@ describe('MemoryCuratorTabComponent', () => {
     expect(input).not.toBeNull();
     expect(input?.placeholder ?? '').toContain('Search memory');
 
-    const tabButtons = Array.from(root.querySelectorAll('button')).filter(
-      (b) => b.getAttribute('role') === 'tab',
-    );
-    const codeTab = tabButtons.find(
-      (b) => (b.textContent ?? '').trim() === 'Code index',
+    const codeTab = root.querySelector(
+      '[data-tab-id="code"]',
     ) as HTMLButtonElement;
-    expect(codeTab).toBeDefined();
+    expect(codeTab).not.toBeNull();
     codeTab.click();
     fixture.detectChanges();
     expect(root.textContent ?? '').toContain('Rebuild memory search index');
@@ -257,15 +241,18 @@ describe('MemoryCuratorTabComponent', () => {
     expect(remove).toHaveBeenCalledWith(['a']);
   });
 
-  it('opens Health from the graph view', () => {
+  it('opens Health from the graph view and emits viewChange', () => {
     const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
     fixture.detectChanges();
+    const emitted: string[] = [];
+    fixture.componentInstance.viewChange.subscribe((v) => emitted.push(v));
     const graph = fixture.debugElement.query(
       By.directive(StubMemoryGraphViewComponent),
     );
     (graph.componentInstance as StubMemoryGraphViewComponent).openHealth.emit();
     fixture.detectChanges();
-    expect(fixture.componentInstance.view()).toBe('health');
+    expect(fixture.componentInstance['activeView']()).toBe('health');
+    expect(emitted).toEqual(['health']);
     expect(
       (fixture.nativeElement as HTMLElement).querySelector(
         'ptah-memory-health-pane',
@@ -273,14 +260,14 @@ describe('MemoryCuratorTabComponent', () => {
     ).not.toBeNull();
   });
 
-  it('puts the Memory switch at the top of the tab and re-emits its pausedChange', () => {
+  it('puts the inline Memory switch in the header and re-emits its pausedChange', () => {
     const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
     fixture.detectChanges();
 
     const root = fixture.nativeElement as HTMLElement;
     const switchEl = root.querySelector('ptah-memory-pause-switch');
     expect(switchEl).not.toBeNull();
-    expect(switchEl?.closest('ptah-page-header')).not.toBeNull();
+    expect(switchEl?.closest('header')).not.toBeNull();
 
     const emitted: boolean[] = [];
     fixture.componentInstance.pausedChange.subscribe((p) => emitted.push(p));
@@ -320,13 +307,45 @@ describe('MemoryCuratorTabComponent', () => {
     }
   });
 
-  it('defaults to graph and switches to list, timeline, and boards on tab click', () => {
+  it('clears pending List search debounce on destroy', () => {
+    jest.useFakeTimers();
+    try {
+      const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
+      fixture.detectChanges();
+
+      (
+        (fixture.nativeElement as HTMLElement).querySelector(
+          '[data-tab-id="list"]',
+        ) as HTMLButtonElement
+      ).click();
+      fixture.detectChanges();
+      const input = (fixture.nativeElement as HTMLElement).querySelector(
+        'input[type="search"]',
+      ) as HTMLInputElement;
+
+      input.value = 'stale query';
+      input.dispatchEvent(new Event('input'));
+      fixture.destroy();
+
+      jest.advanceTimersByTime(400);
+      expect(stateMock.search).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('defaults to graph, excludes Knowledge boards/library, and switches to list and timeline on tab click', () => {
     const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
     fixture.detectChanges();
 
     const root = fixture.nativeElement as HTMLElement;
+    const tabIds = Array.from(
+      root.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ).map((b) => b.dataset['tabId']);
+    expect(tabIds).toEqual(['graph', 'list', 'timeline', 'code', 'health']);
+
     expect(root.querySelector('[data-testid="graph-stub"]')).not.toBeNull();
-    expect(fixture.componentInstance.view()).toBe('graph');
+    expect(fixture.componentInstance['activeView']()).toBe('graph');
     const listTab = root.querySelector(
       '[data-tab-id="list"]',
     ) as HTMLButtonElement;
@@ -336,13 +355,10 @@ describe('MemoryCuratorTabComponent', () => {
       root.querySelector('input[aria-label="Search memory entries"]'),
     ).not.toBeNull();
 
-    const tabButtons = Array.from(root.querySelectorAll('button')).filter(
-      (b) => b.getAttribute('role') === 'tab',
-    );
-    const timelineTab = tabButtons.find(
-      (b) => (b.textContent ?? '').trim() === 'Timeline',
+    const timelineTab = root.querySelector(
+      '[data-tab-id="timeline"]',
     ) as HTMLButtonElement;
-    expect(timelineTab).toBeDefined();
+    expect(timelineTab).not.toBeNull();
     timelineTab.click();
     fixture.detectChanges();
 
@@ -350,58 +366,46 @@ describe('MemoryCuratorTabComponent', () => {
     expect(
       root.querySelector('input[aria-label="Search memory entries"]'),
     ).toBeNull();
-
-    const corpusTab = tabButtons.find(
-      (b) => (b.textContent ?? '').trim() === 'Knowledge boards',
-    ) as HTMLButtonElement;
-    corpusTab.click();
-    fixture.detectChanges();
-
-    expect(root.querySelector('ptah-corpus-list')).not.toBeNull();
-    expect(root.querySelector('ptah-timeline-view')).toBeNull();
   });
 
-  it('hides the Knowledge library chip from a remote client', () => {
-    stubKnowledgeLibraryPane();
-    TestBed.overrideProvider(VSCodeService, {
-      useValue: {
-        ...vscodeServiceStub(true),
-        isRemoteClient: true,
-      } as unknown as Partial<VSCodeService>,
-    });
+  it('accepts view input from the shell to select the active pane', () => {
     const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
-    fixture.detectChanges();
-
-    const labels = Array.from(
-      (fixture.nativeElement as HTMLElement).querySelectorAll('button'),
-    )
-      .filter((b) => b.getAttribute('role') === 'tab')
-      .map((b) => (b.textContent ?? '').trim());
-    expect(labels).toContain('Graph');
-    expect(labels).not.toContain('Knowledge library');
-  });
-
-  it('opens the Knowledge library pane from its own chip', () => {
-    stubKnowledgeLibraryPane();
-    const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
+    fixture.componentRef.setInput('view', 'timeline');
     fixture.detectChanges();
 
     const root = fixture.nativeElement as HTMLElement;
-    const libraryTab = Array.from(root.querySelectorAll('button'))
-      .filter((b) => b.getAttribute('role') === 'tab')
-      .find((b) => (b.textContent ?? '').trim() === 'Knowledge library');
-    expect(libraryTab).toBeDefined();
-    // A base and a board are different stores; both chips exist side by side.
-    expect(root.querySelector('[data-testid="knowledge-library-stub"]')).toBeNull();
+    expect(root.querySelector('ptah-timeline-view')).not.toBeNull();
+    expect(root.querySelector('[data-testid="graph-stub"]')).toBeNull();
+  });
 
-    (libraryTab as HTMLButtonElement).click();
+  it('derives activeView from view input in routed mode so canceled navigation keeps the settled panel', () => {
+    const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
+    fixture.componentRef.setInput('routed', true);
+    fixture.componentRef.setInput('view', 'graph');
     fixture.detectChanges();
 
-    expect(fixture.componentInstance.view()).toBe('library');
-    expect(
-      root.querySelector('[data-testid="knowledge-library-stub"]'),
-    ).not.toBeNull();
-    expect(root.querySelector('ptah-corpus-list')).toBeNull();
+    const emitted: string[] = [];
+    fixture.componentInstance.viewChange.subscribe((v) => emitted.push(v));
+
+    const root = fixture.nativeElement as HTMLElement;
+    const timelineTab = root.querySelector<HTMLButtonElement>(
+      '[data-tab-id="timeline"]',
+    );
+    timelineTab?.focus();
+    timelineTab?.click();
+    fixture.detectChanges();
+
+    expect(emitted).toEqual(['timeline']);
+    expect(fixture.componentInstance['activeView']()).toBe('graph');
+    expect(root.querySelector('[data-testid="graph-stub"]')).not.toBeNull();
+    expect(root.querySelector('ptah-timeline-view')).toBeNull();
+
+    // Parent notifies cancellation; focus returns to the settled Graph tab.
+    fixture.componentRef.setInput('syncRevision', 1);
+    fixture.detectChanges();
+    expect(document.activeElement).toBe(
+      root.querySelector('[data-tab-id="graph"]'),
+    );
   });
 
   it('shows desktop-only placeholder when not on Electron and skips RPC init', async () => {
@@ -570,11 +574,9 @@ describe('MemoryCuratorTabComponent — purge toolbar', () => {
   });
 
   function gotoMaintenance(root: HTMLElement): void {
-    const maintenanceTab = Array.from(root.querySelectorAll('button')).find(
-      (b) =>
-        b.getAttribute('role') === 'tab' &&
-        (b.textContent ?? '').trim() === 'Health',
-    ) as HTMLButtonElement | undefined;
+    const maintenanceTab = root.querySelector(
+      '[data-tab-id="health"]',
+    ) as HTMLButtonElement | null;
     if (!maintenanceTab) {
       throw new Error('Health tab not found in rendered template');
     }
@@ -951,6 +953,26 @@ describe('MemoryCuratorTabComponent — workspace switch', () => {
     expect(state.loadStats).not.toHaveBeenCalled();
   });
 
+  it('still refreshes the indexing status and diagnostics on switch when scope is "all"', () => {
+    scope = 'all';
+    const state = buildStateMock();
+    const fixture = render(state);
+    fixture.detectChanges();
+    const indexing = TestBed.inject(WorkspaceIndexingService);
+    const diagnostics = TestBed.inject(MemoryDiagnosticsStateService);
+    jest.mocked(indexing.loadStatus).mockClear();
+    jest.mocked(diagnostics.refresh).mockClear();
+    state.loadSymbols.mockClear();
+
+    workspaceInfoSignal.set({ name: 'b', path: '/ws-b', type: 'workspace' });
+    fixture.detectChanges();
+
+    expect(indexing.loadStatus).toHaveBeenCalledTimes(1);
+    expect(indexing.loadStatus).toHaveBeenCalledWith('/ws-b');
+    expect(diagnostics.refresh).toHaveBeenCalledTimes(1);
+    expect(state.loadSymbols).not.toHaveBeenCalled();
+  });
+
   // Issue 7 — baseline-mismatch-at-first-flush. A switch that lands between
   // component construction and the effect's first flush must be treated as a
   // real switch (extra fetch), not silently recorded as the baseline. The
@@ -968,6 +990,37 @@ describe('MemoryCuratorTabComponent — workspace switch', () => {
     fixture.detectChanges();
 
     expect(state.loadSymbols).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears pending List search debounce when the workspace changes', () => {
+    jest.useFakeTimers();
+    try {
+      scope = 'workspace';
+      const state = buildStateMock();
+      const fixture = render(state);
+      fixture.detectChanges();
+
+      (
+        (fixture.nativeElement as HTMLElement).querySelector(
+          '[data-tab-id="list"]',
+        ) as HTMLButtonElement
+      ).click();
+      fixture.detectChanges();
+
+      const input = (fixture.nativeElement as HTMLElement).querySelector(
+        'input[type="search"]',
+      ) as HTMLInputElement;
+      input.value = 'ws-a query';
+      input.dispatchEvent(new Event('input'));
+
+      workspaceInfoSignal.set({ name: 'b', path: '/ws-b', type: 'workspace' });
+      fixture.detectChanges();
+
+      jest.advanceTimersByTime(400);
+      expect(state.search).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 
@@ -1069,7 +1122,7 @@ describe('MemoryCuratorTabComponent — indexing banner three-state predicate', 
     expect(neverIndexed).not.toBeNull();
     expect(codeOnly).toBeNull();
     expect(neverIndexed?.textContent ?? '').toContain(
-      "Your workspace isn't indexed yet",
+      'This workspace has no code index yet.',
     );
   });
 
@@ -1174,6 +1227,7 @@ describe('MemoryCuratorTabComponent — rebuild state and banner action message'
       isNonGit: false,
     },
     actionMessage: IndexingActionMessage | null = null,
+    isRemoteClient = false,
   ) {
     TestBed.resetTestingModule();
     const state = buildStateMock();
@@ -1193,7 +1247,10 @@ describe('MemoryCuratorTabComponent — rebuild state and banner action message'
             timeline: jest.fn().mockResolvedValue({ rows: [], anchorIndex: 0 }),
           },
         },
-        { provide: VSCodeService, useValue: vscodeServiceStub(true) },
+        {
+          provide: VSCodeService,
+          useValue: vscodeServiceStub(true, isRemoteClient),
+        },
         {
           provide: MemoryDiagnosticsStateService,
           useValue: diagnosticsStateStub(),
@@ -1217,10 +1274,8 @@ describe('MemoryCuratorTabComponent — rebuild state and banner action message'
   }
 
   function openCodeView(root: HTMLElement): void {
-    const codeTab = Array.from(root.querySelectorAll('button')).find(
-      (b) =>
-        b.getAttribute('role') === 'tab' &&
-        (b.textContent ?? '').trim() === 'Code index',
+    const codeTab = root.querySelector(
+      '[data-tab-id="code"]',
     ) as HTMLButtonElement;
     codeTab.click();
   }
@@ -1322,7 +1377,7 @@ describe('MemoryCuratorTabComponent — rebuild state and banner action message'
       '[data-testid="memory-banner-error"]',
     );
     expect(banner?.textContent).toContain(
-      'Indexing failed. See the logs for details.',
+      'Code indexing failed. Details are in Code index → Advanced indexing.',
     );
     expect(banner?.textContent).not.toContain('SQLITE_BUSY');
   });
@@ -1334,5 +1389,519 @@ describe('MemoryCuratorTabComponent — rebuild state and banner action message'
     ) as HTMLButtonElement;
     button.click();
     expect(indexing.start).toHaveBeenCalledWith('/ws', false);
+  });
+
+  it('offers no Dismiss on the stale banner of a remote client', () => {
+    const { fixture } = render(
+      {
+        kind: 'stale',
+        prevSha: 'a',
+        currentSha: 'b',
+        lastDismissedSha: null,
+      },
+      null,
+      true,
+    );
+    const banner = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="memory-banner-stale"]',
+    );
+    const labels = Array.from(banner?.querySelectorAll('button') ?? []).map(
+      (b) => b.textContent?.trim(),
+    );
+    expect(labels).toEqual(['Re-index']);
+  });
+
+  it('stale banner Dismiss calls dismissStale on the indexing service', () => {
+    const { fixture, indexing } = render({
+      kind: 'stale',
+      prevSha: 'a',
+      currentSha: 'b',
+      lastDismissedSha: null,
+    });
+    const banner = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="memory-banner-stale"]',
+    );
+    const dismiss = Array.from(banner?.querySelectorAll('button') ?? []).find(
+      (b) => b.textContent?.trim() === 'Dismiss',
+    ) as HTMLButtonElement;
+    dismiss.click();
+    expect(indexing.dismissStale).toHaveBeenCalledWith('/ws');
+  });
+});
+
+describe('MemoryCuratorTabComponent — tab meta states and alert row cap', () => {
+  it('derives Graph, List, Timeline, Code index, and Health tab metas without mounting panes', () => {
+    TestBed.resetTestingModule();
+    stubGraphView();
+    const statsSig = signal<{
+      core: number;
+      recall: number;
+      archival: number;
+      codeIndex: number;
+      lastCuratedAt: number | null;
+    } | null>(null);
+    const statsErrorSig = signal<string | null>(null);
+    const diagDbHealth = signal<{
+      memories: number;
+      memory_chunks: number;
+      memory_chunks_vec: number;
+      memory_chunks_fts: number;
+      code_symbols: number;
+      code_symbols_vec: number;
+      coherent: boolean;
+      mismatches: readonly string[];
+      countErrors?: readonly string[];
+    } | null>(null);
+    const diagError = signal<string | null>(null);
+    const diagLoadError = signal<string | null>(null);
+    const memoryPausedSig = signal(true);
+    const tlDateRange = signal<{ fromMs?: number; toMs?: number } | null>(null);
+    const tlError = signal<string | null>(null);
+    const tlLoading = signal(false);
+    const tlRows = signal<readonly unknown[]>([]);
+    const tlExhausted = signal(false);
+    const vecDiagnostic = signal<{ ok: boolean } | null>(null);
+
+    const stateStub = {
+      entries: jest.fn(() => []),
+      query: jest.fn(() => ''),
+      tierFilter: jest.fn(() => 'all'),
+      ...purgeStub(),
+      scopeFilter: jest.fn(() => 'workspace'),
+      stats: statsSig.asReadonly(),
+      loading: jest.fn(() => false),
+      error: statsErrorSig.asReadonly(),
+      filteredEntries: jest.fn(() => []),
+      total: jest.fn(() => 0),
+      hasMore: jest.fn(() => false),
+      loadingMore: jest.fn(() => false),
+      loadMore: jest.fn(() => Promise.resolve()),
+      totalsByTier: jest.fn(() => ({
+        core: 0,
+        recall: 0,
+        archival: 0,
+        codeIndex: 0,
+        total: 0,
+      })),
+      setQuery: jest.fn(),
+      setTierFilter: jest.fn(),
+      setScopeFilter: jest.fn(),
+      refresh: jest.fn(() => Promise.resolve()),
+      search: jest.fn(() => Promise.resolve()),
+      pin: jest.fn(() => Promise.resolve()),
+      unpin: jest.fn(() => Promise.resolve()),
+      forget: jest.fn(() => Promise.resolve()),
+      rebuildIndex: jest.fn(() => Promise.resolve()),
+      rebuilding: jest.fn(() => false),
+      rebuildResult: jest.fn(() => null),
+      rebuildError: jest.fn(() => null),
+      loadStats: jest.fn(() => Promise.resolve()),
+      symbolQuery: jest.fn(() => ''),
+      symbolItems: jest.fn(() => []),
+      symbolTotal: jest.fn(() => 0),
+      symbolLoading: jest.fn(() => false),
+      symbolError: jest.fn(() => null),
+      symbolOffset: jest.fn(() => 0),
+      symbolLimit: jest.fn(() => 50),
+      setSymbolQuery: jest.fn(),
+      setSymbolPage: jest.fn(),
+      loadSymbols: jest.fn(() => Promise.resolve()),
+    } as unknown as jest.Mocked<MemoryStateService>;
+
+    TestBed.configureTestingModule({
+      imports: [MemoryCuratorTabComponent],
+      providers: [
+        { provide: MemoryStateService, useValue: stateStub },
+        { provide: VSCodeService, useValue: vscodeServiceStub(true) },
+        {
+          provide: MemoryDiagnosticsStateService,
+          useValue: {
+            ...diagnosticsStateStub(),
+            memoryPaused: memoryPausedSig.asReadonly(),
+            dbHealth: diagDbHealth.asReadonly(),
+            error: diagError.asReadonly(),
+            loadError: diagLoadError.asReadonly(),
+          },
+        },
+        {
+          provide: TimelineStateService,
+          useValue: {
+            dateRange: tlDateRange.asReadonly(),
+            error: tlError.asReadonly(),
+            loading: tlLoading.asReadonly(),
+            rows: tlRows.asReadonly(),
+            exhausted: tlExhausted.asReadonly(),
+          },
+        },
+        {
+          provide: VecEmbedderRecoveryService,
+          useValue: {
+            vecDiagnostic: vecDiagnostic.asReadonly(),
+            embedderStatus: signal(null).asReadonly(),
+            prime: jest.fn(() => Promise.resolve()),
+          },
+        },
+        {
+          provide: AppStateManager,
+          useValue: {
+            workspaceInfo: signal({
+              name: 'w',
+              path: '/ws',
+              type: 'workspace',
+            }),
+          },
+        },
+        {
+          provide: WorkspaceIndexingService,
+          useValue: indexingServiceStub(
+            {
+              kind: 'indexed',
+              lastIndexedAt: 1,
+              isNonGit: false,
+            },
+            { tone: 'info', text: 'Joined background scan.' },
+          ),
+        },
+      ],
+    });
+
+    const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const tab = (id: string) =>
+      root.querySelector<HTMLButtonElement>(`[data-tab-id="${id}"]`);
+
+    // Initial loading / checking state: no OK until diagnostics succeeds, "—" for memory stats.
+    expect(tab('graph')?.getAttribute('aria-label')).toBe('Graph, —');
+    expect(tab('timeline')?.getAttribute('aria-label')).toBe(
+      'Timeline, All time',
+    );
+    expect(tab('health')?.getAttribute('aria-label')).toBe('Health, Checking…');
+
+    // At most two alert rows when paused + actionMessage are both active.
+    const alertRows = root.querySelectorAll(
+      '[data-testid="memory-paused-alert"], [data-testid="memory-banner-action-message"], [data-testid="memory-banner-never-indexed"]',
+    );
+    expect(alertRows.length).toBeLessThanOrEqual(2);
+
+    // Populated stats + successful diagnostics + 7-day range.
+    statsSig.set({
+      core: 212,
+      recall: 2486,
+      archival: 100,
+      codeIndex: 12408,
+      lastCuratedAt: null,
+    });
+    const today = new Date();
+    const todayMs = Date.UTC(
+      today.getFullYear(),
+      today.getMonth(),
+      today.getDate(),
+    );
+    tlDateRange.set({ fromMs: todayMs - 6 * 86_400_000, toMs: todayMs });
+    diagDbHealth.set({
+      memories: 10,
+      memory_chunks: 10,
+      memory_chunks_vec: 10,
+      memory_chunks_fts: 10,
+      code_symbols: 10,
+      code_symbols_vec: 10,
+      coherent: true,
+      mismatches: [],
+    });
+    fixture.detectChanges();
+
+    expect(tab('graph')?.getAttribute('aria-label')).toBe('Graph, 2,798');
+    expect(tab('list')?.getAttribute('aria-label')).toBe('List, 2,798');
+    expect(tab('timeline')?.getAttribute('aria-label')).toBe(
+      'Timeline, Last 7 days',
+    );
+    expect(tab('code')?.getAttribute('aria-label')).toBe(
+      'Code index, 12,408 symbols · Indexed',
+    );
+    expect(tab('health')?.getAttribute('aria-label')).toBe('Health, OK');
+
+    // A historical range of the same length keeps its explicit dates.
+    tlDateRange.set({
+      fromMs: Date.parse('2020-01-01'),
+      toMs: Date.parse('2020-01-07'),
+    });
+    fixture.detectChanges();
+    expect(tab('timeline')?.getAttribute('aria-label')).toBe(
+      'Timeline, 2020-01-01 – 2020-01-07',
+    );
+
+    // Vector degradation flips Health to Check; diagnostics error flips to Error.
+    vecDiagnostic.set({ ok: false });
+    fixture.detectChanges();
+    expect(tab('health')?.getAttribute('aria-label')).toBe('Health, Check');
+
+    // A failed action writes error(); only a failed load marks Health.
+    diagError.set('Could not save the trigger settings.');
+    fixture.detectChanges();
+    expect(tab('health')?.getAttribute('aria-label')).toBe('Health, Check');
+
+    diagLoadError.set('Could not load the curator diagnostics. Try again.');
+    fixture.detectChanges();
+    expect(tab('health')?.getAttribute('aria-label')).toBe('Health, Error');
+  });
+
+  it('renders the phone Details disclosure button at 14 px (!text-sm) and toggles the stats disclosure', () => {
+    TestBed.configureTestingModule({
+      imports: [MemoryCuratorTabComponent],
+      providers: [
+        { provide: VSCodeService, useValue: vscodeServiceStub(true) },
+        {
+          provide: MemoryDiagnosticsStateService,
+          useValue: diagnosticsStateStub(),
+        },
+      ],
+    });
+    const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const detailsBtn = root.querySelector<HTMLButtonElement>(
+      '[data-testid="memory-stats-details-btn"]',
+    );
+    expect(detailsBtn).not.toBeNull();
+    expect(detailsBtn?.classList).toContain('!text-sm');
+    expect(detailsBtn?.getAttribute('aria-expanded')).toBe('false');
+    expect(root.querySelector('#memory-stats-disclosure')).toBeNull();
+
+    detailsBtn?.click();
+    fixture.detectChanges();
+    expect(detailsBtn?.getAttribute('aria-expanded')).toBe('true');
+    expect(root.querySelector('#memory-stats-disclosure')).not.toBeNull();
+
+    // Compact phone header keeps the pause switch and Details on one row.
+    const card = root.querySelector('[data-testid="thoth-section-memory"]');
+    expect(card?.classList).toContain('max-sm:gap-1');
+    expect(card?.classList).toContain('max-sm:py-1');
+    const header = card?.querySelector('header');
+    expect(header?.classList).toContain('max-sm:min-h-8');
+    expect(header?.classList).toContain('max-sm:gap-x-2');
+    expect(detailsBtn?.closest('header')).toBe(header);
+    expect(
+      root.querySelector('ptah-memory-pause-switch')?.closest('header'),
+    ).toBe(header);
+  });
+
+  it('shows Unavailable on Graph, List, and Code index after workspace A stats succeed, workspace B stats fail, and List refresh succeeds', async () => {
+    const wsInfo = signal<{ name: string; path: string; type: string } | null>({
+      name: 'a',
+      path: '/ws-a',
+      type: 'workspace',
+    });
+    const statsRpc = jest.fn().mockResolvedValueOnce({
+      core: 100,
+      recall: 200,
+      archival: 50,
+      codeIndex: 12408,
+      lastCuratedAt: null,
+    });
+    const listRpc = jest.fn().mockResolvedValue({ memories: [], total: 0 });
+
+    TestBed.configureTestingModule({
+      imports: [MemoryCuratorTabComponent],
+      providers: [
+        MemoryStateService,
+        {
+          provide: MemoryRpcService,
+          useValue: {
+            list: listRpc,
+            stats: statsRpc,
+            search: jest.fn().mockResolvedValue({ hits: [], bm25Only: false }),
+            searchSymbols: jest.fn().mockResolvedValue({ items: [], total: 0 }),
+            listCorpora: jest.fn().mockResolvedValue({ corpora: [] }),
+            searchIndex: jest
+              .fn()
+              .mockResolvedValue({ rows: [], bm25Only: false }),
+            timeline: jest.fn().mockResolvedValue({ rows: [], anchorIndex: 0 }),
+          },
+        },
+        { provide: VSCodeService, useValue: vscodeServiceStub(true) },
+        {
+          provide: MemoryDiagnosticsStateService,
+          useValue: diagnosticsStateStub(),
+        },
+        { provide: AppStateManager, useValue: { workspaceInfo: wsInfo } },
+        {
+          provide: WorkspaceIndexingService,
+          useValue: indexingServiceStub({
+            kind: 'indexed',
+            lastIndexedAt: 1,
+            isNonGit: false,
+          }),
+        },
+      ],
+    });
+
+    const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    const tab = (id: string) =>
+      root.querySelector<HTMLButtonElement>(`[data-tab-id="${id}"]`);
+
+    expect(tab('graph')?.getAttribute('aria-label')).toBe('Graph, 350');
+    expect(tab('list')?.getAttribute('aria-label')).toBe('List, 350');
+    expect(tab('code')?.getAttribute('aria-label')).toBe(
+      'Code index, 12,408 symbols · Indexed',
+    );
+
+    // Switch to workspace B: stats fails, while independent List refresh succeeds.
+    statsRpc.mockRejectedValueOnce(new Error('stats failed'));
+    listRpc.mockResolvedValueOnce({ memories: [], total: 0 });
+    wsInfo.set({ name: 'b', path: '/ws-b', type: 'workspace' });
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+
+    expect(tab('graph')?.getAttribute('aria-label')).toBe('Graph, Unavailable');
+    expect(tab('list')?.getAttribute('aria-label')).toBe('List, Unavailable');
+    expect(tab('code')?.getAttribute('aria-label')).toBe(
+      'Code index, Unavailable',
+    );
+    expect(tab('code')?.textContent).not.toContain('0 symbols');
+  });
+
+  describe('header statistics', () => {
+    const CORE_ROW = { id: 'm-1', tier: 'core' };
+
+    function setup(statsRpc: jest.Mock) {
+      stubGraphView();
+      TestBed.configureTestingModule({
+        imports: [MemoryCuratorTabComponent],
+        providers: [
+          {
+            provide: MemoryRpcService,
+            useValue: {
+              list: jest
+                .fn()
+                .mockResolvedValue({ memories: [CORE_ROW], total: 1000 }),
+              stats: statsRpc,
+              searchSymbols: jest
+                .fn()
+                .mockResolvedValue({ items: [], total: 0 }),
+            },
+          },
+          { provide: VSCodeService, useValue: vscodeServiceStub(true) },
+          {
+            provide: MemoryDiagnosticsStateService,
+            useValue: diagnosticsStateStub(),
+          },
+          {
+            provide: AppStateManager,
+            useValue: {
+              workspaceInfo: signal({
+                name: 'a',
+                path: '/ws-a',
+                type: 'workspace',
+              }),
+            },
+          },
+          {
+            provide: WorkspaceIndexingService,
+            useValue: indexingServiceStub({
+              kind: 'indexed',
+              lastIndexedAt: 1,
+              isNonGit: false,
+            }),
+          },
+        ],
+      });
+      const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
+      const root = fixture.nativeElement as HTMLElement;
+      return { fixture, header: () => root.querySelector('header') };
+    }
+
+    function statsResult(lastCuratedAt: number | null) {
+      return {
+        core: 1000,
+        recall: 0,
+        archival: 0,
+        codeIndex: 0,
+        lastCuratedAt,
+      };
+    }
+
+    it('shows statistics as unavailable, not partial counts or never, when the stats read fails', async () => {
+      const statsRpc = jest
+        .fn()
+        .mockResolvedValueOnce(statsResult(Date.now()))
+        .mockRejectedValueOnce(new Error('stats failed'));
+      const { fixture, header } = setup(statsRpc);
+      fixture.detectChanges();
+      await new Promise((r) => setTimeout(r, 0));
+      fixture.detectChanges();
+      expect(header()?.textContent).toContain('1,000');
+      expect(header()?.textContent).not.toContain('Statistics unavailable');
+
+      await TestBed.inject(MemoryStateService).loadStats();
+      fixture.detectChanges();
+
+      expect(header()?.textContent).toContain('Statistics unavailable');
+      expect(header()?.textContent).not.toContain('never');
+      expect(
+        header()?.querySelector('[data-testid="memory-stat-core"]'),
+      ).toBeNull();
+
+      // The phone disclosure shows the same value.
+      (
+        header()?.querySelector(
+          '[data-testid="memory-stats-details-btn"]',
+        ) as HTMLButtonElement
+      ).click();
+      fixture.detectChanges();
+      expect(
+        header()?.querySelector('#memory-stats-disclosure')?.textContent,
+      ).toContain('Statistics unavailable');
+    });
+
+    it('updates the last curated label as time passes', async () => {
+      jest.useFakeTimers();
+      try {
+        const start = Date.now();
+        const { fixture, header } = setup(
+          jest.fn().mockResolvedValue(statsResult(start)),
+        );
+        const label = () =>
+          header()
+            ?.querySelector('[data-testid="memory-stat-last-curated"] dd')
+            ?.textContent?.trim();
+        fixture.detectChanges();
+        await jest.advanceTimersByTimeAsync(0);
+        fixture.detectChanges();
+        expect(label()).toBe('just now');
+
+        await jest.advanceTimersByTimeAsync(5 * 60_000);
+        fixture.detectChanges();
+        expect(label()).toBe('5m ago');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('reads just now for a run newer than the last clock tick', async () => {
+      jest.useFakeTimers();
+      try {
+        const statsRpc = jest.fn().mockResolvedValue(statsResult(null));
+        const { fixture, header } = setup(statsRpc);
+        fixture.detectChanges();
+        await jest.advanceTimersByTimeAsync(20_000);
+        statsRpc.mockResolvedValue(statsResult(Date.now()));
+        await TestBed.inject(MemoryStateService).loadStats();
+        fixture.detectChanges();
+        expect(
+          header()
+            ?.querySelector('[data-testid="memory-stat-last-curated"] dd')
+            ?.textContent?.trim(),
+        ).toBe('just now');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
   });
 });

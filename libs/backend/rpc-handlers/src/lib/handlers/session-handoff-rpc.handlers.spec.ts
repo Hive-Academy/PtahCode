@@ -5,12 +5,16 @@ import 'reflect-metadata';
 import { resolve } from 'node:path';
 
 // The real package pulls an ESM-only wasm module (workspace-intelligence)
-// that Jest cannot load as CommonJS; the handler only needs the token.
+// that Jest cannot load as CommonJS; the handler only needs the tokens and the
+// completion predicate, which its own file provides without that module.
 jest.mock('@ptah-extension/cli-agent-runtime', () => ({
   CLI_AGENT_RUNTIME_TOKENS: {
     SESSION_HANDOFF_CHAIN: Symbol.for('SessionHandoffChain'),
     SESSION_HANDOFF: Symbol.for('SessionHandoff'),
   },
+  hasUndeliveredWakingCompletion: jest.requireActual(
+    '../../../../cli-agent-runtime/src/lib/session-children/session-child.registry',
+  ).hasUndeliveredWakingCompletion,
 }));
 
 import { container } from 'tsyringe';
@@ -51,7 +55,11 @@ interface Fakes {
   metadataStore: { get: jest.Mock };
   lifecycle: { find: jest.Mock };
   turns: { get: jest.Mock };
-  subagents: { recheckBackground: jest.Mock; getRunningBySession: jest.Mock; getBackgroundAgents: jest.Mock };
+  subagents: {
+    recheckBackground: jest.Mock;
+    getRunningBySession: jest.Mock;
+    getBackgroundAgents: jest.Mock;
+  };
   stream: { isStreaming: jest.Mock };
   lanes: { listTrackedAgents: jest.Mock };
   runtime: { resolve: jest.Mock };
@@ -70,7 +78,9 @@ function makeFakes(): Fakes {
     handoff: {
       handoff: jest.fn(),
       acknowledge: jest.fn(),
-      status: jest.fn().mockResolvedValue({ state: 'absent', successorSessionId: null }),
+      status: jest
+        .fn()
+        .mockResolvedValue({ state: 'absent', successorSessionId: null }),
     },
     metadataStore: { get: jest.fn().mockResolvedValue(null) },
     lifecycle: { find: jest.fn() },
@@ -89,20 +99,37 @@ function makeFakes(): Fakes {
 
 function build(
   fakes: Fakes,
-  opts: { withChain?: boolean; withMetadata?: boolean; withHandoff?: boolean; withLifecycle?: boolean } = {},
+  opts: {
+    withChain?: boolean;
+    withMetadata?: boolean;
+    withHandoff?: boolean;
+    withLifecycle?: boolean;
+  } = {},
 ): void {
   const child = container.createChildContainer();
   child.registerInstance(TOKENS.LOGGER, fakes.logger);
   child.registerInstance(TOKENS.RPC_HANDLER, fakes.rpcHandler);
   if (opts.withLifecycle ?? true) {
-    child.registerInstance(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, fakes.lifecycle);
+    child.registerInstance(
+      SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
+      fakes.lifecycle,
+    );
   }
-  child.registerInstance(SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY, fakes.turns);
+  child.registerInstance(
+    SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
+    fakes.turns,
+  );
   child.registerInstance(TOKENS.SUBAGENT_REGISTRY_SERVICE, fakes.subagents);
   child.registerInstance(CHAT_TOKENS.STREAM_BROADCASTER, fakes.stream);
   child.registerInstance(TOKENS.AGENT_PROCESS_MANAGER, fakes.lanes);
-  child.registerInstance(PLATFORM_TOKENS.LIVE_CHAT_SESSION_RESOLVER, fakes.runtime);
-  child.registerInstance(SessionChildRegistry, fakes.children as unknown as SessionChildRegistry);
+  child.registerInstance(
+    PLATFORM_TOKENS.LIVE_CHAT_SESSION_RESOLVER,
+    fakes.runtime,
+  );
+  child.registerInstance(
+    SessionChildRegistry,
+    fakes.children as unknown as SessionChildRegistry,
+  );
   if (opts.withChain ?? true) {
     child.registerInstance(
       CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_CHAIN,
@@ -116,7 +143,10 @@ function build(
     );
   }
   if (opts.withHandoff ?? true) {
-    child.registerInstance(CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF, fakes.handoff);
+    child.registerInstance(
+      CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF,
+      fakes.handoff,
+    );
   }
   child.register(SessionHandoffChainRpcHandlers, {
     useClass: SessionHandoffChainRpcHandlers,
@@ -149,7 +179,11 @@ function metadata(name: string) {
 
 describe('SessionHandoffChainRpcHandlers', () => {
   it('owns exactly session:handoffChain', () => {
-    expect([...SessionHandoffChainRpcHandlers.METHODS]).toEqual([METHOD, STATUS_METHOD, WORK_STATUS_METHOD]);
+    expect([...SessionHandoffChainRpcHandlers.METHODS]).toEqual([
+      METHOD,
+      STATUS_METHOD,
+      WORK_STATUS_METHOD,
+    ]);
   });
 
   it.each([
@@ -286,41 +320,57 @@ describe('session:handoffStatus', () => {
     ['closePending', SESSION_B],
     ['closeCompleted', SESSION_B],
     ['unavailable', null],
-  ] as const)('passes through %s with the session workspace', async (state, successorSessionId) => {
-    const fakes = makeFakes();
-    fakes.metadataStore.get.mockResolvedValue(metadata('Plan'));
-    fakes.handoff.status.mockResolvedValue({ state, successorSessionId });
-    build(fakes);
+  ] as const)(
+    'passes through %s with the session workspace',
+    async (state, successorSessionId) => {
+      const fakes = makeFakes();
+      fakes.metadataStore.get.mockResolvedValue(metadata('Plan'));
+      fakes.handoff.status.mockResolvedValue({ state, successorSessionId });
+      build(fakes);
 
-    const response = await callStatus(fakes, { sessionId: SESSION_A, tabId: 'tab-a' });
+      const response = await callStatus(fakes, {
+        sessionId: SESSION_A,
+        tabId: 'tab-a',
+      });
 
-    expect(response.success).toBe(true);
-    expect(response.data).toEqual({ state, successorSessionId });
-    expect(fakes.handoff.status).toHaveBeenCalledWith({
-      sessionId: SESSION_A,
-      tabId: 'tab-a',
-      workspaceRoot: resolve(WORKSPACE),
-    });
-  });
+      expect(response.success).toBe(true);
+      expect(response.data).toEqual({ state, successorSessionId });
+      expect(fakes.handoff.status).toHaveBeenCalledWith({
+        sessionId: SESSION_A,
+        tabId: 'tab-a',
+        workspaceRoot: resolve(WORKSPACE),
+      });
+    },
+  );
 
   it('normalizes a stored workspace before looking up handoff status', async () => {
     const fakes = makeFakes();
-    fakes.metadataStore.get.mockResolvedValue({ ...metadata('Plan'), workspaceId: `  ${WORKSPACE}/  ` });
+    fakes.metadataStore.get.mockResolvedValue({
+      ...metadata('Plan'),
+      workspaceId: `  ${WORKSPACE}/  `,
+    });
     build(fakes);
     await callStatus(fakes, { sessionId: SESSION_A, tabId: 'tab-a' });
-    expect(fakes.handoff.status).toHaveBeenCalledWith(expect.objectContaining({ workspaceRoot: resolve(WORKSPACE) }));
+    expect(fakes.handoff.status).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceRoot: resolve(WORKSPACE) }),
+    );
   });
 
   it('forwards deferred retirement and its work count', async () => {
     const fakes = makeFakes();
     fakes.metadataStore.get.mockResolvedValue(metadata('Plan'));
     const status = {
-      state: 'closePending', successorSessionId: SESSION_B,
-      retirementDeferred: 'live-work', retirementWorkCount: 2,
+      state: 'closePending',
+      successorSessionId: SESSION_B,
+      retirementDeferred: 'live-work',
+      retirementWorkCount: 2,
     } as const;
     fakes.handoff.status.mockResolvedValue(status);
     build(fakes);
-    const response = await callStatus(fakes, { sessionId: SESSION_A, tabId: 'tab-a' });
+    const response = await callStatus(fakes, {
+      sessionId: SESSION_A,
+      tabId: 'tab-a',
+    });
     expect(response.data).toEqual(status);
   });
 
@@ -341,8 +391,14 @@ describe('session:handoffStatus', () => {
   it('returns unavailable without a session workspace', async () => {
     const fakes = makeFakes();
     build(fakes);
-    const response = await callStatus(fakes, { sessionId: SESSION_A, tabId: 'tab-a' });
-    expect(response.data).toEqual({ state: 'unavailable', successorSessionId: null });
+    const response = await callStatus(fakes, {
+      sessionId: SESSION_A,
+      tabId: 'tab-a',
+    });
+    expect(response.data).toEqual({
+      state: 'unavailable',
+      successorSessionId: null,
+    });
     expect(fakes.handoff.status).not.toHaveBeenCalled();
   });
 
@@ -352,8 +408,14 @@ describe('session:handoffStatus', () => {
     const failure = new Error('storage failed');
     fakes.handoff.status.mockRejectedValue(failure);
     build(fakes);
-    const response = await callStatus(fakes, { sessionId: SESSION_A, tabId: 'tab-a' });
-    expect(response.data).toEqual({ state: 'unavailable', successorSessionId: null });
+    const response = await callStatus(fakes, {
+      sessionId: SESSION_A,
+      tabId: 'tab-a',
+    });
+    expect(response.data).toEqual({
+      state: 'unavailable',
+      successorSessionId: null,
+    });
     expect(fakes.logger.error).toHaveBeenCalledWith(
       expect.stringContaining('status read failed'),
       failure,
@@ -364,23 +426,32 @@ describe('session:handoffStatus', () => {
 describe('session:handoffWorkStatus', () => {
   const tabId = 'tab-a';
   const quietTurn = {
-    phase: 'idle', backgroundTasks: [], sessionCrons: [], lastAssistantMessage: 'Task finished',
+    phase: 'idle',
+    backgroundTasks: [],
+    sessionCrons: [],
+    lastAssistantMessage: 'Task finished',
   };
   function harness(withLifecycle = true) {
     const fakes = makeFakes();
     const record = {
-      tabId, realSessionId: SESSION_A, query: {}, abortController: new AbortController(),
-      turnInFlight: false, messageQueue: [], awaitingEcho: null,
+      tabId,
+      realSessionId: SESSION_A,
+      query: {},
+      abortController: new AbortController(),
+      turnInFlight: false,
+      messageQueue: [],
+      awaitingEcho: null,
       activityHold: { readLiveWork: jest.fn().mockReturnValue([]) },
     };
     fakes.lifecycle.find.mockReturnValue(record);
     fakes.turns.get.mockReturnValue(quietTurn);
     build(fakes, { withLifecycle });
-    const callWorkStatus = () => fakes.rpcHandler.handleMessage({
-      method: WORK_STATUS_METHOD,
-      params: { sessionId: SESSION_A, tabId },
-      correlationId: 'corr-handoff-work-status',
-    });
+    const callWorkStatus = () =>
+      fakes.rpcHandler.handleMessage({
+        method: WORK_STATUS_METHOD,
+        params: { sessionId: SESSION_A, tabId },
+        correlationId: 'corr-handoff-work-status',
+      });
     return { fakes, record, callWorkStatus };
   }
 
@@ -400,37 +471,105 @@ describe('session:handoffWorkStatus', () => {
     const { record, callWorkStatus } = harness();
     record.activityHold.readLiveWork.mockReturnValueOnce(['starting-task']);
     expect((await callWorkStatus()).data).toEqual({
-      state: 'busy', work: [{ kind: 'sdk-work', ids: ['starting-task'], items: [{ id: 'starting-task', label: 'background tool starting-task' }] }],
+      state: 'busy',
+      work: [
+        {
+          kind: 'sdk-work',
+          ids: ['starting-task'],
+          items: [
+            { id: 'starting-task', label: 'background tool starting-task' },
+          ],
+        },
+      ],
     });
     expect((await callWorkStatus()).data).toEqual({ state: 'quiet' });
   });
 
-  it.each(['starting', 'running'])('defers a %s CLI lane owned by the session', async (status) => {
+  it.each(['starting', 'running'])(
+    'defers a %s CLI lane owned by the session',
+    async (status) => {
+      const { fakes, callWorkStatus } = harness();
+      fakes.lanes.listTrackedAgents.mockReturnValue([
+        { parentSessionId: SESSION_B, status },
+        {
+          agentId: 'lane-a',
+          parentSessionId: tabId,
+          status,
+          displayName: 'Builder',
+          task: 'Compile\nThen test',
+        },
+      ]);
+      expect((await callWorkStatus()).data).toEqual({
+        state: 'busy',
+        work: [
+          {
+            kind: 'lane',
+            ids: ['lane-a'],
+            items: [{ id: 'lane-a', label: 'Builder: Compile' }],
+          },
+        ],
+      });
+      fakes.lanes.listTrackedAgents.mockReturnValue([
+        { parentSessionId: SESSION_B, status },
+        { parentSessionId: tabId, status: 'completed' },
+      ]);
+      expect((await callWorkStatus()).data).toEqual({ state: 'quiet' });
+    },
+  );
+
+  it.each(['codex-app-server', 'provider-session'] as const)(
+    'uses the %s runtime without an SDK lifecycle',
+    async (runtime) => {
+      const { fakes, callWorkStatus } = harness(false);
+      fakes.runtime.resolve.mockReturnValue({
+        kind: 'resolved',
+        session: { runtime, tabId, sessionId: SESSION_A },
+      });
+      expect((await callWorkStatus()).data).toEqual({ state: 'quiet' });
+      fakes.turns.get.mockReturnValue({ ...quietTurn, phase: 'generating' });
+      expect((await callWorkStatus()).data).toMatchObject({
+        state: 'busy',
+        work: [{ kind: 'turn' }],
+      });
+      fakes.turns.get.mockReturnValue(quietTurn);
+      fakes.children.childrenOf.mockReturnValue([
+        { childSessionId: 'child-a', label: 'Release review' },
+      ]);
+      expect((await callWorkStatus()).data).toEqual({
+        state: 'busy',
+        work: [
+          {
+            kind: 'child',
+            ids: ['child-a'],
+            items: [{ id: 'child-a', label: 'Release review' }],
+          },
+        ],
+      });
+    },
+  );
+
+  it('does not count a finished child with only a quiet completion as work', async () => {
     const { fakes, callWorkStatus } = harness();
-    fakes.lanes.listTrackedAgents.mockReturnValue([
-      { parentSessionId: SESSION_B, status },
-      { agentId: 'lane-a', parentSessionId: tabId, status, displayName: 'Builder', task: 'Compile\nThen test' },
-    ]);
-    expect((await callWorkStatus()).data).toEqual({
-      state: 'busy', work: [{ kind: 'lane', ids: ['lane-a'], items: [{ id: 'lane-a', label: 'Builder: Compile' }] }],
-    });
-    fakes.lanes.listTrackedAgents.mockReturnValue([
-      { parentSessionId: SESSION_B, status },
-      { parentSessionId: tabId, status: 'completed' },
+    const held = { heldSince: '2026-10-01T10:00:00.000Z', envelope: {} };
+    const child = {
+      childSessionId: 'child-a',
+      label: 'Release review',
+      terminalStatus: 'ended',
+    };
+    fakes.children.childrenOf.mockReturnValue([
+      {
+        ...child,
+        heldCompletion: { ...held, quiet: true },
+        quietCarry: 'Note',
+      },
     ]);
     expect((await callWorkStatus()).data).toEqual({ state: 'quiet' });
-  });
-
-  it.each(['codex-app-server', 'provider-session'] as const)('uses the %s runtime without an SDK lifecycle', async (runtime) => {
-    const { fakes, callWorkStatus } = harness(false);
-    fakes.runtime.resolve.mockReturnValue({ kind: 'resolved', session: { runtime, tabId, sessionId: SESSION_A } });
-    expect((await callWorkStatus()).data).toEqual({ state: 'quiet' });
-    fakes.turns.get.mockReturnValue({ ...quietTurn, phase: 'generating' });
-    expect((await callWorkStatus()).data).toMatchObject({ state: 'busy', work: [{ kind: 'turn' }] });
-    fakes.turns.get.mockReturnValue(quietTurn);
-    fakes.children.childrenOf.mockReturnValue([{ childSessionId: 'child-a', label: 'Release review' }]);
-    expect((await callWorkStatus()).data).toEqual({
-      state: 'busy', work: [{ kind: 'child', ids: ['child-a'], items: [{ id: 'child-a', label: 'Release review' }] }],
+    fakes.children.childrenOf.mockReturnValue([
+      { ...child, heldCompletion: held },
+    ]);
+    expect((await callWorkStatus()).data).toMatchObject({
+      state: 'busy',
+      work: [{ kind: 'child', ids: ['child-a'] }],
     });
   });
 
@@ -439,7 +578,9 @@ describe('session:handoffWorkStatus', () => {
     fakes.lifecycle.find.mockReturnValue(undefined);
     fakes.turns.get.mockReturnValue({ ...quietTurn, phase: 'sleeping' });
     expect((await callWorkStatus()).data).toEqual({ state: 'quiet' });
-    fakes.lanes.listTrackedAgents.mockImplementation(() => { throw new Error('Unavailable'); });
+    fakes.lanes.listTrackedAgents.mockImplementation(() => {
+      throw new Error('Unavailable');
+    });
     expect((await callWorkStatus()).data).toEqual({ state: 'unknown' });
   });
 
@@ -452,42 +593,80 @@ describe('session:handoffWorkStatus', () => {
   it('defers an SDK turn before the turn snapshot reports generating', async () => {
     const { record, callWorkStatus } = harness();
     record.turnInFlight = true;
-    expect((await callWorkStatus()).data).toMatchObject({ state: 'busy', work: [{ kind: 'turn' }] });
+    expect((await callWorkStatus()).data).toMatchObject({
+      state: 'busy',
+      work: [{ kind: 'turn' }],
+    });
   });
 
   it('rechecks both owners before reading background records', async () => {
     const { fakes, callWorkStatus } = harness();
     const stale = new Set([SESSION_A, tabId] as string[]);
-    fakes.subagents.recheckBackground.mockImplementation(id => stale.delete(id));
-    fakes.subagents.getBackgroundAgents.mockImplementation(id =>
-      stale.has(id) ? [{ toolCallId: 'stale', agentType: 'Explore' }] : []);
+    fakes.subagents.recheckBackground.mockImplementation((id) =>
+      stale.delete(id),
+    );
+    fakes.subagents.getBackgroundAgents.mockImplementation((id) =>
+      stale.has(id) ? [{ toolCallId: 'stale', agentType: 'Explore' }] : [],
+    );
     expect((await callWorkStatus()).data).toEqual({ state: 'quiet' });
     expect(stale.size).toBe(0);
   });
 
   it.each(['getRunningBySession', 'getBackgroundAgents'] as const)(
-    'includes live subagents from %s under either owner', async (method) => {
+    'includes live subagents from %s under either owner',
+    async (method) => {
       const { fakes, callWorkStatus } = harness();
       for (const owner of [SESSION_A, tabId]) {
-        fakes.subagents[method].mockImplementation((id) => id === owner ? [{
-          toolCallId: 'agent-a', agentType: 'Explore', teammateName: 'Review',
-        }] : []);
-        expect((await callWorkStatus()).data).toEqual({ state: 'busy', work: [{
-          kind: 'subagent', ids: ['agent-a'], items: [{ id: 'agent-a', label: 'Explore: Review' }],
-        }] });
+        fakes.subagents[method].mockImplementation((id) =>
+          id === owner
+            ? [
+                {
+                  toolCallId: 'agent-a',
+                  agentType: 'Explore',
+                  teammateName: 'Review',
+                },
+              ]
+            : [],
+        );
+        expect((await callWorkStatus()).data).toEqual({
+          state: 'busy',
+          work: [
+            {
+              kind: 'subagent',
+              ids: ['agent-a'],
+              items: [{ id: 'agent-a', label: 'Explore: Review' }],
+            },
+          ],
+        });
       }
     },
   );
 
   it('labels a background task once and ignores wake-ups when only crons remain', async () => {
     const { fakes, record, callWorkStatus } = harness();
-    fakes.turns.get.mockReturnValue({ ...quietTurn, backgroundTasks: [{ id: 'shell', description: 'x'.repeat(61) }] });
+    fakes.turns.get.mockReturnValue({
+      ...quietTurn,
+      backgroundTasks: [{ id: 'shell', description: 'x'.repeat(61) }],
+    });
     record.activityHold.readLiveWork.mockReturnValueOnce(['shell']);
-    expect((await callWorkStatus()).data).toEqual({ state: 'busy', work: [{
-      kind: 'background-task', ids: ['shell'], items: [{ id: 'shell', label: 'x'.repeat(59) + '…' }],
-    }] });
-    fakes.turns.get.mockReturnValue({ ...quietTurn, phase: 'sleeping', sessionCrons: [{ id: 'wake' }] });
+    expect((await callWorkStatus()).data).toEqual({
+      state: 'busy',
+      work: [
+        {
+          kind: 'background-task',
+          ids: ['shell'],
+          items: [{ id: 'shell', label: 'x'.repeat(59) + '…' }],
+        },
+      ],
+    });
+    fakes.turns.get.mockReturnValue({
+      ...quietTurn,
+      phase: 'sleeping',
+      sessionCrons: [{ id: 'wake' }],
+    });
     expect((await callWorkStatus()).data).toEqual({ state: 'quiet' });
-    expect(record.activityHold.readLiveWork).toHaveBeenLastCalledWith({ includeWakeups: false });
+    expect(record.activityHold.readLiveWork).toHaveBeenLastCalledWith({
+      includeWakeups: false,
+    });
   });
 });

@@ -9,6 +9,7 @@ import type {
   CaptureOwnerResolution,
   IMemoryOwnerResolver,
   ITranscriptReader,
+  TranscriptReadOptions,
 } from '@ptah-extension/memory-contracts';
 import {
   MemoryOwnershipError,
@@ -4101,6 +4102,528 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
       h.service.stop();
     });
 
+    describe('attachment content (TASK_2026_2696 A6)', () => {
+      const BODY = `SECRET-${'x'.repeat(2000)}-TAIL`;
+      const BLOCK = `<file path="/ws/a.txt" size="${BODY.length}" embedded="true">\n${BODY}\n</file>`;
+      const PROMPT = `look at this\n${BLOCK}`;
+      // A prompt over the 16 KiB capture cap: cut at capture, the block loses
+      // its closing tag and a heading inside the file looks like a section.
+      const CUT_BODY = `${'a'.repeat(1000)}\n# Head\nHEADING-SECRET ${'b'.repeat(20_000)}`;
+      const LONG_PROMPT = `big file\n<file path="/ws/big.md" size="${CUT_BODY.length}" embedded="true">\n${CUT_BODY}\n</file>\nSUFFIX-SECRET`;
+      const CUT_PROMPT = LONG_PROMPT.slice(0, 16 * 1024);
+      // An older producer wrote the raw byte count: one invalid byte became
+      // U+FFFD, so that count lands on an inner closing line.
+      const LEGACY_INNER = `\uFFFD${'y'.repeat(40)}`;
+      const LEGACY_BLOCK = `<file path="/ws/l.bin" size="41" embedded="true">\n${LEGACY_INNER}\n</file>\nLEGACY-SECRET\n</file>`;
+
+      function seedRows(
+        h: ReturnType<typeof harness>,
+        userPrompt: string = PROMPT,
+      ): void {
+        // Rows as a store holds them when the prompt kept its body (seeded
+        // directly, bypassing the enqueue exclusion).
+        h.queue.store.enqueue({
+          sessionId: 's1',
+          workspaceRoot: '/ws',
+          kind: 'user-prompt',
+          userPrompt,
+        });
+        h.queue.store.enqueue({
+          sessionId: 's1',
+          workspaceRoot: '/ws',
+          kind: 'tool-use',
+          toolName: 'Edit',
+          toolInputJson: '{}',
+          toolResponseText: 'ok',
+        });
+        h.queue.store.enqueue({
+          sessionId: 's1',
+          workspaceRoot: '/ws',
+          kind: 'assistant-turn',
+          assistantMessage: 'DECISION beta',
+        });
+        h.enqueue.mockClear();
+      }
+
+      function expectNoFileContent(text: string): void {
+        for (const leak of [
+          'SECRET-',
+          '-TAIL',
+          '/ws/a.txt',
+          '/ws/big.md',
+          '/ws/l.bin',
+          'HEADING-SECRET',
+          '# Head',
+          'SUFFIX-SECRET',
+          'LEGACY-SECRET',
+          'aaaa',
+          'yyyy',
+          '<file path="',
+        ]) {
+          expect(text).not.toContain(leak);
+        }
+      }
+
+      it.each([
+        ['a current block', PROMPT],
+        ['a prompt over the capture cap', LONG_PROMPT],
+        ['a legacy block', `legacy\n${LEGACY_BLOCK}`],
+        ['an unclosed opening', 'typed <file path="/x" size="3" embedded'],
+      ])('a bot user prompt with %s is not queued at all', (_l, prompt) => {
+        const h = harness({ resolver: resolverReturning(() => BOT_OWNER) });
+        h.service.start();
+        h.userPromptSubmit.fire(userPromptPayload({ prompt }));
+
+        expect(h.enqueue).not.toHaveBeenCalled();
+        expect(h.queue.inserts).toHaveLength(0);
+        h.service.stop();
+      });
+
+      it('a bot user prompt without an attachment is still queued', () => {
+        const h = harness({ resolver: resolverReturning(() => BOT_OWNER) });
+        h.service.start();
+        h.userPromptSubmit.fire(userPromptPayload({ prompt: 'plain prompt' }));
+
+        expect(h.enqueue).toHaveBeenCalledTimes(1);
+        expect(h.enqueue.mock.calls[0][0].userPrompt).toBe('plain prompt');
+        expect(h.enqueue.mock.calls[0][1]).toEqual(BOT_SCOPE);
+        h.service.stop();
+      });
+
+      // The tool input, and a tool response that is not a string, are
+      // serialized with JSON.stringify, which escapes the quote: `path=\"`.
+      const TAGGED_TOOL_CALLS = [
+        [
+          'a tool input',
+          { toolInput: { file_path: '/ws/o.txt', content: PROMPT } },
+        ],
+        [
+          'an object tool response',
+          { toolOutput: { content: [{ type: 'text', text: PROMPT }] } },
+        ],
+        [
+          'a doubly serialized tool input',
+          { toolInput: { args: JSON.stringify({ content: PROMPT }) } },
+        ],
+      ] as const;
+
+      it.each(TAGGED_TOOL_CALLS)(
+        'a bot tool call whose %s holds the opening is not queued at all',
+        (_l, fields) => {
+          const h = harness({ resolver: resolverReturning(() => BOT_OWNER) });
+          h.service.start();
+          h.postToolUse.fire(
+            postToolUsePayload({
+              toolName: 'Write',
+              toolOutput: 'ok',
+              ...fields,
+            }),
+          );
+
+          expect(h.enqueue).not.toHaveBeenCalled();
+          expect(h.queue.inserts).toHaveLength(0);
+          h.service.stop();
+        },
+      );
+
+      it.each(TAGGED_TOOL_CALLS)(
+        'an ordinary tool call whose %s holds the opening is queued unchanged',
+        (_l, fields) => {
+          const h = harness({
+            resolver: resolverReturning(() => ({ kind: 'none' })),
+          });
+          h.service.start();
+          const payload = postToolUsePayload({
+            toolName: 'Write',
+            toolOutput: 'ok',
+            ...fields,
+          });
+          h.postToolUse.fire(payload);
+
+          expect(h.enqueue).toHaveBeenCalledTimes(1);
+          expect(h.enqueue.mock.calls[0]).toHaveLength(1);
+          expect(h.enqueue.mock.calls[0][0].toolInputJson).toBe(
+            JSON.stringify(payload.toolInput),
+          );
+          h.service.stop();
+        },
+      );
+
+      it.each([
+        ['a current block', PROMPT],
+        ['a prompt over the capture cap', LONG_PROMPT],
+      ])(
+        'an ordinary user prompt with %s is queued byte-identical',
+        (_l, prompt) => {
+          const h = harness({
+            resolver: resolverReturning(() => ({ kind: 'none' })),
+          });
+          h.service.start();
+          h.userPromptSubmit.fire(userPromptPayload({ prompt }));
+
+          expect(h.enqueue).toHaveBeenCalledTimes(1);
+          expect(h.enqueue.mock.calls[0][0].userPrompt).toBe(prompt);
+          expect(h.enqueue.mock.calls[0]).toHaveLength(1);
+          h.service.stop();
+        },
+      );
+
+      it.each([
+        ['a current block', PROMPT],
+        ['a row cut at 16 KiB with a heading inside', CUT_PROMPT],
+        ['a legacy block', `legacy\n${LEGACY_BLOCK}`],
+      ])(
+        'a bot pass excludes a queued row with %s and keeps the other rows',
+        async (_l, userPrompt) => {
+          const h = harness({
+            resolver: resolverReturning(() => BOT_OWNER),
+            transcriptText: 'USER: plain question\n\nASSISTANT: plain answer',
+          });
+          seedRows(h, userPrompt);
+
+          await expect(
+            h.service.curateSessionForTaskEnd('s1', '/ws'),
+          ).resolves.toMatchObject({ kind: 'ran' });
+          const input = h.curate.mock.calls[0][0];
+          const transcript: string = input.transcript;
+          expectNoFileContent(transcript);
+          expect(transcript).not.toContain('- [user]');
+          expect(transcript).toContain('- [tool] Edit');
+          expect(transcript).toContain('- [assistant] DECISION beta');
+          expect(transcript).toContain(
+            'USER: plain question\n\nASSISTANT: plain answer',
+          );
+          // The excluded row is no provenance, yet it is consumed.
+          expect(input.sourceMessageIds).toEqual(['2', '3']);
+          expect(h.queue.markProcessed.mock.calls[0]).toEqual([
+            [1, 2, 3],
+            BOT_SCOPE,
+          ]);
+        },
+      );
+
+      it.each([
+        ['a current block', `USER: look\n${BLOCK}`],
+        ['a cut block with a heading inside', `USER: look\n${CUT_PROMPT}`],
+        ['a legacy block', `USER: legacy\n${LEGACY_BLOCK}`],
+      ])(
+        'a bot pass excludes the excerpt turn with %s and the turns after it',
+        async (_l, turn) => {
+          const h = harness({
+            resolver: resolverReturning(() => BOT_OWNER),
+            transcriptText: `USER: first\n\nASSISTANT: DECISION alpha\n\n${turn}\n\nASSISTANT: excerpt answer`,
+          });
+          seedRows(h, 'later prompt');
+
+          await expect(
+            h.service.curateSessionForTaskEnd('s1', '/ws'),
+          ).resolves.toMatchObject({ kind: 'ran' });
+          const transcript: string = h.curate.mock.calls[0][0].transcript;
+          expectNoFileContent(transcript);
+          expect(transcript).toContain(
+            '# Session JSONL excerpt\n\nUSER: first\n\nASSISTANT: DECISION alpha\n\n#',
+          );
+          expect(transcript).not.toContain('excerpt answer');
+          // Later turns still reach curation through their own rows.
+          expect(transcript).toContain('- [user] later prompt');
+          expect(transcript).toContain('- [assistant] DECISION beta');
+        },
+      );
+
+      it('a bot pass excludes a block that straddles the 32 KB excerpt cut', async () => {
+        const big = `SECRET-${'z'.repeat(4000)}-TAIL`;
+        const block = `<file path="/ws/b.txt" size="${big.length}" embedded="true">\n${big}\n</file>`;
+        // The tail slice keeps the last 32 KB: it would start inside the body.
+        const filler = 'w'.repeat(30_000);
+        const h = harness({
+          resolver: resolverReturning(() => BOT_OWNER),
+          transcriptText: `USER: before\n\nUSER: start\n${block}\n\nASSISTANT: ${filler}`,
+        });
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toMatchObject({ kind: 'ran' });
+        const transcript: string = h.curate.mock.calls[0][0].transcript;
+        expect(transcript).not.toContain('zzz');
+        expect(transcript).not.toContain('-TAIL');
+        expect(transcript).toBe('# Session JSONL excerpt\n\nUSER: before');
+      });
+
+      // Task close-out counts a session done only on `kind: 'ran'`; any
+      // `failed` keeps it listed for a retry, which would fail again on the
+      // same transcript. The exact result below is what close-out reads.
+      const NO_DATA_RUN = {
+        kind: 'ran',
+        counts: { extracted: 0, merged: 0, created: 0 },
+        transcript: 'read',
+      } as const;
+
+      it('a bot pass emptied by the exclusion consumes the excluded rows and runs with no data', async () => {
+        const h = harness({
+          resolver: resolverReturning(() => BOT_OWNER),
+          transcriptText: `USER: ${BLOCK}`,
+        });
+        h.queue.store.enqueue({
+          sessionId: 's1',
+          workspaceRoot: '/ws',
+          kind: 'user-prompt',
+          userPrompt: CUT_PROMPT,
+        });
+        const refund = jest.spyOn(h.rateLimiter, 'refund');
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toEqual(NO_DATA_RUN);
+        expect(h.curate).not.toHaveBeenCalled();
+        expect(refund).toHaveBeenCalledTimes(1);
+        // Never re-drained: the row can never be curated.
+        expect(h.queue.markProcessed.mock.calls).toEqual([[[1], BOT_SCOPE]]);
+        expect(h.inFlight()).toBe(false);
+      });
+
+      it('a bot pass whose transcript starts with an attachment returns its hourly slot and runs with no data', async () => {
+        const h = harness({
+          resolver: resolverReturning(() => BOT_OWNER),
+          transcriptText: `USER: ${BLOCK}`,
+        });
+        const refund = jest.spyOn(h.rateLimiter, 'refund');
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toEqual(NO_DATA_RUN);
+        expect(h.curate).not.toHaveBeenCalled();
+        expect(refund).toHaveBeenCalledTimes(1);
+        expect(h.queue.markProcessed).not.toHaveBeenCalled();
+      });
+
+      it('a bot pass with only excluded rows and an empty transcript runs with no data', async () => {
+        const h = harness({
+          resolver: resolverReturning(() => BOT_OWNER),
+          transcriptText: '',
+        });
+        h.queue.store.enqueue({
+          sessionId: 's1',
+          workspaceRoot: '/ws',
+          kind: 'user-prompt',
+          userPrompt: PROMPT,
+        });
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toEqual(NO_DATA_RUN);
+        expect(h.curate).not.toHaveBeenCalled();
+        expect(h.queue.markProcessed.mock.calls).toEqual([[[1], BOT_SCOPE]]);
+      });
+
+      it('a bot pass emptied by the exclusion is not retried by the next pass', async () => {
+        const h = harness({
+          resolver: resolverReturning(() => BOT_OWNER),
+          transcriptText: `USER: ${BLOCK}`,
+        });
+
+        await h.service.curateSessionForTaskEnd('s1', '/ws');
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toEqual(NO_DATA_RUN);
+        expect(h.curate).not.toHaveBeenCalled();
+      });
+
+      it('a bot pass whose transcript read fails still defers', async () => {
+        const h = harness({ resolver: resolverReturning(() => BOT_OWNER) });
+        h.read.mockRejectedValueOnce(new Error('EACCES'));
+        seedRows(h, 'plain prompt');
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toEqual({
+          kind: 'failed',
+          reason: null,
+          observations: 'kept',
+          transcript: 'read-failed',
+        });
+        expect(h.curate).not.toHaveBeenCalled();
+        expect(h.queue.markProcessed).not.toHaveBeenCalled();
+      });
+
+      it('a bot pass with no transcript and no rows still defers', async () => {
+        const h = harness({
+          resolver: resolverReturning(() => BOT_OWNER),
+          transcriptText: '',
+        });
+        const refund = jest.spyOn(h.rateLimiter, 'refund');
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toEqual({
+          kind: 'failed',
+          reason: null,
+          observations: 'kept',
+          transcript: 'read',
+        });
+        expect(h.curate).not.toHaveBeenCalled();
+        expect(refund).toHaveBeenCalledTimes(1);
+        expect(h.queue.markProcessed).not.toHaveBeenCalled();
+      });
+
+      it('an ordinary pass with an empty transcript still curates', async () => {
+        const h = harness({
+          resolver: resolverReturning(() => ({ kind: 'none' })),
+          transcriptText: '',
+        });
+        const refund = jest.spyOn(h.rateLimiter, 'refund');
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toMatchObject({ kind: 'ran' });
+        expect(h.curate).toHaveBeenCalledTimes(1);
+        expect(refund).not.toHaveBeenCalled();
+      });
+
+      it('an ordinary pass with the same input spends its slot and curates', async () => {
+        const h = harness({
+          resolver: resolverReturning(() => ({ kind: 'none' })),
+          transcriptText: `USER: ${BLOCK}`,
+        });
+        const refund = jest.spyOn(h.rateLimiter, 'refund');
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toMatchObject({ kind: 'ran' });
+        expect(h.curate).toHaveBeenCalledTimes(1);
+        expect(refund).not.toHaveBeenCalled();
+      });
+
+      it('a bot pass excludes a tool_use turn whose JSON input holds the escaped opening', async () => {
+        const input = JSON.stringify({
+          file_path: '/ws/o.txt',
+          content: PROMPT,
+        });
+        const h = harness({
+          resolver: resolverReturning(() => BOT_OWNER),
+          transcriptText: `USER: first\n\nASSISTANT: DECISION alpha\n\nASSISTANT: [tool_use Write] ${input}\n\nUSER: after`,
+        });
+        seedRows(h, 'plain prompt');
+        h.queue.store.enqueue({
+          sessionId: 's1',
+          workspaceRoot: '/ws',
+          kind: 'tool-use',
+          toolName: 'Write',
+          toolInputJson: input,
+        });
+        h.enqueue.mockClear();
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toMatchObject({ kind: 'ran' });
+        const call = h.curate.mock.calls[0][0];
+        const transcript: string = call.transcript;
+        expectNoFileContent(transcript);
+        expect(transcript).not.toContain('<file path=\\"');
+        expect(transcript).toContain(
+          'USER: first\n\nASSISTANT: DECISION alpha',
+        );
+        expect(transcript).not.toContain('USER: after');
+        expect(call.sourceMessageIds).toEqual(['1', '2', '3']);
+        expect(h.queue.markProcessed.mock.calls[0]).toEqual([
+          [1, 2, 3, 4],
+          BOT_SCOPE,
+        ]);
+      });
+
+      it('an ordinary pass composes the same rows and excerpt unchanged', async () => {
+        const h = harness({
+          resolver: resolverReturning(() => ({ kind: 'none' })),
+          transcriptText: `USER: look\n${BLOCK}\n\nASSISTANT: excerpt answer`,
+        });
+        seedRows(h);
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toMatchObject({ kind: 'ran' });
+        const input = h.curate.mock.calls[0][0];
+        const transcript: string = input.transcript;
+        expect(transcript).toContain(
+          `USER: look\n${BLOCK}\n\nASSISTANT: excerpt answer`,
+        );
+        expect(transcript).toContain(`- [user] look at this\n<file path=`);
+        expect(transcript).not.toContain('[attached file]');
+        expect(input.sourceMessageIds).toEqual(['1', '2', '3']);
+      });
+
+      it('an ordinary pass keeps a cut row as it is', async () => {
+        const h = harness({
+          resolver: resolverReturning(() => ({ kind: 'none' })),
+        });
+        seedRows(h, CUT_PROMPT);
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toMatchObject({ kind: 'ran' });
+        const transcript: string = h.curate.mock.calls[0][0].transcript;
+        expect(transcript).toContain(
+          '- [user] big file\n<file path="/ws/big.md"',
+        );
+      });
+
+      describe('boot scan', () => {
+        type BootRun = (
+          sessionId: string,
+          workspaceRoot: string,
+          signal?: AbortSignal,
+          owner?: CaptureOwnerResolution,
+        ) => Promise<BootScanItemOutcome>;
+
+        it.each([
+          ['a current block', `USER: look\n${BLOCK}`],
+          ['a cut block', `USER: look\n${CUT_PROMPT}`],
+          ['a legacy block', `USER: legacy\n${LEGACY_BLOCK}`],
+        ])(
+          'a bot scan excludes the turn with %s before curate',
+          async (_l, turn) => {
+            const h = harness({
+              resolver: resolverReturning(() => BOT_OWNER),
+              transcriptText: `USER: first\n\nASSISTANT: DECISION alpha\n\n${turn}\n\nASSISTANT: after`,
+            });
+            const run = (await captureBootOptions(h)).run as BootRun;
+
+            await expect(run('s1', '/ws', undefined, BOT_OWNER)).resolves.toBe(
+              'ran',
+            );
+            const transcript: string = h.curate.mock.calls[0][0].transcript;
+            expectNoFileContent(transcript);
+            expect(transcript).toBe('USER: first\n\nASSISTANT: DECISION alpha');
+          },
+        );
+
+        it('a bot scan left with nothing curates nothing and returns its slot', async () => {
+          const h = harness({
+            resolver: resolverReturning(() => BOT_OWNER),
+            transcriptText: `USER: ${BLOCK}\n\nASSISTANT: after`,
+          });
+          const run = (await captureBootOptions(h)).run as BootRun;
+          const refund = jest.spyOn(h.rateLimiter, 'refund');
+
+          await expect(run('s1', '/ws', undefined, BOT_OWNER)).resolves.toBe(
+            'ran',
+          );
+          expect(h.curate).not.toHaveBeenCalled();
+          expect(refund).toHaveBeenCalledTimes(1);
+        });
+
+        it('an ordinary scan passes the same transcript unchanged', async () => {
+          const text = `USER: look\n${BLOCK}\n\nASSISTANT: after`;
+          const h = harness({
+            resolver: resolverReturning(() => ({ kind: 'none' })),
+            transcriptText: text,
+          });
+          const run = (await captureBootOptions(h)).run as BootRun;
+
+          await expect(run('s1', '/ws')).resolves.toBe('ran');
+          expect(h.curate.mock.calls[0][0].transcript).toBe(text);
+        });
+      });
+    });
+
     it('a bot pass does not forward the caller root, whatever its spelling', async () => {
       const h = harness({ resolver: resolverReturning(() => BOT_OWNER) });
 
@@ -4529,6 +5052,114 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
         jest.advanceTimersByTime(60_000);
         expect(h.store.backfillSessionId).toHaveBeenCalledTimes(1);
       });
+    });
+  });
+
+  describe('compaction summaries', () => {
+    type BootRun = (
+      sessionId: string,
+      workspaceRoot: string,
+      signal?: AbortSignal,
+      owner?: CaptureOwnerResolution,
+    ) => Promise<BootScanItemOutcome>;
+
+    const WITH_SUMMARY =
+      'USER: This session is being continued. SUMMARY-QUOTE alpha\n\nUSER: after\n\nASSISTANT: DECISION beta';
+    const WITHOUT_SUMMARY = 'USER: after\n\nASSISTANT: DECISION beta';
+
+    /** A reader that drops the summary only when the caller asks for it. */
+    function honorSummaryOption(read: jest.Mock): void {
+      read.mockImplementation(
+        async (
+          _sessionId: string,
+          _root: string,
+          options?: TranscriptReadOptions,
+        ) =>
+          options?.excludeCompactSummaries === true
+            ? WITHOUT_SUMMARY
+            : WITH_SUMMARY,
+      );
+    }
+
+    it('a live bot pass reads without compaction summaries', async () => {
+      const h = harness({ resolver: resolverReturning(() => BOT_OWNER) });
+      honorSummaryOption(h.read);
+      h.seedRow();
+
+      await expect(
+        h.service.curateSessionForTaskEnd('s1', '/ws'),
+      ).resolves.toMatchObject({ kind: 'ran' });
+      expect(h.read).toHaveBeenCalledWith('s1', '/ws', {
+        tailBytes: expect.any(Number),
+        excludeCompactSummaries: true,
+      });
+      const transcript: string = h.curate.mock.calls[0][0].transcript;
+      expect(transcript).not.toContain('SUMMARY-QUOTE');
+      expect(transcript).toContain(WITHOUT_SUMMARY);
+    });
+
+    it('a turn-complete bot pass reads without compaction summaries', async () => {
+      const built = buildService({
+        ownerResolver: resolverReturning(() => BOT_OWNER),
+        workspace: makeWorkspace({ 'memory.triggers.turnThreshold': 1 }),
+      });
+      built.service.start();
+
+      built.stop.fire(stopPayload());
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+
+      expect(built.transcriptReader.read).toHaveBeenCalledWith('s1', '/ws', {
+        tailBytes: expect.any(Number),
+        excludeCompactSummaries: true,
+      });
+      built.service.stop();
+    });
+
+    it('a live ordinary pass reads as before and keeps the summary', async () => {
+      const h = harness({
+        resolver: resolverReturning(() => ({ kind: 'none' })),
+      });
+      honorSummaryOption(h.read);
+      h.seedRow();
+
+      await expect(
+        h.service.curateSessionForTaskEnd('s1', '/ws'),
+      ).resolves.toMatchObject({ kind: 'ran' });
+      expect(h.read.mock.calls[0]).toEqual([
+        's1',
+        '/ws',
+        { tailBytes: expect.any(Number) },
+      ]);
+      expect(h.curate.mock.calls[0][0].transcript).toContain(WITH_SUMMARY);
+    });
+
+    it('a bot boot scan reads without compaction summaries', async () => {
+      const h = harness({ resolver: resolverReturning(() => BOT_OWNER) });
+      honorSummaryOption(h.read);
+      const run = (await captureBootOptions(h)).run as BootRun;
+
+      await expect(run('s1', '/ws', undefined, BOT_OWNER)).resolves.toBe('ran');
+      expect(h.read).toHaveBeenCalledWith('s1', '/ws', {
+        tailBytes: expect.any(Number),
+        excludeCompactSummaries: true,
+      });
+      expect(h.curate.mock.calls[0][0].transcript).toBe(WITHOUT_SUMMARY);
+    });
+
+    it('an ordinary boot scan reads as before and keeps the summary', async () => {
+      const h = harness({
+        resolver: resolverReturning(() => ({ kind: 'none' })),
+      });
+      honorSummaryOption(h.read);
+      const run = (await captureBootOptions(h)).run as BootRun;
+
+      await expect(run('s1', '/ws')).resolves.toBe('ran');
+      expect(h.read.mock.calls[0]).toEqual([
+        's1',
+        '/ws',
+        { tailBytes: expect.any(Number) },
+      ]);
+      expect(h.curate.mock.calls[0][0].transcript).toBe(WITH_SUMMARY);
     });
   });
 

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isBase64Text } from '../utils/base64-text';
 
 export const BotIdSchema = z.uuid();
 export const RevisionSchema = z
@@ -286,19 +287,22 @@ export const BotAvatarMediaTypeSchema = z.enum([
   'image/jpeg',
   'image/webp',
 ]);
-/** Bound the encoded input before inspection; canonical padding also fixes decoded size. */
+/**
+ * Bound the encoded input before inspection; canonical padding also fixes decoded size.
+ * `abort` ends the chain at an over-length string: zod v4 otherwise still runs
+ * the refinement below on it.
+ */
 export const BotAvatarDataSchema = z
   .string()
   .min(4)
-  .max(4 * Math.ceil(BOT_AVATAR_MAX_BYTES / 3))
-  .regex(/^[A-Za-z0-9+/]*={0,2}$/)
+  .max(4 * Math.ceil(BOT_AVATAR_MAX_BYTES / 3), { abort: true })
   .refine((value) => {
     const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
     const alphabet =
       'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
     const last = alphabet.indexOf(value.charAt(value.length - padding - 1));
     return (
-      value.length % 4 === 0 &&
+      isBase64Text(value, { wholeQuads: true }) &&
       (value.length / 4) * 3 - padding <= BOT_AVATAR_MAX_BYTES &&
       (padding === 0 || (padding === 2 ? last % 16 === 0 : last % 4 === 0))
     );
