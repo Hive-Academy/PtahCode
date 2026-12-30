@@ -1403,6 +1403,59 @@ describe('ProvidersConnectionSetupService', () => {
       },
     );
 
+    it.each([
+      ['no path', true, 'https://h.test', 'https://h.test/', 'saved'],
+      [
+        'port',
+        true,
+        'https://H.test:443/@a/v1',
+        'https://h.test/@a/v1',
+        'saved',
+      ],
+      ['query', true, 'https://h.test/m?v=2', 'https://h.test/m', 'saved'],
+      ['other host', true, 'https://h.test', 'https://x.test/', 'failed'],
+      ['old path', true, 'https://h.test/v2', 'https://h.test/v1', 'failed'],
+      ['hidden', true, 'https://h.test', '(hidden)', 'failed'],
+      ['desktop', false, 'https://h.test/m?v=2', 'https://h.test/m', 'failed'],
+    ] as const)(
+      'compares a saved address with the address that the host shows: %s',
+      async (_name, isRemote, typed, shown, status) => {
+        jest
+          .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+          .mockReturnValue(isRemote);
+        handlers.set('provider:updateCustomEntry', async () =>
+          success({ entry: endpointEntry }),
+        );
+        handlers.set('provider:listCustomEntries', async () =>
+          success({
+            entries: [
+              { ...endpointEntry, baseUrl: shown, modelsEndpoint: shown },
+            ],
+          }),
+        );
+        await verified('my-endpoint');
+        await service.updateCustomEntryEndpoint(
+          'my-endpoint',
+          { baseUrl: typed, modelsEndpoint: typed },
+          'p1',
+          context,
+          hooks,
+          'new-key',
+        );
+        expect(commits.commit().status).toBe(status);
+
+        handlers.set('llm:setProviderBaseUrl', async () =>
+          success({ success: true }),
+        );
+        handlers.set('llm:getProviderBaseUrl', async () =>
+          success({ baseUrl: shown, defaultBaseUrl: null }),
+        );
+        await verified('ollama');
+        await service.updateLocalBaseUrl('ollama', typed, 'p1', context, hooks);
+        expect(commits.commit().status).toBe(status);
+      },
+    );
+
     describe.each(cases)('$name', (item) => {
       it('is saved when acknowledged and read back', async () => {
         const commit = await outcome(

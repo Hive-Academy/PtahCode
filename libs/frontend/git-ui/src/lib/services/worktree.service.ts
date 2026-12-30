@@ -259,7 +259,9 @@ export class WorktreeService implements MessageHandler {
     const removed = await this.layoutService.removeFolder(index);
     if (!removed) {
       throw new Error(
-        'Open worktree workspace could not be closed; Git removal was cancelled.',
+        this.vscodeService.isAvailableRemotely('workspace:removeFolder')
+          ? 'Open worktree workspace could not be closed; Git removal was cancelled.'
+          : 'This worktree is open on the desktop app. Close it there, then remove it.',
       );
     }
   }
@@ -328,11 +330,14 @@ export class WorktreeService implements MessageHandler {
     if (message.type !== WORKTREE_CHANGED_MESSAGE_TYPE) return;
 
     const payload = message.payload as
-      | GitWorktreeChangedNotification
-      | undefined;
+      GitWorktreeChangedNotification | undefined;
     if (!payload || !payload.action) return;
 
-    if (payload.success !== false && payload.action === 'created' && payload.path) {
+    if (
+      payload.success !== false &&
+      payload.action === 'created' &&
+      payload.path
+    ) {
       this.unavailableRoots.clear(payload.path);
     }
 
