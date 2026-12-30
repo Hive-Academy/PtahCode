@@ -2,14 +2,14 @@
  * Opt-in Electron review of the bot draft review card; never a gate.
  * A replayed chat holds one `ptah_bot_propose` call; `bots:draft-get` is
  * answered from a main-process mock. All data is invented. Build first.
- * The run uses a new temporary HOME so it never reads the real Ptah state.
+ * The launcher gives the app its own temporary home, so it never reads the
+ * real Ptah state.
  *
  *   node scripts/verify.mjs --exec --task bot-draft-card-shots -- node node_modules/@playwright/test/cli.js test \
  *     --config apps/ptah-electron-e2e/design-preview.config.ts bot-draft-card.shot
  */
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test, expect } from '../support/fixtures';
 import { applyTheme } from './bots.fixtures';
@@ -19,11 +19,6 @@ import {
   type GeneratedEvent,
   type SessionFixture,
 } from '../support/perf-session-fixture';
-
-// A new empty HOME, set before the app starts: the launcher inherits it.
-const TEMP_HOME = mkdtempSync(join(tmpdir(), 'ptah-bot-draft-home-'));
-process.env['HOME'] = TEMP_HOME;
-process.env['USERPROFILE'] = TEMP_HOME;
 
 const ROOT = resolve(__dirname, '../../../..');
 const OUT = resolve(
