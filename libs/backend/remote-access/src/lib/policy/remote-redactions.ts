@@ -47,9 +47,12 @@ const nativeStatus = plain
     z.object({
       status: z.enum(['saved', 'missing', 'unreadable', 'disabled']),
       keyHint: z.string().optional(),
+      revision: z.number().int().nonnegative().optional(),
     }),
   )
-  .transform(({ status }) => ({ status }));
+  .transform(({ status, revision }) =>
+    revision === undefined ? { status } : { status, revision },
+  );
 
 const authStatus = plain.pipe(
   z.object({
@@ -88,14 +91,27 @@ const authStatus = plain.pipe(
     codexHome: plain
       .pipe(
         z.object({
-          homeAccount: z.enum(['chatgpt', 'apiKey', 'signedOut', 'unknown']),
+          homeAccount: z.enum([
+            'chatgpt',
+            'apiKey',
+            'signedOut',
+            'unknown',
+            'homeMissing',
+          ]),
           installed: z.boolean(),
           ptahActivated: z.boolean(),
           activeAccountConfirmed: z.boolean(),
           revision: z.number(),
           busy: z.boolean(),
           reason: z
-            .enum(['missing-executable', 'unknown', 'storage', 'slot', 'stale'])
+            .enum([
+              'missing-executable',
+              'unknown',
+              'home-missing',
+              'storage',
+              'slot',
+              'stale',
+            ])
             .optional(),
         }),
       )

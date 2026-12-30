@@ -18,6 +18,22 @@ import {
   type LeakFixture,
 } from './remote-response-secrets.fixtures';
 
+jest.mock('@ptah-extension/memory-curator', () => ({
+  ...jest.requireActual('@ptah-extension/memory-curator'),
+  embeddingDirectory: (canonical: string) => ({ canonical, identity: 'sweep' }),
+  readEmbeddingSelection: () => ({
+    revision: 1,
+    config: {
+      providerId: 'openai-compat',
+      endpoint: 'https://example.invalid/v1',
+      model: 'embed',
+      dimension: 512,
+    },
+  }),
+  configureEmbeddingWorkspace: () => true,
+  embeddingSelections: () => [],
+}));
+
 jest.mock('@ptah-extension/agent-sdk', () => ({
   ...jest.requireActual('@ptah-extension/agent-sdk'),
   readSyncedClaudeSkills: async () => [

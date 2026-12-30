@@ -627,9 +627,11 @@ export class ApiKeyStrategy implements IAuthStrategy {
 
     if (
       !providerKey?.trim() &&
-      (authEnvVar === 'ANTHROPIC_API_KEY' ||
+      (provider.isCustom ||
+        authEnvVar === 'ANTHROPIC_API_KEY' ||
         providerId === UNSLOTH_PROVIDER_ENTRY.id)
     ) {
+      // A custom destination must never receive a token from the host shell.
       // No env fallback for a provider whose key lives in ANTHROPIC_API_KEY.
       // That variable is the direct-Anthropic credential every
       // developer shell already carries, so a value found there cannot be
