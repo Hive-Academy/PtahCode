@@ -3,10 +3,13 @@ import type { PowerMonitor } from 'electron';
 
 /** The logind default for `InhibitDelayMaxSec`. */
 export const DEFAULT_SHUTDOWN_DELAY_MS = 5000;
-/** The exit is forced this long before logind stops waiting. */
-export const SHUTDOWN_EXIT_HEADROOM_MS = 1000;
-/** Part of the headroom that the last metadata flush may use. */
-export const SHUTDOWN_FLUSH_BUDGET_MS = 500;
+/**
+ * The normal quit may run until this long before logind stops waiting. Late,
+ * because the last flush saves only what the quit has staged by then.
+ */
+export const SHUTDOWN_HEADROOM_MS = 500;
+/** Part of the headroom that the last flush may use; the rest is for the exit. */
+export const SHUTDOWN_FLUSH_BUDGET_MS = 250;
 const DELAY_READ_TIMEOUT_MS = 500;
 
 export interface SystemShutdownQuitDeps {
@@ -24,7 +27,10 @@ export interface SystemShutdownQuitDeps {
   readDelayMs?: () => Promise<number>;
 }
 
-/** How long logind waits for delay locks. Falls back to its default. */
+/**
+ * How long logind waits for delay locks. When it cannot be read, the logind
+ * default is used, which is too long for a host with a shorter limit.
+ */
 export function readShutdownDelayMs(): Promise<number> {
   return new Promise((resolve) => {
     execFile(
@@ -74,13 +80,15 @@ export function installSystemShutdownQuit(deps: SystemShutdownQuitDeps): void {
   // lock and never emits the event. Any earlier listener avoids that.
   deps.powerMonitor.on('resume', () => undefined);
 
+  // Read now, so that the shutdown does not have to wait for it.
+  const delayMs = (deps.readDelayMs ?? readShutdownDelayMs)();
   let deadlineStarted = false;
   const onShutdown = (event: { preventDefault: () => void }): void => {
     event.preventDefault();
     // Once only: a repeated signal must not extend the deadline.
     if (!deadlineStarted) {
       deadlineStarted = true;
-      void exitBeforeDelayEnds(deps);
+      void exitBeforeDelayEnds(deps, delayMs);
     }
     // A second `app.quit()` during a deferred quit ends the process before its
     // cleanup is done. The lock is held, so the running quit can finish.
@@ -92,12 +100,12 @@ export function installSystemShutdownQuit(deps: SystemShutdownQuitDeps): void {
 
 async function exitBeforeDelayEnds(
   deps: SystemShutdownQuitDeps,
+  delayMs: Promise<number>,
 ): Promise<void> {
-  const startedAt = Date.now();
-  const delayMs = await (deps.readDelayMs ?? readShutdownDelayMs)();
-  const remainingMs =
-    delayMs - SHUTDOWN_EXIT_HEADROOM_MS - (Date.now() - startedAt);
-  await wait(Math.max(0, remainingMs));
+  const startedAt = performance.now();
+  const limitMs = await delayMs;
+  const elapsedMs = performance.now() - startedAt;
+  await wait(Math.max(0, limitMs - SHUTDOWN_HEADROOM_MS - elapsedMs));
 
   console.warn(
     '[Ptah Electron] The quit overran the system shutdown delay; exiting now.',

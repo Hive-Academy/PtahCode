@@ -22,10 +22,11 @@ previous power-off, not from the start of the app. Between 2026-12-10 and 2026-1
 ## Decisions
 
 - D1 Linux only. macOS behavior is unchanged.
-- D2 (changed after review) Force the exit 1 s before the logind limit. The first version had no
-  deadline because 23 logged quits took at most 3.2 s, but a stalled browser profile close can take
-  15 s. The limit is read from logind (5 s by default, 30 s on Ubuntu with unattended-upgrades), so
-  a host with more time keeps it.
+- D2 (changed after review) End a quit that is still running 500 ms before the logind limit: flush the
+  session metadata (250 ms budget), then exit. The first version had no deadline because 23 logged
+  quits took at most 3.2 s, but a stalled browser profile close can take 15 s. The limit is read from
+  logind at start-up (5 s by default, 30 s on Ubuntu with unattended-upgrades), so a host with more
+  time keeps it. The window is short on purpose: the normal quit keeps work that finishes late.
 - D3 Do not call `app.quit()` when `will-quit` has started: the second call ends a deferred quit early.
 
 ## Out of scope
@@ -45,7 +46,7 @@ with a deferred `will-quit` of 1.5 s, against a fake `login1` service on a priva
 | With the fix, quit running | held          | the running cleanup completes, exit code 0    |
 
 After the review fix, the same setup also gave: a stalled 15 s cleanup with a 5 s limit exits with
-code 0 after 4 s, following a last metadata flush; a 7 s cleanup with a 10 s limit completes.
+code 0 after 4.5 s, following a last metadata flush; a 7 s cleanup with a 10 s limit completes.
 
 Not run: a real power-off with a packaged build.
 

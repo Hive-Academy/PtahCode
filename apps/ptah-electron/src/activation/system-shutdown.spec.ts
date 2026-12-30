@@ -1,11 +1,19 @@
+import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import type { App, PowerMonitor } from 'electron';
 import { installCloseInitiatorLogger } from '../services/diagnostics/close-initiator-logger';
 import {
+  DEFAULT_SHUTDOWN_DELAY_MS,
   installSystemShutdownQuit,
-  SHUTDOWN_EXIT_HEADROOM_MS,
+  readShutdownDelayMs,
+  SHUTDOWN_HEADROOM_MS,
   SHUTDOWN_FLUSH_BUDGET_MS,
 } from './system-shutdown';
+
+jest.mock('node:child_process', () => ({
+  ...jest.requireActual('node:child_process'),
+  execFile: jest.fn(),
+}));
 
 /**
  * Copies how Electron 44 decides on Linux whether to hold the logind shutdown
@@ -43,6 +51,7 @@ function setup(options: {
   quitting?: boolean;
   delayMs?: number;
   flush?: () => Promise<void>;
+  readDelayMs?: () => Promise<number>;
 }) {
   const monitor = new FakeLinuxPowerMonitor();
   const quit = jest.fn();
@@ -56,7 +65,8 @@ function setup(options: {
       quit,
       flushSessionMetadataStores: flush,
       exit,
-      readDelayMs: () => Promise.resolve(options.delayMs ?? 5000),
+      readDelayMs:
+        options.readDelayMs ?? (() => Promise.resolve(options.delayMs ?? 5000)),
     });
   return { monitor, quit, exit, flush, install };
 }
@@ -140,7 +150,7 @@ describe('installSystemShutdownQuit', () => {
       install();
       monitor.systemShutdown();
 
-      await jest.advanceTimersByTimeAsync(ms - SHUTDOWN_EXIT_HEADROOM_MS - 1);
+      await jest.advanceTimersByTimeAsync(ms - SHUTDOWN_HEADROOM_MS - 1);
       expect(flush).not.toHaveBeenCalled();
       expect(exit).not.toHaveBeenCalled();
 
@@ -156,28 +166,93 @@ describe('installSystemShutdownQuit', () => {
       await jest.advanceTimersByTimeAsync(3000);
       expect(monitor.systemShutdown()).toBe(true);
 
-      await jest.advanceTimersByTimeAsync(1000);
+      await jest.advanceTimersByTimeAsync(2000 - SHUTDOWN_HEADROOM_MS);
       expect(exit).toHaveBeenCalledTimes(1);
       await jest.advanceTimersByTimeAsync(10_000);
       expect(exit).toHaveBeenCalledTimes(1);
     });
 
-    it.each<[string, () => Promise<void>, number]>([
-      [
-        'hangs',
-        () => new Promise<void>(() => undefined),
-        SHUTDOWN_FLUSH_BUDGET_MS,
-      ],
-      ['fails', () => Promise.reject(new Error('storage gone')), 0],
-    ])('still exits when the last flush %s', async (_n, flush, extraMs) => {
-      const { monitor, exit, install } = setup({ flush });
+    it('exits only after the last flush has finished', async () => {
+      let finishFlush: () => void = () => undefined;
+      const { monitor, exit, flush, install } = setup({
+        flush: () => new Promise<void>((resolve) => (finishFlush = resolve)),
+      });
+      install();
+      monitor.systemShutdown();
+      await jest.advanceTimersByTimeAsync(5000 - SHUTDOWN_HEADROOM_MS);
+      expect(flush).toHaveBeenCalledTimes(1);
+      expect(exit).not.toHaveBeenCalled();
+
+      finishFlush();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(exit).toHaveBeenCalledTimes(1);
+    });
+
+    it('exits when the last flush hangs, at the end of its budget', async () => {
+      const { monitor, exit, install } = setup({
+        flush: () => new Promise<void>(() => undefined),
+      });
+      install();
+      monitor.systemShutdown();
+      await jest.advanceTimersByTimeAsync(
+        5000 - SHUTDOWN_HEADROOM_MS + SHUTDOWN_FLUSH_BUDGET_MS - 1,
+      );
+      expect(exit).not.toHaveBeenCalled();
+
+      await jest.advanceTimersByTimeAsync(1);
+      expect(exit).toHaveBeenCalledTimes(1);
+    });
+
+    it('exits when the last flush fails', async () => {
+      const { monitor, exit, install } = setup({
+        flush: () => Promise.reject(new Error('storage gone')),
+      });
       install();
       monitor.systemShutdown();
 
-      await jest.advanceTimersByTimeAsync(
-        5000 - SHUTDOWN_EXIT_HEADROOM_MS + extraMs,
-      );
+      await jest.advanceTimersByTimeAsync(5000 - SHUTDOWN_HEADROOM_MS);
       expect(exit).toHaveBeenCalledTimes(1);
     });
+
+    it('counts the time spent waiting for the limit', async () => {
+      const { monitor, exit, install } = setup({
+        readDelayMs: () =>
+          new Promise((resolve) => setTimeout(() => resolve(5000), 400)),
+      });
+      install();
+      monitor.systemShutdown();
+
+      await jest.advanceTimersByTimeAsync(5000 - SHUTDOWN_HEADROOM_MS - 1);
+      expect(exit).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      expect(exit).toHaveBeenCalledTimes(1);
+    });
+  });
+});
+
+describe('readShutdownDelayMs', () => {
+  const answer = (error: Error | null, stdout: string) =>
+    jest
+      .mocked(execFile)
+      .mockImplementation(((
+        _file: string,
+        _args: string[],
+        _options: object,
+        done: (error: Error | null, stdout: string) => void,
+      ) => done(error, stdout)) as unknown as typeof execFile);
+
+  it('converts the logind value from microseconds', async () => {
+    answer(null, 't 30000000\n');
+    await expect(readShutdownDelayMs()).resolves.toBe(30_000);
+  });
+
+  it.each([
+    ['busctl fails', new Error('ENOENT'), ''],
+    ['the output is not a number', null, 's "x"\n'],
+  ])('uses the logind default when %s', async (_n, error, stdout) => {
+    answer(error, stdout);
+    await expect(readShutdownDelayMs()).resolves.toBe(
+      DEFAULT_SHUTDOWN_DELAY_MS,
+    );
   });
 });
