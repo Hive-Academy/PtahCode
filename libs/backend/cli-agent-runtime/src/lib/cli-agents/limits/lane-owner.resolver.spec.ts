@@ -41,6 +41,7 @@ function createResolver(): {
     ownerForCliStore: jest.fn((cli: string) => ref(cli, 'cli-store')),
     ownerForAntigravity: jest.fn(() => ref('antigravity', 'account')),
     ownerForClaudeAccount: jest.fn(() => ref('anthropic', 'account')),
+    resolveClaudeCliOwner: jest.fn(async () => ref('anthropic', 'account')),
     ownerForPtahCli: jest.fn(async () => ref('ollama-cloud', 'credential')),
   } as unknown as jest.Mocked<LaneOwnerSource>;
   const logger = {
@@ -58,9 +59,15 @@ describe('LaneOwnerResolver', () => {
     const historic = resolver.ownerForLane('codex', undefined, 'codex-api');
     const spendKey = resolver.codexApiSpendOwnerKey();
     const replacement = ref('codex-api', 'credential', 'aaaaaaaaaaaaaaaa');
-    expect(resolver.ownerForLane('codex-api', undefined, undefined, replacement)).toEqual(historic);
-    await expect(resolver.resolveOwnerForLane('codex-api')).resolves.toEqual(historic);
-    await expect(resolver.resolveOwnerForLane('codex', undefined, 'codex-api')).resolves.toEqual(historic);
+    expect(
+      resolver.ownerForLane('codex-api', undefined, undefined, replacement),
+    ).toEqual(historic);
+    await expect(resolver.resolveOwnerForLane('codex-api')).resolves.toEqual(
+      historic,
+    );
+    await expect(
+      resolver.resolveOwnerForLane('codex', undefined, 'codex-api'),
+    ).resolves.toEqual(historic);
     expect(resolver.codexApiSpendOwnerKey()).toBe(spendKey);
     expect(owners.ownerForCodexApiHome).toHaveBeenCalledTimes(4);
     expect(owners.resolveCodexHomeOwner).not.toHaveBeenCalled();
@@ -90,12 +97,15 @@ describe('LaneOwnerResolver', () => {
     expect(owners.ownerForCliStore).not.toHaveBeenCalled();
   });
 
-  it.each(['grok', 'kimi'] as const)('uses the %s CLI-store owner for lane usage', (cli) => {
-    const { resolver, owners } = createResolver();
+  it.each(['grok', 'kimi'] as const)(
+    'uses the %s CLI-store owner for lane usage',
+    (cli) => {
+      const { resolver, owners } = createResolver();
 
-    expect(resolver.ownerForLane(cli)).toEqual(ref(cli, 'cli-store'));
-    expect(owners.ownerForCliStore).toHaveBeenCalledWith(cli);
-  });
+      expect(resolver.ownerForLane(cli)).toEqual(ref(cli, 'cli-store'));
+      expect(owners.ownerForCliStore).toHaveBeenCalledWith(cli);
+    },
+  );
 
   it('reads the Codex account before answering a lookup', async () => {
     const { resolver, owners } = createResolver();
@@ -145,10 +155,35 @@ describe('LaneOwnerResolver', () => {
     expect(owners.ownerForCliStore).not.toHaveBeenCalled();
   });
 
+  it('reads the Claude CLI login before answering its lookup', async () => {
+    const { resolver, owners } = createResolver();
+
+    await expect(resolver.resolveOwnerForLane('claude')).resolves.toEqual(
+      ref('anthropic', 'account'),
+    );
+    expect(owners.resolveClaudeCliOwner).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers a Claude lookup with no owner, and logs no detail, when the read rejects', async () => {
+    const { resolver, owners, logger } = createResolver();
+    owners.resolveClaudeCliOwner.mockRejectedValue(
+      new RangeError('secret-bearing message'),
+    );
+
+    await expect(resolver.resolveOwnerForLane('claude')).resolves.toBe(
+      undefined,
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[LaneOwnerResolver] lane owner lookup failed',
+      { cli: 'claude', errorName: 'RangeError' },
+    );
+  });
+
   it('keeps the Copilot owner unknown without a credential lookup', () => {
     const { resolver, owners } = createResolver();
     expect(resolver.ownerForLane('copilot')).toMatchObject({
-      providerId: 'copilot-cli', identityKind: 'unknown',
+      providerId: 'copilot-cli',
+      identityKind: 'unknown',
     });
     expect(owners.ownerForCliStore).not.toHaveBeenCalled();
   });

@@ -49,3 +49,7 @@ table of the plugin copy (whitespace only).
 - Reviews: Claude code-logic-reviewer, codex (other vendor).
 - Electron visual check (`tests-not-run.shot.ts`): dark and light, 1440 and 390 px;
   first version shot; re-shot for `not detected` (see the PR comment).
+
+## Done (2026-12-29)
+
+Evidence: merged #2186. #2186 (merged 2026-12-29) makes every $tests scalar, table and list show a no-data state instead of 0. D3 in context.md changes the wording from 'not run' to 'not detected'. Real counts stay.

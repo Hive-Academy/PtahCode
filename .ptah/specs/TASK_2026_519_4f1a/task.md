@@ -1,12 +1,11 @@
 ---
 id: TASK_2026_519_4f1a
-status: done
+status: backlog
 type: BUGFIX
-title: >-
-  Give the CDP automation window its own session partition
+title: Give the CDP automation window its own session partition
 description: >-
-  ElectronBrowserCapabilities creates a second BrowserWindow for Chrome
-  DevTools Protocol automation and passes no partition, so that window shares
+  ElectronBrowserCapabilities creates a second BrowserWindow for Chrome DevTools
+  Protocol automation and passes no partition, so that window shares
   session.defaultSession with the trusted application shell. webSecurity stays
   enabled, so an arbitrary external page cannot directly read the shell's
   localStorage or cookies without a matching origin. The shared session still
@@ -14,8 +13,9 @@ description: >-
   authentication state, shared HTTP cache behavior, and the ability to write
   state under an application-owned origin that the shell later trusts. The
   shared session also means the shell permission handlers apply to the
-  automation window, where they deny every request. Give the automation
-  window an ephemeral partition of its own and its own permission policy.
+  automation window, where they deny every request. Give the automation window
+  an ephemeral partition of its own and its own permission policy.
+updated: '2026-12-29T13:20:34.558Z'
 ---
 
 # Give the CDP automation window its own session partition

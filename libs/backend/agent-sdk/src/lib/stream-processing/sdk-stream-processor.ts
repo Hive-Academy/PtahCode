@@ -18,6 +18,11 @@
  * it with the appropriate config.
  */
 
+import {
+  DESKTOP_REDACTED_TEXT,
+  isDesktopControlToolName,
+  isDesktopSecretTool,
+} from '@ptah-extension/shared';
 import type {
   SDKMessage,
   ToolResultBlock,
@@ -37,6 +42,39 @@ import type {
 
 /** Throttle interval for text and thinking deltas */
 const THROTTLE_MS = 100;
+const FIXED_REDACTED_BUFFER = JSON.stringify({
+  redacted: DESKTOP_REDACTED_TEXT,
+});
+
+interface ActiveToolBlock {
+  readonly name: string;
+  readonly toolCallId: string;
+  readonly isDesktopSecret: boolean;
+  inputBuffer: string;
+}
+
+interface StreamScopeState {
+  messageId: string;
+  synthesized: boolean;
+  failClosed: boolean;
+  readonly blocks: Map<number, ActiveToolBlock>;
+}
+
+function isValidBlockIndex(index: unknown): index is number {
+  return typeof index === 'number' && Number.isInteger(index) && index >= 0;
+}
+
+function getScopeMap(
+  scopes: Map<string, Map<string, StreamScopeState>>,
+  sessionKey: string,
+): Map<string, StreamScopeState> {
+  let byParent = scopes.get(sessionKey);
+  if (!byParent) {
+    byParent = new Map<string, StreamScopeState>();
+    scopes.set(sessionKey, byParent);
+  }
+  return byParent;
+}
 
 export class SdkStreamProcessor {
   private readonly config: SdkStreamProcessorConfig;
@@ -60,15 +98,28 @@ export class SdkStreamProcessor {
     let lastTextEmit = 0;
     let lastThinkingEmit = 0;
     let toolCallCount = 0;
-    const activeToolBlocks = new Map<
-      number,
-      { name: string; inputBuffer: string; toolCallId: string }
-    >();
+    let synthMessageSeq = 0;
+    const scopes = new Map<string, Map<string, StreamScopeState>>();
     const completedToolNames = new Map<string, string>();
+    const clearAllScopes = (): void => {
+      for (const byParent of scopes.values()) {
+        for (const scope of byParent.values()) {
+          scope.blocks.clear();
+        }
+        byParent.clear();
+      }
+      scopes.clear();
+    };
+    const abortSignal = timeout?.abortController.signal;
+    const onAbort = (): void => {
+      clearAllScopes();
+    };
+    abortSignal?.addEventListener('abort', onAbort, { once: true });
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     if (timeout) {
       timeoutId = setTimeout(() => {
         logger.warn(`${serviceTag} Stream timed out after ${timeout.ms}ms`);
+        clearAllScopes();
         timeout.abortController.abort('analysis_timeout');
       }, timeout.ms);
     }
@@ -76,6 +127,7 @@ export class SdkStreamProcessor {
     try {
       for await (const message of stream) {
         if (message.type === 'result') {
+          clearAllScopes();
           if (timeoutId !== undefined) clearTimeout(timeoutId);
 
           if (message.subtype === 'success') {
@@ -136,7 +188,44 @@ export class SdkStreamProcessor {
         }
         if (message.type === 'stream_event') {
           const event = message.event;
-          if (isContentBlockDelta(event)) {
+          const eventType = (event as { type?: unknown })?.type;
+          const sessionKey =
+            typeof (message as { session_id?: unknown }).session_id === 'string'
+              ? (message as { session_id: string }).session_id
+              : '';
+          const parentKey =
+            typeof (message as { parent_tool_use_id?: unknown })
+              .parent_tool_use_id === 'string'
+              ? (message as { parent_tool_use_id: string }).parent_tool_use_id
+              : '';
+
+          if (eventType === 'message_start') {
+            const eventMsg = (event as { message?: { id?: unknown } }).message;
+            const incomingId =
+              typeof eventMsg?.id === 'string' && eventMsg.id.length > 0
+                ? eventMsg.id
+                : message.uuid || `msg-${++synthMessageSeq}`;
+            const byParent = getScopeMap(scopes, sessionKey);
+            const existing = byParent.get(parentKey);
+            if (existing?.synthesized) {
+              existing.synthesized = false;
+            } else {
+              existing?.blocks.clear();
+              byParent.set(parentKey, {
+                messageId: incomingId,
+                synthesized: false,
+                failClosed: false,
+                blocks: new Map(),
+              });
+            }
+          } else if (eventType === 'message_stop' || eventType === 'error') {
+            const byParent = scopes.get(sessionKey);
+            const existing = byParent?.get(parentKey);
+            if (existing) {
+              existing.blocks.clear();
+              byParent?.delete(parentKey);
+            }
+          } else if (isContentBlockDelta(event)) {
             if (isTextDelta(event.delta)) {
               const now = Date.now();
               if (now - lastTextEmit >= THROTTLE_MS) {
@@ -152,9 +241,15 @@ export class SdkStreamProcessor {
               }
             }
             if (isInputJsonDelta(event.delta)) {
-              const activeBlock = activeToolBlocks.get(event.index);
-              if (activeBlock) {
-                activeBlock.inputBuffer += event.delta.partial_json;
+              const rawIndex = (event as { index?: unknown }).index;
+              if (isValidBlockIndex(rawIndex)) {
+                const scope = scopes.get(sessionKey)?.get(parentKey);
+                if (scope && !scope.failClosed) {
+                  const activeBlock = scope.blocks.get(rawIndex);
+                  if (activeBlock && !activeBlock.isDesktopSecret) {
+                    activeBlock.inputBuffer += event.delta.partial_json;
+                  }
+                }
               }
             }
             if (isThinkingDelta(event.delta)) {
@@ -170,44 +265,94 @@ export class SdkStreamProcessor {
                 });
               }
             }
-          }
-          if (
-            isContentBlockStart(event) &&
-            event.content_block.type === 'tool_use'
+          } else if (isContentBlockStart(event)) {
+            const rawIndex = (event as { index?: unknown }).index;
+            const rawBlock = event.content_block as
+              { type?: unknown; name?: unknown } | undefined;
+            if (!isValidBlockIndex(rawIndex)) {
+              if (
+                isDesktopSecretTool(rawBlock?.name) ||
+                (rawBlock?.type === 'tool_use' &&
+                  typeof rawBlock?.name !== 'string')
+              ) {
+                const byParent = getScopeMap(scopes, sessionKey);
+                let scope = byParent.get(parentKey);
+                if (!scope) {
+                  scope = {
+                    messageId: message.uuid || `synth-${++synthMessageSeq}`,
+                    synthesized: true,
+                    failClosed: true,
+                    blocks: new Map(),
+                  };
+                  byParent.set(parentKey, scope);
+                } else {
+                  scope.blocks.clear();
+                  scope.failClosed = true;
+                }
+              }
+            } else {
+              const byParent = getScopeMap(scopes, sessionKey);
+              let scope = byParent.get(parentKey);
+              if (!scope) {
+                scope = {
+                  messageId: message.uuid || `synth-${++synthMessageSeq}`,
+                  synthesized: true,
+                  failClosed: false,
+                  blocks: new Map(),
+                };
+                byParent.set(parentKey, scope);
+              }
+              // Clear any prior block at this index on block reuse.
+              scope.blocks.delete(event.index);
+
+              if (
+                !scope.failClosed &&
+                event.content_block.type === 'tool_use'
+              ) {
+                toolCallCount++;
+                const toolCallId = toolCallIdFactory(
+                  event.content_block.name,
+                  event.index,
+                  event.content_block.id,
+                );
+                const isSecret = isDesktopSecretTool(event.content_block.name);
+                scope.blocks.set(event.index, {
+                  name: event.content_block.name,
+                  toolCallId,
+                  isDesktopSecret: isSecret,
+                  inputBuffer: isSecret ? FIXED_REDACTED_BUFFER : '',
+                });
+
+                phaseTracker?.onToolStart(
+                  toolCallCount,
+                  event.content_block.name,
+                );
+
+                this.safeEmit(emitter, {
+                  kind: 'tool_start',
+                  content: `Calling ${event.content_block.name}`,
+                  toolName: event.content_block.name,
+                  toolCallId,
+                  timestamp: Date.now(),
+                });
+              }
+            }
+          } else if (
+            isContentBlockStop(event) &&
+            isValidBlockIndex((event as { index?: unknown }).index)
           ) {
-            toolCallCount++;
-            const toolCallId = toolCallIdFactory(
-              event.content_block.name,
-              event.index,
-              event.content_block.id,
-            );
-            activeToolBlocks.set(event.index, {
-              name: event.content_block.name,
-              inputBuffer: '',
-              toolCallId,
-            });
-
-            phaseTracker?.onToolStart(toolCallCount, event.content_block.name);
-
-            this.safeEmit(emitter, {
-              kind: 'tool_start',
-              content: `Calling ${event.content_block.name}`,
-              toolName: event.content_block.name,
-              toolCallId,
-              timestamp: Date.now(),
-            });
-          }
-          if (isContentBlockStop(event)) {
-            const completedBlock = activeToolBlocks.get(event.index);
+            const scope = scopes.get(sessionKey)?.get(parentKey);
+            const completedBlock = scope?.blocks.get(event.index);
             if (completedBlock) {
-              phaseTracker?.onToolStop(
-                completedBlock.toolCallId,
-                completedBlock.inputBuffer,
-              );
+              scope?.blocks.delete(event.index);
+              const safeBuffer = completedBlock.isDesktopSecret
+                ? FIXED_REDACTED_BUFFER
+                : completedBlock.inputBuffer;
+              phaseTracker?.onToolStop(completedBlock.toolCallId, safeBuffer);
 
               this.safeEmit(emitter, {
                 kind: 'tool_input',
-                content: completedBlock.inputBuffer,
+                content: safeBuffer,
                 toolName: completedBlock.name,
                 toolCallId: completedBlock.toolCallId,
                 timestamp: Date.now(),
@@ -217,7 +362,6 @@ export class SdkStreamProcessor {
                 completedBlock.toolCallId,
                 completedBlock.name,
               );
-              activeToolBlocks.delete(event.index);
             }
           }
         }
@@ -235,15 +379,17 @@ export class SdkStreamProcessor {
               const typedBlock = block as { type?: string };
               if (typedBlock.type === 'tool_result') {
                 const resultBlock = block as ToolResultBlock;
-                const resultContent =
-                  typeof resultBlock.content === 'string'
+                const toolName =
+                  completedToolNames.get(resultBlock.tool_use_id) || 'tool';
+                const resultContent = isDesktopControlToolName(toolName)
+                  ? DESKTOP_REDACTED_TEXT
+                  : typeof resultBlock.content === 'string'
                     ? resultBlock.content
                     : JSON.stringify(resultBlock.content);
                 this.safeEmit(emitter, {
                   kind: 'tool_result',
                   content: resultContent,
-                  toolName:
-                    completedToolNames.get(resultBlock.tool_use_id) || 'tool',
+                  toolName,
                   toolCallId: resultBlock.tool_use_id,
                   isError: resultBlock.is_error ?? false,
                   timestamp: Date.now(),
@@ -257,6 +403,8 @@ export class SdkStreamProcessor {
       logger.warn(`${serviceTag} Stream ended without result`);
       return { structuredOutput: null };
     } finally {
+      abortSignal?.removeEventListener('abort', onAbort);
+      clearAllScopes();
       if (timeoutId !== undefined) clearTimeout(timeoutId);
     }
   }

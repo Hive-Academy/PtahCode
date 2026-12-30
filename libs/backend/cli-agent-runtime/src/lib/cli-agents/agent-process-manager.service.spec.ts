@@ -6596,6 +6596,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         ownerForOpenCode: jest.fn(),
         ownerForAntigravity: jest.fn(),
         ownerForClaudeAccount: jest.fn(),
+        resolveClaudeCliOwner: jest.fn(),
         ownerForPtahCli: jest.fn(),
       };
       const resolver = new LaneOwnerResolver(logger, ownerSource);

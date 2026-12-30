@@ -1,14 +1,15 @@
 ---
 id: TASK_2026_573_e2bf
-status: backlog
+status: cancelled
 type: BUGFIX
 title: 'Close quarantine test gaps on node:sqlite and pin restore'
 depends_on: []
 created: '2026-09-26T20:53:55.778Z'
-updated: '2026-11-07T00:00:00.000Z'
+updated: '2026-12-29T13:15:22.662Z'
 description: >-
-  The real-SQLite quarantine specs never ran on the node:sqlite fallback. Force the fallback in a CI
-  job, and add a spec that unpin on a quarantined pinned row fails and pinned stays 1 after restore.
+  The real-SQLite quarantine specs never ran on the node:sqlite fallback. Force
+  the fallback in a CI job, and add a spec that unpin on a quarantined pinned
+  row fails and pinned stays 1 after restore.
 labels:
   - memory-curator
   - P3

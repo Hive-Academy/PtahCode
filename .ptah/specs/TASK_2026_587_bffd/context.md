@@ -63,3 +63,9 @@ Verdict: STALE-REWRITE (lane antigravity, verified by Claude).
 - Per the 2026-10-14 rescope above, Recent outcomes read the lane/subagent outcome record: `main:libs/backend/lane-outcomes/src/lib/lane-outcome-reader.service.ts`, table from migration `0054_lane_outcome_records.ts`. Today only `agent:outcomeSignals` is exposed over RPC.
 
 New scope: Overview tab with memory storage Health (DB size, reclaimable, last/next retention, retention fault), Needs-your-attention (reclaimable storage, quarantine to review, failed cron or gateway jobs), Recent outcomes from lane-outcomes via a new RPC. No new ledger table, no skill funnel or evidence cards.
+
+## Cancelled (2026-12-29)
+
+Rated low value; it has no issue. Parent epic TASK_2026_637_e30b is cancelled. Checked against the active memory page task TASK_2026_2645_4836: it does not include an Overview tab (health, attention items, recent outcomes), so nothing is absorbed there. Open a new task if the new memory page needs an overview.
+
+Issue and task sync (goal G7). It can be opened again when there is new evidence.

@@ -47,6 +47,17 @@ describe('selectReviewLane', () => {
     it('returns no choice when every lane is at limit (Req 4.5)', () => {
       expect(select({ kind: 'triage', lanes: [lane('a', 'fa', 'at-limit')] })).toEqual({ choice: null, fallback: [] });
     });
+
+    it('refuses an at-limit Claude lane and takes the next Claude lane with room (#1613)', () => {
+      const result = select({
+        kind: 'triage',
+        lanes: [lane('claude', 'anthropic', 'at-limit'), lane('claude-2', 'anthropic')],
+      });
+      expect(result).toEqual({
+        choice: { lane: lane('claude-2', 'anthropic'), model: null },
+        fallback: [],
+      });
+    });
   });
 
   describe('pool (Req 2.3-2.6)', () => {

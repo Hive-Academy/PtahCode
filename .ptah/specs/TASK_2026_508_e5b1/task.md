@@ -1,12 +1,11 @@
 ---
-status: backlog
+status: cancelled
 type: devops
-title: >-
-  cross-env 7 -> 10
+title: cross-env 7 -> 10
 description: >-
-  Bump cross-env from ^7.0.3 to ^10.1.0 on its own, so any breakage is attributable. Only
-  one npm script uses it.
-updated: 2026-11-07T00:00:00.000Z
+  Bump cross-env from ^7.0.3 to ^10.1.0 on its own, so any breakage is
+  attributable. Only one npm script uses it.
+updated: '2026-12-29T13:15:01.352Z'
 ---
 
 # cross-env 7 -> 10

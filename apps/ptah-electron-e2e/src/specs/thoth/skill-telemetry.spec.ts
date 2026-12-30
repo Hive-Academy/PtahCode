@@ -104,7 +104,9 @@ test.describe('@nightly Thoth — skill-invocation telemetry (P0)', () => {
       throw new Error(
         `chat:start failed (errorCode=${startRes?.errorCode ?? 'n/a'}, ` +
           `error=${startRes?.error ?? 'n/a'}). A configured provider is ` +
-          'required to run this telemetry smoke.',
+          'required to run this telemetry smoke. Every launch starts in its own ' +
+          'temporary home, so the provider of the real settings is not available: ' +
+          'select one in this spec before chat:start (follow-up).',
       );
     }
 
@@ -151,5 +153,3 @@ test.describe('@nightly Thoth — skill-invocation telemetry (P0)', () => {
     }
   });
 });
-
-

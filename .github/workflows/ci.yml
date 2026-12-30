@@ -116,6 +116,10 @@ jobs:
         run: |
           node_modules/.bin/nx run role-census:self-test
           node_modules/.bin/nx run role-census:lint
+      - name: no error reporting SDK (guard + self-test)
+        run: |
+          node --test scripts/check-no-error-reporting.test.mjs
+          node scripts/check-no-error-reporting.mjs
       - name: validate orchestration skill
         run: npm run validate-skill
       - name: landing release-snapshot script (self-test)
@@ -156,8 +160,11 @@ jobs:
         run: |
           npm run test:scripts
           node --test scripts/jest-cache.test.mjs
+          node --test scripts/preflight.test.mjs
+          node --test scripts/verify-disk.test.mjs
           node --test scripts/perf/clean-stale-nx.test.mjs
           node --test scripts/seo/check-site.test.mjs
+          node --test tools/ci/rerun-unacquired.test.mjs
 
       # ptah-docs builds in the `docs-build` job: inside this multi-task run
       # it took 14-21 min, against 13 s on its own.
@@ -184,6 +191,20 @@ jobs:
       # ptah-electron is affected.
       - name: Electron dependency gate (validate-deps)
         run: node_modules/.bin/nx affected -t validate-deps
+
+      # Records the per-chunk webview bundle table (raw + gzip) that Nx's
+      # dynamic output style does not inline into CI logs, and appends the
+      # Markdown table to the job summary. Not a gate: the Angular budgets in
+      # apps/ptah-extension-webview/project.json remain the only size limit.
+      # Kept BEFORE the eager-closure gate so a failing gate still leaves the
+      # sizes recorded. Informational only: it must never fail the job or
+      # skip the gate below, so the script always exits 0 and both
+      # `continue-on-error` and `|| true` cover any failure outside it (npm,
+      # node start-up).
+      - name: Record webview bundle size table
+        if: hashFiles('dist/apps/ptah-extension-webview/browser-stats.json') != ''
+        continue-on-error: true
+        run: npm run report:bundle-size -- --summary-file "$GITHUB_STEP_SUMMARY" || true
 
       - name: Enforce eager-closure bundle gate
         if: hashFiles('dist/apps/ptah-extension-webview/browser-stats.json') != ''
@@ -402,11 +423,44 @@ jobs:
   # by filename pattern, not an explicit file list, so every current and
   # future `*.real-git.spec.ts` file (including the ones Batch 5 is still
   # adding under vscode-core) is picked up without another edit here.
+  # The macOS leg is slow and often gets no runner, so a pull request leaves it
+  # out when every changed file is shown to be irrelevant to it. The rules are
+  # in tools/ci/macos-decision.mjs, and doubt runs it. A push to main runs it,
+  # except where this workflow skips the whole run or job (paths-ignore, a
+  # `chore(release)` head), and a run on main that is replaced while it waits
+  # is covered only by the next one. So this is not a guarantee per release.
+  macos-decision:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    if: |
+      (github.event_name != 'pull_request' || github.event.pull_request.state == 'open') &&
+      !startsWith(github.head_ref, 'chore/bump-electron-v') &&
+      !contains(github.event.head_commit.message, 'chore(release)')
+    outputs:
+      os: ${{ steps.decide.outputs.os }}
+    steps:
+      # Depth 2: HEAD is the merge commit, HEAD^1 is the base branch.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Test the decision rules
+        run: node --test tools/ci/macos-decision.test.mjs
+
+      - name: Decide the real-git operating systems
+        id: decide
+        run: node tools/ci/macos-decision.mjs
+
   git-real-git:
+    needs: macos-decision
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # No decision (the job failed or gave no output) means every system.
+        os: ${{ fromJSON(needs.macos-decision.outputs.os || '["ubuntu-latest","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     # Minimal job-level permissions (githubactions:S8264): `contents: read`
     # for the checkout; this job reads no workflow-run metadata.
@@ -417,8 +471,10 @@ jobs:
     # affected graph, this job only ever runs two projects' real-git specs.
     timeout-minutes: 30
     # Same skip guard as the main job: closed/merged PRs and the bot bump
-    # branch from publish-electron.yml never need this evidence.
+    # branch from publish-electron.yml never need this evidence. `!cancelled()`
+    # keeps the job running when macos-decision failed.
     if: |
+      !cancelled() &&
       (github.event_name != 'pull_request' || github.event.pull_request.state == 'open') &&
       !startsWith(github.head_ref, 'chore/bump-electron-v') &&
       !contains(github.event.head_commit.message, 'chore(release)')

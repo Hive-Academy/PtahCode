@@ -1,4 +1,5 @@
 import type { DependencyContainer } from 'tsyringe';
+import { redactDesktopToolInput } from '@ptah-extension/shared';
 import { SDK_TOKENS, parseSessionEndCause } from '@ptah-extension/agent-sdk';
 import type * as Sdk from '@ptah-extension/agent-sdk';
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -185,14 +186,24 @@ export function createPiHooks(ports: {
       const toolName = Object.hasOwn(TOOL_NAMES, e.toolName)
         ? TOOL_NAMES[e.toolName]
         : e.toolName;
+      const desktopProbe: Record<string, unknown> = {};
+      const isDesktopSecret =
+        redactDesktopToolInput(e.toolName, desktopProbe) !== desktopProbe ||
+        redactDesktopToolInput(toolName, desktopProbe) !== desktopProbe;
+      const scrubbedInput = redactDesktopToolInput(
+        toolName,
+        redactDesktopToolInput(e.toolName, e.toolInput),
+      );
       if (e.outcome === 'completed') {
         send('postToolUse', () => {
-          const out = cleanValue(e.output ?? '');
+          const out = isDesktopSecret
+            ? { ok: true }
+            : cleanValue(e.output ?? '');
           return {
             ...stamp(e),
             toolName,
             toolUseId: e.toolUseId,
-            toolInput: withFilePath(toolName, cleanValue(e.toolInput)),
+            toolInput: withFilePath(toolName, cleanValue(scrubbedInput)),
             toolOutput:
               typeof out === 'string' && toolName.startsWith('mcp__ptah__')
                 ? { content: [{ type: 'text', text: out }] }
@@ -207,8 +218,10 @@ export function createPiHooks(ports: {
       send('toolFailure', () => ({
         ...stamp(e),
         toolName,
-        toolInput: withFilePath(toolName, cleanValue(e.toolInput)),
-        error: clean(e.errorText?.trim() || fallback),
+        toolInput: withFilePath(toolName, cleanValue(scrubbedInput)),
+        error: isDesktopSecret
+          ? fallback
+          : clean(e.errorText?.trim() || fallback),
         isInterrupt: e.outcome === 'cancelled',
       }));
     },

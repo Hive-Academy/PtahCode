@@ -161,6 +161,26 @@ interface TurnRecord {
 
 type TurnStateDraft = Omit<SessionTurnState, 'revision' | 'timestamp'>;
 
+/** What the caller of a turn end knows about the turn that ended. */
+export interface TurnEndOrigin {
+  /** Client message id of the prompt whose turn this end retires. */
+  readonly clientMessageId?: string;
+  /**
+   * The end may belong to an interrupted previous turn or to the current one
+   * (a result without a message id while the interrupted turn's result is
+   * still owed). A consumer that binds work to a turn must not settle it here.
+   */
+  readonly unattributed?: boolean;
+}
+
+/** The last real turn end of a session id. */
+export interface TurnEndMark {
+  /** Registry-wide sequence of the end; grows with every real turn end. */
+  readonly sequence: number;
+  readonly clientMessageId: string | null;
+  readonly unattributed: boolean;
+}
+
 /**
  * Upper bound for the revision-floor map; the least-recently-written entry is
  * evicted. One entry is a session-id string plus a small integer, so the cap
@@ -340,13 +360,32 @@ function mergeRecords(from: TurnRecord, to: TurnRecord): TurnRecord {
 export class SessionTurnStateRegistry {
   private readonly records = new Map<string, TurnRecord>();
   /**
-   * Last revision ISSUED under a session id, kept ACROSS `clear` — the floor a
-   * fresh record is seeded from. See the "monotonic per SESSION ID" section of
-   * the file header for why the record alone is not enough, and
-   * `REVISION_FLOOR_MAP_LIMIT` for the bound.
+   * Last revision and turn sequence ISSUED under a session id, kept ACROSS
+   * `clear` — the floor a fresh record is seeded from. See the "monotonic per
+   * SESSION ID" section of the file header for why the record alone is not
+   * enough, and `REVISION_FLOOR_MAP_LIMIT` for the bound.
    */
-  private readonly revisionFloors = new Map<string, number>();
+  private readonly revisionFloors = new Map<
+    string,
+    { revision: number; nextTurnSeq: number }
+  >();
+  /**
+   * Registry-wide sequence of real turn ends (`settleTurn`, `forceIdle`) and,
+   * per session id, the value at its last one. Kept across `clear` and moved by
+   * `rekey`, bounded like the revision floors. A level snapshot that re-commits
+   * a terminal phase does not advance it.
+   */
+  private turnEndCounter = 0;
+  private readonly turnEnds = new Map<string, TurnEndMark>();
   private readonly generatingListeners = new Set<() => void>();
+
+  /**
+   * The last real turn end of `sessionId`, with what its caller knew about the
+   * turn it closed. Undefined when none is known.
+   */
+  lastTurnEnd(sessionId: string): TurnEndMark | undefined {
+    return this.turnEnds.get(sessionId);
+  }
 
   /**
    * Every record currently `generating`, with the time it entered that phase.
@@ -464,6 +503,7 @@ export class SessionTurnStateRegistry {
   settleTurn(
     sessionId: string,
     terminalReason?: SdkTerminalReason | null,
+    origin?: TurnEndOrigin,
   ): SessionTurnState {
     const record = this.ensure(sessionId);
     const stop = record.stopSnapshot;
@@ -490,6 +530,7 @@ export class SessionTurnStateRegistry {
     record.failure = null;
     record.generatingEmitted = false;
     record.turnOpen = false;
+    this.noteTurnEnd(sessionId, origin);
 
     const state = this.commit(sessionId, record, {
       phase,
@@ -566,6 +607,7 @@ export class SessionTurnStateRegistry {
     record.failure = null;
     record.generatingEmitted = false;
     record.turnOpen = false;
+    this.noteTurnEnd(sessionId);
     const state = this.commit(sessionId, record, {
       phase: 'idle',
       backgroundTasks: [],
@@ -647,8 +689,9 @@ export class SessionTurnStateRegistry {
     if (!placeholderId || !realId || placeholderId === realId) {
       return;
     }
-    const placeholderFloor = this.revisionFloors.get(placeholderId) ?? 0;
+    const placeholderFloor = this.revisionFloors.get(placeholderId);
     this.revisionFloors.delete(placeholderId);
+    const realFloor = this.revisionFloors.get(realId);
     const from = this.records.get(placeholderId);
     if (from) {
       this.records.delete(placeholderId);
@@ -657,30 +700,60 @@ export class SessionTurnStateRegistry {
     const merged = from ? (to ? mergeRecords(from, to) : from) : to;
     const baseline = Math.max(
       merged?.state.revision ?? 0,
-      placeholderFloor,
-      this.revisionFloors.get(realId) ?? 0,
+      placeholderFloor?.revision ?? 0,
+      realFloor?.revision ?? 0,
+    );
+    const nextTurnSeq = Math.max(
+      merged?.nextTurnSeq ?? 1,
+      placeholderFloor?.nextTurnSeq ?? 1,
+      realFloor?.nextTurnSeq ?? 1,
     );
     if (merged) {
-      this.storeRecord(
-        realId,
-        baseline === merged.state.revision
-          ? merged
-          : { ...merged, state: { ...merged.state, revision: baseline } },
-      );
+      this.storeRecord(realId, {
+        ...merged,
+        ...(baseline !== merged.state.revision
+          ? { state: { ...merged.state, revision: baseline } }
+          : {}),
+        nextTurnSeq,
+      });
     }
-    if (baseline > 0) {
-      this.noteFloor(realId, baseline);
+    if (baseline > 0 || nextTurnSeq > 1) {
+      this.noteFloor(realId, baseline, nextTurnSeq);
+    }
+    const placeholderEnd = this.turnEnds.get(placeholderId);
+    const realEnd = this.turnEnds.get(realId);
+    const turnEnd =
+      (placeholderEnd?.sequence ?? 0) > (realEnd?.sequence ?? 0)
+        ? placeholderEnd
+        : realEnd;
+    this.turnEnds.delete(placeholderId);
+    if (turnEnd !== undefined) {
+      this.storeTurnEnd(realId, turnEnd);
     }
   }
 
   /**
-   * Forget the session's record. The revision FLOOR survives on purpose, so a
-   * later query under the same id resumes the counter instead of restarting it
-   * — see the "monotonic per SESSION ID" section of the file header.
+   * Forget the session's record. The revision and turn-sequence FLOORS survive
+   * on purpose, so a later query under the same id resumes both counters
+   * instead of restarting them — see the "monotonic per SESSION ID" section of
+   * the file header.
    */
   clear(sessionId: string): void {
-    const wasGenerating =
-      this.records.get(sessionId)?.state.phase === 'generating';
+    const existing = this.records.get(sessionId);
+    const wasGenerating = existing?.state.phase === 'generating';
+    if (existing) {
+      const floor = this.revisionFloors.get(sessionId);
+      if (
+        existing.state.revision > (floor?.revision ?? 0) ||
+        existing.nextTurnSeq > (floor?.nextTurnSeq ?? 1)
+      ) {
+        this.noteFloor(
+          sessionId,
+          existing.state.revision,
+          existing.nextTurnSeq,
+        );
+      }
+    }
     this.records.delete(sessionId);
     // A loop that exits mid-turn without `forceIdle` must not leave the
     // foreground signal stuck busy until some other session settles.
@@ -688,12 +761,13 @@ export class SessionTurnStateRegistry {
   }
 
   private ensure(sessionId: string): TurnRecord {
+    const floor = this.revisionFloors.get(sessionId);
     const record = this.records.get(sessionId) ?? {
       state: {
         phase: 'idle' as SessionTurnPhase,
         // Seeded from the floor, not from 0: the next commit must beat every
         // revision ever emitted under this id, including a previous query's.
-        revision: this.revisionFloors.get(sessionId) ?? 0,
+        revision: floor?.revision ?? 0,
         backgroundTasks: [],
         sessionCrons: [],
         terminalReason: null,
@@ -705,7 +779,7 @@ export class SessionTurnStateRegistry {
       generatingEmitted: false,
       turnOpen: false,
       openTurnId: 0,
-      nextTurnSeq: 1,
+      nextTurnSeq: floor?.nextTurnSeq ?? 1,
     };
     // Mutating paths that create records or accept every phase reach them
     // through here. `applySnapshot` preserves its do-not-create/phase guards
@@ -742,14 +816,15 @@ export class SessionTurnStateRegistry {
     }
     const victimRecord = this.records.get(victim);
     const revision = victimRecord?.state.revision ?? 0;
+    const nextTurnSeq = victimRecord?.nextTurnSeq ?? 1;
     this.records.delete(victim);
     if (victimRecord?.state.phase === 'generating') {
       this.notifyGeneratingChange();
     }
-    // A floor of 0 is indistinguishable from no floor at `ensure`, so writing
+    // A floor of 0/1 is indistinguishable from no floor at `ensure`, so writing
     // one would spend a slot in the bounded floor map to say nothing.
-    if (revision > 0) {
-      this.noteFloor(victim, revision);
+    if (revision > 0 || nextTurnSeq > 1) {
+      this.noteFloor(victim, revision, nextTurnSeq);
     }
   }
 
@@ -782,8 +857,27 @@ export class SessionTurnStateRegistry {
           : Date.now(),
     };
     record.state = next;
-    this.noteFloor(sessionId, next.revision);
+    this.noteFloor(sessionId, next.revision, record.nextTurnSeq);
     return next;
+  }
+
+  private noteTurnEnd(sessionId: string, origin?: TurnEndOrigin): void {
+    this.turnEndCounter += 1;
+    this.storeTurnEnd(sessionId, {
+      sequence: this.turnEndCounter,
+      clientMessageId: origin?.clientMessageId ?? null,
+      unattributed: origin?.unattributed === true,
+    });
+  }
+
+  /** Same recency and bound as `noteFloor`. */
+  private storeTurnEnd(sessionId: string, mark: TurnEndMark): void {
+    this.turnEnds.delete(sessionId);
+    if (this.turnEnds.size >= REVISION_FLOOR_MAP_LIMIT) {
+      const oldest = this.turnEnds.keys().next().value;
+      if (oldest !== undefined) this.turnEnds.delete(oldest);
+    }
+    this.turnEnds.set(sessionId, mark);
   }
 
   /**
@@ -795,8 +889,16 @@ export class SessionTurnStateRegistry {
    * instead of the oldest session still in use; re-inserting an existing key
    * also shrinks the map first, so an update can never evict anything.
    */
-  private noteFloor(sessionId: string, revision: number): void {
-    const next = Math.max(revision, this.revisionFloors.get(sessionId) ?? 0);
+  private noteFloor(
+    sessionId: string,
+    revision: number,
+    nextTurnSeq = 1,
+  ): void {
+    const existing = this.revisionFloors.get(sessionId);
+    const next = {
+      revision: Math.max(revision, existing?.revision ?? 0),
+      nextTurnSeq: Math.max(nextTurnSeq, existing?.nextTurnSeq ?? 1),
+    };
     this.revisionFloors.delete(sessionId);
     if (this.revisionFloors.size >= REVISION_FLOOR_MAP_LIMIT) {
       const oldest = this.revisionFloors.keys().next().value;

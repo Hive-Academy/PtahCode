@@ -64,6 +64,7 @@ import {
   ABORT_REASON_SUPERSEDED,
   CommandCenterSendLockService,
   QueuedFollowUpStore,
+  CHAT_DELEGATE_FIRST_PERSONA,
   TabManagerService,
 } from '@ptah-extension/chat-state';
 import {
@@ -127,6 +128,7 @@ describe('MessageSenderService', () => {
     createAbortController: jest.Mock;
     getAbortSignal: jest.Mock;
     applyNewConversationStreaming: jest.Mock;
+    setTabProvider: jest.Mock;
     appendUserMessageAndResetStreaming: jest.Mock;
     markLoaded: jest.Mock;
     setLastTerminalReason: jest.Mock;
@@ -171,6 +173,7 @@ describe('MessageSenderService', () => {
   let flagAuthRequired: jest.Mock;
   let authBanner: ReturnType<typeof signal<AuthRequiredBanner | null>>;
   let activeProvider: ReturnType<typeof signal<string | null>>;
+  let selectedPtahCliAgent: ReturnType<typeof signal<string | null>>;
   let vscodeConfig: jest.Mock;
   let consoleWarn: jest.SpyInstance;
   let consoleError: jest.SpyInstance;
@@ -246,6 +249,9 @@ describe('MessageSenderService', () => {
       applyNewConversationStreaming: jest.fn((tabId: string) =>
         applyPatch(tabId, { status: 'streaming' }),
       ),
+      setTabProvider: jest.fn((tabId: string, providerId: string | undefined) =>
+        applyPatch(tabId, { providerId }),
+      ),
       appendUserMessageAndResetStreaming: jest.fn(
         (tabId: string, messages: ExecutionChatMessage[]) =>
           applyPatch(tabId, {
@@ -316,6 +322,7 @@ describe('MessageSenderService', () => {
     flagAuthRequired = jest.fn(() => 1);
     authBanner = signal<AuthRequiredBanner | null>(null);
     activeProvider = signal<string | null>('anthropic');
+    selectedPtahCliAgent = signal<string | null>(null);
     vscodeConfig = jest.fn(() => ({ workspaceRoot: 'D:/repo' }));
 
     consoleWarn = jest.spyOn(console, 'warn').mockImplementation();
@@ -387,7 +394,7 @@ describe('MessageSenderService', () => {
         },
         {
           provide: PtahCliStateService,
-          useValue: { selectedAgentId: jest.fn(() => null) },
+          useValue: { selectedAgentId: selectedPtahCliAgent },
         },
         {
           provide: AuthStateService,
@@ -2318,6 +2325,16 @@ describe('MessageSenderService', () => {
       vscodeStub.isElectron = host === 'electron';
     }
 
+    /**
+     * The accepted start ended without binding a session. Until the sender
+     * sees that, it holds the tab so a second chat:start never runs.
+     */
+    function endUnboundStart(): void {
+      tabManager.markTabIdle('tab-1');
+      tabsSignal.set([makeTab({ id: 'tab-1' })]);
+      TestBed.tick();
+    }
+
     function payloadOf(
       method: 'chat:start' | 'chat:continue',
     ): Record<string, unknown> {
@@ -2365,6 +2382,292 @@ describe('MessageSenderService', () => {
       bindSession();
       await service.send('hello again');
       expect('ptahUiFence' in payloadOf('chat:continue')).toBe(false);
+    });
+
+    it('sends delegateFirst and answer-first systemPrompt when tab.delegateFirst is toggled', async () => {
+      rpcCall.mockResolvedValue({ success: true });
+      tabsSignal.set([makeTab({ id: 'tab-1', delegateFirst: true })]);
+      await service.send('build the feature');
+      const startPayload = payloadOf('chat:start');
+      expect(startPayload['delegateFirst']).toBe('delegate-first');
+      expect(
+        (startPayload['options'] as Record<string, unknown>)['systemPrompt'],
+      ).toContain('ONE short sentence');
+
+      rpcCall.mockClear();
+      tabsSignal.set([
+        makeTab({
+          id: 'tab-1',
+          claudeSessionId: 'sess-X',
+          delegateFirst: false,
+        }),
+      ]);
+      rpcCall.mockImplementation(
+        (method: string): Promise<{ success: boolean; data?: unknown }> =>
+          Promise.resolve(
+            method === 'session:validate'
+              ? { success: true, data: { exists: true } }
+              : { success: true },
+          ),
+      );
+      await service.send('make a quick tweak');
+      const continuePayload = payloadOf('chat:continue');
+      expect(continuePayload['delegateFirst']).toBe('hands-on');
+      expect('systemPrompt' in continuePayload).toBe(false);
+
+      // Child/agent tabs never send chat delegateFirst overrides or persona
+      rpcCall.mockClear();
+      tabsSignal.set([
+        makeTab({
+          id: 'tab-1',
+          claudeSessionId: 'sess-child',
+          isChildSession: true,
+          delegateFirst: false,
+        }),
+      ]);
+      await service.send('child turn');
+      const childContinuePayload = payloadOf('chat:continue');
+      expect('delegateFirst' in childContinuePayload).toBe(false);
+      expect('systemPrompt' in childContinuePayload).toBe(false);
+    });
+
+    describe('Delegate first on a provider that does not support it', () => {
+      const startSystemPrompt = (): unknown =>
+        (payloadOf('chat:start')['options'] as Record<string, unknown>)[
+          'systemPrompt'
+        ];
+
+      it.each([
+        ['openai-codex', () => activeProvider.set('openai-codex')],
+        ['a Ptah CLI agent', () => selectedPtahCliAgent.set('cli-agent-1')],
+      ])(
+        'starts a %s chat with no persona and clears the override with hands-on',
+        async (_label, selectProvider) => {
+          selectProvider();
+          rpcCall.mockResolvedValue({ success: true });
+          tabsSignal.set([makeTab({ id: 'tab-1', delegateFirst: true })]);
+          await service.send('build the feature');
+          expect(payloadOf('chat:start')['delegateFirst']).toBe('hands-on');
+          expect(startSystemPrompt()).toBeUndefined();
+          // The stored choice survives for a later switch back to Claude.
+          expect(tabsSignal()[0].delegateFirst).toBe(true);
+        },
+      );
+
+      it.each(['openai-codex', 'ptah-cli'])(
+        'continues a %s chat with no persona and clears the override with hands-on',
+        async (providerId) => {
+          bindSession();
+          tabsSignal.set([
+            makeTab({
+              id: 'tab-1',
+              claudeSessionId: 'sess-X',
+              providerId,
+              delegateFirst: true,
+            }),
+          ]);
+          await service.send('keep going');
+          const payload = payloadOf('chat:continue');
+          expect(payload['delegateFirst']).toBe('hands-on');
+          expect('systemPrompt' in payload).toBe(false);
+        },
+      );
+
+      it('sends nothing when the tab never turned Delegate first on', async () => {
+        activeProvider.set('openai-codex');
+        rpcCall.mockResolvedValue({ success: true });
+        tabsSignal.set([makeTab({ id: 'tab-1', delegateFirst: false })]);
+        await service.send('hello codex');
+        expect('delegateFirst' in payloadOf('chat:start')).toBe(false);
+        expect(startSystemPrompt()).toBeUndefined();
+      });
+
+      it('sends delegate-first and the persona again after a change back to Claude', async () => {
+        activeProvider.set('openai-codex');
+        rpcCall.mockResolvedValue({ success: true });
+        tabsSignal.set([makeTab({ id: 'tab-1', delegateFirst: true })]);
+        await service.send('on codex');
+        expect(payloadOf('chat:start')['delegateFirst']).toBe('hands-on');
+
+        endUnboundStart();
+        rpcCall.mockClear();
+        activeProvider.set('anthropic');
+        tabsSignal.set([makeTab({ id: 'tab-1', delegateFirst: true })]);
+        await service.send('on claude');
+        expect(payloadOf('chat:start')['delegateFirst']).toBe('delegate-first');
+        expect(startSystemPrompt()).toBe(CHAT_DELEGATE_FIRST_PERSONA);
+
+        rpcCall.mockClear();
+        bindSession();
+        tabsSignal.set([
+          makeTab({
+            id: 'tab-1',
+            claudeSessionId: 'sess-X',
+            providerId: 'anthropic',
+            delegateFirst: true,
+          }),
+        ]);
+        await service.send('continue on claude');
+        const payload = payloadOf('chat:continue');
+        expect(payload['delegateFirst']).toBe('delegate-first');
+        expect(payload['systemPrompt']).toBe(CHAT_DELEGATE_FIRST_PERSONA);
+      });
+
+      it('keeps today’s behaviour for a bound tab with an unknown provider', async () => {
+        bindSession();
+        tabsSignal.set([
+          makeTab({
+            id: 'tab-1',
+            claudeSessionId: 'sess-X',
+            delegateFirst: true,
+          }),
+        ]);
+        await service.send('keep going');
+        const payload = payloadOf('chat:continue');
+        expect(payload['delegateFirst']).toBe('delegate-first');
+        expect(payload['systemPrompt']).toBe(CHAT_DELEGATE_FIRST_PERSONA);
+      });
+    });
+
+    it('records the tab provider on first send so non-SDK chats keep their provider once claudeSessionId attaches, and reverts on pre-stream failure', async () => {
+      activeProvider.set('openai-codex');
+      tabsSignal.set([makeTab({ id: 'tab-1' })]);
+      rpcCall.mockResolvedValue({ success: true });
+
+      await service.send('hello codex');
+
+      expect(tabManager.setTabProvider).toHaveBeenCalledWith(
+        'tab-1',
+        'openai-codex',
+      );
+      expect(tabsSignal()[0].providerId).toBe('openai-codex');
+
+      // Pi session
+      endUnboundStart();
+      tabManager.setTabProvider.mockClear();
+      activeProvider.set('ptah-pi');
+      tabsSignal.set([makeTab({ id: 'tab-1' })]);
+      await service.send('hello pi');
+      expect(tabManager.setTabProvider).toHaveBeenCalledWith(
+        'tab-1',
+        'ptah-pi',
+      );
+
+      // Ptah CLI agent overrides activeProviderId
+      endUnboundStart();
+      tabManager.setTabProvider.mockClear();
+      activeProvider.set('anthropic');
+      selectedPtahCliAgent.set('cli-agent-1');
+      tabsSignal.set([makeTab({ id: 'tab-1' })]);
+      await service.send('hello cli');
+      expect(tabManager.setTabProvider).toHaveBeenCalledWith(
+        'tab-1',
+        'ptah-cli',
+      );
+
+      // Pre-stream rejection before any claudeSessionId binds clears the tentative provider
+      endUnboundStart();
+      selectedPtahCliAgent.set(null);
+      activeProvider.set('openai-codex');
+      tabManager.setTabProvider.mockClear();
+      tabsSignal.set([makeTab({ id: 'tab-1' })]);
+      rpcCall.mockResolvedValue({
+        success: true,
+        data: { success: false, error: 'AUTH_REQUIRED' },
+      });
+      await service.send('failed start');
+      expect(tabManager.setTabProvider.mock.calls).toEqual([
+        ['tab-1', 'openai-codex'],
+        ['tab-1', undefined],
+      ]);
+      expect(tabsSignal()[0].providerId).toBeUndefined();
+    });
+
+    it('replaces a stale provider on an unbound tab (detach-then-restart) with the active provider', async () => {
+      activeProvider.set('anthropic');
+      tabsSignal.set([makeTab({ id: 'tab-1', providerId: 'openai-codex' })]);
+      rpcCall.mockResolvedValue({ success: true });
+
+      await service.send('hello claude');
+
+      expect(tabManager.setTabProvider.mock.calls).toEqual([
+        ['tab-1', 'anthropic'],
+      ]);
+      expect(tabsSignal()[0].providerId).toBe('anthropic');
+    });
+
+    it('clears a stale provider on an unbound tab when the new start has no provider', async () => {
+      activeProvider.set(null);
+      tabsSignal.set([makeTab({ id: 'tab-1', providerId: 'openai-codex' })]);
+      rpcCall.mockResolvedValue({ success: true });
+
+      await service.send('hello');
+
+      expect(tabManager.setTabProvider.mock.calls).toEqual([
+        ['tab-1', undefined],
+      ]);
+      expect(tabsSignal()[0].providerId).toBeUndefined();
+    });
+
+    it('does not touch providerId on a tab that already has a bound session', async () => {
+      activeProvider.set('anthropic');
+      tabsSignal.set([
+        makeTab({
+          id: 'tab-1',
+          claudeSessionId: 'sess-bound',
+          providerId: 'openai-codex',
+        }),
+      ]);
+      rpcCall.mockImplementation(
+        (method: string): Promise<{ success: boolean; data?: unknown }> =>
+          Promise.resolve(
+            method === 'session:validate'
+              ? { success: true, data: { exists: true } }
+              : { success: true },
+          ),
+      );
+
+      await service.send('next turn');
+
+      expect(tabManager.setTabProvider).not.toHaveBeenCalled();
+      expect(tabsSignal()[0].providerId).toBe('openai-codex');
+    });
+
+    it.each([
+      [
+        'cancelled',
+        { success: true, data: { success: false, cancelled: true } },
+      ],
+      ['settled', { success: true, data: { success: true, settled: true } }],
+    ])(
+      'sets the new provider then restores the previous one on a %s start that never bound',
+      async (_label, response) => {
+        activeProvider.set('anthropic');
+        tabsSignal.set([makeTab({ id: 'tab-1', providerId: 'openai-codex' })]);
+        rpcCall.mockResolvedValue(response);
+
+        await service.send('hello');
+
+        expect(tabManager.setTabProvider.mock.calls).toEqual([
+          ['tab-1', 'anthropic'],
+          ['tab-1', 'openai-codex'],
+        ]);
+        expect(tabsSignal()[0].providerId).toBe('openai-codex');
+      },
+    );
+
+    it('sets the new provider then restores the previous one when chat:start throws', async () => {
+      activeProvider.set('anthropic');
+      tabsSignal.set([makeTab({ id: 'tab-1', providerId: 'openai-codex' })]);
+      rpcCall.mockRejectedValue(new Error('AUTH_REQUIRED'));
+
+      await expect(service.send('hello')).rejects.toThrow('AUTH_REQUIRED');
+
+      expect(tabManager.setTabProvider.mock.calls).toEqual([
+        ['tab-1', 'anthropic'],
+        ['tab-1', 'openai-codex'],
+      ]);
+      expect(tabsSignal()[0].providerId).toBe('openai-codex');
     });
   });
 
@@ -2680,6 +2983,32 @@ describe('MessageSenderService', () => {
       tabId: 'tab-1',
       clientMessageId: 'message-1',
     });
+
+    it.each([
+      ['openai-codex', 'hands-on', undefined],
+      ['ptah-cli', 'hands-on', undefined],
+      ['anthropic', 'delegate-first', CHAT_DELEGATE_FIRST_PERSONA],
+      [undefined, 'delegate-first', CHAT_DELEGATE_FIRST_PERSONA],
+    ] as const)(
+      'gates Delegate first by the tab provider %p',
+      async (providerId, mode, persona) => {
+        tabsSignal.set([
+          makeTab({
+            id: 'tab-1',
+            claudeSessionId: 'sess-X',
+            delegateFirst: true,
+            ...(providerId ? { providerId } : {}),
+          }),
+        ]);
+        rpcCall.mockResolvedValue({ success: true, data: { success: true } });
+        await service.submitQueuedFollowUp(queuedInput());
+        const payload = rpcCall.mock.calls.find(
+          (c) => c[0] === 'chat:continue',
+        )?.[1] as Record<string, unknown>;
+        expect(payload['delegateFirst']).toBe(mode);
+        expect(payload['systemPrompt']).toBe(persona);
+      },
+    );
 
     it.each([
       { origin: 'generated' },

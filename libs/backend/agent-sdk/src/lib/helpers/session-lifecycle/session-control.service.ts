@@ -28,20 +28,27 @@ import type {
 } from '@ptah-extension/shared';
 
 import { SdkError } from '../../errors';
-import { NoActivityWatchdog, ProviderTurnEndError } from '../no-activity-watchdog';
+import {
+  NoActivityWatchdog,
+  ProviderTurnEndError,
+} from '../no-activity-watchdog';
 import type { IModelResolver } from '../../auth-env.port';
 import type {
   SessionRecord,
   SessionRegistry,
 } from './session-registry.service';
-import { recordAbortSafely, type AbortDiagnostic } from './false-cancellation-guard';
-import { isRootBusy } from './root-quiet';
 import {
-  LEVEL_FROM_SDK_MODE,
-} from './permission-mode-map';
+  recordAbortSafely,
+  type AbortDiagnostic,
+} from './false-cancellation-guard';
+import { isRootBusy } from './root-quiet';
+import { LEVEL_FROM_SDK_MODE } from './permission-mode-map';
 import { narrowerChildLevel } from '../../permission/child-limit-record';
 import type { SessionEndCallbackRegistry } from '../session-end-callback-registry';
-import type { SessionEndCause, SessionEndPayload } from '../session-end-callback-registry';
+import type {
+  SessionEndCause,
+  SessionEndPayload,
+} from '../session-end-callback-registry';
 import type { SdkAdapterEvents } from '../sdk-adapter-events.service';
 import type { CompactionConfig } from '../compaction-config-provider';
 import {
@@ -98,7 +105,8 @@ export class SessionControl {
     private readonly getCompactionConfig:
       (() => CompactionConfig) | null = null,
     private readonly onTurnTerminal:
-      ((sessionId: SessionId, preserveStopCause?: boolean) => void) | null = null,
+      | ((sessionId: SessionId, preserveStopCause?: boolean) => void)
+      | null = null,
     private readonly revokeMcpSubject: ((tabId: string) => void) | null = null,
     private readonly adapterEvents: SdkAdapterEvents | null = null,
     /**
@@ -124,7 +132,10 @@ export class SessionControl {
    * @param sessionId - Session whose current turn should be interrupted
    * @returns true if interrupt was called, false if session/query not found
    */
-  async interruptCurrentTurn(sessionId: SessionId, cause?: TurnStopCause): Promise<boolean> {
+  async interruptCurrentTurn(
+    sessionId: SessionId,
+    cause?: TurnStopCause,
+  ): Promise<boolean> {
     const rec = this.registry.find(sessionId as string);
 
     if (!rec?.query) {
@@ -138,18 +149,21 @@ export class SessionControl {
       `[SessionLifecycle] Interrupting current turn for session: ${sessionId}`,
     );
     const wasTurnInFlight = rec.turnInFlight;
-    const watchdog = rec.activityHold instanceof NoActivityWatchdog
-      ? rec.activityHold
-      : undefined;
+    const watchdog =
+      rec.activityHold instanceof NoActivityWatchdog
+        ? rec.activityHold
+        : undefined;
     const wasProviderTurnOpen = watchdog?.isTurnOpen ?? false;
     const interruptedId = rec.currentTurnClientMessageId;
-    const ownedContext = cause === 'user-stop' && (wasTurnInFlight || wasProviderTurnOpen)
-      ? this.registry.recordExplicitUserStop(rec, false)
-      : undefined;
+    const ownedContext =
+      cause === 'user-stop' && (wasTurnInFlight || wasProviderTurnOpen)
+        ? this.registry.recordExplicitUserStop(rec, false)
+        : undefined;
     const resultCountBefore = rec.resultCount ?? 0;
     if (cause && (wasTurnInFlight || wasProviderTurnOpen)) {
       this.adapterEvents?.recordStopCause(
-        [rec.tabId, ...(rec.realSessionId ? [rec.realSessionId] : [])], cause,
+        [rec.tabId, ...(rec.realSessionId ? [rec.realSessionId] : [])],
+        cause,
       );
     }
 
@@ -158,20 +172,28 @@ export class SessionControl {
     let timeout: ReturnType<typeof setTimeout> | undefined;
     // The unqualified interrupt is used by the UI's stop-intent follow-up.
     const operation = recordAbortSafely(this.logger, () =>
-      this.registry.recordAbort(rec, 'control.interrupt-current-turn', cause ?? 'human-steer'),
+      this.registry.recordAbort(
+        rec,
+        'control.interrupt-current-turn',
+        cause ?? 'human-steer',
+      ),
     );
     try {
       let timedOut = false;
       await Promise.race([
         rec.query.interrupt(),
-        new Promise<void>((resolve) =>
-          timeout = setTimeout(() => {
-            timedOut = true;
-            resolve();
-          }, 3000),
+        new Promise<void>(
+          (resolve) =>
+            (timeout = setTimeout(() => {
+              timedOut = true;
+              resolve();
+            }, 3000)),
         ),
       ]);
-      this.registry.falseCancellation.recordInterruptOutcome(operation, timedOut ? 'timeout' : 'acknowledged');
+      this.registry.falseCancellation.recordInterruptOutcome(
+        operation,
+        timedOut ? 'timeout' : 'acknowledged',
+      );
       // An interrupted turn may never emit the `result` that normally releases
       // the pump's turn claim. Release it here or the session's next follow-up
       // is held forever (TASK_2026_294).
@@ -230,7 +252,10 @@ export class SessionControl {
       }
       if (this.registry.find(rec.tabId) === rec && !rec.ending)
         this.adapterEvents?.clearStopCause(rec.tabId);
-      this.registry.falseCancellation.recordInterruptOutcome(operation, 'failed');
+      this.registry.falseCancellation.recordInterruptOutcome(
+        operation,
+        'failed',
+      );
       this.retireInterruptedRecord(rec, operation);
       this.logger.warn(
         `[SessionLifecycle] Turn interrupt failed for session ${sessionId}`,
@@ -267,7 +292,11 @@ export class SessionControl {
     };
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const operation = recordAbortSafely(this.logger, () =>
-      this.registry.recordAbort(rec, 'control.interrupt-for-queued-follow-up', 'send-now'),
+      this.registry.recordAbort(
+        rec,
+        'control.interrupt-for-queued-follow-up',
+        'send-now',
+      ),
     );
     try {
       const completed = await Promise.race([
@@ -276,7 +305,10 @@ export class SessionControl {
           timeout = setTimeout(() => resolve(false), 3000);
         }),
       ]);
-      this.registry.falseCancellation.recordInterruptOutcome(operation, completed ? 'acknowledged' : 'timeout');
+      this.registry.falseCancellation.recordInterruptOutcome(
+        operation,
+        completed ? 'acknowledged' : 'timeout',
+      );
       if (!completed) {
         clearCauseIfCurrent();
         this.logger.warn(
@@ -293,7 +325,10 @@ export class SessionControl {
     } catch (error: unknown) {
       // degradation-audit: optional-capability - the queued item remains held
       // and the caller reports a recoverable interrupt failure.
-      this.registry.falseCancellation.recordInterruptOutcome(operation, 'failed');
+      this.registry.falseCancellation.recordInterruptOutcome(
+        operation,
+        'failed',
+      );
       clearCauseIfCurrent();
       this.logger.warn(
         `[SessionLifecycle] Follow-up interrupt failed for ${sessionId}`,
@@ -306,7 +341,10 @@ export class SessionControl {
   }
 
   /** Retire captured ownership without paying a second interrupt wait. */
-  private retireInterruptedRecord(rec: SessionRecord, operation?: AbortDiagnostic): void {
+  private retireInterruptedRecord(
+    rec: SessionRecord,
+    operation?: AbortDiagnostic,
+  ): void {
     const current = this.registry.find(rec.tabId) === rec;
     const id = rec.realSessionId ?? rec.tabId;
     const attempt = (operation: () => void): void => {
@@ -322,7 +360,12 @@ export class SessionControl {
     // Shared registries are session-keyed: never clean up a replacement's
     // permissions or children. Its predecessor's controller is still ours.
     recordAbortSafely(this.logger, () =>
-      this.registry.recordAbort(rec, 'control.retire-interrupted-record', 'internal-abort', operation),
+      this.registry.recordAbort(
+        rec,
+        'control.retire-interrupted-record',
+        'internal-abort',
+        operation,
+      ),
     );
     if (current) {
       attempt(() =>
@@ -387,8 +430,12 @@ export class SessionControl {
     requireQuiet = cause === 'config-reinit',
   ): Promise<boolean> {
     const rec = this.registry.find(sessionId as string);
-    if (!rec || rec.token !== token || rec.ending ||
-        (requireQuiet && (isRootBusy(rec) || rec.abortController.signal.aborted))) {
+    if (
+      !rec ||
+      rec.token !== token ||
+      rec.ending ||
+      (requireQuiet && (isRootBusy(rec) || rec.abortController.signal.aborted))
+    ) {
       return false;
     }
 
@@ -414,20 +461,28 @@ export class SessionControl {
     alreadyQuiet = false,
   ): Promise<void> {
     // Attribute the owned turn before interrupting or releasing permissions.
-    const activityWatchdog = rec.activityHold instanceof NoActivityWatchdog
-      ? rec.activityHold
-      : undefined;
+    const activityWatchdog =
+      rec.activityHold instanceof NoActivityWatchdog
+        ? rec.activityHold
+        : undefined;
     const providerFailure = rec.abortController.signal.reason;
     if (providerFailure instanceof ProviderTurnEndError) {
       cause = providerFailure.endCause;
-    } else if (cause === 'provider-no-response' || cause === 'provider-input-closed') {
+    } else if (
+      cause === 'provider-no-response' ||
+      cause === 'provider-input-closed'
+    ) {
       this.registry.recordProviderTurnEnd(rec, new ProviderTurnEndError(cause));
-    } else if (cause === 'user-stop' && (rec.turnInFlight || activityWatchdog?.isTurnOpen)) {
+    } else if (
+      cause === 'user-stop' &&
+      (rec.turnInFlight || activityWatchdog?.isTurnOpen)
+    ) {
       this.registry.recordExplicitUserStop(rec, true);
     }
-    const startedAt = providerFailure instanceof ProviderTurnEndError
-      ? providerFailure.startedAt
-      : activityWatchdog?.failure?.startedAt ?? Date.now();
+    const startedAt =
+      providerFailure instanceof ProviderTurnEndError
+        ? providerFailure.startedAt
+        : (activityWatchdog?.failure?.startedAt ?? Date.now());
     rec.ending = true;
     activityWatchdog?.stop();
     this.logger.info(`[SessionLifecycle] Ending session: ${sessionId}`);
@@ -472,7 +527,8 @@ export class SessionControl {
       }
       if (cause === 'user-stop' && ownsTab) {
         this.adapterEvents?.recordStopCause(
-          [rec.tabId, ...(rec.realSessionId ? [rec.realSessionId] : [])], 'user-stop',
+          [rec.tabId, ...(rec.realSessionId ? [rec.realSessionId] : [])],
+          'user-stop',
         );
       }
       if (ownsTab) this.revokeMcpSubject?.(rec.tabId);
@@ -508,14 +564,21 @@ export class SessionControl {
                 }, 5000),
               ),
             ]);
-            this.registry.falseCancellation.recordInterruptOutcome(operation, timedOut ? 'timeout' : 'acknowledged');
+            this.registry.falseCancellation.recordInterruptOutcome(
+              operation,
+              timedOut ? 'timeout' : 'acknowledged',
+            );
             this.logger.info(
               `[SessionLifecycle] Interrupt ${
                 timedOut ? 'timed out (5s)' : 'completed'
               } for session: ${sessionId}`,
             );
-          } catch (err) { // degradation-audit: reported - terminal cleanup still aborts and removes the query
-            this.registry.falseCancellation.recordInterruptOutcome(operation, 'failed');
+          } catch (err) {
+            // degradation-audit: reported - terminal cleanup still aborts and removes the query
+            this.registry.falseCancellation.recordInterruptOutcome(
+              operation,
+              'failed',
+            );
             this.logger.warn(
               `[SessionLifecycle] Interrupt failed for session ${sessionId}`,
               err instanceof Error ? err : new Error(String(err)),
@@ -540,35 +603,48 @@ export class SessionControl {
     // Only a desktop chat query is redelivered: the chat resume uses chat
     // defaults, so a gateway, child or handoff session (own permission level)
     // or a named-account session must never be relaunched through it.
-    const unanswered = cause === 'stream-exit'
-      ? recordAbortSafely(this.logger, () =>
-          this.registry.falseCancellation.takeUndeliveredContinuation(rec))
-      : undefined;
-    // The resume starts at the global level: redeliver only when that is the
-    // level this session ran at, so the relaunch never loosens approvals.
-    const sameLevel = recordAbortSafely(this.logger, () =>
-      this.permissionHandler.getPermissionLevel() === rec.permissionLevel) === true;
-    const undelivered = rec.redeliversContinuation === true && sameLevel ? unanswered : undefined;
+    const unanswered =
+      cause === 'stream-exit'
+        ? recordAbortSafely(this.logger, () =>
+            this.registry.falseCancellation.takeUndeliveredContinuation(rec),
+          )
+        : undefined;
+    // Redeliver only when the global level is the level this session ran at.
+    // The global level can still change before the resume starts, so the host
+    // also gets the level of this session and never resumes looser than it.
+    const sameLevel =
+      recordAbortSafely(
+        this.logger,
+        () =>
+          this.permissionHandler.getPermissionLevel() === rec.permissionLevel,
+      ) === true;
+    const undelivered =
+      rec.redeliversContinuation === true && sameLevel ? unanswered : undefined;
     if (unanswered) {
-      this.logger.info('[SessionLifecycle] Stream exited before the automatic continuation was answered', {
-        sessionId: registrySessionId,
-        tabId: rec.tabId,
-        yieldedAgoMs: Date.now() - unanswered.yieldedAt,
-        redeliver: undelivered !== undefined,
-      });
+      this.logger.info(
+        '[SessionLifecycle] Stream exited before the automatic continuation was answered',
+        {
+          sessionId: registrySessionId,
+          tabId: rec.tabId,
+          yieldedAgoMs: Date.now() - unanswered.yieldedAt,
+          redeliver: undelivered !== undefined,
+        },
+      );
     }
     if (workspaceRoot) {
       this.sessionEndRegistry.notifyAll({
         sessionId: registrySessionId,
         workspaceRoot,
         cause,
+        permissionLevel: rec.permissionLevel,
         ...(cause === 'no-activity-timeout' || cause === 'provider-no-response'
           ? { startedAt }
           : {}),
         ...(activityWatchdog
           ? {
               zeroOutwardEvents:
-                activityWatchdog.zeroOutwardEvents && (rec.resultCount ?? 0) === 0,
+                activityWatchdog.zeroOutwardEvents &&
+                (rec.resultCount ?? 0) === 0,
             }
           : {}),
         ...(undelivered
@@ -594,8 +670,10 @@ export class SessionControl {
   async disposeAllSessions(cause: SessionEndCause = 'unknown'): Promise<void> {
     this.logger.info('[SessionLifecycle] Disposing all active sessions...');
 
-    const records = Array.from(this.registry.entries(), ([, rec]) => rec)
-      .filter((rec) => !rec.ending);
+    const records = Array.from(
+      this.registry.entries(),
+      ([, rec]) => rec,
+    ).filter((rec) => !rec.ending);
     for (const rec of records) {
       this.revokeMcpSubject?.(rec.tabId);
     }
@@ -628,9 +706,10 @@ export class SessionControl {
 
         rec.ending = true;
         claimedRecords.push(rec);
-        const watchdog = rec.activityHold instanceof NoActivityWatchdog
-          ? rec.activityHold
-          : undefined;
+        const watchdog =
+          rec.activityHold instanceof NoActivityWatchdog
+            ? rec.activityHold
+            : undefined;
         watchdog?.stop();
         const registryId = rec.realSessionId ?? rec.tabId;
         this.subagentRegistry.beginSessionTeardown(registryId);
@@ -642,8 +721,12 @@ export class SessionControl {
           endedSessions.push({
             sessionId: registryId,
             workspaceRoot: root,
-            cause: failure instanceof ProviderTurnEndError ? failure.endCause : cause,
-            ...(failure instanceof ProviderTurnEndError && failure.endCause === 'provider-no-response'
+            cause:
+              failure instanceof ProviderTurnEndError
+                ? failure.endCause
+                : cause,
+            ...(failure instanceof ProviderTurnEndError &&
+            failure.endCause === 'provider-no-response'
               ? { startedAt: failure.startedAt }
               : {}),
             ...(watchdog
@@ -663,23 +746,38 @@ export class SessionControl {
           interruptPromises.push(
             Promise.race([
               rec.query.interrupt().then(() => 'acknowledged' as const),
-              new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 5000)),
-            ]).then((outcome) => {
-              this.registry.falseCancellation.recordInterruptOutcome(operation, outcome);
-            }).catch((err) => {
-              this.registry.falseCancellation.recordInterruptOutcome(operation, 'failed');
-              this.logger.warn(
-                `[SessionLifecycle] Failed to interrupt session ${rec.tabId}`,
-                err instanceof Error ? err : new Error(String(err)),
-              );
-            }),
+              new Promise<'timeout'>((resolve) =>
+                setTimeout(() => resolve('timeout'), 5000),
+              ),
+            ])
+              .then((outcome) => {
+                this.registry.falseCancellation.recordInterruptOutcome(
+                  operation,
+                  outcome,
+                );
+              })
+              .catch((err) => {
+                this.registry.falseCancellation.recordInterruptOutcome(
+                  operation,
+                  'failed',
+                );
+                this.logger.warn(
+                  `[SessionLifecycle] Failed to interrupt session ${rec.tabId}`,
+                  err instanceof Error ? err : new Error(String(err)),
+                );
+              }),
           );
         }
       }
       await Promise.allSettled(interruptPromises);
       for (const rec of records) {
         recordAbortSafely(this.logger, () =>
-          this.registry.recordAbort(rec, 'control.dispose-abort', cause, operations.get(rec)),
+          this.registry.recordAbort(
+            rec,
+            'control.dispose-abort',
+            cause,
+            operations.get(rec),
+          ),
         );
         rec.abortController.abort();
       }
@@ -697,7 +795,12 @@ export class SessionControl {
       for (const rec of claimedRecords) {
         if (!rec.abortController.signal.aborted) {
           recordAbortSafely(this.logger, () =>
-            this.registry.recordAbort(rec, 'control.dispose-finally', cause, operations.get(rec)),
+            this.registry.recordAbort(
+              rec,
+              'control.dispose-finally',
+              cause,
+              operations.get(rec),
+            ),
           );
           rec.abortController.abort();
         }
@@ -814,7 +917,8 @@ export class SessionControl {
       `[SessionLifecycle] Setting permission level for ${sessionId}: ${level}`,
     );
     const sdkMode = resolveSdkPermissionMode(level, {
-      limited: this.isLimitedSession?.(session.tabId, sessionId as string) ?? false,
+      limited:
+        this.isLimitedSession?.(session.tabId, sessionId as string) ?? false,
     });
     // Update the per-session level the canUseTool callback reads (normalized
     // to the frontend naming) so a live toggle re-gates THIS session only.
@@ -831,7 +935,8 @@ export class SessionControl {
       // A failed raise must not leave the wider level on the record. A failed
       // lower keeps the stricter one, and a newer change keeps its own.
       if (session.permissionLevel === applied)
-        session.permissionLevel = narrowerChildLevel(previous, applied) ?? 'ask';
+        session.permissionLevel =
+          narrowerChildLevel(previous, applied) ?? 'ask';
       this.logger.error(
         `[SessionLifecycle] Failed to set permission for ${sessionId}`,
         error instanceof Error ? error : new Error(String(error)),

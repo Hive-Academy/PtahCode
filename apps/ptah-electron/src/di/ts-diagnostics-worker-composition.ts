@@ -5,6 +5,7 @@ import electron, { type UtilityProcess } from 'electron';
 import type { DependencyContainer } from 'tsyringe';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { TypeScriptDiagnosticsProvider } from '@ptah-extension/workspace-intelligence';
+import { isSignalablePid } from './safe-pid';
 
 type Spawner = Parameters<
   typeof TypeScriptDiagnosticsProvider.installWorkerSpawner
@@ -132,7 +133,7 @@ class DiagnosticsProcess extends EventEmitter {
       this.timer = setTimeout(() => this.finish(), EXIT_GRACE_MS);
       this.timer.unref();
       const pid = this.child.pid;
-      if (pid !== undefined && pid > 0) {
+      if (isSignalablePid(pid)) {
         try {
           process.kill(pid, 'SIGKILL');
         } catch {

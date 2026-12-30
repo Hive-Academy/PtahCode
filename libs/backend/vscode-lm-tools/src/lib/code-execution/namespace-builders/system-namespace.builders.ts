@@ -212,7 +212,7 @@ watching. Write the prompt as a complete task. Every method returns
     timezone?, enabled? }) - only the fields you send change.
 - ptah.cron.toggle({ id, enabled }) / ptah.cron.delete({ id })
 - ptah.cron.runNow({ id }) - { run }; read the result later with runs.
-- ptah.cron.runs({ id, limit? }) - newest first: status, scheduledFor,
+- ptah.cron.runs({ id, limit?, offset? }) - newest first: status, scheduledFor,
     startedAt, endedAt, resultSummary, errorMessage, sessionId.
 - ptah.cron.nextFire({ id }) or ({ cronExpression, timezone?, count? }) -
     { nextFire: [ISO time, ...] }; use it to check an expression first.
@@ -307,8 +307,11 @@ An empty list is a real answer ONLY while status is 'ok'. Never conclude "no suc
 skill/server exists" from a degraded result.
 
 AUTHORING:
-- createSkill(name, description, content, allowedTools?, scope?) - Writes a
-    SKILL.md and returns { skillId, skillPath, scope, pluginId }.
+- createSkill(name, description, content, allowedTools?, scope?) - Saves a skill
+    draft for user review and returns { status: 'pending-review', draftId, skillId,
+    scope, destination, message }. It does NOT write SKILL.md or make the skill
+    loadable until the user accepts the draft in Ptah Skills. Do not wait, retry,
+    or write SKILL.md yourself.
       scope 'workspace' (default) -> {ws}/.ptah/plugins, THIS project only;
                                      can be committed with the repository.
       scope 'user'                -> ~/.ptah/plugins, installs for every workspace.

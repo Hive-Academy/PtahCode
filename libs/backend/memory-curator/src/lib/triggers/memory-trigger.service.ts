@@ -14,6 +14,7 @@ import {
   type CaptureOwnerResolution,
   type IMemoryOwnerResolver,
   type ITranscriptReader,
+  type TranscriptReadOptions,
 } from '@ptah-extension/memory-contracts';
 import {
   SDK_TOKENS,
@@ -61,6 +62,11 @@ import { BootScanScheduler } from './boot-scan-scheduler';
 import { EpisodeTracker, type EpisodeBuffer } from './episode-tracker';
 import { PendingRekeyHold } from './pending-rekey-hold';
 import { sameCaptureOwner } from '../curator-bot-access';
+import { stripEmbeddedAttachments } from '../strip-attachment-content';
+import {
+  observationHoldsAttachment,
+  withoutAttachmentTurns,
+} from '../attachment-exclusion';
 import { redactSecrets } from './redact-secrets';
 import {
   MEMORY_TRIGGER_DEFAULTS,
@@ -1462,7 +1468,21 @@ export class MemoryTriggerService {
       'enqueue',
     );
     if (owner === null) return;
-    this.observationQueue.enqueue(row, ...queueScopeArgs(owner));
+    // Bot observation fails closed on attached files by exclusion
+    // (TASK_2026_2696 A6): a row whose raw text holds `<file path="` in any
+    // state is never queued, so the 16 KiB capture cut never sees it. The
+    // strip below is defense in depth only, on rows that hold no opening.
+    if (owner.kind === 'bot' && observationHoldsAttachment(row)) {
+      this.logger.debug(
+        '[memory-curator] bot observation excluded; it holds an attached file',
+        { sessionId: row.sessionId, kind: row.kind },
+      );
+      return;
+    }
+    this.observationQueue.enqueue(
+      owner.kind === 'bot' ? withoutAttachmentContent(row) : row,
+      ...queueScopeArgs(owner),
+    );
   }
 
   /**
@@ -1565,9 +1585,11 @@ export class MemoryTriggerService {
     let jsonlText: string;
     let transcriptRead: CurateTranscriptRead = 'read';
     try {
-      jsonlText = await this.transcriptReader.read(sessionId, workspaceRoot, {
-        tailBytes: TRANSCRIPT_TAIL_BYTES,
-      });
+      jsonlText = await this.transcriptReader.read(
+        sessionId,
+        workspaceRoot,
+        transcriptReadOptions(owner),
+      );
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.warn('[memory-curator] transcript read failed', {
@@ -1610,8 +1632,51 @@ export class MemoryTriggerService {
               captureQueueScope(owner),
             )
           : this.observationQueue.drainForSession(sessionId, limit);
-      const transcript = composeTranscript(jsonlText, drainedRows, episodeSnap);
+      // A bot pass fails closed on attached files by exclusion
+      // (TASK_2026_2696 A6), before any row preview or excerpt tail cut: a
+      // drained row that holds `<file path="` is dropped (a row queued before
+      // the enqueue check, possibly cut at 16 KiB), and the excerpt loses the
+      // turn that holds it and every turn after it. The strip on what remains
+      // is defense in depth only. Excluded rows are still consumed below.
+      const curatedRows =
+        owner.kind === 'bot'
+          ? drainedRows.filter((row) => !observationHoldsAttachment(row))
+          : drainedRows;
+      const transcript =
+        owner.kind === 'bot'
+          ? composeTranscript(
+              stripEmbeddedAttachments(withoutAttachmentTurns(jsonlText)),
+              curatedRows.map(withoutAttachmentContent),
+              episodeSnap,
+            )
+          : composeTranscript(jsonlText, drainedRows, episodeSnap);
       if (owner.kind === 'bot' && transcript.trim() === '') {
+        // Excluded rows can never be curated: consume them, or every pass
+        // would drain and defer them again.
+        const excludedIds = drainedRows
+          .filter((row) => observationHoldsAttachment(row))
+          .map((row) => row.id);
+        if (excludedIds.length > 0) {
+          this.observationQueue.markProcessed(
+            excludedIds,
+            ...queueScopeArgs(owner),
+          );
+        }
+        // Nothing is dispatched, so the slot is returned, as the boot scan
+        // does for a bot transcript left empty by the exclusion.
+        this.rateLimiter.refund(RATE_LIMIT_KEY);
+        // Input the exclusion emptied is a pass that ran with nothing to
+        // curate, as the boot scan reports it: a deferral would re-feed the
+        // same input forever, and a task close-out would keep retrying it.
+        // Only a session that had no input at all still defers.
+        if (jsonlText.trim() !== '' || excludedIds.length > 0) {
+          this.failedPasses.delete(sessionId);
+          return {
+            exit: 'ran',
+            counts: { extracted: 0, merged: 0, created: 0 },
+            transcript: transcriptRead,
+          };
+        }
         return this.deferPass(
           sessionId,
           source,
@@ -1631,7 +1696,8 @@ export class MemoryTriggerService {
         // record of which observations this transcript came from. Forward
         // them so every memory this pass inserts carries real provenance
         // instead of an empty `source_message_ids`.
-        sourceMessageIds: drainedRows.map((r) => String(r.id)),
+        // An excluded bot row informed nothing, so it is no provenance.
+        sourceMessageIds: curatedRows.map((r) => String(r.id)),
         ...(owner.kind === 'bot' ? { access: owner.access } : {}),
         // The memory step of a finishing task must not wait behind the
         // background passes (TASK_2026_2584). The key is absent for the other
@@ -1921,7 +1987,7 @@ export class MemoryTriggerService {
             transcript = await this.transcriptReader.read(
               scanSessionId,
               scanWorkspaceRoot,
-              { tailBytes: TRANSCRIPT_TAIL_BYTES },
+              transcriptReadOptions(owner),
             );
           } catch (err: unknown) {
             transcriptFailed = true;
@@ -1953,6 +2019,17 @@ export class MemoryTriggerService {
             // No placeholder for a bot: defer, and return the unspent slot.
             this.rateLimiter.refund(RATE_LIMIT_KEY);
             return 'failed';
+          }
+          if (owner.kind === 'bot') {
+            // Fail closed on attached files by exclusion (TASK_2026_2696 A6):
+            // the turn that holds `<file path="` and every turn after it are
+            // dropped before curate. Nothing left means nothing to curate in
+            // this file: the item is done, and the unspent slot is returned.
+            transcript = withoutAttachmentTurns(transcript);
+            if (transcript.trim() === '') {
+              this.rateLimiter.refund(RATE_LIMIT_KEY);
+              return 'ran';
+            }
           }
           let stats: CuratorRunStats;
           try {
@@ -2584,11 +2661,37 @@ function extractFilePath(toolInput: unknown): string | null {
 }
 
 /**
+ * The transcript read of a curation pass. Bot memory never curates
+ * compaction summaries (TASK_2026_2696 A6): a summary can quote an attached
+ * file without its tag, after the attachment turn is gone. Ordinary reads
+ * keep today's exact options.
+ */
+function transcriptReadOptions(
+  owner: CaptureOwnerResolution,
+): TranscriptReadOptions {
+  return owner.kind === 'bot'
+    ? { tailBytes: TRANSCRIPT_TAIL_BYTES, excludeCompactSummaries: true }
+    : { tailBytes: TRANSCRIPT_TAIL_BYTES };
+}
+
+/**
  * The trailing queue-scope argument: the bot scope for a bot session, nothing
  * for an ordinary one, so ordinary queue calls keep today's exact arguments.
  */
 function queueScopeArgs(owner: CaptureOwnerResolution): [] | [QueueScope] {
   return owner.kind === 'bot' ? [captureQueueScope(owner)] : [];
+}
+
+/**
+ * A bot-owned observation without the content of files attached to its user
+ * prompt (TASK_2026_2696 A6). Rows without a prompt are returned as they are.
+ */
+function withoutAttachmentContent<
+  T extends { readonly userPrompt?: string | null },
+>(row: T): T {
+  if (typeof row.userPrompt !== 'string') return row;
+  const userPrompt = stripEmbeddedAttachments(row.userPrompt);
+  return userPrompt === row.userPrompt ? row : { ...row, userPrompt };
 }
 
 function formatObservationRow(row: ObservationDraftRow): string {
