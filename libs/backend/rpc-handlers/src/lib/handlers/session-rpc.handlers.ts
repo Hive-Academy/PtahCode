@@ -2280,6 +2280,7 @@ export class SessionRpcHandlers {
           const refusal = await remoteRewindRefusal(
             preview,
             this.workspaceProvider.getWorkspaceFolders() ?? [],
+            dryRun === true,
           );
           if (refusal) return refusal;
           if (dryRun) return remoteRewindResult(preview);
@@ -2330,6 +2331,7 @@ export class SessionRpcHandlers {
           const refusal = await remoteRewindRefusal(
             preview,
             this.workspaceProvider.getWorkspaceFolders() ?? [],
+            dryRun === true,
           );
           if (refusal) return refusal;
           if (dryRun) return remoteRewindResult(preview);

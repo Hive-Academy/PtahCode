@@ -25,6 +25,13 @@ const TOP_LEVEL_ONLY_KEYS = ['root'] as const;
 
 /** `workspace:switch` names its target as `path`; it must be a registered workspace. */
 const SWITCH_METHOD = 'workspace:switch';
+const INDEXING_WRITE_METHODS = new Set([
+  'indexing:start',
+  'indexing:resume',
+  'indexing:setPipelineEnabled',
+  'indexing:dismissStale',
+  'indexing:acknowledgeDisclosure',
+]);
 
 export interface AdmissionDeps {
   platform: NodeJS.Platform;
@@ -39,7 +46,7 @@ export type AdmissionVerdict =
    * exactly as the desktop registered it. The caller dispatches with this
    * spelling, never the caller's alias.
    */
-  | { allow: true; switchPath?: string }
+  | { allow: true; switchPath?: string; indexingRoot?: string }
   | { allow: false; reason: 'outside-workspace' | 'unregistered-switch' };
 
 export interface AdmissionRequest {
@@ -68,7 +75,14 @@ function collectCandidates(method: string, params: unknown): Candidate[] {
   const found: Candidate[] = [];
   const take = (obj: Record<string, unknown>, keys: readonly string[]) => {
     for (const key of keys)
-      if (own(obj, key)) found.push({ value: obj[key], exact: false });
+      if (own(obj, key))
+        found.push({
+          value: obj[key],
+          exact:
+            INDEXING_WRITE_METHODS.has(method) &&
+            obj === params &&
+            key === 'workspaceRoot',
+        });
   };
   take(params, REMOTE_WORKSPACE_PARAM_KEYS);
   take(params, TOP_LEVEL_ONLY_KEYS);
@@ -171,6 +185,12 @@ export async function admitRemoteWorkspaceParams(
 ): Promise<AdmissionVerdict> {
   if (request.source.kind !== 'remote') return { allow: true };
   const isSwitch = request.method === SWITCH_METHOD;
+  const isIndexingWrite = INDEXING_WRITE_METHODS.has(request.method);
+  if (
+    isIndexingWrite &&
+    !(isPlainObject(request.params) && own(request.params, 'workspaceRoot'))
+  )
+    return { allow: false, reason: 'outside-workspace' };
   const switchRefusal = {
     allow: false,
     reason: 'unregistered-switch',
@@ -184,12 +204,14 @@ export async function admitRemoteWorkspaceParams(
   if (candidates.length === 0) return { allow: true };
   let roots: RegisteredRoot[] | null = null;
   let switchPath: string | undefined;
+  let indexingRoot: string | undefined;
   for (const { value, exact } of candidates) {
     if (!exact && (value === undefined || value === null || value === ''))
       continue;
-    const refusal = exact
-      ? switchRefusal
-      : ({ allow: false, reason: 'outside-workspace' } as const);
+    const refusal =
+      exact && isSwitch
+        ? switchRefusal
+        : ({ allow: false, reason: 'outside-workspace' } as const);
     if (typeof value !== 'string' || value === '') return refusal;
     const target = await canonical(value, deps);
     if (target === null) return refusal;
@@ -205,7 +227,8 @@ export async function admitRemoteWorkspaceParams(
         matches.find((root) => root.registered === value) ??
         (matches.length === 1 ? matches[0] : undefined);
       if (!match) return refusal;
-      switchPath = match.registered;
+      if (isSwitch) switchPath = match.registered;
+      else indexingRoot = match.registered;
     } else if (
       !roots.some((root) =>
         isInside(root.canonical, target.existing, deps.platform),
@@ -213,6 +236,7 @@ export async function admitRemoteWorkspaceParams(
     )
       return refusal;
   }
+  if (indexingRoot !== undefined) return { allow: true, indexingRoot };
   return switchPath === undefined
     ? { allow: true }
     : { allow: true, switchPath };

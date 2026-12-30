@@ -1468,8 +1468,70 @@ export class GitInfoService {
         checked.add(file.origPath);
       }
     }
+    await this.assertRequestedPathsKnown(
+      workspacePath,
+      paths,
+      [...checked].map(fromFolder),
+      authorize,
+    );
     await authorize([...checked].map(fromFolder), [...gitlinks]);
     return [...selected].map(fromFolder);
+  }
+
+  /**
+   * Refuse a requested path that matches no changed and no tracked file. Only
+   * Git answers here, never the file system: a missing file, an ignored file, a
+   * target behind a link and a file that the policy refuses get one answer, so
+   * a caller cannot use this check to find out which files exist.
+   */
+  private async assertRequestedPathsKnown(
+    workspacePath: string,
+    requested: readonly string[],
+    statusPaths: readonly string[],
+    authorize: AuthorizeGitPaths,
+  ): Promise<void> {
+    for (const requestedPath of requested) {
+      const relative = path
+        .relative(workspacePath, path.resolve(workspacePath, requestedPath))
+        .split(path.sep)
+        .join('/');
+      if (
+        relative === '' ||
+        statusPaths.some(
+          (file) => file === relative || file.startsWith(relative + '/'),
+        )
+      )
+        continue;
+      const tracked = await this.execGit(
+        [
+          '--literal-pathspecs',
+          'ls-files',
+          '--stage',
+          '-z',
+          '--',
+          requestedPath,
+        ],
+        workspacePath,
+      );
+      const files: string[] = [];
+      const gitlinks: string[] = [];
+      for (const entry of tracked.stdout.split('\0')) {
+        const tab = entry.indexOf('\t');
+        if (tab < 0) continue;
+        files.push(entry.slice(tab + 1));
+        if (entry.startsWith('160000 ')) gitlinks.push(entry.slice(tab + 1));
+      }
+      let known = tracked.exitCode === 0 && files.length > 0;
+      if (known) {
+        try {
+          await authorize(files, gitlinks);
+        } catch {
+          known = false;
+        }
+      }
+      if (!known)
+        throw new Error('A requested path has no file that Git can change.');
+    }
   }
 
   /**

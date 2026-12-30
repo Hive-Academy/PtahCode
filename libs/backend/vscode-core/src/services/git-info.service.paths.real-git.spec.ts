@@ -94,6 +94,93 @@ describe('GitInfoService paths (real git)', () => {
 
   let service: GitInfoService;
 
+  it.each(['stageFiles', 'unstageFiles'] as const)(
+    '%s rejects an unmatched workspace-relative path with an authorizer',
+    async (method) => {
+      const repo = makeRepo();
+      const folder = path.join(repo, 'folder');
+      fs.mkdirSync(folder);
+      fs.writeFileSync(path.join(folder, 'x'), 'base');
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-qm', 'base');
+      const authorize = jest.fn(async () => undefined);
+      expect(await service[method](folder, ['folder/x'], authorize)).toEqual({
+        success: false,
+        error: 'A requested path has no file that Git can change.',
+      });
+      expect(
+        await service[method](folder, ['x', 'missing'], authorize),
+      ).toEqual({
+        success: false,
+        error: 'A requested path has no file that Git can change.',
+      });
+      for (const name of ['.', 'x']) {
+        expect(await service[method](folder, [name], authorize)).toEqual({
+          success: true,
+        });
+      }
+      fs.unlinkSync(path.join(folder, 'x'));
+      expect(await service[method](folder, ['x'], authorize)).toEqual({
+        success: true,
+      });
+    },
+  );
+
+  it.each(['stageFiles', 'unstageFiles'] as const)(
+    '%s gives one answer for present and missing files that the caller may not know',
+    async (method) => {
+      const repo = makeRepo();
+      const outside = makeRepo();
+      fs.writeFileSync(path.join(outside, 'secret'), 'host file');
+      fs.writeFileSync(path.join(repo, '.gitignore'), 'ignored\n');
+      fs.writeFileSync(path.join(repo, 'protected'), 'tracked');
+      fs.symlinkSync(outside, path.join(repo, 'link'), 'junction');
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-qm', 'base');
+      fs.writeFileSync(path.join(repo, 'ignored'), 'local');
+      const authorize = jest.fn(async (files: readonly string[]) => {
+        if (files.includes('protected')) throw new Error('refused');
+      });
+      for (const name of [
+        'missing',
+        'ignored',
+        'protected',
+        'link/secret',
+        'link/missing',
+      ]) {
+        const result = await service[method](repo, [name], authorize);
+        expect({ name, result }).toEqual({
+          name,
+          result: {
+            success: false,
+            error: 'A requested path has no file that Git can change.',
+          },
+        });
+      }
+    },
+  );
+
+  it('staging already staged files and deletions succeeds with an authorizer', async () => {
+    const repo = makeRepo();
+    fs.writeFileSync(path.join(repo, 'x'), 'base');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'base');
+    const authorize = jest.fn(async () => undefined);
+    fs.writeFileSync(path.join(repo, 'x'), 'changed');
+    git(repo, 'add', '.');
+    expect(await service.stageFiles(repo, ['x'], authorize)).toEqual({
+      success: true,
+    });
+    fs.unlinkSync(path.join(repo, 'x'));
+    git(repo, 'add', '.');
+    expect(await service.stageFiles(repo, ['x'], authorize)).toEqual({
+      success: true,
+    });
+    expect(await service.unstageFiles(repo, ['x'], authorize)).toEqual({
+      success: true,
+    });
+  });
+
   beforeAll(() => {
     const version = execFileSync('git', ['--version'], { encoding: 'utf8' });
     expect(version).toMatch(/^git version/);
