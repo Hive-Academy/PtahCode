@@ -4793,6 +4793,25 @@ describe('SdkAgentAdapter', () => {
       expect(slashConfig.sessionConfig?.tabId).toBe('tab-1');
     });
 
+    it('hands the level resolver of an ordinary chat to the relaunch', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.metadataStore.get.mockResolvedValue(null as never);
+      h.sessionLifecycle.executeSlashCommandQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude',
+        abortController: new AbortController(),
+      } as ExecuteQueryResult);
+      const resolvePermissionLevel = () => 'ask' as const;
+      await h.adapter.executeSlashCommand('sess-tab' as SessionId, '/compact', {
+        resolvePermissionLevel,
+      });
+      const [, , slashConfig] =
+        h.sessionLifecycle.executeSlashCommandQuery.mock.calls[0];
+      expect(slashConfig.resolvePermissionLevel).toBe(resolvePermissionLevel);
+      expect(slashConfig).not.toHaveProperty('permissionLevel');
+    });
+
     describe('restored child limit on slash relaunch', () => {
       const limitRecord = (level: 'ask' | 'auto-edit' | 'plan') => ({
         version: 1,
@@ -4852,6 +4871,26 @@ describe('SdkAgentAdapter', () => {
           expect(slashConfig(h).permissionLevel).toBe(level);
         },
       );
+
+      it('a limited child ignores the level resolver of the caller', async () => {
+        const h = makeAdapter({
+          unattendedPolicies: new UnattendedSessionPolicyRegistry(),
+        });
+        h.metadataStore.get.mockResolvedValue(
+          record(limitRecord('ask')) as never,
+        );
+        h.sessionLifecycle.executeSlashCommandQuery.mockResolvedValueOnce({
+          sdkQuery: createFakeQuery(),
+          initialModel: 'claude',
+          abortController: new AbortController(),
+        } as ExecuteQueryResult);
+        await h.adapter.initialize();
+        await h.adapter.executeSlashCommand('sess-c' as SessionId, '/compact', {
+          resolvePermissionLevel: () => 'yolo',
+        });
+        expect(slashConfig(h).permissionLevel).toBe('ask');
+        expect(slashConfig(h)).not.toHaveProperty('resolvePermissionLevel');
+      });
 
       it('falls back to the session id as routing id', async () => {
         const registry = new UnattendedSessionPolicyRegistry();

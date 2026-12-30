@@ -47,6 +47,7 @@ import type {
   AISessionConfig,
   ISdkPermissionHandler,
   AuthEnv,
+  PermissionLevel,
 } from '@ptah-extension/shared';
 import {
   createMockLogger,
@@ -56,7 +57,10 @@ import {
   type MockLogger,
 } from '@ptah-extension/shared/testing';
 
-import { SessionLifecycleManager } from './session-lifecycle-manager';
+import {
+  SessionLifecycleManager,
+  type SlashCommandConfig,
+} from './session-lifecycle-manager';
 import { SdkMessageTransformer } from '../sdk-message-transformer';
 import { LiveUsageTracker } from './live-usage-tracker';
 import { SessionTurnStateRegistry } from './session-turn-state.registry';
@@ -582,6 +586,108 @@ describe('SessionLifecycleManager', () => {
       );
       const arg = executeQuery.mock.calls[0][0] as object;
       expect('permissionLevel' in arg).toBe(false);
+    });
+
+    /** A live idle record that the relaunch retires. */
+    function liveRecord(level: PermissionLevel, bot?: object) {
+      const rec = {
+        tabId: 'tab_slash_3',
+        realSessionId: 'sess_slash_3',
+        token: 'token-3',
+        permissionLevel: level,
+        rootSessionState: 'idle',
+        turnInFlight: false,
+        messageQueue: [],
+        ...(bot ? { bot } : {}),
+      };
+      const inner = harness.manager as unknown as {
+        _registry: { find: (id: string) => unknown };
+        _control: { endSessionIfTokenMatches: () => Promise<boolean> };
+      };
+      let registered = true;
+      jest
+        .spyOn(inner._registry, 'find')
+        .mockImplementation(() => (registered ? rec : undefined));
+      const retire = jest
+        .spyOn(inner._control, 'endSessionIfTokenMatches')
+        .mockImplementation(async () => {
+          registered = false;
+          return true;
+        });
+      return { rec, retire };
+    }
+    const relaunch = (config: SlashCommandConfig = {}) =>
+      harness.manager.executeSlashCommandQuery(
+        'sess_slash_3' as SessionId,
+        '/compact',
+        config,
+      );
+
+    it.each(['ask', 'plan', 'yolo'] as const)(
+      'keeps the live level %s of the chat it replaces',
+      async (level) => {
+        const executeQuery = spyExecute();
+        liveRecord(level);
+        await relaunch();
+        expect(executeQuery).toHaveBeenCalledWith(
+          expect.objectContaining({ permissionLevel: level }),
+        );
+      },
+    );
+
+    it.each([
+      ['plan', 'plan'],
+      ['yolo', 'ask'],
+    ] as const)(
+      'with no resolver, a change to %s while the old query ends gives %s',
+      async (changed, expected) => {
+        const executeQuery = spyExecute();
+        const { rec, retire } = liveRecord('ask');
+        const end = retire.getMockImplementation();
+        retire.mockImplementation(async () => {
+          rec.permissionLevel = changed;
+          return end?.() ?? true;
+        });
+        await relaunch();
+        expect(executeQuery).toHaveBeenCalledWith(
+          expect.objectContaining({ permissionLevel: expected }),
+        );
+      },
+    );
+
+    it('forwards the resolver of the caller and reads it before the old query is retired', async () => {
+      const executeQuery = spyExecute();
+      const { retire } = liveRecord('ask');
+      const resolvePermissionLevel = jest.fn(() => 'plan' as const);
+      const end = retire.getMockImplementation();
+      retire.mockImplementation(async () => {
+        expect(resolvePermissionLevel).toHaveBeenCalledTimes(1);
+        return end?.() ?? true;
+      });
+      await relaunch({ resolvePermissionLevel });
+      expect(retire).toHaveBeenCalledTimes(1);
+      expect(executeQuery).toHaveBeenCalledWith(
+        expect.objectContaining({ resolvePermissionLevel }),
+      );
+    });
+
+    it('leaves the level of a bot session to its policy', async () => {
+      const executeQuery = spyExecute();
+      liveRecord('yolo', {
+        botId: 'bot-1',
+        getLookupIds: () => ({ routingId: 'tab_slash_3' }),
+      });
+      Object.assign(harness.manager, {
+        botRunPolicies: {
+          lookup: () => ({ kind: 'active', botId: 'bot-1', runId: 'run-1' }),
+        },
+      });
+      const resolvePermissionLevel = jest.fn(() => 'yolo' as const);
+      await relaunch({ resolvePermissionLevel, botRunId: 'run-1' });
+      const arg = executeQuery.mock.calls[0][0] as object;
+      expect('permissionLevel' in arg).toBe(false);
+      expect('resolvePermissionLevel' in arg).toBe(false);
+      expect(resolvePermissionLevel).not.toHaveBeenCalled();
     });
   });
 
