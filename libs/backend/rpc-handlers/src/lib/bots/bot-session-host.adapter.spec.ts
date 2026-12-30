@@ -15,6 +15,7 @@ import {
   BotSessionHostAdapter,
   type BotSessionHostDependencies,
 } from './bot-session-host.adapter';
+import { BotRunAttendanceRegistry } from './bot-run-attendance.registry';
 
 function createHarness(overrides: Partial<BotSessionHostDependencies> = {}) {
   let idResolvedCb: ((payload: SessionIdResolvedPayload) => void) | undefined;
@@ -1364,6 +1365,91 @@ describe('BotSessionHostAdapter', () => {
           botRunId: 'run-7',
         }),
       );
+    });
+
+    describe('attendance binding (R11)', () => {
+      const attended = (registry: BotRunAttendanceRegistry, runId: string) =>
+        registry.isAttended({ runId, routingId: 'tab-1' });
+
+      it('binds a continued run to its tab before the send, so an open tab attends it', async () => {
+        const attendance = new BotRunAttendanceRegistry();
+        attendance.setTabAttended('tab-1', true);
+        let attendedDuringSend = false;
+        const h = createHarness({ attendance });
+        (h.deps.chatSession.continueBotSession as jest.Mock).mockImplementation(
+          async () => {
+            attendedDuringSend = attended(attendance, 'run-7');
+            return { success: true };
+          },
+        );
+
+        await h.adapter.send(sendInput('run-7'));
+
+        expect(attendedDuringSend).toBe(true);
+        expect(attended(attendance, 'run-7')).toBe(true);
+      });
+
+      it('leaves a bound run unattended while no tab is marked open', async () => {
+        const attendance = new BotRunAttendanceRegistry();
+        const h = createHarness({ attendance });
+
+        await h.adapter.send(sendInput('run-7'));
+
+        expect(attended(attendance, 'run-7')).toBe(false);
+      });
+
+      it('releases the run when its turn settles', async () => {
+        const attendance = new BotRunAttendanceRegistry();
+        attendance.setTabAttended('tab-1', true);
+        const h = createHarness({ attendance });
+        const events: BotHostEvent[] = [];
+        h.adapter.subscribe((e) => events.push(e));
+
+        await h.adapter.send(sendInput('run-a'));
+        h.emitDispatch('sdk-1', 'run-a');
+        expect(attended(attendance, 'run-a')).toBe(true);
+        h.emitTurnState('tab-1', 'sdk-1', idleState(2));
+
+        expect(settledRunIds(events)).toEqual(['run-a']);
+        expect(attended(attendance, 'run-a')).toBe(false);
+      });
+
+      it('releases the run when the send fails or throws', async () => {
+        const attendance = new BotRunAttendanceRegistry();
+        attendance.setTabAttended('tab-1', true);
+        const h = createHarness({ attendance });
+        const send = h.deps.chatSession.continueBotSession as jest.Mock;
+
+        send.mockResolvedValueOnce({ success: false, error: 'nope' });
+        await h.adapter.send(sendInput('run-f'));
+        expect(attended(attendance, 'run-f')).toBe(false);
+
+        send.mockRejectedValueOnce(new Error('boom'));
+        await h.adapter.send(sendInput('run-t'));
+        expect(attended(attendance, 'run-t')).toBe(false);
+      });
+
+      it('binds a started run and releases it when the start fails', async () => {
+        const attendance = new BotRunAttendanceRegistry();
+        attendance.setTabAttended('tab-1', true);
+        const h = createHarness({ attendance });
+        const start = h.deps.chatSession.startBotSession as jest.Mock;
+        let attendedDuringStart = false;
+        start.mockImplementationOnce(async () => {
+          attendedDuringStart = attended(attendance, 'run-s');
+          return { success: true };
+        });
+
+        const { sessionId, ...startInput } = sendInput('run-s');
+        expect(sessionId).toBe('sdk-1');
+        await h.adapter.start(startInput);
+        expect(attendedDuringStart).toBe(true);
+        expect(attended(attendance, 'run-s')).toBe(true);
+
+        start.mockResolvedValueOnce({ success: false, error: 'nope' });
+        await h.adapter.start({ ...startInput, runId: 'run-x' });
+        expect(attended(attendance, 'run-x')).toBe(false);
+      });
     });
 
     const generatingState = (revision: number): SessionTurnState => ({

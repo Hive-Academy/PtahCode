@@ -71,6 +71,8 @@ export const BotRunSchema = z.strictObject({
   source: BotRunSourceSchema,
   state: BotRunStateSchema,
   prompt: z.string().max(BOT_PROMPT_MAX_LENGTH),
+  /** Client message id the run was submitted with (receipt lookups). */
+  clientMessageId: TextSchema.optional(),
   botName: TextSchema,
   revision: RevisionSchema.nullable(),
   config: BotResolvedConfigSchema.nullable(),
@@ -169,6 +171,39 @@ export const BotsRunsResultSchema = z.strictObject({
   links: z.array(BotSessionLinkSchema),
   nextCursor: TextSchema.nullable(),
 });
+/**
+ * Opens the bot tab: gets or creates the direct conversation and its active
+ * session link. The link's `tabId` names the renderer tab; no turn starts.
+ */
+export const BotsOpenParamsSchema = z.strictObject(ConversationScopeParams);
+export const BotsOpenResultSchema = z.strictObject({
+  conversation: BotConversationSchema,
+  tabId: TextSchema,
+});
+/** Cancels one queued run; a run that is no longer queued is left unchanged. */
+export const BotsWithdrawParamsSchema = z.strictObject({
+  ...ConversationScopeParams,
+  runId: UuidSchema,
+});
+export const BotsWithdrawResultSchema = z.strictObject({
+  withdrawn: z.boolean(),
+  conversation: BotConversationSchema,
+});
+/** Turns one queued run into the steering run ("send now"), same run id. */
+export const BotsPromoteToSteerParamsSchema = z.strictObject({
+  ...ConversationScopeParams,
+  runId: UuidSchema,
+});
+export const BotsPromoteToSteerResultSchema = z.strictObject({
+  promoted: z.boolean(),
+  conversation: BotConversationSchema,
+});
+/** Push event sent with a fresh snapshot after every conversation change. */
+export const BOTS_CONVERSATION_CHANGED_EVENT =
+  'bots:conversation-changed' as const;
+export const BotsConversationChangedEventSchema = z.strictObject({
+  conversation: BotConversationSchema,
+});
 export const BotTranscriptRoleSchema = z.enum(['user', 'assistant']);
 export const BotTranscriptEntrySchema = z.strictObject({
   runId: UuidSchema,
@@ -223,5 +258,9 @@ export const BotsConversationRpcSchemas = {
   'bots:transcript': {
     params: BotsTranscriptParamsSchema,
     result: BotsTranscriptResultSchema,
+  },
+  'bots:open': {
+    params: BotsOpenParamsSchema,
+    result: BotsOpenResultSchema,
   },
 } as const;

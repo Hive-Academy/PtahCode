@@ -351,6 +351,7 @@ export function toBotRun(run: StoredBotRun): BotRun {
     source: run.source,
     state: run.state,
     prompt: run.prompt,
+    clientMessageId: run.clientMessageId,
     botName: run.botName,
     revision: run.revision,
     config: run.config,

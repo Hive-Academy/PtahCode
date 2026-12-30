@@ -63,6 +63,24 @@ export type BotsTranscriptResult = z.output<
   typeof schemas.BotsTranscriptResultSchema
 >;
 
+export type BotsOpenParams = z.output<typeof schemas.BotsOpenParamsSchema>;
+export type BotsOpenResult = z.output<typeof schemas.BotsOpenResultSchema>;
+export type BotsWithdrawParams = z.output<
+  typeof schemas.BotsWithdrawParamsSchema
+>;
+export type BotsWithdrawResult = z.output<
+  typeof schemas.BotsWithdrawResultSchema
+>;
+export type BotsPromoteToSteerParams = z.output<
+  typeof schemas.BotsPromoteToSteerParamsSchema
+>;
+export type BotsPromoteToSteerResult = z.output<
+  typeof schemas.BotsPromoteToSteerResultSchema
+>;
+export type BotsConversationChangedEvent = z.output<
+  typeof schemas.BotsConversationChangedEventSchema
+>;
+
 /** Wire inputs and validated results for bot conversation RPC methods. */
 export type BotsConversationRpcMethods = {
   [M in keyof typeof schemas.BotsConversationRpcSchemas]: {

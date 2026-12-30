@@ -308,3 +308,19 @@ Focused checks for CLI lanes (no `nx`, no `npm run verify`, no git writes):
 | Q3 | May the phone (remote access) talk to bots? | (a) yes: send, queue, stop, answer prompts; a bot set to "allow automatically" then runs tools from a phone message; edits stay on the computer; (b) no, read only | (a) for bots in "ask" mode only; "allow automatically" bots read only from the phone |
 | Q4 | User-written agent files and the migration (G26) | (a) offer an opt-in copy into a bot, never change, hide or delete the file; (b) leave them fully outside (current rule U-D13) | (a) |
 | Q5 | A bot called as a lane asks for permission. Where does the prompt go? | (a) to the caller's chat tab, with the bot name; denied if nobody watches; (b) always denied in a lane | (a) |
+
+### Answers (2026-12-29)
+
+The design of G25 and G26 is approved; UI phases still need their own approved design before they
+are built.
+
+| # | Answer |
+|---|---|
+| Q1 | (a) `@BotName message` in a normal chat sends the message to the bot's own chat; a one-line note with a link stays in the normal chat. |
+| Q2 | (a) a voice phrase "ask <bot> to ..." sends only after a confirmation by voice or click. |
+| Q3 | (a) for bots in `ask` mode: a paired phone may send, queue, stop and answer prompts. Bots in "allow automatically" mode are read only from the phone. |
+| Q4 | (a) user-written agent files can be copied into bots one by one, with a preview. The file is never changed, hidden or deleted. |
+| Q5 | (a) a permission prompt of a bot lane appears in the calling chat with the bot name; no answer means deny. |
+
+Not approved by these answers: the removal of the old sub-agent system (G26-6 keeps its separate
+approval) and any release.

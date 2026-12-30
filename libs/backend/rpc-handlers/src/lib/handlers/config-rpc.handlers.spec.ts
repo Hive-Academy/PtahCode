@@ -2662,27 +2662,48 @@ describe('ConfigRpcHandlers', () => {
       );
     });
 
-    it('preserves explicit permission level changes on a bot-owned session', async () => {
+    it('refuses a local config:autopilot-toggle that names a bot-owned session', async () => {
       const h = makeHarness({
         botOwnershipGuard: makeBotGuard(['bot-sess-1']),
       });
       h.handlers.register();
 
-      const result = await call<{ enabled: boolean; permissionLevel: string }>(
-        h,
-        'config:autopilot-toggle',
-        {
+      const response = await runWithRpcSource({ kind: 'desktop' }, () =>
+        h.rpcHandler.handleMessage({
+          method: 'config:autopilot-toggle',
+          params: {
+            enabled: true,
+            permissionLevel: 'yolo',
+            sessionId: 'bot-sess-1',
+          },
+          correlationId: 'corr-local-autopilot-bot',
+        }),
+      );
+
+      expect(response).toMatchObject({
+        success: false,
+        errorCode: 'BOT_SESSION_OWNED',
+        error: BOT_SESSION_OWNED_MESSAGE,
+      });
+      expect(h.sdkAdapter.setSessionPermissionLevel).not.toHaveBeenCalled();
+      expect(h.configManager.set).not.toHaveBeenCalled();
+    });
+
+    it('refuses an internal config:autopilot-toggle that names a bot-owned session', async () => {
+      const h = makeHarness({
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      h.handlers.register();
+
+      await expect(
+        call(h, 'config:autopilot-toggle', {
           enabled: true,
           permissionLevel: 'yolo',
           sessionId: 'bot-sess-1',
-        },
-      );
-
-      expect(result).toEqual({ enabled: true, permissionLevel: 'yolo' });
-      expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenCalledWith(
-        'bot-sess-1',
-        'yolo',
-      );
+        }),
+      ).rejects.toThrow(BOT_SESSION_OWNED_MESSAGE);
+      expect(h.sdkAdapter.setSessionPermissionLevel).not.toHaveBeenCalled();
+      expect(h.configManager.set).not.toHaveBeenCalled();
     });
 
     it('refuses a remote config:autopilot-toggle that names a bot-owned session', async () => {

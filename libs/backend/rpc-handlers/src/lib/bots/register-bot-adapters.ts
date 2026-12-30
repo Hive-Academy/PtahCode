@@ -15,6 +15,7 @@ import {
 } from '@ptah-extension/auth-providers';
 import {
   BOTS_TOKENS,
+  type BotConversationService,
   type BotCatalogPort,
   type BotTombstoneReader,
   type BotWorkspaceAuthorizationPort,
@@ -45,6 +46,11 @@ import type { ChatSessionService } from '../chat/session/chat-session.service';
 import type { ChatStreamBroadcaster } from '../chat/streaming/chat-stream-broadcaster.service';
 import { CHAT_TOKENS } from '../chat/tokens';
 import { BotCatalogAdapter } from './bot-catalog-adapter';
+import { BotRunAttendanceRegistry } from './bot-run-attendance.registry';
+import {
+  BOT_CHAT_COMMAND_ROUTER_TOKEN,
+  BotChatCommandRouter,
+} from './bot-chat-command.router';
 import {
   BotSessionHostAdapter,
   type BotHostContextUsageReader,
@@ -107,6 +113,13 @@ export function registerBotAdapters(container: DependencyContainer): void {
         ),
     ),
   });
+  // Host attendance of bot runs; replaces agent-sdk's unattended default. The
+  // permission handler injects it optionally, once, when its singleton is
+  // built, so this must be registered before SDK_PERMISSION_HANDLER is first
+  // resolved (as BOT_RUN_POLICY_PROVIDER above).
+  container.register(SDK_TOKENS.BOT_RUN_ATTENDANCE, {
+    useFactory: instanceCachingFactory(() => new BotRunAttendanceRegistry()),
+  });
   container.register(BOT_SESSION_OWNERSHIP_GUARD_TOKEN, {
     useFactory: instanceCachingFactory(
       (c) =>
@@ -135,6 +148,22 @@ export function registerBotAdapters(container: DependencyContainer): void {
               )
             : null,
         ),
+    ),
+  });
+  // Required by the chat handlers: each guarded chat method asks it first.
+  container.register(BOT_CHAT_COMMAND_ROUTER_TOKEN, {
+    useFactory: instanceCachingFactory(
+      (c) =>
+        new BotChatCommandRouter({
+          ownership: c.resolve<BotSessionOwnershipGuard>(
+            BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+          ),
+          resolveConversation: () =>
+            c.resolve<BotConversationService>(BOTS_TOKENS.CONVERSATION),
+          resolveHistory: () =>
+            c.resolve<ChatHistoryReadService>(CHAT_TOKENS.HISTORY_READ),
+          logger: c.resolve<Logger>(TOKENS.LOGGER),
+        }),
     ),
   });
   container.register(BOTS_TOKENS.SESSION_HOST, {
@@ -221,6 +250,9 @@ export function registerBotAdapters(container: DependencyContainer): void {
           )
             ? c.resolve<BotRunRepository>(PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY)
             : undefined,
+          attendance: c.resolve<BotRunAttendanceRegistry>(
+            SDK_TOKENS.BOT_RUN_ATTENDANCE,
+          ),
         }),
     ),
   });

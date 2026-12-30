@@ -291,6 +291,15 @@ describe('SessionRpcHandlers — bot ownership guard', () => {
     expect(h.sdkAdapter.rewindFiles).not.toHaveBeenCalled();
   });
 
+  it('refuses session:rename for a bot-owned session with BOT_SESSION_OWNED', async () => {
+    const h = buildSuite();
+
+    await expect(
+      h.call('session:rename', { sessionId: BOT_SESSION, name: 'Renamed' }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+    expect(h.metadataStore.rename).not.toHaveBeenCalled();
+  });
+
   it('allows session:load on bot sessions and normal mutations on ordinary sessions', async () => {
     const h = buildSuite();
 

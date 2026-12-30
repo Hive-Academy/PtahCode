@@ -421,7 +421,7 @@ describe('chat:queued-list', () => {
       service,
       undefined,
       undefined,
-      { assertNotBotOwned: jest.fn() } as never,
+      { route: jest.fn().mockResolvedValue({ kind: 'ordinary' }) } as never,
     );
     handlers.register();
     const registration = registerMethod.mock.calls.find(

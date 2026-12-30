@@ -52,6 +52,7 @@ import {
   sanitizeSessionEndReason,
 } from './bot-session-host-helpers';
 import { resolveBotHostExecution } from './bot-session-host-resolution';
+import type { BotRunAttendanceRegistry } from './bot-run-attendance.registry';
 import { runBotHostRolloverSummary } from './bot-session-host-summary';
 
 export interface BotHostContextUsageReader {
@@ -108,6 +109,14 @@ export interface BotSessionHostDependencies {
   readonly processStartTimeProbe?: Pick<
     ProcessStartTimeProbe,
     'supported' | 'toleranceMs' | 'probe'
+  >;
+  /**
+   * Binds each started or continued run to its tab so the permission handler
+   * can tell whether a person attends it. Absent: every run is unattended.
+   */
+  readonly attendance?: Pick<
+    BotRunAttendanceRegistry,
+    'bindRun' | 'releaseRun'
   >;
 }
 
@@ -213,6 +222,9 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
     }
 
     this.dropStaleTurnRun([input.tabId]);
+    // Bound before the launch: the run's first tool call can prompt while
+    // the launch is still in flight.
+    this.deps.attendance?.bindRun(input.runId, input.tabId);
     let result: BotSessionLaunchResult;
     try {
       result = await this.deps.chatSession.startBotSession({
@@ -233,6 +245,7 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
           : {}),
       });
     } catch (error: unknown) {
+      this.deps.attendance?.releaseRun(input.runId);
       const code = mapHostErrorToCode(error);
       this.deps.logger.warn('[BotSessionHostAdapter] Bot session start threw', {
         botId: input.botId,
@@ -248,6 +261,7 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
     }
 
     if (!result.success) {
+      this.deps.attendance?.releaseRun(input.runId);
       const code = result.errorCode ?? 'PROVIDER_SESSION_RUNTIME_FAILED';
       this.deps.logger.warn(
         '[BotSessionHostAdapter] Bot session start failed',
@@ -299,6 +313,7 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
     }
 
     this.dropStaleTurnRun([input.sessionId, input.tabId]);
+    this.deps.attendance?.bindRun(input.runId, input.tabId);
     let result: BotSessionLaunchResult;
     try {
       result = await this.deps.chatSession.continueBotSession({
@@ -320,6 +335,7 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
           : {}),
       });
     } catch (error: unknown) {
+      this.deps.attendance?.releaseRun(input.runId);
       const code = mapHostErrorToCode(error);
       this.deps.logger.warn('[BotSessionHostAdapter] Bot message send threw', {
         botId: input.botId,
@@ -335,6 +351,7 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
     }
 
     if (!result.success) {
+      this.deps.attendance?.releaseRun(input.runId);
       const code = result.errorCode ?? 'PROVIDER_SESSION_RUNTIME_FAILED';
       this.deps.logger.warn('[BotSessionHostAdapter] Bot message send failed', {
         botId: input.botId,
@@ -901,8 +918,12 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
     }
   }
 
-  /** Drops every key (stream key, tab id, SDK session id) that still points at `runId`. */
+  /**
+   * Drops every key (stream key, tab id, SDK session id) that still points at
+   * `runId`, and the run's attendance: its turn is over.
+   */
   private forgetTurnRun(runId: string): void {
+    this.deps.attendance?.releaseRun(runId);
     for (const [key, value] of [...this.turnRunBySession]) {
       if (value.runId === runId) {
         this.turnRunBySession.delete(key);

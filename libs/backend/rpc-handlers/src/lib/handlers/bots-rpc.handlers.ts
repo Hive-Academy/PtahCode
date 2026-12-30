@@ -75,6 +75,7 @@ export class BotsRpcHandlers {
     'bots:rollover',
     'bots:runs',
     'bots:transcript',
+    'bots:open',
   ] as const satisfies readonly RpcMethodName[];
 
   constructor(
@@ -209,6 +210,12 @@ export class BotsRpcHandlers {
       switch (method) {
         case 'bots:start':
           result = await conversation.start(authorizedParams);
+          break;
+        case 'bots:open':
+          // Creates the conversation and its active link with a tab id in
+          // one transaction, so the tab has a stored identity (I2) before
+          // it accepts input. Starts no run.
+          result = await conversation.open(authorizedParams);
           break;
         case 'bots:message':
           result = await conversation.message(authorizedParams, this.source);

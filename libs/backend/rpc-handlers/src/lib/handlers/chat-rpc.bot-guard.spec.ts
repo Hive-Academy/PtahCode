@@ -32,9 +32,10 @@ import {
 } from '@ptah-extension/vscode-core/testing';
 import { container as rootContainer, type InjectionToken } from 'tsyringe';
 import {
-  BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
-  BotSessionOwnershipGuard,
-} from '../bots/bot-session-ownership.guard';
+  BOT_CHAT_COMMAND_ROUTER_TOKEN,
+  BotChatCommandRouter,
+} from '../bots/bot-chat-command.router';
+import { BotSessionOwnershipGuard } from '../bots/bot-session-ownership.guard';
 import type { ChatFollowUpQueueService } from '../chat/follow-up/chat-follow-up-queue.service';
 import type { ChatPtahCliService } from '../chat/ptah-cli/chat-ptah-cli.service';
 import type { ChatCarryOverService } from '../chat/session/chat-carry-over.service';
@@ -162,7 +163,16 @@ function buildSuite(options?: {
     followUpQueue,
     undefined,
     undefined,
-    guard,
+    // The real router over the real guard. No test here reaches the bot
+    // service: each bot case is refused before a conversation call.
+    new BotChatCommandRouter({
+      ownership: guard,
+      resolveConversation: () => {
+        throw new Error('The bot conversation service must not be called');
+      },
+      resolveHistory: () => historyRead,
+      logger: createMockLogger(),
+    }),
   );
   handlers.register();
 
@@ -178,14 +188,14 @@ function buildSuite(options?: {
 }
 
 describe('ChatRpcHandlers — bot ownership guard', () => {
-  it('fails resolution when the composition has no ownership guard', () => {
+  it('fails resolution when the composition has no bot chat command router', () => {
     const c = rootContainer.createChildContainer();
     const params = (Reflect.getOwnMetadata(
       'injectionTokens',
       ChatRpcHandlers,
     ) ?? {}) as Record<string, { token: InjectionToken }>;
     for (const { token } of Object.values(params)) {
-      if (token === BOT_SESSION_OWNERSHIP_GUARD_TOKEN) continue;
+      if (token === BOT_CHAT_COMMAND_ROUTER_TOKEN) continue;
       c.register(token, { useValue: {} });
     }
     const types = (Reflect.getMetadata('design:paramtypes', ChatRpcHandlers) ??
@@ -197,12 +207,11 @@ describe('ChatRpcHandlers — bot ownership guard', () => {
     });
 
     expect(() => c.resolve(ChatRpcHandlers)).toThrow(
-      /PtahBotSessionOwnershipGuard/,
+      /PtahBotChatCommandRouter/,
     );
 
-    c.register(BOT_SESSION_OWNERSHIP_GUARD_TOKEN, {
-      useValue: { assertNotBotOwned: jest.fn() },
-    });
+    const router: Pick<BotChatCommandRouter, 'route'> = { route: jest.fn() };
+    c.register(BOT_CHAT_COMMAND_ROUTER_TOKEN, { useValue: router });
     expect(c.resolve(ChatRpcHandlers)).toBeInstanceOf(ChatRpcHandlers);
   });
 

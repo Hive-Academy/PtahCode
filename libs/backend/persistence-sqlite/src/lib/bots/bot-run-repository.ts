@@ -79,6 +79,35 @@ export interface OpenBotConversationInput {
   id?: string;
 }
 
+export interface OpenBotConversationWithLinkInput {
+  botId: string;
+  workspaceRoot: string;
+  /** Tab id for a new active link; ignored when an active link exists. */
+  tabId: string;
+  id?: string;
+  linkId?: string;
+}
+
+export interface WithdrawQueuedBotRunResult {
+  /** True only when this call moved the run from `queued` to `cancelled`. */
+  withdrawn: boolean;
+  /** The run after the call; null when it is not in that conversation. */
+  run: StoredBotRun | null;
+}
+
+export interface ReserveQueuedSteerInput {
+  conversationId: string;
+  runId: string;
+  /** Must be the active (`starting`/`running`) run of the conversation. */
+  targetRunId: string;
+}
+
+export interface ReserveQueuedSteerResult {
+  /** True only when this call turned the queued run into a steer reservation. */
+  reserved: boolean;
+  run: StoredBotRun | null;
+}
+
 export type EnqueueBotRunBusyReason =
   'active-run' | 'queued-runs' | 'rollover-in-progress';
 
@@ -119,6 +148,12 @@ export interface ClaimNextBotRunInput {
   initialTabId?: string;
   initialLinkId?: string;
   expectedRunId?: string;
+  /**
+   * "Send now" with no active run: claims this queued run ahead of the queue
+   * order. A run that is gone or not a plain queued run gives `empty`. Not
+   * combined with `expectedRunId`.
+   */
+  promotedRunId?: string;
 }
 
 export type ClaimNextBotRunResult =
@@ -241,6 +276,14 @@ export interface BotRunPurgeResult {
  */
 export interface BotRunRepository {
   openConversation(input: OpenBotConversationInput): BotConversationSnapshot;
+  /**
+   * Gets or creates the conversation and its active link in one transaction.
+   * An existing active link (with or without a session) is kept as is.
+   */
+  openConversationWithLink(
+    input: OpenBotConversationWithLinkInput,
+  ): BotConversationSnapshot;
+  findConversationById(conversationId: string): BotConversationSnapshot | null;
   findConversation(
     botId: string,
     workspaceRoot: string,
@@ -255,6 +298,18 @@ export interface BotRunRepository {
   listPendingSteerRuns(): PendingSteerRunEntry[];
   failQueuedRun(runId: string, errorCode: string): StoredBotRun;
   cancelQueued(conversationId: string): StoredBotRun[];
+  /** Compare-and-set of one plain queued run to `cancelled`. */
+  withdrawQueuedRun(
+    conversationId: string,
+    runId: string,
+  ): WithdrawQueuedBotRunResult;
+  /**
+   * Compare-and-set of one plain queued run into a steer reservation of the
+   * active run (`steers_run_id` = target, `steer_pending` = 1), same run id.
+   */
+  reserveQueuedSteer(input: ReserveQueuedSteerInput): ReserveQueuedSteerResult;
+  /** Turns a pending steer reservation back into a plain queued run. */
+  revertSteerReservation(runId: string): StoredBotRun;
   bindSession(tabId: string, sdkSessionId: string): StoredBotSessionLink;
   beginRollover(
     conversationId: string,

@@ -333,7 +333,7 @@ describe('chat:history-page boundary', () => {
       null,
       undefined,
       undefined,
-      { assertNotBotOwned: jest.fn().mockResolvedValue(undefined) },
+      { route: jest.fn().mockResolvedValue({ kind: 'ordinary' }) },
     );
     handlers.register();
     const pageHandler = (rpc.registerMethod as jest.Mock).mock.calls.find(
