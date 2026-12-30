@@ -15,11 +15,7 @@
 
 import 'reflect-metadata';
 
-import {
-  registerProviderPricing,
-  resetPricingMapForTesting,
-  type ModelPricing,
-} from '@ptah-extension/shared';
+import { type ModelPricing } from '@ptah-extension/shared';
 import {
   SessionStatsOwnerService,
   resolveRunBase,
@@ -43,6 +39,7 @@ interface Row {
   cacheCreation?: number;
   costUSD?: number | null;
   pricing?: ModelPricing | null;
+  pricingSource?: 'openrouter' | 'bundled';
 }
 
 function run(
@@ -62,6 +59,7 @@ function run(
       cacheCreation: r.cacheCreation ?? 0,
       costUSD: r.costUSD === undefined ? cost : r.costUSD,
       ...(r.pricing !== undefined && { pricing: r.pricing }),
+      ...(r.pricingSource && { pricingSource: r.pricingSource }),
     })),
   };
 }
@@ -413,9 +411,19 @@ describe('SessionStatsOwnerService', () => {
       SESSION,
       generation,
       'run-rate',
-      run(2, [{ model: 'zz-rated', input: 10, costUSD: 2, pricing: rate }], {
-        unreported: true,
-      }),
+      run(
+        2,
+        [
+          {
+            model: 'zz-rated',
+            input: 10,
+            costUSD: 2,
+            pricing: rate,
+            pricingSource: 'bundled',
+          },
+        ],
+        { unreported: true },
+      ),
     );
     expect(contributions).toMatchObject([
       {
@@ -437,62 +445,47 @@ describe('SessionStatsOwnerService', () => {
     ]);
   });
 
-  it('labels a dated, prefixed, or mixed-case runtime-priced model as openrouter', () => {
-    registerProviderPricing({
-      'claude-sonnet-4-6': {
-        inputCostPerToken: 3e-6,
-        outputCostPerToken: 15e-6,
-        catalogVersion: 'or-2',
+  it('labels the rate with the source captured at pricing, not the raw model id', () => {
+    const contributions: unknown[] = [];
+    const owner = new SessionStatsOwnerService({
+      recordUsage: (value) => {
+        contributions.push(value);
       },
     });
-    try {
-      const contributions: unknown[] = [];
-      const owner = new SessionStatsOwnerService({
-        recordUsage: (value) => {
-          contributions.push(value);
-        },
-      });
-      const { generation } = owner.startNew(SESSION);
-      owner.beginRun(SESSION, generation, 'run-runtime-alias', null);
-      owner.replaceRun(
-        SESSION,
-        generation,
-        'run-runtime-alias',
-        run(
-          2,
-          [
-            {
-              model: 'anthropic/Claude-Sonnet-4-6-20251101',
-              input: 10,
-              costUSD: 2,
-              pricing: {
-                inputCostPerToken: 3e-6,
-                outputCostPerToken: 15e-6,
-                catalogVersion: 'or-2',
-              },
-            },
-          ],
-          { unreported: true },
-        ),
-      );
-      expect(contributions).toMatchObject([
-        {
-          models: [
-            {
-              modelId: 'anthropic/Claude-Sonnet-4-6-20251101',
-              rate: {
-                inputMicroUsdPerMtok: 3_000_000,
-                outputMicroUsdPerMtok: 15_000_000,
-                source: 'openrouter',
-                version: 'or-2',
-              },
-            },
-          ],
-        },
-      ]);
-    } finally {
-      resetPricingMapForTesting();
-    }
+    // A resumed run: the source must also survive the saved-base subtraction.
+    const { generation } = owner.startNew(SESSION);
+    owner.beginRun(
+      SESSION,
+      generation,
+      'run-alias',
+      saved(1, { 'claude-sonnet-4-6': { input: 1, costUSD: 1 } }),
+    );
+    owner.replaceRun(
+      SESSION,
+      generation,
+      'run-alias',
+      run(
+        2,
+        [
+          {
+            // Bundled under its own id, but priced as a runtime catalog model.
+            model: 'claude-sonnet-4-6',
+            input: 10,
+            costUSD: 2,
+            pricing: { inputCostPerToken: 1e-6, outputCostPerToken: 2e-6 },
+            pricingSource: 'openrouter',
+          },
+        ],
+        { unreported: true },
+      ),
+    );
+    expect(contributions).toMatchObject([
+      {
+        models: [
+          { modelId: 'claude-sonnet-4-6', rate: { source: 'openrouter' } },
+        ],
+      },
+    ]);
   });
 
   it('attributes accepted usage to the effective provider', () => {

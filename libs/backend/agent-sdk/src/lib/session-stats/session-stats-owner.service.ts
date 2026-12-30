@@ -56,7 +56,7 @@ import type { UsageExecutorType } from '@ptah-extension/platform-core';
 import {
   appliedModelRate,
   calculateMessageCost,
-  isRuntimeModelPrice,
+  type AppliedModelRate,
   type ModelPricing,
   type SessionStatsEntry,
 } from '@ptah-extension/shared';
@@ -189,6 +189,11 @@ export interface RunModelUsage {
    * SDK's saved dollars are not authoritative on such a route.
    */
   readonly pricing?: ModelPricing | null;
+  /**
+   * Where {@link pricing} came from, captured when it was resolved. The raw
+   * {@link model} id cannot tell: an alias is priced as another model.
+   */
+  readonly pricingSource?: AppliedModelRate['source'];
 }
 
 /**
@@ -300,6 +305,9 @@ export function subtractRunBase(
       cacheCreation: delta.cacheCreation,
       costUSD,
       ...(row.pricing !== undefined && { pricing: row.pricing }),
+      ...(row.pricingSource !== undefined && {
+        pricingSource: row.pricingSource,
+      }),
     };
   });
   let totalCost: number | null;
@@ -1480,10 +1488,7 @@ function ownerTurnContribution(
         ? {
             rate: appliedModelRate(
               row.pricing,
-              row.pricing.provider === 'openrouter' ||
-                isRuntimeModelPrice(row.model)
-                ? 'openrouter'
-                : 'bundled',
+              row.pricingSource ?? 'unavailable',
             ),
           }
         : {}),

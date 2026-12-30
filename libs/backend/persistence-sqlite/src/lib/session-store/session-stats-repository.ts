@@ -1020,7 +1020,9 @@ export class SessionStatsRepository {
                   : 'estimated'
                 : 'unknown'),
         input.source,
-        input.pricingVersion,
+        // A rate carries its own version (null when unknown); the event-level
+        // one belongs to the last priced model of the turn.
+        input.rate ? input.rate.version : input.pricingVersion,
         input.rate?.inputMicroUsdPerMtok ?? null,
         input.rate?.outputMicroUsdPerMtok ?? null,
         input.rate?.cacheReadMicroUsdPerMtok ?? null,

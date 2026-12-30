@@ -312,6 +312,57 @@ describe('SessionStatsRepository', () => {
     }
   });
 
+  it('stores the version of each model rate, not the shared event version', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const rate = (version: string | null) => ({
+        inputMicroUsdPerMtok: 3_000_000,
+        outputMicroUsdPerMtok: 15_000_000,
+        cacheReadMicroUsdPerMtok: null,
+        cacheCreationMicroUsdPerMtok: null,
+        source: 'openrouter' as const,
+        version,
+      });
+      const turn = (revision: number, first: string | null) =>
+        [
+          { modelId: 'model-a', rate: rate(first) },
+          { modelId: 'model-b', rate: rate('v2') },
+          { modelId: 'model-c', rate: null },
+        ].map((row) => ({
+          ...contribution,
+          ...row,
+          eventKey: 'versions',
+          revision,
+          pricingVersion: 'event',
+        }));
+      const versions = () =>
+        store.raw
+          .prepare(
+            `SELECT model_id, pricing_version FROM session_usage_turns
+             WHERE event_key = 'versions' ORDER BY model_id`,
+          )
+          .all();
+
+      await repository.recordEvent(turn(1, 'v1'));
+      expect(versions()).toEqual([
+        { model_id: 'model-a', pricing_version: 'v1' },
+        { model_id: 'model-b', pricing_version: 'v2' },
+        { model_id: 'model-c', pricing_version: 'event' },
+      ]);
+
+      // The conflict path replaces the version with the new rate's own null.
+      await repository.recordEvent(turn(2, null));
+      expect(versions()).toEqual([
+        { model_id: 'model-a', pricing_version: null },
+        { model_id: 'model-b', pricing_version: 'v2' },
+        { model_id: 'model-c', pricing_version: 'event' },
+      ]);
+    } finally {
+      store.close();
+    }
+  });
+
   it('exposes a stored rate to the analytics valuation and keeps old rows rate-less', async () => {
     const store = openTestStore();
     try {
