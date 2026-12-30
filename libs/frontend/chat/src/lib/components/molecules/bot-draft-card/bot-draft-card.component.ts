@@ -234,7 +234,9 @@ export class BotDraftCardComponent {
 
   protected readonly missingSkillIds = computed(() => {
     const missing = this.unresolvedSkills();
-    return this.workingDefinition().skills.filter((id) => missing.has(id));
+    return [...new Set(this.workingDefinition().skills)].filter((id) =>
+      missing.has(id),
+    );
   });
 
   /** Denied tools that the catalog does not know; an edit that drops the deny clears it. */

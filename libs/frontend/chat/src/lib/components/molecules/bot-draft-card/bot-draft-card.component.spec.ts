@@ -774,6 +774,31 @@ describe('BotDraftCardComponent', () => {
     );
   });
 
+  it('shows one install row for a skill that the draft lists twice', async () => {
+    const fixture = await mountCard(
+      makeDraft({
+        proposed: {
+          ...makeDraft().proposed,
+          skills: ['pr-checklist', 'other-skill', 'pr-checklist'],
+        },
+        diagnostics: ['pr-checklist', 'other-skill'].map((skill) => ({
+          code: 'SKILL_UNRESOLVED' as const,
+          field: 'skills' as const,
+          severity: 'error' as const,
+          message: `Skill ${skill} is not installed.`,
+        })),
+      }),
+    );
+    expect(
+      Array.from(el(fixture).querySelectorAll('[data-install-skill]')).map(
+        (button) => button.getAttribute('aria-label'),
+      ),
+    ).toEqual([
+      'Install skill now pr-checklist',
+      'Install skill now other-skill',
+    ]);
+  });
+
   it('shows all files and retains approval when script detection is uncertain', async () => {
     const fixture = await mountCard(
       makeDraft({
