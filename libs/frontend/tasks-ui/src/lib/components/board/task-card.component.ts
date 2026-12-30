@@ -52,6 +52,7 @@ import {
   isStartableStatus,
   labelChipClass,
 } from '../../task-presentation';
+import { siblingTaskStartReason } from '../../task-worktree-presentation';
 import { TaskCardBadgesComponent } from './task-card-badges.component';
 import {
   TaskCardStatsComponent,
@@ -92,12 +93,6 @@ export interface TaskSelectionToggle {
   /** Shift was held — extend from the store's anchor instead of toggling one. */
   readonly range: boolean;
 }
-
-/**
- * Accessible reason shown on a sibling card's disabled Start controls.
- * Launching a task requires the target checkout to be the open workspace.
- */
-const SIBLING_START_DISABLED_REASON = 'Open this worktree to start the task.';
 
 /**
  * Accessible reason shown on a sibling card's disabled Restore control.
@@ -790,7 +785,7 @@ const HTTP_URL = /^https?:\/\//i;
               [class.opacity-60]="isSibling()"
               [title]="
                 isSibling()
-                  ? siblingStartDisabledReason
+                  ? siblingStartDisabledReason()
                   : 'Run implementation in an isolated git worktree — the agent delegates file-editing work to worktree-isolated subagents, keeping changes off the main working tree until reviewed'
               "
             >
@@ -815,7 +810,7 @@ const HTTP_URL = /^https?:\/\//i;
             <div
               class="join shrink-0"
               data-testid="task-card-start-group"
-              [attr.title]="isSibling() ? siblingStartDisabledReason : null"
+              [attr.title]="isSibling() ? siblingStartDisabledReason() : null"
             >
               <button
                 type="button"
@@ -825,7 +820,7 @@ const HTTP_URL = /^https?:\/\//i;
                 class="join-item gap-1"
                 [attr.tabindex]="rovingTabIndex()"
                 [disabled]="isSibling()"
-                [attr.title]="isSibling() ? siblingStartDisabledReason : null"
+                [attr.title]="isSibling() ? siblingStartDisabledReason() : null"
                 [attr.aria-describedby]="
                   isSibling() ? siblingStartReasonId : null
                 "
@@ -852,7 +847,7 @@ const HTTP_URL = /^https?:\/\//i;
                   "
                   [title]="
                     isSibling()
-                      ? siblingStartDisabledReason
+                      ? siblingStartDisabledReason()
                       : 'Assign to agent…'
                   "
                   [attr.aria-expanded]="menuOpen('agent')"
@@ -927,10 +922,10 @@ const HTTP_URL = /^https?:\/\//i;
           @if (isSibling()) {
             <p
               [id]="siblingStartReasonId"
-              class="text-[10px] leading-tight text-base-content-muted mt-0.5"
+              class="text-[10px] leading-tight text-base-content-muted mt-0.5 break-words"
               data-testid="task-card-start-disabled-reason"
             >
-              {{ siblingStartDisabledReason }}
+              {{ siblingStartDisabledReason() }}
             </p>
           }
 
@@ -1339,7 +1334,9 @@ export class TaskCardComponent {
   protected readonly isSibling = computed(
     () => this.task().worktree !== undefined,
   );
-  protected readonly siblingStartDisabledReason = SIBLING_START_DISABLED_REASON;
+  protected readonly siblingStartDisabledReason = computed(() =>
+    siblingTaskStartReason(this.task().worktree),
+  );
   protected readonly siblingStartReasonId = `ptah-task-card-start-reason-${nextStartReasonId++}`;
   protected readonly siblingRestoreDisabledReason =
     SIBLING_RESTORE_DISABLED_REASON;

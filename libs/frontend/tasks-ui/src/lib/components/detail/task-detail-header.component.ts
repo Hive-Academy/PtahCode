@@ -104,12 +104,13 @@ let nextStartReasonId = 0;
             class="ml-auto flex min-w-0 flex-wrap items-start gap-2 compact:basis-full compact:justify-end"
           >
             @if (startable()) {
-              <div class="flex min-w-0 max-w-56 flex-col items-start gap-1">
+              <div class="flex min-w-0 max-w-72 flex-col items-start gap-1">
                 <button
                   type="button"
                   ptahButton
                   data-testid="task-detail-start"
-                  [disabled]="starting() || isSibling()"
+                  [disabled]="starting()"
+                  [attr.aria-disabled]="isSibling() ? 'true' : null"
                   [attr.title]="siblingStartDisabledReason()"
                   [attr.aria-describedby]="
                     isSibling() ? siblingStartReasonId : null
@@ -126,7 +127,7 @@ let nextStartReasonId = 0;
                 @if (siblingStartDisabledReason(); as reason) {
                   <p
                     [id]="siblingStartReasonId"
-                    class="break-words text-[10px] leading-tight text-base-content-muted"
+                    class="w-full min-w-0 text-xs leading-snug text-base-content-muted [overflow-wrap:anywhere]"
                     data-testid="task-detail-start-disabled-reason"
                   >
                     {{ reason }}

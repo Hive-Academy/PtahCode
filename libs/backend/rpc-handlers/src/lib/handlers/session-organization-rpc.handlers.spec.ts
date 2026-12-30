@@ -1106,6 +1106,7 @@ describe('SessionOrganizationRpcHandlers', () => {
                 sessionId: SESSION_A,
                 prLinks: [prLink],
                 todos,
+                worktreePath: 'D:/repo/.claude-worktrees/feature-x',
               } as unknown as StoredOrganization,
             ],
           ]),
@@ -1133,6 +1134,7 @@ describe('SessionOrganizationRpcHandlers', () => {
                 livePhase: 'generating',
                 prLinks: [prLink],
                 todos,
+                worktreePath: 'D:/repo/.claude-worktrees/feature-x',
               },
               {
                 sessionId: SESSION_B,
@@ -1142,6 +1144,7 @@ describe('SessionOrganizationRpcHandlers', () => {
                 livePhase: null,
                 prLinks: [],
                 todos: null,
+                worktreePath: null,
               },
             ],
             // The orphan link (no metadata) is left out.
