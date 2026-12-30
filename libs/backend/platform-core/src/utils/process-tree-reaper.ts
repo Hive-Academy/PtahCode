@@ -106,21 +106,45 @@ export async function killProcessTree(
           resolveTaskkill(),
           ['/pid', String(pid), '/T', '/F'],
           { windowsHide: true, timeout: 3_000 },
-          (error: Error | null, stdout: string | undefined, stderr: string | undefined) => {
+          (
+            error: Error | null,
+            stdout: string | undefined,
+            stderr: string | undefined,
+          ) => {
             if (!error) return resolve();
             const output = typeof stdout === 'string' ? stdout : '';
             const detail = typeof stderr === 'string' ? stderr : '';
             // An already exited process is the successful termination outcome.
-            if (('code' in error && error.code === 128) ||
-              /not found|no running instance of the task/i.test(`${output}\n${detail}`)) return resolve();
+            if (
+              ('code' in error && error.code === 128) ||
+              /not found|no running instance of the task/i.test(
+                `${output}\n${detail}`,
+              )
+            )
+              return resolve();
             const code = 'code' in error ? String(error.code) : 'unknown';
-            reject(new Error(`taskkill failed (exit code ${code}): ${detail.trim() || error.message}`, { cause: error }));
+            reject(
+              new Error(
+                `taskkill failed (exit code ${code}): ${detail.trim() || error.message}`,
+                { cause: error },
+              ),
+            );
           },
         );
       });
     } catch (error: unknown) {
       onError?.(error);
     }
+    return;
+  }
+
+  // `kill(-0)` is `kill(0)` (our own group) and `kill(-1)` signals every process
+  // the user may signal. A pid that is not an integer above 1 is refused here,
+  // before either call, and reported like any other kill failure.
+  if (!Number.isSafeInteger(pid) || pid <= 1) {
+    onError?.(
+      new Error(`Refusing to signal process tree of pid ${String(pid)}`),
+    );
     return;
   }
 

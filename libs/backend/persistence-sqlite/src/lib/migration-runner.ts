@@ -150,9 +150,12 @@ export class SqliteMigrationRunner {
       if (!this.applyOne(migration, vecLoaded)) {
         skippedNow.push(migration.version);
         peerAppliedNow.push(migration.version);
-        this.logger.info('[persistence-sqlite] migration applied by a peer connection', {
-          version: migration.version,
-        });
+        this.logger.info(
+          '[persistence-sqlite] migration applied by a peer connection',
+          {
+            version: migration.version,
+          },
+        );
         continue;
       }
       appliedNow.push(migration.version);
@@ -325,7 +328,7 @@ export class SqliteMigrationRunner {
             'INSERT OR REPLACE INTO schema_migrations(version, applied_at) VALUES (?, ?)',
           )
           .run(migration.version, Date.now());
-        this.db.exec(`PRAGMA user_version = ${migration.version}`);
+        this.writeUserVersion(migration.version);
         this.db.exec('COMMIT');
       } catch (err: unknown) {
         this.db.exec('ROLLBACK');
@@ -368,7 +371,7 @@ export class SqliteMigrationRunner {
           )
           .run(migration.version);
       }
-      this.db.exec(`PRAGMA user_version = ${migration.version}`);
+      this.writeUserVersion(migration.version);
       this.db.exec('COMMIT');
     } catch (err: unknown) {
       this.db.exec('ROLLBACK');
@@ -435,9 +438,16 @@ export class SqliteMigrationRunner {
         maxVersion: FIRST_DESTRUCTIVE_SKILL_PIPELINE_VERSION - 1,
         fatal: true,
       });
-    } else if (this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?")
-      .get('skill_candidates_vec') !== undefined) {
-      throw new Error('SqliteMigrationRunner: skill_candidates_vec exists but sqlite-vec is unavailable; archive preflight failed');
+    } else if (
+      this.db
+        .prepare(
+          "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
+        )
+        .get('skill_candidates_vec') !== undefined
+    ) {
+      throw new Error(
+        'SqliteMigrationRunner: skill_candidates_vec exists but sqlite-vec is unavailable; archive preflight failed',
+      );
     }
     const archiveStart = this.now();
     const receipt = archiveSkillPipeline(this.db, this.archiveRoot);
@@ -467,7 +477,9 @@ export class SqliteMigrationRunner {
     options: { maxVersion?: number; fatal?: boolean } = {},
   ): void {
     const { maxVersion = Number.POSITIVE_INFINITY, fatal = false } = options;
-    const pending = this.readPendingVecVersions().filter((version) => version <= maxVersion);
+    const pending = this.readPendingVecVersions().filter(
+      (version) => version <= maxVersion,
+    );
     if (pending.length === 0) return;
     const byVersion = new Map(sorted.map((m) => [m.version, m]));
     const recordedApplied = this.readAppliedVersions();
@@ -528,6 +540,23 @@ export class SqliteMigrationRunner {
     const finalApplied = this.readAppliedVersions();
     const maxApplied = finalApplied.size === 0 ? 0 : Math.max(...finalApplied);
     this.db.exec(`PRAGMA user_version = ${maxApplied}`);
+  }
+
+  /**
+   * Sets `user_version` to the highest applied version. A lower version that
+   * arrives after a higher one (a late-merged migration) must run, but it must
+   * not move `user_version` back down. Call it inside the bookkeeping
+   * transaction, after the version row is recorded.
+   */
+  private writeUserVersion(appliedVersion: number): void {
+    const rows = this.db
+      .prepare('SELECT version FROM schema_migrations')
+      .all() as Array<{ version: number }>;
+    const highest = rows.reduce(
+      (max, row) => Math.max(max, Number(row.version)),
+      appliedVersion,
+    );
+    this.db.exec(`PRAGMA user_version = ${highest}`);
   }
 
   private clearVecPending(version: number): void {

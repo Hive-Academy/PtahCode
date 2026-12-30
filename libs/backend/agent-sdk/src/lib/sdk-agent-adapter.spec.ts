@@ -7523,3 +7523,32 @@ describe('SdkAgentAdapter account selection on live and relaunched runs (B15)', 
     },
   );
 });
+
+describe('SdkAgentAdapter peer notice capabilities', () => {
+  it('reports batchesPeerNotices, isTurnQueued, and peerNoticeKey from the live record', () => {
+    const h = makeAdapter();
+    const tabId = 'tab-peer' as SessionId;
+    const realId = '11111111-1111-4111-8111-111111111111' as SessionId;
+    const hook = () => 'rendered';
+
+    expect(h.adapter.batchesPeerNotices(tabId)).toBe(false);
+    expect(h.adapter.isTurnQueued(tabId, hook)).toBe(false);
+    expect(h.adapter.peerNoticeKey(tabId)).toBe(tabId);
+
+    const record = {
+      tabId,
+      realSessionId: realId,
+      messageQueue: [{ renderAtDelivery: hook }],
+    } as unknown as ReturnType<SessionLifecycleManager['find']>;
+    h.sessionLifecycle.find.mockImplementation((id) =>
+      id === tabId || id === realId ? record : undefined,
+    );
+
+    expect(h.adapter.batchesPeerNotices(tabId)).toBe(true);
+    expect(h.adapter.batchesPeerNotices(realId)).toBe(true);
+    expect(h.adapter.isTurnQueued(tabId, hook)).toBe(true);
+    expect(h.adapter.isTurnQueued(tabId, () => 'other')).toBe(false);
+    expect(h.adapter.peerNoticeKey(tabId)).toBe(realId);
+    expect(h.adapter.peerNoticeKey(realId)).toBe(realId);
+  });
+});

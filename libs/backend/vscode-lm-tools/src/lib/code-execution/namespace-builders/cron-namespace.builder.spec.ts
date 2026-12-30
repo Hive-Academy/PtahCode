@@ -589,6 +589,10 @@ describe('buildCronNamespace', () => {
           resultSummary: 'Report written.',
           errorMessage: null,
           sessionId: 'sdk-session-1',
+          terminalSubtype: null,
+          numTurns: null,
+          stopReason: null,
+          toolTrace: null,
         },
       });
     });
@@ -668,6 +672,21 @@ describe('buildCronNamespace', () => {
       service.runs.mockReturnValue([
         makeRun(),
         makeRun({ id: 'run-2', sessionId: null, startedAt: null }),
+        makeRun({
+          id: 'run-3',
+          status: 'failed',
+          terminalSubtype: 'success',
+          numTurns: 8,
+          stopReason: 'end_turn',
+          toolTrace: [
+            {
+              tool: 'Bash',
+              toolUseId: 'tu-1',
+              result: 'denied',
+              isError: true,
+            },
+          ],
+        }),
       ]);
 
       const result = await cron.runs({ id: 'job-1' });
@@ -677,6 +696,44 @@ describe('buildCronNamespace', () => {
         runs: [
           { id: 'run-1', sessionId: 'sdk-session-1', startedAt: LAST_RUN_ISO },
           { id: 'run-2', sessionId: null, startedAt: null },
+          {
+            id: 'run-3',
+            status: 'failed',
+            terminalSubtype: 'success',
+            numTurns: 8,
+            stopReason: 'end_turn',
+            toolTrace: [
+              {
+                tool: 'Bash',
+                toolUseId: 'tu-1',
+                result: 'denied',
+                isError: true,
+              },
+            ],
+          },
+        ],
+      });
+    });
+
+    it('passes offset through and exposes toolTraceTruncated when set', async () => {
+      service.runs.mockReturnValue([
+        makeRun({ id: 'run-older', toolTrace: null, toolTraceTruncated: true }),
+      ]);
+
+      const result = await cron.runs({ id: 'job-1', limit: 1, offset: 1 });
+
+      expect(service.runs).toHaveBeenCalledWith('job-1', {
+        limit: 1,
+        offset: 1,
+      });
+      expect(result).toMatchObject({
+        status: 'ok',
+        runs: [
+          {
+            id: 'run-older',
+            toolTrace: null,
+            toolTraceTruncated: true,
+          },
         ],
       });
     });

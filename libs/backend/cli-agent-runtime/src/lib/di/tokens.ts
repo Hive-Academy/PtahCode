@@ -68,6 +68,8 @@ export const CLI_AGENT_RUNTIME_TOKENS = {
    * `buildAgentNamespace` call site.
    */
   AGENT_REPORT_ROUTER: Symbol.for('AgentReportRouter'),
+  /** The `LaneCompletionNotifier` singleton, for the shutdown flush of a host. */
+  LANE_COMPLETION_NOTIFIER: Symbol.for('LaneCompletionNotifier'),
   AGENT_ROLE_RESOLVER: Symbol.for('AgentRoleResolver'),
   /**
    * `ISessionSpawner` (TASK_2026_584): child chat sessions started with

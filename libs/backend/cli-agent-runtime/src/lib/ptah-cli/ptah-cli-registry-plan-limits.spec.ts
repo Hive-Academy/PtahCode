@@ -155,6 +155,7 @@ function buildHarness(accountInfo: jest.Mock): Harness {
         ownerForCliStore: jest.fn(),
         ownerForAntigravity: jest.fn(),
         ownerForOpenCode: jest.fn(),
+        resolveClaudeCliOwner: jest.fn(),
       }),
     ],
     [

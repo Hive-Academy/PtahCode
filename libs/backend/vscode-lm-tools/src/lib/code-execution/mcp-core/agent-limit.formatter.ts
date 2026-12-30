@@ -49,6 +49,7 @@ export {
   findAgentLimit,
   laneBlock,
   laneHealthBlock,
+  resolveSpawnLimitTarget,
   rowName,
   spawnRequestTarget,
   targetRowKey,
@@ -88,9 +89,10 @@ function readingSourceText(limit: AgentLimit, now: number): string {
   const readAt = limit.snapshot?.readAt;
   if (readAt === undefined) return ` [${USAGE_SOURCE_LABELS[source]}]`;
   const age = Math.max(0, now - readAt);
-  const ageText = age < 60_000
-    ? `${Math.floor(age / 1_000)}s ago`
-    : formatRelative(readAt, now);
+  const ageText =
+    age < 60_000
+      ? `${Math.floor(age / 1_000)}s ago`
+      : formatRelative(readAt, now);
   return ` [${USAGE_SOURCE_LABELS[source]}, ${ageText}]`;
 }
 
@@ -98,7 +100,10 @@ export function formatLimitColumn(limit: AgentLimit, now = Date.now()): string {
   return formatLimitStatusLines(limit, now).join(' · ');
 }
 
-export function formatLimitStatusLines(limit: AgentLimit, now = Date.now()): readonly string[] {
+export function formatLimitStatusLines(
+  limit: AgentLimit,
+  now = Date.now(),
+): readonly string[] {
   const source = readingSourceText(limit, now);
   const health = laneHealthBlock(limit, now);
   // Health is lane-wide, so it follows every line, beside any AT LIMIT text.
@@ -109,10 +114,13 @@ export function formatLimitStatusLines(limit: AgentLimit, now = Date.now()): rea
   return pools.map((pool) => {
     const scoped = { ...limit, state: pool };
     const state = formatLimitColumnBase(scoped, now);
-    const resets = pool.windows.map(({ window }) => resetPhrase(window.resetsAt, now));
-    const reset = effectiveLaneState(scoped, now) === 'at-limit' || resets.length === 0
-      ? ''
-      : ' (' + resets.join('; ') + ')';
+    const resets = pool.windows.map(({ window }) =>
+      resetPhrase(window.resetsAt, now),
+    );
+    const reset =
+      effectiveLaneState(scoped, now) === 'at-limit' || resets.length === 0
+        ? ''
+        : ' (' + resets.join('; ') + ')';
     return pool.label + ': ' + state + reset + unhealthy + source;
   });
 }
@@ -171,7 +179,11 @@ function table(headers: readonly string[], rows: readonly string[][]): string {
   ].join('\n');
 }
 
-function planLimitRows(limit: AgentLimit, now: number, pool?: LanePoolState): string[][] {
+function planLimitRows(
+  limit: AgentLimit,
+  now: number,
+  pool?: LanePoolState,
+): string[][] {
   const name = pool ? rowName(limit) + ' · ' + pool.label : rowName(limit);
   const { windows, reasons } = limit.state;
   const allowances = limit.snapshot?.allowances ?? [
@@ -230,8 +242,14 @@ function planLimitRows(limit: AgentLimit, now: number, pool?: LanePoolState): st
   const block = laneBlock(limit, now);
   const recent = block?.kind === 'recent-failure' ? block : undefined;
   // F1: a recent usage-limit failure is its own row, never an `unknown` State.
-  const recentRow = (window: string, used: string): string[] =>
-    [name, window, used, 'AT LIMIT (recent usage-limit failure)', resetPhrase(recent?.resetsAt, now), 'error-derived'];
+  const recentRow = (window: string, used: string): string[] => [
+    name,
+    window,
+    used,
+    'AT LIMIT (recent usage-limit failure)',
+    resetPhrase(recent?.resetsAt, now),
+    'error-derived',
+  ];
   if (windows.length > 0) {
     return [
       ...windows.map(({ window, state }) => [
@@ -252,7 +270,10 @@ function planLimitRows(limit: AgentLimit, now: number, pool?: LanePoolState): st
   const evidence = ownerLimitEvidence(limit);
   const noSource = hasNoUsageSource(limit);
   if (recent) {
-    return [recentRow('(none)', noSource ? 'no usage source' : 'unknown'), ...allowanceRows];
+    return [
+      recentRow('(none)', noSource ? 'no usage source' : 'unknown'),
+      ...allowanceRows,
+    ];
   }
   if (evidence || noSource) {
     return [
@@ -351,7 +372,11 @@ function noWindowsDetail(limit: AgentLimit): string {
   return `${unknownCause(limit)}; no windows reported`;
 }
 
-function alternativeLine(limit: AgentLimit, now: number, pool?: LanePoolState): string {
+function alternativeLine(
+  limit: AgentLimit,
+  now: number,
+  pool?: LanePoolState,
+): string {
   const { windows } = limit.state;
   const parts: string[] = [];
   const evidence = ownerLimitEvidence(limit);
@@ -386,7 +411,10 @@ function alternativeLine(limit: AgentLimit, now: number, pool?: LanePoolState): 
   }
   // A spawn of an unhealthy lane is refused, so say so beside its limit data.
   const unhealthy = laneHealthBlock(limit, now);
-  if (unhealthy) parts.unshift(`UNHEALTHY (${unhealthy.detail}), a spawn is refused unless forced`);
+  if (unhealthy)
+    parts.unshift(
+      `UNHEALTHY (${unhealthy.detail}), a spawn is refused unless forced`,
+    );
   const name = pool ? rowName(limit) + ' · ' + pool.label : rowName(limit);
   return `- ${name}: ${parts.join('. ')}`;
 }
@@ -397,7 +425,9 @@ function alternativeLine(limit: AgentLimit, now: number, pool?: LanePoolState): 
  */
 function alternativeState(limit: AgentLimit, now: number): LaneLimitState {
   const state = effectiveLaneState(limit, now);
-  return state === 'confirmed-room' && laneHealthBlock(limit, now) ? 'at-limit' : state;
+  return state === 'confirmed-room' && laneHealthBlock(limit, now)
+    ? 'at-limit'
+    : state;
 }
 
 const NO_LANES_GROUPS = [
@@ -424,12 +454,18 @@ export function formatAlternatives(
     ].join('\n\n');
   }
   const groups = groupAlternatives(
-    rows.flatMap<{ limit: AgentLimit; pool?: LanePoolState; state: LaneLimitState }>((limit) => {
+    rows.flatMap<{
+      limit: AgentLimit;
+      pool?: LanePoolState;
+      state: LaneLimitState;
+    }>((limit) => {
       const pools = limit.state.poolAlternatives;
-      return pools?.map((pool) => {
-        const scoped = { ...limit, state: pool };
-        return { limit: scoped, pool, state: alternativeState(scoped, now) };
-      }) ?? [{ limit, pool: undefined, state: alternativeState(limit, now) }];
+      return (
+        pools?.map((pool) => {
+          const scoped = { ...limit, state: pool };
+          return { limit: scoped, pool, state: alternativeState(scoped, now) };
+        }) ?? [{ limit, pool: undefined, state: alternativeState(limit, now) }]
+      );
     }),
   );
   const who = hasTarget ? 'other lane' : 'lane';
@@ -441,7 +477,10 @@ export function formatAlternatives(
         : `No ${who} has confirmed room. Near-limit and unknown lanes may still work; every known reset is listed below.`;
   const section = (
     name: string,
-    entries: readonly { readonly limit: AgentLimit; readonly pool?: LanePoolState }[],
+    entries: readonly {
+      readonly limit: AgentLimit;
+      readonly pool?: LanePoolState;
+    }[],
   ): string =>
     entries.length === 0
       ? `**${name}:** none`
@@ -554,7 +593,9 @@ export function formatSpawnLimitBlock(
   if (notice) lines.push(notice);
   const unhealthy = laneHealthBlock(limit, now);
   if (unhealthy) {
-    lines.push(`> WARNING: ${rowName(limit)} is unhealthy (${unhealthy.detail}). ${outcome}`);
+    lines.push(
+      `> WARNING: ${rowName(limit)} is unhealthy (${unhealthy.detail}). ${outcome}`,
+    );
   }
   if (!block && limit.state.state === 'unknown') {
     lines.push(

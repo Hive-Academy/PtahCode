@@ -193,7 +193,22 @@ beforeEach(() => {
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 
-afterEach(() => {
+/**
+ * `bootHeavyServicesOnce` ends with `setImmediate(startInstallScopeMigration)`.
+ * This spec's stub container has no Logger, so that start path logs its
+ * "could not start" error. Run it while the console spies of `beforeEach`
+ * are still installed: after `jest.restoreAllMocks()` it would reach the real
+ * console once Jest has torn the test file down ("Cannot log after tests are
+ * done"). One `setImmediate` turn runs the scheduled call; the microtask
+ * turns let its async remainder settle.
+ */
+async function settleInstallScopeMigrationStart(): Promise<void> {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+}
+
+afterEach(async () => {
+  await settleInstallScopeMigrationStart();
   jest.restoreAllMocks();
 });
 
