@@ -50,6 +50,7 @@ jest.mock('@ptah-extension/shared', () => {
   };
 });
 
+import { By } from '@angular/platform-browser';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { ProvidersConnectionSetupService } from '@ptah-extension/core';
 import { PROVIDER_MODELS_LOADER } from '@ptah-extension/ui';
@@ -154,7 +155,10 @@ describe('ProviderSetupWizardComponent — stored key with a saved endpoint', ()
     fixture.detectChanges();
   }
   function typeUrl(value: string) {
-    const input = q('wizard-base-url') as HTMLInputElement;
+    typeField('wizard-base-url', value);
+  }
+  function typeField(id: string, value: string) {
+    const input = q(id) as HTMLInputElement;
     input.value = value;
     input.dispatchEvent(new Event('input'));
     fixture.detectChanges();
@@ -311,20 +315,128 @@ describe('ProviderSetupWizardComponent — stored key with a saved endpoint', ()
     return { wizard, first };
   }
 
-  it('uses the renamed slug after a failed create stored nothing', () => {
-    const { wizard } = attemptCreate();
-    wizard._customName.set('New gateway');
-    expect(wizard.verifyProviderId()).toBe('new-gateway');
-  });
+  function commitVerifiedDraft() {
+    expect(q('wizard-verify-success')).not.toBeNull();
+    click('wizard-continue');
+    const pickers = fixture.debugElement.queryAll(
+      By.css('ptah-provider-model-picker'),
+    );
+    for (const picker of pickers) {
+      picker.triggerEventHandler('selectionChange', {
+        model: 'invented-model',
+      });
+    }
+    fixture.detectChanges();
+    click('wizard-continue');
+    click('wizard-commit');
+  }
 
-  it('retries a collision with the next free ID after reservations refresh', () => {
-    const { wizard } = attemptCreate();
-    fixture.componentRef.setInput('reservedCustomIds', new Set(['my-gateway']));
-    expect(wizard.verifyProviderId()).toBe('my-gateway-2');
-    expect(wizard.buildCommit()).toMatchObject({
-      providerId: 'my-gateway-2',
+  async function failCustomCreate() {
+    const commits: ProviderWizardCommit[] = [];
+    fixture.componentInstance.commitRequested.subscribe((commit) =>
+      commits.push(commit),
+    );
+    fixture.componentRef.setInput('existingCredentialPresent', false);
+    click('wizard-provider-custom-radio');
+    typeField('wizard-custom-name', 'My gateway');
+    click('wizard-protocol-openai');
+    click('wizard-continue');
+    typeUrl(SAVED);
+    typeField('wizard-api-key', 'invented-key');
+    click('wizard-continue');
+    click('wizard-verify-start');
+    await settle();
+    commitVerifiedDraft();
+    expect(commits).toHaveLength(1);
+    expect(commits[0]).toMatchObject({
+      providerId: 'my-gateway',
       customIntent: 'create',
+      verified: { probeId: lastParams().probeId },
     });
+    fixture.componentRef.setInput('commitState', 'failed');
+    fixture.detectChanges();
+    return commits;
+  }
+
+  function renameAndReturnToVerify(name: string) {
+    for (let i = 0; i < 4; i++) click('wizard-back');
+    typeField('wizard-custom-name', name);
+    click('wizard-continue');
+    click('wizard-continue');
+  }
+
+  it.each([
+    ['rename', 'new-gateway'],
+    ['collision', 'my-gateway-2'],
+  ])(
+    'requires a new probe after a failed create and %s',
+    async (reason, providerId) => {
+      const commits = await failCustomCreate();
+      if (reason === 'rename') renameAndReturnToVerify('New gateway');
+      else {
+        fixture.componentRef.setInput(
+          'reservedCustomIds',
+          new Set(['my-gateway']),
+        );
+        fixture.detectChanges();
+      }
+      expect(q('wizard-verify-start')).not.toBeNull();
+      expect(q('wizard-verify-success')).toBeNull();
+      expect(q('wizard-continue')).toHaveProperty('disabled', true);
+      click('wizard-verify-start');
+      await settle();
+      expect(verify).toHaveBeenCalledTimes(2);
+      expect(lastParams().providerId).toBe(providerId);
+      expect(lastParams().probeId).not.toBe(commits[0].verified?.probeId);
+      commitVerifiedDraft();
+      expect(commits).toHaveLength(2);
+      expect(commits[1]).toMatchObject({
+        providerId,
+        customIntent: 'create',
+        verified: { probeId: lastParams().probeId },
+      });
+    },
+  );
+
+  it.each(['same slug', 'confirmed ID'])(
+    'keeps the verified probe when renaming with the %s',
+    async (reason) => {
+      const commits = await failCustomCreate();
+      if (reason === 'confirmed ID') {
+        createdCustomId.mockReturnValue('my-gateway');
+        fixture.componentRef.setInput(
+          'reservedCustomIds',
+          new Set(['my-gateway']),
+        );
+      }
+      renameAndReturnToVerify(
+        reason === 'same slug' ? 'MY GATEWAY' : 'New gateway',
+      );
+      expect(q('wizard-verify-start')).toBeNull();
+      commitVerifiedDraft();
+      expect(verify).toHaveBeenCalledTimes(1);
+      expect(commits[1]).toMatchObject({
+        providerId: 'my-gateway',
+        verified: commits[0].verified,
+      });
+    },
+  );
+
+  it('keeps verification when an existing custom entry is renamed', async () => {
+    fixture.componentRef.setInput('deepLinkProviderId', 'my-endpoint');
+    fixture.detectChanges();
+    loadSetup('my-endpoint', SAVED, true);
+    click('wizard-continue');
+    click('wizard-continue');
+    click('wizard-verify-start');
+    await settle();
+    click('wizard-back');
+    click('wizard-back');
+    typeField('wizard-custom-name', 'New display name');
+    click('wizard-continue');
+    click('wizard-continue');
+    expect(q('wizard-verify-success')).not.toBeNull();
+    expect(verify).toHaveBeenCalledTimes(1);
   });
 
   it.each(['close', 'selection'])(
