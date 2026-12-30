@@ -49,6 +49,7 @@ import {
   type QuotaOwnerRef,
 } from '@ptah-extension/shared';
 import { AgentProcessManager } from '../agent-process-manager.service';
+import { GRACEFUL_EXIT_DELAY_MS } from '../agent-process-manager-helpers';
 import { AgentMessageRouter } from '../agent-message-router.service';
 import { AgentSpawnEnvironment } from '../agent-spawn-environment.service';
 import { AgentOutputBuffer } from '../agent-output-buffer.service';
@@ -59,9 +60,11 @@ import { wireAgentEventListeners } from '../../wiring/agent-events';
 
 const SESSION_ID = '11111111-2222-4333-8444-555555555555';
 /**
- * Each lane exit is announced after the manager's real 3 s grace delay
- * (`GRACEFUL_EXIT_DELAY_MS`); real timers keep the store and retry path real.
+ * Each lane exit is announced after the manager's grace delay. The specs inject
+ * a short one; real timers keep the store and retry path real. One test keeps
+ * the production default (`GRACEFUL_EXIT_DELAY_MS`).
  */
+const TEST_EXIT_GRACE_MS = 20;
 const EXIT_TEST_TIMEOUT_MS = 20_000;
 const ROOT = realpathSync(tmpdir());
 
@@ -114,6 +117,7 @@ function createManager(
   logger: Logger,
   laneOwners: LaneOwnerResolver,
   ledger: PlanLimitLedgerService,
+  exitGraceMs?: number,
 ): AgentProcessManager {
   type Args = ConstructorParameters<typeof AgentProcessManager>;
   type EnvironmentArgs = ConstructorParameters<typeof AgentSpawnEnvironment>;
@@ -129,7 +133,7 @@ function createManager(
   };
   const cliDetection = { getAdapter: jest.fn() } as unknown as Args[1];
   const sentry = { captureException: jest.fn() };
-  return new AgentProcessManager(
+  const args: ConstructorParameters<typeof AgentProcessManager> = [
     logger,
     cliDetection,
     { getRunningBySession: jest.fn(() => []) } as unknown as Args[2],
@@ -156,7 +160,10 @@ function createManager(
     { evaluate: jest.fn() } as unknown as Args[8],
     laneOwners,
     ledger,
-  );
+  ];
+  // The last, optional parameter. The ones between stay unbound.
+  args[23] = exitGraceMs;
+  return new AgentProcessManager(...args);
 }
 
 interface World {
@@ -199,7 +206,7 @@ async function createWorld(): Promise<World> {
     () => clock.now,
   );
   const laneOwners = new LaneOwnerResolver(logger, resolver);
-  const manager = createManager(logger, laneOwners, ledger);
+  const manager = createManager(logger, laneOwners, ledger, TEST_EXIT_GRACE_MS);
 
   const storage = createMockStateStorage();
   const store = new SessionMetadataStore(storage, logger);
@@ -393,6 +400,53 @@ describe('Owner lifecycle (F55 backend legs, G2 per-turn account, G3 restart)', 
     // Stops the host-run heartbeat a running reference armed.
     await world.store.flushForShutdown();
   });
+
+  it(
+    'announces an exit after the 3 s default grace delay when none is injected',
+    async () => {
+      expect(GRACEFUL_EXIT_DELAY_MS).toBe(3000);
+      const manager = createManager(
+        world.logger,
+        world.laneOwners,
+        world.ledger,
+      );
+      const timers = jest.spyOn(global, 'setTimeout');
+      try {
+        let finish!: (code: number) => void;
+        const done = new Promise<number>((resolve) => {
+          finish = resolve;
+        });
+        await manager.spawnFromSdkHandle(
+          {
+            abort: new AbortController(),
+            done,
+            onOutput: () => undefined,
+            getSessionId: () => 'cli-default-delay',
+          },
+          {
+            task: 'default delay',
+            cli: 'ptah-cli',
+            workingDirectory: ROOT,
+            parentSessionId: SESSION_ID,
+            expectsMcp: false,
+          },
+        );
+        const exited = new Promise<void>((resolve) =>
+          manager.events.once('agent:exited', () => resolve()),
+        );
+        const finishedAt = performance.now();
+        finish(0);
+        await exited;
+        // A timer can fire a few milliseconds early by this clock.
+        expect(performance.now() - finishedAt).toBeGreaterThanOrEqual(2900);
+        expect(timers).toHaveBeenCalledWith(expect.any(Function), 3000);
+      } finally {
+        timers.mockRestore();
+        await manager.disposeAll();
+      }
+    },
+    EXIT_TEST_TIMEOUT_MS,
+  );
 
   it(
     'preserves unknown-reset exhaustion after a Claude overage completion',

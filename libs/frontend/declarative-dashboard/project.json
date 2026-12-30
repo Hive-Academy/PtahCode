@@ -12,7 +12,8 @@
         "^production",
         "jestRuntime",
         "{workspaceRoot}/libs/frontend/mcp-apps-page/src/**/*.ts",
-        "{workspaceRoot}/libs/frontend/mcp-apps-page/src/**/*.html"
+        "{workspaceRoot}/libs/frontend/mcp-apps-page/src/**/*.html",
+        "{workspaceRoot}/libs/shared/src/lib/local-command/__fixtures__/**/*"
       ],
       "options": {
         "passWithNoTests": true
