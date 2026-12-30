@@ -22,9 +22,10 @@ previous power-off, not from the start of the app. Between 2026-12-10 and 2026-1
 ## Decisions
 
 - D1 Linux only. macOS behavior is unchanged.
-- D2 No forced exit at a deadline. The logind limit is 5 s by default and 30 s on Ubuntu with
-  unattended-upgrades; 23 logged quits took at most 3.2 s. A fixed deadline would cut cleanup short
-  where more time is available.
+- D2 (changed after review) Force the exit 1 s before the logind limit. The first version had no
+  deadline because 23 logged quits took at most 3.2 s, but a stalled browser profile close can take
+  15 s. The limit is read from logind (5 s by default, 30 s on Ubuntu with unattended-upgrades), so
+  a host with more time keeps it.
 - D3 Do not call `app.quit()` when `will-quit` has started: the second call ends a deferred quit early.
 
 ## Out of scope
@@ -42,6 +43,9 @@ with a deferred `will-quit` of 1.5 s, against a fake `login1` service on a priva
 | Old wiring                 | none          | `GPU process isn't usable. Goodbye.`, SIGTRAP |
 | With the fix               | held          | cleanup complete, lock released, exit code 0  |
 | With the fix, quit running | held          | the running cleanup completes, exit code 0    |
+
+After the review fix, the same setup also gave: a stalled 15 s cleanup with a 5 s limit exits with
+code 0 after 4 s, following a last metadata flush; a 7 s cleanup with a 10 s limit completes.
 
 Not run: a real power-off with a packaged build.
 

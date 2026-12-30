@@ -204,6 +204,8 @@ if (!gotLock) {
     platform: process.platform,
     isQuitting: () => quitSequenceStarted,
     quit: () => app.quit(),
+    flushSessionMetadataStores: () => flushSessionMetadataStores(),
+    exit: () => app.exit(0),
   });
   let motionBootFailed = false;
   const pendingMotionErrors: Error[] = [];

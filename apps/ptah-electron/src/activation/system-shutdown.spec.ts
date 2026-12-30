@@ -1,7 +1,11 @@
 import { EventEmitter } from 'node:events';
 import type { App, PowerMonitor } from 'electron';
 import { installCloseInitiatorLogger } from '../services/diagnostics/close-initiator-logger';
-import { installSystemShutdownQuit } from './system-shutdown';
+import {
+  installSystemShutdownQuit,
+  SHUTDOWN_EXIT_HEADROOM_MS,
+  SHUTDOWN_FLUSH_BUDGET_MS,
+} from './system-shutdown';
 
 /**
  * Copies how Electron 44 decides on Linux whether to hold the logind shutdown
@@ -34,20 +38,40 @@ class FakeLinuxPowerMonitor extends EventEmitter {
   }
 }
 
-function setup(options: { platform?: NodeJS.Platform; quitting?: boolean }) {
+function setup(options: {
+  platform?: NodeJS.Platform;
+  quitting?: boolean;
+  delayMs?: number;
+  flush?: () => Promise<void>;
+}) {
   const monitor = new FakeLinuxPowerMonitor();
   const quit = jest.fn();
+  const exit = jest.fn();
+  const flush = jest.fn(options.flush ?? (() => Promise.resolve()));
   const install = () =>
     installSystemShutdownQuit({
       powerMonitor: monitor as unknown as PowerMonitor,
       platform: options.platform ?? 'linux',
       isQuitting: () => options.quitting ?? false,
       quit,
+      flushSessionMetadataStores: flush,
+      exit,
+      readDelayMs: () => Promise.resolve(options.delayMs ?? 5000),
     });
-  return { monitor, quit, install };
+  return { monitor, quit, exit, flush, install };
 }
 
 describe('installSystemShutdownQuit', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.spyOn(console, 'warn').mockImplementation();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
   it('reproduces the defect: a first `shutdown` listener takes no lock', () => {
     const { monitor } = setup({});
     monitor.on('shutdown', () => undefined);
@@ -101,4 +125,59 @@ describe('installSystemShutdownQuit', () => {
       expect(monitor.listenerCount('resume')).toBe(0);
     },
   );
+
+  // In these cases `quit` never ends the process, as with a stalled cleanup.
+  describe('when the quit overruns the system delay', () => {
+    it.each([
+      ['a fresh quit', false, 5000],
+      ['a quit that was already running', true, 5000],
+      ['a longer system delay', false, 30_000],
+    ])('flushes, then exits before the limit: %s', async (_n, quitting, ms) => {
+      const { monitor, exit, flush, install } = setup({
+        quitting,
+        delayMs: ms,
+      });
+      install();
+      monitor.systemShutdown();
+
+      await jest.advanceTimersByTimeAsync(ms - SHUTDOWN_EXIT_HEADROOM_MS - 1);
+      expect(flush).not.toHaveBeenCalled();
+      expect(exit).not.toHaveBeenCalled();
+
+      await jest.advanceTimersByTimeAsync(1);
+      expect(flush).toHaveBeenCalledTimes(1);
+      expect(exit).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not extend the deadline on a repeated signal', async () => {
+      const { monitor, exit, install } = setup({});
+      install();
+      monitor.systemShutdown();
+      await jest.advanceTimersByTimeAsync(3000);
+      expect(monitor.systemShutdown()).toBe(true);
+
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(exit).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(exit).toHaveBeenCalledTimes(1);
+    });
+
+    it.each<[string, () => Promise<void>, number]>([
+      [
+        'hangs',
+        () => new Promise<void>(() => undefined),
+        SHUTDOWN_FLUSH_BUDGET_MS,
+      ],
+      ['fails', () => Promise.reject(new Error('storage gone')), 0],
+    ])('still exits when the last flush %s', async (_n, flush, extraMs) => {
+      const { monitor, exit, install } = setup({ flush });
+      install();
+      monitor.systemShutdown();
+
+      await jest.advanceTimersByTimeAsync(
+        5000 - SHUTDOWN_EXIT_HEADROOM_MS + extraMs,
+      );
+      expect(exit).toHaveBeenCalledTimes(1);
+    });
+  });
 });

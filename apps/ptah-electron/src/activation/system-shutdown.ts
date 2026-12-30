@@ -1,4 +1,13 @@
+import { execFile } from 'node:child_process';
 import type { PowerMonitor } from 'electron';
+
+/** The logind default for `InhibitDelayMaxSec`. */
+export const DEFAULT_SHUTDOWN_DELAY_MS = 5000;
+/** The exit is forced this long before logind stops waiting. */
+export const SHUTDOWN_EXIT_HEADROOM_MS = 1000;
+/** Part of the headroom that the last metadata flush may use. */
+export const SHUTDOWN_FLUSH_BUDGET_MS = 500;
+const DELAY_READ_TIMEOUT_MS = 500;
 
 export interface SystemShutdownQuitDeps {
   powerMonitor: PowerMonitor;
@@ -7,6 +16,34 @@ export interface SystemShutdownQuitDeps {
   isQuitting: () => boolean;
   /** `app.quit()`. */
   quit: () => void;
+  /** Writes the staged session metadata. Used only when the quit overruns. */
+  flushSessionMetadataStores: () => Promise<void>;
+  /** `app.exit(0)`. Used only when the quit overruns. */
+  exit: () => void;
+  /** Override for tests. Defaults to {@link readShutdownDelayMs}. */
+  readDelayMs?: () => Promise<number>;
+}
+
+/** How long logind waits for delay locks. Falls back to its default. */
+export function readShutdownDelayMs(): Promise<number> {
+  return new Promise((resolve) => {
+    execFile(
+      'busctl',
+      [
+        '--system',
+        'get-property',
+        'org.freedesktop.login1',
+        '/org/freedesktop/login1',
+        'org.freedesktop.login1.Manager',
+        'InhibitDelayMaxUSec',
+      ],
+      { timeout: DELAY_READ_TIMEOUT_MS },
+      (error, stdout) => {
+        const micros = error ? null : /^t (\d+)\s*$/.exec(stdout);
+        resolve(micros ? Number(micros[1]) / 1000 : DEFAULT_SHUTDOWN_DELAY_MS);
+      },
+    );
+  });
 }
 
 /**
@@ -21,6 +58,10 @@ export interface SystemShutdownQuitDeps {
  * `preventDefault()` keeps that lock until this process exits, so logind waits
  * for the quit, for at most its `InhibitDelayMaxSec` (5 s by default).
  *
+ * Some quit budgets are longer than that. A quit that is still running shortly
+ * before the limit is ended with a last metadata flush and `app.exit()`, which
+ * is better than the abort that follows when logind stops waiting.
+ *
  * Linux only: macOS sends its own quit request, and Windows has no `shutdown`
  * event.
  */
@@ -33,12 +74,49 @@ export function installSystemShutdownQuit(deps: SystemShutdownQuitDeps): void {
   // lock and never emits the event. Any earlier listener avoids that.
   deps.powerMonitor.on('resume', () => undefined);
 
+  let deadlineStarted = false;
   const onShutdown = (event: { preventDefault: () => void }): void => {
     event.preventDefault();
+    // Once only: a repeated signal must not extend the deadline.
+    if (!deadlineStarted) {
+      deadlineStarted = true;
+      void exitBeforeDelayEnds(deps);
+    }
     // A second `app.quit()` during a deferred quit ends the process before its
     // cleanup is done. The lock is held, so the running quit can finish.
     if (!deps.isQuitting()) deps.quit();
   };
   // Electron passes an event, but its typings declare no parameter.
   deps.powerMonitor.on('shutdown', onShutdown as () => void);
+}
+
+async function exitBeforeDelayEnds(
+  deps: SystemShutdownQuitDeps,
+): Promise<void> {
+  const startedAt = Date.now();
+  const delayMs = await (deps.readDelayMs ?? readShutdownDelayMs)();
+  const remainingMs =
+    delayMs - SHUTDOWN_EXIT_HEADROOM_MS - (Date.now() - startedAt);
+  await wait(Math.max(0, remainingMs));
+
+  console.warn(
+    '[Ptah Electron] The quit overran the system shutdown delay; exiting now.',
+  );
+  try {
+    await Promise.race([
+      deps.flushSessionMetadataStores(),
+      wait(SHUTDOWN_FLUSH_BUDGET_MS),
+    ]);
+  } catch (error: unknown) {
+    console.warn(
+      '[Ptah Electron] Session metadata flush failed at system shutdown:',
+      error instanceof Error ? error.message : String(error),
+    );
+  } finally {
+    deps.exit();
+  }
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }

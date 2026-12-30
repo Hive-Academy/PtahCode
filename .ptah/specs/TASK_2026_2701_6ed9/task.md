@@ -4,9 +4,9 @@ status: in_progress
 type: BUGFIX
 title: Quit Ptah cleanly when Linux shuts down
 depends_on: []
-created: "2026-12-30T13:43:00.712Z"
-updated: "2026-12-30T13:43:00.712Z"
-description: "Linux power-off kills Chromium helpers before Ptah quits, so the main process aborts with SIGTRAP and skips its quit cleanup."
+created: '2026-12-30T13:43:00.712Z'
+updated: '2026-12-30T13:43:00.712Z'
+description: 'Linux power-off kills Chromium helpers before Ptah quits, so the main process aborts with SIGTRAP and skips its quit cleanup.'
 estimate: M
 ---
 
