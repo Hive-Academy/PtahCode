@@ -2376,6 +2376,54 @@ describe('FollowUpQueueService', () => {
       },
     );
 
+    it.each(['failed push', 'unconfirmed receipt'] as const)(
+      'drops uncertain upload refs after %s before the queued receipt',
+      async (outcome) => {
+        jest.useFakeTimers();
+        submit.mockResolvedValueOnce({
+          success: false,
+          error: 'RPC timeout: chat:continue',
+        });
+        rpcCall.mockRejectedValue(new Error('receipt offline'));
+        const ref = service.enqueue('tab-1', 'check attachments', {
+          files: ['ptah-upload:file-upload', '/repo/notes.md'],
+          images: [
+            { uploadId: 'image-upload' } as unknown as InlineImageAttachment,
+            { data: 'abc', mediaType: 'image/png' },
+          ],
+        })!;
+        await flush();
+        expect(store.get(ref.clientMessageId)?.phase).toBe('submitting');
+        if (outcome === 'failed push') {
+          service.handleStateEvent({
+            sessionId: S1,
+            tabId: 'tab-1',
+            clientMessageId: ref.clientMessageId,
+            state: 'failed',
+          });
+        } else {
+          for (const delay of [2000, 4000, 8000, 16000, 30000, 30000]) {
+            jest.advanceTimersByTime(delay);
+            await flush();
+          }
+        }
+        expect(store.get(ref.clientMessageId)).toBeNull();
+        expect(restore.pendingFor('tab-1')).toBe('check attachments');
+        const attachments = restore.pendingAttachmentsFor('tab-1');
+        expect(attachments?.files.map((file) => file.path)).toEqual([
+          '/repo/notes.md',
+        ]);
+        expect(attachments?.images).toEqual([
+          expect.objectContaining({ data: 'abc', mediaType: 'image/png' }),
+        ]);
+        expect(showInfo).toHaveBeenCalledWith(
+          'Draft restored. Attach the files and images again before sending.',
+          'tab-1',
+        );
+        jest.useRealTimers();
+      },
+    );
+
     it('keeps never-submitted upload refs without using a raw ref as the file label', () => {
       patchTab('tab-1', { claudeSessionId: undefined });
       service.enqueue('tab-1', 'held remote draft', {

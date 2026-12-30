@@ -2120,7 +2120,13 @@ export class MessageSenderService {
           // The refused bubble was removed above. Direct callers keep their
           // draft; the held-command dispatcher restores it with attachments.
           return errorCode === 'TURN_IN_FLIGHT'
-            ? { success: false, turnInFlight: true, keepDraft: true }
+            ? {
+                success: false,
+                turnInFlight: true,
+                keepDraft: true,
+                errorCode,
+                error: this.sendFailureMessage(result, 'The turn is busy.'),
+              }
             : {
                 success: false,
                 keepDraft: true,

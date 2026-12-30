@@ -3706,6 +3706,10 @@ describe('MessageSenderService', () => {
       async (errorCode) => {
         const followUps = TestBed.inject(FollowUpQueueService);
         const composerRestore = TestBed.inject(ComposerRestoreService);
+        const bannerSpy = jest.spyOn(
+          TestBed.inject(ActionBannerService),
+          'showError',
+        );
         tabsSignal.set([
           makeTab({
             id: 'tab-1',
@@ -3744,6 +3748,10 @@ describe('MessageSenderService', () => {
           }),
         ]);
         expect(TestBed.inject(QueuedFollowUpStore).entries()).toEqual([]);
+        expect(bannerSpy).toHaveBeenCalledWith(
+          expect.stringMatching(/busy.*The command is back in the composer\./),
+          'tab-1',
+        );
       },
     );
 

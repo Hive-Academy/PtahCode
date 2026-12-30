@@ -2492,12 +2492,12 @@ export class FollowUpQueueService {
     let imageIndex = 0;
     let omittedUploads = false;
     for (const entry of entries) {
-      // The host releases accepted uploads on withdrawal/failure (and images
-      // already at the queued reply). Held drafts have not consumed theirs.
-      const uploadsReleased = entry.phase === 'queued';
+      // Acceptance can release uploads before the queued receipt reaches us.
+      // Only held drafts are certain not to have submitted their uploads.
+      const uploadsMayBeReleased = entry.phase !== 'held';
       for (const path of entry.options?.files ?? []) {
         const isUpload = path.startsWith('ptah-upload:');
-        if (isUpload && uploadsReleased) {
+        if (isUpload && uploadsMayBeReleased) {
           omittedUploads = true;
           continue;
         }
@@ -2519,7 +2519,7 @@ export class FollowUpQueueService {
             ? image.uploadId
             : undefined;
         if (uploadId !== undefined) {
-          if (uploadsReleased) {
+          if (uploadsMayBeReleased) {
             omittedUploads = true;
             continue;
           }
