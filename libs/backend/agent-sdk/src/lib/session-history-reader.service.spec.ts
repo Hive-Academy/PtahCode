@@ -51,7 +51,11 @@ import { CompactionBoundaryGenerationRegistry } from './helpers/compaction-bound
 import { SessionStatsOwnerService } from './session-stats/session-stats-owner.service';
 import type { IModelResolver } from './auth-env.port';
 import type { IPricingProvider } from './pricing.port';
-import type { AuthEnv, ModelPricing, SessionRuntimeIdentity } from '@ptah-extension/shared';
+import type {
+  AuthEnv,
+  ModelPricing,
+  SessionRuntimeIdentity,
+} from '@ptah-extension/shared';
 import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
 import {
   findModelPricing,
@@ -177,7 +181,10 @@ function makeStubs(): Stubs {
   };
 }
 
-function makeService(stubs: Stubs, metadataStore?: SessionMetadataStore): SessionHistoryReaderService {
+function makeService(
+  stubs: Stubs,
+  metadataStore?: SessionMetadataStore,
+): SessionHistoryReaderService {
   const factory = new HistoryEventFactory(); // real — no deps
   return new SessionHistoryReaderService(
     asLogger(stubs.logger),
@@ -444,125 +451,232 @@ describe('SessionHistoryReaderService', () => {
   describe('readSessionHistory', () => {
     it('uses the persisted native checkpoint after reload while Claude remains unchanged', async () => {
       const stubs = makeStubs();
-      const metadata = new SessionMetadataStore(createMockStateStorage(), asLogger(createMockLogger()));
+      const metadata = new SessionMetadataStore(
+        createMockStateStorage(),
+        asLogger(createMockLogger()),
+      );
       const sessionId = SessionId.from('12345678-1234-4234-8234-123456789abc');
-      const workspaceId = process.platform === 'win32' ? 'C:\\Work\\Project' : '/work/project';
-      const execution: Extract<SessionRuntimeIdentity, { runtime: 'codex-app-server' }> = {
-        version: 1, sessionId, runtime: 'codex-app-server',
-        providerId: 'openai-codex', workspaceId,
+      const workspaceId =
+        process.platform === 'win32' ? 'C:\\Work\\Project' : '/work/project';
+      const execution: Extract<
+        SessionRuntimeIdentity,
+        { runtime: 'codex-app-server' }
+      > = {
+        version: 1,
+        sessionId,
+        runtime: 'codex-app-server',
+        providerId: 'openai-codex',
+        workspaceId,
         codex: { normalizedHome: '/home/codex' },
       };
       await metadata.updateCodexExecution(sessionId, () => execution);
       const owner = new CodexSessionUsageOwner(sessionId, 'native-root');
-      const counters = { uncachedInputTokens: 7, outputTokens: 2, cacheReadTokens: 1,
-        cacheCreationTokens: 0, reasoningOutputTokens: 0, totalTokens: 10 };
+      const counters = {
+        uncachedInputTokens: 7,
+        outputTokens: 2,
+        cacheReadTokens: 1,
+        cacheCreationTokens: 0,
+        reasoningOutputTokens: 0,
+        totalTokens: 10,
+      };
       owner.accept({
-        threadId: 'native-root', turnId: 'turn-1', total: counters, last: counters,
-        timestamp: 1, terminalState: 'failed', resetOrStale: false, accepted: true,
-        epoch: 0, cacheSemanticsAmbiguous: false, lastExceedsTotal: false, diagnostics: [],
+        threadId: 'native-root',
+        turnId: 'turn-1',
+        total: counters,
+        last: counters,
+        timestamp: 1,
+        terminalState: 'failed',
+        resetOrStale: false,
+        accepted: true,
+        epoch: 0,
+        cacheSemanticsAmbiguous: false,
+        lastExceedsTotal: false,
+        diagnostics: [],
       });
       await metadata.updateCodexUsageCheckpoint(sessionId, owner.serialize());
       await metadata.incrementCodexMessageCount(sessionId);
       const reader = makeService(stubs, metadata);
       const native = await reader.readSessionHistory(sessionId, workspaceId);
       expect(native.stats).toEqual(owner.snapshot(2));
-      expect((await metadata.get(sessionId))?.totalTokens).toEqual({ input: 8, output: 2 });
-      const claude = await reader.readSessionHistory('claude-session', workspaceId);
+      expect((await metadata.get(sessionId))?.totalTokens).toEqual({
+        input: 8,
+        output: 2,
+      });
+      const claude = await reader.readSessionHistory(
+        'claude-session',
+        workspaceId,
+      );
       expect(claude.stats).toBeNull();
     });
     it('continues history when metadata read fails', async () => {
       const stubs = makeStubs();
-      const metadata = new SessionMetadataStore(createMockStateStorage(), asLogger(createMockLogger()));
+      const metadata = new SessionMetadataStore(
+        createMockStateStorage(),
+        asLogger(createMockLogger()),
+      );
       jest.spyOn(metadata, 'get').mockRejectedValue(new Error('EIO'));
       const reader = makeService(stubs, metadata);
-      const result = await reader.readSessionHistory('valid-session', '/workspace');
+      const result = await reader.readSessionHistory(
+        'valid-session',
+        '/workspace',
+      );
       expect(result.stats).toBeNull();
       expect(stubs.logger.warn).toHaveBeenCalledWith(
-        '[SessionHistoryReader] Native usage metadata read failed', expect.any(Object),
+        '[SessionHistoryReader] Native usage metadata read failed',
+        expect.any(Object),
       );
     });
     it('keeps a stored turn time when the session has no usage checkpoint', async () => {
       const stubs = makeStubs();
-      const metadata = new SessionMetadataStore(createMockStateStorage(), asLogger(createMockLogger()));
+      const metadata = new SessionMetadataStore(
+        createMockStateStorage(),
+        asLogger(createMockLogger()),
+      );
       const sessionId = SessionId.from('12345678-1234-4234-8234-123456789abc');
-      const workspaceId = process.platform === 'win32' ? 'C:\\Work\\Project' : '/work/project';
+      const workspaceId =
+        process.platform === 'win32' ? 'C:\\Work\\Project' : '/work/project';
       await metadata.updateCodexExecution(sessionId, () => ({
-        version: 1, sessionId, runtime: 'codex-app-server',
-        providerId: 'openai-codex', workspaceId,
+        version: 1,
+        sessionId,
+        runtime: 'codex-app-server',
+        providerId: 'openai-codex',
+        workspaceId,
         codex: { normalizedHome: '/home/codex' },
       }));
-      await metadata.updateCodexTurnDuration(sessionId, { completedMs: 0, turnId: 'turn-1', turnMs: 9_000 });
-      const result = await makeService(stubs, metadata).readSessionHistory(sessionId, workspaceId);
+      await metadata.updateCodexTurnDuration(sessionId, {
+        completedMs: 0,
+        turnId: 'turn-1',
+        turnMs: 9_000,
+      });
+      const result = await makeService(stubs, metadata).readSessionHistory(
+        sessionId,
+        workspaceId,
+      );
       expect(result.stats?.durationMs).toBe(9_000);
       expect(result.stats?.coverage).toBe('partial');
       expect(result.stats?.totalCost).toBeNull();
       expect(stubs.logger.warn).not.toHaveBeenCalledWith(
-        '[SessionHistoryReader] Native usage checkpoint rejected', expect.any(Object),
+        '[SessionHistoryReader] Native usage checkpoint rejected',
+        expect.any(Object),
       );
     });
 
     it('keeps a stored turn time when the checkpoint is rejected', async () => {
       const stubs = makeStubs();
-      const metadata = new SessionMetadataStore(createMockStateStorage(), asLogger(createMockLogger()));
+      const metadata = new SessionMetadataStore(
+        createMockStateStorage(),
+        asLogger(createMockLogger()),
+      );
       const sessionId = SessionId.from('12345678-1234-4234-8234-123456789abc');
-      const workspaceId = process.platform === 'win32' ? 'C:\\Work\\Project' : '/work/project';
+      const workspaceId =
+        process.platform === 'win32' ? 'C:\\Work\\Project' : '/work/project';
       await metadata.updateCodexExecution(sessionId, () => ({
-        version: 1, sessionId, runtime: 'codex-app-server',
-        providerId: 'openai-codex', workspaceId,
+        version: 1,
+        sessionId,
+        runtime: 'codex-app-server',
+        providerId: 'openai-codex',
+        workspaceId,
         codex: { normalizedHome: '/home/codex' },
       }));
       const row = await metadata.get(sessionId);
       if (!row) throw new Error('Missing Codex row');
       jest.spyOn(metadata, 'get').mockResolvedValue({
-        ...row, codexUsageCheckpoint: { version: 99 } as never,
+        ...row,
+        codexUsageCheckpoint: { version: 99 } as never,
         codexTurnDuration: { completedMs: 2_000, turnMs: 500 },
       });
-      const result = await makeService(stubs, metadata).readSessionHistory(sessionId, workspaceId);
+      const result = await makeService(stubs, metadata).readSessionHistory(
+        sessionId,
+        workspaceId,
+      );
       expect(result.stats?.durationMs).toBe(2_500);
       expect(result.stats?.coverage).toBe('partial');
     });
 
     it('returns no native stats for a Codex session with neither checkpoint nor turn time', async () => {
       const stubs = makeStubs();
-      const metadata = new SessionMetadataStore(createMockStateStorage(), asLogger(createMockLogger()));
+      const metadata = new SessionMetadataStore(
+        createMockStateStorage(),
+        asLogger(createMockLogger()),
+      );
       const sessionId = SessionId.from('12345678-1234-4234-8234-123456789abc');
-      const workspaceId = process.platform === 'win32' ? 'C:\\Work\\Project' : '/work/project';
+      const workspaceId =
+        process.platform === 'win32' ? 'C:\\Work\\Project' : '/work/project';
       await metadata.updateCodexExecution(sessionId, () => ({
-        version: 1, sessionId, runtime: 'codex-app-server',
-        providerId: 'openai-codex', workspaceId,
+        version: 1,
+        sessionId,
+        runtime: 'codex-app-server',
+        providerId: 'openai-codex',
+        workspaceId,
         codex: { normalizedHome: '/home/codex' },
       }));
-      const result = await makeService(stubs, metadata).readSessionHistory(sessionId, workspaceId);
+      const result = await makeService(stubs, metadata).readSessionHistory(
+        sessionId,
+        workspaceId,
+      );
       expect(result.stats).toBeNull();
     });
 
     it('uses sidebar totals when a persisted checkpoint is rejected', async () => {
       const stubs = makeStubs();
-      const metadata = new SessionMetadataStore(createMockStateStorage(), asLogger(createMockLogger()));
+      const metadata = new SessionMetadataStore(
+        createMockStateStorage(),
+        asLogger(createMockLogger()),
+      );
       const sessionId = SessionId.from('12345678-1234-4234-8234-123456789abc');
-      const workspaceId = process.platform === 'win32' ? 'C:\\Work\\Project' : '/work/project';
+      const workspaceId =
+        process.platform === 'win32' ? 'C:\\Work\\Project' : '/work/project';
       await metadata.updateCodexExecution(sessionId, () => ({
-        version: 1, sessionId, runtime: 'codex-app-server',
-        providerId: 'openai-codex', workspaceId,
+        version: 1,
+        sessionId,
+        runtime: 'codex-app-server',
+        providerId: 'openai-codex',
+        workspaceId,
         codex: { normalizedHome: '/home/codex' },
       }));
       const row = await metadata.get(sessionId);
       if (!row) throw new Error('Missing Codex row');
       const owner = new CodexSessionUsageOwner(sessionId, 'native-root');
-      const counters = { uncachedInputTokens: 7, outputTokens: 2, cacheReadTokens: 1,
-        cacheCreationTokens: 0, reasoningOutputTokens: 0, totalTokens: 10 };
-      owner.accept({ threadId: 'native-root', turnId: 'turn', total: counters, last: counters,
-        timestamp: 1, terminalState: 'failed', resetOrStale: false, accepted: true,
-        epoch: 0, cacheSemanticsAmbiguous: false, lastExceedsTotal: false, diagnostics: [] });
-      const corrupted = { ...owner.serialize(), total: { ...counters, uncachedInputTokens: 0 } };
-      jest.spyOn(metadata, 'get').mockResolvedValue({
-        ...row, codexUsageCheckpoint: corrupted, totalTokens: { input: 8, output: 2 },
+      const counters = {
+        uncachedInputTokens: 7,
+        outputTokens: 2,
+        cacheReadTokens: 1,
+        cacheCreationTokens: 0,
+        reasoningOutputTokens: 0,
+        totalTokens: 10,
+      };
+      owner.accept({
+        threadId: 'native-root',
+        turnId: 'turn',
+        total: counters,
+        last: counters,
+        timestamp: 1,
+        terminalState: 'failed',
+        resetOrStale: false,
+        accepted: true,
+        epoch: 0,
+        cacheSemanticsAmbiguous: false,
+        lastExceedsTotal: false,
+        diagnostics: [],
       });
-      const result = await makeService(stubs, metadata).readSessionHistory(sessionId, workspaceId);
+      const corrupted = {
+        ...owner.serialize(),
+        total: { ...counters, uncachedInputTokens: 0 },
+      };
+      jest.spyOn(metadata, 'get').mockResolvedValue({
+        ...row,
+        codexUsageCheckpoint: corrupted,
+        totalTokens: { input: 8, output: 2 },
+      });
+      const result = await makeService(stubs, metadata).readSessionHistory(
+        sessionId,
+        workspaceId,
+      );
       expect(result.stats?.tokens).toMatchObject({ input: 8, output: 2 });
       expect(result.stats?.coverage).toBe('partial');
       expect(stubs.logger.warn).toHaveBeenCalledWith(
-        '[SessionHistoryReader] Native usage checkpoint rejected', expect.any(Object),
+        '[SessionHistoryReader] Native usage checkpoint rejected',
+        expect.any(Object),
       );
     });
     it('returns collector metadata only on a successful opted-in read', async () => {
@@ -1229,77 +1343,88 @@ describe('SessionHistoryReaderService', () => {
       { caseName: 'the main frame alone', tail: [], contextTokens: 130_000 },
       {
         caseName: 'a later sidechain assistant',
-        tail: [{
-          type: 'assistant',
-          uuid: 'sidechain-assistant',
-          isSidechain: true,
-          message: { role: 'assistant', model: 'claude-sonnet-4-20250514' },
-          usage: { input_tokens: 900_000, output_tokens: 1 },
-        } as SessionHistoryMessage],
+        tail: [
+          {
+            type: 'assistant',
+            uuid: 'sidechain-assistant',
+            isSidechain: true,
+            message: { role: 'assistant', model: 'claude-sonnet-4-20250514' },
+            usage: { input_tokens: 900_000, output_tokens: 1 },
+          } as SessionHistoryMessage,
+        ],
         contextTokens: 130_000,
       },
       {
         caseName: 'a later sidechain compact boundary',
-        tail: [{
-          type: 'system',
-          subtype: 'compact_boundary',
-          uuid: 'sidechain-boundary',
-          isSidechain: true,
-        } as SessionHistoryMessage],
+        tail: [
+          {
+            type: 'system',
+            subtype: 'compact_boundary',
+            uuid: 'sidechain-boundary',
+            isSidechain: true,
+          } as SessionHistoryMessage,
+        ],
         contextTokens: 130_000,
       },
       {
         caseName: 'a later main compact boundary',
-        tail: [{
-          type: 'system',
-          subtype: 'compact_boundary',
-          uuid: 'main-boundary',
-        } as SessionHistoryMessage],
+        tail: [
+          {
+            type: 'system',
+            subtype: 'compact_boundary',
+            uuid: 'main-boundary',
+          } as SessionHistoryMessage,
+        ],
         contextTokens: undefined,
       },
-    ])('selects $caseName for history context', async ({ tail, contextTokens }) => {
-      const stubs = makeStubs();
-      stubs.jsonlReader.findSessionsDirectory.mockResolvedValue('/sessions/dir');
-      stubs.jsonlReader.readJsonlMessages.mockResolvedValue([
-        {
-          type: 'system',
-          subtype: 'init',
-          model: 'claude-sonnet-4-20250514',
-          uuid: 'init',
-        } as SessionHistoryMessage,
-        {
-          type: 'assistant',
-          uuid: 'main-assistant',
-          message: {
-            role: 'assistant',
+    ])(
+      'selects $caseName for history context',
+      async ({ tail, contextTokens }) => {
+        const stubs = makeStubs();
+        stubs.jsonlReader.findSessionsDirectory.mockResolvedValue(
+          '/sessions/dir',
+        );
+        stubs.jsonlReader.readJsonlMessages.mockResolvedValue([
+          {
+            type: 'system',
+            subtype: 'init',
             model: 'claude-sonnet-4-20250514',
-            content: [{ type: 'text', text: 'main response' }],
-          },
-          usage: {
-            input_tokens: 2_000,
-            output_tokens: 5_000,
-            cache_read_input_tokens: 120_000,
-            cache_creation_input_tokens: 8_000,
-          },
-        } as SessionHistoryMessage,
-        ...tail,
-      ]);
-      stubs.jsonlReader.loadAgentSessions.mockResolvedValue([]);
+            uuid: 'init',
+          } as SessionHistoryMessage,
+          {
+            type: 'assistant',
+            uuid: 'main-assistant',
+            message: {
+              role: 'assistant',
+              model: 'claude-sonnet-4-20250514',
+              content: [{ type: 'text', text: 'main response' }],
+            },
+            usage: {
+              input_tokens: 2_000,
+              output_tokens: 5_000,
+              cache_read_input_tokens: 120_000,
+              cache_creation_input_tokens: 8_000,
+            },
+          } as SessionHistoryMessage,
+          ...tail,
+        ]);
+        stubs.jsonlReader.loadAgentSessions.mockResolvedValue([]);
 
-      const { stats } = await makeService(stubs).readSessionHistory(
-        'valid-session',
-        '/workspace',
-      );
-      expect(stats).not.toBeNull();
-      if (contextTokens === undefined) {
-        expect(stats?.contextSnapshot).toBeUndefined();
-      } else {
-        expect(stats?.contextSnapshot).toMatchObject({
-          model: 'claude-sonnet-4-20250514',
-          contextTokens,
-        });
-      }
-    });
+        const { stats } = await makeService(stubs).readSessionHistory(
+          'valid-session',
+          '/workspace',
+        );
+        expect(stats).not.toBeNull();
+        if (contextTokens === undefined) {
+          expect(stats?.contextSnapshot).toBeUndefined();
+        } else {
+          expect(stats?.contextSnapshot).toMatchObject({
+            model: 'claude-sonnet-4-20250514',
+            contextTokens,
+          });
+        }
+      },
+    );
 
     it('returns null stats when no message carries usage data', async () => {
       const stubs = makeStubs();
@@ -2081,6 +2206,88 @@ describe('SessionHistoryReaderService', () => {
       expect(out[0].content).toBe('NEW post-compact');
     });
 
+    describe('compaction summary records', () => {
+      function compactedTranscript(
+        withAttachment: boolean,
+      ): SessionHistoryMessage[] {
+        return [
+          {
+            type: 'user',
+            uuid: 'old',
+            timestamp: '2026-01-01T00:00:00.000Z',
+            message: {
+              role: 'user',
+              content: withAttachment
+                ? 'look\n<file path="/w/a.txt" size="3" embedded="true">\nabc\n</file>'
+                : 'OLD pre-compact',
+            },
+          } as SessionHistoryMessage,
+          {
+            type: 'system',
+            subtype: 'compact_boundary',
+            uuid: 'boundary',
+          } as SessionHistoryMessage,
+          {
+            type: 'user',
+            uuid: 'summary',
+            isCompactSummary: true,
+            timestamp: '2026-01-01T00:01:00.000Z',
+            message: {
+              role: 'user',
+              content: 'This session is being continued. SUMMARY-QUOTE abc',
+            },
+          } as SessionHistoryMessage,
+          {
+            type: 'user',
+            uuid: 'new',
+            timestamp: '2026-01-01T00:02:00.000Z',
+            message: { role: 'user', content: 'NEW post-compact' },
+          } as SessionHistoryMessage,
+        ];
+      }
+
+      it.each([
+        ['after an attachment turn', true],
+        ['without an attachment', false],
+      ])(
+        'excludeCompactSummaries drops the summary %s',
+        async (_l, withAttachment) => {
+          const stubs = makeStubs();
+          stubs.jsonlReader.findSessionsDirectory.mockResolvedValue(
+            '/sessions/dir',
+          );
+          stubs.jsonlReader.readJsonlMessages.mockResolvedValue(
+            compactedTranscript(withAttachment),
+          );
+
+          const service = makeService(stubs);
+          const out = await service.readHistoryForCuration(
+            'valid',
+            '/workspace',
+            { excludeCompactSummaries: true },
+          );
+
+          expect(out.map((m) => m.id)).toEqual(['new']);
+          expect(JSON.stringify(out)).not.toContain('SUMMARY-QUOTE');
+        },
+      );
+
+      it('keeps the summary by default', async () => {
+        const stubs = makeStubs();
+        stubs.jsonlReader.findSessionsDirectory.mockResolvedValue(
+          '/sessions/dir',
+        );
+        stubs.jsonlReader.readJsonlMessages.mockResolvedValue(
+          compactedTranscript(false),
+        );
+
+        const service = makeService(stubs);
+        const out = await service.readHistoryForCuration('valid', '/workspace');
+
+        expect(out.map((m) => m.id)).toEqual(['summary', 'new']);
+      });
+    });
+
     it('returns [] on sessionId validation failure', async () => {
       const stubs = makeStubs();
       const service = makeService(stubs);
@@ -2458,7 +2665,10 @@ describe('SessionHistoryReaderService', () => {
       ]);
       stubs.jsonlReader.loadAgentSessions.mockResolvedValue([]);
 
-      await makeService(stubs).readSessionHistory('valid-session', '/workspace');
+      await makeService(stubs).readSessionHistory(
+        'valid-session',
+        '/workspace',
+      );
 
       expect(stubs.pricingProvider.getPricing).toHaveBeenCalledWith(
         unknownModel,
@@ -2736,7 +2946,8 @@ describe('SessionHistoryReaderService — session stats authority (TASK_2026_533
         isCompactSummary: true,
         message: {
           role: 'user',
-          content: 'This session is being continued from a previous conversation …',
+          content:
+            'This session is being continued from a previous conversation …',
         },
       },
       assistantMsg('b', { input_tokens: 1, output_tokens: 1 }),
@@ -2776,16 +2987,29 @@ describe('SessionHistoryReaderService — session stats authority (TASK_2026_533
     const prefixStats = cold.stats;
     if (!prefixStats) throw new Error('expected transcript stats');
     const { generation } = await stubs.statsOwner.prepareRun(SESSION, {
-      loadPrefix: async () => ({ stats: prefixStats, subagentIds: [], savedCostState: null }),
+      loadPrefix: async () => ({
+        stats: prefixStats,
+        subagentIds: [],
+        savedCostState: null,
+      }),
       loadSavedCostState: async () => null,
     });
     stubs.statsOwner.beginRun(SESSION, generation, 'run-cache', null);
-    stubs.statsOwner.setCacheEstimate(SESSION, 'run-cache', {
-      ttl: '5m', lastRequestAt: 100, expiresAt: 300_100,
-    }, '5m');
+    stubs.statsOwner.setCacheEstimate(
+      SESSION,
+      'run-cache',
+      {
+        ttl: '5m',
+        lastRequestAt: 100,
+        expiresAt: 300_100,
+      },
+      '5m',
+    );
     const resumed = await service.readSessionHistory(SESSION, '/workspace');
     expect(resumed.stats?.cache).toEqual({
-      ttl: '5m', lastRequestAt: 100, expiresAt: 300_100,
+      ttl: '5m',
+      lastRequestAt: 100,
+      expiresAt: 300_100,
     });
   });
 

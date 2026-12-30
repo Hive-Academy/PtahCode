@@ -38,9 +38,9 @@ agent, every subagent and every CLI lane. Repeat them in any task prompt you han
 - Jest worktrees share a cache location, with separate entries per worktree. Defaults are
   `$XDG_CACHE_HOME/ptah-jest` (Linux, usually `~/.cache/ptah-jest`), `~/Library/Caches/ptah-jest`
   (macOS) and `%LOCALAPPDATA%\ptah-jest` (Windows). Override with `PTAH_JEST_CACHE_DIR`.
-  Maintenance rotates above 5 GB of allocated files or seven days. It keeps the two newest
-  generations and removes an older one once its successor is three hours old and its Jest runs have exited.
-  At 2.9 GB/hour, usage is estimated at 9–14 GB with no hard limit.
+  Maintenance rotates above 5 GB of allocated files or seven days. It always keeps the newest
+  generation and removes any other one once no live Jest run pins it and its direct successor is
+  at least 15 minutes old. `npm run verify` warns below 10 GB free disk (`PTAH_VERIFY_MIN_FREE_DISK_GB`).
 - Never run workspace-wide checks, and never `nx run-many` across projects you did not change.
 - Never run `build`, `serve`, `dev`, `e2e` or `package` targets unless the user asks for it.
   Exception: agents must run mandatory visual checks for UI changes (see "Product focus: Electron
@@ -198,9 +198,9 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
     running blocks for at most 30 minutes after CI for `<sha>` ends. This bot rule does not
     apply to GitGuardian or to any other check run.
   - No confirmed defect is open.
-  Follow a merge order that the user or a program task set. A child session started with
-  `ptah_session_start` does not use this authorization: it reports to its parent that the
-  pull request is ready, and the parent merges.
+    Follow a merge order that the user or a program task set. A child session started with
+    `ptah_session_start` does not use this authorization: it reports to its parent that the
+    pull request is ready, and the parent merges.
 - It does not permit force pushes, history rewrites, branch deletion, or worktree removal.
   Keep the branch and worktree until the user authorizes cleanup. A public release or a store
   submission, such as a merge to `release/electron`, needs the explicit approval of the user

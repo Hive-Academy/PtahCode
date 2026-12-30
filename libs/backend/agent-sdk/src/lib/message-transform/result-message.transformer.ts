@@ -8,7 +8,10 @@ import {
   isResultMessage,
   narrowTerminalReason,
 } from '../types/sdk-types/claude-sdk.types';
-import { toTurnStateEvent } from '../helpers/session-turn-state.registry';
+import {
+  toTurnStateEvent,
+  type TurnEndOrigin,
+} from '../helpers/session-turn-state.registry';
 import type { SdkAdapterEvents } from '../helpers/sdk-adapter-events.service';
 import type { TransformerSessionId } from './transformer-state';
 import type { TransformerHelpers } from './transformer-helpers';
@@ -31,6 +34,7 @@ export class ResultMessageTransformer {
     sdkMessage: SDKMessage,
     helpers: TransformerHelpers,
     sessionId?: TransformerSessionId,
+    origin?: TurnEndOrigin,
   ): FlatStreamEventUnion[] {
     // A turn state with no session cannot be routed — skip the registry.
     if (!sessionId || !isResultMessage(sdkMessage)) {
@@ -59,6 +63,7 @@ export class ResultMessageTransformer {
         helpers.turnState.settleTurn(
           sessionId,
           narrowTerminalReason(sdkMessage),
+          origin,
         ),
       ),
     ];

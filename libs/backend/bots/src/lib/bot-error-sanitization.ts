@@ -33,6 +33,7 @@ const SAFE_DESCRIPTION_BY_CODE: Readonly<Record<string, string>> = {
   BOT_ACTIVE_WORK: 'Bot conversation has active work.',
   BOT_ROLLOVER_IN_PROGRESS: 'Bot conversation rollover is in progress.',
   BOT_SESSION_OWNED: 'Bot session is owned by another host.',
+  BOT_RUN_REQUIRED: 'Bot session input requires an admitted run.',
   PERSISTENCE_UNAVAILABLE: 'Bot storage is unavailable.',
   UNAUTHORIZED_WORKSPACE: 'Workspace is not authorized.',
   INVALID_PARAMS: 'Invalid bot parameters.',

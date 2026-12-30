@@ -111,9 +111,9 @@ import type { ChatCarryOverService } from '../chat/session/chat-carry-over.servi
 import type { ChatFollowUpQueueService } from '../chat/follow-up/chat-follow-up-queue.service';
 import { hasStopIntent } from '../chat/session/chat-stop-intent';
 import {
-  BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
-  type BotSessionOwnershipGuard,
-} from '../bots/bot-session-ownership.guard';
+  BOT_CHAT_COMMAND_ROUTER_TOKEN,
+  type BotChatCommandRouter,
+} from '../bots/bot-chat-command.router';
 import {
   ChatStartParamsSchema,
   ChatContinueParamsSchema,
@@ -233,14 +233,10 @@ export class ChatRpcHandlers {
     @inject(TOKENS.WEBVIEW_MANAGER, { isOptional: true })
     private readonly webviewManager:
       Pick<WebviewManager, 'broadcastMessage'> | undefined,
-    // Required: a composition or a direct construction without the guard
-    // fails, so no chat RPC runs unguarded.
-    @inject(BOT_SESSION_OWNERSHIP_GUARD_TOKEN)
-    private readonly botOwnershipGuard: Pick<
-      BotSessionOwnershipGuard,
-      'assertNotBotOwned'
-    > &
-      Partial<Pick<BotSessionOwnershipGuard, 'assertCanStartOrdinaryChat'>>,
+    // Required: a composition or a direct construction without the router
+    // fails, so no chat RPC on a bot session bypasses the command table.
+    @inject(BOT_CHAT_COMMAND_ROUTER_TOKEN)
+    private readonly botRouter: Pick<BotChatCommandRouter, 'route'>,
   ) {}
 
   /**
@@ -376,24 +372,20 @@ export class ChatRpcHandlers {
       async (params) => {
         ChatStartParamsSchema.parse(params);
         this.assertSpaceTurn(params);
-        if (
-          typeof this.botOwnershipGuard.assertCanStartOrdinaryChat ===
-          'function'
-        ) {
-          const admission =
-            await this.botOwnershipGuard.assertCanStartOrdinaryChat({
+        const admission = await this.botRouter.route(
+          'chat:start',
+          { tabId: params.tabId },
+          params,
+          currentRpcSource(),
+        );
+        if (admission.kind === 'ordinary' && admission.degradedFreshStart) {
+          this.logger.warn(
+            '[ChatRpcHandlers] Bot ownership stores unavailable during chat:start; proceeding with degraded fresh ordinary start',
+            {
               tabId: params.tabId,
-            });
-          if (admission.degradedFreshStart) {
-            this.logger.warn(
-              '[ChatRpcHandlers] Bot ownership stores unavailable during chat:start; proceeding with degraded fresh ordinary start',
-              { tabId: params.tabId, reason: admission.reason },
-            );
-          }
-        } else {
-          await this.botOwnershipGuard.assertNotBotOwned({
-            tabId: params.tabId,
-          });
+              reason: admission.degradedFreshStart.reason,
+            },
+          );
         }
         return this.session.startSession(params);
       },
@@ -404,10 +396,16 @@ export class ChatRpcHandlers {
       async (params) => {
         ChatContinueParamsSchema.parse(params);
         this.assertSpaceTurn(params);
-        await this.botOwnershipGuard.assertNotBotOwned({
-          sessionId: params.sessionId,
-          tabId: params.tabId,
-        });
+        const routed = await this.botRouter.route(
+          'chat:continue',
+          {
+            sessionId: params.sessionId,
+            tabId: params.tabId,
+          },
+          params,
+          currentRpcSource(),
+        );
+        if (routed.kind === 'handled') return routed.result;
         return this.session.continueSession(params);
       },
     );
@@ -428,10 +426,16 @@ export class ChatRpcHandlers {
       'registerChatResume',
       async (params) => {
         ChatResumeParamsSchema.parse(params);
-        await this.botOwnershipGuard.assertNotBotOwned({
-          sessionId: params.sessionId,
-          tabId: params.tabId,
-        });
+        const routed = await this.botRouter.route(
+          'chat:resume',
+          {
+            sessionId: params.sessionId,
+            tabId: params.tabId,
+          },
+          params,
+          currentRpcSource(),
+        );
+        if (routed.kind === 'handled') return routed.result;
         // Contention backstop: when a session is attached to a messaging
         // binding the gateway bridge is the SOLE legitimate driver of its
         // JSONL, so a stale webview tab must not resume it concurrently. The
@@ -477,13 +481,16 @@ export class ChatRpcHandlers {
       'registerChatAbort',
       async (params) => {
         ChatAbortParamsSchema.parse(params);
-        await this.botOwnershipGuard.assertNotBotOwned(
+        const routed = await this.botRouter.route(
+          'chat:abort',
           {
             sessionId: params.sessionId,
             tabId: params.tabId,
           },
-          { allowStartingOrdinaryTab: true },
+          params,
+          currentRpcSource(),
         );
+        if (routed.kind === 'handled') return routed.result;
         return this.session.abortSession(params);
       },
     );
@@ -663,9 +670,12 @@ export class ChatRpcHandlers {
             'INVALID_PARAMS',
           );
         }
-        await this.botOwnershipGuard.assertNotBotOwned({
-          sessionId: params.sessionId,
-        });
+        await this.botRouter.route(
+          'chat:carry-over-check',
+          { sessionId: params.sessionId },
+          params,
+          currentRpcSource(),
+        );
         return this.carryOver.check(params);
       },
     );
@@ -679,10 +689,15 @@ export class ChatRpcHandlers {
             'INVALID_PARAMS',
           );
         }
-        await this.botOwnershipGuard.assertNotBotOwned({
-          sessionId: params.sessionId,
-          tabId: params.tabId,
-        });
+        await this.botRouter.route(
+          'chat:carry-over',
+          {
+            sessionId: params.sessionId,
+            tabId: params.tabId,
+          },
+          params,
+          currentRpcSource(),
+        );
         return this.carryOver.carryOver(params);
       },
     );
@@ -749,10 +764,16 @@ export class ChatRpcHandlers {
       'registerChatQueuedList',
       async (params) => {
         ChatQueuedListParamsSchema.parse(params);
-        await this.botOwnershipGuard.assertNotBotOwned({
-          sessionId: params.sessionId,
-          tabId: params.tabId,
-        });
+        const routed = await this.botRouter.route(
+          'chat:queued-list',
+          {
+            sessionId: params.sessionId,
+            tabId: params.tabId,
+          },
+          params,
+          currentRpcSource(),
+        );
+        if (routed.kind === 'handled') return routed.result;
         if (!this.followUpQueue) return { items: [] };
         if (params.abandonPending && params.clientMessageId) {
           this.followUpQueue.abandonPending(
@@ -805,10 +826,16 @@ export class ChatRpcHandlers {
       'registerChatQueuedWithdraw',
       async (params) => {
         ChatQueuedItemParamsSchema.parse(params);
-        await this.botOwnershipGuard.assertNotBotOwned({
-          sessionId: params.sessionId,
-          tabId: params.tabId,
-        });
+        const routed = await this.botRouter.route(
+          'chat:queued-withdraw',
+          {
+            sessionId: params.sessionId,
+            tabId: params.tabId,
+          },
+          params,
+          currentRpcSource(),
+        );
+        if (routed.kind === 'handled') return routed.result;
         if (!this.followUpQueue) return { withdrawn: false };
         return {
           withdrawn: await this.followUpQueue.withdraw(
@@ -824,10 +851,16 @@ export class ChatRpcHandlers {
       'registerChatQueuedSteer',
       async (params) => {
         ChatQueuedItemParamsSchema.parse(params);
-        await this.botOwnershipGuard.assertNotBotOwned({
-          sessionId: params.sessionId,
-          tabId: params.tabId,
-        });
+        const routed = await this.botRouter.route(
+          'chat:queued-steer',
+          {
+            sessionId: params.sessionId,
+            tabId: params.tabId,
+          },
+          params,
+          currentRpcSource(),
+        );
+        if (routed.kind === 'handled') return routed.result;
         if (!this.followUpQueue) return { ok: false, code: 'UNSUPPORTED' };
         return this.followUpQueue.steer(
           params.sessionId,

@@ -14,6 +14,7 @@ import {
   BOT_TRANSCRIPT_READER_TOKEN,
   BotsRpcHandlers,
   type BotTranscriptReaderPort,
+  createBotConversationChangedBroadcaster,
   registerBotAdapters,
 } from '@ptah-extension/rpc-handlers';
 import {
@@ -28,7 +29,11 @@ export function registerBotsComposition(
   logger: Logger,
 ): void {
   registerBotAdapters(container);
-  registerBotsServices(container);
+  // Each conversation change is pushed to the host renderer
+  // (`bots:conversation-changed`); the bot panel no longer polls.
+  registerBotsServices(container, {
+    onConversationChanged: createBotConversationChangedBroadcaster(container),
+  });
   container.register(BotsRpcHandlers, {
     useFactory: instanceCachingFactory(
       (c) =>

@@ -8,7 +8,7 @@ import {
   type Locator,
   type Page,
 } from '@playwright/test';
-import { launchPtah } from '../../support/electron-launcher';
+import { launchPtah, realLoginEnv } from '../../support/electron-launcher';
 import { UiDriver } from '../../support/ui-driver';
 import { visibleNewSessionTrigger } from '../../support/new-session-trigger';
 import {
@@ -71,6 +71,8 @@ test.describe('@evidence lane permission routing', () => {
       // Both databases stay in the temp folder. The real ~/.ptah/sessions.sqlite
       // can carry newer migrations than this build, and then Codex lanes fail.
       env: {
+        // CLI logins by explicit variable; settings stay in the temporary home.
+        ...realLoginEnv(),
         PTAH_DB_PATH: path.join(dir, 'state.sqlite'),
         PTAH_SESSIONS_DB_PATH: path.join(dir, 'sessions.sqlite'),
       },

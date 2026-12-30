@@ -6,6 +6,7 @@ import { EventEmitter, once } from 'node:events';
 import type { UtilityProcess } from 'electron';
 import { defaultOrphanCleanupDependencies } from '@ptah-extension/platform-core';
 import * as shells from './pi-worker-shells';
+import { signalProcessGroup } from '../safe-pid';
 import {
   piBundleDir,
   piEnvironment,
@@ -367,7 +368,7 @@ describe('Pi worker launch', () => {
       } finally {
         if (shellPid !== undefined) {
           try {
-            process.kill(-shellPid, 'SIGKILL');
+            signalProcessGroup(shellPid, 'SIGKILL');
           } catch {
             // degradation-audit: cleanup — the test shell may have already exited.
           }

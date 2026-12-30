@@ -5,6 +5,8 @@ import {
   BotSkillRefSchema,
   RevisionSchema,
 } from './rpc-bots.schemas';
+import { CHAT_TURN_ATTACHMENT_LIMITS } from './rpc/rpc-chat.types';
+import { toAllowedMediaType } from '../utils/image-media-type';
 
 export const BOT_PROMPT_MAX_LENGTH = 100_000;
 export const BOT_RUNS_MAX_LIMIT = 100;
@@ -43,6 +45,76 @@ export const BotRunStateSchema = z.enum([
 ]);
 export const BotRunKindSchema = z.enum(['message', 'rollover']);
 export const BotRunSourceSchema = z.enum(['ui', 'cli', 'internal']);
+/**
+ * Where a bot message came from, set by the caller. `remote` and `lane` are
+ * reserved for the phone and delegation phases. Runs stored before the
+ * column existed have none.
+ */
+export const BotRunChannelSchema = z.enum([
+  'tab',
+  'voice',
+  'remote',
+  'cli',
+  'lane',
+]);
+/** True when `value` holds a C0 control character (U+0000-U+001F) or DEL. */
+function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+/** Opening text of the embedded `<file>` tag the chat path writes. */
+const ATTACHMENT_TAG_OPENING = '<file path="';
+/**
+ * Files of a bot message: the bounds of a queued chat turn. The chat path
+ * writes the path verbatim into the embedded `<file>` tag that bot memory
+ * curation strips, so a path with a control character or with that tag's
+ * opening text (which the strip pass never lets a path span) is refused.
+ */
+export const BotMessageFilesSchema = z
+  .array(
+    z
+      .string()
+      .min(1)
+      .max(CHAT_TURN_ATTACHMENT_LIMITS.maxFilePathLength)
+      .refine(
+        (value) => !hasControlCharacter(value),
+        'File path must not contain control characters',
+      )
+      .refine(
+        // With the quote the tag writer adds after the path, so a path that
+        // ends in `<file path=` cannot complete the opening text either.
+        (value) => !`${value}"`.includes(ATTACHMENT_TAG_OPENING),
+        'File path must not contain an attachment tag',
+      ),
+  )
+  .max(CHAT_TURN_ATTACHMENT_LIMITS.maxFiles);
+/**
+ * Inline images of a bot message: the chat shape and queued-turn bounds. The
+ * media type must be one the chat path sends to the model
+ * (`ALLOWED_IMAGE_MEDIA_TYPES`, after the same normalization), so a caller is
+ * refused instead of told `success` for an image that would be dropped.
+ */
+export const BotMessageImagesSchema = z
+  .array(
+    z.strictObject({
+      data: z
+        .string()
+        .min(1)
+        .max(CHAT_TURN_ATTACHMENT_LIMITS.maxImageDataLength),
+      mediaType: z
+        .string()
+        .min(1)
+        .max(CHAT_TURN_ATTACHMENT_LIMITS.maxMediaTypeLength)
+        .refine(
+          (value) => toAllowedMediaType(value) !== null,
+          'Unsupported image media type',
+        ),
+    }),
+  )
+  .max(CHAT_TURN_ATTACHMENT_LIMITS.maxImages);
 export const BotRunPolicyModeSchema = z.enum(['ask', 'auto', 'deny']);
 export const BotRunInitialLevelSchema = z.enum(['ask', 'yolo']);
 export const BotRunPolicySnapshotSchema = z.strictObject({
@@ -69,8 +141,12 @@ export const BotRunSchema = z.strictObject({
   sequence: NonNegativeIntSchema,
   kind: BotRunKindSchema,
   source: BotRunSourceSchema,
+  /** Null for runs stored before the channel was recorded. */
+  channel: BotRunChannelSchema.nullable().optional(),
   state: BotRunStateSchema,
   prompt: z.string().max(BOT_PROMPT_MAX_LENGTH),
+  /** Client message id the run was submitted with (receipt lookups). */
+  clientMessageId: TextSchema.optional(),
   botName: TextSchema,
   revision: RevisionSchema.nullable(),
   config: BotResolvedConfigSchema.nullable(),
@@ -136,8 +212,13 @@ export const BotsStartResultSchema = z.strictObject({
 export const BotsMessageParamsSchema = z.strictObject({
   ...ConversationScopeParams,
   prompt: PromptSchema,
+  /** UUID, so a queued run is named by the same id in the chat queue. */
   clientMessageId: UuidSchema,
   mode: BotMessageModeSchema,
+  files: BotMessageFilesSchema.optional(),
+  images: BotMessageImagesSchema.optional(),
+  /** The composer voice stage produced the prompt (channel `voice`). */
+  voice: z.literal(true).optional(),
 });
 export const BotsMessageResultSchema = z.strictObject({
   run: BotRunSchema,
@@ -168,6 +249,39 @@ export const BotsRunsResultSchema = z.strictObject({
   runs: z.array(BotRunSchema),
   links: z.array(BotSessionLinkSchema),
   nextCursor: TextSchema.nullable(),
+});
+/**
+ * Opens the bot tab: gets or creates the direct conversation and its active
+ * session link. The link's `tabId` names the renderer tab; no turn starts.
+ */
+export const BotsOpenParamsSchema = z.strictObject(ConversationScopeParams);
+export const BotsOpenResultSchema = z.strictObject({
+  conversation: BotConversationSchema,
+  tabId: TextSchema,
+});
+/** Cancels one queued run; a run that is no longer queued is left unchanged. */
+export const BotsWithdrawParamsSchema = z.strictObject({
+  ...ConversationScopeParams,
+  runId: UuidSchema,
+});
+export const BotsWithdrawResultSchema = z.strictObject({
+  withdrawn: z.boolean(),
+  conversation: BotConversationSchema,
+});
+/** Turns one queued run into the steering run ("send now"), same run id. */
+export const BotsPromoteToSteerParamsSchema = z.strictObject({
+  ...ConversationScopeParams,
+  runId: UuidSchema,
+});
+export const BotsPromoteToSteerResultSchema = z.strictObject({
+  promoted: z.boolean(),
+  conversation: BotConversationSchema,
+});
+/** Push event sent with a fresh snapshot after every conversation change. */
+export const BOTS_CONVERSATION_CHANGED_EVENT =
+  'bots:conversation-changed' as const;
+export const BotsConversationChangedEventSchema = z.strictObject({
+  conversation: BotConversationSchema,
 });
 export const BotTranscriptRoleSchema = z.enum(['user', 'assistant']);
 export const BotTranscriptEntrySchema = z.strictObject({
@@ -223,5 +337,9 @@ export const BotsConversationRpcSchemas = {
   'bots:transcript': {
     params: BotsTranscriptParamsSchema,
     result: BotsTranscriptResultSchema,
+  },
+  'bots:open': {
+    params: BotsOpenParamsSchema,
+    result: BotsOpenResultSchema,
   },
 } as const;

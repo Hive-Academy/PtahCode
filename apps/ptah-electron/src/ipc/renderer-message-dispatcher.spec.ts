@@ -147,6 +147,63 @@ it.each(['monitor', 'rpc'])(
   },
 );
 
+describe('answer source of a host-only (bot) prompt', () => {
+  // The SDK handler refuses any answer that is not from the host.
+  const hostOnly = (_answer: unknown, source?: string) => source === 'host';
+
+  it.each([
+    [phone, 'remote', 'ignored'],
+    [desktop, 'host', 'applied'],
+  ] as const)(
+    'passes the %o permission answer as %s and reports it %s',
+    async (source, expected, outcome) => {
+      const { scope, dispatcher, logger } = setup();
+      const handleResponse = jest.fn(
+        (_id: string, answer: unknown, from?: string) => hostOnly(answer, from),
+      );
+      scope.registerInstance(sdk, { handleResponse });
+      const response = { id, decision: 'allow' };
+      await dispatcher.dispatchFireAndForget(
+        M.SDK_PERMISSION_RESPONSE,
+        { response },
+        source,
+      );
+      expect(handleResponse).toHaveBeenCalledWith(id, response, expected);
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.stringContaining(`kind=permission id=${clientIdReference(id)}`),
+      );
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.stringContaining(`outcome=${outcome}`),
+      );
+    },
+  );
+
+  it.each([
+    [phone, 'remote', 'ignored'],
+    [desktop, 'host', 'applied'],
+  ] as const)(
+    'passes the %o question answer as %s and reports it %s',
+    async (source, expected, outcome) => {
+      const { scope, dispatcher, logger } = setup();
+      const handleQuestionResponse = jest.fn(hostOnly);
+      scope.registerInstance(sdk, { handleQuestionResponse });
+      const payload = { id, answers: { choice: 'one' } };
+      await dispatcher.dispatchFireAndForget(
+        M.ASK_USER_QUESTION_RESPONSE,
+        { payload },
+        source,
+      );
+      expect(handleQuestionResponse).toHaveBeenCalledWith(payload, expected);
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.stringContaining(`kind=question id=${clientIdReference(id)}`),
+      );
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.stringContaining(`outcome=${outcome}`),
+      );
+    },
+  );
+});
+
 it('counts host closures and replaces structurally invalid log ids', async () => {
   const { scope, dispatcher, apply, logger } = setup();
   scope.registerInstance(sdk, { cancelRequest: apply });
