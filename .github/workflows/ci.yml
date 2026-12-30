@@ -37,8 +37,10 @@ on:
 # execute covers every commit whose own run was dropped. A broken commit is
 # then reported one run later. Do not re-run an older main run: it would
 # replace the newest pending one.
+# A chore(release) push skips every job, so it gets its own group. In the
+# shared group it would replace a pending run and test nothing.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || (contains(github.event.head_commit.message, 'chore(release)') && format('{0}-release', github.ref)) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
