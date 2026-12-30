@@ -171,6 +171,8 @@ describe('BotDraftClient', () => {
     expect(result.isSuccess()).toBe(true);
     expect(client.draftFor(DRAFT_ID)()?.status).toBe('created');
     expect(client.draftFor(DRAFT_ID)()?.result).toEqual({
+      name: draft.proposed.name,
+      scope: draft.proposed.scope,
       botId: BOT_ID,
       revision: 1,
       enabled: false,
@@ -264,6 +266,34 @@ describe('BotDraftClient', () => {
     expect(rpcMock.call).toHaveBeenCalledTimes(3);
   });
 
+  it.each(['direct', 'push'])(
+    'ignores late %s reads after rejection',
+    async (source) => {
+      const pending = new RpcResult(true, { draft: sampleDraft() });
+      let finish!: (answer: typeof pending) => void;
+      rpcMock.call
+        .mockResolvedValueOnce(pending)
+        .mockReturnValueOnce(
+          new Promise<typeof pending>((resolve) => {
+            finish = resolve;
+          }),
+        )
+        .mockResolvedValueOnce(new RpcResult(true, { status: 'rejected' }));
+      await client.get(DRAFT_ID);
+      const read =
+        source === 'direct'
+          ? client.get(DRAFT_ID)
+          : client.handleMessage({
+              type: BOT_DRAFT_CHANGED_MESSAGE,
+              payload: { draftId: DRAFT_ID },
+            });
+      await client.reject(DRAFT_ID);
+      finish(pending);
+      await read;
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(client.draftFor(DRAFT_ID)()?.status).toBe('rejected');
+    },
+  );
   it('ignores a lower revision but takes a new status of the same revision', async () => {
     const answer = async (overrides: Partial<BotDraftView>) => {
       rpcMock.call.mockResolvedValueOnce(
@@ -297,6 +327,8 @@ describe('BotDraftClient', () => {
     expect(rpcMock.call).toHaveBeenLastCalledWith('bots:draft-enable', {
       draftId: DRAFT_ID,
     });
+    rpcMock.call.mockResolvedValueOnce(new RpcResult(true, { draft: created }));
+    await client.get(DRAFT_ID);
     expect(client.draftFor(DRAFT_ID)()?.result).toEqual({
       botId: BOT_ID,
       revision: 2,

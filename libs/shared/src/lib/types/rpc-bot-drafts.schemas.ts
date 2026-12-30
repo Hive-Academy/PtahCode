@@ -442,6 +442,8 @@ export const BotDraftViewSchema = z.strictObject({
       botId: BotIdSchema,
       revision: RevisionSchema,
       enabled: z.boolean(),
+      name: z.string().optional(),
+      scope: BotDraftScopeKindSchema.optional(),
     })
     .optional(),
 });
@@ -501,6 +503,7 @@ export const BotDraftAcceptResultSchema = z.strictObject({
   botId: BotIdSchema,
   revision: RevisionSchema,
   enabled: z.boolean(),
+  scope: BotDraftScopeKindSchema.optional(),
   /** True when a repeated accept returned the stored result. */
   replayed: z.boolean(),
 });

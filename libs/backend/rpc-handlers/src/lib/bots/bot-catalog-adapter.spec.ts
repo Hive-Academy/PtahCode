@@ -22,7 +22,12 @@ jest.mock('@ptah-extension/cli-agent-runtime', () => ({
   PTAH_CLI_AGENTS_CONFIG_KEY: 'ptahCliAgents',
 }));
 jest.mock('@ptah-extension/agent-sdk', () => ({
-  CLAUDE_BUILTIN_TOOL_IDS: ['Read'],
+  CLAUDE_BUILTIN_TOOL_IDS: ['Workflow'],
+  PROTECTED_CLAUDE_TOOLS: ['Read', 'Agent'],
+  SAFE_TOOLS: ['Read', 'Grep', 'Glob'],
+  DANGEROUS_TOOLS: ['Bash', 'Edit', 'Write'],
+  NETWORK_TOOLS: ['WebFetch'],
+  isBotHostDeniedTool: (id: string) => ['Agent', 'Workflow'].includes(id),
 }));
 jest.mock('@ptah-extension/shared', () => ({
   ...jest.requireActual('@ptah-extension/shared'),
@@ -87,6 +92,24 @@ const selection: Pick<BotEditable, 'runtime' | 'skills' | 'toolRequirements'> =
   };
 
 describe('BotCatalogAdapter', () => {
+  it('includes standard run tools once and excludes host-denied builtins', async () => {
+    const { adapter } = setup();
+    const { toolIds } = await adapter.read({ kind: 'user' });
+    expect(toolIds).toEqual(
+      expect.arrayContaining([
+        'Read',
+        'Grep',
+        'Glob',
+        'Bash',
+        'Edit',
+        'Write',
+        'WebFetch',
+      ]),
+    );
+    expect(new Set(toolIds).size).toBe(toolIds.length);
+    expect(toolIds).not.toContain('Agent');
+    expect(toolIds).not.toContain('Workflow');
+  });
   it('clears the deadline when task setup throws synchronously', async () => {
     jest.useFakeTimers();
     try {

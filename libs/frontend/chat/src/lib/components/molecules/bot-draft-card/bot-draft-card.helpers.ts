@@ -221,17 +221,16 @@ export function botInitials(name: string): string {
 
 export function formatRuntimeLabel(runtime: BotRuntime): string {
   if (runtime.kind === 'default') return 'Default model';
+  const effort = runtime.effort ? ` (${runtime.effort})` : '';
   if (runtime.kind === 'main') {
-    return reveal(
-      runtime.effort ? `${runtime.model} (${runtime.effort})` : runtime.model,
-    );
+    return reveal(`${runtime.providerId} · ${runtime.model}${effort}`);
   }
   const target =
     runtime.target.kind === 'system'
       ? runtime.target.cli
       : runtime.target.ptahCliId;
   const model = runtime.model ?? runtime.modelTier ?? 'default';
-  return reveal(`${target} · ${model}`);
+  return reveal(`${target} · ${model}${effort}`);
 }
 
 export function formatMemoryDisplayLabel(memory: BotDraftMemory): string {
@@ -412,10 +411,11 @@ export function extractUnresolvedSkillDiagnostics(
     ) {
       const notInRegistry =
         diag.code === 'SKILL_NOT_FOUND' || /not found/i.test(diag.message);
-      const tokenMatch =
-        /`([^`]+)`/.exec(diag.message) ??
-        /^([a-zA-Z0-9._:-]+)\s+is\s+not/i.exec(diag.message);
-      const id = tokenMatch?.[1];
+      const id =
+        diag.skillId ??
+        /^Skill (.+) is not installed\.$/.exec(diag.message)?.[1] ??
+        /`([^`]+)`/.exec(diag.message)?.[1] ??
+        /^([a-zA-Z0-9._:-]+)\s+is\s+not/i.exec(diag.message)?.[1];
       if (id) {
         map.set(id, { notInRegistry, message: diag.message });
       }
@@ -430,7 +430,7 @@ export function extractUnavailableModelDiagnostic(
   return (
     diagnostics.find(
       (diag) =>
-        diag.field === 'runtime' ||
+        diag.code === 'RUNTIME_UNRESOLVED' ||
         diag.code === 'UNAVAILABLE_MODEL' ||
         diag.code === 'MODEL_UNAVAILABLE' ||
         diag.code === 'RUNTIME_UNAVAILABLE',
@@ -495,7 +495,7 @@ export function computeDiagnosticBlockers(
     const toolId = /^Tool (.+) is unavailable\.?$/s.exec(diag.message)?.[1];
     if (!toolId) {
       list.push({ kind: 'tools', message: reveal(diag.message) });
-    } else if (tools.allow.includes(toolId) || tools.deny.includes(toolId)) {
+    } else if (tools.allow.includes(toolId)) {
       list.push({
         kind: 'tools',
         message: `Tool ${reveal(toolId)} is unavailable. Select Edit and remove it to continue.`,
@@ -549,10 +549,7 @@ export function buildSafeInitialDefinition(draft: {
         draft.suggested.approvalMode === 'auto' && saved.approvalMode !== 'auto'
           ? saved.approvalMode
           : proposed.approvalMode,
-      scope:
-        draft.suggested.scope === 'user' && saved.scope !== 'user'
-          ? saved.scope
-          : proposed.scope,
+      scope: saved.scope,
     };
   }
   return {
@@ -788,7 +785,10 @@ export function buildEditedDefinition(
       .filter((id) => stored.includes(id) || id.trim() !== '')
       .map((id) => (stored.includes(id) ? id : id.trim()));
   return {
-    ...buf,
+    ...previous,
+    description: buf.description,
+    instructions: buf.instructions,
+    whyBot: buf.whyBot,
     name: buf.name === previous.name ? buf.name : buf.name.trim(),
     toolRequirements: {
       allow: toolIds(allowText, previous.toolRequirements.allow),

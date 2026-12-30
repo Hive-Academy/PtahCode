@@ -1,7 +1,7 @@
 <article
   class="bd-card"
   [attr.data-bot-draft-id]="draftId()"
-  [attr.aria-labelledby]="'bd-title-' + (draftId() ?? 'pending')"
+  [attr.aria-labelledby]="'bd-title-' + instanceId"
 >
   @if (isError() && !draftId()) {
     <!-- Tool call failed before creating a draft -->
@@ -24,7 +24,7 @@
       <div class="bd-head-text">
         <h3
           class="bd-title"
-          [id]="'bd-title-' + (draftId() ?? 'pending')"
+          [id]="'bd-title-' + instanceId"
           dir="auto"
           tabindex="-1"
         >
@@ -43,7 +43,7 @@
         <div class="bd-title-line">
           <h3
             class="bd-title"
-            [id]="'bd-title-' + (draftId() ?? 'pending')"
+            [id]="'bd-title-' + instanceId"
             dir="auto"
             tabindex="-1"
           >
@@ -84,7 +84,7 @@
           <div class="bd-title-line">
             <h3
               class="bd-title"
-              [id]="'bd-title-' + current.draftId"
+              [id]="'bd-title-' + instanceId"
               dir="auto"
               tabindex="-1"
             >
@@ -222,7 +222,7 @@
           <div class="bd-title-line">
             <h3
               class="bd-title"
-              [id]="'bd-title-' + current.draftId"
+              [id]="'bd-title-' + instanceId"
               dir="auto"
               tabindex="-1"
             >
@@ -250,7 +250,7 @@
           <div class="bd-title-line">
             <h3
               class="bd-title"
-              [id]="'bd-title-' + current.draftId"
+              [id]="'bd-title-' + instanceId"
               dir="auto"
               tabindex="-1"
             >
@@ -303,7 +303,7 @@
           <div class="bd-title-line">
             <h3
               class="bd-title"
-              [id]="'bd-title-' + current.draftId"
+              [id]="'bd-title-' + instanceId"
               dir="auto"
               tabindex="-1"
             >
@@ -367,7 +367,7 @@
           <div class="bd-title-line">
             <h3
               class="bd-title"
-              [id]="'bd-title-' + current.draftId"
+              [id]="'bd-title-' + instanceId"
               dir="auto"
               tabindex="-1"
             >
@@ -404,7 +404,7 @@
             variant="ghost"
             size="xs"
             [attr.aria-expanded]="detailsOpen()"
-            [attr.aria-controls]="'bd-details-' + current.draftId"
+            [attr.aria-controls]="'bd-details-' + instanceId"
             (click)="toggleDetails()"
           >
             Details
@@ -556,7 +556,7 @@
 
             <div class="bd-fix-row">
               <div class="bd-fix-field">
-                <label class="bd-lbl" [for]="'bd-name-' + current.draftId">
+                <label class="bd-lbl" [for]="'bd-name-' + instanceId">
                   Name
                 </label>
                 <input
@@ -564,7 +564,7 @@
                   size="sm"
                   type="text"
                   dir="auto"
-                  [id]="'bd-name-' + current.draftId"
+                  [id]="'bd-name-' + instanceId"
                   [value]="workingDefinition().name"
                   maxlength="60"
                   [attr.aria-invalid]="nameCheckState() !== 'ok'"
@@ -620,13 +620,25 @@
                 </span>
               </p>
 
-              @if (skillConsentId() === skillId) {
+              @if (skillPreview()?.skillName === skillId) {
                 <div class="bd-consent">
                   <p>
                     <strong>Install {{ reveal(skillId) }} now?</strong> Every
                     agent in {{ locationText() }} can load it. It stays
                     installed if you reject this draft.
                   </p>
+                  @if (skillPreview(); as preview) {
+                    @if (preview.hasScripts) {
+                      <p>Review and approve these scripts before installing:</p>
+                      <ul>
+                        @for (file of preview.scriptFiles; track $index) {
+                          <li>
+                            <bdi>{{ reveal(file) }}</bdi>
+                          </li>
+                        }
+                      </ul>
+                    }
+                  }
                   <div class="bd-fix-row">
                     <button
                       ptahButton
@@ -639,7 +651,11 @@
                         class="bd-ic"
                         aria-hidden="true"
                       />
-                      Install
+                      {{
+                        skillPreview()?.hasScripts
+                          ? 'Approve scripts and install'
+                          : 'Install'
+                      }}
                     </button>
                     <button
                       ptahButton
@@ -690,6 +706,11 @@
         </div>
       }
 
+      @if (runtimeWarning(); as warning) {
+        <p class="bd-mx bd-note bd-note-amber" role="status">
+          Warning: {{ reveal(warning) }}
+        </p>
+      }
       @if (showModelBlocker()) {
         <div class="bd-mx">
           <div class="bd-issue bd-issue-err">
@@ -772,46 +793,46 @@
           </span>
           <div class="bd-edit-grid">
             <div class="bd-ef">
-              <label [for]="'bd-edit-name-' + current.draftId">Name</label>
+              <label [for]="'bd-edit-name-' + instanceId">Name</label>
               <input
                 ptahInput
                 size="sm"
                 type="text"
                 dir="auto"
-                [id]="'bd-edit-name-' + current.draftId"
+                [id]="'bd-edit-name-' + instanceId"
                 [value]="editBuffer().name"
                 maxlength="60"
                 (input)="updateEditField('name', inputValue($event))"
               />
             </div>
             <div class="bd-ef">
-              <label [for]="'bd-edit-why-' + current.draftId">Why a bot</label>
+              <label [for]="'bd-edit-why-' + instanceId">Why a bot</label>
               <textarea
                 ptahTextarea
                 size="sm"
                 rows="2"
                 dir="auto"
-                [id]="'bd-edit-why-' + current.draftId"
+                [id]="'bd-edit-why-' + instanceId"
                 [value]="editBuffer().whyBot"
                 maxlength="500"
                 (input)="updateEditField('whyBot', inputValue($event))"
               ></textarea>
             </div>
             <div class="bd-ef">
-              <label [for]="'bd-edit-desc-' + current.draftId">Purpose</label>
+              <label [for]="'bd-edit-desc-' + instanceId">Purpose</label>
               <textarea
                 ptahTextarea
                 size="sm"
                 rows="2"
                 dir="auto"
-                [id]="'bd-edit-desc-' + current.draftId"
+                [id]="'bd-edit-desc-' + instanceId"
                 [value]="editBuffer().description"
                 maxlength="300"
                 (input)="updateEditField('description', inputValue($event))"
               ></textarea>
             </div>
             <div class="bd-ef">
-              <label [for]="'bd-edit-instr-' + current.draftId">
+              <label [for]="'bd-edit-instr-' + instanceId">
                 Instructions (plain text)
               </label>
               <textarea
@@ -820,33 +841,33 @@
                 rows="12"
                 maxlength="16000"
                 dir="auto"
-                [id]="'bd-edit-instr-' + current.draftId"
+                [id]="'bd-edit-instr-' + instanceId"
                 [value]="editBuffer().instructions"
                 (input)="updateEditField('instructions', inputValue($event))"
               ></textarea>
             </div>
             <div class="bd-ef">
-              <label [for]="'bd-edit-allow-' + current.draftId">
+              <label [for]="'bd-edit-allow-' + instanceId">
                 Allowed tools (one per line)
               </label>
               <textarea
                 ptahTextarea
                 size="sm"
                 rows="3"
-                [id]="'bd-edit-allow-' + current.draftId"
+                [id]="'bd-edit-allow-' + instanceId"
                 [value]="editAllowToolsText()"
                 (input)="editAllowToolsText.set(inputValue($event))"
               ></textarea>
             </div>
             <div class="bd-ef">
-              <label [for]="'bd-edit-deny-' + current.draftId">
+              <label [for]="'bd-edit-deny-' + instanceId">
                 Denied tools (one per line)
               </label>
               <textarea
                 ptahTextarea
                 size="sm"
                 rows="3"
-                [id]="'bd-edit-deny-' + current.draftId"
+                [id]="'bd-edit-deny-' + instanceId"
                 [value]="editDenyToolsText()"
                 (input)="editDenyToolsText.set(inputValue($event))"
               ></textarea>
@@ -1143,14 +1164,14 @@
 
           <div class="bd-field">
             <dt>
-              <label [for]="'bd-mem-' + current.draftId">Memory</label>
+              <label [for]="'bd-mem-' + instanceId">Memory</label>
             </dt>
             <dd class="bd-stack">
               <select
                 ptahSelect
                 size="sm"
                 class="bd-select"
-                [id]="'bd-mem-' + current.draftId"
+                [id]="'bd-mem-' + instanceId"
                 [value]="workingDefinition().memory"
                 (change)="onMemoryChange(inputValue($event))"
               >
@@ -1200,14 +1221,14 @@
 
           <div class="bd-field">
             <dt>
-              <label [for]="'bd-appr-' + current.draftId">Approvals</label>
+              <label [for]="'bd-appr-' + instanceId">Approvals</label>
             </dt>
             <dd class="bd-stack">
               <select
                 ptahSelect
                 size="sm"
                 class="bd-select"
-                [id]="'bd-appr-' + current.draftId"
+                [id]="'bd-appr-' + instanceId"
                 [value]="workingDefinition().approvalMode"
                 (change)="onApprovalChange(inputValue($event))"
               >
@@ -1257,15 +1278,16 @@
 
           <div class="bd-field">
             <dt>
-              <label [for]="'bd-scope-' + current.draftId">Where</label>
+              <label [for]="'bd-scope-' + instanceId">Where</label>
             </dt>
             <dd class="bd-stack">
               <select
                 ptahSelect
                 size="sm"
                 class="bd-select"
-                [id]="'bd-scope-' + current.draftId"
+                [id]="'bd-scope-' + instanceId"
                 [value]="workingDefinition().scope"
+                [disabled]="operation() === 'update'"
                 (change)="onScopeChange(inputValue($event))"
               >
                 <option value="workspace">
@@ -1360,7 +1382,7 @@
       @if (detailsOpen()) {
         <section
           class="bd-details"
-          [id]="'bd-details-' + current.draftId"
+          [id]="'bd-details-' + instanceId"
           aria-label="Bot draft details"
         >
           <dl class="bd-fields">
@@ -1501,7 +1523,7 @@
           <!-- The conflict alert below says the same, so the list stays silent. -->
           <ul
             class="bd-blockers"
-            [id]="'bd-blockers-' + current.draftId"
+            [id]="'bd-blockers-' + instanceId"
             [attr.aria-live]="revisionConflict() ? null : 'polite'"
           >
             @for (blocker of blockers(); track $index) {
@@ -1621,9 +1643,7 @@
                 [busy]="submitting()"
                 [disabled]="primaryDisabled()"
                 [attr.aria-describedby]="
-                  blockers().length > 0
-                    ? 'bd-blockers-' + current.draftId
-                    : null
+                  blockers().length > 0 ? 'bd-blockers-' + instanceId : null
                 "
                 (click)="acceptDraft(false)"
               >
@@ -1637,9 +1657,7 @@
                 [busy]="submitting() && !turningOn()"
                 [disabled]="primaryDisabled()"
                 [attr.aria-describedby]="
-                  blockers().length > 0
-                    ? 'bd-blockers-' + current.draftId
-                    : null
+                  blockers().length > 0 ? 'bd-blockers-' + instanceId : null
                 "
                 (click)="acceptDraft(false)"
               >
@@ -1652,9 +1670,7 @@
                 [busy]="submitting() && turningOn()"
                 [disabled]="primaryDisabled()"
                 [attr.aria-describedby]="
-                  blockers().length > 0
-                    ? 'bd-blockers-' + current.draftId
-                    : null
+                  blockers().length > 0 ? 'bd-blockers-' + instanceId : null
                 "
                 (click)="acceptDraft(true)"
               >

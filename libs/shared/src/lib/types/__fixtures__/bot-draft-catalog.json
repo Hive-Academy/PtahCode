@@ -1,0 +1,136 @@
+[
+  {
+    "label": "standard tools",
+    "saved": [],
+    "definition": {
+      "skills": [],
+      "toolRequirements": {
+        "allow": ["Read", "Grep", "Glob", "Bash"],
+        "deny": []
+      },
+      "runtime": { "kind": "default" }
+    },
+    "diagnostics": [],
+    "block": false
+  },
+  {
+    "label": "new deny",
+    "saved": [],
+    "definition": {
+      "skills": [],
+      "toolRequirements": { "allow": [], "deny": ["unknown"] },
+      "runtime": { "kind": "default" }
+    },
+    "diagnostics": [
+      {
+        "code": "TOOL_UNRESOLVED",
+        "field": "toolRequirements",
+        "message": "Tool unknown is unavailable.",
+        "severity": "warning"
+      }
+    ],
+    "block": false
+  },
+  {
+    "label": "saved deny",
+    "saved": ["Read"],
+    "definition": {
+      "skills": [],
+      "toolRequirements": { "allow": [], "deny": ["unknown"] },
+      "runtime": { "kind": "default" }
+    },
+    "diagnostics": [
+      {
+        "code": "TOOL_UNRESOLVED",
+        "field": "toolRequirements",
+        "message": "Tool unknown is unavailable.",
+        "severity": "warning"
+      }
+    ],
+    "block": false
+  },
+  {
+    "label": "saved allow",
+    "saved": ["unknown"],
+    "definition": {
+      "skills": [],
+      "toolRequirements": { "allow": ["unknown"], "deny": [] },
+      "runtime": { "kind": "default" }
+    },
+    "diagnostics": [],
+    "block": false
+  },
+  {
+    "label": "new allow",
+    "saved": [],
+    "definition": {
+      "skills": [],
+      "toolRequirements": { "allow": ["unknown"], "deny": [] },
+      "runtime": { "kind": "default" }
+    },
+    "diagnostics": [
+      {
+        "code": "TOOL_UNRESOLVED",
+        "field": "toolRequirements",
+        "message": "Tool unknown is unavailable.",
+        "severity": "error"
+      }
+    ],
+    "block": true
+  },
+  {
+    "label": "missing skill",
+    "saved": [],
+    "definition": {
+      "skills": ["review-helper"],
+      "toolRequirements": { "allow": [], "deny": [] },
+      "runtime": { "kind": "default" }
+    },
+    "diagnostics": [
+      {
+        "code": "SKILL_UNRESOLVED",
+        "field": "skills",
+        "message": "Skill review-helper is not installed.",
+        "severity": "error",
+        "skillId": "review-helper"
+      }
+    ],
+    "block": true
+  },
+  {
+    "label": "unknown capabilities",
+    "saved": [],
+    "definition": {
+      "skills": [],
+      "toolRequirements": { "allow": [], "deny": [] },
+      "runtime": { "kind": "main", "providerId": "example", "model": "review" }
+    },
+    "diagnostics": [
+      {
+        "code": "CAPABILITIES_UNKNOWN",
+        "field": "runtime",
+        "message": "Selected runtime capabilities could not be verified.",
+        "severity": "warning"
+      }
+    ],
+    "block": false
+  },
+  {
+    "label": "missing runtime",
+    "saved": [],
+    "definition": {
+      "skills": [],
+      "toolRequirements": { "allow": [], "deny": [] },
+      "runtime": { "kind": "main", "providerId": "example", "model": "review" }
+    },
+    "diagnostics": [
+      {
+        "code": "RUNTIME_UNRESOLVED",
+        "field": "runtime",
+        "message": "Selected runtime is unavailable.",
+        "severity": "error"
+      }
+    ],
+    "block": true
+  }
+]

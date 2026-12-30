@@ -386,13 +386,19 @@ export class BotDraftService {
       }
     }
 
+    const storedResult = parseStoredAcceptResult(row);
+    // Earlier create results stored the final name but omitted the immutable scope.
+    if (storedResult?.status === 'created' && !storedResult.scope) {
+      const created = await this.deps.bots.get(storedResult.botId);
+      if (created) storedResult.scope = created.scope.kind;
+    }
     return buildBotDraftView({
       row,
       proposed,
       target: targetView,
       changedFields,
       diagnostics,
-      storedResult: parseStoredAcceptResult(row),
+      storedResult,
     });
   }
 

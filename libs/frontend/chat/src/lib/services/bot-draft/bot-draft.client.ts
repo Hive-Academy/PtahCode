@@ -24,6 +24,7 @@ import {
   type RpcMethodParams,
   type RpcMethodResult,
   type WizardInstallSkillsWithConsentResponse,
+  type WizardSkillConsentPreview,
 } from '@ptah-extension/shared';
 
 /** The host verifies the catalog and saves the bot, which can pass 30 s. */
@@ -101,6 +102,8 @@ export class BotDraftClient implements MessageHandler {
         ...existing,
         status: result.data.status,
         result: {
+          name: params.definition.name,
+          scope: result.data.scope ?? params.definition.scope,
           botId: result.data.botId,
           revision: result.data.revision,
           enabled: result.data.enabled,
@@ -122,6 +125,7 @@ export class BotDraftClient implements MessageHandler {
       this.patchDraft(draftId, (existing) => ({
         ...existing,
         result: {
+          ...existing.result,
           botId: result.data.botId,
           revision: result.data.revision,
           enabled: result.data.enabled,
@@ -154,32 +158,41 @@ export class BotDraftClient implements MessageHandler {
     return result;
   }
 
-  /**
-   * Installs a missing skill with explicit user consent through the existing
-   * host-only wizard RPC, then refreshes the draft so diagnostics clear.
-   */
-  async installSkillWithConsent(
-    draftId: string,
+  async previewSkill(
     skillId: string,
-  ): Promise<RpcResult<WizardInstallSkillsWithConsentResponse>> {
-    const workspacePath = this.workspaceRoot() ?? undefined;
+  ): Promise<WizardSkillConsentPreview | null> {
     const preview = await this.rpc.call('wizard:preview-skills-for-consent', {
       skills: [skillId],
     });
-    const previewEntry = preview.isSuccess()
-      ? preview.data.skills.find((item) => item.skillName === skillId)
-      : undefined;
+    if (!preview.isSuccess()) return null;
+    const entry = preview.data.skills.find(
+      (item) => item.skillName === skillId,
+    );
+    if (
+      !entry ||
+      (entry.hasScripts && (!entry.scriptFiles.length || !entry.contentHash))
+    )
+      return null;
+    return entry;
+  }
+
+  /** Only submit the hash whose script list the user approved. */
+  async installSkillWithConsent(
+    draftId: string,
+    previewEntry: WizardSkillConsentPreview,
+  ): Promise<RpcResult<WizardInstallSkillsWithConsentResponse>> {
+    const skillId = previewEntry.skillName;
+    const workspacePath = this.workspaceRoot() ?? undefined;
     const consentDate = new Date().toISOString();
-    const consentRecords =
-      previewEntry && previewEntry.hasScripts
-        ? [
-            {
-              skillName: skillId,
-              contentHash: previewEntry.contentHash,
-              consentDate,
-            },
-          ]
-        : [];
+    const consentRecords = previewEntry.hasScripts
+      ? [
+          {
+            skillName: skillId,
+            contentHash: previewEntry.contentHash,
+            consentDate,
+          },
+        ]
+      : [];
     const installResult = await this.rpc.call(
       'wizard:install-skills-with-consent',
       {
@@ -216,11 +229,27 @@ export class BotDraftClient implements MessageHandler {
     this.reloads.delete(draftId);
   }
 
-  /** A status change keeps the revision, so only a lower one is stale. */
+  /** Renew advances the revision. Reads at the same revision may lag a decision or enable. */
   private upsertDraft(draft: BotDraftView): void {
     this._drafts.update((prev) => {
       const cached = prev.get(draft.draftId);
       if (cached && draft.draftRevision < cached.draftRevision) return prev;
+      if (cached && draft.draftRevision === cached.draftRevision) {
+        if (
+          cached.status !== 'pending-review' &&
+          cached.status !== draft.status
+        )
+          return prev;
+        if (
+          cached.result &&
+          (!draft.result ||
+            draft.result.revision < cached.result.revision ||
+            (draft.result.revision === cached.result.revision &&
+              cached.result.enabled &&
+              !draft.result.enabled))
+        )
+          return prev;
+      }
       const next = new Map(prev);
       next.set(draft.draftId, draft);
       return next;

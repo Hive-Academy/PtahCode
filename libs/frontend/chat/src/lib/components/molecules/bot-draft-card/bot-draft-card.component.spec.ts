@@ -12,6 +12,8 @@ import {
   type WebviewConfig,
 } from '@ptah-extension/core';
 import type {
+  BotDiagnostic,
+  BotDraftInput,
   BotDraftAcceptParams,
   BotDraftAcceptResult,
   BotDraftView,
@@ -20,6 +22,23 @@ import type {
 import { BotDraftClient } from '../../../services/bot-draft/bot-draft.client';
 import { ExecutionNodeComponent } from '../../organisms/execution/execution-node.component';
 import { BotDraftCardComponent } from './bot-draft-card.component';
+import { formatRuntimeLabel } from './bot-draft-card.helpers';
+
+const catalogCases: {
+  label: string;
+  saved: string[];
+  definition: Pick<BotDraftInput, 'skills' | 'toolRequirements' | 'runtime'>;
+  diagnostics: BotDiagnostic[];
+  block: boolean;
+}[] = JSON.parse(
+  readFileSync(
+    join(
+      __dirname,
+      '../../../../../../../shared/src/lib/types/__fixtures__/bot-draft-catalog.json',
+    ),
+    'utf8',
+  ),
+);
 
 const DRAFT_ID = '11111111-1111-4111-8111-111111111111';
 const NEWER_DRAFT_ID = '33333333-3333-4333-8333-333333333333';
@@ -126,7 +145,17 @@ describe('BotDraftCardComponent', () => {
           return new RpcResult(true, { draft: currentDraft });
         }
         if (method === 'wizard:preview-skills-for-consent') {
-          return new RpcResult(true, { skills: [] });
+          return new RpcResult(true, {
+            skills: [
+              {
+                skillName: 'pr-checklist',
+                hasScripts: true,
+                scriptFiles: ['scripts/review.sh'],
+                files: [],
+                contentHash: 'example-content',
+              },
+            ],
+          });
         }
         if (method === 'wizard:install-skills-with-consent') {
           currentDraft = makeDraft({ diagnostics: [] });
@@ -244,15 +273,15 @@ describe('BotDraftCardComponent', () => {
     const access = requireEl(root, '.bd-access').textContent ?? '';
     expect(access).toContain('Read, Grep');
     expect(access).toContain('Bash');
-    expect(
-      requireEl<HTMLSelectElement>(root, `#bd-mem-${DRAFT_ID}`).value,
-    ).toBe('private');
-    expect(
-      requireEl<HTMLSelectElement>(root, `#bd-appr-${DRAFT_ID}`).value,
-    ).toBe('ask');
-    expect(
-      requireEl<HTMLSelectElement>(root, `#bd-scope-${DRAFT_ID}`).value,
-    ).toBe('workspace');
+    expect(requireEl<HTMLSelectElement>(root, `[id^="bd-mem-"]`).value).toBe(
+      'private',
+    );
+    expect(requireEl<HTMLSelectElement>(root, `[id^="bd-appr-"]`).value).toBe(
+      'ask',
+    );
+    expect(requireEl<HTMLSelectElement>(root, `[id^="bd-scope-"]`).value).toBe(
+      'workspace',
+    );
     expect(text).toContain('Show full text');
     expect(text).toContain('Details');
     expect(text).toContain('Create bot');
@@ -446,15 +475,9 @@ describe('BotDraftCardComponent', () => {
     fixture.detectChanges();
 
     const root = el(fixture);
-    const memSelect = requireEl<HTMLSelectElement>(root, `#bd-mem-${DRAFT_ID}`);
-    const apprSelect = requireEl<HTMLSelectElement>(
-      root,
-      `#bd-appr-${DRAFT_ID}`,
-    );
-    const scopeSelect = requireEl<HTMLSelectElement>(
-      root,
-      `#bd-scope-${DRAFT_ID}`,
-    );
+    const memSelect = requireEl<HTMLSelectElement>(root, `[id^="bd-mem-"]`);
+    const apprSelect = requireEl<HTMLSelectElement>(root, `[id^="bd-appr-"]`);
+    const scopeSelect = requireEl<HTMLSelectElement>(root, `[id^="bd-scope-"]`);
 
     // Safe options stay selected
     expect(memSelect.value).toBe('private');
@@ -558,10 +581,7 @@ describe('BotDraftCardComponent', () => {
 
     jest.useFakeTimers();
     try {
-      const nameInput = requireEl<HTMLInputElement>(
-        root,
-        `#bd-name-${DRAFT_ID}`,
-      );
+      const nameInput = requireEl<HTMLInputElement>(root, `[id^="bd-name-"]`);
       nameInput.value = 'PR Reviewer Pro';
       nameInput.dispatchEvent(new Event('input'));
       fixture.detectChanges();
@@ -592,6 +612,111 @@ describe('BotDraftCardComponent', () => {
     expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
   });
 
+  it.each(catalogCases)(
+    'matches the host catalog for $label',
+    async ({ label, definition, diagnostics, block }) => {
+      const fixture = await mountCard(
+        makeDraft({
+          proposed: { ...makeDraft().proposed, ...definition },
+          diagnostics,
+        }),
+      );
+      review(fixture);
+      expect(buttonByText(fixture, 'Create bot').disabled).toBe(block);
+      if (label === 'unknown capabilities') {
+        expect(el(fixture).textContent).toContain(
+          'Warning: Selected runtime capabilities could not be verified.',
+        );
+        expect(el(fixture).textContent).not.toContain('Model not available');
+      }
+      if (label === 'missing skill')
+        expect(el(fixture).textContent).toContain(
+          'The skill review-helper is not installed.',
+        );
+    },
+  );
+
+  it('keeps duplicate draft cards labelled by their own controls', async () => {
+    const first = await mountCard();
+    const second = TestBed.createComponent(BotDraftCardComponent);
+    second.componentRef.setInput('toolResult', { draftId: DRAFT_ID });
+    second.detectChanges();
+    await flushMicrotasks();
+    second.detectChanges();
+    const ids = Array.from(
+      el(first).querySelectorAll('[id]'),
+      (node) => node.id,
+    );
+    expect(ids.length).toBeGreaterThan(1);
+    for (const node of el(second).querySelectorAll('[id]'))
+      expect(ids).not.toContain(node.id);
+    for (const label of el(second).querySelectorAll('label[for]'))
+      expect(el(second).contains((label as HTMLLabelElement).control)).toBe(
+        true,
+      );
+  });
+
+  it('keeps review choices while saving draft edits', async () => {
+    const fixture = await mountCard();
+    buttonByText(fixture, 'Edit').click();
+    fixture.detectChanges();
+    const choices = [
+      ['mem', 'workspace'],
+      ['appr', 'auto'],
+      ['scope', 'user'],
+    ];
+    for (const [key, value] of choices) {
+      const select = requireEl<HTMLSelectElement>(
+        el(fixture),
+        `[id^="bd-${key}-"]`,
+      );
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+    }
+    buttonByText(fixture, 'Save draft edits').click();
+    fixture.detectChanges();
+    for (const [key, value] of choices)
+      expect(
+        requireEl<HTMLSelectElement>(el(fixture), `[id^="bd-${key}-"]`).value,
+      ).toBe(value);
+  });
+
+  it('shows the accepted name and location when remounted', async () => {
+    const fixture = await mountCard(
+      makeDraft({
+        status: 'created',
+        result: {
+          botId: BOT_ID,
+          revision: 1,
+          enabled: false,
+          name: 'Saved name',
+          scope: 'user',
+        },
+      }),
+    );
+    expect(el(fixture).textContent).toContain('Saved name');
+    expect(el(fixture).textContent).toContain('your user-wide bots');
+    expect(el(fixture).textContent).not.toContain('PR Reviewer');
+  });
+
+  it('distinguishes main providers and lane efforts in Details', () => {
+    expect(
+      formatRuntimeLabel({
+        kind: 'main',
+        providerId: 'example',
+        model: 'review',
+      }),
+    ).toBe('example · review');
+    expect(
+      formatRuntimeLabel({
+        kind: 'lane',
+        target: { kind: 'system', cli: 'claude' },
+        model: 'review',
+        effort: 'high',
+      }),
+    ).toBe('claude · review (high)');
+  });
+
   it('handles missing skill install with consent and removal', async () => {
     const draft = makeDraft({
       proposed: {
@@ -603,7 +728,7 @@ describe('BotDraftCardComponent', () => {
           code: 'SKILL_UNRESOLVED',
           field: 'skills',
           severity: 'error',
-          message: '`pr-checklist` is not installed.',
+          message: 'Skill pr-checklist is not installed.',
         },
       ],
     });
@@ -613,16 +738,30 @@ describe('BotDraftCardComponent', () => {
       'The skill pr-checklist is not installed.',
     );
     buttonByText(fixture, 'Install skill now').click();
+    await flushMicrotasks();
     fixture.detectChanges();
+    expect(el(fixture).textContent).toContain('scripts/review.sh');
+    expect(rpcMock.call).not.toHaveBeenCalledWith(
+      'wizard:install-skills-with-consent',
+      expect.anything(),
+    );
     expect(el(fixture).textContent).toContain('Install pr-checklist now?');
 
-    buttonByText(fixture, 'Install').click();
+    buttonByText(fixture, 'Approve scripts and install').click();
     await flushMicrotasks();
     fixture.detectChanges();
 
     expect(rpcMock.call).toHaveBeenCalledWith(
       'wizard:install-skills-with-consent',
-      expect.objectContaining({ skills: ['pr-checklist'] }),
+      expect.objectContaining({
+        skills: ['pr-checklist'],
+        consentRecords: [
+          expect.objectContaining({
+            skillName: 'pr-checklist',
+            contentHash: 'example-content',
+          }),
+        ],
+      }),
     );
     expect(el(fixture).textContent).toContain('Installed pr-checklist');
   });
@@ -663,7 +802,7 @@ describe('BotDraftCardComponent', () => {
 
     const nameInput = requireEl<HTMLInputElement>(
       el(fixture),
-      `#bd-edit-name-${DRAFT_ID}`,
+      `[id^="bd-edit-name-"]`,
     );
     nameInput.value = 'PR Helper';
     nameInput.dispatchEvent(new Event('input'));
@@ -718,6 +857,9 @@ describe('BotDraftCardComponent', () => {
     const fixture = await mountCard(updateDraft);
     const root = el(fixture);
 
+    expect(
+      requireEl<HTMLSelectElement>(root, '[id^="bd-scope-"]').disabled,
+    ).toBe(true);
     expect(root.textContent).toContain('Update draft · not saved');
     expect(root.textContent).toContain('Before');
     expect(root.textContent).toContain('After');
@@ -1021,7 +1163,7 @@ describe('BotDraftCardComponent', () => {
     fixture.detectChanges();
     const editName = requireEl<HTMLInputElement>(
       el(fixture),
-      `#bd-edit-name-${DRAFT_ID}`,
+      `[id^="bd-edit-name-"]`,
     );
     editName.value = 'My Edited Reviewer';
     editName.dispatchEvent(new Event('input'));
@@ -1089,12 +1231,12 @@ describe('BotDraftCardComponent', () => {
     buttonByText(fixture, 'Edit').click();
     fixture.detectChanges();
     expect(
-      requireEl<HTMLTextAreaElement>(root, `#bd-edit-instr-${DRAFT_ID}`).value,
+      requireEl<HTMLTextAreaElement>(root, `[id^="bd-edit-instr-"]`).value,
     ).toBe(stored);
     expect(root.querySelector('[aria-label="Hidden characters"]')).toBeTruthy();
     const purpose = requireEl<HTMLTextAreaElement>(
       root,
-      `#bd-edit-desc-${DRAFT_ID}`,
+      `[id^="bd-edit-desc-"]`,
     );
     purpose.value = 'My purpose';
     purpose.dispatchEvent(new Event('input'));
@@ -1193,7 +1335,7 @@ describe('BotDraftCardComponent', () => {
     ]) {
       const select = requireEl<HTMLSelectElement>(
         el(fixture),
-        `#bd-${id}-${DRAFT_ID}`,
+        `[id^="bd-${id}-"]`,
       );
       select.value = value;
       select.dispatchEvent(new Event('change'));
@@ -1451,7 +1593,7 @@ describe('BotDraftCardComponent', () => {
     buttonByText(fixture, 'Edit').click();
     fixture.detectChanges();
     for (const field of ['name', 'why', 'desc', 'instr']) {
-      expect(requireEl(el(fixture), `#bd-edit-${field}-${DRAFT_ID}`).dir).toBe(
+      expect(requireEl(el(fixture), `[id^="bd-edit-${field}-"]`).dir).toBe(
         'auto',
       );
     }

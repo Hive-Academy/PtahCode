@@ -258,6 +258,11 @@ export {
   type PromptAnswerSource,
 } from './lib/permission/bot-run-attendance.port';
 export {
+  SAFE_TOOLS,
+  DANGEROUS_TOOLS,
+  NETWORK_TOOLS,
+} from './lib/permission/permission-tool-classifier';
+export {
   BOT_HOST_DENIED_BUILTIN_TOOLS,
   BOT_HOST_DENIED_MCP_BASE_NAMES,
   BOT_HOST_DENIED_TOOLS,

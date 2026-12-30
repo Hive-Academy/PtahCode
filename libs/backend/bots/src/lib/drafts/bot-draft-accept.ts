@@ -384,6 +384,7 @@ export class BotDraftAcceptCoordinator {
           botId: created.id,
           revision: created.revision,
           enabled: created.enabled,
+          scope: editable.scope.kind,
           replayed: false,
         };
       } else {
@@ -511,6 +512,7 @@ export class BotDraftAcceptCoordinator {
         botId: existingBot.id,
         revision: existingBot.revision,
         enabled: existingBot.enabled,
+        scope: existingBot.record?.scope.kind,
         replayed: false,
       };
       const proposed = parseProposedDraft(stale);

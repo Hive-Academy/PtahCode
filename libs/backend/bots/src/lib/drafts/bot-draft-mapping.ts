@@ -37,6 +37,7 @@ export type BotDraftToolDiagnostic = {
   message: string;
   severity: 'warning' | 'error';
   field?: BotDraftFieldName;
+  skillId?: string;
 };
 
 const PERSISTED_DRAFT_FIELDS: readonly BotDraftFieldName[] =
@@ -343,7 +344,7 @@ export async function checkBotDuplicateName(
 
 /** Collects non-blocking catalog/skill/runtime diagnostics for a draft or bot. */
 export async function collectBotCatalogDiagnostics(
-  bots: BotDraftBotsPort,
+  bots: Pick<BotDraftBotsPort, 'catalog'>,
   scope: BotEditable['scope'],
   skillIds: readonly string[],
   runtime: BotRuntime,
@@ -382,6 +383,7 @@ export async function collectBotCatalogDiagnostics(
       if (!catalog.skillIds.includes(skillId)) {
         diagnostics.push({
           code: 'SKILL_UNRESOLVED',
+          ...(severity === 'error' ? { skillId } : {}),
           message: `Skill ${skillId} is not installed.`.slice(0, 300),
           field: 'skills',
           severity,
@@ -420,19 +422,19 @@ export async function collectBotCatalogDiagnostics(
   // the catalog is only partial, a missing id may be a gap in the catalog.
   // A tool that the saved bot already allows is not a new grant; an update
   // that leaves it alone is not blocked by a catalog gap.
-  const toolIds = [
-    ...(toolRequirements?.allow ?? []).filter(
-      (toolId) => !savedAllow.includes(toolId),
-    ),
+  const grants = new Set(
+    (toolRequirements?.allow ?? []).filter((id) => !savedAllow.includes(id)),
+  );
+  for (const toolId of new Set([
+    ...grants,
     ...(toolRequirements?.deny ?? []),
-  ];
-  for (const toolId of new Set(toolIds)) {
+  ])) {
     if (!catalog.toolIds.includes(toolId)) {
       diagnostics.push({
         code: 'TOOL_UNRESOLVED',
         message: `Tool ${toolId} is unavailable.`,
         field: 'toolRequirements',
-        severity,
+        severity: grants.has(toolId) ? severity : 'warning',
       });
     }
   }
@@ -483,7 +485,7 @@ export async function collectProposalDiagnostics(
 
 /** Verifies catalog availability, skills, and runtime strictly before accept. */
 export async function verifyAcceptCatalog(
-  bots: BotDraftBotsPort,
+  bots: Pick<BotDraftBotsPort, 'catalog'>,
   scope: BotEditable['scope'],
   definition: BotDraftInput,
   savedAllow: readonly string[] = [],
@@ -622,6 +624,8 @@ export function buildBotDraftView(input: {
             botId: storedResult.botId,
             revision: storedResult.revision,
             enabled: storedResult.enabled,
+            name: row.finalName ?? proposed.name,
+            scope: storedResult.scope ?? target?.current.scope,
           },
         }
       : {}),

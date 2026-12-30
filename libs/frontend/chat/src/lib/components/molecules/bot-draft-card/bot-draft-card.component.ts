@@ -28,6 +28,7 @@ import type {
   BotDraftMemory,
   BotDraftScopeKind,
   BotDraftView,
+  WizardSkillConsentPreview,
 } from '@ptah-extension/shared';
 import { LucideAngularModule } from 'lucide-angular';
 import { BotDraftClient } from '../../../services/bot-draft/bot-draft.client';
@@ -43,6 +44,7 @@ export type { CardBlocker, NameCheckState };
 
 const NAME_CHECK_DEBOUNCE_MS = 300;
 const PREVIEW_LINE_LIMIT = 6;
+let nextCardId = 0;
 
 @Component({
   selector: 'ptah-bot-draft-card',
@@ -61,6 +63,7 @@ const PREVIEW_LINE_LIMIT = 6;
   styleUrl: './bot-draft-card.component.css',
 })
 export class BotDraftCardComponent {
+  protected readonly instanceId = ++nextCardId;
   private readonly client = inject(BotDraftClient);
   private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
@@ -123,7 +126,10 @@ export class BotDraftCardComponent {
 
   protected readonly nameCheckState = signal<NameCheckState>('ok');
 
-  protected readonly skillConsentId = signal<string | null>(null);
+  protected readonly skillPreview = signal<WizardSkillConsentPreview | null>(
+    null,
+  );
+  private previewSequence = 0;
   protected readonly installingSkillId = signal<string | null>(null);
   protected readonly skillInstallError = signal<string | null>(null);
   protected readonly installedSkillsOverride = signal<ReadonlySet<string>>(
@@ -173,7 +179,9 @@ export class BotDraftCardComponent {
 
   protected readonly currentName = computed(() =>
     this.draft()
-      ? this.shown().name || this.shownProposed().name
+      ? h.reveal(this.draft()?.result?.name ?? '') ||
+        this.shown().name ||
+        this.shownProposed().name
       : h.reveal(h.extractDraftNameFallback(this.toolInput())),
   );
   protected readonly initials = computed(() =>
@@ -188,7 +196,7 @@ export class BotDraftCardComponent {
   });
   protected readonly locationText = computed(() =>
     h.formatScopeLocationText(
-      this.workingDefinition().scope,
+      this.draft()?.result?.scope ?? this.workingDefinition().scope,
       this.workspaceLabel(),
     ),
   );
@@ -227,6 +235,12 @@ export class BotDraftCardComponent {
     return this.workingDefinition().skills.filter((id) => missing.has(id));
   });
 
+  protected readonly runtimeWarning = computed(() =>
+    this.workingDefinition().runtime.kind === 'default'
+      ? null
+      : this.draft()?.diagnostics.find((d) => d.code === 'CAPABILITIES_UNKNOWN')
+          ?.message,
+  );
   protected readonly unavailableModelDiag = computed(() =>
     h.extractUnavailableModelDiagnostic(this.draft()?.diagnostics ?? []),
   );
@@ -396,6 +410,7 @@ export class BotDraftCardComponent {
   }
 
   private resetForReview(): void {
+    this.cancelInstallSkill();
     this.resetReview();
     this.acceptError.set(null);
     this.desktopControlBlocked.set(false);
@@ -503,6 +518,7 @@ export class BotDraftCardComponent {
   }
 
   protected onScopeChange(value: string): void {
+    if (this.operation() === 'update') return;
     const scope: BotDraftScopeKind = value === 'user' ? 'user' : 'workspace';
     this.workingDefinition.update((def) => ({ ...def, scope }));
     this.hasUserEdits.set(true);
@@ -536,29 +552,36 @@ export class BotDraftCardComponent {
       skills: def.skills.filter((s) => s !== skillId),
     }));
     this.hasUserEdits.set(true);
-    if (this.skillConsentId() === skillId) {
-      this.skillConsentId.set(null);
-    }
+    this.cancelInstallSkill();
     this.actionFeedback.set(`Removed ${h.reveal(skillId)} from this bot.`);
   }
 
-  protected beginInstallSkill(skillId: string): void {
-    this.skillInstallError.set(null);
-    this.skillConsentId.set(skillId);
+  protected async beginInstallSkill(skillId: string): Promise<void> {
+    this.cancelInstallSkill();
+    const seq = this.previewSequence;
+    const preview = await this.client.previewSkill(skillId);
+    if (seq !== this.previewSequence || this.destroyRef.destroyed) return;
+    if (!preview) {
+      this.skillInstallError.set('Could not preview this skill. Try again.');
+      return;
+    }
+    this.skillPreview.set(preview);
   }
 
   protected cancelInstallSkill(): void {
-    this.skillConsentId.set(null);
+    this.previewSequence++;
+    this.skillPreview.set(null);
     this.skillInstallError.set(null);
   }
 
   protected async confirmInstallSkill(skillId: string): Promise<void> {
     const id = this.draftId();
-    if (!id) return;
-    this.skillConsentId.set(null);
+    const preview = this.skillPreview();
+    if (!id || preview?.skillName !== skillId) return;
+    this.cancelInstallSkill();
     this.installingSkillId.set(skillId);
     this.skillInstallError.set(null);
-    const result = await this.client.installSkillWithConsent(id, skillId);
+    const result = await this.client.installSkillWithConsent(id, preview);
     this.installingSkillId.set(null);
     if (result.isSuccess() && result.data.success && !result.data.cancelled) {
       this.installedSkillsOverride.update((prev) => new Set(prev).add(skillId));

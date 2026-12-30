@@ -1012,6 +1012,47 @@ describe('BotDraftService', () => {
       );
     });
 
+    it('keeps a saved unknown deny through a description-only update', async () => {
+      const { service, bots, caller, viewer } = createHarness();
+      const botId = makeUuid(52);
+      const deny = ['mcp__example__deploy'];
+      bots.bots.set(
+        botId,
+        makeBotRecord(botId, {
+          revision: 2,
+          toolRequirements: { allow: [], deny },
+        }),
+      );
+      const draft = await service.proposeUpdate(
+        {
+          botId,
+          expectedRevision: 2,
+          changes: { description: 'A new description' },
+          rationale: 'Clearer text',
+        },
+        caller,
+      );
+      const view = await service.view(draft.draftId, viewer);
+      expect(view.diagnostics).toContainEqual(
+        expect.objectContaining({
+          code: 'TOOL_UNRESOLVED',
+          severity: 'warning',
+        }),
+      );
+      await service.accept(
+        {
+          operation: 'update',
+          draftId: view.draftId,
+          draftRevision: view.draftRevision,
+          proposedHash: view.proposedHash,
+          instructionsShown: true,
+          definition: view.proposed,
+        },
+        viewer,
+      );
+      expect(bots.bots.get(botId)?.toolRequirements.deny).toEqual(deny);
+    });
+
     it('does not block an update on a saved allowed tool that the catalog no longer lists', async () => {
       const { service, bots, caller, viewer } = createHarness(10_000);
       const targetId = makeUuid(52);
@@ -1394,7 +1435,7 @@ describe('BotDraftService', () => {
     });
 
     it('enforces all four confirmation kinds on create and update', async () => {
-      const { service, bots, caller, viewer } = createHarness();
+      const { service, bots, caller, viewer, repository } = createHarness();
 
       // Create with autoApproval + workspaceMemory
       const dCreate = await service.propose(
@@ -1461,6 +1502,7 @@ describe('BotDraftService', () => {
           confirmations: { userScope: true },
           definition: {
             ...vCreate.proposed,
+            name: 'Edited reviewer',
             scope: 'user',
             memory: 'private',
             approvalMode: 'ask',
@@ -1470,6 +1512,15 @@ describe('BotDraftService', () => {
         viewer,
       );
       expect(okUser.status).toBe('created');
+      expect(
+        (await service.view(dCreate.draftId, viewer)).result,
+      ).toMatchObject({ name: 'Edited reviewer', scope: 'user' });
+      const legacy = repository.rows.get(dCreate.draftId);
+      if (!legacy) throw new Error('Missing accepted draft');
+      legacy.resultJson = JSON.stringify({ ...okUser, scope: undefined });
+      expect((await service.view(dCreate.draftId, viewer)).result?.scope).toBe(
+        'user',
+      );
       const status = await service.statusForAgent(
         { draftId: dCreate.draftId },
         caller,
@@ -2525,6 +2576,7 @@ describe('review regressions', () => {
       },
       ...['missing-one', 'missing-two'].map((id) => ({
         code: 'SKILL_UNRESOLVED',
+        ...(severity === 'error' ? { skillId: id } : {}),
         message: `Skill ${id} is not installed.`,
         field: 'skills',
         severity,

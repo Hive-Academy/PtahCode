@@ -49,7 +49,12 @@ jest.mock('@ptah-extension/cli-agent-runtime', () => ({
   PTAH_CLI_AGENTS_CONFIG_KEY: 'ptahCliAgents',
 }));
 jest.mock('@ptah-extension/agent-sdk', () => ({
-  CLAUDE_BUILTIN_TOOL_IDS: ['Read'],
+  CLAUDE_BUILTIN_TOOL_IDS: ['Workflow'],
+  PROTECTED_CLAUDE_TOOLS: ['Read', 'Agent'],
+  SAFE_TOOLS: ['Read', 'Grep', 'Glob'],
+  DANGEROUS_TOOLS: ['Bash', 'Edit', 'Write'],
+  NETWORK_TOOLS: ['WebFetch'],
+  isBotHostDeniedTool: (id: string) => ['Agent', 'Workflow'].includes(id),
 }));
 
 const ROOT = 'C:\\Project';

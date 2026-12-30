@@ -1,10 +1,71 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
+  type BotDiagnostic,
+  type BotDraftInput,
   BotDraftInputSchema,
   BotDraftSavedValuesSchema,
   type BotRecord,
 } from '@ptah-extension/shared';
 import { BotDraftError } from './bot-draft-errors';
-import { fromBotRecordToDraftInput, toBotEditable } from './bot-draft-mapping';
+import {
+  fromBotRecordToDraftInput,
+  toBotEditable,
+  collectBotCatalogDiagnostics,
+  verifyAcceptCatalog,
+} from './bot-draft-mapping';
+
+const catalogCases: {
+  label: string;
+  saved: string[];
+  definition: Pick<BotDraftInput, 'skills' | 'toolRequirements' | 'runtime'>;
+  diagnostics: BotDiagnostic[];
+  block: boolean;
+}[] = JSON.parse(
+  readFileSync(
+    join(
+      __dirname,
+      '../../../../../shared/src/lib/types/__fixtures__/bot-draft-catalog.json',
+    ),
+    'utf8',
+  ),
+);
+
+it.each(catalogCases)(
+  'aligns catalog view and accept for $label',
+  async ({ definition, saved, diagnostics, block, label }) => {
+    const input = BotDraftInputSchema.parse({
+      name: 'Reviewer',
+      whyBot: 'Review',
+      instructions: 'Check',
+      ...definition,
+    });
+    const bots = {
+      catalog: async () => ({
+        status: 'available' as const,
+        skillIds: [],
+        toolIds: ['Read', 'Grep', 'Glob', 'Bash'],
+        runtimeAvailable: () => label !== 'missing runtime',
+        diagnostics: label === 'unknown capabilities' ? diagnostics : [],
+      }),
+    };
+    const scope = { kind: 'user' } as const;
+    expect(
+      await collectBotCatalogDiagnostics(
+        bots,
+        scope,
+        input.skills,
+        input.runtime,
+        'error',
+        input.toolRequirements,
+        saved,
+      ),
+    ).toEqual(diagnostics);
+    const accept = verifyAcceptCatalog(bots, scope, input, saved);
+    if (block) await expect(accept).rejects.toBeInstanceOf(BotDraftError);
+    else await expect(accept).resolves.toBeUndefined();
+  },
+);
 
 const BOT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 

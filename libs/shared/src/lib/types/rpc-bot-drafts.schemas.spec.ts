@@ -437,7 +437,15 @@ describe('rpc-bot-drafts schemas', () => {
         changedFields: ['instructions'],
         hints: [],
         hiddenCharacters: [],
-        diagnostics: [],
+        diagnostics: [
+          {
+            code: 'SKILL_UNRESOLVED',
+            field: 'skills',
+            skillId: 'review-helper',
+            message: 'Skill review-helper is not installed.',
+            severity: 'error',
+          },
+        ],
         suggested: {},
         createdAt: 100,
         updatedAt: 100,

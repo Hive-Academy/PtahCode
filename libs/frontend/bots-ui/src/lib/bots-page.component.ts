@@ -481,7 +481,13 @@ export class BotsPageComponent {
     });
     effect(() => {
       const link = this.pendingLink();
-      if (!link || this.store.list() === null || this.busy()) return;
+      if (
+        !link ||
+        this.store.list() === null ||
+        this.store.listError() ||
+        this.busy()
+      )
+        return;
       untracked(() => {
         this.pendingLink.set(null);
         void this.openLinkedBot(link);
@@ -634,10 +640,10 @@ export class BotsPageComponent {
       // The bot can be newer than the list on this page.
       await this.store.refresh();
       if (this.destroyRef.destroyed) return;
-      if (known() || this.store.list() === null) {
+      if (known() || this.store.list() === null || this.store.listError()) {
         // The page can be busy again, so wait once more; a newer link wins.
         this.pendingLink.update((newer) => newer ?? link);
-      } else if (!this.store.listError()) {
+      } else {
         this.workspaceNotice.set('The linked bot is not in this list.');
       }
       return;

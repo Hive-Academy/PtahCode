@@ -157,6 +157,7 @@ export const BotDefinitionSchema = z.discriminatedUnion('schemaVersion', [
 ]);
 export const BotRecordSchema = BotDefinitionSchemaV2;
 export const BotDiagnosticSchema = z.strictObject({
+  skillId: z.string().optional(),
   code: TextSchema,
   message: TextSchema,
   field: z.string().optional(),
