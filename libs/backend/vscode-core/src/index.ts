@@ -106,6 +106,7 @@ export { NoopTracer } from './services/noop-tracer';
 export { NullSessionAttachmentGuard } from './services/null-session-attachment-guard';
 export {
   GitFileRefusedError,
+  type DiffFileReadOptions,
   GitInfoService,
 } from './services/git-info.service';
 export {

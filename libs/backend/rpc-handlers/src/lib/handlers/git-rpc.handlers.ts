@@ -53,6 +53,7 @@ import {
 } from '../remote-access/remote-file-access-policy';
 import {
   GitFileRefusedError,
+  type DiffFileReadOptions,
   resolveWorktreePath,
   TOKENS,
 } from '@ptah-extension/vscode-core';
@@ -550,9 +551,8 @@ export class GitRpcHandlers {
         .removeWorktree(wsRoot, targetPath, params.force)
         .then((result) => {
           if (result.success) {
-            const cleanup = this.organization?.clearRemovedWorktree?.(
-              params.path,
-            );
+            const cleanup =
+              this.organization?.clearRemovedWorktree?.(targetPath);
             if (cleanup && 'error' in cleanup)
               this.logger.warn(
                 '[GitRpc] Worktree removed but session link cleanup failed',
@@ -567,7 +567,7 @@ export class GitRpcHandlers {
       }
 
       const operationId = params.operationId;
-      const removedPath = params.path;
+      const removedPath = targetPath;
       void work
         .then((result) =>
           this.broadcastWorktreeChange({
@@ -933,31 +933,12 @@ export class GitRpcHandlers {
             this.fileSystem,
           ] as const;
           const result = remote
-            ? await this.gitInfo.diffFile(...args, {
-                literalPathspecs: true,
-                // Detected rename and copy sources are relative to the
-                // repository top level.
-                acceptPath: (value) =>
-                  isCanonicalRepoRelativePath(value) &&
-                  !isRemoteRestrictedPath(value) &&
-                  repositoryRoots !== null &&
-                  checkRemoteOpenedFile(
-                    path.join(repositoryRoots.realTopLevel, value),
-                    repositoryRoots.realTopLevel,
-                    repositoryRoots.realRegistered,
-                  ),
-                readWorktreeFile: async (absolutePath, root) => {
-                  try {
-                    return await this.readRemoteWorktreeFile(
-                      absolutePath,
-                      root,
-                    );
-                  } catch (error: unknown) {
-                    readFailure = { error };
-                    throw error;
-                  }
-                },
-              })
+            ? await this.gitInfo.diffFile(
+                ...args,
+                this.remoteDiffOptions(repositoryRoots, (error) => {
+                  readFailure = { error };
+                }),
+              )
             : await this.gitInfo.diffFile(...args);
           if (readFailure) throw readFailure.error;
           if (
@@ -991,6 +972,38 @@ export class GitRpcHandlers {
         }
       },
     );
+  }
+
+  /**
+   * How a paired device reads a diff. The hunk write uses the same options,
+   * so it works on exactly the file and the patch that the preview showed.
+   */
+  private remoteDiffOptions(
+    roots: Awaited<ReturnType<GitRpcHandlers['remoteRepositoryRoots']>>,
+    onReadFailure?: (error: unknown) => void,
+  ): DiffFileReadOptions {
+    return {
+      literalPathspecs: true,
+      // Detected rename and copy sources are relative to the repository top
+      // level.
+      acceptPath: (value) =>
+        isCanonicalRepoRelativePath(value) &&
+        !isRemoteRestrictedPath(value) &&
+        roots !== null &&
+        checkRemoteOpenedFile(
+          path.join(roots.realTopLevel, value),
+          roots.realTopLevel,
+          roots.realRegistered,
+        ),
+      readWorktreeFile: async (absolutePath, root) => {
+        try {
+          return await this.readRemoteWorktreeFile(absolutePath, root);
+        } catch (error: unknown) {
+          onReadFailure?.(error);
+          throw error;
+        }
+      },
+    };
   }
 
   /**
@@ -1203,7 +1216,7 @@ export class GitRpcHandlers {
         }
 
         try {
-          return await this.gitInfo.applyHunks(
+          const args = [
             wsRoot,
             {
               path: params.path,
@@ -1214,7 +1227,12 @@ export class GitRpcHandlers {
               snapshotToken: params.snapshotToken,
             },
             this.fileSystem,
-            ...this.remoteWritePolicy(wsRoot),
+          ] as const;
+          if (!isRemoteCaller()) return await this.gitInfo.applyHunks(...args);
+          return await this.gitInfo.applyHunks(
+            ...args,
+            this.remoteWritePolicy(wsRoot)[0],
+            this.remoteDiffOptions(await this.remoteRepositoryRoots(wsRoot)),
           );
         } catch (error: unknown) {
           // `applyHunks` maps its own failures; reaching here means something

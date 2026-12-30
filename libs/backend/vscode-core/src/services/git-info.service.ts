@@ -1326,7 +1326,12 @@ export class GitInfoService {
       this.validatePaths(paths);
       return await this.writeLock.run(workspacePath, async () => {
         const targets = authorizePaths
-          ? await this.authorizedPathspec(workspacePath, paths, authorizePaths)
+          ? await this.authorizedPathspec(
+              workspacePath,
+              paths,
+              authorizePaths,
+              'worktree',
+            )
           : paths;
         if (!targets.length) return { success: true };
         return this.writeInChunks(
@@ -1365,7 +1370,7 @@ export class GitInfoService {
               workspacePath,
               paths,
               authorizePaths,
-              true,
+              'index',
             )
           : paths;
         if (!targets.length) return { success: true };
@@ -1415,34 +1420,39 @@ export class GitInfoService {
   }
 
   /**
-   * The changed files under `paths`, after the host policy accepted all of
-   * them. The other side of a rename is checked too. An unchanged file is not
-   * part of the write, so it is neither checked nor returned. `git add` fails
-   * on the source of a staged rename, so only an unstage asks for the sources.
+   * The files under `paths` that have a change on `side`, after the host
+   * policy accepted every changed file there and the other side of each
+   * rename. An unchanged file is not part of the write. `git add` fails on a
+   * path that is already gone from the index, for example a staged deletion
+   * or the source of a staged rename, so a stage gets the worktree side only.
    */
   private async authorizedPathspec(
     workspacePath: string,
     paths: string[],
     authorize: AuthorizeGitPaths,
-    withRenameSources = false,
+    side: 'worktree' | 'index',
   ): Promise<string[]> {
     const status = await this.readDiscardStatus(workspacePath, paths);
     if ('error' in status) throw new Error('Cannot determine affected files.');
     const selected = new Set<string>();
+    const checked = new Set<string>();
     for (const file of status.files) {
+      checked.add(file.path);
+      if (file.origPath) checked.add(file.origPath);
+      const onSide = side === 'index' ? file.staged : !file.staged;
+      if (!onSide && file.status !== 'U') continue;
       selected.add(file.path);
-      if (file.origPath && withRenameSources) selected.add(file.origPath);
+      if (file.origPath && side === 'index') selected.add(file.origPath);
     }
     const all = await this.execGit(
       [...STATUS_Z, '--untracked-files=no'],
       workspacePath,
     );
     if (all.exitCode !== 0) throw new Error('Cannot determine affected files.');
-    const checked = new Set(selected);
     for (const file of parseStatusV2Z(all.stdout).files) {
       if (
         file.origPath &&
-        (selected.has(file.path) || selected.has(file.origPath))
+        (checked.has(file.path) || checked.has(file.origPath))
       ) {
         checked.add(file.path);
         checked.add(file.origPath);
@@ -1490,7 +1500,7 @@ export class GitInfoService {
           ...plan.renamePaths,
           ...plan.untrackedPaths,
         ]);
-        return this.runDiscard(workspacePath, plan, !!options.authorizePaths);
+        return this.runDiscard(workspacePath, plan);
       });
     } catch (error) {
       const outcome = thrownOutcome(error);
@@ -1507,7 +1517,6 @@ export class GitInfoService {
   private async runDiscard(
     workspacePath: string,
     { trackedPaths, renamePaths, untrackedPaths }: DiscardPlan,
-    literal = false,
   ): Promise<GitDiscardResult> {
     const steps: Array<[string[], string[], string]> = [
       [['checkout'], trackedPaths, 'Failed to discard tracked file changes'],
@@ -1528,12 +1537,7 @@ export class GitInfoService {
       for (const chunk of chunkPathsByLength(stepPaths)) {
         const outcome = writeOutcome(
           await this.writeLock.execWrite(
-            [
-              ...(literal ? ['--literal-pathspecs'] : []),
-              ...command,
-              '--',
-              ...chunk,
-            ],
+            ['--literal-pathspecs', ...command, '--', ...chunk],
             workspacePath,
           ),
           fallback,
@@ -1560,7 +1564,8 @@ export class GitInfoService {
 
   /**
    * Pathspec-limited `status -z --untracked-files=all` over `paths`, one read
-   * per {@link chunkPathsByLength} batch, parsed and concatenated.
+   * per {@link chunkPathsByLength} batch, parsed and concatenated. The paths
+   * are literal: `page[id].ts` must not select `pagei.ts` too.
    */
   private async readDiscardStatus(
     workspacePath: string,
@@ -1569,7 +1574,13 @@ export class GitInfoService {
     const files: GitFileStatus[] = [];
     for (const chunk of chunkPathsByLength(paths)) {
       const status = await this.execGit(
-        [...STATUS_Z, '--untracked-files=all', '--', ...chunk],
+        [
+          '--literal-pathspecs',
+          ...STATUS_Z,
+          '--untracked-files=all',
+          '--',
+          ...chunk,
+        ],
         workspacePath,
       );
       if (status.exitCode !== 0) {
@@ -2593,6 +2604,7 @@ export class GitInfoService {
     request: ApplyHunksRequest,
     fileSystem: WorktreeFileAccess,
     authorizePaths?: AuthorizeGitPaths,
+    diffOptions?: DiffFileReadOptions,
   ): Promise<GitApplyHunksResult> {
     try {
       // The whole ladder — snapshot, restore point, check, apply, verify,
@@ -2603,6 +2615,7 @@ export class GitInfoService {
           request,
           fileSystem,
           authorizePaths,
+          diffOptions,
         ),
       );
     } catch (error: unknown) {
@@ -2622,6 +2635,7 @@ export class GitInfoService {
     request: ApplyHunksRequest,
     fileSystem: WorktreeFileAccess,
     authorizePaths?: AuthorizeGitPaths,
+    diffOptions?: DiffFileReadOptions,
   ): Promise<GitApplyHunksResult> {
     const modifiedPath = request.path;
     const originalPath = request.originalPath ?? request.path;
@@ -2667,8 +2681,9 @@ export class GitInfoService {
           originalPath: request.originalPath,
         },
         fileSystem,
+        // The options of the preview: the same names and the same token.
+        diffOptions,
       );
-      await authorizePaths?.([before.path, before.originalPath ?? before.path]);
 
       if (before.snapshotToken !== request.snapshotToken) {
         this.logger.warn(
@@ -2924,6 +2939,7 @@ export class GitInfoService {
           originalPath: request.originalPath,
         },
         fileSystem,
+        diffOptions,
       );
 
       // [R-1] Enough to reconstruct exactly what was applied, to which
