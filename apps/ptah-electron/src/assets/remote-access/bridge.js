@@ -993,13 +993,18 @@
           scheduleReconnect();
           return;
         }
-        stop(
+        if (
           reason === 'disabled' &&
-            freshIntent &&
-            intent.method === 'remoteAccess:disable'
-            ? 'disabled-here'
-            : 'disabled',
-        );
+          freshIntent &&
+          intent.method === 'remoteAccess:disable'
+        ) {
+          // Turning access off revokes every device: drop this credential, but
+          // not a newer one that another tab stored in the meantime.
+          if (readToken() === token) deleteToken();
+          stop('disabled-here');
+          return;
+        }
+        stop('disabled');
         return;
       case REMOTE_CLOSE.TOO_MANY:
         stop('too-many-tabs');
@@ -1692,7 +1697,6 @@
    * @param noAction hide the action (O8 while the automatic reload runs)
    */
   function showOverlay(stateId, reason, meta, noAction) {
-    if (stateId === 'disabled-here') deleteToken();
     if (stateId === 'reconnecting' && hostQuitSeen()) stateId = 'restarting';
     const def = STATES[stateId];
     if (!def || !document.body) return;

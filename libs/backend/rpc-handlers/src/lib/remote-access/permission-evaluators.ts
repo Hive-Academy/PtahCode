@@ -86,11 +86,9 @@ export const PERMISSION_EVALUATORS: PermissionEvaluators = {
         throw new Error('Invalid automatic approval');
       return emptyTransition();
     }
-    if (key === 'mcp.externalCallerAccess') {
-      if (value !== 'read-only' && value !== 'full')
-        throw new Error('Invalid external caller access');
-      return emptyTransition();
-    }
+    // Changing it must clamp live bindings, which only agent:setConfig does.
+    if (key === 'mcp.externalCallerAccess')
+      throw new Error('Use agent configuration for external caller access');
     return settingTransition(workspace, key, value, capabilities);
   },
   'settings:import': () => {

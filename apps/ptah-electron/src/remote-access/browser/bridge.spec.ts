@@ -712,6 +712,16 @@ describe('ending access from this device', () => {
     },
   );
 
+  it('keeps a newer token that another tab stored before the self turn-off close', () => {
+    load();
+    authOk();
+    sendEndAccess('remoteAccess:disable');
+    window.localStorage.setItem(TOKEN_KEY, 'newer-token');
+    lastSocket().serverClose(4410, 'disabled');
+    expect(overlayTitle()).toBe('Remote access is now off');
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe('newer-token');
+  });
+
   it('does not mistake host quit for self disable', () => {
     load();
     authOk();

@@ -48,8 +48,6 @@ describe('settings:set', () => {
   it.each([
     ['agentOrchestration.codexAutoApprove', true],
     ['agentOrchestration.codexAutoApprove', false],
-    ['mcp.externalCallerAccess', 'full'],
-    ['mcp.externalCallerAccess', 'read-only'],
   ])('accepts valid %s values', (key, value) => {
     expect(() =>
       PERMISSION_EVALUATORS['settings:set']({
@@ -59,6 +57,19 @@ describe('settings:set', () => {
         capabilities,
       }),
     ).not.toThrow();
+  });
+  it.each([
+    ['mcp.externalCallerAccess', 'full'],
+    ['mcp.externalCallerAccess', 'read-only'],
+  ])('refuses a remote write of %s through settings:set', (key, value) => {
+    expect(() =>
+      PERMISSION_EVALUATORS['settings:set']({
+        workspace: workspace(),
+        key,
+        value,
+        capabilities,
+      }),
+    ).toThrow();
   });
   it.each([
     ['agentOrchestration.codexAutoApprove', 'true'],
