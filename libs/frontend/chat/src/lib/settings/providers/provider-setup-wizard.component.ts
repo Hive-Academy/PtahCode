@@ -54,6 +54,7 @@ import {
 } from 'lucide-angular';
 import {
   CliSetupService,
+  ProvidersConnectionSetupService,
   VSCodeService,
   LoggingService,
   injectWallClock,
@@ -81,6 +82,7 @@ import {
   getAllAnthropicProviders,
   getAnthropicProvider,
   isBuiltInProviderId,
+  isNativeApiKeySlot,
   isCliSetupProviderId,
   validateProviderBaseUrl,
 } from '@ptah-extension/shared';
@@ -165,6 +167,10 @@ export interface ProviderWizardCommit {
   readonly authMode: WizardAuthMode;
   /** Set only for a custom endpoint draft. */
   readonly customName: string | null;
+  /** Explicit wizard intent; older credential editors may omit it. */
+  readonly customIntent?: 'create' | 'edit';
+  /** Renderer-only identity of a new custom draft, stable across verification attempts. */
+  readonly customDraftToken?: symbol;
   /** Set only for a custom endpoint draft. */
   readonly customProtocol: 'openai' | 'anthropic' | null;
   /** TRANSIENT draft credential; `null` when no new key was entered. */
@@ -386,6 +392,18 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
     `
       .wizard-end-aligned {
         margin-inline-start: auto;
+      }
+
+      @media (max-width: 639.98px) {
+        .wizard-provider-with-notice {
+          flex-wrap: wrap;
+          row-gap: 0;
+        }
+
+        .wizard-provider-notice {
+          flex-basis: 100%;
+          padding: 0 var(--ptah-gap-controls) var(--ptah-gap-controls);
+        }
       }
     `,
   ],
@@ -649,6 +667,11 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                       @for (option of providerOptions(); track option.id) {
                         <div
                           class="flex items-start gap-[var(--ptah-gap-controls)] rounded-md border border-base-300 bg-base-100"
+                          [class.wizard-provider-with-notice]="
+                            option.signIn &&
+                            !option.connected &&
+                            !canSignIn(option.id)
+                          "
                           data-testid="wizard-provider-option"
                           [attr.data-provider]="option.id"
                         >
@@ -710,6 +733,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                           @if (option.signIn && !option.connected) {
                             @if (!canSignIn(option.id)) {
                               <ptah-desktop-only-notice
+                                class="wizard-provider-notice"
                                 text="Sign in on the desktop app."
                               />
                             } @else {
@@ -2149,6 +2173,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   readonly signInShortcut = output<string>();
   readonly retryConnectionsRequested = output<void>();
   readonly connectedProviderIds = input<ReadonlySet<string>>(new Set<string>());
+  readonly reservedCustomIds = input<ReadonlySet<string>>(new Set<string>());
   readonly providersWithDefaults = input<ReadonlySet<string>>(
     new Set<string>(),
   );
@@ -2175,6 +2200,8 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   private readonly _search = signal('');
   private readonly _customName = signal('');
   private readonly _customId = signal('');
+  private readonly setup = inject(ProvidersConnectionSetupService);
+  private readonly customDraftToken = signal(Symbol());
   private readonly _customProtocol = signal<'openai' | 'anthropic' | null>(
     null,
   );
@@ -2193,6 +2220,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
    */
   private readonly _loadedBaseUrl = signal<string | null>(null);
   private readonly _probeState = signal<WizardProbeState>('idle');
+  private readonly probedProviderId = signal<string | null>(null);
   private readonly _probeResult =
     signal<AuthVerifyDraftConnectionResult | null>(null);
   private readonly _probeId = signal<string | null>(null);
@@ -2247,7 +2275,13 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   protected readonly showApiKey = this._showApiKey.asReadonly();
   protected readonly replacingKey = this._replacingKey.asReadonly();
   protected readonly baseUrlDraft = this._baseUrlDraft.asReadonly();
-  protected readonly probeState = this._probeState.asReadonly();
+  protected readonly probeState = computed<WizardProbeState>(() => {
+    const state = this._probeState();
+    return state === 'verified' &&
+      this.probedProviderId() !== this.verifyProviderId()
+      ? 'idle'
+      : state;
+  });
   protected readonly providerChangeReview =
     this._providerChangeReview.asReadonly();
   protected readonly closeReview = this._closeReview.asReadonly();
@@ -2756,7 +2790,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   protected readonly probeReviewLabel = computed<string>(() => {
     if (this.authenticationCheckedOnOpen())
       return 'Sign-in checked when a session opens';
-    switch (this._probeState()) {
+    switch (this.probeState()) {
       case 'verified':
         return `Verified · checked ${this.checkedAtLabel()}`;
       case 'failed':
@@ -2880,6 +2914,20 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       }
     });
 
+    // A reservation refresh can change the ID while the user is already past Verify.
+    effect(() => {
+      const step = this._step();
+      if (
+        (step === 'models' || step === 'scope') &&
+        !this.commitBusy() &&
+        this.commitState() !== 'saved' &&
+        this._probeState() === 'verified' &&
+        this.probeState() === 'idle'
+      ) {
+        this.goToStep('verify');
+      }
+    });
+
     // Clear the in-memory secret once the host confirmed the commit.
     effect(() => {
       if (this.commitState() === 'saved') {
@@ -2949,7 +2997,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     if (index === 0) return true;
     if (!this.selectionValid()) return false;
     if (index >= 2 && !this.credentialReady()) return false;
-    if (index >= 3 && this._probeState() !== 'verified') return false;
+    if (index >= 3 && this.probeState() !== 'verified') return false;
     if (index >= 4 && !this.modelsValid()) return false;
     return true;
   };
@@ -3082,6 +3130,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     );
     this._customName.set('');
     this._customId.set('');
+    this.customDraftToken.set(Symbol());
     this._customProtocol.set(null);
     this._apiKeyDraft.set('');
     this._showApiKey.set(false);
@@ -3185,6 +3234,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     this._probeStartedAt.set(Date.now());
 
     const params = this.buildProbeParams(probeId);
+    this.probedProviderId.set(params.providerId);
     void this.verifyDraftConnection()(params)
       .then((result) => {
         if (this.probeSettled || result.probeId !== this._probeId()) return;
@@ -3288,6 +3338,8 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   protected verifyProviderId(): string {
     const selection = this._selection();
     if (selection?.kind === 'custom') {
+      const createdId = this.setup.createdCustomId(this.customDraftToken());
+      if (createdId) return createdId;
       const generated =
         this._customId() ||
         this._customName()
@@ -3297,7 +3349,10 @@ export class ProviderSetupWizardComponent implements OnDestroy {
           .replace(/^-|-$/g, '');
       if (this._customId()) return generated;
       const taken = (id: string) =>
-        isBuiltInProviderId(id) || this.connectedProviderIds().has(id);
+        isBuiltInProviderId(id) ||
+        isNativeApiKeySlot(id) ||
+        this.reservedCustomIds().has(id) ||
+        this.connectedProviderIds().has(id);
       if (!taken(generated)) return generated;
       let suffix = 2;
       while (taken(`${generated}-${suffix}`)) suffix++;
@@ -3372,6 +3427,14 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       displayName: this.displayName(),
       authMode: mode,
       customName: isCustom ? this._customName().trim() : null,
+      ...(isCustom
+        ? {
+            customDraftToken: this.customDraftToken(),
+            customIntent: this._customId()
+              ? ('edit' as const)
+              : ('create' as const),
+          }
+        : {}),
       customProtocol: isCustom ? this._customProtocol() : null,
       credential: key.length > 0 ? { kind: 'apiKey', value: key } : null,
       existingKeyReused: this.usesStoredKey(),
@@ -3381,7 +3444,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
           ? this._baseUrlDraft().trim()
           : null,
       verified:
-        result !== null && result.outcome === 'verified'
+        result !== null && this.probeState() === 'verified'
           ? {
               probeId: result.probeId,
               checkedAt: result.checkedAt,
@@ -3463,6 +3526,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     this._search.set('');
     this._customName.set('');
     this._customId.set('');
+    this.customDraftToken.set(Symbol());
     this._customProtocol.set(null);
     this._apiKeyDraft.set('');
     this._showApiKey.set(false);

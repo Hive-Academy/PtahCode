@@ -88,6 +88,7 @@ type MockGitInfo = jest.Mocked<
     GitInfoService,
     | 'getGitInfo'
     | 'stageFiles'
+    | 'unstageFiles'
     | 'discardChanges'
     | 'commit'
     | 'reviewChanges'
@@ -128,6 +129,7 @@ function createMockGitInfo(): MockGitInfo {
       files: [],
     }),
     stageFiles: jest.fn().mockResolvedValue({ success: true }),
+    unstageFiles: jest.fn().mockResolvedValue({ success: true }),
     commit: jest.fn().mockResolvedValue({ success: true }),
     reviewChanges: jest.fn().mockResolvedValue({
       success: true,
@@ -3105,7 +3107,12 @@ describe('remote worktree removal policy', () => {
 });
 
 describe('remote Git write authorization', () => {
-  it.each(['git:stage', 'git:discard', 'git:applyHunks'] as const)(
+  it.each([
+    'git:stage',
+    'git:unstage',
+    'git:discard',
+    'git:applyHunks',
+  ] as const)(
     'passes a restricted-path check into %s execution',
     async (method) => {
       const root = await fs.realpath(
@@ -3136,17 +3143,217 @@ describe('remote Git write authorization', () => {
         const authorize =
           method === 'git:stage'
             ? suite.gitInfo.stageFiles.mock.calls[0]?.[2]
-            : method === 'git:discard'
-              ? suite.gitInfo.discardChanges.mock.calls[0]?.[2]?.authorizePaths
-              : suite.gitInfo.applyHunks.mock.calls[0]?.[3];
+            : method === 'git:unstage'
+              ? suite.gitInfo.unstageFiles.mock.calls[0]?.[2]
+              : method === 'git:discard'
+                ? suite.gitInfo.discardChanges.mock.calls[0]?.[2]
+                    ?.authorizePaths
+                : suite.gitInfo.applyHunks.mock.calls[0]?.[3];
         if (!authorize) throw new Error('Missing remote write authorization');
         await expect(authorize(['.env'])).rejects.toThrow(
           REMOTE_FILE_REFUSAL_MESSAGE,
         );
         await expect(authorize(['safe.ts'])).resolves.toBeUndefined();
+        await fs.mkdir(path.join(root, 'ordinary-directory'));
+        await expect(authorize(['ordinary-directory'])).rejects.toThrow(
+          REMOTE_FILE_REFUSAL_MESSAGE,
+        );
       } finally {
         await fs.rm(root, { recursive: true, force: true });
       }
+    },
+  );
+});
+
+describe('remote Git writes (real git)', () => {
+  let repo: string;
+  const remote = {
+    kind: 'remote',
+    deviceId: 'device',
+    clientId: 'client',
+  } as const;
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+
+  beforeEach(async () => {
+    repo = await fs.realpath(
+      await fs.mkdtemp(path.join(tmpdir(), 'remote-write-')),
+    );
+    git(repo, 'init', '-q');
+    git(repo, 'config', 'user.name', 'Test');
+    git(repo, 'config', 'user.email', 'test@example.com');
+    git(repo, 'config', 'commit.gpgsign', 'false');
+    await fs.mkdir(path.join(repo, 'folder'));
+    await fs.writeFile(path.join(repo, 'folder', 'safe.txt'), 'before');
+    await fs.writeFile(path.join(repo, 'outside.txt'), 'before');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'initial');
+  });
+
+  afterEach(async () => {
+    await fs.rm(repo, { recursive: true, force: true });
+  });
+
+  function setup(root: string) {
+    const suite = buildSuite(root);
+    const service = new GitInfoService(suite.logger as unknown as Logger);
+    suite.gitInfo.stageFiles.mockImplementation(
+      service.stageFiles.bind(service),
+    );
+    suite.gitInfo.unstageFiles.mockImplementation(
+      service.unstageFiles.bind(service),
+    );
+    suite.gitInfo.discardChanges.mockImplementation(
+      service.discardChanges.bind(service),
+    );
+    suite.handlers.register();
+    return (method: string, paths = ['.']) =>
+      runWithRpcSource(remote, () => getHandler(suite.rpc, method)({ paths }));
+  }
+
+  it.each(['stage', 'unstage', 'discard'] as const)(
+    'runs subfolder %s all against the actual files',
+    async (operation) => {
+      await fs.writeFile(path.join(repo, 'folder', 'safe.txt'), 'after');
+      await fs.writeFile(path.join(repo, 'outside.txt'), 'after');
+      if (operation === 'unstage') git(repo, 'add', '.');
+      const request = setup(path.join(repo, 'folder'));
+      expect(await request(`git:${operation}`)).toMatchObject({
+        success: true,
+      });
+      expect(git(repo, 'diff', '--cached', '--name-only')).toBe(
+        operation === 'stage'
+          ? 'folder/safe.txt'
+          : operation === 'unstage'
+            ? 'outside.txt'
+            : '',
+      );
+      expect(
+        await fs.readFile(path.join(repo, 'folder', 'safe.txt'), 'utf8'),
+      ).toBe(operation === 'discard' ? 'before' : 'after');
+      expect(await fs.readFile(path.join(repo, 'outside.txt'), 'utf8')).toBe(
+        'after',
+      );
+    },
+  );
+
+  it.each(
+    (['stage', 'unstage', 'discard'] as const).flatMap((operation) =>
+      (['', 'folder'] as const).map((target) => [operation, target] as const),
+    ),
+  )(
+    'runs %s all in a folder that is opened through a link to "/%s"',
+    async (operation, target) => {
+      const link = `${repo}-link`;
+      await fs.symlink(path.join(repo, target), link, 'junction');
+      try {
+        await fs.writeFile(path.join(repo, 'folder', 'safe.txt'), 'after');
+        if (operation === 'unstage') git(repo, 'add', '.');
+        expect(await setup(link)(`git:${operation}`)).toMatchObject({
+          success: true,
+        });
+        expect(git(repo, 'diff', '--cached', '--name-only')).toBe(
+          operation === 'stage' ? 'folder/safe.txt' : '',
+        );
+        expect(
+          await fs.readFile(path.join(repo, 'folder', 'safe.txt'), 'utf8'),
+        ).toBe(operation === 'discard' ? 'before' : 'after');
+      } finally {
+        await fs.unlink(link);
+      }
+    },
+  );
+
+  it.each(['stage', 'unstage', 'discard'] as const)(
+    'refuses a restricted file in a subfolder before %s',
+    async (operation) => {
+      await fs.writeFile(
+        path.join(repo, 'folder', '.env'),
+        'invented-test-value',
+      );
+      await fs.writeFile(path.join(repo, 'folder', 'safe.txt'), 'after');
+      if (operation === 'unstage') git(repo, 'add', '.');
+      const before = git(repo, 'diff', '--cached');
+      expect(
+        await setup(path.join(repo, 'folder'))(`git:${operation}`),
+      ).toMatchObject({
+        success: false,
+        error: REMOTE_FILE_REFUSAL_MESSAGE,
+      });
+      expect(git(repo, 'diff', '--cached')).toBe(before);
+      expect(
+        await fs.readFile(path.join(repo, 'folder', 'safe.txt'), 'utf8'),
+      ).toBe('after');
+    },
+  );
+
+  it('refuses a rename whose source is outside the opened folder', async () => {
+    git(repo, 'mv', 'outside.txt', 'folder/moved.txt');
+    const before = git(repo, 'diff', '--cached');
+    expect(await setup(path.join(repo, 'folder'))('git:unstage')).toMatchObject(
+      {
+        success: false,
+        error: REMOTE_FILE_REFUSAL_MESSAGE,
+      },
+    );
+    expect(git(repo, 'diff', '--cached')).toBe(before);
+  });
+
+  it.each([
+    ['stage', false],
+    ['unstage', false],
+    ['stage', true],
+    ['unstage', true],
+  ] as const)(
+    'allows a changed submodule for %s (subfolder=%s)',
+    async (operation, subfolder) => {
+      const source = path.join(repo, '.git', 'test-source');
+      await fs.mkdir(source);
+      git(source, 'init', '-q');
+      git(source, 'config', 'user.name', 'Test');
+      git(source, 'config', 'user.email', 'test@example.com');
+      git(source, 'config', 'commit.gpgsign', 'false');
+      await fs.writeFile(path.join(source, 'file.txt'), 'first');
+      git(source, 'add', '.');
+      git(source, 'commit', '-qm', 'first');
+      git(
+        repo,
+        '-c',
+        'protocol.file.allow=always',
+        'submodule',
+        'add',
+        '-q',
+        source,
+        'folder/module',
+      );
+      git(repo, 'commit', '-qm', 'submodule');
+      const module = path.join(repo, 'folder', 'module');
+      git(
+        module,
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.com',
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '--allow-empty',
+        '-qm',
+        'second',
+      );
+      if (operation === 'unstage') git(repo, 'add', 'folder/module');
+      expect(
+        await setup(subfolder ? path.join(repo, 'folder') : repo)(
+          `git:${operation}`,
+          ['.'],
+        ),
+      ).toMatchObject({ success: true });
+      expect(git(repo, 'diff', '--cached', '--name-only')).toBe(
+        operation === 'stage' ? 'folder/module' : '',
+      );
+      expect(await setup(repo)('git:discard', ['folder/module'])).toMatchObject(
+        { success: false, error: REMOTE_FILE_REFUSAL_MESSAGE },
+      );
     },
   );
 });

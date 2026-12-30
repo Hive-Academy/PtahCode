@@ -15,6 +15,7 @@ import { ChangeSetStore } from './change-set.store';
 interface OpenFileOptions {
   readonly workspaceRoot?: string;
   readonly documentPath?: string;
+  readonly requireRegisteredTaskRoot?: true;
   readonly column?: number;
 }
 
@@ -212,7 +213,9 @@ export class ChangeSetActionsService {
   ): Promise<void> {
     const { path, line, ...options } = file;
     await this.openInDock(
-      `Could not open ${path}.`,
+      file.requireRegisteredTaskRoot
+        ? 'Could not open the task document.'
+        : `Could not open ${path}.`,
       (navigation) => navigation.openFile(path, line, options),
       { opener },
     );

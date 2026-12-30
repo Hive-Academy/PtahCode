@@ -177,6 +177,9 @@ export class FileLinkRouterService
           column: request.column,
           workspaceRoot: context.workspaceRoot,
           documentPath: context.documentPath,
+          ...(request.requireRegisteredTaskRoot && {
+            requireRegisteredTaskRoot: true,
+          }),
         },
         request.origin instanceof HTMLElement ? request.origin : null,
       );

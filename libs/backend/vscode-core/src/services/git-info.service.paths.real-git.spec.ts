@@ -118,6 +118,50 @@ describe('GitInfoService paths (real git)', () => {
     return repo;
   }
 
+  it.each(['stage', 'unstage', 'discard'] as const)(
+    'authorizes actual files for subfolder %s and limits the write to requested paths',
+    async (operation) => {
+      const repo = makeRepo();
+      const folder = path.join(repo, 'folder');
+      fs.mkdirSync(folder);
+      for (const file of ['folder/selected.txt', 'folder/other.txt']) {
+        fs.writeFileSync(path.join(repo, file), 'before');
+      }
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-qm', 'initial');
+      for (const file of ['folder/selected.txt', 'folder/other.txt']) {
+        fs.writeFileSync(path.join(repo, file), 'after');
+      }
+      if (operation === 'unstage') git(repo, 'add', '.');
+      const authorize = jest.fn(async (files: readonly string[]) => {
+        expect(files).toEqual(['selected.txt']);
+      });
+      const result =
+        operation === 'stage'
+          ? await service.stageFiles(folder, ['selected.txt'], authorize)
+          : operation === 'unstage'
+            ? await service.unstageFiles(folder, ['selected.txt'], authorize)
+            : await service.discardChanges(folder, ['selected.txt'], {
+                authorizePaths: authorize,
+              });
+      expect(result.success).toBe(true);
+      expect(authorize).toHaveBeenCalledTimes(1);
+      expect(git(repo, 'diff', '--cached', '--name-only').trim()).toBe(
+        operation === 'stage'
+          ? 'folder/selected.txt'
+          : operation === 'unstage'
+            ? 'folder/other.txt'
+            : '',
+      );
+      expect(fs.readFileSync(path.join(folder, 'other.txt'), 'utf8')).toBe(
+        'after',
+      );
+      expect(fs.readFileSync(path.join(folder, 'selected.txt'), 'utf8')).toBe(
+        operation === 'discard' ? 'before' : 'after',
+      );
+    },
+  );
+
   const denyProtected = async (paths: readonly string[]) => {
     if (paths.some((file) => file.split('/').includes('.env')))
       throw new Error('Remote file refused');

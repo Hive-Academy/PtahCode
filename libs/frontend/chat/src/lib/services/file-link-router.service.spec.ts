@@ -115,6 +115,21 @@ describe('FileLinkRouterService', () => {
     expect(mockOpenFile).not.toHaveBeenCalled();
   });
 
+  it('keeps the task root guard on a paired device', async () => {
+    hasDisplayWindow = false;
+    const router = configure();
+    const task = {
+      path: 'task.md',
+      workspaceRoot: 'D:/task',
+      requireRegisteredTaskRoot: true as const,
+    };
+    await router.open(task);
+    expect(openLinkedFile).toHaveBeenCalledWith(
+      expect.objectContaining(task),
+      null,
+    );
+  });
+
   it('opens a link in the read-only file view where no Display window can open', async () => {
     hasDisplayWindow = false;
     const router = configure();

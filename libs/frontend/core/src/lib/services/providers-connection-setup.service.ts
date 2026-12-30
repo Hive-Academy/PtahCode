@@ -38,6 +38,7 @@ import {
   createSectionStore,
   readSection,
   requireRpcData,
+  RemoteSettingsRefused,
   sectionView,
   SECTION_LOAD_ERROR,
   type SectionStore,
@@ -425,6 +426,21 @@ export class ProvidersConnectionSetupService {
       await Promise.all([hooks.refreshConnections(), hooks.refreshRoute()]);
   }
 
+  private readonly createdCustomDraft = signal<{
+    id: string;
+    token: symbol;
+    scopeKey: string;
+  } | null>(null);
+
+  /** Only a confirmed create can reserve an ID across probes for this draft. */
+  createdCustomId(token: symbol): string | null {
+    const created = this.createdCustomDraft();
+    return created?.token === token &&
+      created.scopeKey === this.workspace.scopeKey()
+      ? created.id
+      : null;
+  }
+
   /**
    * Store setup without selecting it, then optionally activate only after all earlier writes succeed.
    * Resolves `false` when refused because another save is in flight (see `ProvidersCommitService.run`).
@@ -455,16 +471,25 @@ export class ProvidersConnectionSetupService {
       haiku: draft.tiers.fast,
     };
     if (custom) {
-      const exists = hooks
-        .connections()
-        .data?.some((entry) => entry.id === draft.providerId && entry.custom);
+      const token = draft.customDraftToken;
+      const retryCreated =
+        token !== undefined &&
+        context.scopeKey === this.workspace.scopeKey() &&
+        this.createdCustomId(token) === draft.providerId;
+      const exists = draft.customIntent
+        ? draft.customIntent === 'edit' || retryCreated
+        : hooks
+            .connections()
+            .data?.some(
+              (entry) => entry.id === draft.providerId && entry.custom,
+            );
       const fields = {
         id: draft.providerId,
         name: draft.customName,
         // The wizard sends no address for a saved connection that keeps its own.
         ...(draft.baseUrl === null ? {} : { baseUrl: draft.baseUrl }),
         lane: draft.customProtocol,
-        defaultTiers: mappings,
+        ...(exists ? {} : { defaultTiers: mappings }),
       };
       const changes = CustomProviderEntryChangesSchema.safeParse(fields);
       const entry = CustomProviderEntryInputSchema.safeParse(fields);
@@ -475,23 +500,79 @@ export class ProvidersConnectionSetupService {
         );
         return true;
       }
+      if (exists && changes.success && draft.editedTiers.length > 0) {
+        try {
+          const stored = (
+            await this.require('provider:listCustomEntries', {})
+          ).entries.find((entry) => entry.id === draft.providerId);
+          const defaults = { ...mappings, ...stored?.defaultTiers };
+          const tierKeys = {
+            everyday: 'sonnet',
+            complex: 'opus',
+            fast: 'haiku',
+          } as const;
+          for (const tier of draft.editedTiers) {
+            const model = draft.tiers[tier].trim();
+            if (model) defaults[tierKeys[tier]] = model;
+          }
+          const merged = CustomProviderEntryChangesSchema.safeParse({
+            ...changes.data,
+            defaultTiers: defaults,
+          });
+          if (!merged.success) {
+            this.commits.block(
+              ['Custom connection'],
+              'Choose explicit models for all three tiers before saving this custom connection.',
+            );
+            return true;
+          }
+          changes.data = merged.data;
+        } catch {
+          // degradation-audit: reported - block() shows this failure and no write runs.
+          this.commits.block(
+            ['Custom connection'],
+            'Could not load the saved model defaults. Refresh and try again.',
+          );
+          return true;
+        }
+      }
       // One write: a second one could put this key on an address saved in between.
       const apiKey = draft.credential?.value.trim();
       operations.push({
         fields: ['Custom connection'],
         stage: 'setup',
         write: async () => {
-          if (exists && changes.success)
+          if (exists && changes.success) {
             await this.require('provider:updateCustomEntry', {
               id: draft.providerId,
               changes: changes.data,
               ...(apiKey ? { apiKey } : {}),
             });
-          else if (!exists && entry.success)
-            await this.require('provider:addCustomEntry', {
+          } else if (!exists && entry.success) {
+            const result = await this.rpc.call('provider:addCustomEntry', {
               entry: entry.data,
               ...(apiKey ? { apiKey } : {}),
             });
+            // Only this request's host confirmation grants ownership for a retry.
+            if (
+              token !== undefined &&
+              (result.isSuccess() ||
+                result.errorCode === 'PERSISTENCE_UNAVAILABLE')
+            ) {
+              this.createdCustomDraft.set({
+                id: draft.providerId,
+                token,
+                scopeKey: context.scopeKey,
+              });
+            }
+            if (!result.isSuccess()) {
+              if (result.errorCode === 'REMOTE_FORBIDDEN')
+                throw new RemoteSettingsRefused(
+                  result.error ?? 'Change this setting on the desktop.',
+                );
+              throw new Error('Settings request failed');
+            }
+          }
           return true;
         },
       });

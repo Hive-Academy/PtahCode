@@ -887,6 +887,7 @@ function apiUsageRows(
             [defaultsResolvable]="wizardDefaults()"
             [providersWithDefaults]="providersWithDefaults()"
             [connectedProviderIds]="connectedProviderIds()"
+            [reservedCustomIds]="reservedCustomIds()"
             [connectionsStatus]="catalogStatus()"
             [saving]="saving()"
             (retryConnectionsRequested)="state.refreshConnections()"
@@ -1259,6 +1260,14 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
       this.connections().filter(
         (entry) => entry.configured || entry.keyUnreadable,
       ).length,
+  );
+  protected readonly reservedCustomIds = computed(
+    () =>
+      new Set(
+        (this.state.connections().data ?? [])
+          .filter((entry) => entry.custom)
+          .map((entry) => entry.id),
+      ),
   );
   protected readonly connectedProviderIds = computed(() => {
     if (this.state.connections().status !== 'ready') return new Set<string>();

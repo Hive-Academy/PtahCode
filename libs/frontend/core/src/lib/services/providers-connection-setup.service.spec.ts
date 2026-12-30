@@ -1153,6 +1153,224 @@ describe('ProvidersConnectionSetupService', () => {
     };
 
     it.each([
+      [
+        'cleared tier keeps the stored default',
+        { sonnet: 'stored-one', opus: 'stored-two', haiku: 'stored-three' },
+        '',
+        { sonnet: 'stored-one', opus: 'stored-two', haiku: 'stored-three' },
+      ],
+      [
+        'missing defaults come from the draft',
+        undefined,
+        'edited-one',
+        { sonnet: 'edited-one', opus: 'two', haiku: 'three' },
+      ],
+    ])('%s', async (_label, defaultTiers, everyday, expected) => {
+      handlers.set('provider:listCustomEntries', async () =>
+        success({ entries: [{ id: 'my-endpoint', defaultTiers }] }),
+      );
+      handlers.set('provider:updateCustomEntry', async () =>
+        success({ entry: {} }),
+      );
+      await service.verifyDraft({
+        probeId: 'p1',
+        providerId: 'my-endpoint',
+        authMode: 'custom',
+      });
+      await service.connectProvider(
+        draft({
+          providerId: 'my-endpoint',
+          authMode: 'custom',
+          customIntent: 'edit',
+          customName: 'Renamed',
+          customProtocol: 'openai',
+          tiers: {
+            everyday: everyday as string,
+            complex: 'two',
+            fast: 'three',
+          },
+          editedTiers: ['everyday'],
+        }),
+        context,
+        hooks,
+      );
+      expect(call).toHaveBeenCalledWith(
+        'provider:updateCustomEntry',
+        {
+          id: 'my-endpoint',
+          changes: {
+            id: 'my-endpoint',
+            name: 'Renamed',
+            lane: 'openai',
+            defaultTiers: expected,
+          },
+          apiKey: 'private-key',
+        },
+        undefined,
+      );
+      expect(commits.commit().status).toBe('saved');
+    });
+
+    it('blocks an incomplete tier map with a useful message before any write', async () => {
+      handlers.set('provider:listCustomEntries', async () =>
+        success({ entries: [{ id: 'my-endpoint' }] }),
+      );
+      await service.verifyDraft({
+        probeId: 'p1',
+        providerId: 'my-endpoint',
+        authMode: 'custom',
+      });
+      call.mockClear();
+      await service.connectProvider(
+        draft({
+          providerId: 'my-endpoint',
+          authMode: 'custom',
+          customIntent: 'edit',
+          customName: 'Renamed',
+          customProtocol: 'openai',
+          tiers: { everyday: 'one', complex: '', fast: '' },
+          editedTiers: ['everyday'],
+        }),
+        context,
+        hooks,
+      );
+      expect(commits.commit()).toMatchObject({
+        status: 'blocked',
+        message:
+          'Choose explicit models for all three tiers before saving this custom connection.',
+      });
+      expect(methods()).toEqual(['provider:listCustomEntries']);
+    });
+
+    describe('custom creation ownership', () => {
+      const providerId = 'my-endpoint';
+      const baseUrl = 'https://custom.example.test';
+      const token = Symbol();
+      const custom = {
+        ...draft(),
+        verified: { probeId: 'p1' },
+        providerId,
+        authMode: 'custom',
+        customIntent: 'create',
+        customDraftToken: token,
+        customName: 'My endpoint',
+        customProtocol: 'openai',
+        baseUrl,
+        credential: { kind: 'apiKey', value: 'invented-key' },
+      } satisfies ProvidersConnectionDraft;
+      async function verifyAndSave(current: typeof custom) {
+        await service.verifyDraft({
+          probeId: current.verified.probeId,
+          providerId,
+          authMode: 'custom',
+          baseUrl: current.baseUrl,
+          credential: current.credential,
+        });
+        await service.connectProvider(current, context, hooks);
+      }
+
+      beforeEach(() => {
+        handlers.set(
+          'provider:addCustomEntry',
+          async () =>
+            new RpcResult(
+              false,
+              undefined,
+              'Key not saved',
+              'PERSISTENCE_UNAVAILABLE',
+            ),
+        );
+        handlers.set('provider:updateCustomEntry', async () =>
+          success({ entry: {} }),
+        );
+      });
+
+      it.each([
+        ['key', 'invented-replacement', baseUrl],
+        ['address', 'invented-key', 'https://corrected.example.test'],
+      ])(
+        'updates the same entry after correcting the %s and verifying again',
+        async (_, value, address) => {
+          await verifyAndSave(custom);
+          connections.set({
+            status: 'ready',
+            error: null,
+            data: [
+              {
+                ...openrouter,
+                id: providerId,
+                custom: true,
+                configured: false,
+              },
+            ],
+          });
+          await verifyAndSave({
+            ...custom,
+            verified: { probeId: 'p2' },
+            credential: { kind: 'apiKey', value },
+            baseUrl: address,
+          });
+          expect(
+            methods().filter((method) => method === 'provider:addCustomEntry'),
+          ).toHaveLength(1);
+          expect(
+            call.mock.calls.filter(
+              ([method]) => method === 'provider:updateCustomEntry',
+            ),
+          ).toEqual([
+            [
+              'provider:updateCustomEntry',
+              expect.objectContaining({
+                id: providerId,
+                apiKey: value,
+                changes: expect.objectContaining({ baseUrl: address }),
+              }),
+              undefined,
+            ],
+          ]);
+          expect(commits.commit().status).toBe('saved');
+        },
+      );
+
+      it('does not transfer ownership to another draft even using the same probe', async () => {
+        await verifyAndSave(custom);
+        handlers.set(
+          'provider:addCustomEntry',
+          async () => new RpcResult(false, undefined, 'Duplicate'),
+        );
+        call.mockClear();
+        await service.connectProvider(
+          { ...custom, customDraftToken: Symbol() },
+          context,
+          hooks,
+        );
+        expect(methods()).toContain('provider:addCustomEntry');
+        expect(methods()).not.toContain('provider:updateCustomEntry');
+      });
+
+      it('only exposes a successful create in its original workspace scope', async () => {
+        handlers.set('provider:addCustomEntry', async () =>
+          success({ entry: { id: providerId } }),
+        );
+        await verifyAndSave(custom);
+        expect(service.createdCustomId(token)).toBe(providerId);
+        TestBed.inject(WorkspaceScopeService).switchTo('/other');
+        expect(service.createdCustomId(token)).toBeNull();
+      });
+
+      it('does not adopt an entry after a collision on the same draft', async () => {
+        handlers.set(
+          'provider:addCustomEntry',
+          async () => new RpcResult(false, undefined, 'Duplicate'),
+        );
+        await verifyAndSave(custom);
+        expect(service.createdCustomId(token)).toBeNull();
+        await service.connectProvider(custom, context, hooks);
+        expect(methods()).not.toContain('provider:updateCustomEntry');
+      });
+    });
+
+    it.each([
       ['a paired device', true, { apiKey: 'new-key' }],
       ['the desktop', false, {}],
     ] as const)(
@@ -1501,6 +1719,51 @@ describe('ProvidersConnectionSetupService', () => {
       },
     );
 
+    it('keeps create intent on a failed-row collision and leaves its address and key intact', async () => {
+      const original = {
+        address: 'https://first.test',
+        key: 'invented-first-key',
+      };
+      const stored = { ...original };
+      connections.set({
+        status: 'ready',
+        error: null,
+        data: [
+          { ...openrouter, id: 'cursor-2', custom: true, configured: false },
+        ],
+      });
+      handlers.set('provider:addCustomEntry', async () => {
+        throw new Error('A custom provider with this id already exists.');
+      });
+      handlers.set('provider:updateCustomEntry', async () => {
+        stored.address = 'https://second.test';
+        stored.key = 'invented-second-key';
+        return success({ entry: {} });
+      });
+      await service.verifyDraft({
+        probeId: 'p1',
+        providerId: 'cursor-2',
+        authMode: 'custom',
+      });
+      await service.connectProvider(
+        draft({
+          providerId: 'cursor-2',
+          authMode: 'custom',
+          customIntent: 'create',
+          customName: 'Cursor',
+          customProtocol: 'openai',
+          baseUrl: 'https://second.test',
+          credential: { kind: 'apiKey', value: 'invented-second-key' },
+        }),
+        context,
+        hooks,
+      );
+      expect(methods()).toContain('provider:addCustomEntry');
+      expect(methods()).not.toContain('provider:updateCustomEntry');
+      expect(stored).toEqual(original);
+      expect(commits.commit().status).not.toBe('saved');
+    });
+
     it.each([
       ['keeps the address and the other fields', null],
       ['sends an edited address', 'https://new.example.test'],
@@ -1523,6 +1786,7 @@ describe('ProvidersConnectionSetupService', () => {
           providerId: 'my-endpoint',
           authMode: 'custom',
           customName: 'Renamed',
+          customIntent: 'edit',
           customProtocol: 'openai',
           baseUrl,
         }),
@@ -1539,7 +1803,6 @@ describe('ProvidersConnectionSetupService', () => {
           id: 'my-endpoint',
           name: 'Renamed',
           lane: 'openai',
-          defaultTiers: { sonnet: 'one', opus: 'two', haiku: 'three' },
           ...(baseUrl ? { baseUrl } : {}),
         },
         apiKey: 'private-key',

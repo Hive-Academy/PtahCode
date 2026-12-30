@@ -200,7 +200,11 @@ function electronShellProviders(
     { provide: AppStateManager, useValue: appState },
     {
       provide: VSCodeService,
-      useValue: { config: signal({ isElectron: true }), isRemoteClient: false },
+      useValue: {
+        config: signal({ isElectron: true }),
+        isRemoteClient: false,
+        isAvailableRemotely: () => true,
+      },
     },
     { provide: MemoryStateService, useValue: memoryStateStub },
     {
@@ -1056,7 +1060,10 @@ describe('ThothShellComponent', () => {
         },
         {
           provide: VSCodeService,
-          useValue: { config: signal({ isElectron: false }) },
+          useValue: {
+            config: signal({ isElectron: false }),
+            isAvailableRemotely: () => true,
+          },
         },
       ],
     });
@@ -1083,7 +1090,10 @@ describe('ThothShellComponent', () => {
         },
         {
           provide: VSCodeService,
-          useValue: { config: signal({ isElectron: false }) },
+          useValue: {
+            config: signal({ isElectron: false }),
+            isAvailableRemotely: () => true,
+          },
         },
         { provide: MemoryStateService, useValue: memoryStateStub },
       ],
@@ -1117,7 +1127,10 @@ describe('ThothShellComponent', () => {
         },
         {
           provide: VSCodeService,
-          useValue: { config: signal({ isElectron: false }) },
+          useValue: {
+            config: signal({ isElectron: false }),
+            isAvailableRemotely: () => true,
+          },
         },
         { provide: SkillSynthesisStateService, useValue: skillStateStub },
         { provide: MODEL_REFRESH_CONTROL, useValue: modelRefreshStub },
@@ -1225,6 +1238,7 @@ describe('ThothShellComponent', () => {
             useValue: {
               config: signal({ isElectron: true }),
               isRemoteClient: false,
+              isAvailableRemotely: () => true,
             },
           },
           { provide: MemoryStateService, useValue: memoryStateStub },

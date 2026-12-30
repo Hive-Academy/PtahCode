@@ -1,4 +1,7 @@
-import { revealHiddenCharacters } from './reveal-hidden-characters';
+import {
+  containsHiddenCharacterMarker,
+  revealHiddenCharacters,
+} from './reveal-hidden-characters';
 
 describe('revealHiddenCharacters', () => {
   it('returns plain text and empty hidden array when no hidden characters exist', () => {
@@ -125,5 +128,17 @@ describe('revealHiddenCharacters', () => {
       { codePoint: 'U+E01F0', count: 1 },
       { codePoint: 'U+115F', count: 1 },
     ]);
+  });
+});
+
+describe('containsHiddenCharacterMarker', () => {
+  it('finds the marker that revealHiddenCharacters writes', () => {
+    const revealed = revealHiddenCharacters('a\u200Bb').text;
+    expect(containsHiddenCharacterMarker(revealed)).toBe(true);
+  });
+
+  it('does not match plain text or the original hidden character', () => {
+    expect(containsHiddenCharacterMarker('a\u200Bb')).toBe(false);
+    expect(containsHiddenCharacterMarker('plain U+200B text')).toBe(false);
   });
 });

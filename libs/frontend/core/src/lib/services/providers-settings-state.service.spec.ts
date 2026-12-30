@@ -1428,11 +1428,11 @@ describe('ProvidersSettingsStateService', () => {
     expect(JSON.stringify(service.commit())).not.toContain('private-key');
   });
   it('prefills custom entry tiers on edit, preserving explicit main-agent overrides', async () => {
-    const stored = {
+    let stored = {
       id: 'fixture-gateway',
       name: 'Fixture gateway',
       baseUrl: 'https://saved.test/v1',
-      lane: 'anthropic',
+      lane: 'anthropic' as const,
       authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
       keyPrefix: '',
       helpUrl: '',
@@ -1448,6 +1448,7 @@ describe('ProvidersSettingsStateService', () => {
     handlers.set('provider:getModelTiers', async () =>
       success({ sonnet: null, opus: 'explicit-complex', haiku: null }),
     );
+    const reviewed = await verifiedConnection();
     await service.refreshConnections();
     await service.refreshConnectionSetup(stored.id);
     expect(service.connectionSetup().data).toEqual({
@@ -1461,6 +1462,71 @@ describe('ProvidersSettingsStateService', () => {
         haiku: 'saved-fast',
       },
     });
+    handlers.set('provider:updateCustomEntry', async (params) => {
+      const { changes } =
+        params as RpcMethodParams<'provider:updateCustomEntry'>;
+      stored = {
+        ...stored,
+        name: changes.name ?? stored.name,
+        defaultTiers: changes.defaultTiers ?? stored.defaultTiers,
+      };
+      return success({ entry: stored });
+    });
+    await service.verifyDraft({
+      probeId: 'draft-check',
+      providerId: stored.id,
+      authMode: 'custom',
+    });
+    const rename = connectionDraft({
+      providerId: stored.id,
+      authMode: 'custom',
+      customIntent: 'edit',
+      customName: 'Renamed gateway',
+      customProtocol: 'anthropic',
+      credential: null,
+      baseUrl: null,
+      tiers: {
+        everyday: 'saved-everyday',
+        complex: 'explicit-complex',
+        fast: 'saved-fast',
+      },
+    });
+    call.mockClear();
+    await service.connectProvider(rename, reviewed);
+    expect(service.commit().status).toBe('saved');
+    expect(call).toHaveBeenCalledWith(
+      'provider:updateCustomEntry',
+      {
+        id: stored.id,
+        changes: { id: stored.id, name: 'Renamed gateway', lane: 'anthropic' },
+      },
+      undefined,
+    );
+    expect(stored.defaultTiers.opus).toBe('saved-complex');
+    await service.refreshConnectionSetup(stored.id);
+    expect(service.connectionSetup().data?.customName).toBe('Renamed gateway');
+    expect(service.connectionSetup().data?.tiers.opus).toBe('explicit-complex');
+
+    // Editing one default must not copy the unrelated main-agent override.
+    await service.connectProvider(
+      {
+        ...rename,
+        editedTiers: ['everyday'],
+        tiers: { ...rename.tiers, everyday: 'edited-everyday' },
+      },
+      reviewed,
+    );
+    expect(service.commit().status).toBe('saved');
+    expect(stored.defaultTiers).toEqual({
+      sonnet: 'edited-everyday',
+      opus: 'saved-complex',
+      haiku: 'saved-fast',
+    });
+    handlers.set('provider:getModelTiers', async () =>
+      success({ sonnet: null, opus: null, haiku: null }),
+    );
+    await service.refreshConnectionSetup(stored.id);
+    expect(service.connectionSetup().data?.tiers).toEqual(stored.defaultTiers);
   });
 
   it('reads existing connection endpoint and models without returning credentials', async () => {

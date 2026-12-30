@@ -16,6 +16,7 @@ import {
   type BotTranscriptReaderPort,
   createBotConversationChangedBroadcaster,
   registerBotAdapters,
+  registerBotDraftAdapters,
 } from '@ptah-extension/rpc-handlers';
 import {
   TOKENS,
@@ -34,6 +35,10 @@ export function registerBotsComposition(
   registerBotsServices(container, {
     onConversationChanged: createBotConversationChangedBroadcaster(container),
   });
+  // The draft store, service and review RPC. The MCP tool ports stay unbound
+  // here on purpose: until a later change binds them, no agent can create a
+  // draft, so nothing waits for a review that the UI cannot show yet.
+  registerBotDraftAdapters(container);
   container.register(BotsRpcHandlers, {
     useFactory: instanceCachingFactory(
       (c) =>

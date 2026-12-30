@@ -177,6 +177,12 @@ it.each([
   'bots:rollover',
   'bots:runs',
   'bots:transcript',
+  'bots:draft-get',
+  'bots:draft-check-name',
+  'bots:draft-accept',
+  'bots:draft-enable',
+  'bots:draft-reject',
+  'bots:draft-renew',
   'db:reset',
   'gateway:blockBinding',
   'gateway:getAllowList',
@@ -222,9 +228,10 @@ it('classifies every catalog method once and preserves the expected totals', () 
     // because a base is built from the user's own documents and local paths.
     // Plus seven host-only bot conversation methods (Bots phase 2b), the
     // three host-only skill draft methods, bots:open, which creates the bot
-    // chat tab link on the host, and the two host-only MCP import methods.
+    // chat tab link on the host, the six host-only bot draft methods and the
+    // two host-only MCP import methods.
     // Minus the 23 chat work methods and the 45 settings and key methods.
-    HOST_ONLY: 156,
+    HOST_ONLY: 162,
     // Every remoteAccess method except the two device-management ones.
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length - 2,
   });

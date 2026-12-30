@@ -255,6 +255,7 @@ export class BotApplicationService {
   async create(
     input: unknown,
     workspaceRoot?: string,
+    internal?: { enabled?: boolean },
   ): Promise<BotsWriteResult> {
     const params = this.parse(BotsCreateParamsSchema, input);
     // Only creation may supply a missing scope from the caller's authorized
@@ -273,7 +274,7 @@ export class BotApplicationService {
       schemaVersion: 2,
       id: (this.deps.newId ?? randomUUID)(),
       revision: 1,
-      enabled: true,
+      enabled: internal?.enabled ?? true,
       createdAt: now,
       updatedAt: now,
       archivedAt: null,

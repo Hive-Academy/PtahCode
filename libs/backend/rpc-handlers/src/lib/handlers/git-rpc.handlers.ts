@@ -614,17 +614,28 @@ export class GitRpcHandlers {
 
   private remoteWritePolicy(
     root: string,
-  ): [] | [(paths: readonly string[]) => Promise<void>] {
+    allowGitlinks = false,
+  ):
+    | []
+    | [
+        (
+          paths: readonly string[],
+          gitlinks?: readonly string[],
+        ) => Promise<void>,
+      ] {
     if (!isRemoteCaller()) return [];
     const folders = this.workspace.getWorkspaceFolders();
     return [
-      async (paths) => {
+      async (paths, gitlinks = []) => {
         if (!(await checkRemoteReadable(root, paths, undefined, folders)).ok) {
           throw new Error(REMOTE_FILE_REFUSAL_MESSAGE);
         }
         for (const file of paths) {
           try {
-            if ((await fs.lstat(path.resolve(root, file))).isDirectory()) {
+            if (
+              (await fs.lstat(path.resolve(root, file))).isDirectory() &&
+              !(allowGitlinks && gitlinks.includes(file))
+            ) {
               throw new Error(REMOTE_FILE_REFUSAL_MESSAGE);
             }
           } catch (error) {
@@ -658,7 +669,7 @@ export class GitRpcHandlers {
         return this.gitInfo.stageFiles(
           wsRoot,
           params.paths,
-          ...this.remoteWritePolicy(wsRoot),
+          ...this.remoteWritePolicy(wsRoot, true),
         );
       },
     );
@@ -687,7 +698,7 @@ export class GitRpcHandlers {
         return this.gitInfo.unstageFiles(
           wsRoot,
           params.paths,
-          ...this.remoteWritePolicy(wsRoot),
+          ...this.remoteWritePolicy(wsRoot, true),
         );
       },
     );

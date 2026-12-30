@@ -118,6 +118,7 @@ class WizardStub {
   readonly defaultsResolvable = input(false);
   readonly providersWithDefaults = input<ReadonlySet<string>>(new Set());
   readonly connectedProviderIds = input<ReadonlySet<string>>(new Set());
+  readonly reservedCustomIds = input<ReadonlySet<string>>(new Set());
   readonly connectionsStatus = input<'loading' | 'ready' | 'error'>('ready');
   readonly saving = input(false);
   readonly retryConnectionsRequested = output<void>();
@@ -3134,6 +3135,44 @@ describe('ProvidersSettingsComponent', () => {
     await render();
     expect(document.querySelector('ptah-provider-setup-wizard')).toBeNull();
     expect(document.activeElement).toBe(button('Connect provider'));
+  });
+
+  it('reserves failed and unchecked custom rows independently of wizard badges', async () => {
+    state.connections.set(
+      ready([
+        connection('first'),
+        {
+          ...connection('cursor-2'),
+          custom: true,
+          configured: false,
+          hasKey: false,
+        },
+        { ...connection('cursor-3'), custom: true, keyUnreadable: true },
+      ]),
+    );
+    state.route.set(
+      ready({
+        ...route,
+        providers: [
+          ...route.providers,
+          {
+            id: 'cursor-2',
+            type: 'apiKey',
+            status: 'connected',
+            lastCheck: {
+              status: 'failed',
+              reason: 'credential-rejected',
+              latencyMs: null,
+              checkedAt: '2026-09-22T10:05:00Z',
+            },
+          },
+        ],
+      }),
+    );
+    await render();
+    await openWizard();
+    expect([...wizard().connectedProviderIds()]).toEqual(['first']);
+    expect([...wizard().reservedCustomIds()]).toEqual(['cursor-2', 'cursor-3']);
   });
 
   it('derives wizard badges from the displayed connection state, and passes defaults separately', async () => {

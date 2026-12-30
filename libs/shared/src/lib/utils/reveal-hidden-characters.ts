@@ -69,6 +69,17 @@ function formatCodePoint(codePoint: number): string {
   return `U+${codePoint.toString(16).toUpperCase().padStart(4, '0')}`;
 }
 
+const HIDDEN_CHARACTER_MARKER_RE = /⟦U\+[0-9A-F]{4,6}⟧/;
+
+/**
+ * True when `text` holds a marker that `revealHiddenCharacters` writes in
+ * place of a hidden character. Display text carries these markers, so stored
+ * or submitted content must never contain one by accident.
+ */
+export function containsHiddenCharacterMarker(text: string): boolean {
+  return HIDDEN_CHARACTER_MARKER_RE.test(text);
+}
+
 export function revealHiddenCharacters(
   text: string,
 ): RevealHiddenCharactersResult {
