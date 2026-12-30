@@ -86,6 +86,22 @@ const LOGIN_ROOT_KEYS = [
   'GROK_HOME',
   'KIMI_CODE_HOME',
 ] as const;
+/**
+ * Marker that `realLoginEnv()` sets. It asks `resolveLaunchEnv` to link the
+ * login folders of the providers that no variable names into the temporary home
+ * of that launch. The app never sees it.
+ */
+export const LINK_LOGIN_HOMES_KEY = 'PTAH_E2E_LINK_LOGIN_HOMES';
+/**
+ * Login folders of the CLIs that find their login through the home directory
+ * only (Antigravity, Copilot, Cursor), relative to the home.
+ */
+const LOGIN_HOME_DIRS: ReadonlyArray<readonly string[]> = [
+  ['.gemini'],
+  ['.copilot'],
+  ['.cursor'],
+  ['.config', 'cursor'],
+];
 const GIT_IDENTITY: ReadonlyArray<readonly [string, string, string]> = [
   ['GIT_AUTHOR_NAME', 'GIT_COMMITTER_NAME', 'user.name'],
   ['GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_EMAIL', 'user.email'],
@@ -109,11 +125,45 @@ function realGitIdentity(key: string): string | undefined {
 }
 
 /**
+ * Link the real login folders that exist into the temporary home, so a CLI
+ * that reads its login from the home directory still finds it. Only these
+ * folders are linked, never the home itself, and only when a spec asked for it.
+ * The CLI may write its own state through the link, which a login run accepts.
+ */
+function linkLoginHomes(realHome: string, ownedHome: string): void {
+  for (const parts of LOGIN_HOME_DIRS) {
+    const source = path.join(realHome, ...parts);
+    try {
+      if (!fs.statSync(source).isDirectory()) continue;
+      const target = path.join(ownedHome, ...parts);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.symlinkSync(source, target, 'junction');
+    } catch {
+      // A login folder that is absent or cannot be linked is left out; the CLI
+      // then reports that it is not logged in, like on a machine without it.
+    }
+  }
+}
+
+/** Remove the links of {@link linkLoginHomes} first, so no removal can follow one. */
+function unlinkLoginHomes(ownedHome: string): void {
+  for (const parts of LOGIN_HOME_DIRS) {
+    const target = path.join(ownedHome, ...parts);
+    try {
+      if (fs.lstatSync(target).isSymbolicLink()) fs.unlinkSync(target);
+    } catch {
+      // Not linked.
+    }
+  }
+}
+
+/**
  * Remove a temporary folder after the app exits. A helper process of the app
  * can still be writing into it for a moment (a cache download, a worker), so
  * the removal retries instead of giving up on the first non-empty folder.
  */
 function removeTree(dir: string): void {
+  unlinkLoginHomes(dir);
   const remove = () =>
     fs.rm(
       dir,
@@ -158,6 +208,10 @@ export function resolveLaunchEnv(
       env[key] = path.join(ownedHome, ...parts);
     // A login folder of the shell must not reach an isolated launch either.
     for (const key of LOGIN_ROOT_KEYS) delete env[key];
+    if (callerEnv[LINK_LOGIN_HOMES_KEY] === '1') {
+      const realHome = base['HOME'] || base['USERPROFILE'] || os.homedir();
+      linkLoginHomes(realHome, ownedHome);
+    }
     // Windows keeps per-user app data under these two variables.
     env['APPDATA'] = path.join(ownedHome, 'AppData', 'Roaming');
     env['LOCALAPPDATA'] = path.join(ownedHome, 'AppData', 'Local');
@@ -183,19 +237,19 @@ export function resolveLaunchEnv(
   const ownedDbDir = callerEnv['PTAH_DB_PATH']
     ? undefined
     : fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-e2e-db-'));
-  return {
-    env: {
-      ...env,
-      NODE_ENV: 'test',
-      PTAH_E2E: '1',
-      // A caller that wants a specific database passes it through `opts.env`.
-      ...(ownedDbDir
-        ? { PTAH_DB_PATH: path.join(ownedDbDir, 'ptah-e2e.sqlite') }
-        : {}),
-      ...callerEnv,
-    },
-    ownedHome,
+  const launchEnv: Record<string, string | undefined> = {
+    ...env,
+    NODE_ENV: 'test',
+    PTAH_E2E: '1',
+    // A caller that wants a specific database passes it through `opts.env`.
+    ...(ownedDbDir
+      ? { PTAH_DB_PATH: path.join(ownedDbDir, 'ptah-e2e.sqlite') }
+      : {}),
+    ...callerEnv,
   };
+  // The marker only steers this function; the app never sees it.
+  delete launchEnv[LINK_LOGIN_HOMES_KEY];
+  return { env: launchEnv, ownedHome };
 }
 
 /**
@@ -204,12 +258,14 @@ export function resolveLaunchEnv(
  * app then reads that folder while its own settings stay in the temporary
  * home. It names the folders only and reads nothing from them.
  *
- * Covered: Claude, Codex, Grok, Kimi (their own variables) and OpenCode, which
- * keeps its login under `$XDG_DATA_HOME/opencode`, so the data root is named.
- * Not covered: Antigravity (`~/.gemini`), Copilot and Cursor. They find their
- * login through the home directory and no variable of theirs names it. A spec
- * that needs one of them has to pass a home of its own through `opts.env`,
- * which gives up the isolation of that launch on purpose.
+ * Claude, Codex, Grok and Kimi have their own variables, and OpenCode keeps its
+ * login under `$XDG_DATA_HOME/opencode`, so the data root is named. Antigravity
+ * (`~/.gemini`), Copilot (`~/.copilot`) and Cursor (`~/.cursor`) find their
+ * login through the home directory and no variable of theirs names it. For
+ * them the result carries {@link LINK_LOGIN_HOMES_KEY}: `resolveLaunchEnv`
+ * then links those real folders (only the folders that exist, never the home)
+ * into the temporary home of the launch and removes the links first when it
+ * cleans up.
  */
 export function realLoginEnv(
   base: NodeJS.ProcessEnv = process.env,
@@ -221,6 +277,7 @@ export function realLoginEnv(
     GROK_HOME: base['GROK_HOME'] || path.join(home, '.grok'),
     KIMI_CODE_HOME: base['KIMI_CODE_HOME'] || path.join(home, '.kimi-code'),
     XDG_DATA_HOME: base['XDG_DATA_HOME'] || path.join(home, '.local', 'share'),
+    [LINK_LOGIN_HOMES_KEY]: '1',
   };
 }
 

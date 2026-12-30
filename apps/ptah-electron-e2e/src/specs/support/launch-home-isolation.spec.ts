@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
+  LINK_LOGIN_HOMES_KEY,
   launchPtah,
   realLoginEnv,
   resolveLaunchEnv,
@@ -139,6 +140,51 @@ test.describe('launch home isolation', () => {
     } finally {
       fs.rmSync(chosen, { recursive: true, force: true });
       fs.rmSync(real, { recursive: true, force: true });
+    }
+  });
+
+  test('login folders found through the home are linked only when asked for', () => {
+    const real = fakeRealHome();
+    fs.mkdirSync(path.join(real, '.gemini'));
+    fs.writeFileSync(path.join(real, '.gemini', 'login.json'), '{"fixture":1}');
+    const owned: string[] = [];
+    try {
+      const plain = resolveLaunchEnv({}, { HOME: real, USERPROFILE: real });
+      owned.push(plain.ownedHome as string);
+      expect(
+        fs.existsSync(path.join(plain.ownedHome as string, '.gemini')),
+      ).toBe(false);
+
+      const asked = resolveLaunchEnv(
+        { env: { [LINK_LOGIN_HOMES_KEY]: '1' } },
+        { HOME: real, USERPROFILE: real },
+      );
+      owned.push(asked.ownedHome as string);
+      const linked = path.join(asked.ownedHome as string, '.gemini');
+      expect(fs.lstatSync(linked).isSymbolicLink()).toBe(true);
+      expect(fs.readFileSync(path.join(linked, 'login.json'), 'utf8')).toBe(
+        '{"fixture":1}',
+      );
+      // A folder that does not exist is not linked, and the home itself never is.
+      expect(
+        fs.existsSync(path.join(asked.ownedHome as string, '.copilot')),
+      ).toBe(false);
+      expect(fs.lstatSync(asked.ownedHome as string).isSymbolicLink()).toBe(
+        false,
+      );
+      expect(LINK_LOGIN_HOMES_KEY in asked.env).toBe(false);
+      expect(realLoginEnv({})[LINK_LOGIN_HOMES_KEY]).toBe('1');
+      expect(asked.env['HOME']).toBe(asked.ownedHome);
+    } finally {
+      for (const dir of owned) {
+        // Remove the link first so nothing is removed through it.
+        fs.rmSync(path.join(dir, '.gemini'), { force: true });
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+      // Removing the temporary homes left the real login folder alone.
+      const survived = fs.existsSync(path.join(real, '.gemini', 'login.json'));
+      fs.rmSync(real, { recursive: true, force: true });
+      expect(survived).toBe(true);
     }
   });
 
