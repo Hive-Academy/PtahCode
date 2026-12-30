@@ -18,6 +18,8 @@ export interface SpeechGroup {
   readonly key: string;
   readonly epoch: number;
   readonly attempt: number;
+  /** Set on a retry, whose own `epoch` only counts retries: the 'reply' epoch it speaks for. */
+  readonly replyEpoch?: number;
 }
 
 export interface SpeechSentence {

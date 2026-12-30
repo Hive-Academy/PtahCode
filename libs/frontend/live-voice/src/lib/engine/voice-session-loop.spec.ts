@@ -1907,6 +1907,133 @@ describe('VoiceSessionLoop', () => {
       },
     );
 
+    it.each(['Okay.', 'تمام'])(
+      'says why it dropped the acknowledgement %j',
+      async (heard) => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        await speakReply(h, 'The build finished and all tests passed.');
+        await flush();
+        speakOver(h, 'a');
+        await h.transcribe('a', heard);
+        expect(h.submitDraft).not.toHaveBeenCalled();
+        expect(h.store.toast()?.message).toBe(
+          'Ignored a short acknowledgement over playback.',
+        );
+      },
+    );
+
+    it.each([
+      ['Should I deploy now?', 'Okay.'],
+      ['هل أنشر الآن؟', 'تمام'],
+    ])('over the question %j, sends %j', async (spoken, answer) => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, spoken);
+      await flush();
+      speakOver(h, 'a');
+      await h.transcribe('a', answer);
+      expect(h.submitDraft).toHaveBeenCalledWith(answer, 'voice');
+      expect(h.loop['playback'].hasPending).toBe(false);
+    });
+
+    it.each([
+      [1000, true],
+      [10_000, false],
+    ])(
+      '%i ms into the sentence after a question, "Okay." is sent: %s',
+      async (ms, sent) => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        await speakReply(h, 'Should I deploy now? The tests have passed.');
+        await flush();
+        h.audio.ended.shift()?.();
+        await flush();
+        await flush();
+        h.advance(ms);
+        speakOver(h, 'a');
+        await h.transcribe('a', 'Okay.');
+        expect(h.submitDraft).toHaveBeenCalledTimes(sent ? 1 : 0);
+      },
+    );
+
+    it.each([
+      ['I can stop the build.', false],
+      ['The build has finished.', true],
+    ])(
+      '"Stop." after %j also cuts the next reply that is still synthesizing (sent: %s)',
+      async (spoken, sent) => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        h.loop.armTypedTurn(1, { origin: 'user' });
+        const tokenA = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+        h.loop.armTypedTurn(2, { origin: 'user' });
+        h.loop.onTurnBoundary(spoken, tokenA);
+        await flush();
+        await flush();
+        h.audio.ended.shift()?.();
+        await flush();
+        const tokenB = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+        const synthesis = deferred<unknown>();
+        h.rpc.call.mockImplementationOnce(() => synthesis.promise);
+        h.loop.onTurnBoundary('Reply of the next turn.', tokenB);
+        await flush();
+        expect(h.loop['playback'].hasPending).toBe(true);
+        speakOver(h, 'a');
+        await h.transcribe('a', 'Stop.');
+        expect(h.loop['playback'].hasPending).toBe(false);
+        expect(h.submitDraft).toHaveBeenCalledTimes(sent ? 1 : 0);
+        expect(h.audio.play).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('"Stop." cuts the first reply of the session before it is audible', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const synthesis = deferred<unknown>();
+      h.rpc.call.mockImplementationOnce(() => synthesis.promise);
+      await speakReply(h, 'The build has finished.');
+      expect(h.loop['playback'].hasPending).toBe(true);
+      speakOver(h, 'a');
+      await h.transcribe('a', 'Stop.');
+      expect(h.loop['playback'].hasPending).toBe(false);
+      expect(h.submitDraft).toHaveBeenCalledWith('Stop.', 'voice');
+    });
+
+    it('cuts the next streamed block when the user speaks after a finished retry', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      // The second user turn: its reply epoch (2) differs from the first retry's own count (1).
+      await speakReply(h, 'First turn.');
+      h.loop.armTypedTurn(undefined, { origin: 'user' });
+      const token = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.audio.ended.length = 0;
+      h.rpc.call.mockImplementationOnce(async () => ({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      }));
+      h.loop.speakStreamChunk('m1:0', 'Failed block.', true, token);
+      await flush();
+      await flush();
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+      expect(h.loop['lastSpokenGroup']?.key).toBe('reply:retry');
+      const synthesis = deferred<unknown>();
+      h.rpc.call.mockImplementationOnce(() => synthesis.promise);
+      h.loop.speakStreamChunk('m1:1', 'Next block.', false, token);
+      h.audio.ended.at(-1)?.();
+      await flush();
+      expect(h.loop['playback'].hasPending).toBe(true);
+      h.advance(2000);
+      speakOver(h, 'a');
+      await h.transcribe('a', 'Please change the whole plan');
+      expect(h.loop['playback'].hasPending).toBe(false);
+      expect(h.loop.speakStreamChunk('m1:1', 'Rest of it.', true, token)).toBe(
+        'dropped',
+      );
+    });
+
     it('sends "Yeah." while the reply is paused by the user, because the agent is silent', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
@@ -1959,6 +2086,65 @@ describe('VoiceSessionLoop', () => {
         speakOver(h, 'a');
         await h.transcribe('a', answer);
         expect(h.submitDraft).toHaveBeenCalledWith(answer, 'voice');
+      });
+
+      it.each([
+        ['Should I continue, yes or no?', 'No.'],
+        ['Should I run the tests or deploy?', 'Deploy.'],
+        ['Do you want dark or light?', 'Light.'],
+        ['هل أكمل، نعم أم لا؟', 'لا'],
+        ['Reply with yes or no.', 'No.'],
+      ])(
+        'after %j, sends the matching answer %j given 600 ms later',
+        async (spoken, answer) => {
+          const h = createHarness('hands-free');
+          await h.loop.start();
+          await speakToEnd(h, spoken);
+          h.advance(600);
+          speakOver(h, 'a');
+          await h.transcribe('a', answer);
+          expect(h.submitDraft).toHaveBeenCalledWith(answer, 'voice');
+        },
+      );
+
+      it('sends an answer that matches a question even inside the echo tail', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        await speakToEnd(h, 'Should I continue, yes or no?');
+        h.advance(150);
+        speakOver(h, 'a');
+        await h.transcribe('a', 'No.');
+        expect(h.submitDraft).toHaveBeenCalledWith('No.', 'voice');
+      });
+
+      it.each([
+        [299, false],
+        [310, true],
+      ])(
+        'confirmed %i ms after the audio ended, a repeated last word is sent: %s',
+        async (ms, sent) => {
+          const h = createHarness('hands-free');
+          await h.loop.start();
+          await speakToEnd(h, 'Reply with yes or no.');
+          // The onset takes 100 ms to confirm, so speech began 100 ms earlier.
+          h.advance(ms);
+          speakOver(h, 'a');
+          await h.transcribe('a', 'no');
+          expect(h.submitDraft).toHaveBeenCalledTimes(sent ? 1 : 0);
+        },
+      );
+
+      it('sends a matching answer while the next reply is still synthesizing', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        await speakToEnd(h, 'Should I run the tests or deploy?');
+        const synthesis = deferred<unknown>();
+        h.rpc.call.mockImplementationOnce(() => synthesis.promise);
+        await speakBackendReply(h, 'Pulling the latest changes.');
+        h.advance(600);
+        speakOver(h, 'a');
+        await h.transcribe('a', 'Deploy.');
+        expect(h.submitDraft).toHaveBeenCalledWith('Deploy.', 'voice');
       });
 
       it('sends the last word itself once the echo tail is over', async () => {
@@ -2021,6 +2207,22 @@ describe('VoiceSessionLoop', () => {
         expect(h.store.toast()?.message).toBe(
           'Stopped. Say it again to send "No".',
         );
+
+        // The next press has its own outcome; the old notice must not hide it.
+        await press(h, 'c', '[music]');
+        expect(h.store.toast()?.message).toBe('Nothing to send yet.');
+      });
+
+      it('does not keep the old notice for a next press without speech', async () => {
+        const h = createHarness('ptt');
+        await press(h, 'a', 'Check the build');
+        await speakReply(h, 'There are no errors in the build.');
+        await flush();
+        await press(h, 'b', 'No.');
+        expect(await h.loop.startPtt()).toBe(true);
+        h.advance(1000);
+        await h.loop.releasePtt();
+        expect(h.store.toast()?.message).toBe('Nothing to send yet.');
       });
     });
 
@@ -5330,6 +5532,66 @@ describe('VoiceSessionLoop', () => {
       h.audio.ended.shift()?.();
       await flush();
       expect(playback.hasPending).toBe(false);
+    });
+
+    it('keeps both streamed sentences of a finished turn when the next turn is aborted', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const first = armUserTurn(h);
+      h.loop.speakStreamChunk('m1:0', 'One. Two.', false, first);
+      h.loop.speakStreamChunk('m1:0', 'Three is here.', true, first);
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+      h.loop.onTurnBoundary(
+        '<!-- spoken: One. Two. Three is here. -->',
+        first,
+        true,
+        { blocks: [], heardAny: true },
+      );
+      await flush();
+      await flush();
+      h.loop.abandonTurn(
+        h.onVoiceSend.mock.calls.at(-1)?.[0] as number,
+        'aborted',
+      );
+      expect(h.loop['playback'].isPlaying).toBe(true);
+      expect(h.loop['playback']['pending']).toHaveLength(1);
+    });
+
+    it('without turn tokens, an aborted turn cuts only the block that is still open', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop.speakStreamChunk('m1:0', 'Finished block.', true);
+      h.loop.speakStreamChunk('m2:0', 'Open block.', false);
+      await flush();
+      await flush();
+      const attemptOf = (key: string) =>
+        h.loop['streamBlocks'].get(key)?.group.attempt as number;
+      const [closed, open] = [attemptOf('m1:0'), attemptOf('m2:0')];
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+      h.loop.abandonTurn(
+        h.onVoiceSend.mock.calls.at(-1)?.[0] as number,
+        'aborted',
+      );
+      expect(h.loop['playback'].hasAttempt(closed)).toBe(true);
+      expect(h.loop['playback'].hasAttempt(open)).toBe(false);
+      expect(h.store.caption()?.text).toBe('Finished block.');
+    });
+
+    it('cuts a closed block of the aborted turn itself but not a closed block without a token', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop.speakStreamChunk('m1:0', 'Earlier block.', true);
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+      const token = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.speakStreamChunk('m2:0', 'Own block.', true, token);
+      await flush();
+      await flush();
+      const attemptOf = (key: string) =>
+        h.loop['streamBlocks'].get(key)?.group.attempt as number;
+      const [earlier, own] = [attemptOf('m1:0'), attemptOf('m2:0')];
+      h.loop.abandonTurn(token, 'aborted');
+      expect(h.loop['playback'].hasAttempt(earlier)).toBe(true);
+      expect(h.loop['playback'].hasAttempt(own)).toBe(false);
     });
 
     it('silences the playing block of an aborted turn and keeps that of a failed one', async () => {

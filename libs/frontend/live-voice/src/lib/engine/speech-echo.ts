@@ -39,6 +39,11 @@ export function isControlWord(transcript: string): boolean {
 const MIN_ECHO_WORDS = 5;
 const MIN_ECHO_SHARE = 0.7;
 
+/** True when the sentence asks something, so a short reply to it is an answer, not an echo. */
+export function isQuestion(sentence: string): boolean {
+  return /[?؟][\s\p{P}]*$/u.test(sentence);
+}
+
 /**
  * True when a 1–2 word transcript equals the last words of the sentence that
  * just ended: its acoustic tail reached the microphone after playback stopped.

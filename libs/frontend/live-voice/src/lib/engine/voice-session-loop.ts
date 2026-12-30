@@ -29,7 +29,12 @@ import {
   waitForClass,
   type HandsFreePreset,
 } from './turn-end';
-import { isControlWord, isEchoOfSpeech, isEchoTail } from './speech-echo';
+import {
+  isControlWord,
+  isEchoOfSpeech,
+  isEchoTail,
+  isQuestion,
+} from './speech-echo';
 import {
   CAPTURE_PRE_ROLL_MS,
   PcmCapture,
@@ -48,6 +53,7 @@ import {
 } from './speech-send';
 import {
   filterTranscriptNoise,
+  isAcknowledgement,
   splitNarrationEndPhrase,
 } from './transcript-noise';
 import {
@@ -128,6 +134,8 @@ interface ReplyRecord {
 interface StreamBlockEntry {
   readonly group: SpeechGroup;
   readonly epoch: number;
+  /** The awaited turn that streamed it; undefined in chat, which arms a turn only once it ends. */
+  readonly turnToken: number | undefined;
   cut: boolean;
   closed: boolean;
 }
@@ -147,12 +155,16 @@ const PTT_MIN_HOLD_MS = 250;
 /** Hands-free clips shorter than the legacy 250 ms bar drop known STT cough/thud hallucinations. */
 const SHORT_CLIP_HALLUCINATION_MAX_MS = LEGACY_MIN_UTTERANCE_MS;
 
-type DroppedReason = 'short' | 'noise' | 'echo' | 'control';
+type DroppedReason = 'short' | 'noise' | 'echo' | 'control' | 'acknowledgement';
 
 interface OverGroupInfo {
   readonly group: SpeechGroup | null;
   /** True when agent audio was playing at the onset, not only queued, held or paused. */
   readonly overPlayback: boolean;
+  /** True when speech was playing, held or still being synthesized at the onset. */
+  readonly overPending: boolean;
+  /** When the voice itself began, without the pre-roll that `clipStart` includes. */
+  readonly speechStart: number;
   readonly spokenFrom: number;
   readonly clipStart: number;
   readonly clipEnd: number;
@@ -227,6 +239,10 @@ const RECENT_SPOKEN_LIMIT = 6;
  * CodeRabbit #1961 finding 1 follow-up).
  */
 const ECHO_TAIL_TOLERANCE_MS = 250;
+/** A 1–2 word clip is the echo of an ended sentence only when its voice began this soon after. */
+const SHORT_ECHO_TAIL_MS = 200;
+/** An "okay" over playback answers a question that is playing or ended at most this long ago. */
+const ANSWER_WINDOW_MS = 3000;
 const CAPTURING_STATES: readonly VoiceMicState[] = [
   'narrating',
   'narration-paused',
@@ -385,6 +401,10 @@ export class VoiceSessionLoop {
   private utteranceOverGroup: SpeechGroup | null | undefined = undefined;
   /** Agent audio was playing when the utterance now captured began. */
   private utteranceOverPlayback = false;
+  /** Speech was playing or queued when the utterance now captured began. */
+  private utteranceOverPending = false;
+  /** When the voice of the utterance now captured began. */
+  private utteranceSpeechStart = 0;
   /** The last "Stopped." notice; an empty push-to-talk release must not replace it. */
   private controlNotice: ReturnType<VoiceSurfacePort['state']['toast']> = null;
   /** Voiced duration (ms) of the latest VAD-ended utterance, passed to the clip's transcript check. */
@@ -944,35 +964,42 @@ export class VoiceSessionLoop {
    * that starts later is still spoken.
    */
   private cancelSpeechGroup(group: SpeechGroup): void {
-    if (isReplyKey(group.key)) {
-      const epoch = this.replyEpochOf(group);
-      this.cutStreamBlocks((entry) => entry.epoch === epoch);
-      // One pass, so no queued block starts to play between two cuts.
-      this.playback.discardGroups(
-        (queued) =>
-          isReplyKey(queued.key) && this.replyEpochOf(queued) === epoch,
-      );
-    }
+    if (isReplyKey(group.key)) this.cancelReplyEpoch(this.replyEpochOf(group));
     this.playback.invalidate(group);
     if (this.port.state.caption()?.role !== 'user') this.cutCaption();
     this.updateOutputState();
   }
 
-  /** The 'reply' epoch a group speaks for; a retry counts its own epochs, so its record tells. */
+  private cancelReplyEpoch(epoch: number): void {
+    this.cutStreamBlocks((entry) => entry.epoch === epoch);
+    // One pass, so no queued block starts to play between two cuts.
+    this.playback.discardGroups(
+      (queued) => isReplyKey(queued.key) && this.replyEpochOf(queued) === epoch,
+    );
+  }
+
+  /** The 'reply' epoch a group speaks for; a retry counts its own epochs, so it carries the reply's. */
   private replyEpochOf(group: SpeechGroup): number {
-    return this.replies.get(group.attempt)?.epoch ?? group.epoch;
+    return group.replyEpoch ?? group.epoch;
   }
 
   /**
-   * Cuts the streamed blocks of the awaited turn. Matched by attempt, not by a
+   * Cuts the streamed blocks of an aborted turn. Matched by attempt, not by a
    * key threshold: blocks of an earlier turn can still wait under the same key.
+   * A block without a turn token can be of an earlier turn, so only an open one is cut.
    */
-  private cutTurnStream(): void {
+  private cutTurnStream(turnToken: number): void {
+    const ofTurn = (entry: StreamBlockEntry): boolean =>
+      entry.turnToken === undefined
+        ? !entry.closed
+        : entry.turnToken === turnToken;
     const attempts = new Set(
-      [...this.streamBlocks.values()].map((entry) => entry.group.attempt),
+      [...this.streamBlocks.values()]
+        .filter(ofTurn)
+        .map((entry) => entry.group.attempt),
     );
     if (attempts.size === 0) return;
-    this.cutStreamBlocks();
+    this.cutStreamBlocks(ofTurn);
     this.playback.discardGroups((group) => attempts.has(group.attempt));
     if (
       this.lastSpokenGroup &&
@@ -1067,7 +1094,10 @@ export class VoiceSessionLoop {
     } finally {
       this.retryingDiscard = false;
     }
-    const group = this.nextGroup('reply:retry', target.attempt);
+    const group: SpeechGroup = {
+      ...this.nextGroup('reply:retry', target.attempt),
+      replyEpoch: target.record.epoch,
+    };
     this.submitReply(
       target.record.text,
       group,
@@ -1448,6 +1478,7 @@ export class VoiceSessionLoop {
             attempt: ++this.nextAttempt,
           },
           epoch: mutedEpoch,
+          turnToken,
           cut: true,
           closed: closesBlock,
         });
@@ -1469,6 +1500,7 @@ export class VoiceSessionLoop {
       entry = {
         group: { key: OPENING_KEY, epoch, attempt: ++this.nextAttempt },
         epoch,
+        turnToken,
         cut: false,
         closed: false,
       };
@@ -1583,7 +1615,7 @@ export class VoiceSessionLoop {
     if (turnToken !== this.awaitingTurnToken) return;
     this.awaitingTurnToken = null;
     this.dropFailedOpenings();
-    if (outcome === 'aborted') this.cutTurnStream();
+    if (outcome === 'aborted') this.cutTurnStream(turnToken);
     if (outcome === 'failed' || outcome === 'timed-out') {
       const message =
         outcome === 'timed-out'
@@ -1922,14 +1954,16 @@ export class VoiceSessionLoop {
       // from before that. A sentence that ended no earlier than this is
       // still a possible echo, whether or not the agent is still speaking
       // right now (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up).
-      this.utteranceClipStart =
+      this.utteranceSpeechStart =
         this.now() -
-        (playing ? this.vad.playbackStartMs : this.vad.speechStartMs) -
-        CAPTURE_PRE_ROLL_MS;
+        (playing ? this.vad.playbackStartMs : this.vad.speechStartMs);
+      this.utteranceClipStart = this.utteranceSpeechStart - CAPTURE_PRE_ROLL_MS;
+      this.controlNotice = null;
       this.onsetDeferredSince = null;
       this.utteranceOverGroup =
         playing || this.playback.hasPending ? this.lastSpokenGroup : undefined;
       this.utteranceOverPlayback = playing;
+      this.utteranceOverPending = playing || this.playback.hasPending;
       this.utteranceClipVoicedMs = undefined;
       capture.beginUtterance();
       this.utteranceOpen = true;
@@ -2015,6 +2049,8 @@ export class VoiceSessionLoop {
       this.clipOverGroup.set(clip, {
         group: this.utteranceOverGroup ?? null,
         overPlayback: this.utteranceOverPlayback,
+        overPending: this.utteranceOverPending,
+        speechStart: this.utteranceSpeechStart,
         spokenFrom: this.utteranceSpokenFrom,
         clipStart: this.utteranceClipStart,
         clipEnd: this.utteranceClipEnd,
@@ -2087,6 +2123,8 @@ export class VoiceSessionLoop {
     const over: OverGroupInfo = {
       group: this.utteranceOverGroup ?? null,
       overPlayback: this.utteranceOverPlayback,
+      overPending: this.utteranceOverPending,
+      speechStart: this.utteranceSpeechStart,
       spokenFrom: this.utteranceSpokenFrom,
       clipStart: this.utteranceClipStart,
       clipEnd: this.now(),
@@ -2663,7 +2701,9 @@ export class VoiceSessionLoop {
           ? 'Ignored audio matching playback.'
           : reason === 'control'
             ? `Stopped. Say it again to send "${controlWord}".`
-            : 'No speech heard; clip was ignored.';
+            : reason === 'acknowledgement'
+              ? 'Ignored a short acknowledgement over playback.'
+              : 'No speech heard; clip was ignored.';
     this.port.state.setToast({ message, tone: 'info' });
     if (reason === 'control') this.controlNotice = this.port.state.toast();
   }
@@ -2719,18 +2759,18 @@ export class VoiceSessionLoop {
             entry.endedAt >= over.clipStart - ECHO_TAIL_TOLERANCE_MS),
       );
       const spokenOver = inWindow.map((entry) => entry.text);
-      const activeSpokenOver =
-        overGroup !== null
-          ? inWindow
-              .filter(
-                (entry) =>
-                  entry.endedAt === undefined ||
-                  entry.endedAt >= over.clipStart - ECHO_TAIL_TOLERANCE_MS,
-              )
-              .map((entry) => entry.text)
-          : [];
+      // One or two words match by chance far more easily, and a quick answer often repeats
+      // the last words. So an ended sentence counts only while its sound still hangs in the
+      // room, and a question that was heard to its end never counts.
+      const audible = inWindow.filter(
+        (entry) =>
+          entry.endedAt === undefined ||
+          (entry.endedAt >= over.speechStart - SHORT_ECHO_TAIL_MS &&
+            !(entry.playedToEnd && isQuestion(entry.text))),
+      );
+      const activeSpokenOver = audible.map((entry) => entry.text);
       // The agent is silent, but the last words of its last sentence can still arrive.
-      const lastSpoken = inWindow.at(-1);
+      const lastSpoken = audible.at(-1);
       const echoTail =
         handsFree &&
         overGroup === null &&
@@ -2743,14 +2783,28 @@ export class VoiceSessionLoop {
           isEchoOfSpeech(text, activeSpokenOver, { overPlayback: true }));
       // "Stop" over the agent always cuts it. When the agent said the same word it may be
       // an echo, so it is not sent and the notice asks the user to repeat it.
-      const control = overGroup !== null && isControlWord(text);
-      if (echo) {
+      const control = over.overPending && isControlWord(text);
+      const acknowledgement =
+        handsFree &&
+        over.overPlayback &&
+        isAcknowledgement(text) &&
+        !this.answersQuestion(over);
+      if (acknowledgement) {
+        droppedReason = 'acknowledgement';
+        text = '';
+      } else if (echo) {
         if (control)
           controlWord = text.replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, '');
         droppedReason = control ? 'control' : 'echo';
         text = '';
       }
+      // It also cuts a newer reply that is still being synthesized and was not heard yet.
+      if (control && this.playback.hasPending) {
+        this.cancelReplyEpoch(this.replyEpoch());
+        this.updateOutputState();
+      }
       if (
+        !acknowledgement &&
         (!echo || control) &&
         overGroup !== null &&
         sameGroup(overGroup, this.lastSpokenGroup)
@@ -2776,6 +2830,17 @@ export class VoiceSessionLoop {
       droppedReason,
       controlWord,
     };
+  }
+
+  /** True when a question was playing at the onset of the clip, or ended just before it. */
+  private answersQuestion(over: OverGroupInfo): boolean {
+    return this.recentSpoken.some(
+      (entry) =>
+        entry.startedAt <= over.clipEnd &&
+        (entry.endedAt === undefined ||
+          entry.endedAt >= over.speechStart - ANSWER_WINDOW_MS) &&
+        isQuestion(entry.text),
+    );
   }
 
   /** The user refused to send speech: what the microphone still hears has nowhere to go. */
@@ -3104,6 +3169,7 @@ export class VoiceSessionLoop {
       this.pttPressedAt !== null
     )
       return false;
+    this.controlNotice = null;
     const pressId = ++this.nextPttPressId;
     this.pttPressId = pressId;
     this.pttPressedAt = this.now();

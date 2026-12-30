@@ -236,8 +236,8 @@ const SHORT_CLIP_HALLUCINATIONS = new Set([
   'لا تنسوا الاشتراك',
 ]);
 
-/** Said alone over playback these are noise or a listener's nod; in silence they are answers. */
-const PLAYBACK_NODS = new Set([
+/** Said alone over playback these are a listener's nod or noise; otherwise they are answers. */
+const ACKNOWLEDGEMENTS = new Set([
   'yeah',
   'okay',
   'ok',
@@ -247,6 +247,11 @@ const PLAYBACK_NODS = new Set([
   'اوكي',
   'تمام',
 ]);
+
+/** True when the transcript is nothing but "yeah", "okay" or an Arabic equivalent. */
+export function isAcknowledgement(text: string): boolean {
+  return ACKNOWLEDGEMENTS.has(normalizeForHallucination(text));
+}
 
 // "عفوا" stays out of the list: it is also a real one-word reply ("pardon?").
 const SUBTITLE_ATTRIBUTION =
@@ -272,7 +277,6 @@ function isHallucination(
   if (!shortClip && !overPlayback) return false;
   const normalized = normalizeForHallucination(text);
   if (SHORT_CLIP_HALLUCINATIONS.has(normalized)) return true;
-  if (overPlayback && PLAYBACK_NODS.has(normalized)) return true;
   return (
     SUBTITLE_ATTRIBUTION.test(normalized) &&
     (shortClip === true ||
@@ -285,7 +289,7 @@ function isHallucination(
  * (`um`, `uh`, Arabic stretched vowels), a repeated phrase, and corrects known recognizer
  * mishearings via the glossary. For very short (<250 ms) clips (`options.shortClip`),
  * exact normalized Whisper hallucination phrases are also dropped; clips that started over
- * playback (`options.overPlayback`) lose those and a lone "yeah" or "okay". Returns `''` when
+ * playback (`options.overPlayback`) lose those at any length. Returns `''` when
  * nothing meaningful remains, so the caller can discard the clip before any caption,
  * draft insertion or send.
  */

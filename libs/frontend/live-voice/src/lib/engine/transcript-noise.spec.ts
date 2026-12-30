@@ -1,5 +1,6 @@
 import {
   filterTranscriptNoise,
+  isAcknowledgement,
   splitNarrationEndPhrase,
 } from './transcript-noise';
 
@@ -345,14 +346,6 @@ describe('filterTranscriptNoise over agent playback', () => {
     'Subtitles by Amara.org',
     'شكراً',
     'ترجمة نانسي قنقر',
-    'Yeah.',
-    'Okay.',
-    'OK',
-    'آه',
-    'أيوه.',
-    'أيوة',
-    'أوكي',
-    'تمام',
   ])('drops %j on its own', (input) => {
     expect(filterTranscriptNoise(input, { overPlayback: true })).toBe('');
   });
@@ -374,10 +367,22 @@ describe('filterTranscriptNoise over agent playback', () => {
   });
 
   it.each(['Yeah.', 'Okay.', 'أيوه', 'تمام'])(
-    'keeps the answer %j while the agent is silent, also on a short clip',
+    'keeps the acknowledgement %j for the caller to judge',
     (input) => {
-      expect(filterTranscriptNoise(input)).toBe(input);
+      expect(filterTranscriptNoise(input, { overPlayback: true })).toBe(input);
       expect(filterTranscriptNoise(input, { shortClip: true })).toBe(input);
     },
+  );
+});
+
+describe('isAcknowledgement', () => {
+  it.each(['Yeah.', 'Okay.', 'OK', 'آه', 'أيوه.', 'أيوة', 'أوكي', 'تمام'])(
+    'accepts %j',
+    (input) => expect(isAcknowledgement(input)).toBe(true),
+  );
+
+  it.each(['', 'yes', 'no', 'Okay, run it', 'نعم', 'تمام، انشر الكود'])(
+    'rejects %j',
+    (input) => expect(isAcknowledgement(input)).toBe(false),
   );
 });
