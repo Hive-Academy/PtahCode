@@ -11,15 +11,6 @@ export const GRAPH_BUTTON_TEXT_SM_STYLE = `
   }
 `;
 
-export const GRAPH_MODE_PILL_STYLE = `
-  [data-testid='memory-graph-mode'] button.btn[data-ptah-button] {
-    flex-wrap: nowrap !important;
-    padding-left: 0.75rem !important;
-    padding-right: 0.75rem !important;
-    padding-inline: 0.75rem !important;
-  }
-`;
-
 export const GRAPH_CANVAS_HOST_STYLE = `
   :host {
     display: block;

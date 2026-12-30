@@ -27,7 +27,6 @@ import { DEFAULT_EDGE_COLORS } from './graph-palette';
 import {
   GRAPH_BUTTON_TEXT_SM_STYLE,
   GRAPH_HEADING_FOCUS_STYLE,
-  GRAPH_MODE_PILL_STYLE,
 } from './memory-graph-view.helpers';
 import type {
   CreatedPreset,
@@ -55,11 +54,7 @@ const ALL_SESSIONS_SENTINEL = 'all';
     LucideAngularModule,
   ],
   host: { class: 'block h-full min-h-0' },
-  styles: [
-    GRAPH_BUTTON_TEXT_SM_STYLE,
-    GRAPH_HEADING_FOCUS_STYLE,
-    GRAPH_MODE_PILL_STYLE,
-  ],
+  styles: [GRAPH_BUTTON_TEXT_SM_STYLE, GRAPH_HEADING_FOCUS_STYLE],
   template: `
     <aside
       [id]="panelId()"

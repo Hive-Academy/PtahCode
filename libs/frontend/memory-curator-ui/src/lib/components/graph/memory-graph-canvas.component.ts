@@ -320,7 +320,7 @@ export class MemoryGraphCanvasComponent {
               ? node.wire.tier
               : this.colorBy() === 'session'
                 ? (node.wire.sessionId ?? 'No session')
-                : node.cluster;
+                : node.cluster || 'No group';
         if (!colors.has(label)) colors.set(label, node.color);
       }
       return [...colors].map(([label, color]) => ({ label, color }));

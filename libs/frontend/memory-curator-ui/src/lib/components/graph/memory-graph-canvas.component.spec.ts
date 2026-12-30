@@ -699,6 +699,24 @@ describe('MemoryGraphCanvasComponent', () => {
     expect(visitedBackward).toEqual(['D', 'C', 'B', 'A', 'E']);
   });
 
+  it('names the color of nodes without a group in the legend', async () => {
+    const fixture = await create();
+    fixture.componentRef.setInput('model', {
+      ...model,
+      nodes: model.nodes.map((node) => ({
+        ...node,
+        cluster: '',
+        color: '#112233',
+      })),
+    });
+    fixture.componentRef.setInput('colorBy', 'cluster');
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance['legendColors']()).toEqual([
+      { label: 'No group', color: '#112233' },
+    ]);
+  });
+
   it('exposes the active group or session as text in the tooltip and live region', async () => {
     const groupedModel: GraphModel = {
       nodes: [
