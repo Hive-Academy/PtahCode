@@ -214,6 +214,8 @@ export interface ProvidersConnectionDraft {
   readonly displayName: string;
   readonly authMode: AuthVerifyDraftConnectionParams['authMode'];
   readonly customName: string | null;
+  /** Explicit wizard intent; older credential editors may omit it. */
+  readonly customIntent?: 'create' | 'edit';
   readonly customProtocol: 'openai' | 'anthropic' | null;
   readonly credential: { kind: 'apiKey'; value: string } | null;
   readonly baseUrl: string | null;

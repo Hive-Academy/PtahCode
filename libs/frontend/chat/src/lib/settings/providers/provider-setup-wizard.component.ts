@@ -81,6 +81,7 @@ import {
   getAllAnthropicProviders,
   getAnthropicProvider,
   isBuiltInProviderId,
+  isNativeApiKeySlot,
   isCliSetupProviderId,
   validateProviderBaseUrl,
 } from '@ptah-extension/shared';
@@ -165,6 +166,8 @@ export interface ProviderWizardCommit {
   readonly authMode: WizardAuthMode;
   /** Set only for a custom endpoint draft. */
   readonly customName: string | null;
+  /** Explicit wizard intent; older credential editors may omit it. */
+  readonly customIntent?: 'create' | 'edit';
   /** Set only for a custom endpoint draft. */
   readonly customProtocol: 'openai' | 'anthropic' | null;
   /** TRANSIENT draft credential; `null` when no new key was entered. */
@@ -386,6 +389,18 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
     `
       .wizard-end-aligned {
         margin-inline-start: auto;
+      }
+
+      @media (max-width: 639.98px) {
+        .wizard-provider-with-notice {
+          flex-wrap: wrap;
+          row-gap: 0;
+        }
+
+        .wizard-provider-notice {
+          flex-basis: 100%;
+          padding: 0 var(--ptah-gap-controls) var(--ptah-gap-controls);
+        }
       }
     `,
   ],
@@ -649,6 +664,11 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                       @for (option of providerOptions(); track option.id) {
                         <div
                           class="flex items-start gap-[var(--ptah-gap-controls)] rounded-md border border-base-300 bg-base-100"
+                          [class.wizard-provider-with-notice]="
+                            option.signIn &&
+                            !option.connected &&
+                            !canSignIn(option.id)
+                          "
                           data-testid="wizard-provider-option"
                           [attr.data-provider]="option.id"
                         >
@@ -710,6 +730,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                           @if (option.signIn && !option.connected) {
                             @if (!canSignIn(option.id)) {
                               <ptah-desktop-only-notice
+                                class="wizard-provider-notice"
                                 text="Sign in on the desktop app."
                               />
                             } @else {
@@ -2149,6 +2170,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   readonly signInShortcut = output<string>();
   readonly retryConnectionsRequested = output<void>();
   readonly connectedProviderIds = input<ReadonlySet<string>>(new Set<string>());
+  readonly reservedCustomIds = input<ReadonlySet<string>>(new Set<string>());
   readonly providersWithDefaults = input<ReadonlySet<string>>(
     new Set<string>(),
   );
@@ -3297,7 +3319,10 @@ export class ProviderSetupWizardComponent implements OnDestroy {
           .replace(/^-|-$/g, '');
       if (this._customId()) return generated;
       const taken = (id: string) =>
-        isBuiltInProviderId(id) || this.connectedProviderIds().has(id);
+        isBuiltInProviderId(id) ||
+        isNativeApiKeySlot(id) ||
+        this.reservedCustomIds().has(id) ||
+        this.connectedProviderIds().has(id);
       if (!taken(generated)) return generated;
       let suffix = 2;
       while (taken(`${generated}-${suffix}`)) suffix++;
@@ -3372,6 +3397,13 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       displayName: this.displayName(),
       authMode: mode,
       customName: isCustom ? this._customName().trim() : null,
+      ...(isCustom
+        ? {
+            customIntent: this._customId()
+              ? ('edit' as const)
+              : ('create' as const),
+          }
+        : {}),
       customProtocol: isCustom ? this._customProtocol() : null,
       credential: key.length > 0 ? { kind: 'apiKey', value: key } : null,
       existingKeyReused: this.usesStoredKey(),

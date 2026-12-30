@@ -503,21 +503,24 @@ describe('provider:removeCustomEntry', () => {
     expect(secrets.__dumpProviderKeys().has('ghost')).toBe(false);
   });
 
-  it('does not delete a reserved connector slot when no custom entry exists', async () => {
-    const { rpc, store, secrets } = buildSuite();
-    store.remove.mockResolvedValueOnce(false);
-    await secrets.setProviderKey('cursor', 'cursor-key');
+  it.each(['cursor', 'codex', 'antigravity'])(
+    'does not delete reserved slot %s when no custom entry exists',
+    async (id) => {
+      const { rpc, store, secrets } = buildSuite();
+      store.remove.mockResolvedValueOnce(false);
+      await secrets.setProviderKey(id, 'invented-native-key');
 
-    const result = await getHandler(
-      rpc,
-      'provider:removeCustomEntry',
-    )({
-      id: 'cursor',
-    });
+      const result = await getHandler(
+        rpc,
+        'provider:removeCustomEntry',
+      )({
+        id,
+      });
 
-    expect(result).toEqual({ removed: false });
-    expect(secrets.__dumpProviderKeys().has('cursor')).toBe(true);
-  });
+      expect(result).toEqual({ removed: false });
+      expect(secrets.__dumpProviderKeys().has(id)).toBe(true);
+    },
+  );
 
   it('clears the old address override when an entry is added or removed', async () => {
     const { rpc, configManager } = buildSuite();
@@ -1008,4 +1011,37 @@ describe('custom entry recreation', () => {
     ).rejects.toThrow('already exists');
     expect(s.secrets.deleteProviderKey).not.toHaveBeenCalled();
   });
+});
+
+describe('native key slots are reserved for custom mutations', () => {
+  it.each(['codex', 'antigravity'])(
+    'refuses create and update for %s without touching its key',
+    async (id) => {
+      const { rpc, store, secrets } = buildSuite();
+      await secrets.setProviderKey(id, 'invented-native-key');
+      await expect(
+        getHandler(
+          rpc,
+          'provider:addCustomEntry',
+        )({
+          entry: { ...VALID_ENTRY, id },
+          apiKey: 'invented-custom-key',
+        }),
+      ).rejects.toThrow('reserved');
+      await expect(
+        getHandler(
+          rpc,
+          'provider:updateCustomEntry',
+        )({
+          id,
+          changes: { name: 'Custom' },
+          apiKey: 'invented-custom-key',
+        }),
+      ).rejects.toThrow('reserved');
+      expect(store.add).not.toHaveBeenCalled();
+      expect(store.update).not.toHaveBeenCalled();
+      expect(secrets.deleteProviderKey).not.toHaveBeenCalled();
+      expect(secrets.__dumpProviderKeys().get(id)).toBe('invented-native-key');
+    },
+  );
 });

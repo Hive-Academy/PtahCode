@@ -455,16 +455,20 @@ export class ProvidersConnectionSetupService {
       haiku: draft.tiers.fast,
     };
     if (custom) {
-      const exists = hooks
-        .connections()
-        .data?.some((entry) => entry.id === draft.providerId && entry.custom);
+      const exists = draft.customIntent
+        ? draft.customIntent === 'edit'
+        : hooks
+            .connections()
+            .data?.some(
+              (entry) => entry.id === draft.providerId && entry.custom,
+            );
       const fields = {
         id: draft.providerId,
         name: draft.customName,
         // The wizard sends no address for a saved connection that keeps its own.
         ...(draft.baseUrl === null ? {} : { baseUrl: draft.baseUrl }),
         lane: draft.customProtocol,
-        defaultTiers: mappings,
+        ...(exists ? {} : { defaultTiers: mappings }),
       };
       const changes = CustomProviderEntryChangesSchema.safeParse(fields);
       const entry = CustomProviderEntryInputSchema.safeParse(fields);
@@ -481,13 +485,31 @@ export class ProvidersConnectionSetupService {
         fields: ['Custom connection'],
         stage: 'setup',
         write: async () => {
-          if (exists && changes.success)
+          if (exists && changes.success) {
+            if (draft.editedTiers.length > 0) {
+              const stored = (
+                await this.require('provider:listCustomEntries', {})
+              ).entries.find((entry) => entry.id === draft.providerId);
+              const defaults = { ...stored?.defaultTiers };
+              const tierKeys = {
+                everyday: 'sonnet',
+                complex: 'opus',
+                fast: 'haiku',
+              } as const;
+              for (const tier of draft.editedTiers) {
+                defaults[tierKeys[tier]] = draft.tiers[tier];
+              }
+              changes.data = CustomProviderEntryChangesSchema.parse({
+                ...changes.data,
+                defaultTiers: defaults,
+              });
+            }
             await this.require('provider:updateCustomEntry', {
               id: draft.providerId,
               changes: changes.data,
               ...(apiKey ? { apiKey } : {}),
             });
-          else if (!exists && entry.success)
+          } else if (!exists && entry.success)
             await this.require('provider:addCustomEntry', {
               entry: entry.data,
               ...(apiKey ? { apiKey } : {}),

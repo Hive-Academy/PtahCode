@@ -255,15 +255,16 @@ describe('ProviderSetupWizardComponent — stored key with a saved endpoint', ()
       click('wizard-continue');
       if (edited) typeUrl('http://moved.example:4444');
       const wizard = fixture.componentInstance as unknown as {
-        buildCommit(): { baseUrl: string | null };
+        buildCommit(): { baseUrl: string | null; customIntent: string };
       };
       expect(wizard.buildCommit().baseUrl).toBe(expected);
+      expect(wizard.buildCommit().customIntent).toBe('edit');
     },
   );
 
   it('skips existing custom IDs as well as built-ins when naming a new connection', () => {
     fixture.componentRef.setInput(
-      'connectedProviderIds',
+      'reservedCustomIds',
       new Set(['cursor-2', 'cursor-3', 'my-gateway']),
     );
     const wizard = fixture.componentInstance as unknown as {
@@ -294,6 +295,8 @@ describe('ProviderSetupWizardComponent — stored key with a saved endpoint', ()
   });
 
   it.each([
+    ['Codex', 'codex-2'],
+    ['Antigravity', 'antigravity-2'],
     ['Cursor', 'cursor-2'],
     ['OpenRouter', 'openrouter-2'],
     ['My gateway', 'my-gateway'],
@@ -302,9 +305,11 @@ describe('ProviderSetupWizardComponent — stored key with a saved endpoint', ()
       _selection: { set(value: unknown): void };
       _customName: { set(value: string): void };
       verifyProviderId(): string;
+      buildCommit(): { customIntent: string };
     };
     wizard._selection.set({ kind: 'custom' });
     wizard._customName.set(name);
     expect(wizard.verifyProviderId()).toBe(id);
+    expect(wizard.buildCommit().customIntent).toBe('create');
   });
 });

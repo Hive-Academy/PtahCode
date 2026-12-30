@@ -1501,6 +1501,51 @@ describe('ProvidersConnectionSetupService', () => {
       },
     );
 
+    it('keeps create intent on a failed-row collision and leaves its address and key intact', async () => {
+      const original = {
+        address: 'https://first.test',
+        key: 'invented-first-key',
+      };
+      const stored = { ...original };
+      connections.set({
+        status: 'ready',
+        error: null,
+        data: [
+          { ...openrouter, id: 'cursor-2', custom: true, configured: false },
+        ],
+      });
+      handlers.set('provider:addCustomEntry', async () => {
+        throw new Error('A custom provider with this id already exists.');
+      });
+      handlers.set('provider:updateCustomEntry', async () => {
+        stored.address = 'https://second.test';
+        stored.key = 'invented-second-key';
+        return success({ entry: {} });
+      });
+      await service.verifyDraft({
+        probeId: 'p1',
+        providerId: 'cursor-2',
+        authMode: 'custom',
+      });
+      await service.connectProvider(
+        draft({
+          providerId: 'cursor-2',
+          authMode: 'custom',
+          customIntent: 'create',
+          customName: 'Cursor',
+          customProtocol: 'openai',
+          baseUrl: 'https://second.test',
+          credential: { kind: 'apiKey', value: 'invented-second-key' },
+        }),
+        context,
+        hooks,
+      );
+      expect(methods()).toContain('provider:addCustomEntry');
+      expect(methods()).not.toContain('provider:updateCustomEntry');
+      expect(stored).toEqual(original);
+      expect(commits.commit().status).not.toBe('saved');
+    });
+
     it.each([
       ['keeps the address and the other fields', null],
       ['sends an edited address', 'https://new.example.test'],
@@ -1523,6 +1568,7 @@ describe('ProvidersConnectionSetupService', () => {
           providerId: 'my-endpoint',
           authMode: 'custom',
           customName: 'Renamed',
+          customIntent: 'edit',
           customProtocol: 'openai',
           baseUrl,
         }),
@@ -1539,7 +1585,6 @@ describe('ProvidersConnectionSetupService', () => {
           id: 'my-endpoint',
           name: 'Renamed',
           lane: 'openai',
-          defaultTiers: { sonnet: 'one', opus: 'two', haiku: 'three' },
           ...(baseUrl ? { baseUrl } : {}),
         },
         apiKey: 'private-key',

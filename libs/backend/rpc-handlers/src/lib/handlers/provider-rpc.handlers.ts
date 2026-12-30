@@ -111,6 +111,7 @@ import {
   PROVIDER_SESSION_PROVIDER_IDS,
   isNativeApiProviderId,
   isBuiltInProviderId,
+  isNativeApiKeySlot,
   CUSTOM_PROVIDER_ID_PATTERN,
 } from '@ptah-extension/shared';
 import type {
@@ -998,7 +999,10 @@ export class ProviderRpcHandlers {
     >('provider:addCustomEntry', async (params) => {
       const validated = ProviderAddCustomEntrySchema.parse(params);
       return withProviderWriteLock(validated.entry.id, async () => {
-        if (isBuiltInProviderId(validated.entry.id)) {
+        if (
+          isBuiltInProviderId(validated.entry.id) ||
+          isNativeApiKeySlot(validated.entry.id)
+        ) {
           throw new CustomProviderStoreError(
             `Provider id '${validated.entry.id}' is reserved by a built-in provider. Pick a different id.`,
           );
@@ -1043,6 +1047,11 @@ export class ProviderRpcHandlers {
     >('provider:updateCustomEntry', async (params) => {
       const validated = ProviderUpdateCustomEntrySchema.parse(params);
       return withProviderWriteLock(validated.id, async () => {
+        if (isNativeApiKeySlot(validated.id)) {
+          throw new CustomProviderStoreError(
+            'Provider id is reserved by a native provider.',
+          );
+        }
         const current = this.customProviders.get(validated.id);
         const addressChanged =
           !!current && customEntryAddressChanged(current, validated.changes);
@@ -1105,7 +1114,8 @@ export class ProviderRpcHandlers {
           const removed = await this.customProviders.remove(validated.id);
           if (
             CUSTOM_PROVIDER_ID_PATTERN.test(validated.id) &&
-            !isBuiltInProviderId(validated.id)
+            !isBuiltInProviderId(validated.id) &&
+            !isNativeApiKeySlot(validated.id)
           ) {
             await this.authSecretsService.deleteProviderKey(validated.id);
             await this.clearCustomProviderOverride(validated.id);
