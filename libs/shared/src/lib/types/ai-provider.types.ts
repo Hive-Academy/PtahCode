@@ -16,6 +16,11 @@ import type { FlatStreamEventUnion } from './execution';
 export type ChatSessionRole = 'command-center';
 
 /**
+ * Per-session delegate-first override mode for normal chats and child sessions.
+ */
+export type DelegateFirstMode = 'delegate-first' | 'hands-on';
+
+/**
  * Where a session's questions to the user are asked. `page` means the project
  * page shows them, so the host removes the `AskUserQuestion` tool for the
  * session. `cards` keeps the classic question cards for this turn even when the
@@ -179,6 +184,14 @@ export interface AIMessageOptions {
    */
   readonly queueIntent?: 'next-turn';
   /**
+   * In-process only, set by the bot host. Id of the `starting` or `running`
+   * bot run that this message belongs to. A live bot session admits a message
+   * only when this id matches its active run at send time; every other sender
+   * leaves it unset and is refused for a bot session. Ignored for an ordinary
+   * session.
+   */
+  readonly botRunId?: string;
+  /**
    * Where the sender of this message can answer questions. A Codex thread
    * applies it to the open session; the Claude adapter ignores it, because a
    * query keeps the tool list it was built with (the chat host rebuilds it).
@@ -241,6 +254,22 @@ export const MCP_TOOL_PROFILES = ['coding', 'apps'] as const;
 export type McpToolProfile = (typeof MCP_TOOL_PROFILES)[number];
 
 /**
+ * Who reads a session's answers. `user`: a chat tab that the user opened.
+ * `agent`: a child session, a lane, or any other run that reports to an agent.
+ * Absent means `agent` (fail closed). Only the host sets `user`.
+ */
+export type AnswerAudience = 'user' | 'agent';
+
+/**
+ * The "Visual reports" switch and the selected output style name, read
+ * together at session start so the gate sees one consistent snapshot.
+ */
+export interface VisualReportsSelection {
+  readonly enabled: boolean;
+  readonly selectedStyleName: string | null;
+}
+
+/**
  * AI Session Configuration
  */
 export interface AISessionConfig {
@@ -264,8 +293,21 @@ export interface AISessionConfig {
   readonly questionCards?: ChatQuestionCards;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   readonly ptahUiFence?: boolean;
+  /**
+   * Who reads the answers. Absent means `agent`. The host sets `user` only for
+   * a main chat start, resume or slash relaunch; the renderer never sends it.
+   */
+  readonly answerAudience?: AnswerAudience;
+  /** The "Visual reports" switch snapshot, set together with `answerAudience: 'user'`. */
+  readonly visualReports?: VisualReportsSelection;
   readonly projectPath?: string;
   readonly workspaceId?: string;
+  /**
+   * Bot identifier when this session belongs to a bot conversation.
+   * Used by the adapter and options builder to enforce `BotRunPolicyProvider`
+   * and persist the durable `botId` session marker.
+   */
+  readonly botId?: string;
   /** Ordered governing plugin-config roots, nearest ancestor first. Internal session context. */
   readonly pluginConfigAncestorRoots?: readonly string[];
   readonly maxTokens?: number;

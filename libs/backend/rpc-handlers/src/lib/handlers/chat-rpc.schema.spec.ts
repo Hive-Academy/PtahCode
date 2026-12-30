@@ -34,7 +34,8 @@ const VALID_TAB_UUID = '11111111-2222-4333-8444-555555555555';
 const VALID_SESSION_UUID = '66666666-7777-4888-8999-aaaaaaaaaaaa';
 const LEGACY_TAB_ID = 'tab_1778939573732_w43e75q'; // the original Sentry crash payload
 
-const { maxTurns, maxCharsPerTurn, maxTotalChars } = CARRY_OVER_VISIBLE_TURNS_LIMITS;
+const { maxTurns, maxCharsPerTurn, maxTotalChars } =
+  CARRY_OVER_VISIBLE_TURNS_LIMITS;
 
 describe('chat-rpc.schema', () => {
   it.each([
@@ -61,8 +62,14 @@ describe('chat-rpc.schema', () => {
     ['a false flag', { sourceOnly: false }, false],
     ['a text flag', { sourceOnly: 'true' }, false],
   ])('chat:carry-over-check sourceOnly: %s', (_label, extra, accepted) => {
-    const params = { sessionId: VALID_SESSION_UUID, workspacePath: '/work/project', ...extra };
-    expect(ChatCarryOverCheckParamsSchema.safeParse(params).success).toBe(accepted);
+    const params = {
+      sessionId: VALID_SESSION_UUID,
+      workspacePath: '/work/project',
+      ...extra,
+    };
+    expect(ChatCarryOverCheckParamsSchema.safeParse(params).success).toBe(
+      accepted,
+    );
   });
 
   // The composer mints `msg_<ts>_<rand>` and sends it on the first turn of
@@ -75,8 +82,10 @@ describe('chat-rpc.schema', () => {
     ['x'.repeat(65), false],
   ])('chat:start clientMessageId %s is valid: %s', (clientMessageId, valid) => {
     expect(
-      ChatStartParamsSchema.safeParse({ tabId: VALID_TAB_UUID, clientMessageId })
-        .success,
+      ChatStartParamsSchema.safeParse({
+        tabId: VALID_TAB_UUID,
+        clientMessageId,
+      }).success,
     ).toBe(valid);
   });
 
@@ -95,6 +104,14 @@ describe('chat-rpc.schema', () => {
       ).toBe(REQUEST_ID);
     });
 
+    it('accepts a Delegate first mode and rejects another value', () => {
+      const parse = (delegateFirst: string) =>
+        ChatCarryOverParamsSchema.safeParse({ ...base, delegateFirst });
+      expect(parse('delegate-first').success).toBe(true);
+      expect(parse('hands-on').success).toBe(true);
+      expect(parse('other').success).toBe(false);
+    });
+
     it('accepts params without a request ID (older renderer)', () => {
       const parsed = ChatCarryOverParamsSchema.parse(base);
       expect(parsed).not.toHaveProperty('requestId');
@@ -111,14 +128,21 @@ describe('chat-rpc.schema', () => {
       ).toBe(false);
     });
 
-    const turn = (length: number) => ({ role: 'user', text: 'x'.repeat(length) });
+    const turn = (length: number) => ({
+      role: 'user',
+      text: 'x'.repeat(length),
+    });
     const FULL = Array.from({ length: maxTotalChars / maxCharsPerTurn }, () =>
       turn(maxCharsPerTurn),
     );
     it.each([
       ['the largest total', FULL, true],
       ['the most turns', Array.from({ length: maxTurns }, () => turn(1)), true],
-      ['too many turns', Array.from({ length: maxTurns + 1 }, () => turn(1)), false],
+      [
+        'too many turns',
+        Array.from({ length: maxTurns + 1 }, () => turn(1)),
+        false,
+      ],
       ['a too long turn', [turn(maxCharsPerTurn + 1)], false],
       ['a too long total', [...FULL, turn(1)], false],
       ['an unknown role', [{ role: 'system', text: 'x' }], false],
@@ -180,27 +204,37 @@ describe('chat-rpc.schema', () => {
       );
     },
   );
-  it.each([ChatStartParamsSchema, ChatContinueParamsSchema, ChatResumeParamsSchema])(
-    'accepts only the command-center session role',
-    (schema) => {
-      const base = { tabId: VALID_TAB_UUID, sessionId: VALID_SESSION_UUID };
-      expect(schema.parse({ ...base, sessionRole: 'command-center' }).sessionRole).toBe('command-center');
-      expect(schema.safeParse({ ...base, sessionRole: 'admin' }).success).toBe(false);
-    },
-  );
+  it.each([
+    ChatStartParamsSchema,
+    ChatContinueParamsSchema,
+    ChatResumeParamsSchema,
+  ])('accepts only the command-center session role', (schema) => {
+    const base = { tabId: VALID_TAB_UUID, sessionId: VALID_SESSION_UUID };
+    expect(
+      schema.parse({ ...base, sessionRole: 'command-center' }).sessionRole,
+    ).toBe('command-center');
+    expect(schema.safeParse({ ...base, sessionRole: 'admin' }).success).toBe(
+      false,
+    );
+  });
 
-  it.each([ChatStartParamsSchema, ChatContinueParamsSchema, ChatResumeParamsSchema])(
-    'accepts only page and cards as questionCards',
-    (schema) => {
-      const base = { tabId: VALID_TAB_UUID, sessionId: VALID_SESSION_UUID };
-      expect(schema.parse({ ...base, questionCards: 'page' }).questionCards).toBe('page');
-      expect(schema.parse(base)).not.toHaveProperty('questionCards');
-      expect(schema.parse({ ...base, questionCards: 'cards' }).questionCards).toBe('cards');
-      for (const questionCards of ['sidebar', '', 'PAGE', null, true]) {
-        expect(schema.safeParse({ ...base, questionCards }).success).toBe(false);
-      }
-    },
-  );
+  it.each([
+    ChatStartParamsSchema,
+    ChatContinueParamsSchema,
+    ChatResumeParamsSchema,
+  ])('accepts only page and cards as questionCards', (schema) => {
+    const base = { tabId: VALID_TAB_UUID, sessionId: VALID_SESSION_UUID };
+    expect(schema.parse({ ...base, questionCards: 'page' }).questionCards).toBe(
+      'page',
+    );
+    expect(schema.parse(base)).not.toHaveProperty('questionCards');
+    expect(
+      schema.parse({ ...base, questionCards: 'cards' }).questionCards,
+    ).toBe('cards');
+    for (const questionCards of ['sidebar', '', 'PAGE', null, true]) {
+      expect(schema.safeParse({ ...base, questionCards }).success).toBe(false);
+    }
+  });
 
   describe('ChatStartParamsSchema', () => {
     it('bounds options.systemPrompt and preserves other options', () => {
@@ -569,6 +603,7 @@ describe.each([
       'sessionRole',
       'questionCards',
       'ptahUiFence',
+      'delegateFirst',
       'accountSelection',
       'clientMessageId',
     ],
@@ -590,10 +625,12 @@ describe.each([
       'sessionRole',
       'questionCards',
       'ptahUiFence',
+      'delegateFirst',
       'accountSelection',
       // Backend-owned follow-up queue (TASK_2026_884).
       'queueIntent',
       'admission',
+      'voice',
     ],
   ],
 ] as const)(
@@ -616,10 +653,18 @@ describe.each([
     });
 
     it('validates generated and mixed prompt provenance', () => {
-      expect(schema.parse({ ...required, origin: 'generated' }).origin).toBe('generated');
-      expect(schema.parse({ ...required, authoredText: '' }).authoredText).toBe('');
-      expect(schema.safeParse({ ...required, origin: 'typed' }).success).toBe(false);
-      expect(schema.safeParse({ ...required, authoredText: 42 }).success).toBe(false);
+      expect(schema.parse({ ...required, origin: 'generated' }).origin).toBe(
+        'generated',
+      );
+      expect(schema.parse({ ...required, authoredText: '' }).authoredText).toBe(
+        '',
+      );
+      expect(schema.safeParse({ ...required, origin: 'typed' }).success).toBe(
+        false,
+      );
+      expect(schema.safeParse({ ...required, authoredText: 42 }).success).toBe(
+        false,
+      );
     });
 
     it('declares the expected session keys', () => {
@@ -685,3 +730,59 @@ describe.each([
     });
   },
 );
+
+describe.each([
+  ['start', ChatStartParamsSchema, { tabId: VALID_TAB_UUID }],
+  [
+    'continue',
+    ChatContinueParamsSchema,
+    { tabId: VALID_TAB_UUID, sessionId: VALID_SESSION_UUID },
+  ],
+  [
+    'resume',
+    ChatResumeParamsSchema,
+    { tabId: VALID_TAB_UUID, sessionId: VALID_SESSION_UUID },
+  ],
+] as const)('delegateFirst validation for %s', (_method, schema, required) => {
+  it.each(['delegate-first', 'hands-on'] as const)(
+    'accepts %s',
+    (delegateFirst) => {
+      expect(schema.parse({ ...required, delegateFirst }).delegateFirst).toBe(
+        delegateFirst,
+      );
+    },
+  );
+
+  it('keeps an absent mode absent', () => {
+    expect(schema.parse(required)).not.toHaveProperty('delegateFirst');
+  });
+
+  it.each([true, false, 'always', 1])('rejects %p', (delegateFirst) => {
+    expect(() => schema.parse({ ...required, delegateFirst })).toThrow(
+      ZodError,
+    );
+  });
+});
+
+describe('chat:continue voice marker', () => {
+  const required = {
+    prompt: 'hi',
+    tabId: VALID_TAB_UUID,
+    sessionId: VALID_SESSION_UUID,
+  };
+
+  it('accepts true and keeps an absent marker absent', () => {
+    expect(
+      ChatContinueParamsSchema.parse({ ...required, voice: true }).voice,
+    ).toBe(true);
+    expect(ChatContinueParamsSchema.parse(required)).not.toHaveProperty(
+      'voice',
+    );
+  });
+
+  it.each([false, 'yes', 1])('rejects %s', (voice) => {
+    expect(
+      ChatContinueParamsSchema.safeParse({ ...required, voice }).success,
+    ).toBe(false);
+  });
+});

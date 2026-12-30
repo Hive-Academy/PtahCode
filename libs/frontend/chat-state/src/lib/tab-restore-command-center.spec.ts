@@ -56,5 +56,34 @@ describe('Command Center tab marker restore', () => {
 
   it('leaves an unmarked tab ordinary', () => {
     expect(sanitizeRestoredTab(baseTab).commandCenterOrigin).toBeUndefined();
+    expect(sanitizeRestoredTab(baseTab).delegateFirst).toBeUndefined();
+  });
+
+  it('persists and restores per-tab delegateFirst only for non-Command-Center tabs', () => {
+    const enabled = projectTabForPersist({ ...baseTab, delegateFirst: true });
+    expect(enabled.delegateFirst).toBe(true);
+    expect(sanitizeRestoredTab(enabled).delegateFirst).toBe(true);
+
+    const disabled = projectTabForPersist({ ...baseTab, delegateFirst: false });
+    expect(sanitizeRestoredTab(disabled).delegateFirst).toBe(false);
+
+    const ccTab = projectTabForPersist({
+      ...baseTab,
+      commandCenterOrigin: {
+        workspaceId: '/workspace',
+        createdAt: 1,
+        version: 1,
+      },
+      delegateFirst: true,
+    });
+    expect(sanitizeRestoredTab(ccTab).delegateFirst).toBeUndefined();
+
+    const childTab = projectTabForPersist({
+      ...baseTab,
+      isChildSession: true,
+      delegateFirst: true,
+    });
+    expect(sanitizeRestoredTab(childTab).isChildSession).toBe(true);
+    expect(sanitizeRestoredTab(childTab).delegateFirst).toBeUndefined();
   });
 });

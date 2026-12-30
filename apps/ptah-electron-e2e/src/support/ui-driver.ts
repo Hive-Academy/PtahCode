@@ -47,7 +47,7 @@ const SURFACE_HOSTS: Record<
 const GOTO_TIMEOUT_MS = 30_000;
 const GOTO_RETRY_MS = 2_000;
 
-export type ThothTab = 'memory' | 'skills' | 'cron' | 'gateway';
+export type ThothTab = 'memory' | 'knowledge' | 'skills' | 'cron' | 'gateway';
 
 export type RpcResolver = unknown | string;
 
@@ -90,7 +90,10 @@ const DEFAULT_SETUP_EFFECTIVE_PAIR: ModelPair = {
 };
 
 /** Marker key for a mocked RPC resolver to answer with `success: false`. */
-const UI_RPC_ERROR_KEY = '__uiRpcError';
+export const UI_RPC_ERROR_KEY = '__uiRpcError';
+
+/** Marker key for a mocked reply that never arrives, to hold a screen in its loading state. */
+export const UI_RPC_PENDING_KEY = '__uiRpcPending';
 
 const DEFAULT_STARTUP_CONFIG: StartupConfigSeed = {
   initialView: 'chat',
@@ -291,11 +294,21 @@ export class UiDriver {
           (g.__uiObservedCalls ?? []).push({ method, params });
 
           let data: unknown;
-          // Only the built-in Setup setter can fail; spec mocks never do.
+          // The built-in Setup setter can fail, and so can a mocked reply that carries the error marker.
           let setupFailure: string | undefined;
           const mocked = resolveMockValue(method, params);
           if (mocked.found) {
-            data = mocked.data;
+            const marked =
+              mocked.data !== null && typeof mocked.data === 'object'
+                ? (mocked.data as Record<string, unknown>)
+                : {};
+            // A mocked reply can fail, or never arrive (a loading screen).
+            if (marked[seed.rpcPendingKey] === true) return;
+            if (typeof marked[seed.rpcErrorKey] === 'string') {
+              setupFailure = marked[seed.rpcErrorKey] as string;
+            } else {
+              data = mocked.data;
+            }
           } else if (method === 'wizard:get-setup-model') {
             data = handleDefaultGetSetupModel();
           } else if (method === 'wizard:set-setup-model') {
@@ -337,6 +350,7 @@ export class UiDriver {
         namespaceDefaults: NAMESPACE_EMPTY_DEFAULTS,
         defaultSetupEffective: DEFAULT_SETUP_EFFECTIVE_PAIR,
         rpcErrorKey: UI_RPC_ERROR_KEY,
+        rpcPendingKey: UI_RPC_PENDING_KEY,
       },
     );
   }

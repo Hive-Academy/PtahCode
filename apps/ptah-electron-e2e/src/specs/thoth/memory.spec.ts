@@ -45,7 +45,7 @@ function makeEntry(
 async function openListView(page: Page): Promise<void> {
   await page
     .locator('[data-testid="thoth-section-memory"]')
-    .getByRole('tab', { name: 'List', exact: true })
+    .locator('[role="tab"][data-tab-id="list"]')
     .click();
 }
 
@@ -67,10 +67,29 @@ test.describe('Thoth — Memory tab', () => {
       },
       'memory:list': { memories: entries, total: entries.length },
       'memory:searchSymbols': { items: [], total: 0 },
+      // WorkspaceIndexingService reads `result.data.status`, so the status
+      // must be nested; a flat reply leaves the Code index tab in Loading.
       'indexing:getStatus': {
-        state: 'ready',
-        lastIndexedAt: 1_700_000_000_000,
-        pipelineEnabled: true,
+        status: {
+          state: 'indexed',
+          running: null,
+          lastRun: null,
+          workspaceFingerprint: 'fp-e2e',
+          gitHeadSha: 'abc1234',
+          currentGitHeadSha: 'abc1234',
+          lastIndexedAt: 1_700_000_000_000,
+          symbolsEnabled: true,
+          memoryEnabled: true,
+          symbolsCursor: null,
+          disclosureAcknowledgedAt: 1_700_000_000_000,
+          lastDismissedStaleSha: null,
+          errorMessage: null,
+          codeSymbolCount: 120,
+          memoryChunkCount: 10,
+          fileCount: 12,
+          vec: { ok: true },
+          embedder: { ready: true },
+        },
       },
     });
 
@@ -79,19 +98,25 @@ test.describe('Thoth — Memory tab', () => {
     const page = ui.page;
 
     await expect(
-      page.locator('[data-testid="memory-stat-core"]').getByRole('button'),
-    ).toHaveAccessibleName('Core 3');
+      page.locator('[data-testid="memory-stat-core"]'),
+    ).toContainText('Core');
+    await expect(
+      page.locator('[data-testid="memory-stat-core"]'),
+    ).toContainText('3');
     await expect(page.locator('[data-testid="memory-stat-recall"]')).toHaveText(
       '5',
     );
     await expect(
-      page.locator('[data-testid="memory-stat-archival"]').getByRole('button'),
-    ).toHaveAccessibleName('Archival 2');
+      page.locator('[data-testid="memory-stat-archival"]'),
+    ).toContainText('Archival');
     await expect(
-      page
-        .locator('[data-testid="memory-stat-code-index"]')
-        .getByRole('button'),
-    ).toHaveAccessibleName('Code index 120');
+      page.locator('[data-testid="memory-stat-archival"]'),
+    ).toContainText('2');
+    // The Code index count moved from the stats row into the Code index tab.
+    // The visible prefix hides on narrow panes; the accessible name keeps it.
+    await expect(
+      page.locator('[role="tab"][data-tab-id="code"]'),
+    ).toHaveAttribute('aria-label', /120 symbols · Indexed/);
 
     await openListView(page);
 

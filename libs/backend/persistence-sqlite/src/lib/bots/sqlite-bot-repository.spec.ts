@@ -111,6 +111,16 @@ function update(
     ...overrides,
   };
 }
+/** Runs `work` while `process.platform` reports `platform`, then restores it. */
+function asPlatform<T>(platform: NodeJS.Platform, work: () => T): T {
+  const original = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: platform });
+  try {
+    return work();
+  } finally {
+    if (original) Object.defineProperty(process, 'platform', original);
+  }
+}
 
 describe('SqliteBotRepository', () => {
   let store: ReturnType<typeof open>;
@@ -321,9 +331,7 @@ describe('SqliteBotRepository', () => {
   });
 
   it('finds a workspace bot by the same root under a different Windows casing', () => {
-    const original = Object.getOwnPropertyDescriptor(process, 'platform');
-    Object.defineProperty(process, 'platform', { value: 'win32' });
-    try {
+    asPlatform('win32', () => {
       const root: BotScope = {
         kind: 'workspace',
         workspaceRoot: 'C:\\Projects\\Foo',
@@ -338,9 +346,246 @@ describe('SqliteBotRepository', () => {
       expect(
         store.repo.list(reopened).map((row) => row.definition?.id),
       ).toEqual([bot.id]);
-    } finally {
-      if (original) Object.defineProperty(process, 'platform', original);
-    }
+    });
+  });
+
+  it('reads a workspace row written before the Windows case fold under any casing', () => {
+    const scope: BotScope = {
+      kind: 'workspace',
+      workspaceRoot: 'C:\\Projects\\Foo',
+    };
+    const imageId = randomUUID();
+    const bot = definition({ scope, avatar: { kind: 'image', imageId } });
+    // A pre-fix build stored the root exactly as given, without the win32 fold.
+    asPlatform('linux', () => {
+      store.repo.stageAvatar(imageId, scope, 'image/png', Buffer.from('bytes'));
+      store.repo.save(bot, null);
+    });
+    asPlatform('win32', () => {
+      const reopened: BotScope = {
+        kind: 'workspace',
+        workspaceRoot: 'c:\\projects\\foo',
+      };
+      expect(store.repo.get(bot.id, reopened)?.definition?.id).toBe(bot.id);
+      expect(
+        store.repo.list(reopened).map((row) => row.definition?.id),
+      ).toEqual([bot.id]);
+      expect(store.repo.revisions(bot.id, reopened)).toHaveLength(1);
+      expect(store.repo.readAvatar(imageId, reopened)?.ownerBotId).toBe(bot.id);
+      store.repo.save(update(bot), 1);
+      expect(
+        store.repo.delete(bot.id, reopened, 2, {
+          memory: 'keep',
+          history: 'keep',
+        }),
+      ).toEqual({ revisionsRemoved: 0, imagesRemoved: 0 });
+      expect(store.repo.get(bot.id, reopened)).toBeNull();
+    });
+  });
+
+  it('keeps workspace-root matching case-sensitive outside Windows', () => {
+    const scope: BotScope = {
+      kind: 'workspace',
+      workspaceRoot: 'C:\\Projects\\Foo',
+    };
+    const otherCasing: BotScope = {
+      kind: 'workspace',
+      workspaceRoot: 'c:\\projects\\foo',
+    };
+    const imageId = randomUUID();
+    const bot = definition({ scope, avatar: { kind: 'image', imageId } });
+    asPlatform('linux', () => {
+      store.repo.stageAvatar(imageId, scope, 'image/png', Buffer.from('bytes'));
+      store.repo.save(bot, null);
+      expect(store.repo.get(bot.id, otherCasing)).toBeNull();
+      expect(store.repo.list(otherCasing)).toEqual([]);
+      expect(store.repo.readAvatar(imageId, otherCasing)).toBeNull();
+      expect(() =>
+        store.repo.save(update(bot, { scope: otherCasing }), 1),
+      ).toThrow('scope-denied');
+      const staged = randomUUID();
+      store.repo.stageAvatar(staged, scope, 'image/png', Buffer.from('x'));
+      expect(() =>
+        store.repo.save(
+          definition({
+            scope: otherCasing,
+            avatar: { kind: 'image', imageId: staged },
+          }),
+          null,
+        ),
+      ).toThrow('scope-denied');
+      for (let index = 0; index < 10; index++)
+        store.repo.stageAvatar(
+          randomUUID(),
+          otherCasing,
+          'image/png',
+          Buffer.alloc(2097152),
+        );
+      expect(store.repo.get(bot.id, scope)?.definition?.id).toBe(bot.id);
+    });
+  });
+
+  it('lists only the rows of the requested workspace', () => {
+    const first: BotScope = {
+      kind: 'workspace',
+      workspaceRoot: 'C:\\Projects\\Foo',
+    };
+    const second: BotScope = {
+      kind: 'workspace',
+      workspaceRoot: 'C:\\Projects\\Bar',
+    };
+    const one = definition({ scope: first });
+    const two = definition({ scope: second });
+    store.repo.save(one, null);
+    store.repo.save(two, null);
+    expect(store.repo.list(first).map((row) => row.definition?.id)).toEqual([
+      one.id,
+    ]);
+    expect(store.repo.list(second).map((row) => row.definition?.id)).toEqual([
+      two.id,
+    ]);
+  });
+
+  it('counts staged images of a legacy-cased workspace against the quota', () => {
+    const scope: BotScope = {
+      kind: 'workspace',
+      workspaceRoot: 'C:\\Projects\\Foo',
+    };
+    asPlatform('linux', () => {
+      for (let index = 0; index < 10; index++)
+        store.repo.stageAvatar(
+          randomUUID(),
+          scope,
+          'image/png',
+          Buffer.alloc(2097152),
+        );
+    });
+    asPlatform('win32', () => {
+      expect(() =>
+        store.repo.stageAvatar(
+          randomUUID(),
+          { kind: 'workspace', workspaceRoot: 'c:\\projects\\foo' },
+          'image/png',
+          Buffer.from('one byte over'),
+        ),
+      ).toThrow('quota');
+    });
+  });
+
+  it('claims a legacy-cased staged avatar on Windows and distinguishes expiry from foreign scope', () => {
+    const legacyScope: BotScope = {
+      kind: 'workspace',
+      workspaceRoot: 'C:\\Projects\\Foo',
+    };
+    const reopened: BotScope = {
+      kind: 'workspace',
+      workspaceRoot: 'c:\\projects\\foo',
+    };
+    const liveImage = randomUUID();
+    const expiredImage = randomUUID();
+    asPlatform('linux', () => {
+      store.repo.stageAvatar(
+        liveImage,
+        legacyScope,
+        'image/png',
+        Buffer.from('live'),
+      );
+      store.repo.stageAvatar(
+        expiredImage,
+        legacyScope,
+        'image/png',
+        Buffer.from('expired'),
+      );
+    });
+    asPlatform('win32', () => {
+      expect(() =>
+        store.repo.save(
+          definition({
+            scope: user,
+            avatar: { kind: 'image', imageId: liveImage },
+          }),
+          null,
+        ),
+      ).toThrow('scope-denied');
+      expect(() =>
+        store.repo.save(
+          definition({
+            scope: { kind: 'workspace', workspaceRoot: 'C:\\Projects\\Bar' },
+            avatar: { kind: 'image', imageId: liveImage },
+          }),
+          null,
+        ),
+      ).toThrow('scope-denied');
+      const owner = definition({
+        scope: reopened,
+        avatar: { kind: 'image', imageId: liveImage },
+      });
+      store.repo.save(owner, null);
+      expect(store.repo.readAvatar(liveImage, legacyScope)?.ownerBotId).toBe(
+        owner.id,
+      );
+      store.advance(24 * 60 * 60 * 1000);
+      expect(() =>
+        store.repo.save(
+          definition({
+            scope: reopened,
+            avatar: { kind: 'image', imageId: expiredImage },
+          }),
+          null,
+        ),
+      ).toThrow('not-found');
+    });
+  });
+
+  it('keeps user scope and other workspaces isolated on Windows', () => {
+    const foo: BotScope = {
+      kind: 'workspace',
+      workspaceRoot: 'C:\\Projects\\Foo',
+    };
+    const bar: BotScope = {
+      kind: 'workspace',
+      workspaceRoot: 'C:\\Projects\\Bar',
+    };
+    asPlatform('win32', () => {
+      const imageId = randomUUID();
+      store.repo.stageAvatar(imageId, foo, 'image/png', Buffer.from('foo'));
+      const bot = definition({
+        scope: foo,
+        avatar: { kind: 'image', imageId },
+      });
+      store.repo.save(bot, null);
+      for (const foreign of [user, bar]) {
+        expect(store.repo.list(foreign)).toEqual([]);
+        expect(store.repo.get(bot.id, foreign)).toBeNull();
+        expect(store.repo.readAvatar(imageId, foreign)).toBeNull();
+        expect(() =>
+          store.repo.save(update(bot, { scope: foreign }), 1),
+        ).toThrow('scope-denied');
+      }
+      for (let index = 0; index < 10; index++)
+        store.repo.stageAvatar(
+          randomUUID(),
+          foo,
+          'image/png',
+          Buffer.alloc(2097152),
+        );
+      expect(
+        store.repo.stageAvatar(
+          randomUUID(),
+          bar,
+          'image/png',
+          Buffer.from('ok'),
+        ).ownerBotId,
+      ).toBeNull();
+      expect(
+        store.repo.stageAvatar(
+          randomUUID(),
+          user,
+          'image/png',
+          Buffer.from('ok'),
+        ).ownerBotId,
+      ).toBeNull();
+    });
   });
 
   it('enforces scope/root and existing owner denial without changing records', () => {
@@ -599,6 +844,29 @@ describe('SqliteBotRepository', () => {
       expect(store.repo.findLiveById(bot.id)).toBeNull();
       expect(store.repo.findLiveById(randomUUID())).toBeNull();
       expect(() => store.repo.findLiveById('')).toThrow(
+        new BotRepositoryError('invalid', 'Bot repository: invalid'),
+      );
+    });
+  });
+
+  describe('isTombstoned', () => {
+    it('returns true only for deleted bots and false for active, archived, or missing bots', () => {
+      const active = definition();
+      const archived = definition({ archivedAt: 500 });
+      const deleted = definition();
+      store.repo.save(active, null);
+      store.repo.save(archived, null);
+      store.repo.save(deleted, null);
+      store.repo.delete(deleted.id, user, 1, {
+        memory: 'keep',
+        history: 'keep',
+      });
+
+      expect(store.repo.isTombstoned(active.id)).toBe(false);
+      expect(store.repo.isTombstoned(archived.id)).toBe(false);
+      expect(store.repo.isTombstoned(deleted.id)).toBe(true);
+      expect(store.repo.isTombstoned(randomUUID())).toBe(false);
+      expect(() => store.repo.isTombstoned('')).toThrow(
         new BotRepositoryError('invalid', 'Bot repository: invalid'),
       );
     });

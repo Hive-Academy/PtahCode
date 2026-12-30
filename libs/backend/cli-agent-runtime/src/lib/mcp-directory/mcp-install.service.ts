@@ -62,6 +62,7 @@ import {
   createAllMcpFacets,
   McpIntentPersistError,
   McpIntentStore,
+  mcpIntentWorkspaceKey,
   type HarnessMcpIntent,
   type HarnessReconcilerService,
   type IHarnessMcpFacet,
@@ -72,6 +73,8 @@ import {
   classifyMcpScope,
   mcpApprovalFingerprint,
   mcpApprovalVariables,
+  maskMcpSecretValues,
+  mcpSecretReferences,
   MCP_INSTALL_RESULT_COPY,
   type CapabilityScope,
   type InstalledMcpServer,
@@ -85,6 +88,7 @@ import {
   type McpStdioApprovalState,
 } from '@ptah-extension/shared';
 import { worktreeMainRoot } from '../cli-agents/git-main-checkout-root';
+import type { McpImportSecretStore } from './mcp-import-secrets';
 import {
   readClaudeUserMcpServers,
   type ClaudeUserMcpScope,
@@ -154,6 +158,13 @@ export interface McpInstallServiceOptions {
    * spawned, which is the safe answer for a surface that did not say.
    */
   provenance?: McpInstallProvenance;
+  /**
+   * The encrypted values of imported servers (#1503). They follow their
+   * record: an uninstall deletes them and a make-global moves them. Set by
+   * every host surface that uninstalls or promotes; one that only installs or
+   * lists needs none.
+   */
+  secrets?: McpImportSecretStore;
 }
 
 /** The detail logged for a caught cause: never sent to the UI. */
@@ -224,6 +235,11 @@ export class McpInstallService {
    * No config file is written. Every target succeeds once the intent is saved,
    * and every target reports the read or write failure when it cannot be saved.
    *
+   * A config with a `ptah-secret:` reference is refused and nothing is saved.
+   * Only the import creates references, and it records its servers itself: one
+   * that arrives here would name the stored values of an imported server with
+   * the same key.
+   *
    * @param serverName - Registry name for tracking (e.g. `io.github.user/server`)
    * @param serverKey - Config key (e.g. `github`, `filesystem`)
    * @param config - Transport configuration
@@ -239,6 +255,13 @@ export class McpInstallService {
     workspaceRoot?: string,
     scope: CapabilityScope = 'workspace',
   ): Promise<McpInstallResult[]> {
+    if (mcpSecretReferences(config).length > 0) {
+      this.options.warn?.(
+        '[mcp-install] An MCP server that names a stored secret was refused',
+        { serverKey, scope },
+      );
+      return targets.map((target) => notSaved(target, 'intent-not-saved'));
+    }
     try {
       this.intents.record({
         serverKey,
@@ -252,7 +275,8 @@ export class McpInstallService {
       });
     } catch (error: unknown) {
       if (!(error instanceof McpIntentPersistError)) throw error;
-      return this.intentNotSaved(targets, serverKey, error);
+      const failure = this.intentFailure(serverKey, error);
+      return targets.map((target) => notSaved(target, failure));
     }
     this.options.onIntentsChanged?.();
     // #1506, #1569: an agent-recorded install is saved but not always served,
@@ -320,17 +344,50 @@ export class McpInstallService {
    * workspace root or this workspace never recorded the server, and
    * `McpIntentPersistError` when the change could not be saved. No config
    * file is written in any case.
+   *
+   * The stored values of an imported server are copied to the global record
+   * first, so a copy that fails promotes nothing (the error is thrown).
    */
   async makeGlobal(
     serverKey: string,
     workspaceRoot: string,
     homeTargets: readonly McpInstallTarget[],
   ): Promise<McpInstallResult[]> {
-    const targets = this.intents.makeGlobal(
-      serverKey,
-      workspaceRoot,
-      homeTargets,
-    );
+    const { secrets } = this.options;
+    const promotesRecord =
+      this.intents.targetsIn(serverKey, 'workspace', workspaceRoot).length > 0;
+    const undoCopy =
+      secrets !== undefined &&
+      promotesRecord &&
+      this.usesStoredSecrets(serverKey, workspaceRoot)
+        ? await secrets.copyToGlobal(
+            serverKey,
+            mcpIntentWorkspaceKey(workspaceRoot),
+          )
+        : undefined;
+    let targets: McpInstallTarget[];
+    try {
+      targets = this.intents.makeGlobal(serverKey, workspaceRoot, homeTargets);
+    } catch (error: unknown) {
+      await this.undoSecretChange(serverKey, undoCopy);
+      throw error;
+    }
+    if (promotesRecord) {
+      try {
+        await secrets?.delete(
+          serverKey,
+          'workspace',
+          mcpIntentWorkspaceKey(workspaceRoot),
+        );
+      } catch (error: unknown) {
+        // degradation-audit: reported - logged here. The promotion is saved
+        // and served; only an encrypted copy no record names is left behind.
+        this.options.warn?.(
+          '[mcp-install] The stored secret of a promoted MCP server was not removed from its workspace',
+          { serverKey, errorName: errorName(error) },
+        );
+      }
+    }
     this.options.onIntentsChanged?.();
     return targets.map((target) => recorded(target));
   }
@@ -359,6 +416,14 @@ export class McpInstallService {
    * No config file is edited. A target this workspace never recorded the key
    * for fails with copy that says so: the entry, if any, is the user's own,
    * in a file Ptah does not edit (decision D2).
+   *
+   * The stored values of an imported server are deleted with its record, and
+   * before it: when they cannot be deleted the record stays, so the user can
+   * try again instead of leaving a credential nothing lists any more.
+   *
+   * The records are dropped one by one, and the first failure stops the rest.
+   * A target only a dropped record held then succeeds; a target that a record
+   * still holds reports the failure.
    */
   async uninstall(
     serverKey: string,
@@ -367,31 +432,150 @@ export class McpInstallService {
     options: McpUninstallOptions = {},
   ): Promise<McpInstallResult[]> {
     const scopes = this.uninstallScopes(serverKey, workspaceRoot, options);
-    const recordedTargets = new Set(
-      scopes.flatMap((scope) =>
-        this.intents.targetsIn(serverKey, scope, workspaceRoot),
-      ),
+    const held = scopes.map((scope) =>
+      this.intents.targetsIn(serverKey, scope, workspaceRoot),
     );
+    const recordedTargets = new Set(held.flat());
     const requested =
       targets !== undefined && targets.length > 0
         ? targets
         : [...recordedTargets];
     const visited = requested.length > 0 ? requested : ALL_TARGETS;
 
+    const { dropped, failure } = await this.dropRecords(
+      serverKey,
+      scopes,
+      targets,
+      workspaceRoot,
+    );
+    // Nothing dropped: the whole request failed. Otherwise only the targets
+    // of the records that are still there did.
+    const kept = new Set(dropped === 0 ? visited : held.slice(dropped).flat());
+    return visited.map((target) => {
+      if (failure !== undefined && kept.has(target)) {
+        return notSaved(target, failure);
+      }
+      return recordedTargets.has(target)
+        ? recorded(target)
+        : notRecorded(target, serverKey);
+    });
+  }
+
+  /**
+   * Drop the records of `scopes` in order, up to the first one that fails.
+   * Whatever ends the loop, a running session hears about a dropped record.
+   */
+  private async dropRecords(
+    serverKey: string,
+    scopes: readonly CapabilityScope[],
+    targets: McpInstallTarget[] | undefined,
+    workspaceRoot: string | undefined,
+  ): Promise<{ dropped: number; failure?: IntentFailureCode }> {
+    let dropped = 0;
     try {
       for (const scope of scopes) {
-        this.intents.forget(serverKey, { scope, workspaceRoot, targets });
+        let undoRelease: (() => Promise<void>) | undefined;
+        try {
+          undoRelease = await this.releaseSecrets(
+            serverKey,
+            scope,
+            targets,
+            workspaceRoot,
+          );
+        } catch (error: unknown) {
+          // degradation-audit: reported - logged here, and every target of the
+          // record reports that the change was not saved.
+          this.options.warn?.(
+            '[mcp-install] The stored secret of an MCP server was not deleted',
+            { serverKey, scope, errorName: errorName(error) },
+          );
+          return { dropped, failure: 'intent-not-saved' };
+        }
+        try {
+          this.intents.forget(serverKey, { scope, workspaceRoot, targets });
+        } catch (error: unknown) {
+          await this.undoSecretChange(serverKey, undoRelease);
+          if (!(error instanceof McpIntentPersistError)) throw error;
+          return { dropped, failure: this.intentFailure(serverKey, error) };
+        }
+        dropped += 1;
       }
-    } catch (error: unknown) {
-      if (!(error instanceof McpIntentPersistError)) throw error;
-      return this.intentNotSaved(visited, serverKey, error);
+      return { dropped };
+    } finally {
+      if (dropped > 0) this.options.onIntentsChanged?.();
     }
-    this.options.onIntentsChanged?.();
-    return visited.map((target) =>
-      recordedTargets.has(target)
-        ? recorded(target)
-        : notRecorded(target, serverKey),
-    );
+  }
+
+  /**
+   * Delete the stored secrets of one record when the uninstall removes the
+   * whole record; a record that keeps a target keeps them. Returns the undo.
+   *
+   * @throws when the secrets of a server that uses them cannot be deleted. A
+   *   server that names no stored secret is not held back by a broken store.
+   */
+  private async releaseSecrets(
+    serverKey: string,
+    scope: CapabilityScope,
+    targets: readonly McpInstallTarget[] | undefined,
+    workspaceRoot: string | undefined,
+  ): Promise<(() => Promise<void>) | undefined> {
+    const { secrets } = this.options;
+    if (secrets === undefined) return undefined;
+    const held = this.intents.targetsIn(serverKey, scope, workspaceRoot);
+    const dropsRecord =
+      held.length > 0 &&
+      (targets === undefined ||
+        targets.length === 0 ||
+        held.every((target) => targets.includes(target)));
+    if (!dropsRecord) return undefined;
+    try {
+      return await secrets.release(
+        serverKey,
+        scope,
+        scope === 'workspace' && workspaceRoot !== undefined
+          ? mcpIntentWorkspaceKey(workspaceRoot)
+          : undefined,
+      );
+    } catch (error: unknown) {
+      if (this.usesStoredSecrets(serverKey, workspaceRoot)) throw error;
+      // This server names no stored secret, so its uninstall goes on.
+      this.options.warn?.(
+        '[mcp-install] The secret slot of an MCP server could not be cleared',
+        { serverKey, scope, errorName: errorName(error) },
+      );
+      return undefined;
+    }
+  }
+
+  /** Whether a record of this key names a stored secret. */
+  private usesStoredSecrets(
+    serverKey: string,
+    workspaceRoot: string | undefined,
+  ): boolean {
+    return this.intents
+      .listFor(workspaceRoot ?? '')
+      .some(
+        (intent) =>
+          intent.serverKey === serverKey &&
+          mcpSecretReferences(intent.config).length > 0,
+      );
+  }
+
+  /** Put stored secrets back after the record change they belong to failed. */
+  private async undoSecretChange(
+    serverKey: string,
+    undo: (() => Promise<void>) | undefined,
+  ): Promise<void> {
+    try {
+      await undo?.();
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged here. The record then names a
+      // value that is gone, so the gateway does not serve it (fails closed).
+      this.options.warn?.(
+        '[mcp-install] The stored secret of an MCP server could not be restored',
+        { serverKey, errorName: errorName(error) },
+      );
+    }
   }
 
   /** The records an uninstall drops; see {@link uninstall}. */
@@ -825,27 +1009,42 @@ export class McpInstallService {
     }));
   }
 
-  /** Every target fails: the intent change was not saved. */
-  private intentNotSaved(
-    targets: readonly McpInstallTarget[],
+  /** Log an intent change that was not saved, and the code its targets report. */
+  private intentFailure(
     serverKey: string,
     error: McpIntentPersistError,
-  ): McpInstallResult[] {
+  ): IntentFailureCode {
     this.options.warn?.('[mcp-install] The MCP intent change was not saved', {
       serverKey,
       ...causeDetail(error),
       code: error.code,
     });
-    const code =
-      error.code === 'read-failed' ? 'intent-unreadable' : 'intent-not-saved';
-    return targets.map((target) => ({
-      target,
-      configPath: '',
-      success: false,
-      code,
-      error: MCP_INSTALL_RESULT_COPY[code],
-    }));
+    return error.code === 'read-failed'
+      ? 'intent-unreadable'
+      : 'intent-not-saved';
   }
+}
+
+/** Why an intent change was not saved. */
+type IntentFailureCode = 'intent-unreadable' | 'intent-not-saved';
+
+/** A target whose intent change was not saved, in fixed copy. */
+function notSaved(
+  target: McpInstallTarget,
+  code: IntentFailureCode,
+): McpInstallResult {
+  return {
+    target,
+    configPath: '',
+    success: false,
+    code,
+    error: MCP_INSTALL_RESULT_COPY[code],
+  };
+}
+
+/** The class of a caught value: all a secret store failure may log. */
+function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
 }
 
 /**
@@ -950,33 +1149,12 @@ function mainCheckoutApprovalReason(
  * the renderer, or a renderer log. The URL stays as recorded: the prompt has
  * to show the address, and it holds `${VAR}` references, never their values.
  *
- * `env` sits on the config BASE, so an `http` or `sse` config carries one too.
- * Both maps are blanked for every transport, which is what the
- * `InstalledMcpServer.approval` contract promises: names with empty values,
- * whatever the transport.
+ * The rule itself lives in `@ptah-extension/shared` (`maskMcpSecretValues`),
+ * because the Marketplace import reports the same configs under the same
+ * contract.
  */
 function withoutSecretValues(config: McpServerConfig): McpServerConfig {
-  const blank = (
-    values: Record<string, string> | undefined,
-  ): Record<string, string> | undefined => {
-    if (values === undefined || Object.keys(values).length === 0) {
-      return undefined;
-    }
-    const blanked: Record<string, string> = {};
-    for (const name of Object.keys(values)) blanked[name] = '';
-    return blanked;
-  };
-  const env = blank(config.env);
-  if (config.type === 'stdio') {
-    return env === undefined ? config : { ...config, env };
-  }
-  const headers = blank(config.headers);
-  if (env === undefined && headers === undefined) return config;
-  return {
-    ...config,
-    ...(env === undefined ? {} : { env }),
-    ...(headers === undefined ? {} : { headers }),
-  };
+  return maskMcpSecretValues(config);
 }
 
 /**

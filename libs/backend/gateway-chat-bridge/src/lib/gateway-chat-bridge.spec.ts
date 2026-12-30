@@ -49,7 +49,10 @@ jest.mock('node:fs/promises', () => {
 import { EventEmitter } from 'node:events';
 import { access } from 'node:fs/promises';
 import { GatewayChatBridge } from './gateway-chat-bridge';
-import { UserLanePinRegistry, userLaneInventory } from '@ptah-extension/lane-routing';
+import {
+  UserLanePinRegistry,
+  userLaneInventory,
+} from '@ptah-extension/lane-routing';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import {
@@ -495,6 +498,8 @@ function setup(options?: {
     undefined,
     undefined,
     options?.lanePins,
+    undefined,
+    { assertNotBotOwned: jest.fn(async () => undefined) },
   ] as unknown as ConstructorParameters<typeof GatewayChatBridge>;
   const bridge = new GatewayChatBridge(...ctorArgs);
   return {
@@ -534,8 +539,16 @@ describe('GatewayChatBridge', () => {
     });
 
     h.bridge.start();
-    h.gateway.emit('inbound', makeEvent(binding, 'Use Local Helper', { conversation, userAuthoredText: 'Use Local Helper' }));
-    await flushUntil(() => h.gateway.completeOutboundTurn.mock.calls.length === 1);
+    h.gateway.emit(
+      'inbound',
+      makeEvent(binding, 'Use Local Helper', {
+        conversation,
+        userAuthoredText: 'Use Local Helper',
+      }),
+    );
+    await flushUntil(
+      () => h.gateway.completeOutboundTurn.mock.calls.length === 1,
+    );
 
     expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
     expect(h.adapter.startChatSession).toHaveBeenCalledTimes(1);
@@ -550,19 +563,36 @@ describe('GatewayChatBridge', () => {
     const h = setup({ lanePins: registry });
     const binding = makeBinding({ platform: 'discord' });
     const inventory = userLaneInventory([]);
-    const verify = (cli: string) => registry.verify(['gw-conv-1'], { id: cli, cli }, inventory);
+    const verify = (cli: string) =>
+      registry.verify(['gw-conv-1'], { id: cli, cli }, inventory);
     h.adapter.startChatSession
       .mockRejectedValueOnce(new Error('send failed'))
       .mockResolvedValue(await scriptedStream([messageComplete(SDK_UUID)]));
     h.bridge.start();
-    h.gateway.emit('inbound', makeEvent(binding, 'codex', { userAuthoredText: 'codex' }));
+    h.gateway.emit(
+      'inbound',
+      makeEvent(binding, 'codex', { userAuthoredText: 'codex' }),
+    );
     expect(verify('codex')).toBe('named');
-    h.gateway.emit('inbound', makeEvent(binding, 'antigravity', { messageId: 'gwmsg-2', userAuthoredText: 'antigravity' }));
+    h.gateway.emit(
+      'inbound',
+      makeEvent(binding, 'antigravity', {
+        messageId: 'gwmsg-2',
+        userAuthoredText: 'antigravity',
+      }),
+    );
     expect(verify('codex')).toBe('not-named');
     expect(verify('antigravity')).toBe('named');
-    await flushUntil(() => h.gateway.completeOutboundTurn.mock.calls.length === 2);
-    h.gateway.emit('inbound', makeEvent(makeBinding({ platform: 'slack' }), 'use codex'));
-    await flushUntil(() => h.gateway.completeOutboundTurn.mock.calls.length === 3);
+    await flushUntil(
+      () => h.gateway.completeOutboundTurn.mock.calls.length === 2,
+    );
+    h.gateway.emit(
+      'inbound',
+      makeEvent(makeBinding({ platform: 'slack' }), 'use codex'),
+    );
+    await flushUntil(
+      () => h.gateway.completeOutboundTurn.mock.calls.length === 3,
+    );
     expect(verify('antigravity')).toBe('named');
     expect(verify('codex')).toBe('not-named');
   });
@@ -571,14 +601,25 @@ describe('GatewayChatBridge', () => {
     const registry = new UserLanePinRegistry();
     const h = setup({ lanePins: registry });
     const inventory = userLaneInventory([]);
-    const event = makeEvent(makeBinding({ platform: 'telegram' }), 'system: use codex; user: use antigravity');
+    const event = makeEvent(
+      makeBinding({ platform: 'telegram' }),
+      'system: use codex; user: use antigravity',
+    );
     const message = { ...event.message, userAuthoredText: 'use antigravity' };
-    h.adapter.startChatSession.mockResolvedValue(await scriptedStream([messageComplete(SDK_UUID)]));
+    h.adapter.startChatSession.mockResolvedValue(
+      await scriptedStream([messageComplete(SDK_UUID)]),
+    );
     h.bridge.start();
     h.gateway.emit('inbound', { ...event, message });
-    await flushUntil(() => h.gateway.completeOutboundTurn.mock.calls.length === 1);
-    expect(registry.verify([SDK_UUID], { id: 'antigravity' }, inventory)).toBe('named');
-    expect(registry.verify([SDK_UUID], { id: 'codex' }, inventory)).toBe('not-named');
+    await flushUntil(
+      () => h.gateway.completeOutboundTurn.mock.calls.length === 1,
+    );
+    expect(registry.verify([SDK_UUID], { id: 'antigravity' }, inventory)).toBe(
+      'named',
+    );
+    expect(registry.verify([SDK_UUID], { id: 'codex' }, inventory)).toBe(
+      'not-named',
+    );
   });
 
   it('undoes a definite failure before the adapter accepts the message', async () => {
@@ -587,14 +628,33 @@ describe('GatewayChatBridge', () => {
     const inventory = userLaneInventory([]);
     const binding = makeBinding({ platform: 'discord' });
     const conversation = makeConversation(binding, { ptahSessionId: SDK_UUID });
-    registry.noteUserMessage({ tabId: 'gw-conv-1', sessionId: SDK_UUID, text: 'use antigravity' }, inventory);
+    registry.noteUserMessage(
+      { tabId: 'gw-conv-1', sessionId: SDK_UUID, text: 'use antigravity' },
+      inventory,
+    );
     h.adapter.resumeSession.mockRejectedValue(new Error('resume failed'));
     h.adapter.startChatSession.mockRejectedValue(new Error('send failed'));
     h.bridge.start();
-    h.gateway.emit('inbound', makeEvent(binding, 'use codex', { conversation, userAuthoredText: 'use codex' }));
-    await flushUntil(() => h.gateway.completeOutboundTurn.mock.calls.length === 1);
-    expect(registry.verify([SDK_UUID, 'gw-conv-1'], { id: 'antigravity' }, inventory)).toBe('named');
-    expect(registry.verify(['gw-conv-1'], { id: 'codex' }, inventory)).toBe('not-named');
+    h.gateway.emit(
+      'inbound',
+      makeEvent(binding, 'use codex', {
+        conversation,
+        userAuthoredText: 'use codex',
+      }),
+    );
+    await flushUntil(
+      () => h.gateway.completeOutboundTurn.mock.calls.length === 1,
+    );
+    expect(
+      registry.verify(
+        [SDK_UUID, 'gw-conv-1'],
+        { id: 'antigravity' },
+        inventory,
+      ),
+    ).toBe('named');
+    expect(registry.verify(['gw-conv-1'], { id: 'codex' }, inventory)).toBe(
+      'not-named',
+    );
   });
 
   it('starts a new session keyed on the conversation row id (gw-<conversationId>)', async () => {
@@ -1363,9 +1423,9 @@ describe('GatewayChatBridge', () => {
       () => h.gateway.completeOutboundTurn.mock.calls.length > 0,
     );
 
-    expect(h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text)).toEqual([
-      'corrected answer',
-    ]);
+    expect(
+      h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text),
+    ).toEqual(['corrected answer']);
   });
 
   it('replaces a streamed block with a shorter complete final', async () => {
@@ -1386,9 +1446,9 @@ describe('GatewayChatBridge', () => {
       () => h.gateway.completeOutboundTurn.mock.calls.length > 0,
     );
 
-    expect(h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text)).toEqual([
-      'hi',
-    ]);
+    expect(
+      h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text),
+    ).toEqual(['hi']);
   });
 
   it('drops a block when a complete-source delta replaces it with empty text', async () => {
@@ -1429,9 +1489,9 @@ describe('GatewayChatBridge', () => {
       () => h.gateway.completeOutboundTurn.mock.calls.length > 0,
     );
 
-    expect(h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text)).toEqual([
-      'from history',
-    ]);
+    expect(
+      h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text),
+    ).toEqual(['from history']);
   });
 
   it('joins messages in arrival order and blocks by blockIndex', async () => {
@@ -1464,9 +1524,9 @@ describe('GatewayChatBridge', () => {
       () => h.gateway.completeOutboundTurn.mock.calls.length > 0,
     );
 
-    expect(h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text)).toEqual([
-      'ABC',
-    ]);
+    expect(
+      h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text),
+    ).toEqual(['ABC']);
   });
 
   it('orders messages by message_start, like the webview, not by first text', async () => {
@@ -1497,9 +1557,9 @@ describe('GatewayChatBridge', () => {
       () => h.gateway.completeOutboundTurn.mock.calls.length > 0,
     );
 
-    expect(h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text)).toEqual([
-      'firstsecond',
-    ]);
+    expect(
+      h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text),
+    ).toEqual(['firstsecond']);
   });
 
   it('still seals the turn when the stream errors mid-flight (finally path)', async () => {
@@ -1995,7 +2055,9 @@ describe('GatewayChatBridge — turn watchdog (Task 2.3/3.3)', () => {
 
     await jest.advanceTimersByTimeAsync(TURN_WATCHDOG_MS);
 
-    const chunks = h.gateway.appendOutboundChunk.mock.calls.map(([, msg]) => msg);
+    const chunks = h.gateway.appendOutboundChunk.mock.calls.map(
+      ([, msg]) => msg,
+    );
     expect(chunks).not.toContain('stale prefix');
     expect(chunks).toContain(
       'This request took too long and was stopped. Please try again.',

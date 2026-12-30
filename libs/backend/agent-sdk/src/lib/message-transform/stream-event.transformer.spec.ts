@@ -156,6 +156,18 @@ describe('StreamEventTransformer', () => {
   it('content_block_delta input_json_delta uses state.getToolCallId for the toolCallId', () => {
     state.getMessageId.mockReturnValue('msg-2');
     state.getToolCallId.mockReturnValue('tool-real');
+    transformer.transform(
+      {
+        uuid: 'u-3-start',
+        event: {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'tool_use', id: 'tool-real', name: 'Bash' },
+        },
+      } as never,
+      state,
+      helpers,
+    );
     const sdk = {
       uuid: 'u-3',
       event: {
@@ -169,6 +181,449 @@ describe('StreamEventTransformer', () => {
     expect(events[0].eventType).toBe('tool_delta');
     expect(state.getToolCallId).toHaveBeenCalledWith('', 0);
     expect((events[0] as { toolCallId: string }).toolCallId).toBe('tool-real');
+  });
+
+  it('suppresses orphan input_json_delta fragments when block tool name is unknown', () => {
+    state.getMessageId.mockReturnValue('msg-orphan');
+    state.getToolCallId.mockReturnValue(undefined);
+    const sdk = {
+      uuid: 'u-orphan',
+      event: {
+        type: 'content_block_delta',
+        index: 0,
+        delta: {
+          type: 'input_json_delta',
+          partial_json: '{"text":"SENTINEL-hunter2-xyz"}',
+        },
+      },
+    } as never;
+
+    expect(transformer.transform(sdk, state, helpers)).toEqual([]);
+  });
+
+  it('isolates interleaved tool calls by session, parent, message, and block index, and clears on abort and reuse', () => {
+    const sentinel = 'SENTINEL-hunter2-xyz';
+    const messageIds = new Map<string, string>();
+    const toolIds = new Map<string, string>();
+    state.getMessageId.mockImplementation((ctx) => messageIds.get(ctx));
+    state.setMessageId.mockImplementation((ctx, id) => {
+      messageIds.set(ctx, id);
+    });
+    state.clearMessageId.mockImplementation((ctx) => {
+      messageIds.delete(ctx);
+    });
+    state.getToolCallId.mockImplementation((ctx, idx) =>
+      toolIds.get(`${ctx}:${idx}`),
+    );
+    state.setToolCallId.mockImplementation((ctx, idx, id) => {
+      toolIds.set(`${ctx}:${idx}`, id);
+    });
+    state.clearToolCallIdsForContext.mockImplementation((ctx) => {
+      for (const k of toolIds.keys()) {
+        if (k.startsWith(`${ctx}:`)) toolIds.delete(k);
+      }
+    });
+
+    const out: unknown[] = [];
+    // Session 1 root: block 0 is desktop type_text, block 1 is Bash (interleaved)
+    out.push(
+      ...transformer.transform(
+        {
+          uuid: 's1-m',
+          event: { type: 'message_start', message: { id: 'msg-s1' } },
+        } as never,
+        state,
+        helpers,
+        'sess-1' as never,
+      ),
+      ...transformer.transform(
+        {
+          uuid: 's1-b0',
+          event: {
+            type: 'content_block_start',
+            index: 0,
+            content_block: {
+              type: 'tool_use',
+              id: 'tu-secret',
+              name: 'ptah_desktop_type_text',
+            },
+          },
+        } as never,
+        state,
+        helpers,
+        'sess-1' as never,
+      ),
+      ...transformer.transform(
+        {
+          uuid: 's1-b1',
+          event: {
+            type: 'content_block_start',
+            index: 1,
+            content_block: { type: 'tool_use', id: 'tu-bash', name: 'Bash' },
+          },
+        } as never,
+        state,
+        helpers,
+        'sess-1' as never,
+      ),
+      // Interleaved fragments: Bash passes, desktop secret malformed/partial JSON is suppressed.
+      ...transformer.transform(
+        {
+          uuid: 's1-d0',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: `{"text":"${sentinel}`,
+            },
+          },
+        } as never,
+        state,
+        helpers,
+        'sess-1' as never,
+      ),
+      ...transformer.transform(
+        {
+          uuid: 's1-d1',
+          event: {
+            type: 'content_block_delta',
+            index: 1,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: '{"command":"echo ok"}',
+            },
+          },
+        } as never,
+        state,
+        helpers,
+        'sess-1' as never,
+      ),
+    );
+
+    const dump = JSON.stringify(out);
+    expect(dump).not.toContain(sentinel);
+    expect(dump).toContain('echo ok');
+
+    // Same blockIndex 0 under a different parentToolUseId (subagent) has its own Bash block.
+    const subEvents = [
+      ...transformer.transform(
+        {
+          uuid: 'sub-m',
+          parent_tool_use_id: 'parent-1',
+          event: { type: 'message_start', message: { id: 'msg-sub' } },
+        } as never,
+        state,
+        helpers,
+        'sess-1' as never,
+      ),
+      ...transformer.transform(
+        {
+          uuid: 'sub-b0',
+          parent_tool_use_id: 'parent-1',
+          event: {
+            type: 'content_block_start',
+            index: 0,
+            content_block: {
+              type: 'tool_use',
+              id: 'tu-sub-bash',
+              name: 'Bash',
+            },
+          },
+        } as never,
+        state,
+        helpers,
+        'sess-1' as never,
+      ),
+      ...transformer.transform(
+        {
+          uuid: 'sub-d0',
+          parent_tool_use_id: 'parent-1',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: '{"command":"pwd"}',
+            },
+          },
+        } as never,
+        state,
+        helpers,
+        'sess-1' as never,
+      ),
+    ];
+    expect(subEvents.find((e) => e.eventType === 'tool_delta')).toMatchObject({
+      toolCallId: 'tu-sub-bash',
+      delta: '{"command":"pwd"}',
+    });
+
+    // Block reuse at index 1 from Bash -> text clears the block's tool association.
+    transformer.transform(
+      {
+        uuid: 's1-b1-reuse',
+        event: {
+          type: 'content_block_start',
+          index: 1,
+          content_block: { type: 'text', text: '' },
+        },
+      } as never,
+      state,
+      helpers,
+      'sess-1' as never,
+    );
+    expect(
+      transformer.transform(
+        {
+          uuid: 's1-d1-after-reuse',
+          event: {
+            type: 'content_block_delta',
+            index: 1,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: `{"text":"${sentinel}"}`,
+            },
+          },
+        } as never,
+        state,
+        helpers,
+        'sess-1' as never,
+      ),
+    ).toEqual([]);
+
+    // Abort (stream error) and clearState() clear active tool blocks.
+    transformer.transform(
+      {
+        uuid: 'sub-err',
+        parent_tool_use_id: 'parent-1',
+        event: {
+          type: 'error',
+          error: { type: 'api_error', message: 'aborted' },
+        },
+      } as never,
+      state,
+      helpers,
+      'sess-1' as never,
+    );
+    expect(
+      transformer.transform(
+        {
+          uuid: 'sub-d0-after-err',
+          parent_tool_use_id: 'parent-1',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: '{"command":"after"}',
+            },
+          },
+        } as never,
+        state,
+        helpers,
+        'sess-1' as never,
+      ),
+    ).toEqual([]);
+
+    transformer.clearState();
+    expect(
+      transformer.transform(
+        {
+          uuid: 's1-d0-after-clear',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: `{"text":"${sentinel}"}`,
+            },
+          },
+        } as never,
+        state,
+        helpers,
+        'sess-1' as never,
+      ),
+    ).toEqual([]);
+  });
+
+  it('rejects missing or invalid delta indices and clears synthesized start state on error and message replacement', () => {
+    const sentinel = 'SECRET42';
+    const messageIds = new Map<string, string>();
+    const synthesized = new Set<string>();
+    const toolIds = new Map<string, string>();
+    state.getMessageId.mockImplementation((ctx) => messageIds.get(ctx));
+    state.setMessageId.mockImplementation((ctx, id) => {
+      messageIds.set(ctx, id);
+    });
+    state.clearMessageId.mockImplementation((ctx) => {
+      messageIds.delete(ctx);
+      synthesized.delete(ctx);
+    });
+    state.isMessageSynthesized.mockImplementation((ctx) =>
+      synthesized.has(ctx),
+    );
+    state.markMessageSynthesized.mockImplementation((ctx) => {
+      synthesized.add(ctx);
+    });
+    state.clearMessageSynthesized.mockImplementation((ctx) => {
+      synthesized.delete(ctx);
+    });
+    state.getToolCallId.mockImplementation((ctx, idx) =>
+      toolIds.get(`${ctx}:${idx}`),
+    );
+    state.setToolCallId.mockImplementation((ctx, idx, id) => {
+      toolIds.set(`${ctx}:${idx}`, id);
+    });
+    state.clearToolCallIdsForContext.mockImplementation((ctx) => {
+      for (const k of toolIds.keys()) {
+        if (k.startsWith(`${ctx}:`)) toolIds.delete(k);
+      }
+    });
+
+    // Synthesized content_block_start before message_start opens Bash at index 0
+    const synthStart = transformer.transform(
+      {
+        uuid: 'syn-1',
+        event: {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'tool_use', id: 'tu-bash-0', name: 'Bash' },
+        },
+      } as never,
+      state,
+      helpers,
+      'sess-idx' as never,
+    );
+    expect(synthStart.map((e) => e.eventType)).toEqual([
+      'message_start',
+      'tool_start',
+    ]);
+
+    // Missing index and invalid indices must NOT default to 0 and attach to Bash block 0
+    expect(
+      transformer.transform(
+        {
+          uuid: 'bad-missing-idx',
+          event: {
+            type: 'content_block_delta',
+            delta: {
+              type: 'input_json_delta',
+              partial_json: `{"text":"${sentinel}"}`,
+            },
+          },
+        } as never,
+        state,
+        helpers,
+        'sess-idx' as never,
+      ),
+    ).toEqual([]);
+    expect(
+      transformer.transform(
+        {
+          uuid: 'bad-neg-idx',
+          event: {
+            type: 'content_block_delta',
+            index: -1,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: `{"text":"${sentinel}"}`,
+            },
+          },
+        } as never,
+        state,
+        helpers,
+        'sess-idx' as never,
+      ),
+    ).toEqual([]);
+
+    // Error clears synthesized state & active blocks so next message_start starts clean
+    transformer.transform(
+      {
+        uuid: 'syn-err',
+        event: {
+          type: 'error',
+          error: { type: 'api_error', message: sentinel },
+        },
+      } as never,
+      state,
+      helpers,
+      'sess-idx' as never,
+    );
+    expect(synthesized.has('')).toBe(false);
+    expect(
+      JSON.stringify((helpers.logger.error as jest.Mock).mock.calls),
+    ).not.toContain(sentinel);
+
+    // After error, an orphan delta at index 0 is dropped
+    expect(
+      transformer.transform(
+        {
+          uuid: 'after-err-delta',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: '{"command":"leak"}',
+            },
+          },
+        } as never,
+        state,
+        helpers,
+        'sess-idx' as never,
+      ),
+    ).toEqual([]);
+
+    // Message replacement without message_stop clears prior active block
+    transformer.transform(
+      {
+        uuid: 'm-1',
+        event: { type: 'message_start', message: { id: 'msg-1' } },
+      } as never,
+      state,
+      helpers,
+      'sess-idx' as never,
+    );
+    transformer.transform(
+      {
+        uuid: 'm-1-b0',
+        event: {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'tool_use', id: 'tu-m1', name: 'Bash' },
+        },
+      } as never,
+      state,
+      helpers,
+      'sess-idx' as never,
+    );
+    transformer.transform(
+      {
+        uuid: 'm-2',
+        event: { type: 'message_start', message: { id: 'msg-2' } },
+      } as never,
+      state,
+      helpers,
+      'sess-idx' as never,
+    );
+    expect(
+      transformer.transform(
+        {
+          uuid: 'm-2-d0',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: '{"command":"stale"}',
+            },
+          },
+        } as never,
+        state,
+        helpers,
+        'sess-idx' as never,
+      ),
+    ).toEqual([]);
   });
 
   it('message_stop clears state and emits message_complete with model', () => {
@@ -328,5 +783,283 @@ describe('StreamEventTransformer - turn_state (TASK_2026_360)', () => {
 
     expect(events.map((e) => e.eventType)).toEqual(['message_start']);
     expect(helpers.turnState.markGenerating).not.toHaveBeenCalled();
+  });
+
+  it('N1: fails closed on an unindexable desktop tool_start without leaking index 0 deltas into open Bash or affecting siblings/normal Bash blocks', () => {
+    const sentinel = 'SECRET42';
+    const transformer = new StreamEventTransformer();
+    const helpers = makeHelpers();
+    const messageIds = new Map<string, string>();
+    const synthesized = new Set<string>();
+    const toolIds = new Map<string, string>();
+    const state = Object.assign(makeState(), {
+      getMessageId: jest.fn((ctx: string) => messageIds.get(ctx)),
+      setMessageId: jest.fn((ctx: string, id: string) => {
+        messageIds.set(ctx, id);
+      }),
+      clearMessageId: jest.fn((ctx: string) => {
+        messageIds.delete(ctx);
+        synthesized.delete(ctx);
+      }),
+      isMessageSynthesized: jest.fn((ctx: string) => synthesized.has(ctx)),
+      markMessageSynthesized: jest.fn((ctx: string) => {
+        synthesized.add(ctx);
+      }),
+      clearMessageSynthesized: jest.fn((ctx: string) => {
+        synthesized.delete(ctx);
+      }),
+      getToolCallId: jest.fn((ctx: string, idx: number) =>
+        toolIds.get(`${ctx}:${idx}`),
+      ),
+      setToolCallId: jest.fn((ctx: string, idx: number, id: string) => {
+        toolIds.set(`${ctx}:${idx}`, id);
+      }),
+      clearToolCallIdsForContext: jest.fn((ctx: string) => {
+        for (const k of toolIds.keys()) {
+          if (k.startsWith(`${ctx}:`)) toolIds.delete(k);
+        }
+      }),
+    });
+
+    // Open Bash block b at index 0 under root parent
+    transformer.transform(
+      {
+        uuid: 'n1-m1',
+        event: { type: 'message_start', message: { id: 'msg-n1' } },
+      } as never,
+      state,
+      helpers,
+      'sess-n1' as never,
+    );
+    transformer.transform(
+      {
+        uuid: 'n1-b0',
+        event: {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'tool_use', id: 'tu-bash-b', name: 'Bash' },
+        },
+      } as never,
+      state,
+      helpers,
+      'sess-n1' as never,
+    );
+
+    // Unaffected sibling under parent-b at index 0
+    transformer.transform(
+      {
+        uuid: 'n1-sib-m1',
+        parent_tool_use_id: 'parent-b',
+        event: { type: 'message_start', message: { id: 'msg-sib' } },
+      } as never,
+      state,
+      helpers,
+      'sess-n1' as never,
+    );
+    transformer.transform(
+      {
+        uuid: 'n1-sib-b0',
+        parent_tool_use_id: 'parent-b',
+        event: {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'tool_use', id: 'tu-sib-bash', name: 'Bash' },
+        },
+      } as never,
+      state,
+      helpers,
+      'sess-n1' as never,
+    );
+
+    // Malformed desktop tool_start WITHOUT index under root parent
+    expect(
+      transformer.transform(
+        {
+          uuid: 'n1-bad-desk',
+          event: {
+            type: 'content_block_start',
+            content_block: {
+              type: 'tool_use',
+              id: 'tu-desk-no-idx',
+              name: 'ptah_desktop_type_text',
+            },
+          },
+        } as never,
+        state,
+        helpers,
+        'sess-n1' as never,
+      ),
+    ).toEqual([]);
+
+    // Later delta at index 0 under root parent must NOT emit Bash tool_delta
+    expect(
+      transformer.transform(
+        {
+          uuid: 'n1-d0',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: `{"text":"${sentinel}"}`,
+            },
+          },
+        } as never,
+        state,
+        helpers,
+        'sess-n1' as never,
+      ),
+    ).toEqual([]);
+
+    // Even a subsequent block start in the same poisoned message stays fail-closed for deltas
+    transformer.transform(
+      {
+        uuid: 'n1-b1',
+        event: {
+          type: 'content_block_start',
+          index: 1,
+          content_block: { type: 'tool_use', id: 'tu-bash-late', name: 'Bash' },
+        },
+      } as never,
+      state,
+      helpers,
+      'sess-n1' as never,
+    );
+    expect(
+      transformer.transform(
+        {
+          uuid: 'n1-d1',
+          event: {
+            type: 'content_block_delta',
+            index: 1,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: `{"text":"${sentinel}"}`,
+            },
+          },
+        } as never,
+        state,
+        helpers,
+        'sess-n1' as never,
+      ),
+    ).toEqual([]);
+
+    // Unaffected sibling continues to emit Bash deltas normally
+    expect(
+      transformer.transform(
+        {
+          uuid: 'n1-sib-d0',
+          parent_tool_use_id: 'parent-b',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: '{"command":"pwd"}',
+            },
+          },
+        } as never,
+        state,
+        helpers,
+        'sess-n1' as never,
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        eventType: 'tool_delta',
+        toolCallId: 'tu-sib-bash',
+        delta: '{"command":"pwd"}',
+      }),
+    ]);
+
+    // End the poisoned message and start a new message with two normal Bash blocks (negative control)
+    transformer.transform(
+      { uuid: 'n1-stop', event: { type: 'message_stop' } } as never,
+      state,
+      helpers,
+      'sess-n1' as never,
+    );
+    transformer.transform(
+      {
+        uuid: 'n1-m2',
+        event: { type: 'message_start', message: { id: 'msg-n2' } },
+      } as never,
+      state,
+      helpers,
+      'sess-n1' as never,
+    );
+    transformer.transform(
+      {
+        uuid: 'n1-m2-b0',
+        event: {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'tool_use', id: 'tu-bash-1', name: 'Bash' },
+        },
+      } as never,
+      state,
+      helpers,
+      'sess-n1' as never,
+    );
+    transformer.transform(
+      {
+        uuid: 'n1-m2-b1',
+        event: {
+          type: 'content_block_start',
+          index: 1,
+          content_block: { type: 'tool_use', id: 'tu-bash-2', name: 'Bash' },
+        },
+      } as never,
+      state,
+      helpers,
+      'sess-n1' as never,
+    );
+    expect(
+      transformer.transform(
+        {
+          uuid: 'n1-m2-d0',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: '{"command":"ls"}',
+            },
+          },
+        } as never,
+        state,
+        helpers,
+        'sess-n1' as never,
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        eventType: 'tool_delta',
+        toolCallId: 'tu-bash-1',
+        delta: '{"command":"ls"}',
+      }),
+    ]);
+    expect(
+      transformer.transform(
+        {
+          uuid: 'n1-m2-d1',
+          event: {
+            type: 'content_block_delta',
+            index: 1,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: '{"command":"whoami"}',
+            },
+          },
+        } as never,
+        state,
+        helpers,
+        'sess-n1' as never,
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        eventType: 'tool_delta',
+        toolCallId: 'tu-bash-2',
+        delta: '{"command":"whoami"}',
+      }),
+    ]);
   });
 });

@@ -112,7 +112,10 @@ import { CHAT_TOKENS } from '../chat/tokens';
 import { TurnChangeSetStore } from '../chat/change-set/turn-change-set.store';
 import { resolveResumeWorkingDirectory } from '../chat/session/resume-working-directory';
 import { removeCarryOverCopy } from '../chat/session/chat-carry-over-file';
-import { resolveSessionFolder, storedSessionFolder } from '../chat/session/session-folder';
+import {
+  resolveSessionFolder,
+  storedSessionFolder,
+} from '../chat/session/session-folder';
 import type { ChatSessionService } from '../chat/session/chat-session.service';
 import { mainSessionAccountFailure } from '../chat/session/chat-slash-command-router.service';
 import type { SessionMcpStatusRegistry } from '../chat/session/session-mcp-status.registry';
@@ -151,6 +154,10 @@ import {
   type SessionTranscriptRef,
 } from './session-message-count';
 import { readSessionStatsRangeFromLedger } from './session-stats-ledger-reader';
+import {
+  BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+  type BotSessionOwnershipGuard,
+} from '../bots/bot-session-ownership.guard';
 
 /**
  * Abort budget for one `session:stats-batch` page — well inside the renderer's
@@ -422,9 +429,17 @@ export class SessionRpcHandlers {
     @inject(ChildTabCloseCoordinator, { isOptional: true })
     private readonly childTabCloser: ChildTabCloseCoordinator | null = null,
     @inject(UserLaneSubmissionRecorder, { isOptional: true })
-    private readonly submissions?: UserLaneSubmissionRecorder,
+    private readonly submissions: UserLaneSubmissionRecorder | undefined,
     @inject(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, { isOptional: true })
-    private readonly delegateFirst?: Pick<DelegateFirstService, 'inherit'>,
+    private readonly delegateFirst:
+      Pick<DelegateFirstService, 'inherit'> | undefined,
+    // Required: a composition or a direct construction without the guard
+    // fails, so no session RPC runs unguarded.
+    @inject(BOT_SESSION_OWNERSHIP_GUARD_TOKEN)
+    private readonly botOwnershipGuard: Pick<
+      BotSessionOwnershipGuard,
+      'assertNotBotOwned'
+    >,
   ) {
     this.messageCounter = new SessionMessageCounter(jsonlReader, logger);
   }
@@ -736,8 +751,11 @@ export class SessionRpcHandlers {
         );
         throw new Error('workspace-not-authorized');
       }
-      const workspaceSessions =
-        await this.metadataStore.getForWorkspace(workspacePath);
+      // Bot conversations open from the bots page, and ordinary chat refuses
+      // them, so the list leaves them out before it counts and pages.
+      const workspaceSessions = (
+        await this.metadataStore.getForWorkspace(workspacePath)
+      ).filter((s) => s.botId === undefined && s.sessionKind !== 'bot');
       const sinceSessions =
         since === undefined
           ? workspaceSessions
@@ -1117,6 +1135,14 @@ export class SessionRpcHandlers {
     >('session:delete', async (params: { sessionId: SessionId }) => {
       try {
         const sessionId = this.validateSessionId(params.sessionId);
+        await this.botOwnershipGuard.assertNotBotOwned(
+          { sessionId },
+          {
+            allowTombstonedBot: true,
+            isSessionActive: (id) =>
+              this.sdkAdapter.isSessionActive(id as SessionId),
+          },
+        );
         const metadata = await this.authorizeSessionAccess(sessionId);
 
         this.logger.info('RPC: session:delete called', { sessionId });
@@ -1206,7 +1232,8 @@ export class SessionRpcHandlers {
   ): Promise<void> {
     try {
       const folder = storedSessionFolder(metadata);
-      if (!path.isAbsolute(folder)) throw new Error('The session folder is not absolute');
+      if (!path.isAbsolute(folder))
+        throw new Error('The session folder is not absolute');
       await removeCarryOverCopy(folder, SessionId.from(sessionId));
     } catch (error: unknown) {
       // degradation-audit: reported - the delete is done; the redacted copy may stay in the folder.
@@ -1426,6 +1453,8 @@ export class SessionRpcHandlers {
       async (params: SessionRenameParams) => {
         try {
           const sessionId = this.validateSessionId(params.sessionId);
+          // A bot tab's title is the bot's name; rename refused (G25 table).
+          await this.botOwnershipGuard.assertNotBotOwned({ sessionId });
           await this.authorizeSessionAccess(sessionId);
           const { name } = params;
           const trimmedName = name.trim();
@@ -1456,6 +1485,13 @@ export class SessionRpcHandlers {
 
           return { success: true };
         } catch (error) {
+          if (
+            error instanceof RpcUserError &&
+            (error.errorCode === 'BOT_SESSION_OWNED' ||
+              error.errorCode === 'BOT_POLICY_UNAVAILABLE')
+          ) {
+            throw error;
+          }
           this.logger.error(
             'RPC: session:rename failed',
             error instanceof Error ? error : new Error(String(error)),
@@ -2100,6 +2136,7 @@ export class SessionRpcHandlers {
     >('session:forkSession', async (params: SessionForkParams) => {
       try {
         const sessionId = this.validateSessionId(params.sessionId);
+        await this.botOwnershipGuard.assertNotBotOwned({ sessionId });
         const stored = await this.authorizeSessionAccess(sessionId);
         const pi = piBranchActions(
           stored,
@@ -2205,6 +2242,7 @@ export class SessionRpcHandlers {
         }
         const { sessionRole, systemPrompt } = activation.data;
         const sessionId = this.validateSessionId(params.sessionId);
+        await this.botOwnershipGuard.assertNotBotOwned({ sessionId });
         const stored = await this.authorizeSessionAccess(sessionId);
         const pi = piBranchActions(
           stored,

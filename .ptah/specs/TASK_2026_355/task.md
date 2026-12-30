@@ -1,15 +1,15 @@
 ---
 id: TASK_2026_355
-status: backlog
+status: cancelled
 type: BUGFIX
 title: Repair the remaining CP1252-mojibake em dashes in 8 .ts files and add a guard
 depends_on: []
 created: '2026-08-29T01:40:14.012Z'
-updated: 2026-11-07T00:00:00.000Z
+updated: '2026-12-29T13:14:49.548Z'
 description: >-
-  131 mojibake em dashes (bytes c3 a2 e2 82 ac e2 80 9d) remain in 8 .ts files, down from 344
-  in 65. Replace them with a plain em dash or "-", keep any intentional test input, and add a
-  guard spec that fails on the byte sequence.
+  131 mojibake em dashes (bytes c3 a2 e2 82 ac e2 80 9d) remain in 8 .ts files,
+  down from 344 in 65. Replace them with a plain em dash or "-", keep any
+  intentional test input, and add a guard spec that fails on the byte sequence.
 executor: backend-developer
 estimate: S
 labels:

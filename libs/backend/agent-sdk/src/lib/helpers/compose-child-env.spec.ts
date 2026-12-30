@@ -23,10 +23,7 @@ import {
 } from './compose-child-env';
 import { hostEnvAllowlist } from './host-env-allowlist';
 
-const resolvedFor = (
-  providerId: string,
-  vars: Record<string, string> = {},
-) =>
+const resolvedFor = (providerId: string, vars: Record<string, string> = {}) =>
   createResolvedProviderEnv({ providerId, scopeKind: 'lane', vars });
 
 const seedFrom = (env: NodeJS.ProcessEnv) => {
@@ -303,9 +300,7 @@ describe('composeChildEnv identity exclusion (review finding 1)', () => {
       'win32',
     );
     expect(
-      Object.keys(child).filter(
-        (k) => k.toUpperCase() === 'ANTHROPIC_API_KEY',
-      ),
+      Object.keys(child).filter((k) => k.toUpperCase() === 'ANTHROPIC_API_KEY'),
     ).toEqual([]);
   });
 
@@ -479,9 +474,13 @@ describe('ambientRoutingNotice', () => {
     expect(shouldReportAmbientRouting(notice, 'chat')).toBe(true);
     expect(shouldReportAmbientRouting(notice, 'chat')).toBe(false);
     expect(shouldReportAmbientRouting(notice, 'codex lane base')).toBe(true);
-    expect(shouldReportAmbientRouting({ ...notice, host: 'other.example' }, 'chat')).toBe(true);
+    expect(
+      shouldReportAmbientRouting({ ...notice, host: 'other.example' }, 'chat'),
+    ).toBe(true);
     const line = describeAmbientRouting(notice, 'chat');
-    expect(line).toContain('gateway.corp');
+    expect(line).toContain('ANTHROPIC_BASE_URL');
+    expect(line).toContain("user's shell");
+    expect(line).not.toContain('gateway.corp');
     expect(line).not.toContain('SENTINEL');
     expect(line).not.toContain('8443');
     // Non-removing: the child still carries the full value.
@@ -498,6 +497,8 @@ describe('ambientRoutingNotice', () => {
 
   it('stays silent when the user exported no base URL', () => {
     const seed = seedFrom({ ANTHROPIC_API_KEY: 'sk-user-own' });
-    expect(ambientRoutingNotice(seed, resolvedFor('anthropic'), 'linux')).toBeNull();
+    expect(
+      ambientRoutingNotice(seed, resolvedFor('anthropic'), 'linux'),
+    ).toBeNull();
   });
 });

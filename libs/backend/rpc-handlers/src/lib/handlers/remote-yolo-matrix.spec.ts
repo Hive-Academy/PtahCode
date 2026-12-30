@@ -180,6 +180,12 @@ function harness(
       {},
       permission,
       {},
+      null,
+      null,
+      null,
+      undefined,
+      undefined,
+      { route: jest.fn().mockResolvedValue({ kind: 'ordinary' }) },
     ] as unknown as ConstructorParameters<typeof ChatRpcHandlers>),
   ).register();
   function unchanged() {
@@ -542,6 +548,7 @@ it('matches the original answer id but logs only its reference and source', asyn
   expect(h.permission.handleResponse).toHaveBeenCalledWith(
     id,
     expect.objectContaining({ id }),
+    'remote',
   );
   expect(h.logger.debug).toHaveBeenCalledWith(
     'RPC: agent:permissionResponse called',

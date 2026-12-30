@@ -19,7 +19,8 @@ export const RENDERER_LOADED_STEP = 'renderer did-finish-load';
 
 const bootStartedAt = Date.now();
 let lastStep = '(none)';
-let guards: { goal: string; dispose: () => void; onGoal?: () => void } | null = null;
+let guards: { goal: string; dispose: () => void; onGoal?: () => void } | null =
+  null;
 
 function writeStderr(line: string): void {
   try {
@@ -79,8 +80,8 @@ export interface BootGuardOptions {
   /** How long before a missing `goal` is reported. */
   timeoutMs: number;
   /**
-   * Ends the process after an uncaught exception during boot — a Sentry flush
-   * then `app.exit` in production. Called on the next turn, after every other
+   * Ends the process after an uncaught exception during boot — `app.exit` in
+   * production. Called on the next turn, after every other
    * `uncaughtException` listener has run. Required, not defaulted: continuing
    * after an uncaught exception is exactly the outcome these guards must never
    * produce.
@@ -105,7 +106,7 @@ export interface BootGuardOptions {
  *   `timeoutMs`. Diagnostics only, and `unref`'d so it never holds a quitting
  *   process open.
  * - `uncaughtException`: logs the step and error, lets the other listeners
- *   (Sentry) run, then exits non-zero — the default outcome, kept.
+ *   run, then exits non-zero — the default outcome, kept.
  * - `unhandledRejection`: logs only.
  *
  * Arming again replaces the previous guards.
@@ -125,10 +126,10 @@ export function armBootGuards(options: BootGuardOptions): void {
   const onRejection = (reason: unknown): void => {
     reportBootFailure('UNHANDLED_REJECTION during boot', reason);
   };
-  // The exit is deferred, not called here: this listener is armed before
-  // Sentry initializes, so Sentry's own `uncaughtException` listener runs AFTER
-  // it in the same emit. Exiting synchronously would kill the process before
-  // Sentry captured the crash. `exit` is expected to flush Sentry itself.
+  // The exit is deferred, not called here: this listener is armed early, so
+  // any `uncaughtException` listener added later runs AFTER it in the same
+  // emit. Exiting synchronously would end the process before those listeners
+  // ran.
   const onException = (error: unknown): void => {
     try {
       reportBootFailure('UNCAUGHT_EXCEPTION during boot', error);

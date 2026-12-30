@@ -243,7 +243,11 @@ export function ambientRoutingNotice(
   if (!value) return null;
   const fold = (name: string) =>
     platform === 'win32' ? name.toUpperCase() : name;
-  if (ambientNamesWithheld(resolved, platform).has(fold(ANTHROPIC_ROUTING_ENV_VAR))) {
+  if (
+    ambientNamesWithheld(resolved, platform).has(
+      fold(ANTHROPIC_ROUTING_ENV_VAR),
+    )
+  ) {
     return null;
   }
   return {
@@ -255,7 +259,10 @@ export function ambientRoutingNotice(
 
 const reportedAmbientRoutes = new Set<string>();
 
-export function shouldReportAmbientRouting(notice: AmbientRoutingNotice, scope: string): boolean {
+export function shouldReportAmbientRouting(
+  notice: AmbientRoutingNotice,
+  scope: string,
+): boolean {
   const key = JSON.stringify([scope, notice.host]);
   if (reportedAmbientRoutes.has(key)) return false;
   reportedAmbientRoutes.add(key);
@@ -271,8 +278,10 @@ export function describeAmbientRouting(
   notice: AmbientRoutingNotice,
   scope: string,
 ): string {
-  return `The ${scope} carries ${notice.variable} from the user's shell ` +
-    `(${notice.host ?? 'unparseable host'}) unless the child sets its own route.`;
+  return (
+    `The ${scope} carries ${notice.variable} from the user's shell ` +
+    'unless the child sets its own route.'
+  );
 }
 
 /**

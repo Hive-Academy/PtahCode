@@ -52,8 +52,10 @@ import {
 import {
   TabManagerService,
   isValidSessionStatsSnapshot,
-  commandCenterPersonaFor,
+  chatDelegateFirstModeFor,
   commandCenterSessionRoleFor,
+  knownDelegateFirstProviderFor,
+  sessionPersonaFor,
   contextFillStats,
   type LiveModelStatsPayload,
 } from '@ptah-extension/chat-state';
@@ -1387,8 +1389,13 @@ export class SessionLoaderService {
       const resumeTab = activate
         ? this.tabManager.findTabByIdAcrossWorkspaces(resolvedTabId)?.tab
         : undefined;
-      const systemPrompt = resumeTab && commandCenterPersonaFor(resumeTab);
+      // The resumed tab is bound to the session, so its own provider decides.
+      const delegateFirstProvider = knownDelegateFirstProviderFor(resumeTab);
+      const systemPrompt =
+        resumeTab && sessionPersonaFor(resumeTab, delegateFirstProvider);
       const sessionRole = resumeTab && commandCenterSessionRoleFor(resumeTab);
+      const delegateFirst =
+        resumeTab && chatDelegateFirstModeFor(resumeTab, delegateFirstProvider);
       // A resumed New Project wizard tab keeps its questions on the page.
       const questionCards = questionCardsFor(
         resumeTab,
@@ -1403,6 +1410,7 @@ export class SessionLoaderService {
           ...(activate ? { activate: true } : {}),
           ...(systemPrompt ? { systemPrompt } : {}),
           ...(sessionRole ? { sessionRole } : {}),
+          ...(delegateFirst ? { delegateFirst } : {}),
           ...(questionCards ? { questionCards } : {}),
           workspacePath,
           historyPage: this.historyPaging.tailRequest(),
@@ -1430,6 +1438,8 @@ export class SessionLoaderService {
           !enforced,
         );
       }
+      if (resumeResult.success)
+        this.applyResumedDelegateFirst(resolvedTabId, resumeResult.data);
       if (resumeResult.data?.errorCode === 'SESSION_FOLDER_UNAVAILABLE') {
         this.unavailableSessionUntil.delete(sessionId);
         this.unavailableSessionUntil.set(
@@ -2624,6 +2634,30 @@ export class SessionLoaderService {
   }
 
   /**
+   * Copies the child state or the Delegate first mode of a `chat:resume` reply
+   * to its tab. A mode the tab already has can be an unsent toggle: it stays.
+   */
+  private applyResumedDelegateFirst(
+    tabId: string,
+    reply: ChatResumeResult | undefined,
+  ): void {
+    if (!reply || reply.cancelled === true) return;
+    if (reply.isChildSession === true) {
+      this.tabManager.setChildSession(tabId, true);
+    } else if (
+      (reply.delegateFirst === 'delegate-first' ||
+        reply.delegateFirst === 'hands-on') &&
+      this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.delegateFirst ===
+        undefined
+    ) {
+      this.tabManager.setDelegateFirst(
+        tabId,
+        reply.delegateFirst === 'delegate-first',
+      );
+    }
+  }
+
+  /**
    * Transcript check for a tab restored from storage. Calls chat:resume to
    * populate the backend registry and recover resumable subagents, stats and
    * CLI sessions, and compares the transcript tail with the cached messages.
@@ -2674,6 +2708,7 @@ export class SessionLoaderService {
       if (!restoredTab || restoredTab.claudeSessionId !== sessionId) {
         return false;
       }
+      this.applyResumedDelegateFirst(tabId, result.data);
       const cached = restoredTab.messages ?? [];
       const tail = result.data?.events ?? [];
       stale = providerReplyMissing(tail, sessionId, cached)

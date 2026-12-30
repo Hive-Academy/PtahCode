@@ -836,6 +836,37 @@ describe('PrescriptiveGuidanceService', () => {
       expect(guidance.recommendations[0].solution).toBeDefined();
     });
 
+    it('lists the file that the issue text comes from as the first example file', () => {
+      const finding = (file: string, message: string) => ({
+        type: 'typescript-explicit-any' as const,
+        severity: 'warning' as const,
+        location: { file },
+        message,
+        suggestion: 'Use specific type',
+        frequency: 1,
+      });
+      const guidance = service.generateGuidance(
+        {
+          score: 70,
+          antiPatterns: [
+            finding('src/z.ts', 'First text'),
+            finding('src/a.ts', 'Second text'),
+          ],
+          gaps: [],
+          strengths: [],
+          sampledFiles: ['src/a.ts', 'src/z.ts'],
+          analysisTimestamp: Date.now(),
+          analysisDurationMs: 100,
+        },
+        mockContext,
+      );
+
+      const [recommendation] = guidance.recommendations;
+      expect(recommendation.issue).toContain('First text');
+      expect(recommendation.exampleFiles?.[0]).toBe('src/z.ts');
+      expect(guidance.summary).not.toContain('text');
+    });
+
     it('should respect token budget', () => {
       const assessment: QualityAssessment = {
         score: 50,

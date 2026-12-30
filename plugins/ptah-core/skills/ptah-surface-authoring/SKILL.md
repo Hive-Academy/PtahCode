@@ -1,13 +1,28 @@
 ---
 name: ptah-surface-authoring
-description: "Authors ptah-ui blocks. Use for turn summary, stats, file changes, test results, a chart, usage or plan limits. technical-content-writer and ui-ux-designer may still apply."
+description: 'Authors ptah-ui blocks. Use for turn summary, stats, file changes, test results, a chart, usage or plan limits. technical-content-writer and ui-ux-designer may still apply.'
 ---
 
 ## Reports and visual views
 
-When the user asks for a report, a dashboard, a prototype, or any visual or representational view of their work, do not answer with `ptah-ui` blocks alone. Load this skill. Also load a design or data-visualization skill when one is available (`frontend-design`, `dataviz`). Gather verified data, publish one attractive self-contained HTML artifact with `ptah_artifact_publish`, then describe it in one sentence in chat.
+### Choose the form
 
-`ptah-ui` stays the choice for a compact host-verified summary: a turn recap, stats, a diff, tests, usage, plan limits, or a small chart.
+Use the first row that fits. The "Visual reports" switch text carries the same table, so both give the same answer.
+
+<!-- prettier-ignore -->
+| Order | The answer is… | Form |
+| --- | --- | --- |
+| 1 | for a lane, a subagent, another agent, a file, a commit or a pull request | plain text |
+| 2 | in a session that cannot render ptah-ui (no ptah-ui hint) | text form (Markdown) |
+| 3 | a yes-or-no or one-fact answer, an explanation, code, or a question back | plain text, 1-4 sentences |
+| 4 | an explicit request for a report, dashboard, audit or overview page | page |
+| 5 | more than 3 sections, more than 20 rows, more than 6 phases, more than 3 options, or images | page |
+| 6 | the same status that changes during long work | panel (`display <id>`) |
+| 7 | a status of at most 12 items, a verdict, a comparison of 2-3 options, a plan of at most 6 phases, a decision, test or CI results, a recap, changed files, usage | one block |
+
+A yes-or-no or one-fact answer has 1 or 2 sentences. "Should I merge?" asks for a verdict: row 7.
+
+A page is one attractive self-contained HTML artifact, published with `ptah_artifact_publish`. Do not answer a page request with `ptah-ui` blocks alone. Before a page, also load a design or data-visualization skill when one is available (`frontend-design`, `dataviz`). Gather verified data, publish the page, then describe it in one sentence in chat.
 
 The page is one `index.html` of at most 2 MiB UTF-8. Keep CSS and JavaScript inline. Do not use the network, a CDN, a remote font or a remote image. Respond to the host light/dark theme message. The theme bridge in the HTML artifacts section below is required.
 
@@ -17,13 +32,13 @@ Two targets exist. A plain ` ```ptah-ui ` fence renders inline in the message. A
 
 Prefer host-backed sources over repeating information the host already owns. Write the source reference and let the host render the real values; never type file lists, test counts, costs, agent names or limits that a source provides. This keeps the reply compact and saves context tokens.
 
-| Source    | Gives you                                                                              |
-| --------- | -------------------------------------------------------------------------------------- |
-| `$diff`   | Changed files of this turn: file, addition and deletion counts, per-file rows          |
-| `$tests`  | Test runs of this turn: totals and one row per command                                 |
-| `$usage`  | Tokens, cost and duration of this turn                                                 |
+| Source    | Gives you                                                                               |
+| --------- | --------------------------------------------------------------------------------------- |
+| `$diff`   | Changed files of this turn: file, addition and deletion counts, per-file rows           |
+| `$tests`  | Test runs of this turn: totals and one row per command                                  |
+| `$usage`  | Tokens, cost and duration of this turn                                                  |
 | `$agents` | Subagents and CLI lanes: counts, tokens, cost, per-agent rows with duration and context |
-| `$limits` | Plan limits of the CLI lanes: per lane and window, used, state and reset               |
+| `$limits` | Plan limits of the CLI lanes: per lane and window, used, state and reset                |
 
 `$agents session` (and `$agents.session.<field>`) widens `$agents` from this turn to every turn of the session up to and including the block's own turn, never a later one. No other source takes `session`.
 
@@ -41,93 +56,91 @@ The host sends `{ type: 'theme', mode: 'light' | 'dark', vars, nonce }` after fr
 
 ```html
 <script>
-const CHANNEL_VARS = new Set(['--b1', '--b2', '--b3', '--bc', '--bcm']);
-const BARE_OKLCH = /^(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:deg|rad|grad|turn)?|none)(?:\s*\/\s*(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none))?$/i;
-let nonce = null;
-let pendingUrl = null;
-let lastSent = '';
-const textRange = document.createRange();
-const lowest = (nodes) => {
-  let max = 0;
-  for (const node of nodes) max = Math.max(max, bottomOf(node));
-  return max;
-};
-const halfLeading = (style) => {
-  const lineHeight = parseFloat(style.lineHeight);
-  if (!lineHeight) return 1;
-  return Math.max(0, (lineHeight - (parseFloat(style.fontSize) || 0)) / 2);
-};
-const bottomOf = (node) => {
-  if (node.nodeType === Node.TEXT_NODE) {
-    if (!node.nodeValue.trim()) return 0;
-    textRange.selectNodeContents(node);
-    return textRange.getBoundingClientRect().bottom + scrollY + halfLeading(getComputedStyle(node.parentElement));
-  }
-  if (node.nodeType !== Node.ELEMENT_NODE) return 0;
-  const style = getComputedStyle(node);
-  if (style.display === 'none' || style.position === 'fixed') return 0;
-  if (style.display === 'contents') return lowest(node.childNodes);
-  const box = node.getBoundingClientRect();
-  const end = box.top + scrollY + Math.max(box.height, node.scrollHeight);
-  if (style.display === 'inline') return end + halfLeading(style);
-  return end + (parseFloat(style.marginBottom) || 0);
-};
-const contentHeight = () => {
-  const body = document.body;
-  const own = getComputedStyle(body);
-  const bottom = lowest(body.childNodes);
-  const tail = ['paddingBottom', 'borderBottomWidth', 'marginBottom']
-    .reduce((sum, key) => sum + (parseFloat(own[key]) || 0), 0);
-  return Math.ceil(bottom + tail);
-};
-const sendHeight = () => {
-  if (!nonce) return;
-  const px = Math.max(160, Math.min(1600, contentHeight()));
-  const key = nonce + ':' + px;
-  if (key === lastSent) return;
-  lastSent = key;
-  parent.postMessage({ type: 'height', px, nonce }, '*');
-};
-addEventListener('message', (event) => {
-  if (event.source !== parent) return;
-  const data = event.data;
-  if (data?.type !== 'theme' || !['light', 'dark'].includes(data.mode) ||
-      typeof data.nonce !== 'string' || !data.nonce || !data.vars ||
-      typeof data.vars !== 'object') return;
-  nonce = data.nonce;
-  document.documentElement.dataset.theme = data.mode;
-  for (const [name, value] of Object.entries(data.vars)) {
-    if (typeof value !== 'string') continue;
-    const trimmed = value.trim();
-    const resolved = CHANNEL_VARS.has(name) && BARE_OKLCH.test(trimmed)
-      ? `oklch(${trimmed})`
-      : value;
-    document.documentElement.style.setProperty(name, resolved);
-  }
-  sendHeight();
-  if (pendingUrl) {
-    parent.postMessage({ type: 'open-link', url: pendingUrl, nonce }, '*');
-    pendingUrl = null;
-  }
-});
-new ResizeObserver(sendHeight).observe(document.body);
-new MutationObserver(sendHeight).observe(document.body, {
-  subtree: true, childList: true, characterData: true, attributes: true,
-});
-addEventListener('click', (event) => {
-  if (parent === window) return;
-  const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
-  if (!link) return;
-  const url = new URL(link.href, location.href);
-  if (!['http:', 'https:'].includes(url.protocol)) return;
-  if (url.href.split('#')[0] === location.href.split('#')[0]) return;
-  event.preventDefault();
-  if (nonce) {
-    parent.postMessage({ type: 'open-link', url: url.href, nonce }, '*');
-  } else {
-    pendingUrl = url.href;
-  }
-});
+  const CHANNEL_VARS = new Set(['--b1', '--b2', '--b3', '--bc', '--bcm']);
+  const BARE_OKLCH = /^(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:deg|rad|grad|turn)?|none)(?:\s*\/\s*(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none))?$/i;
+  let nonce = null;
+  let pendingUrl = null;
+  let lastSent = '';
+  const textRange = document.createRange();
+  const lowest = (nodes) => {
+    let max = 0;
+    for (const node of nodes) max = Math.max(max, bottomOf(node));
+    return max;
+  };
+  const halfLeading = (style) => {
+    const lineHeight = parseFloat(style.lineHeight);
+    if (!lineHeight) return 1;
+    return Math.max(0, (lineHeight - (parseFloat(style.fontSize) || 0)) / 2);
+  };
+  const bottomOf = (node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (!node.nodeValue.trim()) return 0;
+      textRange.selectNodeContents(node);
+      return textRange.getBoundingClientRect().bottom + scrollY + halfLeading(getComputedStyle(node.parentElement));
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return 0;
+    const style = getComputedStyle(node);
+    if (style.display === 'none' || style.position === 'fixed') return 0;
+    if (style.display === 'contents') return lowest(node.childNodes);
+    const box = node.getBoundingClientRect();
+    const end = box.top + scrollY + Math.max(box.height, node.scrollHeight);
+    if (style.display === 'inline') return end + halfLeading(style);
+    return end + (parseFloat(style.marginBottom) || 0);
+  };
+  const contentHeight = () => {
+    const body = document.body;
+    const own = getComputedStyle(body);
+    const bottom = lowest(body.childNodes);
+    const tail = ['paddingBottom', 'borderBottomWidth', 'marginBottom'].reduce((sum, key) => sum + (parseFloat(own[key]) || 0), 0);
+    return Math.ceil(bottom + tail);
+  };
+  const sendHeight = () => {
+    if (!nonce) return;
+    const px = Math.max(160, Math.min(1600, contentHeight()));
+    const key = nonce + ':' + px;
+    if (key === lastSent) return;
+    lastSent = key;
+    parent.postMessage({ type: 'height', px, nonce }, '*');
+  };
+  addEventListener('message', (event) => {
+    if (event.source !== parent) return;
+    const data = event.data;
+    if (data?.type !== 'theme' || !['light', 'dark'].includes(data.mode) || typeof data.nonce !== 'string' || !data.nonce || !data.vars || typeof data.vars !== 'object') return;
+    nonce = data.nonce;
+    document.documentElement.dataset.theme = data.mode;
+    for (const [name, value] of Object.entries(data.vars)) {
+      if (typeof value !== 'string') continue;
+      const trimmed = value.trim();
+      const resolved = CHANNEL_VARS.has(name) && BARE_OKLCH.test(trimmed) ? `oklch(${trimmed})` : value;
+      document.documentElement.style.setProperty(name, resolved);
+    }
+    sendHeight();
+    if (pendingUrl) {
+      parent.postMessage({ type: 'open-link', url: pendingUrl, nonce }, '*');
+      pendingUrl = null;
+    }
+  });
+  new ResizeObserver(sendHeight).observe(document.body);
+  new MutationObserver(sendHeight).observe(document.body, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributes: true,
+  });
+  addEventListener('click', (event) => {
+    if (parent === window) return;
+    const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+    if (!link) return;
+    const url = new URL(link.href, location.href);
+    if (!['http:', 'https:'].includes(url.protocol)) return;
+    if (url.href.split('#')[0] === location.href.split('#')[0]) return;
+    event.preventDefault();
+    if (nonce) {
+      parent.postMessage({ type: 'open-link', url: url.href, nonce }, '*');
+    } else {
+      pendingUrl = url.href;
+    }
+  });
 </script>
 ```
 

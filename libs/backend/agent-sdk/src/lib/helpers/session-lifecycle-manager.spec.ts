@@ -40,7 +40,6 @@
 import 'reflect-metadata';
 import type { IContextUsagePort } from './compaction/context-usage.port';
 
-
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SubagentRegistryService } from '@ptah-extension/vscode-core';
 import type {
@@ -48,6 +47,7 @@ import type {
   AISessionConfig,
   ISdkPermissionHandler,
   AuthEnv,
+  PermissionLevel,
 } from '@ptah-extension/shared';
 import {
   createMockLogger,
@@ -57,7 +57,15 @@ import {
   type MockLogger,
 } from '@ptah-extension/shared/testing';
 
-import { SessionLifecycleManager } from './session-lifecycle-manager';
+import {
+  SessionLifecycleManager,
+  type SlashCommandConfig,
+} from './session-lifecycle-manager';
+import { SdkMessageTransformer } from '../sdk-message-transformer';
+import { LiveUsageTracker } from './live-usage-tracker';
+import { SessionTurnStateRegistry } from './session-turn-state.registry';
+import { CompactionBoundaryGenerationRegistry } from './compaction-boundary-generation-registry';
+import { SubagentStopNotices } from './compaction/subagent-stop-notices';
 import { takeAwaitingEcho } from './session-lifecycle/echo-identity';
 import type { SdkModuleLoader } from './sdk-module-loader';
 import type {
@@ -541,9 +549,13 @@ describe('SessionLifecycleManager', () => {
     function spyExecute() {
       const executeQuery = jest
         .spyOn(
-          (harness.manager as unknown as {
-            _queryExecutor: { executeQuery: (c: unknown) => Promise<unknown> };
-          })._queryExecutor,
+          (
+            harness.manager as unknown as {
+              _queryExecutor: {
+                executeQuery: (c: unknown) => Promise<unknown>;
+              };
+            }
+          )._queryExecutor,
           'executeQuery',
         )
         .mockResolvedValue({} as never);
@@ -574,6 +586,108 @@ describe('SessionLifecycleManager', () => {
       );
       const arg = executeQuery.mock.calls[0][0] as object;
       expect('permissionLevel' in arg).toBe(false);
+    });
+
+    /** A live idle record that the relaunch retires. */
+    function liveRecord(level: PermissionLevel, bot?: object) {
+      const rec = {
+        tabId: 'tab_slash_3',
+        realSessionId: 'sess_slash_3',
+        token: 'token-3',
+        permissionLevel: level,
+        rootSessionState: 'idle',
+        turnInFlight: false,
+        messageQueue: [],
+        ...(bot ? { bot } : {}),
+      };
+      const inner = harness.manager as unknown as {
+        _registry: { find: (id: string) => unknown };
+        _control: { endSessionIfTokenMatches: () => Promise<boolean> };
+      };
+      let registered = true;
+      jest
+        .spyOn(inner._registry, 'find')
+        .mockImplementation(() => (registered ? rec : undefined));
+      const retire = jest
+        .spyOn(inner._control, 'endSessionIfTokenMatches')
+        .mockImplementation(async () => {
+          registered = false;
+          return true;
+        });
+      return { rec, retire };
+    }
+    const relaunch = (config: SlashCommandConfig = {}) =>
+      harness.manager.executeSlashCommandQuery(
+        'sess_slash_3' as SessionId,
+        '/compact',
+        config,
+      );
+
+    it.each(['ask', 'plan', 'yolo'] as const)(
+      'keeps the live level %s of the chat it replaces',
+      async (level) => {
+        const executeQuery = spyExecute();
+        liveRecord(level);
+        await relaunch();
+        expect(executeQuery).toHaveBeenCalledWith(
+          expect.objectContaining({ permissionLevel: level }),
+        );
+      },
+    );
+
+    it.each([
+      ['plan', 'plan'],
+      ['yolo', 'ask'],
+    ] as const)(
+      'with no resolver, a change to %s while the old query ends gives %s',
+      async (changed, expected) => {
+        const executeQuery = spyExecute();
+        const { rec, retire } = liveRecord('ask');
+        const end = retire.getMockImplementation();
+        retire.mockImplementation(async () => {
+          rec.permissionLevel = changed;
+          return end?.() ?? true;
+        });
+        await relaunch();
+        expect(executeQuery).toHaveBeenCalledWith(
+          expect.objectContaining({ permissionLevel: expected }),
+        );
+      },
+    );
+
+    it('forwards the resolver of the caller and reads it before the old query is retired', async () => {
+      const executeQuery = spyExecute();
+      const { retire } = liveRecord('ask');
+      const resolvePermissionLevel = jest.fn(() => 'plan' as const);
+      const end = retire.getMockImplementation();
+      retire.mockImplementation(async () => {
+        expect(resolvePermissionLevel).toHaveBeenCalledTimes(1);
+        return end?.() ?? true;
+      });
+      await relaunch({ resolvePermissionLevel });
+      expect(retire).toHaveBeenCalledTimes(1);
+      expect(executeQuery).toHaveBeenCalledWith(
+        expect.objectContaining({ resolvePermissionLevel }),
+      );
+    });
+
+    it('leaves the level of a bot session to its policy', async () => {
+      const executeQuery = spyExecute();
+      liveRecord('yolo', {
+        botId: 'bot-1',
+        getLookupIds: () => ({ routingId: 'tab_slash_3' }),
+      });
+      Object.assign(harness.manager, {
+        botRunPolicies: {
+          lookup: () => ({ kind: 'active', botId: 'bot-1', runId: 'run-1' }),
+        },
+      });
+      const resolvePermissionLevel = jest.fn(() => 'yolo' as const);
+      await relaunch({ resolvePermissionLevel, botRunId: 'run-1' });
+      const arg = executeQuery.mock.calls[0][0] as object;
+      expect('permissionLevel' in arg).toBe(false);
+      expect('resolvePermissionLevel' in arg).toBe(false);
+      expect(resolvePermissionLevel).not.toHaveBeenCalled();
     });
   });
 
@@ -1075,7 +1189,9 @@ describe('SessionLifecycleManager', () => {
       expect(notifyArgs).toContain('/ws/b');
       expect(notifyArgs).toContain('/ws/c');
       expect(ih.notifyAll.mock.calls.map((call) => call[0].cause)).toEqual([
-        'config-reinit', 'config-reinit', 'config-reinit',
+        'config-reinit',
+        'config-reinit',
+        'config-reinit',
       ]);
 
       // (d) After dispose, ALL lookups return undefined — registry is cleared
@@ -1470,17 +1586,28 @@ describe('SessionLifecycleManager turn identity accessors', () => {
   it('settles P after its late echo and keeps P off a later autonomous result', async () => {
     const h = makeHarness();
     const tab = 'late-echo-result' as SessionId;
-    await h.manager.executeQuery({ sessionId: tab, sessionConfig: createSessionConfig() });
+    await h.manager.executeQuery({
+      sessionId: tab,
+      sessionConfig: createSessionConfig(),
+    });
     const rec = h.manager.find(tab);
     if (!rec) throw new Error('Missing registration');
     rec.echoesUserMessages = true;
     rec.yieldSequence = 1;
     rec.currentTurnClientMessageId = 'P';
-    rec.awaitingEcho = { message: { uuid: 'p-echo' }, clientMessageId: 'P' } as never;
-    rec.messageQueue.push({ message: { uuid: 'q-echo' }, clientMessageId: 'Q' } as never);
+    rec.awaitingEcho = {
+      message: { uuid: 'p-echo' },
+      clientMessageId: 'P',
+    } as never;
+    rec.messageQueue.push({
+      message: { uuid: 'q-echo' },
+      clientMessageId: 'Q',
+    } as never);
 
     expect(h.manager.takeResultClientMessageId(tab)).toBeNull();
-    expect(takeAwaitingEcho(rec, { uuid: 'p-echo' })?.clientMessageId).toBe('P');
+    expect(takeAwaitingEcho(rec, { uuid: 'p-echo' })?.clientMessageId).toBe(
+      'P',
+    );
     expect(h.manager.takeResultClientMessageId(tab)).toBeNull();
     expect(h.manager.takeInterruptRetirement(tab)).toBeNull();
   });
@@ -1488,15 +1615,23 @@ describe('SessionLifecycleManager turn identity accessors', () => {
   it('releases the guard without consuming Q for an id-less result after Q yields', async () => {
     const h = makeHarness();
     const tab = 'peer-then-q-result' as SessionId;
-    await h.manager.executeQuery({ sessionId: tab, sessionConfig: createSessionConfig() });
+    await h.manager.executeQuery({
+      sessionId: tab,
+      sessionConfig: createSessionConfig(),
+    });
     const rec = h.manager.find(tab);
     if (!rec) throw new Error('Missing registration');
     rec.echoesUserMessages = true;
     rec.yieldSequence = 2;
     rec.interruptAwaitingResultYieldSequence = 1;
     rec.currentTurnClientMessageId = 'Q';
-    rec.awaitingEcho = { message: { uuid: 'q-echo' }, clientMessageId: 'Q' } as never;
-    expect(takeAwaitingEcho(rec, { uuid: 'q-echo' })?.clientMessageId).toBe('Q');
+    rec.awaitingEcho = {
+      message: { uuid: 'q-echo' },
+      clientMessageId: 'Q',
+    } as never;
+    expect(takeAwaitingEcho(rec, { uuid: 'q-echo' })?.clientMessageId).toBe(
+      'Q',
+    );
 
     expect(h.manager.takeResultClientMessageId(tab)).toBeNull();
     expect(h.manager.wasLastResultInterruptedLate(tab)).toBe(false);
@@ -1507,7 +1642,10 @@ describe('SessionLifecycleManager turn identity accessors', () => {
   it('does not consume Q when P emits an aborted result after Q was yielded', async () => {
     const h = makeHarness();
     const tab = 'late-p-result' as SessionId;
-    await h.manager.executeQuery({ sessionId: tab, sessionConfig: createSessionConfig() });
+    await h.manager.executeQuery({
+      sessionId: tab,
+      sessionConfig: createSessionConfig(),
+    });
     const rec = h.manager.find(tab);
     if (!rec) throw new Error('Missing registration');
     rec.yieldSequence = 2;
@@ -1515,10 +1653,14 @@ describe('SessionLifecycleManager turn identity accessors', () => {
     rec.interruptedTurnUserMessageUuid = 'p-uuid';
     rec.currentTurnClientMessageId = 'Q';
     rec.currentTurnUserMessageUuid = 'q-uuid';
-    expect(h.manager.takeResultClientMessageId(tab, { user_message_uuid: 'p-uuid' })).toBeNull();
+    expect(
+      h.manager.takeResultClientMessageId(tab, { user_message_uuid: 'p-uuid' }),
+    ).toBeNull();
     expect(h.manager.wasLastResultInterruptedLate(tab)).toBe(true);
     expect(rec.currentTurnClientMessageId).toBe('Q');
-    expect(h.manager.takeResultClientMessageId(tab, { user_message_uuid: 'q-uuid' })).toBe('Q');
+    expect(
+      h.manager.takeResultClientMessageId(tab, { user_message_uuid: 'q-uuid' }),
+    ).toBe('Q');
     expect(h.manager.wasLastResultInterruptedLate(tab)).toBe(false);
   });
 
@@ -1526,32 +1668,44 @@ describe('SessionLifecycleManager turn identity accessors', () => {
     ['error_during_execution', { user_message_uuid: 'q-uuid' }],
     [
       'batch uuid list',
-      { user_message_uuid: 'last-in-batch', user_message_uuids: ['q-uuid', 'last-in-batch'] },
+      {
+        user_message_uuid: 'last-in-batch',
+        user_message_uuids: ['q-uuid', 'last-in-batch'],
+      },
     ],
     ['batch naming both P and Q', { user_message_uuids: ['p-uuid', 'q-uuid'] }],
-  ])('releases Q on its %s result while the interrupt guard is owed', async (_case, result) => {
-    const h = makeHarness();
-    const tab = 'q-result-with-guard' as SessionId;
-    await h.manager.executeQuery({ sessionId: tab, sessionConfig: createSessionConfig() });
-    const rec = h.manager.find(tab);
-    if (!rec) throw new Error('Missing registration');
-    rec.yieldSequence = 2;
-    rec.interruptAwaitingResultYieldSequence = 1;
-    rec.interruptedTurnUserMessageUuid = 'p-uuid';
-    rec.currentTurnUserMessageUuid = 'q-uuid';
-    rec.currentTurnClientMessageId = 'Q';
-    rec.turnInFlight = true;
-    expect(h.manager.takeResultClientMessageId(tab, result)).toBe('Q');
-    expect(h.manager.wasLastResultInterruptedLate(tab)).toBe(false);
-    h.manager.onTurnTerminal(tab);
-    expect(rec.turnInFlight).toBe(false);
-    expect(rec.interruptAwaitingResultYieldSequence).toBeNull();
-  });
+  ])(
+    'releases Q on its %s result while the interrupt guard is owed',
+    async (_case, result) => {
+      const h = makeHarness();
+      const tab = 'q-result-with-guard' as SessionId;
+      await h.manager.executeQuery({
+        sessionId: tab,
+        sessionConfig: createSessionConfig(),
+      });
+      const rec = h.manager.find(tab);
+      if (!rec) throw new Error('Missing registration');
+      rec.yieldSequence = 2;
+      rec.interruptAwaitingResultYieldSequence = 1;
+      rec.interruptedTurnUserMessageUuid = 'p-uuid';
+      rec.currentTurnUserMessageUuid = 'q-uuid';
+      rec.currentTurnClientMessageId = 'Q';
+      rec.turnInFlight = true;
+      expect(h.manager.takeResultClientMessageId(tab, result)).toBe('Q');
+      expect(h.manager.wasLastResultInterruptedLate(tab)).toBe(false);
+      h.manager.onTurnTerminal(tab);
+      expect(rec.turnInFlight).toBe(false);
+      expect(rec.interruptAwaitingResultYieldSequence).toBeNull();
+    },
+  );
 
   it('releases Q without consuming its id for a late uuid-less P success', async () => {
     const h = makeHarness();
     const tab = 'ambiguous-late-success' as SessionId;
-    await h.manager.executeQuery({ sessionId: tab, sessionConfig: createSessionConfig() });
+    await h.manager.executeQuery({
+      sessionId: tab,
+      sessionConfig: createSessionConfig(),
+    });
     const rec = h.manager.find(tab);
     if (!rec) throw new Error('Missing registration');
     rec.yieldSequence = 2;
@@ -1570,7 +1724,10 @@ describe('SessionLifecycleManager turn identity accessors', () => {
   it('releases Q without consuming its id for a result with an unrelated uuid', async () => {
     const h = makeHarness();
     const tab = 'ambiguous-other-uuid' as SessionId;
-    await h.manager.executeQuery({ sessionId: tab, sessionConfig: createSessionConfig() });
+    await h.manager.executeQuery({
+      sessionId: tab,
+      sessionConfig: createSessionConfig(),
+    });
     const rec = h.manager.find(tab);
     if (!rec) throw new Error('Missing registration');
     rec.yieldSequence = 2;
@@ -1579,11 +1736,157 @@ describe('SessionLifecycleManager turn identity accessors', () => {
     rec.currentTurnUserMessageUuid = 'q-uuid';
     rec.currentTurnClientMessageId = 'Q';
     rec.turnInFlight = true;
-    expect(h.manager.takeResultClientMessageId(tab, { user_message_uuid: 'other' })).toBeNull();
+    expect(
+      h.manager.takeResultClientMessageId(tab, { user_message_uuid: 'other' }),
+    ).toBeNull();
     expect(h.manager.wasLastResultInterruptedLate(tab)).toBe(false);
     h.manager.onTurnTerminal(tab);
     expect(rec.turnInFlight).toBe(false);
     expect(rec.currentTurnClientMessageId).toBe('Q');
+  });
+
+  it('marks an id-less result after the interrupt as unattributed until the next result', async () => {
+    const h = makeHarness();
+    const tab = 'unattributed-late-result' as SessionId;
+    await h.manager.executeQuery({
+      sessionId: tab,
+      sessionConfig: createSessionConfig(),
+    });
+    const rec = h.manager.find(tab);
+    if (!rec) throw new Error('Missing registration');
+    // Q was yielded and not yet echoed.
+    rec.awaitingEcho = {
+      message: { uuid: 'q-uuid' },
+      clientMessageId: 'Q',
+    } as never;
+    rec.yieldSequence = 2;
+    rec.interruptAwaitingResultYieldSequence = 1;
+    rec.interruptedTurnUserMessageUuid = 'p-uuid';
+    rec.currentTurnUserMessageUuid = 'q-uuid';
+    rec.currentTurnClientMessageId = 'Q';
+    expect(h.manager.wasLastResultUnattributed(tab)).toBe(false);
+
+    // P's late result carries no message id: it may close either turn.
+    expect(h.manager.takeResultClientMessageId(tab)).toBeNull();
+    expect(h.manager.wasLastResultUnattributed(tab)).toBe(true);
+    expect(h.manager.wasLastResultInterruptedLate(tab)).toBe(false);
+
+    // Q is echoed, then its own result: the owed interrupt result is gone,
+    // so it is attributed.
+    rec.awaitingEcho = null;
+    expect(h.manager.takeResultClientMessageId(tab)).toBe('Q');
+    expect(h.manager.wasLastResultUnattributed(tab)).toBe(false);
+  });
+
+  it('does not mark a result that names a turn, or any result without an owed interrupt, as unattributed', async () => {
+    const h = makeHarness();
+    const tab = 'attributed-results' as SessionId;
+    await h.manager.executeQuery({
+      sessionId: tab,
+      sessionConfig: createSessionConfig(),
+    });
+    const rec = h.manager.find(tab);
+    if (!rec) throw new Error('Missing registration');
+    rec.currentTurnClientMessageId = 'P';
+    expect(h.manager.takeResultClientMessageId(tab)).toBe('P');
+    expect(h.manager.wasLastResultUnattributed(tab)).toBe(false);
+
+    rec.yieldSequence = 2;
+    rec.interruptAwaitingResultYieldSequence = 1;
+    rec.interruptedTurnUserMessageUuid = 'p-uuid';
+    rec.currentTurnUserMessageUuid = 'q-uuid';
+    rec.currentTurnClientMessageId = 'Q';
+    expect(
+      h.manager.takeResultClientMessageId(tab, { user_message_uuid: 'p-uuid' }),
+    ).toBeNull();
+    expect(h.manager.wasLastResultUnattributed(tab)).toBe(false);
+    expect(h.manager.wasLastResultUnattributed('missing')).toBe(false);
+  });
+
+  describe('turn end marks through the real result transformer and registry', () => {
+    const setup = async (tab: SessionId, options: { echoed: boolean }) => {
+      const h = makeHarness();
+      await h.manager.executeQuery({
+        sessionId: tab,
+        sessionConfig: createSessionConfig(),
+      });
+      const rec = h.manager.find(tab);
+      if (!rec) throw new Error('Missing registration');
+      // P was interrupted and acknowledged; Q was yielded after it.
+      rec.echoesUserMessages = true;
+      rec.yieldSequence = 2;
+      rec.interruptAwaitingResultYieldSequence = 1;
+      rec.interruptedTurnUserMessageUuid = 'p-uuid';
+      rec.currentTurnUserMessageUuid = 'q-uuid';
+      rec.currentTurnClientMessageId = 'Q';
+      rec.awaitingEcho = options.echoed
+        ? null
+        : ({ message: { uuid: 'q-uuid' }, clientMessageId: 'Q' } as never);
+      const turns = new SessionTurnStateRegistry();
+      const logger = {
+        info: jest.fn(),
+        warn: jest.fn(),
+        error: jest.fn(),
+        debug: jest.fn(),
+        trace: jest.fn(),
+      };
+      const transformer = new SdkMessageTransformer(
+        logger as never,
+        {} as never,
+        {} as never,
+        h.manager,
+        new LiveUsageTracker(),
+        turns,
+        new CompactionBoundaryGenerationRegistry(),
+        new SubagentStopNotices(),
+      );
+      const takeResult = (result: Record<string, unknown>) => {
+        turns.markGenerating(tab);
+        h.manager.takeResultClientMessageId(tab, result);
+        transformer.transform({ type: 'result', ...result } as never, tab);
+        return turns.lastTurnEnd(tab);
+      };
+      return { transformer, turns, takeResult };
+    };
+
+    it('marks the drain with the retired prompt and an id-less aborted result before Q echoed as unattributed', async () => {
+      const tab = 'marks-real-chain' as SessionId;
+      const { transformer, turns, takeResult } = await setup(tab, {
+        echoed: false,
+      });
+      turns.markGenerating(tab);
+      transformer.settleInterruptedTurn(tab, 'P');
+      expect(turns.lastTurnEnd(tab)).toMatchObject({
+        clientMessageId: 'P',
+        unattributed: false,
+      });
+
+      expect(
+        takeResult({
+          subtype: 'error_during_execution',
+          terminal_reason: 'aborted_streaming',
+        }),
+      ).toMatchObject({ clientMessageId: null, unattributed: true });
+    });
+
+    it('attributes an id-less success result to Q, since an interrupted turn does not end in success', async () => {
+      const tab = 'id-less-success-is-q' as SessionId;
+      const { takeResult } = await setup(tab, { echoed: false });
+      expect(takeResult({ subtype: 'success' })).toMatchObject({
+        unattributed: false,
+      });
+    });
+
+    it('attributes an id-less aborted result to Q once Q was echoed', async () => {
+      const tab = 'id-less-after-echo-is-q' as SessionId;
+      const { takeResult } = await setup(tab, { echoed: true });
+      expect(
+        takeResult({
+          subtype: 'error_during_execution',
+          terminal_reason: 'aborted_tools',
+        }),
+      ).toMatchObject({ unattributed: false });
+    });
   });
 
   it('takes results and interrupt retirements once without consuming the next turn on a late result', async () => {
@@ -1645,52 +1948,78 @@ describe('SessionLifecycleManager queue identity on interrupt', () => {
 });
 
 describe('SessionLifecycleManager cached context usage', () => {
-  it.each(['tab-1', 'real-id'])('invalidates every alias only after a successful model change via %s', async (id) => {
-    const release = jest.fn();
-    const { manager } = makeHarness({ contextUsagePort: {
-      getLast: jest.fn(), readAtTurnEnd: jest.fn(), release, rekey: jest.fn(),
-    } });
-    await manager.executeQuery({
-      sessionId: 'tab-1' as SessionId,
-      sessionConfig: createSessionConfig({ model: 'model-a' }),
-    });
-    manager.bindRealSessionId('tab-1', 'real-id');
-    const record = manager.find(id);
-    if (!record?.query) throw new Error('Expected a live query');
-    const setModel = jest.spyOn(record.query, 'setModel');
-    setModel.mockRejectedValueOnce(new Error('model rejected'));
-    await expect(manager.setSessionModel(id as SessionId, 'model-b')).rejects.toThrow('model rejected');
-    expect(release).not.toHaveBeenCalled();
-    await manager.setSessionModel(id as SessionId, 'model-a');
-    expect(release).not.toHaveBeenCalled();
-    setModel.mockImplementationOnce(async () => {
+  it.each(['tab-1', 'real-id'])(
+    'invalidates every alias only after a successful model change via %s',
+    async (id) => {
+      const release = jest.fn();
+      const { manager } = makeHarness({
+        contextUsagePort: {
+          getLast: jest.fn(),
+          readAtTurnEnd: jest.fn(),
+          release,
+          rekey: jest.fn(),
+        },
+      });
+      await manager.executeQuery({
+        sessionId: 'tab-1' as SessionId,
+        sessionConfig: createSessionConfig({ model: 'model-a' }),
+      });
+      manager.bindRealSessionId('tab-1', 'real-id');
+      const record = manager.find(id);
+      if (!record?.query) throw new Error('Expected a live query');
+      const setModel = jest.spyOn(record.query, 'setModel');
+      setModel.mockRejectedValueOnce(new Error('model rejected'));
+      await expect(
+        manager.setSessionModel(id as SessionId, 'model-b'),
+      ).rejects.toThrow('model rejected');
       expect(release).not.toHaveBeenCalled();
-    });
-    await manager.setSessionModel(id as SessionId, 'model-b');
-    expect(release.mock.calls.map(([key]) => key).sort()).toEqual(['real-id', 'tab-1']);
-    release.mockClear();
-    await manager.setSessionModel(id as SessionId, 'model-b');
-    expect(release).not.toHaveBeenCalled();
-  });
+      await manager.setSessionModel(id as SessionId, 'model-a');
+      expect(release).not.toHaveBeenCalled();
+      setModel.mockImplementationOnce(async () => {
+        expect(release).not.toHaveBeenCalled();
+      });
+      await manager.setSessionModel(id as SessionId, 'model-b');
+      expect(release.mock.calls.map(([key]) => key).sort()).toEqual([
+        'real-id',
+        'tab-1',
+      ]);
+      release.mockClear();
+      await manager.setSessionModel(id as SessionId, 'model-b');
+      expect(release).not.toHaveBeenCalled();
+    },
+  );
 
   it('returns no reading when the runtime reader is absent', () => {
     expect(makeHarness().manager.getLastContextUsage('tab-1')).toBeUndefined();
   });
 
-  it.each(['tab-1', 'old-id', 'new-id'])('finds the cached reading under %s around a session rekey', (cachedId) => {
-    const reading = {
-      totalTokens: 150_000, maxTokens: 1_000_000,
-      autoCompactThreshold: 300_000, source: 'sdk-getContextUsage' as const,
-    };
-    const getLast = jest.fn((id: string) => id === cachedId ? reading : undefined);
-    const { manager } = makeHarness({ contextUsagePort: {
-      getLast, readAtTurnEnd: jest.fn(), release: jest.fn(), rekey: jest.fn(),
-    } });
-    jest.spyOn(manager, 'find').mockReturnValue({
-      tabId: 'tab-1', realSessionId: cachedId === 'new-id' ? 'new-id' : 'old-id',
-    } as ReturnType<SessionLifecycleManager['find']>);
-    expect(manager.getLastContextUsage('new-id')).toBe(reading);
-  });
+  it.each(['tab-1', 'old-id', 'new-id'])(
+    'finds the cached reading under %s around a session rekey',
+    (cachedId) => {
+      const reading = {
+        totalTokens: 150_000,
+        maxTokens: 1_000_000,
+        autoCompactThreshold: 300_000,
+        source: 'sdk-getContextUsage' as const,
+      };
+      const getLast = jest.fn((id: string) =>
+        id === cachedId ? reading : undefined,
+      );
+      const { manager } = makeHarness({
+        contextUsagePort: {
+          getLast,
+          readAtTurnEnd: jest.fn(),
+          release: jest.fn(),
+          rekey: jest.fn(),
+        },
+      });
+      jest.spyOn(manager, 'find').mockReturnValue({
+        tabId: 'tab-1',
+        realSessionId: cachedId === 'new-id' ? 'new-id' : 'old-id',
+      } as ReturnType<SessionLifecycleManager['find']>);
+      expect(manager.getLastContextUsage('new-id')).toBe(reading);
+    },
+  );
 });
 
 describe('SessionLifecycleManager.hasLiveClientMessage', () => {

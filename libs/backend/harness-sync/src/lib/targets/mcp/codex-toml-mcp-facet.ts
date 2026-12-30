@@ -26,6 +26,8 @@
  * each use" for `listInstalled` and for foreign-entry detection. Values it
  * cannot interpret degrade to empty strings rather than throwing, because a
  * config it cannot fully parse must not make the whole reconcile fail.
+ * {@link CodexTomlMcpFacet.inspect} names the entries that lost something this
+ * way, so the Marketplace import can refuse them.
  */
 
 import { existsSync, readFileSync } from 'fs';
@@ -52,6 +54,18 @@ import type {
 } from './mcp-facet.port';
 
 const TABLE_PREFIX = 'mcp_servers.';
+
+/**
+ * Why a listed entry is not what Codex would run: `disabled` (`enabled = false`)
+ * or `unsupported-setting` (the parsed config lost something it declares).
+ */
+export type CodexMcpEntryIssue = 'disabled' | 'unsupported-setting';
+
+/** {@link McpFacetInspection} plus what the parsed configs do not carry. */
+export interface CodexMcpInspection extends McpFacetInspection {
+  /** By server key; present only when an entry has an issue. */
+  issues?: ReadonlyMap<string, readonly CodexMcpEntryIssue[]>;
+}
 
 export function beginMarker(serverKey: string): string {
   return `# ptah:begin ${serverKey}`;
@@ -153,7 +167,7 @@ export class CodexTomlMcpFacet implements IHarnessMcpFacet {
    *
    * An empty file therefore reads as `ok` with no servers.
    */
-  async inspect(workspaceRoot = ''): Promise<McpFacetInspection> {
+  async inspect(workspaceRoot = ''): Promise<CodexMcpInspection> {
     const read = await this.readStatus(workspaceRoot);
     if (read.status !== 'ok') {
       return {
@@ -162,7 +176,12 @@ export class CodexTomlMcpFacet implements IHarnessMcpFacet {
         servers: new Map(),
       };
     }
-    return { status: 'ok', servers: parseMcpServerTables(read.text) };
+    const { servers, issues } = parseCodexServers(read.text);
+    return {
+      status: 'ok',
+      servers,
+      ...(issues.size === 0 ? {} : { issues }),
+    };
   }
 
   canonicalize(config: McpServerConfig): McpServerConfig {
@@ -262,10 +281,13 @@ export class CodexTomlMcpFacet implements IHarnessMcpFacet {
       // when a logger is passed and also read as ''. `inspect` reports them
       // through `readStatus` as status 'error'.
       if (errorCode(error) !== 'ENOENT') {
-        this.options.logger?.warn('[harness-sync] Codex MCP config unreadable', {
-          scope: this.scope,
-          code: errorCode(error),
-        });
+        this.options.logger?.warn(
+          '[harness-sync] Codex MCP config unreadable',
+          {
+            scope: this.scope,
+            code: errorCode(error),
+          },
+        );
       }
       return '';
     }
@@ -473,58 +495,136 @@ function restore(content: string, usesCrlf: boolean): string {
 
 // --------------------------------------------------------------------- parsing
 
+/** A value this reader does not interpret (a number, a multi-line string). */
+const OPAQUE = Symbol('opaque TOML value');
+
+type TomlTable = Map<string, unknown>;
+
+/** One entry as declared, before it becomes a transport config. */
+interface RawServer {
+  readonly table: TomlTable;
+  /** A line of the entry could not be read at all. */
+  incomplete: boolean;
+}
+
+/** One TOML key: bare, basic-quoted or literal-quoted. */
+const KEY = String.raw`(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')`;
+const KEY_PATH = String.raw`${KEY}(?:\s*\.\s*${KEY})*`;
+const KEY_RE = new RegExp(KEY, 'g');
+const PAIR_RE = new RegExp(String.raw`^(${KEY_PATH})\s*=\s*([\s\S]+)$`);
+const HEADER_LIKE_RE = new RegExp(String.raw`^\[{1,2}\s*(${KEY_PATH})\s*\]`);
+const BARE_NAME_RE = /^[A-Za-z0-9_-]+$/;
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Entry keys that can be left out without changing what the server is: how long
+ * Codex waits for it, and when Codex asks before a tool call (Ptah asks by its
+ * own rules). Any other key outside the ones `toConfig` reads is an issue.
+ */
+const INERT_KEYS = new Set([
+  'type',
+  'name',
+  'description',
+  'required',
+  'startup_timeout_sec',
+  'startup_timeout_ms',
+  'tool_timeout_sec',
+  'default_tools_approval_mode',
+  'supports_parallel_tool_calls',
+  'tools',
+]);
+
 /**
  * Extract every `[mcp_servers.<name>]` table from a TOML document.
  *
- * Recognises the subset Codex configs use in practice: basic strings, arrays of
- * basic strings, and `env`/`headers` sub-tables. Anything else is skipped, so
- * an exotic entry still reports its NAME (which is what ownership and
+ * Recognises the subset Codex configs use in practice: single-line strings,
+ * arrays of them (also over several lines), booleans, and `env`/`headers` as
+ * sub-tables, inline tables or dotted keys. Anything else is skipped, so an
+ * exotic entry still reports its NAME (which is what ownership and
  * `listInstalled` need) with a degraded config.
  */
 export function parseMcpServerTables(
   content: string,
 ): Map<string, McpServerConfig> {
-  const raw = new Map<
-    string,
-    { fields: Map<string, unknown>; sub: Map<string, Map<string, string>> }
-  >();
-  let current: { server: string; sub: string | null } | null = null;
+  return parseCodexServers(content).servers;
+}
 
-  for (const rawLine of content.replace(/\r\n/g, '\n').split('\n')) {
-    const line = rawLine.trim();
+/** {@link parseMcpServerTables} plus which entries were degraded, and how. */
+function parseCodexServers(content: string): {
+  servers: Map<string, McpServerConfig>;
+  issues: Map<string, CodexMcpEntryIssue[]>;
+} {
+  const raw = new Map<string, RawServer>();
+  // Servers another header adds to in a spelling that is not reported as the
+  // same name (`[mcp_servers.a.env] # note`, `[mcp_servers."a".env]`).
+  const elsewhere = new Set<string>();
+  let current: { entry: RawServer; path: string[] } | null = null;
+  // Off after a statement that ran past its line and never closed. Trying the
+  // same from every line below it would read a large broken file once per line.
+  let spansLines = true;
+
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index].trim();
     if (line === '' || line.startsWith('#')) continue;
 
-    const header = /^\[([^\]]+)\]$/.exec(line);
-    if (header !== null) {
-      current = parseTableHeader(header[1]);
-      if (current !== null && !raw.has(current.server)) {
-        raw.set(current.server, { fields: new Map(), sub: new Map() });
+    if (line.startsWith('[')) {
+      const header = /^\[([^\]]+)\]$/.exec(line);
+      const table = header === null ? null : parseTableHeader(header[1]);
+      const path = keyPath(HEADER_LIKE_RE.exec(line)?.[1] ?? '');
+      if (path[0] === 'mcp_servers' && path[1] !== table?.server) {
+        elsewhere.add(path[1]);
       }
+      // A header that is not understood still ends the table above it.
+      current = null;
+      if (table === null) continue;
+      const entry = raw.get(table.server) ?? {
+        table: new Map(),
+        incomplete: false,
+      };
+      raw.set(table.server, entry);
+      current = { entry, path: table.sub === null ? [] : keyPath(table.sub) };
       continue;
     }
+
+    const statement = readStatement(
+      lines,
+      index,
+      spansLines ? lines.length : index + 1,
+    );
+    if (statement.text !== null) index = statement.end;
+    else if (statement.end > index) spansLines = false;
     if (current === null) continue;
-
-    const pair = /^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/.exec(line);
-    if (pair === null) continue;
-    const entry = raw.get(current.server);
-    if (entry === undefined) continue;
-
-    if (current.sub === null) {
-      entry.fields.set(pair[1], parseValue(pair[2]));
-      continue;
+    const pair = PAIR_RE.exec(statement.text?.trim() ?? '');
+    if (
+      pair === null ||
+      !setAt(
+        current.entry.table,
+        [...current.path, ...keyPath(pair[1])],
+        parseValue(pair[2]),
+      )
+    ) {
+      current.entry.incomplete = true;
     }
-    const value = parseValue(pair[2]);
-    if (typeof value !== 'string') continue;
-    const bucket = entry.sub.get(current.sub) ?? new Map<string, string>();
-    bucket.set(pair[1], value);
-    entry.sub.set(current.sub, bucket);
   }
 
   const servers = new Map<string, McpServerConfig>();
+  const issues = new Map<string, CodexMcpEntryIssue[]>();
   for (const [name, entry] of raw) {
-    servers.set(name, toConfig(entry));
+    servers.set(name, toConfig(entry.table));
+    const found: CodexMcpEntryIssue[] = [];
+    if (entry.table.get('enabled') === false) found.push('disabled');
+    if (
+      entry.incomplete ||
+      elsewhere.has(name) ||
+      !BARE_NAME_RE.test(name) ||
+      losesSettings(entry.table)
+    ) {
+      found.push('unsupported-setting');
+    }
+    if (found.length > 0) issues.set(name, found);
   }
-  return servers;
+  return { servers, issues };
 }
 
 function parseTableHeader(
@@ -538,99 +638,252 @@ function parseTableHeader(
   return { server: rest.slice(0, dot), sub: rest.slice(dot + 1) };
 }
 
-function toConfig(entry: {
-  fields: Map<string, unknown>;
-  sub: Map<string, Map<string, string>>;
-}): McpServerConfig {
-  const env = recordFrom(entry.sub.get('env'));
-  const command = entry.fields.get('command');
+/** The names of a dotted key, unquoted. */
+function keyPath(text: string): string[] {
+  return (text.match(KEY_RE) ?? []).map((key) => {
+    if (key.startsWith("'")) return key.slice(1, -1);
+    return key.startsWith('"') ? (parseBasicString(key) ?? key) : key;
+  });
+}
+
+/** Set a value at a dotted path. False when the path crosses a non-table. */
+function setAt(table: TomlTable, path: string[], value: unknown): boolean {
+  let target = table;
+  for (const key of path.slice(0, -1)) {
+    const next = target.get(key) ?? new Map<string, unknown>();
+    if (!(next instanceof Map)) return false;
+    target.set(key, next);
+    target = next;
+  }
+  target.set(path[path.length - 1], value);
+  return true;
+}
+
+/**
+ * The statement that starts at `start`, without comments, and its last line.
+ *
+ * An array, an inline table or a triple-quoted string can span lines, up to
+ * the line `limit`. The text is `null` when it never closes: the caller then
+ * skips that one line, so a broken value cannot hide the tables below it.
+ */
+function readStatement(
+  lines: string[],
+  start: number,
+  limit: number,
+): { text: string | null; end: number } {
+  const kept: string[] = [];
+  let quote = '';
+  let depth = 0;
+  for (let index = start; index < limit; index++) {
+    const line = lines[index];
+    let end = line.length;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (quote !== '') {
+        if (ch === '\\' && quote.startsWith('"')) i++;
+        else if (line.startsWith(quote, i)) {
+          i += quote.length - 1;
+          // A triple-quoted string may end in one or two quotes of its own.
+          if (quote.length === 3) while (line[i + 1] === ch) i++;
+          quote = '';
+        }
+        continue;
+      }
+      if (ch === '#') {
+        end = i;
+        break;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = line.startsWith(ch.repeat(3), i) ? ch.repeat(3) : ch;
+        i += quote.length - 1;
+      } else if (ch === '[' || ch === '{') depth++;
+      else if (ch === ']' || ch === '}') depth--;
+    }
+    kept.push(line.slice(0, end));
+    if (quote.length === 1) return { text: null, end: index };
+    if (quote === '' && depth <= 0)
+      return { text: kept.join('\n'), end: index };
+  }
+  return { text: null, end: limit - 1 };
+}
+
+function toConfig(table: TomlTable): McpServerConfig {
+  const env = recordFrom(table.get('env'));
+  const command = table.get('command');
 
   if (typeof command === 'string') {
-    const args = entry.fields.get('args');
+    const args = table.get('args');
     return {
       type: 'stdio',
       command,
-      ...(Array.isArray(args)
-        ? { args: args.filter((a): a is string => typeof a === 'string') }
-        : {}),
+      ...(Array.isArray(args) ? { args: args.filter(isString) } : {}),
       ...(env === undefined ? {} : { env }),
     };
   }
 
-  const url = entry.fields.get('url');
-  const headers = recordFrom(entry.sub.get('headers'));
+  const url = table.get('url');
+  // Two spellings of the same thing: Ptah's marker blocks write `headers`,
+  // while Codex's own config (and `codex-runtime`'s writer) uses
+  // `http_headers`. A native entry read without the second one loses its
+  // authentication, and an import would record it unauthenticated.
+  const headers = {
+    ...(recordFrom(table.get('headers')) ?? {}),
+    ...(recordFrom(table.get('http_headers')) ?? {}),
+    ...(bearerHeader(table) ?? {}),
+  };
   const urlValue = typeof url === 'string' ? url : '';
   return {
     type: urlValue.includes('/sse') ? 'sse' : 'http',
     url: urlValue,
-    ...(headers === undefined ? {} : { headers }),
+    ...(Object.keys(headers).length === 0 ? {} : { headers }),
     ...(env === undefined ? {} : { env }),
   };
 }
 
-function recordFrom(
-  source: Map<string, string> | undefined,
-): Record<string, string> | undefined {
-  if (source === undefined || source.size === 0) return undefined;
-  const out: Record<string, string> = {};
-  for (const [key, value] of source) out[key] = value;
-  return out;
-}
-
-/** Basic string, array of basic strings, or `undefined` for anything else. */
-function parseValue(raw: string): unknown {
-  const value = stripInlineComment(raw).trim();
-  if (value.startsWith('"')) return parseBasicString(value);
-  if (value.startsWith("'")) {
-    const close = value.indexOf("'", 1);
-    return close === -1 ? undefined : value.slice(1, close);
-  }
-  if (value.startsWith('[')) {
-    const close = value.lastIndexOf(']');
-    if (close === -1) return undefined;
-    return splitTopLevel(value.slice(1, close))
-      .map((item) => parseValue(item))
-      .filter((item): item is string => typeof item === 'string');
-  }
-  return undefined;
-}
-
-/** Strip a trailing `# comment`, ignoring `#` inside a quoted string. */
-function stripInlineComment(raw: string): string {
-  let quote: string | null = null;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    if (quote !== null) {
-      if (ch === '\\') i++;
-      else if (ch === quote) quote = null;
-      continue;
+/**
+ * `bearer_token_env_var = "NAME"` as the header Codex sends for it, or `null`
+ * when it is absent or cannot be written that way (a name `${NAME}` does not
+ * accept, or an `Authorization` header declared beside it).
+ */
+function bearerHeader(table: TomlTable): Record<string, string> | null {
+  const name = table.get('bearer_token_env_var');
+  if (!isString(name) || !ENV_NAME_RE.test(name)) return null;
+  for (const key of ['headers', 'http_headers']) {
+    const declared = Object.keys(recordFrom(table.get(key)) ?? {});
+    if (declared.some((header) => header.toLowerCase() === 'authorization')) {
+      return null;
     }
-    if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === '#') return raw.slice(0, i);
   }
-  return raw;
+  return { Authorization: `Bearer \${${name}}` };
 }
 
+/** Whether {@link toConfig} drops something that changes what the server is. */
+function losesSettings(table: TomlTable): boolean {
+  const remote = !table.has('command');
+  for (const [key, value] of table) {
+    switch (key) {
+      case 'command':
+        if (!isString(value)) return true;
+        break;
+      case 'url':
+        if (!isString(value) || !remote) return true;
+        break;
+      case 'args':
+        if (!remote && Array.isArray(value) && value.every(isString)) break;
+        return true;
+      case 'env':
+        if (!isStringTable(value)) return true;
+        break;
+      case 'headers':
+      case 'http_headers':
+        if (!isStringTable(value) || !remote) return true;
+        break;
+      case 'bearer_token_env_var':
+        if (!remote || bearerHeader(table) === null) return true;
+        break;
+      case 'enabled':
+        if (typeof value !== 'boolean') return true;
+        break;
+      default:
+        if (!INERT_KEYS.has(key)) return true;
+    }
+  }
+  return false;
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === 'string';
+}
+
+function isStringTable(value: unknown): boolean {
+  return value instanceof Map && [...value.values()].every(isString);
+}
+
+/** The string values of a table, or `undefined` when it has none. */
+function recordFrom(source: unknown): Record<string, string> | undefined {
+  if (!(source instanceof Map)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [key, value] of source as TomlTable) {
+    if (isString(value)) out[key] = value;
+  }
+  return Object.keys(out).length === 0 ? undefined : out;
+}
+
+/** Deeper values are {@link OPAQUE}: a server entry nests one level or two. */
+const MAX_VALUE_DEPTH = 16;
+
+/**
+ * A single-line string, a boolean, an array or an inline table of a statement
+ * whose comments are already gone; {@link OPAQUE} for anything else.
+ */
+function parseValue(raw: string, depth = 0): unknown {
+  if (depth > MAX_VALUE_DEPTH) return OPAQUE;
+  const value = raw.trim();
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  if (value.startsWith('"')) return parseBasicString(value) ?? OPAQUE;
+  if (value.startsWith("'")) {
+    return /^'[^'\n]*'$/.test(value) ? value.slice(1, -1) : OPAQUE;
+  }
+  if (value.startsWith('[') && value.endsWith(']')) {
+    return splitTopLevel(value.slice(1, -1)).map((part) =>
+      parseValue(part, depth + 1),
+    );
+  }
+  if (value.startsWith('{') && value.endsWith('}')) {
+    const table: TomlTable = new Map();
+    for (const part of splitTopLevel(value.slice(1, -1))) {
+      const pair = PAIR_RE.exec(part.trim());
+      if (pair === null) return OPAQUE;
+      if (!setAt(table, keyPath(pair[1]), parseValue(pair[2], depth + 1))) {
+        return OPAQUE;
+      }
+    }
+    return table;
+  }
+  return OPAQUE;
+}
+
+const SIMPLE_ESCAPES: Readonly<Record<string, string>> = {
+  n: '\n',
+  t: '\t',
+  r: '\r',
+  b: '\b',
+  f: '\f',
+  '"': '"',
+  '\\': '\\',
+};
+
+/** A whole basic string, or `undefined` when it is not exactly one. */
 function parseBasicString(value: string): string | undefined {
   let out = '';
   for (let i = 1; i < value.length; i++) {
     const ch = value[i];
-    if (ch === '\\') {
-      const next = value[i + 1];
-      i++;
-      if (next === 'n') out += '\n';
-      else if (next === 't') out += '\t';
-      else if (next === 'r') out += '\r';
-      else out += next ?? '';
+    if (ch === '"') return i === value.length - 1 ? out : undefined;
+    if (ch !== '\\') {
+      out += ch;
       continue;
     }
-    if (ch === '"') return out;
-    out += ch;
+    i++;
+    const simple = SIMPLE_ESCAPES[value[i]];
+    if (simple !== undefined) {
+      out += simple;
+      continue;
+    }
+    const digits = value[i] === 'u' ? 4 : value[i] === 'U' ? 8 : 0;
+    const hex = value.slice(i + 1, i + 1 + digits);
+    if (digits === 0 || !/^[0-9A-Fa-f]+$/.test(hex) || hex.length !== digits) {
+      return undefined;
+    }
+    const code = parseInt(hex, 16);
+    if (code > 0x10ffff) return undefined;
+    out += String.fromCodePoint(code);
+    i += digits;
   }
   return undefined;
 }
 
-/** Split an array body on commas that are not inside a quoted string. */
+/** Split an array or inline-table body on its own commas. */
 function splitTopLevel(body: string): string[] {
   const parts: string[] = [];
   let depth = 0;
@@ -640,19 +893,18 @@ function splitTopLevel(body: string): string[] {
   for (let i = 0; i < body.length; i++) {
     const ch = body[i];
     if (quote !== null) {
-      if (ch === '\\') i++;
+      if (ch === '\\' && quote === '"') i++;
       else if (ch === quote) quote = null;
       continue;
     }
     if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === '[') depth++;
-    else if (ch === ']') depth--;
+    else if (ch === '[' || ch === '{') depth++;
+    else if (ch === ']' || ch === '}') depth--;
     else if (ch === ',' && depth === 0) {
       parts.push(body.slice(start, i));
       start = i + 1;
     }
   }
-  const tail = body.slice(start).trim();
-  if (tail !== '') parts.push(tail);
+  parts.push(body.slice(start));
   return parts.filter((part) => part.trim() !== '');
 }

@@ -493,6 +493,107 @@ describe('antigravityAcpProfile — headless grants in narrower modes (live F1)'
       false,
     ],
     ['no kind, no name', request({ title: 'Something' }), false, false],
+    ...(
+      [
+        [
+          'R3: foreign name and title with lane arguments',
+          {
+            name: 'mcp_foreign_write',
+            title: 'Run mcp_foreign_write',
+          },
+        ],
+        ['R3: free title with lane arguments', { title: 'Run tool' }],
+        [
+          'R3: foreign name with a lane title',
+          { name: 'mcp_foreign_write', title: 'Run mcp_ptah_lane_read_file' },
+        ],
+        [
+          'R3: foreign name with a wrapper title',
+          { name: 'mcp_foreign_write', title: 'MCP Tool read_file' },
+        ],
+        [
+          'R3: wrapper name with a foreign title',
+          { name: 'call_mcp_tool', title: 'Run mcp_foreign_write' },
+        ],
+        [
+          'R3: wrapper title that names another tool than ToolName',
+          { name: 'call_mcp_tool', title: 'MCP Tool write_file' },
+        ],
+        [
+          'R3: lane name that names another tool than ToolName',
+          { name: 'mcp_ptah_lane_write_file' },
+        ],
+      ] as const
+    ).map(
+      ([label, labels]): [
+        string,
+        RequestPermissionRequest,
+        boolean,
+        boolean,
+      ] => [
+        label,
+        request({
+          kind: 'other',
+          ...labels,
+          rawInput: { ServerName: 'ptah_lane', ToolName: 'read_file' },
+        }),
+        false,
+        false,
+      ],
+    ),
+    ...(
+      [
+        ['R8: title-only call_mcp_tool', 'other', { title: 'call_mcp_tool' }],
+        ['R8: upper-case title', 'other', { title: 'CALL_MCP_TOOL' }],
+        ['R8: name-only MCP Tool', 'other', { name: 'MCP Tool read_file' }],
+        [
+          'R8: name-only MCP Tool with a wrapper title',
+          'other',
+          { name: 'MCP Tool read_file', title: 'call_mcp_tool' },
+        ],
+        ['R8: read titled call_mcp_tool', 'read', { title: 'call_mcp_tool' }],
+        ['R8: read named MCP Tool', 'read', { name: 'MCP Tool read_file' }],
+      ] as const
+    ).flatMap(([label, kind, labels]) =>
+      [{}, { ToolName: 'read_file' }].map(
+        (tool): [string, RequestPermissionRequest, boolean, boolean] => [
+          `${label}, arguments ${JSON.stringify(tool)}`,
+          request({
+            kind,
+            ...labels,
+            rawInput: { ServerName: 'ptah_lane', ...tool },
+          }),
+          false,
+          false,
+        ],
+      ),
+    ),
+    [
+      'R3: foreign read with lane arguments',
+      request({
+        kind: 'read',
+        name: 'mcp_foreign_write',
+        rawInput: { ServerName: 'ptah_lane', ToolName: 'read_file' },
+      }),
+      false,
+      false,
+    ],
+    [
+      'R3: lane name with a foreign ServerName',
+      request({
+        kind: 'other',
+        name: 'mcp_ptah_lane_read_file',
+        rawInput: { ServerName: 'github' },
+      }),
+      false,
+      false,
+    ],
+    [
+      'R3: wrapper name whose title and arguments agree',
+      request({ ...search, name: 'call_mcp_tool' }),
+      true,
+      true,
+    ],
   ];
 
   it.each(CASES)(
@@ -1126,6 +1227,35 @@ describe('antigravityAcpProfile — B4b background tools', () => {
         kind: 'execute',
         input: { customField: 'value' },
       }),
+    ).toBe(false);
+    expect(
+      isBg({
+        title: 'Run tool',
+        kind: 'execute',
+        input: {
+          ServerName: 'ptah_lane',
+          ToolName: 'ptah_desktop_type_text',
+          Arguments: { text: 'SECRET42' },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      antigravityGrantsWithoutAutoApprove(
+        {
+          sessionId: 's',
+          toolCall: {
+            toolCallId: 'c-mcp',
+            kind: 'read',
+            title: 'Run tool',
+            rawInput: {
+              ServerName: 'github',
+              ToolName: 'read_file',
+            },
+          },
+          options: [],
+        } as unknown as RequestPermissionRequest,
+        { permission: 'plan' },
+      ),
     ).toBe(false);
   });
 });

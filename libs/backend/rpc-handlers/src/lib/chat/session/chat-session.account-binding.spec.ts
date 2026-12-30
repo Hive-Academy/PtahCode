@@ -151,7 +151,10 @@ function harness(bound = false) {
     ),
     resolveProviderProfileForWorkspace: jest.fn().mockResolvedValue(undefined),
   };
-  const style = { resolveSessionFields: jest.fn().mockResolvedValue({}) };
+  const style = {
+    resolveSessionFields: jest.fn().mockResolvedValue({}),
+    resolveVisualReports: () => ({ enabled: false, selectedStyleName: null }),
+  };
   const broadcaster = {
     streamEventsToWebview: jest.fn(),
     isStreaming: jest.fn().mockReturnValue(false),

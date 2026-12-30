@@ -45,7 +45,9 @@ import {
   isTaskProgress,
   isTaskUpdated,
   isTaskNotification,
+  narrowTerminalReason,
   type SDKMessageOrigin,
+  type SDKResultMessage,
   type SDKUserMessage,
 } from './types/sdk-types/claude-sdk.types';
 import {
@@ -130,6 +132,16 @@ function resolveInboundPeerLabel(
   }
   const name = origin.name?.trim();
   return { label: name && name.length > 0 ? name : NEUTRAL_PEER_LABEL };
+}
+
+/** True when a result reports an interrupted (aborted) turn. */
+function reportsAbortedTurn(result: SDKResultMessage): boolean {
+  const reason = narrowTerminalReason(result);
+  return (
+    result.subtype === 'error_during_execution' ||
+    reason === 'aborted_streaming' ||
+    reason === 'aborted_tools'
+  );
 }
 
 @injectable()
@@ -251,7 +263,9 @@ export class SdkMessageTransformer implements TransformerState {
     return {
       ...toTurnStateEvent(
         sessionId,
-        this.turnState.settleTurn(sessionId, 'aborted_streaming'),
+        this.turnState.settleTurn(sessionId, 'aborted_streaming', {
+          clientMessageId,
+        }),
       ),
       consumedClientMessageId: clientMessageId,
       stopCause: this.adapterEvents?.peekStopCause(sessionId),
@@ -309,9 +323,10 @@ export class SdkMessageTransformer implements TransformerState {
       // Attribute queued and direct echoes before the generic user/replay paths.
       const isReplay = isReplayMessage(sdkMessage);
       const isUserTurn = isReplay || isUserMessage(sdkMessage);
-      const rec = isUserTurn && sessionId
-        ? this.sessionLifecycle.find?.(sessionId)
-        : undefined;
+      const rec =
+        isUserTurn && sessionId
+          ? this.sessionLifecycle.find?.(sessionId)
+          : undefined;
       if (isReplay) {
         const turn = takeAwaitingEcho(rec, sdkMessage);
         const originKind =
@@ -359,7 +374,9 @@ export class SdkMessageTransformer implements TransformerState {
           );
         }
       }
-      const directPeer = isUserTurn ? takeParentPeerEcho(rec, sdkMessage.uuid) : undefined;
+      const directPeer = isUserTurn
+        ? takeParentPeerEcho(rec, sdkMessage.uuid)
+        : undefined;
       if (directPeer === null) return [];
       const inboundPeer = isUserTurn
         ? resolveInboundPeerLabel(directPeer ?? readOrigin(sdkMessage))
@@ -466,10 +483,19 @@ export class SdkMessageTransformer implements TransformerState {
       }
 
       if (isResultMessage(sdkMessage)) {
+        // A result that may close either an interrupted turn or the current
+        // one still settles the turn state, marked so a bound run keeps waiting.
+        // Only an aborted result can be the interrupted turn's.
+        const unattributed =
+          sessionId !== undefined &&
+          this.sessionLifecycle.wasLastResultUnattributed?.(sessionId) ===
+            true &&
+          reportsAbortedTurn(sdkMessage);
         const events = this.resultTransformer.transform(
           sdkMessage,
           this.helpers,
           sessionId,
+          unattributed ? { unattributed: true } : undefined,
         );
         const turn = sessionId ? this.turnState.get(sessionId) : undefined;
         if (
@@ -482,8 +508,14 @@ export class SdkMessageTransformer implements TransformerState {
         }
         return events.map((event) =>
           event.eventType === 'turn_state' &&
-          (event.terminalReason === 'aborted_streaming' || event.terminalReason === 'aborted_tools')
-            ? { ...event, stopCause: sessionId ? this.adapterEvents?.peekStopCause(sessionId) : undefined }
+          (event.terminalReason === 'aborted_streaming' ||
+            event.terminalReason === 'aborted_tools')
+            ? {
+                ...event,
+                stopCause: sessionId
+                  ? this.adapterEvents?.peekStopCause(sessionId)
+                  : undefined,
+              }
             : event,
         );
       }
@@ -510,17 +542,29 @@ export class SdkMessageTransformer implements TransformerState {
       if (isBackgroundTasksChanged(sdkMessage)) {
         const owner = sessionId?.trim() ? sessionId : sdkMessage.session_id;
         if (!owner?.trim()) return [];
-        const snapshots = this.systemTransformer.transformBackgroundTasksChanged(
-          sdkMessage,
-          this,
-          owner as SessionId,
+        const snapshots =
+          this.systemTransformer.transformBackgroundTasksChanged(
+            sdkMessage,
+            this,
+            owner as SessionId,
+          );
+        const liveAgents = sdkMessage.tasks.filter(
+          (task) => task.task_type === 'local_agent',
         );
-        const liveAgents = sdkMessage.tasks.filter((task) => task.task_type === 'local_agent');
-        this.subagentRegistry.reconcileBackground(owner, new Set(liveAgents.map((task) => task.task_id)));
-        const tasks = snapshots[0].tasks.map(({ taskId, taskType, ...summary }) => ({
-          ...summary, id: taskId, type: taskType,
-        }));
-        const next = this.turnState.applySnapshot(owner, tasks, { levelSignal: true });
+        this.subagentRegistry.reconcileBackground(
+          owner,
+          new Set(liveAgents.map((task) => task.task_id)),
+        );
+        const tasks = snapshots[0].tasks.map(
+          ({ taskId, taskType, ...summary }) => ({
+            ...summary,
+            id: taskId,
+            type: taskType,
+          }),
+        );
+        const next = this.turnState.applySnapshot(owner, tasks, {
+          levelSignal: true,
+        });
         return next ? [...snapshots, toTurnStateEvent(owner, next)] : snapshots;
       }
 
@@ -551,23 +595,34 @@ export class SdkMessageTransformer implements TransformerState {
         );
       }
 
-      this.logger.warn(
-        '[SdkMessageTransformer] Unknown message type',
-        sdkMessage,
-      );
+      const rawMsg = sdkMessage as {
+        type?: unknown;
+        subtype?: unknown;
+        uuid?: unknown;
+      };
+      const safeType =
+        typeof rawMsg?.type === 'string' &&
+        /^[a-z0-9_]{1,32}$/.test(rawMsg.type)
+          ? rawMsg.type
+          : 'invalid';
+      this.logger.warn('[SdkMessageTransformer] Unknown message type', {
+        errorCode: 'UNKNOWN_SDK_MESSAGE',
+        type: safeType,
+        hasSubtype: typeof rawMsg?.subtype === 'string',
+        hasUuid: typeof rawMsg?.uuid === 'string',
+      });
       return [];
     } catch (error) {
-      const errorObj =
-        error instanceof Error ? error : new Error(String(error));
-      this.logger.error(
-        '[SdkMessageTransformer] Transformation failed',
-        errorObj,
-      );
+      this.logger.error('[SdkMessageTransformer] Transformation failed', {
+        errorCode: 'TRANSFORM_FAILED',
+        isErrorInstance: error instanceof Error,
+      });
       return [];
     }
   }
 
   clearStreamingState(): void {
+    this.streamEventTransformer.clearState();
     this.currentMessageIdByContext.clear();
     this.synthesizedMessageContexts.clear();
     this.currentModelByContext.clear();

@@ -47,6 +47,7 @@ const unconditional = new Set([
   'setPermissionLevel',
   'setSessionPermissionLevel',
   'applyExternalCallerAccess',
+  'applyExplicitRestartLevel',
 ]);
 
 function unwrap(node: ts.Expression): ts.Expression {
@@ -367,6 +368,10 @@ const safeReceivers: Record<string, string[]> = {
     ['this.skillInstallRuns.set = new Map'],
   'handlers/skills-synthesis-rpc.handlers.ts › SkillsSynthesisRpcHandlers.registerSetAgentModel.skillSynthesis:setAgentModel':
     ['settings.update = this.requireAgentModelSettings()'],
+  'chat/session/chat-session.service.ts › ChatSessionService.startHandoffSession':
+    ['this.pendingChildHandoffs.set = new Map'],
+  'chat/session/chat-session.service.ts › ChatSessionService.applyExplicitRestartLevel':
+    ['this.restartLevels.set'],
 };
 
 // These private members are called from RPC callbacks. Pin the unrelated
@@ -526,7 +531,7 @@ const reviewed: Record<string, Review> = {
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.registerModelSet.config:model-set.apply › set:autopilot.enabled':
     { count: 1, owner: 'config:model-set' },
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › setPermission':
-    { count: 2, owner: 'config:autopilot-toggle' },
+    { count: 3, owner: 'config:autopilot-toggle' },
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › set:autopilot.enabled':
     { count: 4, owner: 'config:autopilot-toggle' },
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › set:autopilot.permissionLevel':
@@ -534,6 +539,8 @@ const reviewed: Record<string, Review> = {
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › setSessionPermissionLevel':
     { count: 1, owner: 'config:autopilot-toggle' },
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › setPermissionLevel':
+    { count: 1, owner: 'config:autopilot-toggle' },
+  'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › applyExplicitRestartLevel':
     { count: 1, owner: 'config:autopilot-toggle' },
   'handlers/memory-rpc.handlers.ts › MemoryRpcHandlers.register.memory:setTriggers › setConfiguration:dynamic':
     {
@@ -641,6 +648,8 @@ const reviewed: Record<string, Review> = {
     { count: 4, nonRpcCaller: 'ChatFollowUpQueueService.rejectAdmission' },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.bind › set:dynamic':
     { count: 4, nonRpcCaller: 'ChatFollowUpQueueService.bind' },
+  'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.runWhenClaimed › set:dynamic':
+    { count: 2, nonRpcCaller: 'ChatFollowUpQueueService.runWhenClaimed' },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.onStateChange › set:dynamic':
     { count: 4, nonRpcCaller: 'ChatFollowUpQueueService.onStateChange' },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.adoptTab › set:dynamic':
@@ -733,10 +742,38 @@ const reviewed: Record<string, Review> = {
     { count: 1, nonRpcCaller: 'ChatSessionService.withRecoveryWatch' },
   'chat/session/chat-session.service.ts › ChatSessionService.beginUserIntent › set:dynamic':
     { count: 1, nonRpcCaller: 'ChatSessionService.beginUserIntent' },
+  'chat/session/chat-session.service.ts › ChatSessionService.startHandoffSession › set:dynamic':
+    {
+      count: 1,
+      reviewedSafe:
+        'pendingChildHandoffs is a Map of pending child-handoff markers keyed by tabId; it records no permission or level.',
+    },
   'chat/session/chat-session.service.ts › ChatSessionService.withActivationGate › set:dynamic':
     { count: 1, nonRpcCaller: 'ChatSessionService.withActivationGate' },
   'chat/session/chat-session.service.ts › ChatSessionService.autoResumeIfInactive › update:dynamic':
     { count: 1, nonRpcCaller: 'ChatSessionService.autoResumeIfInactive' },
+  // Marks a child session that continues on another provider.
+  'chat/session/chat-session.service.ts › ChatSessionService.startSession.beforeDispatch › set:dynamic':
+    {
+      count: 1,
+      nonRpcCaller: 'ChatSessionService.startSession.beforeDispatch',
+    },
+  // Keeps the level of a chat whose slash relaunch failed until its next start.
+  'chat/session/chat-session.service.ts › ChatSessionService.slashStartLevel.settle › set:dynamic':
+    { count: 1, nonRpcCaller: 'ChatSessionService.slashStartLevel.settle' },
+  // Keeps the level of a restarted query until its resume succeeds.
+  'chat/session/chat-session.service.ts › ChatSessionService.autoResumeIfInactive › set:dynamic':
+    { count: 1, nonRpcCaller: 'ChatSessionService.autoResumeIfInactive' },
+  // Keeps the level of an ended query, a floor for its automatic resume.
+  'chat/session/chat-session.service.ts › ChatSessionService.subscribeToSessionEnd › set:dynamic':
+    { count: 1, nonRpcCaller: 'ChatSessionService.subscribeToSessionEnd' },
+  // Stores the user's explicit level for a pending restart; guarded at config:autopilot-toggle.
+  'chat/session/chat-session.service.ts › ChatSessionService.applyExplicitRestartLevel › set:dynamic':
+    {
+      count: 1,
+      reviewedSafe:
+        "restartLevels is an in-memory Map storing the user's explicit level for a pending restart and is guarded at the config:autopilot-toggle RPC caller.",
+    },
   'chat/session/history-block-owners.ts › selectDeliveredBlockOwners › set:dynamic':
     { count: 2, nonRpcCaller: 'selectDeliveredBlockOwners' },
   'chat/session/session-driver-lock-coordinator.ts › SessionDriverLockCoordinator.constructor › set:dynamic':
@@ -983,6 +1020,76 @@ const reviewed: Record<string, Review> = {
   // agent:setConfig guard evaluation that covers this method's other writes.
   'handlers/agent-rpc.handlers.ts › AgentRpcHandlers.applySetConfig › write:dynamic':
     { count: 1, owner: 'agent:setConfig' },
+  // Bots phase 2b: all calls below write an in-memory Map keyed by message,
+  // session, tab, or conversation id (assistant text buffer, last emitted
+  // terminal revision, pending revision retirements, active rollover summaries).
+  // None stores a permission key; the bot permission level comes from the policy.
+  'bots/bot-session-host-helpers.ts › extractLastAssistantText › set:dynamic': {
+    count: 1,
+    nonRpcCaller: 'extractLastAssistantText',
+  },
+  'bots/bot-session-host.adapter.ts › BotSessionHostAdapter.emitTerminalTurnState › set:dynamic':
+    { count: 1, nonRpcCaller: 'BotSessionHostAdapter.emitTerminalTurnState' },
+  'bots/bot-session-host.adapter.ts › BotSessionHostAdapter.incrementActiveRolloverSummary › set:dynamic':
+    {
+      count: 1,
+      nonRpcCaller: 'BotSessionHostAdapter.incrementActiveRolloverSummary',
+    },
+  'bots/bot-session-host.adapter.ts › BotSessionHostAdapter.decrementActiveRolloverSummary › set:dynamic':
+    {
+      count: 1,
+      nonRpcCaller: 'BotSessionHostAdapter.decrementActiveRolloverSummary',
+    },
+  'bots/bot-session-host.adapter.ts › BotSessionHostAdapter.recordPendingRetirement › set:dynamic':
+    {
+      count: 1,
+      nonRpcCaller: 'BotSessionHostAdapter.recordPendingRetirement',
+    },
+  // Size-capped insert into the in-memory turnRunBySession Map: a session id maps to
+  // the run bound at turn dispatch (run id, turn-end floor, skip flag). Called from the
+  // stream dispatch hook and the upstream subscriptions, never from an RPC callback.
+  'bots/bot-session-host.adapter.ts › setCapped › set:dynamic': {
+    count: 1,
+    nonRpcCaller: 'setCapped',
+  },
+  // Size-capped insert into the in-memory runTabs Map: a bot run id maps to the
+  // tab id the host started or continued it in. Called only from
+  // BotSessionHostAdapter.start and .send (pump dispatch), never from an RPC callback.
+  'bots/bot-run-attendance.registry.ts › BotRunAttendanceRegistry.bindRun › set:dynamic':
+    {
+      count: 1,
+      nonRpcCaller: 'BotRunAttendanceRegistry.bindRun',
+    },
+  // Cancel handlers for a rollover summary, keyed by session id. In-memory only.
+  'bots/bot-session-host.adapter.ts › BotSessionHostAdapter.registerSummaryCancel › set:dynamic':
+    {
+      count: 1,
+      nonRpcCaller: 'BotSessionHostAdapter.registerSummaryCancel',
+    },
+  // bots:transcript reader: local Maps keyed by message, run and session ids while it
+  // folds history events into turns. Read only; none stores a permission key.
+  // alignSessionRunsToTurns has three: two `matched.set(run.id, ...)` and one
+  // `turnIndicesByClientId.set(clientMessageId, ...)`. All three write Maps that are
+  // local to the call and die with it (run id and client message id keys).
+  'bots/bot-transcript-reader.ts › extractSessionTurns › set:dynamic': {
+    count: 2,
+    nonRpcCaller: 'extractSessionTurns',
+  },
+  'bots/bot-transcript-reader.ts › alignSessionRunsToTurns › set:dynamic': {
+    count: 3,
+    nonRpcCaller: 'alignSessionRunsToTurns',
+  },
+  'bots/bot-transcript-reader.ts › BotTranscriptReader.readTranscript › set:dynamic':
+    { count: 1, nonRpcCaller: 'BotTranscriptReader.readTranscript' },
+  'bots/bot-transcript-reader.ts › BotTranscriptReader.readTurnsBySession › set:dynamic':
+    { count: 1, nonRpcCaller: 'BotTranscriptReader.readTurnsBySession' },
+  // continueBotSession is called only by the bot session host (no RPC). It applies
+  // the permission level that the bot run policy computed for the live query.
+  'chat/session/chat-session.service.ts › ChatSessionService.continueBotSession › setSessionPermissionLevel':
+    {
+      count: 1,
+      nonRpcCaller: 'ChatSessionService.continueBotSession',
+    },
 };
 
 function checkStoredKeys(keys: Iterable<string>) {

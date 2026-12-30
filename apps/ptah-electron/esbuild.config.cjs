@@ -5,11 +5,11 @@
  * inline `esbuildOptions` block so we can register the
  * `cjs-external-named-imports` plugin (which can't be expressed in JSON).
  *
- * Configuration-specific values (sourcemap/minify/Sentry DSN) are still
- * controlled by the Nx executor options + NODE_ENV. The Nx esbuild
- * executor sets `process.env.NODE_ENV` to the active configuration name
- * (e.g. 'development' or 'production') before normalizing options, so we
- * can branch on it here for the Sentry DSN define.
+ * Configuration-specific values (sourcemap/minify) are still controlled by
+ * the Nx executor options + NODE_ENV. The Nx esbuild executor sets
+ * `process.env.NODE_ENV` to the active configuration name (e.g.
+ * 'development' or 'production') before normalizing options, so we can
+ * branch on it here for the build-time defines.
  */
 const path = require('path');
 
@@ -53,9 +53,6 @@ const ELECTRON_NAMED_EXPORTS = [
 
 const isProd = process.env.NODE_ENV === 'production';
 
-const SENTRY_DSN_PROD =
-  'https://f443ca20f86dff7c57cbf370e0f790e6@o4511123313393664.ingest.de.sentry.io/4511142057738320';
-
 module.exports = {
   outExtension: {
     '.js': '.mjs',
@@ -68,7 +65,6 @@ module.exports = {
     js: "import { createRequire as __ptah_createRequire } from 'module'; import { fileURLToPath as __ptah_fileURLToPath } from 'url'; import { dirname as __ptah_dirname } from 'path'; const require = __ptah_createRequire(import.meta.url); const __filename = __ptah_fileURLToPath(import.meta.url); const __dirname = __ptah_dirname(__filename); globalThis.__dirname = __dirname;",
   },
   define: {
-    __SENTRY_DSN__: isProd ? `"${SENTRY_DSN_PROD}"` : '""',
     __PTAH_REPLAY_RECORDER__:
       !isProd &&
       process.env.NODE_ENV === 'development' &&

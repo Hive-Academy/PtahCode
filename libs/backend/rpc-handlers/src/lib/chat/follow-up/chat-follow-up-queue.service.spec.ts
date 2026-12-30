@@ -220,7 +220,10 @@ describe('ChatFollowUpQueueService', () => {
     h.service.acceptResumed(SESSION, TAB_A, ID_1);
     h.service.acceptResumed(SESSION, TAB_A, ID_1);
     expect(noteUserMessage).toHaveBeenCalledTimes(1);
-    expect(noteUserMessage).toHaveBeenCalledWith({ tabId: TAB_A, sessionId: SESSION });
+    expect(noteUserMessage).toHaveBeenCalledWith({
+      tabId: TAB_A,
+      sessionId: SESSION,
+    });
   });
 
   it('removes empty per-session receipt maps after many sessions expire', () => {
@@ -727,6 +730,89 @@ describe('ChatFollowUpQueueService', () => {
       { clientMessageId: ID_2, content: 'second', tabId: TAB_A },
     ]);
     expect(h.logger.warn).toHaveBeenCalled();
+  });
+
+  describe('runWhenClaimed', () => {
+    it('runs once when a turn claims the held item', () => {
+      const h = build();
+      const action = jest.fn();
+      h.service.bind(SESSION, TAB_A, ID_1);
+      h.fake.hold(ID_1);
+      h.service.runWhenClaimed(SESSION, ID_1, action);
+      expect(action).not.toHaveBeenCalled();
+
+      const claim = {
+        sessionId: SESSION as SessionId,
+        clientMessageId: ID_1,
+        state: 'delivered' as const,
+      };
+      h.fake.emit(claim);
+      h.fake.emit(claim);
+      expect(action).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['withdrawn', 'steered', 'failed'] as const)(
+      'drops the action when the item leaves %s',
+      (state) => {
+        const h = build();
+        const action = jest.fn();
+        h.service.bind(SESSION, TAB_A, ID_1);
+        h.fake.hold(ID_1);
+        h.service.runWhenClaimed(SESSION, ID_1, action);
+        h.fake.emit({
+          sessionId: SESSION as SessionId,
+          clientMessageId: ID_1,
+          state,
+        });
+        h.fake.emit({
+          sessionId: SESSION as SessionId,
+          clientMessageId: ID_1,
+          state: 'delivered',
+        });
+        expect(action).not.toHaveBeenCalled();
+      },
+    );
+
+    it('keeps nothing for an item that is not held, or after unbind or retire', () => {
+      const h = build();
+      const action = jest.fn();
+      h.service.runWhenClaimed(SESSION, ID_1, action);
+      h.service.bind(SESSION, TAB_A, ID_2);
+      h.service.runWhenClaimed(SESSION, ID_2, action);
+      h.service.unbind(SESSION, ID_2);
+      h.service.bind(SESSION, TAB_A, ID_2);
+      h.service.runWhenClaimed(SESSION, ID_2, action);
+      h.service.retireSession(SESSION);
+      for (const clientMessageId of [ID_1, ID_2]) {
+        h.fake.emit({
+          sessionId: SESSION as SessionId,
+          clientMessageId,
+          state: 'delivered',
+        });
+      }
+      expect(action).not.toHaveBeenCalled();
+    });
+
+    it('still pushes the claim when the action throws', () => {
+      const h = build();
+      h.service.bind(SESSION, TAB_A, ID_1);
+      h.fake.hold(ID_1);
+      h.service.runWhenClaimed(SESSION, ID_1, () => {
+        throw new Error('gate unavailable');
+      });
+      expect(() =>
+        h.fake.emit({
+          sessionId: SESSION as SessionId,
+          clientMessageId: ID_1,
+          state: 'delivered',
+        }),
+      ).not.toThrow();
+      expect(h.logger.warn).toHaveBeenCalled();
+      expect(h.states().at(-1)?.payload).toMatchObject({
+        clientMessageId: ID_1,
+        state: 'delivered',
+      });
+    });
   });
 
   it('never logs message text and releases the subscription on dispose', () => {

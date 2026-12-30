@@ -37,34 +37,49 @@ describe('classifyCodexChatOptions', () => {
     expect(classifyCodexChatOptions(config).supported).not.toBe(config);
   });
 
-  it.each(['page', 'cards'] as const)('preserves questionCards: "%s" as a supported option', (questionCards) => {
-    expect(classifyCodexChatOptions({ tabId: 'tab', questionCards })).toEqual({
-      supported: { tabId: 'tab', questionCards }, stripped: [], rejected: [],
-    });
-  });
+  it.each(['page', 'cards'] as const)(
+    'preserves questionCards: "%s" as a supported option',
+    (questionCards) => {
+      expect(classifyCodexChatOptions({ tabId: 'tab', questionCards })).toEqual(
+        {
+          supported: { tabId: 'tab', questionCards },
+          stripped: [],
+          rejected: [],
+        },
+      );
+    },
+  );
 
   it.each(['sidebar', 'default', '', null, false, 0] as const)(
     'rejects the unreviewed questionCards value %s',
     (questionCards) => {
-      expect(classifyCodexChatOptions({ tabId: 'tab', questionCards })).toEqual({
-        supported: { tabId: 'tab' },
-        stripped: [],
-        rejected: ['questionCards'],
-      });
+      expect(classifyCodexChatOptions({ tabId: 'tab', questionCards })).toEqual(
+        {
+          supported: { tabId: 'tab' },
+          stripped: [],
+          rejected: ['questionCards'],
+        },
+      );
     },
   );
 
   it('accepts the coding tool profile for the UI hint gate', () => {
     const mcpToolProfile = 'coding';
-    expect(classifyCodexChatOptions({ ptahUiFence: true, mcpToolProfile })).toEqual({
-      supported: { ptahUiFence: true, mcpToolProfile }, stripped: [], rejected: [],
+    expect(
+      classifyCodexChatOptions({ ptahUiFence: true, mcpToolProfile }),
+    ).toEqual({
+      supported: { ptahUiFence: true, mcpToolProfile },
+      stripped: [],
+      rejected: [],
     });
   });
 
   it.each(['apps', 'default', '', null, false, 0] as const)(
     'rejects the defined non-coding tool profile %s while accepting the fence',
     (mcpToolProfile) => {
-      expect(classifyCodexChatOptions({ ptahUiFence: true, mcpToolProfile })).toEqual({
+      expect(
+        classifyCodexChatOptions({ ptahUiFence: true, mcpToolProfile }),
+      ).toEqual({
         supported: { ptahUiFence: true },
         stripped: [],
         rejected: ['mcpToolProfile'],
@@ -72,27 +87,48 @@ describe('classifyCodexChatOptions', () => {
     },
   );
 
-  it.each([true, false])('accepts the UI fence when %s', (ptahUiFence) => {
-    expect(classifyCodexChatOptions({ ptahUiFence })).toEqual({
-      supported: { ptahUiFence }, stripped: [], rejected: [],
+  it('accepts the visual reports switch fields instead of refusing them', () => {
+    const fields = {
+      answerAudience: 'user',
+      visualReports: { enabled: true, selectedStyleName: null },
+    } as const;
+    expect(classifyCodexChatOptions(fields)).toEqual({
+      supported: fields,
+      stripped: [],
+      rejected: [],
     });
   });
 
-  it.each([true, false])('strips host and Claude flags but keeps MCP keys when %s', (value) => {
-    const config = Object.freeze({
-      tabId: 'tab',
-      mcpServerRunning: value,
-      workflowsDisabled: value,
-      includePartialMessages: value,
-      mcpServersOverride: {},
-    });
-    expect(classifyCodexChatOptions(config)).toEqual({
-      supported: { tabId: 'tab', mcpServerRunning: value, mcpServersOverride: {} },
-      stripped: ['workflowsDisabled', 'includePartialMessages'],
+  it.each([true, false])('accepts the UI fence when %s', (ptahUiFence) => {
+    expect(classifyCodexChatOptions({ ptahUiFence })).toEqual({
+      supported: { ptahUiFence },
+      stripped: [],
       rejected: [],
     });
-    expect(config.mcpServerRunning).toBe(value);
   });
+
+  it.each([true, false])(
+    'strips host and Claude flags but keeps MCP keys when %s',
+    (value) => {
+      const config = Object.freeze({
+        tabId: 'tab',
+        mcpServerRunning: value,
+        workflowsDisabled: value,
+        includePartialMessages: value,
+        mcpServersOverride: {},
+      });
+      expect(classifyCodexChatOptions(config)).toEqual({
+        supported: {
+          tabId: 'tab',
+          mcpServerRunning: value,
+          mcpServersOverride: {},
+        },
+        stripped: ['workflowsDisabled', 'includePartialMessages'],
+        rejected: [],
+      });
+      expect(config.mcpServerRunning).toBe(value);
+    },
+  );
 
   it.each([
     ['temperature', 0.5],
@@ -101,17 +137,23 @@ describe('classifyCodexChatOptions', () => {
     ['futureOption', false],
     ['futureOption', 0],
     ['futureOption', ''],
-  ] as const)('rejects defined %s without returning its value', (key, value) => {
-    expect(classifyCodexChatOptions({ [key]: value })).toEqual({
-      supported: {},
-      stripped: [],
-      rejected: [key],
-    });
-  });
+  ] as const)(
+    'rejects defined %s without returning its value',
+    (key, value) => {
+      expect(classifyCodexChatOptions({ [key]: value })).toEqual({
+        supported: {},
+        stripped: [],
+        rejected: [key],
+      });
+    },
+  );
 
   it('supports MCP servers and strips only the remaining ambient options', () => {
     const mcpServersOverride = {
-      smithery: { url: 'https://example.invalid/mcp', headers: { Authorization: 'Bearer secret-token-x' } },
+      smithery: {
+        url: 'https://example.invalid/mcp',
+        headers: { Authorization: 'Bearer secret-token-x' },
+      },
       oauth: { url: 'https://example.invalid/oauth' },
     };
     const config = Object.freeze({
@@ -123,7 +165,11 @@ describe('classifyCodexChatOptions', () => {
     });
     const result = classifyCodexChatOptions(config);
     expect(result).toEqual({
-      supported: { mcpServersOverride, effort: 'high', outputStyleBody: 'style' },
+      supported: {
+        mcpServersOverride,
+        effort: 'high',
+        outputStyleBody: 'style',
+      },
       stripped: ['thinking', 'outputStyleName'],
       rejected: [],
     });
@@ -132,16 +178,18 @@ describe('classifyCodexChatOptions', () => {
   });
 
   it('ignores undefined supported, stripped, rejected and future options', () => {
-    expect(classifyCodexChatOptions({
-      model: undefined,
-      ptahUiFence: undefined,
-      mcpToolProfile: undefined,
-      mcpServerRunning: undefined,
-      thinking: undefined,
-      outputStyleName: undefined,
-      mcpServersOverride: undefined,
-      futureOption: undefined,
-    })).toEqual({ supported: {}, stripped: [], rejected: [] });
+    expect(
+      classifyCodexChatOptions({
+        model: undefined,
+        ptahUiFence: undefined,
+        mcpToolProfile: undefined,
+        mcpServerRunning: undefined,
+        thinking: undefined,
+        outputStyleName: undefined,
+        mcpServersOverride: undefined,
+        futureOption: undefined,
+      }),
+    ).toEqual({ supported: {}, stripped: [], rejected: [] });
   });
 
   it('exports a coded error naming only the rejected key', () => {

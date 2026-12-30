@@ -1,13 +1,14 @@
 ---
 id: TASK_2026_424_b6bf
-status: backlog
+status: cancelled
 type: BUGFIX
 title: Cursor adapter waits for the SDK stream to end before completing
-updated: 2026-11-07T00:00:00.000Z
+updated: '2026-12-29T13:14:50.601Z'
 description: >-
-  `CursorCliAdapter` returns from its stream loop only when `run.stream()` ends, the shape that
-  once left Codex agents running until the timeout. Measure whether the stream ends after a
-  terminal `status` message; if not, return on that message.
+  `CursorCliAdapter` returns from its stream loop only when `run.stream()` ends,
+  the shape that once left Codex agents running until the timeout. Measure
+  whether the stream ends after a terminal `status` message; if not, return on
+  that message.
 ---
 
 Follow-up from TASK_2026_421. See `context.md`.

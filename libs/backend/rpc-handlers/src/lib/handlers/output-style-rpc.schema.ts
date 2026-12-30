@@ -96,3 +96,8 @@ export const OutputStyleDeleteParamsSchema = z.object({
 });
 
 export const OutputStyleDiagnoseParamsSchema = z.object({ workspaceRoot });
+
+export const OutputStyleSetVisualReportsParamsSchema = z.object({
+  workspaceRoot,
+  enabled: z.boolean(),
+});

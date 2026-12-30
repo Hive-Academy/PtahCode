@@ -77,6 +77,7 @@ import {
   createMockWorkspaceProvider,
   createMockUserInteraction,
   createMockHttpServerProvider,
+  createMockSecretStorage,
 } from '@ptah-extension/platform-core/testing';
 
 import type { DependencyContainer } from 'tsyringe';
@@ -90,11 +91,13 @@ import {
   CapabilityToggleStore,
   MCP_OAUTH_LOOPBACK_PORT,
   McpInstallService,
+  mcpImportSecretSlot,
 } from '@ptah-extension/cli-agent-runtime';
 import {
   McpIntentPersistError,
   McpIntentStore,
   isMcpIntentServable,
+  mcpIntentWorkspaceKey,
 } from '@ptah-extension/harness-sync';
 import { PluginLoaderService, SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import {
@@ -142,6 +145,7 @@ describe('McpDirectoryRpcHandlers — registry routing and OAuth', () => {
       authSecrets,
       createMockUserInteraction(),
       httpServerProvider as IHttpServerProvider,
+      createMockSecretStorage(),
       makeContainerStub(),
     );
     handlers.register();
@@ -571,6 +575,7 @@ describe('McpDirectoryRpcHandlers — install writes an explicit capability ON',
       createMockAuthSecretsService(),
       createMockUserInteraction(),
       createMockHttpServerProvider(),
+      createMockSecretStorage(),
       containerWith(resolver),
     ).register();
   };
@@ -804,6 +809,7 @@ describe('McpDirectoryRpcHandlers — install scope and Make global (D-4)', () =
       createMockAuthSecretsService(),
       createMockUserInteraction(),
       createMockHttpServerProvider(),
+      createMockSecretStorage(),
       makeContainerStub(),
     ).register();
   };
@@ -960,6 +966,7 @@ describe('McpDirectoryRpcHandlers — install scope and Make global (D-4)', () =
       createMockAuthSecretsService(),
       createMockUserInteraction(),
       createMockHttpServerProvider(),
+      createMockSecretStorage(),
       makeContainerStub(),
     ).register();
     const SECRET = 'SECRET-SENTINEL-ghp_abcdef';
@@ -1364,6 +1371,7 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
   const created: string[] = [];
   const intentPath = path.join(os.homedir(), '.ptah', 'mcp-installed.json');
   let rpc: MockRpcHandler;
+  let authSecrets: MockAuthSecretsService;
 
   const workspace = (): string => {
     const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-approval-ws-'));
@@ -1376,6 +1384,7 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
 
   const buildFor = (root: string | undefined): void => {
     rpc = createMockRpcHandler();
+    authSecrets = createMockAuthSecretsService();
     new McpDirectoryRpcHandlers(
       createMockLogger() as unknown as Logger,
       rpc as never,
@@ -1383,9 +1392,10 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
         folders: root === undefined ? [] : [root],
       }),
       createMockSentryService() as unknown as SentryService,
-      createMockAuthSecretsService(),
+      authSecrets,
       createMockUserInteraction(),
       createMockHttpServerProvider(),
+      createMockSecretStorage(),
       makeContainerStub(),
     ).register();
   };
@@ -1424,6 +1434,44 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
     for (const dir of created.splice(0)) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('deletes the stored values of an uninstalled server from its own slot', async () => {
+    const root = workspace();
+    buildFor(root);
+    recordByAgent(root, { ...stdio, env: { TOKEN: 'ptah-secret:env.TOKEN' } });
+
+    await call('mcpDirectory:uninstall', { serverKey: 'alpha' });
+
+    expect(authSecrets.deleteProviderKey.mock.calls).toEqual([
+      [mcpImportSecretSlot('alpha', 'workspace', mcpIntentWorkspaceKey(root))],
+    ]);
+  });
+
+  it('refuses a marketplace install that names a stored secret', async () => {
+    const root = workspace();
+    buildFor(root);
+    recordByAgent(root);
+
+    const res = await call('mcpDirectory:install', {
+      serverName: 'io.example/alpha',
+      serverKey: 'alpha',
+      config: { ...stdio, env: { TOKEN: 'ptah-secret:env.TOKEN' } },
+      targets: ['claude'],
+      scope: 'workspace',
+    });
+
+    expect(res.data).toMatchObject({
+      results: [
+        {
+          target: 'claude',
+          success: false,
+          code: 'intent-not-saved',
+          error: MCP_INSTALL_RESULT_COPY['intent-not-saved'],
+        },
+      ],
+    });
+    expect(store().listFor(root)[0].config).toEqual(stdio);
   });
 
   it('declares the method in the METHODS tuple', () => {

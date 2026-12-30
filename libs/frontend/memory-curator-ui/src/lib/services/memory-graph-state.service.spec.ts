@@ -2,6 +2,9 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { AppStateManager } from '@ptah-extension/core';
 import type { MemoryGraphResult } from '@ptah-extension/shared';
+import { FALLBACK_GRAPH_PALETTE } from '../components/graph/graph-palette';
+import { clique } from '../components/graph/grouping/grouping.fixtures';
+import { buildGraphModel } from '../components/graph/model/build-graph-model';
 import { MemoryGraphStateService } from './memory-graph-state.service';
 import { MemoryRpcService } from './memory-rpc.service';
 
@@ -76,20 +79,88 @@ describe('MemoryGraphStateService', () => {
     expect(service.error()).not.toContain('secret');
   });
   it.each([
-    ['hide semantic', { edgeKinds: ['subject'] as const }, ['subject']],
-    ['raise threshold', { minSimilarity: 0.75 }, ['subject']],
-    ['restore both', { minSimilarity: 0.5 }, ['semantic', 'subject']],
-    ['hide all', { edgeKinds: [] as const }, []],
-  ])('%s without RPC', async (_name, patch, kinds) => {
+    [
+      'hide semantic',
+      { edgeKinds: ['subject'] as const },
+      ['subject'],
+      { semantic: 0, subject: 1, session: 0 },
+    ],
+    [
+      'raise threshold',
+      { minSimilarity: 0.75 },
+      ['subject'],
+      { semantic: 0, subject: 1, session: 0 },
+    ],
+    [
+      'restore both',
+      { minSimilarity: 0.5 },
+      ['semantic', 'subject'],
+      { semantic: 1, subject: 1, session: 0 },
+    ],
+    [
+      'hide all',
+      { edgeKinds: [] as const },
+      [],
+      { semantic: 0, subject: 1, session: 0 },
+    ],
+  ])('%s without RPC', async (_name, patch, kinds, expectedCounts) => {
     await service.refresh();
     service.patchFilters(patch);
     expect(service.edges().map((edge) => edge.kind)).toEqual(kinds);
+    expect(service.edgeCounts()).toEqual(expectedCounts);
+    expect(graph).toHaveBeenCalledTimes(1);
+  });
+  it('keeps disabled non-zero kind count after threshold while dropping visible total', async () => {
+    graph.mockResolvedValueOnce({
+      ...result,
+      edges: [
+        { source: 'a', target: 'b', kind: 'semantic', weight: 0.8 },
+        { source: 'a', target: 'b', kind: 'subject', weight: 1 },
+        { source: 'a', target: 'b', kind: 'session', weight: 1 },
+      ],
+    });
+    await service.refresh();
+    service.patchFilters({
+      minSimilarity: 0.75,
+      edgeKinds: ['semantic', 'subject'],
+    });
     expect(service.edgeCounts()).toEqual({
       semantic: 1,
       subject: 1,
-      session: 0,
+      session: 1,
     });
-    expect(graph).toHaveBeenCalledTimes(1);
+    expect(service.edges()).toHaveLength(2);
+  });
+  it('counts active non-default filters and session panel open state', () => {
+    expect(service.activeFilterCount()).toBe(0);
+    service.patchFilters({
+      pinnedOnly: true,
+      minSimilarity: 0.8,
+      sessionId: 's1',
+    });
+    expect(service.activeFilterCount()).toBe(3);
+    service.resetFilters();
+    expect(service.activeFilterCount()).toBe(0);
+    expect(service.filtersOpen()).toBeNull();
+    service.setFiltersOpen(true);
+    expect(service.filtersOpen()).toBe(true);
+  });
+  it('resetFilters() forgets the Created preset together with its range', () => {
+    service.patchFilters({
+      createdFrom: 1,
+      createdTo: 2,
+      createdPreset: 'custom',
+    });
+    service.resetFilters();
+    expect(service.filters().createdPreset).toBeUndefined();
+    expect(service.filters().createdFrom).toBeNull();
+  });
+
+  it('skips duplicate RPC in showUpToMax when already at max', async () => {
+    await service.refresh();
+    await service.showUpToMax();
+    await service.showUpToMax();
+    expect(graph).toHaveBeenCalledTimes(2);
   });
   it('keeps the session choices after a session filter is applied', async () => {
     const inSession = (id: string, sessionId: string) => ({
@@ -241,6 +312,134 @@ describe('MemoryGraphStateService', () => {
     expect(service.selectedIds()).toEqual(['a']);
     expect(service.nodes().map((item) => item.id)).toEqual(['a']);
   });
+  it('opens the group of a selected memory in the collapsed view', async () => {
+    await service.refresh();
+    service.patchView({ groupBy: 'kind', collapse: true });
+    expect(service.openGroupId()).toBeNull();
+    service.select('a');
+    const groupId = service.groupAssignment()?.byNode.get('a');
+    expect(groupId).toBeDefined();
+    expect(service.openGroupId()).toBe(groupId);
+    service.patchView({ collapse: false });
+    service.select('b');
+    expect(service.openGroupId()).toBeNull();
+  });
+  describe('topic groups', () => {
+    const billing = ['a1', 'a2', 'a3', 'a4'];
+    const search = ['b1', 'b2', 'b3', 'b4'];
+    const topicResult = (
+      ...topics: readonly (readonly string[])[]
+    ): MemoryGraphResult => ({
+      ...result,
+      nodes: topics.flat().map(node),
+      edges: topics.flatMap((ids) => clique(ids)),
+    });
+    /** Runs the effects and lets the lazy topic code arrive. */
+    const settle = async (): Promise<void> => {
+      TestBed.flushEffects();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      TestBed.flushEffects();
+    };
+    const members = (): (readonly string[])[] | undefined =>
+      service
+        .groupAssignment()
+        ?.groups.map((group) => group.nodeIds)
+        .sort((a, b) => (a[0] < b[0] ? -1 : 1));
+    const layoutKey = (collapse = false): string => {
+      const assignment = service.groupAssignment();
+      return buildGraphModel(
+        service.nodes(),
+        service.edges(),
+        service.view(),
+        FALLBACK_GRAPH_PALETTE,
+        assignment && {
+          assignment,
+          collapse,
+          openGroupId: service.openGroupId(),
+        },
+      ).layoutKey;
+    };
+    beforeEach(async () => {
+      graph.mockResolvedValue(topicResult(billing, search));
+      service.patchView({ groupBy: 'topic' });
+      await service.refresh();
+      await settle();
+      expect(members()).toEqual([billing, search]);
+    });
+
+    it('keeps the same groups and layout key when a memory is pinned', async () => {
+      const assignment = service.groupAssignment();
+      const key = layoutKey();
+      service.patchNode('a1', { pinned: true });
+      expect(service.groupAssignment()).toBe(assignment);
+      expect(layoutKey()).toBe(key);
+      await settle();
+      expect(service.groupAssignment()).toBe(assignment);
+      expect(service.groupsPending()).toBe(false);
+    });
+
+    it('keeps the groups when a reload brings the same memories', async () => {
+      const assignment = service.groupAssignment();
+      graph.mockResolvedValue(topicResult(billing, search));
+      await service.refresh();
+      expect(service.groupAssignment()).toBe(assignment);
+    });
+
+    it('keeps the other groups while the topics are found again after a forget', async () => {
+      const key = layoutKey();
+      service.removeNodes(['a2']);
+      expect(members()).toEqual([['a1', 'a3', 'a4'], search]);
+      expect(service.groupAssignment()?.byNode.has('a2')).toBe(false);
+      expect(service.groupAssignment()?.loaded).toBe(7);
+      expect(service.groupsPending()).toBe(false);
+      expect(layoutKey()).toBe(key);
+      await settle();
+      expect(members()).toEqual([['a1', 'a3', 'a4'], search]);
+      expect(layoutKey()).toBe(key);
+    });
+
+    it('drops a group that the forget emptied', () => {
+      service.removeNodes(billing);
+      expect(members()).toEqual([search]);
+    });
+
+    it('keeps the group open when the memory that gave the group its id is forgotten', async () => {
+      service.patchView({ collapse: true });
+      service.openGroup(service.groupAssignment()?.byNode.get('a1') ?? null);
+      const key = layoutKey(true);
+      service.removeNodes(['a1']);
+      await settle();
+      expect(members()).toEqual([['a2', 'a3', 'a4'], search]);
+      expect(service.openGroupId()).toBe(
+        service.groupAssignment()?.byNode.get('a2'),
+      );
+      expect(layoutKey(true)).toBe(key);
+    });
+
+    it('does not show old groups for another set of memories', async () => {
+      // `a1` to `a4` are in both results, but now in another topic.
+      const other = [...billing, 'c1', 'c2'];
+      graph.mockResolvedValue(topicResult(other));
+      await service.refresh();
+      expect(service.groupAssignment()).toBeNull();
+      expect(service.groupsPending()).toBe(true);
+      await settle();
+      expect(members()).toEqual([other]);
+    });
+
+    it('ignores the late topics of an older set of memories', async () => {
+      const other = [...billing, 'c1', 'c2'];
+      graph.mockResolvedValue(topicResult(other));
+      service.removeNodes(['a1']);
+      // The request for the seven memories starts here and ends after the new load.
+      TestBed.flushEffects();
+      await service.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(service.groupAssignment()).toBeNull();
+      await settle();
+      expect(members()).toEqual([other]);
+    });
+  });
   it('deselects one id and clears selection when the workspace changes', async () => {
     await service.refresh();
     service.select('a');
@@ -269,5 +468,22 @@ describe('MemoryGraphStateService', () => {
     expect(service.isDefaultFilters()).toBe(false);
     service.resetFilters();
     expect(service.isDefaultFilters()).toBe(true);
+  });
+  it('keys filtersOpen overrides by workspace path and defaults missing entries to null', () => {
+    expect(service.filtersOpen()).toBeNull();
+    service.setFiltersOpen(true);
+    expect(service.filtersOpen()).toBe(true);
+
+    workspaceInfo.set({ path: '/other' });
+    expect(service.filtersOpen()).toBeNull();
+
+    service.setFiltersOpen(false);
+    expect(service.filtersOpen()).toBe(false);
+
+    workspaceInfo.set({ path: '/ws' });
+    expect(service.filtersOpen()).toBe(true);
+
+    workspaceInfo.set(null);
+    expect(service.filtersOpen()).toBeNull();
   });
 });

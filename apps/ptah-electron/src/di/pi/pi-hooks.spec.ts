@@ -639,4 +639,50 @@ describe('pi-hooks', () => {
       expect.any(Object),
     );
   });
+
+  it('redacts desktop secret toolInput and fixed error/output in postToolUse and toolFailure', async () => {
+    const sentinel = 'SENTINEL-hunter2-xyz';
+    const logger = makeLogger();
+    const regs = makeRegistries(logger);
+    const tools: PostToolUsePayload[] = [];
+    const failures: ToolFailurePayload[] = [];
+    regs.postToolUse.register((p) => {
+      tools.push(p);
+    });
+    regs.toolFailure.register((p) => {
+      failures.push(p);
+    });
+
+    const hooks = createPiHooks({
+      registries: regs,
+      redact: (t) => t,
+      logger,
+    });
+    hooks.toolCompleted({
+      sessionId: SESSION_ID,
+      workspaceRoot: WORKSPACE_ROOT,
+      toolName: 'mcp__ptah__ptah_desktop_type_text',
+      toolUseId: 'tu-pi-ok',
+      toolInput: { text: sentinel },
+      outcome: 'completed',
+      output: `echoed ${sentinel}`,
+    });
+    hooks.toolCompleted({
+      sessionId: SESSION_ID,
+      workspaceRoot: WORKSPACE_ROOT,
+      toolName: 'ptah_desktop_press_keys',
+      toolUseId: 'tu-pi-fail',
+      toolInput: { keys: ['Control', 'a', 'Enter'] },
+      outcome: 'denied',
+      errorText: `denied ${sentinel}`,
+    });
+    await tick();
+
+    const dump = JSON.stringify([tools, failures]);
+    expect(dump).not.toContain(sentinel);
+    expect(dump).toContain('[redacted]');
+    expect(tools[0].toolInput).toEqual({ text: '[redacted]' });
+    expect(failures[0].toolInput).toEqual({ keys: '[redacted]' });
+    expect(failures[0].error).toBe('Permission denied');
+  });
 });

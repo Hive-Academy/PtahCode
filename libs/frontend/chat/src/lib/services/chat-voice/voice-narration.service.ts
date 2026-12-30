@@ -7,11 +7,20 @@ import {
 
 /** Lines the model receives with a message; the chat never shows them. */
 export const CHAT_SPOKEN_FORMAT = {
-  full: `Start this reply with exactly one invisible spoken block, in the first text segment only, in this format: <!-- spoken: ... -->. Write 1-4 short, natural sentences a person can listen to. Match the language of the user's last message. Give the answer or outcome first, then say what is running, done or failed. Inside the block use no URLs, file paths, commit hashes, IDs, code, inline code, tables or Markdown, and never "--" or "-->". Put the full written reply after the block.`,
+  full: `Write invisible spoken blocks in this format: <!-- spoken: ... -->. If this reply needs tools, first write one short block, before your first tool call: 1-2 natural sentences that say what you understood and what you will do now. Then do the work. Start the final text with one more block that says the result in 1-4 short sentences. If no tools are needed, write one block only, at the start, with the answer. Write sentences a person can listen to, in the language of the user's last message. Inside a block use no URLs, file paths, commit hashes, IDs, code, inline code, tables or Markdown, and never "--" or "-->". Put the full written reply outside the blocks.`,
   reminder:
-    'Keep starting each reply with the one invisible spoken block, in the first text segment only.',
+    'Keep writing the invisible spoken blocks: with tools, a short opening block before the first tool call and a closing block with the result; without tools, one block with the answer.',
   stop: 'Live voice is off. Stop writing the spoken block.',
 } as const;
+
+/**
+ * Instruction lines that earlier versions sent. A stored or queued prompt can
+ * still end with one of them, so they stay removable from the visible text.
+ */
+const LEGACY_CHAT_SPOKEN_FORMAT = [
+  `Start this reply with exactly one invisible spoken block, in the first text segment only, in this format: <!-- spoken: ... -->. Write 1-4 short, natural sentences a person can listen to. Match the language of the user's last message. Give the answer or outcome first, then say what is running, done or failed. Inside the block use no URLs, file paths, commit hashes, IDs, code, inline code, tables or Markdown, and never "--" or "-->". Put the full written reply after the block.`,
+  'Keep starting each reply with the one invisible spoken block, in the first text segment only.',
+] as const;
 
 type SpokenPhase = keyof typeof CHAT_SPOKEN_FORMAT;
 
@@ -151,7 +160,10 @@ function blockOf(line: string): string {
 
 /** The text the user wrote, from a prompt the backend gives back. */
 export function withoutNarration(prompt: string): string {
-  for (const line of Object.values(CHAT_SPOKEN_FORMAT)) {
+  for (const line of [
+    ...Object.values(CHAT_SPOKEN_FORMAT),
+    ...LEGACY_CHAT_SPOKEN_FORMAT,
+  ]) {
     const block = blockOf(line);
     if (prompt.endsWith(block)) return prompt.slice(0, -block.length);
   }

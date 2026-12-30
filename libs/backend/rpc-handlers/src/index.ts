@@ -282,8 +282,35 @@ export {
 
 export { registerBotAdapters } from './lib/bots/register-bot-adapters';
 export {
+  BOT_TRANSCRIPT_READER_TOKEN,
+  type BotTranscriptReaderPort,
+} from './lib/bots/bot-transcript-reader';
+export {
+  BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+  BOT_SESSION_OWNED_MESSAGE,
+  BotSessionOwnershipGuard,
+  type BotOwnershipCheckIds,
+  type BotOwnershipInspection,
+} from './lib/bots/bot-session-ownership.guard';
+export {
+  BOT_CHAT_COMMAND_ROUTER_TOKEN,
+  BOT_CHAT_METHOD_CLASSES,
+  BotChatCommandRouter,
+  type BotMethodClass,
+} from './lib/bots/bot-chat-command.router';
+export { createBotConversationChangedBroadcaster } from './lib/bots/bot-conversation-change-broadcaster';
+export {
   BotsRpcHandlers,
   type BotApplicationResolver,
+  type BotConversationResolver,
+  type BotConversationRpcSource,
+  type BotsRpcHandlerOptions,
 } from './lib/handlers/bots-rpc.handlers';
 
 export * from './lib/remote-access';
+export {
+  REMOTE_GUARDED_CONTENT_METHODS,
+  REMOTE_FILE_REFUSAL_MESSAGE,
+  isRemoteCaller,
+  isRemoteRestrictedPath,
+} from './lib/remote-access/remote-file-access-policy';

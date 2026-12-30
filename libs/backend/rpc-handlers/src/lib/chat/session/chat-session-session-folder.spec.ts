@@ -209,7 +209,10 @@ function makeHarness(
         .fn()
         .mockResolvedValue(undefined),
     } as never,
-    { resolveSessionFields: jest.fn().mockResolvedValue({}) } as never,
+    {
+      resolveSessionFields: jest.fn().mockResolvedValue({}),
+      resolveVisualReports: () => ({ enabled: false, selectedStyleName: null }),
+    } as never,
     new SessionMcpStatusRegistry(),
     { register: jest.fn().mockReturnValue(() => undefined) } as never,
     { register: jest.fn().mockReturnValue(() => undefined) } as never,
@@ -499,15 +502,25 @@ describe("ChatSessionService — the session's own folder (MP-3)", () => {
     it('resolves only after the recovered output write settled', async () => {
       let land = (): void => undefined;
       let markWaiting = (): void => undefined;
-      const waiting = new Promise<void>((resolve) => { markWaiting = resolve; });
+      const waiting = new Promise<void>((resolve) => {
+        markWaiting = resolve;
+      });
       const awaitRecoveredOutput = jest.fn(
-        () => new Promise<void>((resolve) => { land = resolve; markWaiting(); }),
+        () =>
+          new Promise<void>((resolve) => {
+            land = resolve;
+            markWaiting();
+          }),
       );
       const h = makeHarness({ awaitRecoveredOutput });
 
       let answered = false;
       const pending = h.service
-        .resumeSession({ sessionId: SESSION_ID, tabId: TAB_ID, workspacePath: PROJECT_A })
+        .resumeSession({
+          sessionId: SESSION_ID,
+          tabId: TAB_ID,
+          workspacePath: PROJECT_A,
+        })
         .then((result) => {
           answered = true;
           return result;

@@ -134,6 +134,9 @@ it.each([
   'skillsSh:makeGlobal',
   'harness:apply',
   'harness:create-skill',
+  'harness:skill-draft-accept',
+  'harness:skill-draft-discard',
+  'harness:skill-drafts-list',
   'harness:repairBlocked',
   'harness:set-skill-selection',
   'wizard:install-skills-with-consent',
@@ -173,6 +176,14 @@ it.each([
   'auth:setDirectAnthropicApiKey',
   'bots:create',
   'bots:update',
+  'bots:start',
+  'bots:open',
+  'bots:message',
+  'bots:stop',
+  'bots:status',
+  'bots:rollover',
+  'bots:runs',
+  'bots:transcript',
   'config:clearScopeOverride',
   'db:reset',
   'file:saveContent',
@@ -260,10 +271,13 @@ it('classifies every catalog method once and preserves the expected totals', () 
     counts[verdict.allow ? 'allowed' : verdict.errorCode]++;
   }
   expect(counts).toEqual({
-    allowed: 383,
+    allowed: 384, // +1 outputStyle:setVisualReports (TASK_2026_2652)
     // 165 before the knowledge library; its fourteen methods are all host-only,
     // because a base is built from the user's own documents and local paths.
-    HOST_ONLY: 211,
+    // Plus seven host-only bot conversation methods (Bots phase 2b), the
+    // three host-only skill draft methods, bots:open, which creates the bot
+    // chat tab link on the host, and the two host-only MCP import methods.
+    HOST_ONLY: 224,
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length,
   });
 });

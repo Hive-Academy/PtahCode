@@ -73,6 +73,7 @@ describe('SurfaceSubmitTurnService', () => {
   let sendMessageToSession: jest.Mock;
   let logger: jest.Mocked<Logger>;
   let service: SurfaceSubmitTurnService;
+  let assertNotBotOwned: jest.Mock;
 
   const undo = jest.fn();
   const accept = jest.fn();
@@ -95,6 +96,7 @@ describe('SurfaceSubmitTurnService', () => {
     streaming = new Set([TAB]);
     active = true;
     sendMessageToSession = jest.fn().mockResolvedValue(undefined);
+    assertNotBotOwned = jest.fn(async () => undefined);
     logger = {
       debug: jest.fn(),
       info: jest.fn(),
@@ -120,7 +122,72 @@ describe('SurfaceSubmitTurnService', () => {
       broadcaster,
       undefined,
       { note },
+      { assertNotBotOwned },
     );
+  });
+
+  describe('bot session', () => {
+    it('refuses a submit into a bot session without sending', async () => {
+      assertNotBotOwned.mockRejectedValueOnce(
+        Object.assign(new Error('bot-owned'), {
+          errorCode: 'BOT_SESSION_OWNED',
+        }),
+      );
+
+      const outcome = await service.dispatch(TAB, CONTENT);
+
+      expect(outcome).toEqual({
+        status: 'rejected',
+        reason: 'session-unavailable',
+        detail: expect.stringContaining('bot conversation'),
+      });
+      expect(assertNotBotOwned).toHaveBeenCalledWith({
+        sessionId: REAL,
+        tabId: TAB,
+      });
+      expect(sendMessageToSession).not.toHaveBeenCalled();
+    });
+
+    it('refuses when bot ownership cannot be verified', async () => {
+      assertNotBotOwned.mockRejectedValueOnce(
+        Object.assign(new Error('unverified'), {
+          errorCode: 'BOT_POLICY_UNAVAILABLE',
+        }),
+      );
+
+      const outcome = await service.dispatch(TAB, CONTENT);
+
+      expect(outcome).toEqual({
+        status: 'rejected',
+        reason: 'session-unavailable',
+        detail: expect.stringContaining('could not be verified'),
+      });
+      expect(sendMessageToSession).not.toHaveBeenCalled();
+    });
+
+    it('refuses every submit when constructed without the ownership guard', async () => {
+      const unguarded = new SurfaceSubmitTurnService(
+        logger,
+        {
+          isSessionActive: jest.fn(() => true),
+          sendMessageToSession,
+        } as unknown as IAgentAdapter,
+        {
+          find: jest.fn((id: string) => records.get(id)),
+        } as unknown as SessionLifecycleManager,
+        {
+          isStreaming: jest.fn((id: string) => streaming.has(id)),
+        } as unknown as ChatStreamBroadcaster,
+      );
+
+      const outcome = await unguarded.dispatch(TAB, CONTENT);
+
+      expect(outcome).toMatchObject({
+        status: 'rejected',
+        reason: 'session-unavailable',
+      });
+      expect(sendMessageToSession).not.toHaveBeenCalled();
+    });
   });
 
   describe('accepted submit', () => {
@@ -129,8 +196,14 @@ describe('SurfaceSubmitTurnService', () => {
 
       expect(outcome).toEqual({ status: 'applied' });
       expect(accept).toHaveBeenCalledTimes(1);
-      expect(note).toHaveBeenCalledWith({ tabId: TAB, sessionId: REAL, text: '' });
-      expect(note.mock.invocationCallOrder[0]).toBeLessThan(sendMessageToSession.mock.invocationCallOrder[0]);
+      expect(note).toHaveBeenCalledWith({
+        tabId: TAB,
+        sessionId: REAL,
+        text: '',
+      });
+      expect(note.mock.invocationCallOrder[0]).toBeLessThan(
+        sendMessageToSession.mock.invocationCallOrder[0],
+      );
       expect(sendMessageToSession).toHaveBeenCalledTimes(1);
       expect(sendMessageToSession).toHaveBeenCalledWith(TAB, CONTENT, {
         admission: 'require-idle',
@@ -432,6 +505,9 @@ describe('SurfaceSubmitTurnService — outcome boundary', () => {
         adapter,
         lifecycle,
         broadcaster,
+        undefined,
+        undefined,
+        { assertNotBotOwned: jest.fn(async () => undefined) },
       ),
       send,
       logger,

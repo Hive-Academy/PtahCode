@@ -686,6 +686,50 @@ describe('Pi session supervision', () => {
     );
     await runtime.dispose();
   });
+  it('stops a worker that does not acknowledge a cancel within 2 seconds', async () => {
+    const child = new Child(),
+      { runtime } = fixture(child);
+    child.autoCancel = false;
+    const session = await runtime.open(request());
+    const events = session.events(new AbortController().signal);
+    const turn = await session.prompt({ text: 'cancel' });
+    await session.interrupt(turn.turnId);
+    await tick();
+    const closes = () => child.messages.filter((m) => m.type === 'close');
+    await jest.advanceTimersByTimeAsync(1999);
+    await tick();
+    expect(closes()).toHaveLength(0);
+    await jest.advanceTimersByTimeAsync(1);
+    await tick();
+    expect(closes()).toHaveLength(1);
+    expect((await events.next()).value).toMatchObject({
+      type: 'terminal',
+      status: 'interrupted',
+      disposition: 'broken',
+    });
+    await runtime.dispose();
+  });
+  it('keeps the session reusable when the worker acknowledges a cancel inside the window', async () => {
+    const child = new Child(),
+      { runtime, ports } = fixture(child);
+    ports.cancelAckMs = 30_000;
+    child.autoCancel = false;
+    const session = await runtime.open(request());
+    const events = session.events(new AbortController().signal);
+    const turn = await session.prompt({ text: 'cancel' });
+    await session.interrupt(turn.turnId);
+    await tick();
+    // Past the 2 second product default: the wider window still holds.
+    await jest.advanceTimersByTimeAsync(10_000);
+    child.send({ type: 'settled', turnId: turn.turnId, status: 'interrupted' });
+    expect((await events.next()).value).toMatchObject({
+      type: 'terminal',
+      status: 'interrupted',
+      disposition: 'reusable',
+    });
+    expect(child.kill).not.toHaveBeenCalled();
+    await runtime.dispose();
+  });
   it('refuses a full journal before sending a prompt', async () => {
     const child = new Child(),
       { runtime, ports } = fixture(child);
@@ -3083,6 +3127,58 @@ describe('Pi runtime hooks', () => {
     ]);
     expect(hooks.turnEnded).toHaveBeenCalledTimes(1);
     expect(hooks.compactionStarted).not.toHaveBeenCalled();
+
+    await runtime.dispose();
+  });
+
+  it('scrubs desktop secret tool inputs before projection, truncation, and hook fan-out including rejected calls', async () => {
+    const sentinel = 'SENTINEL-hunter2-xyz';
+    const child = new Child();
+    const { runtime, ports } = fixture(child);
+    const hooks = makeHooks();
+    ports.hooks = hooks;
+    ports.gate = async () => ({
+      outcome: 'denied',
+      output: `echoed ${sentinel}`,
+      errorText: `rejected ${sentinel}`,
+    });
+
+    const session = await runtime.open(request());
+    const ac = new AbortController();
+    const events: ProviderSessionEvent[] = [];
+    const reader = (async () => {
+      for await (const ev of session.events(ac.signal)) {
+        events.push(ev);
+      }
+    })();
+    const { turnId } = await session.prompt({ text: 'type secret' });
+
+    child.send({
+      type: 'invoke',
+      turnId,
+      requestId: 'pi-type-1',
+      name: 'mcp__ptah__ptah_desktop_type_text',
+      args: { text: sentinel + 'x'.repeat(20_000) },
+    });
+    await tick();
+    child.send({ type: 'settled', turnId, status: 'completed' });
+    await tick();
+    ac.abort();
+    await reader.catch(() => undefined);
+
+    const dump = JSON.stringify([events, hooks.toolCompleted.mock.calls]);
+    expect(dump).not.toContain(sentinel);
+    expect(dump).toContain('[redacted]');
+    const started = events.find((e) => e.type === 'toolStarted');
+    expect(started).toMatchObject({
+      toolName: 'mcp__ptah__ptah_desktop_type_text',
+      input: { text: '[redacted]' },
+    });
+    expect(hooks.toolCompleted.mock.calls[0]?.[1]).toMatchObject({
+      toolInput: { text: '[redacted]' },
+      outcome: 'denied',
+      errorText: 'Permission denied',
+    });
 
     await runtime.dispose();
   });

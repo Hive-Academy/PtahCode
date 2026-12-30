@@ -158,6 +158,7 @@ function harness(commandName: string) {
       identity.providerId,
     );
   return {
+    service,
     requestManualCompact,
     route,
     prepare,
@@ -297,6 +298,91 @@ describe('provider-session slash routing', () => {
     expect(result).toMatchObject({ success: false, sessionId, errorCode });
     expect(JSON.stringify(result)).not.toContain('private');
     expect(h.streamEventsToWebview).not.toHaveBeenCalled();
+  });
+});
+
+describe('visual reports fields on the provider-session slash resume (TASK_2026_2652)', () => {
+  const visualReports = { enabled: true, selectedStyleName: null };
+  function withActivation(
+    h: ReturnType<typeof harness>,
+    childMetadata = false,
+  ) {
+    const resolveVisualReports = jest.fn(() => visualReports);
+    Object.assign(h.service, {
+      outputStyleActivation: {
+        resolveVisualReports,
+        resolveSessionFields: jest.fn(),
+      },
+      ...(childMetadata
+        ? {
+            metadata: {
+              get: async () => ({
+                providerSessionExecution: identity,
+                isChildSession: true,
+              }),
+            },
+          }
+        : {}),
+    });
+    return resolveVisualReports;
+  }
+  const routeWithFence = (h: ReturnType<typeof harness>) =>
+    h.service.routeFollowUpSlashCommand(
+      '/orchestrate',
+      sessionId,
+      'tab',
+      '/workspace',
+      {
+        prompt: '/orchestrate',
+        sessionId,
+        tabId: 'tab',
+        ptahUiFence: true,
+      },
+      identity.providerId,
+    );
+
+  it.each(['pi', 'antigravity'] as const)(
+    'carries the answer audience and the switch on a main chat %s resume',
+    async (profile) => {
+      const h = harness('orchestrate');
+      h.prepare.mockResolvedValue({
+        ...execution,
+        seed: { ...execution.seed, profile },
+      });
+      const read = withActivation(h);
+
+      await expect(routeWithFence(h)).resolves.toMatchObject({
+        startedQuery: true,
+      });
+
+      expect(h.resumeSession).toHaveBeenCalledWith(
+        sessionId,
+        expect.objectContaining({
+          ptahUiFence: true,
+          answerAudience: 'user',
+          visualReports,
+          userTypedSlash: true,
+        }),
+      );
+      expect(read).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('keeps a known child provider resume as agent', async () => {
+    const h = harness('orchestrate');
+    h.prepare.mockResolvedValue({
+      ...execution,
+      seed: { ...execution.seed, profile: 'pi' },
+    });
+    const read = withActivation(h, true);
+
+    await routeWithFence(h);
+
+    const config = h.resumeSession.mock.calls[0][1];
+    expect(config).toMatchObject({ ptahUiFence: true });
+    expect(config).not.toHaveProperty('answerAudience');
+    expect(config).not.toHaveProperty('visualReports');
+    expect(read).not.toHaveBeenCalled();
   });
 });
 

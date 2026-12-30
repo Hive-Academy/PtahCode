@@ -68,6 +68,7 @@ function service(stored: Stored) {
     },
     outputStyleActivation: {
       resolveSessionFields: jest.fn().mockResolvedValue({}),
+      resolveVisualReports: () => ({ enabled: false, selectedStyleName: null }),
     },
     resolveWorkflowsDisabled: jest.fn().mockReturnValue(false),
     sessionMetadataStore: {
@@ -118,11 +119,7 @@ describe('stored project-page question mode', () => {
 
   it('keeps it through rewind activation, which sends no questionCards', async () => {
     const { subject, resumeSession } = service(WIZARD);
-    await subject.ensureSessionActiveForRewind(
-      sessionId,
-      tabId,
-      workspacePath,
-    );
+    await subject.ensureSessionActiveForRewind(sessionId, tabId, workspacePath);
     expect(resumeSession.mock.calls[0][1].questionCards).toBe('page');
   });
 
@@ -166,11 +163,7 @@ describe('stored project-page question mode', () => {
     ['a session without a record', undefined],
   ])('leaves question cards on for %s', async (_label, stored) => {
     const { subject, resumeSession } = service(stored);
-    await subject.ensureSessionActiveForRewind(
-      sessionId,
-      tabId,
-      workspacePath,
-    );
+    await subject.ensureSessionActiveForRewind(sessionId, tabId, workspacePath);
     expect(resumeSession.mock.calls[0][1]).not.toHaveProperty('questionCards');
   });
 
