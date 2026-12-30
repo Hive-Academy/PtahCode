@@ -3665,6 +3665,88 @@ describe('MessageSenderService', () => {
       expect(composerRestore.consume('tab-1')).toBe('message B\nmessage A');
     });
 
+    it.each(['CODEX_BUSY', 'PROVIDER_SESSION_BUSY', 'TURN_IN_FLIGHT'] as const)(
+      'keeps a direct slash command draft and attachments after %s removes its bubble',
+      async (errorCode) => {
+        tabsSignal.set([
+          makeTab({ id: 'tab-1', claudeSessionId: 'sess-X', status: 'loaded' }),
+        ]);
+        rpcCall.mockImplementation((method: string) =>
+          Promise.resolve(
+            method === 'session:validate'
+              ? { success: true, data: { exists: true } }
+              : {
+                  success: true,
+                  data: { success: false, errorCode, error: 'busy' },
+                },
+          ),
+        );
+        const outcome = await service.send('/review', {
+          tabId: 'tab-1',
+          files: ['notes.md'],
+          images: [{ data: 'aW1hZ2U=', mediaType: 'image/png' }],
+        });
+        expect(outcome).toMatchObject({ success: false, keepDraft: true });
+        expect(
+          tabsSignal()[0].messages.some((m) => m.rawContent === '/review'),
+        ).toBe(false);
+        expect(rpcCall).toHaveBeenCalledWith(
+          'chat:continue',
+          expect.objectContaining({
+            files: ['notes.md'],
+            images: [{ data: 'aW1hZ2U=', mediaType: 'image/png' }],
+          }),
+          expect.anything(),
+        );
+      },
+    );
+
+    it.each(['CODEX_BUSY', 'PROVIDER_SESSION_BUSY', 'TURN_IN_FLIGHT'] as const)(
+      'restores a held slash command and attachments after %s removes its bubble',
+      async (errorCode) => {
+        const followUps = TestBed.inject(FollowUpQueueService);
+        const composerRestore = TestBed.inject(ComposerRestoreService);
+        tabsSignal.set([
+          makeTab({
+            id: 'tab-1',
+            claudeSessionId: 'sess-X',
+            status: 'streaming',
+          }),
+        ]);
+        rpcCall.mockImplementation((method: string) =>
+          Promise.resolve(
+            method === 'session:validate'
+              ? { success: true, data: { exists: true } }
+              : {
+                  success: true,
+                  data: { success: false, errorCode, error: 'busy' },
+                },
+          ),
+        );
+        const ref = followUps.enqueue('tab-1', '/review', {
+          files: ['notes.md'],
+          images: [{ data: 'aW1hZ2U=', mediaType: 'image/png' }],
+        });
+        expect(ref).not.toBeNull();
+        tabsSignal.update((tabs) =>
+          tabs.map((tab) => ({ ...tab, status: 'loaded' })),
+        );
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+        TestBed.tick();
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+        expect(composerRestore.consume('tab-1')).toBe('/review');
+        const restored = composerRestore.consumeAttachments('tab-1');
+        expect(restored?.files.map((file) => file.path)).toEqual(['notes.md']);
+        expect(restored?.images).toEqual([
+          expect.objectContaining({
+            data: 'aW1hZ2U=',
+            mediaType: 'image/png',
+          }),
+        ]);
+        expect(TestBed.inject(QueuedFollowUpStore).entries()).toEqual([]);
+      },
+    );
+
     it('restores a held slash command once (not twice) when Stop hits before a busy refusal', async () => {
       const followUps = TestBed.inject(FollowUpQueueService);
       const followUpStore = TestBed.inject(QueuedFollowUpStore);

@@ -209,7 +209,7 @@ export interface SendOutcome {
   errorAlreadyShown?: boolean;
   /** The dispatcher already put the content back in the composer; a caller must not restore it again. */
   draftAlreadyRestored?: boolean;
-  /** Refused before a bubble was written: the composer keeps the draft. */
+  /** No bubble holds the refused message: the composer keeps the draft. */
   keepDraft?: boolean;
   /**
    * `error` is complete user-facing copy: show it as is, without the generic
@@ -2117,10 +2117,13 @@ export class MessageSenderService {
           );
         }
         if (!options?.idleOnly && isSlashCommand) {
+          // The refused bubble was removed above. Direct callers keep their
+          // draft; the held-command dispatcher restores it with attachments.
           return errorCode === 'TURN_IN_FLIGHT'
-            ? { success: false, turnInFlight: true }
+            ? { success: false, turnInFlight: true, keepDraft: true }
             : {
                 success: false,
+                keepDraft: true,
                 errorCode,
                 error: this.sendFailureMessage(
                   result,

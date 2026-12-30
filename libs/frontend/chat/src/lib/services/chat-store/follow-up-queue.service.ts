@@ -2490,11 +2490,20 @@ export class FollowUpQueueService {
     const files: ChatFile[] = [];
     const images: ComposerDraftImage[] = [];
     let imageIndex = 0;
+    let omittedUploads = false;
     for (const entry of entries) {
+      // The host releases accepted uploads on withdrawal/failure (and images
+      // already at the queued reply). Held drafts have not consumed theirs.
+      const uploadsReleased = entry.phase === 'queued';
       for (const path of entry.options?.files ?? []) {
+        const isUpload = path.startsWith('ptah-upload:');
+        if (isUpload && uploadsReleased) {
+          omittedUploads = true;
+          continue;
+        }
         files.push({
           path,
-          name: path.split(/[\\/]/).pop() || path,
+          name: isUpload ? 'Attached file' : path.split(/[\\/]/).pop() || path,
           size: 0,
           type: 'text',
           isLarge: false,
@@ -2510,6 +2519,10 @@ export class FollowUpQueueService {
             ? image.uploadId
             : undefined;
         if (uploadId !== undefined) {
+          if (uploadsReleased) {
+            omittedUploads = true;
+            continue;
+          }
           images.push({
             id,
             data: '',
@@ -2531,6 +2544,12 @@ export class FollowUpQueueService {
     }
     if (files.length > 0 || images.length > 0) {
       this.composerRestore.restoreAttachments(tabId, files, images);
+    }
+    if (omittedUploads) {
+      this.actionBanner.showInfo(
+        'Draft restored. Attach the files and images again before sending.',
+        tabId,
+      );
     }
   }
 

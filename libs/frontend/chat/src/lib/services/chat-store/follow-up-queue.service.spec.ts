@@ -2315,6 +2315,89 @@ describe('FollowUpQueueService', () => {
       ]);
     });
 
+    it.each(['stop', 'withdraw', 'failed'] as const)(
+      'restores sendable text without released remote upload chips after %s',
+      async (action) => {
+        const uploadedImage = {
+          uploadId: 'image-upload',
+        } as unknown as InlineImageAttachment;
+        const ref = service.enqueue('tab-1', 'check attachments', {
+          files: ['ptah-upload:file-upload'],
+          images: [uploadedImage],
+        });
+        if (!ref) throw new Error('Expected queued ref');
+        await flush();
+        expect(store.get(ref.clientMessageId)?.phase).toBe('queued');
+        if (action === 'stop') {
+          const held = service.takeHeldForStop('tab-1', S1);
+          service.beginStop(S1);
+          service.handleStateEvent({
+            sessionId: S1,
+            tabId: 'tab-1',
+            clientMessageId: ref.clientMessageId,
+            state: 'withdrawn',
+          });
+          service.restoreAfterStop('tab-1', service.endStop(S1), held);
+        } else if (action === 'withdraw') {
+          rpcCall.mockResolvedValueOnce({
+            success: true,
+            data: { withdrawn: true },
+          });
+          await expect(service.withdraw(ref, { restore: true })).resolves.toBe(
+            true,
+          );
+        } else {
+          service.handleStateEvent({
+            sessionId: S1,
+            tabId: 'tab-1',
+            clientMessageId: ref.clientMessageId,
+            state: 'failed',
+          });
+        }
+        expect(restore.pendingFor('tab-1')).toBe('check attachments');
+        expect(restore.pendingAttachmentsFor('tab-1')).toBeNull();
+        expect(showInfo).toHaveBeenCalledTimes(1);
+        expect(showInfo).toHaveBeenCalledWith(
+          'Draft restored. Attach the files and images again before sending.',
+          'tab-1',
+        );
+        expect(JSON.stringify(showInfo.mock.calls)).not.toContain(
+          'ptah-upload:',
+        );
+        const text = restore.consume('tab-1');
+        if (!text) throw new Error('Expected restored text');
+        service.enqueue('tab-1', text);
+        await flush();
+        expect(submit).toHaveBeenLastCalledWith(
+          expect.objectContaining({ content: text }),
+        );
+        expect(submit.mock.calls.at(-1)?.[0].options?.files).toBeUndefined();
+        expect(submit.mock.calls.at(-1)?.[0].options?.images).toBeUndefined();
+      },
+    );
+
+    it('keeps never-submitted upload refs without using a raw ref as the file label', () => {
+      patchTab('tab-1', { claudeSessionId: undefined });
+      service.enqueue('tab-1', 'held remote draft', {
+        files: ['ptah-upload:file-upload'],
+        images: [
+          { uploadId: 'image-upload' } as unknown as InlineImageAttachment,
+        ],
+      });
+      service.draftHeld('tab-1');
+      const attachments = restore.pendingAttachmentsFor('tab-1');
+      expect(attachments?.files).toEqual([
+        expect.objectContaining({
+          path: 'ptah-upload:file-upload',
+          name: 'Attached file',
+        }),
+      ]);
+      expect(attachments?.images).toEqual([
+        expect.objectContaining({ uploadId: 'image-upload' }),
+      ]);
+      expect(showInfo).not.toHaveBeenCalled();
+    });
+
     it('restores attachments alongside text on Stop for both backend-withdrawn and held items', async () => {
       const queuedRef = service.enqueue('tab-1', 'queued msg', {
         files: ['/repo/queued.ts'],
@@ -2345,6 +2428,11 @@ describe('FollowUpQueueService', () => {
         '/repo/held.ts',
       ]);
       expect(attachments?.images.map((i) => i.data)).toEqual(['qimg', 'himg']);
+      expect(attachments?.files.map((file) => file.name)).toEqual([
+        'queued.ts',
+        'held.ts',
+      ]);
+      expect(showInfo).not.toHaveBeenCalled();
     });
 
     it('assigns distinct image ids across same-millisecond restores on Stop so removing one chip keeps the other', async () => {
