@@ -11,11 +11,25 @@ import {
   parseRpcUserErrorCode,
   type EffortLevel,
   type FlatStreamEventUnion,
+  type InlineImageAttachment,
   type RpcUserErrorCode,
   type SdkAssistantMessageError,
   type SessionTurnState,
 } from '@ptah-extension/shared';
 import { RpcUserError } from '@ptah-extension/vscode-core';
+
+/** Files and images of a bot turn for the chat session; empty lists are left out. */
+export function botTurnAttachments(input: {
+  readonly files?: readonly string[];
+  readonly images?: readonly InlineImageAttachment[];
+}): { files?: string[]; images?: InlineImageAttachment[] } {
+  return {
+    ...(input.files?.length ? { files: [...input.files] } : {}),
+    ...(input.images?.length
+      ? { images: input.images.map((image) => ({ ...image })) }
+      : {}),
+  };
+}
 
 const SAFE_HOST_DESCRIPTION_BY_CODE: Readonly<Record<string, string>> = {
   UNAUTHORIZED_WORKSPACE: 'Workspace is not authorized.',

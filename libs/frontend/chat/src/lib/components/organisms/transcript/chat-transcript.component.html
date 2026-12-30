@@ -64,36 +64,39 @@
             @let turn = turnContexts().get(slot.id) ?? null;
             @let turnLive = turn !== null && liveTurnIds().has(turn.turnId);
             @if (laneSlots().get(slot.id); as laneSlot) {
-              @if (laneSlot.kind === 'row') {
+              @for (row of laneSlotRows(laneSlot); track row.rowKey) {
                 <ptah-lane-event
                   class="block pb-3"
-                  [row]="laneSlot.row"
+                  [row]="row"
                   [monitorAgent]="
                     laneMetricsForRow(
-                      laneSlot.row,
+                      row,
                       newestLaneRows(),
-                      monitoredLaneAgents().get(laneSlot.row.agentId)
+                      monitoredLaneAgents().get(row.agentId)
                     )
                   "
                   [monitorStatus]="
-                    monitoredLaneAgents().get(laneSlot.row.agentId)?.status ??
-                    null
+                    monitoredLaneAgents().get(row.agentId)?.status ?? null
                   "
                   [outputLostAfter]="
-                    monitoredLaneAgents().get(laneSlot.row.agentId)
-                      ?.outputLostAfter ?? null
+                    monitoredLaneAgents().get(row.agentId)?.outputLostAfter ??
+                    null
                   "
                   [providerId]="
-                    monitoredLaneAgents().get(laneSlot.row.agentId)
-                      ?.providerId ?? null
+                    monitoredLaneAgents().get(row.agentId)?.providerId ?? null
                   "
-                  [laterCompleted]="
-                    laneRowsBeforeCompletion().has(laneSlot.row.rowKey)
-                  "
+                  [laterCompleted]="laneRowsBeforeCompletion().has(row.rowKey)"
                   [isSessionActive]="vm().isSessionActive"
                   (branchRequested)="branchRequested.emit($event)"
                   (rewindRequested)="rewindRequested.emit($event)"
                 />
+              }
+              @if (laneSlot.kind === 'joined' && laneSlot.carried) {
+                <p
+                  class="mb-3 ml-auto w-3/5 min-w-[min(100%,20rem)] max-w-[36rem] whitespace-pre-wrap break-words px-3 text-xs leading-5 text-base-content-muted"
+                  data-testid="lane-carried-note"
+                  [textContent]="laneSlot.carried"
+                ></p>
               }
               <!-- A merged slot keeps its message anchor; its content appears in the preceding row. -->
             } @else {

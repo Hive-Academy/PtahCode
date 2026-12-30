@@ -142,6 +142,65 @@ describe('BotSessionOwnershipGuard', () => {
     });
   });
 
+  describe('inspectOwnership link state', () => {
+    function inspectingGuard(link: StoredBotSessionLink) {
+      const runRepo = {
+        findLinkBySession: jest.fn((id: string) =>
+          id === 'tab-bot' ? link : null,
+        ),
+        findConversationById: jest.fn(() => ({
+          conversation: {
+            id: 'conv-1',
+            botId: BOT_UUID,
+            workspaceRoot: '/ws',
+          },
+        })),
+      };
+      return new BotSessionOwnershipGuard(runRepo as never, null, null);
+    }
+
+    it('reports an active link as direct', async () => {
+      const guard = inspectingGuard(makeLink());
+      await expect(
+        guard.inspectOwnership({ sessionId: 'tab-bot', tabId: 'tab-bot' }),
+      ).resolves.toMatchObject({
+        owned: true,
+        linkKind: 'direct',
+        linkId: 'link-1',
+        linkTabId: 'tab-bot',
+        botId: BOT_UUID,
+        workspaceRoot: '/ws',
+        conversationId: 'conv-1',
+      });
+    });
+
+    it.each(['superseded', 'failed', 'candidate'] as const)(
+      'reports a %s link as owned but never direct',
+      async (state) => {
+        const guard = inspectingGuard(makeLink({ state }));
+        await expect(
+          guard.inspectOwnership({ sessionId: 'tab-bot', tabId: 'tab-bot' }),
+        ).resolves.toMatchObject({ owned: true, linkKind: 'unknown' });
+      },
+    );
+
+    it.each(['superseded', 'failed', 'candidate'] as const)(
+      'still refuses ordinary chat and chat:start on a %s link',
+      async (state) => {
+        const guard = inspectingGuard(makeLink({ state }));
+        await expect(
+          guard.assertNotBotOwned({ sessionId: 'tab-bot', tabId: 'tab-bot' }),
+        ).rejects.toMatchObject({
+          errorCode: 'BOT_SESSION_OWNED',
+          message: BOT_SESSION_OWNED_MESSAGE,
+        });
+        await expect(
+          guard.assertCanStartOrdinaryChat({ tabId: 'tab-bot' }),
+        ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+      },
+    );
+  });
+
   it('refuses with BOT_SESSION_OWNED when provenance association or metadata botId matches', async () => {
     const runRepo = {
       findLinkBySession: jest.fn(() => null),

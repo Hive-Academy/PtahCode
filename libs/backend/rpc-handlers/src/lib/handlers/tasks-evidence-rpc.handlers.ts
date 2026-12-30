@@ -38,6 +38,15 @@ import {
   type Logger,
   type RpcHandler,
 } from '@ptah-extension/vscode-core';
+import {
+  checkRemoteRoot,
+  isRemoteCaller,
+  REMOTE_FILE_REFUSAL_MESSAGE,
+} from '../remote-access/remote-file-access-policy';
+import {
+  hideRestrictedTaskRows,
+  isHiddenTaskRow,
+} from '../remote-access/remote-task-rows';
 import { isAuthorizedWorkspace } from '../utils/workspace-authorization';
 
 const METHOD = 'tasks:gitReconcileReport';
@@ -46,20 +55,27 @@ const ParamsSchema = z.object({ workspaceRoot: z.string().min(1).optional() });
 
 /** 0b.1: the report covers non-terminal carriers only. */
 const REPORTED_STATUSES: ReadonlySet<TaskStatus> = new Set<TaskStatus>([
-  'backlog', 'in_progress', 'in_review', 'blocked',
+  'backlog',
+  'in_progress',
+  'in_review',
+  'blocked',
 ]);
 
 /** Fixed client-facing messages; the raw evidence message stays in the host log. */
-const EVIDENCE_ERROR_MESSAGES: Readonly<Record<GitEvidenceErrorCode, string>> = {
-  NOT_A_REPOSITORY: 'The workspace folder is not a git repository.',
-  GIT_UNAVAILABLE: 'git is not installed or not on PATH.',
-  NO_BASE_BRANCH: 'No default branch (origin/HEAD, main or master) was found.',
-  GIT_FAILED: 'Reading the git history failed.',
-};
+const EVIDENCE_ERROR_MESSAGES: Readonly<Record<GitEvidenceErrorCode, string>> =
+  {
+    NOT_A_REPOSITORY: 'The workspace folder is not a git repository.',
+    GIT_UNAVAILABLE: 'git is not installed or not on PATH.',
+    NO_BASE_BRANCH:
+      'No default branch (origin/HEAD, main or master) was found.',
+    GIT_FAILED: 'Reading the git history failed.',
+  };
 
 @injectable()
 export class TasksEvidenceRpcHandlers {
-  static readonly METHODS = [METHOD] as const satisfies readonly RpcMethodName[];
+  static readonly METHODS = [
+    METHOD,
+  ] as const satisfies readonly RpcMethodName[];
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -73,19 +89,31 @@ export class TasksEvidenceRpcHandlers {
   ) {}
 
   register(): void {
-    this.rpcHandler.registerMethod<TasksGitReconcileReportParams, TasksGitReconcileReportResult>(
-      METHOD,
-      async (params: unknown) => this.report(params),
-    );
-    this.logger.debug('Tasks evidence RPC handler registered', { method: METHOD });
+    this.rpcHandler.registerMethod<
+      TasksGitReconcileReportParams,
+      TasksGitReconcileReportResult
+    >(METHOD, async (params: unknown) => this.report(params));
+    this.logger.debug('Tasks evidence RPC handler registered', {
+      method: METHOD,
+    });
   }
 
-  private async report(params: unknown): Promise<TasksGitReconcileReportResult> {
+  private async report(
+    params: unknown,
+  ): Promise<TasksGitReconcileReportResult> {
+    const remote = isRemoteCaller();
     const parsed = ParamsSchema.safeParse(params ?? {});
     if (!parsed.success) {
-      throw new RpcUserError('Invalid task request parameters.', 'INVALID_PARAMS');
+      throw new RpcUserError(
+        'Invalid task request parameters.',
+        'INVALID_PARAMS',
+      );
     }
     const root = this.resolveRoot(parsed.data.workspaceRoot);
+    const folders = this.workspace.getWorkspaceFolders();
+    if (remote && !(await checkRemoteRoot(root, folders))) {
+      throw new RpcUserError(REMOTE_FILE_REFUSAL_MESSAGE, 'INVALID_PARAMS');
+    }
     try {
       const read = await this.evidence.read(root);
       // 0b.6: a typed error, never a partial result shown as complete.
@@ -96,13 +124,21 @@ export class TasksEvidenceRpcHandlers {
           code: read.error.code,
           message: read.error.message,
         });
-        return { ok: false, error: { code: read.error.code, message: EVIDENCE_ERROR_MESSAGES[read.error.code] } };
+        return {
+          ok: false,
+          error: {
+            code: read.error.code,
+            message: EVIDENCE_ERROR_MESSAGES[read.error.code],
+          },
+        };
       }
 
       const scan = await this.scanner.scan(root);
       // An absent or empty `.ptah/specs/` is a complete empty report; an
       // unreadable folder or carrier is an incomplete one and never `ok`.
-      const unreadable = scan.excluded.filter((folder) => folder.reason === 'unreadable').length;
+      const unreadable = scan.excluded.filter(
+        (folder) => folder.reason === 'unreadable',
+      ).length;
       if (scan.specsDirUnreadable || unreadable > 0) {
         return {
           ok: false,
@@ -116,10 +152,19 @@ export class TasksEvidenceRpcHandlers {
       }
 
       const counts: Record<TaskGitEvidenceVerdict, number> = {
-        merged: 0, indeterminate: 0, 'no-evidence': 0,
+        merged: 0,
+        indeterminate: 0,
+        'no-evidence': 0,
       };
       const entries: TaskGitReconcileEntry[] = [];
-      for (const task of scan.tasks) {
+      const tasks = remote
+        ? await hideRestrictedTaskRows(root, scan.tasks, folders)
+        : scan.tasks;
+      for (const task of tasks) {
+        // A hidden row has a placeholder status, not the one in its file. All
+        // of them are left out: to leave out only the finished ones would tell
+        // the caller which hidden tasks are finished.
+        if (isHiddenTaskRow(task)) continue;
         const carrierStatus = task.carrierStatus ?? task.status;
         if (!REPORTED_STATUSES.has(carrierStatus)) continue;
         const found = evidenceForTask(read.snapshot, task.id);
@@ -164,7 +209,10 @@ export class TasksEvidenceRpcHandlers {
     // separator on every OS but `path.resolve` does not on POSIX, so checking
     // the raw input could admit `/ws/a\b/../../x` and then read `/x`.
     const normalized = normalizeWorkspaceRoot(root);
-    if (requested !== undefined && !isAuthorizedWorkspace(normalized, this.workspace)) {
+    if (
+      requested !== undefined &&
+      !isAuthorizedWorkspace(normalized, this.workspace)
+    ) {
       throw new RpcUserError(
         'Access denied: workspace path is not an open folder.',
         'UNAUTHORIZED_WORKSPACE',

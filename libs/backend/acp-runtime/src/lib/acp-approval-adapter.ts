@@ -24,6 +24,11 @@ import type {
   ProviderApprovalRequest,
   ProviderApprovalSink,
 } from '@ptah-extension/provider-session-contracts';
+import { redactAcpDesktopInput } from '@ptah-extension/shared';
+import {
+  acpDesktopIdentityOfFrames,
+  type AcpDesktopCallIdentity,
+} from './acp-desktop-call-identities';
 import {
   cancelledResponse,
   firstOptionIdOfKind,
@@ -36,7 +41,9 @@ import { isRecord } from './acp-session-helpers';
 const FALLBACK_TITLE = 'a tool call';
 
 /** The option kinds tried for a decision, in order. */
-const KIND_LADDER: Readonly<Record<ProviderApprovalDecision, readonly string[]>> = {
+const KIND_LADDER: Readonly<
+  Record<ProviderApprovalDecision, readonly string[]>
+> = {
   accept: ['allow_once'],
   acceptForSession: ['allow_once'],
   decline: ['reject_once'],
@@ -50,21 +57,47 @@ export interface AcpApprovalOutcome {
   readonly refused: boolean;
 }
 
-/** The neutral request a sink is shown. Never throws. */
+/**
+ * The neutral request a sink is shown. Never throws. `callIdentity` is what
+ * all frames of the call, this request included, said about it (a request
+ * may omit the tool an earlier frame named); without it the request is read
+ * alone by the same rule. A fixed MCP label of another tool is shown as the
+ * operation that an accept authorizes; the typed fields stay masked whenever
+ * any frame named a desktop tool.
+ */
 export function toProviderApprovalRequest(
   request: RequestPermissionRequest,
   requestId: string,
+  callIdentity?: AcpDesktopCallIdentity,
 ): ProviderApprovalRequest {
   const toolCall: unknown = isRecord(request) ? request.toolCall : undefined;
   const call = isRecord(toolCall) ? toolCall : {};
+  const rawTitle = toolTitleOf(request);
+  const callName = typeof call['name'] === 'string' ? call['name'] : undefined;
+  const {
+    desktopToolName: desktopIdentity,
+    conflictingToolName: conflictingTool,
+  } =
+    callIdentity ??
+    acpDesktopIdentityOfFrames({
+      title: rawTitle,
+      name: callName,
+      input: call['rawInput'],
+    });
+  const hasRawInput = call['rawInput'] !== undefined;
+  const safeInput = desktopIdentity
+    ? redactAcpDesktopInput(desktopIdentity, call['rawInput'])
+    : call['rawInput'];
   return {
     requestId,
     ...(typeof call['toolCallId'] === 'string'
       ? { toolCallId: call['toolCallId'] }
       : {}),
-    title: toolTitleOf(request) ?? FALLBACK_TITLE,
+    title: rawTitle ?? FALLBACK_TITLE,
     ...(typeof call['kind'] === 'string' ? { kind: call['kind'] } : {}),
-    ...(call['rawInput'] !== undefined ? { input: call['rawInput'] } : {}),
+    ...(hasRawInput || desktopIdentity ? { input: safeInput } : {}),
+    ...(desktopIdentity ? { desktopToolName: desktopIdentity } : {}),
+    ...(conflictingTool ? { conflictingToolName: conflictingTool } : {}),
   };
 }
 
@@ -120,6 +153,7 @@ export async function requestAcpApproval(
     if (signal.aborted) decision = 'cancel';
   }
   // Own keys only: a sink answer such as `toString` is no decision.
-  if (!Object.prototype.hasOwnProperty.call(KIND_LADDER, decision)) decision = 'cancel';
+  if (!Object.prototype.hasOwnProperty.call(KIND_LADDER, decision))
+    decision = 'cancel';
   return { decision, ...acpResponseForDecision(request, decision) };
 }

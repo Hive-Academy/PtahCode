@@ -111,11 +111,11 @@ import type { CorpusSuggestion } from '@ptah-extension/shared';
                 variant="outline"
                 size="xs"
                 class="mt-1 self-start"
-                [disabled]="busyName() === suggestion.suggestedName"
+                [disabled]="busyNames().has(suggestion.suggestedName)"
                 (click)="create.emit(suggestion)"
                 [attr.aria-label]="'Create board ' + suggestion.suggestedName"
               >
-                @if (busyName() === suggestion.suggestedName) {
+                @if (busyNames().has(suggestion.suggestedName)) {
                   <span class="loading loading-spinner loading-xs"></span>
                 }
                 Create
@@ -130,7 +130,8 @@ import type { CorpusSuggestion } from '@ptah-extension/shared';
 export class CorpusSuggestionsComponent {
   public readonly suggestions = input<readonly CorpusSuggestion[]>([]);
   public readonly loading = input<boolean>(false);
-  public readonly busyName = input<string | null>(null);
+  /** Boards with an action in flight; actions on different boards overlap. */
+  public readonly busyNames = input<ReadonlySet<string>>(new Set());
 
   public readonly create = output<CorpusSuggestion>();
   public readonly dismiss = output<CorpusSuggestion>();

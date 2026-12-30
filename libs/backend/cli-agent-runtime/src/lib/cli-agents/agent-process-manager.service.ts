@@ -299,7 +299,8 @@ const STRUCTURED_EXIT_ZERO_AUTH_ERROR =
  * How a completed system CLI lane was billed (Decision 4, S3). Only `plan`
  * clears unknown-reset exhaustion. Codex can bill credits after a limit and
  * OpenCode Go can fall back to Zen balance, so a success there proves
- * nothing about the plan. ptah-cli is absent: its stream reports S2.
+ * nothing about the plan. Claude and ptah-cli report measured billing through
+ * their stream (S2); completion alone cannot prove plan billing.
  */
 const LANE_SUCCESS_BILLING: Partial<Record<CliType, PlanLimitBilling>> = {
   antigravity: 'plan',
@@ -1755,6 +1756,8 @@ export class AgentProcessManager {
             unrestrictedByChild: true as const,
           }),
           ...(latest.model && { model: latest.model }),
+          ...(latest.quotaOwner && { quotaOwner: latest.quotaOwner }),
+          ...laneAccountFields(latest),
           routeFacts: latest.routeFacts ?? null,
         }
       : null;

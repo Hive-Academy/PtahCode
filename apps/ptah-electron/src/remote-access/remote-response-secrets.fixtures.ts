@@ -444,10 +444,11 @@ function git(h: SweepHarness) {
     {
       getBranches: respond({ branches: ['main'] }),
       getWorktrees: respond([{ path: root }]),
-      diffFile: respond(diff),
+      diffFile: respond({ ...diff, originalPath: diff.path }),
       reviewFile: respond(diff),
       reviewChanges: respond({ files: [diff] }),
       showFile: respond({ content: 'save()' }),
+      resolveRepositoryRoot: async (dir: string) => dir,
       getTags: respond({ tags: ['v1'] }),
       stashList: respond({ entries: [commit] }),
       stashShow: respond(diff),
@@ -505,7 +506,7 @@ function queued(h: SweepHarness) {
     { list: () => [item], withdraw: respond(true), steer: respond(ok) },
     workspace,
     broadcaster,
-    { assertNotBotOwned: async () => undefined },
+    { route: async () => ({ kind: 'ordinary' as const }) },
   );
 }
 function motion(h: SweepHarness) {
@@ -1031,6 +1032,17 @@ function completions(h: SweepHarness) {
   );
 }
 const fileList = { files: ['src/save.ts'] };
+// A non-empty patch tells a served row from a hidden one. It needs the git
+// header lines: a patch whose file name cannot be read is hidden.
+const hygieneFiles = {
+  files: [
+    {
+      path: 'src/save.ts',
+      patch:
+        'diff --git a/src/save.ts b/src/save.ts\n--- a/src/save.ts\n+++ b/src/save.ts\n@@ -0,0 +1 @@\n+save()\n',
+    },
+  ],
+};
 function context(h: SweepHarness) {
   h.register(
     handlers.ContextRpcHandlers,
@@ -1278,14 +1290,17 @@ function tasks(h: SweepHarness) {
     null,
   );
 }
+const hygieneRowId = `repair:${taskId}`;
 function hygiene(h: SweepHarness) {
   const outcome = (value: unknown) => respond({ ok: true, value });
   h.register(handlers.TasksHygieneRpcHandlers, broadcaster, workspace, {
-    plan: outcome({ planId: id }),
+    plan: outcome({ planId: id, rows: [] }),
     apply: outcome(batch),
     undo: outcome(batch),
-    diff: outcome(fileList),
+    diff: outcome(hygieneFiles),
     restore: outcome(taskRef),
+    // The remote apply check accepts only rows that the held plan knows.
+    successorsFor: () => new Map([[hygieneRowId, []]]),
   });
 }
 const tab = { ...session, tabId: id };
@@ -1430,7 +1445,14 @@ const decision = { path: 'none' };
 function styles(h: SweepHarness) {
   h.register(
     handlers.OutputStyleRpcHandlers,
-    { discover: respond({ styles: [style] }) },
+    {
+      discover: respond({
+        styles: [style, { ...writable, fileName: 'Concise.md' }],
+        invalid: [],
+        active: { ...style, missing: false },
+      }),
+      resolveWorkspaceRoot: () => root,
+    },
     {
       save: respond({ ok: true, location: { displayPath: 'Concise.md' } }),
       delete: respond(ok),
@@ -2487,10 +2509,10 @@ export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> =
     'tasks:hygieneApply': drive(
       hygiene,
       { result: batch },
-      { planId: id, rowIds: [id] },
+      { planId: id, rowIds: [hygieneRowId] },
     ),
     'tasks:hygieneUndo': drive(hygiene, batch, batch),
-    'tasks:hygieneDiff': drive(hygiene, fileList, batch),
+    'tasks:hygieneDiff': drive(hygiene, hygieneFiles, batch),
     'tasks:hygieneRestore': drive(hygiene, taskRef, taskRef),
     'session:addPrLink': drive(organization, ok, pr),
     'session:removePrLink': drive(organization, ok, pr),

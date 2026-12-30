@@ -1,10 +1,211 @@
-import { scanSpokenDirectives } from '@ptah-extension/shared';
+import {
+  scanSpokenDirectives,
+  type SpokenDirectiveMatch,
+} from '@ptah-extension/shared';
 
 export type SpokenTextKind = 'reply' | 'status';
 
+/** Text before a marker on its line that still lets it start the line. */
+const LINE_START_INDENT = /^[ ]{0,3}$/;
+const BACKTICK_RUN = /`+/g;
+/** A line that ends the paragraph before it: blank, or an HTML comment. */
+const PARAGRAPH_BREAK = /^(?:[ \t]*\r?$|[ ]{0,3}<!--)/;
+// Same container prefix and fence line as `fenceSpans` in
+// libs/shared/src/lib/utils/markdown-fence.ts, which the shared package does
+// not export (only `isInsideFence`, which scans the whole text per call).
+const CONTAINER_PREFIX = /^(?:[ ]{0,3}>[ \t]?)*/;
+const FENCE_LINE = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*(.*)$/;
+
+type Span = readonly [number, number];
+
 /**
- * First `<!-- spoken -->` directive outside any fenced code block, or — only
- * when every directive in the text is fenced — the first fenced one. A decoy
+ * One pass over the lines of `text`: its fenced code blocks (start,
+ * end-exclusive), by the same rules as the shared `fenceSpans`, and the start
+ * of every line that ends a paragraph, fence edges included.
+ */
+function blockStructure(text: string): {
+  fences: Span[];
+  breaks: number[];
+} {
+  const fences: Span[] = [];
+  const breaks: number[] = [];
+  let open: {
+    char: string;
+    length: number;
+    start: number;
+    prefix: string;
+  } | null = null;
+  let offset = 0;
+  for (const line of text.split('\n')) {
+    const lineEnd = offset + line.length;
+    const raw = line.endsWith('\r') ? line.slice(0, -1) : line;
+    const prefix = CONTAINER_PREFIX.exec(raw)?.[0] ?? '';
+    const match = FENCE_LINE.exec(raw.slice(prefix.length));
+    if (open) {
+      if (
+        match &&
+        prefix === open.prefix &&
+        match[1][0] === open.char &&
+        match[1].length >= open.length &&
+        match[2] === ''
+      ) {
+        fences.push([open.start, lineEnd]);
+        breaks.push(lineEnd);
+        open = null;
+      }
+    } else if (match && !(match[1][0] === '`' && match[2].includes('`'))) {
+      open = {
+        char: match[1][0],
+        length: match[1].length,
+        start: offset,
+        prefix,
+      };
+      breaks.push(offset);
+    } else if (PARAGRAPH_BREAK.test(raw)) {
+      breaks.push(offset);
+    }
+    offset = lineEnd + 1;
+  }
+  if (open) fences.push([open.start, text.length]);
+  return { fences, breaks };
+}
+
+/** True when `at` falls in one of the sorted, disjoint `spans`. */
+function inSpans(spans: readonly Span[], at: number): boolean {
+  let low = 0;
+  let high = spans.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const [start, end] = spans[mid];
+    if (at < start) high = mid - 1;
+    else if (at >= end) low = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
+/**
+ * Inline code spans (start, end-exclusive) of `text` outside its fenced code
+ * blocks, in order. A run of N backticks opens a span that the next run of
+ * exactly N closes within one paragraph; a run with no partner is a literal.
+ * A paragraph ends at a blank line, a fence edge and a line that starts with
+ * `<!--`, so a stray backtick never pairs with one inside a spoken block on a
+ * later line. Linear in the length of `text`.
+ */
+function inlineCodeSpans(text: string): Span[] {
+  if (!text.includes('`')) return [];
+  const { fences, breaks } = blockStructure(text);
+  // Runs of one paragraph, grouped by run length so each open finds its
+  // partner without rescanning the runs between them.
+  const spans: Span[] = [];
+  let paragraph: Array<{ start: number; end: number }> = [];
+  const closeParagraph = (): void => {
+    const byLength = new Map<number, number[]>();
+    paragraph.forEach((run, index) => {
+      const length = run.end - run.start;
+      const list = byLength.get(length);
+      if (list) list.push(index);
+      else byLength.set(length, [index]);
+    });
+    const cursor = new Map<number, number>();
+    for (let i = 0; i < paragraph.length; i++) {
+      const length = paragraph[i].end - paragraph[i].start;
+      const list = byLength.get(length) ?? [];
+      let next = cursor.get(length) ?? 0;
+      while (next < list.length && list[next] <= i) next++;
+      cursor.set(length, next);
+      if (next >= list.length) continue;
+      const close = list[next];
+      spans.push([paragraph[i].start, paragraph[close].end]);
+      i = close;
+    }
+    paragraph = [];
+  };
+  let nextBreak = 0;
+  for (const run of text.matchAll(BACKTICK_RUN)) {
+    const start = run.index;
+    if (inSpans(fences, start)) continue;
+    let crossed = false;
+    while (nextBreak < breaks.length && breaks[nextBreak] <= start) {
+      nextBreak++;
+      crossed = true;
+    }
+    if (crossed) closeParagraph();
+    paragraph.push({ start, end: start + run[0].length });
+  }
+  closeParagraph();
+  return spans;
+}
+
+/**
+ * The authored `<!-- spoken: ... -->` blocks of a reply, in order: the one
+ * rule for what counts as a spoken block (TASK_2026_2687_edc7 follow-up). A
+ * marker is authored when its `<!--` starts a line at top level, after at most
+ * three spaces, or directly follows the closer of another authored block on
+ * that line with only spaces between. A marker inside a fenced code block, an
+ * inline code span or a blockquote (`> ` before it), or written after prose on
+ * its line, is a quote of the format, never a block. A quoted opener is
+ * masked and the text scanned again, so a quote with no closer of its own
+ * cannot swallow the authored block after it. With `allowUnboundedTail`, an
+ * authored opener still open at the end of a streamed reply is returned as an
+ * incomplete match; callers that speak a block keep only complete ones.
+ */
+export function authoredSpokenDirectives(
+  text: string,
+  { allowUnboundedTail }: { allowUnboundedTail: boolean },
+): SpokenDirectiveMatch[] {
+  if (!text.includes('<!--')) return [];
+  const spans = inlineCodeSpans(text);
+  let scanned = text;
+  for (;;) {
+    const matches = scanSpokenDirectives(scanned, { allowUnboundedTail });
+    const authored: SpokenDirectiveMatch[] = [];
+    let lastEnd = -1;
+    let quoted: SpokenDirectiveMatch | undefined;
+    for (const match of matches) {
+      if (match.fenced) continue;
+      const lineStart = text.lastIndexOf('\n', match.start - 1) + 1;
+      const atLineStart = LINE_START_INDENT.test(
+        text.slice(lineStart, match.start),
+      );
+      const chained =
+        lastEnd >= 0 && /^[ \t]*$/.test(text.slice(lastEnd, match.start));
+      const inCode = inSpans(spans, match.start);
+      if ((atLineStart || chained) && !inCode) {
+        authored.push(match);
+        lastEnd = match.complete ? match.end : -1;
+      } else {
+        quoted = match;
+        break;
+      }
+    }
+    if (!quoted) return authored;
+    // Same length, so every offset still points into `text`.
+    scanned = `${scanned.slice(0, quoted.start)} ${scanned.slice(quoted.start + 1)}`;
+  }
+}
+
+/**
+ * The complete authored blocks of `text`, or, only when every spoken marker in
+ * it sits inside a fenced code block, its first complete fenced one when
+ * `fencedFallback` is set (the same blocks `stripSpokenBlock` hides).
+ */
+function selectSpokenDirectives(
+  text: string,
+  fencedFallback: boolean,
+): SpokenDirectiveMatch[] {
+  const authored = authoredSpokenDirectives(text, {
+    allowUnboundedTail: false,
+  }).filter((match) => match.complete);
+  if (authored.length || !fencedFallback) return authored;
+  const all = scanSpokenDirectives(text, { allowUnboundedTail: false });
+  if (all.some((match) => !match.fenced)) return [];
+  return all.filter((match) => match.complete).slice(0, 1);
+}
+
+/**
+ * First authored `<!-- spoken -->` block (see {@link authoredSpokenDirectives}),
+ * or — only when every directive in the text is fenced — the first fenced one. A decoy
  * directive inside a fence never wins over a real one outside it, but a
  * directive that is the only occurrence is still found even if fenced. An
  * opener inside a fence can never reach past the fence and consume the
@@ -16,16 +217,7 @@ export type SpokenTextKind = 'reply' | 'status';
  * example text in a fence can never reach TTS.
  */
 function firstSpokenComment(text: string): string | null {
-  let fallback: string | null = null;
-  for (const match of scanSpokenDirectives(text, {
-    allowUnboundedTail: false,
-  })) {
-    if (!match.complete) continue;
-    const captured = match.content.trim();
-    if (!match.fenced) return captured;
-    fallback ??= captured;
-  }
-  return fallback;
+  return selectSpokenDirectives(text, true)[0]?.content.trim() ?? null;
 }
 const SENTENCE_END = /[.!?؟۔…](?=\s|$)/gu;
 const HEADING = /^\s*#{1,6}\s+(.+?)\s*#*\s*$/u;
@@ -286,24 +478,18 @@ export function toSpokenText(
  * Every authored `<!-- spoken -->` block of a reply, in order, each cleaned
  * like a single spoken reply (no code, paths or secrets). A reply that needs
  * tools carries an opening block before its first tool call and a closing
- * block with the result. Fenced decoys are ignored when a real block exists;
- * `fencedFallback: false` ignores them always, so a live stream never speaks a
- * quoted example. An unclosed block is never a block.
+ * block with the result. Only authored blocks count
+ * ({@link authoredSpokenDirectives}): a marker quoted in inline code, a
+ * blockquote or prose is never one. A fenced example is used only when it is
+ * the sole marker of the reply; `fencedFallback: false` ignores it always, so
+ * a live stream never speaks a quoted example. An unclosed block is never a
+ * block.
  */
 export function spokenBlocks(
   text: string,
   { fencedFallback = true }: { fencedFallback?: boolean } = {},
 ): string[] {
-  const complete = scanSpokenDirectives(text, {
-    allowUnboundedTail: false,
-  }).filter((match) => match.complete);
-  const unfenced = complete.filter((match) => !match.fenced);
-  const chosen = unfenced.length
-    ? unfenced
-    : fencedFallback
-      ? complete.slice(0, 1)
-      : [];
-  return chosen
+  return selectSpokenDirectives(text, fencedFallback)
     .map((match) => sanitize(removeNonProse(match.content.trim())))
     .filter((block) => block.length > 0);
 }

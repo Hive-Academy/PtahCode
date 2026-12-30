@@ -56,8 +56,28 @@ import {
   FileViewContentParamsSchema,
 } from './file-view-rpc.schema';
 
+import {
+  isRemoteCaller,
+  checkRemoteOpenedFile,
+  checkRemoteRoot,
+  REMOTE_FILE_REFUSAL_MESSAGE,
+} from '../remote-access/remote-file-access-policy';
+import type { LinkedFileResolveOptions } from './workspace-file-path';
+
+function remoteViewOptions(remote: boolean): LinkedFileResolveOptions {
+  return remote
+    ? {
+        lexicalCheck: checkRemoteOpenedFile,
+        refuseUnresolvedLinks: true,
+        realCheck: checkRemoteOpenedFile,
+        rootCheck: checkRemoteRoot,
+      }
+    : {};
+}
+
 /** One fixed, sanitized sentence per reason. */
 const FAILURE_MESSAGE: Record<FileViewFailureReason, string> = {
+  'not-available-remotely': REMOTE_FILE_REFUSAL_MESSAGE,
   'invalid-request': 'That file request was not valid.',
   'unsupported-path': 'That path form is not supported.',
   'no-base-root': 'This link needs an open workspace to resolve against.',
@@ -103,6 +123,7 @@ export class FileViewRpcHandlers {
   }
 
   private async viewContent(raw: unknown): Promise<FileViewContentResult> {
+    const remote = isRemoteCaller();
     const parsed = FileViewContentParamsSchema.safeParse(raw);
     if (!parsed.success) return this.refuse('invalid-request');
 
@@ -111,9 +132,17 @@ export class FileViewRpcHandlers {
     let assertCurrent: (() => void) | undefined;
     try {
       if (guarded) {
-        ({ resolution, assertCurrent } = await this.policy.resolveForGuardedTask(parsed.data, FILE_VIEW_MAX_BYTES));
+        ({ resolution, assertCurrent } =
+          await this.policy.resolveForGuardedTask(
+            parsed.data,
+            FILE_VIEW_MAX_BYTES,
+            remoteViewOptions(remote),
+          ));
       } else {
-        resolution = await this.policy.resolveForView(parsed.data);
+        resolution = await this.policy.resolveForView(
+          parsed.data,
+          remoteViewOptions(remote),
+        );
       }
     } catch (error: unknown) {
       // The policy is not supposed to throw; if it does, the caller still gets
@@ -141,9 +170,18 @@ export class FileViewRpcHandlers {
       assertCurrent?.();
       const handle = await fs.open(resolution.realPath, 'r');
       try {
-        const verification = await verifyOpenedFile(handle, resolution.realPath, resolution.root);
+        const verification = await verifyOpenedFile(
+          handle,
+          resolution.realPath,
+          resolution.root,
+          remote,
+          resolution.realRegisteredRoots,
+          resolution.realRoot,
+        );
         if (!verification.ok) {
-          this.logger.warn('[file:viewContent] verification refused', { reason: verification.code });
+          this.logger.warn('[file:viewContent] verification refused', {
+            reason: verification.code,
+          });
           return this.refuse(verification.reason);
         }
         const stat = verification.stat;
@@ -170,11 +208,7 @@ export class FileViewRpcHandlers {
 
     const decoded = decodeText(bytes);
     if (!decoded.ok) {
-      return this.refuse(
-        decoded.reason,
-        fallbackPath,
-        bytes.byteLength,
-      );
+      return this.refuse(decoded.reason, fallbackPath, bytes.byteLength);
     }
 
     return {
@@ -195,6 +229,7 @@ export class FileViewRpcHandlers {
   }
 
   private async viewBinary(raw: unknown): Promise<FileViewBinaryResult> {
+    const remote = isRemoteCaller();
     const parsed = FileViewBinaryParamsSchema.safeParse(raw);
     if (!parsed.success) return this.refuseBinary('invalid-request');
 
@@ -204,9 +239,17 @@ export class FileViewRpcHandlers {
     let assertCurrent: (() => void) | undefined;
     try {
       if (guarded) {
-        ({ resolution, assertCurrent } = await this.policy.resolveForGuardedTask(parsed.data, maxBytes));
+        ({ resolution, assertCurrent } =
+          await this.policy.resolveForGuardedTask(
+            parsed.data,
+            maxBytes,
+            remoteViewOptions(remote),
+          ));
       } else {
-        resolution = await this.policy.resolveForView(parsed.data, { maxBytes });
+        resolution = await this.policy.resolveForView(parsed.data, {
+          ...remoteViewOptions(remote),
+          maxBytes,
+        });
       }
     } catch (error: unknown) {
       this.logger.warn('[file:viewBinary] policy failed', {
@@ -231,9 +274,18 @@ export class FileViewRpcHandlers {
       assertCurrent?.();
       const handle = await fs.open(resolution.realPath, 'r');
       try {
-        const verification = await verifyOpenedFile(handle, resolution.realPath, resolution.root);
+        const verification = await verifyOpenedFile(
+          handle,
+          resolution.realPath,
+          resolution.root,
+          remote,
+          resolution.realRegisteredRoots,
+          resolution.realRoot,
+        );
         if (!verification.ok) {
-          this.logger.warn('[file:viewBinary] verification refused', { reason: verification.code });
+          this.logger.warn('[file:viewBinary] verification refused', {
+            reason: verification.code,
+          });
           return this.refuseBinary(verification.reason);
         }
         const stat = verification.stat;
@@ -264,11 +316,7 @@ export class FileViewRpcHandlers {
     }
 
     if (!binaryPayloadWithinCap(bytes.byteLength, mime)) {
-      return this.refuseBinary(
-        'too-large',
-        fallbackPath,
-        bytes.byteLength,
-      );
+      return this.refuseBinary('too-large', fallbackPath, bytes.byteLength);
     }
 
     // The signature and payload came from the same verified handle.
@@ -310,6 +358,14 @@ export class FileViewRpcHandlers {
     sizeBytes?: number,
   ): Promise<FileViewContentResult> {
     this.logger.warn('[file:viewContent] rejected', { reason });
+    if (reason === 'not-available-remotely') {
+      return {
+        success: false,
+        reason,
+        error: REMOTE_FILE_REFUSAL_MESSAGE,
+        externalOpenAllowed: false,
+      };
+    }
     return {
       success: false,
       reason,
@@ -326,6 +382,14 @@ export class FileViewRpcHandlers {
     sizeBytes?: number,
   ): Promise<FileViewBinaryResult> {
     this.logger.warn('[file:viewBinary] rejected', { reason });
+    if (reason === 'not-available-remotely') {
+      return {
+        success: false,
+        reason,
+        error: REMOTE_FILE_REFUSAL_MESSAGE,
+        externalOpenAllowed: false,
+      };
+    }
     return {
       success: false,
       reason,
@@ -355,10 +419,13 @@ export class FileViewRpcHandlers {
 }
 
 /** Read at most `count` bytes from the start of `target`. */
-async function readPrefix(handle: fs.FileHandle, count: number): Promise<Buffer> {
-    const buffer = Buffer.alloc(count);
-    const { bytesRead } = await handle.read(buffer, 0, count, 0);
-    return buffer.subarray(0, bytesRead);
+async function readPrefix(
+  handle: fs.FileHandle,
+  count: number,
+): Promise<Buffer> {
+  const buffer = Buffer.alloc(count);
+  const { bytesRead } = await handle.read(buffer, 0, count, 0);
+  return buffer.subarray(0, bytesRead);
 }
 
 /**
@@ -367,33 +434,66 @@ async function readPrefix(handle: fs.FileHandle, count: number): Promise<Buffer>
  * The extra byte is the point: it is how the caller can tell "exactly at the
  * cap" from "grew past the cap since `stat`" without reading the whole file.
  */
-async function readBounded(handle: fs.FileHandle, maxBytes: number): Promise<Buffer> {
-    const buffer = Buffer.alloc(maxBytes + 1);
-    const { bytesRead } = await handle.read(buffer, 0, maxBytes + 1, 0);
-    return buffer.subarray(0, bytesRead);
+async function readBounded(
+  handle: fs.FileHandle,
+  maxBytes: number,
+): Promise<Buffer> {
+  const buffer = Buffer.alloc(maxBytes + 1);
+  const { bytesRead } = await handle.read(buffer, 0, maxBytes + 1, 0);
+  return buffer.subarray(0, bytesRead);
 }
 
 type OpenedFileVerification =
   | { ok: true; stat: BigIntStats; size: number }
-  | { ok: false; reason: 'outside-roots' | 'unreadable'; code: string };
+  | {
+      ok: false;
+      reason: 'outside-roots' | 'unreadable' | 'not-available-remotely';
+      code: string;
+    };
 
 /** Bind the opened inode to a currently contained pathname before reading. */
 async function verifyOpenedFile(
   handle: fs.FileHandle,
   target: string,
   root: string,
+  remote: boolean,
+  realRegisteredRoots: readonly string[] = [],
+  /** The real root that authorized the target, when it is not `root`. */
+  authorizedRealRoot?: string,
 ): Promise<OpenedFileVerification> {
   const opened = await handle.stat({ bigint: true });
-  const [realTarget, realRoot] = await Promise.all([fs.realpath(target), fs.realpath(root)]);
+  const [realTarget, realRoot] = await Promise.all([
+    fs.realpath(target),
+    fs.realpath(root),
+  ]);
   const relative = path.relative(realRoot, realTarget);
-  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
+  if (
+    relative === '..' ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  )
     return { ok: false, reason: 'outside-roots', code: 'escaped-root' };
   const current = await fs.stat(realTarget, { bigint: true });
-  const hasIdentity = (stat: BigIntStats): boolean => stat.dev >= 0n && stat.ino > 0n;
+  const hasIdentity = (stat: BigIntStats): boolean =>
+    stat.dev >= 0n && stat.ino > 0n;
   if (!hasIdentity(opened) || !hasIdentity(current))
     return { ok: false, reason: 'unreadable', code: 'identity-unavailable' };
   if (opened.dev !== current.dev || opened.ino !== current.ino)
     return { ok: false, reason: 'outside-roots', code: 'identity-mismatch' };
+  if (
+    remote &&
+    (opened.nlink > 1n ||
+      !checkRemoteOpenedFile(
+        realTarget,
+        authorizedRealRoot ?? realRoot,
+        realRegisteredRoots,
+      ))
+  )
+    return {
+      ok: false,
+      reason: 'not-available-remotely',
+      code: 'remote-policy',
+    };
   return { ok: true, stat: opened, size: Number(opened.size) };
 }
 

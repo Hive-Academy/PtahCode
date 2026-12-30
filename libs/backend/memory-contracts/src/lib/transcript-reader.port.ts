@@ -10,6 +10,12 @@
 export interface TranscriptReadOptions {
   /** Read only the last N bytes of the raw transcript. */
   readonly tailBytes?: number;
+  /**
+   * Leave out compaction-summary records. Bot memory passes set it: a summary
+   * can quote an attached file without its tag, after the attachment turn
+   * itself is gone. Absent, the transcript is read as it is.
+   */
+  readonly excludeCompactSummaries?: boolean;
 }
 
 export interface ITranscriptReader {

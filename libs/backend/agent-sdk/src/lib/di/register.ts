@@ -200,6 +200,7 @@ import {
 } from '../curator-llm-adapter/model-dispatch-provenance';
 import { DelegateFirstService } from '../delegate-first/delegate-first.service';
 import { SDK_TOKENS } from './tokens';
+import { UNATTENDED_BOT_RUN_ATTENDANCE } from '../permission/bot-run-attendance.port';
 import {
   SessionHistoryRouter,
   type NativeSessionHistoryPort,
@@ -418,6 +419,14 @@ export function registerSdkServices(
     { useClass: SessionToolDispositionRegistry },
     { lifecycle: Lifecycle.Singleton },
   );
+
+  // Default: every bot run is unattended, so its prompts are denied. A host
+  // with bot tabs registers its own attendance before the handler is built.
+  if (!container.isRegistered(SDK_TOKENS.BOT_RUN_ATTENDANCE, true)) {
+    container.register(SDK_TOKENS.BOT_RUN_ATTENDANCE, {
+      useValue: UNATTENDED_BOT_RUN_ATTENDANCE,
+    });
+  }
 
   container.register(
     SDK_TOKENS.SDK_PERMISSION_HANDLER,
@@ -1482,6 +1491,11 @@ export function registerCodexChatServices(
           ? c.resolve<SessionIdResolvedCallbackRegistry>(
               SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY,
             )
+          : undefined,
+        // The native terminal reaches the same turn-lifecycle consumers as a
+        // Claude Stop hook (child-session settlement included).
+        c.isRegistered(SDK_TOKENS.SDK_ADAPTER_EVENTS, true)
+          ? c.resolve<SdkAdapterEvents>(SDK_TOKENS.SDK_ADAPTER_EVENTS)
           : undefined,
       );
     }),

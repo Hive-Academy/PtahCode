@@ -47,7 +47,7 @@ const SURFACE_HOSTS: Record<
 const GOTO_TIMEOUT_MS = 30_000;
 const GOTO_RETRY_MS = 2_000;
 
-export type ThothTab = 'memory' | 'skills' | 'cron' | 'gateway';
+export type ThothTab = 'memory' | 'knowledge' | 'skills' | 'cron' | 'gateway';
 
 export type RpcResolver = unknown | string;
 

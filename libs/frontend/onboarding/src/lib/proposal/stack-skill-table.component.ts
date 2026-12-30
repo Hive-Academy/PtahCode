@@ -4,6 +4,8 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  DestroyRef,
+  ElementRef,
   inject,
   Injector,
   input,
@@ -63,6 +65,12 @@ const UNJUDGED_COLUMNS: readonly PtahTableColumn[] = [
 ];
 
 let nextTableId = 0;
+
+/**
+ * Space above a focused control beyond the sticky header itself, so the focus
+ * ring (offset + width) is not clipped by the pinned header.
+ */
+const STICKY_HEADER_FOCUS_GAP_PX = 4;
 
 @Component({
   selector: 'ptah-stack-skill-table',
@@ -278,7 +286,61 @@ export class StackSkillTableComponent {
   protected readonly shortInstalls = formatInstallCount;
   protected readonly skeletonRows = [0, 1, 2, 3, 4, 5];
   protected readonly instanceId = `skill-stack-${nextTableId++}`;
+  private readonly host =
+    inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   private readonly injector = inject(Injector);
+  private readonly destroyRef = inject(DestroyRef);
+
+  public constructor() {
+    afterNextRender(() => this.reserveStickyHeaderClearance(), {
+      injector: this.injector,
+    });
+  }
+
+  /**
+   * The header stays pinned while the page scroller moves, but the browser
+   * only knows the scrollport: a reverse Tab or an Escape focus restore can
+   * leave its target hidden under the header, because the target is already
+   * inside the viewport. Reserve the measured header height (plus the focus
+   * ring) as scroll padding on the nearest scrollport, and restore it on
+   * destroy. This mirrors the selection rail's block-end padding.
+   */
+  private reserveStickyHeaderClearance(): void {
+    const header = this.host.querySelector<HTMLElement>(
+      'ptah-table > .ptah-table-scrollport > .ptah-table-grid > thead',
+    );
+    if (!header) return;
+    let scroller = this.host.parentElement;
+    while (
+      scroller &&
+      !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)
+    ) {
+      scroller = scroller.parentElement;
+    }
+    if (!scroller) return;
+    const scrollport = scroller;
+    const previous = scrollport.style.scrollPaddingBlockStart;
+    const apply = (height: number): void => {
+      scrollport.style.scrollPaddingBlockStart =
+        height > 0 ? `${height + STICKY_HEADER_FOCUS_GAP_PX}px` : previous;
+    };
+    apply(header.getBoundingClientRect().height);
+    const restore = (): void => {
+      scrollport.style.scrollPaddingBlockStart = previous;
+    };
+    if (typeof ResizeObserver === 'undefined') {
+      this.destroyRef.onDestroy(restore);
+      return;
+    }
+    const observer = new ResizeObserver((entries) => {
+      apply(entries[0]?.contentRect.height ?? header.offsetHeight);
+    });
+    observer.observe(header);
+    this.destroyRef.onDestroy(() => {
+      observer.disconnect();
+      restore();
+    });
+  }
 
   protected detailId(itemId: string): string {
     return `${this.instanceId}-stack-detail-${encodeURIComponent(itemId)}`;

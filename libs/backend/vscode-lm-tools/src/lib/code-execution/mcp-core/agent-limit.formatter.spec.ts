@@ -22,6 +22,7 @@ import {
   formatPlanLimitRows,
   formatPlanLimitsSection,
   formatSpawnLimitBlock,
+  resolveSpawnLimitTarget,
   spawnRequestTarget,
   targetRowKey,
   unknownCause,
@@ -213,10 +214,17 @@ const ROSTER = [
 ];
 
 describe('agent limit formatter (TASK_2026_596 Batch 14)', () => {
-  it.each(['copilot', 'cursor', 'pi'] as const)('shows no usage source for %s', (cli) => {
-    expect(formatLimitColumn(lane(cliRow(cli), snapshot({ status: 'no-usage-source' })), NOW))
-      .toBe('no usage source');
-  });
+  it.each(['copilot', 'cursor', 'pi'] as const)(
+    'shows no usage source for %s',
+    (cli) => {
+      expect(
+        formatLimitColumn(
+          lane(cliRow(cli), snapshot({ status: 'no-usage-source' })),
+          NOW,
+        ),
+      ).toBe('no usage source');
+    },
+  );
   it.each<[UsageSourceLabel, string]>([
     ['provider-api', 'provider API'],
     ['cli-command', 'CLI command'],
@@ -224,17 +232,27 @@ describe('agent limit formatter (TASK_2026_596 Batch 14)', () => {
     ['session-sdk', 'session SDK'],
     ['local-rpc', 'local RPC'],
   ])('shows %s and the reading age in the limit text', (source, label) => {
-    const limit = lane(cliRow('codex'), snapshot({
-      status: 'no-usage-source',
-      source,
-      readAt: NOW - 12_000,
-    }));
-    expect(formatLimitColumn(limit, NOW)).toBe(`no usage source [${label}, 12s ago]`);
-    expect(formatLimitColumn(limit, NOW + 48_000)).toBe(`no usage source [${label}, 1m ago]`);
+    const limit = lane(
+      cliRow('codex'),
+      snapshot({
+        status: 'no-usage-source',
+        source,
+        readAt: NOW - 12_000,
+      }),
+    );
+    expect(formatLimitColumn(limit, NOW)).toBe(
+      `no usage source [${label}, 12s ago]`,
+    );
+    expect(formatLimitColumn(limit, NOW + 48_000)).toBe(
+      `no usage source [${label}, 1m ago]`,
+    );
   });
 
   it('keeps legacy limit text when the source is absent', () => {
-    const limit = lane(cliRow('codex'), snapshot({ status: 'no-usage-source' }));
+    const limit = lane(
+      cliRow('codex'),
+      snapshot({ status: 'no-usage-source' }),
+    );
     expect(formatLimitColumn(limit, NOW)).toBe('no usage source');
   });
 
@@ -274,7 +292,93 @@ describe('agent limit formatter (TASK_2026_596 Batch 14)', () => {
       ptahCliId: 'glm-1',
     });
     expect(spawnRequestTarget({ cli: 'codex' })).toEqual({ cli: 'codex' });
+    const accountSelection = { kind: 'named', profileId: 'profile-a' } as const;
+    expect(spawnRequestTarget({ cli: 'claude', accountSelection })).toEqual({
+      cli: 'claude',
+      accountSelection,
+    });
     expect(spawnRequestTarget({})).toBeUndefined();
+  });
+
+  it('resolves Claude resume targets from the session record and fails open when unknown', async () => {
+    const quotaOwner = {
+      providerId: 'anthropic',
+      identityKind: 'account' as const,
+      key: 'anthropic#account:named',
+      label: 'Named',
+    };
+    const binding = { profileId: 'p-1', runId: 'run-1' };
+    expect(
+      spawnRequestTarget(
+        { cli: 'claude', resume_session_id: 's-named' },
+        {
+          cli: 'claude',
+          quotaOwner,
+          accountBinding: binding,
+          accountBindingId: 'run-1',
+          routeFacts: null,
+        },
+      ),
+    ).toEqual({
+      cli: 'claude',
+      resumeState: 'known',
+      quotaOwner,
+      accountBinding: binding,
+      accountBindingId: 'run-1',
+    });
+
+    expect(
+      spawnRequestTarget(
+        { cli: 'claude', resume_session_id: 's-ambient' },
+        { cli: 'claude', routeFacts: null },
+      ),
+    ).toEqual({ cli: 'claude', resumeState: 'known' });
+
+    expect(
+      spawnRequestTarget(
+        {
+          cli: 'claude',
+          resume_session_id: 's-ambient',
+          accountSelection: { kind: 'named', profileId: 'p-1' },
+        },
+        { cli: 'claude', quotaOwner, routeFacts: null },
+      ),
+    ).toEqual({
+      cli: 'claude',
+      resumeState: 'known',
+      accountSelection: { kind: 'named', profileId: 'p-1' },
+    });
+
+    expect(
+      spawnRequestTarget(
+        {
+          cli: 'claude',
+          resume_session_id: 's-ambient',
+          accountSelection: { kind: 'ambient' },
+        },
+        { cli: 'claude', quotaOwner, routeFacts: null },
+      ),
+    ).toEqual({
+      cli: 'claude',
+      resumeState: 'known',
+      accountSelection: { kind: 'ambient' },
+    });
+
+    await expect(
+      resolveSpawnLimitTarget(
+        { cli: 'claude', resume_session_id: 's-unknown' },
+        async () => null,
+      ),
+    ).resolves.toEqual({ cli: 'claude', resumeState: 'unknown' });
+
+    await expect(
+      resolveSpawnLimitTarget(
+        { cli: 'claude', resume_session_id: 's-err' },
+        async () => {
+          throw new Error('boom');
+        },
+      ),
+    ).resolves.toEqual({ cli: 'claude', resumeState: 'unknown' });
   });
 
   it('F45 snapshots lookup timeout as unknown, never zero', () => {
@@ -912,7 +1016,9 @@ describe('unknown causes and the gate-aware spawn block (cli-lane-limits)', () =
     const limit = withSnapshot(overrides);
     expect(limit.state.state).toBe('unknown');
     expect(unknownCause(limit)).toBe(cause);
-    expect(formatLimitColumn(limit, NOW)).toBe(cause === 'no usage source' ? cause : `unknown (${cause})`);
+    expect(formatLimitColumn(limit, NOW)).toBe(
+      cause === 'no usage source' ? cause : `unknown (${cause})`,
+    );
   });
 
   it('says limits are not tracked for a lane with no owner', () => {
@@ -982,26 +1088,53 @@ describe('unknown causes and the gate-aware spawn block (cli-lane-limits)', () =
 });
 
 it('shows both model pools with independent resets and groups each pool by its own state', () => {
-  const limit = lane(cliRow('antigravity'), snapshot({
-    owner: { ...snapshot().owner, providerId: 'antigravity' },
-    windows: [
-      { ...FIVE_HOUR_ROOM, group: 'Claude and GPT models', used: { kind: 'percent', percent: 100 } },
-      { ...FIVE_HOUR_ROOM, group: 'Gemini Models', resetsAt: NOW + HOUR },
-    ],
-  }));
+  const limit = lane(
+    cliRow('antigravity'),
+    snapshot({
+      owner: { ...snapshot().owner, providerId: 'antigravity' },
+      windows: [
+        {
+          ...FIVE_HOUR_ROOM,
+          group: 'Claude and GPT models',
+          used: { kind: 'percent', percent: 100 },
+        },
+        { ...FIVE_HOUR_ROOM, group: 'Gemini Models', resetsAt: NOW + HOUR },
+      ],
+    }),
+  );
   expect(formatLimitColumn(limit, NOW)).toContain('Claude and GPT: AT LIMIT');
   expect(formatLimitColumn(limit, NOW)).toContain('Gemini: confirmed room');
-  const roster = formatAgentList([limit.row], undefined, [limit]).split('### Plan limits')[0];
+  const roster = formatAgentList([limit.row], undefined, [limit]).split(
+    '### Plan limits',
+  )[0];
   expect(roster).toContain('**Total:** 1');
   expect(roster).toMatch(/^\|.*antigravity.*Claude and GPT: AT LIMIT.*\|$/m);
   expect(roster).toMatch(/^\|.*antigravity.*Gemini: confirmed room.*\|$/m);
   expect(formatPlanLimitRows([limit], NOW)).toMatchObject([
-    ['antigravity · Claude and GPT', '5-hour session', '100%', expect.any(String), expect.stringContaining('16:40'), expect.any(String)],
-    ['antigravity · Gemini', '5-hour session', '38%', expect.any(String), expect.stringContaining('13:00'), expect.any(String)],
+    [
+      'antigravity · Claude and GPT',
+      '5-hour session',
+      '100%',
+      expect.any(String),
+      expect.stringContaining('16:40'),
+      expect.any(String),
+    ],
+    [
+      'antigravity · Gemini',
+      '5-hour session',
+      '38%',
+      expect.any(String),
+      expect.stringContaining('13:00'),
+      expect.any(String),
+    ],
   ]);
   const alternatives = formatAlternatives([limit], { now: NOW });
-  expect(alternatives).toMatch(/\*\*Confirmed room:\*\*\n- antigravity · Gemini: .*38%.*13:00/);
-  expect(alternatives).toMatch(/\*\*At limit:\*\*\n- antigravity · Claude and GPT: .*100%.*16:40/);
+  expect(alternatives).toMatch(
+    /\*\*Confirmed room:\*\*\n- antigravity · Gemini: .*38%.*13:00/,
+  );
+  expect(alternatives).toMatch(
+    /\*\*At limit:\*\*\n- antigravity · Claude and GPT: .*100%.*16:40/,
+  );
 });
 
 describe('recent usage-limit evidence (TASK_2026_2405, U6/U7, F1)', () => {
@@ -1124,8 +1257,14 @@ describe('recent usage-limit evidence (TASK_2026_2405, U6/U7, F1)', () => {
       observedAt: NOW,
       ...(overageAllowed && { overageAllowed: true }),
     });
-    const withOverage = lane(cliRow('grok'), snapshot({ windows: [weekly(true)] }));
-    const withoutOverage = lane(cliRow('grok'), snapshot({ windows: [weekly()] }));
+    const withOverage = lane(
+      cliRow('grok'),
+      snapshot({ windows: [weekly(true)] }),
+    );
+    const withoutOverage = lane(
+      cliRow('grok'),
+      snapshot({ windows: [weekly()] }),
+    );
 
     expect(laneBlock(withOverage, NOW)).toBeUndefined();
     expect(laneBlock(withoutOverage, NOW)).toBeDefined();
@@ -1230,7 +1369,11 @@ describe('unhealthy lane display (issue #1734 item 3)', () => {
   const unhealthy: AgentLimit = {
     ...roomLane,
     localEvidence: {
-      lane: { verdict: 'confirmed-room', basis: 'windows', usageLimitFailures: 0 },
+      lane: {
+        verdict: 'confirmed-room',
+        basis: 'windows',
+        usageLimitFailures: 0,
+      },
       recentOutcomes: [failure(1), failure(2), failure(3)],
     },
   };
@@ -1255,11 +1398,19 @@ describe('unhealthy lane display (issue #1734 item 3)', () => {
   });
 
   it('prints UNHEALTHY once the cooldown has passed as healthy again', () => {
-    expect(formatLimitColumn(unhealthy, NOW + 20 * MIN)).not.toContain('UNHEALTHY');
+    expect(formatLimitColumn(unhealthy, NOW + 20 * MIN)).not.toContain(
+      'UNHEALTHY',
+    );
   });
 
   it('warns in the spawn block for a forced spawn', () => {
-    const block = formatSpawnLimitBlock([unhealthy], { cli: 'codex' }, false, NOW, { forced: true });
+    const block = formatSpawnLimitBlock(
+      [unhealthy],
+      { cli: 'codex' },
+      false,
+      NOW,
+      { forced: true },
+    );
     expect(block).toContain('> WARNING:');
     expect(block).toContain('is unhealthy (3 crashes)');
   });

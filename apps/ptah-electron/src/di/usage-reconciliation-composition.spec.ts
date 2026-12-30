@@ -2,7 +2,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const ELECTRON_CONTAINER = join(__dirname, 'container.ts');
-const CLI_CONTAINER = join(__dirname, '../../../../libs/backend/cli-engine/src/lib/container.ts');
+const CLI_CONTAINER = join(
+  __dirname,
+  '../../../../libs/backend/cli-engine/src/lib/container.ts',
+);
 const ACTIVATION = join(__dirname, '../activation');
 
 function read(path: string): string {
@@ -15,17 +18,30 @@ it('never starts transcript reconciliation in either production host', () => {
     const composition = read(path);
     expect(composition).not.toMatch(/usageReconciliationService\.start\(/);
     expect(composition).not.toContain('setAfterPass');
-    expect(composition).toContain('resolve(RepositoryIdentityBackfillService).start()');
+    expect(composition).toContain(
+      'resolve(RepositoryIdentityBackfillService).start()',
+    );
     if (path === ELECTRON_CONTAINER) {
-      expect(composition).toContain('resolve(RepositoryIdentityBackfillService).stop()');
+      expect(composition).toContain(
+        'resolve(RepositoryIdentityBackfillService).stop()',
+      );
     }
     expect(composition).toContain('TASK_2026_2254_b94b');
   }
 });
 
 it('stops CLI backfill through the common shutdown helper', () => {
-  const shutdown = readFileSync(join(__dirname, '../../../../libs/backend/cli-engine/src/lib/bootstrap/shutdown-host-runtime.ts'), 'utf8');
-  expect(shutdown).toContain("disposeSubsystem(container, RepositoryIdentityBackfillService, 'repository identity backfill', 'stop')");
+  const shutdown = readFileSync(
+    join(
+      __dirname,
+      '../../../../libs/backend/cli-engine/src/lib/bootstrap/shutdown-host-runtime.ts',
+    ),
+    'utf8',
+  );
+  // Whitespace and a trailing comma depend on the formatter, not on the behaviour.
+  expect(shutdown).toMatch(
+    /disposeSubsystem\(\s*container,\s*RepositoryIdentityBackfillService,\s*'repository identity backfill',\s*'stop',?\s*\)/,
+  );
 });
 
 describe('Electron runs the usage import only in its worker (TASK_2026_2422)', () => {
@@ -40,7 +56,9 @@ describe('Electron runs the usage import only in its worker (TASK_2026_2422)', (
     const composition = read(ELECTRON_CONTAINER);
     expect(composition).not.toContain('UsageReconciliationService');
     const phase2 = read(join(__dirname, 'phase-2-libraries.ts'));
-    expect(phase2).not.toContain('USAGE_RECONCILIATION_TOKENS.CLAUDE_COLLECTOR');
+    expect(phase2).not.toContain(
+      'USAGE_RECONCILIATION_TOKENS.CLAUDE_COLLECTOR',
+    );
     expect(phase2).not.toContain('USAGE_RECONCILIATION_TOKENS.CODEX_COLLECTOR');
     expect(phase2).not.toContain('USAGE_RECONCILIATION_TOKENS.CURSOR_STORE');
     expect(phase2).toContain('USAGE_RECONCILIATION_TOKENS.SOURCES');

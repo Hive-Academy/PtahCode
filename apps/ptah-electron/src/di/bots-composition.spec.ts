@@ -18,7 +18,12 @@ import {
   type BotSessionProbe,
 } from '@ptah-extension/vscode-lm-tools';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
-import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import {
+  SDK_TOKENS,
+  SdkPermissionHandler,
+  SessionTurnStateRegistry,
+  UNATTENDED_BOT_RUN_ATTENDANCE,
+} from '@ptah-extension/agent-sdk';
 import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
 import { registerOutputStyleServices } from '@ptah-extension/output-styles';
 import { HARNESS_SYNC_TOKENS } from '@ptah-extension/harness-sync';
@@ -31,8 +36,10 @@ import {
   SqliteConnectionService,
 } from '@ptah-extension/persistence-sqlite';
 import {
+  BOT_CHAT_COMMAND_ROUTER_TOKEN,
   BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
   BOT_TRANSCRIPT_READER_TOKEN,
+  BotChatCommandRouter,
   BotDraftsRpcHandlers,
   BotsRpcHandlers,
   CHAT_TOKENS,
@@ -114,6 +121,11 @@ function setup(persistence = true) {
     startBotSession: jest.fn(),
     continueBotSession: jest.fn(),
   });
+  // Registered by the SDK services in production; the bot host requires it.
+  c.registerInstance(
+    SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
+    new SessionTurnStateRegistry(),
+  );
   if (persistence) {
     c.registerInstance(PERSISTENCE_TOKENS.SQLITE_DB_PATH, ':memory:');
     registerPersistenceSqliteServices(c, c.resolve<Logger>(TOKENS.LOGGER));
@@ -154,6 +166,7 @@ describe('Electron bots composition (B10)', () => {
       BOTS_TOKENS.WORKSPACE_AUTHORIZATION,
       SDK_TOKENS.BOT_RUN_POLICY_PROVIDER,
       BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+      BOT_CHAT_COMMAND_ROUTER_TOKEN,
     ]) {
       expect(c.resolve(token)).toBeDefined();
     }
@@ -169,7 +182,7 @@ describe('Electron bots composition (B10)', () => {
     expect(methods.size).toBe(0);
     c.resolve(BotsRpcHandlers).register();
     expect([...methods.keys()]).toEqual([...BotsRpcHandlers.METHODS]);
-    expect(methods.size).toBe(18);
+    expect(methods.size).toBe(19);
   });
 
   it('resolves all B05 collaborators and every bot service through production factories', () => {
@@ -182,6 +195,7 @@ describe('Electron bots composition (B10)', () => {
       ...singleBotTokens,
       SDK_TOKENS.BOT_RUN_POLICY_PROVIDER,
       BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+      BOT_CHAT_COMMAND_ROUTER_TOKEN,
     ]) {
       const service = c.resolve(token);
       expect(service).toBeDefined();
@@ -194,6 +208,50 @@ describe('Electron bots composition (B10)', () => {
       BotConversationService,
     );
     expect(c.resolve(BotsRpcHandlers)).toBeInstanceOf(BotsRpcHandlers);
+  });
+
+  it('overrides the unattended default with the host attendance registry the permission handler and session host share', () => {
+    const { c, hostLogger } = setup();
+    // Phase 2 (registerSdkServices) binds the default and the lazy handler
+    // singleton; phase 4 composes the bots afterwards.
+    c.register(SDK_TOKENS.BOT_RUN_ATTENDANCE, {
+      useValue: UNATTENDED_BOT_RUN_ATTENDANCE,
+    });
+    c.registerSingleton(
+      SDK_TOKENS.SDK_PERMISSION_HANDLER,
+      SdkPermissionHandler,
+    );
+    c.registerInstance(TOKENS.SUBAGENT_REGISTRY_SERVICE, {
+      getToolCallIdByAgentId: jest.fn().mockReturnValue(null),
+      get: jest.fn(),
+    });
+    c.registerInstance(TOKENS.WEBVIEW_MANAGER, {
+      sendMessage: jest.fn().mockResolvedValue(true),
+    });
+    registerBotsComposition(c, hostLogger);
+
+    const attendance = c.resolve<object>(SDK_TOKENS.BOT_RUN_ATTENDANCE);
+    expect(attendance).not.toBe(UNATTENDED_BOT_RUN_ATTENDANCE);
+    // The registry class is not on the rpc-handlers barrel; check by name.
+    expect(attendance.constructor.name).toBe('BotRunAttendanceRegistry');
+    expect(c.resolve(SDK_TOKENS.BOT_RUN_ATTENDANCE)).toBe(attendance);
+    const handler = c.resolve<SdkPermissionHandler>(
+      SDK_TOKENS.SDK_PERMISSION_HANDLER,
+    );
+    expect(Reflect.get(handler, 'botRunAttendance')).toBe(attendance);
+    expect(c.resolve(BOTS_TOKENS.SESSION_HOST)).toHaveProperty(
+      'deps.attendance',
+      attendance,
+    );
+  });
+
+  it('composes the bot chat command router that the chat handlers require', () => {
+    const { c, hostLogger } = setup();
+    expect(c.isRegistered(BOT_CHAT_COMMAND_ROUTER_TOKEN, true)).toBe(false);
+    registerBotsComposition(c, hostLogger);
+    const router = c.resolve(BOT_CHAT_COMMAND_ROUTER_TOKEN);
+    expect(router).toBeInstanceOf(BotChatCommandRouter);
+    expect(c.resolve(BOT_CHAT_COMMAND_ROUTER_TOKEN)).toBe(router);
   });
 
   it('shares the existing connection and repository singleton, without configuring a clock or opening a DB', () => {
@@ -223,7 +281,7 @@ describe('Electron bots composition (B10)', () => {
     open.mockRestore();
   });
 
-  it('serves exactly eighteen bot methods without resolving application, conversation, or persistence at startup', () => {
+  it('serves exactly nineteen bot methods without resolving application, conversation, or persistence at startup', () => {
     const { c, methods, hostLogger } = setup();
     const resolve = jest.spyOn(c, 'resolve');
     const register = jest.spyOn(c, 'register');
@@ -235,7 +293,9 @@ describe('Electron bots composition (B10)', () => {
       BOTS_TOKENS.SOURCE_READER,
       BOTS_TOKENS.CATALOG,
       SDK_TOKENS.BOT_RUN_POLICY_PROVIDER,
+      SDK_TOKENS.BOT_RUN_ATTENDANCE,
       BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+      BOT_CHAT_COMMAND_ROUTER_TOKEN,
       BOTS_TOKENS.SESSION_HOST,
       BOT_TRANSCRIPT_READER_TOKEN,
       BOTS_TOKENS.APPLICATION,
@@ -247,7 +307,7 @@ describe('Electron bots composition (B10)', () => {
       BotsRpcHandlers,
     ]);
     expect([...methods.keys()]).toEqual([...BotsRpcHandlers.METHODS]);
-    expect(methods.size).toBe(18);
+    expect(methods.size).toBe(19);
     for (const token of [
       BOTS_TOKENS.APPLICATION,
       BOTS_TOKENS.CONVERSATION,
@@ -371,7 +431,7 @@ describe('Electron bots composition (B10)', () => {
     registerBotsComposition(c, hostLogger);
     expect(methods.size).toBe(0);
     c.resolve(BotsRpcHandlers).register();
-    expect(methods.size).toBe(18);
+    expect(methods.size).toBe(19);
     await expect(
       method(methods, 'bots:list')({ workspaceRoot: 'D:/work' }),
     ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
@@ -470,6 +530,7 @@ describe('Electron bots composition (B10)', () => {
         mode: 'queue',
       }),
       'ui',
+      'tab',
     );
   });
 
@@ -488,7 +549,9 @@ describe('Electron bots composition (B10)', () => {
       PERSISTENCE_TOKENS.BOT_REPOSITORY,
       PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY,
       SDK_TOKENS.BOT_RUN_POLICY_PROVIDER,
+      SDK_TOKENS.BOT_RUN_ATTENDANCE,
       BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+      BOT_CHAT_COMMAND_ROUTER_TOKEN,
       BotsRpcHandlers,
     ]) {
       expect(
@@ -554,12 +617,18 @@ describe('Electron bots composition (B10)', () => {
     expectInOrder(
       helper,
       'registerBotAdapters(container)',
-      'registerBotsServices(container)',
+      'registerBotsServices(container, {',
     );
     expectInOrder(
       helper,
-      'registerBotsServices(container)',
+      'registerBotsServices(container, {',
       'new BotsRpcHandlers(',
+    );
+    // Conversation changes are pushed to the renderer, not polled.
+    expectInOrder(
+      helper,
+      'registerBotsServices(container, {',
+      'onConversationChanged: createBotConversationChangedBroadcaster(container)',
     );
     expectInOrder(bootHeavy, 'await bootThothRuntime(', '.reconcile()');
   });

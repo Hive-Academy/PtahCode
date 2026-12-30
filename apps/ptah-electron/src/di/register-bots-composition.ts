@@ -14,6 +14,7 @@ import {
   BOT_TRANSCRIPT_READER_TOKEN,
   BotsRpcHandlers,
   type BotTranscriptReaderPort,
+  createBotConversationChangedBroadcaster,
   registerBotAdapters,
   registerBotDraftAdapters,
 } from '@ptah-extension/rpc-handlers';
@@ -29,7 +30,11 @@ export function registerBotsComposition(
   logger: Logger,
 ): void {
   registerBotAdapters(container);
-  registerBotsServices(container);
+  // Each conversation change is pushed to the host renderer
+  // (`bots:conversation-changed`); the bot panel no longer polls.
+  registerBotsServices(container, {
+    onConversationChanged: createBotConversationChangedBroadcaster(container),
+  });
   // The draft store, service and review RPC. The MCP tool ports stay unbound
   // here on purpose: until a later change binds them, no agent can create a
   // draft, so nothing waits for a review that the UI cannot show yet.

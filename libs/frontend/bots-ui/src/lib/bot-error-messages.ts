@@ -30,6 +30,8 @@ const BOT_MESSAGES = {
     'A session rollover is already in progress. Wait for it to finish.',
   BOT_SESSION_OWNED:
     'This bot session is currently driven elsewhere. Wait for the active turn or stop it first.',
+  BOT_RUN_REQUIRED:
+    'This bot session accepts input only through its bot conversation. Send the message from the bot chat.',
   PERSISTENCE_UNAVAILABLE:
     'Bot storage is unavailable. Retry when storage is ready.',
   INVALID_PARAMS: 'Check the request and try again.',

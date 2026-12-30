@@ -1,4 +1,11 @@
-import type { MemoryGraphEdgeKind, MemoryGraphNodeWire, MemoryKindWire, MemoryTierWire } from '@ptah-extension/shared';
+import type {
+  MemoryGraphEdgeKind,
+  MemoryGraphNodeWire,
+  MemoryKindWire,
+  MemoryTierWire,
+} from '@ptah-extension/shared';
+
+export type CreatedPreset = '7d' | '30d' | '91d' | 'all' | 'custom';
 
 export interface MemoryGraphFilters {
   readonly tiers: readonly MemoryTierWire[];
@@ -8,6 +15,8 @@ export interface MemoryGraphFilters {
   readonly sessionId: string | null;
   readonly createdFrom: number | null;
   readonly createdTo: number | null;
+  /** The choice that set the created bounds. It has no meaning without bounds. */
+  readonly createdPreset?: CreatedPreset;
   readonly edgeKinds: readonly MemoryGraphEdgeKind[];
   readonly minSimilarity: number;
   readonly maxNodes: number;
@@ -28,6 +37,8 @@ export interface GraphPalette {
   readonly session: readonly string[];
   readonly cluster: readonly string[];
   readonly fallback: string;
+  readonly edges?: Readonly<Record<MemoryGraphEdgeKind, string>>;
+  readonly edgeFloor?: number;
 }
 
 export interface RenderNode {
@@ -49,6 +60,7 @@ export interface RenderEdge {
   readonly weight: number;
   readonly dash: 'solid' | 'dashed' | 'dotted';
   readonly opacity: number;
+  readonly color?: string;
 }
 
 export interface GraphModel {

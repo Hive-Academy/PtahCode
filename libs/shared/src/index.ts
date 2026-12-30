@@ -122,6 +122,7 @@ export * from './lib/constants/environment.constants';
 export * from './lib/constants/workspace-scan.constants';
 export * from './lib/constants/git-operation.constants';
 export * from './lib/constants/stack-profiles';
+export * from './lib/constants/chat-persona.constants';
 export * from './lib/connectors/ptah-connectors.catalog';
 
 export type {
@@ -153,3 +154,4 @@ export * from './lib/tool-guidance/tool-call-classify';
 export * from './lib/tool-guidance/tool-call-summary';
 export * from './lib/types/rpc-bot-drafts.schemas';
 export * from './lib/types/rpc-bot-drafts.types';
+export * from './lib/desktop-control-redaction';

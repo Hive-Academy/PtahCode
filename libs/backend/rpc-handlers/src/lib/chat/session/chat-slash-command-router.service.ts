@@ -49,6 +49,7 @@ import type {
 } from '@ptah-extension/shared';
 import {
   MESSAGE_TYPES,
+  delegateFirstProviderSupported,
   isGeminiConnectionId,
   PROVIDER_ACCOUNT_RESULT_CODES,
   isChatBuiltinCommand,
@@ -281,6 +282,8 @@ export class ChatSlashCommandRouterService {
       MainSessionAccountSelection & {
         pluginConfigAncestorRoots?: readonly string[];
         readHandoffBlocker?: () => string | undefined;
+        derivedSystemPrompt?: string;
+        isChildSession?: boolean;
       },
     preparationProviderId?: string,
   ): Promise<(ChatContinueResult & { startedQuery?: true }) | null> {
@@ -574,8 +577,20 @@ export class ChatSlashCommandRouterService {
           return { success: true, sessionId, settled: true };
         }
         const knownSessionChild =
+          params.isChildSession === true ||
           !!this.sessionChildren?.get(sessionId) ||
           metadata?.isChildSession === true;
+        const effectiveProviderId =
+          execution.runtime === 'claude-sdk'
+            ? (execution.providerProfile?.providerId ?? metadata?.providerId)
+            : execution.seed.providerId;
+        const effectiveSystemPrompt =
+          params.systemPrompt ||
+          (execution.runtime === 'claude-sdk' &&
+          !knownSessionChild &&
+          delegateFirstProviderSupported(effectiveProviderId)
+            ? params.derivedSystemPrompt
+            : undefined);
         const mainChat =
           !knownSessionChild &&
           !params.surfaceMode &&
@@ -619,8 +634,8 @@ export class ChatSlashCommandRouterService {
               ...(params.ptahUiFence !== undefined
                 ? { ptahUiFence: params.ptahUiFence }
                 : {}),
-              ...(params.systemPrompt
-                ? { systemPrompt: params.systemPrompt }
+              ...(effectiveSystemPrompt
+                ? { systemPrompt: effectiveSystemPrompt }
                 : {}),
             },
             mcpServerRunning,

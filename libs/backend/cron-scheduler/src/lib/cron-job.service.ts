@@ -329,7 +329,10 @@ function assertModel(value: unknown): string | null | undefined {
   if (value === undefined) return undefined;
   if (value === null) return null;
   if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new CronJobValidationError('model', 'model must be a non-empty string');
+    throw new CronJobValidationError(
+      'model',
+      'model must be a non-empty string',
+    );
   }
   if (value.length > CRON_JOB_MODEL_MAX) {
     throw new CronJobValidationError(
@@ -377,7 +380,10 @@ function clampPreviewCount(count: number): number {
   return Math.min(Math.max(1, Math.trunc(count)), CRON_PREVIEW_MAX_COUNT);
 }
 
-function toJobDto(job: ScheduledJob, nextRunAt: number | null): ScheduledJobDto {
+function toJobDto(
+  job: ScheduledJob,
+  nextRunAt: number | null,
+): ScheduledJobDto {
   return {
     id: job.id,
     name: job.name,
@@ -415,6 +421,8 @@ function toRunDto(run: JobRun): JobRunDto {
     resultSummary: run.resultSummary,
     errorMessage: run.errorMessage,
     sessionId: run.sessionId,
+    toolTrace: run.toolTrace,
+    ...(run.toolTraceTruncated ? { toolTraceTruncated: true } : {}),
   };
 }
 

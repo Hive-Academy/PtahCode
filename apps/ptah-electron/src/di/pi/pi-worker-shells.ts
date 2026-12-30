@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import type { BashOperations } from '@earendil-works/pi-coding-agent';
+import { isSignalablePid, signalPid, signalProcessGroup } from '../safe-pid';
 
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 const VALID_OWNER = /^[\w/-]{1,256}$/;
@@ -337,6 +338,13 @@ function hasOwnerEnvInArgs(args: string, owner: string): boolean {
   return false;
 }
 
+/** The default signal sender: a negative target is a process group `-pgid`. The guard throws
+ * before `process.kill`, so a bad target (0, ±1, NaN, fraction) never signals a wider set. */
+export function guardedKill(target: number, signal: NodeJS.Signals | 0): void {
+  if (target < 0) signalProcessGroup(-target, signal);
+  else signalPid(target, signal);
+}
+
 function resolveDeps(overrides?: Partial<WorkerShellDeps>): WorkerShellDeps {
   const warn = overrides?.warn ?? ((message: string) => console.warn(message));
   return {
@@ -351,7 +359,7 @@ function resolveDeps(overrides?: Partial<WorkerShellDeps>): WorkerShellDeps {
       : readProcStateDefault,
     verifyMacProcesses: (pids) => verifyMacProcessesDefault(pids, warn),
     listMacProcessStates: () => runPs(['-A', '-o', 'pid=,pgid=,state='], false),
-    kill: (target, signal) => process.kill(target, signal),
+    kill: guardedKill,
     warn,
     ...overrides,
   };
@@ -364,6 +372,11 @@ interface StoppedTarget {
   readonly target: number;
   readonly survivorId: number;
   readonly evidence: readonly TargetEvidence[];
+}
+
+/** A group or pid parsed from `ps` output becomes a kill target only when it is above 1 and not the host. */
+function isSignalableTarget(id: number, deps: WorkerShellDeps): boolean {
+  return isSignalablePid(id) && id !== deps.hostPid;
 }
 
 function collectStoppedTargets(
@@ -384,6 +397,7 @@ function collectStoppedTargets(
       );
       let progressed = false;
       for (const [group, evidence] of groups) {
+        if (!isSignalableTarget(group, deps)) continue;
         if (attemptedGroups.has(group)) continue;
         attemptedGroups.add(group);
         progressed = true;
@@ -391,6 +405,7 @@ function collectStoppedTargets(
           stoppedGroups.set(group, evidence);
       }
       for (const [pid, evidence] of pids) {
+        if (!isSignalableTarget(pid, deps)) continue;
         if (attemptedPids.has(pid)) continue;
         attemptedPids.add(pid);
         progressed = true;

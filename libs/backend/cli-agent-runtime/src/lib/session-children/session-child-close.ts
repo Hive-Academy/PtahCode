@@ -17,7 +17,10 @@ import {
   type ChildTabCloseSkipReason,
 } from '@ptah-extension/shared';
 import type { ChildTabCloseOutcome } from './child-tab-closer.port';
-import type { SessionChildRecord } from './session-child.registry';
+import {
+  hasUndeliveredWakingCompletion,
+  type SessionChildRecord,
+} from './session-child.registry';
 import type {
   SessionChildCloseForTaskQuery,
   SessionChildCloseForTaskResult,
@@ -59,6 +62,7 @@ export interface SessionChildCloseHost {
     sdkSessionId?: string,
   ) => Promise<{ readonly stopped: boolean; readonly detail?: string }>;
   readonly finalizeEndedChild: (childSessionId: string) => void;
+  /** Clear an ended child; an undelivered quiet note stays collectable. */
   readonly removeEndedChild: (childSessionId: string) => boolean;
   readonly closeTabs: (
     targets: readonly AgentSessionCloseTabTarget[],
@@ -307,7 +311,8 @@ export class SessionChildCloseController {
   private checkCompletion(
     child: SessionChildRecord,
   ): SessionChildCloseResult | null {
-    return child.heldCompletion ||
+    // A quiet note does not refuse: `removeEndedChild` keeps it collectable.
+    return hasUndeliveredWakingCompletion(child) ||
       this.host.hasPendingDelivery(child.childSessionId)
       ? refuse('held-completion', 'The child has an undelivered completion.')
       : null;

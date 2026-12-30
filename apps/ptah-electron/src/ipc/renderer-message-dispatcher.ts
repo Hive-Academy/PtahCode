@@ -54,6 +54,14 @@ function logReference(id: unknown): string {
   return isSafeRemoteId(id) ? clientIdReference(id) : '<unsafe>';
 }
 
+/**
+ * Only the desktop renderer is the host. Remote and display clients are not,
+ * so a bot run's prompt refuses their answers and stays pending.
+ */
+function answerSource(source: MessageSource): 'host' | 'remote' {
+  return source.kind === 'desktop' ? 'host' : 'remote';
+}
+
 export interface PromptAnswerLog {
   info(message: string): void;
   warn(message: string, context?: Record<string, unknown>): void;
@@ -183,7 +191,7 @@ export class RendererMessageDispatcher {
           } else {
             response = data;
           }
-          const applied = this.resolvePermission(response, origin);
+          const applied = this.resolvePermission(response, origin, source);
           this.answer(
             closing ? 'closure' : 'permission',
             response.id,
@@ -208,7 +216,7 @@ export class RendererMessageDispatcher {
             this.container.isRegistered(SDK_PERMISSION_HANDLER) &&
             this.container
               .resolve<ISdkPermissionHandler>(SDK_PERMISSION_HANDLER)
-              .handleQuestionResponse(payload);
+              .handleQuestionResponse(payload, answerSource(source));
           this.answer('question', payload.id, source, applied);
           break;
         }
@@ -264,6 +272,7 @@ export class RendererMessageDispatcher {
   private resolvePermission(
     response: PermissionResponse,
     origin: PermissionDecisionOrigin | undefined,
+    source: MessageSource,
   ): boolean {
     const dismissClosedPrompt = () => {
       if (origin) {
@@ -316,7 +325,7 @@ export class RendererMessageDispatcher {
       );
       return origin
         ? handler.cancelRequest?.(response.id, origin) === true
-        : handler.handleResponse(response.id, response);
+        : handler.handleResponse(response.id, response, answerSource(source));
     }
     return false;
   }

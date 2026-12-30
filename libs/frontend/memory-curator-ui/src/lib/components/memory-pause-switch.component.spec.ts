@@ -8,16 +8,20 @@ import { MemoryPauseSwitchComponent } from './memory-pause-switch.component';
 function makeState() {
   const committed = signal<boolean | null>(true);
   const pending = signal<boolean | null>(null);
+  const saving = signal(false);
+  const error = signal<string | null>(null);
   const enabled = computed(() => pending() ?? committed());
   return {
     committed,
     pending,
-    saving: signal(false),
-    error: signal<string | null>(null),
+    saving,
+    error,
     stub: {
       memoryEnabledCommitted: committed.asReadonly(),
       memoryEnabled: enabled,
       memoryPaused: computed(() => enabled() === false),
+      memorySwitchSaving: saving.asReadonly(),
+      memorySwitchError: error.asReadonly(),
       loadMemoryEnabled: jest.fn(() => Promise.resolve()),
       setMemoryEnabled: jest.fn(() => Promise.resolve()),
     } as Record<string, unknown>,
@@ -188,5 +192,56 @@ describe('MemoryPauseSwitchComponent', () => {
     // Readable size (visual review round 1): 12 px text, not the 10 px default.
     expect(badge?.classList).toContain('text-xs');
     expect(badge?.parentElement?.classList).toContain('min-h-5');
+  });
+
+  it('supports inline variant with "Memory is on/paused" label and About Memory popover', () => {
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      imports: [MemoryPauseSwitchComponent],
+      providers: [
+        { provide: MemoryDiagnosticsStateService, useValue: state.stub },
+      ],
+    });
+    fixture = TestBed.createComponent(MemoryPauseSwitchComponent);
+    fixture.componentRef.setInput('variant', 'inline');
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+
+    expect(
+      root
+        .querySelector('[data-testid="memory-pause-state"]')
+        ?.textContent?.trim(),
+    ).toBe('Memory is on');
+    expect(root.querySelector('[data-testid="memory-pause-help"]')).toBeNull();
+
+    state.committed.set(false);
+    fixture.detectChanges();
+    expect(
+      root
+        .querySelector('[data-testid="memory-pause-state"]')
+        ?.textContent?.trim(),
+    ).toBe('Memory is paused');
+
+    const aboutBtn = root.querySelector(
+      '[data-testid="memory-about-btn"]',
+    ) as HTMLButtonElement;
+    expect(aboutBtn.getAttribute('aria-expanded')).toBe('false');
+    aboutBtn.click();
+    fixture.detectChanges();
+    expect(aboutBtn.getAttribute('aria-expanded')).toBe('true');
+    const helpOverlay = document.querySelector(
+      '[data-testid="memory-pause-help"]',
+    );
+    expect(helpOverlay?.textContent).toContain(
+      'Pausing stops capture, background processing and manual runs',
+    );
+
+    // Phone compact layout keeps the full text in DOM (sr-only prefix) while showing short "on"/"paused" visually.
+    const wrapper = root.querySelector('[data-testid="memory-pause-switch"]');
+    expect(wrapper?.classList).toContain('max-sm:min-h-8');
+    const prefix = root.querySelector(
+      '[data-testid="memory-pause-state"] .max-sm\\:sr-only',
+    );
+    expect(prefix?.textContent).toBe('Memory is ');
   });
 });

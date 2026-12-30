@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { signal } from '@angular/core';
+import { signal, type WritableSignal } from '@angular/core';
 import { AppStateManager } from '@ptah-extension/core';
 
 import { MemoryRpcService } from './memory-rpc.service';
@@ -12,8 +12,14 @@ describe('TimelineStateService', () => {
   let service: TimelineStateService;
   let searchIndexMock: jest.Mock;
   let timelineMock: jest.Mock;
+  let workspaceInfo: WritableSignal<{
+    name: string;
+    path: string;
+    type: string;
+  }>;
 
   beforeEach(() => {
+    workspaceInfo = signal({ name: 'w', path: '/ws', type: 'workspace' });
     searchIndexMock = jest.fn();
     timelineMock = jest.fn();
     TestBed.configureTestingModule({
@@ -28,13 +34,7 @@ describe('TimelineStateService', () => {
         },
         {
           provide: AppStateManager,
-          useValue: {
-            workspaceInfo: signal({
-              name: 'w',
-              path: '/ws',
-              type: 'workspace',
-            }),
-          },
+          useValue: { workspaceInfo },
         },
       ],
     });
@@ -142,6 +142,71 @@ describe('TimelineStateService', () => {
     expect(service.anchorId()).toBe('mem-xyz');
     expect(service.rows().length).toBe(2);
     expect(service.exhausted()).toBe(true);
+  });
+
+  describe('workspace change', () => {
+    it('drops the result read for the previous workspace', async () => {
+      searchIndexMock.mockResolvedValue({ rows: [], bm25Only: false });
+      await service.search();
+      expect(service.exhausted()).toBe(true);
+
+      workspaceInfo.set({ name: 'b', path: '/ws-b', type: 'workspace' });
+      TestBed.tick();
+
+      expect(service.exhausted()).toBe(false);
+      expect(service.rows()).toEqual([]);
+      expect(service.error()).toBeNull();
+    });
+
+    it('drops an error read for the previous workspace', async () => {
+      searchIndexMock.mockRejectedValue(new Error('boom'));
+      await service.search();
+      expect(service.error()).toBe('boom');
+
+      workspaceInfo.set({ name: 'b', path: '/ws-b', type: 'workspace' });
+      TestBed.tick();
+
+      expect(service.error()).toBeNull();
+    });
+
+    it('ignores a late answer for the previous workspace', async () => {
+      let resolveOld: (value: unknown) => void = () => undefined;
+      searchIndexMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveOld = resolve;
+        }),
+      );
+      const pending = service.search();
+      expect(service.loading()).toBe(true);
+
+      workspaceInfo.set({ name: 'b', path: '/ws-b', type: 'workspace' });
+      TestBed.tick();
+      expect(service.loading()).toBe(false);
+
+      resolveOld({ rows: [], bm25Only: false });
+      await pending;
+
+      expect(service.exhausted()).toBe(false);
+      expect(service.rows()).toEqual([]);
+      expect(service.loading()).toBe(false);
+    });
+
+    it('ignores a late error for the previous workspace', async () => {
+      let rejectOld: (reason: unknown) => void = () => undefined;
+      searchIndexMock.mockReturnValueOnce(
+        new Promise((_resolve, reject) => {
+          rejectOld = reject;
+        }),
+      );
+      const pending = service.search();
+
+      workspaceInfo.set({ name: 'b', path: '/ws-b', type: 'workspace' });
+      TestBed.tick();
+      rejectOld(new Error('late'));
+      await pending;
+
+      expect(service.error()).toBeNull();
+    });
   });
 
   it('reset() clears every signal back to its initial value', async () => {
