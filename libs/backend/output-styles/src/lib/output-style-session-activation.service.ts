@@ -65,6 +65,7 @@ import {
 import {
   includesUserSettingSource,
   type ActivationDecision,
+  type VisualReportsSelection,
 } from '@ptah-extension/shared';
 import type { OutputStyleActivationResolver } from './output-style-activation.resolver';
 import {
@@ -75,6 +76,7 @@ import { OUTPUT_STYLE_TOKENS } from './di/tokens';
 import {
   normalizeOutputStyleSelection,
   readOutputStyleSelection,
+  readVisualReportsEnabled,
   resolveProviderBaseUrl,
   type OutputStyleSelectionContext,
 } from './output-style-selection';
@@ -96,8 +98,13 @@ export interface OutputStyleSessionFields {
 export interface ResolveSessionFieldsOptions {
   /** Custom system prompts carry the resolved style directly in their text. */
   readonly injectIntoSystemPrompt?: boolean;
-  /** Style name already resolved for this session, if available. */
-  readonly selectedStyleName?: string;
+  /**
+   * Style selection already read for this session. `undefined` reads the
+   * persisted selection; `null` means "no style selected" and skips the read,
+   * so a caller that read the selection once (the visual reports gate) applies
+   * exactly that value.
+   */
+  readonly selectedStyleName?: string | null;
   /** Overrides the active workspace when reading the persisted style name. */
   readonly selectionWorkspacePath?: string;
   /**
@@ -153,7 +160,9 @@ export class OutputStyleSessionActivationService {
      * Anthropic, which keeps the user tier and selects the flag path: the
      * primary mechanism, not the fallback.
      */
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW, { isOptional: true })
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW, {
+      isOptional: true,
+    })
     private readonly activeAuthView?: ActiveAuthEnvView,
   ) {}
 
@@ -165,14 +174,19 @@ export class OutputStyleSessionActivationService {
     try {
       const selected =
         options.selectedStyleName === undefined
-          ? readOutputStyleSelection(this.selectionContext, options.selectionWorkspacePath)
+          ? readOutputStyleSelection(
+              this.selectionContext,
+              options.selectionWorkspacePath,
+            )
           : normalizeOutputStyleSelection(options.selectedStyleName);
       if (selected === null) return NO_OUTPUT_STYLE;
 
       const discoveryOptions = {
         workspaceRoot: options.workspaceRoot,
         activeName: selected,
-        ...(options.ambientConfigDir ? { ambientConfigDir: options.ambientConfigDir } : {}),
+        ...(options.ambientConfigDir
+          ? { ambientConfigDir: options.ambientConfigDir }
+          : {}),
       };
       const { styles } = await (context === undefined
         ? this.discovery.discover(discoveryOptions)
@@ -220,6 +234,30 @@ export class OutputStyleSessionActivationService {
       );
       return NO_OUTPUT_STYLE;
     }
+  }
+
+  /**
+   * The "Visual reports" switch and the selected style name, read together
+   * for ONE main chat start or resume, so the gate in `prompt-harness` sees
+   * the same selection the style page shows (never both, TASK_2026_2652).
+   *
+   * Callers pass the returned `selectedStyleName` into `resolveSessionFields`
+   * so the applied style and the gate come from this ONE read; pass the same
+   * `selectionWorkspacePath` the style activation would use.
+   *
+   * Never throws: both reads degrade on their own (`enabled: false`, and
+   * `null` for the style), each with a warning.
+   */
+  resolveVisualReports(
+    selectionWorkspacePath?: string,
+  ): VisualReportsSelection {
+    return {
+      enabled: readVisualReportsEnabled(this.selectionContext),
+      selectedStyleName: readOutputStyleSelection(
+        this.selectionContext,
+        selectionWorkspacePath,
+      ),
+    };
   }
 
   /**

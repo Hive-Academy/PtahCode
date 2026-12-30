@@ -9,7 +9,14 @@
     "test": {
       "options": {
         "passWithNoTests": true
-      }
+      },
+      "inputs": [
+        "default",
+        "^production",
+        "jestRuntime",
+        "{workspaceRoot}/apps/ptah-electron/src/activation/ssh-host-key-candidate.cjs",
+        "{workspaceRoot}/apps/ptah-electron/worker-host/**/*"
+      ]
     },
     "ssh-security-integration": {
       "executor": "nx:run-commands",

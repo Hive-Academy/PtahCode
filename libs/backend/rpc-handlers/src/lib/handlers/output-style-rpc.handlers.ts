@@ -11,6 +11,7 @@
  *   - outputStyle:save      — upsert; renaming the active style rebinds it here
  *   - outputStyle:delete    — remove a file; deleting the active style clears it
  *   - outputStyle:diagnose  — re-resolve the decision, never read from a cache
+ *   - outputStyle:setVisualReports — persist the global "Visual reports" switch
  *
  * ## This class owns exactly two things
  *
@@ -72,6 +73,8 @@ import {
   outputStyleDirectoryFor,
   normalizeOutputStyleSelection,
   readOutputStyleSelection,
+  readVisualReportsEnabled,
+  writeVisualReportsEnabled,
   resolveProviderBaseUrl,
   writeOutputStyleSelection,
   type ClaudeSettingsWriter,
@@ -112,6 +115,8 @@ import type {
   OutputStyleDeleteResult,
   OutputStyleDiagnoseParams,
   OutputStyleDiagnoseResult,
+  OutputStyleSetVisualReportsParams,
+  OutputStyleSetVisualReportsResult,
   OutputStyleParityOutcome,
   OutputStyleParityRequest,
 } from '@ptah-extension/shared';
@@ -122,6 +127,7 @@ import {
   OutputStyleSaveParamsSchema,
   OutputStyleDeleteParamsSchema,
   OutputStyleDiagnoseParamsSchema,
+  OutputStyleSetVisualReportsParamsSchema,
 } from './output-style-rpc.schema';
 
 /** Stands for the stored selection when its style cannot be shown remotely. */
@@ -148,6 +154,7 @@ export class OutputStyleRpcHandlers {
     'outputStyle:save',
     'outputStyle:delete',
     'outputStyle:diagnose',
+    'outputStyle:setVisualReports',
   ] as const satisfies readonly RpcMethodName[];
 
   constructor(
@@ -197,6 +204,7 @@ export class OutputStyleRpcHandlers {
     this.registerSave();
     this.registerDelete();
     this.registerDiagnose();
+    this.registerSetVisualReports();
   }
 
   /** `outputStyle:list` — every tier, plus the files that failed to parse. */
@@ -211,24 +219,28 @@ export class OutputStyleRpcHandlers {
         const workspaceRoot = remote
           ? await this.checkRemoteStyleRoots(parsed.workspaceRoot)
           : parsed.workspaceRoot;
-        const result = await this.discovery.discover({
+        const listed = await this.discovery.discover({
           workspaceRoot,
           activeName: this.readSelectedName(),
         });
-        if (!remote) return result;
-        const styles = await this.remoteStyles(result.styles, workspaceRoot);
+        const visualReports = {
+          enabled: readVisualReportsEnabled(this.selectionContext),
+        };
+        if (!remote) return { ...listed, visualReports };
+        const styles = await this.remoteStyles(listed.styles, workspaceRoot);
         return {
-          ...result,
+          ...listed,
           styles: styles.map(({ visible }) => visible),
           active: {
-            ...result.active,
-            name: this.remoteName(styles, result.active.name),
+            ...listed.active,
+            name: this.remoteName(styles, listed.active.name),
           },
           invalid: await Promise.all(
-            result.invalid.map((entry) =>
+            listed.invalid.map((entry) =>
               this.remoteInvalidStyle(entry, workspaceRoot),
             ),
           ),
+          visualReports,
         };
       } catch (error: unknown) {
         throw this.sanitize(
@@ -964,6 +976,42 @@ export class OutputStyleRpcHandlers {
           'outputStyle:diagnose',
           'Failed to diagnose the output-style configuration.',
         );
+      }
+    });
+  }
+
+  /**
+   * `outputStyle:setVisualReports` — the global "Visual reports" switch
+   * (TASK_2026_2652). It applies to the next main chat start or resume.
+   *
+   * A write failure is an operation result, not a rejection, so the UI can
+   * roll back its optimistic toggle to the stored value it gets here.
+   */
+  private registerSetVisualReports(): void {
+    this.rpcHandler.registerMethod<
+      OutputStyleSetVisualReportsParams,
+      OutputStyleSetVisualReportsResult
+    >('outputStyle:setVisualReports', async (params) => {
+      const parsed = this.parse(
+        OutputStyleSetVisualReportsParamsSchema,
+        params,
+      );
+      try {
+        await writeVisualReportsEnabled(this.selectionContext, parsed.enabled);
+        return { success: true, enabled: parsed.enabled };
+      } catch (error: unknown) {
+        // degradation-audit: reported - `sanitize` logs the failure at error;
+        // the client gets a generic message and the stored value to roll back to.
+        const sanitized = this.sanitize(
+          error,
+          'outputStyle:setVisualReports',
+          'Failed to save the Visual reports setting.',
+        );
+        return {
+          success: false,
+          enabled: readVisualReportsEnabled(this.selectionContext),
+          error: { code: 'WRITE_FAILED', message: sanitized.message },
+        };
       }
     });
   }

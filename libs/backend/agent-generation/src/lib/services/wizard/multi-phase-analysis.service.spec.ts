@@ -279,6 +279,9 @@ describe('MultiPhaseAnalysisService', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     fs = createMockFileSystemProvider();
+    // The mock's lstat calls `stat`; keep the entry type when a test replaces it.
+    const entryStat = fs.stat.getMockImplementation();
+    if (entryStat) fs.lstat.mockImplementation(entryStat);
     await fs.createDirectory(WORKSPACE);
     storage = new AnalysisStorageService(logger as never, fs);
     scenarios = [];
@@ -2402,6 +2405,225 @@ describe('MultiPhaseAnalysisService', () => {
             .status,
         ).toBe('verified');
       }
+    });
+
+    it('removes a linked phase file and generates the phase again', async () => {
+      const paused = await seedPausedManifest();
+      await storage.writeManifest(SLUG_DIR, paused);
+      await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
+      const linked = join(SLUG_DIR, FILES[0]);
+      let isLink = true;
+      const entryStat = fs.stat.getMockImplementation() as typeof fs.stat;
+      fs.lstat.mockImplementation(async (path) => {
+        const stat = await entryStat(path);
+        return isLink && path === linked
+          ? { ...stat, type: FileType.SymbolicLink }
+          : stat;
+      });
+      const remove = fs.delete.getMockImplementation() as typeof fs.delete;
+      fs.delete.mockImplementation(async (path, options) => {
+        if (path === linked) isLink = false;
+        return remove(path, options);
+      });
+      scenarios = FILES.map((file) => agentWritesFile(file));
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+        resume: true,
+      });
+
+      expect(result.isOk()).toBe(true);
+      expect(isLink).toBe(false);
+      expect(execute).toHaveBeenCalledTimes(4);
+      const saved = await storage.loadManifest(SLUG_DIR);
+      expect(saved?.runId).toBe(paused.runId);
+      expect(saved?.lifecycle).toBe('completed');
+      expect(saved?.phases['project-profile'].status).toBe('completed');
+      expect(await fs.readFile(linked)).toContain(`# ${FILES[0]}`);
+    });
+
+    it('keeps the phase pending when its linked file cannot be removed', async () => {
+      await storage.writeManifest(SLUG_DIR, await seedPausedManifest());
+      await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
+      const linked = join(SLUG_DIR, FILES[0]);
+      const entryStat = fs.stat.getMockImplementation() as typeof fs.stat;
+      fs.lstat.mockImplementation(async (path) => {
+        const stat = await entryStat(path);
+        return path === linked
+          ? { ...stat, type: FileType.SymbolicLink }
+          : stat;
+      });
+      fs.delete.mockRejectedValue(new Error('delete unavailable'));
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+        resume: true,
+      });
+
+      expect(result.isErr()).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      const saved = await storage.loadManifest(SLUG_DIR);
+      expect(saved?.lifecycle).toBe('paused');
+      expect(saved?.phases['project-profile'].status).toBe('pending');
+    });
+
+    it('does not hash a previous phase file that is a link', async () => {
+      const linked = join(SLUG_DIR, FILES[0]);
+      const entryStat = fs.stat.getMockImplementation() as typeof fs.stat;
+      fs.lstat.mockImplementation(async (path) => {
+        const stat = await entryStat(path);
+        return path === linked
+          ? { ...stat, type: FileType.SymbolicLink }
+          : stat;
+      });
+      scenarios = [
+        streamOf([success('')], () => fs.writeFile(linked, 'linked text')),
+        ...FILES.slice(1).map((file) => agentWritesFile(file)),
+      ];
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+      });
+
+      const phases = (result.value as MultiPhaseManifestV4).phases;
+      expect(phases['project-profile'].status).toBe('failed');
+      expect(phases['architecture-assessment'].status).toBe('completed');
+      expect(
+        phases['architecture-assessment'].input?.priorPhaseSha256,
+      ).toBeNull();
+      expect(phases['quality-audit'].input?.priorPhaseSha256).not.toBeNull();
+    });
+
+    it.each(['مشروع', '分析项目'])(
+      'keeps saved analyses when the workspace folder is named %s',
+      async (name) => {
+        const workspace = resolve('/ws', name);
+        const root = join(workspace, '.ptah', 'analysis');
+        await fs.createDirectory(workspace);
+        const saved = await seedPausedManifest();
+        await storage.writeManifest(join(root, 'saved'), {
+          ...saved,
+          slug: 'saved',
+        });
+        const { slug, slugDir } = storage.getRunDir(workspace, name);
+        scenarios = FILES.map((file) =>
+          streamOf([assistant('done'), success('done')], () =>
+            storage.writePhaseFile(slugDir, file, `# ${file}`),
+          ),
+        );
+
+        const result = await service.analyzeWorkspace(workspace, {
+          mcpServerRunning: true,
+        });
+
+        expect(result.value?.lifecycle).toBe('completed');
+        expect(result.value?.slug).toBe(slug);
+        expect(
+          (await storage.list(workspace))
+            .map(({ filename }) => filename)
+            .sort(),
+        ).toEqual(['saved', slug].sort());
+      },
+    );
+
+    it('keeps a paused run that cannot be inspected on resume', async () => {
+      const paused = await seedPausedManifest();
+      await storage.writeManifest(SLUG_DIR, paused);
+      await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
+      const entryStat = fs.stat.getMockImplementation() as typeof fs.stat;
+      fs.lstat.mockRejectedValue(
+        Object.assign(new Error('EACCES'), { code: 'EACCES' }),
+      );
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+        resume: true,
+      });
+
+      expect(result.isErr()).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      fs.lstat.mockImplementation(entryStat);
+      expect((await storage.loadManifest(SLUG_DIR))?.runId).toBe(paused.runId);
+      expect(await storage.readPhaseFile(SLUG_DIR, FILES[0])).toBe(
+        'OLD PROFILE',
+      );
+    });
+
+    it.each(['EACCES', 'EIO'])(
+      'keeps a paused run when reading its manifest fails once with %s',
+      async (code) => {
+        const paused = await seedPausedManifest();
+        await storage.writeManifest(SLUG_DIR, paused);
+        await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
+        const manifestPath = join(SLUG_DIR, 'manifest.json');
+        const readFile =
+          fs.readFile.getMockImplementation() as typeof fs.readFile;
+        let failures = 0;
+        fs.readFile.mockImplementation(async (path) => {
+          if (path === manifestPath && failures++ === 0) {
+            throw Object.assign(new Error(code), { code });
+          }
+          return readFile(path);
+        });
+
+        const result = await service.analyzeWorkspace(WORKSPACE, {
+          mcpServerRunning: true,
+          resume: true,
+        });
+
+        expect(result.isErr()).toBe(true);
+        expect(execute).not.toHaveBeenCalled();
+        expect(failures).toBeGreaterThan(0);
+        expect((await storage.loadManifest(SLUG_DIR))?.runId).toBe(
+          paused.runId,
+        );
+        expect(await storage.readPhaseFile(SLUG_DIR, FILES[0])).toBe(
+          'OLD PROFILE',
+        );
+      },
+    );
+
+    it('keeps a paused run whose manifest is a link on resume', async () => {
+      const paused = await seedPausedManifest();
+      await storage.writeManifest(SLUG_DIR, paused);
+      await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
+      const manifestPath = join(SLUG_DIR, 'manifest.json');
+      const entryStat = fs.stat.getMockImplementation() as typeof fs.stat;
+      fs.lstat.mockImplementation(async (path) => {
+        const stat = await entryStat(path);
+        return path === manifestPath
+          ? { ...stat, type: FileType.SymbolicLink }
+          : stat;
+      });
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+        resume: true,
+      });
+
+      expect(result.isErr()).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      fs.lstat.mockImplementation(entryStat);
+      expect((await storage.loadManifest(SLUG_DIR))?.runId).toBe(paused.runId);
+      expect(await storage.readPhaseFile(SLUG_DIR, FILES[0])).toBe(
+        'OLD PROFILE',
+      );
+    });
+
+    it('takes the slug of a resumed run from its folder', async () => {
+      const paused = await seedPausedManifest();
+      await storage.writeManifest(SLUG_DIR, { ...paused, slug: '../../other' });
+      await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
+      scenarios = FILES.map((file) => agentWritesFile(file));
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+        resume: true,
+      });
+
+      expect(result.value?.runId).toBe(paused.runId);
+      expect(result.value?.slug).toBe('demo');
+      expect((await storage.loadManifest(SLUG_DIR))?.slug).toBe('demo');
     });
 
     it('fresh runs start with a new runId and pending phases', async () => {

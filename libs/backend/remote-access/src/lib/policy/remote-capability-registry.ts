@@ -585,6 +585,7 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'outputStyle:get': SHARED,
   'outputStyle:list': SHARED,
   'outputStyle:save': SHARED,
+  'outputStyle:setVisualReports': SHARED,
   'peerSession:list': SHARED,
   'peerSession:send': SHARED,
   'plugins:browse-marketplace': SHARED,

@@ -8,6 +8,8 @@
  */
 import {
   PTAH_UI_HINT_CODEX,
+  VISUAL_REPORTS_TEXT_CODEX,
+  visualReportsActive,
   ProviderSessionChatAdapterError,
   resolveSessionCapabilityPolicy,
   type HarnessPolicySync,
@@ -140,6 +142,7 @@ export function createProviderSessionStartOptions(
       ? ((await deps.memory?.buildBlock(prompt, workspacePath)) ?? '')
       : '';
     const coding = (config.mcpToolProfile ?? 'coding') === 'coding';
+    const ptahUiHint = config.ptahUiFence === true && coding;
     const body = [
       sessionStart,
       recall,
@@ -147,7 +150,14 @@ export function createProviderSessionStartOptions(
       // The Ptah MCP hint is added per open, only when the attachment is
       // there (`providerSessionPtahMcpHint`, provider-session-open-request).
       // As Codex chat: the hint without a skill-file lookup.
-      config.ptahUiFence === true && coding ? PTAH_UI_HINT_CODEX : '',
+      ptahUiHint ? PTAH_UI_HINT_CODEX : '',
+      // The "Visual reports" switch, right after the hint (TASK_2026_2652).
+      visualReportsActive(
+        { ptahUiHint, answerAudience: config.answerAudience },
+        config.visualReports,
+      )
+        ? VISUAL_REPORTS_TEXT_CODEX
+        : '',
       config.systemPrompt ?? '',
       config.outputStyleBody ?? '',
       config.enhancedPromptsContent ?? '',

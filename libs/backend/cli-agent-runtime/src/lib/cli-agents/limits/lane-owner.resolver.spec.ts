@@ -145,14 +145,75 @@ describe('LaneOwnerResolver', () => {
     );
   });
 
-  it('gives an antigravity lane its active account owner', () => {
+  it('gives uncaptured Antigravity lanes distinct unknown owners', () => {
     const { resolver, owners } = createResolver();
 
-    expect(resolver.ownerForLane('antigravity')).toEqual(
-      ref('antigravity', 'account'),
-    );
-    expect(owners.ownerForAntigravity).toHaveBeenCalledTimes(1);
+    const first = resolver.ownerForLane('antigravity');
+    const second = resolver.ownerForLane('antigravity');
+    expect(first?.identityKind).toBe('unknown');
+    expect(second?.key).not.toBe(first?.key);
+    expect(
+      upgradeQuotaOwner(first, ref('antigravity', 'cli-store')),
+    ).toBeUndefined();
+    expect(owners.ownerForAntigravity).not.toHaveBeenCalled();
     expect(owners.ownerForCliStore).not.toHaveBeenCalled();
+  });
+
+  it('keeps captured owners when the host store changes after launch', () => {
+    const { resolver, owners } = createResolver();
+    const first = ref('antigravity', 'unknown', '1111111111111111');
+    const second = ref('antigravity', 'unknown', '2222222222222222');
+    const capturedStore = ref('antigravity', 'cli-store', '3333333333333333');
+    owners.ownerForAntigravity.mockReturnValue(
+      ref('antigravity', 'cli-store', '4444444444444444'),
+    );
+    for (const captured of [first, second, capturedStore]) {
+      expect(
+        resolver.ownerForLane('antigravity', undefined, undefined, captured),
+      ).toEqual(captured);
+      expect(
+        upgradeQuotaOwner(captured, owners.ownerForAntigravity()),
+      ).toBeUndefined();
+    }
+    expect(first.key).not.toBe(second.key);
+  });
+
+  it('uses the verified launchOwner for antigravity-cli ACP lanes', () => {
+    const { resolver, owners } = createResolver();
+    const launchOwner = ref('antigravity', 'unknown', 'fedcba9876543210');
+
+    expect(
+      resolver.ownerForLane(
+        'antigravity',
+        'gemini-4-neon-high',
+        'antigravity-cli',
+        launchOwner,
+      ),
+    ).toEqual(launchOwner);
+    expect(owners.ownerForAntigravity).not.toHaveBeenCalled();
+
+    // A Gemini API credential owner cannot be passed off as an antigravity-cli owner.
+    const apiOwner = ref('gemini-api', 'credential');
+    expect(
+      resolver.ownerForLane(
+        'antigravity',
+        'gemini-4-neon-high',
+        'antigravity-cli',
+        apiOwner,
+      ),
+    ).toMatchObject({ providerId: 'antigravity', identityKind: 'unknown' });
+  });
+
+  it('does not recover a missing launch owner from ambient evidence', () => {
+    const { resolver, owners } = createResolver();
+    const acpOwner = ref('antigravity', 'unknown', '1111222233334444');
+    owners.ownerForAntigravityAcpLaunch = jest.fn(() => acpOwner);
+
+    expect(
+      resolver.ownerForLane('antigravity', undefined, 'antigravity-cli'),
+    ).toMatchObject({ identityKind: 'unknown' });
+    expect(owners.ownerForAntigravityAcpLaunch).not.toHaveBeenCalled();
+    expect(owners.ownerForAntigravity).not.toHaveBeenCalled();
   });
 
   it('reads the Claude CLI login before answering its lookup', async () => {
@@ -325,11 +386,11 @@ describe('upgradeQuotaOwner', () => {
 
   // TASK_2026_616, D2: a cli-store owner may move to the account of the same
   // provider; any other known owner is still never replaced.
-  it('upgrades a cli-store owner to the account of the same provider', () => {
+  it('keeps an Antigravity launch store fixed for the run', () => {
     const store = ref('antigravity', 'cli-store');
     const account = ref('antigravity', 'account');
 
-    expect(upgradeQuotaOwner(store, account)).toBe(account);
+    expect(upgradeQuotaOwner(store, account)).toBeUndefined();
   });
 
   it('never upgrades a cli-store owner to an account of another provider', () => {

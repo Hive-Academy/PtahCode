@@ -64,6 +64,7 @@ import {
 } from '@ptah-extension/output-styles';
 import {
   OUTPUT_STYLE_SELECTED_NAME_DEF,
+  OUTPUT_STYLE_VISUAL_REPORTS_DEF,
   type ISettingsStore,
 } from '@ptah-extension/settings-core';
 import type {
@@ -74,6 +75,7 @@ import type {
   OutputStyleGetResult,
   OutputStyleListResult,
   OutputStyleSaveResult,
+  OutputStyleSetVisualReportsResult,
   RpcMethodName,
 } from '@ptah-extension/shared';
 import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
@@ -85,6 +87,7 @@ import { OutputStyleRpcHandlers } from './output-style-rpc.handlers';
 const WORKSPACE_ROOT = path.join('d:', 'tmp', 'ws-output-style-rpc');
 const FAKE_HOME = path.join('d:', 'tmp', 'home-output-style-rpc');
 const SELECTION_KEY = OUTPUT_STYLE_SELECTED_NAME_DEF.key;
+const VISUAL_REPORTS_KEY = OUTPUT_STYLE_VISUAL_REPORTS_DEF.key;
 
 function projectFile(name: string): string {
   return path.join(WORKSPACE_ROOT, '.claude', 'output-styles', name);
@@ -250,7 +253,7 @@ describe('OutputStyleRpcHandlers', () => {
   // -------------------------------------------------------------------------
 
   describe('METHODS and registration', () => {
-    it('declares exactly the six outputStyle methods', () => {
+    it('declares exactly the seven outputStyle methods', () => {
       expect(OutputStyleRpcHandlers.METHODS).toEqual([
         'outputStyle:list',
         'outputStyle:get',
@@ -258,6 +261,7 @@ describe('OutputStyleRpcHandlers', () => {
         'outputStyle:save',
         'outputStyle:delete',
         'outputStyle:diagnose',
+        'outputStyle:setVisualReports',
       ]);
     });
 
@@ -295,6 +299,9 @@ describe('OutputStyleRpcHandlers', () => {
       ['outputStyle:save', { tier: 'builtin', name: 'Terse' }], // not writable
       ['outputStyle:delete', { name: 'Terse', tier: 'builtin' }],
       ['outputStyle:diagnose', { workspaceRoot: false }],
+      ['outputStyle:setVisualReports', {}],
+      ['outputStyle:setVisualReports', { enabled: 'true' }],
+      ['outputStyle:setVisualReports', { enabled: true, workspaceRoot: 1 }],
     ];
 
     it.each(malformed)(
@@ -465,6 +472,85 @@ describe('OutputStyleRpcHandlers', () => {
 
       expect(result.active.name).toBeNull();
       expect(result.active.missing).toBe(false);
+    });
+
+    it('carries the visual reports switch, off when never written', async () => {
+      const { call, settings } = makeHarness();
+      const off = await call<OutputStyleListResult>('outputStyle:list', {});
+      expect(off.visualReports).toEqual({ enabled: false });
+
+      settings.data[VISUAL_REPORTS_KEY] = true;
+      const on = await call<OutputStyleListResult>('outputStyle:list', {});
+      expect(on.visualReports).toEqual({ enabled: true });
+
+      settings.data[VISUAL_REPORTS_KEY] = 'yes';
+      const corrupt = await call<OutputStyleListResult>('outputStyle:list', {});
+      expect(corrupt.visualReports).toEqual({ enabled: false });
+    });
+
+    it('carries the visual reports switch for a remote caller too', async () => {
+      const { call, settings } = makeHarness();
+      settings.data[VISUAL_REPORTS_KEY] = true;
+
+      const remote = await runWithRpcSource(
+        { kind: 'remote', deviceId: 'device-a', clientId: 'client-a' },
+        () => call<OutputStyleListResult>('outputStyle:list', {}),
+      );
+
+      expect(remote.visualReports).toEqual({ enabled: true });
+    });
+  });
+
+  describe('outputStyle:setVisualReports', () => {
+    it('stores true, then false, in the global key', async () => {
+      const { call, settings } = makeHarness();
+
+      const on = await call<OutputStyleSetVisualReportsResult>(
+        'outputStyle:setVisualReports',
+        { workspaceRoot: WORKSPACE_ROOT, enabled: true },
+      );
+      expect(on).toEqual({ success: true, enabled: true });
+      expect(settings.data[VISUAL_REPORTS_KEY]).toBe(true);
+
+      const off = await call<OutputStyleSetVisualReportsResult>(
+        'outputStyle:setVisualReports',
+        { enabled: false },
+      );
+      expect(off).toEqual({ success: true, enabled: false });
+      expect(settings.data[VISUAL_REPORTS_KEY]).toBe(false);
+    });
+
+    it('leaves the style selection untouched', async () => {
+      const { call, settings } = makeHarness({ selected: 'Terse' });
+      await call('outputStyle:setVisualReports', { enabled: true });
+      expect(settings.data[SELECTION_KEY]).toBe('Terse');
+    });
+
+    it('returns a sanitized failure with the stored value to roll back to', async () => {
+      const { call, settings } = makeHarness();
+      settings.data[VISUAL_REPORTS_KEY] = false;
+      jest
+        .spyOn(settings, 'writeGlobal')
+        .mockRejectedValueOnce(
+          new Error(
+            `EACCES: permission denied, open '${FAKE_HOME}/.ptah/settings.json'`,
+          ),
+        );
+
+      const result = await call<OutputStyleSetVisualReportsResult>(
+        'outputStyle:setVisualReports',
+        { enabled: true },
+      );
+
+      expect(result).toEqual({
+        success: false,
+        enabled: false,
+        error: {
+          code: 'WRITE_FAILED',
+          message: 'Failed to save the Visual reports setting.',
+        },
+      });
+      expect(JSON.stringify(result)).not.toContain(FAKE_HOME);
     });
   });
 

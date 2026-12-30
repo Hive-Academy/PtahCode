@@ -20,3 +20,12 @@ export {
   type SurfaceRoute,
   type SurfaceRouteOptions,
 } from './ptah-ui-hint';
+export {
+  VISUAL_REPORTS_FORM_TABLE,
+  VISUAL_REPORTS_TEXT,
+  VISUAL_REPORTS_TEXT_CODEX,
+} from './visual-reports-text';
+export {
+  visualReportsActive,
+  type VisualReportsGateSession,
+} from './visual-reports-gate';
