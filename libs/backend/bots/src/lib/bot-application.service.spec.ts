@@ -240,6 +240,23 @@ describe('BotApplicationService', () => {
       service.create({ ...createInput, origin: { kind: 'manual' } }),
     ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
   });
+  it('supports internal enabled:false while keeping default enabled:true and preserving source origin', async () => {
+    const defaultResult = await setup().service.create(createInput);
+    expect(defaultResult.record.enabled).toBe(true);
+
+    const disabledResult = await setup().service.create(
+      {
+        ...createInput,
+        source: { kind: 'wizard-generated', generationId: IMAGE },
+      },
+      undefined,
+      { enabled: false },
+    );
+    expect(disabledResult.record).toMatchObject({
+      enabled: false,
+      origin: { kind: 'wizard-generated', generationId: IMAGE },
+    });
+  });
   it('returns no-op without a new snapshot and refuses stale updates', async () => {
     const { service, repository } = setup();
     const first = await service.create(createInput);

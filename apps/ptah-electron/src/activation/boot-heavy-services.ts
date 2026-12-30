@@ -19,7 +19,10 @@ import {
   type SqliteIntegrityService,
 } from '@ptah-extension/persistence-sqlite';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
-import { InstallScopeMigrationService } from '@ptah-extension/rpc-handlers';
+import {
+  InstallScopeMigrationService,
+  expireDueBotDrafts,
+} from '@ptah-extension/rpc-handlers';
 import {
   bootThothRuntime,
   createActivityEmitter,
@@ -244,6 +247,7 @@ export function createHeavyServicesBooter(
   // synchronously so two roots booting at once cannot both start it.
   let taskEndHookClaimed = false;
   let botConversationReconciled = false;
+  let botDraftExpiryStarted = false;
 
   const bootHeavyServicesOnce = async (
     workspaceRoot: string | undefined,
@@ -315,6 +319,31 @@ export function createHeavyServicesBooter(
             : String(reconcileError),
         );
       }
+    }
+    // Agent bot drafts that nobody reviewed expire: once now, then hourly.
+    // Reads also expire a due draft lazily, so a missed tick changes nothing.
+    if (
+      !botDraftExpiryStarted &&
+      !signal.aborted &&
+      thoth.sqliteConnection?.isOpen
+    ) {
+      botDraftExpiryStarted = true;
+      const expireBotDrafts = (): void => {
+        expireDueBotDrafts(container).catch((expireError: unknown) => {
+          console.warn(
+            '[Ptah Electron] Bot draft expiry failed (non-fatal):',
+            expireError instanceof Error
+              ? expireError.message
+              : String(expireError),
+          );
+        });
+      };
+      expireBotDrafts();
+      const expiryTimer = setInterval(expireBotDrafts, 60 * 60 * 1000);
+      expiryTimer.unref();
+      signal.addEventListener('abort', () => clearInterval(expiryTimer), {
+        once: true,
+      });
     }
     // Background usage import in its own utility process (TASK_2026_2422). It
     // writes sessions.sqlite, not ptah.sqlite, so it is not gated on the

@@ -11,6 +11,7 @@ import {
   BotsRpcHandlers,
   type BotTranscriptReaderPort,
   registerBotAdapters,
+  registerBotDraftAdapters,
   registerHarnessServices,
 } from '@ptah-extension/rpc-handlers';
 import {
@@ -34,6 +35,9 @@ export function registerBotsComposition(
   // tab of this host records source and channel `cli`.
   registerBotAdapters(container, { source: 'cli' });
   registerBotsServices(container);
+  // The review RPC refuses every decision here (only a desktop window may
+  // decide a draft), and the MCP tool ports stay unbound.
+  registerBotDraftAdapters(container);
 
   if (enableRpc) {
     // The shared RPC manifest calls register() once during Phase 4.

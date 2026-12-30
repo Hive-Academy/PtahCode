@@ -216,6 +216,7 @@ import type {
 import type { ProviderAccountRpcMethodRegistry } from './rpc/rpc-provider-accounts.types';
 import type { BotsRpcMethods } from './rpc-bots.types';
 import type { BotsConversationRpcMethods } from './rpc-bots-conversation.types';
+import type { BotDraftsRpcMethods } from './rpc-bot-drafts.types';
 import type { GithubSetupRpcMethodRegistry } from './rpc/rpc-github-setup.types';
 import type { SpaceRpcMethodRegistry } from './rpc/rpc-space.types';
 import type { MachinesRpcMethodRegistry } from './rpc/rpc-machines.types';
@@ -1267,6 +1268,7 @@ export interface RpcMethodRegistry
     SpaceRpcMethodRegistry,
     BotsRpcMethods,
     BotsConversationRpcMethods,
+    BotDraftsRpcMethods,
     ReviewRpcMethodRegistry,
     ReviewP2RpcMethodRegistry,
     KnowledgeRpcMethodRegistry,
@@ -4092,6 +4094,12 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'bots:runs': true,
   'bots:transcript': true,
   'bots:open': true,
+  'bots:draft-get': true,
+  'bots:draft-check-name': true,
+  'bots:draft-accept': true,
+  'bots:draft-reject': true,
+  'bots:draft-renew': true,
+  'bots:draft-enable': true,
 
   'artifacts:list': true,
   'artifacts:openLink': true,

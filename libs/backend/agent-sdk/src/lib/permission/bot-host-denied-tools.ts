@@ -39,6 +39,12 @@ export const BOT_HOST_DENIED_BUILTIN_TOOLS = [
 export const BOT_HOST_DENIED_MCP_BASE_NAMES = [
   'execute_code',
   'ptah_memory_search',
+  // A bot cannot propose bots: the draft tools are for sessions the user watches.
+  'ptah_bot_list',
+  'ptah_bot_get',
+  'ptah_bot_propose',
+  'ptah_bot_propose_update',
+  'ptah_bot_draft_status',
   'ptah_agent_spawn',
   'ptah_agent_message',
   'ptah_agent_message_status',
