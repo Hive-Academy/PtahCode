@@ -2128,7 +2128,11 @@ export class ChatSessionService {
         beforeDispatch: () => {
           // Here, not earlier: a start refused before the launch must keep the
           // record of the session that still lives in this tab.
-          if (params.delegateFirst && !params.sessionRole) {
+          if (
+            params.delegateFirst &&
+            !params.sessionRole &&
+            delegateFirstProviderSupported(preparationProviderId)
+          ) {
             this.delegateFirst?.begin(tabId, 'chat', params.delegateFirst);
           } else {
             this.delegateFirst?.begin(tabId, 'chat');
@@ -5249,6 +5253,17 @@ export class ChatSessionService {
     }
   }
 
+  /** A closed chat keeps no recovery level, also when its query still ends. */
+  private dropRecoveryLevel(sessionId: SessionId): void {
+    this.recoveryLevels?.delete(sessionId);
+    const record = this.handoffLifecycle?.find(sessionId);
+    if (record?.ending) {
+      (this.closedWhileEnding ??= new Set()).add(
+        record.realSessionId ?? record.tabId,
+      );
+    }
+  }
+
   /** chat:abort - Interrupt session. */
   async abortSession(params: ChatAbortParams): Promise<ChatAbortResult> {
     // Outside the try: a withdrawn item is out of the queue even when the
@@ -5286,15 +5301,7 @@ export class ChatSessionService {
       if (cause === 'tab-close' || cause === 'workspace-close') {
         this.userLanePins?.clear(sessionId);
         // An ended query gets no further end event that clears its level.
-        if (params.stillDisplayed !== true) {
-          this.recoveryLevels?.delete(sessionId);
-          const record = this.handoffLifecycle?.find(sessionId);
-          if (record?.ending) {
-            (this.closedWhileEnding ??= new Set()).add(
-              record.realSessionId ?? record.tabId,
-            );
-          }
-        }
+        if (params.stillDisplayed !== true) this.dropRecoveryLevel(sessionId);
       }
       const customAbortResult = await this.ptahCli.handleAbort(params);
       if (customAbortResult.error !== '__NOT_PTAH_CLI__') {
@@ -5316,7 +5323,7 @@ export class ChatSessionService {
         (cause === 'tab-close' || cause === 'workspace-close') &&
         params.stillDisplayed !== true
       ) {
-        this.recoveryLevels?.delete(sessionId);
+        this.dropRecoveryLevel(sessionId);
       }
       // A user interrupt skips the Stop hook, so end the turn here (D9).
       this.turnAttribution?.onTurnAborted(sessionId);
