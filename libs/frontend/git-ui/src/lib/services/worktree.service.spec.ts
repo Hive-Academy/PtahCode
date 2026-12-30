@@ -33,7 +33,7 @@ jest.mock('@ptah-extension/core', () => {
   };
 });
 
-function makeVscodeStub(platform = 'linux') {
+function makeVscodeStub(platform = 'linux', available = true) {
   return {
     config: signal({
       isVSCode: false,
@@ -52,6 +52,7 @@ function makeVscodeStub(platform = 'linux') {
     getState: jest.fn().mockReturnValue(null),
     setState: jest.fn(),
     postMessage: jest.fn(),
+    isAvailableRemotely: jest.fn((_method: string) => available),
   };
 }
 
@@ -259,6 +260,31 @@ describe('WorktreeService as a MessageHandler', () => {
       error:
         'Open worktree workspace could not be closed; Git removal was cancelled.',
     });
+  });
+
+  it('tells a device that the open worktree must be closed on the desktop', async () => {
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        WorktreeService,
+        { provide: VSCodeService, useValue: makeVscodeStub('linux', false) },
+        { provide: ElectronLayoutService, useValue: layout },
+        { provide: GitStatusService, useValue: gitStatus },
+      ],
+    });
+    layout.workspaceFolders.set([{ path: '/repo/open', name: 'open' }]);
+    layout.removeFolder.mockResolvedValue(false);
+
+    await expect(
+      TestBed.inject(WorktreeService).removeWorktree('/repo/open', true),
+    ).resolves.toEqual({
+      success: false,
+      error:
+        'This worktree is open on the desktop app. Close it there, then remove it.',
+    });
+    expect(mockRpcCall.mock.calls.map((call) => call[1])).not.toContain(
+      'git:removeWorktree',
+    );
   });
 
   it('reports partial failure when workspace removal throws', async () => {
