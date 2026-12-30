@@ -165,14 +165,9 @@ function projectUrl(url: string): string {
   if (hasHelperPrefix(url)) return hidden;
   if (url.includes('://')) {
     try {
-      const { protocol, hostname, port, pathname, href } = new URL(url);
+      const { protocol, hostname, port, pathname } = new URL(url);
       if (!protocols.has(protocol)) return hidden;
-      const projected =
-        protocol + '//' + hostname + (port ? ':' + port : '') + pathname;
-      // Nothing was removed: keep the stored spelling, because a device
-      // compares it with the address that it saved ("https://host" is not
-      // "https://host/").
-      return href === projected && !/[\s\\@]/.test(url) ? url : projected;
+      return protocol + '//' + hostname + (port ? ':' + port : '') + pathname;
     } catch {
       return hidden;
     }

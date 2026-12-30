@@ -689,31 +689,3 @@ it('redacts password and query credentials from both provider URL replies', () =
     ).toMatchObject({ providers: [{ baseUrl: 'https://example.test/v1' }] });
   }
 });
-
-it.each([
-  'https://api.example.com',
-  'https://api.example.com/',
-  'http://localhost:4000',
-  'https://API.example.com:443/v1',
-])('keeps the saved spelling of the credential-free address %s', (baseUrl) => {
-  expect(redactProviderBaseUrls({ baseUrl, defaultBaseUrl: null })).toEqual({
-    baseUrl,
-    defaultBaseUrl: null,
-  });
-});
-
-it.each([
-  [
-    'https://user:password-sentinel@api.example.com',
-    'https://api.example.com/',
-  ],
-  ['https://api.example.com?token=query-sentinel', 'https://api.example.com/'],
-  ['https://api.example.com#hash-sentinel', 'https://api.example.com/'],
-])(
-  'removes credentials from an address without a path: %s',
-  (baseUrl, safe) => {
-    expect(
-      redactProviderBaseUrls({ baseUrl, defaultBaseUrl: null }),
-    ).toMatchObject({ baseUrl: safe });
-  },
-);

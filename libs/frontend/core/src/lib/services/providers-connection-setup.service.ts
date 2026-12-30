@@ -129,6 +129,20 @@ function samePricing(
 }
 
 /**
+ * The parts of an address that the host shows to a paired device. The host
+ * writes the address in its normal form and removes the user, query and hash.
+ */
+function shownToDevice(address: string): string | null {
+  try {
+    const { protocol, host, pathname } = new URL(address);
+    return `${protocol}//${host}${pathname}`;
+  } catch {
+    // degradation-audit: optional - not an address, so the caller reports it as not saved.
+    return null;
+  }
+}
+
+/**
  * Connection setup for the Providers page: the draft probe (one generation counter for verify,
  * cancel and abort), external sign-in, and the staged connect/activate operations handed to
  * `ProvidersCommitService`. A caller-owned credential is never copied into a signal.
@@ -1089,6 +1103,23 @@ export class ProvidersConnectionSetupService {
     return started;
   }
 
+  /**
+   * Whether the read-back address is the saved one. A device compares only the
+   * parts that the host shows to it; the host confirmed the write before.
+   */
+  private sameAddress(
+    stored: string | null | undefined,
+    requested: string | null | undefined,
+  ): boolean {
+    if ((stored ?? null) === (requested ?? null)) return true;
+    return (
+      this.vscode.isRemoteClient &&
+      !!stored &&
+      !!requested &&
+      stored === shownToDevice(requested)
+    );
+  }
+
   /** The host accepts a new address from a device only with its key in the same save. */
   private keyForAddress(value: string | undefined): { apiKey?: string } {
     const apiKey = value?.trim();
@@ -1206,10 +1237,12 @@ export class ProvidersConnectionSetupService {
             return (
               !!entry &&
               (requested.baseUrl === undefined ||
-                entry.baseUrl === requested.baseUrl) &&
+                this.sameAddress(entry.baseUrl, requested.baseUrl)) &&
               (!('modelsEndpoint' in requested) ||
-                (entry.modelsEndpoint ?? null) ===
-                  (requested.modelsEndpoint ?? null))
+                this.sameAddress(
+                  entry.modelsEndpoint,
+                  requested.modelsEndpoint,
+                ))
             );
           },
         },
@@ -1247,11 +1280,14 @@ export class ProvidersConnectionSetupService {
               })
             ).success,
           readBack: async () =>
-            (
-              await this.require('llm:getProviderBaseUrl', {
-                provider: providerId,
-              })
-            ).baseUrl === baseUrl,
+            this.sameAddress(
+              (
+                await this.require('llm:getProviderBaseUrl', {
+                  provider: providerId,
+                })
+              ).baseUrl,
+              baseUrl,
+            ),
         },
       ],
       context,
