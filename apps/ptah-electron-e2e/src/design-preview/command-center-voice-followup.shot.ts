@@ -371,9 +371,9 @@ test('Command Center dock restore, states and notices', async ({
         `${reset} page.store.setSendError(null);
          page.voice.cancelDraft(); page.store.setToast(null);
          const tray = page.coordinator.attachmentsProvider;
-         page.coordinator.restoreQueuedSend(arg.text,
-           { files: arg.files, images: arg.images }, arg.failed,
-           page.store.markedTabId(), null);`,
+         page.coordinator.restoreQueuedSend({ content: arg.text,
+           attachments: { files: arg.files, images: arg.images },
+           failed: arg.failed }, page.store.markedTabId(), null);`,
         {
           text: data.text,
           failed: data.failed,
