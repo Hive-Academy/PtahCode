@@ -565,8 +565,8 @@ export class SpecHarvesterService implements SpecFindingsPort {
       );
     }
     const workVerdict = taskVerdict(spec.reviews);
-    // A cancelled task that never merged is failed whatever the reviews say, so
-    // that verdict alone does not depend on them. Every other verdict reads the
+    // A cancelled task that never merged writes no verdict yet (see `count`
+    // below), so the reviews do not matter there. Every other verdict reads the
     // review set, and a set with a blocked chain or an unreadable listing can
     // not prove the absence of a `succeeded` verdict: writing `failed` from it
     // records a result that was never read (TASK_2026_2569 A, found in the
