@@ -64,21 +64,48 @@ describe('resolveHarnessWorkspaceRoot (E14)', () => {
     ).toBe(resolve(ws));
   });
 
-  it('[E14] the nearest .ptah anywhere in the ancestor chain beats a nearer .git — markers are tried in priority order across the WHOLE chain, not nearest-wins', () => {
+  it('[E14 regression] the nearest marker wins: a nearer .git beats a distant .ptah ancestor', () => {
     const root = tempDir('harness-sync-root-');
     mkdirSync(join(root, '.ptah'));
-    const sub = join(root, 'sub');
-    mkdirSync(sub, { recursive: true });
-    mkdirSync(join(sub, '.git'));
-    const nested = join(sub, 'nested');
+    const repo = join(root, 'sub');
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    const nested = join(repo, 'nested');
     mkdirSync(nested, { recursive: true });
 
-    // `.git` at `sub` is closer to `nested` than `.ptah` at `root`, but the
-    // resolver exhausts the `.ptah` search across every ancestor before it
-    // ever tries `.git`, so the farther `.ptah` wins.
+    // `.ptah` at `root` is farther from `nested` than `.git` at `repo`, so the
+    // repository wins. The ascent must accept either marker at each level.
     expect(
       resolveHarnessWorkspaceRoot(nested, { homeDir: unrelatedHome }),
-    ).toBe(resolve(root));
+    ).toBe(resolve(repo));
+  });
+
+  it('[E14 regression] a repository nested under a .ptah-holding folder resolves to the repository, not the outer folder', () => {
+    // The shape that bit on developer machines: `%TEMP%\.ptah` exists because
+    // the host spooled MCP output there, and every temp workspace below it has
+    // its own `.git`.
+    const outer = tempDir('harness-sync-root-');
+    mkdirSync(join(outer, '.ptah'));
+    const repo = join(outer, 'checkout');
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    const packageDir = join(repo, 'packages', 'app');
+    mkdirSync(packageDir, { recursive: true });
+
+    expect(
+      resolveHarnessWorkspaceRoot(packageDir, { homeDir: unrelatedHome }),
+    ).toBe(resolve(repo));
+  });
+
+  it('[E14] nearest wins in the other direction too: a nearer .ptah beats a distant .git', () => {
+    const outer = tempDir('harness-sync-root-');
+    mkdirSync(join(outer, '.git'));
+    const ws = join(outer, 'workspace');
+    mkdirSync(join(ws, '.ptah'), { recursive: true });
+    const nested = join(ws, 'a', 'b');
+    mkdirSync(nested, { recursive: true });
+
+    expect(
+      resolveHarnessWorkspaceRoot(nested, { homeDir: unrelatedHome }),
+    ).toBe(resolve(ws));
   });
 
   it('[E14 regression] stops at the home boundary — a workspace nested under home with no marker of its own resolves to ITSELF, never to home', () => {
