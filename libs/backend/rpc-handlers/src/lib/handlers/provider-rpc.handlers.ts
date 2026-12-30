@@ -1013,10 +1013,12 @@ export class ProviderRpcHandlers {
           );
         }
         await this.checkAddress(validated.entry.id, validated.apiKey);
+        let created = false;
         try {
           await this.clearCustomProviderOverride(validated.entry.id);
           await this.authSecretsService.deleteProviderKey(validated.entry.id);
           const entry = await this.customProviders.add(validated.entry);
+          created = true;
           await this.storeProviderKey(entry.id, validated.apiKey);
           this.logger.info('RPC: provider:addCustomEntry completed', {
             providerId: entry.id,
@@ -1025,7 +1027,18 @@ export class ProviderRpcHandlers {
           });
           return { entry };
         } catch (error: unknown) {
-          throw this.describeCustomEntryFailure('addCustomEntry', error);
+          const failure = this.describeCustomEntryFailure(
+            'addCustomEntry',
+            error,
+          );
+          if (created) {
+            // For this method, this code confirms that only credential persistence failed.
+            throw new RpcUserError(
+              'The connection was created, but its key was not saved. Retry to finish saving it.',
+              'PERSISTENCE_UNAVAILABLE',
+            );
+          }
+          throw failure;
         } finally {
           this.connectionChecks.clear(validated.entry.id);
         }
@@ -1049,7 +1062,7 @@ export class ProviderRpcHandlers {
       return withProviderWriteLock(validated.id, async () => {
         if (isNativeApiKeySlot(validated.id)) {
           throw new CustomProviderStoreError(
-            'Provider id is reserved by a native provider.',
+            'Provider id is reserved by a native provider. Remove this custom connection and add it again.',
           );
         }
         const current = this.customProviders.get(validated.id);
@@ -1115,7 +1128,7 @@ export class ProviderRpcHandlers {
           if (
             CUSTOM_PROVIDER_ID_PATTERN.test(validated.id) &&
             !isBuiltInProviderId(validated.id) &&
-            !isNativeApiKeySlot(validated.id)
+            (removed || !isNativeApiKeySlot(validated.id))
           ) {
             await this.authSecretsService.deleteProviderKey(validated.id);
             await this.clearCustomProviderOverride(validated.id);

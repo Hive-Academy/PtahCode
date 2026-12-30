@@ -279,6 +279,36 @@ describe('ProviderSetupWizardComponent — stored key with a saved endpoint', ()
     expect(wizard.verifyProviderId()).toBe('my-gateway-2');
   });
 
+  it('keeps the attempted create ID after a partial save reserves it, and resets on close', () => {
+    const wizard = fixture.componentInstance as unknown as {
+      _selection: { set(value: unknown): void };
+      _customName: { set(value: string): void };
+      _tiers: Record<string, { set(value: string): void }>;
+      verifyProviderId(): string;
+      onCommit(): void;
+      buildCommit(): { providerId: string; customIntent: string };
+    };
+    wizard._selection.set({ kind: 'custom' });
+    wizard._customName.set('My gateway');
+    for (const tier of Object.values(wizard._tiers)) tier.set('invented-model');
+    wizard.onCommit();
+    fixture.componentRef.setInput('reservedCustomIds', new Set(['my-gateway']));
+    fixture.componentRef.setInput('commitState', 'failed');
+    fixture.detectChanges();
+    expect(wizard.verifyProviderId()).toBe('my-gateway');
+    expect(wizard.buildCommit()).toMatchObject({
+      providerId: 'my-gateway',
+      customIntent: 'create',
+    });
+    fixture.componentRef.setInput('open', false);
+    fixture.detectChanges();
+    fixture.componentRef.setInput('open', true);
+    fixture.detectChanges();
+    wizard._selection.set({ kind: 'custom' });
+    wizard._customName.set('My gateway');
+    expect(wizard.verifyProviderId()).toBe('my-gateway-2');
+  });
+
   it('keeps the saved credential summary after clearing the committed key draft', () => {
     const wizard = fixture.componentInstance as unknown as {
       _selection: { set(value: unknown): void };

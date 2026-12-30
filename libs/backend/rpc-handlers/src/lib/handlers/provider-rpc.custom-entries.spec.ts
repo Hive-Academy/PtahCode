@@ -1045,3 +1045,72 @@ describe('native key slots are reserved for custom mutations', () => {
     },
   );
 });
+
+describe('custom entry recovery regressions', () => {
+  it.each(['codex', 'antigravity'])(
+    'removes the key and override of an existing legacy %s entry',
+    async (id) => {
+      const { rpc, store, secrets, configManager } = buildSuite();
+      store.get.mockReturnValue({ ...VALID_ENTRY, id });
+      store.remove.mockResolvedValue(true);
+      await secrets.setProviderKey(id, 'invented-custom-key');
+      await expect(
+        getHandler(rpc, 'provider:removeCustomEntry')({ id }),
+      ).resolves.toEqual({ removed: true });
+      expect(await secrets.getProviderKey(id)).toBeUndefined();
+      expect(configManager.set).toHaveBeenCalledWith(
+        `provider.${id}.baseUrl`,
+        '',
+      );
+    },
+  );
+
+  it.each(['codex', 'antigravity'])(
+    'explains how to recover a legacy %s entry',
+    async (id) => {
+      const { rpc, store } = buildSuite();
+      store.get.mockReturnValue({ ...VALID_ENTRY, id });
+      await expect(
+        getHandler(
+          rpc,
+          'provider:updateCustomEntry',
+        )({
+          id,
+          changes: { name: 'Renamed' },
+        }),
+      ).rejects.toThrow('Remove this custom connection and add it again.');
+      expect(store.update).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not confirm creation when storing the entry failed', async () => {
+    const { rpc, store } = buildSuite();
+    store.get.mockReturnValue(undefined);
+    store.add.mockRejectedValueOnce(new Error('invented write failure'));
+    await expect(
+      getHandler(
+        rpc,
+        'provider:addCustomEntry',
+      )({
+        entry: VALID_ENTRY,
+        apiKey: 'invented-key',
+      }),
+    ).rejects.not.toHaveProperty('errorCode');
+  });
+
+  it('confirms creation when only key storage failed', async () => {
+    const { rpc, store, secrets } = buildSuite();
+    store.get.mockReturnValue(undefined);
+    secrets.setProviderKey.mockRejectedValueOnce(new Error('invented failure'));
+    await expect(
+      getHandler(
+        rpc,
+        'provider:addCustomEntry',
+      )({
+        entry: VALID_ENTRY,
+        apiKey: 'invented-key',
+      }),
+    ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
+    expect(store.add).toHaveBeenCalledTimes(1);
+  });
+});

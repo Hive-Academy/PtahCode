@@ -2197,6 +2197,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   private readonly _search = signal('');
   private readonly _customName = signal('');
   private readonly _customId = signal('');
+  private readonly _attemptedCustomId = signal('');
   private readonly _customProtocol = signal<'openai' | 'anthropic' | null>(
     null,
   );
@@ -3104,6 +3105,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     );
     this._customName.set('');
     this._customId.set('');
+    this._attemptedCustomId.set('');
     this._customProtocol.set(null);
     this._apiKeyDraft.set('');
     this._showApiKey.set(false);
@@ -3310,6 +3312,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   protected verifyProviderId(): string {
     const selection = this._selection();
     if (selection?.kind === 'custom') {
+      if (this._attemptedCustomId()) return this._attemptedCustomId();
       const generated =
         this._customId() ||
         this._customName()
@@ -3377,7 +3380,10 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   protected onCommit(): void {
     if (this.commitBusy() || !this.modelsValid() || this.contextChanged())
       return;
-    this.commitRequested.emit(this.buildCommit());
+    const draft = this.buildCommit();
+    if (draft.customIntent === 'create')
+      this._attemptedCustomId.set(draft.providerId);
+    this.commitRequested.emit(draft);
   }
 
   protected onDone(): void {
@@ -3495,6 +3501,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     this._search.set('');
     this._customName.set('');
     this._customId.set('');
+    this._attemptedCustomId.set('');
     this._customProtocol.set(null);
     this._apiKeyDraft.set('');
     this._showApiKey.set(false);
