@@ -301,18 +301,25 @@ describe('a hook output', () => {
       `${note}\npassword:\n  canary-token\n${pad}lint failed\n`,
       'lint failed\n',
     ],
+    [
+      'a name at the end of the margin',
+      `${note}${'.'.repeat(4095)}\npassword:\n  canary-token\nlint failed\n`,
+      expect.not.stringContaining('canary'),
+    ],
     ['one line without an end', `${note}canary-token${'.'.repeat(5000)}`, ''],
   ])('loses its start when the host shortened it: %s', (_n, sent, shown) => {
-    expect(shownToDevice(sent)).toBe(note + shown);
+    const text = shownToDevice(sent);
+    expect(text.startsWith(note)).toBe(true);
+    expect(text.slice(note.length)).toEqual(shown);
   });
   it('stays complete when a hook prints a similar line itself', () => {
     const text = '[Earlier output truncated; see lint.log]\nlint failed\n';
     expect(shownToDevice(text)).toBe(text);
   });
-  function shownToDevice(hookOutput: string): unknown {
+  function shownToDevice(hookOutput: string): string {
     const gate = checkRemoteRpc('git:commit', {});
     if (!gate.allow || !gate.redact) throw new Error('Missing Git redaction');
     const result = gate.redact({ success: false, hookOutput });
-    return (result as { hookOutput: unknown }).hookOutput;
+    return (result as { hookOutput: string }).hookOutput;
   }
 });

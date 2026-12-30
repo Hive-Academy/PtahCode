@@ -359,10 +359,10 @@ export function redactGitWriteResult(data: unknown): unknown {
     'subject',
   ]) {
     const text = result[key];
-    if (typeof text === 'string')
-      result[key] = redactGitText(
-        key === 'hookOutput' ? withoutCutStart(text) : text,
-      );
+    if (typeof text !== 'string') continue;
+    // Mask first: the margin must not separate a name from its value.
+    const masked = redactGitText(text);
+    result[key] = key === 'hookOutput' ? withoutCutStart(masked) : masked;
   }
   return result;
 }
