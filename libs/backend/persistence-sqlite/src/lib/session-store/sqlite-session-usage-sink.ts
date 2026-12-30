@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { canonicalUsageProviderId, SESSION_RESIDUAL_MODEL_ID, SessionCostBasisSchema, UNATTRIBUTED_MODEL_ID } from '@ptah-extension/shared';
+import {
+  appliedModelRateSchema,
+  canonicalUsageProviderId,
+  SESSION_RESIDUAL_MODEL_ID,
+  SessionCostBasisSchema,
+  UNATTRIBUTED_MODEL_ID,
+} from '@ptah-extension/shared';
 import type {
   FirstCallMetrics,
   SessionUsageContribution as LiveUsageContribution,
@@ -20,7 +26,13 @@ const authority = z.enum(['provider-reported', 'model-priced', 'unpriced']);
 const liveContributionSchema = z
   .object({
     sessionId: identifier,
-    producer: z.enum(['sdk-owner', 'codex-checkpoint', 'cli-lane', 'provider-session', 'transcript-replay']),
+    producer: z.enum([
+      'sdk-owner',
+      'codex-checkpoint',
+      'cli-lane',
+      'provider-session',
+      'transcript-replay',
+    ]),
     runId: identifier,
     nativeThreadId: identifier.nullable().optional(),
     accountRef: z.string().min(1).max(128).optional(),
@@ -43,6 +55,7 @@ const liveContributionSchema = z
             knownCostMicroUsd: safeInteger.nullable(),
             costAuthority: authority,
             costBasis: SessionCostBasisSchema.optional(),
+            rate: appliedModelRateSchema.nullable().optional(),
           })
           .strict(),
       )
@@ -57,8 +70,19 @@ const liveContributionSchema = z
     worktreePath: identifier.nullable().optional(),
     host: identifier.nullable().optional(),
     source: z.enum(['live', 'replay', 'estimated']).optional(),
-    missingReason: z.enum(['no-usage-event', 'partial-usage', 'invalid-usage', 'aborted-before-result',
-      'failed-before-result', 'sink-unavailable', 'unmatched-provider-event', 'source-unavailable']).nullable().optional(),
+    missingReason: z
+      .enum([
+        'no-usage-event',
+        'partial-usage',
+        'invalid-usage',
+        'aborted-before-result',
+        'failed-before-result',
+        'sink-unavailable',
+        'unmatched-provider-event',
+        'source-unavailable',
+      ])
+      .nullable()
+      .optional(),
     billable: z.boolean().optional(),
     coverageStartMs: safeInteger.nullable().optional(),
     coverageEndMs: safeInteger.nullable().optional(),
@@ -101,27 +125,38 @@ export class SqliteSessionUsageSink implements SessionUsageSink {
   recordUsage(raw: LiveUsageContribution): Promise<void> {
     const parsed = liveContributionSchema.safeParse(raw);
     if (!parsed.success) {
-      this.logger.error('[persistence-sqlite] rejected invalid session usage', parsed.error);
+      this.logger.error(
+        '[persistence-sqlite] rejected invalid session usage',
+        parsed.error,
+      );
       return Promise.reject(parsed.error);
     }
     if (this.pendingWrites >= SqliteSessionUsageSink.MAX_PENDING_WRITES) {
       const error = new Error('Session usage queue is full');
       this.failedWrites += 1;
-      this.logger.error('[persistence-sqlite] session usage queue overflow', error);
+      this.logger.error(
+        '[persistence-sqlite] session usage queue overflow',
+        error,
+      );
       return Promise.reject(error);
     }
     this.pendingWrites += 1;
     const write = this.tail.then(async () => {
       await this.repository.recordEvent(this.toRows(parsed.data));
     });
-    this.tail = write.then(() => {
-      this.pendingWrites -= 1;
-    }, (error: unknown) => {
-      this.pendingWrites -= 1;
-      this.failedWrites += 1;
-      this.logger.error('[persistence-sqlite] session usage write failed',
-        error instanceof Error ? error : new Error(String(error)));
-    });
+    this.tail = write.then(
+      () => {
+        this.pendingWrites -= 1;
+      },
+      (error: unknown) => {
+        this.pendingWrites -= 1;
+        this.failedWrites += 1;
+        this.logger.error(
+          '[persistence-sqlite] session usage write failed',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      },
+    );
     return write;
   }
 
@@ -135,21 +170,29 @@ export class SqliteSessionUsageSink implements SessionUsageSink {
   }
 
   requestFinalization(sessionId: string): Promise<void> {
-    const write = this.tail.then(() => this.repository.requestFinalization(sessionId));
+    const write = this.tail.then(() =>
+      this.repository.requestFinalization(sessionId),
+    );
     this.tail = write.catch((error: unknown) => {
       this.failedWrites += 1;
-      this.logger.error('[persistence-sqlite] session finalization request failed',
-        error instanceof Error ? error : new Error(String(error)));
+      this.logger.error(
+        '[persistence-sqlite] session finalization request failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
     });
     return write;
   }
 
   resumeSession(sessionId: string): Promise<void> {
-    const write = this.tail.then(() => this.repository.resumeSession(sessionId));
+    const write = this.tail.then(() =>
+      this.repository.resumeSession(sessionId),
+    );
     this.tail = write.catch((error: unknown) => {
       this.failedWrites += 1;
-      this.logger.error('[persistence-sqlite] session resume failed',
-        error instanceof Error ? error : new Error(String(error)));
+      this.logger.error(
+        '[persistence-sqlite] session resume failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
     });
     return write;
   }
@@ -183,35 +226,57 @@ export class SqliteSessionUsageSink implements SessionUsageSink {
       const startup = this.startupScanPending && provider !== null;
       if (startup && provider !== null) {
         let cursor: { updatedAtMs: number; sessionId: string } | null = null;
-        for (let page = 0; page < SqliteSessionUsageSink.MAX_STARTUP_PAGES; page++) {
-          const result = await this.repository.reconcileStartupPage(cursor, provider());
+        for (
+          let page = 0;
+          page < SqliteSessionUsageSink.MAX_STARTUP_PAGES;
+          page++
+        ) {
+          const result = await this.repository.reconcileStartupPage(
+            cursor,
+            provider(),
+          );
           if (!result.full || result.nextCursor === null) {
             this.startupScanPending = false;
             break;
           }
           cursor = result.nextCursor;
           if (page === SqliteSessionUsageSink.MAX_STARTUP_PAGES - 1) {
-            this.logger.error('[persistence-sqlite] startup idle scan page limit reached',
-              new Error('Startup idle scan stopped after 128 pages'));
+            this.logger.error(
+              '[persistence-sqlite] startup idle scan page limit reached',
+              new Error('Startup idle scan stopped after 128 pages'),
+            );
             this.startupScanPending = false;
             break;
           }
           await new Promise<void>((resolve) => setImmediate(resolve));
         }
       } else {
-        await this.repository.reconcileFinalizations(Date.now(), 30 * 60_000,
-          false, provider?.() ?? []);
+        await this.repository.reconcileFinalizations(
+          Date.now(),
+          30 * 60_000,
+          false,
+          provider?.() ?? [],
+        );
       }
-    })().catch((error: unknown) => {
-      this.logger.error('[persistence-sqlite] session finalization pass failed',
-        error instanceof Error ? error : new Error(String(error)));
-    }).finally(() => {
-      this.finalizerRunning = false;
-      const providerChanged = this.providerChangedDuringPass;
-      this.providerChangedDuringPass = false;
-      if (providerChanged && this.finalizerTimer !== null && this.startupScanPending &&
-        this.liveSessionIdsProvider !== null) this.runFinalizerPass();
-    });
+    })()
+      .catch((error: unknown) => {
+        this.logger.error(
+          '[persistence-sqlite] session finalization pass failed',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      })
+      .finally(() => {
+        this.finalizerRunning = false;
+        const providerChanged = this.providerChangedDuringPass;
+        this.providerChangedDuringPass = false;
+        if (
+          providerChanged &&
+          this.finalizerTimer !== null &&
+          this.startupScanPending &&
+          this.liveSessionIdsProvider !== null
+        )
+          this.runFinalizerPass();
+      });
   }
 
   /** Waits for all writes accepted before this call, including failed writes. */
@@ -232,12 +297,19 @@ export class SqliteSessionUsageSink implements SessionUsageSink {
     }
     try {
       // One pending-only batch after queued quit-time finalization requests.
-      await this.repository.reconcileFinalizations(Date.now(), 30 * 60_000,
-        false, this.liveSessionIdsProvider?.() ?? [], Date.now() + 500);
+      await this.repository.reconcileFinalizations(
+        Date.now(),
+        30 * 60_000,
+        false,
+        this.liveSessionIdsProvider?.() ?? [],
+        Date.now() + 500,
+      );
     } catch (error: unknown) {
       // degradation-audit: reported - a failed finalizer pass cannot block shutdown.
-      this.logger.error('[persistence-sqlite] shutdown finalization pass failed',
-        error instanceof Error ? error : new Error(String(error)));
+      this.logger.error(
+        '[persistence-sqlite] shutdown finalization pass failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
     }
     if (this.failedWrites > 0) {
       const count = this.failedWrites;
@@ -271,6 +343,7 @@ export class SqliteSessionUsageSink implements SessionUsageSink {
       knownCostMicroUsd: model.knownCostMicroUsd,
       costAuthority: model.costAuthority,
       costBasis: model.costBasis,
+      rate: model.rate ?? null,
       source: event.source ?? 'live',
       pricingVersion: event.pricingVersion,
       workspaceKey: event.workspaceKey ?? null,
@@ -296,7 +369,10 @@ export class SqliteSessionUsageSink implements SessionUsageSink {
         eventKey,
         accountRef: event.accountRef,
         modelId: UNATTRIBUTED_MODEL_ID,
-        providerId: canonicalUsageProviderId(event.providerId, UNATTRIBUTED_MODEL_ID),
+        providerId: canonicalUsageProviderId(
+          event.providerId,
+          UNATTRIBUTED_MODEL_ID,
+        ),
         occurredAtMs: event.occurredAtMs,
         inputTokens: null,
         outputTokens: null,
@@ -335,7 +411,10 @@ export class SqliteSessionUsageSink implements SessionUsageSink {
         eventKey,
         accountRef: event.accountRef,
         modelId: SESSION_RESIDUAL_MODEL_ID,
-        providerId: canonicalUsageProviderId(event.providerId, SESSION_RESIDUAL_MODEL_ID),
+        providerId: canonicalUsageProviderId(
+          event.providerId,
+          SESSION_RESIDUAL_MODEL_ID,
+        ),
         occurredAtMs: event.occurredAtMs,
         inputTokens: 0,
         outputTokens: 0,

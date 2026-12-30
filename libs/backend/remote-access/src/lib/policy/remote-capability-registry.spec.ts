@@ -9,7 +9,10 @@ jest.mock(
   () => ({}),
 );
 
-import { PERMISSION_BEARING_METHODS } from '@ptah-extension/rpc-handlers';
+import {
+  PERMISSION_BEARING_METHODS,
+  REMOTE_GUARDED_CONTENT_METHODS,
+} from '@ptah-extension/rpc-handlers';
 import {
   BROWSER_FALLBACK_METHOD_NAMES,
   REMOTE_ACCESS_RPC_METHOD_NAMES,
@@ -22,6 +25,7 @@ import {
   REMOTE_PERMISSION_CEILING,
   remotePolicyOf,
 } from './remote-capability-registry';
+import { REMOTE_CONTENT_CLASSIFICATION } from './remote-content-classification';
 import {
   agentSetConfigRule,
   permissionResponseRule,
@@ -212,4 +216,49 @@ describe('remote capability registry', () => {
       });
     },
   );
+
+  it('classifies every remote-reachable method with no extra or missing keys', () => {
+    const reachable = Object.entries(REMOTE_METHOD_POLICIES)
+      .filter(
+        ([, row]) =>
+          row.policy === 'shared' ||
+          (row.policy === 'remote-fallback' && row.via === 'redacted'),
+      )
+      .map(([method]) => method)
+      .sort();
+    expect(Object.keys(REMOTE_CONTENT_CLASSIFICATION).sort()).toEqual(
+      reachable,
+    );
+  });
+
+  it('matches file-content and file-content-list classes to guarded content methods', () => {
+    const fileContentMethods = Object.entries(REMOTE_CONTENT_CLASSIFICATION)
+      .filter(
+        ([, kind]) => kind === 'file-content' || kind === 'file-content-list',
+      )
+      .map(([method]) => method)
+      .sort();
+    expect(fileContentMethods).toEqual(
+      [...REMOTE_GUARDED_CONTENT_METHODS].sort(),
+    );
+  });
+
+  it('lists every method that returns fields parsed from checked files', () => {
+    expect(
+      Object.entries(REMOTE_CONTENT_CLASSIFICATION)
+        .filter(([, kind]) => kind === 'file-metadata')
+        .map(([method]) => method)
+        .sort(),
+    ).toEqual([
+      'autocomplete:agents',
+      'autocomplete:commands',
+      'tasks:board',
+      'tasks:gitReconcileReport',
+      'tasks:list',
+      'tasks:rows',
+      'tasks:sweepFinished',
+      'tasks:updateMetadata',
+      'tasks:updateStatus',
+    ]);
+  });
 });

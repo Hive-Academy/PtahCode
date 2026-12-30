@@ -18,7 +18,15 @@
 
 import * as path from 'node:path';
 import { tmpdir } from 'node:os';
-import { copyFile, lstat, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import {
+  copyFile,
+  lstat,
+  mkdtemp,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import {
   HYGIENE_BRANCH_PREFIX,
   HYGIENE_STAMP_RE,
@@ -40,11 +48,16 @@ import {
   WORKTREE_GIT_TIMEOUT_MS,
   addManagedWorktree,
   readManagedWorktrees,
+  readPatchSectionPaths,
   removeManagedWorktree,
+  splitPatchSections,
   worktreePathKey,
   type Logger,
 } from '@ptah-extension/vscode-core';
-import { isSingleTaskPathSegment, type GitWorktreeInfo } from '@ptah-extension/shared';
+import {
+  isSingleTaskPathSegment,
+  type GitWorktreeInfo,
+} from '@ptah-extension/shared';
 
 type GitRunner = Parameters<typeof readManagedWorktrees>[1];
 
@@ -107,23 +120,25 @@ async function canonicalKey(value: string): Promise<string> {
   return worktreePathKey(real);
 }
 
-/** Splits `git show --format= --patch` output into one entry per file. */
-export function splitPatch(output: string): Array<{ path: string; patch: string }> {
-  const files: Array<{ path: string; patch: string }> = [];
-  const chunks = output.split(/^(?=diff --git )/m).filter((c) => c.startsWith('diff --git '));
-  for (const chunk of chunks) {
-    const plus = /^\+\+\+ b\/(.+)$/m.exec(chunk)?.[1];
-    const minus = /^--- a\/(.+)$/m.exec(chunk)?.[1];
-    const header = /^diff --git a\/(.+?) b\/(.+)$/m.exec(chunk)?.[2];
-    files.push({ path: (plus ?? minus ?? header ?? '').trim(), patch: chunk });
-  }
-  return files;
+/**
+ * Splits `git show --format= --patch` output into one entry per file. The path
+ * is empty when the section header cannot be read.
+ */
+export function splitPatch(
+  output: string,
+): Array<{ path: string; patch: string }> {
+  return splitPatchSections(output).map((patch) => ({
+    path: readPatchSectionPaths(patch)?.path ?? '',
+    patch,
+  }));
 }
 
 function isTrailerBlock(paragraph: string): boolean {
   const lines = paragraph.split('\n').filter((line) => line.length > 0);
   if (lines.length === 0) return false;
-  return lines.every((line) => GIT_TRAILER_LINE_RE.test(line) || CHERRY_PICK_LINE_RE.test(line));
+  return lines.every(
+    (line) => GIT_TRAILER_LINE_RE.test(line) || CHERRY_PICK_LINE_RE.test(line),
+  );
 }
 
 function isSquashSuffixParagraph(paragraph: string): boolean {
@@ -139,7 +154,10 @@ function isSquashSuffixParagraph(paragraph: string): boolean {
  * or cherry-pick trailer suffix paragraphs (e.g. `Co-authored-by:`,
  * `Signed-off-by:`, `(cherry picked from commit ...)`).
  */
-export function parseHygieneMessage(body: string): { subject: string; trailers: string[] } {
+export function parseHygieneMessage(body: string): {
+  subject: string;
+  trailers: string[];
+} {
   const normalized = body.replace(/\r\n/g, '\n').trim();
   const subject = normalized.split('\n', 1)[0] ?? '';
   const paragraphs = normalized.split(/\n[ \t]*\n/);
@@ -178,13 +196,17 @@ export function parseHygieneTrailer(
   const match = /^(\S+)\s+(\S+)\s+from=(\S+)$/.exec(value.trim());
   if (!match) return null;
   const [, taskId, kind, fromStatus] = match;
-  if (!TASK_ID_RE.test(taskId) || taskId === '.' || taskId === '..') return null;
+  if (!TASK_ID_RE.test(taskId) || taskId === '.' || taskId === '..')
+    return null;
   if (!RETIREMENT_TRAILER_KINDS.has(kind)) return null;
   if (!TRAILER_STATUS_RE.test(fromStatus)) return null;
   return { taskId, kind, fromStatus };
 }
 
-function isSingleTaskRestoreCommit(trailers: readonly string[], taskId: string): boolean {
+function isSingleTaskRestoreCommit(
+  trailers: readonly string[],
+  taskId: string,
+): boolean {
   if (trailers.length !== 1) return false;
   const tokens = trailers[0].trim().split(/\s+/);
   return (
@@ -217,30 +239,51 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
     const entries = await this.listWorktrees(openRoot, 'PREPARE_FAILED');
     const main = entries[0];
     if (!main || main.isBare) {
-      throw new HygieneError('PREPARE_FAILED', 'The repository has no main checkout.');
+      throw new HygieneError(
+        'PREPARE_FAILED',
+        'The repository has no main checkout.',
+      );
     }
     const mainRoot = path.resolve(main.path);
     const { base, baseSha } = await this.resolveBaseRef(mainRoot);
     return { mainRoot, base, baseSha };
   }
 
-  async describeBatch(mainRoot: string, stamp: string): Promise<HygieneBatchDescription | null> {
+  async describeBatch(
+    mainRoot: string,
+    stamp: string,
+  ): Promise<HygieneBatchDescription | null> {
     if (!HYGIENE_STAMP_RE.test(stamp)) return null;
     const branch = hygieneBranchName(stamp);
-    const tip = await this.git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], mainRoot);
+    const tip = await this.git(
+      ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`],
+      mainRoot,
+    );
     if (tip.exitCode === 1) return null;
     const commitSha = tip.stdout.trim();
     if (tip.exitCode !== 0 || !SHA_RE.test(commitSha)) {
-      throw this.failure('PREPARE_FAILED', 'Could not read the batch branch.', tip.stderr);
+      throw this.failure(
+        'PREPARE_FAILED',
+        'Could not read the batch branch.',
+        tip.stderr,
+      );
     }
     const parents = await this.parentsOf(mainRoot, commitSha);
-    const message = await this.git(['log', '-1', '--format=%B', commitSha], mainRoot);
+    const message = await this.git(
+      ['log', '-1', '--format=%B', commitSha],
+      mainRoot,
+    );
     if (message.exitCode !== 0) {
-      throw this.failure('PREPARE_FAILED', 'Could not read the batch commit.', message.stderr);
+      throw this.failure(
+        'PREPARE_FAILED',
+        'Could not read the batch commit.',
+        message.stderr,
+      );
     }
     const { subject, trailers } = parseHygieneMessage(message.stdout);
     const entry = await this.findHygieneWorktree(mainRoot, stamp);
-    const published = (await this.unpublishedProblem(mainRoot, branch, commitSha)) !== null;
+    const published =
+      (await this.unpublishedProblem(mainRoot, branch, commitSha)) !== null;
     return {
       commitSha,
       baseSha: parents.length === 1 ? parents[0] : '',
@@ -257,18 +300,37 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
     const paths = await this.checkHostCommit(target);
     try {
       const shown = await this.run(
-        ['show', '--no-color', '--format=', '--patch', target.commitSha],
+        [
+          '-c',
+          'core.quotePath=false',
+          'show',
+          '--no-color',
+          // The section names are read with these prefixes, whatever the
+          // user's diff configuration says.
+          '--src-prefix=a/',
+          '--dst-prefix=b/',
+          '--format=',
+          '--patch',
+          target.commitSha,
+        ],
         target.mainRoot,
         { maxOutputBytes: HYGIENE_SHOW_MAX_BYTES },
       );
       if (shown.exitCode !== 0) {
-        throw this.failure('PREPARE_FAILED', 'Could not read the batch commit.', shown.stderr);
+        throw this.failure(
+          'PREPARE_FAILED',
+          'Could not read the batch commit.',
+          shown.stderr,
+        );
       }
       return { files: splitPatch(shown.stdout), truncated: false };
     } catch (error: unknown) {
       if (!(error instanceof GitOutputLimitError)) throw error;
       // Over the cap: list the files without patches.
-      return { files: paths.map((p) => ({ path: p, patch: '' })), truncated: true };
+      return {
+        files: paths.map((p) => ({ path: p, patch: '' })),
+        truncated: true,
+      };
     }
   }
 
@@ -282,7 +344,8 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
     taskId: string,
     baseSha: string,
   ): Promise<{ commitSha: string; kind: string; fromStatus: string } | null> {
-    if (!TASK_ID_RE.test(taskId) || taskId === '.' || taskId === '..') return null;
+    if (!TASK_ID_RE.test(taskId) || taskId === '.' || taskId === '..')
+      return null;
     if (!SHA_RE.test(baseSha)) return null;
     const logged = await this.git(
       [
@@ -298,9 +361,15 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
       mainRoot,
     );
     if (logged.exitCode !== 0) {
-      throw this.failure('PREPARE_FAILED', 'Could not read git history.', logged.stderr);
+      throw this.failure(
+        'PREPARE_FAILED',
+        'Could not read git history.',
+        logged.stderr,
+      );
     }
-    const records = logged.stdout.split('\0').filter((entry) => entry.length > 0);
+    const records = logged.stdout
+      .split('\0')
+      .filter((entry) => entry.length > 0);
     for (const record of records) {
       const normalized = record.replace(/\r\n/g, '\n').replace(/^\n+/, '');
       const newline = normalized.indexOf('\n');
@@ -314,7 +383,11 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
         if (tokens[0] !== taskId) continue;
         const parsed = parseHygieneTrailer(raw);
         if (parsed) {
-          return { commitSha, kind: parsed.kind, fromStatus: parsed.fromStatus };
+          return {
+            commitSha,
+            kind: parsed.kind,
+            fromStatus: parsed.fromStatus,
+          };
         }
         // Non-retirement maintenance trailers (`repair`/`adopt`) do not end a
         // prior retirement episode; keep scanning earlier history.
@@ -341,7 +414,8 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
     taskId: string,
     baseSha: string,
   ): ReturnType<TaskHygieneGitPort['findExistingRestoreBranch']> {
-    if (!TASK_ID_RE.test(taskId) || taskId === '.' || taskId === '..') return null;
+    if (!TASK_ID_RE.test(taskId) || taskId === '.' || taskId === '..')
+      return null;
     if (!SHA_RE.test(baseSha)) return null;
     const refs = await this.git(
       [
@@ -353,14 +427,19 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
       mainRoot,
     );
     if (refs.exitCode !== 0) {
-      throw this.failure('PREPARE_FAILED', 'Could not read hygiene branches.', refs.stderr);
+      throw this.failure(
+        'PREPARE_FAILED',
+        'Could not read hygiene branches.',
+        refs.stderr,
+      );
     }
     const lines = refs.stdout.split(/\r?\n/).filter((line) => line.length > 0);
     for (const line of lines) {
       const [branch, commitSha, parentsRaw = ''] = line.split('\t');
       if (!branch || !branch.startsWith(HYGIENE_BRANCH_PREFIX)) continue;
       const stamp = branch.slice(HYGIENE_BRANCH_PREFIX.length);
-      if (!HYGIENE_STAMP_RE.test(stamp) || !SHA_RE.test(commitSha ?? '')) continue;
+      if (!HYGIENE_STAMP_RE.test(stamp) || !SHA_RE.test(commitSha ?? ''))
+        continue;
       const parents = parentsRaw.trim().split(/\s+/).filter(Boolean);
       if (parents.length !== 1 || !SHA_RE.test(parents[0])) continue;
       const parentSha = parents[0];
@@ -370,15 +449,25 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
       // `--is-ancestor` exits 0 (yes) or 1 (no); anything else is a history
       // read error and surfaces as one instead of a silent match or skip.
       const isAncestor = async (ancestor: string): Promise<boolean> => {
-        const res = await this.git(['merge-base', '--is-ancestor', ancestor, baseSha], mainRoot);
+        const res = await this.git(
+          ['merge-base', '--is-ancestor', ancestor, baseSha],
+          mainRoot,
+        );
         if (res.exitCode === 0) return true;
         if (res.exitCode === 1) return false;
-        throw this.failure('PREPARE_FAILED', 'Could not read hygiene branch history.', res.stderr);
+        throw this.failure(
+          'PREPARE_FAILED',
+          'Could not read hygiene branch history.',
+          res.stderr,
+        );
       };
       if (parentSha !== baseSha && !(await isAncestor(parentSha))) continue;
       if (await isAncestor(commitSha)) continue;
 
-      const message = await this.git(['log', '-1', '--format=%B', commitSha], mainRoot);
+      const message = await this.git(
+        ['log', '-1', '--format=%B', commitSha],
+        mainRoot,
+      );
       if (message.exitCode !== 0) continue;
       const { subject, trailers } = parseHygieneMessage(message.stdout);
       if (subject !== hygieneCommitSubject(stamp)) continue;
@@ -388,16 +477,23 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
       const relPath = `${SPECS_PREFIX}${taskId}/task.md`;
       // degradation-audit: optional-capability - the carrier snapshot is display
       // detail for an existing restore receipt; the receipt stays valid without it.
-      const shown = await this.run(['show', `${commitSha}:${relPath}`], mainRoot, {
-        maxOutputBytes: HYGIENE_SHOW_MAX_BYTES,
-      }).catch(() => null);
-      const carrierText = shown !== null && shown.exitCode === 0 ? shown.stdout : null;
+      const shown = await this.run(
+        ['show', `${commitSha}:${relPath}`],
+        mainRoot,
+        {
+          maxOutputBytes: HYGIENE_SHOW_MAX_BYTES,
+        },
+      ).catch(() => null);
+      const carrierText =
+        shown !== null && shown.exitCode === 0 ? shown.stdout : null;
       return {
         stamp,
         branch,
         commitSha,
         baseSha: parentSha,
-        worktreePath: entry ? path.resolve(entry.path) : hygieneWorktreePath(mainRoot, stamp),
+        worktreePath: entry
+          ? path.resolve(entry.path)
+          : hygieneWorktreePath(mainRoot, stamp),
         carrierText,
       };
     }
@@ -408,32 +504,63 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
   // prepare / commit / internal rollback
   // -------------------------------------------------------------------------
 
-  async prepare(openRoot: string, stamp: string): Promise<PreparedHygieneWorktree> {
+  async prepare(
+    openRoot: string,
+    stamp: string,
+  ): Promise<PreparedHygieneWorktree> {
     if (!HYGIENE_STAMP_RE.test(stamp)) {
       throw new HygieneError('PREPARE_FAILED', 'Invalid batch stamp.');
     }
     const { mainRoot, base, baseSha } = await this.resolveBase(openRoot);
     const branch = hygieneBranchName(stamp);
     const worktreePath = hygieneWorktreePath(mainRoot, stamp);
-    const existing = await this.git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], mainRoot);
+    const existing = await this.git(
+      ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`],
+      mainRoot,
+    );
     if (existing.exitCode === 0) {
-      throw new HygieneError('PREPARE_FAILED', `The branch ${branch} already exists.`);
+      throw new HygieneError(
+        'PREPARE_FAILED',
+        `The branch ${branch} already exists.`,
+      );
     }
     try {
-      await this.addWorktree(mainRoot, worktreePath, branch, true, this.run, { startPoint: baseSha });
+      await this.addWorktree(mainRoot, worktreePath, branch, true, this.run, {
+        startPoint: baseSha,
+      });
     } catch (error: unknown) {
-      this.deps.logger.error('[task-hygiene-git] worktree add failed', toError(error));
-      throw new HygieneError('PREPARE_FAILED', 'Could not create the hygiene worktree.');
+      this.deps.logger.error(
+        '[task-hygiene-git] worktree add failed',
+        toError(error),
+      );
+      throw new HygieneError(
+        'PREPARE_FAILED',
+        'Could not create the hygiene worktree.',
+      );
     }
     const token = Symbol(`task-hygiene-${stamp}`);
     this.liveTokens.add(token);
-    this.deps.logger.info('[task-hygiene-git] hygiene worktree prepared', { branch, baseSha });
+    this.deps.logger.info('[task-hygiene-git] hygiene worktree prepared', {
+      branch,
+      baseSha,
+    });
     return { mainRoot, base, baseSha, branch, worktreePath, stamp, token };
   }
 
-  async readBaseCarrier(prepared: PreparedHygieneWorktree, folder: string): Promise<string | null> {
-    if (!isSingleTaskPathSegment(folder) || !SHA_RE.test(prepared.baseSha)) return null;
-    const blob = await this.git(['cat-file', 'blob', `${prepared.baseSha}:${SPECS_PREFIX}${folder}/task.md`], prepared.mainRoot);
+  async readBaseCarrier(
+    prepared: PreparedHygieneWorktree,
+    folder: string,
+  ): Promise<string | null> {
+    if (!isSingleTaskPathSegment(folder) || !SHA_RE.test(prepared.baseSha))
+      return null;
+    const blob = await this.git(
+      [
+        'cat-file',
+        'blob',
+        `${prepared.baseSha}:${SPECS_PREFIX}${folder}/task.md`,
+      ],
+      prepared.mainRoot,
+    );
     return blob.exitCode === 0 ? blob.stdout : null;
   }
 
@@ -443,75 +570,175 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
     message: string,
   ): Promise<{ commitSha: string }> {
     if (!this.liveTokens.has(prepared.token)) {
-      throw new HygieneError('COMMIT_FAILED', 'This hygiene worktree was not prepared by this session.');
+      throw new HygieneError(
+        'COMMIT_FAILED',
+        'This hygiene worktree was not prepared by this session.',
+      );
     }
     const paths = [...carriers.keys()];
     if (
       paths.length === 0 ||
       paths.some((file) => {
         const folder = file.split('/')[2] ?? '';
-        return !isSingleTaskPathSegment(folder) || file !== `${SPECS_PREFIX}${folder}/task.md`;
+        return (
+          !isSingleTaskPathSegment(folder) ||
+          file !== `${SPECS_PREFIX}${folder}/task.md`
+        );
       })
     ) {
-      throw new HygieneError('COMMIT_FAILED', 'Only task files under .ptah/specs/ can be committed.');
+      throw new HygieneError(
+        'COMMIT_FAILED',
+        'Only task files under .ptah/specs/ can be committed.',
+      );
     }
     const cwd = prepared.worktreePath;
     const temporary = await mkdtemp(path.join(tmpdir(), 'ptah-hygiene-index-'));
     // A detached private HEAD shares objects, configuration and hooks with the
     // repository. Hooks see the prepared working files and the private index.
-    const env = { GIT_DIR: temporary, GIT_WORK_TREE: cwd, GIT_INDEX_FILE: path.join(temporary, 'index') };
+    const env = {
+      GIT_DIR: temporary,
+      GIT_WORK_TREE: cwd,
+      GIT_INDEX_FILE: path.join(temporary, 'index'),
+    };
     let commitSha: string;
     try {
-      const common = await this.git(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd);
+      const common = await this.git(
+        ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+        cwd,
+      );
       const admin = await this.git(['rev-parse', '--absolute-git-dir'], cwd);
-      if (common.exitCode || admin.exitCode) throw new HygieneError('COMMIT_FAILED', 'Could not identify the prepared worktree.');
-      await writeFile(path.join(temporary, 'commondir'), common.stdout.trim() + '\n');
+      if (common.exitCode || admin.exitCode)
+        throw new HygieneError(
+          'COMMIT_FAILED',
+          'Could not identify the prepared worktree.',
+        );
+      await writeFile(
+        path.join(temporary, 'commondir'),
+        common.stdout.trim() + '\n',
+      );
       await writeFile(path.join(temporary, 'HEAD'), prepared.baseSha + '\n');
-      const base = await this.run(['read-tree', prepared.baseSha], cwd, { env });
-      if (base.exitCode !== 0) throw this.failure('COMMIT_FAILED', 'Could not read the base tree.', base.stderr);
-      const entries = await this.run(['ls-files', '-z', '--stage', '--', ...paths], cwd, { env });
-      if (entries.exitCode !== 0) throw this.failure('COMMIT_FAILED', 'Could not read carrier modes.', entries.stderr);
-      const modes = new Map(entries.stdout.split('\0').filter(Boolean).map((entry) => {
-        return [entry.slice(entry.indexOf('\t') + 1), entry.split(' ')[0]];
-      }));
+      const base = await this.run(['read-tree', prepared.baseSha], cwd, {
+        env,
+      });
+      if (base.exitCode !== 0)
+        throw this.failure(
+          'COMMIT_FAILED',
+          'Could not read the base tree.',
+          base.stderr,
+        );
+      const entries = await this.run(
+        ['ls-files', '-z', '--stage', '--', ...paths],
+        cwd,
+        { env },
+      );
+      if (entries.exitCode !== 0)
+        throw this.failure(
+          'COMMIT_FAILED',
+          'Could not read carrier modes.',
+          entries.stderr,
+        );
+      const modes = new Map(
+        entries.stdout
+          .split('\0')
+          .filter(Boolean)
+          .map((entry) => {
+            return [entry.slice(entry.indexOf('\t') + 1), entry.split(' ')[0]];
+          }),
+      );
       const updates: string[] = [];
       for (const [file, content] of carriers) {
-        const blob = await this.run(['hash-object', '-w', '--stdin', `--path=${file}`], cwd, { stdin: content });
+        const blob = await this.run(
+          ['hash-object', '-w', '--stdin', `--path=${file}`],
+          cwd,
+          { stdin: content },
+        );
         const sha = blob.stdout.trim();
         if (blob.exitCode !== 0 || !SHA_RE.test(sha)) {
-          throw this.failure('COMMIT_FAILED', 'Could not store the written carrier.', blob.stderr);
+          throw this.failure(
+            'COMMIT_FAILED',
+            'Could not store the written carrier.',
+            blob.stderr,
+          );
         }
         updates.push(`${modes.get(file) ?? '100644'} ${sha}\t${file}\0`);
       }
       const indexInput = { stdin: updates.join('') };
       const stage = ['update-index', '-z', '--index-info'];
       const staged = await this.run(stage, cwd, { env, ...indexInput });
-      if (staged.exitCode !== 0) throw this.failure('COMMIT_FAILED', 'Could not stage the task files.', staged.stderr);
+      if (staged.exitCode !== 0)
+        throw this.failure(
+          'COMMIT_FAILED',
+          'Could not stage the task files.',
+          staged.stderr,
+        );
       const intendedTree = await this.run(['write-tree'], cwd, { env });
-      if (intendedTree.exitCode !== 0 || !SHA_RE.test(intendedTree.stdout.trim())) {
-        throw this.failure('COMMIT_FAILED', 'Could not verify the staged carriers.', intendedTree.stderr);
+      if (
+        intendedTree.exitCode !== 0 ||
+        !SHA_RE.test(intendedTree.stdout.trim())
+      ) {
+        throw this.failure(
+          'COMMIT_FAILED',
+          'Could not verify the staged carriers.',
+          intendedTree.stderr,
+        );
       }
       const committed = await this.run(['commit', '-m', message], cwd, {
-        env, timeoutMs: WORKTREE_GIT_TIMEOUT_MS, keepOutputTailBytes: COMMIT_OUTPUT_TAIL_BYTES,
+        env,
+        timeoutMs: WORKTREE_GIT_TIMEOUT_MS,
+        keepOutputTailBytes: COMMIT_OUTPUT_TAIL_BYTES,
       });
       if (committed.exitCode !== 0) {
-        throw this.failure('COMMIT_FAILED', 'git commit failed; a commit hook may have refused it.', committed.stderr);
+        throw this.failure(
+          'COMMIT_FAILED',
+          'git commit failed; a commit hook may have refused it.',
+          committed.stderr,
+        );
       }
       const head = await this.run(['rev-parse', 'HEAD'], cwd, { env });
       commitSha = head.stdout.trim();
-      if (head.exitCode !== 0 || !SHA_RE.test(commitSha) || commitSha === prepared.baseSha) {
-        throw this.failure('COMMIT_FAILED', 'The commit was not recorded.', head.stderr);
+      if (
+        head.exitCode !== 0 ||
+        !SHA_RE.test(commitSha) ||
+        commitSha === prepared.baseSha
+      ) {
+        throw this.failure(
+          'COMMIT_FAILED',
+          'The commit was not recorded.',
+          head.stderr,
+        );
       }
       // Hooks can restage files. Refuse delivery if they changed the intended tree.
-      const recordedTree = await this.git(['rev-parse', `${commitSha}^{tree}`], cwd);
-      if (recordedTree.exitCode !== 0 || recordedTree.stdout.trim() !== intendedTree.stdout.trim()) {
-        throw new HygieneError('COMMIT_FAILED', 'A hook changed the recorded carrier tree. The candidate was refused.');
+      const recordedTree = await this.git(
+        ['rev-parse', `${commitSha}^{tree}`],
+        cwd,
+      );
+      if (
+        recordedTree.exitCode !== 0 ||
+        recordedTree.stdout.trim() !== intendedTree.stdout.trim()
+      ) {
+        throw new HygieneError(
+          'COMMIT_FAILED',
+          'A hook changed the recorded carrier tree. The candidate was refused.',
+        );
       }
-      const parents = await this.git(['rev-list', '--parents', '-n', '1', commitSha], cwd);
-      const recorded = await this.git(['log', '-1', '--format=%B', commitSha], cwd);
-      if (parents.exitCode || parents.stdout.trim() !== `${commitSha} ${prepared.baseSha}` ||
-          recorded.exitCode || recorded.stdout.trimEnd() !== message.trimEnd()) {
-        throw new HygieneError('COMMIT_FAILED', 'The candidate parent or commit message changed.');
+      const parents = await this.git(
+        ['rev-list', '--parents', '-n', '1', commitSha],
+        cwd,
+      );
+      const recorded = await this.git(
+        ['log', '-1', '--format=%B', commitSha],
+        cwd,
+      );
+      if (
+        parents.exitCode ||
+        parents.stdout.trim() !== `${commitSha} ${prepared.baseSha}` ||
+        recorded.exitCode ||
+        recorded.stdout.trimEnd() !== message.trimEnd()
+      ) {
+        throw new HygieneError(
+          'COMMIT_FAILED',
+          'The candidate parent or commit message changed.',
+        );
       }
 
       // Lock the checkout index while syncing just the requested entries. Git
@@ -522,20 +749,42 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
       let ownsIndexLock = true;
       try {
         await copyFile(index, lock);
-        const stagedCheckout = await this.run(stage, cwd, { env: { GIT_INDEX_FILE: lock }, ...indexInput });
-        if (stagedCheckout.exitCode) throw this.failure('COMMIT_FAILED', 'Could not sync carrier entries.', stagedCheckout.stderr);
+        const stagedCheckout = await this.run(stage, cwd, {
+          env: { GIT_INDEX_FILE: lock },
+          ...indexInput,
+        });
+        if (stagedCheckout.exitCode)
+          throw this.failure(
+            'COMMIT_FAILED',
+            'Could not sync carrier entries.',
+            stagedCheckout.stderr,
+          );
         const ref = `refs/heads/${prepared.branch}`;
         // Lock the linked worktree HEAD across the identity check and ref CAS.
         // Run the CAS from the main checkout so it need not relock this HEAD.
         const headLock = path.join(admin.stdout.trim(), 'HEAD.lock');
         await writeFile(headLock, '', { flag: 'wx' });
         try {
-          const symbolic = await this.git(['symbolic-ref', '--quiet', 'HEAD'], cwd);
+          const symbolic = await this.git(
+            ['symbolic-ref', '--quiet', 'HEAD'],
+            cwd,
+          );
           if (symbolic.exitCode || symbolic.stdout.trim() !== ref) {
-            throw new HygieneError('COMMIT_FAILED', 'The prepared worktree switched branches.');
+            throw new HygieneError(
+              'COMMIT_FAILED',
+              'The prepared worktree switched branches.',
+            );
           }
-          const publish = await this.git(['update-ref', ref, commitSha, prepared.baseSha], prepared.mainRoot);
-          if (publish.exitCode) throw this.failure('COMMIT_FAILED', 'The prepared branch moved or Git refused publication.', publish.stderr);
+          const publish = await this.git(
+            ['update-ref', ref, commitSha, prepared.baseSha],
+            prepared.mainRoot,
+          );
+          if (publish.exitCode)
+            throw this.failure(
+              'COMMIT_FAILED',
+              'The prepared branch moved or Git refused publication.',
+              publish.stderr,
+            );
           this.liveTokens.delete(prepared.token);
         } finally {
           await this.cleanup(headLock);
@@ -545,7 +794,10 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
           ownsIndexLock = false;
         } catch (error) {
           // Publication succeeded. Preserve its receipt even if index sync failed.
-          this.deps.logger.warn('[task-hygiene-git] committed but could not sync the checkout index', { error: toError(error).message });
+          this.deps.logger.warn(
+            '[task-hygiene-git] committed but could not sync the checkout index',
+            { error: toError(error).message },
+          );
         }
       } finally {
         if (ownsIndexLock) await this.cleanup(lock);
@@ -564,61 +816,117 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
     try {
       await rm(target, { recursive, force: true });
     } catch (error) {
-      this.deps.logger.warn('[task-hygiene-git] could not remove temporary commit files', { target, error: toError(error).message });
+      this.deps.logger.warn(
+        '[task-hygiene-git] could not remove temporary commit files',
+        { target, error: toError(error).message },
+      );
     }
   }
 
   async abortPrepared(prepared: PreparedHygieneWorktree): Promise<void> {
     const { token, stamp, branch, mainRoot, worktreePath, baseSha } = prepared;
     if (!this.liveTokens.has(token)) {
-      throw refused(HYGIENE_GUARDS.token, 'This hygiene worktree was not prepared by this session.');
+      throw refused(
+        HYGIENE_GUARDS.token,
+        'This hygiene worktree was not prepared by this session.',
+      );
     }
     if (
       !HYGIENE_STAMP_RE.test(stamp) ||
       branch !== hygieneBranchName(stamp) ||
       !SHA_RE.test(baseSha) ||
-      worktreePathKey(worktreePath) !== worktreePathKey(hygieneWorktreePath(mainRoot, stamp))
+      worktreePathKey(worktreePath) !==
+        worktreePathKey(hygieneWorktreePath(mainRoot, stamp))
     ) {
-      throw refused(HYGIENE_GUARDS.identity, 'The hygiene worktree does not match its batch.');
+      throw refused(
+        HYGIENE_GUARDS.identity,
+        'The hygiene worktree does not match its batch.',
+      );
     }
-    const tip = await this.git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], mainRoot);
+    const tip = await this.git(
+      ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`],
+      mainRoot,
+    );
     if (tip.exitCode !== 0 || tip.stdout.trim() !== baseSha) {
-      throw refused(HYGIENE_GUARDS.tip, 'The hygiene branch has commits; it was kept.');
+      throw refused(
+        HYGIENE_GUARDS.tip,
+        'The hygiene branch has commits; it was kept.',
+      );
     }
-    const head = await this.git(['rev-parse', '--symbolic-full-name', 'HEAD'], worktreePath);
+    const head = await this.git(
+      ['rev-parse', '--symbolic-full-name', 'HEAD'],
+      worktreePath,
+    );
     if (head.exitCode !== 0 || head.stdout.trim() !== `refs/heads/${branch}`) {
-      throw refused(HYGIENE_GUARDS.identity, 'The hygiene worktree is not on its branch; it was kept.');
+      throw refused(
+        HYGIENE_GUARDS.identity,
+        'The hygiene worktree is not on its branch; it was kept.',
+      );
     }
-    const changes = await this.git([
-      'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching', '--ignore-submodules=none',
-    ], worktreePath);
-    if (changes.exitCode) throw refused(HYGIENE_GUARDS.clean, 'Could not verify local changes; the worktree was kept.');
+    const changes = await this.git(
+      [
+        'status',
+        '--porcelain=v1',
+        '-z',
+        '--untracked-files=all',
+        '--ignored=matching',
+        '--ignore-submodules=none',
+      ],
+      worktreePath,
+    );
+    if (changes.exitCode)
+      throw refused(
+        HYGIENE_GUARDS.clean,
+        'Could not verify local changes; the worktree was kept.',
+      );
     const entries = changes.stdout.split('\0').filter(Boolean);
     for (const entry of entries) {
       if (/^(?:!!|\?\?) node_modules\/?$/.test(entry)) {
         const link = path.join(worktreePath, 'node_modules');
-        if ((await lstat(link)).isSymbolicLink() &&
-            worktreePathKey(await realpath(link)) === worktreePathKey(await realpath(path.join(mainRoot, 'node_modules')))) continue;
+        if (
+          (await lstat(link)).isSymbolicLink() &&
+          worktreePathKey(await realpath(link)) ===
+            worktreePathKey(await realpath(path.join(mainRoot, 'node_modules')))
+        )
+          continue;
       }
-      throw refused(HYGIENE_GUARDS.clean, 'The hygiene worktree has local changes; it was kept.');
+      throw refused(
+        HYGIENE_GUARDS.clean,
+        'The hygiene worktree has local changes; it was kept.',
+      );
     }
     try {
-      await this.removeWorktree(mainRoot, worktreePath, false, async (args, cwd, options) => {
-        if (args[0] === 'worktree' && args[1] === 'remove') {
-          // The helper has unlinked the dependency junction. Git's own removal
-          // check omits ignored files, so check again before invoking removal.
-          const ignored = await this.git([
-            'ls-files', '--others', '--ignored', '--exclude-standard', '-z',
-          ], worktreePath);
-          if (ignored.exitCode !== 0 || ignored.stdout.length > 0) {
-            throw refused(HYGIENE_GUARDS.clean, 'The hygiene worktree could not be verified clean; it was kept.');
+      await this.removeWorktree(
+        mainRoot,
+        worktreePath,
+        false,
+        async (args, cwd, options) => {
+          if (args[0] === 'worktree' && args[1] === 'remove') {
+            // The helper has unlinked the dependency junction. Git's own removal
+            // check omits ignored files, so check again before invoking removal.
+            const ignored = await this.git(
+              ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'],
+              worktreePath,
+            );
+            if (ignored.exitCode !== 0 || ignored.stdout.length > 0) {
+              throw refused(
+                HYGIENE_GUARDS.clean,
+                'The hygiene worktree could not be verified clean; it was kept.',
+              );
+            }
           }
-        }
-        return this.run(args, cwd, options);
-      });
+          return this.run(args, cwd, options);
+        },
+      );
     } catch (error: unknown) {
-      this.deps.logger.error('[task-hygiene-git] rollback worktree removal failed', toError(error));
-      throw refused(HYGIENE_GUARDS.clean, 'The hygiene worktree could not be removed safely.');
+      this.deps.logger.error(
+        '[task-hygiene-git] rollback worktree removal failed',
+        toError(error),
+      );
+      throw refused(
+        HYGIENE_GUARDS.clean,
+        'The hygiene worktree could not be removed safely.',
+      );
     }
     await this.deleteBranch(mainRoot, branch, baseSha);
     this.liveTokens.delete(token);
@@ -633,46 +941,85 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
     await this.checkTip(target);
     await this.checkHostCommit(target);
     const branch = hygieneBranchName(target.stamp);
-    const problem = await this.unpublishedProblem(target.mainRoot, branch, target.commitSha);
+    const problem = await this.unpublishedProblem(
+      target.mainRoot,
+      branch,
+      target.commitSha,
+    );
     if (problem !== null) throw refused(HYGIENE_GUARDS.unpublished, problem);
     try {
       // Guard 5 lives in the helper: lease, lock refusal, dirty refusal,
       // junction unlinked before `git worktree remove`.
-      await this.removeWorktree(target.mainRoot, path.resolve(entry.path), false, this.run);
+      await this.removeWorktree(
+        target.mainRoot,
+        path.resolve(entry.path),
+        false,
+        this.run,
+      );
     } catch (error: unknown) {
-      this.deps.logger.warn('[task-hygiene-git] undo refused: worktree not removable', {
-        error: toError(error).message,
-      });
+      this.deps.logger.warn(
+        '[task-hygiene-git] undo refused: worktree not removable',
+        {
+          error: toError(error).message,
+        },
+      );
       throw refused(
         HYGIENE_GUARDS.clean,
         'The hygiene worktree is locked or has local changes; nothing was removed.',
       );
     }
     await this.deleteBranch(target.mainRoot, branch, target.commitSha);
-    this.deps.logger.info('[task-hygiene-git] hygiene batch discarded; commit recoverable until gc', {
-      branch,
-      commitSha: target.commitSha,
-    });
+    this.deps.logger.info(
+      '[task-hygiene-git] hygiene batch discarded; commit recoverable until gc',
+      {
+        branch,
+        commitSha: target.commitSha,
+      },
+    );
   }
 
   /** Guard 1: stamp, sha, main root, registered worktree on its branch. */
-  private async checkIdentity(target: HygieneBatchTarget): Promise<GitWorktreeInfo> {
+  private async checkIdentity(
+    target: HygieneBatchTarget,
+  ): Promise<GitWorktreeInfo> {
     const { mainRoot, stamp, commitSha } = target;
     if (!HYGIENE_STAMP_RE.test(stamp) || !SHA_RE.test(commitSha)) {
       throw refused(HYGIENE_GUARDS.identity, 'Unknown batch.');
     }
     const entries = await this.listWorktrees(mainRoot, 'DISCARD_REFUSED');
     const main = entries[0];
-    if (!main || (await canonicalKey(main.path)) !== (await canonicalKey(mainRoot))) {
-      throw refused(HYGIENE_GUARDS.identity, 'The batch does not belong to this repository.');
+    if (
+      !main ||
+      (await canonicalKey(main.path)) !== (await canonicalKey(mainRoot))
+    ) {
+      throw refused(
+        HYGIENE_GUARDS.identity,
+        'The batch does not belong to this repository.',
+      );
     }
-    const entry = await this.findHygieneWorktree(mainRoot, target.stamp, entries);
+    const entry = await this.findHygieneWorktree(
+      mainRoot,
+      target.stamp,
+      entries,
+    );
     if (!entry) {
-      throw refused(HYGIENE_GUARDS.identity, 'The hygiene worktree is not registered.');
+      throw refused(
+        HYGIENE_GUARDS.identity,
+        'The hygiene worktree is not registered.',
+      );
     }
-    const head = await this.git(['rev-parse', '--symbolic-full-name', 'HEAD'], path.resolve(entry.path));
-    if (head.exitCode !== 0 || head.stdout.trim() !== `refs/heads/${hygieneBranchName(stamp)}`) {
-      throw refused(HYGIENE_GUARDS.identity, 'The hygiene worktree is not on its batch branch.');
+    const head = await this.git(
+      ['rev-parse', '--symbolic-full-name', 'HEAD'],
+      path.resolve(entry.path),
+    );
+    if (
+      head.exitCode !== 0 ||
+      head.stdout.trim() !== `refs/heads/${hygieneBranchName(stamp)}`
+    ) {
+      throw refused(
+        HYGIENE_GUARDS.identity,
+        'The hygiene worktree is not on its batch branch.',
+      );
     }
     return entry;
   }
@@ -680,14 +1027,23 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
   /** Guard 2: branch tip and worktree HEAD are the batch commit. */
   private async checkTip(target: HygieneBatchTarget): Promise<void> {
     const branch = hygieneBranchName(target.stamp);
-    const tip = await this.git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], target.mainRoot);
+    const tip = await this.git(
+      ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`],
+      target.mainRoot,
+    );
     if (tip.exitCode !== 0 || tip.stdout.trim() !== target.commitSha) {
-      throw refused(HYGIENE_GUARDS.tip, 'The batch branch has moved since the batch was committed.');
+      throw refused(
+        HYGIENE_GUARDS.tip,
+        'The batch branch has moved since the batch was committed.',
+      );
     }
     const worktree = hygieneWorktreePath(target.mainRoot, target.stamp);
     const head = await this.git(['rev-parse', 'HEAD'], worktree);
     if (head.exitCode !== 0 || head.stdout.trim() !== target.commitSha) {
-      throw refused(HYGIENE_GUARDS.tip, 'The hygiene worktree has moved since the batch was committed.');
+      throw refused(
+        HYGIENE_GUARDS.tip,
+        'The hygiene worktree has moved since the batch was committed.',
+      );
     }
   }
 
@@ -696,19 +1052,38 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
     const { mainRoot, commitSha, stamp } = target;
     const parents = await this.parentsOf(mainRoot, commitSha);
     if (parents.length !== 1) {
-      throw refused(HYGIENE_GUARDS.hostCommit, 'The batch commit is not a single-parent commit.');
+      throw refused(
+        HYGIENE_GUARDS.hostCommit,
+        'The batch commit is not a single-parent commit.',
+      );
     }
-    const subject = await this.git(['log', '-1', '--format=%s', commitSha], mainRoot);
-    if (subject.exitCode !== 0 || subject.stdout.trim() !== hygieneCommitSubject(stamp)) {
-      throw refused(HYGIENE_GUARDS.hostCommit, 'The batch commit was not made by the host.');
+    const subject = await this.git(
+      ['log', '-1', '--format=%s', commitSha],
+      mainRoot,
+    );
+    if (
+      subject.exitCode !== 0 ||
+      subject.stdout.trim() !== hygieneCommitSubject(stamp)
+    ) {
+      throw refused(
+        HYGIENE_GUARDS.hostCommit,
+        'The batch commit was not made by the host.',
+      );
     }
     const names = await this.git(
       ['diff-tree', '--no-commit-id', '--name-only', '-r', '-z', commitSha],
       mainRoot,
     );
     const paths = names.stdout.split('\0').filter(Boolean);
-    if (names.exitCode !== 0 || paths.length === 0 || paths.some((p) => !p.startsWith(SPECS_PREFIX))) {
-      throw refused(HYGIENE_GUARDS.hostCommit, 'The batch commit changes files outside .ptah/specs/.');
+    if (
+      names.exitCode !== 0 ||
+      paths.length === 0 ||
+      paths.some((p) => !p.startsWith(SPECS_PREFIX))
+    ) {
+      throw refused(
+        HYGIENE_GUARDS.hostCommit,
+        'The batch commit changes files outside .ptah/specs/.',
+      );
     }
     return paths;
   }
@@ -723,13 +1098,22 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
     commitSha: string,
   ): Promise<string | null> {
     const remotes = await this.git(
-      ['for-each-ref', '--format=%(refname)', '--contains', commitSha, 'refs/remotes/'],
+      [
+        'for-each-ref',
+        '--format=%(refname)',
+        '--contains',
+        commitSha,
+        'refs/remotes/',
+      ],
       mainRoot,
     );
     if (remotes.exitCode !== 0 || remotes.stdout.trim() !== '') {
       return 'The batch commit was pushed to a remote.';
     }
-    const upstream = await this.git(['rev-parse', '--abbrev-ref', `${branch}@{upstream}`], mainRoot);
+    const upstream = await this.git(
+      ['rev-parse', '--abbrev-ref', `${branch}@{upstream}`],
+      mainRoot,
+    );
     if (upstream.exitCode === 0) {
       return 'The batch branch tracks an upstream branch.';
     }
@@ -737,8 +1121,15 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
       ['branch', '--format=%(refname)', '--contains', commitSha],
       mainRoot,
     );
-    const listed = branches.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    if (branches.exitCode !== 0 || listed.length !== 1 || listed[0] !== `refs/heads/${branch}`) {
+    const listed = branches.stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (
+      branches.exitCode !== 0 ||
+      listed.length !== 1 ||
+      listed[0] !== `refs/heads/${branch}`
+    ) {
       return 'Another branch contains the batch commit.';
     }
     let base: string;
@@ -752,7 +1143,10 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
       });
       return 'The base branch could not be read.';
     }
-    const ancestor = await this.git(['merge-base', '--is-ancestor', commitSha, base], mainRoot);
+    const ancestor = await this.git(
+      ['merge-base', '--is-ancestor', commitSha, base],
+      mainRoot,
+    );
     if (ancestor.exitCode !== 1) {
       return 'The batch commit is already on the base branch.';
     }
@@ -763,9 +1157,16 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
   // helpers
   // -------------------------------------------------------------------------
 
-  private async deleteBranch(mainRoot: string, branch: string, expectedSha: string): Promise<void> {
+  private async deleteBranch(
+    mainRoot: string,
+    branch: string,
+    expectedSha: string,
+  ): Promise<void> {
     // Compare-and-delete: refuses when the ref moved after the guards ran.
-    const deleted = await this.git(['update-ref', '-d', `refs/heads/${branch}`, expectedSha], mainRoot);
+    const deleted = await this.git(
+      ['update-ref', '-d', `refs/heads/${branch}`, expectedSha],
+      mainRoot,
+    );
     if (deleted.exitCode !== 0) {
       this.deps.logger.warn('[task-hygiene-git] branch kept: ref moved', {
         branch,
@@ -779,7 +1180,9 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
     }
   }
 
-  private async resolveBaseRef(mainRoot: string): Promise<{ base: string; baseSha: string }> {
+  private async resolveBaseRef(
+    mainRoot: string,
+  ): Promise<{ base: string; baseSha: string }> {
     const remoteHead = await this.git(
       ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'],
       mainRoot,
@@ -789,20 +1192,38 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
     if (remoteHead.exitCode === 0 && remoteBase) {
       candidates.push({ base: remoteBase, ref: `refs/remotes/${remoteBase}` });
     }
-    candidates.push({ base: 'main', ref: 'refs/heads/main' }, { base: 'master', ref: 'refs/heads/master' });
+    candidates.push(
+      { base: 'main', ref: 'refs/heads/main' },
+      { base: 'master', ref: 'refs/heads/master' },
+    );
     for (const { base, ref } of candidates) {
-      const sha = await this.git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], mainRoot);
+      const sha = await this.git(
+        ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`],
+        mainRoot,
+      );
       const baseSha = sha.stdout.trim();
       if (sha.exitCode === 0 && SHA_RE.test(baseSha)) return { base, baseSha };
     }
-    throw new HygieneError('PREPARE_FAILED', 'No base branch (origin/HEAD, main or master) was found.');
+    throw new HygieneError(
+      'PREPARE_FAILED',
+      'No base branch (origin/HEAD, main or master) was found.',
+    );
   }
 
-  private async parentsOf(mainRoot: string, commitSha: string): Promise<string[]> {
-    const listed = await this.git(['rev-list', '--parents', '-n', '1', commitSha], mainRoot);
+  private async parentsOf(
+    mainRoot: string,
+    commitSha: string,
+  ): Promise<string[]> {
+    const listed = await this.git(
+      ['rev-list', '--parents', '-n', '1', commitSha],
+      mainRoot,
+    );
     const [self, ...parents] = listed.stdout.trim().split(/\s+/);
     if (listed.exitCode !== 0 || self !== commitSha) {
-      throw refused(HYGIENE_GUARDS.hostCommit, 'The batch commit could not be read.');
+      throw refused(
+        HYGIENE_GUARDS.hostCommit,
+        'The batch commit could not be read.',
+      );
     }
     return parents;
   }
@@ -812,7 +1233,8 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
     stamp: string,
     known?: GitWorktreeInfo[],
   ): Promise<GitWorktreeInfo | undefined> {
-    const entries = known ?? (await this.listWorktrees(mainRoot, 'PREPARE_FAILED'));
+    const entries =
+      known ?? (await this.listWorktrees(mainRoot, 'PREPARE_FAILED'));
     const expected = await canonicalKey(hygieneWorktreePath(mainRoot, stamp));
     for (const entry of entries.slice(1)) {
       if (entry.prunable) continue;
@@ -828,9 +1250,15 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
     try {
       return await readManagedWorktrees(root, this.run);
     } catch (error: unknown) {
-      this.deps.logger.error('[task-hygiene-git] worktree list failed', toError(error));
+      this.deps.logger.error(
+        '[task-hygiene-git] worktree list failed',
+        toError(error),
+      );
       if (code === 'DISCARD_REFUSED') {
-        throw refused(HYGIENE_GUARDS.identity, 'Could not read the repository worktrees.');
+        throw refused(
+          HYGIENE_GUARDS.identity,
+          'Could not read the repository worktrees.',
+        );
       }
       throw new HygieneError(code, 'Could not read the repository worktrees.');
     }
@@ -840,8 +1268,14 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
     return this.run(args, cwd);
   }
 
-  private failure(code: 'PREPARE_FAILED' | 'COMMIT_FAILED', message: string, stderr: string): HygieneError {
-    this.deps.logger.warn(`[task-hygiene-git] ${message}`, { stderr: stderr.trim() });
+  private failure(
+    code: 'PREPARE_FAILED' | 'COMMIT_FAILED',
+    message: string,
+    stderr: string,
+  ): HygieneError {
+    this.deps.logger.warn(`[task-hygiene-git] ${message}`, {
+      stderr: stderr.trim(),
+    });
     return new HygieneError(code, message);
   }
 }

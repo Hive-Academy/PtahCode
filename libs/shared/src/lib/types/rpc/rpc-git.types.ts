@@ -130,11 +130,7 @@ export type GitInfoParams = GitWorkspaceScopedParams;
  *   live worktree of one (`GIT_ROOT_UNAVAILABLE`); set by the webview only.
  */
 export type GitStatusUnavailableReason =
-  | 'output-too-large'
-  | 'timeout'
-  | 'error'
-  | 'locked'
-  | 'root-unavailable';
+  'output-too-large' | 'timeout' | 'error' | 'locked' | 'root-unavailable';
 
 /** Response from git:info RPC method */
 export interface GitInfoResult {
@@ -508,6 +504,8 @@ export interface GitShowFileParams extends GitWorkspaceScopedParams {
 
 /** Result from git:showFile RPC method */
 export interface GitShowFileResult {
+  /** User-facing read refusal, when content is unavailable. */
+  error?: string;
   /** File content from HEAD (empty string for new/untracked files) */
   content: string;
   /** Whether the file is binary */

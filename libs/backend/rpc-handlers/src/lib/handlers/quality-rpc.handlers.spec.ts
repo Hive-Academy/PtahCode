@@ -1,3 +1,9 @@
+import 'reflect-metadata';
+import * as nodeFs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { runWithRpcSource } from '../remote-access/rpc-caller-context';
+import { REMOTE_FILE_REFUSAL_MESSAGE } from '../remote-access/remote-file-access-policy';
 /**
  * QualityRpcHandlers — unit specs.
  *
@@ -39,8 +45,6 @@
  * Source-under-test:
  *   `libs/backend/rpc-handlers/src/lib/handlers/quality-rpc.handlers.ts`
  */
-
-import 'reflect-metadata';
 
 import type {
   Logger,
@@ -545,5 +549,118 @@ describe('QualityRpcHandlers', () => {
       expect(response.error).toBe('render error');
       expect(h.sentry.captureException).toHaveBeenCalled();
     });
+  });
+});
+
+describe('quality:getAssessment for remote callers', () => {
+  let root: string;
+
+  beforeEach(async () => {
+    root = await nodeFs.realpath(
+      await nodeFs.mkdtemp(path.join(os.tmpdir(), 'quality-policy-')),
+    );
+    await nodeFs.mkdir(path.join(root, 'src'));
+    for (const file of ['.env', 'src/example.ts', 'src/shared.ts'])
+      await nodeFs.writeFile(path.join(root, file), 'example-token-value');
+    await nodeFs.link(
+      path.join(root, 'src/shared.ts'),
+      path.join(root, 'src/second-name.ts'),
+    );
+  });
+  afterEach(() => nodeFs.rm(root, { recursive: true, force: true }));
+
+  /** One finding and one derived recommendation per file. */
+  function intelligenceFor(files: readonly string[]) {
+    const value = makeIntelligence();
+    value.qualityAssessment.antiPatterns = files.map((file) => ({
+      type: 'typescript-explicit-any',
+      severity: 'warning',
+      location: { file, line: 1 },
+      message: 'example-token-value',
+      suggestion: 'Review the value.',
+      frequency: 1,
+    })) as typeof value.qualityAssessment.antiPatterns;
+    value.prescriptiveGuidance = {
+      summary: 'Primary areas for improvement: typescript.',
+      recommendations: files.map((file, index) => ({
+        priority: index + 1,
+        category: 'TypeScript',
+        issue: 'example-token-value',
+        solution: 'Review the value.',
+        exampleFiles: [file],
+      })),
+      totalTokens: 1,
+      wasTruncated: false,
+    };
+    return value;
+  }
+
+  it('returns filtered copies of findings and guidance and preserves the service result', async () => {
+    const h = makeHarness({ workspaceRoot: root });
+    h.handlers.register();
+    const value = intelligenceFor([
+      '.env',
+      'src/example.ts',
+      path.join(root, 'src/example.ts'),
+      path.join(root, '.env'),
+      'src/shared.ts',
+    ]);
+    const snapshot = structuredClone(value);
+    h.intelligence.getIntelligence.mockResolvedValue(value);
+    const invoke = () =>
+      call<{ intelligence: typeof value }>(h, 'quality:getAssessment');
+    const before = await runWithRpcSource({ kind: 'desktop' }, invoke);
+    const remote = await runWithRpcSource(
+      { kind: 'remote', deviceId: 'device-a', clientId: 'client-a' },
+      invoke,
+    );
+    const after = await runWithRpcSource({ kind: 'desktop' }, invoke);
+
+    const expected = [
+      REMOTE_FILE_REFUSAL_MESSAGE,
+      'example-token-value',
+      'example-token-value',
+      REMOTE_FILE_REFUSAL_MESSAGE,
+      REMOTE_FILE_REFUSAL_MESSAGE,
+    ];
+    expect(
+      remote.intelligence.qualityAssessment.antiPatterns.map(
+        (item) => item.message,
+      ),
+    ).toEqual(expected);
+    const guidance = remote.intelligence.prescriptiveGuidance;
+    expect(guidance.recommendations.map((item) => item.issue)).toEqual(
+      expected,
+    );
+    expect(guidance.recommendations[0].solution).toBe('Review the value.');
+    expect(guidance.summary).toBe(value.prescriptiveGuidance.summary);
+    expect(value).toEqual(snapshot);
+    expect(remote.intelligence).not.toBe(value);
+    expect(before.intelligence).toBe(value);
+    expect(after.intelligence).toBe(value);
+  });
+
+  it('filters a recommendation that names no source file, but keeps the fixed guidance of a clean assessment', async () => {
+    const h = makeHarness({ workspaceRoot: root });
+    h.handlers.register();
+    const invoke = async (files: readonly string[]) => {
+      const value = intelligenceFor(files);
+      value.prescriptiveGuidance.recommendations = [
+        {
+          priority: 1,
+          category: 'Testing',
+          issue: 'example issue',
+          solution: 'example solution',
+        },
+      ];
+      h.intelligence.getIntelligence.mockResolvedValue(value);
+      const remote = await runWithRpcSource(
+        { kind: 'remote', deviceId: 'device-a', clientId: 'client-a' },
+        () => call<{ intelligence: typeof value }>(h, 'quality:getAssessment'),
+      );
+      return remote.intelligence.prescriptiveGuidance.recommendations[0].issue;
+    };
+    expect(await invoke(['src/example.ts'])).toBe(REMOTE_FILE_REFUSAL_MESSAGE);
+    expect(await invoke([])).toBe('example issue');
   });
 });

@@ -83,6 +83,7 @@ import { CapabilityToggleStore } from '../capabilities/capability-toggle-store';
 import { CapabilityResolverService } from '../capabilities/capability-resolver.service';
 import { ClaudeApprovalReader } from '../capabilities/claude-approval.reader';
 import { McpInstallService } from '../mcp-directory/mcp-install.service';
+import { McpImportSecretStore } from '../mcp-directory/mcp-import-secrets';
 import { McpOAuthInstalledManifestStore } from '../mcp-directory/oauth/mcp-oauth-installed-manifest';
 import { McpOAuthService } from '../mcp-directory/oauth/mcp-oauth.service';
 import { createMcpOAuthTokenStore } from '../mcp-directory/oauth/mcp-oauth-token-store';
@@ -688,6 +689,9 @@ function registerMcpGateway(container: DependencyContainer): void {
           }),
         },
         intents: new McpIntentStore(),
+        // Imported header/env values are resolved from the same encrypted
+        // slots, per server key (issue #1503).
+        secrets: new McpImportSecretStore(slots),
         capabilities,
         logger,
       });

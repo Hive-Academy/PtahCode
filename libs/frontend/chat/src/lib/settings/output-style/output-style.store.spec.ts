@@ -400,9 +400,14 @@ describe('OutputStyleStore', () => {
         '.claude/settings.json changed on disk while Ptah was updating it. Nothing was written and your chosen style is unaffected — try again.',
       );
       await store.activate(null, { enabled: true, tier: 'project' });
-      expect(store.parityWarning()).toContain('changed on disk while Ptah was updating it');
+      expect(store.parityWarning()).toContain(
+        'changed on disk while Ptah was updating it',
+      );
 
-      responses['outputStyle:activate'] = outcome('DELETE_FAILED', 'host detail');
+      responses['outputStyle:activate'] = outcome(
+        'DELETE_FAILED',
+        'host detail',
+      );
       await store.activate(null, { enabled: true, tier: 'project' });
       expect(store.parityWarning()).toBe(
         'Your style is active in Ptah, but the settings file for the command line could not be updated.',
@@ -540,27 +545,41 @@ describe('OutputStyleStore', () => {
     });
 
     it('turns a transport failure into WRITE_FAILED with a fixed sentence, never the host text', async () => {
-      responses['outputStyle:save'] = { isSuccess: () => false, error: 'host detail: EACCES' };
+      responses['outputStyle:save'] = {
+        isSuccess: () => false,
+        error: 'host detail: EACCES',
+      };
 
       const error = await store.save(saveParams);
 
-      expect(error).toEqual({ code: 'WRITE_FAILED', message: 'Could not save the output style.' });
+      expect(error).toEqual({
+        code: 'WRITE_FAILED',
+        message: 'Could not save the output style.',
+      });
       expect(store.failedOperation()).toBe('save');
     });
   });
 
   describe('failure tagging (Moderate 4)', () => {
     it('tags a failed load as open, and a failed copy as copy rather than save', async () => {
-      responses['outputStyle:get'] = { isSuccess: () => false, error: 'host detail' };
+      responses['outputStyle:get'] = {
+        isSuccess: () => false,
+        error: 'host detail',
+      };
       await store.load('Terse', 'user');
       expect(store.failedOperation()).toBe('open');
 
       const error = await store.copyToProjectTier('Terse', false);
       expect(store.failedOperation()).toBe('copy');
-      expect(error?.message).toBe('Could not copy the output style to the project.');
+      expect(error?.message).toBe(
+        'Could not copy the output style to the project.',
+      );
 
       responses['outputStyle:get'] = ok({ style: { ...USER_STYLE, body: '' } });
-      responses['outputStyle:save'] = { isSuccess: () => false, error: 'could not be written' };
+      responses['outputStyle:save'] = {
+        isSuccess: () => false,
+        error: 'could not be written',
+      };
       await store.copyToProjectTier('Terse', false);
       expect(store.failedOperation()).toBe('copy');
     });
@@ -625,9 +644,35 @@ describe('OutputStyleStore', () => {
 
       await store.copyToProjectTier('Simplified Technical English', false);
 
-      const saveCall = call.mock.calls.find(([method]) => method === 'outputStyle:save');
-      expect(saveCall?.[1]).toEqual(expect.objectContaining({ tier: 'project' }));
+      const saveCall = call.mock.calls.find(
+        ([method]) => method === 'outputStyle:save',
+      );
+      expect(saveCall?.[1]).toEqual(
+        expect.objectContaining({ tier: 'project' }),
+      );
       expect(saveCall?.[1]).not.toHaveProperty('overwrite');
+    });
+
+    it('never opens or copies a style whose content is hidden', async () => {
+      responses['outputStyle:get'] = ok({
+        style: {
+          ...USER_STYLE,
+          description: '',
+          body: '',
+          contentHidden: true,
+        },
+      });
+
+      expect(await store.load(USER_STYLE.name, 'user')).toBeNull();
+      expect(store.failedOperation()).toBe('open');
+      expect(
+        await store.copyToProjectTier(USER_STYLE.name, true),
+      ).not.toBeNull();
+      expect(store.failedOperation()).toBe('copy');
+      expect(call).not.toHaveBeenCalledWith(
+        'outputStyle:save',
+        expect.anything(),
+      );
     });
 
     it('reads the user-tier style and re-saves it into the project tier (Req 5.5)', async () => {

@@ -243,6 +243,11 @@ export interface TaskSpecSummary {
    * a folder with the same id (0f.2). Absent when there is none.
    */
   siblingCopies?: TaskWorktreeRef[];
+  /**
+   * Set only in a reply to a remote caller that may not read this `task.md`.
+   * All fields except the folder name are then placeholders, `status` too.
+   */
+  contentHidden?: true;
 }
 
 /** Detail shape — summary plus the markdown body and folder artifact list. */
@@ -251,7 +256,10 @@ export interface TaskSpecDetail extends TaskSpecSummary {
   body: string;
   /** filenames present in the folder (context.md, tasks.md, ...). */
   artifacts: string[];
-  entries?: Array<{ name: string; kind: 'file' | 'directory' | 'symlink' | 'other' }>;
+  entries?: Array<{
+    name: string;
+    kind: 'file' | 'directory' | 'symlink' | 'other';
+  }>;
 }
 
 export type TaskDocumentKind =
@@ -266,7 +274,8 @@ export type TaskDocumentKind =
   | 'reports'
   | 'other';
 
-export type TaskDigestExtraction = 'none' | 'ok' | 'capped' | 'skipped' | 'failed';
+export type TaskDigestExtraction =
+  'none' | 'ok' | 'capped' | 'skipped' | 'failed';
 
 export interface TaskDigestDocument {
   name: string;
@@ -335,4 +344,3 @@ export interface ExcludedTaskFolder {
     | 'missing_title'
     | 'unreadable';
 }
-

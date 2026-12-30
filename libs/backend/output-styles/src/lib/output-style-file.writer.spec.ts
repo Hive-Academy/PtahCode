@@ -437,6 +437,52 @@ describe('OutputStyleFileWriter', () => {
     });
   });
 
+  describe('checkWrite', () => {
+    const refusal = { code: 'IMMUTABLE', message: 'Refused.' } as const;
+
+    it('is asked about the edited file and the target of a rename, and a refusal changes nothing', async () => {
+      const { writer, fs } = makeWriter();
+      await fs.writeFile(projectFile('legacy.md'), styleFile('House Style'));
+      const checkWrite = jest.fn(async ({ fileName }: { fileName: string }) =>
+        fileName === 'renamed.md' ? refusal : null,
+      );
+
+      const result = await writer.save({
+        tier: 'project',
+        name: 'Renamed',
+        originalName: 'House Style',
+        description: 'x',
+        keepCodingInstructions: false,
+        body: 'replaced',
+        checkWrite,
+      });
+
+      expect(result).toEqual({ ok: false, error: refusal });
+      expect(checkWrite.mock.calls.map(([file]) => file.fileName)).toEqual([
+        'legacy.md',
+        'renamed.md',
+      ]);
+      expect(await fs.readFile(projectFile('legacy.md'))).toBe(
+        styleFile('House Style'),
+      );
+      expect(fs.__state.files.has(projectFile('renamed.md'))).toBe(false);
+    });
+
+    it('stops a delete', async () => {
+      const { writer, fs } = makeWriter();
+      await fs.writeFile(projectFile('legacy.md'), styleFile('House Style'));
+
+      const result = await writer.delete({
+        tier: 'project',
+        name: 'House Style',
+        checkWrite: async () => refusal,
+      });
+
+      expect(result).toEqual({ ok: false, error: refusal });
+      expect(fs.__state.files.has(projectFile('legacy.md'))).toBe(true);
+    });
+  });
+
   describe('no workspace open', () => {
     it('reports NO_WORKSPACE for the project tier', async () => {
       const { writer, fs } = makeWriter(createMockFileSystemProvider(), null);

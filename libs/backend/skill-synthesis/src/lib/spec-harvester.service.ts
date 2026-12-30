@@ -4,7 +4,9 @@
  * eligible for harvest. Legacy carrier-less folders are skipped. Three jobs:
  *  1. harvest()  — reconcile the optimistic `succeeded:true` invocation events
  *     of each finished task against its task-level verdict (`taskVerdict`:
- *     cancelled -> failed; done -> the latest work review), by task id within
+ *     done -> the latest work review; cancelled -> succeeded only with a merged
+ *     record and a succeeded work review, otherwise failed). Cancelled carriers
+ *     wait for merge evidence before the one-time reconcile, by task id within
  *     the same workspace, and write review grades. Folders skipped for want of
  *     a carrier are warned about once per run rather than dropped silently.
  *  2. getRecentFindings() — feed review reports into the enhancer (SpecFindingsPort).
@@ -255,7 +257,10 @@ export class SpecHarvesterService implements SpecFindingsPort {
    * Event reconciliation runs for every finished spec with a task verdict on
    * every run, marker or not: the store only touches rows with
    * `reconciled_at IS NULL`, so it is idempotent and overlapping runs cannot
-   * flip an event twice. Grades and the marker are written only when the
+   * flip an event twice. A cancelled carrier is the exception while no merged
+   * record exists: its fallback verdict is deferred (reason
+   * `cancelled-awaiting-merge`) so a later merge can still decide the rows.
+   * Grades and the marker are written only when the
    * marker is missing, from an older version, or has a different digest.
    */
   async harvest(
@@ -387,7 +392,9 @@ export class SpecHarvesterService implements SpecFindingsPort {
    * (invalid arguments, a specs root outside the workspace, grades that could
    * not be written, or a marker that was not written). `reconciled` counts the
    * invocation events reconciled by this call; the store's `reconciled_at`
-   * guard keeps a second harvest from reconciling any event twice.
+   * guard keeps a second harvest from reconciling any event twice, and a
+   * cancelled carrier without a merged record is left unreconciled (reason
+   * `cancelled-awaiting-merge`) until merge evidence arrives.
    */
   async harvestTask(
     workspaceRoot: string,
@@ -558,8 +565,8 @@ export class SpecHarvesterService implements SpecFindingsPort {
       );
     }
     const workVerdict = taskVerdict(spec.reviews);
-    // A cancelled task that never merged is failed whatever the reviews say, so
-    // that verdict alone does not depend on them. Every other verdict reads the
+    // A cancelled task that never merged writes no verdict yet (see `count`
+    // below), so the reviews do not matter there. Every other verdict reads the
     // review set, and a set with a blocked chain or an unreadable listing can
     // not prove the absence of a `succeeded` verdict: writing `failed` from it
     // records a result that was never read (TASK_2026_2569 A, found in the
@@ -577,8 +584,11 @@ export class SpecHarvesterService implements SpecFindingsPort {
       (spec.reviewListingBlocked !== null ||
         spec.blockedReviewChains.length > 0);
     if (withheld) countReason('reconcile-skipped-incomplete-reviews');
+    // A cancelled fallback is not merge evidence. Reconciliation flips each
+    // event only once, so leave rows open until a merged record arrives.
+    if (cancelledWithoutMerge) countReason('cancelled-awaiting-merge');
     const count =
-      verdict === null || withheld
+      cancelledWithoutMerge || verdict === null || withheld
         ? 0
         : this.events.reconcileTaskEvents({
             taskId: spec.taskId,
