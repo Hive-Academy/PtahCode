@@ -241,7 +241,9 @@ const rateMicroUsd = z
 /**
  * The applied-rate snapshot stored with a usage row (issue #1782). Shared by
  * the usage-sink contract, the SQLite ledger boundary and the spend ledger, so
- * every producer persists the same shape.
+ * every producer persists the same shape. A `satisfies` clause would not compile
+ * in the libraries that build this source without strict null checks, so the
+ * spec checks that the shape matches `AppliedModelRate`.
  */
 export const appliedModelRateSchema = z
   .object({
@@ -252,7 +254,7 @@ export const appliedModelRateSchema = z
     source: z.enum(['openrouter', 'bundled', 'unavailable']),
     version: z.string().min(1).nullable(),
   })
-  .strict() satisfies z.ZodType<AppliedModelRate>;
+  .strict();
 
 /** A USD-per-token rate as integer micro-USD per million tokens, or null. */
 function ratePerMillionTokens(rate: number | undefined): number | null {

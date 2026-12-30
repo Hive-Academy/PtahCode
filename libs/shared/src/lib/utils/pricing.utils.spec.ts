@@ -6,6 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+import type { AppliedModelRate } from '../types/rpc-lane-spend.types';
 import {
   appliedModelRate,
   appliedModelRateSchema,
@@ -2034,7 +2035,9 @@ describe('applied model rates (issue #1782)', () => {
       source: 'openrouter',
       version: null,
     };
-    expect(appliedModelRateSchema.safeParse(valid).success).toBe(true);
+    // Compile-time check: the parsed shape is the shared type.
+    const parsed: AppliedModelRate = appliedModelRateSchema.parse(valid);
+    expect(parsed).toEqual(valid);
     expect(
       appliedModelRateSchema.safeParse({ ...valid, inputMicroUsdPerMtok: 1.5 })
         .success,
