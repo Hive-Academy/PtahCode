@@ -96,9 +96,10 @@ concurrency:
   group: publish-electron-${{ (github.event_name == 'schedule' || github.event.inputs.dry-run == 'true') && 'dry-run' || 'publish' }}
   cancel-in-progress: false
 
+# Read-only by default, so a dry run never holds a token that can push, tag or
+# release. Only the `release` job gets write access.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 env:
   NODE_VERSION: 22
@@ -293,9 +294,11 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      # Cache node_modules per OS — skips npm ci on cache hit
+      # Cache node_modules per OS — skips npm ci on cache hit. The weekly dry run
+      # uses no cache: it tests the install and fills no entry a release restores.
       - name: Cache node_modules
         id: cache-modules
+        if: github.event_name != 'schedule'
         uses: actions/cache@v4
         with:
           path: node_modules
@@ -664,6 +667,8 @@ jobs:
     needs: [prepare, build]
     if: needs.prepare.outputs.release_mode == 'publish'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Refuse unless publishing
         env:
