@@ -243,6 +243,7 @@ function makeHarness(
         sessionId: string,
         level: PermissionLevel,
       ) => void;
+      capStartLevel: (sessionId: string, level: PermissionLevel) => () => void;
     } | null;
   } = {},
 ): Harness {
@@ -907,7 +908,10 @@ describe('ConfigRpcHandlers', () => {
           'autopilot.enabled': false,
           'autopilot.permissionLevel': 'ask',
         },
-        chatSession: { applyExplicitRestartLevel },
+        chatSession: {
+          applyExplicitRestartLevel,
+          capStartLevel: () => () => undefined,
+        },
       });
       h.sdkAdapter.setSessionPermissionLevel.mockRejectedValue(
         new SessionUnavailableError('session not found'),
@@ -935,6 +939,121 @@ describe('ConfigRpcHandlers', () => {
       );
     });
 
+    it('applies the change to a replacement query that started while it was saved', async () => {
+      const h = makeHarness({
+        chatSession: {
+          applyExplicitRestartLevel: jest.fn(),
+          capStartLevel: () => () => undefined,
+        },
+      });
+      h.sdkAdapter.setSessionPermissionLevel.mockRejectedValueOnce(
+        new SessionUnavailableError('session not found'),
+      );
+      h.configManager.set.mockImplementation(async () => {
+        h.lifecycle.find.mockReturnValue({
+          query: {},
+          permissionLevel: 'yolo',
+        });
+      });
+      h.handlers.register();
+
+      await call(h, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'plan',
+        sessionId: 'sess-restarting',
+      });
+      expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenCalledTimes(2);
+      expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenLastCalledWith(
+        'sess-restarting',
+        'plan',
+      );
+    });
+
+    it.each([false, true])(
+      'caps the start of the chat before the save and releases the cap after it (save fails: %s)',
+      async (fails) => {
+        const order: string[] = [];
+        const h = makeHarness({
+          chatSession: {
+            applyExplicitRestartLevel: () => void order.push('forward'),
+            capStartLevel: (id, level) => {
+              order.push(`cap ${id} ${level}`);
+              return () => void order.push('release');
+            },
+          },
+        });
+        h.sdkAdapter.setSessionPermissionLevel.mockRejectedValue(
+          new SessionUnavailableError('session not found'),
+        );
+        h.configManager.set.mockImplementation(async () => {
+          order.push('save');
+          if (fails) throw new Error('disk full');
+        });
+        h.handlers.register();
+        const toggled = call(h, 'config:autopilot-toggle', {
+          enabled: true,
+          permissionLevel: 'plan',
+          sessionId: 'sess-restarting',
+        });
+        if (fails) await expect(toggled).rejects.toThrow('disk full');
+        else await toggled;
+        expect(order.slice(0, 2)).toEqual(['cap sess-restarting plan', 'save']);
+        expect(order.at(-1)).toBe('release');
+        expect(order.includes('forward')).toBe(!fails);
+      },
+    );
+
+    it('brings a change that reached only the replaced query to its replacement', async () => {
+      const applyExplicitRestartLevel = jest.fn();
+      const h = makeHarness({
+        chatSession: {
+          applyExplicitRestartLevel,
+          capStartLevel: () => () => undefined,
+        },
+      });
+      const oldQuery = {};
+      h.lifecycle.find.mockReturnValue({
+        query: oldQuery,
+        permissionLevel: 'ask',
+      });
+      h.configManager.set.mockImplementation(async () => {
+        h.lifecycle.find.mockReturnValue({ query: {}, permissionLevel: 'ask' });
+      });
+      h.handlers.register();
+      await call(h, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'yolo',
+        sessionId: 'sess-replaced',
+      });
+      expect(applyExplicitRestartLevel).toHaveBeenCalledWith(
+        'sess-replaced',
+        'yolo',
+      );
+      expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenCalledTimes(2);
+    });
+
+    it('succeeds with the saved level when the restarted query refuses the late change', async () => {
+      const h = makeHarness();
+      h.sdkAdapter.setSessionPermissionLevel
+        .mockRejectedValueOnce(new SessionUnavailableError('not found'))
+        .mockRejectedValueOnce(new Error('mode refused'));
+      h.configManager.set.mockImplementation(async () => {
+        h.lifecycle.find.mockReturnValue({ query: {}, permissionLevel: 'ask' });
+      });
+      h.handlers.register();
+      await expect(
+        call(h, 'config:autopilot-toggle', {
+          enabled: true,
+          permissionLevel: 'yolo',
+          sessionId: 'sess-late',
+        }),
+      ).resolves.toEqual({ enabled: true, permissionLevel: 'yolo' });
+      expect(h.permissionHandler.setPermissionLevel).toHaveBeenCalledWith(
+        'yolo',
+      );
+      expect(h.logger.error).toHaveBeenCalled();
+    });
+
     it('forwards explicit chat level through runtimeControls when revision is 0 (no live record), and skips when live or unnamed', async () => {
       const applyExplicitRestartLevel = jest.fn();
       const runtimeControls: SessionRuntimeControls = {
@@ -950,7 +1069,10 @@ describe('ConfigRpcHandlers', () => {
       };
       const h = makeHarness({
         runtimeControls,
-        chatSession: { applyExplicitRestartLevel },
+        chatSession: {
+          applyExplicitRestartLevel,
+          capStartLevel: () => () => undefined,
+        },
       });
       h.sdkAdapter.getActiveSessionIds.mockReturnValue([
         'active-sess',

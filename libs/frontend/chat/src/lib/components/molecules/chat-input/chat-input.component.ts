@@ -960,7 +960,16 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       return;
     }
     const enabled = (event.target as HTMLInputElement).checked;
-    const tabId = this.composerTabId() ?? this.tabManager.createTab();
+    let tabId = this.composerTabId();
+    if (!tabId) {
+      tabId = this.tabManager.createTab();
+      if (!this.draftTabId) {
+        // The new tab owns the text typed before it existed. Without this the
+        // tab-change effect restores the empty draft of the tab over it.
+        this.draftTabId = tabId;
+        this.saveDraft();
+      }
+    }
     this.tabManager.setDelegateFirst(tabId, enabled);
   }
 

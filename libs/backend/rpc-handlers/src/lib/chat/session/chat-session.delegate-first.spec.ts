@@ -136,7 +136,11 @@ function makeHarness(
     resumeSession: jest.fn(
       async (
         _sessionId: SessionId,
-        config: { systemPrompt?: string; permissionLevel?: PermissionLevel },
+        config: {
+          systemPrompt?: string;
+          permissionLevel?: PermissionLevel;
+          resolvePermissionLevel?: () => PermissionLevel | undefined;
+        },
       ) => {
         registered = true;
         record.config = config;
@@ -351,9 +355,14 @@ function makeHarness(
     setGlobalLevel: (level: PermissionLevel) => {
       globalLevel = level;
     },
-    endSession: (sessionId: string) =>
+    endSession: (sessionId: string, extra: object = {}) =>
       endListeners.forEach((listener) =>
-        listener({ sessionId, cause: 'stream-exit', workspaceRoot: WORKSPACE }),
+        listener({
+          sessionId,
+          cause: 'stream-exit',
+          workspaceRoot: WORKSPACE,
+          ...extra,
+        }),
       ),
     followUpQueue,
     delegateFirst,
@@ -1490,6 +1499,186 @@ describe('ChatSessionService and delegate-first', () => {
 
       expect((await pending).success).toBe(true);
       expect(resumedLevels(h)).toEqual(['yolo']);
+    });
+
+    it.each<[PermissionLevel, PermissionLevel]>([
+      ['yolo', 'plan'],
+      ['ask', 'yolo'],
+    ])(
+      'gives the adapter a change from %s to %s made while resumeSession prepares',
+      async (level, choice) => {
+        const h = await liveChat(level, level);
+        const seeded: (PermissionLevel | undefined)[] = [];
+        h.adapter.resumeSession.mockImplementationOnce(async (_id, config) => {
+          seeded.push(config.permissionLevel);
+          await Promise.resolve();
+          h.setGlobalLevel(choice);
+          h.service.applyExplicitRestartLevel(SESSION, choice);
+          seeded.push(config.resolvePermissionLevel?.());
+          return {};
+        });
+        expect((await h.service.continueSession(delegateTurn)).success).toBe(
+          true,
+        );
+        expect(seeded).toEqual([level, choice]);
+      },
+    );
+
+    it('caps the replacement at a pending choice only while its save runs', async () => {
+      const h = await liveChat('auto-edit', 'auto-edit');
+      const seen: (PermissionLevel | undefined)[] = [];
+      h.adapter.resumeSession.mockImplementationOnce(async (_id, config) => {
+        const read = () => void seen.push(config.resolvePermissionLevel?.());
+        const releaseLooser = h.service.capStartLevel(SESSION, 'yolo');
+        read();
+        const release = h.service.capStartLevel(TAB, 'plan');
+        read();
+        release();
+        releaseLooser();
+        read();
+        const other = h.service.capStartLevel('another-chat', 'plan');
+        read();
+        other();
+        return {};
+      });
+      await h.service.continueSession(delegateTurn);
+      expect(seen).toEqual(['auto-edit', 'plan', 'auto-edit', 'auto-edit']);
+    });
+
+    describe('an automatic resume after the query ended', () => {
+      type Resume = (h: Harness) => Promise<unknown>;
+      const continuation: Resume = async (h) => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
+      };
+      const watchdog: Resume = (h) =>
+        h.service.recoverAfterWatchdogStop({
+          sessionId: SESSION,
+          tabId: TAB,
+          prompt: 'continue',
+          senderName: 'Ptah recovery',
+          endedAt: Date.now(),
+        });
+
+      async function ended(level: PermissionLevel, resume: Resume) {
+        const h = await liveChat(level, level);
+        h.followUpQueue.noteTabSession(SESSION, TAB);
+        h.deregister();
+        h.adapter.isSessionActive.mockReturnValue(false);
+        h.endSession(SESSION, {
+          permissionLevel: level,
+          ...(resume === continuation
+            ? {
+                pendingContinuation: {
+                  tabId: TAB,
+                  text: 'continue',
+                  yieldedAt: Date.now(),
+                },
+              }
+            : {}),
+        });
+        return h;
+      }
+      const start = (h: Harness) => {
+        const config = h.adapter.resumeSession.mock.calls[0]?.[1];
+        return [config?.permissionLevel, config?.resolvePermissionLevel?.()];
+      };
+
+      it.each([
+        ['continuation', continuation],
+        ['watchdog', watchdog],
+      ])(
+        '%s: keeps the ended ask level when the global level becomes yolo',
+        async (_name, resume) => {
+          const h = await ended('ask', resume);
+          h.setGlobalLevel('yolo');
+          await resume(h);
+          expect(start(h)[0]).toBe('ask');
+        },
+      );
+
+      it('takes a stricter global level chosen before it starts', async () => {
+        const h = await ended('yolo', continuation);
+        h.setGlobalLevel('plan');
+        await continuation(h);
+        expect(start(h)[0]).toBe('plan');
+      });
+
+      it('takes a looser level the user chose for this chat', async () => {
+        const h = await ended('ask', continuation);
+        h.setGlobalLevel('yolo');
+        h.service.applyExplicitRestartLevel(SESSION, 'yolo');
+        await continuation(h);
+        expect(start(h)[0]).toBe('yolo');
+      });
+
+      it('keeps the level of a query that ends before resumeSession returns', async () => {
+        const h = await liveChat('ask', 'ask');
+        h.adapter.resumeSession.mockImplementationOnce(async () => {
+          h.endSession(SESSION, { permissionLevel: 'ask' });
+          return {};
+        });
+        await h.service.continueSession(delegateTurn);
+        h.deregister();
+        h.adapter.isSessionActive.mockReturnValue(false);
+        h.adapter.resumeSession.mockClear();
+        h.setGlobalLevel('yolo');
+        await watchdog(h);
+        expect(start(h)[0]).toBe('ask');
+      });
+
+      it.each([
+        [false, undefined],
+        [true, 'ask'],
+      ])(
+        'a tab close after the query ended (still shown elsewhere: %s) leaves the level %s',
+        async (stillDisplayed, expected) => {
+          const h = await ended('ask', watchdog);
+          await h.service.abortSession({
+            sessionId: SESSION,
+            tabId: TAB,
+            source: 'tab-close',
+            stillDisplayed,
+          });
+          const levels = (
+            h.service as unknown as {
+              recoveryLevels?: Map<string, { level: PermissionLevel }>;
+            }
+          ).recoveryLevels;
+          expect(levels?.get(SESSION)?.level).toBe(expected);
+        },
+      );
+
+      it.each([
+        [false, undefined],
+        [true, 'ask'],
+      ])(
+        'a tab close while the query is ending (still shown elsewhere: %s) leaves the level %s',
+        async (stillDisplayed, expected) => {
+          const h = await liveChat('ask', 'ask');
+          Object.assign(h.record, { ending: true });
+          await h.service.abortSession({
+            sessionId: SESSION,
+            tabId: TAB,
+            source: 'tab-close',
+            stillDisplayed,
+          });
+          h.endSession(SESSION, { cause: 'user-stop', permissionLevel: 'ask' });
+          const levels = (
+            h.service as unknown as {
+              recoveryLevels?: Map<string, { level: PermissionLevel }>;
+            }
+          ).recoveryLevels;
+          expect(levels?.get(SESSION)?.level).toBe(expected);
+        },
+      );
+
+      it('leaves a resume by the user at the global level', async () => {
+        const h = await ended('ask', watchdog);
+        h.setGlobalLevel('yolo');
+        await h.service.continueSession(delegateTurn);
+        expect(start(h)).toEqual([undefined, undefined]);
+      });
     });
 
     it('applies an explicit toggle made during interruptSession after the old record deregistered (yolo -> ask and ask -> yolo)', async () => {

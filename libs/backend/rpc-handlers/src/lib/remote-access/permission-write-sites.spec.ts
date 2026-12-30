@@ -531,7 +531,7 @@ const reviewed: Record<string, Review> = {
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.registerModelSet.config:model-set.apply › set:autopilot.enabled':
     { count: 1, owner: 'config:model-set' },
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › setPermission':
-    { count: 2, owner: 'config:autopilot-toggle' },
+    { count: 3, owner: 'config:autopilot-toggle' },
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › set:autopilot.enabled':
     { count: 4, owner: 'config:autopilot-toggle' },
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › set:autopilot.permissionLevel':
@@ -755,6 +755,9 @@ const reviewed: Record<string, Review> = {
   // Keeps the level of a restarted query until its resume succeeds.
   'chat/session/chat-session.service.ts › ChatSessionService.autoResumeIfInactive › set:dynamic':
     { count: 1, nonRpcCaller: 'ChatSessionService.autoResumeIfInactive' },
+  // Keeps the level of an ended query, a floor for its automatic resume.
+  'chat/session/chat-session.service.ts › ChatSessionService.subscribeToSessionEnd › set:dynamic':
+    { count: 1, nonRpcCaller: 'ChatSessionService.subscribeToSessionEnd' },
   // Stores the user's explicit level for a pending restart; guarded at config:autopilot-toggle.
   'chat/session/chat-session.service.ts › ChatSessionService.applyExplicitRestartLevel › set:dynamic':
     {

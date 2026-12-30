@@ -292,6 +292,7 @@ describe('SessionControl provider end ownership', () => {
       expect(notifyAll).toHaveBeenCalledWith(
         expect.objectContaining({
           cause: 'stream-exit',
+          permissionLevel: 'ask',
           pendingContinuation: {
             tabId: KEY,
             text,
@@ -547,6 +548,7 @@ describe('SessionControl end causes', () => {
       sessionId: KEY,
       workspaceRoot: '/tmp/test',
       cause: expected,
+      permissionLevel: 'ask',
     });
   });
 
@@ -1083,6 +1085,7 @@ describe('SessionControl.endSessionIfTokenMatches', () => {
       sessionId: KEY,
       workspaceRoot: '/tmp/test',
       cause: 'unknown',
+      permissionLevel: 'ask',
     });
   });
 

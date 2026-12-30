@@ -2124,9 +2124,24 @@ describe('ChatInputComponent', () => {
       expect(toggle()?.getAttribute('role')).toBe('switch');
       expect(toggle()?.checked).toBe(false);
 
+      const attachments = fixture.debugElement.injector.get(
+        ComposerAttachmentsService,
+      );
+      const image = { data: 'aGk=', mediaType: 'image/png' } as never;
+      fixture.componentInstance.restoreContentToInput('typed before the tab', {
+        replace: true,
+      });
+      attachments.restore([], [image]);
+      fixture.detectChanges();
+
       // Toggling on a fresh chat creates a tab and sets delegateFirst = true
       toggle()?.click();
       fixture.detectChanges();
+      expect(fixture.componentInstance.liveDraftFor('created-tab-1')).toEqual({
+        text: 'typed before the tab',
+        files: [],
+        images: [image],
+      });
       expect(mockTabManager.createTab).toHaveBeenCalledTimes(1);
       expect(mockTabManager.setDelegateFirst).toHaveBeenCalledWith(
         'created-tab-1',

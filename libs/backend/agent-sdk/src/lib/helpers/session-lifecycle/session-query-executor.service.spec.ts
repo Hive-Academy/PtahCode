@@ -172,6 +172,7 @@ interface Harness {
   registry: SessionRegistry;
   messageFactory: SdkMessageFactory;
   buildSpy: jest.Mock;
+  invokeSpy: jest.Mock;
   getPermissionLevelSpy: jest.Mock;
   cleanupSpy: jest.Mock;
   sdkQuery: Query;
@@ -220,6 +221,7 @@ function makeHarness(
   // Mirrors the real SdkQueryOptionsBuilder.build() contract: it forwards the
   // caller-supplied `permissionMode` straight into `options.permissionMode`
   // (sdk-query-options-builder.ts:609,641) — the seam this test asserts on.
+  const invokeSpy = jest.fn();
   const buildSpy = jest.fn().mockImplementation(
     async (input: { permissionMode?: string; authEnvOverride?: AuthEnv }) =>
       ({
@@ -262,8 +264,9 @@ function makeHarness(
   const streamPump = new SessionStreamPump(logger, registry, messageFactory);
 
   const sdkQuery = makeSdkQuery();
+  invokeSpy.mockReturnValue({ sdkQuery });
   const queryRunner = {
-    invokeWithLoadedQuery: jest.fn().mockReturnValue({ sdkQuery }),
+    invokeWithLoadedQuery: invokeSpy,
   } as unknown as SdkQueryRunner;
 
   const executor = new SessionQueryExecutor(
@@ -295,6 +298,7 @@ function makeHarness(
     registry,
     messageFactory,
     buildSpy,
+    invokeSpy,
     getPermissionLevelSpy,
     cleanupSpy,
     sdkQuery,
@@ -1229,6 +1233,61 @@ describe('SessionQueryExecutor — permission-level seeding (F1, Task 1.2)', () 
     const rec = registry.find('tab-fallback-ask');
     expect(rec?.permissionLevel).toBe('ask');
   });
+
+  it.each<[PermissionLevel, PermissionLevel, string]>([
+    ['yolo', 'plan', 'plan'],
+    ['auto-edit', 'ask', 'default'],
+    ['ask', 'yolo', 'default'],
+  ])(
+    'a change from %s to %s before the query is seeded wins over the snapshot',
+    async (snapshot, choice, mode) => {
+      const { executor, registry, buildSpy } = makeHarness('ask');
+      let latest = snapshot;
+      const pending = executor.executeQuery(
+        makeConfig('tab-latest', {
+          permissionLevel: snapshot,
+          resolvePermissionLevel: () => latest,
+        }),
+      );
+      latest = choice;
+      await pending;
+
+      expect(registry.find('tab-latest')?.permissionLevel).toBe(choice);
+      expect(buildSpy.mock.calls[0][0]).toEqual(
+        expect.objectContaining({ permissionMode: mode }),
+      );
+    },
+  );
+
+  it.each<[PermissionLevel, PermissionLevel, string]>([
+    ['yolo', 'plan', 'plan'],
+    ['auto-edit', 'ask', 'default'],
+  ])(
+    'a change from %s to %s while the options are built reaches the launched query',
+    async (snapshot, choice, mode) => {
+      const { executor, registry, buildSpy, invokeSpy } = makeHarness('ask');
+      let latest: PermissionLevel = snapshot;
+      buildSpy.mockImplementationOnce(async () => {
+        latest = choice;
+        return {
+          options: { model: 'test-model', cwd: '/tmp/test' },
+          firstCallSections: emptySections(),
+          prompt: emptyAsyncIterable<SDKUserMessage>(),
+        };
+      });
+      await executor.executeQuery(
+        makeConfig('tab-building', {
+          permissionLevel: snapshot,
+          resolvePermissionLevel: () => latest,
+        }),
+      );
+
+      expect(registry.find('tab-building')?.permissionLevel).toBe(choice);
+      expect(invokeSpy.mock.calls[0]?.[2]).toEqual(
+        expect.objectContaining({ permissionMode: mode }),
+      );
+    },
+  );
 
   it('config.permissionLevel = "auto-edit" maps to SDK permissionMode "acceptEdits"', async () => {
     const { executor, registry, buildSpy, getPermissionLevelSpy } =
