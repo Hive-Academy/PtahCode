@@ -77,7 +77,12 @@ export type {
   IWebviewHtmlGenerator,
   WebviewHtmlOptions,
 } from './api-wrappers';
-export { RpcHandler, RpcUserError, ALLOWED_METHOD_PREFIXES } from './messaging';
+export {
+  RpcHandler,
+  RemoteCallerRefusal,
+  RpcUserError,
+  ALLOWED_METHOD_PREFIXES,
+} from './messaging';
 export type { RpcMessage, RpcResponse, RpcMethodHandler } from './messaging';
 export {
   verifyRpcRegistration,

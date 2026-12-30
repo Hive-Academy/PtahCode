@@ -24,6 +24,7 @@ import type {
   ProvidersEffectiveRoute,
   ProvidersSettingsSection,
 } from './providers-settings.types';
+import { VSCodeService } from './vscode.service';
 import { WorkspaceScopeService } from './workspace-scope.service';
 
 const success = <T>(data: T) => new RpcResult(true, data);
@@ -129,7 +130,9 @@ describe('ProvidersConnectionSetupService', () => {
       if (!handler) throw new Error(`Unexpected RPC: ${method}`);
       return handler(params);
     });
-    refreshSharedAuth = jest.fn(async () => void events.push('refreshAuthStatus'));
+    refreshSharedAuth = jest.fn(
+      async () => void events.push('refreshAuthStatus'),
+    );
     codexStart.mockClear();
     codexCancel.mockClear();
     codexState.set(null);
@@ -137,10 +140,20 @@ describe('ProvidersConnectionSetupService', () => {
       providers: [
         WorkspaceScopeService,
         { provide: ClaudeRpcService, useValue: { call } },
-        { provide: CodexSignInService, useValue: { start: codexStart, cancel: codexCancel, state: codexState.asReadonly() } },
+        {
+          provide: CodexSignInService,
+          useValue: {
+            start: codexStart,
+            cancel: codexCancel,
+            state: codexState.asReadonly(),
+          },
+        },
         {
           provide: AuthStateService,
-          useValue: { refreshAuthStatus: refreshSharedAuth, persistedAuthMethod: persistedAuthMethod.asReadonly() },
+          useValue: {
+            refreshAuthStatus: refreshSharedAuth,
+            persistedAuthMethod: persistedAuthMethod.asReadonly(),
+          },
         },
         {
           provide: ModelStateService,
@@ -301,27 +314,57 @@ describe('ProvidersConnectionSetupService', () => {
 
   describe('connectProvider', () => {
     it('stores a Claude API connection without changing the main route', async () => {
-      await service.verifyDraft({ probeId: 'p1', providerId: 'anthropic', authMode: 'apiKey' });
+      await service.verifyDraft({
+        probeId: 'p1',
+        providerId: 'anthropic',
+        authMode: 'apiKey',
+      });
       call.mockClear();
-      await service.connectProvider(draft({ providerId: 'anthropic' }), context, hooks);
+      await service.connectProvider(
+        draft({ providerId: 'anthropic' }),
+        context,
+        hooks,
+      );
       expect(methods()).toEqual(['auth:setDirectAnthropicApiKey']);
-      expect(call).toHaveBeenCalledWith('auth:setDirectAnthropicApiKey', { apiKey: 'private-key' }, undefined);
+      expect(call).toHaveBeenCalledWith(
+        'auth:setDirectAnthropicApiKey',
+        { apiKey: 'private-key' },
+        undefined,
+      );
       expect(JSON.stringify(call.mock.calls)).not.toContain('authMethod');
     });
 
     it('reuses the stored Claude API key without writing it', async () => {
-      await service.verifyDraft({ probeId: 'p1', providerId: 'anthropic', authMode: 'apiKey' });
+      await service.verifyDraft({
+        probeId: 'p1',
+        providerId: 'anthropic',
+        authMode: 'apiKey',
+      });
       call.mockClear();
-      await service.connectProvider(draft({ providerId: 'anthropic', credential: null }), context, hooks);
+      await service.connectProvider(
+        draft({ providerId: 'anthropic', credential: null }),
+        context,
+        hooks,
+      );
       expect(methods()).not.toContain('auth:setDirectAnthropicApiKey');
       expect(methods()).not.toContain('auth:saveSettings');
     });
 
     it('surfaces a Claude API key write failure without the key', async () => {
-      handlers.set('auth:setDirectAnthropicApiKey', async () => success({ success: false, error: 'private-key' }));
-      await service.verifyDraft({ probeId: 'p1', providerId: 'anthropic', authMode: 'apiKey' });
+      handlers.set('auth:setDirectAnthropicApiKey', async () =>
+        success({ success: false, error: 'private-key' }),
+      );
+      await service.verifyDraft({
+        probeId: 'p1',
+        providerId: 'anthropic',
+        authMode: 'apiKey',
+      });
       call.mockClear();
-      await service.connectProvider(draft({ providerId: 'anthropic' }), context, hooks);
+      await service.connectProvider(
+        draft({ providerId: 'anthropic' }),
+        context,
+        hooks,
+      );
       expect(commits.commit().status).not.toBe('saved');
       expect(JSON.stringify(commits.commit())).not.toContain('private-key');
       expect(methods()).not.toContain('auth:saveSettings');
@@ -329,47 +372,112 @@ describe('ProvidersConnectionSetupService', () => {
 
     it('activates Claude API only after explicit use for main agent', async () => {
       persistedAuthMethod.set('apiKey');
-      await service.verifyDraft({ probeId: 'p1', providerId: 'anthropic', authMode: 'apiKey' });
+      await service.verifyDraft({
+        probeId: 'p1',
+        providerId: 'anthropic',
+        authMode: 'apiKey',
+      });
       call.mockClear();
-      await service.connectProvider(draft({ providerId: 'anthropic', activation: 'use-main-agent' }), context, hooks);
+      await service.connectProvider(
+        draft({ providerId: 'anthropic', activation: 'use-main-agent' }),
+        context,
+        hooks,
+      );
       expect(methods()).toEqual(['auth:saveSettings']);
-      expect(call).toHaveBeenCalledWith('auth:saveSettings', expect.objectContaining({ authMethod: 'apiKey' }), undefined);
+      expect(call).toHaveBeenCalledWith(
+        'auth:saveSettings',
+        expect.objectContaining({ authMethod: 'apiKey' }),
+        undefined,
+      );
     });
     it('refreshes the active Claude API route when a connect-only draft replaces its key', async () => {
       persistedAuthMethod.set('apiKey');
-      if (route.data) route = { ...route, data: { ...route.data, driverProviderId: 'anthropic' } };
-      await service.verifyDraft({ probeId: 'p1', providerId: 'anthropic', authMode: 'apiKey' });
+      if (route.data)
+        route = {
+          ...route,
+          data: { ...route.data, driverProviderId: 'anthropic' },
+        };
+      await service.verifyDraft({
+        probeId: 'p1',
+        providerId: 'anthropic',
+        authMode: 'apiKey',
+      });
       call.mockClear();
-      await service.connectProvider(draft({ providerId: 'anthropic', activation: 'connect-only' }), context, hooks);
+      await service.connectProvider(
+        draft({ providerId: 'anthropic', activation: 'connect-only' }),
+        context,
+        hooks,
+      );
       expect(methods()).toContain('auth:setDirectAnthropicApiKey');
       expect(methods()).not.toContain('auth:saveSettings');
     });
 
     it('blocks connect-only replacement when the effective route is unavailable', async () => {
-      route = { status: 'error', data: null, error: 'Could not load this section. Retry.' };
+      route = {
+        status: 'error',
+        data: null,
+        error: 'Could not load this section. Retry.',
+      };
       persistedAuthMethod.set('apiKey');
-      await service.verifyDraft({ probeId: 'p1', providerId: 'anthropic', authMode: 'apiKey' });
+      await service.verifyDraft({
+        probeId: 'p1',
+        providerId: 'anthropic',
+        authMode: 'apiKey',
+      });
       call.mockClear();
-      await service.connectProvider(draft({ providerId: 'anthropic' }), context, hooks);
+      await service.connectProvider(
+        draft({ providerId: 'anthropic' }),
+        context,
+        hooks,
+      );
       expect(methods()).toEqual([]);
       expect(commits.commit().status).toBe('blocked');
     });
 
     it('saves a first Claude API key when the loaded main route is genuinely unset', async () => {
-      if (route.data) route = { ...route, data: { ...route.data, route: 'unresolved', driverProviderId: null, authMethodIsUnset: true } };
-      await service.verifyDraft({ probeId: 'p1', providerId: 'anthropic', authMode: 'apiKey' });
+      if (route.data)
+        route = {
+          ...route,
+          data: {
+            ...route.data,
+            route: 'unresolved',
+            driverProviderId: null,
+            authMethodIsUnset: true,
+          },
+        };
+      await service.verifyDraft({
+        probeId: 'p1',
+        providerId: 'anthropic',
+        authMode: 'apiKey',
+      });
       call.mockClear();
-      await service.connectProvider(draft({ providerId: 'anthropic' }), context, hooks);
+      await service.connectProvider(
+        draft({ providerId: 'anthropic' }),
+        context,
+        hooks,
+      );
       expect(methods()).toEqual(['auth:setDirectAnthropicApiKey']);
       expect(methods()).not.toContain('auth:saveSettings');
       expect(commits.commit().status).toBe('saved');
     });
 
     it('blocks connect-only replacement when the route is unresolved', async () => {
-      if (route.data) route = { ...route, data: { ...route.data, route: 'unresolved', driverProviderId: null } };
-      await service.verifyDraft({ probeId: 'p1', providerId: 'anthropic', authMode: 'apiKey' });
+      if (route.data)
+        route = {
+          ...route,
+          data: { ...route.data, route: 'unresolved', driverProviderId: null },
+        };
+      await service.verifyDraft({
+        probeId: 'p1',
+        providerId: 'anthropic',
+        authMode: 'apiKey',
+      });
       call.mockClear();
-      await service.connectProvider(draft({ providerId: 'anthropic' }), context, hooks);
+      await service.connectProvider(
+        draft({ providerId: 'anthropic' }),
+        context,
+        hooks,
+      );
       expect(methods()).toEqual([]);
       expect(commits.commit().status).toBe('blocked');
     });
@@ -439,23 +547,41 @@ describe('ProvidersConnectionSetupService', () => {
   describe('Claude API key deletion', () => {
     it('blocks deletion while Claude API is the active route without RPCs', async () => {
       persistedAuthMethod.set('apiKey');
-      if (route.data) route = { ...route, data: { ...route.data, driverProviderId: 'anthropic' } };
+      if (route.data)
+        route = {
+          ...route,
+          data: { ...route.data, driverProviderId: 'anthropic' },
+        };
       await service.deleteStoredKey('anthropic', context, hooks);
       expect(methods()).toEqual([]);
-      expect(commits.commit()).toMatchObject({ status: 'blocked', message: 'Claude (API) is the main-agent route. Select another main-agent route before you delete this key.' });
+      expect(commits.commit()).toMatchObject({
+        status: 'blocked',
+        message:
+          'Claude (API) is the main-agent route. Select another main-agent route before you delete this key.',
+      });
     });
 
     it('blocks deletion when the effective route is unavailable', async () => {
-      route = { status: 'error', data: null, error: 'Could not load this section. Retry.' };
+      route = {
+        status: 'error',
+        data: null,
+        error: 'Could not load this section. Retry.',
+      };
       await service.deleteStoredKey('anthropic', context, hooks);
       expect(methods()).toEqual([]);
       expect(commits.commit().status).toBe('blocked');
     });
 
     it('deletes through the secret-only RPC on the subscription route', async () => {
-      handlers.set('auth:getAuthStatus', async () => success({ hasApiKey: false }));
+      handlers.set('auth:getAuthStatus', async () =>
+        success({ hasApiKey: false }),
+      );
       await service.deleteStoredKey('anthropic', context, hooks);
-      expect(call).toHaveBeenCalledWith('auth:setDirectAnthropicApiKey', { apiKey: null }, undefined);
+      expect(call).toHaveBeenCalledWith(
+        'auth:setDirectAnthropicApiKey',
+        { apiKey: null },
+        undefined,
+      );
       expect(methods()).not.toContain('auth:saveSettings');
     });
   });
@@ -510,8 +636,9 @@ describe('ProvidersConnectionSetupService', () => {
     );
 
     it('blocks a connection that is not in the loaded catalogue', async () => {
-      await expect(service.activateConnection('unknown', 'global', context, hooks))
-        .resolves.toEqual({ started: true, selectionReread: 'not-run' });
+      await expect(
+        service.activateConnection('unknown', 'global', context, hooks),
+      ).resolves.toEqual({ started: true, selectionReread: 'not-run' });
       expect(commits.commit()).toMatchObject({
         status: 'blocked',
         unsaved: ['Main agent connection'],
@@ -521,20 +648,27 @@ describe('ProvidersConnectionSetupService', () => {
 
     it('reports a failed auth selection reread after a saved activation', async () => {
       (hooks.refreshAuthStatus as jest.Mock).mockResolvedValueOnce(false);
-      await expect(service.activateConnection('openrouter', 'global', context, hooks))
-        .resolves.toEqual({ started: true, selectionReread: 'failed' });
+      await expect(
+        service.activateConnection('openrouter', 'global', context, hooks),
+      ).resolves.toEqual({ started: true, selectionReread: 'failed' });
       expect(commits.commit().status).toBe('saved');
     });
   });
 
   describe('performExternalAuth', () => {
     it('delegates Codex sign-in and cancellation to the sign-in service', async () => {
-      handlers.set('auth:getAuthStatus', async () => success({ codexAuthenticated: false }));
+      handlers.set('auth:getAuthStatus', async () =>
+        success({ codexAuthenticated: false }),
+      );
       await service.performExternalAuth('openai-codex', 'sign-in', hooks);
       expect(codexStart).toHaveBeenCalledTimes(1);
       expect(methods()).toEqual([]);
       expect(service.externalAuth().data?.signInState).toBe('in-flight');
-      await service.performExternalAuth('openai-codex', 'sign-in-cancel', hooks);
+      await service.performExternalAuth(
+        'openai-codex',
+        'sign-in-cancel',
+        hooks,
+      );
       expect(codexCancel).toHaveBeenCalledTimes(1);
       expect(service.externalAuth().data?.signInState).toBe('idle');
       expect(methods()).toEqual([]);
@@ -543,43 +677,80 @@ describe('ProvidersConnectionSetupService', () => {
       ['succeeded', 'signed-in'],
       ['failed', 'failed'],
       ['cancelled', 'idle'],
-    ] as const)('settles Codex %s and rereads after the final state', async (status, expected) => {
-      await service.performExternalAuth('openai-codex', 'sign-in', hooks);
-      expect(events).toEqual([]);
-      codexState.set({ attemptId: 'one', mode: 'browser', status });
-      TestBed.tick();
-      expect(service.externalAuth().data?.signInState).toBe(expected);
-      expect(events).toContain('refreshConnections');
-      expect(events).toContain('refreshRoute');
-    });
+    ] as const)(
+      'settles Codex %s and rereads after the final state',
+      async (status, expected) => {
+        await service.performExternalAuth('openai-codex', 'sign-in', hooks);
+        expect(events).toEqual([]);
+        codexState.set({ attemptId: 'one', mode: 'browser', status });
+        TestBed.tick();
+        expect(service.externalAuth().data?.signInState).toBe(expected);
+        expect(events).toContain('refreshConnections');
+        expect(events).toContain('refreshRoute');
+      },
+    );
     it('maps Codex timeout to failed and ignores a late final after cancel', async () => {
       await service.performExternalAuth('openai-codex', 'sign-in', hooks);
-      codexState.set({ attemptId: 'one', mode: 'browser', status: 'failed', errorCode: 'timeout' });
+      codexState.set({
+        attemptId: 'one',
+        mode: 'browser',
+        status: 'failed',
+        errorCode: 'timeout',
+      });
       TestBed.tick();
       expect(service.externalAuth().data?.signInState).toBe('failed');
-      await service.performExternalAuth('openai-codex', 'sign-in-cancel', hooks);
-      codexState.set({ attemptId: 'two', mode: 'browser', status: 'succeeded' });
+      await service.performExternalAuth(
+        'openai-codex',
+        'sign-in-cancel',
+        hooks,
+      );
+      codexState.set({
+        attemptId: 'two',
+        mode: 'browser',
+        status: 'succeeded',
+      });
       TestBed.tick();
       expect(service.externalAuth().data?.signInState).toBe('idle');
     });
     it('verifies a Copilot draft through the native status check', async () => {
       const checkedAt = '2026-11-29T00:00:00.000Z';
       handlers.set('auth:checkConnection', async () =>
-        success({ status: 'verified', reason: null, checkedAt, latencyMs: null }),
+        success({
+          status: 'verified',
+          reason: null,
+          checkedAt,
+          latencyMs: null,
+        }),
       );
-      await service.verifyDraft({ providerId: 'copilot-cli', authMode: 'cli', probeId: 'copilot-check' });
+      await service.verifyDraft({
+        providerId: 'copilot-cli',
+        authMode: 'cli',
+        probeId: 'copilot-check',
+      });
       expect(methods()).toEqual(['auth:checkConnection']);
       expect(service.verification().data).toMatchObject({
-        probeId: 'copilot-check', outcome: 'verified', checkedAt, modelUsed: null,
+        probeId: 'copilot-check',
+        outcome: 'verified',
+        checkedAt,
+        modelUsed: null,
       });
     });
 
     it('lets a deferred ACP sign-in pass setup while it stays Not verified', async () => {
       const checkedAt = '2026-11-29T00:00:00.000Z';
       handlers.set('auth:checkConnection', async () =>
-        success({ status: 'failed', reason: 'authentication-deferred', checkedAt, latencyMs: null }),
+        success({
+          status: 'failed',
+          reason: 'authentication-deferred',
+          checkedAt,
+          latencyMs: null,
+        }),
       );
-      await service.verifyDraft({ providerId: 'antigravity-cli', authMode: 'cli', probeId: 'agy-check' });
+      await service.verifyDraft({
+        providerId: 'antigravity-cli',
+        authMode: 'cli',
+        probeId: 'agy-check',
+      });
       expect(service.verification().data).toMatchObject({
         probeId: 'agy-check',
         outcome: 'verified',
@@ -592,15 +763,27 @@ describe('ProvidersConnectionSetupService', () => {
     it.each([
       ['signed-out', 'credential-rejected'],
       ['not-installed', 'unclassified'],
-    ] as const)('keeps a %s provider-session check failed', async (reason, expected) => {
-      handlers.set('auth:checkConnection', async () =>
-        success({ status: 'failed', reason, checkedAt: '2026-11-29T00:00:00.000Z', latencyMs: null }),
-      );
-      await service.verifyDraft({ providerId: 'antigravity-cli', authMode: 'cli', probeId: 'agy-fail' });
-      const data = service.verification().data;
-      expect(data).toMatchObject({ outcome: 'failed', reason: expected });
-      expect(data?.authenticationCheckedOnOpen).toBeUndefined();
-    });
+    ] as const)(
+      'keeps a %s provider-session check failed',
+      async (reason, expected) => {
+        handlers.set('auth:checkConnection', async () =>
+          success({
+            status: 'failed',
+            reason,
+            checkedAt: '2026-11-29T00:00:00.000Z',
+            latencyMs: null,
+          }),
+        );
+        await service.verifyDraft({
+          providerId: 'antigravity-cli',
+          authMode: 'cli',
+          probeId: 'agy-fail',
+        });
+        const data = service.verification().data;
+        expect(data).toMatchObject({ outcome: 'failed', reason: expected });
+        expect(data?.authenticationCheckedOnOpen).toBeUndefined();
+      },
+    );
 
     it('refreshes Copilot through the host before reading sign-in on Check again', async () => {
       let terminalSignedIn = false;
@@ -614,11 +797,17 @@ describe('ProvidersConnectionSetupService', () => {
           latencyMs: null,
         });
       });
-      handlers.set('auth:getAuthStatus', async () => success({
-        providerSessionStatus: {
-          copilot: { installed: true, authenticated: cachedSignedIn, signInHint: 'Run copilot then /login.' },
-        },
-      }));
+      handlers.set('auth:getAuthStatus', async () =>
+        success({
+          providerSessionStatus: {
+            copilot: {
+              installed: true,
+              authenticated: cachedSignedIn,
+              signInHint: 'Run copilot then /login.',
+            },
+          },
+        }),
+      );
 
       terminalSignedIn = true;
       await service.performExternalAuth('copilot-cli', 'cli-check', hooks);
@@ -628,19 +817,34 @@ describe('ProvidersConnectionSetupService', () => {
       await service.performExternalAuth('copilot-cli', 'cli-check', hooks);
       expect(service.externalAuth().data?.signInState).toBe('idle');
       expect(methods()).toEqual([
-        'auth:checkConnection', 'auth:getAuthStatus',
-        'auth:checkConnection', 'auth:getAuthStatus',
+        'auth:checkConnection',
+        'auth:getAuthStatus',
+        'auth:checkConnection',
+        'auth:getAuthStatus',
       ]);
     });
 
     it('a silent Check again never shows loading and refreshes only once signed in; a user check does', async () => {
       let authenticated = false;
       let release!: () => void;
-      handlers.set('auth:getAuthStatus', () => new Promise((resolve) => {
-        release = () => resolve(success({
-          providerSessionStatus: { kimi: { installed: true, authenticated, signInHint: 'Run kimi.' } },
-        }));
-      }));
+      handlers.set(
+        'auth:getAuthStatus',
+        () =>
+          new Promise((resolve) => {
+            release = () =>
+              resolve(
+                success({
+                  providerSessionStatus: {
+                    kimi: {
+                      installed: true,
+                      authenticated,
+                      signInHint: 'Run kimi.',
+                    },
+                  },
+                }),
+              );
+          }),
+      );
 
       const user = service.performExternalAuth('kimi-cli', 'cli-check', hooks);
       expect(service.externalAuth().status).toBe('loading');
@@ -648,7 +852,12 @@ describe('ProvidersConnectionSetupService', () => {
       await user;
       events.length = 0;
 
-      const silentOut = service.performExternalAuth('kimi-cli', 'cli-check', hooks, { silent: true });
+      const silentOut = service.performExternalAuth(
+        'kimi-cli',
+        'cli-check',
+        hooks,
+        { silent: true },
+      );
       expect(service.externalAuth().status).toBe('ready');
       release();
       await silentOut;
@@ -657,7 +866,12 @@ describe('ProvidersConnectionSetupService', () => {
       expect(events).toEqual([]);
 
       authenticated = true;
-      const silentIn = service.performExternalAuth('kimi-cli', 'cli-check', hooks, { silent: true });
+      const silentIn = service.performExternalAuth(
+        'kimi-cli',
+        'cli-check',
+        hooks,
+        { silent: true },
+      );
       expect(service.externalAuth().status).toBe('ready');
       release();
       await silentIn;
@@ -667,16 +881,36 @@ describe('ProvidersConnectionSetupService', () => {
 
     it('a silent poll never supersedes a visible check, before or during it', async () => {
       const releases: Array<() => void> = [];
-      handlers.set('auth:getAuthStatus', () => new Promise((resolve) => {
-        releases.push(() => resolve(success({
-          providerSessionStatus: { kimi: { installed: true, authenticated: true, signInHint: 'Run kimi.' } },
-        })));
-      }));
+      handlers.set(
+        'auth:getAuthStatus',
+        () =>
+          new Promise((resolve) => {
+            releases.push(() =>
+              resolve(
+                success({
+                  providerSessionStatus: {
+                    kimi: {
+                      installed: true,
+                      authenticated: true,
+                      signInHint: 'Run kimi.',
+                    },
+                  },
+                }),
+              ),
+            );
+          }),
+      );
 
       // Silent poll during a visible check joins it: no second host read.
-      const visible = service.performExternalAuth('kimi-cli', 'cli-check', hooks);
+      const visible = service.performExternalAuth(
+        'kimi-cli',
+        'cli-check',
+        hooks,
+      );
       await new Promise((resolve) => setTimeout(resolve, 0));
-      await service.performExternalAuth('kimi-cli', 'cli-check', hooks, { silent: true });
+      await service.performExternalAuth('kimi-cli', 'cli-check', hooks, {
+        silent: true,
+      });
       expect(releases).toHaveLength(1);
       releases[0]();
       await visible;
@@ -685,7 +919,12 @@ describe('ProvidersConnectionSetupService', () => {
 
       // A visible check started after a silent poll still owns its result when
       // the silent read settles first.
-      const silent = service.performExternalAuth('kimi-cli', 'cli-check', hooks, { silent: true });
+      const silent = service.performExternalAuth(
+        'kimi-cli',
+        'cli-check',
+        hooks,
+        { silent: true },
+      );
       const later = service.performExternalAuth('kimi-cli', 'cli-check', hooks);
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(releases).toHaveLength(3);
@@ -699,11 +938,7 @@ describe('ProvidersConnectionSetupService', () => {
     });
 
     it('explains unsupported actions without calling the host', async () => {
-      await service.performExternalAuth(
-        'copilot-cli',
-        'sign-in-cancel',
-        hooks,
-      );
+      await service.performExternalAuth('copilot-cli', 'sign-in-cancel', hooks);
       expect(service.externalAuth().data?.message).toContain(
         'cannot cancel external sign-in',
       );
@@ -713,7 +948,15 @@ describe('ProvidersConnectionSetupService', () => {
 
     it('confirms a sign-in from the auth status, then re-reads connections and route', async () => {
       handlers.set('auth:getAuthStatus', async () =>
-        success({ providerSessionStatus: { copilot: { installed: true, authenticated: true, signInHint: 'Run copilot then /login.' } } }),
+        success({
+          providerSessionStatus: {
+            copilot: {
+              installed: true,
+              authenticated: true,
+              signInHint: 'Run copilot then /login.',
+            },
+          },
+        }),
       );
       await service.performExternalAuth('copilot-cli', 'sign-in', hooks);
       expect(methods()).toEqual(['auth:getAuthStatus']);
@@ -725,8 +968,16 @@ describe('ProvidersConnectionSetupService', () => {
     });
 
     it.each([
-      [{ installed: true, authenticated: false }, 'idle', 'Run `agy` once to sign in.'],
-      [{ installed: true, authenticated: true }, 'signed-in', 'Sign-in detected'],
+      [
+        { installed: true, authenticated: false },
+        'idle',
+        'Run `agy` once to sign in.',
+      ],
+      [
+        { installed: true, authenticated: true },
+        'signed-in',
+        'Sign-in detected',
+      ],
     ] as const)(
       'checks an Antigravity sign-in from its status row %#, never starting a login',
       async (row, signInState, message) => {
@@ -900,6 +1151,39 @@ describe('ProvidersConnectionSetupService', () => {
       await expect(item.run()).resolves.toBe(true);
       return commits.commit();
     };
+
+    it.each([
+      ['a paired device', true, { apiKey: 'new-key' }],
+      ['the desktop', false, {}],
+    ] as const)(
+      'handles the key for a new address from %s',
+      async (_name, isRemote, sent) => {
+        jest
+          .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+          .mockReturnValue(isRemote);
+        await verified('my-endpoint');
+        handlers.set('provider:updateCustomEntry', async () =>
+          success({ entry: endpointEntry }),
+        );
+        handlers.set('provider:listCustomEntries', async () =>
+          success({ entries: [endpointEntry] }),
+        );
+        call.mockClear();
+        const changes = { baseUrl: endpointEntry.baseUrl };
+        await service.updateCustomEntryEndpoint(
+          'my-endpoint',
+          changes,
+          'p1',
+          context,
+          hooks,
+          ' new-key ',
+        );
+        expect(call.mock.calls[0].slice(0, 2)).toEqual([
+          'provider:updateCustomEntry',
+          { id: 'my-endpoint', changes, ...sent },
+        ]);
+      },
+    );
 
     describe.each(cases)('$name', (item) => {
       it('is saved when acknowledged and read back', async () => {

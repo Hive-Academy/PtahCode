@@ -8,6 +8,11 @@
  * vscode-core's LlmRpcHandlers interface.
  */
 
+import {
+  assertRemoteAddressProvider,
+  checkRemoteAddressChange,
+  currentRpcSource,
+} from '../remote-access';
 import { injectable, inject } from 'tsyringe';
 import { Logger, RpcHandler, TOKENS } from '@ptah-extension/vscode-core';
 import type {
@@ -36,6 +41,7 @@ import {
   isProviderSessionProviderId,
   nativeApiKeySlotFor,
   nativeApiProviderIdForSlot,
+  getAnthropicProvider,
   normalizeAuthMethod,
   providerSessionNativeRuntimeRequiredMessage,
   UNSLOTH_PROVIDER_ENTRY,
@@ -64,6 +70,13 @@ import { CHAT_TOKENS } from '../chat/tokens';
 const NATIVE_KEY_WRITE_REFUSED =
   'This API key cannot be set here. Save it from the provider settings.';
 const NATIVE_KEY_REMOVE_FAILED = 'The API key could not be removed.';
+
+/** A device gets fixed text: a storage error can hold a path or the key. */
+function clientError(error: unknown): string {
+  if (currentRpcSource().kind === 'remote')
+    return 'Could not save the provider setting.';
+  return error instanceof Error ? error.message : String(error);
+}
 
 /** Secret storage key prefix for provider API keys */
 const API_KEY_PREFIX = 'ptah.apiKey';
@@ -501,7 +514,7 @@ export class LlmRpcHandlers {
           );
           return {
             success: false,
-            error: error instanceof Error ? error.message : String(error),
+            error: clientError(error),
           };
         }
       },
@@ -610,7 +623,7 @@ export class LlmRpcHandlers {
         );
         return {
           success: false,
-          error: error instanceof Error ? error.message : String(error),
+          error: clientError(error),
         };
       }
     });
@@ -679,7 +692,7 @@ export class LlmRpcHandlers {
           );
           return {
             success: false,
-            error: error instanceof Error ? error.message : String(error),
+            error: clientError(error),
           };
         }
       },
@@ -838,6 +851,12 @@ export class LlmRpcHandlers {
           return { success: false, error: validation.error };
         }
         const trimmed = validation.normalized;
+        const apiKey = params.apiKey?.trim();
+        const dropSavedKey = await this.checkNewBaseUrl(
+          params.provider,
+          trimmed,
+          apiKey,
+        );
 
         try {
           this.logger.debug('RPC: llm:setProviderBaseUrl called', {
@@ -845,10 +864,18 @@ export class LlmRpcHandlers {
             host: validation.url.host,
           });
           const configManager = this.getConfigManager();
+          // First, so that a failed save never leaves it with the new address.
+          if (dropSavedKey)
+            await this.authSecrets.deleteProviderKey(params.provider);
           await configManager.set(
             `provider.${params.provider}.baseUrl`,
             trimmed,
           );
+          // After the address: a bound key is saved for the current address.
+          if (apiKey) {
+            await this.authSecrets.setProviderKey(params.provider, apiKey);
+            this.connectionChecks.clear(params.provider);
+          }
           return { success: true };
         } catch (error) {
           this.logger.error(
@@ -861,11 +888,30 @@ export class LlmRpcHandlers {
           );
           return {
             success: false,
-            error: error instanceof Error ? error.message : String(error),
+            error: clientError(error),
           };
         }
       },
     );
+  }
+
+  /** True when a paired device moves the provider to a new address. */
+  private async checkNewBaseUrl(
+    provider: string,
+    baseUrl: string,
+    apiKey: string | undefined,
+  ): Promise<boolean> {
+    assertRemoteAddressProvider(provider);
+    const config = this.getConfigManager();
+    const saved = config.get<string>(`provider.${provider}.baseUrl`)?.trim();
+    if (baseUrl === (saved || getAnthropicProvider(provider)?.baseUrl))
+      return false;
+    return checkRemoteAddressChange({
+      providerId: provider,
+      apiKey,
+      secrets: this.authSecrets,
+      config,
+    });
   }
 
   /**
@@ -951,7 +997,7 @@ export class LlmRpcHandlers {
           );
           return {
             success: false,
-            error: error instanceof Error ? error.message : String(error),
+            error: clientError(error),
           };
         }
       },

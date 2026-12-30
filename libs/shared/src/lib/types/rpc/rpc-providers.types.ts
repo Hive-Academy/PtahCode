@@ -524,6 +524,11 @@ export interface LlmListProviderModelsResponse {
 export interface LlmSetProviderBaseUrlParams {
   provider: LlmProviderName;
   baseUrl: string;
+  /**
+   * New key for this address. Replaces the saved key. A paired device must
+   * send it when the address changes; without it the saved key stays.
+   */
+  apiKey?: string;
 }
 
 /** Response from llm:setProviderBaseUrl RPC method */

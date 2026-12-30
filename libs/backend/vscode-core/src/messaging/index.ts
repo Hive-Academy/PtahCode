@@ -6,5 +6,5 @@
  * vscode-core and agent-sdk.
  */
 export { RpcHandler, ALLOWED_METHOD_PREFIXES } from './rpc-handler';
-export { RpcUserError } from './rpc-types';
+export { RemoteCallerRefusal, RpcUserError } from './rpc-types';
 export type { RpcMessage, RpcResponse, RpcMethodHandler } from './rpc-types';

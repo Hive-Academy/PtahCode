@@ -12,6 +12,10 @@
  * Supports all Anthropic-compatible providers (OpenRouter, Z.AI).
  */
 
+import {
+  checkRemoteAddressChange,
+  customEntryAddressChanged,
+} from '../remote-access';
 import { injectable, inject } from 'tsyringe';
 import { z } from 'zod';
 import {
@@ -988,6 +992,7 @@ export class ProviderRpcHandlers {
       ProviderAddCustomEntryResult
     >('provider:addCustomEntry', async (params) => {
       const validated = ProviderAddCustomEntrySchema.parse(params);
+      await this.checkAddress(validated.entry.id, validated.apiKey);
       try {
         const entry = await this.customProviders.add(validated.entry);
         await this.storeProviderKey(entry.id, validated.apiKey);
@@ -1016,7 +1021,15 @@ export class ProviderRpcHandlers {
       ProviderUpdateCustomEntryResult
     >('provider:updateCustomEntry', async (params) => {
       const validated = ProviderUpdateCustomEntrySchema.parse(params);
+      const current = this.customProviders.get(validated.id);
+      const dropSavedKey =
+        !!current &&
+        customEntryAddressChanged(current, validated.changes) &&
+        (await this.checkAddress(validated.id, validated.apiKey));
       try {
+        // First, so that a failed save never leaves it with the new address.
+        if (dropSavedKey)
+          await this.authSecretsService.deleteProviderKey(validated.id);
         const entry = await this.customProviders.update(
           validated.id,
           validated.changes,
@@ -1105,6 +1118,18 @@ export class ProviderRpcHandlers {
         entry,
         () => this.authSecretsService.getProviderKey(entry.id),
       );
+    });
+  }
+
+  private checkAddress(
+    providerId: string,
+    apiKey: string | undefined,
+  ): Promise<boolean> {
+    return checkRemoteAddressChange({
+      providerId,
+      apiKey,
+      secrets: this.authSecretsService,
+      config: this.configManager,
     });
   }
 

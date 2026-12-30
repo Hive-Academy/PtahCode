@@ -1,9 +1,12 @@
-import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import {
+  MESSAGE_TYPES,
+  REMOTE_PERMISSION_SETTING_KEYS,
+  REMOTE_READABLE_SETTING_KEYS,
+} from '@ptah-extension/shared';
 import {
   agentSetConfigRule,
   normalizeRemotePromptAnswer,
   permissionResponseRule,
-  REMOTE_READABLE_SETTING_KEYS,
   settingsGetRule,
 } from './remote-param-rules';
 
@@ -27,14 +30,8 @@ describe('agentSetConfigRule', () => {
     { codexSandboxMode: 'unknown' },
     { workflowsDisabled: 'false' },
     { constructor: true },
-    { cursorApiKey: 'key' },
-    { enabledClaudeBuiltinTools: [] },
-    { enabledClaudeBuiltinSkills: [] },
-    { disabledMcpNamespaces: [] },
     { codexAutoApprove: false },
     { mcpExternalCallerAccess: 'read-only' },
-    { browserAllowLocalhost: false },
-    { mcpPort: 1234 },
     { claudeModel: 'sonnet', permissionLevel: 'yolo' },
   ];
 
@@ -63,7 +60,9 @@ describe('permissionResponseRule', () => {
     });
     if (result.allow) {
       expect(result.params).not.toBe(params);
-      expect((result.params as { details: unknown }).details).toBe(params.details);
+      expect((result.params as { details: unknown }).details).toBe(
+        params.details,
+      );
     }
     expect(params.decision).toBe('always_allow');
   });
@@ -106,8 +105,12 @@ describe('normalizeRemotePromptAnswer', () => {
   it('prefers response over payload and only copies on rewrite', () => {
     const response = { decision: 'deny' };
     const payload = { decision: 'always_allow' };
-    expect(normalizeRemotePromptAnswer(sdk, { response, payload })).toBe(response);
-    expect(normalizeRemotePromptAnswer(sdk, { response: null, payload })).toEqual({
+    expect(normalizeRemotePromptAnswer(sdk, { response, payload })).toBe(
+      response,
+    );
+    expect(
+      normalizeRemotePromptAnswer(sdk, { response: null, payload }),
+    ).toEqual({
       decision: 'allow',
     });
   });
@@ -126,8 +129,17 @@ describe('settingsGetRule', () => {
     error: 'This action is unavailable remotely.',
   };
 
-  it('allows exactly one key', () => {
-    expect(REMOTE_READABLE_SETTING_KEYS).toEqual([KEY]);
+  it('lists no permission, address or key setting', () => {
+    expect(
+      REMOTE_READABLE_SETTING_KEYS.filter(
+        (key) =>
+          REMOTE_PERMISSION_SETTING_KEYS.includes(key) ||
+          /apiKey|baseUrl|cipher|custom\.entries|endpoint/i.test(key),
+      ),
+    ).toEqual([]);
+  });
+
+  it('allows a listed key', () => {
     expect(settingsGetRule({ key: KEY })).toEqual({
       allow: true,
       params: { key: KEY },
@@ -167,12 +179,18 @@ describe('settingsGetRule', () => {
     ['a newline', { key: `${KEY}\n` }],
     ['a zero-width character', { key: `canvas.max\u200bRunningSessions` }],
     ['a Cyrillic lookalike', { key: 'canvas.maxRunningSessionѕ' }],
-    ['a decomposed Unicode form', { key: 'cânvas.maxRunningSessions'.normalize('NFD') }],
+    [
+      'a decomposed Unicode form',
+      { key: 'cânvas.maxRunningSessions'.normalize('NFD') },
+    ],
     ['the prototype name __proto__', { key: '__proto__' }],
     ['the prototype name constructor', { key: 'constructor' }],
     ['the prototype name prototype', { key: 'prototype' }],
     ['the prototype name hasOwnProperty', { key: 'hasOwnProperty' }],
-    ['a key set through JSON __proto__', JSON.parse(`{"__proto__":{"key":"${KEY}"}}`)],
+    [
+      'a key set through JSON __proto__',
+      JSON.parse(`{"__proto__":{"key":"${KEY}"}}`),
+    ],
     ['an inherited key', Object.create({ key: KEY })],
     ['null', null],
     ['undefined', undefined],

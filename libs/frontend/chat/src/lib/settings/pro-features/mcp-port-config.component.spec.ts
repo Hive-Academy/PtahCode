@@ -66,7 +66,10 @@ describe('McpPortConfigComponent', () => {
     }
   }
 
-  async function render(isRemoteClient = false): Promise<void> {
+  async function render(
+    isRemoteClient = false,
+    canWrite = !isRemoteClient,
+  ): Promise<void> {
     TestBed.configureTestingModule({
       imports: [McpPortConfigComponent],
       providers: [
@@ -79,8 +82,8 @@ describe('McpPortConfigComponent', () => {
         {
           provide: VSCodeService,
           useValue: {
-            isAvailableRemotely: () => true,
             isRemoteClient,
+            isAvailableRemotely: () => canWrite,
             isElectron: false,
             config: signal({}),
           },
@@ -734,7 +737,19 @@ describe('McpPortConfigComponent', () => {
     'settings-toggle-browser-allow-localhost',
   ] as const;
 
-  it('B9c: a remote client reads every value, but no control writes', async () => {
+  it('a paired device changes the port, but not the external caller access', async () => {
+    await render(true, true);
+    expect(byTestId<HTMLInputElement>('mcp-port-input').disabled).toBe(false);
+    expect(
+      isDisabledControl(
+        byTestId('mcp-external-caller-access').querySelector('button'),
+      ),
+    ).toBe(true);
+    await component.onExternalCallerAccessChange('full');
+    expect(component.externalCallerAccess()).toBe('read-only');
+  });
+
+  it('B9c: a remote client without write access reads every value, but no control writes', async () => {
     responses['agent:getConfig'] = () =>
       ok({
         mcpPort: 52000,
@@ -744,7 +759,7 @@ describe('McpPortConfigComponent', () => {
     await render(true);
 
     expect(byTestId('mcp-desktop-only').textContent?.trim()).toBe(
-      'Change this in the desktop app.',
+      'Change access for external MCP callers in the desktop app.',
     );
     expect(byTestId<HTMLInputElement>('mcp-port-input').value).toBe('52000');
     expect(

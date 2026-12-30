@@ -76,6 +76,10 @@ The browser opens PtahCode. The work runs on the computer, not on the phone.
 A remote browser can use only the features that are safe for the host:
 
 - No **Full Auto** (`yolo`) approval. See [Autopilot](/chat/autopilot/) for the approval modes.
+- No change to approval settings and to access for external MCP callers. You can change the other settings, for example providers, API keys, accounts, voice, web search, and review.
+- No display of a saved API key. You can replace or remove a key.
+- No new address for a provider with a saved key, unless you enter the API key again in the same save.
+- No sign-in to a provider account with a browser or a CLI. Do the sign-in on the computer.
 - No feature that the current release keeps on the desktop only.
 
 ## Troubleshooting

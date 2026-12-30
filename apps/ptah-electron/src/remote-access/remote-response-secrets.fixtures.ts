@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { settingsLeakFixtures } from './remote-response-secrets.settings.fixtures';
 import { MachinesRpcHandlers } from '@ptah-extension/remote-machines';
 import assert from 'node:assert/strict';
 import { container } from 'tsyringe';
@@ -2075,6 +2076,31 @@ export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> =
       },
       { sessionId: id, tabId: id },
     ),
+    ...settingsLeakFixtures({
+      drive,
+      key: provider,
+      secrets: authSecrets,
+      sdk,
+      scopes: scopeResolver,
+      codex,
+      storage,
+      workspace,
+      models,
+      cliRegistry,
+      telemetry,
+      ambient,
+      broadcaster,
+      entry: custom,
+      account,
+      agentId: id,
+      auth,
+      llm,
+      webSearch,
+      ptahCli,
+      voice,
+      agent,
+      settings: motion,
+    }),
     'settings:get': drive(
       motion,
       { success: true, value: 15 },

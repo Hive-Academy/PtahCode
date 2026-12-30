@@ -47,7 +47,8 @@ const ERROR_CODES = [
   'kill-failed',
 ] as const;
 
-export type CliSignInWatchStatus = 'idle' | 'watching' | 'signed-in' | 'timed-out';
+export type CliSignInWatchStatus =
+  'idle' | 'watching' | 'signed-in' | 'timed-out';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -82,7 +83,8 @@ export function parseCliInstallState(value: unknown): CliInstallState | null {
   };
   if (typeof value['endedAt'] === 'number') state.endedAt = value['endedAt'];
   const exitCode = value['exitCode'];
-  if (typeof exitCode === 'number' || exitCode === null) state.exitCode = exitCode;
+  if (typeof exitCode === 'number' || exitCode === null)
+    state.exitCode = exitCode;
   const errorCode = value['errorCode'];
   if (ERROR_CODES.includes(errorCode as (typeof ERROR_CODES)[number])) {
     state.errorCode = errorCode as CliInstallState['errorCode'];
@@ -115,7 +117,7 @@ export class CliSetupService implements MessageHandler {
   private readonly localConnection = computed(() =>
     Boolean(
       this.vscode.isElectron &&
-      !this.vscode.isRemoteClient &&
+      this.vscode.isAvailableRemotely('agent:installCli') &&
       this.vscode.isConnected?.() &&
       this.appState.isConnected?.(),
     ),
@@ -124,12 +126,20 @@ export class CliSetupService implements MessageHandler {
   private connectionGeneration = 0;
   private probeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly snapshotGenerations = new Map<CliSetupProviderId, number>();
-  private readonly states = signal<Partial<Record<CliSetupProviderId, CliInstallState>>>({});
+  private readonly states = signal<
+    Partial<Record<CliSetupProviderId, CliInstallState>>
+  >({});
   private readonly watchStatuses = signal<
     Partial<Record<CliSetupProviderId, CliSignInWatchStatus>>
   >({});
-  private readonly installViews = new Map<CliSetupProviderId, Signal<CliInstallState | null>>();
-  private readonly watchViews = new Map<CliSetupProviderId, Signal<CliSignInWatchStatus>>();
+  private readonly installViews = new Map<
+    CliSetupProviderId,
+    Signal<CliInstallState | null>
+  >();
+  private readonly watchViews = new Map<
+    CliSetupProviderId,
+    Signal<CliSignInWatchStatus>
+  >();
   private readonly watches = new Map<CliSetupProviderId, SignInWatch>();
   private watchGeneration = 0;
   private disposed = false;
@@ -175,7 +185,11 @@ export class CliSetupService implements MessageHandler {
   }
 
   handleMessage(message: { type: string; payload?: unknown }): void {
-    if (!this.localConnection() || this.disposed || message.type !== MESSAGE_TYPES.CLI_INSTALL_PROGRESS) {
+    if (
+      !this.localConnection() ||
+      this.disposed ||
+      message.type !== MESSAGE_TYPES.CLI_INSTALL_PROGRESS
+    ) {
       return;
     }
     const state = parseCliInstallState(message.payload);
@@ -183,7 +197,8 @@ export class CliSetupService implements MessageHandler {
   }
 
   async install(id: CliSetupProviderId): Promise<CliInstallStartResult> {
-    if (!this.available || this.disposed) return { ok: false, reason: 'unavailable' };
+    if (!this.available || this.disposed)
+      return { ok: false, reason: 'unavailable' };
     try {
       const result = await this.rpc.call(
         'agent:installCli',
@@ -230,8 +245,13 @@ export class CliSetupService implements MessageHandler {
         { providerId: id },
         { timeout: RPC_TIMEOUT_MS },
       );
-      if (!result.isSuccess() || !this.localConnection() || this.disposed ||
-          generation !== this.connectionGeneration) return false;
+      if (
+        !result.isSuccess() ||
+        !this.localConnection() ||
+        this.disposed ||
+        generation !== this.connectionGeneration
+      )
+        return false;
       const snapshot = result.data.state;
       const state = parseCliInstallState(snapshot);
       if (snapshot !== null && state?.providerId !== id) return false;
@@ -269,9 +289,19 @@ export class CliSetupService implements MessageHandler {
   }
 
   private async probe(generation: number, attempt = 0): Promise<void> {
-    if (this.disposed || !this.localConnection() || generation !== this.connectionGeneration) return;
+    if (
+      this.disposed ||
+      !this.localConnection() ||
+      generation !== this.connectionGeneration
+    )
+      return;
     const confirmed = await this.refreshState('claude-cli');
-    if (this.disposed || !this.localConnection() || generation !== this.connectionGeneration) return;
+    if (
+      this.disposed ||
+      !this.localConnection() ||
+      generation !== this.connectionGeneration
+    )
+      return;
     if (confirmed || this.capabilityConfirmed()) return;
     const delay = PROBE_RETRY_DELAYS_MS[attempt];
     if (delay === undefined) return;
@@ -299,14 +329,17 @@ export class CliSetupService implements MessageHandler {
   }
 
   async openSignIn(id: CliSetupProviderId): Promise<CliSignInOpenResult> {
-    if (!this.available || this.disposed) return { ok: false, reason: 'launch-failed' };
+    if (!this.available || this.disposed)
+      return { ok: false, reason: 'launch-failed' };
     try {
       const result = await this.rpc.call(
         'agent:openCliSignIn',
         { providerId: id },
         { timeout: RPC_TIMEOUT_MS },
       );
-      return result.isSuccess() ? result.data : { ok: false, reason: 'launch-failed' };
+      return result.isSuccess()
+        ? result.data
+        : { ok: false, reason: 'launch-failed' };
     } catch {
       return { ok: false, reason: 'launch-failed' };
     }
@@ -334,7 +367,11 @@ export class CliSetupService implements MessageHandler {
       } catch {
         signedIn = false;
       }
-      if (this.disposed || this.watches.get(id)?.generation !== watch.generation) return;
+      if (
+        this.disposed ||
+        this.watches.get(id)?.generation !== watch.generation
+      )
+        return;
       if (signedIn) {
         this.watches.delete(id);
         this.setWatchStatus(id, 'signed-in');
@@ -357,7 +394,10 @@ export class CliSetupService implements MessageHandler {
     if (!this.disposed) this.setWatchStatus(id, 'idle');
   }
 
-  private setWatchStatus(id: CliSetupProviderId, status: CliSignInWatchStatus): void {
+  private setWatchStatus(
+    id: CliSetupProviderId,
+    status: CliSignInWatchStatus,
+  ): void {
     this.watchStatuses.update((all) => ({ ...all, [id]: status }));
   }
 

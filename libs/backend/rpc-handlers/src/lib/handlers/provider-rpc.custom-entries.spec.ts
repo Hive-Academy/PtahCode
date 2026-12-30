@@ -33,6 +33,7 @@ import type {
   RpcHandler,
   SentryService,
 } from '@ptah-extension/vscode-core';
+import { runWithRpcSource } from '../remote-access';
 import {
   createMockRpcHandler,
   createMockAuthSecretsService,
@@ -81,6 +82,7 @@ interface Suite {
 function buildSuite(activeProviderId = 'anthropic'): Suite {
   const logger = createMockLogger();
   const configManager = {
+    get: jest.fn(),
     getWithDefault: jest.fn((key: string, fallback: unknown) =>
       key === 'anthropicProviderId' ? activeProviderId : fallback,
     ),
@@ -729,5 +731,66 @@ describe('custom entry edits and the last connection check', () => {
       changes: { name: 'Renamed Gateway', helpUrl: 'https://help.example.com' },
     });
     expect(recorder.get('my-gateway')?.status).toBe('verified');
+  });
+});
+
+describe('custom entry address from a paired device', () => {
+  const asDevice = <T>(work: () => Promise<T>) =>
+    runWithRpcSource({ kind: 'remote', deviceId: 'd', clientId: 'c' }, work);
+  const id = VALID_ENTRY.id;
+
+  it.each([
+    { baseUrl: 'https://new.example.test/v1' },
+    { modelsEndpoint: 'https://new.example.test/models' },
+  ])('refuses %j without a new key and writes nothing', async (changes) => {
+    const s = buildSuite();
+    await s.secrets.setProviderKey(id, 'saved-key');
+    s.secrets.setProviderKey.mockClear();
+    await expect(
+      asDevice(() =>
+        getHandler(s.rpc, 'provider:updateCustomEntry')({ id, changes }),
+      ),
+    ).rejects.toThrow('Enter the API key again');
+    expect(s.store.update).not.toHaveBeenCalled();
+    expect(s.secrets.deleteProviderKey).not.toHaveBeenCalled();
+    await getHandler(s.rpc, 'provider:updateCustomEntry')({ id, changes });
+    expect(s.store.update).toHaveBeenCalledTimes(1);
+    expect(s.secrets.deleteProviderKey).not.toHaveBeenCalled();
+  });
+
+  it('drops the saved key first, then stores the new one', async () => {
+    const s = buildSuite();
+    await asDevice(() =>
+      getHandler(
+        s.rpc,
+        'provider:updateCustomEntry',
+      )({
+        id,
+        changes: { baseUrl: 'https://new.example.test/v1' },
+        apiKey: 'new-key',
+      }),
+    );
+    const order = (mock: jest.Mock) => mock.mock.invocationCallOrder[0];
+    expect(order(s.secrets.deleteProviderKey as jest.Mock)).toBeLessThan(
+      order(s.store.update),
+    );
+    expect(order(s.store.update)).toBeLessThan(
+      order(s.secrets.setProviderKey as jest.Mock),
+    );
+    expect(s.secrets.setProviderKey).toHaveBeenCalledWith(id, 'new-key');
+  });
+
+  it('needs no key for a change that keeps the address', async () => {
+    const s = buildSuite();
+    await asDevice(() =>
+      getHandler(
+        s.rpc,
+        'provider:updateCustomEntry',
+      )({
+        id,
+        changes: { name: 'New name' },
+      }),
+    );
+    expect(s.store.update).toHaveBeenCalledTimes(1);
   });
 });

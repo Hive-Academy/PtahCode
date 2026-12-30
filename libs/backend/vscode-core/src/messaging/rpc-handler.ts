@@ -38,6 +38,7 @@ import type { SentryService } from '../services/sentry.service';
 import { readMsEnv, roundMs } from '../diagnostics/env-thresholds';
 import { hangBreadcrumbs } from '../diagnostics/hang-breadcrumbs';
 import {
+  RemoteCallerRefusal,
   RpcUserError,
   type RpcMessage,
   type RpcResponse,
@@ -332,7 +333,7 @@ export class RpcHandler {
           success: false,
           error: isPrivate
             ? 'RPC refused'
-            : redacted
+            : redacted && !(error instanceof RemoteCallerRefusal)
               ? 'Remote RPC refused'
               : error.message,
           errorCode: error.errorCode,

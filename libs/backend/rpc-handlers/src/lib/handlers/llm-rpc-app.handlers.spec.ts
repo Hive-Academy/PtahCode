@@ -56,6 +56,7 @@ import type {
   Logger,
   SentryService,
 } from '@ptah-extension/vscode-core';
+import { runWithRpcSource } from '../remote-access';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import {
   createMockConfigManager,
@@ -1182,6 +1183,65 @@ describe('LlmRpcHandlers', () => {
       expect(result.models).toEqual([]);
       expect(result.error).toBe('rate limited');
       expect(h.sentry.captureException).toHaveBeenCalled();
+    });
+  });
+});
+
+describe('llm key and address writes from a paired device', () => {
+  const asDevice = <T>(work: () => Promise<T>) =>
+    runWithRpcSource({ kind: 'remote', deviceId: 'd', clientId: 'c' }, work);
+  const change = { provider: 'openrouter', baseUrl: 'https://new.test/v1' };
+  const seeded = async () => {
+    const h = makeHarness();
+    h.handlers.register();
+    await h.authSecrets.setProviderKey('openrouter', 'saved-key');
+    h.authSecrets.setProviderKey.mockClear();
+    return h;
+  };
+
+  it('refuses a new address without a new key; the desktop can save it', async () => {
+    const h = await seeded();
+    await expect(
+      asDevice(() => call(h, 'llm:setProviderBaseUrl', change)),
+    ).rejects.toThrow('Enter the API key again');
+    expect(h.configManager.set).not.toHaveBeenCalled();
+    expect(await call(h, 'llm:setProviderBaseUrl', change)).toEqual({
+      success: true,
+    });
+    expect(h.authSecrets.deleteProviderKey).not.toHaveBeenCalled();
+    expect(await h.authSecrets.getProviderKey('openrouter')).toBe('saved-key');
+  });
+
+  it('accepts a new address with a new key and replaces the saved key', async () => {
+    const h = await seeded();
+    expect(
+      await asDevice(() =>
+        call(h, 'llm:setProviderBaseUrl', { ...change, apiKey: 'new-key' }),
+      ),
+    ).toEqual({ success: true });
+    const order = (mock: unknown) =>
+      (mock as jest.Mock).mock.invocationCallOrder[0];
+    expect(order(h.authSecrets.deleteProviderKey)).toBeLessThan(
+      order(h.configManager.set),
+    );
+    expect(await h.authSecrets.getProviderKey('openrouter')).toBe('new-key');
+  });
+
+  it('gives a device no storage error text', async () => {
+    const h = await seeded();
+    const planted = 'sk-or-planted-key-0123456789';
+    h.authSecrets.setProviderKey.mockRejectedValue(
+      new Error('cannot store ' + planted),
+    );
+    const params = { provider: 'openrouter', apiKey: planted };
+    const result = await asDevice(() => call(h, 'llm:setApiKey', params));
+    expect(result).toEqual({
+      success: false,
+      error: 'Could not save the provider setting.',
+    });
+    expect(await call(h, 'llm:setApiKey', params)).toEqual({
+      success: false,
+      error: 'cannot store ' + planted,
     });
   });
 });

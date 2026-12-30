@@ -3,7 +3,7 @@ import { container } from 'tsyringe';
 import { BACKGROUND_PIN_SAVE_REFUSAL } from '@ptah-extension/shared';
 import { TOKENS } from '../di/tokens';
 import { RpcHandler } from './rpc-handler';
-import { RpcUserError } from './rpc-types';
+import { RemoteCallerRefusal, RpcUserError } from './rpc-types';
 import { hangBreadcrumbs } from '../diagnostics/hang-breadcrumbs';
 
 describe('RpcHandler.handleMessage — RpcUserError handling', () => {
@@ -40,6 +40,27 @@ describe('RpcHandler.handleMessage — RpcUserError handling', () => {
 
   afterEach(() => {
     container.clearInstances();
+  });
+
+  it('shows a paired device the text of a RemoteCallerRefusal only', async () => {
+    const errors = [
+      new RemoteCallerRefusal('Enter the key again.'),
+      new RpcUserError('private text', 'INVALID_PARAMS'),
+    ];
+    handler.registerMethod('settings:get', async () => {
+      throw errors.shift();
+    });
+    const send = () =>
+      handler.handleMessage(
+        { method: 'settings:get', params: {}, correlationId: 'c' },
+        { diagnostics: 'redacted' },
+      );
+    expect(await send()).toMatchObject({
+      success: false,
+      error: 'Enter the key again.',
+      errorCode: 'REMOTE_FORBIDDEN',
+    });
+    expect(await send()).toMatchObject({ error: 'Remote RPC refused' });
   });
 
   it('returns structured errorCode and skips Sentry when handler throws RpcUserError', async () => {

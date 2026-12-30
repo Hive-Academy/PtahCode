@@ -127,6 +127,7 @@ describe('AdvancedTabComponent', () => {
   let state: StateStub;
   let probe: ProbeHost;
   const remote = signal(false);
+  const readOnly = signal(true);
   /** The page toast (`SettingsSaveFeedbackService.announce`): every outcome this tab says lands here. */
   let announce: jest.Mock<void, [string, 'status' | 'alert']>;
   const announced = () =>
@@ -135,6 +136,7 @@ describe('AdvancedTabComponent', () => {
 
   beforeEach(() => {
     remote.set(false);
+    readOnly.set(true);
     state = new StateStub();
     probe = new ProbeHost();
     announce = jest.fn();
@@ -143,7 +145,12 @@ describe('AdvancedTabComponent', () => {
       providers: [
         {
           provide: VSCodeService,
-          useValue: { isAvailableRemotely: () => !remote() },
+          useValue: {
+            get isRemoteClient() {
+              return remote();
+            },
+            isAvailableRemotely: () => !remote() || !readOnly(),
+          },
         },
         { provide: ProvidersSettingsStateService, useValue: state },
         { provide: SettingsSaveFeedbackService, useValue: { announce } },
@@ -174,6 +181,33 @@ describe('AdvancedTabComponent', () => {
   /** Natively disabled, or busy-disabled (aria-disabled, still focusable; Batch 54.1). */
   const disabled = (id: string) =>
     isDisabledControl(query<HTMLButtonElement>(id));
+
+  it('a paired device enters the key again for a new models endpoint and saves both', async () => {
+    remote.set(true);
+    readOnly.set(false);
+    fixture = TestBed.createComponent(AdvancedTabComponent);
+    element = fixture.nativeElement as HTMLElement;
+    fixture.componentRef.setInput('verifyDraftConnection', probe.verify);
+    fixture.componentRef.setInput('cancelDraftVerification', probe.cancel);
+    fixture.componentRef.setInput('connection', SOVEREIGNEG());
+    fixture.detectChanges();
+    type('advanced-models-endpoint', '/v2/models');
+    expect(element.textContent).toContain('Enter the API key again.');
+    expect(disabled('advanced-check')).toBe(true);
+    type('advanced-check-key', 'new-key');
+    query<HTMLButtonElement>('advanced-check')!.click();
+    probe.settle();
+    await flush();
+    query<HTMLButtonElement>('advanced-save-endpoint')!.click();
+    await flush();
+    expect(state.updateCustomEntryEndpoint).toHaveBeenCalledWith(
+      'sovereigneg',
+      { modelsEndpoint: '/v2/models' },
+      probe.calls[0].probeId,
+      CONTEXT,
+      'new-key',
+    );
+  });
 
   it('checks and cancels remote draft endpoints but refuses all persistence', async () => {
     remote.set(true);

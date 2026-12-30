@@ -978,6 +978,7 @@ export class ProvidersSettingsStateService {
     changes: Partial<Pick<ProvidersCustomEntry, 'baseUrl' | 'modelsEndpoint'>>,
     probeId: string,
     context: ProvidersEditContext,
+    apiKey?: string,
   ): Promise<boolean> {
     return this.setup.updateCustomEntryEndpoint(
       id,
@@ -985,6 +986,7 @@ export class ProvidersSettingsStateService {
       probeId,
       context,
       this.setupHooks,
+      apiKey,
     );
   }
   updateLocalBaseUrl(
@@ -1052,7 +1054,7 @@ export class ProvidersSettingsStateService {
     );
   }
   async refreshEnhancement(): Promise<void> {
-    if (this.vscode.isRemoteClient) return;
+    if (!this.vscode.isAvailableRemotely('settings:get')) return;
     await this.read(this.enhancementStore, async () => {
       const [provider, model, timeoutMs] = await Promise.all(
         (['provider', 'model', 'timeoutMs'] as const).map(async (field) => {
@@ -1075,13 +1077,13 @@ export class ProvidersSettingsStateService {
     });
   }
   async refreshIntern(): Promise<void> {
-    if (this.vscode.isRemoteClient) return;
+    if (!this.vscode.isAvailableRemotely('settings:get')) return;
     await this.read(this.internStore, () =>
       this.readRolePair(PROVIDERS_INTERN_KEYS, 'Intern settings unavailable'),
     );
   }
   async refreshVoiceRefiner(): Promise<void> {
-    if (this.vscode.isRemoteClient) return;
+    if (!this.vscode.isAvailableRemotely('settings:get')) return;
     await this.read(this.voiceRefinerStore, () =>
       this.readRolePair(
         PROVIDERS_VOICE_REFINER_KEYS,
@@ -1125,8 +1127,7 @@ export class ProvidersSettingsStateService {
   }
   /** The CLI summary omits pinned models. Project only model fields from persisted non-secret configuration. */
   async refreshCliModels(): Promise<void> {
-    // settings:get is refused per key; ptahCliAgents is not remotely readable.
-    if (this.vscode.isRemoteClient) return;
+    if (!this.vscode.isAvailableRemotely('settings:get')) return;
     await this.read(this.cliModelsStore, async () => {
       const result = await this.require('settings:get', {
         key: 'ptahCliAgents',
@@ -1243,7 +1244,9 @@ export class ProvidersSettingsStateService {
       await Promise.all([
         this.refreshOrchestration(missingFields),
         this.refreshCliAgents(),
-        ...(this.vscode.isRemoteClient ? [] : [this.refreshCliModels()]),
+        ...(this.vscode.isAvailableRemotely('settings:get')
+          ? [this.refreshCliModels()]
+          : []),
       ]);
       let reads: readonly Promise<void>[];
       do {
@@ -1425,20 +1428,22 @@ export class ProvidersSettingsStateService {
         this.model(),
         this.effort(),
         this.memory(),
-        ...(this.vscode.isRemoteClient
-          ? // Check only the tier request and generation actually included in
-            // this refresh, so a later Models open or provider switch cannot
-            // make a completed refresh report failure.
-            this.refreshIncludedTierGeneration !== null &&
-            this.tiersStore.generation === this.refreshIncludedTierGeneration
-            ? [this.tiers()]
-            : []
-          : [
+        ...(this.vscode.isAvailableRemotely('settings:get')
+          ? [
               this.enhancement(),
               this.intern(),
               this.voiceRefiner(),
               this.cliModels(),
-            ]),
+            ]
+          : []),
+        // On a device, check only the tier request and generation actually
+        // included in this refresh, so a later Models open or provider switch
+        // cannot make a completed refresh report failure.
+        ...(this.vscode.isRemoteClient &&
+        this.refreshIncludedTierGeneration !== null &&
+        this.tiersStore.generation === this.refreshIncludedTierGeneration
+          ? [this.tiers()]
+          : []),
         this.setupModel(),
         this.cliAgents(),
         this.orchestration(),

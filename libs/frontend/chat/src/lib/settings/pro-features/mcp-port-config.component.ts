@@ -106,9 +106,10 @@ export const COULD_NOT_LOAD_MCP_CONFIG =
         } @else if (loadState() === 'failed') {
           <ptah-status aside status="failed" label="Could not load" />
         }
-        @if (!canChange()) {
+        @if (!canChangeCallerAccess()) {
           <ptah-desktop-only-notice
             id="mcp-desktop-only"
+            text="Change access for external MCP callers in the desktop app."
             data-testid="mcp-desktop-only"
           />
         }
@@ -190,7 +191,7 @@ export const COULD_NOT_LOAD_MCP_CONFIG =
             [options]="callerOptions"
             [value]="externalCallerAccess()"
             (valueChange)="onExternalCallerAccessChange($event ?? 'read-only')"
-            [disabled]="saving() || !writable()"
+            [disabled]="saving() || !writable() || !canChangeCallerAccess()"
             data-testid="mcp-external-caller-access"
           />
         </ptah-field>
@@ -375,11 +376,13 @@ export class McpPortConfigComponent implements OnInit {
   readonly loadState = signal<'loading' | 'loaded' | 'failed'>('loading');
   readonly loaded = computed(() => this.loadState() === 'loaded');
   readonly loadErrorMessage = COULD_NOT_LOAD_MCP_CONFIG;
-  /**
-   * The host refuses each `agent:setConfig` field of this card from a remote client. The capability snapshot
-   * lists methods, not fields, so it still reports `agent:setConfig` as available.
-   */
-  protected readonly canChange = computed(() => !this.vscode.isRemoteClient);
+  protected readonly canChange = computed(() =>
+    this.vscode.isAvailableRemotely('agent:setConfig'),
+  );
+  /** A permission-level field: the host refuses it from a remote client. */
+  protected readonly canChangeCallerAccess = computed(
+    () => !this.vscode.isRemoteClient,
+  );
   protected readonly writable = computed(
     () => this.loaded() && this.canChange(),
   );
@@ -539,7 +542,8 @@ export class McpPortConfigComponent implements OnInit {
   async onExternalCallerAccessChange(
     value: McpExternalCallerAccess,
   ): Promise<void> {
-    if (this.saving() || !this.writable()) return;
+    if (this.saving() || !this.writable() || !this.canChangeCallerAccess())
+      return;
     const previous = this.savedExternalCallerAccess();
     if (value === previous) return;
 

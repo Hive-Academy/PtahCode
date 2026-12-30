@@ -2,6 +2,7 @@ import {
   REMOTE_ACCESS_RPC_METHOD_NAMES,
   RPC_METHOD_NAMES,
   type RpcMethodName,
+  REMOTE_PERMISSION_SETTING_KEYS,
 } from '@ptah-extension/shared';
 import * as registry from './remote-capability-registry';
 import {
@@ -77,7 +78,6 @@ it.each([
   'file:open',
   'workspace:registerFolder',
   'workspace:removeFolder',
-  'settings:set',
   'browserProfile:getState',
   'browserProfile:save',
   'browserProfile:confirmPending',
@@ -113,14 +113,10 @@ it.each([
   'space:reportState',
   'space:bindSession',
   'space:navigateResult',
-  'llm:setProviderBaseUrl',
   'mcpDirectory:install',
   'mcpDirectory:setStdioApproval',
   'mcpDirectory:makeGlobal',
-  'agent:installCli',
   'agent:e2eSeedPermission',
-  'ptahCli:create',
-  'ptahCli:update',
   'cron:create',
   'cron:update',
   'cron:toggle',
@@ -165,15 +161,6 @@ it.each([
   'machines:tunnel.install',
   'machines:tunnel.cleanup',
   'machines:profile.apply',
-  'agent:setClaudeBuiltin',
-  'auth:activateSavedCodexKey',
-  'auth:clearWorkspaceOverride',
-  'auth:codexLoginCancel',
-  'auth:deleteStoredKey',
-  'auth:saveSettings',
-  'auth:setApiKey',
-  'auth:setCodexActiveAccountConsent',
-  'auth:setDirectAnthropicApiKey',
   'bots:create',
   'bots:update',
   'bots:start',
@@ -184,7 +171,6 @@ it.each([
   'bots:rollover',
   'bots:runs',
   'bots:transcript',
-  'config:clearScopeOverride',
   'db:reset',
   'file:saveContent',
   'gateway:blockBinding',
@@ -217,41 +203,15 @@ it.each([
   'indexing:resume',
   'indexing:setPipelineEnabled',
   'indexing:start',
-  'llm:clearProviderBaseUrl',
-  'llm:removeApiKey',
-  'llm:setApiKey',
-  'llm:setDefaultProvider',
   'machines:inventory',
   'machines:retry',
   'mcpDirectory:disconnectOAuth',
   'mcpDirectory:listInstalled',
-  'provider:addAccount',
-  'provider:addCustomEntry',
-  'provider:cancelAccountSignIn',
-  'provider:removeAccount',
-  'provider:removeCustomEntry',
-  'provider:renameAccount',
-  'provider:revealAccountEmail',
-  'provider:setAccountDefault',
-  'provider:setAccountSelection',
-  'provider:signOutAccount',
-  'provider:updateCustomEntry',
-  'ptahCli:delete',
-  'review:clearBotToken',
-  'review:getBotIdentity',
-  'review:setBotToken',
-  'review:setPublicationPause',
-  'review:updateSettings',
   'session:rewindFiles',
   'skillSynthesis:applyProposal',
   'skillSynthesis:rebaseClone',
   'skillSynthesis:revertEnhancement',
   'skillSynthesis:saveCloneBody',
-  'voice:setApiKey',
-  'voice:setConfig',
-  'voice:setTtsConfig',
-  'webSearch:deleteApiKey',
-  'webSearch:setApiKey',
 ])('keeps %s on desktop', (method) => {
   expect(checkRemoteRpc(method, {})).toEqual(hostOnly(method));
 });
@@ -262,7 +222,7 @@ it('classifies every catalog method once and preserves the expected totals', () 
     const params =
       method === 'agent:permissionResponse'
         ? { requestId: 'a' }
-        : method === 'settings:get'
+        : method === 'settings:get' || method === 'settings:set'
           ? { key: 'canvas.maxRunningSessions' }
           : {};
     const verdict = checkRemoteRpc(method, params);
@@ -271,13 +231,13 @@ it('classifies every catalog method once and preserves the expected totals', () 
     counts[verdict.allow ? 'allowed' : verdict.errorCode]++;
   }
   expect(counts).toEqual({
-    allowed: 384, // +1 outputStyle:setVisualReports (TASK_2026_2652)
+    allowed: 429, // +45 settings and key methods (TASK_2026_2708); +1 outputStyle:setVisualReports (TASK_2026_2652)
     // 165 before the knowledge library; its fourteen methods are all host-only,
     // because a base is built from the user's own documents and local paths.
     // Plus seven host-only bot conversation methods (Bots phase 2b), the
     // three host-only skill draft methods, bots:open, which creates the bot
     // chat tab link on the host, and the two host-only MCP import methods.
-    HOST_ONLY: 224,
+    HOST_ONLY: 179,
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length,
   });
 });
@@ -362,16 +322,51 @@ it.each([
   },
 );
 
-it('refuses settings:set for any key, including the auto-approval key', () => {
-  for (const params of [
-    { key: 'agentOrchestration.codexAutoApprove', value: false },
+describe('settings:set from a remote caller', () => {
+  it.each([...REMOTE_PERMISSION_SETTING_KEYS])(
+    'refuses the permission key %s',
+    (key) =>
+      expect(checkRemoteRpc('settings:set', { key, value: false })).toEqual({
+        allow: false,
+        method: 'settings:set',
+        errorCode: 'REMOTE_FORBIDDEN',
+        error: 'Permission settings can be changed only on the desktop.',
+      }),
+  );
+  it.each([
+    { key: 'app.autopilot.enabled', value: true },
+    { key: 'provider.openrouter.baseUrl', value: 'https://x.test' },
+    { key: 'provider.openai-codex.oauthApiEndpoint', value: 'https://x.test' },
+    { key: 'provider.custom.entries', value: [] },
+    { key: 'provider.cursor.apiKey', value: 'x' },
+    { key: 'provider.ptah-pi.selection', value: true },
+    { key: 'gateway.telegram.tokenCipher', value: 'x' },
     { key: 'ptahCliAgents', value: [] },
+    { key: 7 },
     null,
-  ])
+  ])('refuses %j', (params) =>
     expect(checkRemoteRpc('settings:set', params)).toMatchObject({
       allow: false,
-      errorCode: 'HOST_ONLY',
-    });
+      errorCode: 'REMOTE_FORBIDDEN',
+    }),
+  );
+  it.each([
+    { key: 'agentOrchestration.laneRotation', value: false },
+    { key: 'canvas.maxRunningSessions', value: 3 },
+    { key: 'sessionBudget.enabled', value: true },
+    { key: 'skills.enhancement.provider', value: 'openrouter' },
+    {
+      key: 'agentOrchestration.benchmarkSources',
+      value: {},
+      benchmarkBase: {},
+    },
+  ])('accepts %j', (params) =>
+    expect(checkRemoteRpc('settings:set', params)).toEqual({
+      allow: true,
+      method: 'settings:set',
+      params,
+    }),
+  );
 });
 describe('remote agent:setConfig field allowlist', () => {
   const refused = {
@@ -383,22 +378,12 @@ describe('remote agent:setConfig field allowlist', () => {
   it.each([
     ['codexAutoApprove', false],
     ['mcpExternalCallerAccess', 'read-only'],
-    ['browserAllowLocalhost', false],
-    ['mcpPort', 51821],
-    ['disabledMcpNamespaces', []],
-    ['cursorApiKey', 'cur-dummy-key'],
-    ['cursorApiKey', ''],
-    ['decisionModelJevApiKey', 'jev-dummy-key'],
-    ['decisionModelJevApiKey', ''],
-    ['decisionModelCustomApiKey', 'custom-dummy-key'],
-    [
-      'decisionModel',
-      { kind: 'custom', baseUrl: 'https://x.test', model: 'm' },
-    ],
-    ['enabledClaudeBuiltinTools', []],
-    ['enabledClaudeBuiltinTools', ['WebFetch']],
-    ['enabledClaudeBuiltinSkills', []],
-    ['enabledClaudeBuiltinSkills', ['pdf']],
+    ['mcpPort', 80],
+    ['mcpPort', '51821'],
+    ['cursorApiKey', 7],
+    ['decisionModel', 'custom'],
+    ['browserAllowLocalhost', 'yes'],
+    ['disabledMcpNamespaces', [1]],
     ['aFieldAddedLater', true],
     ['__proto__', {}],
   ])('refuses %s = %j', (field, value) => {
@@ -409,7 +394,7 @@ describe('remote agent:setConfig field allowlist', () => {
     expect(
       checkRemoteRpc('agent:setConfig', {
         codexModel: 'gpt-5',
-        cursorApiKey: 'cur-dummy-key',
+        codexAutoApprove: true,
       }),
     ).toMatchObject(refused));
   it.each([null, undefined, 'x', ['codexModel']].map((params) => ({ params })))(
@@ -418,6 +403,11 @@ describe('remote agent:setConfig field allowlist', () => {
       expect(checkRemoteRpc('agent:setConfig', params)).toMatchObject(refused),
   );
   it.each([
+    { mcpPort: 51821, browserAllowLocalhost: false },
+    { disabledMcpNamespaces: ['git'], enabledClaudeBuiltinTools: ['WebFetch'] },
+    { enabledClaudeBuiltinSkills: ['pdf'], cursorApiKey: 'dummy' },
+    { decisionModel: { kind: 'unset' }, decisionModelJevApiKey: '' },
+    { decisionModelCustomApiKey: 'dummy' },
     { codexModel: 'gpt-5' },
     { claudeReasoningEffort: 'high' },
     { cliLaneDefaults: { codex: { permission: 'ask' } } },
@@ -552,11 +542,5 @@ describe('settings:get from a remote caller', () => {
       errorCode: 'REMOTE_FORBIDDEN',
       error: 'This action is unavailable remotely.',
     });
-  });
-
-  it('keeps settings:set on the desktop', () => {
-    expect(checkRemoteRpc('settings:set', {})).toEqual(
-      hostOnly('settings:set'),
-    );
   });
 });

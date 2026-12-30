@@ -1,5 +1,14 @@
 import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
-import { Injectable, computed, effect, inject, signal, type EffectRef, DestroyRef, Injector } from '@angular/core';
+import {
+  Injectable,
+  computed,
+  effect,
+  inject,
+  signal,
+  type EffectRef,
+  DestroyRef,
+  Injector,
+} from '@angular/core';
 import {
   CustomProviderEntryChangesSchema,
   CustomProviderEntryInputSchema,
@@ -18,6 +27,7 @@ import {
   isNativeApiProviderId,
   isProviderSessionProviderId,
 } from '@ptah-extension/shared';
+import { VSCodeService } from './vscode.service';
 import { ClaudeRpcService } from './claude-rpc.service';
 import { CLAUDE_CODE_SIGN_IN_COMMAND } from './claude-code-commands';
 import {
@@ -61,7 +71,8 @@ const CHECK_TIMEOUT_MS = 35000;
 /** Removing the main agent's own connection is refused, by the route snapshot or by the host (`CONNECTION_IN_USE`). */
 const SWITCH_MAIN_AGENT_FIRST = 'Switch the main agent first.';
 const CLAUDE_API_DELETE_BLOCKED = `${CONNECTION_DISPLAY_NAMES.anthropic} is the main-agent route. Select another main-agent route before you delete this key.`;
-const SIGN_IN_DETECTED = 'Sign-in detected. Verify the connection before using it.';
+const SIGN_IN_DETECTED =
+  'Sign-in detected. Verify the connection before using it.';
 const COPILOT_CLI_INSTALL_SIGN_IN =
   'Install the Copilot CLI. Launch `copilot` in a terminal and run `/login`, then choose Check again.';
 
@@ -124,6 +135,7 @@ function samePricing(
 @Injectable({ providedIn: 'root' })
 export class ProvidersConnectionSetupService {
   private readonly rpc = inject(ClaudeRpcService);
+  private readonly vscode = inject(VSCodeService);
   private readonly commits = inject(ProvidersCommitService);
   private readonly workspace = inject(WorkspaceScopeService);
   private readonly codexSignIn = inject(CodexSignInService);
@@ -210,7 +222,9 @@ export class ProvidersConnectionSetupService {
     // so it cannot supersede a visible check that starts after it; it only reads
     // the generation, and a visible check started meanwhile makes it discard.
     if (silent && this.externalAuthStore.visibleInFlight > 0) return;
-    const generation = silent ? this.externalAuthGeneration : ++this.externalAuthGeneration;
+    const generation = silent
+      ? this.externalAuthGeneration
+      : ++this.externalAuthGeneration;
     const empty: ProvidersExternalAuth = {
       providerId,
       signInState: 'idle',
@@ -223,13 +237,16 @@ export class ProvidersConnectionSetupService {
       this.codexAttemptEffect?.destroy();
       this.codexAttemptEffect = null;
       this.externalAuthStore.value.set({
-        status: 'ready', error: null, data: empty,
+        status: 'ready',
+        error: null,
+        data: empty,
       });
       return;
     }
-    const sessionProfile = providerId && !isNativeApiProviderId(providerId)
-      ? getProviderSessionProfile(providerId)
-      : undefined;
+    const sessionProfile =
+      providerId && !isNativeApiProviderId(providerId)
+        ? getProviderSessionProfile(providerId)
+        : undefined;
     if (providerId && sessionProfile && action !== 'sign-in-cancel') {
       // The CLI owns sign-in. Copilot's explicit check refreshes the host's
       // verdict before the status row is read.
@@ -244,13 +261,22 @@ export class ProvidersConnectionSetupService {
         this.externalAuthStore,
         async (): Promise<ProvidersExternalAuth> => {
           if (sessionProfile === 'copilot' && action === 'cli-check') {
-            await this.require('auth:checkConnection', { providerId }, CHECK_TIMEOUT_MS);
+            await this.require(
+              'auth:checkConnection',
+              { providerId },
+              CHECK_TIMEOUT_MS,
+            );
           }
-          const result = await this.require('auth:getAuthStatus', { providerId });
+          const result = await this.require('auth:getAuthStatus', {
+            providerId,
+          });
           if (generation !== this.externalAuthGeneration)
             throw new Error('Superseded sign-in');
           const row = result.providerSessionStatus?.[sessionProfile];
-          const signedIn = row?.installed === true && row.authenticated && !row.authenticationCheckedOnOpen;
+          const signedIn =
+            row?.installed === true &&
+            row.authenticated &&
+            !row.authenticationCheckedOnOpen;
           return {
             ...empty,
             signInState: signedIn ? 'signed-in' : 'idle',
@@ -261,12 +287,16 @@ export class ProvidersConnectionSetupService {
                 ? `Not verified. ACP checks sign-in when a session opens. ${row.signInHint}`
                 : providerId === 'copilot-cli' && row?.installed !== true
                   ? COPILOT_CLI_INSTALL_SIGN_IN
-                  : (row?.signInHint ?? 'Complete login outside Ptah, then check again.'),
+                  : (row?.signInHint ??
+                    'Complete login outside Ptah, then check again.'),
           };
         },
         silent,
       );
-      if (!silent || this.externalAuthStore.value().data?.signInState === 'signed-in')
+      if (
+        !silent ||
+        this.externalAuthStore.value().data?.signInState === 'signed-in'
+      )
         await Promise.all([hooks.refreshConnections(), hooks.refreshRoute()]);
       return;
     }
@@ -308,26 +338,51 @@ export class ProvidersConnectionSetupService {
       await this.codexSignIn.start();
       if (generation !== this.externalAuthGeneration) return;
       this.externalAuthStore.value.set({
-        status: 'ready', error: null, data: { ...empty, signInState: 'in-flight' },
+        status: 'ready',
+        error: null,
+        data: { ...empty, signInState: 'in-flight' },
       });
-      this.codexAttemptEffect = effect(() => {
-        const status = this.codexSignIn.state()?.status;
-        if (status !== 'succeeded' && status !== 'failed' && status !== 'cancelled') return;
-        this.codexAttemptEffect?.destroy();
-        this.codexAttemptEffect = null;
-        if (generation !== this.externalAuthGeneration) return;
-        const signInState = status === 'succeeded' ? 'signed-in' : status === 'failed' ? 'failed' : 'idle';
-        this.externalAuthStore.value.set({
-          status: 'ready', error: null, data: { ...empty, signInState },
-        });
-        void Promise.all([hooks.refreshConnections(), hooks.refreshRoute()]).catch(() => {
+      this.codexAttemptEffect = effect(
+        () => {
+          const status = this.codexSignIn.state()?.status;
+          if (
+            status !== 'succeeded' &&
+            status !== 'failed' &&
+            status !== 'cancelled'
+          )
+            return;
+          this.codexAttemptEffect?.destroy();
+          this.codexAttemptEffect = null;
           if (generation !== this.externalAuthGeneration) return;
+          const signInState =
+            status === 'succeeded'
+              ? 'signed-in'
+              : status === 'failed'
+                ? 'failed'
+                : 'idle';
           this.externalAuthStore.value.set({
-            status: 'ready', error: null,
-            data: { ...empty, signInState, message: 'Ptah could not refresh connections. Check again.' },
+            status: 'ready',
+            error: null,
+            data: { ...empty, signInState },
           });
-        });
-      }, { injector: this.injector });
+          void Promise.all([
+            hooks.refreshConnections(),
+            hooks.refreshRoute(),
+          ]).catch(() => {
+            if (generation !== this.externalAuthGeneration) return;
+            this.externalAuthStore.value.set({
+              status: 'ready',
+              error: null,
+              data: {
+                ...empty,
+                signInState,
+                message: 'Ptah could not refresh connections. Check again.',
+              },
+            });
+          });
+        },
+        { injector: this.injector },
+      );
       return;
     }
     await this.read(
@@ -336,7 +391,10 @@ export class ProvidersConnectionSetupService {
         const [result, claudeLogin] = await Promise.all([
           this.require('auth:getAuthStatus', { providerId }),
           providerId === 'claude-cli'
-            ? this.require('provider:getAmbientClaudeStatus', { provider: 'claude', refresh: true })
+            ? this.require('provider:getAmbientClaudeStatus', {
+                provider: 'claude',
+                refresh: true,
+              })
             : undefined,
         ]);
         if (generation !== this.externalAuthGeneration)
@@ -344,7 +402,8 @@ export class ProvidersConnectionSetupService {
         const signedIn =
           providerId === 'openai-codex'
             ? result.codexAuthenticated === true && !result.codexTokenStale
-            : claudeLogin?.ok === true && claudeLogin.status.state === 'connected';
+            : claudeLogin?.ok === true &&
+              claudeLogin.status.state === 'connected';
         return {
           ...empty,
           signInState: signedIn ? 'signed-in' : 'idle',
@@ -359,7 +418,10 @@ export class ProvidersConnectionSetupService {
       },
       silent,
     );
-    if (!silent || this.externalAuthStore.value().data?.signInState === 'signed-in')
+    if (
+      !silent ||
+      this.externalAuthStore.value().data?.signInState === 'signed-in'
+    )
       await Promise.all([hooks.refreshConnections(), hooks.refreshRoute()]);
   }
 
@@ -418,10 +480,12 @@ export class ProvidersConnectionSetupService {
             await this.require('provider:updateCustomEntry', {
               id: draft.providerId,
               changes: parsed.data,
+              ...this.keyForAddress(draft.credential?.value),
             });
           else
             await this.require('provider:addCustomEntry', {
               entry: parsed.data,
+              ...this.keyForAddress(draft.credential?.value),
             });
           return true;
         },
@@ -429,24 +493,41 @@ export class ProvidersConnectionSetupService {
     }
     const activation = draft.activation;
     const currentRoute = hooks.route();
-    const routeIsKnownUnset = currentRoute.status === 'ready' &&
+    const routeIsKnownUnset =
+      currentRoute.status === 'ready' &&
       currentRoute.data?.route === 'unresolved' &&
       currentRoute.data.driverProviderId === null &&
       currentRoute.data.authMethodIsUnset;
-    if (draft.providerId === 'anthropic' && activation === 'connect-only' &&
-        draft.credential?.value.trim() &&
-        !routeIsKnownUnset &&
-        (currentRoute.status !== 'ready' || !currentRoute.data || currentRoute.data.route === 'unresolved' || !currentRoute.data.driverProviderId)) {
-      this.commits.block(['Connection credential'], 'Load the main-agent route before saving the Claude API key.');
+    if (
+      draft.providerId === 'anthropic' &&
+      activation === 'connect-only' &&
+      draft.credential?.value.trim() &&
+      !routeIsKnownUnset &&
+      (currentRoute.status !== 'ready' ||
+        !currentRoute.data ||
+        currentRoute.data.route === 'unresolved' ||
+        !currentRoute.data.driverProviderId)
+    ) {
+      this.commits.block(
+        ['Connection credential'],
+        'Load the main-agent route before saving the Claude API key.',
+      );
       return true;
     }
-    if (draft.providerId === 'anthropic' && draft.credential?.value.trim() && activation === 'connect-only') {
+    if (
+      draft.providerId === 'anthropic' &&
+      draft.credential?.value.trim() &&
+      activation === 'connect-only'
+    ) {
       operations.push({
         fields: ['Connection credential'],
         stage: 'setup',
         write: async () => {
-          const result = await this.require('auth:setDirectAnthropicApiKey', { apiKey: draft.credential?.value ?? '' });
-          if (!result.success) throw new Error('Could not save the Claude API key. Retry.');
+          const result = await this.require('auth:setDirectAnthropicApiKey', {
+            apiKey: draft.credential?.value ?? '',
+          });
+          if (!result.success)
+            throw new Error('Could not save the Claude API key. Retry.');
           return true;
         },
       });
@@ -474,6 +555,7 @@ export class ProvidersConnectionSetupService {
             await this.require('llm:setProviderBaseUrl', {
               provider: draft.providerId,
               baseUrl: draft.baseUrl ?? '',
+              ...this.keyForAddress(draft.credential?.value),
             })
           ).success,
       });
@@ -579,19 +661,35 @@ export class ProvidersConnectionSetupService {
       hooks.commit,
       () =>
         activation !== 'use-main-agent' ||
-        this.authWritable(hooks, draft.saveTo, !nativeAnthropic || isProviderSessionProviderId(draft.providerId)),
+        this.authWritable(
+          hooks,
+          draft.saveTo,
+          !nativeAnthropic || isProviderSessionProviderId(draft.providerId),
+        ),
     );
-    if (committed && activation === 'use-main-agent' && this.commits.commit().status === 'saved') {
+    if (
+      committed &&
+      activation === 'use-main-agent' &&
+      this.commits.commit().status === 'saved'
+    ) {
       await hooks.refreshAuthStatus();
     }
     return committed;
   }
 
   /** The picker and the write boundary must agree even if a check finishes during confirmation. */
-  static canActivateGeminiApi(connection: ProvidersConnection, status?: string): boolean {
-    return connection.configured && connection.hasKey && !connection.keyUnreadable &&
-      !connection.nativeUnavailable && connection.runtimeInstalled !== false &&
-      (status === 'connected' || status === 'authentication-deferred');
+  static canActivateGeminiApi(
+    connection: ProvidersConnection,
+    status?: string,
+  ): boolean {
+    return (
+      connection.configured &&
+      connection.hasKey &&
+      !connection.keyUnreadable &&
+      !connection.nativeUnavailable &&
+      connection.runtimeInstalled !== false &&
+      (status === 'connected' || status === 'authentication-deferred')
+    );
   }
 
   /**
@@ -603,17 +701,29 @@ export class ProvidersConnectionSetupService {
     applyTo: SettingScope,
     context: ProvidersEditContext,
     hooks: ProvidersConnectionSetupHooks,
-  ): Promise<{ started: boolean; selectionReread: 'ok' | 'failed' | 'not-run' }> {
-    if (this.commits.commit().status === 'saving') return { started: false, selectionReread: 'not-run' };
+  ): Promise<{
+    started: boolean;
+    selectionReread: 'ok' | 'failed' | 'not-run';
+  }> {
+    if (this.commits.commit().status === 'saving')
+      return { started: false, selectionReread: 'not-run' };
     const connection = hooks
       .connections()
       .data?.find((entry) => entry.id === providerId);
     const route = providerId === 'gemini-api' ? hooks.route() : null;
-    const status = route?.status === 'ready'
-      ? route.data?.providers.find((row) => row.id === providerId)?.status
-      : undefined;
-    if (!connection || hooks.connections().status !== 'ready' ||
-        (route && !ProvidersConnectionSetupService.canActivateGeminiApi(connection, status))) {
+    const status =
+      route?.status === 'ready'
+        ? route.data?.providers.find((row) => row.id === providerId)?.status
+        : undefined;
+    if (
+      !connection ||
+      hooks.connections().status !== 'ready' ||
+      (route &&
+        !ProvidersConnectionSetupService.canActivateGeminiApi(
+          connection,
+          status,
+        ))
+    ) {
       this.commits.block(
         ['Main agent connection'],
         'Refresh this connection before activating it.',
@@ -652,9 +762,14 @@ export class ProvidersConnectionSetupService {
         applyTo,
       };
     // Native runtimes keep the selected connection id even when the catalogue reports CLI auth.
-    const nativeRuntime = isProviderSessionProviderId(providerId) ||
-      providerId === 'openai-codex' || providerId === 'codex-api';
-    if (!nativeRuntime && (authMode === 'cli' || NATIVE_ANTHROPIC_IDS.has(providerId)))
+    const nativeRuntime =
+      isProviderSessionProviderId(providerId) ||
+      providerId === 'openai-codex' ||
+      providerId === 'codex-api';
+    if (
+      !nativeRuntime &&
+      (authMode === 'cli' || NATIVE_ANTHROPIC_IDS.has(providerId))
+    )
       return { authMethod: 'claudeCli', applyTo };
     return {
       authMethod: 'thirdParty',
@@ -720,16 +835,20 @@ export class ProvidersConnectionSetupService {
       probeId: params.probeId,
       outcome: deferred ? 'verified' : check.status,
       ...(deferred && { authenticationCheckedOnOpen: true as const }),
-      reason: deferred || check.status === 'verified'
-        ? null
-        : check.reason === 'signed-out' ? 'credential-rejected' : 'unclassified',
-      detail: check.reason === 'not-installed'
-        ? 'Install the CLI and check again.'
-        : deferred
-          ? params.providerId === 'copilot-cli'
-            ? 'Not verified. Launch copilot in a terminal and run /login if prompted.'
-            : 'Not verified. ACP checks sign-in when a session opens.'
-          : null,
+      reason:
+        deferred || check.status === 'verified'
+          ? null
+          : check.reason === 'signed-out'
+            ? 'credential-rejected'
+            : 'unclassified',
+      detail:
+        check.reason === 'not-installed'
+          ? 'Install the CLI and check again.'
+          : deferred
+            ? params.providerId === 'copilot-cli'
+              ? 'Not verified. Launch copilot in a terminal and run /login if prompted.'
+              : 'Not verified. ACP checks sign-in when a session opens.'
+            : null,
       checkedAt: check.checkedAt,
       latencyMs: check.latencyMs,
       modelUsed: null,
@@ -775,11 +894,20 @@ export class ProvidersConnectionSetupService {
     context: ProvidersEditContext,
     hooks: ProvidersConnectionSetupHooks,
   ): Promise<boolean> {
-    if (this.commits.commit().status === 'saving') return Promise.resolve(false);
+    if (this.commits.commit().status === 'saving')
+      return Promise.resolve(false);
     if (providerId === 'anthropic') {
       const route = hooks.route();
-      if (route.status !== 'ready' || !route.data || route.data.route === 'unresolved' || !route.data.driverProviderId) {
-        this.commits.block(['Stored key'], 'Load the main-agent route before deleting the Claude API key.');
+      if (
+        route.status !== 'ready' ||
+        !route.data ||
+        route.data.route === 'unresolved' ||
+        !route.data.driverProviderId
+      ) {
+        this.commits.block(
+          ['Stored key'],
+          'Load the main-agent route before deleting the Claude API key.',
+        );
         return Promise.resolve(true);
       }
       if (route.data.driverProviderId === 'anthropic') {
@@ -792,10 +920,13 @@ export class ProvidersConnectionSetupService {
         {
           fields: ['Stored key'],
           write: async () =>
-            (await (providerId === 'anthropic'
-              ? this.require('auth:setDirectAnthropicApiKey', { apiKey: null })
-              : this.require('auth:deleteStoredKey', { providerId })))
-              .success,
+            (
+              await (providerId === 'anthropic'
+                ? this.require('auth:setDirectAnthropicApiKey', {
+                    apiKey: null,
+                  })
+                : this.require('auth:deleteStoredKey', { providerId }))
+            ).success,
           readBack: async () => {
             if (providerId === 'anthropic')
               return (
@@ -866,6 +997,12 @@ export class ProvidersConnectionSetupService {
     return started;
   }
 
+  /** The host accepts a new address from a device only with its key in the same save. */
+  private keyForAddress(value: string | undefined): { apiKey?: string } {
+    const apiKey = value?.trim();
+    return this.vscode.isRemoteClient && apiKey ? { apiKey } : {};
+  }
+
   /** Help URL and pricing are metadata: saved without a connection check. */
   async updateCustomEntryFields(
     id: string,
@@ -931,6 +1068,7 @@ export class ProvidersConnectionSetupService {
     probeId: string,
     context: ProvidersEditContext,
     hooks: ProvidersConnectionSetupHooks,
+    apiKey?: string,
   ): Promise<boolean> {
     if (this.commits.commit().status === 'saving') return false;
     const parsed = CustomProviderEntryChangesSchema.pick({
@@ -966,6 +1104,7 @@ export class ProvidersConnectionSetupService {
               await this.require('provider:updateCustomEntry', {
                 id,
                 changes: requested,
+                ...this.keyForAddress(apiKey),
               })
             ).entry,
           readBack: async () => {
