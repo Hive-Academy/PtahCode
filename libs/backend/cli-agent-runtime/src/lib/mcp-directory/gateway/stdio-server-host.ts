@@ -70,6 +70,11 @@ import {
 } from '@ptah-extension/platform-core';
 import type { Stream } from 'node:stream';
 import {
+  errorName,
+  redactStdioText,
+  stdioErrorName,
+} from './gateway-call-result';
+import {
   UPSTREAM_CALL_TIMEOUT_MS,
   UPSTREAM_LIST_TIMEOUT_MS,
   type UpstreamCallResult,
@@ -240,9 +245,12 @@ export class StdioServerHost {
     preloadProcessTreeKill().catch((error: unknown) => {
       // degradation-audit: reported - logged; the kill loads the module itself
       // when it runs, only later than the same tick.
-      this.deps.logger?.warn('MCP gateway could not pre-load the process kill', {
-        error: error instanceof Error ? error.name : typeof error,
-      });
+      this.deps.logger?.warn(
+        'MCP gateway could not pre-load the process kill',
+        {
+          error: errorName(error),
+        },
+      );
     });
   }
 
@@ -256,7 +264,7 @@ export class StdioServerHost {
         'MCP gateway could not kill a stdio process tree',
         {
           server: serverName,
-          error: error instanceof Error ? error.name : typeof error,
+          error: errorName(error),
         },
       );
     }
@@ -392,7 +400,7 @@ class HostedStdioClient implements StdioUpstreamClient {
   async stopIdle(): Promise<void> {
     if (this.client === null || this.inFlight > 0) return;
     this.host.logger?.debug('MCP gateway stopped an idle stdio server', {
-      server: this.options.serverName,
+      server: this.safeServerName(),
       status: 'idle',
     });
     await this.stop('idle');
@@ -436,7 +444,7 @@ class HostedStdioClient implements StdioUpstreamClient {
     transport: StdioTransportHandle,
     pid: number | null,
   ): Promise<void> {
-    if (pid !== null) await this.host.killTree(pid, this.options.serverName);
+    if (pid !== null) await this.host.killTree(pid, this.safeServerName());
     try {
       if (client !== null) await client.close();
       else await transport.close();
@@ -444,8 +452,8 @@ class HostedStdioClient implements StdioUpstreamClient {
       // degradation-audit: reported - logged; the process tree was already
       // signalled and the session is dropped either way.
       this.host.logger?.debug('MCP gateway could not close a stdio transport', {
-        server: this.options.serverName,
-        error: error instanceof Error ? error.name : typeof error,
+        server: this.safeServerName(),
+        error: stdioErrorName(error, this.options.spec),
       });
     }
   }
@@ -541,7 +549,7 @@ class HostedStdioClient implements StdioUpstreamClient {
     this.lastUsed = this.host.clock.now();
     this.host.markLive(this);
     this.host.logger?.debug('MCP gateway started a stdio server', {
-      server: this.options.serverName,
+      server: this.safeServerName(),
       status: restart ? 'restarted' : 'started',
     });
     // The tools may differ from the list the gateway still holds.
@@ -561,7 +569,7 @@ class HostedStdioClient implements StdioUpstreamClient {
     this.cappedAt = null;
     this.restarts.length = 0;
     this.host.logger?.debug('MCP gateway retries a capped stdio server', {
-      server: this.options.serverName,
+      server: this.safeServerName(),
       status: 'retry',
     });
   }
@@ -578,7 +586,7 @@ class HostedStdioClient implements StdioUpstreamClient {
     if (this.restarts.length >= STDIO_MAX_RESTARTS) {
       this.cappedAt = now;
       this.host.logger?.warn('MCP gateway stopped restarting a stdio server', {
-        server: this.options.serverName,
+        server: this.safeServerName(),
         status: 'failed',
       });
       throw new Error(STDIO_RESTART_LIMIT_DETAIL);
@@ -603,27 +611,27 @@ class HostedStdioClient implements StdioUpstreamClient {
   private reportFailure(status: 'exited' | 'failed'): void {
     const logger = this.host.logger;
     if (logger === undefined) return;
+    const server = this.safeServerName();
     logger.warn('MCP gateway stdio server stopped', {
-      server: this.options.serverName,
+      server,
       status,
     });
     const tail = this.stderrTail();
     if (tail.length > 0) {
       logger.debug('MCP gateway stdio server stderr', {
-        server: this.options.serverName,
+        server,
         stderr: tail,
       });
     }
   }
 
-  /** Remove every env value and argument; either may be a secret. */
+  private safeServerName(): string {
+    return redactStdioText(this.options.serverName, this.options.spec);
+  }
+
+  /** Remove every env value, command and argument; any may be a secret. */
   private redact(line: string): string {
-    const { spec } = this.options;
-    let out = line;
-    for (const secret of [...Object.values(spec.env), ...spec.args]) {
-      if (secret.length >= 4) out = out.split(secret).join('<redacted>');
-    }
-    return out;
+    return redactStdioText(line, this.options.spec);
   }
 }
 
