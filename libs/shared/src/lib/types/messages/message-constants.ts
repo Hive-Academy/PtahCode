@@ -7,6 +7,12 @@ export const REMOTE_ACCESS_PUSH_PREFIX = 'remoteAccess:';
 export const GITHUB_SETUP_PREFIX = 'github:';
 /** Common prefix of the Space RPC methods and their pushes. */
 export const SPACE_PREFIX = 'space:';
+/**
+ * Common prefix of the bot pushes (`bots:conversation-changed`). Their
+ * snapshots carry workspace roots, prompts and session ids, and the bot
+ * conversation RPC methods are host only.
+ */
+export const BOTS_PUSH_PREFIX = 'bots:';
 
 /** Exclude the namespaces of the desktop window from remote pushes and replay. */
 export function isDesktopOnlyMessageType(type: unknown): boolean {
@@ -14,7 +20,8 @@ export function isDesktopOnlyMessageType(type: unknown): boolean {
     typeof type === 'string' &&
     (type.startsWith(REMOTE_ACCESS_PUSH_PREFIX) ||
       type.startsWith(GITHUB_SETUP_PREFIX) ||
-      type.startsWith(SPACE_PREFIX))
+      type.startsWith(SPACE_PREFIX) ||
+      type.startsWith(BOTS_PUSH_PREFIX))
   );
 }
 

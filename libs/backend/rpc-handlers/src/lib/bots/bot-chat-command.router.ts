@@ -312,8 +312,16 @@ export class BotChatCommandRouter {
 
     if (inspection.conflicting) throw owned();
     if (inspection.linkKind === 'unknown') {
-      // Positive bot evidence without a conversation link (e.g. a bot's
-      // child session): nothing in a chat tab may drive it.
+      // Positive bot evidence without an active conversation link (e.g. a
+      // bot's child session, or a stale tab whose link a rollover
+      // superseded): nothing in a chat tab may drive it. Closing or resetting
+      // such a tab only releases it and never reaches the bot service.
+      if (
+        request.method === 'chat:abort' &&
+        this.isTabRelease(request.params)
+      ) {
+        return { kind: 'handled', result: { success: true } };
+      }
       throw owned();
     }
     if (
@@ -536,7 +544,8 @@ export class BotChatCommandRouter {
     params: ChatQueuedSteerParams,
     target: { botId: string; workspaceRoot: string },
   ): Promise<ChatQueuedSteerResult> {
-    const runId = this.requireRunId(params.clientMessageId);
+    const runId = await this.resolveQueuedRunId(params.clientMessageId, target);
+    if (!runId) return { ok: false, code: 'NOT_QUEUED' };
     const { promoted } = await this.deps
       .resolveConversation()
       .promoteToSteer({ ...target, runId });
@@ -547,21 +556,38 @@ export class BotChatCommandRouter {
     params: ChatQueuedWithdrawParams,
     target: { botId: string; workspaceRoot: string },
   ): Promise<ChatQueuedWithdrawResult> {
-    const runId = this.requireRunId(params.clientMessageId);
+    const runId = await this.resolveQueuedRunId(params.clientMessageId, target);
+    if (!runId) return { withdrawn: false };
     const { withdrawn } = await this.deps
       .resolveConversation()
       .withdraw({ ...target, runId });
     return { withdrawn };
   }
 
-  private requireRunId(value: string): string {
+  /**
+   * Run id of a queued item of the target conversation only. The chat queue
+   * names an item by the client message id it was sent with; the bot list
+   * (`chat:queued-list`) names it by its run id. Both are accepted.
+   * `undefined` when the conversation holds no such queued run.
+   */
+  private async resolveQueuedRunId(
+    value: string,
+    target: { botId: string; workspaceRoot: string },
+  ): Promise<string | undefined> {
     if (!UUID_PATTERN.test(value)) {
       throw new RpcUserError(
-        'A queued bot message is named by its run id.',
+        'A queued bot message is named by its run id or message id.',
         'BOT_RUN_REQUIRED',
       );
     }
-    return value;
+    const { conversation } = await this.deps
+      .resolveConversation()
+      .status(target);
+    const queued = conversation?.queued ?? [];
+    const match =
+      queued.find((run) => run.id === value) ??
+      queued.find((run) => run.clientMessageId === value);
+    return match?.id;
   }
 
   private mapError(error: unknown, method: BotRoutedMethod): Error {
