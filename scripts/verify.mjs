@@ -41,12 +41,14 @@ import {
   recordChild,
   slotCount,
 } from './verify-lock.mjs';
+import { diskStatus, lowDiskWarning } from './verify-disk.mjs';
 import jestCache from './jest-cache.cjs';
 import { planPhases } from './verify-args.mjs';
 import { isLinkedWorktree, nxChildEnv } from './verify-nx-env.mjs';
 import { observeExit, stopWithFallback } from './lib/kill-tree.mjs';
 
 const require = createRequire(import.meta.url);
+const repoRoot = path.resolve(import.meta.dirname, '..');
 const log = (message) =>
   console.log(`[verify ${new Date().toISOString()}] ${message}`);
 
@@ -132,6 +134,8 @@ function spawnCommand(command, args, env) {
 }
 
 function printStatus() {
+  if (!process.env.CI)
+    for (const line of diskStatus({ repoRoot })) console.log(line);
   console.log(`lock dir: ${lockPaths().dir}`);
   console.log(
     `slots: ${slotCount()}, free memory: ${formatGb(freeMemory())} (a second run needs ${formatGb(minFreeBytes())})`,
@@ -235,6 +239,8 @@ async function main() {
     log(`lock slot ${lock.slot} acquired after ${waited}s: ${task}`);
   }
   if (daemonDisabled) log('linked worktree: running Nx with NX_DAEMON=false');
+  if (!lock.reentrant && !process.env.CI)
+    for (const line of lowDiskWarning({ repoRoot })) log(line);
 
   const runStart = Date.now();
   // Every phase runs even when an earlier one failed, so one verify reports

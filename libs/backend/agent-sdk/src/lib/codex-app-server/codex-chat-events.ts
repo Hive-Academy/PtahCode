@@ -3,7 +3,9 @@ import type {
   CodexRuntimeEvent,
 } from '@ptah-extension/codex-runtime';
 import {
+  isDesktopSecretTool,
   isFileChangeToolInput,
+  redactDesktopToolInput,
   type FlatStreamEventUnion,
 } from '@ptah-extension/shared';
 import { z } from 'zod';
@@ -543,16 +545,21 @@ export class CodexChatEvents {
         ];
       }
       case 'toolStarted': {
+        const toolName =
+          event.agentThreadIds !== undefined ? 'Task' : event.toolName;
+        const safeRawInput = redactDesktopToolInput(toolName, event.input);
+        const safeRecordInput =
+          typeof safeRawInput === 'object' &&
+          safeRawInput !== null &&
+          !Array.isArray(safeRawInput)
+            ? Object.fromEntries(Object.entries(safeRawInput))
+            : undefined;
         const start = this.toolStartEvent(
           event.toolId,
-          event.agentThreadIds !== undefined ? 'Task' : event.toolName,
+          toolName,
           event.agentThreadIds !== undefined,
           base,
-          typeof event.input === 'object' &&
-            event.input !== null &&
-            !Array.isArray(event.input)
-            ? Object.fromEntries(Object.entries(event.input))
-            : undefined,
+          safeRecordInput,
         );
         this.tools.set(event.toolId, {
           name: event.toolName,
@@ -625,6 +632,16 @@ export class CodexChatEvents {
         this.tools.delete(event.toolId);
         const starts = this.agentStartEvents(event, base);
         this.agentInputs.delete(event.toolId);
+        const isSecretDesktop = isDesktopSecretTool(tool?.name);
+        const presentedResult = presentCodexToolResult({
+          toolName: tool?.name,
+          status: event.status,
+          output: event.output,
+          ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }),
+          ...(event.errorText === undefined
+            ? {}
+            : { errorText: event.errorText }),
+        });
         const resultEvent: Extract<
           FlatStreamEventUnion,
           { eventType: 'tool_result' }
@@ -632,17 +649,17 @@ export class CodexChatEvents {
           ...base,
           eventType: 'tool_result',
           toolCallId: event.toolId,
-          ...presentCodexToolResult({
-            toolName: tool?.name,
-            status: event.status,
-            output: event.output,
-            ...(event.exitCode === undefined
-              ? {}
-              : { exitCode: event.exitCode }),
-            ...(event.errorText === undefined
-              ? {}
-              : { errorText: event.errorText }),
-          }),
+          ...(isSecretDesktop
+            ? {
+                output:
+                  event.status === 'cancelled'
+                    ? presentedResult.output
+                    : event.status === 'failed'
+                      ? 'Desktop control tool failed'
+                      : '',
+                isError: presentedResult.isError,
+              }
+            : presentedResult),
         };
         if (event.status === 'completed' && event.agentThreadIds?.length) {
           const receivers = event.agentThreadIds;
@@ -811,12 +828,25 @@ export class CodexChatEvents {
     },
     input?: Record<string, unknown>,
   ): Extract<FlatStreamEventUnion, { eventType: 'tool_start' }> {
+    const safeInput =
+      input === undefined ? undefined : redactDesktopToolInput(toolName, input);
+    const presented = presentCodexTool(toolName, safeInput);
+    const safePresentedInput =
+      presented.toolInput === undefined
+        ? undefined
+        : redactDesktopToolInput(
+            presented.toolName,
+            redactDesktopToolInput(toolName, presented.toolInput),
+          );
     return {
       ...base,
       eventType: 'tool_start',
       toolCallId,
       isTaskTool,
-      ...presentCodexTool(toolName, input),
+      toolName: presented.toolName,
+      ...(safePresentedInput === undefined
+        ? {}
+        : { toolInput: safePresentedInput }),
     };
   }
 

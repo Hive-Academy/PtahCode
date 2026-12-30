@@ -13,7 +13,14 @@ import type {
   CliOutputSegment,
   FlatStreamEventUnion,
 } from '@ptah-extension/shared';
-import { SessionId, completedTurnTelemetry, turnIdentity } from '@ptah-extension/shared';
+import {
+  SessionId,
+  completedTurnTelemetry,
+  turnIdentity,
+  DESKTOP_REDACTED_TEXT,
+  isDesktopSecretTool,
+  redactDesktopToolInput,
+} from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
   SdkMessageTransformer,
@@ -252,7 +259,9 @@ export interface PtahCliStreamLoopConfig {
    * info segment instead of an error.
    */
   readonly observeRootActivity?: (message: SDKMessage) => void;
-  readonly onTurnResult?: (result: PtahCliTurnResult) => { readonly interrupted: boolean };
+  readonly onTurnResult?: (result: PtahCliTurnResult) => {
+    readonly interrupted: boolean;
+  };
   /**
    * Called when the main thread starts its first tool call without a result
    * (`true`) and when the last one gets its result or the turn ends
@@ -311,6 +320,10 @@ type SettledRead =
 /** Aggregate display ID; pricing uses the billed models in `usage.models`. */
 const MULTI_MODEL_ID = 'mixed-model';
 
+function isValidBlockIndex(index: unknown): index is number {
+  return typeof index === 'number' && Number.isInteger(index) && index >= 0;
+}
+
 /**
  * PtahCliStreamLoop - Consumes the SDK async iterable and dispatches
  * structured segments, raw text, and FlatStreamEventUnion events.
@@ -330,11 +343,17 @@ export class PtahCliStreamLoop {
       parentToolUseId: string | null;
       name: string;
       id: string;
+      isDesktopSecret: boolean;
       input: Record<string, unknown>;
       jsonFragments: string[];
     }
   >();
   private readonly emittedToolSegments = new Set<string>();
+  /** Parent scopes put into fail-closed mode by an unindexable desktop tool start. */
+  private readonly failClosedParents = new Set<string>();
+  /** Parent scopes that currently have an open message (for synthesized-start reconciliation). */
+  private readonly openMessageParents = new Set<string>();
+  private readonly synthesizedMessageParents = new Set<string>();
   /** Track messageIds already emitted via stream_event to avoid duplicate message_start from assistant */
   private readonly emittedMessageIds = new Set<string>();
   /** Track toolCallIds already emitted via stream_event to avoid duplicate tool_start from assistant */
@@ -348,7 +367,13 @@ export class PtahCliStreamLoop {
   private readonly usageMessageIds = new Map<string, MessageUsageCounters>();
   /** Main-thread tool call ids that have no `tool_result` yet. */
   private readonly toolsInFlight = new Set<string>();
-  private turnModelDeltas: Array<{ modelId: string; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }> = [];
+  private turnModelDeltas: Array<{
+    modelId: string;
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+  }> = [];
   /**
    * Previous cumulative SDK modelUsage snapshot per model, used to emit one
    * delta per result and to name the model that incurred that delta.
@@ -385,24 +410,29 @@ export class PtahCliStreamLoop {
     if (!pending) return;
     this.pendingToolArgs.delete(key);
 
-    let input = pending.input;
-    const fragments = pending.jsonFragments.join('');
-    if (fragments.length > 0) {
-      try {
-        const parsed: unknown = JSON.parse(fragments);
-        if (
-          parsed !== null &&
-          typeof parsed === 'object' &&
-          !Array.isArray(parsed)
-        ) {
-          input = parsed as Record<string, unknown>;
-        } else {
+    let input: Record<string, unknown>;
+    if (pending.isDesktopSecret) {
+      input = { redacted: DESKTOP_REDACTED_TEXT };
+    } else {
+      input = pending.input;
+      const fragments = pending.jsonFragments.join('');
+      if (fragments.length > 0) {
+        try {
+          const parsed: unknown = JSON.parse(fragments);
+          if (
+            parsed !== null &&
+            typeof parsed === 'object' &&
+            !Array.isArray(parsed)
+          ) {
+            input = parsed as Record<string, unknown>;
+          } else {
+            input = { __unparsed: fragments.slice(0, 500) };
+          }
+        } catch {
+          // degradation-audit: optional-capability - incomplete or invalid
+          // streamed JSON is retained as a bounded, distinguishable input.
           input = { __unparsed: fragments.slice(0, 500) };
         }
-      } catch {
-        // degradation-audit: optional-capability - incomplete or invalid
-        // streamed JSON is retained as a bounded, distinguishable input.
-        input = { __unparsed: fragments.slice(0, 500) };
       }
     }
     if (Object.keys(input).length === 0) return;
@@ -428,6 +458,19 @@ export class PtahCliStreamLoop {
         pending.parentToolUseId === parentToolUseId
       ) {
         this.emitPendingToolCall(key);
+      }
+    }
+  }
+
+  /**
+   * Forget the open tool calls of one parent without emitting them, so a late
+   * fragment cannot complete them. The complete assistant message still
+   * carries each real call.
+   */
+  private dropPendingToolCalls(parentToolUseId: string | null): void {
+    for (const [key, pending] of this.pendingToolArgs) {
+      if (pending.parentToolUseId === parentToolUseId) {
+        this.pendingToolArgs.delete(key);
       }
     }
   }
@@ -575,7 +618,10 @@ export class PtahCliStreamLoop {
               content: `Session started: ${msg.session_id} (model: ${model})`,
             });
             if (this.effectiveSessionId && this.config.onSessionResolved) {
-              this.config.onSessionResolved(this.effectiveSessionId, msg.model || undefined);
+              this.config.onSessionResolved(
+                this.effectiveSessionId,
+                msg.model || undefined,
+              );
             }
             continue;
           }
@@ -590,20 +636,64 @@ export class PtahCliStreamLoop {
           }
           if (isStreamEvent(msg)) {
             const event = msg.event;
+            const parentKey = msg.parent_tool_use_id ?? '';
+            const eventType = (event as { type?: unknown }).type;
+            if (eventType === 'message_start') {
+              this.openMessageParents.add(parentKey);
+              if (this.synthesizedMessageParents.has(parentKey)) {
+                this.synthesizedMessageParents.delete(parentKey);
+              } else {
+                this.failClosedParents.delete(parentKey);
+                this.dropPendingToolCalls(msg.parent_tool_use_id ?? null);
+              }
+              continue;
+            }
+            if (eventType === 'message_stop' || eventType === 'error') {
+              this.openMessageParents.delete(parentKey);
+              this.synthesizedMessageParents.delete(parentKey);
+              this.failClosedParents.delete(parentKey);
+              this.dropPendingToolCalls(msg.parent_tool_use_id ?? null);
+              continue;
+            }
             if (isContentBlockStart(event)) {
-              const block = event.content_block;
-              if (isToolUseBlock(block)) {
-                if (!msg.parent_tool_use_id) this.markToolStarted(block.id);
+              const block = event.content_block as
+                { type?: unknown; name?: unknown } | undefined;
+              if (!this.openMessageParents.has(parentKey)) {
+                this.openMessageParents.add(parentKey);
+                this.synthesizedMessageParents.add(parentKey);
+              }
+              if (!isValidBlockIndex((event as { index?: unknown }).index)) {
+                if (
+                  isDesktopSecretTool(block?.name) ||
+                  (block?.type === 'tool_use' &&
+                    typeof block?.name !== 'string')
+                ) {
+                  this.failClosedParents.add(parentKey);
+                  this.dropPendingToolCalls(msg.parent_tool_use_id ?? null);
+                }
+                continue;
+              }
+              if (
+                !this.failClosedParents.has(parentKey) &&
+                isToolUseBlock(event.content_block)
+              ) {
+                const validBlock = event.content_block;
+                if (!msg.parent_tool_use_id)
+                  this.markToolStarted(validBlock.id);
                 const key = this.toolBlockKey(
                   msg.parent_tool_use_id,
                   event.index,
                 );
                 this.emitPendingToolCall(key);
+                const isDesktopSecret = isDesktopSecretTool(validBlock.name);
                 this.pendingToolArgs.set(key, {
                   parentToolUseId: msg.parent_tool_use_id ?? null,
-                  name: block.name,
-                  id: block.id,
-                  input: block.input,
+                  name: validBlock.name,
+                  id: validBlock.id,
+                  isDesktopSecret,
+                  input: isDesktopSecret
+                    ? { redacted: DESKTOP_REDACTED_TEXT }
+                    : validBlock.input,
                   jsonFragments: [],
                 });
               }
@@ -619,17 +709,21 @@ export class PtahCliStreamLoop {
               } else if (isThinkingDelta(delta)) {
                 this.receivedThinkingDeltas = true;
                 emitSegment({ type: 'thinking', content: delta.thinking });
-              } else if (isInputJsonDelta(delta)) {
+              } else if (
+                isInputJsonDelta(delta) &&
+                !this.failClosedParents.has(parentKey) &&
+                isValidBlockIndex((event as { index?: unknown }).index)
+              ) {
                 const pending = this.pendingToolArgs.get(
                   this.toolBlockKey(msg.parent_tool_use_id, event.index),
                 );
-                if (pending) {
+                if (pending && !pending.isDesktopSecret) {
                   pending.jsonFragments.push(delta.partial_json);
                 }
               }
               continue;
             }
-            if (isContentBlockStop(event)) {
+            if (isContentBlockStop(event) && isValidBlockIndex(event.index)) {
               this.emitPendingToolCall(
                 this.toolBlockKey(msg.parent_tool_use_id, event.index),
               );
@@ -651,7 +745,9 @@ export class PtahCliStreamLoop {
                 : '';
               assistantConnectionRefused =
                 PROVIDER_CONNECTION_REFUSED_ERROR.test(assistantText)
-                  ? (msg.error ? 'error' : 'text')
+                  ? msg.error
+                    ? 'error'
+                    : 'text'
                   : undefined;
             }
             if (Array.isArray(blocks)) {
@@ -664,7 +760,11 @@ export class PtahCliStreamLoop {
                 } else if (isToolUseBlock(block)) {
                   if (!msg.parent_tool_use_id) this.markToolStarted(block.id);
                   if (!this.emittedToolSegments.has(block.id)) {
-                    const argsStr = summarizeToolInput(block.input);
+                    const redactedInput = redactDesktopToolInput(
+                      block.name,
+                      block.input,
+                    );
+                    const argsStr = summarizeToolInput(redactedInput);
                     emitOutput(
                       `\n**Tool:** \`${block.name}\`${
                         argsStr ? ` ${argsStr}` : ''
@@ -675,7 +775,7 @@ export class PtahCliStreamLoop {
                       content: '',
                       toolName: block.name,
                       toolCallId: block.id,
-                      toolInput: block.input,
+                      toolInput: redactedInput,
                       toolArgs: argsStr,
                     });
                     this.emittedToolSegments.add(block.id);
@@ -741,16 +841,23 @@ export class PtahCliStreamLoop {
           }
           if (isResultMessage(msg)) {
             this.flushPendingToolCalls();
+            this.openMessageParents.clear();
+            this.synthesizedMessageParents.clear();
+            this.failClosedParents.clear();
             this.clearToolsInFlight();
             const connectionRefused =
               assistantConnectionRefused === 'error' ||
               (msg.is_error === true && assistantConnectionRefused === 'text');
             assistantConnectionRefused = undefined;
             let turnExitCode = 0;
-            const interrupted = this.config.onTurnResult?.({
-              subtype: msg.subtype,
-              ...(msg.user_message_uuids && { userMessageUuids: msg.user_message_uuids }),
-            }).interrupted === true && msg.subtype === 'error_during_execution';
+            const interrupted =
+              this.config.onTurnResult?.({
+                subtype: msg.subtype,
+                ...(msg.user_message_uuids && {
+                  userMessageUuids: msg.user_message_uuids,
+                }),
+              }).interrupted === true &&
+              msg.subtype === 'error_during_execution';
             if (isSuccessResult(msg)) {
               const parts: string[] = [];
               if (msg.usage) {
@@ -769,21 +876,46 @@ export class PtahCliStreamLoop {
               // The same line, with the turn's usage attached for the agent
               // card's token and cost tiles (Decision 8).
               const rawUsage = this.turnUsage(msg);
-              const turnCostUsd = msg.total_cost_usd === undefined ? undefined
-                : Math.max(0, msg.total_cost_usd - this.previousResultCostUsd);
-              if (msg.total_cost_usd !== undefined) this.previousResultCostUsd = msg.total_cost_usd;
-              const usage = rawUsage && { ...rawUsage,
-                ...(turnCostUsd !== undefined && { costUsd: turnCostUsd }) };
+              const turnCostUsd =
+                msg.total_cost_usd === undefined
+                  ? undefined
+                  : Math.max(
+                      0,
+                      msg.total_cost_usd - this.previousResultCostUsd,
+                    );
+              if (msg.total_cost_usd !== undefined)
+                this.previousResultCostUsd = msg.total_cost_usd;
+              const usage = rawUsage && {
+                ...rawUsage,
+                ...(turnCostUsd !== undefined && { costUsd: turnCostUsd }),
+              };
               const turnTelemetry: AgentTurnTelemetry = completedTurnTelemetry({
-                    ...turnIdentity({ provider: 'ptah-cli', sessionId: msg.session_id ?? this.effectiveSessionId,
-                      runId: this.budgetRunId, sequence: this.turnIndex,
-                      modelId: usage?.model ?? (usage?.inputTokens !== undefined ? MULTI_MODEL_ID : undefined),
-                      source: 'sdk' }),
-                    usage: usage ? { ...usage, costUsd: turnCostUsd,
-                      ...(this.turnModelDeltas.length > 1 && { models: this.turnModelDeltas }) } : undefined,
-                    uncachedInput: true,
-                  });
-              const attachTelemetry = usage?.inputTokens !== undefined && usage?.outputTokens !== undefined;
+                ...turnIdentity({
+                  provider: 'ptah-cli',
+                  sessionId: msg.session_id ?? this.effectiveSessionId,
+                  runId: this.budgetRunId,
+                  sequence: this.turnIndex,
+                  modelId:
+                    usage?.model ??
+                    (usage?.inputTokens !== undefined
+                      ? MULTI_MODEL_ID
+                      : undefined),
+                  source: 'sdk',
+                }),
+                usage: usage
+                  ? {
+                      ...usage,
+                      costUsd: turnCostUsd,
+                      ...(this.turnModelDeltas.length > 1 && {
+                        models: this.turnModelDeltas,
+                      }),
+                    }
+                  : undefined,
+                uncachedInput: true,
+              });
+              const attachTelemetry =
+                usage?.inputTokens !== undefined &&
+                usage?.outputTokens !== undefined;
               emitSegment({
                 type: 'info',
                 content: usageStr,
@@ -791,7 +923,11 @@ export class PtahCliStreamLoop {
                 ...(attachTelemetry && { turnTelemetry }),
               });
               if (!attachTelemetry)
-                emitSegment({ type: 'info', content: 'Ptah CLI turn telemetry.', turnTelemetry });
+                emitSegment({
+                  type: 'info',
+                  content: 'Ptah CLI turn telemetry.',
+                  turnTelemetry,
+                });
               if (msg.is_error && isApiRateLimitResult(msg)) {
                 // The turn still exits 0, so the process manager reads this
                 // fixed marker from the turn's error segments to tell a 429 from
@@ -831,9 +967,10 @@ export class PtahCliStreamLoop {
               });
               if (
                 !standaloneConnectionRefused &&
-                (connectionRefused || msg.errors?.some((error) =>
-                  PROVIDER_CONNECTION_REFUSED_ERROR.test(error.trim()),
-                ))
+                (connectionRefused ||
+                  msg.errors?.some((error) =>
+                    PROVIDER_CONNECTION_REFUSED_ERROR.test(error.trim()),
+                  ))
               ) {
                 emitSegment({
                   type: 'error',
@@ -1003,7 +1140,8 @@ export class PtahCliStreamLoop {
 
   private markToolFinished(id: string): void {
     if (!this.toolsInFlight.delete(id)) return;
-    if (this.toolsInFlight.size === 0) this.config.onToolInFlightChange?.(false);
+    if (this.toolsInFlight.size === 0)
+      this.config.onToolInFlightChange?.(false);
   }
 
   private clearToolsInFlight(): void {
@@ -1043,7 +1181,8 @@ export class PtahCliStreamLoop {
       inputTokens: (previous?.inputTokens ?? 0) + delta.inputTokens,
       outputTokens: (previous?.outputTokens ?? 0) + delta.outputTokens,
       cacheReadTokens: (previous?.cacheReadTokens ?? 0) + delta.cacheReadTokens,
-      cacheWriteTokens: (previous?.cacheWriteTokens ?? 0) + delta.cacheWriteTokens,
+      cacheWriteTokens:
+        (previous?.cacheWriteTokens ?? 0) + delta.cacheWriteTokens,
     });
     this.config.emitSegment({
       type: 'info',
@@ -1165,8 +1304,14 @@ export class PtahCliStreamLoop {
         };
         if (Object.values(modelDelta).some((value) => value > 0)) {
           modelsWithDelta.push(modelId);
-          this.turnModelDeltas.push({ modelId, ...modelDelta,
-            inputTokens: modelDelta.inputTokens + modelDelta.cacheReadTokens + modelDelta.cacheWriteTokens });
+          this.turnModelDeltas.push({
+            modelId,
+            ...modelDelta,
+            inputTokens:
+              modelDelta.inputTokens +
+              modelDelta.cacheReadTokens +
+              modelDelta.cacheWriteTokens,
+          });
         }
         turn = {
           inputTokens: turn.inputTokens + modelDelta.inputTokens,

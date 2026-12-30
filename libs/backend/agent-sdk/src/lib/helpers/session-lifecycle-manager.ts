@@ -462,6 +462,11 @@ export class SessionLifecycleManager {
    * which may not exist yet.
    */
   private readonly pendingAdmissions: string[] = [];
+  /**
+   * Records whose last result named no turn while an interrupted turn's
+   * result was still owed (see {@link wasLastResultUnattributed}).
+   */
+  private readonly unattributedResults = new WeakSet<SessionRecord>();
 
   constructor(
     @inject(TOKENS.LOGGER) private logger: Logger,
@@ -676,6 +681,7 @@ export class SessionLifecycleManager {
     if (!rec) return null;
     rec.resultCount = (rec.resultCount ?? 0) + 1;
     rec.lastResultWasInterruptedLate = false;
+    this.unattributedResults.delete(rec);
     const interruptedYield = rec.interruptAwaitingResultYieldSequence;
     const { isInterruptedResult, namesCurrent } = classifyInterruptedResult(
       rec,
@@ -692,7 +698,13 @@ export class SessionLifecycleManager {
       rec.interruptedTurnUserMessageUuid = null;
       // A result without identity after Q was yielded could belong to either
       // turn. Release the pump, but leave Q's id for later echo or teardown.
-      if (!namesCurrent) return null;
+      if (!namesCurrent) {
+        // Q's echo means the SDK began Q, so P's result already passed.
+        const currentEchoed =
+          rec.echoesUserMessages === true && rec.awaitingEcho === null;
+        if (!currentEchoed) this.unattributedResults.add(rec);
+        return null;
+      }
     }
     // An expected echo may lag its result. Retire through the out-of-stream
     // channel if the pump will idle; otherwise the next yield displaces it.
@@ -752,6 +764,18 @@ export class SessionLifecycleManager {
       `${sessionId}\n${clientMessageId}`,
     );
     if (at >= 0) this.pendingAdmissions.splice(at, 1);
+  }
+
+  /**
+   * True when the last result taken by {@link takeResultClientMessageId}
+   * named no turn while the interrupted turn's result was still owed, and the
+   * current turn was not yet echoed, so its turn end may close either turn. It still settles the session's turn
+   * state; a consumer that binds work to a turn must not settle that work on
+   * it. Reset by the next result.
+   */
+  wasLastResultUnattributed(sessionId: string): boolean {
+    const rec = this._registry.find(sessionId);
+    return rec !== undefined && this.unattributedResults.has(rec);
   }
 
   wasLastResultInterruptedLate(sessionId: SessionId): boolean {

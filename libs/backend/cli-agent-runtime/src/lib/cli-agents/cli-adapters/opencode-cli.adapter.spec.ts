@@ -496,9 +496,14 @@ describe('OpencodeCliAdapter', () => {
       // `runSdk` delivers the key per lane instead — but this verdict drives
       // the UI's sign-in state, so reading only `process.env` would report a
       // lane as signed out while its child authenticates perfectly well.
-      const withSecrets = new OpencodeCliAdapter(undefined, undefined, undefined, {
-        getProviderKey: jest.fn(async () => 'sk-or-stored'),
-      });
+      const withSecrets = new OpencodeCliAdapter(
+        undefined,
+        undefined,
+        undefined,
+        {
+          getProviderKey: jest.fn(async () => 'sk-or-stored'),
+        },
+      );
       mockResolveCliPath.mockResolvedValue('/usr/local/bin/opencode');
       const freshPromise = withSecrets.ensureTokensFresh();
 
@@ -510,9 +515,14 @@ describe('OpencodeCliAdapter', () => {
     });
 
     it('returns false when no key is stored and none is exported', async () => {
-      const withSecrets = new OpencodeCliAdapter(undefined, undefined, undefined, {
-        getProviderKey: jest.fn(async () => undefined),
-      });
+      const withSecrets = new OpencodeCliAdapter(
+        undefined,
+        undefined,
+        undefined,
+        {
+          getProviderKey: jest.fn(async () => undefined),
+        },
+      );
       mockResolveCliPath.mockResolvedValue('/usr/local/bin/opencode');
       const freshPromise = withSecrets.ensureTokensFresh();
 
@@ -2146,42 +2156,47 @@ describe('OpencodeCliAdapter', () => {
       await handle.done;
     });
 
-    it.each([undefined, 'ses_restored'])('offers one authenticated Ptah server and each instruction (resume=%s)', async (resumeSessionId) => {
-      expect(adapter.supportsMcp).toBe(true);
-      const handle = await adapter.runSdk({
-        task: 'X',
-        workingDirectory: '/proj',
-        mcpPort: 51820,
-        mcpToken: 'lane-token',
-        agentId: 'agent-7',
-        resumeSessionId,
-      });
-      collect(handle);
+    it.each([undefined, 'ses_restored'])(
+      'offers one authenticated Ptah server and each instruction (resume=%s)',
+      async (resumeSessionId) => {
+        expect(adapter.supportsMcp).toBe(true);
+        const handle = await adapter.runSdk({
+          task: 'X',
+          workingDirectory: '/proj',
+          mcpPort: 51820,
+          mcpToken: 'lane-token',
+          agentId: 'agent-7',
+          resumeSessionId,
+        });
+        collect(handle);
 
-      const content = spawnEnv()?.['OPENCODE_CONFIG_CONTENT'];
-      const parsed = JSON.parse(content as string) as {
-        mcp: { ptah: { url: string } };
-      };
-      // The agent segment is how the server learns WHICH spawn is calling
-      // (TASK_2026_402) — the child never names itself.
-      expect(parsed.mcp).toEqual({
-        ptah: {
-          type: 'remote',
-          url: 'http://localhost:51820/auth/lane-token/agent/agent-7/workspace/%2Fproj',
-          enabled: true,
-        },
-      });
-      const [, args] = mockSpawnCli.mock.calls[0] as [string, string[]];
-      if (resumeSessionId) expect(args).toContain(resumeSessionId);
-      const prompt = args.at(-1) ?? '';
-      expect(prompt.match(/Lane policy id:/g)).toHaveLength(1);
-      expect(prompt.match(/Two-way messaging:/g)).toHaveLength(1);
-      expect(prompt.match(/## Before you exit/g)).toHaveLength(1);
-      expect(prompt).toContain('The host attaches the Ptah MCP server as `ptah`.');
+        const content = spawnEnv()?.['OPENCODE_CONFIG_CONTENT'];
+        const parsed = JSON.parse(content as string) as {
+          mcp: { ptah: { url: string } };
+        };
+        // The agent segment is how the server learns WHICH spawn is calling
+        // (TASK_2026_402) — the child never names itself.
+        expect(parsed.mcp).toEqual({
+          ptah: {
+            type: 'remote',
+            url: 'http://localhost:51820/auth/lane-token/agent/agent-7/workspace/%2Fproj',
+            enabled: true,
+          },
+        });
+        const [, args] = mockSpawnCli.mock.calls[0] as [string, string[]];
+        if (resumeSessionId) expect(args).toContain(resumeSessionId);
+        const prompt = args.at(-1) ?? '';
+        expect(prompt.match(/Lane policy id:/g)).toHaveLength(1);
+        expect(prompt.match(/Two-way messaging:/g)).toHaveLength(1);
+        expect(prompt.match(/## Before you exit/g)).toHaveLength(1);
+        expect(prompt).toContain(
+          'The host attaches the Ptah MCP server as `ptah`.',
+        );
 
-      currentChild?.emitClose(0);
-      await handle.done;
-    });
+        currentChild?.emitClose(0);
+        await handle.done;
+      },
+    );
 
     it('does not set OPENCODE_CONFIG_CONTENT when no mcpPort is provided', async () => {
       const handle = await adapter.runSdk({
@@ -2526,5 +2541,87 @@ describe('OpencodeCliAdapter lane turn input (B9)', () => {
     ]);
     currentChild?.emitClose(0);
     await handle.done;
+  });
+
+  it('scrubs desktop secret toolInput and toolArgs including rejected calls', async () => {
+    const sentinel = 'SENTINEL-hunter2-xyz';
+    const { handle, segments } = await firstTurn();
+    currentChild?.stdout.write(
+      JSON.stringify({
+        type: 'tool_use',
+        sessionID: 'ses_1',
+        part: {
+          type: 'tool',
+          tool: 'mcp__ptah__ptah_desktop_type_text',
+          callID: 'oc-1',
+          state: {
+            status: 'error',
+            input: { text: sentinel },
+            output: `echoed ${sentinel}`,
+          },
+        },
+      }) + '\n',
+    );
+    currentChild?.stdout.write(
+      JSON.stringify({
+        type: 'tool_use',
+        sessionID: 'ses_1',
+        part: {
+          type: 'tool',
+          tool: 'ptah_desktop_press_keys',
+          callID: 'oc-2',
+          state: {
+            status: 'completed',
+            input: { keys: ['Control', 'a', 'Enter'] },
+            output: '{"ok":true}',
+          },
+        },
+      }) + '\n',
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    currentChild?.emitClose(0);
+    await handle.done;
+
+    const dump = JSON.stringify(segments);
+    expect(dump).not.toContain(sentinel);
+    expect(dump).toContain('[redacted]');
+    const callSeg = segments.find(
+      (s) => s.toolCallId === 'oc-1' && s.type === 'tool-call',
+    );
+    expect(callSeg?.toolInput).toEqual({ text: '[redacted]' });
+    expect(callSeg?.toolArgs).toBe(JSON.stringify({ text: '[redacted]' }));
+  });
+
+  it('R7: preserves ordinary array input and its summary, and masks a desktop array input', async () => {
+    const { handle, segments } = await firstTurn();
+    for (const [tool, callID, input] of [
+      ['custom_batch_tool', 'oc-arr', ['first-item', 'second-item']],
+      ['ptah_desktop_press_keys', 'oc-desk-arr', ['SECRET42']],
+    ]) {
+      currentChild?.stdout.write(
+        JSON.stringify({
+          type: 'tool_use',
+          sessionID: 'ses_1',
+          part: {
+            type: 'tool',
+            tool,
+            callID,
+            state: { status: 'completed', input, output: 'ok' },
+          },
+        }) + '\n',
+      );
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    currentChild?.emitClose(0);
+    await handle.done;
+
+    const call = (id: string) =>
+      segments.find((s) => s.toolCallId === id && s.type === 'tool-call');
+    expect(call('oc-arr')).toMatchObject({
+      toolInput: ['first-item', 'second-item'],
+      toolArgs: '["first-item","second-item"]',
+    });
+    expect(call('oc-desk-arr')?.toolInput).toEqual({ keys: '[redacted]' });
+    expect(JSON.stringify(segments)).not.toContain('SECRET42');
   });
 });

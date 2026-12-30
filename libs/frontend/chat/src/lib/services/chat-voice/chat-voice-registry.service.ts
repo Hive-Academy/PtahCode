@@ -193,6 +193,9 @@ export class ChatVoiceRegistry {
       // A tab nobody sees (another tab or surface, a hidden window) has its
       // state held back by the chat layer; the queued one is the newest.
       this.queued?.queuedRevision();
+      // A tab of a background workspace streams into its state in place and
+      // only bumps this revision; the ledger dedupes by message and block text.
+      this.tabs.backgroundTabsRevision();
       const tab = this.tabs.findTabByIdAcrossWorkspaces(session.tabId)?.tab;
       const state =
         this.queued?.queuedState(session.tabId) ?? tab?.streamingState;
@@ -383,11 +386,14 @@ export class ChatVoiceRegistry {
             this.claim(session)
           );
         },
-        beforeSendClip: async (scope) => {
+        beforeSendClip: async (scope, options) => {
           const consent = await this.consent.check(
             scopeAnd(scope, () => this.owns(session)),
+            options,
           );
+          // A snapshot that would need a question is skipped, not lost.
           if (
+            options?.askUser !== false &&
             consent === 'cancelled' &&
             this.current() !== session &&
             this.tabs.findTabByIdAcrossWorkspaces(session.tabId)

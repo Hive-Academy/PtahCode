@@ -11,6 +11,7 @@ import {
   EventSource,
   isAgentDispatchTool,
   isWorkflowTool,
+  redactDesktopToolInput,
 } from '@ptah-extension/shared';
 import { formatLocalCommandOutput } from '@ptah-extension/shared/mcp-apps-contracts';
 
@@ -65,7 +66,11 @@ export class AssistantMessageTransformer {
       if (!hasContentBlockType(rawBlock)) {
         helpers.logger.warn(
           '[SdkMessageTransformer] Skipping malformed content block',
-          { block: rawBlock },
+          {
+            errorCode: 'MALFORMED_CONTENT_BLOCK',
+            valueType: Array.isArray(rawBlock) ? 'array' : typeof rawBlock,
+            keysCount: isRecord(rawBlock) ? Object.keys(rawBlock).length : 0,
+          },
         );
         continue;
       }
@@ -79,7 +84,14 @@ export class AssistantMessageTransformer {
         if (!isRecord(block.input)) {
           helpers.logger.warn(
             '[SdkMessageTransformer] Skipping tool_use content block with non-object input',
-            { block },
+            {
+              errorCode: 'TOOL_USE_NON_OBJECT_INPUT',
+              hasToolCallId: typeof block.id === 'string',
+              hasToolName: typeof block.name === 'string',
+              inputType: Array.isArray(block.input)
+                ? 'array'
+                : typeof block.input,
+            },
           );
           continue;
         }
@@ -89,7 +101,9 @@ export class AssistantMessageTransformer {
       } else {
         helpers.logger.warn(
           '[SdkMessageTransformer] Skipping unsupported content block',
-          { block },
+          {
+            errorCode: 'UNSUPPORTED_CONTENT_BLOCK',
+          },
         );
       }
     }
@@ -273,7 +287,7 @@ export class AssistantMessageTransformer {
           messageId,
           toolCallId: block.id,
           toolName: block.name,
-          toolInput: block.input,
+          toolInput: redactDesktopToolInput(block.name, block.input),
           isTaskTool,
           agentType,
           agentDescription,
@@ -359,10 +373,11 @@ export class AssistantMessageTransformer {
         events.push(toolResultEvent);
       } else {
         const unhandled: never = block;
+        void unhandled;
         helpers.logger.warn(
           '[SdkMessageTransformer] Unhandled content block type',
           {
-            type: (unhandled as { type?: string }).type,
+            errorCode: 'UNHANDLED_CONTENT_BLOCK',
             messageId,
           },
         );
