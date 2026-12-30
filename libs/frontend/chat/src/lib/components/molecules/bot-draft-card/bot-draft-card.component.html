@@ -621,7 +621,12 @@
               </p>
 
               @if (skillPreview()?.skillName === skillId) {
-                <div class="bd-consent">
+                <div
+                  class="bd-consent"
+                  tabindex="-1"
+                  role="group"
+                  [attr.aria-label]="'Install ' + reveal(skillId)"
+                >
                   <p>
                     <strong>Install {{ reveal(skillId) }} now?</strong> Every
                     agent in {{ locationText() }} can load it. It stays
@@ -639,7 +644,11 @@
                           Review and approve these scripts before installing:
                         </p>
                       }
-                      <ul>
+                      <ul
+                        class="bd-consent-files"
+                        tabindex="0"
+                        aria-label="Files to review"
+                      >
                         @for (
                           file of preview.scriptFiles.length
                             ? preview.scriptFiles
@@ -675,7 +684,7 @@
                       ptahButton
                       variant="ghost"
                       size="sm"
-                      (click)="cancelInstallSkill()"
+                      (click)="closeSkillPreview()"
                     >
                       Cancel
                     </button>
@@ -692,6 +701,7 @@
                       ptahButton
                       variant="outline"
                       size="sm"
+                      class="bd-install-skill"
                       [disabled]="previewingSkillId() === skillId"
                       (click)="beginInstallSkill(skillId)"
                     >
@@ -727,13 +737,15 @@
 
       @for (tool of uncheckedDeniedTools(); track tool) {
         <p class="bd-mx bd-note bd-note-amber" role="status">
-          Ptah cannot check the denied tool <bdi>{{ reveal(tool) }}</bdi
-          >. If the name has a mistake, the deny has no effect.
+          <span class="bd-note-text"
+            >Ptah cannot check the denied tool <bdi>{{ reveal(tool) }}</bdi
+            >. If the name has a mistake, the deny has no effect.</span
+          >
         </p>
       }
       @if (runtimeWarning(); as warning) {
         <p class="bd-mx bd-note bd-note-amber" role="status">
-          Warning: {{ reveal(warning) }}
+          <span class="bd-note-text">Warning: {{ reveal(warning) }}</span>
         </p>
       }
       @if (showModelBlocker()) {
@@ -1176,6 +1188,11 @@
                       without asking each time.
                     } @else {
                       tool access.
+                    }
+                    @if (toolWidening().removedDeny.length) {
+                      The saved bot denies
+                      <bdi>{{ toolWidening().removedDeny.join(', ') }}</bdi
+                      >; this update removes that.
                     }
                   </span>
                 </label>

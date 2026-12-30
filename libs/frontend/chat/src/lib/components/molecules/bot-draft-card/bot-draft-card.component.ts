@@ -570,6 +570,7 @@ export class BotDraftCardComponent {
 
   protected async beginInstallSkill(skillId: string): Promise<void> {
     if (this.previewingSkillId() === skillId) return;
+    const pressed = document.activeElement;
     this.cancelInstallSkill();
     this.previewingSkillId.set(skillId);
     const seq = this.previewSequence;
@@ -578,9 +579,17 @@ export class BotDraftCardComponent {
     this.previewingSkillId.set(null);
     if (!preview) {
       this.skillInstallError.set('Could not preview this skill. Try again.');
+      this.restoreFocus(pressed);
       return;
     }
     this.skillPreview.set(preview);
+    this.restoreFocus(pressed, '.bd-consent');
+  }
+
+  protected closeSkillPreview(): void {
+    const pressed = document.activeElement;
+    this.cancelInstallSkill();
+    this.restoreFocus(pressed, '.bd-install-skill');
   }
 
   protected cancelInstallSkill(): void {
@@ -594,6 +603,7 @@ export class BotDraftCardComponent {
     const id = this.draftId();
     const preview = this.skillPreview();
     if (!id || preview?.skillName !== skillId) return;
+    const pressed = document.activeElement;
     this.cancelInstallSkill();
     this.installingSkillId.set(skillId);
     this.skillInstallError.set(null);
@@ -611,6 +621,7 @@ export class BotDraftCardComponent {
           `Could not install ${h.reveal(skillId)}.`,
       );
     }
+    this.restoreFocus(pressed);
   }
 
   protected revertToolWidening(): void {
@@ -779,12 +790,12 @@ export class BotDraftCardComponent {
 
   /**
    * An action disables or removes its own button, which drops focus to the
-   * page body. Focus goes back to the button, or to the card title when the
-   * button is gone or disabled. Focus that the user moved stays where it is.
+   * page body. Focus goes back to the button, else to `replacement` (the part
+   * that took its place), else to the card title. Focus that the user moved stays where it is.
    * The chat scrolls only when the user still saw the button and the title
    * replaced it: an error next to a disabled button must stay in view.
    */
-  private restoreFocus(pressed: Element | null): void {
+  private restoreFocus(pressed: Element | null, replacement?: string): void {
     if (this.destroyRef.destroyed) return;
     const seen = pressed?.isConnected
       ? pressed
@@ -795,9 +806,12 @@ export class BotDraftCardComponent {
       () => {
         const active = document.activeElement;
         if (active && active !== document.body) return;
-        const title = this.host.nativeElement.querySelector('.bd-title');
-        for (const next of [pressed, title]) {
+        const host = this.host.nativeElement;
+        const title = host.querySelector('.bd-title');
+        const part = replacement ? host.querySelector(replacement) : null;
+        for (const next of [pressed, part, title]) {
           if (!(next instanceof HTMLElement) || !next.isConnected) continue;
+          if (next === document.body) continue;
           next.focus({ preventScroll: true });
           if (document.activeElement !== next) continue;
           if (inView && !pressed?.isConnected)

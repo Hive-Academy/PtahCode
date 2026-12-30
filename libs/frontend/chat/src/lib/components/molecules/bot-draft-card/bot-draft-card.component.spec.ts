@@ -808,6 +808,33 @@ describe('BotDraftCardComponent', () => {
     );
     expect(el(fixture).textContent).toContain('SKILL.md');
     expect(buttonByText(fixture, 'Approve scripts and install')).toBeTruthy();
+
+    // Focus follows the preview, then goes back to the install button.
+    (document.activeElement as HTMLElement).blur();
+    fixture.componentInstance['closeSkillPreview']();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(document.activeElement).toBe(
+      requireEl(el(fixture), '.bd-install-skill'),
+    );
+    (document.activeElement as HTMLElement).blur();
+    rpcMock.call.mockResolvedValueOnce(
+      new RpcResult(true, {
+        skills: [
+          {
+            skillName: 'pr-checklist',
+            hasScripts: true,
+            scriptFiles: ['run.sh'],
+            files: ['run.sh'],
+            contentHash: HASH,
+          },
+        ],
+      }),
+    );
+    await fixture.componentInstance['beginInstallSkill']('pr-checklist');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(document.activeElement).toBe(requireEl(el(fixture), '.bd-consent'));
   });
 
   it('warns about an unknown deny until an edit removes it', async () => {

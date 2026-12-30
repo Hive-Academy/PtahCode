@@ -361,6 +361,11 @@
   background: oklch(var(--b1));
 }
 
+.bd-note-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .bd-note-info .bd-ic {
   color: oklch(var(--in));
 }
@@ -442,6 +447,16 @@
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
+}
+
+.bd-consent {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.bd-consent-files {
+  max-height: 12rem;
+  overflow-y: auto;
 }
 
 .bd-tick {
