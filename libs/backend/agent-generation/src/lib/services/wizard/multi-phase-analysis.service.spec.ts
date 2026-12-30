@@ -2583,6 +2583,33 @@ describe('MultiPhaseAnalysisService', () => {
       },
     );
 
+    it('keeps a paused run whose manifest is a link on resume', async () => {
+      const paused = await seedPausedManifest();
+      await storage.writeManifest(SLUG_DIR, paused);
+      await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
+      const manifestPath = join(SLUG_DIR, 'manifest.json');
+      const entryStat = fs.stat.getMockImplementation() as typeof fs.stat;
+      fs.lstat.mockImplementation(async (path) => {
+        const stat = await entryStat(path);
+        return path === manifestPath
+          ? { ...stat, type: FileType.SymbolicLink }
+          : stat;
+      });
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+        resume: true,
+      });
+
+      expect(result.isErr()).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      fs.lstat.mockImplementation(entryStat);
+      expect((await storage.loadManifest(SLUG_DIR))?.runId).toBe(paused.runId);
+      expect(await storage.readPhaseFile(SLUG_DIR, FILES[0])).toBe(
+        'OLD PROFILE',
+      );
+    });
+
     it('takes the slug of a resumed run from its folder', async () => {
       const paused = await seedPausedManifest();
       await storage.writeManifest(SLUG_DIR, { ...paused, slug: '../../other' });

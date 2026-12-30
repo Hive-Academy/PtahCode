@@ -605,8 +605,8 @@ export class AnalysisStorageService {
 
   /** Read a current v4 or legacy-v3 manifest. Missing, malformed, v2, and
    * unknown versions return null; this method never rewrites the file.
-   * `onReadError` runs when a manifest is there but the file system cannot
-   * inspect or read it; the result is null then too. */
+   * `onReadError` runs when a manifest is there but was not read: a link, not
+   * a regular file, or a file system error. The result is null then too. */
   async readManifest(
     slugDir: string,
     onReadError?: () => void,
@@ -1139,7 +1139,7 @@ export class AnalysisStorageService {
   /**
    * Read and parse a JSON file of an analysis folder. Returns `undefined` when
    * there is no such regular file or it is not valid JSON; it is never modified.
-   * A file system error also returns `undefined`, after `onReadError`.
+   * `onReadError` runs first when something is there that could not be read.
    */
   private async readJson(
     dir: string,
@@ -1148,7 +1148,7 @@ export class AnalysisStorageService {
   ): Promise<unknown | undefined> {
     const file = await this.locateFile(dir, filename);
     if (file.state !== 'found') {
-      if (file.state === 'unreadable') onReadError?.();
+      if (file.state !== 'missing') onReadError?.();
       return undefined;
     }
     let content: string;
