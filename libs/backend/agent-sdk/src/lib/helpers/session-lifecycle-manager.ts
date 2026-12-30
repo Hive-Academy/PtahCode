@@ -281,6 +281,8 @@ export interface ExecuteQueryConfig {
    * never passed to the SDK as `'bypassPermissions'`.
    */
   permissionLevel?: PermissionLevel;
+  /** See `AgentSessionResumeConfig.resolvePermissionLevel`. Wins over `permissionLevel`. */
+  resolvePermissionLevel?: () => PermissionLevel | undefined;
   /**
    * Explicit path to Claude Code CLI executable (cli.js).
    * Passed through to SdkQueryOptionsBuilder to override the default

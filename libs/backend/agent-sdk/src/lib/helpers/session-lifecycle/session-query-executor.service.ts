@@ -1255,6 +1255,12 @@ export class NamedAccountQueryAdmission {
     options: Options,
     registerKey: string,
     metadata: Omit<SessionMetadata, 'sessionId'>,
+    startLevel?: {
+      /** Reads the level into `options`. Runs with no await before the SDK call. */
+      readonly refresh: () => void;
+      /** Applies a later change and registers the query. Tools stay held until it resolves. */
+      readonly reconcile: (query: Query) => Promise<void>;
+    },
   ): Promise<Query> {
     const gate = new NamedQueryGate();
     this.gates.push(gate);
@@ -1280,6 +1286,7 @@ export class NamedAccountQueryAdmission {
       if (!launch)
         throw namedAccountRefusal('identity-unproved', 'launch-missing');
       await this.checkBoundary(options, 'final');
+      startLevel?.refresh();
       this.child = this.runner.invokeNamedQuery(
         queryFn,
         gate.stream(source, async () => {
@@ -1375,6 +1382,7 @@ export class NamedAccountQueryAdmission {
         ),
       );
       await this.verifyIdentity();
+      if (startLevel) await this.wait(startLevel.reconcile(query));
       // A dispose during the last read is terminal: never admit after it.
       if (this.disposed || this.abortController.signal.aborted)
         throw namedAccountRefusal('identity-unproved', 'aborted');
@@ -1673,6 +1681,7 @@ export class SessionQueryExecutor {
       authEnvOverride,
       admissionDeadline,
       continuationRedelivery,
+      resolvePermissionLevel,
     } = config;
 
     this.logger.info(
@@ -1993,10 +2002,12 @@ export class SessionQueryExecutor {
               sessionIdResolver: () => rec.realSessionId ?? undefined,
             })
           : undefined;
-      const currentLevel =
+      const readStartLevel = () =>
+        resolvePermissionLevel?.() ??
         permissionLevel ??
         resolvedBotLevel ??
         this.permissionHandler.getPermissionLevel();
+      const currentLevel = readStartLevel();
       // Seed this session's level on its record and bind the canUseTool
       // resolver to it. A caller-supplied `permissionLevel` (e.g. the gateway
       // bridge passing `'yolo'`) wins over the global default so the first tool
@@ -2081,6 +2092,21 @@ export class SessionQueryExecutor {
       const sdkOptions: Options = {
         ...(queryOptions.options as Options),
         includeHookEvents: true,
+      };
+      // A change the user made during an await of this start found no query to
+      // apply it to, so read the level again. True when it changed.
+      const refreshStartLevel = (): boolean => {
+        if (!resolvePermissionLevel || queryOptions.botInitialLevel)
+          return false;
+        const latest = readStartLevel();
+        if (latest === rec.permissionLevel) return false;
+        rec.permissionLevel = latest;
+        // `limited` keeps `acceptEdits` out for a child; the permission
+        // callback approves the edits of an ordinary chat at this level.
+        sdkOptions.permissionMode = resolveSdkPermissionMode(latest, {
+          limited: true,
+        });
+        return true;
       };
       const cancellationGuard = this.registry.falseCancellation;
       // Claude Code emits the cancellation text locally for every API route.
@@ -2193,12 +2219,12 @@ export class SessionQueryExecutor {
       // Evidence for a cancellation Ptah did not cause (phantom "doesn't want
       // to take this action"). A named account's stderr is never kept: it can
       // carry account details.
-      // Explicit opt-in from the desktop main chat; the other checks are a
-      // second line of defence for a caller that sets it by mistake.
-      rec.redeliversContinuation =
-        continuationRedelivery === true &&
-        !named &&
-        permissionLevel === undefined;
+      // Explicit opt-in from the desktop main chat; the named check is a
+      // second line of defence for a caller that sets it by mistake. An
+      // explicit level does not opt out: a restarted main chat passes its own
+      // level, and the redelivery resume starts no looser than the level the
+      // session ended at.
+      rec.redeliversContinuation = continuationRedelivery === true && !named;
       if (!named) {
         const stderr = sdkOptions.stderr;
         sdkOptions.stderr = (data: string) => {
@@ -2227,10 +2253,12 @@ export class SessionQueryExecutor {
         : queryOptions.prompt;
       const promptMode = isResume ? 'idle+streamInput' : 'iterable';
 
+      // No await between this read and `setSessionQuery` for an ambient run.
+      refreshStartLevel();
       this.logger.info('[SessionLifecycle] Starting SDK query with options', {
         model: queryOptions.options.model,
         cwd: queryOptions.options.cwd,
-        permissionMode: queryOptions.options.permissionMode,
+        permissionMode: sdkOptions.permissionMode,
         maxTurns: queryOptions.options.maxTurns,
         isResume,
         promptMode,
@@ -2249,6 +2277,17 @@ export class SessionQueryExecutor {
                 lastActiveAt: Date.now(),
                 totalCost: 0,
                 totalTokens: { input: 0, output: 0 },
+              },
+              {
+                refresh: refreshStartLevel,
+                reconcile: async (query) => {
+                  while (refreshStartLevel() && sdkOptions.permissionMode) {
+                    await query.setPermissionMode(sdkOptions.permissionMode);
+                    abortController.signal.throwIfAborted();
+                  }
+                  // From here a change applies to the live query directly.
+                  this.registry.setSessionQuery(sessionId, query);
+                },
               },
             ),
           }
@@ -2276,6 +2315,7 @@ export class SessionQueryExecutor {
           `[SessionLifecycle] Connected streamInput for session: ${sessionId} (${promptMode})`,
         );
       }
+      // Also replaces the inner query that a named launch registered.
       this.registry.setSessionQuery(sessionId, sdkQuery);
 
       this.logger.info(

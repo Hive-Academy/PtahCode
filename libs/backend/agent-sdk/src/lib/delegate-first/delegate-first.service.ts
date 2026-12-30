@@ -55,7 +55,7 @@ const UNKNOWN_AVAILABILITY: LaneAvailabilitySnapshot = {
 
 interface SessionRecord {
   readonly kind: DelegateFirstKind;
-  readonly override?: DelegateFirstMode;
+  override?: DelegateFirstMode;
   tabId?: string;
   sessionId?: string;
   gate: GateState;
@@ -107,12 +107,60 @@ export class DelegateFirstService implements LaneTerminalPort {
     });
   }
 
-  begin(tabId: string, kind: DelegateFirstKind): void {
+  begin(
+    tabId: string,
+    kind: DelegateFirstKind,
+    override?: DelegateFirstMode,
+  ): void {
     this.detachTab(tabId);
-    const record = this.createRecord(kind, undefined, tabId, undefined);
+    const record = this.createRecord(kind, override, tabId, undefined);
     this.byTabId.set(tabId, record);
     this.addRecord(record);
     this.refreshAvailabilityFor(record);
+  }
+
+  /**
+   * Set or update the delegate-first mode override for a tracked session (or
+   * create one with `kindIfMissing` when none exists yet).
+   */
+  setMode(
+    ref: SessionRef,
+    mode: DelegateFirstMode,
+    kindIfMissing?: DelegateFirstKind,
+  ): void {
+    const existing = this.resolveRecord(ref);
+    if (!existing) {
+      if (kindIfMissing === undefined) return;
+      const tabId = normalizeId(ref.tabId);
+      const sessionId = normalizeId(ref.sessionId);
+      if (tabId === undefined && sessionId === undefined) return;
+      if (tabId !== undefined) this.detachTab(tabId);
+      if (sessionId !== undefined) this.detachSession(sessionId);
+      const record = this.createRecord(kindIfMissing, mode, tabId, sessionId);
+      if (tabId !== undefined) this.byTabId.set(tabId, record);
+      if (sessionId !== undefined) {
+        this.sessionAliases.delete(sessionId);
+        this.bySessionId.set(sessionId, record);
+        this.persistIfChanged(sessionId, record);
+      }
+      this.addRecord(record);
+      this.refreshAvailabilityFor(record);
+      return;
+    }
+
+    const tabId = normalizeId(ref.tabId);
+    if (tabId !== undefined && existing.tabId === undefined) {
+      this.detachTab(tabId);
+      existing.tabId = tabId;
+      this.byTabId.set(tabId, existing);
+    }
+    existing.override = mode;
+    existing.at = Date.now();
+    this.touch(existing);
+    if (existing.sessionId !== undefined) {
+      this.persistIfChanged(existing.sessionId, existing);
+    }
+    this.refreshAvailabilityFor(existing);
   }
 
   inherit(source: SessionRef, target: SessionRef): void {
@@ -150,6 +198,28 @@ export class DelegateFirstService implements LaneTerminalPort {
   isGated(parentId: string): boolean {
     const record = this.resolveByAnyId(parentId);
     return record !== undefined && this.isRecordActive(record);
+  }
+
+  /**
+   * Returns the session's delegate-first kind and effective mode (explicit
+   * override, or `'delegate-first'` for a child session gated by the setting),
+   * or `undefined` if the session has no tracked or persisted record.
+   */
+  sessionState(ref: SessionRef):
+    | {
+        readonly kind: DelegateFirstKind;
+        readonly mode?: DelegateFirstMode;
+      }
+    | undefined {
+    const record = this.resolveRecord(ref);
+    if (!record) return undefined;
+    this.touch(record);
+    const mode =
+      record.override ??
+      (record.kind === 'child' && this.isChildSettingEnabled()
+        ? 'delegate-first'
+        : undefined);
+    return { kind: record.kind, ...(mode ? { mode } : {}) };
   }
 
   noteUserMessage(ref: SessionRef): void {

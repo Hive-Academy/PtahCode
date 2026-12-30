@@ -13,6 +13,7 @@ import type {
   McpToolProfile,
   ChatSessionRole,
   ChatQuestionCards,
+  DelegateFirstMode,
 } from '../ai-provider.types';
 import type { FlatStreamEventUnion } from '../execution';
 import type { AskUserQuestionRequest } from '../permission.types';
@@ -148,6 +149,8 @@ export interface ChatStartParams extends ChatPromptProvenance {
   questionCards?: ChatQuestionCards;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   ptahUiFence?: boolean;
+  /** Per-tab delegate-first mode override for ordinary chats. */
+  delegateFirst?: DelegateFirstMode;
   /** Additional options */
   options?: {
     model?: string;
@@ -282,6 +285,8 @@ export interface ChatContinueParams extends ChatPromptProvenance {
   questionCards?: ChatQuestionCards;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   ptahUiFence?: boolean;
+  /** Per-tab delegate-first mode override for ordinary chats. */
+  delegateFirst?: DelegateFirstMode;
   /** Account route for this turn; same contract as `ChatStartParams.accountSelection`. */
   accountSelection?: ProviderAccountSelection;
   /**
@@ -587,6 +592,8 @@ export interface ChatResumeParams {
   questionCards?: ChatQuestionCards;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   ptahUiFence?: boolean;
+  /** Per-tab delegate-first mode override for an activating resume (`activate: true`). */
+  delegateFirst?: DelegateFirstMode;
   /**
    * Requests a whole-turn tail page instead of the full transcript.
    * Omit this field to preserve the legacy full-history response.
@@ -695,6 +702,10 @@ export interface ChatResumeResult {
   errorCode?: RpcUserErrorCode;
   /** Stored provider on success; provider needing auth when errorCode is 'AUTH_REQUIRED'. */
   providerId?: string;
+  /** Effective backend delegate-first mode for the resumed session, when set or active. */
+  delegateFirst?: DelegateFirstMode;
+  /** True when the backend identifies this session as a child/agent session. */
+  isChildSession?: boolean;
 }
 
 /**
