@@ -33,6 +33,12 @@ export class FakeGraphRenderer implements GraphRendererPort {
   public setHighlight(ids: ReadonlySet<string> | null): void {
     this.record('setHighlight', ids);
   }
+  public setFocus(distances: ReadonlyMap<string, number> | null): void {
+    this.record('setFocus', distances);
+  }
+  public setMarkers(ids: ReadonlySet<string> | null): void {
+    this.record('setMarkers', ids);
+  }
   public setFrozen(on: boolean): void {
     this.record('setFrozen', on);
   }

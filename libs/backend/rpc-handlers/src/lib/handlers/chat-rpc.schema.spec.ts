@@ -104,6 +104,14 @@ describe('chat-rpc.schema', () => {
       ).toBe(REQUEST_ID);
     });
 
+    it('accepts a Delegate first mode and rejects another value', () => {
+      const parse = (delegateFirst: string) =>
+        ChatCarryOverParamsSchema.safeParse({ ...base, delegateFirst });
+      expect(parse('delegate-first').success).toBe(true);
+      expect(parse('hands-on').success).toBe(true);
+      expect(parse('other').success).toBe(false);
+    });
+
     it('accepts params without a request ID (older renderer)', () => {
       const parsed = ChatCarryOverParamsSchema.parse(base);
       expect(parsed).not.toHaveProperty('requestId');

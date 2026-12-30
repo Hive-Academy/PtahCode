@@ -199,4 +199,68 @@ describe('MemoryInspectorComponent', () => {
     expect(heading.className).toContain('focus-visible:outline-ptah-focus');
     expect(heading.className).not.toContain('outline-none');
   });
+
+  it('shows marker words and the group name of the selected memory', () => {
+    const fixture = TestBed.createComponent(MemoryInspectorComponent);
+    fixture.componentRef.setInput('nodes', [node()]);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const part = (name: string) =>
+      root.querySelector(`[data-testid="memory-inspector-${name}"]`);
+    expect(part('markers')).toBeNull();
+    expect(part('group')).toBeNull();
+
+    fixture.componentRef.setInput('markers', ['near-duplicate', 'old']);
+    fixture.componentRef.setInput('groupName', 'Garden plans');
+    fixture.detectChanges();
+    expect(part('markers')?.textContent).toContain('Near duplicate');
+    expect(part('markers')?.textContent).toContain('Not used for 90 days');
+    expect(part('markers')?.textContent).toContain(
+      'Among the loaded memories only.',
+    );
+    expect(part('group')?.textContent?.trim()).toBe('Garden plans');
+    expect(root.textContent).not.toMatch(/contradict|conflict/i);
+  });
+
+  it('offers focus steps for one memory and disables them for more', () => {
+    const fixture = TestBed.createComponent(MemoryInspectorComponent);
+    fixture.componentRef.setInput('nodes', []);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const buttons = () => [
+      ...root.querySelectorAll<HTMLButtonElement>('button[data-focus-steps]'),
+    ];
+    expect(buttons()).toHaveLength(0);
+
+    fixture.componentRef.setInput('nodes', [node()]);
+    fixture.componentRef.setInput('focusSteps', 2);
+    fixture.detectChanges();
+    expect(buttons().map((b) => b.textContent?.trim())).toEqual([
+      'Off',
+      '1',
+      '2',
+      '3',
+    ]);
+    expect(buttons().map((b) => b.getAttribute('aria-pressed'))).toEqual([
+      'false',
+      'false',
+      'true',
+      'false',
+    ]);
+    expect(buttons()[1].getAttribute('aria-label')).toBe('Focus within 1 step');
+    expect(root.textContent).toContain(
+      'within 2 steps of the selected one. The others are dimmed.',
+    );
+    const steps: number[] = [];
+    fixture.componentInstance.focusStepsChange.subscribe((n) => steps.push(n));
+    buttons()[3].click();
+    buttons()[0].click();
+    expect(steps).toEqual([3, 0]);
+
+    fixture.componentRef.setInput('nodes', [node('a'), node('b')]);
+    fixture.detectChanges();
+    expect(buttons()).toHaveLength(4);
+    expect(buttons().every((b) => b.disabled)).toBe(true);
+    expect(root.textContent).toContain('Select one memory to use focus.');
+  });
 });

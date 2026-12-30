@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
@@ -169,7 +170,11 @@ const graph = {
 };
 
 const isFolder = (target) => !/\.\w+$/.test(target);
-const covered = (target, testInputs = graph.nodes.a.data.targets.test.inputs) =>
+const covered = (
+  target,
+  testInputs = graph.nodes.a.data.targets.test.inputs,
+  namedInputs = {},
+) =>
   isCovered(
     target,
     'a',
@@ -182,7 +187,7 @@ const covered = (target, testInputs = graph.nodes.a.data.targets.test.inputs) =>
         },
       },
     },
-    {},
+    namedInputs,
     isFolder,
   );
 
@@ -192,6 +197,21 @@ test('covers declared inputs and dependency production files only', () => {
   assert.equal(covered('libs/b/src/x.spec.ts'), false);
   assert.equal(covered('CLAUDE.md'), false);
   assert.equal(covered('.'), false);
+});
+
+test('a git hash-object runtime input covers the files that it names', () => {
+  const { namedInputs } = JSON.parse(
+    readFileSync(new URL('../../nx.json', import.meta.url), 'utf8'),
+  );
+  for (const file of ['package.json', 'package-lock.json']) {
+    assert.equal(covered(file, ['jestRuntime'], namedInputs), true);
+    assert.equal(covered(file, ['rootPackageHash'], namedInputs), true);
+    assert.equal(covered(file, [{ runtime: 'node -v' }]), false);
+  }
+  const inputs = [{ runtime: 'git hash-object package.json' }];
+  assert.equal(covered('package.json', inputs), true);
+  assert.equal(covered('package-lock.json', inputs), false);
+  assert.equal(covered('libs/x/package.json', inputs), false);
 });
 
 test('covers a folder only when every file below it is hashed', () => {
@@ -264,10 +284,14 @@ test('fails a listed spec that Jest does not run', () => {
     ['libs/a/jest.config.ts', ['libs/a/src/a.spec.ts', 'libs/a/src/b.spec.ts']],
   ]);
   const calls = [];
-  const runner = (found) => (args) => {
-    calls.push(args.includes('--listTests'));
-    return { status: 0, stdout: `a warning\n${JSON.stringify(found)}\n` };
-  };
+  const runner =
+    (found, states = ['passed']) =>
+    (args) => {
+      const listing = args.includes('--listTests');
+      calls.push(listing);
+      if (!listing) writeReport(args, found, states);
+      return { status: 0, stdout: `a warning\n${JSON.stringify(found)}\n` };
+    };
   const failed = runGroups(groups, runner(['/w/libs/a/src/a.spec.ts']), '/w');
   assert.equal(failed.length, 1);
   assert.match(failed[0], /does not run libs\/a\/src\/b\.spec\.ts$/);
@@ -277,4 +301,33 @@ test('fails a listed spec that Jest does not run', () => {
   const all = ['/w/libs/a/src/a.spec.ts', '/w/libs/a/src/b.spec.ts'];
   assert.deepEqual(runGroups(groups, runner(all), '/w'), []);
   assert.deepEqual(calls, [true, false]);
+
+  const skipped = runGroups(groups, runner(all, ['pending']), '/w');
+  assert.equal(skipped.length, 1);
+  assert.match(
+    skipped[0],
+    /1 skipped or todo tests in libs\/a\/src\/a\.spec\.ts/,
+  );
 });
+
+/** The Jest JSON report that a passed run writes, one test state per file. */
+function writeReport(args, files, states) {
+  const flag = '--outputFile=';
+  const file = args.find((arg) => arg.startsWith(flag)).slice(flag.length);
+  writeFileSync(
+    file,
+    JSON.stringify({
+      success: true,
+      numTotalTestSuites: files.length,
+      numFailedTests: 0,
+      numFailedTestSuites: 0,
+      numRuntimeErrorTestSuites: 0,
+      numPendingTests: states[0] === 'pending' ? files.length : 0,
+      numTodoTests: 0,
+      testResults: files.map((name) => ({
+        name,
+        assertionResults: states.map((status) => ({ status })),
+      })),
+    }),
+  );
+}

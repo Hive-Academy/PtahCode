@@ -133,14 +133,20 @@ export function jestSummaryProblem(log, suites) {
  * file. `report` is the file content, or null when there is no file.
  * Returns the problem (or null) and the allowed skips per file.
  */
-export function jestRunResult(report, log, specs, allowed = ALLOWED_SKIPS) {
+export function jestRunResult(
+  report,
+  log,
+  specs,
+  allowed = ALLOWED_SKIPS,
+  root = ROOT,
+) {
   const fail = (problem) => ({ problem, skips: [] });
   let json;
   let files;
   try {
     json = JSON.parse(report);
     files = json.testResults.map((result) => ({
-      file: path.relative(ROOT, result.name).split(path.sep).join('/'),
+      file: path.relative(root, result.name).split(path.sep).join('/'),
       states: result.assertionResults.map((test) => test.status),
     }));
   } catch {

@@ -3,9 +3,12 @@ import {
   DIMMED_NODE_COLOR,
   LABEL_BOX_COLOR,
   LABEL_TEXT_COLOR,
+  MARKER_RING_COLOR,
+  SELECTED_RING_COLOR,
   SELECTED_NODE_SCALE,
   edgeAppearance,
   nodeAppearance,
+  sameDistances,
   sameIds,
   type GraphAppearanceState,
 } from './graph-appearance';
@@ -15,7 +18,9 @@ const state = (
   patch: Partial<GraphAppearanceState> = {},
 ): GraphAppearanceState => ({
   selected: new Set<string>(),
+  focus: null,
   highlighted: null,
+  markers: null,
   labelsVisible: false,
   ...patch,
 });
@@ -111,7 +116,106 @@ describe('nodeAppearance', () => {
   });
 });
 
+describe('precedence: selection, focus, search highlight, markers', () => {
+  const only = (id: string) => new Set([id]);
+
+  it('never dims the selected node, even outside focus and highlight', () => {
+    const s = state({
+      selected: only('a'),
+      focus: new Map([['b', 0]]),
+      highlighted: only('b'),
+    });
+    expect(nodeAppearance('a', base, s, false).color).toBe(base.color);
+  });
+
+  it('lets the focus decide while a search highlight is set', () => {
+    const s = state({
+      focus: new Map([
+        ['a', 0],
+        ['b', 2],
+      ]),
+      highlighted: only('c'),
+    });
+    expect(nodeAppearance('b', base, s, false).color).toBe(base.color);
+    expect(nodeAppearance('c', base, s, false)).toMatchObject({
+      color: DIMMED_NODE_COLOR,
+      size: base.size,
+    });
+  });
+
+  it('rings a marked node with a mark that differs from the selection ring', () => {
+    const marked = nodeAppearance(
+      'a',
+      base,
+      state({ markers: only('a') }),
+      false,
+    );
+    expect(marked).toMatchObject({
+      color: base.color,
+      label: null,
+      backdropVisibility: 'visible',
+      backdropColor: 'transparent',
+      backdropArea: 'node',
+      backdropShadowBlur: 0,
+      backdropBorderColor: MARKER_RING_COLOR,
+    });
+    expect(marked.depth).toBeUndefined();
+    expect(MARKER_RING_COLOR).not.toBe(SELECTED_RING_COLOR);
+  });
+
+  it('gives the selection ring and the dimming precedence over a marker', () => {
+    const markers = only('a');
+    expect(
+      nodeAppearance('a', base, state({ markers, selected: only('a') }), false)
+        .backdropBorderColor,
+    ).toBe(SELECTED_RING_COLOR);
+    for (const patch of [
+      { focus: new Map([['b', 0]]) },
+      { highlighted: only('b') },
+    ])
+      expect(
+        nodeAppearance('a', base, state({ markers, ...patch }), false)
+          .backdropVisibility,
+      ).toBeUndefined();
+  });
+
+  it('keeps the label box of a hovered marked node', () => {
+    expect(
+      nodeAppearance('a', base, state({ markers: only('a') }), true),
+    ).toMatchObject({
+      backdropColor: LABEL_BOX_COLOR,
+      backdropBorderColor: MARKER_RING_COLOR,
+    });
+  });
+});
+
+describe('bubble appearance', () => {
+  it('shows the name in a box when labels are off', () => {
+    expect(nodeAppearance('a', base, state(), false, true)).toMatchObject({
+      label: 'Alpha',
+      labelVisibility: 'visible',
+      backdropArea: 'label',
+      backdropColor: LABEL_BOX_COLOR,
+      labelColor: LABEL_TEXT_COLOR,
+    });
+  });
+});
+
 describe('edgeAppearance', () => {
+  it('dims an edge when one end is focused out, whatever the highlight says', () => {
+    const s = state({
+      focus: new Map([
+        ['a', 0],
+        ['b', 1],
+      ]),
+      highlighted: new Set(['c']),
+    });
+    expect(edgeAppearance('a', 'b', { color: '#fff' }, s).color).toBe('#fff');
+    expect(edgeAppearance('a', 'c', { color: '#fff' }, s).color).toBe(
+      DIMMED_EDGE_COLOR,
+    );
+  });
+
   it('dims an edge when neither end is highlighted', () => {
     const s = state({ highlighted: new Set(['c']) });
     expect(edgeAppearance('a', 'b', { color: '#fff' }, s).color).toBe(
@@ -130,5 +234,15 @@ describe('sameIds', () => {
     expect(sameIds(new Set(['a']), null)).toBe(false);
     expect(sameIds(new Set(['a', 'b']), new Set(['b', 'a']))).toBe(true);
     expect(sameIds(new Set(['a']), new Set(['b']))).toBe(false);
+  });
+});
+
+describe('sameDistances', () => {
+  it('compares focus maps by content', () => {
+    const a = new Map([['a', 0]]);
+    expect(sameDistances(null, null)).toBe(true);
+    expect(sameDistances(a, null)).toBe(false);
+    expect(sameDistances(a, new Map([['a', 0]]))).toBe(true);
+    expect(sameDistances(a, new Map([['a', 1]]))).toBe(false);
   });
 });

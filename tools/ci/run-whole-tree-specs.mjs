@@ -2,11 +2,13 @@
 // Runs every whole-tree guard spec, without the Nx cache and also when its
 // project is not affected. One Jest run for each project.
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { jestRunResult, skipLine } from '../../scripts/preflight.mjs';
 import { WHOLE_TREE_SPECS } from './whole-tree-specs.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -42,6 +44,7 @@ export function groupSpecs(specs, exists) {
  * `run(args, cwd, capture)` runs Jest and returns `{ status, stdout }`.
  * A spec that the config ignores (`testMatch`, `testPathIgnorePatterns`) is
  * silently left out of a run, so each spec must first show in `--listTests`.
+ * A test that did not run fails the group, with the rule of preflight.
  */
 export function runGroups(groups, run, root) {
   const failed = [];
@@ -74,8 +77,24 @@ export function runGroups(groups, run, root) {
       failed.push(`${config}: Jest does not run ${missing.join(', ')}`);
       continue;
     }
-    if (run(args, cwd, false).status !== 0)
-      failed.push(`${config}: specs failed`);
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'whole-tree-specs-'));
+    const report = path.join(dir, 'report.json');
+    const { status } = run(
+      [...args, '--json', `--outputFile=${report}`],
+      cwd,
+      false,
+    );
+    const { problem, skips } = jestRunResult(
+      existsSync(report) ? readFileSync(report, 'utf8') : null,
+      '',
+      specs,
+      undefined,
+      root,
+    );
+    rmSync(dir, { recursive: true, force: true });
+    for (const skip of skips) console.log(skipLine(skip));
+    if (status !== 0 || problem)
+      failed.push(`${config}: ${problem ?? 'specs failed'}`);
   }
   return failed;
 }

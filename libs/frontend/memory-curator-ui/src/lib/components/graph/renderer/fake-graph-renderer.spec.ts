@@ -1,6 +1,12 @@
 import { FakeGraphRenderer } from './fake-graph-renderer';
 
-const emptyModel = { nodes: [], edges: [], clusters: [] };
+const emptyModel = {
+  nodes: [],
+  edges: [],
+  clusters: [],
+  groups: [],
+  layoutKey: 'none',
+};
 
 describe('FakeGraphRenderer', () => {
   it('records port calls', () => {

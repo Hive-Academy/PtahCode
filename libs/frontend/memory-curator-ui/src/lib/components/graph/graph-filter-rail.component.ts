@@ -27,7 +27,6 @@ import { DEFAULT_EDGE_COLORS } from './graph-palette';
 import {
   GRAPH_BUTTON_TEXT_SM_STYLE,
   GRAPH_HEADING_FOCUS_STYLE,
-  GRAPH_MODE_PILL_STYLE,
 } from './memory-graph-view.helpers';
 import type {
   CreatedPreset,
@@ -55,11 +54,7 @@ const ALL_SESSIONS_SENTINEL = 'all';
     LucideAngularModule,
   ],
   host: { class: 'block h-full min-h-0' },
-  styles: [
-    GRAPH_BUTTON_TEXT_SM_STYLE,
-    GRAPH_HEADING_FOCUS_STYLE,
-    GRAPH_MODE_PILL_STYLE,
-  ],
+  styles: [GRAPH_BUTTON_TEXT_SM_STYLE, GRAPH_HEADING_FOCUS_STYLE],
   template: `
     <aside
       [id]="panelId()"
@@ -109,66 +104,48 @@ const ALL_SESSIONS_SENTINEL = 'all';
         >
           Display
         </h3>
-        <div
-          role="radiogroup"
-          aria-label="Graph mode"
-          data-testid="memory-graph-mode"
-          class="inline-flex w-full rounded-full border border-surface-border bg-base-100 p-0.5"
-        >
-          <button
-            ptahButton
-            type="button"
-            size="xs"
-            shape="pill"
-            variant="ghost"
-            role="radio"
-            class="flex-1 flex-nowrap text-sm"
-            [class.font-semibold]="state.view().mode === 'nodes'"
-            [selected]="state.view().mode === 'nodes'"
-            selectedAs="none"
-            [attr.aria-checked]="state.view().mode === 'nodes'"
-            (click)="state.patchView({ mode: 'nodes' })"
+        <div class="space-y-1">
+          <span
+            id="graph-group-by-label"
+            class="block text-sm font-medium text-base-content-muted"
+            >Group by</span
           >
-            @if (state.view().mode === 'nodes') {
-              <span aria-hidden="true">✓</span>
-            }
-            <span>Nodes</span>
-          </button>
-          <button
-            ptahButton
-            type="button"
-            size="xs"
-            shape="pill"
-            variant="ghost"
-            role="radio"
-            class="flex-1 flex-nowrap text-sm"
-            [class.font-semibold]="state.view().mode === 'clusters'"
-            [selected]="state.view().mode === 'clusters'"
-            selectedAs="none"
-            [attr.aria-checked]="state.view().mode === 'clusters'"
-            (click)="state.patchView({ mode: 'clusters' })"
-          >
-            @if (state.view().mode === 'clusters') {
-              <span aria-hidden="true">✓</span>
-            }
-            <span>Clusters</span>
-          </button>
+          <ptah-select
+            labelledBy="graph-group-by-label"
+            class="text-sm"
+            data-testid="memory-graph-group-by"
+            [options]="groupOptions"
+            [value]="state.view().groupBy"
+            (valueChange)="onGroupBy($event)"
+          />
+          @if (state.groupsPending()) {
+            <p class="text-sm text-base-content-muted" role="status">
+              Finding topics…
+            </p>
+          } @else if (state.groupsFailed()) {
+            <p class="text-sm text-error" role="status">
+              Topics could not be found. Choose another way to group.
+            </p>
+          } @else if (state.groupAssignment(); as grouping) {
+            <p class="text-sm text-base-content-muted">
+              {{ grouping.groups.length }}
+              {{ grouping.groups.length === 1 ? 'group' : 'groups' }}
+              among the
+              {{ grouping.loaded.toLocaleString('en-US') }} loaded memories.
+            </p>
+          }
         </div>
-        @if (state.view().mode === 'clusters') {
-          <div class="space-y-1">
-            <span
-              id="graph-cluster-by-label"
-              class="block text-sm font-medium text-base-content-muted"
-              >Cluster by</span
-            >
-            <ptah-select
-              labelledBy="graph-cluster-by-label"
-              class="text-sm"
-              [options]="clusterOptions"
-              [value]="state.view().clusterBy"
-              (valueChange)="onCluster($event)"
+        @if (state.view().groupBy !== 'none') {
+          <label class="flex items-center gap-2 text-sm">
+            <input
+              ptahToggle
+              type="checkbox"
+              data-testid="memory-graph-collapse"
+              [checked]="state.view().collapse"
+              (change)="state.patchView({ collapse: !state.view().collapse })"
             />
-          </div>
+            Collapse groups to bubbles
+          </label>
         }
         <div class="space-y-1">
           <span
@@ -553,7 +530,7 @@ export class GraphFilterRailComponent {
     { value: 'kind', label: 'Kind' },
     { value: 'tier', label: 'Tier' },
     { value: 'session', label: 'Session' },
-    { value: 'cluster', label: 'Cluster' },
+    { value: 'cluster', label: 'Group' },
   ];
   protected readonly sizeOptions: readonly PtahSelectOption<
     GraphViewOptions['sizeBy']
@@ -562,12 +539,16 @@ export class GraphFilterRailComponent {
     { value: 'hits', label: 'Hits' },
     { value: 'uniform', label: 'Same size' },
   ];
-  protected readonly clusterOptions: readonly PtahSelectOption<
-    GraphViewOptions['clusterBy']
+  protected readonly groupOptions: readonly PtahSelectOption<
+    GraphViewOptions['groupBy']
   >[] = [
+    { value: 'none', label: 'None' },
+    { value: 'topic', label: 'Topic (automatic)' },
     { value: 'subject', label: 'Subject' },
-    { value: 'session', label: 'Session' },
     { value: 'kind', label: 'Kind' },
+    { value: 'session', label: 'Session' },
+    { value: 'time', label: 'Month created' },
+    { value: 'workspace', label: 'Workspace' },
   ];
   protected readonly createdOptions: readonly PtahSelectOption<CreatedPreset>[] =
     [
@@ -701,8 +682,8 @@ export class GraphFilterRailComponent {
   protected onSize(value: GraphViewOptions['sizeBy'] | null): void {
     if (value) this.state.patchView({ sizeBy: value });
   }
-  protected onCluster(value: GraphViewOptions['clusterBy'] | null): void {
-    if (value) this.state.patchView({ clusterBy: value });
+  protected onGroupBy(value: GraphViewOptions['groupBy'] | null): void {
+    if (value) this.state.patchView({ groupBy: value });
   }
   protected onSimilarity(event: Event): void {
     this.state.patchFilters({

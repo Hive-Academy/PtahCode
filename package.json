@@ -125,6 +125,7 @@
     "gpt-tokenizer": "^4.0.0",
     "grammy": "1.46.0",
     "graphology": "0.26.0",
+    "graphology-communities-louvain": "2.0.2",
     "graphology-layout-forceatlas2": "0.10.1",
     "graphology-types": "0.24.8",
     "gray-matter": "^4.0.3",

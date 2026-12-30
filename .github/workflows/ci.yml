@@ -88,11 +88,10 @@ jobs:
           NX_CACHE_KEY: nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-checks-${{ github.sha }}
           NX_CACHE_RESTORE_KEY: |
             nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-checks-
-          # Saved on main only: an entry per pull-request push fills the 10 GB
-          # limit. No wider restore key: GitHub searches the pull request's own
-          # ref first, so it would take a test or typecheck entry of this pull
-          # request before the checks entry of main.
-          NX_CACHE_SAVE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          # Pull requests save too: a later push restores the entry of its own
+          # pull request, which holds the results of the affected projects.
+          # No wider restore key: GitHub searches the pull request's own ref
+          # first, so it would take another job's entry before main's entry.
 
       # Privacy guard: the repository is public, so no tracked text file may
       # hold a home path with a real user name. Its own test runs first.
@@ -265,9 +264,8 @@ jobs:
           NX_CACHE_KEY: nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-docs-${{ github.sha }}
           NX_CACHE_RESTORE_KEY: |
             nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-docs-
-          # Saved on main only, like the typecheck job: pull-request entries
-          # fill the 10 GB limit.
-          NX_CACHE_SAVE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          # Pull requests save too: a later push restores the entry of its own
+          # pull request, which holds the results of the affected projects.
 
       - name: Build docs when affected
         shell: bash
@@ -314,10 +312,10 @@ jobs:
           NX_CACHE_KEY: nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-typecheck-${{ matrix.shard }}-${{ github.sha }}
           NX_CACHE_RESTORE_KEY: |
             nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-typecheck-${{ matrix.shard }}-
-          # Saved on main only, like the checks job, and for the same reasons:
-          # pull-request entries fill the 10 GB limit, and a wider restore key
-          # would take a test entry of this pull request before main's entry.
-          NX_CACHE_SAVE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          # Pull requests save too: a later push restores the entry of its own
+          # pull request, which holds the results of the affected projects.
+          # No wider restore key: GitHub searches the pull request's own ref
+          # first, so it would take another job's entry before main's entry.
 
       # Both shards compute the same split, so each affected project is checked
       # in exactly one of them (tools/ci/assign-test-shard.test.mjs).

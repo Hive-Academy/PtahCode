@@ -1,4 +1,7 @@
-import { DEFAULT_GRAPH_FILTERS, DEFAULT_GRAPH_VIEW } from '../../../services/memory-graph-state.service';
+import {
+  DEFAULT_GRAPH_FILTERS,
+  DEFAULT_GRAPH_VIEW,
+} from '../../../services/memory-graph-state.service';
 
 describe('graph defaults', () => {
   it.each([
@@ -7,5 +10,7 @@ describe('graph defaults', () => {
     ['color', DEFAULT_GRAPH_VIEW.colorBy, 'kind'],
     ['size', DEFAULT_GRAPH_VIEW.sizeBy, 'salience'],
     ['labels', DEFAULT_GRAPH_VIEW.showLabels, false],
-  ])('%s defaults to %s', (_name, actual, expected) => expect(actual).toBe(expected));
+  ])('%s defaults to %s', (_name, actual, expected) =>
+    expect(actual).toBe(expected),
+  );
 });
