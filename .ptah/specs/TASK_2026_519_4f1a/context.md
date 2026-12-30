@@ -78,3 +78,7 @@ storage-sharing problem recorded here.
 Backlog audit after the October refactors. Still open (a cancel was proposed and rejected).
 
 Only the partition landed (electron-browser-capabilities.ts:514, PR #803). Open: deny-by-default permission check and request handlers on the ptah-browser-tool session, tests for storage isolation and both permission paths, and the stale note in permission-policy.ts:108-116.
+
+## Status check (2026-12-29)
+
+Back to backlog: acceptance items 2 to 4 are still open on main.

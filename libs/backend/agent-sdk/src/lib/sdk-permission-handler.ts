@@ -24,6 +24,7 @@ import {
   type AskUserQuestionRequest,
   attentionRequestKey,
   formatBudgetCeilingDeny,
+  redactDesktopToolInput,
 } from '@ptah-extension/shared';
 import {
   CanUseTool,
@@ -96,9 +97,20 @@ import {
   type BotRunPolicyProvider,
 } from './permission/bot-run-policy.provider';
 import { decideBotToolCall } from './permission/bot-run-policy-gate';
+import type {
+  BotRunAttendancePort,
+  PromptAnswerSource,
+} from './permission/bot-run-attendance.port';
 
 /** Tools of Ptah's own MCP server, allowed for unattended sessions (R1). */
 const PTAH_MCP_TOOL_PREFIX = 'mcp__ptah__';
+
+function isDesktopControlTool(toolName: string): boolean {
+  const base = toolName.startsWith(PTAH_MCP_TOOL_PREFIX)
+    ? toolName.slice(PTAH_MCP_TOOL_PREFIX.length)
+    : toolName;
+  return base.startsWith('ptah_desktop_');
+}
 
 /**
  * Tools that stay callable while a session is paused: read-only tools, task coordination
@@ -351,6 +363,13 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
    */
   private readonly unattendedRequestIds = new Set<string>();
 
+  /**
+   * Request ids of prompts raised for attended bot runs. Only an answer the
+   * host delivered applies to them, and "Always Allow" applies once: no rule
+   * is stored and no sibling request is resolved.
+   */
+  private readonly hostOnlyRequestIds = new Set<string>();
+
   private readonly pageQuestions = new PageQuestionPolicy();
 
   private readonly askUserQuestion: AskUserQuestionService;
@@ -404,6 +423,10 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     private readonly referenceId?: (id: string) => string,
     @inject(SDK_TOKENS.BOT_RUN_POLICY_PROVIDER, { isOptional: true })
     private readonly botRunPolicies?: BotRunPolicyProvider,
+    // Hosts without bot tabs omit this port; every bot run is then
+    // unattended and its prompts are denied.
+    @inject(SDK_TOKENS.BOT_RUN_ATTENDANCE, { isOptional: true })
+    private readonly botRunAttendance?: BotRunAttendancePort,
   ) {
     this.ruleStore = new PermissionRuleStore(this.logger);
 
@@ -692,7 +715,9 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     }
     let toolArgs: string;
     try {
-      toolArgs = JSON.stringify(payload.toolInput);
+      toolArgs = JSON.stringify(
+        redactDesktopToolInput(payload.toolName, payload.toolInput),
+      );
     } catch {
       toolArgs = '[unable to serialize tool input]';
     }
@@ -881,6 +906,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         provider: this.botRunPolicies,
         ids: botLookupIds,
         toolName,
+        toolInput: input,
         seam: 'can-use-tool',
         isBotSession,
         onError: (error, tool) =>
@@ -913,6 +939,16 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       const activeBotPolicy = botDecision.isBotSession
         ? botDecision.policy
         : undefined;
+      // Read at prompt time only, after the gate above decided the call needs
+      // a prompt, so a tab that closed mid-run makes this prompt a deny.
+      const isBotRunAttended = (): boolean =>
+        botDecision.isBotSession
+          ? this.isBotRunAttended(
+              botDecision.runId,
+              botLookupIds.routingId,
+              botLookupIds.sessionId,
+            )
+          : false;
 
       this.logger.debug(
         `[SdkPermissionHandler] canUseTool invoked: ${toolName}`,
@@ -976,6 +1012,27 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       // An unattended session and a CLI lane have nobody to answer: deny.
       const requestApproval = (): Promise<PermissionResult> => {
         if (activeBotPolicy) {
+          if (isBotRunAttended()) {
+            this.logger.debug(
+              `[SdkPermissionHandler] Prompting in attended bot run: ${toolName}`,
+              { toolUseID: options.toolUseID },
+            );
+            prompted = true;
+            return this.requestUserPermission(
+              toolName,
+              input,
+              options.toolUseID,
+              resolveSessionId(),
+              options.agentID,
+              options.signal,
+              undefined,
+              tabId,
+              routingHint,
+              undefined,
+              undefined,
+              true,
+            );
+          }
           this.logger.debug(
             `[SdkPermissionHandler] Denied tool at prompt boundary in active bot run: ${toolName}`,
             { toolUseID: options.toolUseID },
@@ -1055,6 +1112,24 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       }
 
       if (toolName === 'AskUserQuestion') {
+        if (activeBotPolicy && isBotRunAttended()) {
+          // No idle auto-pick: an answer in a bot run comes from a person or
+          // the call is denied.
+          this.logger.debug(
+            `[SdkPermissionHandler] Asking AskUserQuestion in attended bot run`,
+            { toolUseID: options.toolUseID },
+          );
+          return await this.askUserQuestion.handleAskUserQuestion(
+            input,
+            options.toolUseID,
+            resolveSessionId(),
+            options.signal,
+            tabId,
+            undefined,
+            undefined,
+            { requireUserAnswer: true, hostOnly: true },
+          );
+        }
         if (activeBotPolicy) {
           this.logger.debug(
             `[SdkPermissionHandler] Denied AskUserQuestion in active bot run (no interactive surface)`,
@@ -1158,10 +1233,15 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         }
       }
 
-      const storedRule = this.ruleStore.getRule(
-        toolName,
-        this.permissionRuleScope(resolveSessionId(), tabId),
-      );
+      // A bot run never stores a rule, so it never reads one either.
+      // Desktop control tools never use a stored rule.
+      const storedRule =
+        activeBotPolicy || isDesktopControlTool(toolName)
+          ? null
+          : this.ruleStore.getRule(
+              toolName,
+              this.permissionRuleScope(resolveSessionId(), tabId),
+            );
       if (storedRule && storedRule.action === 'allow') {
         this.logger.debug(
           `[SdkPermissionHandler] Auto-approved via "Always Allow" rule: ${toolName}`,
@@ -1245,6 +1325,47 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       });
       return result;
     };
+  }
+
+  /**
+   * Live attendance of a bot run. Any failure of the port counts as
+   * unattended, so the prompt is denied.
+   */
+  private isBotRunAttended(
+    runId: string,
+    routingId: string | undefined,
+    sessionId: string | undefined,
+  ): boolean {
+    if (!this.botRunAttendance) return false;
+    try {
+      return (
+        this.botRunAttendance.isAttended({ runId, routingId, sessionId }) ===
+        true
+      );
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged here; the run counts as
+      // unattended and the prompt is denied (fail closed).
+      this.logger.warn(
+        '[SdkPermissionHandler] Bot run attendance check failed',
+        {
+          runId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+      return false;
+    }
+  }
+
+  /**
+   * Whether `requestId` is a pending prompt or question of a bot run, which
+   * accepts only an answer delivered by the host. Lets a transport refuse a
+   * remote answer before it reaches {@link handleResponse}.
+   */
+  isHostOnlyPrompt(requestId: string): boolean {
+    return (
+      this.hostOnlyRequestIds.has(requestId) ||
+      this.askUserQuestion.isHostOnly(requestId)
+    );
   }
 
   /**
@@ -1611,12 +1732,17 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     unattendedDenyWindowMs?: number,
     /** Display label of the child session that asked, when routed to its parent's tab. */
     childLabel?: string,
+    /**
+     * Set for a prompt of an attended bot run: only a host answer applies,
+     * and the prompt offers no "Always Allow".
+     */
+    hostOnly = false,
   ): Promise<PermissionResult> {
     const startTime = Date.now();
 
     const requestId = generateRequestId();
 
-    const sanitizedInput = sanitizeToolInput(input);
+    const sanitizedInput = sanitizeToolInput(input, toolName);
 
     // Route and deny window come from one classification — see
     // `classifyPermissionRoute`. Lane and unowned routes have finite deadlines;
@@ -1687,14 +1813,18 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       description,
       timeoutAt,
       sessionId,
-      canAlwaysAllow: Boolean(sessionId) && toolName !== 'ExitPlanMode',
+      canAlwaysAllow:
+        !hostOnly &&
+        Boolean(sessionId) &&
+        toolName !== 'ExitPlanMode' &&
+        !isDesktopControlTool(toolName),
       tabId,
       childLabel,
     };
 
     this.pendingRequestContext.set(requestId, {
       toolName,
-      toolInput: input,
+      toolInput: sanitizedInput,
       sessionId,
       tabId,
       toolUseID: toolUseId,
@@ -1713,6 +1843,9 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
 
     if (isUnattended) {
       this.unattendedRequestIds.add(requestId);
+    }
+    if (hostOnly) {
+      this.hostOnlyRequestIds.add(requestId);
     }
     let response: InternalPermissionResponse;
     try {
@@ -1750,6 +1883,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       response = await answer;
     } finally {
       this.unattendedRequestIds.delete(requestId);
+      this.hostOnlyRequestIds.delete(requestId);
       this.pendingCliAgentPermissions.delete(requestId);
     }
 
@@ -1831,12 +1965,32 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     };
   }
 
-  handleResponse(requestId: string, response: PermissionResponse): boolean {
+  /**
+   * `source` says who delivered the answer. A prompt of a bot run accepts
+   * only `'host'`; any other or missing source is refused and the prompt
+   * stays pending for the host.
+   */
+  handleResponse(
+    requestId: string,
+    response: PermissionResponse,
+    source?: PromptAnswerSource,
+  ): boolean {
     const pending = this.pendingRequests.get(requestId);
     if (!pending) {
       this.logger.warn(
         '[SdkPermissionHandler] Dropped late or unknown permission response',
         { requestId: this.referenceId?.(requestId) ?? requestId },
+      );
+      return false;
+    }
+    const hostOnly = this.hostOnlyRequestIds.has(requestId);
+    if (hostOnly && source !== 'host') {
+      this.logger.warn(
+        '[SdkPermissionHandler] Refused a permission answer from outside the host for a bot run',
+        {
+          requestId: this.referenceId?.(requestId) ?? requestId,
+          source: source ?? 'unknown',
+        },
       );
       return false;
     }
@@ -1850,10 +2004,14 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       requestContext?.sessionId,
       requestContext?.tabId,
     );
-    const oneTimeOnly = response.decision === 'always_allow' && !ruleScope;
+    // A bot prompt never stores a rule: "Always Allow" allows this call once.
+    const oneTimeOnly =
+      response.decision === 'always_allow' && (!ruleScope || hostOnly);
     if (oneTimeOnly) {
       this.logger.warn(
-        `[SdkPermissionHandler] A sessionless response applies once; no rule created`,
+        hostOnly
+          ? `[SdkPermissionHandler] A bot run response applies once; no rule created`
+          : `[SdkPermissionHandler] A sessionless response applies once; no rule created`,
         {
           requestId: this.referenceId?.(requestId) ?? requestId,
           toolName: requestContext?.toolName,
@@ -1870,9 +2028,11 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       requestContext &&
       ruleScope &&
       !neverAutoApproveTools.includes(requestContext.toolName) &&
-      // A cron write tool never gets a stored rule: "Always Allow" allows
-      // this one call only, and no pending sibling request is resolved.
-      !isCronMutatingTool(requestContext.toolName)
+      // A cron write tool or desktop control tool never gets a stored rule:
+      // "Always Allow" allows this one call only, and no pending sibling
+      // request is resolved.
+      !isCronMutatingTool(requestContext.toolName) &&
+      !isDesktopControlTool(requestContext.toolName)
     ) {
       const rule: PermissionRule = {
         id: uuidv4(),
@@ -1904,8 +2064,9 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
           ruleScope
         )
           continue;
-        // Unattended sessions never consult "Always Allow" rules.
+        // Unattended sessions and bot runs never consult "Always Allow" rules.
         if (this.unattendedRequestIds.has(pendingId)) continue;
+        if (this.hostOnlyRequestIds.has(pendingId)) continue;
 
         const pendingReq = this.pendingRequests.get(pendingId);
         if (!pendingReq) continue;
@@ -1958,10 +2119,15 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     return true;
   }
 
-  handleQuestionResponse(response: AskUserQuestionResponse): boolean {
+  /** `source` as in {@link handleResponse}: a bot question accepts `'host'` only. */
+  handleQuestionResponse(
+    response: AskUserQuestionResponse,
+    source?: PromptAnswerSource,
+  ): boolean {
     return this.askUserQuestion.handleQuestionResponse(
       response,
       this.referenceId?.(response.id),
+      source,
     );
   }
 

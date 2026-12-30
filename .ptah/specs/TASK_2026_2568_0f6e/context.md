@@ -47,3 +47,9 @@ only, no skill names.
 - Do not touch the `skillsLoaded` field/column — that is a separate, already-wired concept
   (reported post-hoc via `SkillTelemetrySeam`, joined in `lane-outcome-reader.service.ts`), not
   the same thing as the spawn-time `skillDelivery`/`skillsDelivered` this task is about.
+
+## Cancelled (2026-12-29)
+
+Issue #2107 closed as not planned. No current decision uses the missing delivery fields, and existing telemetry already records which skills agents report loading.
+
+Issue and task sync (goal G7). It can be opened again when there is new evidence.

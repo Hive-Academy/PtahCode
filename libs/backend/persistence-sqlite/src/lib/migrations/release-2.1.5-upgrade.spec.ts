@@ -1,7 +1,7 @@
 /**
  * Release 2.1.5 upgrade gate: a database at the 2.1.4 schema (version 102)
- * moves to the bundled head (0103, 0104 and 0105) with every row kept, and a build
- * that bundles only the 2.1.4 migrations refuses the upgraded file.
+ * moves to the bundled head (0103 to 0106 and 0108) with every row kept,
+ * and a build that bundles only the 2.1.4 migrations refuses the upgraded file.
  *
  * Migrations up to 0102 are byte-identical in the `electron-v2.1.4` tag, so
  * `MIGRATIONS` filtered to version <= 102 is the 2.1.4 schema. The 0104 gate
@@ -16,12 +16,9 @@ import * as path from 'node:path';
 import { SqliteMigrationRunner } from '../migration-runner';
 import { createMockLogger } from '../testing/mock-logger';
 import type { SqliteDatabase } from '../sqlite-connection.service';
-import { MIGRATIONS as ALL_MIGRATIONS } from './index';
+import { MIGRATIONS } from './index';
 
 const VERSION_2_1_4 = 102;
-const VERSION_2_1_5 = 105;
-// The 2.1.5 bundle ends at 0105; later migrations are not part of this gate.
-const MIGRATIONS = ALL_MIGRATIONS.filter((m) => m.version <= VERSION_2_1_5);
 
 let Database:
   | (new (file: string) => SqliteDatabase & {
@@ -146,16 +143,16 @@ maybe('release 2.1.5 upgrade from the 2.1.4 schema', () => {
     return { before, oldLaneColumns, oldColumns };
   }
 
-  it('keeps every row and applies 0103, 0104 and 0105 when the file is opened by the new build', async () => {
+  it('keeps every row and applies 0103 to 0106 and 0108 when the file is opened by the new build', async () => {
     const { before, oldLaneColumns, oldColumns } = await seedVersion214();
 
     const db = connect();
     const result = await runner(db).applyAll(MIGRATIONS, {
       vecExtensionLoaded: true,
     });
-    expect(result.appliedVersions).toEqual([103, 104, 105]);
-    expect(result.finalVersion).toBe(105);
-    expect(maxVersion(db)).toBe(105);
+    expect(result.appliedVersions).toEqual([103, 104, 105, 106, 108]);
+    expect(result.finalVersion).toBe(108);
+    expect(maxVersion(db)).toBe(108);
 
     for (const table of USER_TABLES) {
       expect(rows(db, table, oldColumns[table])).toEqual(before[table]);
@@ -174,7 +171,8 @@ maybe('release 2.1.5 upgrade from the 2.1.4 schema', () => {
       for (const column of added) expect(row[column]).toBeNull();
     }
 
-    // 0104 adds the knowledge tables and 0105 adds the bot run tables, all empty.
+    // 0104 adds the knowledge tables, 0105 the bot run tables and 0108 the
+    // bot run attachments table, all empty.
     for (const table of [
       'knowledge_base',
       'knowledge_source',
@@ -183,6 +181,7 @@ maybe('release 2.1.5 upgrade from the 2.1.4 schema', () => {
       'bot_conversations',
       'bot_session_links',
       'bot_runs',
+      'bot_run_attachments',
     ]) {
       const count = db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as {
         n: number;
@@ -202,7 +201,7 @@ maybe('release 2.1.5 upgrade from the 2.1.4 schema', () => {
       vecExtensionLoaded: true,
     });
     expect(result.appliedVersions).toEqual([]);
-    expect(result.finalVersion).toBe(105);
+    expect(result.finalVersion).toBe(108);
   });
 
   it('makes a 2.1.4 build refuse the upgraded file and leaves the file unchanged', async () => {
@@ -221,7 +220,7 @@ maybe('release 2.1.5 upgrade from the 2.1.4 schema', () => {
       /Refusing to downgrade[\s\S]*restore a backup[\s\S]*Do not delete the database/,
     );
 
-    expect(maxVersion(old)).toBe(105);
+    expect(maxVersion(old)).toBe(108);
     for (const table of USER_TABLES) {
       expect(rows(old, table, oldColumns[table])).toEqual(before[table]);
     }

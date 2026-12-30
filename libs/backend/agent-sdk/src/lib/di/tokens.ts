@@ -398,6 +398,13 @@ export const SDK_TOKENS = {
    * `SdkPermissionHandler`, `SdkQueryOptionsBuilder` and `SdkAgentAdapter`.
    */
   BOT_RUN_POLICY_PROVIDER: Symbol.for('BotRunPolicyProvider'),
+
+  /**
+   * Live attendance of a bot run: whether a person has the run's tab open.
+   * Consulted by `SdkPermissionHandler` at prompt time; absent means every
+   * bot run is unattended and its prompts are denied.
+   */
+  BOT_RUN_ATTENDANCE: Symbol.for('BotRunAttendance'),
 } as const;
 
 /**

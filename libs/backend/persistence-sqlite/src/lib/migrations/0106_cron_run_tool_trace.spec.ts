@@ -43,16 +43,12 @@ try {
 }
 const itWithDriver = Driver ? it : it.skip;
 
-// Two open branches may take neighbouring numbers and land in either order. A
-// database that already recorded a higher version must still get this one.
+// 0108 landed before 0106. A database that already recorded 0108 must still
+// get this one.
 itWithDriver(
-  'applies 0106 to a populated database that already recorded a higher version',
+  'applies 0106 to a populated database that already recorded 0108',
   async () => {
-    const later = {
-      version: 107,
-      name: '0107_later_branch',
-      sql: 'CREATE TABLE later_branch_marker (id INTEGER)',
-    };
+    const bundle = MIGRATIONS.filter((m) => m.version <= 108);
     const logger = {
       debug: jest.fn(),
       info: jest.fn(),
@@ -63,24 +59,24 @@ itWithDriver(
     try {
       const runner = new SqliteMigrationRunner(db, logger);
       const options = { vecExtensionLoaded: false };
-      // The database ran everything before 0106, then the other branch's 0107.
-      await runner.applyAll(
-        [...MIGRATIONS.filter((m) => m.version < 106), later],
+      // The database ran the bundle that had 0108 and not yet 0106.
+      const before = await runner.applyAll(
+        bundle.filter((m) => m.version !== 106),
         options,
       );
+      expect(before.finalVersion).toBe(108);
       db.exec(`INSERT INTO scheduled_jobs (id,name,cron_expr,prompt,created_at,updated_at)
       VALUES ('job','n','* * * * *','p',0,0);
       INSERT INTO job_runs (id,job_id,scheduled_for,status) VALUES ('run','job',0,'pending')`);
-      const result = await runner.applyAll([...MIGRATIONS, later], options);
+      const result = await runner.applyAll(bundle, options);
       expect(result.appliedVersions).toEqual([106]);
-      expect(result.finalVersion).toBe(107);
+      expect(result.finalVersion).toBe(108);
       expect(
         db.prepare('SELECT status, tool_trace FROM job_runs').get(),
       ).toMatchObject({ status: 'pending', tool_trace: null });
-      expect(
-        (await runner.applyAll([...MIGRATIONS, later], options))
-          .appliedVersions,
-      ).toEqual([]);
+      expect((await runner.applyAll(bundle, options)).appliedVersions).toEqual(
+        [],
+      );
     } finally {
       db.close();
     }

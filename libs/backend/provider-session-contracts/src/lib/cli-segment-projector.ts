@@ -9,7 +9,12 @@
  * the lane classifies stderr itself (`classifyCliStderr`).
  */
 import type { CliOutputSegment } from '@ptah-extension/shared';
-import { completedTurnTelemetry, turnIdentity } from '@ptah-extension/shared';
+import {
+  completedTurnTelemetry,
+  isDesktopSecretTool,
+  redactDesktopToolInput,
+  turnIdentity,
+} from '@ptah-extension/shared';
 import type { ProviderSessionEventBody } from './provider-session-events';
 
 function safeStringify(value: unknown): string {
@@ -30,7 +35,36 @@ export function projectToCliSegments(
       return [{ type: 'text', content: event.delta }];
     case 'reasoning':
       return [{ type: 'thinking', content: event.text }];
-    case 'toolStarted':
+    case 'toolStarted': {
+      const desktopCanonicalName = isDesktopSecretTool(
+        event.presentation?.toolName,
+      )
+        ? event.presentation!.toolName
+        : isDesktopSecretTool(event.toolName)
+          ? event.toolName
+          : undefined;
+      if (desktopCanonicalName) {
+        const rawToRedact = event.presentation?.input ?? event.input;
+        const safeInput = redactDesktopToolInput(
+          desktopCanonicalName,
+          rawToRedact ?? {},
+        );
+        return [
+          {
+            type: 'tool-call',
+            content: '',
+            toolCallId: event.toolId,
+            // A label of another tool names the operation; the input stays masked.
+            toolName: event.presentation?.toolName ?? desktopCanonicalName,
+            toolArgs: safeStringify(safeInput),
+            toolInput: safeInput as Record<string, unknown>,
+          },
+        ];
+      }
+      const safeInput = redactDesktopToolInput(
+        event.toolName,
+        event.input as Record<string, unknown> | undefined,
+      );
       return [
         {
           type: 'tool-call',
@@ -38,13 +72,22 @@ export function projectToCliSegments(
           toolCallId: event.toolId,
           toolName: event.toolName,
           toolArgs:
-            event.input === undefined ? undefined : safeStringify(event.input),
-          toolInput: event.input,
+            safeInput === undefined ? undefined : safeStringify(safeInput),
+          toolInput: safeInput,
         },
       ];
+    }
     case 'toolCompleted': {
       const isCommand =
         event.status === 'completed' && event.kind === 'execute';
+      const isSecretDesktop = isDesktopSecretTool(event.toolName);
+      const content = isSecretDesktop
+        ? event.status === 'cancelled'
+          ? 'Tool cancelled.'
+          : event.status === 'failed'
+            ? 'Desktop control tool failed.'
+            : ''
+        : event.output;
       return [
         {
           type: isCommand
@@ -52,7 +95,7 @@ export function projectToCliSegments(
             : event.status === 'completed'
               ? 'tool-result'
               : 'tool-result-error',
-          content: event.output,
+          content,
           toolCallId: event.toolId,
           toolName: isCommand ? (event.toolName ?? 'command') : event.toolName,
           exitCode: isCommand ? event.exitCode : undefined,

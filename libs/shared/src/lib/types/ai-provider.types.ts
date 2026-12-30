@@ -179,6 +179,14 @@ export interface AIMessageOptions {
    */
   readonly queueIntent?: 'next-turn';
   /**
+   * In-process only, set by the bot host. Id of the `starting` or `running`
+   * bot run that this message belongs to. A live bot session admits a message
+   * only when this id matches its active run at send time; every other sender
+   * leaves it unset and is refused for a bot session. Ignored for an ordinary
+   * session.
+   */
+  readonly botRunId?: string;
+  /**
    * Where the sender of this message can answer questions. A Codex thread
    * applies it to the open session; the Claude adapter ignores it, because a
    * query keeps the tool list it was built with (the chat host rebuilds it).

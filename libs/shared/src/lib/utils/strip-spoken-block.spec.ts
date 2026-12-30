@@ -33,7 +33,8 @@ describe('stripSpokenBlock', () => {
   });
 
   it('strips only the unfenced match when one of two matches is fenced', () => {
-    const input = '~~~\n<!-- spoken: fenced -->\n~~~\n<!-- spoken: outside -->Body';
+    const input =
+      '~~~\n<!-- spoken: fenced -->\n~~~\n<!-- spoken: outside -->Body';
     expect(stripSpokenBlock(input)).toBe(
       '~~~\n<!-- spoken: fenced -->\n~~~\nBody',
     );
@@ -57,7 +58,9 @@ describe('stripSpokenBlock', () => {
     expect(stripSpokenBlock(input)).toBe(
       'Written explanation.\n~~~\n<!-- spoken: decoy\n~~~\nKeep this paragraph visible.\n',
     );
-    expect(stripSpokenBlock(input)).not.toContain('metadata that must not leak');
+    expect(stripSpokenBlock(input)).not.toContain(
+      'metadata that must not leak',
+    );
   });
 
   it('never lets a literal comment opener inside a fence consume a real directive outside it (PtahCode review: literal comment opener consumes the real directive)', () => {
@@ -73,5 +76,29 @@ describe('stripSpokenBlock', () => {
       'Written explanation.\n~~~\n<!-- spoken: literal example text in the docs\n~~~\n',
     );
     expect(result).not.toContain('actual directive');
+  });
+});
+
+describe('stripSpokenBlock with an opening and a closing block', () => {
+  const both =
+    '<!-- spoken: I will check the build. -->\nChecking.\n\nTool notes.\n\n<!-- spoken: The build passed. -->\nThe build passed.';
+
+  it('hides every block, not only the first', () => {
+    expect(stripSpokenBlock(both)).toBe(
+      'Checking.\n\nTool notes.\n\nThe build passed.',
+    );
+  });
+
+  it('hides a closing block that is still streaming', () => {
+    expect(
+      stripSpokenBlock(both.replace(' -->\nThe build passed.', ' -')).trim(),
+    ).toBe('Checking.\n\nTool notes.');
+  });
+
+  it('keeps a quoted example inside a fence while it hides both real blocks', () => {
+    const input = `${both}\n\n\`\`\`\n<!-- spoken: Example. -->\n\`\`\``;
+    expect(stripSpokenBlock(input)).toContain('<!-- spoken: Example. -->');
+    expect(stripSpokenBlock(input)).not.toContain('I will check');
+    expect(stripSpokenBlock(input)).not.toContain('The build passed.\n<!--');
   });
 });

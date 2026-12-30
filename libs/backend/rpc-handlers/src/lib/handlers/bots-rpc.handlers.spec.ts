@@ -492,10 +492,10 @@ describe('BotsRpcHandlers', () => {
       call('bots:restore', { id: ID, expectedRevision: 3 }),
     ).resolves.toMatchObject({ record: { enabled: false, archivedAt: null } });
   });
-  it('registers all eighteen methods once without resolving storage or conversation', () => {
+  it('registers all nineteen methods once without resolving storage or conversation', () => {
     const { methods, resolve } = setup();
     expect([...methods.keys()]).toEqual(BotsRpcHandlers.METHODS);
-    expect(BotsRpcHandlers.METHODS).toHaveLength(18);
+    expect(BotsRpcHandlers.METHODS).toHaveLength(19);
     expect(
       Object.keys({ ...BotsRpcSchemas, ...BotsConversationRpcSchemas }),
     ).toEqual(BotsRpcHandlers.METHODS);
@@ -752,13 +752,20 @@ describe('BotsRpcHandlers', () => {
       const service: jest.Mocked<
         Pick<
           BotConversationService,
-          'start' | 'message' | 'stop' | 'status' | 'rollover' | 'runs'
+          'start' | 'open' | 'message' | 'stop' | 'status' | 'rollover' | 'runs'
         >
       > = {
         start: jest.fn<
           ReturnType<BotConversationService['start']>,
           Parameters<BotConversationService['start']>
         >(async () => ({ conversation: sampleConversation })),
+        open: jest.fn<
+          ReturnType<BotConversationService['open']>,
+          Parameters<BotConversationService['open']>
+        >(async () => ({
+          conversation: { ...sampleConversation, activeLink: sampleLink },
+          tabId: sampleLink.tabId,
+        })),
         message: jest.fn<
           ReturnType<BotConversationService['message']>,
           Parameters<BotConversationService['message']>
@@ -921,6 +928,19 @@ describe('BotsRpcHandlers', () => {
         workspaceRoot: WORKSPACE_ROOT,
       });
 
+      // bots:open returns the link tab id and starts no run.
+      await expect(
+        call('bots:open', { botId: ID, workspaceRoot: WORKSPACE_ROOT }),
+      ).resolves.toEqual({
+        conversation: { ...sampleConversation, activeLink: sampleLink },
+        tabId: sampleLink.tabId,
+      });
+      expect(service.open).toHaveBeenCalledWith({
+        botId: ID,
+        workspaceRoot: WORKSPACE_ROOT,
+      });
+      expect(service.message).not.toHaveBeenCalled();
+
       await expect(
         call('bots:message', {
           botId: ID,
@@ -938,6 +958,7 @@ describe('BotsRpcHandlers', () => {
           clientMessageId: CLIENT_MSG_ID,
           mode: 'queue',
         },
+        'cli',
         'cli',
       );
 
@@ -984,7 +1005,48 @@ describe('BotsRpcHandlers', () => {
       expect(defaultSourceService.message).toHaveBeenCalledWith(
         expect.objectContaining({ prompt: 'Default UI' }),
         'ui',
+        'tab',
       );
+    });
+
+    it('passes files and images to the bot service and sets the channel per caller', async () => {
+      const image = { data: 'aGVsbG8=', mediaType: 'image/png' };
+      const params = {
+        botId: ID,
+        workspaceRoot: WORKSPACE_ROOT,
+        prompt: 'Look',
+        clientMessageId: CLIENT_MSG_ID,
+        mode: 'queue' as const,
+        files: ['/workspace/a.ts'],
+        images: [image],
+      };
+      const desktop = setupConversation();
+      await desktop.call('bots:message', { ...params, voice: true });
+      expect(desktop.service.message).toHaveBeenCalledWith(
+        expect.objectContaining({
+          files: ['/workspace/a.ts'],
+          images: [image],
+        }),
+        'ui',
+        'voice',
+      );
+      // The CLI channel wins over a voice marker.
+      const cli = setupConversation({ source: 'cli' });
+      await cli.call('bots:message', { ...params, voice: true });
+      expect(cli.service.message).toHaveBeenCalledWith(
+        expect.anything(),
+        'cli',
+        'cli',
+      );
+      // Over the chat turn bounds: refused before the service.
+      const bounded = setupConversation();
+      await expect(
+        bounded.call('bots:message', {
+          ...params,
+          images: Array(17).fill(image),
+        }),
+      ).rejects.toBeDefined();
+      expect(bounded.service.message).not.toHaveBeenCalled();
     });
 
     it('rejects invalid params and caller-supplied source without resolving conversation', async () => {
@@ -1129,7 +1191,7 @@ describe('BotsRpcHandlers', () => {
       };
       const raw = new DatabaseSync(':memory:');
       raw.exec('PRAGMA foreign_keys = ON');
-      for (const version of [84, 105]) {
+      for (const version of [84, 105, 108]) {
         const migration = MIGRATIONS.find((entry) => entry.version === version);
         if (!migration?.sql) throw new Error(`Migration ${version} missing`);
         raw.exec(migration.sql);

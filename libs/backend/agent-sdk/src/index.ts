@@ -251,6 +251,13 @@ export {
   type BotRunPolicyProvider,
 } from './lib/permission/bot-run-policy.provider';
 export {
+  BOT_RUN_ATTENDANCE_TOKEN,
+  UNATTENDED_BOT_RUN_ATTENDANCE,
+  type BotRunAttendanceLookup,
+  type BotRunAttendancePort,
+  type PromptAnswerSource,
+} from './lib/permission/bot-run-attendance.port';
+export {
   BOT_HOST_DENIED_BUILTIN_TOOLS,
   BOT_HOST_DENIED_MCP_BASE_NAMES,
   BOT_HOST_DENIED_TOOLS,
@@ -298,6 +305,7 @@ export {
   SdkError,
   SessionNotActiveError,
   SessionAdmissionRefusedError,
+  type SessionAdmissionRefusedReason,
   ModelNotAvailableError,
   AuthRequiredError,
   CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
@@ -429,6 +437,10 @@ export {
 } from './lib/helpers';
 export { SessionLifecycleManager } from './lib/helpers';
 export { SessionRegistry } from './lib/helpers/session-lifecycle/session-registry.service';
+export type {
+  BotTurnDispatch,
+  BotTurnDispatchListener,
+} from './lib/helpers/session-lifecycle/session-stream-pump.service';
 export {
   isRootBusy,
   whenRootQuiet,

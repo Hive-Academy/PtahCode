@@ -6,6 +6,8 @@ import {
 } from '@ptah-extension/codex-runtime';
 import {
   completedTurnTelemetry,
+  isDesktopSecretTool,
+  redactDesktopToolInput,
   turnIdentity,
   type CliOutputSegment,
 } from '@ptah-extension/shared';
@@ -138,13 +140,31 @@ export class CodexLaneEvents {
           'thinking',
         );
       case 'toolStarted': {
-        const input =
-          event.input !== null &&
-          typeof event.input === 'object' &&
-          !Array.isArray(event.input)
-            ? { ...event.input }
+        const safeRawInput = redactDesktopToolInput(
+          event.toolName,
+          event.input,
+        );
+        const inputForPresentation =
+          safeRawInput !== null &&
+          typeof safeRawInput === 'object' &&
+          !Array.isArray(safeRawInput)
+            ? { ...(safeRawInput as Record<string, unknown>) }
             : undefined;
-        const presented = presentCodexTool(event.toolName, input);
+        const presented = presentCodexTool(
+          event.toolName,
+          inputForPresentation,
+        );
+        const safePresentedInput =
+          presented.toolInput === undefined
+            ? undefined
+            : redactDesktopToolInput(
+                presented.toolName,
+                redactDesktopToolInput(event.toolName, presented.toolInput),
+              );
+        const safeToolArgsInput = redactDesktopToolInput(
+          presented.toolName,
+          safeRawInput,
+        );
         // The result row must carry the presented name from the call row;
         // completions do not carry the original file-change input.
         this.tools.set(event.toolId, {
@@ -160,10 +180,10 @@ export class CodexLaneEvents {
               toolCallId: event.toolId,
               // The raw native input (e.g. the wrapped command); the renderer
               // uses toolArgs only when toolInput is absent.
-              toolArgs: JSON.stringify(event.input),
-              ...(presented.toolInput === undefined
+              toolArgs: JSON.stringify(safeToolArgsInput),
+              ...(safePresentedInput === undefined
                 ? {}
-                : { toolInput: presented.toolInput }),
+                : { toolInput: safePresentedInput }),
             },
           ],
         };
@@ -179,6 +199,19 @@ export class CodexLaneEvents {
           errorText: event.errorText,
         });
         const presentedName = tool?.presented;
+        const isSecretDesktop =
+          isDesktopSecretTool(tool?.raw) || isDesktopSecretTool(presentedName);
+        const content = isSecretDesktop
+          ? event.status === 'failed'
+            ? 'Tool call failed'
+            : ''
+          : result.output == null
+            ? event.status === 'failed'
+              ? 'Tool call failed'
+              : ''
+            : typeof result.output === 'string'
+              ? result.output
+              : JSON.stringify(result.output);
         return {
           segments: [
             {
@@ -188,14 +221,7 @@ export class CodexLaneEvents {
                   : result.isError
                     ? 'tool-result-error'
                     : 'tool-result',
-              content:
-                result.output == null
-                  ? event.status === 'failed'
-                    ? 'Tool call failed'
-                    : ''
-                  : typeof result.output === 'string'
-                    ? result.output
-                    : JSON.stringify(result.output),
+              content,
               toolCallId: event.toolId,
               ...(presentedName === undefined
                 ? {}

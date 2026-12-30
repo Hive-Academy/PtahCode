@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2643_ff4c
-status: in_review
+status: done
 type: BUGFIX
 title: Compact chat layout on small screens
 depends_on: []
 created: '2026-12-28T12:05:37.243Z'
-updated: '2026-12-28T12:24:15.682Z'
+updated: '2026-12-29T13:23:11.855Z'
 description: >-
   Make header, chat input and footer compact on narrow viewports; audit other
   mobile screens

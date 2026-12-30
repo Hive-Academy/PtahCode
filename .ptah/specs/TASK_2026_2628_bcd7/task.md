@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2628_bcd7
-status: in_review
+status: done
 type: FEATURE
 title: 'B9: Settings, dialogs, menus and toasts on phone'
 depends_on: []
 created: '2026-12-26T16:37:03.691Z'
-updated: '2026-12-27T16:49:00.205Z'
+updated: '2026-12-29T13:23:10.664Z'
 description: >-
   Settings list and detail as two levels in compact, full-screen modals and
   drawers, menu and toast placement, notification panel width, notes for

@@ -495,10 +495,15 @@ export class OllamaModelDiscoveryService {
       this.metadataCache.set(cacheKey, metadata);
       return metadata;
     } catch (showError) {
-      this.sentryService.captureException(
-        showError instanceof Error ? showError : new Error(String(showError)),
-        { errorSource: 'OllamaModelDiscoveryService.getModelMetadata' },
+      const error =
+        showError instanceof Error ? showError : new Error(String(showError));
+      this.logger.warn(
+        '[OllamaModelDiscovery] getModelMetadata: /api/show failed; using fallback metadata',
+        error,
       );
+      this.sentryService.captureException(error, {
+        errorSource: 'OllamaModelDiscoveryService.getModelMetadata',
+      });
       const fallback: ModelMetadataCache = {
         contextLength: 8192,
         supportsToolUse: this.inferToolUseFromFamily(modelName),

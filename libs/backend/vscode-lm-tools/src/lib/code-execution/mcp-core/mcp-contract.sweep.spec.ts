@@ -736,8 +736,12 @@ const TOOL_DRIVERS: Readonly<Record<string, ToolDriver>> = {
     mock: (api, marker) => {
       api.harness = {
         createSkill: async () => ({
-          ok: true,
-          path: `${marker}-${filler(280000, 'p')}`,
+          status: 'pending-review',
+          draftId: 'd-1',
+          skillId: 'n',
+          scope: 'workspace',
+          destination: 'this workspace',
+          message: `${marker}-${filler(280000, 'p')}`,
         }),
       };
     },
@@ -1499,7 +1503,14 @@ const BELOW_OUTLINE_CAP_DRIVERS: Readonly<Record<string, ToolDriver>> = {
     args: { name: 'n', description: 'd', content: 'c' },
     mock: (api, marker) => {
       api.harness = {
-        createSkill: async () => ({ ok: true, path: proseParagraph(marker) }),
+        createSkill: async () => ({
+          status: 'pending-review',
+          draftId: 'd-1',
+          skillId: 'n',
+          scope: 'workspace',
+          destination: 'this workspace',
+          message: proseParagraph(marker),
+        }),
       };
     },
   },

@@ -60,12 +60,15 @@ import { SurfaceRouterService } from '../routing/surface-router.service';
 import {
   AppStateManager,
   COMMAND_CENTER_ENDPOINT_MS_KEY,
+  COMMAND_CENTER_HANDS_FREE_PRESET_KEY,
   COMMAND_CENTER_MIC_MODE_KEY,
   COMMAND_CENTER_SEND_WAIT_MS_KEY,
   DEFAULT_COMMAND_ENDPOINT_MS,
+  DEFAULT_COMMAND_HANDS_FREE_PRESET,
   DEFAULT_COMMAND_SEND_WAIT_MS,
   THOTH_FIRST_RUN_DISMISSED_KEY,
   type AppState,
+  type CommandHandsFreePreset,
   type CommandMicMode,
   type CanvasSessionRequest,
   type ViewType,
@@ -2514,6 +2517,85 @@ describe('AppStateManager', () => {
       });
       expect(service.setCommandCenterSendWaitMs(5000)).toBe(false);
       expect(service.commandCenterSendWaitMs()).toBe(5000);
+    });
+  });
+
+  describe('Command Center hands-free speed preset preference', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+      localStorage.removeItem(COMMAND_CENTER_HANDS_FREE_PRESET_KEY);
+      localStorage.removeItem(COMMAND_CENTER_SEND_WAIT_MS_KEY);
+    });
+
+    it('defaults to normal on a fresh profile', () => {
+      expect(createService().commandCenterHandsFreePreset()).toBe(
+        DEFAULT_COMMAND_HANDS_FREE_PRESET,
+      );
+      expect(DEFAULT_COMMAND_HANDS_FREE_PRESET).toBe('normal');
+    });
+
+    it.each<[string, CommandHandsFreePreset]>([
+      ['2000', 'fast'],
+      ['3000', 'fast'],
+      ['3001', 'normal'],
+      ['4000', 'normal'],
+      ['5000', 'normal'],
+      ['5001', 'patient'],
+      ['8000', 'patient'],
+    ])(
+      'migrates legacy commandCenterSendWaitMs=%s to %s on first read without deleting the old key',
+      (legacyMs, expected) => {
+        localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, legacyMs);
+        const service = createService();
+        expect(service.commandCenterHandsFreePreset()).toBe(expected);
+        expect(localStorage.getItem(COMMAND_CENTER_HANDS_FREE_PRESET_KEY)).toBe(
+          expected,
+        );
+        expect(localStorage.getItem(COMMAND_CENTER_SEND_WAIT_MS_KEY)).toBe(
+          legacyMs,
+        );
+      },
+    );
+
+    it('prefers the new preset key over any stored legacy send wait', () => {
+      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '8000');
+      localStorage.setItem(COMMAND_CENTER_HANDS_FREE_PRESET_KEY, 'fast');
+      expect(createService().commandCenterHandsFreePreset()).toBe('fast');
+    });
+
+    it.each(['bogus', '', '123'])(
+      'falls back to normal for an invalid stored preset %j',
+      (value) => {
+        localStorage.setItem(COMMAND_CENTER_HANDS_FREE_PRESET_KEY, value);
+        expect(createService().commandCenterHandsFreePreset()).toBe('normal');
+      },
+    );
+
+    it('applies and persists a preset immediately, and ignores invalid values', () => {
+      const service = createService();
+      expect(service.setCommandCenterHandsFreePreset('patient')).toBe(true);
+      expect(service.commandCenterHandsFreePreset()).toBe('patient');
+      expect(localStorage.getItem(COMMAND_CENTER_HANDS_FREE_PRESET_KEY)).toBe(
+        'patient',
+      );
+      expect(
+        service.setCommandCenterHandsFreePreset(
+          'turbo' as unknown as CommandHandsFreePreset,
+        ),
+      ).toBe(false);
+      expect(service.commandCenterHandsFreePreset()).toBe('patient');
+
+      TestBed.resetTestingModule();
+      expect(createService().commandCenterHandsFreePreset()).toBe('patient');
+    });
+
+    it('reports a storage write failure and keeps the preset for this instance', () => {
+      const service = createService();
+      jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new Error('quota exceeded');
+      });
+      expect(service.setCommandCenterHandsFreePreset('fast')).toBe(false);
+      expect(service.commandCenterHandsFreePreset()).toBe('fast');
     });
   });
 });

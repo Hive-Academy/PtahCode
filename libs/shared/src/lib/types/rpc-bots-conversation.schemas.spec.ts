@@ -4,6 +4,7 @@ import {
   BOT_RUNS_MAX_LIMIT,
   BOT_TRANSCRIPT_MAX_LIMIT,
   BOT_TRANSCRIPT_TEXT_MAX_LENGTH,
+  BOTS_CONVERSATION_CHANGED_EVENT,
   BotConversationSchema,
   BotResolvedConfigSchema,
   BotRunPolicySnapshotSchema,
@@ -12,7 +13,12 @@ import {
   BotSessionLinkSchema,
   BotTranscriptEntrySchema,
   BotsConversationRpcSchemas,
+  BotsConversationChangedEventSchema,
   BotsMessageParamsSchema,
+  BotsOpenParamsSchema,
+  BotsOpenResultSchema,
+  BotsPromoteToSteerParamsSchema,
+  BotsPromoteToSteerResultSchema,
   BotsRolloverResultSchema,
   BotsRunsParamsSchema,
   BotsRunsResultSchema,
@@ -21,7 +27,10 @@ import {
   BotsStopResultSchema,
   BotsTranscriptParamsSchema,
   BotsTranscriptResultSchema,
+  BotsWithdrawParamsSchema,
+  BotsWithdrawResultSchema,
 } from './rpc-bots-conversation.schemas';
+import { CHAT_TURN_ATTACHMENT_LIMITS } from './rpc/rpc-chat.types';
 
 const botId = 'b4a8bb4a-67e9-4b59-a943-4f5873c40d16';
 const conversationId = '3e401c31-93f8-4f25-88c5-6721f56de7b1';
@@ -97,7 +106,7 @@ const conversation = {
 };
 
 describe('bot conversation contracts', () => {
-  it('defines all seven conversation RPC DTOs as strict ZodObjects', () => {
+  it('defines all eight conversation RPC DTOs as strict ZodObjects', () => {
     expect(Object.keys(BotsConversationRpcSchemas)).toEqual([
       'bots:start',
       'bots:message',
@@ -106,6 +115,7 @@ describe('bot conversation contracts', () => {
       'bots:rollover',
       'bots:runs',
       'bots:transcript',
+      'bots:open',
     ]);
     for (const entry of Object.values(BotsConversationRpcSchemas)) {
       expect(entry.params).toBeInstanceOf(z.ZodObject);
@@ -250,6 +260,133 @@ describe('bot conversation contracts', () => {
     ).toBe(false);
   });
 
+  it('accepts bots:message files and images within the chat turn bounds', () => {
+    const valid = {
+      botId,
+      workspaceRoot,
+      prompt: 'Look at these',
+      clientMessageId,
+      mode: 'queue' as const,
+      files: ['/workspace/project/a.ts'],
+      images: [{ data: 'aGVsbG8=', mediaType: 'image/png' }],
+      voice: true as const,
+    };
+    expect(BotsMessageParamsSchema.parse(valid)).toEqual(valid);
+    const L = CHAT_TURN_ATTACHMENT_LIMITS;
+    const ok = (patch: Record<string, unknown>) =>
+      BotsMessageParamsSchema.safeParse({ ...valid, ...patch }).success;
+    expect(ok({ files: Array(L.maxFiles).fill('/a') })).toBe(true);
+    expect(ok({ files: Array(L.maxFiles + 1).fill('/a') })).toBe(false);
+    expect(ok({ files: [''] })).toBe(false);
+    expect(ok({ files: ['x'.repeat(L.maxFilePathLength + 1)] })).toBe(false);
+    // A control character in a path would reach the embedded `<file>` tag.
+    for (const bad of ['/w/a\nb.ts', '/w/a\tb.ts', '/w/a\u0000b.ts']) {
+      expect(ok({ files: [bad] })).toBe(false);
+    }
+    for (const code of [0x00, 0x0d, 0x1b, 0x1f, 0x7f]) {
+      expect(ok({ files: [`/w/a${String.fromCharCode(code)}b.ts`] })).toBe(
+        false,
+      );
+    }
+    const refused = BotsMessageParamsSchema.safeParse({
+      ...valid,
+      files: ['/w/a\nb.ts'],
+    });
+    expect(refused.error?.issues.map((issue) => issue.message)).toContain(
+      'File path must not contain control characters',
+    );
+    // An attachment tag in a path would hide the file from the strip pass.
+    for (const bad of [
+      '/w/<file path="x',
+      '<file path="',
+      '/w/a<file path="b.ts',
+      // The tag writer's closing quote would complete the opening text.
+      '/w/<file path=',
+    ]) {
+      expect(ok({ files: [bad] })).toBe(false);
+    }
+    const tagged = BotsMessageParamsSchema.safeParse({
+      ...valid,
+      files: ['/w/<file path="x'],
+    });
+    expect(tagged.error?.issues.map((issue) => issue.message)).toContain(
+      'File path must not contain an attachment tag',
+    );
+    for (const good of [
+      '/w/<file>.ts',
+      '/w/file path.md',
+      '/w/<file path=x.md',
+      '/w/<file name="x".md',
+      '/workspace/project/a b.ts',
+      'C:\\repo\\notes.md',
+      '/w/caf\u00e9 \u20ac.md',
+      '/w/a"b>c.ts',
+    ]) {
+      expect(ok({ files: [good] })).toBe(true);
+    }
+    const image = { data: 'aGVsbG8=', mediaType: 'image/png' };
+    expect(ok({ images: Array(L.maxImages).fill(image) })).toBe(true);
+    expect(ok({ images: Array(L.maxImages + 1).fill(image) })).toBe(false);
+    expect(
+      ok({
+        images: [{ ...image, data: 'a'.repeat(L.maxImageDataLength + 1) }],
+      }),
+    ).toBe(false);
+    expect(ok({ images: [{ ...image, data: '' }] })).toBe(false);
+    expect(
+      ok({
+        images: [{ ...image, mediaType: 'x'.repeat(L.maxMediaTypeLength + 1) }],
+      }),
+    ).toBe(false);
+    expect(ok({ images: [{ ...image, extra: 1 }] })).toBe(false);
+    // Only the media types the chat path sends to the model, with the same
+    // normalization (case, parameters, the jpg alias).
+    for (const mediaType of [
+      'image/jpeg',
+      'image/png',
+      'image/gif',
+      'image/webp',
+      'image/jpg',
+      'IMAGE/PNG; charset=binary',
+    ]) {
+      expect(ok({ images: [{ ...image, mediaType }] })).toBe(true);
+    }
+    for (const mediaType of [
+      'image/svg+xml',
+      'image/bmp',
+      'application/pdf',
+      'text/plain',
+      'png',
+    ]) {
+      expect(ok({ images: [{ ...image, mediaType }] })).toBe(false);
+    }
+    expect(ok({ voice: false })).toBe(false);
+    // The channel is set by the host, never by the caller.
+    expect(ok({ channel: 'tab' })).toBe(false);
+  });
+
+  it('reuses the queued chat turn bounds for bot attachments', () => {
+    expect(CHAT_TURN_ATTACHMENT_LIMITS).toEqual({
+      maxFiles: 64,
+      maxFilePathLength: 4096,
+      maxImages: 16,
+      maxImageDataLength: 20 * 1024 * 1024,
+      maxMediaTypeLength: 128,
+    });
+  });
+
+  it('carries an optional, nullable run channel from the closed set', () => {
+    for (const channel of ['tab', 'voice', 'remote', 'cli', 'lane', null]) {
+      expect(BotRunSchema.safeParse({ ...activeRun, channel }).success).toBe(
+        true,
+      );
+    }
+    expect(BotRunSchema.safeParse(activeRun).success).toBe(true);
+    expect(
+      BotRunSchema.safeParse({ ...activeRun, channel: 'phone' }).success,
+    ).toBe(false);
+  });
+
   it('enforces limit <= 100 on bots:runs and validates result envelopes', () => {
     expect(BotsStartParamsSchema.parse({ botId, workspaceRoot })).toEqual({
       botId,
@@ -371,5 +508,81 @@ describe('bot conversation contracts', () => {
         nextCursor: null,
       }).entries,
     ).toHaveLength(1);
+  });
+
+  it('validates bots:open scope and requires a non-blank tab id in the result', () => {
+    expect(BotsOpenParamsSchema.parse({ botId, workspaceRoot })).toEqual({
+      botId,
+      workspaceRoot,
+    });
+    expect(
+      BotsOpenParamsSchema.safeParse({ botId, workspaceRoot: '  ' }).success,
+    ).toBe(false);
+    expect(
+      BotsOpenParamsSchema.safeParse({ botId, workspaceRoot, tabId: 't' })
+        .success,
+    ).toBe(false);
+    expect(
+      BotsOpenResultSchema.parse({ conversation, tabId: 'tab-1' }).tabId,
+    ).toBe('tab-1');
+    expect(
+      BotsOpenResultSchema.safeParse({ conversation, tabId: ' ' }).success,
+    ).toBe(false);
+    expect(BotsOpenResultSchema.safeParse({ conversation }).success).toBe(
+      false,
+    );
+  });
+
+  it.each([
+    ['withdraw', BotsWithdrawParamsSchema],
+    ['promote', BotsPromoteToSteerParamsSchema],
+  ] as const)('requires a uuid run id on %s params', (_name, schema) => {
+    expect(schema.parse({ botId, workspaceRoot, runId })).toEqual({
+      botId,
+      workspaceRoot,
+      runId,
+    });
+    expect(schema.safeParse({ botId, workspaceRoot }).success).toBe(false);
+    expect(
+      schema.safeParse({ botId, workspaceRoot, runId: 'not-a-uuid' }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({ botId, workspaceRoot, runId, extra: 1 }).success,
+    ).toBe(false);
+  });
+
+  it('validates withdraw and promote result envelopes', () => {
+    expect(
+      BotsWithdrawResultSchema.parse({ withdrawn: true, conversation })
+        .withdrawn,
+    ).toBe(true);
+    expect(
+      BotsWithdrawResultSchema.safeParse({ withdrawn: 'yes', conversation })
+        .success,
+    ).toBe(false);
+    expect(
+      BotsPromoteToSteerResultSchema.parse({ promoted: false, conversation })
+        .promoted,
+    ).toBe(false);
+    expect(
+      BotsPromoteToSteerResultSchema.safeParse({ promoted: true }).success,
+    ).toBe(false);
+  });
+
+  it('names the conversation-changed push event and validates its payload', () => {
+    expect(BOTS_CONVERSATION_CHANGED_EVENT).toBe('bots:conversation-changed');
+    expect(
+      BotsConversationChangedEventSchema.parse({ conversation }).conversation
+        .id,
+    ).toBe(conversationId);
+    expect(
+      BotsConversationChangedEventSchema.safeParse({
+        conversation,
+        extra: true,
+      }).success,
+    ).toBe(false);
+    expect(BotsConversationChangedEventSchema.safeParse({}).success).toBe(
+      false,
+    );
   });
 });

@@ -4,7 +4,8 @@ import type { SpawnedProcessHandle } from '@ptah-extension/platform-core';
 import * as paths from './gh-paths';
 import { confirmedEnd, GhProcess } from './gh-process';
 
-function fixture(platform = process.platform) {
+/** `stopMs` is short so the timeout tests run fast; a test that never waits for it passes a wide one. */
+function fixture(platform = process.platform, stopMs = 20) {
   const events = new EventEmitter();
   let spawned!: (pid: number | null) => void;
   const child = Object.assign(events, {
@@ -37,7 +38,7 @@ function fixture(platform = process.platform) {
     lock: { retain: () => ({ release: jest.fn() }) },
     killTree: kill,
     groupAbsent: group,
-    stopMs: 20,
+    stopMs,
   });
   const input = {
     path: process.execPath,
@@ -91,7 +92,7 @@ describe('GhProcess', () => {
     expect(f.spawner.spawnProcess).not.toHaveBeenCalled();
   });
   it('waits for a late PID and close, and fences all subsequent starts on shutdown', async () => {
-    const f = fixture();
+    const f = fixture(process.platform, 30_000);
     const other = fixture();
     f.spawner.spawnProcess
       .mockReturnValueOnce(f.child)
@@ -309,7 +310,10 @@ describe('GhProcess', () => {
           onError?.(new Error('kill error'));
         }),
         groupAbsent: () => groupGone,
-        stopMs: 15,
+        // No step below waits for this limit: a failed kill ends a stop at once and a
+        // closed child confirms at once. A short real-time limit only made the last
+        // confirmation depend on runner speed, so it is wide on purpose.
+        stopMs: 30_000,
       },
     );
 

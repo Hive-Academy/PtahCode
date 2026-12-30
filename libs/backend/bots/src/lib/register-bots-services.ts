@@ -32,6 +32,8 @@ export interface RegisterBotsServicesDependencies extends Partial<BotApplication
   hostStartedAt?: BotConversationDependencies['hostStartedAt'];
   summarizeTimeoutMs?: BotConversationDependencies['summarizeTimeoutMs'];
   rolloverTimeoutMs?: BotConversationDependencies['rolloverTimeoutMs'];
+  /** Push listener for `bots:conversation-changed` snapshots. */
+  onConversationChanged?: BotConversationDependencies['onConversationChanged'];
 }
 
 /**
@@ -123,6 +125,9 @@ export function registerBotsServices(
           ...(deps.hostStartedAt === undefined
             ? {}
             : { hostStartedAt: deps.hostStartedAt }),
+          ...(deps.onConversationChanged === undefined
+            ? {}
+            : { onConversationChanged: deps.onConversationChanged }),
           ...(deps.summarizeTimeoutMs === undefined
             ? {}
             : { summarizeTimeoutMs: deps.summarizeTimeoutMs }),

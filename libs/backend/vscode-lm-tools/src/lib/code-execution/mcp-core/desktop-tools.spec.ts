@@ -116,9 +116,28 @@ describe('desktop-tools', () => {
       expect(tool.description).not.toMatch(/\bm0\b|\bm15\b/);
     }
 
-    expect(byName.get(DESKTOP_TYPE_TEXT_TOOL_NAME)?.description).toContain(
+    const typeTextDescription = byName.get(
+      DESKTOP_TYPE_TEXT_TOOL_NAME,
+    )?.description;
+    expect(typeTextDescription).toContain(
+      'Never put secrets into text: verified Ptah sinks mask the value, but the raw SDK transcript may keep the text that the model writes.',
+    );
+    expect(typeTextDescription).not.toContain(
+      'Ptah stores keep a redacted marker.',
+    );
+    expect(typeTextDescription).not.toContain(
       'Typed text is recorded in session history.',
     );
+
+    const pressKeysDescription = byName.get(
+      DESKTOP_PRESS_KEYS_TOOL_NAME,
+    )?.description;
+    expect(pressKeysDescription).toContain(
+      'Never put secrets into keys: verified Ptah sinks mask the value, but the raw SDK transcript may keep the text that the model writes.',
+    );
+    for (const tool of tools) {
+      expect(tool.description).not.toContain('Ptah stores');
+    }
   });
 
   it('validates strict schemas and enforces parameter bounds', () => {

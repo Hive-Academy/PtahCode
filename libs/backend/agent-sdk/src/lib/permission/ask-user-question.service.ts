@@ -12,6 +12,7 @@ import type { HostAttentionCoordinator } from './host-attention-coordinator';
 import type { PermissionResult } from '../types/sdk-types/claude-sdk.types';
 import { generateRequestId } from './permission-description';
 import { PendingResponseRegistry } from './pending-response-registry';
+import type { PromptAnswerSource } from './bot-run-attendance.port';
 
 export interface AskUserQuestionResponse {
   id: string;
@@ -29,6 +30,9 @@ export interface WebviewManagerLike {
 export const ASK_USER_QUESTION_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 
 export class AskUserQuestionService {
+  /** Questions of bot runs: only an answer delivered by the host applies. */
+  private readonly hostOnlyRequestIds = new Set<string>();
+
   constructor(
     private readonly webviewManager: WebviewManagerLike,
     private readonly logger: Logger,
@@ -55,7 +59,11 @@ export class AskUserQuestionService {
      * routed to its parent's tab. Set on the request only when present.
      */
     childLabel?: string,
-    options: { requireUserAnswer?: boolean } = {},
+    options: {
+      requireUserAnswer?: boolean;
+      /** Accept only an answer the host delivered (bot runs). */
+      hostOnly?: boolean;
+    } = {},
   ): Promise<PermissionResult> {
     if (options.requireUserAnswer && signal?.aborted)
       return { behavior: 'deny', message: 'Question request was aborted' };
@@ -101,6 +109,7 @@ export class AskUserQuestionService {
       agentId,
     });
 
+    if (options.hostOnly) this.hostOnlyRequestIds.add(requestId);
     let deliveryFailed = false;
     this.webviewManager
       .sendMessage(
@@ -141,13 +150,18 @@ export class AskUserQuestionService {
         this.registry.resolve(request.id, null);
       });
 
-    const response = await this.awaitQuestionResponse(
-      request,
-      signal,
-      sessionId,
-      tabId,
-      options.requireUserAnswer,
-    );
+    let response: AskUserQuestionResponse | null;
+    try {
+      response = await this.awaitQuestionResponse(
+        request,
+        signal,
+        sessionId,
+        tabId,
+        options.requireUserAnswer,
+      );
+    } finally {
+      this.hostOnlyRequestIds.delete(requestId);
+    }
 
     if (!response) {
       this.logger.warn('[SdkPermissionHandler] AskUserQuestion aborted', {
@@ -312,10 +326,23 @@ export class AskUserQuestionService {
     });
   }
 
+  /** Whether `requestId` is a pending question that accepts host answers only. */
+  isHostOnly(requestId: string): boolean {
+    return this.hostOnlyRequestIds.has(requestId);
+  }
+
   handleQuestionResponse(
     response: AskUserQuestionResponse,
     logId = response.id,
+    source?: PromptAnswerSource,
   ): boolean {
+    if (this.hostOnlyRequestIds.has(response.id) && source !== 'host') {
+      this.logger.warn(
+        '[SdkPermissionHandler] Refused a question answer from outside the host for a bot run',
+        { requestId: logId, source: source ?? 'unknown' },
+      );
+      return false;
+    }
     const resolved = this.registry.resolve(response.id, response);
     if (!resolved) {
       this.logger.warn(

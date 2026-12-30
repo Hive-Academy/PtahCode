@@ -1,14 +1,15 @@
 ---
 id: TASK_2026_641_bf2b
-status: backlog
+status: cancelled
 type: BUGFIX
 title: Pin the locale in the memory UI date formatters
 depends_on: []
-created: "2026-10-12T19:39:46.732Z"
-updated: "2026-11-07T00:00:00.000Z"
+created: '2026-10-12T19:39:46.732Z'
+updated: '2026-12-29T13:15:20.364Z'
 description: >-
-  Three memory-curator-ui formatters still call a bare toLocaleString(), so dates follow the
-  machine locale. Pin them like the diagnostics panel. The TUI half is obsolete (TUI removed).
+  Three memory-curator-ui formatters still call a bare toLocaleString(), so
+  dates follow the machine locale. Pin them like the diagnostics panel. The TUI
+  half is obsolete (TUI removed).
 executor: frontend-developer
 parent: TASK_2026_637_e30b
 estimate: XS

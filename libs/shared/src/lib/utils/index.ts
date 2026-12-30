@@ -19,6 +19,7 @@ export {
 export { parseWorktreeList } from './git.utils';
 export { NestedRepoRoots, nestedRepoRootOf } from './nested-repo-roots';
 export * from './image-media-type';
+export { isBase64Text, type Base64TextOptions } from './base64-text';
 export { isSafeExternalUrl } from './safe-external-url';
 export { pickPrimaryModel, type ModelUsageEntry } from './pick-primary-model';
 export { classifyTestCommand } from './test-command-matcher';
@@ -140,7 +141,11 @@ export {
   hasReportedCliCacheTokens,
   type CliUsageTotals,
 } from './cli-usage.utils';
-export { isValidTokenCount, messageTokenTotal, sessionTokenTotal } from './token-usage.utils';
+export {
+  isValidTokenCount,
+  messageTokenTotal,
+  sessionTokenTotal,
+} from './token-usage.utils';
 export {
   contextFillTokens,
   trustedContextWindow,
@@ -261,3 +266,8 @@ export {
   type PaceVm,
   type PlanLimitPrimaryVm,
 } from './plan-limits';
+export {
+  revealHiddenCharacters,
+  type HiddenCharacterOccurrence,
+  type RevealHiddenCharactersResult,
+} from './reveal-hidden-characters';

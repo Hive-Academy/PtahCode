@@ -307,8 +307,11 @@ An empty list is a real answer ONLY while status is 'ok'. Never conclude "no suc
 skill/server exists" from a degraded result.
 
 AUTHORING:
-- createSkill(name, description, content, allowedTools?, scope?) - Writes a
-    SKILL.md and returns { skillId, skillPath, scope, pluginId }.
+- createSkill(name, description, content, allowedTools?, scope?) - Saves a skill
+    draft for user review and returns { status: 'pending-review', draftId, skillId,
+    scope, destination, message }. It does NOT write SKILL.md or make the skill
+    loadable until the user accepts the draft in Ptah Skills. Do not wait, retry,
+    or write SKILL.md yourself.
       scope 'workspace' (default) -> {ws}/.ptah/plugins, THIS project only;
                                      can be committed with the repository.
       scope 'user'                -> ~/.ptah/plugins, installs for every workspace.

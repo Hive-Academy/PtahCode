@@ -266,6 +266,77 @@ describe('MemoryStateService — scopeFilter', () => {
     await service.refresh();
     expect(listMock.mock.calls[1][0].workspaceRoot).toBe('D:/ws');
   });
+
+  it('clears previous workspace stats on failed workspace B read and keeps statsStatus error after an independent List refresh succeeds', async () => {
+    try {
+      statsMock.mockResolvedValueOnce({
+        core: 10,
+        recall: 20,
+        archival: 5,
+        codeIndex: 42,
+        lastCuratedAt: 1700000000000,
+      });
+      await service.loadStats();
+      expect(service.stats()?.codeIndex).toBe(42);
+      expect(service.statsStatus()).toBe('loaded');
+
+      // Switch to workspace B where stats fails, then List refresh succeeds independently.
+      workspaceSignal.set({ path: 'D:/ws-b', name: 'ws-b', type: 'workspace' });
+      statsMock.mockRejectedValueOnce(new Error('stats failed'));
+      await service.loadStats();
+
+      expect(service.stats()).toBeNull();
+      expect(service.statsStatus()).toBe('error');
+      expect(service.error()).toBe(memoryFailureMessage('stats'));
+
+      listMock.mockResolvedValueOnce({ memories: [], total: 0 });
+      await service.refresh();
+      expect(service.error()).toBeNull();
+      expect(service.stats()).toBeNull();
+      expect(service.statsStatus()).toBe('error');
+
+      // Scope changes invalidate stale stats immediately.
+      statsMock.mockResolvedValueOnce({
+        core: 1,
+        recall: 2,
+        archival: 3,
+        codeIndex: 4,
+        lastCuratedAt: null,
+      });
+      await service.loadStats();
+      expect(service.statsStatus()).toBe('loaded');
+      service.setScopeFilter('all');
+      expect(service.stats()).toBeNull();
+      expect(service.statsStatus()).toBe('idle');
+    } finally {
+      workspaceSignal.set({ path: 'D:/ws', name: 'ws', type: 'workspace' });
+    }
+  });
+
+  it('loadStats() keeps a list error that it does not own, whether stats succeed or fail', async () => {
+    listMock.mockRejectedValueOnce(new Error('list failed'));
+    await service.refresh();
+    expect(service.error()).toBe(memoryFailureMessage('list'));
+
+    await service.loadStats();
+    expect(service.statsStatus()).toBe('loaded');
+    expect(service.error()).toBe(memoryFailureMessage('list'));
+
+    statsMock.mockRejectedValueOnce(new Error('stats failed'));
+    await service.loadStats();
+    expect(service.statsStatus()).toBe('error');
+    expect(service.error()).toBe(memoryFailureMessage('list'));
+  });
+
+  it('loadStats() clears its own error when a later stats read succeeds', async () => {
+    statsMock.mockRejectedValueOnce(new Error('stats failed'));
+    await service.loadStats();
+    expect(service.error()).toBe(memoryFailureMessage('stats'));
+
+    await service.loadStats();
+    expect(service.statsStatus()).toBe('loaded');
+    expect(service.error()).toBeNull();
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -556,6 +627,7 @@ describe('MemoryStateService — loadSymbols', () => {
   });
 
   beforeEach(() => {
+    workspaceSignal.set({ path: 'D:/ws', name: 'ws', type: 'workspace' });
     searchSymbolsMock = jest.fn().mockResolvedValue({
       items: [
         {
@@ -628,6 +700,37 @@ describe('MemoryStateService — loadSymbols', () => {
     expect(searchSymbolsMock.mock.calls[0][0].scope).toBe('all');
     expect(service.symbolError()).toBeNull();
   });
+
+  it.each(['resolves', 'rejects'] as const)(
+    'drops an in-flight reply that %s after the workspace closed',
+    async (outcome) => {
+      let settle: () => void = () => undefined;
+      searchSymbolsMock.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            settle = () =>
+              outcome === 'resolves'
+                ? resolve({ items: [{ id: 'stale' }], total: 1 })
+                : reject(new Error('late failure'));
+          }),
+      );
+      const slow = service.loadSymbols();
+      expect(service.symbolLoading()).toBe(true);
+
+      workspaceSignal.set(null);
+      await service.loadSymbols();
+      const noScopeError = service.symbolError();
+      expect(noScopeError).toContain('No workspace is open');
+      expect(service.symbolLoading()).toBe(false);
+
+      settle();
+      await slow;
+      expect(service.symbolItems()).toEqual([]);
+      expect(service.symbolTotal()).toBe(0);
+      expect(service.symbolError()).toBe(noScopeError);
+      expect(service.symbolLoading()).toBe(false);
+    },
+  );
 });
 
 describe('MemoryStateService — rebuildIndex', () => {
