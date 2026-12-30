@@ -72,7 +72,15 @@ import 'reflect-metadata';
 import { mkdirSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { mkdtemp, realpath, rm, rmdir, writeFile } from 'fs/promises';
+import {
+  mkdtemp,
+  realpath,
+  rm,
+  rmdir,
+  symlink,
+  unlink,
+  writeFile,
+} from 'fs/promises';
 
 // ---------------------------------------------------------------------------
 // Mock cross-spawn so we control stdout/stderr/exitCode per test.
@@ -81,9 +89,8 @@ const mockSpawn = jest.fn();
 // The fakes below classify a call by its subcommand, so the host options that
 // exec-git puts first (covered in exec-git.spec.ts) are removed at the boundary.
 const mockWithoutHostOptions = (args: readonly string[]): string[] => {
-  const { GIT_HOST_BASE_OPTION_ARGS, GIT_HOST_OPTION_ARGS } = jest.requireActual<
-    typeof import('../utils/exec-git')
-  >('../utils/exec-git');
+  const { GIT_HOST_BASE_OPTION_ARGS, GIT_HOST_OPTION_ARGS } =
+    jest.requireActual<typeof import('../utils/exec-git')>('../utils/exec-git');
   // The full prefix goes to read subcommands, the short one to the rest.
   for (const host of [GIT_HOST_OPTION_ARGS, GIT_HOST_BASE_OPTION_ARGS]) {
     if (JSON.stringify(args.slice(0, host.length)) === JSON.stringify(host)) {
@@ -107,6 +114,7 @@ jest.mock('os', () => ({
 }));
 
 import {
+  GitFileRefusedError,
   GitInfoService,
   chunkPathsByLength,
   isMutatingGitCommand,
@@ -250,14 +258,20 @@ describe('GitInfoService — new git methods (TASK_2026_111)', () => {
     const fixtureDirectories: string[] = [];
 
     it('retains Git-panel provenance when a listed checkout is removed and recreated', async () => {
-      const main = await realpath(await mkdtemp(path.join(os.tmpdir(), 'ptah-panel-')));
+      const main = await realpath(
+        await mkdtemp(path.join(os.tmpdir(), 'ptah-panel-')),
+      );
       const child = path.join(main, 'checkout');
       fixtureDirectories.push(main, child);
       mkdirSync(child);
-      mockSpawn.mockImplementation(() => makeSpawnResult({
-        stdout: [main, child].map(entry => `worktree ${entry}\0\0`).join(''),
-        exitCode: 0,
-      }));
+      mockSpawn.mockImplementation(() =>
+        makeSpawnResult({
+          stdout: [main, child]
+            .map((entry) => `worktree ${entry}\0\0`)
+            .join(''),
+          exitCode: 0,
+        }),
+      );
       await service.getWorktrees(main);
       await rmdir(child);
       mkdirSync(child);
@@ -2111,8 +2125,7 @@ describe('GitInfoService — IProcessSpawner threading', () => {
   });
 
   it('passes resolveGh to PR status and excludes reader credentials from both git probes', async () => {
-    const requests: ProcessSpawnRequest[] =
-      [];
+    const requests: ProcessSpawnRequest[] = [];
     const command = '/managed/bin/gh';
     const spawner = {
       spawnProcess: (request: (typeof requests)[number]) => {
@@ -3019,7 +3032,9 @@ describe('GitInfoService — status timeout budget and backoff (TASK_2026_616)',
     // The status run itself refused the directory; no probe spawn ran first
     // and no numstat read ran after.
     expect(spawnProcess).toHaveBeenCalledTimes(1);
-    expect(mockWithoutHostOptions(spawnProcess.mock.calls[0][0].args)[0]).toBe('status');
+    expect(mockWithoutHostOptions(spawnProcess.mock.calls[0][0].args)[0]).toBe(
+      'status',
+    );
   });
 
   it('backs off watcher refreshes for 30 s after a timeout; a user read runs and a success closes the window', async () => {
@@ -3695,5 +3710,560 @@ describe('GitInfoService — commit streaming and staged patch (TASK_2026_576 Ba
 
       expect(result).toMatchObject({ kind: 'patch', truncated: true });
     });
+  });
+});
+
+/** What git answers before the patch of a checked worktree read. */
+const CHECKED_DIFF_SETUP = [
+  { stdout: '/fake/.git\n\n\n/fake/.git/index\n', exitCode: 0 },
+  { stdout: '', exitCode: 1 },
+  { stdout: '', exitCode: 0 },
+];
+
+describe('GitInfoService optional worktree reader', () => {
+  beforeEach(() => jest.clearAllMocks());
+  it('uses verified bytes without reading the file provider', async () => {
+    queueSpawn([
+      { stdout: 'example-index', exitCode: 0 },
+      ...CHECKED_DIFF_SETUP,
+      { stdout: '', exitCode: 0 },
+    ]);
+    const service = new GitInfoService(makeLogger() as never);
+    const provider = makeFileReader({
+      '/fake/workspace/notes.md': 'example-provider',
+    });
+    const readWorktreeFile = jest
+      .fn()
+      .mockResolvedValue(Buffer.from('example-verified'));
+    const result = await service.diffFile(
+      '/fake/workspace',
+      { path: 'notes.md', comparison: 'worktree' },
+      provider,
+      { readWorktreeFile },
+    );
+    expect(result.modified).toEqual({
+      outcome: 'content',
+      content: 'example-verified',
+    });
+    expect(readWorktreeFile).toHaveBeenCalledWith(
+      '/fake/workspace/notes.md',
+      '/fake/workspace',
+    );
+    expect(provider.exists).not.toHaveBeenCalled();
+    expect(provider.readFileBytes).not.toHaveBeenCalled();
+  });
+  it('propagates a reader refusal before computing git content', async () => {
+    const service = new GitInfoService(makeLogger() as never);
+    const readWorktreeFile = jest
+      .fn()
+      .mockRejectedValue(new Error('Example read refusal.'));
+    await expect(
+      service.diffFile(
+        '/fake/workspace',
+        { path: 'notes.md', comparison: 'worktree' },
+        makeFileReader({}),
+        { readWorktreeFile },
+      ),
+    ).rejects.toThrow('Example read refusal.');
+    expect(mockSpawn).not.toHaveBeenCalled();
+  });
+  it('keeps oversized verified files unpatchable', async () => {
+    const { calls } = queueSpawn([{ stdout: 'example-index', exitCode: 0 }]);
+    const service = new GitInfoService(makeLogger() as never);
+    const readWorktreeFile = jest
+      .fn()
+      .mockResolvedValue({ outcome: 'too-large', byteLength: 123 });
+    const result = await service.diffFile(
+      '/fake/workspace',
+      { path: 'notes.md', comparison: 'worktree' },
+      makeFileReader({}),
+      { readWorktreeFile },
+    );
+    expect(result.modified).toEqual({ outcome: 'too-large', byteLength: 123 });
+    expect(result.patch).toBeNull();
+    expect(calls).toHaveLength(1);
+  });
+  it('refuses a verified read when the reader observed a symbolic link', async () => {
+    queueSpawn([
+      { stdout: 'blob', exitCode: 0 },
+      { stdout: 'notes.md\0', exitCode: 0 },
+      { stdout: 'blob', exitCode: 0 },
+      { stdout: 'notes.md\0', exitCode: 0 },
+      { stdout: '', exitCode: 0 },
+      { stdout: '', exitCode: 0 },
+      { stdout: 'example-index', exitCode: 0 },
+    ]);
+    const service = new GitInfoService(makeLogger() as never);
+    await expect(
+      service.diffFile(
+        '/fake/workspace',
+        { path: 'notes.md', comparison: 'worktree' },
+        makeFileReader({}),
+        {
+          literalPathspecs: true,
+          readWorktreeFile: async () => ({
+            bytes: Buffer.from('example-verified'),
+            kind: 'link',
+          }),
+        },
+      ),
+    ).rejects.toThrow(GitFileRefusedError);
+  });
+  (process.platform === 'win32' ? it.skip : it)(
+    'refuses a verified read when a regular file is swapped for a symbolic link before the check',
+    async () => {
+      const workspace = await realpath(
+        await mkdtemp(path.join(os.tmpdir(), 'git-info-link-swap-')),
+      );
+      try {
+        const notesPath = path.join(workspace, 'notes.md');
+        const secretPath = path.join(workspace, 'secret.txt');
+        await writeFile(notesPath, 'example-notes');
+        await writeFile(secretPath, 'example-secret');
+        queueSpawn([
+          { stdout: 'blob', exitCode: 0 },
+          { stdout: 'notes.md\0', exitCode: 0 },
+          { stdout: 'blob', exitCode: 0 },
+          { stdout: 'notes.md\0', exitCode: 0 },
+          { stdout: '', exitCode: 0 },
+          { stdout: '', exitCode: 0 },
+          { stdout: 'example-index', exitCode: 0 },
+          {
+            stdout: `${workspace}/.git\n\n\n${workspace}/.git/index\n`,
+            exitCode: 0,
+          },
+          { stdout: '', exitCode: 1 },
+          { stdout: '', exitCode: 0 },
+        ]);
+        const service = new GitInfoService(makeLogger() as never);
+        await expect(
+          service.diffFile(
+            workspace,
+            { path: 'notes.md', comparison: 'worktree' },
+            makeFileReader({}),
+            {
+              literalPathspecs: true,
+              readWorktreeFile: async (target) => {
+                await unlink(target);
+                await symlink(secretPath, target);
+                return {
+                  bytes: Buffer.from('example-notes'),
+                  kind: 'file',
+                };
+              },
+            },
+          ),
+        ).rejects.toThrow(GitFileRefusedError);
+        const diffCalls = mockSpawn.mock.calls.filter(([, args]) =>
+          (args as string[]).includes('diff'),
+        );
+        expect(
+          diffCalls.every(([, args]) =>
+            (args as string[]).includes('--name-status'),
+          ),
+        ).toBe(true);
+      } finally {
+        await rm(workspace, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe('GitInfoService literal diff paths', () => {
+  beforeEach(() => jest.clearAllMocks());
+  const options = {
+    literalPathspecs: true,
+    acceptPath: (value: string) => value !== '.env',
+    readWorktreeFile: async () => null,
+  };
+  it.each(['staged', 'worktree'] as const)(
+    'treats pattern characters literally and refuses directory entries for %s',
+    async (comparison) => {
+      const service = new GitInfoService(makeLogger() as never);
+      for (const file of ['*', '.en?', '[.]env']) {
+        const callsForComparison =
+          comparison === 'staged'
+            ? [
+                { stdout: '', exitCode: 1 },
+                { stdout: '', exitCode: 1 },
+                { stdout: '', exitCode: 0 },
+                { stdout: '', exitCode: 1 },
+                { stdout: '', exitCode: 1 },
+                { stdout: '', exitCode: 0 },
+                { stdout: '', exitCode: 0 },
+                { stdout: 'a'.repeat(40), exitCode: 0 },
+                { stdout: '', exitCode: 128 },
+                { stdout: '', exitCode: 1 },
+                { stdout: '', exitCode: 128 },
+                { stdout: '', exitCode: 1 },
+                { stdout: '', exitCode: 0 },
+              ]
+            : [
+                { stdout: '', exitCode: 1 },
+                { stdout: '', exitCode: 0 },
+                { stdout: '', exitCode: 1 },
+                { stdout: '', exitCode: 0 },
+                { stdout: '', exitCode: 0 },
+                { stdout: '', exitCode: 0 },
+                { stdout: '', exitCode: 128 },
+                { stdout: '', exitCode: 1 },
+                ...CHECKED_DIFF_SETUP,
+                { stdout: '', exitCode: 0 },
+              ];
+        queueSpawn(callsForComparison);
+        const result = await service.diffFile(
+          '/fake/workspace',
+          { path: file, comparison },
+          makeFileReader({
+            '/fake/workspace/.env': 'example-secret-value',
+          }),
+          options,
+        );
+        expect(result.path).toBe(file);
+        expect(result.original).toEqual({ outcome: 'absent' });
+        expect(result.modified).toEqual({ outcome: 'absent' });
+        expect(result.patch).toBeNull();
+        expect(
+          mockSpawn.mock.calls.every(
+            (call) => call[2].env.GIT_LITERAL_PATHSPECS === '1',
+          ),
+        ).toBe(true);
+        const patchCall = mockSpawn.mock.calls.at(-1)?.[1] as string[];
+        expect(patchCall.slice(-2)).toEqual(['--', file]);
+        mockSpawn.mockClear();
+      }
+      queueSpawn([{ stdout: 'tree', exitCode: 0 }]);
+      await expect(
+        service.diffFile(
+          '/fake/workspace',
+          { path: 'src', comparison },
+          makeFileReader({}),
+          options,
+        ),
+      ).rejects.toThrow();
+    },
+  );
+  it.each([
+    { path: './notes.txt', originalPath: 'notes.txt', comparison: 'staged' },
+    { path: 'src/.', comparison: 'worktree' },
+  ] as const)(
+    'refuses non-canonical path %j in literal mode',
+    async (request) => {
+      const service = new GitInfoService(makeLogger() as never);
+      await expect(
+        service.diffFile(
+          '/fake/workspace',
+          request,
+          makeFileReader({}),
+          options,
+        ),
+      ).rejects.toThrow();
+      expect(mockSpawn).not.toHaveBeenCalled();
+    },
+  );
+  it.each([
+    ['a failed index listing', [{ stdout: '', exitCode: 128 }], false],
+    [
+      'a failed name listing',
+      [
+        { stdout: 'notes.txt\0', exitCode: 0 },
+        { stdout: 'blob', exitCode: 0 },
+        { stdout: 'notes.txt\0', exitCode: 0 },
+        { stdout: '', exitCode: 128 },
+      ],
+      false,
+    ],
+    [
+      'a refused rename source',
+      [
+        { stdout: 'notes.txt\0', exitCode: 0 },
+        { stdout: 'blob', exitCode: 0 },
+        { stdout: 'notes.txt\0', exitCode: 0 },
+        { stdout: 'R100\0.env\0notes.txt\0', exitCode: 0 },
+      ],
+      true,
+    ],
+  ])('tells a refusal from a git failure: %s', async (_, rest, refusal) => {
+    queueSpawn([{ stdout: 'blob', exitCode: 0 }, ...rest]);
+    const error = await new GitInfoService(makeLogger() as never)
+      .diffFile(
+        '/fake/workspace',
+        { path: 'notes.txt', comparison: 'worktree' },
+        makeFileReader({}),
+        options,
+      )
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(error instanceof GitFileRefusedError).toBe(refusal);
+  });
+  it('checks staged rename sources on both staged and worktree comparisons', async () => {
+    queueSpawn([
+      { stdout: 'blob', exitCode: 0 },
+      { stdout: 'blob', exitCode: 0 },
+      { stdout: 'notes.txt\0', exitCode: 0 },
+      { stdout: 'blob', exitCode: 0 },
+      { stdout: 'blob', exitCode: 0 },
+      { stdout: 'notes.txt\0', exitCode: 0 },
+      { stdout: 'R100\0.env\0notes.txt\0', exitCode: 0 },
+    ]);
+    const service = new GitInfoService(makeLogger() as never);
+    await expect(
+      service.diffFile(
+        '/fake/workspace',
+        { path: 'notes.txt', comparison: 'staged' },
+        makeFileReader({}),
+        options,
+      ),
+    ).rejects.toThrow();
+
+    mockSpawn.mockClear();
+    queueSpawn([
+      { stdout: 'blob', exitCode: 0 },
+      { stdout: 'notes.txt\0', exitCode: 0 },
+      { stdout: 'blob', exitCode: 0 },
+      { stdout: 'notes.txt\0', exitCode: 0 },
+      { stdout: 'R100\0.env\0notes.txt\0', exitCode: 0 },
+    ]);
+    await expect(
+      service.diffFile(
+        '/fake/workspace',
+        { path: 'notes.txt', comparison: 'worktree' },
+        makeFileReader({}),
+        options,
+      ),
+    ).rejects.toThrow();
+    expect(
+      mockSpawn.mock.calls.every(
+        (call) => call[2].env.GIT_LITERAL_PATHSPECS === '1',
+      ),
+    ).toBe(true);
+    expect(mockSpawn.mock.calls.at(-1)?.[1]).toEqual([
+      '-c',
+      'core.quotePath=false',
+      'diff',
+      '--cached',
+      '--name-status',
+      '-z',
+      '-M',
+      '-C',
+    ]);
+  });
+  it.each([
+    ['its own names', 'rename from old b/x.txt\nrename to new b/y.txt', true],
+    ['another name', 'rename from .env\nrename to new b/y.txt', false],
+  ])(
+    'accepts a rename header with a separator in the names only with %s',
+    async (_, renameLines, accepted) => {
+      const originalPath = 'old b/x.txt';
+      const file = 'new b/y.txt';
+      queueSpawn([
+        ...[originalPath, file].flatMap((name) => [
+          { stdout: 'blob', exitCode: 0 },
+          { stdout: 'blob', exitCode: 0 },
+          { stdout: `${name}\0`, exitCode: 0 },
+        ]),
+        { stdout: `R090\0${originalPath}\0${file}\0`, exitCode: 0 },
+        { stdout: 'a'.repeat(40), exitCode: 0 },
+        { stdout: 'example-head', exitCode: 0 },
+        { stdout: 'example-index', exitCode: 0 },
+        {
+          stdout: `diff --git a/${originalPath} b/${file}\n${renameLines}\n`,
+          exitCode: 0,
+        },
+      ]);
+      const result = new GitInfoService(makeLogger() as never).diffFile(
+        '/fake/workspace',
+        { path: file, originalPath, comparison: 'staged' },
+        makeFileReader({}),
+        options,
+      );
+      if (accepted) await expect(result).resolves.toHaveProperty('patch');
+      else await expect(result).rejects.toThrow('File is not available.');
+    },
+  );
+  it.each([
+    'diff --git a/other.md b/other.md',
+    'diff --git "a/other.md" "b/other.md"',
+    'diff --git "a/notes.md" "b/other.md"',
+    'diff --git "a/.\\145nv" "b/.\\145nv"',
+    'diff --git "a/notes.md\\x" "b/notes.md"',
+    'diff --git "a/notes.md" "b/notes.md',
+    'rename from .env',
+    'rename from "other\\path"',
+  ])('refuses an unexpected patch header %s', async (patch) => {
+    queueSpawn([
+      { stdout: 'blob', exitCode: 0 },
+      { stdout: 'notes.md\0', exitCode: 0 },
+      { stdout: 'blob', exitCode: 0 },
+      { stdout: 'notes.md\0', exitCode: 0 },
+      { stdout: '', exitCode: 0 },
+      { stdout: '', exitCode: 0 },
+      { stdout: 'example-index', exitCode: 0 },
+      ...CHECKED_DIFF_SETUP,
+      { stdout: patch, exitCode: 0 },
+    ]);
+    const service = new GitInfoService(makeLogger() as never);
+    await expect(
+      service.diffFile(
+        '/fake/workspace',
+        { path: 'notes.md', comparison: 'worktree' },
+        makeFileReader({}),
+        options,
+      ),
+    ).rejects.toThrow();
+  });
+  it.each(['café.txt', 'app/[id]/page.tsx', 'x b/y.txt', 'b/a b/b/c.txt'])(
+    'returns the literal diff for %s with core.quotePath=false',
+    async (file) => {
+      queueSpawn([
+        { stdout: 'blob', exitCode: 0 },
+        { stdout: `${file}\0`, exitCode: 0 },
+        { stdout: 'blob', exitCode: 0 },
+        { stdout: `${file}\0`, exitCode: 0 },
+        { stdout: '', exitCode: 0 },
+        { stdout: '', exitCode: 0 },
+        { stdout: 'example-index', exitCode: 0 },
+        ...CHECKED_DIFF_SETUP,
+        {
+          stdout: `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-old\n+new\n`,
+          exitCode: 0,
+        },
+      ]);
+      const service = new GitInfoService(makeLogger() as never);
+      const result = await service.diffFile(
+        '/fake/workspace',
+        { path: file, comparison: 'worktree' },
+        makeFileReader({}),
+        {
+          ...options,
+          readWorktreeFile: async () => Buffer.from('new'),
+        },
+      );
+      expect(result.path).toBe(file);
+      expect(result.patch).toContain(`diff --git a/${file} b/${file}`);
+      const nameStatusArgs = mockSpawn.mock.calls.slice(4, 6).map((c) => c[1]);
+      expect(nameStatusArgs).toEqual([
+        [
+          '-c',
+          'core.quotePath=false',
+          'diff',
+          '--cached',
+          '--name-status',
+          '-z',
+          '-M',
+          '-C',
+        ],
+        [
+          '-c',
+          'core.quotePath=false',
+          'diff',
+          '--name-status',
+          '-z',
+          '-M',
+          '-C',
+        ],
+      ]);
+      const patchArgs = mockSpawn.mock.calls.at(-1)?.[1] as string[];
+      expect(patchArgs.slice(0, 2)).toEqual(['-c', 'core.quotePath=false']);
+      expect(patchArgs).toContain('diff');
+    },
+  );
+  it.each<readonly [string, string]>([
+    ['say "hi".txt', 'diff --git "a/say \\"hi\\".txt" "b/say \\"hi\\".txt"'],
+    ['tab\tname.txt', 'diff --git "a/tab\\tname.txt" "b/tab\\tname.txt"'],
+    ['line\nname.txt', 'diff --git "a/line\\nname.txt" "b/line\\nname.txt"'],
+    ...(process.platform !== 'win32'
+      ? ([
+          [
+            'back\\slash.txt',
+            'diff --git "a/back\\\\slash.txt" "b/back\\\\slash.txt"',
+          ],
+        ] as const)
+      : []),
+    ['café.txt', 'diff --git "a/caf\\303\\251.txt" "b/caf\\303\\251.txt"'],
+  ])(
+    'parses git C-quoted diff header for %s and returns its own diff',
+    async (file, headerLine) => {
+      const patchText = `${headerLine}\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n`;
+      queueSpawn([
+        { stdout: 'blob', exitCode: 0 },
+        { stdout: `${file}\0`, exitCode: 0 },
+        { stdout: 'blob', exitCode: 0 },
+        { stdout: `${file}\0`, exitCode: 0 },
+        { stdout: '', exitCode: 0 },
+        { stdout: '', exitCode: 0 },
+        { stdout: 'example-index', exitCode: 0 },
+        ...CHECKED_DIFF_SETUP,
+        { stdout: patchText, exitCode: 0 },
+      ]);
+      const service = new GitInfoService(makeLogger() as never);
+      const result = await service.diffFile(
+        '/fake/workspace',
+        { path: file, comparison: 'worktree' },
+        makeFileReader({}),
+        {
+          ...options,
+          readWorktreeFile: async () => Buffer.from('new'),
+        },
+      );
+      expect(result.path).toBe(file);
+      expect(result.patch).toBe(patchText);
+    },
+  );
+  it('parses mixed unquoted/quoted rename headers when both sides match allowed names', async () => {
+    const file = 'say "hi".txt';
+    const patchText =
+      'diff --git a/plain.txt "b/say \\"hi\\".txt"\nrename from plain.txt\nrename to "say \\"hi\\".txt"\n';
+    queueSpawn([
+      { stdout: 'blob', exitCode: 0 },
+      { stdout: `${file}\0`, exitCode: 0 },
+      { stdout: 'blob', exitCode: 0 },
+      { stdout: 'plain.txt\0', exitCode: 0 },
+      { stdout: `R100\0plain.txt\0${file}\0`, exitCode: 0 },
+      { stdout: 'a'.repeat(40), exitCode: 0 },
+      { stdout: 'example-head', exitCode: 0 },
+      { stdout: 'example-index', exitCode: 0 },
+      { stdout: patchText, exitCode: 0 },
+    ]);
+    const service = new GitInfoService(makeLogger() as never);
+    const result = await service.diffFile(
+      '/fake/workspace',
+      { path: file, originalPath: 'plain.txt', comparison: 'staged' },
+      makeFileReader({}),
+      options,
+    );
+    expect(result.path).toBe(file);
+    expect(result.originalPath).toBe('plain.txt');
+    expect(result.patch).toBe(patchText);
+  });
+  it('returns the normal deleted-file comparison with literal commands', async () => {
+    queueSpawn([
+      { stdout: 'blob', exitCode: 0 },
+      { stdout: 'notes.md\0', exitCode: 0 },
+      { stdout: 'blob', exitCode: 0 },
+      { stdout: 'notes.md\0', exitCode: 0 },
+      { stdout: '', exitCode: 0 },
+      { stdout: '', exitCode: 0 },
+      { stdout: 'example-index', exitCode: 0 },
+      ...CHECKED_DIFF_SETUP,
+      {
+        stdout: 'diff --git a/notes.md b/notes.md\ndeleted file mode 100644',
+        exitCode: 0,
+      },
+    ]);
+    const service = new GitInfoService(makeLogger() as never);
+    const result = await service.diffFile(
+      '/fake/workspace',
+      { path: 'notes.md', comparison: 'worktree' },
+      makeFileReader({}),
+      options,
+    );
+    expect(result.modified).toEqual({ outcome: 'absent' });
+    expect(result.patch).toContain('deleted file');
+    expect(
+      mockSpawn.mock.calls.every(
+        (call) => call[2].env.GIT_LITERAL_PATHSPECS === '1',
+      ),
+    ).toBe(true);
   });
 });

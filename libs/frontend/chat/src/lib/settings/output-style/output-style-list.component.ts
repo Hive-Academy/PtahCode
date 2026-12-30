@@ -60,7 +60,13 @@ import {
 import type { OutputStyleFailedOperation } from './output-style.store';
 import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directive';
 import { OutputStyleNoticesComponent } from './output-style-notices.component';
-import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective, PtahSkeletonComponent, NativePopoverComponent } from '@ptah-extension/ui';
+import {
+  PtahBadgeDirective,
+  PtahButtonDirective,
+  PtahIconButtonDirective,
+  PtahSkeletonComponent,
+  NativePopoverComponent,
+} from '@ptah-extension/ui';
 
 export { PARITY_TIERS, type ParityTierOption };
 
@@ -95,22 +101,41 @@ const SHADOW_WINNER_LABELS: Readonly<Record<OutputStyleTier, string>> = {
 
 let listInstanceCounter = 0;
 
-function isActiveStyle(style: OutputStyleEntry, selected: string | null): boolean {
-  return selected === null ? style.name === 'default' : selected === style.name && style.shadowed !== true;
+function isActiveStyle(
+  style: OutputStyleEntry,
+  selected: string | null,
+): boolean {
+  return selected === null
+    ? style.name === 'default'
+    : selected === style.name && style.shadowed !== true;
 }
 
-const BUILT_IN_NOTE = 'Built into the agent — Ptah can select it but not change it.';
+const BUILT_IN_NOTE =
+  'Built into the agent — Ptah can select it but not change it.';
 
 @Component({
   selector: 'ptah-output-style-list',
   standalone: true,
-  imports: [SettingsBusyDisabledDirective, LucideAngularModule, OutputStyleNoticesComponent, OutputStyleParitySectionComponent, PtahButtonDirective, PtahIconButtonDirective, PtahBadgeDirective, PtahSkeletonComponent, NativePopoverComponent],
+  imports: [
+    SettingsBusyDisabledDirective,
+    LucideAngularModule,
+    OutputStyleNoticesComponent,
+    OutputStyleParitySectionComponent,
+    PtahButtonDirective,
+    PtahIconButtonDirective,
+    PtahBadgeDirective,
+    PtahSkeletonComponent,
+    NativePopoverComponent,
+  ],
   host: { class: 'block w-full min-w-0' },
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <!-- Matrix Table (A19, A20, A22, G7) -->
     @if (loading()) {
-      <div class="flex items-center gap-[var(--ptah-gap-controls)] py-[var(--ptah-gap-field)] text-xs text-base-content-muted" role="status">
+      <div
+        class="flex items-center gap-[var(--ptah-gap-controls)] py-[var(--ptah-gap-field)] text-xs text-base-content-muted"
+        role="status"
+      >
         <ptah-skeleton shape="lines" [lines]="1" />
         Reading your style files…
       </div>
@@ -123,86 +148,118 @@ const BUILT_IN_NOTE = 'Built into the agent — Ptah can select it but not chang
           aria-label="Active output style"
           data-testid="output-style-matrix"
         >
-          
-            @for (
-              style of styles();
-              track style.tier + '/' + style.name;
-              let i = $index
-            ) {
+          @for (
+            style of styles();
+            track style.tier + '/' + style.name;
+            let i = $index
+          ) {
+            <div
+              class="relative flex min-w-0 flex-col gap-[var(--ptah-gap-controls)] rounded-[var(--ptah-card-radius)] border-2 p-[var(--ptah-gap-field)]"
+              [class.border-base-content/10]="!isActive(style)"
+              [class.border-primary]="isActive(style)"
+              [class.bg-primary/5]="isActive(style)"
+              [class.opacity-60]="isShadowed(style)"
+              [attr.data-testid]="'output-style-row-' + style.name"
+            >
+              <!-- Active Radio Column -->
               <div
-                class="relative flex min-w-0 flex-col gap-[var(--ptah-gap-controls)] rounded-[var(--ptah-card-radius)] border-2 p-[var(--ptah-gap-field)]"
-                [class.border-base-content/10]="!isActive(style)"
-                [class.border-primary]="isActive(style)"
-                [class.bg-primary/5]="isActive(style)"
-                [class.opacity-60]="isShadowed(style)"
-                [attr.data-testid]="'output-style-row-' + style.name"
+                class="absolute top-[var(--ptah-gap-field)] right-[var(--ptah-gap-field)] inline-flex items-center"
               >
-                <!-- Active Radio Column -->
-                <div class="absolute top-[var(--ptah-gap-field)] right-[var(--ptah-gap-field)] inline-flex items-center">
-                  <input
-                    type="radio"
-                    name="active-output-style"
-                    role="radio"
-                    class="accent-primary cursor-pointer disabled:cursor-not-allowed"
-                    [checked]="isActive(style)"
-                    [ptahBusyDisabled]="saving() || isShadowed(style)"
-                    [attr.aria-checked]="isActive(style)"
-                    [attr.aria-label]="'Activate ' + style.name"
-                    [attr.title]="shadowNote(style)"
-                    [attr.aria-describedby]="isShadowed(style) ? shadowNoteId(i) : null"
-                    (click)="onSelectStyle(style)"
-                  />
-                </div>
+                <input
+                  type="radio"
+                  name="active-output-style"
+                  role="radio"
+                  class="accent-primary cursor-pointer disabled:cursor-not-allowed"
+                  [checked]="isActive(style)"
+                  [ptahBusyDisabled]="saving() || isShadowed(style)"
+                  [attr.aria-checked]="isActive(style)"
+                  [attr.aria-label]="'Activate ' + style.name"
+                  [attr.title]="shadowNote(style)"
+                  [attr.aria-describedby]="
+                    isShadowed(style) ? shadowNoteId(i) : null
+                  "
+                  (click)="onSelectStyle(style)"
+                />
+              </div>
 
-                <!-- Name Column -->
-                <div class="pr-[var(--ptah-gap-group)] font-semibold text-base-content">
-                  <div class="flex items-center gap-[var(--ptah-gap-inline)]">
-                    @if (isActive(style)) {
-                      <lucide-angular
-                        [img]="CheckIcon"
-                        class="w-3.5 h-3.5 text-success shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span class="sr-only">Active style:</span>
-                    }
-                    <span>{{ style.name }}</span>
-                  </div>
-                </div>
-
-                <!-- Description Column + Notes (the built-in note is the badge title and one footnote, M4) -->
-                <div class="text-xs text-base-content-muted">
-                  <div class="break-words leading-relaxed">{{ style.description }}</div>
-                  @if (shadowNote(style); as note) {
-                    <p class="text-xs text-base-content-muted mt-[var(--ptah-gap-label)]" [id]="shadowNoteId(i)">
-                      {{ note }}
-                    </p>
+              <!-- Name Column -->
+              <div
+                class="pr-[var(--ptah-gap-group)] font-semibold text-base-content"
+              >
+                <div class="flex items-center gap-[var(--ptah-gap-inline)]">
+                  @if (isActive(style)) {
+                    <lucide-angular
+                      [img]="CheckIcon"
+                      class="w-3.5 h-3.5 text-success shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span class="sr-only">Active style:</span>
                   }
-                  @if (pluginNote(style); as note) {
-                    <p class="text-xs text-base-content-muted mt-[var(--ptah-gap-label)]">
-                      {{ note }}
-                    </p>
-                  }
+                  <span>{{ style.name }}</span>
                 </div>
+              </div>
 
-                <div class="flex flex-wrap items-center justify-between gap-[var(--ptah-gap-inline)]">
+              <!-- Description Column + Notes (the built-in note is the badge title and one footnote, M4) -->
+              <div class="text-xs text-base-content-muted">
+                <div class="break-words leading-relaxed">
+                  {{ style.description }}
+                </div>
+                @if (shadowNote(style); as note) {
+                  <p
+                    class="text-xs text-base-content-muted mt-[var(--ptah-gap-label)]"
+                    [id]="shadowNoteId(i)"
+                  >
+                    {{ note }}
+                  </p>
+                }
+                @if (immutableNote(style); as note) {
+                  <p
+                    class="text-xs text-base-content-muted mt-[var(--ptah-gap-label)]"
+                  >
+                    {{ note }}
+                  </p>
+                }
+              </div>
+
+              <div
+                class="flex flex-wrap items-center justify-between gap-[var(--ptah-gap-inline)]"
+              >
                 <!-- Tier Column (A20: outline badges, colour on dot/border only) -->
                 <div>
-                  <div class="flex items-center gap-[var(--ptah-gap-label)] flex-wrap">
+                  <div
+                    class="flex items-center gap-[var(--ptah-gap-label)] flex-wrap"
+                  >
                     <span
-                      ptahBadge appearance="outline" size="xs" class="text-base-content"
+                      ptahBadge
+                      appearance="outline"
+                      size="xs"
+                      class="text-base-content"
                       [class.border-primary]="style.tier === 'project'"
                       [class.border-secondary]="style.tier === 'user'"
-                      [attr.title]="style.tier === 'builtin' ? builtInNote : null"
+                      [attr.title]="
+                        style.tier === 'builtin' ? builtInNote : null
+                      "
                     >
                       {{ tierLabel(style.tier) }}
                     </span>
                     @if (style.shadowed) {
-                      <span ptahBadge appearance="outline" size="xs" tone="warn" class="text-base-content">
+                      <span
+                        ptahBadge
+                        appearance="outline"
+                        size="xs"
+                        tone="warn"
+                        class="text-base-content"
+                      >
                         Overridden
                       </span>
                     }
                     @if (!style.keepCodingInstructions) {
-                      <span ptahBadge appearance="outline" size="xs" class="text-base-content">
+                      <span
+                        ptahBadge
+                        appearance="outline"
+                        size="xs"
+                        class="text-base-content"
+                      >
                         Drops default coding instructions
                       </span>
                     }
@@ -211,24 +268,54 @@ const BUILT_IN_NOTE = 'Built into the agent — Ptah can select it but not chang
 
                 <!-- Actions Column -->
                 <div>
-                  <div class="flex items-center justify-end gap-[var(--ptah-gap-label)]">
+                  <div
+                    class="flex items-center justify-end gap-[var(--ptah-gap-label)]"
+                  >
                     @if (style.tier === 'builtin') {
-                      <ptah-native-popover [isOpen]="previewName() === style.name" [keepInViewport]="true" (closed)="previewName.set(null)">
-                        <button trigger type="button" ptahIconButton variant="ghost" size="xs" [label]="'Preview ' + style.name"
-                          (click)="previewName.set(style.name)" data-testid="output-style-preview-button">
-                          <lucide-angular [img]="EyeIcon" class="w-3.5 h-3.5" aria-hidden="true" />
+                      <ptah-native-popover
+                        [isOpen]="previewName() === style.name"
+                        [keepInViewport]="true"
+                        (closed)="previewName.set(null)"
+                      >
+                        <button
+                          trigger
+                          type="button"
+                          ptahIconButton
+                          variant="ghost"
+                          size="xs"
+                          [label]="'Preview ' + style.name"
+                          (click)="previewName.set(style.name)"
+                          data-testid="output-style-preview-button"
+                        >
+                          <lucide-angular
+                            [img]="EyeIcon"
+                            class="w-3.5 h-3.5"
+                            aria-hidden="true"
+                          />
                         </button>
-                        <div content class="max-w-xs p-[var(--ptah-gap-field)] text-xs leading-relaxed">
+                        <div
+                          content
+                          class="max-w-xs p-[var(--ptah-gap-field)] text-xs leading-relaxed"
+                        >
                           <p class="font-semibold">{{ style.name }}</p>
-                          <p class="mt-[var(--ptah-gap-controls)]">{{ style.description }}</p>
-                          <p class="mt-[var(--ptah-gap-controls)] text-base-content-muted">{{ builtInNote }}</p>
+                          <p class="mt-[var(--ptah-gap-controls)]">
+                            {{ style.description }}
+                          </p>
+                          <p
+                            class="mt-[var(--ptah-gap-controls)] text-base-content-muted"
+                          >
+                            {{ builtInNote }}
+                          </p>
                         </div>
                       </ptah-native-popover>
                     }
 
                     <button
                       type="button"
-                      ptahIconButton variant="ghost" size="xs" class="disabled:bg-transparent disabled:border-transparent disabled:opacity-50 text-base-content"
+                      ptahIconButton
+                      variant="ghost"
+                      size="xs"
+                      class="disabled:bg-transparent disabled:border-transparent disabled:opacity-50 text-base-content"
                       [hidden]="style.tier === 'builtin'"
                       [style.display]="style.tier === 'builtin' ? 'none' : null"
                       [disabled]="!style.editable || saving()"
@@ -246,7 +333,10 @@ const BUILT_IN_NOTE = 'Built into the agent — Ptah can select it but not chang
                     <button
                       #deleteBtn
                       type="button"
-                      ptahIconButton variant="ghost" size="xs" class="disabled:bg-transparent disabled:border-transparent disabled:opacity-50 text-base-content"
+                      ptahIconButton
+                      variant="ghost"
+                      size="xs"
+                      class="disabled:bg-transparent disabled:border-transparent disabled:opacity-50 text-base-content"
                       [hidden]="style.tier === 'builtin'"
                       [style.display]="style.tier === 'builtin' ? 'none' : null"
                       [disabled]="!style.deletable || saving()"
@@ -263,64 +353,93 @@ const BUILT_IN_NOTE = 'Built into the agent — Ptah can select it but not chang
                     </button>
                   </div>
                 </div>
+              </div>
+            </div>
+            <!-- D5 / P8: the delete confirm spans the table under its row -->
+            @if (isPendingDelete(style)) {
+              <div class="col-span-full">
+                <div
+                  class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)] rounded border border-base-300 p-[var(--ptah-gap-controls)] text-xs text-base-content"
+                  role="alertdialog"
+                  [attr.aria-label]="'Confirm deleting ' + style.name"
+                  data-testid="output-style-delete-confirm"
+                  (keydown.escape)="cancelDelete(deleteBtn, $event)"
+                >
+                  <span class="flex-1">
+                    Delete
+                    <code class="text-base-content-muted">{{
+                      style.fileName ?? style.name
+                    }}</code
+                    >? This removes the file from disk.
+                  </span>
+                  <button
+                    type="button"
+                    ptahButton
+                    variant="outline"
+                    size="xs"
+                    class="border-error text-base-content"
+                    [ptahBusyDisabled]="saving()"
+                    (click)="confirmDelete(style)"
+                    data-testid="output-style-confirm-delete"
+                  >
+                    Delete
+                  </button>
+                  <button
+                    #deleteCancel
+                    type="button"
+                    ptahButton
+                    variant="ghost"
+                    size="xs"
+                    (click)="cancelDelete(deleteBtn)"
+                  >
+                    Cancel
+                  </button>
                 </div>
               </div>
-              <!-- D5 / P8: the delete confirm spans the table under its row -->
-              @if (isPendingDelete(style)) {
-                <div class="col-span-full">
-                    <div
-                      class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)] rounded border border-base-300 p-[var(--ptah-gap-controls)] text-xs text-base-content"
-                      role="alertdialog"
-                      [attr.aria-label]="'Confirm deleting ' + style.name"
-                      data-testid="output-style-delete-confirm"
-                      (keydown.escape)="cancelDelete(deleteBtn, $event)"
-                    >
-                      <span class="flex-1">
-                        Delete
-                        <code class="text-base-content-muted">{{ style.fileName ?? style.name }}</code>?
-                        This removes the file from disk.
-                      </span>
-                      <button
-                        type="button"
-                        ptahButton variant="outline" size="xs" class="border-error text-base-content"
-                        [ptahBusyDisabled]="saving()"
-                        (click)="confirmDelete(style)"
-                        data-testid="output-style-confirm-delete"
-                      >
-                        Delete
-                      </button>
-                      <button
-                        #deleteCancel
-                        type="button"
-                        ptahButton variant="ghost" size="xs"
-                        (click)="cancelDelete(deleteBtn)"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-              }
             }
-          
+          }
         </div>
       </div>
       <!-- The built-in note and the output-style help share one line (no lone help icon row). -->
-      <div class="mt-[var(--ptah-gap-label)] flex items-center gap-[var(--ptah-gap-label)]">
+      <div
+        class="mt-[var(--ptah-gap-label)] flex items-center gap-[var(--ptah-gap-label)]"
+      >
         @if (hasBuiltIn()) {
-          <p class="text-xs text-base-content-muted" data-testid="output-style-builtin-note">
-            Built-in styles are part of the agent — Ptah can select them but not change them.
+          <p
+            class="text-xs text-base-content-muted"
+            data-testid="output-style-builtin-note"
+          >
+            Built-in styles are part of the agent — Ptah can select them but not
+            change them.
           </p>
         }
-        <ptah-native-popover [isOpen]="helpOpen()" [keepInViewport]="true" (closed)="helpOpen.set(false)">
-          <button trigger type="button" ptahIconButton variant="ghost" size="xs" label="About output styles" (click)="helpOpen.set(true)">
-            <lucide-angular [img]="InfoIcon" class="w-3.5 h-3.5" aria-hidden="true" />
+        <ptah-native-popover
+          [isOpen]="helpOpen()"
+          [keepInViewport]="true"
+          (closed)="helpOpen.set(false)"
+        >
+          <button
+            trigger
+            type="button"
+            ptahIconButton
+            variant="ghost"
+            size="xs"
+            label="About output styles"
+            (click)="helpOpen.set(true)"
+          >
+            <lucide-angular
+              [img]="InfoIcon"
+              class="w-3.5 h-3.5"
+              aria-hidden="true"
+            />
           </button>
           <div content class="max-w-xs p-[var(--ptah-gap-field)]">
             <!-- Footer Note (Req 2.5) -->
             <p class="text-xs text-base-content-muted leading-relaxed">
-              A style applies from your next session onwards — a conversation that is
-              already running keeps the style it started with. Styles influence tone and
-              structure; Ptah's own engineering instructions still apply on top.
+              A style applies from your next session onwards — a conversation
+              that is already running keeps the style it started with. Styles
+              influence tone and structure; Ptah's own engineering instructions
+              still apply on top.
             </p>
           </div>
         </ptah-native-popover>
@@ -328,37 +447,64 @@ const BUILT_IN_NOTE = 'Built into the agent — Ptah can select it but not chang
 
       <!-- Invalid Files List (A23) -->
       @if (invalid().length > 0) {
-        <div class="mt-[var(--ptah-gap-field)]" data-testid="output-style-invalid-section">
-          <h3 class="text-xs font-medium uppercase tracking-wide mb-[var(--ptah-gap-label)] text-base-content">
+        <div
+          class="mt-[var(--ptah-gap-field)]"
+          data-testid="output-style-invalid-section"
+        >
+          <h3
+            class="text-xs font-medium uppercase tracking-wide mb-[var(--ptah-gap-label)] text-base-content"
+          >
             Files Ptah could not read
           </h3>
-          <ul class="rounded border border-warning/40 divide-y divide-base-300/50">
+          <ul
+            class="rounded border border-warning/40 divide-y divide-base-300/50"
+          >
             @for (entry of invalid(); track entry.relativePath) {
-              <li class="p-[var(--ptah-gap-controls)] text-xs text-base-content">
-                <div class="flex items-center gap-[var(--ptah-gap-inline)] flex-wrap">
+              <li
+                class="p-[var(--ptah-gap-controls)] text-xs text-base-content"
+              >
+                <div
+                  class="flex items-center gap-[var(--ptah-gap-inline)] flex-wrap"
+                >
                   <lucide-angular
                     [img]="AlertTriangleIcon"
                     class="w-3.5 h-3.5 text-warning shrink-0"
                     aria-hidden="true"
                   />
-                  <span class="pr-[var(--ptah-gap-group)] font-semibold text-base-content">{{ entry.fileName }}</span>
-                  <span ptahBadge appearance="outline" size="xs" class="text-base-content">
+                  <span
+                    class="pr-[var(--ptah-gap-group)] font-semibold text-base-content"
+                    >{{ entry.fileName }}</span
+                  >
+                  <span
+                    ptahBadge
+                    appearance="outline"
+                    size="xs"
+                    class="text-base-content"
+                  >
                     {{ tierLabel(entry.tier) }}
                   </span>
                 </div>
-                <p class="text-xs text-base-content-muted mt-[var(--ptah-gap-label)] leading-relaxed">
+                <p
+                  class="text-xs text-base-content-muted mt-[var(--ptah-gap-label)] leading-relaxed"
+                >
                   {{ entry.error.message }}
                 </p>
                 <code class="text-xs text-base-content-muted break-all">
                   {{ entry.relativePath }}
                 </code>
-                <p class="text-xs text-base-content-muted mt-[var(--ptah-gap-label)]">
-                  It is listed here rather than hidden, and it cannot be selected until it parses.
+                <p
+                  class="text-xs text-base-content-muted mt-[var(--ptah-gap-label)]"
+                >
+                  It is listed here rather than hidden, and it cannot be
+                  selected until it parses.
                 </p>
                 @if (entry.openable) {
                   <button
                     type="button"
-                    ptahButton variant="ghost" size="xs" class="mt-[var(--ptah-gap-label)]"
+                    ptahButton
+                    variant="ghost"
+                    size="xs"
+                    class="mt-[var(--ptah-gap-label)]"
                     (click)="openInvalid.emit(entry)"
                     data-testid="output-style-rewrite-button"
                   >
@@ -401,7 +547,6 @@ const BUILT_IN_NOTE = 'Built into the agent — Ptah can select it but not chang
       (cancelled)="cancelParitySelection()"
       (dismissParity)="dismissParity.emit()"
     />
-
   `,
 })
 export class OutputStyleListComponent {
@@ -427,7 +572,10 @@ export class OutputStyleListComponent {
   readonly remove = output<OutputStyleRef>();
   readonly openInvalid = output<InvalidOutputStyle>();
   /** `overwrite` only after the user confirmed replacing a project style of the same name (item 16). */
-  readonly copyToProject = output<{ readonly name: string; readonly overwrite: boolean }>();
+  readonly copyToProject = output<{
+    readonly name: string;
+    readonly overwrite: boolean;
+  }>();
   readonly dismissError = output<void>();
   readonly dismissParity = output<void>();
 
@@ -448,7 +596,9 @@ export class OutputStyleListComponent {
   readonly parityTier = signal<SettingsTier>('project');
 
   /** Style name pending confirmation before parity write (A24, S-confirm). */
-  readonly pendingParitySelection = signal<string | null | undefined>(undefined);
+  readonly pendingParitySelection = signal<string | null | undefined>(
+    undefined,
+  );
 
   /** The parity tier of the last selection that activated; re-picking the active style only re-asks when this differs. */
   private readonly parityRequestedTier = signal<SettingsTier | null>(null);
@@ -465,11 +615,14 @@ export class OutputStyleListComponent {
   );
   readonly activeMissing = computed(() => this.active()?.missing === true);
 
-  readonly hasBuiltIn = computed(() => this.styles().some((style) => style.tier === 'builtin'));
+  readonly hasBuiltIn = computed(() =>
+    this.styles().some((style) => style.tier === 'builtin'),
+  );
 
   private readonly instanceId = `output-style-${listInstanceCounter++}`;
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
-  private readonly deleteCancel = viewChild<ElementRef<HTMLButtonElement>>('deleteCancel');
+  private readonly deleteCancel =
+    viewChild<ElementRef<HTMLButtonElement>>('deleteCancel');
 
   constructor() {
     // P8: an opened delete confirm takes focus on Cancel, so Esc reaches it.
@@ -513,7 +666,9 @@ export class OutputStyleListComponent {
     this.pendingParitySelection.set(undefined);
     this.syncActiveRadios();
     this.host.nativeElement
-      .querySelector<HTMLInputElement>('input[name="active-output-style"]:checked')
+      .querySelector<HTMLInputElement>(
+        'input[name="active-output-style"]:checked',
+      )
       ?.focus();
   }
 
@@ -522,7 +677,9 @@ export class OutputStyleListComponent {
    * checked on screen: put the radio elements back on the saved style (D15).
    */
   syncActiveRadios(selected: string | null = this.activeName()): void {
-    const radios = this.host.nativeElement.querySelectorAll<HTMLInputElement>('input[name="active-output-style"]');
+    const radios = this.host.nativeElement.querySelectorAll<HTMLInputElement>(
+      'input[name="active-output-style"]',
+    );
     this.styles().forEach((style, index) => {
       const radio = radios.item(index);
       if (radio) radio.checked = isActiveStyle(style, selected);
@@ -534,7 +691,10 @@ export class OutputStyleListComponent {
       this.activate.emit({ name });
       return;
     }
-    this.activate.emit({ name, parity: { enabled: true, tier: this.parityTier() } });
+    this.activate.emit({
+      name,
+      parity: { enabled: true, tier: this.parityTier() },
+    });
   }
 
   /**
@@ -592,23 +752,25 @@ export class OutputStyleListComponent {
     return `Selecting this name activates ${winnerLabel}, which outranks this file, so this row cannot be chosen on its own. Rename this file to make it selectable.`;
   }
 
-  /** Plugin rows keep their own note, since it names the plugin; the built-in note is shown once (M4). */
-  pluginNote(style: OutputStyleEntry): string | null {
+  /** Plugin and hidden-content rows keep their own note; the built-in note is shown once (M4). */
+  immutableNote(style: OutputStyleEntry): string | null {
     const reason = style.immutableReason ?? '';
+    if (style.contentHidden) return reason;
     if (style.editable || !reason.startsWith('plugin:')) return null;
     return `Provided by the plugin ${reason.slice('plugin:'.length)} — Ptah can read it but not change it.`;
   }
 
   actionTitle(style: OutputStyleEntry, verb: string): string {
     if (style.editable) return `${verb} ${style.name}`;
-    return this.pluginNote(style) ?? BUILT_IN_NOTE;
+    return this.immutableNote(style) ?? BUILT_IN_NOTE;
   }
 
   /** Parity is on and its file for the current tier was not written by the last selection (or that write failed). */
   private parityWriteOutstanding(): boolean {
     return (
       this.parityEnabled() &&
-      (this.parityRequestedTier() !== this.parityTier() || this.parityWarning() !== null)
+      (this.parityRequestedTier() !== this.parityTier() ||
+        this.parityWarning() !== null)
     );
   }
 
