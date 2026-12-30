@@ -47,7 +47,6 @@
           "@earendil-works/pi-ai",
           "@earendil-works/pi-coding-agent",
           "@earendil-works/pi-mcp",
-          "@sentry/node",
           "deepagents",
           "@langchain/core",
           "@langchain/langgraph",

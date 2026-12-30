@@ -177,6 +177,7 @@ it.each([
   'bots:create',
   'bots:update',
   'bots:start',
+  'bots:open',
   'bots:message',
   'bots:stop',
   'bots:status',
@@ -273,9 +274,10 @@ it('classifies every catalog method once and preserves the expected totals', () 
     allowed: 384, // +1 outputStyle:setVisualReports (TASK_2026_2652)
     // 165 before the knowledge library; its fourteen methods are all host-only,
     // because a base is built from the user's own documents and local paths.
-    // Plus seven host-only bot conversation methods (Bots phase 2b) and the
-    // three host-only skill draft methods.
-    HOST_ONLY: 221,
+    // Plus seven host-only bot conversation methods (Bots phase 2b), the
+    // three host-only skill draft methods, and bots:open, which creates the
+    // bot chat tab link on the host.
+    HOST_ONLY: 222,
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length,
   });
 });

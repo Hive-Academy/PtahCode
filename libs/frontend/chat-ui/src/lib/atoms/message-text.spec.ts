@@ -31,6 +31,14 @@ describe('extractMessageText', () => {
     expect(extractMessageText(makeMessage({ rawContent }))).toBe('Answer');
     expect(
       extractMessageText(
+        makeMessage({
+          rawContent:
+            '<!-- spoken: opening -->\nAnswer\n<!-- spoken: closing -->\nMore',
+        }),
+      ),
+    ).toBe('Answer\n\nMore');
+    expect(
+      extractMessageText(
         makeMessage({ streamingState: makeNode({ content: rawContent }) }),
       ),
     ).toBe('Answer');

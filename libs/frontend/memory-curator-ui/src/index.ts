@@ -1,4 +1,17 @@
-export { MemoryCuratorTabComponent } from './lib/components/memory-curator-tab.component';
+export {
+  MemoryCuratorTabComponent,
+  type MemoryTabView,
+} from './lib/components/memory-curator-tab.component';
+export {
+  KnowledgePageComponent,
+  type KnowledgeTabView,
+} from './lib/components/knowledge-page.component';
+export {
+  MemoryViewTabsComponent,
+  type MemoryViewTab,
+  type MemoryViewTabMeta,
+  type MemoryViewTabMetaState,
+} from './lib/components/memory-view-tabs.component';
 export { TimelineViewComponent } from './lib/components/timeline-view.component';
 export { TimelineFiltersComponent } from './lib/components/timeline-filters.component';
 export { CorpusListComponent } from './lib/components/corpus-list.component';

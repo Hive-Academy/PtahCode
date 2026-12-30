@@ -111,6 +111,7 @@ function makeHarness(
   } as unknown as SdkMessageFactory;
 
   const streamPump = new SessionStreamPump(logger, registry, messageFactory);
+  const sendMessageSpy = jest.spyOn(streamPump, 'sendMessage');
   const sdkQuery = {
     next: jest.fn().mockResolvedValue({ done: true, value: undefined }),
     return: jest.fn().mockResolvedValue({ done: true, value: undefined }),
@@ -145,6 +146,7 @@ function makeHarness(
     resolveBotInitialLevelSpy,
     queryFn,
     queryRunner,
+    sendMessageSpy,
     getCapturedLevel: () => capturedLevelResolver?.(),
   };
 }
@@ -297,5 +299,49 @@ describe('SessionQueryExecutor — bot resume permission level', () => {
     );
     expect(h.queryFn).not.toHaveBeenCalled();
     expect(h.registry.find('tab-bot-cancel')).toBeUndefined();
+  });
+
+  it('skips sending false-cancellation recovery continuations for bot-marked sessions', async () => {
+    const h = makeHarness({
+      globalPermissionLevel: 'ask',
+      botInitialLevel: 'ask',
+    });
+
+    const run = await h.executor.executeQuery({
+      sessionId: 'bot-guard-sess' as SessionId,
+      sessionConfig: {
+        model: 'claude-sonnet-4',
+        projectPath: '/tmp/bot-ws',
+        botId: 'bot-1',
+      },
+    });
+
+    run.onMessage({
+      type: 'user',
+      session_id: 'bot-guard-sess',
+      message: {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'toolu_1',
+            is_error: true,
+            content: [
+              {
+                type: 'text',
+                text: "The user doesn't want to take this action right now. STOP.",
+              },
+            ],
+          },
+        ],
+      },
+    } as never);
+    await run.onMessage({
+      type: 'result',
+      subtype: 'success',
+      session_id: 'bot-guard-sess',
+    } as never);
+
+    expect(h.sendMessageSpy).not.toHaveBeenCalled();
   });
 });

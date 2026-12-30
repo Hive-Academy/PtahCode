@@ -36,6 +36,7 @@ import {
   type AcpSessionConfig,
 } from './acp-session-runtime';
 import type { AcpSessionOptions, AcpVendorProfile } from './acp-vendor-profile';
+import { antigravityGrantsWithoutAutoApprove } from './profiles/antigravity-acp-profile';
 
 const AGY = readAcpFixture('antigravity-p2-handshake.ndjson');
 const CANCEL = readAcpFixture('grok-p2-cancel-mid-shell.ndjson');
@@ -44,7 +45,8 @@ const ALLOW = readAcpFixture('grok-p2-permission-allow-once.ndjson');
 
 function permissionRequests(): Record<string, unknown>[] {
   return ALLOW.flatMap((envelope) =>
-    envelope.dir === 'in' && envelope.msg?.['method'] === 'session/request_permission'
+    envelope.dir === 'in' &&
+    envelope.msg?.['method'] === 'session/request_permission'
       ? [envelope.msg['params'] as Record<string, unknown>]
       : [],
   );
@@ -71,15 +73,17 @@ interface Harness {
 
 const live: FakeAcpAgent[] = [];
 
-function start(setup: {
-  profile?: Partial<AcpVendorProfile>;
-  options?: Partial<AcpSessionOptions>;
-  config?: Partial<AcpSessionConfig>;
-  agent?: (generation: number) => FakeAcpAgentOptions;
-  script?: (agent: FakeAcpAgent, generation: number) => void;
-  /** Build the transport around an agent (default: the fake transport). */
-  transport?: (agent: FakeAcpAgent) => FakeAcpTransport;
-} = {}): Harness {
+function start(
+  setup: {
+    profile?: Partial<AcpVendorProfile>;
+    options?: Partial<AcpSessionOptions>;
+    config?: Partial<AcpSessionConfig>;
+    agent?: (generation: number) => FakeAcpAgentOptions;
+    script?: (agent: FakeAcpAgent, generation: number) => void;
+    /** Build the transport around an agent (default: the fake transport). */
+    transport?: (agent: FakeAcpAgent) => FakeAcpTransport;
+  } = {},
+): Harness {
   const agents: FakeAcpAgent[] = [];
   const transports: FakeAcpTransport[] = [];
   const spawns: AcpSpawnOptions[] = [];
@@ -87,12 +91,20 @@ function start(setup: {
   const abort = new AbortController();
   const session = createAcpSession({
     profile: { ...baseProfile, ...setup.profile },
-    options: { workingDirectory: process.cwd(), agentId: 'agent-1', mcp: [], ...setup.options },
+    options: {
+      workingDirectory: process.cwd(),
+      agentId: 'agent-1',
+      mcp: [],
+      ...setup.options,
+    },
     command: 'test-agent',
     baseEnv: { PATH: '/bin', HOME: '/home/u' },
     transportFactory: (spawnOptions) => {
       const generation = spawns.push(spawnOptions);
-      const agent = createFakeAcpAgent({ sessionId: 'sess-1', ...setup.agent?.(generation) });
+      const agent = createFakeAcpAgent({
+        sessionId: 'sess-1',
+        ...setup.agent?.(generation),
+      });
       live.push(agent);
       agents.push(agent);
       setup.script?.(agent, generation);
@@ -114,7 +126,9 @@ function start(setup: {
     abort,
     types: () => events.map((event) => event.type),
     errors: () =>
-      events.flatMap((event) => (event.type === 'error' ? [{ ...event.error }] : [])),
+      events.flatMap((event) =>
+        event.type === 'error' ? [{ ...event.error }] : [],
+      ),
   };
 }
 
@@ -141,36 +155,60 @@ describe('Antigravity handshake (agy 1.5.13 fixture)', () => {
     };
   };
   const agyScript = (agent: FakeAcpAgent): void => {
-    agent.handle('initialize', () => ({ result: recordedResult(AGY, 'initialize') }));
-    agent.handle('session/new', () => ({ result: recordedResult(AGY, 'session/new') }));
+    agent.handle('initialize', () => ({
+      result: recordedResult(AGY, 'initialize'),
+    }));
+    agent.handle('session/new', () => ({
+      result: recordedResult(AGY, 'session/new'),
+    }));
     // PF-4 recorded no set_mode; ACP answers it with an empty result.
     agent.handle('session/set_mode', () => ({ result: {} }));
   };
 
   it('accepts the recorded protocol-1 reply to the v1 request and resolves the recorded session id', async () => {
     const h = start({ agent: agyAgent, script: agyScript });
-    await expect(h.session.start()).resolves.toEqual({ ok: true, restoredContext: false });
-    expect(h.session.getSessionId()).toBe('25488c9c-f58f-4ca9-a4fe-ff84d418aade');
+    await expect(h.session.start()).resolves.toEqual({
+      ok: true,
+      restoredContext: false,
+    });
+    expect(h.session.getSessionId()).toBe(
+      '25488c9c-f58f-4ca9-a4fe-ff84d418aade',
+    );
     expect(h.errors()).toEqual([]);
     h.abort.abort();
   });
 
   it('sets an advertised mode through session/set_mode and skips one the agent lacks', async () => {
-    const planned = start({ agent: agyAgent, script: agyScript, profile: { modeFor: () => 'plan' } });
+    const planned = start({
+      agent: agyAgent,
+      script: agyScript,
+      profile: { modeFor: () => 'plan' },
+    });
     await planned.session.start();
-    expect(sent(planned.agents[0], 'session/set_mode').map((m) => m.params)).toEqual([
+    expect(
+      sent(planned.agents[0], 'session/set_mode').map((m) => m.params),
+    ).toEqual([
       { sessionId: '25488c9c-f58f-4ca9-a4fe-ff84d418aade', modeId: 'plan' },
     ]);
-    expect(planned.events.find((event) => event.type === 'modeChanged')).toMatchObject({
+    expect(
+      planned.events.find((event) => event.type === 'modeChanged'),
+    ).toMatchObject({
       mode: 'plan',
     });
     planned.abort.abort();
 
-    const unknown = start({ agent: agyAgent, script: agyScript, profile: { modeFor: () => 'yolo' } });
+    const unknown = start({
+      agent: agyAgent,
+      script: agyScript,
+      profile: { modeFor: () => 'yolo' },
+    });
     await expect(unknown.session.start()).resolves.toMatchObject({ ok: true });
     expect(sent(unknown.agents[0], 'session/set_mode')).toHaveLength(0);
     expect(unknown.events.filter((event) => event.type === 'info')).toEqual([
-      expect.objectContaining({ message: 'Test Agent does not offer the "yolo" mode, so it was not applied' }),
+      expect.objectContaining({
+        message:
+          'Test Agent does not offer the "yolo" mode, so it was not applied',
+      }),
     ]);
     unknown.abort.abort();
   });
@@ -184,7 +222,12 @@ describe('Antigravity handshake (agy 1.5.13 fixture)', () => {
         agyScript(agent);
         agent.handle('session/new', () =>
           ++creates === 1
-            ? { error: { code: ACP_AUTH_REQUIRED_CODE, message: 'Authentication required' } }
+            ? {
+                error: {
+                  code: ACP_AUTH_REQUIRED_CODE,
+                  message: 'Authentication required',
+                },
+              }
             : { result: recordedResult(AGY, 'session/new') },
         );
         agent.handle('authenticate', () => ({ result: {} }));
@@ -204,26 +247,39 @@ describe('Antigravity handshake (agy 1.5.13 fixture)', () => {
       script: (agent) => {
         agyScript(agent);
         agent.handle('session/new', () => ({
-          error: { code: ACP_AUTH_REQUIRED_CODE, message: 'Authentication required' },
+          error: {
+            code: ACP_AUTH_REQUIRED_CODE,
+            message: 'Authentication required',
+          },
         }));
       },
     });
     await expect(h.session.start()).resolves.toEqual({ ok: false });
     expect(sent(h.agents[0], 'authenticate')).toHaveLength(0);
     expect(h.errors()).toEqual([
-      { code: 'auth-required', message: 'Test Agent is not signed in: run `test login`' },
+      {
+        code: 'auth-required',
+        message: 'Test Agent is not signed in: run `test login`',
+      },
     ]);
   });
 
   describe('a per-session authMethod (stored API key)', () => {
-    const keyMethod = (options: { apiKeyEnv?: Readonly<Record<string, string>> }) =>
+    const keyMethod = (options: {
+      apiKeyEnv?: Readonly<Record<string, string>>;
+    }) =>
       options.apiKeyEnv?.['GEMINI_API_KEY'] ? 'gemini-api-key' : undefined;
     const authOnce = (agent: Parameters<typeof agyScript>[0]): void => {
       let creates = 0;
       agyScript(agent);
       agent.handle('session/new', () =>
         ++creates === 1
-          ? { error: { code: ACP_AUTH_REQUIRED_CODE, message: 'Authentication required' } }
+          ? {
+              error: {
+                code: ACP_AUTH_REQUIRED_CODE,
+                message: 'Authentication required',
+              },
+            }
           : { result: recordedResult(AGY, 'session/new') },
       );
       agent.handle('authenticate', () => ({ result: {} }));
@@ -244,11 +300,18 @@ describe('Antigravity handshake (agy 1.5.13 fixture)', () => {
     });
 
     it('keeps the sign-in failure without a key (no authenticate)', async () => {
-      const h = start({ agent: agyAgent, profile: { authMethod: keyMethod }, script: authOnce });
+      const h = start({
+        agent: agyAgent,
+        profile: { authMethod: keyMethod },
+        script: authOnce,
+      });
       await expect(h.session.start()).resolves.toEqual({ ok: false });
       expect(sent(h.agents[0], 'authenticate')).toHaveLength(0);
       expect(h.errors()).toEqual([
-        { code: 'auth-required', message: 'Test Agent is not signed in: run `test login`' },
+        {
+          code: 'auth-required',
+          message: 'Test Agent is not signed in: run `test login`',
+        },
       ]);
     });
   });
@@ -264,13 +327,21 @@ describe('Antigravity handshake (agy 1.5.13 fixture)', () => {
           agyScript(agent);
           agent.handle('session/resume', () =>
             ++resumes === 1
-              ? { error: { code: ACP_AUTH_REQUIRED_CODE, message: 'Authentication required' } }
+              ? {
+                  error: {
+                    code: ACP_AUTH_REQUIRED_CODE,
+                    message: 'Authentication required',
+                  },
+                }
               : { result: {} },
           );
           agent.handle('authenticate', () => ({ result: {} }));
         },
       });
-      await expect(h.session.start()).resolves.toEqual({ ok: true, restoredContext: true });
+      await expect(h.session.start()).resolves.toEqual({
+        ok: true,
+        restoredContext: true,
+      });
       expect(sent(h.agents[0], 'authenticate').map((m) => m.params)).toEqual([
         { methodId: 'oauth-personal' },
       ]);
@@ -282,19 +353,31 @@ describe('Antigravity handshake (agy 1.5.13 fixture)', () => {
       let loads = 0;
       const h = start({
         agent: agyAgent,
-        options: { resumeSessionId: 'old', attachFailure: 'error', attachMethod: 'load' },
+        options: {
+          resumeSessionId: 'old',
+          attachFailure: 'error',
+          attachMethod: 'load',
+        },
         profile: { authMethod: 'oauth-personal' },
         script: (agent) => {
           agyScript(agent);
           agent.handle('session/load', () =>
             ++loads === 1
-              ? { error: { code: ACP_AUTH_REQUIRED_CODE, message: 'Authentication required' } }
+              ? {
+                  error: {
+                    code: ACP_AUTH_REQUIRED_CODE,
+                    message: 'Authentication required',
+                  },
+                }
               : { result: {} },
           );
           agent.handle('authenticate', () => ({ result: {} }));
         },
       });
-      await expect(h.session.start()).resolves.toEqual({ ok: true, restoredContext: true });
+      await expect(h.session.start()).resolves.toEqual({
+        ok: true,
+        restoredContext: true,
+      });
       expect(sent(h.agents[0], 'authenticate').map((m) => m.params)).toEqual([
         { methodId: 'oauth-personal' },
       ]);
@@ -310,7 +393,10 @@ describe('Antigravity handshake (agy 1.5.13 fixture)', () => {
         script: (agent) => {
           agyScript(agent);
           agent.handle('session/resume', () => ({
-            error: { code: ACP_AUTH_REQUIRED_CODE, message: 'Authentication required' },
+            error: {
+              code: ACP_AUTH_REQUIRED_CODE,
+              message: 'Authentication required',
+            },
           }));
           agent.handle('authenticate', () => ({ result: {} }));
         },
@@ -320,7 +406,8 @@ describe('Antigravity handshake (agy 1.5.13 fixture)', () => {
       expect(h.errors()).toEqual([
         {
           code: 'resume-failed',
-          message: 'could not resume old: Test Agent is not signed in: run `test login`',
+          message:
+            'could not resume old: Test Agent is not signed in: run `test login`',
         },
       ]);
     });
@@ -334,17 +421,28 @@ describe('Antigravity handshake (agy 1.5.13 fixture)', () => {
         script: (agent) => {
           agyScript(agent);
           agent.handle('session/resume', () => ({
-            error: { code: ACP_AUTH_REQUIRED_CODE, message: 'Authentication required' },
+            error: {
+              code: ACP_AUTH_REQUIRED_CODE,
+              message: 'Authentication required',
+            },
           }));
           agent.handle('session/new', () =>
             ++creates === 1
-              ? { error: { code: ACP_AUTH_REQUIRED_CODE, message: 'Authentication required' } }
+              ? {
+                  error: {
+                    code: ACP_AUTH_REQUIRED_CODE,
+                    message: 'Authentication required',
+                  },
+                }
               : { result: recordedResult(AGY, 'session/new') },
           );
           agent.handle('authenticate', () => ({ result: {} }));
         },
       });
-      await expect(h.session.start()).resolves.toEqual({ ok: true, restoredContext: false });
+      await expect(h.session.start()).resolves.toEqual({
+        ok: true,
+        restoredContext: false,
+      });
       expect(sent(h.agents[0], 'authenticate')).toHaveLength(1);
       expect(sent(h.agents[0], 'session/resume')).toHaveLength(2);
       expect(sent(h.agents[0], 'session/new')).toHaveLength(2);
@@ -358,11 +456,16 @@ describe('re-attach', () => {
     const h = start({
       options: { resumeSessionId: 'old', attachFailure: 'error' },
       script: (agent) =>
-        agent.handle('session/resume', () => ({ error: { code: -32002, message: 'Resource not found' } })),
+        agent.handle('session/resume', () => ({
+          error: { code: -32002, message: 'Resource not found' },
+        })),
     });
     await expect(h.session.start()).resolves.toEqual({ ok: false });
     expect(h.errors()).toEqual([
-      { code: 'resume-failed', message: 'could not resume old: Resource not found' },
+      {
+        code: 'resume-failed',
+        message: 'could not resume old: Resource not found',
+      },
     ]);
     expect(sent(h.agents[0], 'session/new')).toHaveLength(0);
     expect(h.transports[0].killCount).toBe(1);
@@ -373,7 +476,10 @@ describe('re-attach', () => {
       options: { resumeSessionId: 'old' },
       agent: () => ({ agentCapabilities: { loadSession: true } }),
     });
-    await expect(h.session.start()).resolves.toEqual({ ok: true, restoredContext: true });
+    await expect(h.session.start()).resolves.toEqual({
+      ok: true,
+      restoredContext: true,
+    });
     expect(sent(h.agents[0], 'session/load')).toHaveLength(1);
     expect(sent(h.agents[0], 'session/resume')).toHaveLength(0);
     h.abort.abort();
@@ -384,18 +490,28 @@ describe('re-attach', () => {
       options: { resumeSessionId: 'old', attachMethod: 'load' },
       script: (agent) =>
         agent.handle('session/load', async (params, fake) => {
-          for (const { update, meta } of recordedUpdatesDuring(LOAD, 'session/load')) {
+          for (const { update, meta } of recordedUpdatesDuring(
+            LOAD,
+            'session/load',
+          )) {
             await fake.sessionUpdate(String(params['sessionId']), update, meta);
           }
           return { result: recordedResult(LOAD, 'session/load') };
         }),
     });
-    await expect(h.session.start()).resolves.toEqual({ ok: true, restoredContext: true });
+    await expect(h.session.start()).resolves.toEqual({
+      ok: true,
+      restoredContext: true,
+    });
 
     // Nothing of the history reaches the live stream.
     expect(h.events.filter((event) => event.replayed)).toEqual([]);
     const replay = h.session.getReplay();
-    expect(replay.every((event) => event.replayed === true && event.sessionId === 'old')).toBe(true);
+    expect(
+      replay.every(
+        (event) => event.replayed === true && event.sessionId === 'old',
+      ),
+    ).toBe(true);
     const user = replay.filter((event) => event.type === 'userText');
     expect(user).toEqual([
       expect.objectContaining({
@@ -416,10 +532,16 @@ describe('re-attach', () => {
       options: { resumeSessionId: 'old' },
       script: (agent) =>
         agent.handle('session/resume', () => ({
-          error: { code: ACP_AUTH_REQUIRED_CODE, message: 'Authentication required' },
+          error: {
+            code: ACP_AUTH_REQUIRED_CODE,
+            message: 'Authentication required',
+          },
         })),
     });
-    await expect(h.session.start()).resolves.toEqual({ ok: true, restoredContext: false });
+    await expect(h.session.start()).resolves.toEqual({
+      ok: true,
+      restoredContext: false,
+    });
     expect(sent(h.agents[0], 'authenticate')).toHaveLength(0);
     expect(sent(h.agents[0], 'session/new')).toHaveLength(1);
     h.abort.abort();
@@ -428,11 +550,16 @@ describe('re-attach', () => {
 
 describe('interrupt (grok-p2-cancel-mid-shell)', () => {
   const cancelScript = (agent: FakeAcpAgent): void => {
-    agent.handle('session/new', () => ({ result: recordedResult(CANCEL, 'session/new') }));
+    agent.handle('session/new', () => ({
+      result: recordedResult(CANCEL, 'session/new'),
+    }));
     let prompts = 0;
     agent.handle('session/prompt', async (params, fake) => {
       if (++prompts > 1) return { result: { stopReason: 'end_turn' } };
-      for (const { update, meta } of recordedUpdatesDuring(CANCEL, 'session/prompt')) {
+      for (const { update, meta } of recordedUpdatesDuring(
+        CANCEL,
+        'session/prompt',
+      )) {
         const kind = (update as Record<string, unknown>)['sessionUpdate'];
         if (kind === 'agent_message_chunk' || kind === 'tool_call') {
           await fake.sessionUpdate(String(params['sessionId']), update, meta);
@@ -444,7 +571,10 @@ describe('interrupt (grok-p2-cancel-mid-shell)', () => {
   const sessionId = String(recordedResult(CANCEL, 'session/new')['sessionId']);
 
   it('cancels the turn, keeps the process and takes the next prompt on it', async () => {
-    const h = start({ profile: { cancelBehavior: 'await-reply' }, script: cancelScript });
+    const h = start({
+      profile: { cancelBehavior: 'await-reply' },
+      script: cancelScript,
+    });
     await h.session.start();
     expect(h.session.supportsInterrupt()).toBe(true);
     const turn = h.session.prompt('run the slow command');
@@ -453,11 +583,16 @@ describe('interrupt (grok-p2-cancel-mid-shell)', () => {
 
     await expect(h.session.interrupt()).resolves.toBe(true);
     await expect(turn).resolves.toBe(1);
-    expect(sent(h.agents[0], 'session/cancel').map((m) => m.params)).toEqual([{ sessionId }]);
+    expect(sent(h.agents[0], 'session/cancel').map((m) => m.params)).toEqual([
+      { sessionId },
+    ]);
     expect(h.transports[0].killCount).toBe(0);
     expect(h.session.isClosed()).toBe(false);
     expect(h.events.filter((event) => event.type === 'terminal')).toEqual([
-      expect.objectContaining({ status: 'interrupted', disposition: 'reusable' }),
+      expect.objectContaining({
+        status: 'interrupted',
+        disposition: 'reusable',
+      }),
     ]);
     expect(h.errors()).toEqual([]);
 
@@ -468,7 +603,10 @@ describe('interrupt (grok-p2-cancel-mid-shell)', () => {
 
   it('sends the profile cancel _meta', async () => {
     const h = start({
-      profile: { cancelBehavior: 'await-reply', cancelMeta: () => ({ reason: 'user' }) },
+      profile: {
+        cancelBehavior: 'await-reply',
+        cancelMeta: () => ({ reason: 'user' }),
+      },
       script: cancelScript,
     });
     await h.session.start();
@@ -507,7 +645,9 @@ describe('interrupt (grok-p2-cancel-mid-shell)', () => {
 
 describe('process generations', () => {
   /** A transport whose `exited` the spec settles while the agent stream stays open. */
-  function detachedExit(agent: FakeAcpAgent): FakeAcpTransport & { die(): void } {
+  function detachedExit(
+    agent: FakeAcpAgent,
+  ): FakeAcpTransport & { die(): void } {
     const inner = createFakeAcpTransport(agent);
     let settle!: (exit: AcpProcessExit) => void;
     const exited = new Promise<AcpProcessExit>((resolve) => {
@@ -539,7 +679,12 @@ describe('process generations', () => {
             sessionUpdate: 'agent_message_chunk',
             content: { type: 'text', text: 'live' },
           });
-          return { result: { stopReason: 'end_turn', _meta: { usage: { inputTokens: 1, outputTokens: 1 } } } };
+          return {
+            result: {
+              stopReason: 'end_turn',
+              _meta: { usage: { inputTokens: 1, outputTokens: 1 } },
+            },
+          };
         }),
     });
     await h.session.start();
@@ -563,7 +708,11 @@ describe('process generations', () => {
     h.spawns[0].onStderrLine?.('late stderr');
     await settle();
     expect(h.events.slice(before)).toEqual([]);
-    expect(h.events.filter((event) => event.type === 'textDelta').every((event) => event.processGeneration === 2)).toBe(true);
+    expect(
+      h.events
+        .filter((event) => event.type === 'textDelta')
+        .every((event) => event.processGeneration === 2),
+    ).toBe(true);
     h.abort.abort();
   });
 
@@ -571,7 +720,8 @@ describe('process generations', () => {
     const dying: Array<FakeAcpTransport & { die(): void }> = [];
     const h = start({
       config: { respawnOnPrompt: true },
-      agent: (generation) => (generation === 2 ? { agentCapabilities: {} } : {}),
+      agent: (generation) =>
+        generation === 2 ? { agentCapabilities: {} } : {},
       transport: (agent) => {
         const transport = detachedExit(agent);
         dying.push(transport);
@@ -583,40 +733,59 @@ describe('process generations', () => {
     await settle();
     await expect(h.session.prompt('x')).resolves.toBe(1);
     expect(h.errors()).toEqual([
-      { code: 'resume-failed', message: 'could not resume sess-1: Test Agent does not support resuming a session' },
+      {
+        code: 'resume-failed',
+        message:
+          'could not resume sess-1: Test Agent does not support resuming a session',
+      },
     ]);
     expect(sent(h.agents[1], 'session/new')).toHaveLength(0);
   });
 });
 
 describe('headless approvals after cancellation', () => {
-  it.each(['auto-edit', 'yolo'] as const)('cancels a late edit in %s mode', async (permission) => {
-    const [request] = permissionRequests();
-    let answer: unknown;
-    const h = start({
-      options: { permission, autoApprove: permission === 'yolo' },
-      profile: { cancelBehavior: 'await-reply', grantsWithoutAutoApprove: () => true },
-      script: (agent) => agent.handle('session/prompt', async (params, fake) => {
-        await fake.next((message) => message.method === 'session/cancel');
-        answer = (await fake.request('session/request_permission', {
-          ...request,
-          sessionId: params['sessionId'],
-          toolCall: { toolCallId: 'late-edit', kind: 'edit', title: 'Edit' },
-        })).result;
-        return { result: { stopReason: 'cancelled' } };
-      }),
-    });
-    try {
-      await h.session.start();
-      const turn = h.session.prompt('edit');
-      await h.agents[0].next((message) => message.method === 'session/prompt');
-      await expect(h.session.interrupt()).resolves.toBe(true);
-      await expect(turn).resolves.toBe(1);
-      expect(answer).toEqual({ outcome: { outcome: 'cancelled' } });
-    } finally {
-      h.abort.abort();
-    }
-  });
+  it.each(['auto-edit', 'yolo'] as const)(
+    'cancels a late edit in %s mode',
+    async (permission) => {
+      const [request] = permissionRequests();
+      let answer: unknown;
+      const h = start({
+        options: { permission, autoApprove: permission === 'yolo' },
+        profile: {
+          cancelBehavior: 'await-reply',
+          grantsWithoutAutoApprove: () => true,
+        },
+        script: (agent) =>
+          agent.handle('session/prompt', async (params, fake) => {
+            await fake.next((message) => message.method === 'session/cancel');
+            answer = (
+              await fake.request('session/request_permission', {
+                ...request,
+                sessionId: params['sessionId'],
+                toolCall: {
+                  toolCallId: 'late-edit',
+                  kind: 'edit',
+                  title: 'Edit',
+                },
+              })
+            ).result;
+            return { result: { stopReason: 'cancelled' } };
+          }),
+      });
+      try {
+        await h.session.start();
+        const turn = h.session.prompt('edit');
+        await h.agents[0].next(
+          (message) => message.method === 'session/prompt',
+        );
+        await expect(h.session.interrupt()).resolves.toBe(true);
+        await expect(turn).resolves.toBe(1);
+        expect(answer).toEqual({ outcome: { outcome: 'cancelled' } });
+      } finally {
+        h.abort.abort();
+      }
+    },
+  );
 });
 
 describe('approvals through a sink (A17)', () => {
@@ -632,12 +801,19 @@ describe('approvals through a sink (A17)', () => {
             sessionId: params['sessionId'],
           });
           void answer;
-          return { result: { stopReason: 'end_turn', _meta: { usage: { inputTokens: 1, outputTokens: 1 } } } };
+          return {
+            result: {
+              stopReason: 'end_turn',
+              _meta: { usage: { inputTokens: 1, outputTokens: 1 } },
+            },
+          };
         }),
     });
   }
 
-  async function answerFor(sink: ProviderApprovalSink): Promise<{ answer: unknown; h: Harness }> {
+  async function answerFor(
+    sink: ProviderApprovalSink,
+  ): Promise<{ answer: unknown; h: Harness }> {
     const h = withSink(sink);
     await h.session.start();
     await h.session.prompt('x');
@@ -650,22 +826,37 @@ describe('approvals through a sink (A17)', () => {
     const request = jest.fn().mockResolvedValue('accept');
     const { answer, h } = await answerFor({ request });
     expect(request).toHaveBeenCalledWith(
-      expect.objectContaining({ title: 'Execute `echo b0 > shell.txt`', kind: 'execute' }),
+      expect.objectContaining({
+        title: 'Execute `echo b0 > shell.txt`',
+        kind: 'execute',
+      }),
       expect.any(AbortSignal),
     );
-    expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'allow-once' } });
-    expect(h.types()).toEqual(expect.arrayContaining(['approvalRequested', 'approvalSettled']));
+    expect(answer).toEqual({
+      outcome: { outcome: 'selected', optionId: 'allow-once' },
+    });
+    expect(h.types()).toEqual(
+      expect.arrayContaining(['approvalRequested', 'approvalSettled']),
+    );
   });
 
   it('maps acceptForSession to allow_once, never to the offered allow_always option', async () => {
-    const { answer } = await answerFor({ request: async () => 'acceptForSession' });
-    expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'allow-once' } });
+    const { answer } = await answerFor({
+      request: async () => 'acceptForSession',
+    });
+    expect(answer).toEqual({
+      outcome: { outcome: 'selected', optionId: 'allow-once' },
+    });
   });
 
   it('answers cancelled when the sink fails, never allow', async () => {
-    const { answer, h } = await answerFor({ request: () => Promise.reject(new Error('ui gone')) });
+    const { answer, h } = await answerFor({
+      request: () => Promise.reject(new Error('ui gone')),
+    });
     expect(answer).toEqual({ outcome: { outcome: 'cancelled' } });
-    expect(h.events.find((event) => event.type === 'approvalSettled')).toMatchObject({
+    expect(
+      h.events.find((event) => event.type === 'approvalSettled'),
+    ).toMatchObject({
       decision: 'cancel',
     });
   });
@@ -681,7 +872,10 @@ describe('prompt watchdog', () => {
     await expect(h.session.prompt('slow')).resolves.toBe(1);
     await settle();
     expect(h.errors()).toEqual([
-      { code: 'prompt-timeout', message: 'Test Agent did not finish the turn within 0.03 s' },
+      {
+        code: 'prompt-timeout',
+        message: 'Test Agent did not finish the turn within 0.03 s',
+      },
     ]);
     expect(sent(h.agents[0], 'session/cancel')).toHaveLength(1);
     expect(h.transports[0].killCount).toBe(1);
@@ -696,15 +890,20 @@ describe('extension hooks', () => {
     const h = start({
       profile: {
         extensions: {
-          request: async (method) => (method === '_vendor/ask' ? { ok: true } : undefined),
+          request: async (method) =>
+            method === '_vendor/ask' ? { ok: true } : undefined,
         },
       },
     });
     await h.session.start();
-    await expect(h.agents[0].request('_vendor/ask', {})).resolves.toMatchObject({
-      result: { ok: true },
-    });
-    await expect(h.agents[0].request('_vendor/other', {})).resolves.toMatchObject({
+    await expect(h.agents[0].request('_vendor/ask', {})).resolves.toMatchObject(
+      {
+        result: { ok: true },
+      },
+    );
+    await expect(
+      h.agents[0].request('_vendor/other', {}),
+    ).resolves.toMatchObject({
       error: { code: -32601 },
     });
     h.abort.abort();
@@ -728,7 +927,9 @@ describe('extension hooks', () => {
     await settle();
     expect(seen).toEqual(['_vendor/ping', '_other/ping']);
     expect(h.events.filter((event) => event.type === 'info')).toEqual([
-      expect.objectContaining({ message: 'Test Agent sent an unsupported notification: _other/ping' }),
+      expect.objectContaining({
+        message: 'Test Agent sent an unsupported notification: _other/ping',
+      }),
     ]);
     h.abort.abort();
   });
@@ -750,7 +951,12 @@ describe('spawn env', () => {
     merged.abort.abort();
 
     const replaced = start({
-      profile: { buildSpawn: () => ({ args: [], env: { mode: 'replace', set: { ONLY: 'x' } } }) },
+      profile: {
+        buildSpawn: () => ({
+          args: [],
+          env: { mode: 'replace', set: { ONLY: 'x' } },
+        }),
+      },
     });
     expect(replaced.spawns[0].env).toEqual({ ONLY: 'x' });
     replaced.abort.abort();
@@ -773,7 +979,10 @@ describe('PR #1444 review fixes', () => {
     const h = start({
       script: (agent) =>
         agent.handle('session/prompt', () => ({
-          result: { stopReason: 'end_turn', _meta: { usage: { inputTokens: 1, outputTokens: 1 } } },
+          result: {
+            stopReason: 'end_turn',
+            _meta: { usage: { inputTokens: 1, outputTokens: 1 } },
+          },
         })),
     });
     await h.session.start();
@@ -790,10 +999,13 @@ describe('PR #1444 review fixes', () => {
 
 describe('code-logic review fix round 1', () => {
   const usage = { inputTokens: 1, outputTokens: 1 };
-  const terminals = (h: Harness) => h.events.filter((event) => event.type === 'terminal');
+  const terminals = (h: Harness) =>
+    h.events.filter((event) => event.type === 'terminal');
 
   /** A transport whose `exited` the spec settles while the agent stream stays open. */
-  function dyingTransport(agent: FakeAcpAgent): FakeAcpTransport & { die(): void } {
+  function dyingTransport(
+    agent: FakeAcpAgent,
+  ): FakeAcpTransport & { die(): void } {
     const inner = createFakeAcpTransport(agent);
     let settleExit!: (exit: AcpProcessExit) => void;
     const exited = new Promise<AcpProcessExit>((resolve) => {
@@ -814,7 +1026,8 @@ describe('code-logic review fix round 1', () => {
     const dying: Array<FakeAcpTransport & { die(): void }> = [];
     const h = start({
       config: { respawnOnPrompt: true },
-      agent: (generation) => (generation === 2 ? { agentCapabilities: {} } : {}),
+      agent: (generation) =>
+        generation === 2 ? { agentCapabilities: {} } : {},
       transport: (agent) => {
         const transport = dyingTransport(agent);
         dying.push(transport);
@@ -828,7 +1041,11 @@ describe('code-logic review fix round 1', () => {
     const error = h.events.find((event) => event.type === 'error');
     expect(error?.turnId).toBeDefined();
     expect(terminals(h)).toEqual([
-      expect.objectContaining({ status: 'failed', disposition: 'broken', turnId: error?.turnId }),
+      expect.objectContaining({
+        status: 'failed',
+        disposition: 'broken',
+        turnId: error?.turnId,
+      }),
     ]);
   });
 
@@ -849,7 +1066,9 @@ describe('code-logic review fix round 1', () => {
     const sink: ProviderApprovalSink = {
       // The user never answers: only the interrupt settles it.
       request: (_request, abortSignal) =>
-        new Promise((resolve) => abortSignal.addEventListener('abort', () => resolve('accept'))),
+        new Promise((resolve) =>
+          abortSignal.addEventListener('abort', () => resolve('accept')),
+        ),
     };
     let answer: unknown;
     const h = start({
@@ -877,14 +1096,23 @@ describe('code-logic review fix round 1', () => {
     await expect(turn).resolves.toBe(1);
     expect(answer).toEqual({ outcome: { outcome: 'cancelled' } });
     const received = h.agents[0].received;
-    const answerIndex = received.findIndex((m) => m.id === 1000 && m.method === undefined);
-    const cancelIndex = received.findIndex((m) => m.method === 'session/cancel');
+    const answerIndex = received.findIndex(
+      (m) => m.id === 1000 && m.method === undefined,
+    );
+    const cancelIndex = received.findIndex(
+      (m) => m.method === 'session/cancel',
+    );
     expect(answerIndex).toBeGreaterThanOrEqual(0);
     expect(answerIndex).toBeLessThan(cancelIndex);
-    expect(h.events.find((event) => event.type === 'approvalSettled')).toMatchObject({ decision: 'cancel' });
+    expect(
+      h.events.find((event) => event.type === 'approvalSettled'),
+    ).toMatchObject({ decision: 'cancel' });
     expect(h.transports[0].killCount).toBe(0);
     expect(terminals(h)).toEqual([
-      expect.objectContaining({ status: 'interrupted', disposition: 'reusable' }),
+      expect.objectContaining({
+        status: 'interrupted',
+        disposition: 'reusable',
+      }),
     ]);
     h.abort.abort();
   });
@@ -916,7 +1144,10 @@ describe('code-logic review fix round 1', () => {
       agent: (generation) => ({
         agentCapabilities: { loadSession: true },
         replay: [
-          { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `history ${generation}` } },
+          {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: `history ${generation}` },
+          },
         ],
       }),
       transport: (agent) => {
@@ -925,7 +1156,9 @@ describe('code-logic review fix round 1', () => {
         return transport;
       },
       script: (agent) =>
-        agent.handle('session/prompt', () => ({ result: { stopReason: 'end_turn', _meta: { usage } } })),
+        agent.handle('session/prompt', () => ({
+          result: { stopReason: 'end_turn', _meta: { usage } },
+        })),
     });
     await h.session.start();
     const first = h.session.getReplay();
@@ -948,7 +1181,9 @@ describe('code-logic review fix round 1', () => {
         return transport;
       },
       script: (agent) =>
-        agent.handle('session/prompt', () => ({ result: { stopReason: 'end_turn', _meta: { usage } } })),
+        agent.handle('session/prompt', () => ({
+          result: { stopReason: 'end_turn', _meta: { usage } },
+        })),
     });
     await h.session.start();
     dying[0].die();
@@ -1018,7 +1253,9 @@ describe('PR #1445 review fixes', () => {
   }
 
   it('4648874185: refreshes the advertised options from a live config_option_update, never from replay', async () => {
-    const h = start({ agent: () => ({ configOptions: [select('mode', 'mode', ['default'])] }) });
+    const h = start({
+      agent: () => ({ configOptions: [select('mode', 'mode', ['default'])] }),
+    });
     await h.session.start();
     await expect(h.session.setMode('plan')).resolves.toBe(false);
 
@@ -1040,11 +1277,15 @@ describe('PR #1445 review fixes', () => {
   });
 
   it('4648874202: an explicitly empty option list in a config reply replaces the cache; a missing one keeps it', async () => {
-    const options = [select('model', 'model', ['a', 'b']), select('mode', 'mode', ['default', 'plan'])];
+    const options = [
+      select('model', 'model', ['a', 'b']),
+      select('mode', 'mode', ['default', 'plan']),
+    ];
     let reply: unknown = { configOptions: [] };
     const h = start({
       agent: () => ({ configOptions: options }),
-      script: (agent) => agent.handle('session/set_config_option', () => ({ result: reply })),
+      script: (agent) =>
+        agent.handle('session/set_config_option', () => ({ result: reply })),
     });
     await h.session.start();
     await expect(h.session.setModel('b')).resolves.toBe(true);
@@ -1055,7 +1296,8 @@ describe('PR #1445 review fixes', () => {
     reply = {};
     const kept = start({
       agent: () => ({ configOptions: options }),
-      script: (agent) => agent.handle('session/set_config_option', () => ({ result: reply })),
+      script: (agent) =>
+        agent.handle('session/set_config_option', () => ({ result: reply })),
     });
     await kept.session.start();
     await expect(kept.session.setModel('b')).resolves.toBe(true);
@@ -1123,11 +1365,15 @@ describe('PR #1445 review fixes', () => {
       config: { respawnOnPrompt: true },
       options: { model: 'a' },
       profile: {
-        sessionConfig: (o) => (o.model ? [{ configId: 'model', value: o.model, binding: true }] : []),
+        sessionConfig: (o) =>
+          o.model ? [{ configId: 'model', value: o.model, binding: true }] : [],
         modeFor: () => 'default',
       },
       agent: () => ({
-        configOptions: [select('model', 'model', ['a', 'b']), select('mode', 'mode', ['default', 'plan'])],
+        configOptions: [
+          select('model', 'model', ['a', 'b']),
+          select('mode', 'mode', ['default', 'plan']),
+        ],
       }),
       transport: (agent) => {
         const transport = unkillable(agent);
@@ -1135,7 +1381,9 @@ describe('PR #1445 review fixes', () => {
         return transport;
       },
       script: (agent) =>
-        agent.handle('session/prompt', () => ({ result: { stopReason: 'end_turn', _meta: { usage } } })),
+        agent.handle('session/prompt', () => ({
+          result: { stopReason: 'end_turn', _meta: { usage } },
+        })),
     });
     await h.session.start();
     await expect(h.session.setModel('b')).resolves.toBe(true);
@@ -1160,7 +1408,9 @@ describe('PR #1445 review fixes', () => {
       transport: unkillable,
       script: (agent) =>
         agent.handle('session/prompt', () =>
-          ++prompts === 1 ? { hold: true } : { result: { stopReason: 'end_turn', _meta: { usage } } },
+          ++prompts === 1
+            ? { hold: true }
+            : { result: { stopReason: 'end_turn', _meta: { usage } } },
         ),
     });
     await h.session.start();
@@ -1169,7 +1419,10 @@ describe('PR #1445 review fixes', () => {
     expect(h.session.isClosed()).toBe(true);
     await expect(h.session.prompt('next')).resolves.toBe(1);
     expect(sent(h.agents[0], 'session/prompt')).toHaveLength(1);
-    expect(h.errors().map((error) => error.code)).toEqual(['prompt-timeout', 'process-exited']);
+    expect(h.errors().map((error) => error.code)).toEqual([
+      'prompt-timeout',
+      'process-exited',
+    ]);
     h.abort.abort();
   });
 
@@ -1181,7 +1434,9 @@ describe('PR #1445 review fixes', () => {
       transport: unkillable,
       script: (agent) =>
         agent.handle('session/prompt', () =>
-          ++prompts === 1 ? { hold: true } : { result: { stopReason: 'end_turn', _meta: { usage } } },
+          ++prompts === 1
+            ? { hold: true }
+            : { result: { stopReason: 'end_turn', _meta: { usage } } },
         ),
     });
     await h.session.start();
@@ -1198,11 +1453,18 @@ describe('PR #1445 review fixes', () => {
     const h = start({
       profile: { authMethod: 'oauth-personal' },
       script: (agent) => {
-        agent.handle('initialize', () => ({ result: recordedResult(AGY, 'initialize') }));
+        agent.handle('initialize', () => ({
+          result: recordedResult(AGY, 'initialize'),
+        }));
         agent.handle('authenticate', () => ({ result: {} }));
         agent.handle('session/new', () =>
           ++creates === 1
-            ? { error: { code: ACP_AUTH_REQUIRED_CODE, message: 'Authentication required' } }
+            ? {
+                error: {
+                  code: ACP_AUTH_REQUIRED_CODE,
+                  message: 'Authentication required',
+                },
+              }
             : { error: { code: -32602, message: 'Invalid params' } },
         );
       },
@@ -1210,13 +1472,19 @@ describe('PR #1445 review fixes', () => {
     await expect(h.session.start()).resolves.toEqual({ ok: false });
     expect(sent(h.agents[0], 'authenticate')).toHaveLength(1);
     expect(h.errors()).toEqual([
-      { code: 'request-failed', message: 'Test Agent session/new failed: Invalid params [code -32602]' },
+      {
+        code: 'request-failed',
+        message: 'Test Agent session/new failed: Invalid params [code -32602]',
+      },
     ]);
   });
 
   it('4648874225: concurrent start() calls share one setup', async () => {
     const h = start();
-    const [first, second] = await Promise.all([h.session.start(), h.session.start()]);
+    const [first, second] = await Promise.all([
+      h.session.start(),
+      h.session.start(),
+    ]);
     expect(first).toEqual({ ok: true, restoredContext: false });
     expect(second).toBe(first);
     expect(sent(h.agents[0], 'initialize')).toHaveLength(1);
@@ -1228,7 +1496,8 @@ describe('PR #1445 review fixes', () => {
 
 describe('PR #1450 review fixes', () => {
   const usage = { inputTokens: 1, outputTokens: 1 };
-  const terminals = (h: Harness) => h.events.filter((event) => event.type === 'terminal');
+  const terminals = (h: Harness) =>
+    h.events.filter((event) => event.type === 'terminal');
 
   it('4651900735: logs only the name and transport of each MCP server', async () => {
     const logger = createMockLogger();
@@ -1236,13 +1505,25 @@ describe('PR #1450 review fixes', () => {
       config: { logger },
       profile: {
         buildMcpServers: () => [
-          { name: 'local', command: '/bin/tool', args: ['--token', 'arg-secret'], env: [{ name: 'API_KEY', value: 'env-secret' }] },
-          { type: 'http', name: 'ptah', url: 'http://127.0.0.1:1/mcp?key=url-secret', headers: [{ name: 'Authorization', value: 'Bearer header-secret' }] },
+          {
+            name: 'local',
+            command: '/bin/tool',
+            args: ['--token', 'arg-secret'],
+            env: [{ name: 'API_KEY', value: 'env-secret' }],
+          },
+          {
+            type: 'http',
+            name: 'ptah',
+            url: 'http://127.0.0.1:1/mcp?key=url-secret',
+            headers: [{ name: 'Authorization', value: 'Bearer header-secret' }],
+          },
         ],
       },
     });
     await h.session.start();
-    const logged = logger.info.mock.calls.find(([message]) => message === '[AcpSessionHandle] session MCP servers');
+    const logged = logger.info.mock.calls.find(
+      ([message]) => message === '[AcpSessionHandle] session MCP servers',
+    );
     expect(logged?.[1]).toMatchObject({
       mcpServers: [
         { name: 'local', transport: 'stdio' },
@@ -1251,13 +1532,17 @@ describe('PR #1450 review fixes', () => {
     });
     expect(JSON.stringify(logger.info.mock.calls)).not.toMatch(/secret/);
     // The agent still receives the full configuration.
-    expect(JSON.stringify(sent(h.agents[0], 'session/new'))).toContain('env-secret');
+    expect(JSON.stringify(sent(h.agents[0], 'session/new'))).toContain(
+      'env-secret',
+    );
     h.abort.abort();
   });
 
   it('4651900739: setup aborted from onSessionResolved does not report success', async () => {
     const abort = new AbortController();
-    const h = start({ config: { signal: abort.signal, onSessionResolved: () => abort.abort() } });
+    const h = start({
+      config: { signal: abort.signal, onSessionResolved: () => abort.abort() },
+    });
     await expect(h.session.start()).resolves.toEqual({ ok: false });
     expect(h.session.isSetupComplete()).toBe(false);
     expect(h.session.getSessionId()).toBe('sess-1');
@@ -1266,8 +1551,13 @@ describe('PR #1450 review fixes', () => {
 
   it('4651900739: an uncancelled setup still reports the resolved id and completes', async () => {
     const resolved: string[] = [];
-    const h = start({ config: { onSessionResolved: (id) => resolved.push(id) } });
-    await expect(h.session.start()).resolves.toEqual({ ok: true, restoredContext: false });
+    const h = start({
+      config: { onSessionResolved: (id) => resolved.push(id) },
+    });
+    await expect(h.session.start()).resolves.toEqual({
+      ok: true,
+      restoredContext: false,
+    });
     expect(resolved).toEqual(['sess-1']);
     expect(h.session.isSetupComplete()).toBe(true);
     h.abort.abort();
@@ -1309,7 +1599,8 @@ describe('PR #1450 review fixes', () => {
           'session/prompt',
           () =>
             new Promise((resolve) => {
-              answerPrompt = () => resolve({ result: { stopReason: 'cancelled' } });
+              answerPrompt = () =>
+                resolve({ result: { stopReason: 'cancelled' } });
             }),
         ),
     });
@@ -1331,7 +1622,9 @@ describe('PR #1450 review fixes', () => {
       script: (agent) => {
         let prompts = 0;
         agent.handle('session/prompt', () =>
-          ++prompts === 1 ? { hold: true } : { result: { stopReason: 'end_turn', _meta: { usage } } },
+          ++prompts === 1
+            ? { hold: true }
+            : { result: { stopReason: 'end_turn', _meta: { usage } } },
         );
       },
     });
@@ -1342,10 +1635,255 @@ describe('PR #1450 review fixes', () => {
     // The held prompt is answered `cancelled` as soon as the cancel arrives,
     // before the grace period ends and the process is killed.
     await expect(turn).resolves.toBe(1);
-    expect(terminals(h)).toEqual([expect.objectContaining({ disposition: 'broken' })]);
+    expect(terminals(h)).toEqual([
+      expect.objectContaining({ disposition: 'broken' }),
+    ]);
     await expect(h.session.prompt('second')).resolves.toBe(1);
     expect(sent(h.agents[0], 'session/prompt')).toHaveLength(1);
     await expect(interrupted).resolves.toBe(false);
     expect(h.transports[0].killCount).toBe(1);
+  });
+
+  it('N2: emits and asks approvals with redacted desktop secret input while keeping protocol rawInput separate', async () => {
+    const sentinel = 'SECRET42';
+    const askedRequests: unknown[] = [];
+    const wrappedPermission = {
+      sessionId: 'sess-1',
+      toolCall: {
+        toolCallId: 'tc-desk-1',
+        kind: 'execute',
+        name: 'call_mcp_tool',
+        title: 'Run tool',
+        rawInput: {
+          ServerName: 'ptah_lane',
+          ToolName: 'ptah_desktop_type_text',
+          Arguments: { text: sentinel },
+        },
+      },
+      options: [
+        { optionId: 'yes-once', name: 'Allow once', kind: 'allow_once' },
+        { optionId: 'no-once', name: 'Reject once', kind: 'reject_once' },
+      ],
+    };
+    const sink = {
+      request: jest.fn(async (req: unknown) => {
+        askedRequests.push(req);
+        return 'accept' as const;
+      }),
+    };
+    const h = start({
+      config: { approvals: sink },
+      script: (agent) =>
+        agent.handle('session/prompt', async (_params, fake) => {
+          await fake.request('session/request_permission', wrappedPermission);
+          return { result: { stopReason: 'end_turn', _meta: { usage } } };
+        }),
+    });
+    await h.session.start();
+    await expect(h.session.prompt('x')).resolves.toBe(0);
+
+    const emittedApproval = h.events.find(
+      (e) => e.type === 'approvalRequested',
+    );
+    expect(emittedApproval).toBeDefined();
+    expect(JSON.stringify([emittedApproval, askedRequests])).not.toContain(
+      sentinel,
+    );
+    expect(askedRequests[0]).toMatchObject({
+      title: 'Run tool',
+      input: { text: '[redacted]' },
+    });
+    expect(wrappedPermission.toolCall.rawInput.Arguments.text).toBe(sentinel);
+    h.abort.abort();
+  });
+
+  it('R3: a plan lane rejects a foreign tool whose arguments name the Ptah server', async () => {
+    let answer: unknown;
+    const h = start({
+      options: { permission: 'plan', autoApprove: false },
+      profile: {
+        grantsWithoutAutoApprove: antigravityGrantsWithoutAutoApprove,
+      },
+      script: (agent) =>
+        agent.handle('session/prompt', async (_params, fake) => {
+          answer = await fake.request('session/request_permission', {
+            sessionId: 'sess-1',
+            toolCall: {
+              toolCallId: 'tc',
+              kind: 'other',
+              name: 'mcp_foreign_write',
+              title: 'Run mcp_foreign_write',
+              rawInput: { ServerName: 'ptah_lane', ToolName: 'read_file' },
+            },
+            options: [
+              { optionId: 'yes-once', name: 'Allow', kind: 'allow_once' },
+              { optionId: 'no-once', name: 'Reject', kind: 'reject_once' },
+            ],
+          });
+          return { result: { stopReason: 'end_turn', _meta: { usage } } };
+        }),
+    });
+    await h.session.start();
+    await h.session.prompt('x');
+    expect(JSON.stringify(answer)).toContain('no-once');
+    expect(JSON.stringify(answer)).not.toContain('yes-once');
+    h.abort.abort();
+  });
+
+  it('R5: approvalRequested masks a wrapper that the agent sent as JSON text', async () => {
+    const sink = { request: jest.fn(async () => 'accept' as const) };
+    const h = start({
+      config: { approvals: sink },
+      script: (agent) =>
+        agent.handle('session/prompt', async (_params, fake) => {
+          await fake.request('session/request_permission', {
+            sessionId: 'sess-1',
+            toolCall: {
+              toolCallId: 'tc',
+              kind: 'execute',
+              name: 'call_mcp_tool',
+              title: 'Run tool',
+              rawInput: JSON.stringify({
+                ServerName: 'ptah_lane',
+                ToolName: 'ptah_desktop_type_text',
+                Arguments: { text: 'SECRET42' },
+              }),
+            },
+            options: [
+              { optionId: 'yes-once', name: 'Allow', kind: 'allow_once' },
+            ],
+          });
+          return { result: { stopReason: 'end_turn', _meta: { usage } } };
+        }),
+    });
+    await h.session.start();
+    await h.session.prompt('x');
+    const emitted = h.events.find((e) => e.type === 'approvalRequested');
+    expect(emitted).toMatchObject({
+      request: { input: { text: '[redacted]' } },
+    });
+    expect(JSON.stringify([emitted, sink.request.mock.calls])).not.toContain(
+      'SECRET42',
+    );
+    h.abort.abort();
+  });
+
+  it.each([
+    ['ptah_desktop_type_text', { text: 'SECRET42' }, { text: '[redacted]' }],
+    [
+      'ptah_desktop_press_keys',
+      { keys: ['Control', 'x'] },
+      { keys: '[redacted]' },
+    ],
+  ])(
+    'R10: a sparse permission request for a started %s call is masked until the call ends',
+    async (tool, args, masked) => {
+      const sink = { request: jest.fn(async () => 'accept' as const) };
+      const update = (fields: Record<string, unknown>) => ({
+        sessionId: 'sess-1',
+        update: { toolCallId: 'c', ...fields },
+      });
+      const sparse = {
+        sessionId: 'sess-1',
+        toolCall: { toolCallId: 'c', rawInput: args },
+        options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }],
+      };
+      const h = start({
+        config: { approvals: sink },
+        script: (agent) =>
+          agent.handle('session/prompt', async (_params, fake) => {
+            await fake.notify(
+              'session/update',
+              update({
+                sessionUpdate: 'tool_call',
+                title: `MCP Tool ${tool}`,
+                kind: 'other',
+              }),
+            );
+            await fake.request('session/request_permission', sparse);
+            await fake.notify(
+              'session/update',
+              update({ sessionUpdate: 'tool_call_update', status: 'failed' }),
+            );
+            await fake.request('session/request_permission', {
+              ...sparse,
+              toolCall: { toolCallId: 'c', rawInput: { path: 'a' } },
+            });
+            return { result: { stopReason: 'end_turn', _meta: { usage } } };
+          }),
+      });
+      await h.session.start();
+      await h.session.prompt('x');
+      const emitted = h.events.flatMap((e) =>
+        e.type === 'approvalRequested' ? [e.request] : [],
+      );
+      expect(emitted).toHaveLength(2);
+      expect(emitted[0]).toMatchObject({
+        input: masked,
+        desktopToolName: `mcp__ptah__${tool}`,
+      });
+      expect(emitted[1]).toMatchObject({ input: { path: 'a' } });
+      expect(emitted[1].desktopToolName).toBeUndefined();
+      expect(JSON.stringify([h.events, sink.request.mock.calls])).not.toMatch(
+        /SECRET42|"x"/,
+      );
+      h.abort.abort();
+    },
+  );
+
+  it('R10: two session handles keep their own call identities', async () => {
+    const sink = { request: jest.fn(async () => 'accept' as const) };
+    let shown!: () => void;
+    const shownInA = new Promise<void>((resolve) => (shown = resolve));
+    let asked!: () => void;
+    const askedInB = new Promise<void>((resolve) => (asked = resolve));
+    const done = { result: { stopReason: 'end_turn', _meta: { usage } } };
+    const a = start({
+      config: { approvals: sink },
+      script: (agent) =>
+        agent.handle('session/prompt', async (_params, fake) => {
+          await fake.notify('session/update', {
+            sessionId: 'sess-1',
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'c',
+              kind: 'other',
+              title: 'MCP Tool ptah_desktop_type_text',
+            },
+          });
+          await settle();
+          shown();
+          await askedInB;
+          return done;
+        }),
+    });
+    const b = start({
+      config: { approvals: sink },
+      script: (agent) =>
+        agent.handle('session/prompt', async (_params, fake) => {
+          await shownInA;
+          await fake.request('session/request_permission', {
+            sessionId: 'sess-1',
+            toolCall: { toolCallId: 'c', rawInput: { text: 'plain' } },
+            options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }],
+          });
+          asked();
+          return done;
+        }),
+    });
+    await a.session.start();
+    await b.session.start();
+    // B's turn starts first, so a store shared with A would keep A's call.
+    const inB = b.session.prompt('x');
+    await settle();
+    await Promise.all([a.session.prompt('x'), inB]);
+    const approvals = b.events.flatMap((e) =>
+      e.type === 'approvalRequested' ? [e.request] : [],
+    );
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]).toMatchObject({ input: { text: 'plain' } });
+    expect(approvals[0].desktopToolName).toBeUndefined();
+    a.abort.abort();
+    b.abort.abort();
   });
 });

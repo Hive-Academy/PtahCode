@@ -1,11 +1,15 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   InjectionToken,
   OnInit,
   computed,
+  effect,
   inject,
+  output,
   signal,
+  untracked,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { AppStateManager, VSCodeService } from '@ptah-extension/core';
@@ -156,7 +160,7 @@ export const CORPUS_CHAT_NAVIGATOR = new InjectionToken<CorpusChatNavigator>(
                   ptahButton
                   variant="ghost"
                   size="xs"
-                  [disabled]="busyName() === corpus.name"
+                  [disabled]="busyNames().has(corpus.name)"
                   (click)="onPrimeInNewChat(corpus)"
                   [attr.aria-label]="
                     'Prime corpus ' + corpus.name + ' in a new chat'
@@ -169,7 +173,7 @@ export const CORPUS_CHAT_NAVIGATOR = new InjectionToken<CorpusChatNavigator>(
                   ptahButton
                   variant="ghost"
                   size="xs"
-                  [disabled]="busyName() === corpus.name"
+                  [disabled]="busyNames().has(corpus.name)"
                   (click)="onReprime(corpus)"
                   [attr.aria-label]="'Reprime corpus ' + corpus.name"
                 >
@@ -180,7 +184,7 @@ export const CORPUS_CHAT_NAVIGATOR = new InjectionToken<CorpusChatNavigator>(
                   ptahButton
                   variant="ghost"
                   size="xs"
-                  [disabled]="busyName() === corpus.name"
+                  [disabled]="busyNames().has(corpus.name)"
                   (click)="onRebuild(corpus)"
                   [attr.aria-label]="'Rebuild corpus ' + corpus.name"
                 >
@@ -189,7 +193,7 @@ export const CORPUS_CHAT_NAVIGATOR = new InjectionToken<CorpusChatNavigator>(
                 <button
                   type="button"
                   class="btn btn-xs btn-ghost text-error"
-                  [disabled]="busyName() === corpus.name"
+                  [disabled]="busyNames().has(corpus.name)"
                   (click)="onDelete(corpus)"
                   [attr.aria-label]="'Delete corpus ' + corpus.name"
                 >
@@ -206,7 +210,7 @@ export const CORPUS_CHAT_NAVIGATOR = new InjectionToken<CorpusChatNavigator>(
           <ptah-corpus-suggestions
             [suggestions]="visibleSuggestions()"
             [loading]="suggestLoading()"
-            [busyName]="busyName()"
+            [busyNames]="busyNames()"
             (create)="onCreateSuggestion($event)"
             (dismiss)="onDismissSuggestion($event)"
           />
@@ -230,12 +234,32 @@ export class CorpusListComponent implements OnInit {
     optional: true,
   });
 
+  /** Emits the latest boards count (or error flag) after list reloads or mutations. */
+  public readonly corporaStateChange = output<{
+    readonly count: number | null;
+    readonly error: boolean;
+  }>();
+
   protected readonly corpora = signal<readonly CorpusEntry[]>([]);
   protected readonly loading = signal<boolean>(false);
-  protected readonly error = signal<string | null>(null);
+  private readonly listError = signal<string | null>(null);
+  /** Kept apart from `listError`, so the reload after one action keeps the error of another. */
+  private readonly actionError = signal<string | null>(null);
+  protected readonly error = computed(
+    () =>
+      [this.actionError(), this.listError()]
+        .filter((message) => message !== null)
+        .join(' ') || null,
+  );
   protected readonly info = signal<string | null>(null);
   protected readonly buildOpen = signal<boolean>(false);
-  protected readonly busyName = signal<string | null>(null);
+  /** Actions in flight, oldest first. Actions on different boards can overlap. */
+  private readonly runningActions = signal<
+    readonly { readonly name: string }[]
+  >([]);
+  protected readonly busyNames = computed<ReadonlySet<string>>(
+    () => new Set(this.runningActions().map((action) => action.name)),
+  );
   protected readonly skeletonRows = [0, 1, 2] as const;
 
   protected readonly suggestions = signal<readonly CorpusSuggestion[]>([]);
@@ -247,6 +271,31 @@ export class CorpusListComponent implements OnInit {
     return this.suggestions().filter((s) => !hidden.has(s.suggestedName));
   });
 
+  private destroyed = false;
+  private listReqSeq = 0;
+  private suggestReqSeq = 0;
+  /** Bumped on a workspace change; answers of earlier actions are then dropped. */
+  private actionEpoch = 0;
+  private lastWorkspaceRoot: string | null = null;
+
+  public constructor() {
+    inject(DestroyRef).onDestroy(() => {
+      this.destroyed = true;
+      this.listReqSeq++;
+      this.suggestReqSeq++;
+      this.actionEpoch++;
+    });
+
+    this.lastWorkspaceRoot = this.appState.workspaceInfo()?.path ?? null;
+    effect(() => {
+      const path = this.appState.workspaceInfo()?.path ?? null;
+      const prev = this.lastWorkspaceRoot;
+      this.lastWorkspaceRoot = path;
+      if (prev === path) return;
+      untracked(() => this.resetAndReloadForWorkspace());
+    });
+  }
+
   public ngOnInit(): void {
     // `refresh()` tail-calls `loadSuggestions()`, so a single call loads both
     // the corpus list and the suggestion strip — no separate suggest fetch here.
@@ -254,6 +303,7 @@ export class CorpusListComponent implements OnInit {
   }
 
   protected onRefresh(): void {
+    this.actionError.set(null);
     void this.refresh();
   }
 
@@ -313,18 +363,53 @@ export class CorpusListComponent implements OnInit {
     }
   }
 
+  private resetAndReloadForWorkspace(): void {
+    this.listReqSeq++;
+    this.suggestReqSeq++;
+    this.actionEpoch++;
+    this.corpora.set([]);
+    this.suggestions.set([]);
+    this.listError.set(null);
+    this.actionError.set(null);
+    this.info.set(null);
+    this.buildOpen.set(false);
+    this.runningActions.set([]);
+    this.dismissed.set(new Set());
+    this.loading.set(false);
+    this.suggestLoading.set(false);
+    void this.refresh();
+  }
+
   private async refresh(): Promise<void> {
+    const requestRoot = this.appState.workspaceInfo()?.path ?? null;
+    const seq = ++this.listReqSeq;
+    const isCurrent = (): boolean =>
+      !this.destroyed &&
+      seq === this.listReqSeq &&
+      (this.appState.workspaceInfo()?.path ?? null) === requestRoot;
+
     this.loading.set(true);
-    this.error.set(null);
+    this.listError.set(null);
     try {
-      const root = this.appState.workspaceInfo()?.path;
-      const result = await this.rpc.listCorpora(root);
+      const result = await this.rpc.listCorpora(requestRoot ?? undefined);
+      if (!isCurrent()) return;
       this.corpora.set(result.corpora);
+      this.corporaStateChange.emit({
+        count: result.corpora.length,
+        error: false,
+      });
     } catch (err) {
-      this.error.set(toErrorMessage(err));
+      // degradation-audit: reported - shown to the user through error(); a stale
+      // answer is dropped because a newer request owns the state.
+      if (!isCurrent()) return;
+      this.listError.set(toErrorMessage(err));
+      this.corporaStateChange.emit({ count: null, error: true });
     } finally {
-      this.loading.set(false);
+      if (isCurrent()) {
+        this.loading.set(false);
+      }
     }
+    // A stale request returned early above, so this request is still current.
     void this.loadSuggestions();
   }
 
@@ -334,44 +419,88 @@ export class CorpusListComponent implements OnInit {
    * corpus list (which is the primary content of this panel).
    */
   private async loadSuggestions(): Promise<void> {
+    const requestRoot = this.appState.workspaceInfo()?.path ?? null;
+    const seq = ++this.suggestReqSeq;
+    const isCurrent = (): boolean =>
+      !this.destroyed &&
+      seq === this.suggestReqSeq &&
+      (this.appState.workspaceInfo()?.path ?? null) === requestRoot;
+
     this.suggestLoading.set(true);
     try {
-      const root = this.appState.workspaceInfo()?.path;
       const result = await this.rpc.suggestCorpora(
-        root !== undefined ? { workspaceRoot: root } : undefined,
+        requestRoot !== null ? { workspaceRoot: requestRoot } : undefined,
       );
+      if (!isCurrent()) return;
       this.suggestions.set(result.suggestions);
-    } catch {
+    } catch (err) {
+      // degradation-audit: optional-capability - suggestions are an optional
+      // hint; a failed read is logged and the strip stays empty. A stale answer
+      // is dropped because a newer request owns the list.
+      if (!isCurrent()) return;
+      console.warn('[corpus-list] suggestCorpora failed', err);
       this.suggestions.set([]);
     } finally {
-      this.suggestLoading.set(false);
+      if (isCurrent()) {
+        this.suggestLoading.set(false);
+      }
     }
   }
 
-  private async runBuild(params: CorpusBuildParams): Promise<void> {
-    this.error.set(null);
+  /**
+   * Start an action on one board. Its answer stays current while actions on other
+   * boards run, until the workspace changes or the component is destroyed.
+   */
+  private beginAction(name: string): {
+    readonly isCurrent: () => boolean;
+    readonly finish: () => void;
+  } {
+    const requestRoot = this.appState.workspaceInfo()?.path ?? null;
+    const epoch = this.actionEpoch;
+    const action = { name };
+    this.listError.set(null);
+    this.actionError.set(null);
     this.info.set(null);
-    this.busyName.set(params.name);
+    this.runningActions.update((running) => [...running, action]);
+    return {
+      isCurrent: () =>
+        !this.destroyed &&
+        epoch === this.actionEpoch &&
+        (this.appState.workspaceInfo()?.path ?? null) === requestRoot,
+      finish: () =>
+        this.runningActions.update((running) =>
+          running.filter((other) => other !== action),
+        ),
+    };
+  }
+
+  private async runBuild(params: CorpusBuildParams): Promise<void> {
+    if (this.busyNames().has(params.name)) return;
+    const { isCurrent, finish } = this.beginAction(params.name);
     try {
       const result = await this.rpc.buildCorpus(params);
+      if (!isCurrent()) return;
       this.info.set(
         `Built corpus '${result.corpus.name}' (${result.corpus.count} memories).`,
       );
       await this.refresh();
     } catch (err) {
-      this.error.set(toErrorMessage(err));
+      // degradation-audit: reported - shown to the user through error(); an
+      // answer for a previous workspace or a destroyed view is dropped.
+      if (!isCurrent()) return;
+      this.actionError.set(toErrorMessage(err));
     } finally {
-      this.busyName.set(null);
+      finish();
     }
   }
 
   private async runPrime(corpus: CorpusEntry): Promise<void> {
-    this.error.set(null);
-    this.info.set(null);
-    this.busyName.set(corpus.name);
+    const { isCurrent, finish } = this.beginAction(corpus.name);
     try {
       const result = await this.rpc.primeCorpus(corpus.name);
+      if (!isCurrent()) return;
       const opened = await this.routeToChat(result.sessionId);
+      if (!isCurrent()) return;
       if (opened) {
         this.info.set(
           `Primed '${corpus.name}' — opened priming session ${result.sessionId}.`,
@@ -381,43 +510,52 @@ export class CorpusListComponent implements OnInit {
           `Primed '${corpus.name}' — session id ${result.sessionId}.`,
         );
       }
+      void this.refresh();
     } catch (err) {
-      this.error.set(toErrorMessage(err));
+      // degradation-audit: reported - shown to the user through error(); an
+      // answer for a previous workspace or a destroyed view is dropped.
+      if (!isCurrent()) return;
+      this.actionError.set(toErrorMessage(err));
     } finally {
-      this.busyName.set(null);
+      finish();
     }
   }
 
   private async runReprime(corpus: CorpusEntry): Promise<void> {
-    this.error.set(null);
-    this.info.set(null);
-    this.busyName.set(corpus.name);
+    const { isCurrent, finish } = this.beginAction(corpus.name);
     try {
       const result = await this.rpc.reprimeCorpus(corpus.name);
+      if (!isCurrent()) return;
       this.info.set(
         `Reprimed '${corpus.name}' — new session ${result.sessionId}.`,
       );
+      void this.refresh();
     } catch (err) {
-      this.error.set(toErrorMessage(err));
+      // degradation-audit: reported - shown to the user through error(); an
+      // answer for a previous workspace or a destroyed view is dropped.
+      if (!isCurrent()) return;
+      this.actionError.set(toErrorMessage(err));
     } finally {
-      this.busyName.set(null);
+      finish();
     }
   }
 
   private async runRebuild(corpus: CorpusEntry): Promise<void> {
-    this.error.set(null);
-    this.info.set(null);
-    this.busyName.set(corpus.name);
+    const { isCurrent, finish } = this.beginAction(corpus.name);
     try {
       const result = await this.rpc.rebuildCorpus(corpus.name);
+      if (!isCurrent()) return;
       this.info.set(
         `Rebuilt '${corpus.name}' — added ${result.added}, removed ${result.removed}.`,
       );
       await this.refresh();
     } catch (err) {
-      this.error.set(toErrorMessage(err));
+      // degradation-audit: reported - shown to the user through error(); an
+      // answer for a previous workspace or a destroyed view is dropped.
+      if (!isCurrent()) return;
+      this.actionError.set(toErrorMessage(err));
     } finally {
-      this.busyName.set(null);
+      finish();
     }
   }
 
@@ -436,17 +574,19 @@ export class CorpusListComponent implements OnInit {
   }
 
   private async runDelete(corpus: CorpusEntry): Promise<void> {
-    this.error.set(null);
-    this.info.set(null);
-    this.busyName.set(corpus.name);
+    const { isCurrent, finish } = this.beginAction(corpus.name);
     try {
       await this.rpc.deleteCorpus(corpus.name);
+      if (!isCurrent()) return;
       this.info.set(`Deleted '${corpus.name}'.`);
       await this.refresh();
     } catch (err) {
-      this.error.set(toErrorMessage(err));
+      // degradation-audit: reported - shown to the user through error(); an
+      // answer for a previous workspace or a destroyed view is dropped.
+      if (!isCurrent()) return;
+      this.actionError.set(toErrorMessage(err));
     } finally {
-      this.busyName.set(null);
+      finish();
     }
   }
 }

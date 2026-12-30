@@ -493,6 +493,26 @@ describe('desktop-tool-handlers', () => {
     });
     expect(clickSpy).not.toHaveBeenCalled();
 
+    // Invalid payloads on typeText / pressKeys never echo input text or arbitrary keys.
+    const invalidType = await handleDesktopToolCall(
+      DESKTOP_TYPE_TEXT_TOOL_NAME,
+      { text: 123, [SENTINEL]: SENTINEL },
+      session,
+      service,
+    );
+    expect(invalidType.isError).toBe(true);
+    expect(invalidType.text).not.toContain(SENTINEL);
+
+    const invalidKeys = await handleDesktopToolCall(
+      DESKTOP_PRESS_KEYS_TOOL_NAME,
+      { keys: SENTINEL, [SENTINEL_B64]: SENTINEL },
+      session,
+      service,
+    );
+    expect(invalidKeys.isError).toBe(true);
+    expect(invalidKeys.text).not.toContain(SENTINEL);
+    expect(invalidKeys.text).not.toContain(SENTINEL_B64);
+
     const emptyReply = await handleDesktopToolCall(
       DESKTOP_CLICK_TOOL_NAME,
       {},
@@ -581,5 +601,155 @@ describe('desktop-tool-handlers', () => {
         message: 'Desktop control backend operation failed.',
       },
     });
+  });
+
+  it('rejects duplicate monitor ids past index 15 (e.g. index 17) and preserves primary past cap', async () => {
+    const monitorsWithDupAt17 = Array.from({ length: 18 }, (_, idx) => ({
+      id: deriveMonitorId(idx === 17 ? 'dup-0' : `dup-${idx}`),
+      isPrimary: idx === 0,
+      bounds: { x: idx * 1920, y: 0, width: 1920, height: 1080 },
+      physicalSize: { width: 1920, height: 1080 },
+      scaleFactor: 1,
+    }));
+    const dupPort: DesktopControlPort = {
+      ...buildDesktopNamespace(),
+      listMonitors: async () => ({
+        ok: true,
+        value: monitorsWithDupAt17,
+      }),
+    };
+    const dupReply = await handleDesktopToolCall(
+      DESKTOP_LIST_MONITORS_TOOL_NAME,
+      {},
+      session,
+      dupPort,
+    );
+    expect(dupReply.isError).toBe(true);
+    expect(JSON.parse(dupReply.text)).toEqual({
+      ok: false,
+      error: {
+        code: 'backend-failure',
+        operation: 'listMonitors',
+        message: 'Desktop control backend operation failed.',
+      },
+    });
+
+    const monitorsWithDupAt16 = Array.from({ length: 17 }, (_, idx) => ({
+      id: deriveMonitorId(idx === 16 ? 'dup16-0' : `dup16-${idx}`),
+      isPrimary: idx === 0,
+      bounds: { x: idx * 1920, y: 0, width: 1920, height: 1080 },
+      physicalSize: { width: 1920, height: 1080 },
+      scaleFactor: 1,
+    }));
+    const dup16Reply = await handleDesktopToolCall(
+      DESKTOP_LIST_MONITORS_TOOL_NAME,
+      {},
+      session,
+      {
+        ...buildDesktopNamespace(),
+        listMonitors: async () => ({
+          ok: true,
+          value: monitorsWithDupAt16,
+        }),
+      },
+    );
+    expect(dup16Reply.isError).toBe(true);
+
+    const primaryAt17Monitors = Array.from({ length: 18 }, (_, idx) => ({
+      id: deriveMonitorId(`unique-${idx}`),
+      isPrimary: idx === 17,
+      bounds: { x: idx * 1920, y: 0, width: 1920, height: 1080 },
+      physicalSize: { width: 1920, height: 1080 },
+      scaleFactor: 1,
+    }));
+    const primaryAt17Port: DesktopControlPort = {
+      ...buildDesktopNamespace(),
+      listMonitors: async () => ({
+        ok: true,
+        value: primaryAt17Monitors,
+      }),
+    };
+    const cappedReply = await handleDesktopToolCall(
+      DESKTOP_LIST_MONITORS_TOOL_NAME,
+      {},
+      session,
+      primaryAt17Port,
+    );
+    expect(cappedReply.isError).toBe(false);
+    const parsed = JSON.parse(cappedReply.text) as {
+      ok: boolean;
+      value: Array<{ id: string; isPrimary: boolean }>;
+    };
+    expect(parsed.value).toHaveLength(16);
+    expect(parsed.value.some((m) => m.isPrimary)).toBe(true);
+    expect(parsed.value[15]?.id).toBe(deriveMonitorId('unique-17'));
+  });
+
+  it('never echoes input sentinels across typeText, pressKeys, or drag error paths', async () => {
+    const secret = 'SENTINEL-hunter2-xyz';
+    const throwingBackend = createHealthyBackend({
+      typeText: async () => {
+        throw new Error(`threw ${secret}`);
+      },
+      pressKeys: async () => {
+        throw new Error(`threw ${secret}`);
+      },
+    });
+    const service = new DesktopControlService(throwingBackend, 'linux');
+    const echoingPort: DesktopControlPort = {
+      ...buildDesktopNamespace(),
+      typeText: async () => ({
+        ok: false,
+        error: {
+          code: 'backend-failure',
+          operation: 'typeText',
+          message: `backend echoed ${secret}`,
+        },
+      }),
+    };
+
+    const badPayloads: Array<[string, unknown]> = [
+      [DESKTOP_TYPE_TEXT_TOOL_NAME, { text: `${secret}\0` }],
+      [DESKTOP_TYPE_TEXT_TOOL_NAME, { text: 123, [secret]: secret }],
+      [DESKTOP_TYPE_TEXT_TOOL_NAME, { text: { [secret]: 1 } }],
+      [DESKTOP_TYPE_TEXT_TOOL_NAME, { text: secret, extra: secret }],
+      [DESKTOP_TYPE_TEXT_TOOL_NAME, secret],
+      [DESKTOP_TYPE_TEXT_TOOL_NAME, null],
+      [DESKTOP_TYPE_TEXT_TOOL_NAME, { text: secret }], // backend throw echo
+      [DESKTOP_PRESS_KEYS_TOOL_NAME, { keys: [secret, secret] }],
+      [DESKTOP_PRESS_KEYS_TOOL_NAME, { keys: { [secret]: 1 } }],
+      [DESKTOP_PRESS_KEYS_TOOL_NAME, { keys: 'x'.repeat(100) + secret }],
+      [DESKTOP_PRESS_KEYS_TOOL_NAME, { keys: ['Enter'], [secret]: 1 }],
+      [DESKTOP_PRESS_KEYS_TOOL_NAME, { keys: ['Control', 'a'] }], // backend throw echo
+      [
+        DESKTOP_DRAG_TOOL_NAME,
+        {
+          path: [
+            { x: 0, y: 0, [secret]: 1 },
+            { x: 1, y: 1 },
+          ],
+        },
+      ],
+    ];
+
+    for (const [toolName, args] of badPayloads) {
+      const reply = await handleDesktopToolCall(
+        toolName,
+        args,
+        session,
+        service,
+      );
+      expect(reply.isError).toBe(true);
+      expect(reply.text).not.toContain(secret);
+    }
+
+    const echoPortReply = await handleDesktopToolCall(
+      DESKTOP_TYPE_TEXT_TOOL_NAME,
+      { text: secret },
+      session,
+      echoingPort,
+    );
+    expect(echoPortReply.isError).toBe(true);
+    expect(echoPortReply.text).not.toContain(secret);
   });
 });

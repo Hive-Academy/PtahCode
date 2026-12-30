@@ -117,10 +117,7 @@ export interface PermissionResponse {
 
 /** Host-selected attribution for an automated permission closure. */
 export type PermissionDecisionOrigin =
-  | 'host-timeout'
-  | 'host-teardown'
-  | 'host-disposal'
-  | 'host-delivery-failed';
+  'host-timeout' | 'host-teardown' | 'host-disposal' | 'host-delivery-failed';
 
 export function formatPermissionHostClosure(
   origin: PermissionDecisionOrigin,
@@ -148,8 +145,17 @@ export interface ISdkPermissionHandler {
    * Handle permission response from webview
    * @param requestId - The permission request ID
    * @param response - The user's response
+   * @param source - Who delivered the answer; a bot run's prompt applies
+   *   only `'host'` (the desktop renderer). A missing source is not the host.
    */
-  handleResponse(requestId: string, response: PermissionResponse): boolean;
+  handleResponse(
+    requestId: string,
+    response: PermissionResponse,
+    source?: 'host' | 'remote',
+  ): boolean;
+
+  /** True for a pending bot prompt or question that accepts host answers only. */
+  isHostOnlyPrompt?(requestId: string): boolean;
 
   /** SDK host capability to close a pending request with a host-selected reason. */
   cancelRequest?(
@@ -161,11 +167,12 @@ export interface ISdkPermissionHandler {
   /**
    * Handle question response from webview (for AskUserQuestion tool)
    * @param response - The user's answers
+   * @param source - As in {@link handleResponse}.
    */
-  handleQuestionResponse(response: {
-    id: string;
-    answers: Record<string, string>;
-  }): boolean;
+  handleQuestionResponse(
+    response: { id: string; answers: Record<string, string> },
+    source?: 'host' | 'remote',
+  ): boolean;
 
   /**
    * Get the current permission level

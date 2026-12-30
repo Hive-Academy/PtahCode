@@ -1,5 +1,10 @@
 import { SentenceChunker } from './sentence-chunker';
-import { replyExcerpt, toSpokenText } from './spoken-text';
+import {
+  authoredSpokenDirectives,
+  replyExcerpt,
+  spokenBlocks,
+  toSpokenText,
+} from './spoken-text';
 
 describe('toSpokenText', () => {
   it('keeps conversational text and drops code, diffs, tools and raw links', () => {
@@ -71,7 +76,7 @@ describe('toSpokenText', () => {
 
   it.each([
     [
-      'Written. <!-- other --> <!-- \nSpOkEn\n First. Second! Third? --> <!-- spoken: Later. -->',
+      'Written. <!-- other -->\n<!-- \nSpOkEn\n First. Second! Third? --> <!-- spoken: Later. -->',
       'First. Second! Third?',
     ],
     ['<!-- spoken: Before -- after. --> Written.', 'Before -- after.'],
@@ -370,5 +375,197 @@ describe('replyExcerpt', () => {
 
   it('returns nothing for a reply without prose', () => {
     expect(replyExcerpt('```ts\nconst a = 1;\n```')).toBe('');
+  });
+});
+
+describe('replyExcerpt with an opening and a closing block', () => {
+  it('sums up the reply by its result', () => {
+    expect(
+      replyExcerpt(
+        '<!-- spoken: I will check. -->\nx\n<!-- spoken: It passed. -->',
+      ),
+    ).toBe('It passed.');
+  });
+});
+
+describe('spokenBlocks', () => {
+  it('returns every complete block in order', () => {
+    expect(
+      spokenBlocks(
+        '<!-- spoken: I will check. -->\nwork\n<!-- spoken: It passed. -->\ndone',
+      ),
+    ).toEqual(['I will check.', 'It passed.']);
+  });
+
+  it('skips an unclosed block', () => {
+    expect(
+      spokenBlocks('<!-- spoken: One. --> x <!-- spoken: Two and'),
+    ).toEqual(['One.']);
+    expect(spokenBlocks('<!-- spoken: Only half')).toEqual([]);
+  });
+
+  it('keeps the safety rules for each block', () => {
+    // Built at runtime so secret scanners do not flag a fake key literal.
+    const fakeKey = ['sk', 'live', '1234567890'.repeat(3)].join('_');
+    const blocks = spokenBlocks(
+      `<!-- spoken: Open libs/app/src/main.ts. -->\nx\n<!-- spoken: Key ${fakeKey} is private. -->`,
+    );
+    expect(blocks.join(' ')).not.toContain('libs/app');
+    expect(blocks.join(' ')).not.toContain('sk_live_');
+  });
+
+  it('ignores a fenced decoy when a real block exists and, on request, always', () => {
+    const text = '```\n<!-- spoken: Decoy. -->\n```\n<!-- spoken: Real. -->';
+    expect(spokenBlocks(text)).toEqual(['Real.']);
+    const onlyFenced = '```\n<!-- spoken: Decoy. -->\n```';
+    expect(spokenBlocks(onlyFenced)).toEqual(['Decoy.']);
+    expect(spokenBlocks(onlyFenced, { fencedFallback: false })).toEqual([]);
+  });
+
+  it('keeps toSpokenText on the first block', () => {
+    expect(
+      toSpokenText('<!-- spoken: First. --> x <!-- spoken: Second. -->'),
+    ).toBe('First.');
+  });
+});
+
+describe('authored spoken blocks only (a quoted marker is never a block)', () => {
+  const QUOTES: Array<[string, string]> = [
+    [
+      'inline code',
+      'Write it as `<!-- spoken: Quoted inline. -->` in replies.',
+    ],
+    ['a fenced code block', '```html\n<!-- spoken: Quoted fence. -->\n```'],
+    ['a blockquote', '> <!-- spoken: Quoted blockquote. -->'],
+    ['prose', 'The format is <!-- spoken: Quoted prose. --> before the text.'],
+  ];
+
+  it.each(QUOTES)(
+    'keeps the authored block when %s quotes a marker later',
+    (_, quote) => {
+      const reply = `<!-- spoken: The build passed. -->\n\nThe written reply.\n\n${quote}`;
+      expect(spokenBlocks(reply)).toEqual(['The build passed.']);
+      expect(spokenBlocks(reply, { fencedFallback: false })).toEqual([
+        'The build passed.',
+      ]);
+      expect(replyExcerpt(reply)).toBe('The build passed.');
+      expect(toSpokenText(reply)).toBe('The build passed.');
+    },
+  );
+
+  it.each(QUOTES)(
+    'keeps the closing block as the last one when %s quotes a marker after it',
+    (_, quote) => {
+      const reply = `<!-- spoken: I will check. -->\nChecking.\n\n<!-- spoken: The build passed. -->\nDone.\n\n${quote}`;
+      expect(spokenBlocks(reply)).toEqual([
+        'I will check.',
+        'The build passed.',
+      ]);
+      expect(replyExcerpt(reply)).toBe('The build passed.');
+    },
+  );
+
+  it.each(QUOTES.filter(([where]) => where !== 'a fenced code block'))(
+    'gives no spoken block for a reply whose only marker is quoted in %s',
+    (_, quote) => {
+      const reply = `The written reply.\n\n${quote}`;
+      expect(spokenBlocks(reply)).toEqual([]);
+      expect(spokenBlocks(reply, { fencedFallback: false })).toEqual([]);
+      expect(replyExcerpt(reply)).not.toContain('Quoted');
+      expect(toSpokenText(reply)).not.toContain('Quoted');
+    },
+  );
+
+  it('keeps the fenced fallback only for a reply whose sole marker is fenced', () => {
+    const fenced = 'Example:\n```html\n<!-- spoken: Quoted fence. -->\n```';
+    expect(spokenBlocks(fenced)).toEqual(['Quoted fence.']);
+    expect(spokenBlocks(fenced, { fencedFallback: false })).toEqual([]);
+    const mixed = `${fenced}\n\nSee \`<!-- spoken: Quoted inline. -->\`.`;
+    expect(spokenBlocks(mixed)).toEqual([]);
+  });
+
+  it('never lets a quoted opener without a closer swallow the authored block after it', () => {
+    const reply =
+      'Each block starts with `<!-- spoken` and ends later.\n<!-- spoken: The real answer. -->';
+    expect(spokenBlocks(reply)).toEqual(['The real answer.']);
+    expect(toSpokenText(reply)).toBe('The real answer.');
+  });
+
+  it('never lets an inline code span cross a line that starts with a comment', () => {
+    // A line-start HTML comment ends the paragraph in Markdown, so the
+    // backtick before it is a literal and the block on that line is authored.
+    expect(
+      spokenBlocks('See `the\n<!-- spoken: Spoken. -->` format.\n\nDone.'),
+    ).toEqual(['Spoken.']);
+    expect(spokenBlocks('See `the\nformat <!-- spoken: Quoted. -->`.')).toEqual(
+      [],
+    );
+  });
+
+  it('accepts an indented block and blocks chained on one line', () => {
+    expect(spokenBlocks('Intro.\n   <!-- spoken: Indented. -->')).toEqual([
+      'Indented.',
+    ]);
+    expect(
+      spokenBlocks(
+        '<!-- spoken: First plan. --> <!-- spoken: Second plan. -->',
+      ),
+    ).toEqual(['First plan.', 'Second plan.']);
+    expect(spokenBlocks('Intro.\n    <!-- spoken: Code indent. -->')).toEqual(
+      [],
+    );
+  });
+
+  it('reports an authored block still open at the tail, never a quoted one', () => {
+    const open = authoredSpokenDirectives('Intro.\n<!-- spoken: I will', {
+      allowUnboundedTail: true,
+    });
+    expect(open).toHaveLength(1);
+    expect(open[0]?.complete).toBe(false);
+    expect(
+      authoredSpokenDirectives('The format is <!-- spoken: I will', {
+        allowUnboundedTail: true,
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe('authored spoken blocks in a long code-heavy reply', () => {
+  it('finds the closing block of a 150 KB reply with many inline code spans quickly', () => {
+    const lines: string[] = [];
+    for (let i = 0; lines.join('\n').length < 150_000; i++) {
+      lines.push(
+        `Step ${i}: call \`run(${i})\` then check \`result.ok\` and move on.`,
+      );
+      if (i % 40 === 0) lines.push('```ts', `const step = ${i};`, '```');
+      if (i % 100 === 0) lines.push('Press the ` key to continue.');
+    }
+    const reply = `${lines.join('\n')}\n\n<!-- spoken: All checks passed. -->`;
+    expect(reply.length).toBeGreaterThan(150_000);
+    const started = performance.now();
+    const blocks = spokenBlocks(reply);
+    const elapsed = performance.now() - started;
+    console.info(
+      `authored blocks of ${reply.length} chars: ${elapsed.toFixed(1)} ms`,
+    );
+    expect(blocks).toEqual(['All checks passed.']);
+    // Loose so a slow runner passes; the quadratic version took seconds.
+    expect(elapsed).toBeLessThan(200);
+  });
+});
+
+describe('a stray backtick before an authored block', () => {
+  it('never pairs with a backtick inside the block on the next line', () => {
+    const reply = 'Press the ` key.\n<!-- spoken: Run `npm test`. -->';
+    expect(spokenBlocks(reply)).toEqual(['Run.']);
+    expect(replyExcerpt(reply)).toBe('Run.');
+  });
+
+  it('still treats a comment inside a code span on one line as a quote', () => {
+    const reply = 'Press the `<!-- spoken: Run tests. -->` key.\n\nDone.';
+    expect(spokenBlocks(reply)).toEqual([]);
+    expect(
+      spokenBlocks('Intro.\n<!-- spoken: Real. --> `<!-- spoken: Quoted. -->`'),
+    ).toEqual(['Real.']);
   });
 });

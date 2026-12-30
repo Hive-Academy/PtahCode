@@ -290,7 +290,15 @@ export {
   BOT_SESSION_OWNED_MESSAGE,
   BotSessionOwnershipGuard,
   type BotOwnershipCheckIds,
+  type BotOwnershipInspection,
 } from './lib/bots/bot-session-ownership.guard';
+export {
+  BOT_CHAT_COMMAND_ROUTER_TOKEN,
+  BOT_CHAT_METHOD_CLASSES,
+  BotChatCommandRouter,
+  type BotMethodClass,
+} from './lib/bots/bot-chat-command.router';
+export { createBotConversationChangedBroadcaster } from './lib/bots/bot-conversation-change-broadcaster';
 export {
   BotsRpcHandlers,
   type BotApplicationResolver,

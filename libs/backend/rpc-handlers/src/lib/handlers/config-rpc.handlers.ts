@@ -438,10 +438,10 @@ export class ConfigRpcHandlers {
       const resolvedTargetSessionId = await this.resolveAutopilotTargetSession(
         params?.sessionId,
       );
-      // Bot RPCs are host only, so a remote caller must not change the live
-      // permission level of a bot session either. The owner of the session
-      // may still do it on the host.
-      if (tx.source.kind === 'remote' && resolvedTargetSessionId) {
+      // A bot session's level comes from the bot's approval mode (I6): no
+      // caller, local or remote, changes it in the tab. The user edits the
+      // bot instead.
+      if (resolvedTargetSessionId) {
         await this.assertSessionConfigMutable(resolvedTargetSessionId);
       }
       let checkedTarget: SessionId | undefined;

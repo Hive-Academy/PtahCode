@@ -371,60 +371,64 @@ describe('CodexLaneEvents', () => {
     });
   });
 
-  it.each(['before', 'after'])('attributes turn usage received %s the terminal', (timing) => {
-    const map = mapper();
-    const counters = {
-      uncachedInputTokens: 6,
-      outputTokens: 3,
-      cacheReadTokens: 4,
-      cacheCreationTokens: 2,
-      reasoningOutputTokens: 0,
-      totalTokens: 15,
-    };
-    const usage: Payload = {
-      type: 'usage',
-      usage: {
-        inputTokens: 12,
-        cachedInputTokens: 4,
-        cacheWriteInputTokens: 2,
+  it.each(['before', 'after'])(
+    'attributes turn usage received %s the terminal',
+    (timing) => {
+      const map = mapper();
+      const counters = {
+        uncachedInputTokens: 6,
         outputTokens: 3,
-      },
-      evidence: {
-        threadId: 'thread',
-        turnId: 'turn',
-        modelId: 'gpt-5',
-        total: counters,
-        last: counters,
-        timestamp: 0,
-        terminalState: 'none',
-        resetOrStale: false,
-        accepted: true,
-        epoch: 0,
-        cacheSemanticsAmbiguous: false,
-        lastExceedsTotal: false,
-        diagnostics: [],
-      },
-    };
-    const terminal: Payload = { type: 'terminal', status: 'completed' };
-    const [first, last] = timing === 'before' ? [usage, terminal] : [terminal, usage];
-    map(first);
-    const completed = map(last);
-    expect(completed.segments).toHaveLength(1);
-    expect(completed.segments[0]?.usage).toMatchObject({
-      model: 'gpt-5',
-      inputTokens: 12,
-      outputTokens: 3,
-    });
-    expect(completed.segments[0]?.turnTelemetry).toMatchObject({
-      status: 'reported',
-      usage: {
-        turnId: 'turn',
-        modelId: 'gpt-5',
+        cacheReadTokens: 4,
+        cacheCreationTokens: 2,
+        reasoningOutputTokens: 0,
+        totalTokens: 15,
+      };
+      const usage: Payload = {
+        type: 'usage',
+        usage: {
+          inputTokens: 12,
+          cachedInputTokens: 4,
+          cacheWriteInputTokens: 2,
+          outputTokens: 3,
+        },
+        evidence: {
+          threadId: 'thread',
+          turnId: 'turn',
+          modelId: 'gpt-5',
+          total: counters,
+          last: counters,
+          timestamp: 0,
+          terminalState: 'none',
+          resetOrStale: false,
+          accepted: true,
+          epoch: 0,
+          cacheSemanticsAmbiguous: false,
+          lastExceedsTotal: false,
+          diagnostics: [],
+        },
+      };
+      const terminal: Payload = { type: 'terminal', status: 'completed' };
+      const [first, last] =
+        timing === 'before' ? [usage, terminal] : [terminal, usage];
+      map(first);
+      const completed = map(last);
+      expect(completed.segments).toHaveLength(1);
+      expect(completed.segments[0]?.usage).toMatchObject({
+        model: 'gpt-5',
         inputTokens: 12,
         outputTokens: 3,
-      },
-    });
-  });
+      });
+      expect(completed.segments[0]?.turnTelemetry).toMatchObject({
+        status: 'reported',
+        usage: {
+          turnId: 'turn',
+          modelId: 'gpt-5',
+          inputTokens: 12,
+          outputTokens: 3,
+        },
+      });
+    },
+  );
 
   it('waits for trailing usage after a successful terminal', () => {
     const map = mapper();
@@ -435,7 +439,10 @@ describe('CodexLaneEvents', () => {
       usage: { inputTokens: 12, outputTokens: 3 },
     });
     expect(trailing.terminal).toBe('completed');
-    expect(trailing.segments[0]?.usage).toEqual({ inputTokens: 12, outputTokens: 3 });
+    expect(trailing.segments[0]?.usage).toEqual({
+      inputTokens: 12,
+      outputTokens: 3,
+    });
     expect(trailing.segments[0]?.turnTelemetry).toMatchObject({
       status: 'reported',
       usage: { turnId: 'turn', inputTokens: 12, outputTokens: 3 },
@@ -699,5 +706,85 @@ describe('CodexLaneEvents', () => {
       map({ type: 'approvalSettled', correlation, decision: 'decline' })
         .segments,
     ).toEqual([{ type: 'info', content: 'Codex approval: decline.' }]);
+  });
+
+  it('scrubs both toolArgs and toolInput for desktop secret tools including rejected calls', () => {
+    const sentinel = 'SENTINEL-hunter2-xyz';
+    const map = mapper();
+
+    const startedType = map({
+      type: 'toolStarted',
+      toolId: 'tc-type',
+      toolName: 'mcp__ptah__ptah_desktop_type_text',
+      input: { text: sentinel },
+    });
+    const completedType = map({
+      type: 'toolCompleted',
+      toolId: 'tc-type',
+      status: 'failed',
+      output: null,
+      errorText: 'Rejected by host',
+    });
+
+    const startedKeys = map({
+      type: 'toolStarted',
+      toolId: 'tc-keys',
+      toolName: 'ptah_desktop_press_keys',
+      input: { keys: ['Control', 'a', 'Enter'] },
+    });
+    const completedKeys = map({
+      type: 'toolCompleted',
+      toolId: 'tc-keys',
+      status: 'cancelled',
+      output: null,
+    });
+
+    const dump = JSON.stringify([
+      startedType,
+      completedType,
+      startedKeys,
+      completedKeys,
+    ]);
+    expect(dump).not.toContain(sentinel);
+    expect(startedType.segments[0]).toMatchObject({
+      toolInput: { text: '[redacted]' },
+      toolArgs: JSON.stringify({ text: '[redacted]' }),
+    });
+    expect(startedKeys.segments[0]).toMatchObject({
+      toolInput: { keys: '[redacted]' },
+      toolArgs: JSON.stringify({ keys: '[redacted]' }),
+    });
+  });
+
+  it('scrubs both toolArgs and toolInput for native Codex slash spelling ptah/ptah_desktop_type_text and ptah/ptah_desktop_press_keys', () => {
+    const sentinel = 'SECRET42';
+    const map = mapper();
+
+    const startedType = map({
+      type: 'toolStarted',
+      toolId: 'tc-slash-type',
+      toolName: 'ptah/ptah_desktop_type_text',
+      input: { text: sentinel },
+    });
+    const startedKeys = map({
+      type: 'toolStarted',
+      toolId: 'tc-slash-keys',
+      toolName: 'ptah/ptah_desktop_press_keys',
+      input: { keys: ['Control', 'a', 'Enter'] },
+    });
+
+    const dump = JSON.stringify([startedType, startedKeys]);
+    expect(dump).not.toContain(sentinel);
+    expect(dump).not.toContain('"a"');
+    expect(startedType.segments[0]).toMatchObject({
+      toolName: 'mcp__ptah__ptah_desktop_type_text',
+      toolInput: { text: '[redacted]' },
+      toolArgs: JSON.stringify({ text: '[redacted]' }),
+    });
+    expect(startedKeys.segments[0]).toMatchObject({
+      toolName: 'mcp__ptah__ptah_desktop_press_keys',
+      toolInput: { keys: '[redacted]' },
+      toolArgs: JSON.stringify({ keys: '[redacted]' }),
+    });
   });
 });

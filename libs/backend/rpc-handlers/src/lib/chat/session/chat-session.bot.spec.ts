@@ -341,6 +341,59 @@ function makeHarness(
 }
 
 describe('ChatSessionService — bot start & continue', () => {
+  it('skips watchdog recovery of a bot session before activating it', async () => {
+    const h = makeHarness({
+      associationGet: (id: string) =>
+        id === SESSION_ID
+          ? {
+              state: 'active',
+              sessionId: SESSION_ID,
+              role: 'root',
+              botId: 'bot-1',
+              workspaceRoot: WORKSPACE,
+              parentSessionId: null,
+              viaAlias: null,
+            }
+          : null,
+    });
+
+    const result = await h.service.recoverAfterWatchdogStop({
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      prompt: 'continue',
+      senderName: 'Ptah',
+      endedAt: Date.now() - 1000,
+    });
+
+    expect(result).toEqual({
+      recovered: false,
+      reason: 'stopped',
+      detail: expect.any(String),
+    });
+    expect(h.resumeSession).not.toHaveBeenCalled();
+    expect(h.sendMessageToSession).not.toHaveBeenCalled();
+  });
+
+  it('skips watchdog recovery when the bot session association cannot be read', async () => {
+    const h = makeHarness({
+      associationGet: () => {
+        throw new Error('database is locked');
+      },
+    });
+
+    const result = await h.service.recoverAfterWatchdogStop({
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      prompt: 'continue',
+      senderName: 'Ptah',
+      endedAt: Date.now() - 1000,
+    });
+
+    expect(result).toMatchObject({ recovered: false, reason: 'stopped' });
+    expect(h.resumeSession).not.toHaveBeenCalled();
+    expect(h.sendMessageToSession).not.toHaveBeenCalled();
+  });
+
   it('registers memory provenance BEFORE startChatSession, passes botId, and rekeys on session:id-resolved', async () => {
     const h = makeHarness({
       associationGet: (id) =>
@@ -397,6 +450,59 @@ describe('ChatSessionService — bot start & continue', () => {
 
     h.emitSessionIdResolved({ tabId: TAB_ID, realSessionId: SESSION_ID });
     expect(h.association.rekey).toHaveBeenCalledWith(TAB_ID, SESSION_ID);
+  });
+
+  it('hands bot run files and images to the start and to a live send', async () => {
+    const image = { data: 'aGVsbG8=', mediaType: 'image/png' };
+    const h = makeHarness({
+      associationGet: (id) =>
+        id === TAB_ID
+          ? {
+              state: 'active',
+              sessionId: TAB_ID,
+              role: 'root',
+              botId: 'bot-1',
+              workspaceRoot: WORKSPACE,
+              parentSessionId: null,
+              viaAlias: null,
+            }
+          : null,
+    });
+    await h.service.startBotSession({
+      botId: 'bot-1',
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'Inspect repo',
+      files: ['/ws/a.ts'],
+      images: [image],
+      systemPrompt: 'Bot instructions',
+      model: 'claude-sonnet-4-5',
+      clientMessageId: 'run-1',
+    });
+    expect(h.startChatSession).toHaveBeenCalledWith(
+      expect.objectContaining({ files: ['/ws/a.ts'], images: [image] }),
+    );
+
+    const live = makeHarness({ liveStream: true });
+    await live.service.continueBotSession({
+      botId: 'bot-1',
+      botRunId: 'run-2',
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'next step',
+      files: ['/ws/b.ts'],
+      images: [image],
+      systemPrompt: 'Bot instructions',
+      model: 'claude-sonnet-4-5',
+      clientMessageId: 'run-2',
+      permissionLevel: 'yolo',
+    });
+    expect(live.sendMessageToSession).toHaveBeenCalledWith(
+      SESSION_ID,
+      'next step',
+      expect.objectContaining({ files: ['/ws/b.ts'], images: [image] }),
+    );
   });
 
   it('refuses startBotSession with BOT_POLICY_UNAVAILABLE when memory association is missing', async () => {
@@ -538,6 +644,7 @@ describe('ChatSessionService — bot start & continue', () => {
     const hLive = makeHarness({ liveStream: true });
     const liveRes = await hLive.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-2',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -555,6 +662,7 @@ describe('ChatSessionService — bot start & continue', () => {
       'next step',
       expect.objectContaining({
         clientMessageId: 'run-2',
+        botRunId: 'run-2',
         admission: 'require-idle',
       }),
     );
@@ -562,6 +670,7 @@ describe('ChatSessionService — bot start & continue', () => {
     const hInactive = makeHarness({ liveStream: false, sessionActive: false });
     const resumeRes = await hInactive.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -602,6 +711,7 @@ describe('ChatSessionService — bot start & continue', () => {
     await expect(
       hBusy.service.continueBotSession({
         botId: 'bot-1',
+        botRunId: 'run-1',
         sessionId: SESSION_ID,
         tabId: TAB_ID,
         workspacePath: WORKSPACE,
@@ -629,6 +739,7 @@ describe('ChatSessionService — bot start & continue', () => {
     await expect(
       hMismatch.service.continueBotSession({
         botId: 'bot-1',
+        botRunId: 'run-1',
         sessionId: SESSION_ID,
         tabId: TAB_ID,
         workspacePath: WORKSPACE,
@@ -669,6 +780,7 @@ describe('ChatSessionService — bot start & continue', () => {
     });
     const cancelledLive = await hLive.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -692,6 +804,7 @@ describe('ChatSessionService — bot start & continue', () => {
     const hLiveOk = makeHarness({ liveStream: true });
     const okLive = await hLiveOk.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -717,6 +830,7 @@ describe('ChatSessionService — bot start & continue', () => {
     });
     const cancelledResume = await hResume.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -767,6 +881,7 @@ describe('ChatSessionService — bot start & continue', () => {
     // 1. Inactive old session resumes with summary noTools=true.
     const sumRes = await h.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -782,6 +897,7 @@ describe('ChatSessionService — bot start & continue', () => {
     // 2. Subsequent ordinary turn (noTools omitted) detects live summary-only query, retires it, and rebuilds before send.
     const ordRes = await h.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -875,6 +991,7 @@ describe('ChatSessionService — bot start & continue', () => {
     const res1Promise = h.service
       .continueBotSession({
         botId: 'bot-1',
+        botRunId: 'run-1',
         sessionId: SESSION_ID,
         tabId: TAB_ID,
         workspacePath: WORKSPACE,
@@ -947,6 +1064,7 @@ describe('ChatSessionService — bot start & continue', () => {
     });
     const res2 = await hSwap.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -994,6 +1112,7 @@ describe('ChatSessionService — bot start & continue', () => {
     });
     const resReused = await hReused.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -1032,6 +1151,7 @@ describe('ChatSessionService — bot start & continue', () => {
     );
     const res3 = await hLive.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -1141,6 +1261,7 @@ describe('ChatSessionService — bot start & continue', () => {
 
     const resA = await hReal.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -1225,6 +1346,7 @@ describe('ChatSessionService — bot start & continue', () => {
     });
     const resumeRes = await hResume.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -1275,6 +1397,7 @@ describe('ChatSessionService — bot start & continue', () => {
     );
     const sendRes = await hSend.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -1411,6 +1534,7 @@ describe('ChatSessionService — bot start & continue', () => {
     );
     const rejectedRes = await hReject.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -1442,6 +1566,7 @@ describe('ChatSessionService — bot start & continue', () => {
     });
     const missingUnknownRes = await hMissingUnknown.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -1473,6 +1598,7 @@ describe('ChatSessionService — bot start & continue', () => {
     });
     const missingMatchedRes = await hMissingMatched.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -1489,6 +1615,7 @@ describe('ChatSessionService — bot start & continue', () => {
     const hOk = makeHarness({ liveStream: true });
     const okRes = await hOk.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -1514,6 +1641,7 @@ describe('ChatSessionService — bot start & continue', () => {
     );
     const effortRes = await hEffortReject.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -1545,6 +1673,7 @@ describe('ChatSessionService — bot start & continue', () => {
     );
     const modelRes = await hModelReject.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -1578,6 +1707,7 @@ describe('ChatSessionService — bot start & continue', () => {
       );
       const timeoutPromise = hEffortTimeout.service.continueBotSession({
         botId: 'bot-1',
+        botRunId: 'run-1',
         sessionId: SESSION_ID,
         tabId: TAB_ID,
         workspacePath: WORKSPACE,
@@ -1611,6 +1741,7 @@ describe('ChatSessionService — bot start & continue', () => {
     });
     const omittedRes = await hOmittedSetters.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -1626,6 +1757,7 @@ describe('ChatSessionService — bot start & continue', () => {
     const hNoSettings = makeHarness({ liveStream: true });
     const noSettingsRes = await hNoSettings.service.continueBotSession({
       botId: 'bot-1',
+      botRunId: 'run-1',
       sessionId: SESSION_ID,
       tabId: TAB_ID,
       workspacePath: WORKSPACE,
@@ -1677,6 +1809,7 @@ describe('ChatSessionService — bot start & continue', () => {
         });
         const res = await h.service.continueBotSession({
           botId: 'bot-1',
+          botRunId: 'run-1',
           sessionId: SESSION_ID,
           tabId: TAB_ID,
           workspacePath: WORKSPACE,

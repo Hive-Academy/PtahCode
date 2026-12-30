@@ -119,6 +119,8 @@ export interface TranscriptWindowOptions {
   readonly tailBytes?: number;
   /** Aborts the read between parse batches. */
   readonly signal?: AbortSignal;
+  /** Leave out records flagged `isCompactSummary`. Absent, they are kept. */
+  readonly excludeCompactSummaries?: boolean;
 }
 
 /** The read bound of {@link SessionHistoryReaderService.readCarryOverTranscript}. */
@@ -814,11 +816,13 @@ export class SessionHistoryReaderService {
    * Project raw JSONL messages to the simple `{ id, role, content, timestamp }`
    * shape returned by {@link readHistoryForCuration} (via {@link readHistoryMessages}).
    * Drops everything before the last `compact_boundary` and skips non-user/
-   * non-assistant roles, empty content, and task-notification content.
+   * non-assistant roles, empty content, and task-notification content. With
+   * `excludeCompactSummaries`, compaction-summary records are skipped too.
    */
   private projectHistoryMessages(
     rawMessages: readonly SessionHistoryMessage[],
     extractContent: (content: unknown) => string,
+    excludeCompactSummaries = false,
   ): {
     id: string;
     role: 'user' | 'assistant';
@@ -851,6 +855,8 @@ export class SessionHistoryReaderService {
       // artifacts replay hides (PR #493 review C; the `isMeta` half was left
       // open by the first fix and is round-2 verification Moderate-2).
       if (isHiddenTranscriptRecord(msg)) continue;
+      // Checked on the raw flag, before any text is extracted.
+      if (excludeCompactSummaries && msg.isCompactSummary === true) continue;
       if (!msg.message?.role) continue;
 
       const role = msg.message.role;
@@ -1142,7 +1148,11 @@ export class SessionHistoryReaderService {
               signal: options?.signal,
             });
 
-      return this.projectHistoryMessages(rawMessages, extractContent);
+      return this.projectHistoryMessages(
+        rawMessages,
+        extractContent,
+        options?.excludeCompactSummaries === true,
+      );
     } catch (error) {
       this.logger.error(
         '[SessionHistoryReader] Failed to read history as messages',
