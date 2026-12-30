@@ -4387,6 +4387,12 @@ describe('UsageAnalyticsService summary cache, abort coalescing, and contention 
           cacheReadTokens: 0,
           cacheWriteTokens: 0,
           needsPrice: 0,
+          costBasis: null,
+          inputRateMicroUsdPerMtok: null,
+          outputRateMicroUsdPerMtok: null,
+          cacheReadRateMicroUsdPerMtok: null,
+          cacheCreationRateMicroUsdPerMtok: null,
+          pricingSource: null,
         })),
       )
       .mockResolvedValueOnce([]);
@@ -4432,6 +4438,12 @@ describe('UsageAnalyticsService summary cache, abort coalescing, and contention 
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
         needsPrice: 1,
+        costBasis: null,
+        inputRateMicroUsdPerMtok: null,
+        outputRateMicroUsdPerMtok: null,
+        cacheReadRateMicroUsdPerMtok: null,
+        cacheCreationRateMicroUsdPerMtok: null,
+        pricingSource: null,
       },
     ]);
     const price = jest
@@ -4479,6 +4491,12 @@ describe('UsageAnalyticsService summary cache, abort coalescing, and contention 
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
         needsPrice: 1,
+        costBasis: null,
+        inputRateMicroUsdPerMtok: null,
+        outputRateMicroUsdPerMtok: null,
+        cacheReadRateMicroUsdPerMtok: null,
+        cacheCreationRateMicroUsdPerMtok: null,
+        pricingSource: null,
       },
     ]);
     let fakeNow = today + 1_000;

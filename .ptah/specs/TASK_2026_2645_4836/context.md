@@ -174,3 +174,40 @@ groups. Result: check passes; use it in PR 2, loaded lazily with the Sigma chunk
 - N1: search icon to placeholder gap is below 8 px.
 - M4: link kinds differ by color only on the canvas (legend and inspector name them in text).
 - Code index view shows two empty full-width fields (also on main before this PR).
+
+## Follow-ups from PR 2
+
+- First-draw speed at 150 nodes (D-PERF): at equal canvas area the first draw is about 1.5 times
+  main (cold 452 vs 298 ms, warm second run 403 vs 264 ms; 1,500 and 2,800 nodes about 1.05 times).
+  The limit of 1.3 times is exceeded, but the full-size draw (1920x1080, 150 nodes) takes 401 ms,
+  under the 600 ms limit, and the limit was accepted for this release. PR 1 measured 1.46 times
+  and PR 2 adds no work on the path without groups, but nothing here splits the 1.5 times between
+  PR 1 and PR 2: a baseline build of PR 1 is needed to tell. A warm run showed that it is not
+  the cold start of the app. Find the cause and reduce it.
+- The collapsed view lays the bubbles out as a loose chain; a better packing would use the canvas.
+- Group hulls use a gift-wrapping convex hull (O(n h) per frame); use a monotone chain if one
+  group can hold about 1,000 memories.
+- Selecting a memory opens its group in the collapsed view; a selection can hide again when
+  another bubble opens. Consider clearing the selection when its group closes.
+- Escape closes an open group only while the canvas has focus.
+- `legend` and `summary` look up the group color by slot without the modulo that the model uses;
+  they are safe while the palette has 8 entries (`MAX_GROUPS`).
+- A pan after `focus()` of a layout that just stopped does not refresh Sigma first; the node can
+  sit about one layout frame off the centre.
+- Graph tooltip: it is clamped inside the pane but can still sit under a docked inspector; clamp to
+  the free area beside the inspector.
+- Thoth shell: a view navigation that starts while the workspace path is still null and ends after
+  it loads is not remembered for that workspace.
+- `memory-page.shot.ts`: `firstDrawMs` now ends when the canvas announces the graph, earlier than
+  the old minimap-dots condition, so old and new baselines are not comparable.
+- Indexing status after a workspace switch (found in the #2205 review, not fixed there):
+  - `IndexingProgressEvent` has no workspace root. The next progress push of the old workspace can
+    show the new one as indexing again. Fix: add `workspaceRoot` to the shared type and the backend
+    event, then filter in `WorkspaceIndexingService`.
+  - A start, pause, cancel or dismiss answer of the old workspace that arrives after the switch
+    calls `loadStatus` for the old root and makes it active again. Fix: ignore the answer when the
+    active root changed.
+  - Fix both in PR 2 or in a small own PR after the release.
+- `vec-embedder-recovery.service.ts` (lines 76-77): the offline toast never fires because it reads
+  the new value, not the previous one.
+- `MemoryStateService` search: after an error the rows of the old workspace stay on screen.

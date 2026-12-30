@@ -94,6 +94,8 @@ describe('ProviderCarryOverService', () => {
       claudeSessionId: SessionId | null;
       name: string;
       messages?: readonly ExecutionChatMessage[];
+      delegateFirst?: boolean;
+      isChildSession?: boolean;
     }
   >;
   let showInfo: jest.Mock;
@@ -343,6 +345,38 @@ describe('ProviderCarryOverService', () => {
       launch.resolve(SUCCESS);
       await first;
     });
+
+    it.each([
+      ['on', { delegateFirst: true }, 'openrouter', 'delegate-first'],
+      ['off', { delegateFirst: false }, 'openrouter', 'hands-on'],
+      ['untouched', {}, 'openrouter', undefined],
+      [
+        'on for a child',
+        { delegateFirst: true, isChildSession: true },
+        'openrouter',
+        undefined,
+      ],
+      ['on for Codex', { delegateFirst: true }, 'openai-codex', 'hands-on'],
+    ])(
+      'sends the Delegate first switch when it is %s',
+      async (_label, state, providerId, expected) => {
+        const offer = await offerReady();
+        tabs.set(TAB, {
+          id: TAB,
+          claudeSessionId: OLD,
+          name: 'Refused chat',
+          ...state,
+        });
+        const launch = expectCall<ChatCarryOverResult>('chat:carry-over');
+        const started = service.start({ ...offer, providerId });
+        launch.resolve(SUCCESS);
+        await started;
+        const params = callsOf('chat:carry-over')[0].params as {
+          delegateFirst?: string;
+        };
+        expect(params.delegateFirst).toBe(expected);
+      },
+    );
 
     it('names the refused session and tab, not the tab in view (AC 7.1, 7.3)', async () => {
       const offer = await offerReady();

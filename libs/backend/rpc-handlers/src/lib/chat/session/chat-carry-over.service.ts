@@ -450,8 +450,15 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
           ...(params.ptahUiFence !== undefined
             ? { ptahUiFence: params.ptahUiFence }
             : {}),
+          ...(params.delegateFirst
+            ? { delegateFirst: params.delegateFirst }
+            : {}),
         },
-        { expectedProviderId: pinnedProviderId, onAdmitted },
+        {
+          expectedProviderId: pinnedProviderId,
+          sourceSessionId: sessionId,
+          onAdmitted,
+        },
       );
     } catch (error: unknown) {
       // startSession result-shapes its own failures; this is a backstop.
