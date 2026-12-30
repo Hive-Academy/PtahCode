@@ -125,10 +125,47 @@ function realGitIdentity(key: string): string | undefined {
 }
 
 /**
+ * Files that Ptah's own MCP install writes into these folders (relative to the
+ * home). They are never linked: a run with a linked login must not edit the
+ * developer's MCP configuration. Trace: harness-sync writes them only through
+ * `McpInstallService.install` and `uninstall`, which the login specs do not
+ * call; the one write at boot is the sweep of retired Ptah entries in
+ * `.gemini/config/mcp_config.json` (`sweepRetiredPtahMcpEntries`). Keeping the
+ * files out of the link keeps both away from the real ones.
+ */
+const MCP_CONFIG_FILES: ReadonlySet<string> = new Set([
+  path.join('.gemini', 'config', 'mcp_config.json'),
+  path.join('.copilot', 'mcp-config.json'),
+  path.join('.cursor', 'mcp.json'),
+]);
+
+/**
+ * Link the entries of one real login folder into the temporary home, one by
+ * one. A folder that holds a file of {@link MCP_CONFIG_FILES} becomes a real
+ * folder in the temporary home, so that file stays out of reach of the app.
+ */
+function linkEntries(source: string, target: string, rel: string): void {
+  fs.mkdirSync(target, { recursive: true });
+  for (const name of fs.readdirSync(source)) {
+    const entryRel = path.join(rel, name);
+    if (MCP_CONFIG_FILES.has(entryRel)) continue;
+    const from = path.join(source, name);
+    const to = path.join(target, name);
+    const isDir = fs.statSync(from).isDirectory();
+    const holdsConfig = [...MCP_CONFIG_FILES].some((file) =>
+      file.startsWith(entryRel + path.sep),
+    );
+    if (isDir && holdsConfig) linkEntries(from, to, entryRel);
+    else fs.symlinkSync(from, to, isDir ? 'junction' : 'file');
+  }
+}
+
+/**
  * Link the real login folders that exist into the temporary home, so a CLI
  * that reads its login from the home directory still finds it. Only these
  * folders are linked, never the home itself, and only when a spec asked for it.
- * The CLI may write its own state through the link, which a login run accepts.
+ * The CLI may write its own state through the link, which a login run accepts;
+ * Ptah's MCP configuration files are left out, see {@link MCP_CONFIG_FILES}.
  */
 function linkLoginHomes(realHome: string, ownedHome: string): void {
   for (const parts of LOGIN_HOME_DIRS) {
@@ -136,34 +173,83 @@ function linkLoginHomes(realHome: string, ownedHome: string): void {
     try {
       if (!fs.statSync(source).isDirectory()) continue;
       const target = path.join(ownedHome, ...parts);
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.symlinkSync(source, target, 'junction');
-    } catch {
+      linkEntries(source, target, path.join(...parts));
+    } catch (error) {
       // A login folder that is absent or cannot be linked is left out; the CLI
       // then reports that it is not logged in, like on a machine without it.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        console.warn(
+          `[e2e] login folder ${path.join(...parts)} was not linked: ${
+            (error as Error).message
+          }`,
+        );
+      }
     }
   }
 }
 
-/** Remove the links of {@link linkLoginHomes} first, so no removal can follow one. */
-function unlinkLoginHomes(ownedHome: string): void {
+/**
+ * Remove every link below `dir` (without following one). Returns false when a
+ * link could not be removed.
+ */
+function unlinkLinksIn(dir: string): boolean {
+  let ok = true;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return true; // Not linked, or already gone.
+  }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isSymbolicLink()) {
+      try {
+        fs.unlinkSync(full);
+      } catch {
+        ok = false;
+      }
+    } else if (entry.isDirectory()) {
+      ok = unlinkLinksIn(full) && ok;
+    }
+  }
+  return ok;
+}
+
+/**
+ * Remove the links of {@link linkLoginHomes} first, so no removal can follow
+ * one. Returns false when a link is left behind.
+ */
+function unlinkLoginHomes(ownedHome: string): boolean {
+  let ok = true;
   for (const parts of LOGIN_HOME_DIRS) {
     const target = path.join(ownedHome, ...parts);
     try {
-      if (fs.lstatSync(target).isSymbolicLink()) fs.unlinkSync(target);
+      if (fs.lstatSync(target).isSymbolicLink()) {
+        fs.unlinkSync(target);
+        continue;
+      }
     } catch {
-      // Not linked.
+      continue; // Not linked.
     }
+    ok = unlinkLinksIn(target) && ok;
   }
+  return ok;
 }
 
 /**
  * Remove a temporary folder after the app exits. A helper process of the app
  * can still be writing into it for a moment (a cache download, a worker), so
  * the removal retries instead of giving up on the first non-empty folder.
+ * When a link into a real login folder cannot be removed, the folder is left
+ * in place rather than removed through the link.
  */
 function removeTree(dir: string): void {
-  unlinkLoginHomes(dir);
+  if (!unlinkLoginHomes(dir)) {
+    console.warn(
+      `[e2e] a login link under ${dir} could not be removed; the folder is left in place`,
+    );
+    return;
+  }
   const remove = () =>
     fs.rm(
       dir,
@@ -209,7 +295,10 @@ export function resolveLaunchEnv(
     // A login folder of the shell must not reach an isolated launch either.
     for (const key of LOGIN_ROOT_KEYS) delete env[key];
     if (callerEnv[LINK_LOGIN_HOMES_KEY] === '1') {
-      const realHome = base['HOME'] || base['USERPROFILE'] || os.homedir();
+      // The same home `realLoginEnv` names; a shell value that is not an
+      // absolute path (Git Bash style) falls back to the operating system's.
+      const named = base['HOME'] || base['USERPROFILE'];
+      const realHome = named && path.isAbsolute(named) ? named : os.homedir();
       linkLoginHomes(realHome, ownedHome);
     }
     // Windows keeps per-user app data under these two variables.
@@ -263,9 +352,9 @@ export function resolveLaunchEnv(
  * (`~/.gemini`), Copilot (`~/.copilot`) and Cursor (`~/.cursor`) find their
  * login through the home directory and no variable of theirs names it. For
  * them the result carries {@link LINK_LOGIN_HOMES_KEY}: `resolveLaunchEnv`
- * then links those real folders (only the folders that exist, never the home)
- * into the temporary home of the launch and removes the links first when it
- * cleans up.
+ * then links the entries of those real folders (only the folders that exist,
+ * never the home, and never Ptah's MCP configuration files) into the temporary
+ * home of the launch and removes the links first when it cleans up.
  */
 export function realLoginEnv(
   base: NodeJS.ProcessEnv = process.env,

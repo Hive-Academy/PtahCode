@@ -145,8 +145,20 @@ test.describe('launch home isolation', () => {
 
   test('login folders found through the home are linked only when asked for', () => {
     const real = fakeRealHome();
-    fs.mkdirSync(path.join(real, '.gemini'));
+    fs.mkdirSync(path.join(real, '.gemini', 'config'), { recursive: true });
     fs.writeFileSync(path.join(real, '.gemini', 'login.json'), '{"fixture":1}');
+    fs.writeFileSync(
+      path.join(real, '.gemini', 'config', 'settings.json'),
+      '{"fixture":2}',
+    );
+    // A file that Ptah's own MCP install writes must stay out of the link.
+    fs.writeFileSync(
+      path.join(real, '.gemini', 'config', 'mcp_config.json'),
+      '{"fixture":3}',
+    );
+    fs.mkdirSync(path.join(real, '.copilot'));
+    fs.writeFileSync(path.join(real, '.copilot', 'token.json'), '{"f":4}');
+    fs.writeFileSync(path.join(real, '.copilot', 'mcp-config.json'), '{"f":5}');
     const owned: string[] = [];
     try {
       const plain = resolveLaunchEnv({}, { HOME: real, USERPROFILE: real });
@@ -160,29 +172,55 @@ test.describe('launch home isolation', () => {
         { HOME: real, USERPROFILE: real },
       );
       owned.push(asked.ownedHome as string);
-      const linked = path.join(asked.ownedHome as string, '.gemini');
-      expect(fs.lstatSync(linked).isSymbolicLink()).toBe(true);
-      expect(fs.readFileSync(path.join(linked, 'login.json'), 'utf8')).toBe(
+      const home = asked.ownedHome as string;
+      // The folder is a real one; its login entries are links to the real ones.
+      const gemini = path.join(home, '.gemini');
+      expect(fs.lstatSync(gemini).isSymbolicLink()).toBe(false);
+      expect(
+        fs.lstatSync(path.join(gemini, 'login.json')).isSymbolicLink(),
+      ).toBe(true);
+      expect(fs.readFileSync(path.join(gemini, 'login.json'), 'utf8')).toBe(
         '{"fixture":1}',
       );
-      // A folder that does not exist is not linked, and the home itself never is.
       expect(
-        fs.existsSync(path.join(asked.ownedHome as string, '.copilot')),
+        fs.readFileSync(path.join(gemini, 'config', 'settings.json'), 'utf8'),
+      ).toBe('{"fixture":2}');
+      // The MCP configuration files are not reachable from the launch.
+      expect(
+        fs.existsSync(path.join(gemini, 'config', 'mcp_config.json')),
       ).toBe(false);
-      expect(fs.lstatSync(asked.ownedHome as string).isSymbolicLink()).toBe(
-        false,
+      expect(
+        fs.existsSync(path.join(home, '.copilot', 'mcp-config.json')),
+      ).toBe(false);
+      expect(fs.existsSync(path.join(home, '.copilot', 'token.json'))).toBe(
+        true,
       );
+      // A folder that does not exist is not linked, and the home itself never is.
+      expect(fs.existsSync(path.join(home, '.cursor'))).toBe(false);
+      expect(fs.lstatSync(home).isSymbolicLink()).toBe(false);
       expect(LINK_LOGIN_HOMES_KEY in asked.env).toBe(false);
       expect(realLoginEnv({})[LINK_LOGIN_HOMES_KEY]).toBe('1');
-      expect(asked.env['HOME']).toBe(asked.ownedHome);
+      expect(asked.env['HOME']).toBe(home);
     } finally {
       for (const dir of owned) {
-        // Remove the link first so nothing is removed through it.
-        fs.rmSync(path.join(dir, '.gemini'), { force: true });
+        // Remove every link first so nothing is removed through one.
+        for (const rel of [
+          ['.gemini', 'login.json'],
+          ['.gemini', 'config', 'settings.json'],
+          ['.copilot', 'token.json'],
+          ['.cursor'],
+          ['.config', 'cursor'],
+        ])
+          fs.rmSync(path.join(dir, ...rel), { force: true });
         fs.rmSync(dir, { recursive: true, force: true });
       }
-      // Removing the temporary homes left the real login folder alone.
-      const survived = fs.existsSync(path.join(real, '.gemini', 'login.json'));
+      // Removing the temporary homes left the real login folders alone.
+      const survived = [
+        ['.gemini', 'login.json'],
+        ['.gemini', 'config', 'settings.json'],
+        ['.gemini', 'config', 'mcp_config.json'],
+        ['.copilot', 'token.json'],
+      ].every((rel) => fs.existsSync(path.join(real, ...rel)));
       fs.rmSync(real, { recursive: true, force: true });
       expect(survived).toBe(true);
     }
