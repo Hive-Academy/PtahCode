@@ -201,21 +201,32 @@ describe('installSystemShutdownQuit', () => {
       expect(exit).toHaveBeenCalledTimes(1);
     });
 
+    // The flush starts at half of the time left, and gets a quarter of it.
     it.each([
-      ['a very short limit', 400, 0],
-      ['a short limit that is read late', 750, 400],
-    ])('exits before the limit with a hung flush: %s', async (_n, ms, late) => {
-      const { monitor, exit, install } = setup({
-        flush: () => new Promise<void>(() => undefined),
-        readDelayMs: () =>
-          new Promise((resolve) => setTimeout(() => resolve(ms), late)),
-      });
-      install();
-      monitor.systemShutdown();
+      ['a very short limit', 200, 0, 100, 150],
+      ['a short limit that is read late', 600, 400, 500, 550],
+    ])(
+      'scales a hung flush to the time left: %s',
+      async (_n, limitMs, readMs, flushAt, exitAt) => {
+        const { monitor, exit, flush, install } = setup({
+          flush: () => new Promise<void>(() => undefined),
+          readDelayMs: () =>
+            new Promise((resolve) =>
+              setTimeout(() => resolve(limitMs), readMs),
+            ),
+        });
+        install();
+        monitor.systemShutdown();
 
-      await jest.advanceTimersByTimeAsync(ms - 1);
-      expect(exit).toHaveBeenCalledTimes(1);
-    });
+        await jest.advanceTimersByTimeAsync(flushAt - 1);
+        expect(flush).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(exitAt - flushAt);
+        expect(flush).toHaveBeenCalledTimes(1);
+        expect(exit).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(2);
+        expect(exit).toHaveBeenCalledTimes(1);
+      },
+    );
 
     it('exits when the last flush fails', async () => {
       const { monitor, exit, install } = setup({
@@ -266,24 +277,29 @@ describe('readShutdownDelayMs', () => {
     expect(MAX_SHUTDOWN_DELAY_MS).toBeLessThan(2 ** 31);
   });
 
-  it('uses the logind default when the spawn throws', async () => {
-    const warn = jest.spyOn(console, 'warn').mockImplementation();
-    jest.mocked(execFile).mockImplementation(() => {
-      throw new Error('spawn EPERM');
+  describe('when the value cannot be read', () => {
+    let warn: jest.SpyInstance;
+    beforeEach(() => {
+      warn = jest.spyOn(console, 'warn').mockImplementation();
     });
-    await expect(readShutdownDelayMs()).resolves.toBe(
-      DEFAULT_SHUTDOWN_DELAY_MS,
-    );
-    warn.mockRestore();
-  });
+    afterEach(() => warn.mockRestore());
 
-  it.each([
-    ['busctl fails', new Error('ENOENT'), ''],
-    ['the output is not a number', null, 's "x"\n'],
-  ])('uses the logind default when %s', async (_n, error, stdout) => {
-    answer(error, stdout);
-    await expect(readShutdownDelayMs()).resolves.toBe(
-      DEFAULT_SHUTDOWN_DELAY_MS,
-    );
+    it.each<[string, () => void]>([
+      [
+        'the spawn throws',
+        () =>
+          jest.mocked(execFile).mockImplementation(() => {
+            throw new Error('spawn EPERM');
+          }),
+      ],
+      ['busctl fails', () => answer(new Error('ENOENT'), '')],
+      ['the output is not a number', () => answer(null, 's "x"\n')],
+    ])('warns and uses the logind default: %s', async (_n, arrange) => {
+      arrange();
+      await expect(readShutdownDelayMs()).resolves.toBe(
+        DEFAULT_SHUTDOWN_DELAY_MS,
+      );
+      expect(warn).toHaveBeenCalledTimes(1);
+    });
   });
 });

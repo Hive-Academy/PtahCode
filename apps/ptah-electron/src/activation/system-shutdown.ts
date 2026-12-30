@@ -37,6 +37,13 @@ export interface SystemShutdownQuitDeps {
  */
 export function readShutdownDelayMs(): Promise<number> {
   return new Promise((resolve) => {
+    const useDefault = (reason: string): void => {
+      console.warn(
+        `[Ptah Electron] Could not read the system shutdown delay (${reason}); ` +
+          `assuming ${DEFAULT_SHUTDOWN_DELAY_MS} ms.`,
+      );
+      resolve(DEFAULT_SHUTDOWN_DELAY_MS);
+    };
     try {
       execFile(
         'busctl',
@@ -50,21 +57,15 @@ export function readShutdownDelayMs(): Promise<number> {
         ],
         { timeout: DELAY_READ_TIMEOUT_MS },
         (error, stdout) => {
-          const micros = error ? null : /^t (\d+)\s*$/.exec(stdout);
-          resolve(
-            micros
-              ? Math.min(Number(micros[1]) / 1000, MAX_SHUTDOWN_DELAY_MS)
-              : DEFAULT_SHUTDOWN_DELAY_MS,
-          );
+          if (error) return useDefault(error.message);
+          const micros = /^t (\d+)\s*$/.exec(stdout);
+          if (!micros) return useDefault('unexpected output');
+          resolve(Math.min(Number(micros[1]) / 1000, MAX_SHUTDOWN_DELAY_MS));
         },
       );
     } catch (error: unknown) {
       // `spawn` can throw at once. A rejection here would remove the deadline.
-      console.warn(
-        '[Ptah Electron] Could not read the system shutdown delay:',
-        error instanceof Error ? error.message : String(error),
-      );
-      resolve(DEFAULT_SHUTDOWN_DELAY_MS);
+      useDefault(error instanceof Error ? error.message : String(error));
     }
   });
 }
@@ -122,7 +123,7 @@ async function exitBeforeDelayEnds(
   const startedAt = performance.now();
   const limitMs = await delayMs;
   const remainingMs = Math.max(0, limitMs - (performance.now() - startedAt));
-  // Less than the usual headroom when the limit is very short.
+  // Less than the usual headroom when less than a second is left.
   const headroomMs = Math.min(SHUTDOWN_HEADROOM_MS, remainingMs / 2);
   await wait(remainingMs - headroomMs);
 
