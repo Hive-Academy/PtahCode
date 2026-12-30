@@ -42,7 +42,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { observeExit, stopWithFallback } from './lib/kill-tree.mjs';
+import { killTree, observeExit, stopWithFallback } from './lib/kill-tree.mjs';
 import { isLinkedWorktree, nxChildEnv } from './verify-nx-env.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -515,11 +515,53 @@ export function commandTimeoutSeconds(
 // Live children, so a timeout or a stop signal ends their whole process tree.
 const live = new Set();
 
-function stopAll(signal) {
-  for (const child of live) stopWithFallback(child, signal);
+// Set by a stop signal: no further command starts.
+let stopping = false;
+
+function groupAlive(pgid) {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error) {
+    return error?.code !== 'ESRCH';
+  }
 }
 
-function run([command, ...args], fd, env, timeoutSeconds) {
+/**
+ * Sends `signal` to the tree of `child`, then SIGKILL if it outlives the grace
+ * period. On POSIX that is the whole process group: the leader can exit on the
+ * first signal while its descendants stay alive. On Windows the first stop is
+ * already a forced tree stop, and it is repeated if the child does not exit.
+ */
+async function stopGroup(child, signal, graceMs) {
+  if (!child.pid) return; // it never started
+  const posix = process.platform !== 'win32';
+  const alive = posix
+    ? () => groupAlive(child.pid)
+    : () => child.exitCode === null && child.signalCode === null;
+  if (!alive()) return;
+  // By PID on POSIX: killTree() skips a child object whose leader has exited.
+  const stop = (name) =>
+    posix ? killTree(child.pid, name) : stopWithFallback(child, name);
+  stop(signal);
+  const deadline = Date.now() + graceMs;
+  while (alive()) {
+    if (Date.now() >= deadline) {
+      stop('SIGKILL');
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+export function run(
+  [command, ...args],
+  fd,
+  env,
+  timeoutSeconds,
+  graceMs = KILL_GRACE_MS,
+) {
+  if (stopping) return Promise.resolve(false);
   // Windows starts npm and npx only through a shell.
   const shell =
     process.platform === 'win32' && (command === 'npx' || command === 'npm');
@@ -537,21 +579,17 @@ function run([command, ...args], fd, env, timeoutSeconds) {
     live.add(child);
     // A command that runs out of time fails, even if it then exits with 0.
     let timedOut = false;
-    let killTimer;
+    let stopped;
     const timer = setTimeout(() => {
       timedOut = true;
       writeSync(fd, `\npreflight: stopped after ${timeoutSeconds} s\n`);
-      stopWithFallback(child);
-      killTimer = setTimeout(
-        () => stopWithFallback(child, 'SIGKILL'),
-        KILL_GRACE_MS,
-      );
+      stopped = stopGroup(child, 'SIGTERM', graceMs);
     }, timeoutSeconds * 1000);
-    const settle = (ok) => {
+    const settle = async (ok) => {
       clearTimeout(timer);
-      clearTimeout(killTimer);
+      await stopped;
       live.delete(child);
-      resolve(ok && !timedOut);
+      resolve(ok && !timedOut && !stopping);
     };
     child.on('error', (error) => {
       writeSync(fd, `${error.message}\n`);
@@ -624,7 +662,7 @@ async function runGuard(guard, env, timeoutSeconds) {
   return { guard, ok, log, skips };
 }
 
-async function runAll(guards) {
+export async function runAll(guards, { graceMs = KILL_GRACE_MS } = {}) {
   const raw = process.env.PTAH_PREFLIGHT_PARALLEL;
   const parallel = raw === undefined ? 2 : Number(raw);
   if (!Number.isInteger(parallel) || parallel < 1)
@@ -643,16 +681,23 @@ async function runAll(guards) {
     }
   };
   const specsEnv = specEnv(env, home, cacheRoot(process.env));
+  const cancel = async (signal) => {
+    // verify.mjs can signal this group twice. A repeat must neither end this
+    // process before the SIGKILL below nor start a second stop.
+    if (stopping) return;
+    stopping = true;
+    await Promise.all(
+      [...live].map((child) => stopGroup(child, signal, graceMs)),
+    );
+    removeHome();
+    process.exit(1);
+  };
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'])
-    process.once(signal, () => {
-      stopAll(signal);
-      removeHome();
-      process.exit(1);
-    });
+    process.on(signal, cancel);
   const queue = [...guards];
   const results = [];
   const worker = async () => {
-    for (let guard = queue.shift(); guard; guard = queue.shift())
+    for (let guard; !stopping && (guard = queue.shift());)
       results.push(
         await runGuard(guard, guard.specs ? specsEnv : env, timeoutSeconds),
       );
@@ -661,8 +706,13 @@ async function runAll(guards) {
   try {
     await Promise.all(Array.from({ length: parallel }, worker));
   } finally {
-    removeHome();
+    // A cancel removes it after the last child has ended, then exits.
+    if (!stopping) removeHome();
   }
+  if (stopping)
+    return new Promise(() => {
+      // Never settles: cancel() ends the process.
+    });
   const failed = results.filter((result) => !result.ok);
   for (const { guard, log } of failed) {
     const lines = readFileSync(log, 'utf8').trimEnd().split('\n');
@@ -728,20 +778,23 @@ function gitState() {
   };
 }
 
-function readStamp() {
+function readStamp(file) {
   try {
-    return JSON.parse(readFileSync(STAMP, 'utf8'));
+    return JSON.parse(readFileSync(file, 'utf8'));
   } catch {
     return null; // no pass recorded: the hook runs the specs
   }
 }
 
-async function runSelected({ hook, full, guards }) {
+export async function runSelected(
+  { hook, full, guards },
+  { stampFile = STAMP, state = gitState, execute = runAll } = {},
+) {
   const key = specsKey();
-  const before = gitState();
+  const before = state();
   let selected = guards;
   const short = before.head.slice(0, 10);
-  const stamp = readStamp();
+  const stamp = readStamp(stampFile);
   if (hook && stampCovers(stamp, before, key)) {
     selected = guards.filter((guard) => !guard.specs);
     console.log(
@@ -755,12 +808,17 @@ async function runSelected({ hook, full, guards }) {
         'Run `npm run preflight` before the push to keep the hook short.',
     );
   }
-  const { code, skips } = await runAll(selected);
-  if (code === 0 && full && selected.some((guard) => guard.specs)) {
-    const after = gitState();
+  const runsSpecs = selected.some((guard) => guard.specs);
+  // An older pass must not outlive a full run that fails or is stopped.
+  if (full && runsSpecs) rmSync(stampFile, { force: true });
+  const { code, skips } = await execute(selected);
+  // Nor a failed run of some of the specs.
+  if (code !== 0 && runsSpecs) rmSync(stampFile, { force: true });
+  if (code === 0 && full && runsSpecs) {
+    const after = state();
     if (before.clean && after.clean && after.head === before.head)
       writeFileSync(
-        STAMP,
+        stampFile,
         `${JSON.stringify({ head: after.head, key, skips })}\n`,
       );
   }

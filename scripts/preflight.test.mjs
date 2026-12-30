@@ -1,6 +1,16 @@
 // node --test scripts/preflight.test.mjs
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import {
+  closeSync,
+  existsSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +27,8 @@ import {
   jestSummaryProblem,
   missingToolsProblem,
   nxSummaryProblem,
+  run,
+  runSelected,
   selectGuards,
   skipLine,
   specEnv,
@@ -376,3 +388,150 @@ test('missing node_modules is reported instead of a download', () => {
   const none = path.join(path.sep, 'no-such-checkout');
   assert.match(missingToolsProblem(none), /nx and jest not found/);
 });
+
+// Removed after the test, when the descendant named in `pid` is killed first.
+function tempDir(t) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'ptah-preflight-test-'));
+  t.after(() => {
+    const pid = readPid(path.join(dir, 'pid'));
+    if (pid && alive(pid)) process.kill(pid, 'SIGKILL');
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+
+test('a full run that fails or stops leaves no earlier pass', async (t) => {
+  const stampFile = path.join(tempDir(t), 'specs-pass.json');
+  const state = () => ({ head: 'abc', clean: true });
+  const guards = [{ name: 'spec:a', specs: true }];
+  const full = { hook: false, full: true, guards };
+  const passed = async () => ({ code: 0, skips: [] });
+  const failed = async () => ({ code: 1, skips: [] });
+
+  await runSelected(full, { stampFile, state, execute: passed });
+  assert.ok(existsSync(stampFile));
+  await runSelected(full, { stampFile, state, execute: failed });
+  assert.equal(existsSync(stampFile), false);
+
+  await runSelected(full, { stampFile, state, execute: passed });
+  await assert.rejects(
+    runSelected(full, {
+      stampFile,
+      state,
+      // Already gone when the guards start, so a killed run leaves none.
+      execute: async () => {
+        assert.equal(existsSync(stampFile), false);
+        throw new Error('stopped');
+      },
+    }),
+    /stopped/,
+  );
+
+  await runSelected(full, { stampFile, state, execute: passed });
+  await runSelected(
+    { ...full, full: false },
+    { stampFile, state, execute: failed },
+  );
+  assert.equal(existsSync(stampFile), false);
+});
+
+// A group leader that exits on the first signal, with a descendant that
+// ignores it. The descendant writes its PID once its handlers are set, and
+// ends by itself after 30 s so that a failing test leaves nothing behind.
+function stubbornTree(pidFile) {
+  const descendant = `
+    for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(s, () => {});
+    require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+    setTimeout(() => {}, 30000);`;
+  return `
+    require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: 'ignore' });
+    setTimeout(() => {}, 30000);`;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function until(condition, ms = 10_000) {
+  const deadline = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > deadline) return false;
+    await sleep(25);
+  }
+  return true;
+}
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const readPid = (file) =>
+  existsSync(file) ? Number(readFileSync(file, 'utf8')) : 0;
+
+const posixOnly = { skip: process.platform === 'win32' && 'POSIX groups' };
+
+test(
+  'a timeout kills descendants that outlive the leader',
+  posixOnly,
+  async (t) => {
+    const dir = tempDir(t);
+    const pidFile = path.join(dir, 'pid');
+    const fd = openSync(path.join(dir, 'log'), 'w');
+    t.after(() => closeSync(fd));
+
+    const ok = await run(
+      ['node', '-e', stubbornTree(pidFile)],
+      fd,
+      process.env,
+      1,
+      200,
+    );
+    assert.equal(ok, false);
+    const pid = readPid(pidFile);
+    assert.ok(pid, 'the descendant started');
+    assert.ok(await until(() => !alive(pid), 2000), 'the descendant survived');
+  },
+);
+
+test(
+  'a cancel kills descendants that outlive the leader',
+  posixOnly,
+  async (t) => {
+    const dir = tempDir(t);
+    const pidFile = path.join(dir, 'pid');
+    const startedFile = path.join(dir, 'next-guard-started');
+    const name = `test-cancel-${process.pid}`;
+    const preflight = new URL('./preflight.mjs', import.meta.url);
+    t.after(() =>
+      rmSync(new URL(`.ptah/tmp/preflight/${name}.log`, root), { force: true }),
+    );
+    const script = path.join(dir, 'driver.mjs');
+    const next = `require('node:fs').writeFileSync(${JSON.stringify(startedFile)}, '')`;
+    writeFileSync(
+      script,
+      `import { runAll } from ${JSON.stringify(preflight.href)};
+     await runAll([
+       { name: ${JSON.stringify(name)}, commands: [['node', '-e', ${JSON.stringify(stubbornTree(pidFile))}]] },
+       { name: ${JSON.stringify(name)}, commands: [['node', '-e', ${JSON.stringify(next)}]] },
+     ], { graceMs: 500 });`,
+    );
+    const driver = spawn(process.execPath, [script], {
+      env: { ...process.env, PTAH_PREFLIGHT_PARALLEL: '1', TMPDIR: dir },
+      stdio: 'ignore',
+    });
+    t.after(() => driver.kill('SIGKILL'));
+    const exited = new Promise((resolve) => driver.on('exit', resolve));
+
+    assert.ok(await until(() => readPid(pidFile) > 0), 'the tree started');
+    const pid = readPid(pidFile);
+    driver.kill('SIGTERM');
+    await sleep(100);
+    driver.kill('SIGTERM'); // the repeat that verify.mjs can send
+    assert.equal(await exited, 1);
+    assert.ok(await until(() => !alive(pid), 2000), 'the descendant survived');
+    assert.equal(existsSync(startedFile), false, 'no further guard starts');
+  },
+);
