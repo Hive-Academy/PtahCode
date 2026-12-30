@@ -9,7 +9,8 @@
  * wordings, so a lane that merely printed another vendor's message (a grep
  * over this very repository, for instance) is not misread as limited:
  *
- * - Claude      "5-hour limit reached ∙ resets 2am"
+ * - Claude      "5-hour limit reached ∙ resets 2am" (the `claude` CLI, a
+ *               Ptah CLI lane on Claude, or the `anthropic` owner)
  * - Codex       "usage limit … try again at 5:05 PM"
  * - Antigravity "RESOURCE_EXHAUSTED … reset after 144h24m50s" (provisional)
  * - OpenCode    "Free usage exceeded" (provisional)
@@ -59,7 +60,8 @@ const CLAUDE_LIMIT_REGEX =
 const ANTIGRAVITY_LIMIT_REGEX =
   /(?=[^\n]{0,500}\bRESOURCE_?EXHAUSTED\b)[^\n]{0,500}?\b(?:reset after|resets in)\s+((?:\d+d)?\s*(?:\d+h)?\s*(?:\d+m)?\s*(?:\d+(?:\.\d+)?s)?)/i;
 
-const ANTIGRAVITY_QUOTA_NOTICE = /third-party quota reached\. please switch to gemini models or upgrade your subscription to increase your limits\. resets in\s+((?:\d+d)?\s*(?:\d+h)?\s*(?:\d+m)?\s*(?:\d+(?:\.\d+)?s)?)/i;
+const ANTIGRAVITY_QUOTA_NOTICE =
+  /third-party quota reached\. please switch to gemini models or upgrade your subscription to increase your limits\. resets in\s+((?:\d+d)?\s*(?:\d+h)?\s*(?:\d+m)?\s*(?:\d+(?:\.\d+)?s)?)/i;
 const ANTIGRAVITY_QUOTA_REGEX =
   /\bRESOURCE_EXHAUSTED\b[^\n]{0,500}\bquota exceeded\b/i;
 
@@ -81,7 +83,10 @@ const GROK_LIMIT_REGEX =
 /** The Grok provider line, optionally prefixed by the adapter's output label. */
 export const GROK_WEEKLY_LIMIT_ERROR =
   /^(?:\[Grok\][ \t]{1,8})?Grok is rate limited[ \t]{0,8}:[ \t]{0,8}Weekly usage limit reached[.!]?(?:[ \t]{1,8}It resets in[ \t]{1,8}([\w., \t-]{1,40})\.)?(?::[ \t]{0,8}Buy credits to keep going now, or upgrade your plan for more weekly usage\.)?[ \t]{0,8}\r?$/im;
-const GROK_WEEKLY_LIMIT_LINES = new RegExp(GROK_WEEKLY_LIMIT_ERROR.source, 'gim');
+const GROK_WEEKLY_LIMIT_LINES = new RegExp(
+  GROK_WEEKLY_LIMIT_ERROR.source,
+  'gim',
+);
 
 /**
  * Grok prepaid-balance exhaustion: HTTP 402 next to "usage balance exhausted".
@@ -186,7 +191,8 @@ const matchCodex: PatternMatcher = (text, observedAt, tz) => {
 };
 
 const matchAntigravity: PatternMatcher = (text, observedAt) => {
-  const match = ANTIGRAVITY_QUOTA_NOTICE.exec(text) ?? ANTIGRAVITY_LIMIT_REGEX.exec(text);
+  const match =
+    ANTIGRAVITY_QUOTA_NOTICE.exec(text) ?? ANTIGRAVITY_LIMIT_REGEX.exec(text);
   const duration = match?.[1].trim();
   if (!duration && !ANTIGRAVITY_QUOTA_REGEX.test(text)) return null;
   return quota('antigravity-resource-exhausted', {
@@ -210,7 +216,9 @@ const matchGrok: PatternMatcher = (text) =>
 const matchGrokWeekly: PatternMatcher = (text, observedAt) => {
   const match = GROK_WEEKLY_LIMIT_ERROR.exec(text);
   if (!match) return null;
-  const reset = match[1] ? resolveRelativeReset(match[1], observedAt) : undefined;
+  const reset = match[1]
+    ? resolveRelativeReset(match[1], observedAt)
+    : undefined;
   return quota('grok-weekly', {
     windowKey: 'weekly',
     resetsAt:
@@ -235,6 +243,7 @@ const matchKimi: PatternMatcher = (text) =>
  * it on an unknown provider would misread a plain rate limit as quota.
  */
 const MATCHERS: Readonly<Record<string, readonly PatternMatcher[]>> = {
+  claude: [matchClaude],
   codex: [matchCodex],
   antigravity: [matchAntigravity],
   opencode: [matchOpenCode],
@@ -277,9 +286,10 @@ export function classifyLaneLimit(
   if (!matchers) return null;
   for (const output of input.texts) {
     // Broad quota matchers also recognize fragments of this provider's line.
-    const text = input.cliOrProvider === 'grok'
-      ? output
-      : output.replace(GROK_WEEKLY_LIMIT_LINES, '');
+    const text =
+      input.cliOrProvider === 'grok'
+        ? output
+        : output.replace(GROK_WEEKLY_LIMIT_LINES, '');
     if (text.length === 0 || MODEL_CAPACITY_REGEX.test(text)) continue;
     for (const matcher of matchers) {
       const result = matcher(text, input.observedAt, input.tz);
@@ -289,16 +299,33 @@ export function classifyLaneLimit(
   return null;
 }
 
-function capReset(result: LaneLimitClassification, observedAt: number): LaneLimitClassification {
-  return result.resetsAt === undefined ? result : {
-    ...result, resetsAt: Math.min(result.resetsAt, observedAt + MAX_ERROR_DERIVED_RESET_MS),
-  };
+function capReset(
+  result: LaneLimitClassification,
+  observedAt: number,
+): LaneLimitClassification {
+  return result.resetsAt === undefined
+    ? result
+    : {
+        ...result,
+        resetsAt: Math.min(
+          result.resetsAt,
+          observedAt + MAX_ERROR_DERIVED_RESET_MS,
+        ),
+      };
 }
 
 /** Classify a standalone provider notice in successful turn output. */
-export function classifyAntigravityQuotaNotice(text: string, observedAt: number): LaneLimitClassification | null {
+export function classifyAntigravityQuotaNotice(
+  text: string,
+  observedAt: number,
+): LaneLimitClassification | null {
   const match = ANTIGRAVITY_QUOTA_NOTICE.exec(text);
-  if (!match?.[1].trim() || !/^\s*(?:⚠️?\s*)?$/.test(text.slice(0, match.index)) || MODEL_CAPACITY_REGEX.test(text)) return null;
+  if (
+    !match?.[1].trim() ||
+    !/^\s*(?:⚠️?\s*)?$/.test(text.slice(0, match.index)) ||
+    MODEL_CAPACITY_REGEX.test(text)
+  )
+    return null;
   const result = matchAntigravity(text, observedAt, undefined);
   return result ? capReset(result, observedAt) : null;
 }
@@ -319,27 +346,47 @@ export function laneLimitEvidence(
   const modelScope = usesPools
     ? modelPoolKeyForModel(providerId, modelId)
     : classification.modelScope;
-  const window = classification.windowKey === undefined
-    ? undefined
-    : laneWindowDescriptor(classification.windowKey, classification.modelScope);
-  const reading = classification.resetsAt === undefined && usesPools && modelScope !== undefined
-    ? latestResetWindow(
-        windows.map((candidate) => normalizeModelPoolWindow(providerId, candidate)),
-        modelScope,
-        window?.kind,
-        observedAt,
-      )
-    : undefined;
-  const errorReset = classification.resetsAt !== undefined
-    ? { resetsAt: classification.resetsAt, resetSource: classification.resetSource }
-    : undefined;
-  const reset = errorReset ?? (reading
+  const window =
+    classification.windowKey === undefined
+      ? undefined
+      : laneWindowDescriptor(
+          classification.windowKey,
+          classification.modelScope,
+        );
+  const reading =
+    classification.resetsAt === undefined &&
+    usesPools &&
+    modelScope !== undefined
+      ? latestResetWindow(
+          windows.map((candidate) =>
+            normalizeModelPoolWindow(providerId, candidate),
+          ),
+          modelScope,
+          window?.kind,
+          observedAt,
+        )
+      : undefined;
+  const errorReset =
+    classification.resetsAt !== undefined
+      ? {
+          resetsAt: classification.resetsAt,
+          resetSource: classification.resetSource,
+        }
+      : undefined;
+  const reset =
+    errorReset ??
+    (reading
       ? {
           resetsAt: reading.resetsAt,
-          ...(reading.resetSource !== undefined && { resetSource: reading.resetSource }),
+          ...(reading.resetSource !== undefined && {
+            resetSource: reading.resetSource,
+          }),
         }
       : usesPools
-        ? { resetsAt: observedAt + RECENT_FAILURE_RETRY_MS, resetSource: 'estimated' as const }
+        ? {
+            resetsAt: observedAt + RECENT_FAILURE_RETRY_MS,
+            resetSource: 'estimated' as const,
+          }
         : undefined);
   const scope = modelScope === undefined ? {} : { modelScope };
   const exhaustion: OwnerLimitEvidence = {
@@ -377,12 +424,15 @@ function latestResetWindow(
       (window): window is PlanLimitWindow & { readonly resetsAt: number } =>
         window.modelScope === modelScope &&
         (preferredKind === undefined || window.kind === preferredKind) &&
-        window.resetsAt !== undefined && window.resetsAt > observedAt,
+        window.resetsAt !== undefined &&
+        window.resetsAt > observedAt,
     )
     .sort((a, b) => {
       const aPercent = usedPercent(a.used) ?? -Infinity;
       const bPercent = usedPercent(b.used) ?? -Infinity;
-      return aPercent === bPercent ? b.resetsAt - a.resetsAt : bPercent - aPercent;
+      return aPercent === bPercent
+        ? b.resetsAt - a.resetsAt
+        : bPercent - aPercent;
     });
   return candidates[0];
 }

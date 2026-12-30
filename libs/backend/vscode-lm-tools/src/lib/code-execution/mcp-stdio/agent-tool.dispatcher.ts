@@ -67,6 +67,7 @@ import {
   formatAgentList,
 } from '../mcp-core/mcp-response-formatter';
 import {
+  resolveSpawnLimitTarget,
   spawnRequestTarget,
   type AgentLimitTarget,
 } from '../mcp-core/agent-limit.formatter';
@@ -538,7 +539,10 @@ export class AgentToolDispatcher {
             audit,
           } = resolution;
           if (refusal) throw new SpawnRouteRefusal(refusal, audit);
-          target = spawnRequestTarget(p);
+          target = await resolveSpawnLimitTarget(
+            p,
+            this.ptahAPI.agent.resumeRecord,
+          );
           resolvedTier = p.modelTier;
           const spawnRequest = {
             task: p.task,
