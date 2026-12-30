@@ -1987,6 +1987,102 @@ describe('VoiceSessionLoop', () => {
       },
     );
 
+    describe('a reply that arrives after the user began to speak', () => {
+      const words = [
+        ['Stop.', 'The build has finished.'],
+        ['No.', 'There are no errors.'],
+        ['لا', 'لا توجد أخطاء.'],
+        ['Run the lint', 'The build has finished.'],
+      ];
+
+      it.each(words)(
+        'survives %j over %j when both replies share an epoch',
+        async (heard, spoken) => {
+          const h = createHarness('hands-free');
+          await h.loop.start();
+          await speakBackendReply(h, spoken);
+          await flush();
+          speakOver(h, 'a');
+          await speakBackendReply(h, 'Reply of the next turn.');
+          await h.transcribe('a', heard);
+          await flush();
+          expect(h.loop['playback'].isPlaying).toBe(true);
+          expect(h.store.caption()?.text).toBe('Reply of the next turn.');
+        },
+      );
+
+      it.each(words)(
+        'survives %j over %j when it opens a new epoch',
+        async (heard, spoken) => {
+          const h = createHarness('hands-free');
+          await h.loop.start();
+          h.loop.armTypedTurn(1, { origin: 'user' });
+          const tokenA = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+          h.loop.armTypedTurn(2, { origin: 'user' });
+          h.loop.onTurnBoundary(spoken, tokenA);
+          await flush();
+          await flush();
+          const tokenB = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+          speakOver(h, 'a');
+          h.loop.onTurnBoundary('Reply of the next turn.', tokenB);
+          await h.transcribe('a', heard);
+          await flush();
+          expect(h.loop['playback'].isPlaying).toBe(true);
+          expect(h.store.caption()?.text).toBe('Reply of the next turn.');
+        },
+      );
+
+      it.each(['Stop.', 'Run the lint'])(
+        'is cut by %j when it was already pending at the onset',
+        async (heard) => {
+          const h = createHarness('hands-free');
+          await h.loop.start();
+          await speakBackendReply(h, 'The build has finished.');
+          await speakBackendReply(h, 'Reply of the next turn.');
+          await flush();
+          speakOver(h, 'a');
+          await h.transcribe('a', heard);
+          expect(h.loop['playback'].hasPending).toBe(false);
+        },
+      );
+
+      it('is cut when it belongs to the turn the user spoke over', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        h.loop.armTypedTurn(undefined, { origin: 'backend' });
+        const token = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+        h.loop.speakStreamChunk('m1:0', 'First block.', true, token);
+        await flush();
+        await flush();
+        speakOver(h, 'a');
+        h.loop.speakStreamChunk('m1:1', 'Second block.', false, token);
+        h.loop.onTurnBoundary('<!-- spoken: Closing. -->', token, true, {
+          blocks: ['Closing.'],
+          heardAny: true,
+        });
+        await h.transcribe('a', 'Run the lint');
+        expect(h.loop['playback'].hasPending).toBe(false);
+      });
+
+      it('is cut in chat, where the turn gets its token only at its end', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        h.loop.speakStreamChunk('m1:0', 'First block.', true);
+        await flush();
+        await flush();
+        speakOver(h, 'a');
+        h.loop.armTypedTurn(undefined, { origin: 'backend' });
+        h.loop.onTurnBoundary(
+          '<!-- spoken: Closing. -->',
+          h.onVoiceSend.mock.calls.at(-1)?.[0] as number,
+          true,
+          { blocks: ['Closing.'], heardAny: true },
+        );
+        await h.transcribe('a', 'Run the lint');
+        expect(h.loop['playback'].hasPending).toBe(false);
+      });
+    });
+
     it('"Stop." cuts the first reply of the session before it is audible', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
@@ -5557,41 +5653,20 @@ describe('VoiceSessionLoop', () => {
       expect(h.loop['playback']['pending']).toHaveLength(1);
     });
 
-    it('without turn tokens, an aborted turn cuts only the block that is still open', async () => {
+    it('silences a finished chat block, streamed without a token, when its turn is aborted', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
-      h.loop.speakStreamChunk('m1:0', 'Finished block.', true);
-      h.loop.speakStreamChunk('m2:0', 'Open block.', false);
+      h.loop.speakStreamChunk('m1:0', 'Finished block. More of it.', true);
       await flush();
       await flush();
-      const attemptOf = (key: string) =>
-        h.loop['streamBlocks'].get(key)?.group.attempt as number;
-      const [closed, open] = [attemptOf('m1:0'), attemptOf('m2:0')];
+      expect(h.loop['playback'].isPlaying).toBe(true);
+      // Chat arms a turn only once it has ended.
       h.loop.armTypedTurn(undefined, { origin: 'backend' });
       h.loop.abandonTurn(
         h.onVoiceSend.mock.calls.at(-1)?.[0] as number,
         'aborted',
       );
-      expect(h.loop['playback'].hasAttempt(closed)).toBe(true);
-      expect(h.loop['playback'].hasAttempt(open)).toBe(false);
-      expect(h.store.caption()?.text).toBe('Finished block.');
-    });
-
-    it('cuts a closed block of the aborted turn itself but not a closed block without a token', async () => {
-      const h = createHarness('hands-free');
-      await h.loop.start();
-      h.loop.speakStreamChunk('m1:0', 'Earlier block.', true);
-      h.loop.armTypedTurn(undefined, { origin: 'backend' });
-      const token = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
-      h.loop.speakStreamChunk('m2:0', 'Own block.', true, token);
-      await flush();
-      await flush();
-      const attemptOf = (key: string) =>
-        h.loop['streamBlocks'].get(key)?.group.attempt as number;
-      const [earlier, own] = [attemptOf('m1:0'), attemptOf('m2:0')];
-      h.loop.abandonTurn(token, 'aborted');
-      expect(h.loop['playback'].hasAttempt(earlier)).toBe(true);
-      expect(h.loop['playback'].hasAttempt(own)).toBe(false);
+      expect(h.loop['playback'].hasPending).toBe(false);
     });
 
     it('silences the playing block of an aborted turn and keeps that of a failed one', async () => {

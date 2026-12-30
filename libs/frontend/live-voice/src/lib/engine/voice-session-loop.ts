@@ -134,8 +134,6 @@ interface ReplyRecord {
 interface StreamBlockEntry {
   readonly group: SpeechGroup;
   readonly epoch: number;
-  /** The awaited turn that streamed it; undefined in chat, which arms a turn only once it ends. */
-  readonly turnToken: number | undefined;
   cut: boolean;
   closed: boolean;
 }
@@ -165,6 +163,8 @@ interface OverGroupInfo {
   readonly overPending: boolean;
   /** When the voice itself began, without the pre-roll that `clipStart` includes. */
   readonly speechStart: number;
+  /** The newest turn with reply speech at the onset; the clip never cuts a later one. */
+  readonly newestTurn: number;
   readonly spokenFrom: number;
   readonly clipStart: number;
   readonly clipEnd: number;
@@ -403,6 +403,10 @@ export class VoiceSessionLoop {
   private utteranceOverPlayback = false;
   /** Speech was playing or queued when the utterance now captured began. */
   private utteranceOverPending = false;
+  /** The newest turn that has put reply speech in the queue. */
+  private newestReplyTurn = 0;
+  /** `newestReplyTurn` when the utterance now captured began. */
+  private utteranceNewestTurn = 0;
   /** When the voice of the utterance now captured began. */
   private utteranceSpeechStart = 0;
   /** The last "Stopped." notice; an empty push-to-talk release must not replace it. */
@@ -892,6 +896,8 @@ export class VoiceSessionLoop {
       this.playback.enqueue({ id, group, text });
       count++;
     }
+    if (count > 0)
+      this.newestReplyTurn = Math.max(this.newestReplyTurn, group.turn ?? 0);
     this.updateOutputState();
     return count;
   }
@@ -960,22 +966,34 @@ export class VoiceSessionLoop {
 
   /**
    * Cancels the speech the user spoke over and, when it is a reply, every
-   * block and reply of the same reply epoch that exists now. A block or reply
-   * that starts later is still spoken.
+   * block and reply of the same reply epoch that exists now, up to the newest
+   * turn that had speech when the user began. A later turn is still spoken.
    */
-  private cancelSpeechGroup(group: SpeechGroup): void {
-    if (isReplyKey(group.key)) this.cancelReplyEpoch(this.replyEpochOf(group));
+  private cancelSpeechGroup(group: SpeechGroup, newestTurn: number): void {
+    if (isReplyKey(group.key))
+      this.cancelReplyEpoch(this.replyEpochOf(group), newestTurn);
     this.playback.invalidate(group);
     if (this.port.state.caption()?.role !== 'user') this.cutCaption();
     this.updateOutputState();
   }
 
-  private cancelReplyEpoch(epoch: number): void {
-    this.cutStreamBlocks((entry) => entry.epoch === epoch);
+  /** Turns count as well as the epoch: backend replies of several turns share one epoch. */
+  private cancelReplyEpoch(epoch: number, newestTurn: number): void {
+    this.cutStreamBlocks(
+      (entry) => entry.epoch === epoch && (entry.group.turn ?? 0) <= newestTurn,
+    );
     // One pass, so no queued block starts to play between two cuts.
     this.playback.discardGroups(
-      (queued) => isReplyKey(queued.key) && this.replyEpochOf(queued) === epoch,
+      (queued) =>
+        isReplyKey(queued.key) &&
+        this.replyEpochOf(queued) === epoch &&
+        (queued.turn ?? 0) <= newestTurn,
     );
+  }
+
+  /** The turn that streams now. Chat arms a turn only at its end, so its token is the next one. */
+  private streamingTurn(): number {
+    return this.awaitingBoundary ? this.nextTurnToken : this.nextTurnToken + 1;
   }
 
   /** The 'reply' epoch a group speaks for; a retry counts its own epochs, so it carries the reply's. */
@@ -984,22 +1002,15 @@ export class VoiceSessionLoop {
   }
 
   /**
-   * Cuts the streamed blocks of an aborted turn. Matched by attempt, not by a
+   * Cuts the streamed blocks of the awaited turn. Matched by attempt, not by a
    * key threshold: blocks of an earlier turn can still wait under the same key.
-   * A block without a turn token can be of an earlier turn, so only an open one is cut.
    */
-  private cutTurnStream(turnToken: number): void {
-    const ofTurn = (entry: StreamBlockEntry): boolean =>
-      entry.turnToken === undefined
-        ? !entry.closed
-        : entry.turnToken === turnToken;
+  private cutTurnStream(): void {
     const attempts = new Set(
-      [...this.streamBlocks.values()]
-        .filter(ofTurn)
-        .map((entry) => entry.group.attempt),
+      [...this.streamBlocks.values()].map((entry) => entry.group.attempt),
     );
     if (attempts.size === 0) return;
-    this.cutStreamBlocks(ofTurn);
+    this.cutStreamBlocks();
     this.playback.discardGroups((group) => attempts.has(group.attempt));
     if (
       this.lastSpokenGroup &&
@@ -1389,7 +1400,7 @@ export class VoiceSessionLoop {
     const attempt = this.currentReplyAttempt;
     if (epoch === null || attempt === null || epoch !== this.replyEpoch())
       return null;
-    return { key: 'reply', epoch, attempt };
+    return { key: 'reply', epoch, attempt, turn: this.nextTurnToken };
   }
 
   /**
@@ -1432,6 +1443,7 @@ export class VoiceSessionLoop {
       key: OPENING_KEY,
       epoch,
       attempt: ++this.nextAttempt,
+      turn: this.streamingTurn(),
     };
     this.submitReply(text, group, epoch, 'active', this.currentReplyOrigin);
     const record = this.replies.get(group.attempt);
@@ -1478,7 +1490,6 @@ export class VoiceSessionLoop {
             attempt: ++this.nextAttempt,
           },
           epoch: mutedEpoch,
-          turnToken,
           cut: true,
           closed: closesBlock,
         });
@@ -1498,9 +1509,13 @@ export class VoiceSessionLoop {
     }
     if (!entry) {
       entry = {
-        group: { key: OPENING_KEY, epoch, attempt: ++this.nextAttempt },
+        group: {
+          key: OPENING_KEY,
+          epoch,
+          attempt: ++this.nextAttempt,
+          turn: this.streamingTurn(),
+        },
         epoch,
-        turnToken,
         cut: false,
         closed: false,
       };
@@ -1615,7 +1630,7 @@ export class VoiceSessionLoop {
     if (turnToken !== this.awaitingTurnToken) return;
     this.awaitingTurnToken = null;
     this.dropFailedOpenings();
-    if (outcome === 'aborted') this.cutTurnStream(turnToken);
+    if (outcome === 'aborted') this.cutTurnStream();
     if (outcome === 'failed' || outcome === 'timed-out') {
       const message =
         outcome === 'timed-out'
@@ -1958,6 +1973,7 @@ export class VoiceSessionLoop {
         this.now() -
         (playing ? this.vad.playbackStartMs : this.vad.speechStartMs);
       this.utteranceClipStart = this.utteranceSpeechStart - CAPTURE_PRE_ROLL_MS;
+      this.utteranceNewestTurn = this.newestReplyTurn;
       this.controlNotice = null;
       this.onsetDeferredSince = null;
       this.utteranceOverGroup =
@@ -2051,6 +2067,7 @@ export class VoiceSessionLoop {
         overPlayback: this.utteranceOverPlayback,
         overPending: this.utteranceOverPending,
         speechStart: this.utteranceSpeechStart,
+        newestTurn: this.utteranceNewestTurn,
         spokenFrom: this.utteranceSpokenFrom,
         clipStart: this.utteranceClipStart,
         clipEnd: this.utteranceClipEnd,
@@ -2125,6 +2142,7 @@ export class VoiceSessionLoop {
       overPlayback: this.utteranceOverPlayback,
       overPending: this.utteranceOverPending,
       speechStart: this.utteranceSpeechStart,
+      newestTurn: this.utteranceNewestTurn,
       spokenFrom: this.utteranceSpokenFrom,
       clipStart: this.utteranceClipStart,
       clipEnd: this.now(),
@@ -2800,7 +2818,7 @@ export class VoiceSessionLoop {
       }
       // It also cuts a newer reply that is still being synthesized and was not heard yet.
       if (control && this.playback.hasPending) {
-        this.cancelReplyEpoch(this.replyEpoch());
+        this.cancelReplyEpoch(this.replyEpoch(), over.newestTurn);
         this.updateOutputState();
       }
       if (
@@ -2809,12 +2827,14 @@ export class VoiceSessionLoop {
         overGroup !== null &&
         sameGroup(overGroup, this.lastSpokenGroup)
       ) {
-        if (this.playback.hasPending) this.cancelSpeechGroup(overGroup);
+        if (this.playback.hasPending)
+          this.cancelSpeechGroup(overGroup, over.newestTurn);
         else
           this.cutStreamBlocks(
             (entry) =>
               !entry.closed &&
               isReplyKey(overGroup.key) &&
+              (entry.group.turn ?? 0) <= over.newestTurn &&
               entry.epoch === this.replyEpochOf(overGroup),
           );
       }

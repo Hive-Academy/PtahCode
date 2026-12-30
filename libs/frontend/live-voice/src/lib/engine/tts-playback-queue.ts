@@ -20,6 +20,8 @@ export interface SpeechGroup {
   readonly attempt: number;
   /** Set on a retry, whose own `epoch` only counts retries: the 'reply' epoch it speaks for. */
   readonly replyEpoch?: number;
+  /** The turn token a reply or streamed block belongs to; unset on other speech and retries. */
+  readonly turn?: number;
 }
 
 export interface SpeechSentence {
