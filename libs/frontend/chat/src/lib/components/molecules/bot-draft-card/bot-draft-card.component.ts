@@ -586,10 +586,11 @@ export class BotDraftCardComponent {
     this.restoreFocus(pressed, '.bd-consent');
   }
 
-  protected closeSkillPreview(): void {
+  protected closeSkillPreview(skillId: string): void {
     const pressed = document.activeElement;
+    const row = this.workingDefinition().skills.indexOf(skillId);
     this.cancelInstallSkill();
-    this.restoreFocus(pressed, '.bd-install-skill');
+    this.restoreFocus(pressed, `[data-install-skill="${row}"]`);
   }
 
   protected cancelInstallSkill(): void {

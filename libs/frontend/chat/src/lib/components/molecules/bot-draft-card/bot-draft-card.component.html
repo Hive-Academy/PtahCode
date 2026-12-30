@@ -684,7 +684,7 @@
                       ptahButton
                       variant="ghost"
                       size="sm"
-                      (click)="closeSkillPreview()"
+                      (click)="closeSkillPreview(skillId)"
                     >
                       Cancel
                     </button>
@@ -701,7 +701,16 @@
                       ptahButton
                       variant="outline"
                       size="sm"
-                      class="bd-install-skill"
+                      [attr.data-install-skill]="
+                        workingDefinition().skills.indexOf(skillId)
+                      "
+                      [attr.aria-label]="
+                        (previewingSkillId() === skillId
+                          ? 'Loading preview…'
+                          : 'Install skill now') +
+                        ' ' +
+                        reveal(skillId)
+                      "
                       [disabled]="previewingSkillId() === skillId"
                       (click)="beginInstallSkill(skillId)"
                     >
@@ -1179,7 +1188,7 @@
                     [checked]="confirmToolWidening()"
                     (change)="confirmToolWidening.set(inputChecked($event))"
                   />
-                  <span>
+                  <span class="bd-note-text">
                     <span class="bd-req">Required</span>
                     I understand that <bdi>{{ shown().name }}</bdi> gains wider
                     @if (toolWidening().addedAllow.length) {

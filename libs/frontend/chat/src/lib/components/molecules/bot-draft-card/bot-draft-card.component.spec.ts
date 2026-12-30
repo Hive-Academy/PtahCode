@@ -777,15 +777,16 @@ describe('BotDraftCardComponent', () => {
   it('shows all files and retains approval when script detection is uncertain', async () => {
     const fixture = await mountCard(
       makeDraft({
-        proposed: { ...makeDraft().proposed, skills: ['pr-checklist'] },
-        diagnostics: [
-          {
-            code: 'SKILL_UNRESOLVED',
-            field: 'skills',
-            severity: 'error',
-            message: 'Skill pr-checklist is not installed.',
-          },
-        ],
+        proposed: {
+          ...makeDraft().proposed,
+          skills: ['other-skill', 'pr-checklist'],
+        },
+        diagnostics: ['other-skill', 'pr-checklist'].map((skill) => ({
+          code: 'SKILL_UNRESOLVED' as const,
+          field: 'skills' as const,
+          severity: 'error' as const,
+          message: `Skill ${skill} is not installed.`,
+        })),
       }),
     );
     rpcMock.call.mockResolvedValueOnce(
@@ -811,11 +812,14 @@ describe('BotDraftCardComponent', () => {
 
     // Focus follows the preview, then goes back to the install button.
     (document.activeElement as HTMLElement).blur();
-    fixture.componentInstance['closeSkillPreview']();
+    fixture.componentInstance['closeSkillPreview']('pr-checklist');
     fixture.detectChanges();
     await fixture.whenStable();
     expect(document.activeElement).toBe(
-      requireEl(el(fixture), '.bd-install-skill'),
+      requireEl(el(fixture), '[data-install-skill="1"]'),
+    );
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(
+      'Install skill now pr-checklist',
     );
     (document.activeElement as HTMLElement).blur();
     rpcMock.call.mockResolvedValueOnce(
