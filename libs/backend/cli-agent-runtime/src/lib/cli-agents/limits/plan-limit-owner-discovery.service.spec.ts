@@ -1038,7 +1038,8 @@ describe('PlanLimitOwnerDiscoveryService', () => {
     expect(h.owners.ownerForProviderKey).not.toHaveBeenCalled();
     expect(
       lanes.ownerForLane('antigravity', undefined, 'antigravity-cli', launch),
-    ).toEqual(ANTIGRAVITY);
+    ).toMatchObject({ providerId: 'antigravity', identityKind: 'unknown' });
+    expect(h.owners.ownerForAntigravity).not.toHaveBeenCalled();
   });
 
   it('uses the same unknown owner for Copilot discovery and lanes without a credential lookup', async () => {

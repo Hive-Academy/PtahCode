@@ -13,6 +13,7 @@ const settings: ReviewLaneSettings = {
     { lane: 'claude', model: 'claude-opus[1m]' },
   ],
   pins: { verifier: { lane: 'gemini', model: null }, 'security-privacy': { lane: 'codex', model: null } },
+  windows: { 'contracts-callers': 12 },
 };
 
 function setup(seed?: Record<string, unknown>) {
@@ -28,12 +29,13 @@ describe('ReviewLaneSettingsStore', () => {
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
-  it('round trips pool and pins in order under the versioned key', async () => {
+  it('round trips pool, pins and per-lens windows in order under the versioned key', async () => {
     const { store, storage } = setup();
     await expect(store.update(settings)).resolves.toEqual(settings);
     expect(storage.__state.entries.get(REVIEW_LANE_SETTINGS_KEY)).toEqual({ version: 1, ...settings });
     await expect(store.get()).resolves.toEqual(settings);
     expect((await store.get()).pool.map((entry) => entry.lane)).toEqual(settings.pool.map((entry) => entry.lane));
+    expect((await store.get()).windows).toEqual({ 'contracts-callers': 12 });
   });
 
   it.each([
@@ -41,6 +43,7 @@ describe('ReviewLaneSettingsStore', () => {
     ['an unknown key', { version: 1, pool: [], pins: {}, extra: true }],
     ['an unknown role', { version: 1, pool: [], pins: { reviewer: { lane: 'codex', model: null } } }],
     ['a duplicate pool entry', { version: 1, pool: [{ lane: 'codex', model: null }, { lane: 'codex', model: null }], pins: {} }],
+    ['a window out of range', { version: 1, pool: [], pins: {}, windows: { triage: 0 } }],
     ['a non-object', 'secret-looking-text'],
   ])('logs and returns empty settings for %s without logging values', async (_label, document) => {
     const { store, logger } = setup({ [REVIEW_LANE_SETTINGS_KEY]: document });

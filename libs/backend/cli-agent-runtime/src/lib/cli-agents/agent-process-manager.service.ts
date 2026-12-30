@@ -2673,7 +2673,7 @@ export class AgentProcessManager {
       ? this.laneOwners.ownerForLane(info.cli, info.model, 'codex-api')
       : (upgradeQuotaOwner(
           info.quotaOwner,
-          info.nativeConnectionId
+          info.nativeConnectionId || info.cli === 'antigravity'
             ? this.laneOwners.ownerForLane(
                 info.cli,
                 info.model,
@@ -5664,7 +5664,7 @@ export class AgentProcessManager {
     ) {
       const upgraded = upgradeQuotaOwner(
         current,
-        tracked.info.nativeConnectionId
+        tracked.info.nativeConnectionId || tracked.info.cli === 'antigravity'
           ? this.laneOwners.ownerForLane(
               tracked.info.cli,
               tracked.info.model,

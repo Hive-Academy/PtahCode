@@ -7389,7 +7389,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       );
     });
 
-    it('upgrades a cli-store owner to the account at exit; the exit payload and success use the account key (D2)', async () => {
+    it('keeps the launch store of an Antigravity lane at exit; the exit payload and success use the store key', async () => {
       laneOwners.ownerForLane
         .mockReturnValueOnce(antigravityStore)
         .mockReturnValueOnce(antigravityAccount);
@@ -7403,12 +7403,12 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
       expect(planLimits.recordSuccess).toHaveBeenCalledWith(
         expect.objectContaining({
-          ownerKey: antigravityAccount.key,
+          ownerKey: antigravityStore.key,
           billing: 'plan',
         }),
       );
       expect(exited.mock.calls[0][0]).toMatchObject({
-        quotaOwner: antigravityAccount,
+        quotaOwner: antigravityStore,
       });
     });
 

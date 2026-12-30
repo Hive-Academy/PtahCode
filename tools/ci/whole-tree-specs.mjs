@@ -49,6 +49,7 @@ export const WHOLE_TREE_SPECS = [
   'libs/backend/agent-sdk/src/lib/detector/windows-hide-spawn.guard.spec.ts',
   'libs/backend/agent-sdk/src/lib/permission/bot-host-denied-tools.spec.ts',
   'libs/backend/agent-sdk/src/lib/permission/sdk-permission-mode.guard.spec.ts',
+  'libs/backend/agent-sdk/src/lib/prompt-harness/visual-reports-skill-agreement.spec.ts',
   'libs/backend/cli-agent-runtime/src/lib/cli-agents/codex-lane-parity.spec.ts',
   'libs/backend/harness-sync/src/lib/targets/skill-sibling-links.spec.ts',
   'libs/backend/harness-sync/src/lib/targets/transformers/opencode-agent-transformer.spec.ts',
