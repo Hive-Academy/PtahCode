@@ -22,7 +22,9 @@ import { WHOLE_TREE_SPECS } from './whole-tree-specs.mjs';
 
 const P = path.posix;
 // A virtual workspace root, so that the result does not depend on the checkout.
-const W = '/w';
+// No spec writes this name, so a fake absolute path (`/w/x`, `/workspace`) is
+// not taken for a read of the repository.
+const W = '/__outside_reads_root__';
 export const ROOT_PATH = '.';
 
 const SOURCE = /\.[cm]?[tj]sx?$/;

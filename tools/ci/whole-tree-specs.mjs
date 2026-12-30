@@ -3,7 +3,8 @@
 // without the Nx cache (run-whole-tree-specs.mjs). check-outside-reads.mjs
 // fails when a spec reads outside its project and is neither listed here, nor
 // covered by its `test` inputs, nor exempt. The specs under scripts/ run in
-// the `test:scripts` step, which has no cache.
+// the `test:scripts` step, which has no cache. scripts/preflight.mjs runs the
+// same list before a push.
 //
 // Limit of the check: it reads one file at a time. It does not see a read whose
 // path a helper in another file builds, or a path computed at run time with no
@@ -19,6 +20,9 @@ export const WHOLE_TREE_SPECS = [
   'apps/ptah-electron/src/config/sandbox-runtime-packaging.spec.ts',
   'apps/ptah-electron/src/config/worker-host-packaging.spec.ts',
   'apps/ptah-electron/src/di/desktop-control-composition.spec.ts',
+  // Not apps/ptah-electron/src/di/pi/pi-composition.spec.ts: it reads only the
+  // root CLAUDE.md, which the `test` inputs of ptah-electron hash, and its
+  // file-watch timing tests fail on a busy machine.
   'apps/ptah-electron/src/di/pi/pi-prompt.spec.ts',
   'apps/ptah-electron/src/di/surface-composition.spec.ts',
   'apps/ptah-electron/src/di/usage-reconciliation-composition.spec.ts',
@@ -26,6 +30,8 @@ export const WHOLE_TREE_SPECS = [
   'apps/ptah-electron/src/remote-access/browser/bridge.spec.ts',
   'apps/ptah-electron/src/remote-access/remote-response-secrets.spec.ts',
   'apps/ptah-electron/src/spaces/app-connection-manager.spec.ts',
+  // Not apps/ptah-electron/src/windows/shell-csp.spec.ts: it starts a real
+  // Electron window, which CI runs under xvfb.
   'apps/ptah-extension-webview/src/app/app.routes.spec.ts',
   'apps/ptah-extension-webview/src/app/design-tokens.spec.ts',
   'apps/ptah-extension-webview/src/app/git-window/git-window.config.spec.ts',

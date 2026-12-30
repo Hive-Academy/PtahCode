@@ -70,6 +70,13 @@ export const EXEMPT = {
     paths: ['.'],
     reason: 'the files that it copies from the root are declared test inputs',
   },
+  'libs/backend/rpc-handlers/src/lib/bots/bot-chat-command.router.spec.ts': {
+    paths: ['.'],
+    reason:
+      'the root is the base of a TypeScript parse of which only the options ' +
+      'are used; tsconfig.base.json and the sources that rpc.types.ts imports ' +
+      'are hashed by default and ^production',
+  },
   'libs/backend/rpc-handlers/src/lib/handlers/plugin-rpc.handlers.session-notice.spec.ts':
     {
       paths: ['.'],

@@ -29,6 +29,11 @@ test('finds a path that leaves the project', () => {
   );
 });
 
+test('a fake absolute path of a spec is not a read', () => {
+  assert.deepEqual(reads('const files = [`/w/${name}.ts`];'), []);
+  assert.deepEqual(reads(`const root = '/workspace'; join(root, 'libs');`), []);
+});
+
 test('follows a string concatenation with __dirname', () => {
   assert.deepEqual(reads(`readFileSync(__dirname + '/../../../CLAUDE.md');`), [
     'CLAUDE.md',

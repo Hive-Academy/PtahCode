@@ -42,6 +42,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
+import { WHOLE_TREE_SPECS } from '../tools/ci/whole-tree-specs.mjs';
 import { killTree, observeExit, stopWithFallback } from './lib/kill-tree.mjs';
 import { isLinkedWorktree, nxChildEnv } from './verify-nx-env.mjs';
 
@@ -79,88 +80,9 @@ export function missingToolsProblem(root) {
     : null;
 }
 
-// Specs that read files outside their own Nx project (Nx does not hash those
-// files, and related-test runs do not select the specs), plus the guard specs
-// that scan a whole tree. Add a new one here.
-export const WHOLE_TREE_SPECS = [
-  'apps/ptah-electron/src/config/local-production-build.spec.ts',
-  'apps/ptah-electron/src/config/mac-microphone.spec.ts',
-  'apps/ptah-electron/src/config/package-contents.spec.ts',
-  'apps/ptah-electron/src/config/packaged-deps.spec.ts',
-  'apps/ptah-electron/src/config/publish-release-rerun.spec.ts',
-  'apps/ptah-electron/src/config/renderer-cache-key.spec.ts',
-  'apps/ptah-electron/src/config/sandbox-runtime-packaging.spec.ts',
-  'apps/ptah-electron/src/config/worker-host-packaging.spec.ts',
-  'apps/ptah-electron/src/di/desktop-control-composition.spec.ts',
-  // Not apps/ptah-electron/src/di/pi/pi-composition.spec.ts: it reads only the
-  // root CLAUDE.md, and its file-watch timing tests fail on a busy machine.
-  'apps/ptah-electron/src/di/pi/pi-prompt.spec.ts',
-  'apps/ptah-electron/src/di/surface-composition.spec.ts',
-  'apps/ptah-electron/src/di/usage-reconciliation-composition.spec.ts',
-  'apps/ptah-electron/src/remote-access/browser/asset-parity.spec.ts',
-  'apps/ptah-electron/src/remote-access/browser/bridge.spec.ts',
-  'apps/ptah-electron/src/remote-access/remote-response-secrets.spec.ts',
-  // Not apps/ptah-electron/src/windows/shell-csp.spec.ts: it starts a real
-  // Electron window, which CI runs under xvfb.
-  'apps/ptah-extension-webview/src/app/app.routes.spec.ts',
-  'apps/ptah-extension-webview/src/app/design-tokens.spec.ts',
-  'apps/ptah-extension-webview/src/app/git-window/git-window.config.spec.ts',
-  'apps/ptah-extension-webview/src/app/glass-roles.spec.ts',
-  'apps/ptah-extension-webview/src/app/glass-scrim.spec.ts',
-  'apps/ptah-extension-webview/src/app/motion-presets.spec.ts',
-  'apps/ptah-extension-webview/src/app/no-alpha-base-content.spec.ts',
-  'apps/ptah-extension-webview/src/app/setup-wizard-entry.spec.ts',
-  'apps/ptah-extension-webview/src/app/status-badge-contrast.spec.ts',
-  'apps/ptah-extension-webview/src/app/surface-message-routing.spec.ts',
-  'apps/ptah-extension-webview/src/app/theme-boot-lists.spec.ts',
-  'apps/ptah-landing-page/src/app/no-alpha-base-content.spec.ts',
-  'libs/backend/agent-generation/src/lib/services/generation-prompt-rules.spec.ts',
-  'libs/backend/agent-sdk/src/lib/detector/no-shell-spawn.guard.spec.ts',
-  'libs/backend/agent-sdk/src/lib/detector/windows-hide-spawn.guard.spec.ts',
-  'libs/backend/agent-sdk/src/lib/permission/bot-host-denied-tools.spec.ts',
-  'libs/backend/agent-sdk/src/lib/permission/sdk-permission-mode.guard.spec.ts',
-  'libs/backend/lane-routing/src/lib/matrix/seed/capability-seed.asset.spec.ts',
-  'libs/backend/lane-routing/src/lib/route-decide.gate.spec.ts',
-  'libs/backend/lane-routing/src/lib/scoring/lane-routing.metrics.spec.ts',
-  'libs/backend/output-styles/src/lib/output-style-activation.resolver.spec.ts',
-  'libs/backend/platform-cli/src/bots-host-compatibility.spec.ts',
-  'libs/backend/platform-core/src/utils/git-direct-calls.guard.spec.ts',
-  'libs/backend/platform-core/src/utils/yaml-frontmatter-options.spec.ts',
-  'libs/backend/remote-access/src/lib/http/renderer-html.spec.ts',
-  'libs/backend/remote-access/src/lib/http/upload-endpoint.spec.ts',
-  'libs/backend/remote-access/src/lib/service/remote-access.service.spec.ts',
-  'libs/backend/rpc-handlers/src/lib/remote-access/permission-write-sites.spec.ts',
-  'libs/backend/rpc-handlers/src/lib/skills-sh/services/skill-services.spec.ts',
-  'libs/backend/settings-core/src/settings-core.spec.ts',
-  'libs/backend/task-specs/src/lib/contract.guard.spec.ts',
-  'libs/backend/vscode-core/src/api-wrappers/host-attention-ingress.spec.ts',
-  'libs/backend/vscode-core/src/testing/tokens-uniqueness.spec.ts',
-  'libs/backend/vscode-lm-tools/src/lib/code-execution/lane-policy-sync.spec.ts',
-  'libs/backend/vscode-lm-tools/src/lib/code-execution/lane-rule-single-home.spec.ts',
-  'libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/code-outliner.adapter.spec.ts',
-  'libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/dashboard-propose-spec.tool.spec.ts',
-  'libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/mcp-mandate-manifest.spec.ts',
-  'libs/backend/vscode-lm-tools/src/lib/code-execution/skill-description-shape.spec.ts',
-  'libs/backend/vscode-lm-tools/src/lib/code-execution/surface-catalog-reference.spec.ts',
-  'libs/backend/vscode-lm-tools/src/lib/code-execution/tool-guidance-drift.spec.ts',
-  'libs/backend/vscode-lm-tools/src/lib/code-execution/vendor-roster-drift.spec.ts',
-  'libs/backend/workspace-intelligence/src/ast/grammar-manifest.spec.ts',
-  'libs/frontend/chat/src/lib/components/molecules/setup-plugins/chat-empty-state.lazy-boundary.spec.ts',
-  'libs/frontend/chat/src/lib/components/templates/electron-welcome.lazy-boundary.spec.ts',
-  'libs/frontend/declarative-dashboard/src/lib/trust-boundary.spec.ts',
-  'libs/frontend/live-voice/src/lib/engine/speech-dispatch-guard.spec.ts',
-  'libs/frontend/marketplace/src/lib/shell/marketplace-motion-key.spec.ts',
-  'libs/frontend/project-page/src/lib/type-scale.spec.ts',
-  'libs/frontend/ui/src/lib/button/button-css.spec.ts',
-  'libs/frontend/ui/src/lib/dependency-boundaries.spec.ts',
-  'libs/frontend/ui/src/lib/form-controls/form-controls-look.spec.ts',
-  'libs/frontend/ui/src/lib/foundation/list-detail.component.spec.ts',
-  'libs/frontend/ui/src/lib/surfaces/inbox-layout.component.spec.ts',
-  'libs/frontend/ui/src/lib/tokens/ptah-tokens.spec.ts',
-  'libs/shared/src/lib/providers/provider-env-vars.spec.ts',
-  'scripts/agent-usage/codex-rollout.reader.spec.ts',
-  'scripts/nav-benchmark/tasks.spec.ts',
-];
+// The list of the CI step that runs the guard specs uncached. Add a new spec
+// there, so that preflight and CI cannot differ.
+export { WHOLE_TREE_SPECS };
 
 /**
  * Spec files whose tests may skip themselves on a machine that lacks a
@@ -388,6 +310,24 @@ export const GUARDS = [
     name: 'validate-skill',
     ciCommands: ['npm run validate-skill'],
     commands: [['npm', 'run', 'validate-skill']],
+  },
+  {
+    // A spec that reads outside its project without a rule would let CI
+    // replay a stale pass from the Nx cache.
+    name: 'outside-reads',
+    ciCommands: [
+      'node --test tools/ci/check-outside-reads.test.mjs tools/ci/nx-cache-config.test.mjs',
+      'node tools/ci/check-outside-reads.mjs',
+    ],
+    commands: [
+      [
+        'node',
+        '--test',
+        'tools/ci/check-outside-reads.test.mjs',
+        'tools/ci/nx-cache-config.test.mjs',
+      ],
+      ['node', 'tools/ci/check-outside-reads.mjs'],
+    ],
   },
   {
     // This list itself: a new CI guard line fails here before CI.
