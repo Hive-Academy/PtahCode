@@ -102,6 +102,8 @@
   const WAKE_WINDOW_MIN_GAP_MS = 15000;
   const SESSION_TIMEOUT_MS = 10000;
   const TOO_BIG_RELOAD_DELAY_MS = 2000;
+  /** A requested reload that has not replaced the page after this long needs a Reload button. */
+  const RELOAD_ASSIST_DELAY_MS = 5000;
   const ACCESS_END_INTENT_TTL_MS = 30000;
   const CONNECTION_LOST = 'Remote connection lost';
   const MESSAGE_TOO_LARGE =
@@ -170,6 +172,11 @@
     'message-too-large': {
       title: 'Message too large',
       body: 'That message was too large to send. Shorten it or attach less.',
+      action: 'reload',
+    },
+    'reload-needed': {
+      title: 'This page needs a reload',
+      body: 'Ptah asked the browser to reload this page and it has not happened. Select Reload to load it again. Text that you have not sent is lost.',
       action: 'reload',
     },
     'protocol-error': {
@@ -505,6 +512,9 @@
   let retryTimer = null;
   let retryDueAt = null;
   let reloadTimer = null;
+  /** Time of the last reload request and the timer that checks it (see reloadPage). */
+  let reloadRequestedAt = null;
+  let reloadAssistTimer = null;
   let countdownTimer = null;
   /** The ten-minute outage deadline across attempts (design 6.2, O4). */
   let outageTimer = null;
@@ -571,6 +581,27 @@
     clearTimers();
     clearOutageTimer();
     window.location.reload();
+    // A blocked or ignored reload leaves this page stopped. If the document is
+    // still here after a short time, offer a Reload button. No automatic retry.
+    reloadRequestedAt = Date.now();
+    if (reloadAssistTimer !== null) clearTimeout(reloadAssistTimer);
+    reloadAssistTimer = setTimeout(showReloadNeeded, RELOAD_ASSIST_DELAY_MS);
+  }
+
+  function showReloadNeeded() {
+    if (reloadAssistTimer !== null) {
+      clearTimeout(reloadAssistTimer);
+      reloadAssistTimer = null;
+    }
+    // A state that already offers Reload keeps its own text.
+    if (
+      currentState &&
+      !currentState.noAction &&
+      STATES[currentState.id].action === 'reload'
+    ) {
+      return;
+    }
+    showOverlay('reload-needed');
   }
 
   function cancelSessionCheck() {
@@ -1626,6 +1657,14 @@
   function onWake(event) {
     if (document.visibilityState === 'hidden') markAway();
     if (!started || document.visibilityState === 'hidden') return;
+    if (reloadRequestedAt !== null) {
+      // The page waits for a reload: never reconnect the old renderer. When the
+      // reload is late, say so and offer the button.
+      if (Date.now() - reloadRequestedAt >= RELOAD_ASSIST_DELAY_MS) {
+        showReloadNeeded();
+      }
+      return;
+    }
     // A focus event counts as a wake only after the page was away; other events always count.
     const realWake = !event || event.type !== 'focus' || awayFlag;
     awayFlag = false;

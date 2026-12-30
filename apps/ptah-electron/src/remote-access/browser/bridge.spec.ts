@@ -1293,6 +1293,117 @@ describe('permission snapshot change on an in-place reconnect', () => {
     expect(reconnectPushes(env)).toHaveLength(0);
   });
 
+  describe('a reload that does not happen', () => {
+    async function blockedReload() {
+      const env = await startPage(v2);
+      const sockets = FakeSocket.instances.length;
+      await reconnectWith(env, undefined);
+      expect(env.location.reload).toHaveBeenCalledTimes(1);
+      return { env, sockets };
+    }
+
+    it('shows no button while a working reload has had less than 5 seconds', async () => {
+      await blockedReload();
+
+      jest.advanceTimersByTime(4999);
+
+      expect(overlayTitle()).toBe('Reconnecting');
+      expect(visibleAction()).toBeNull();
+    });
+
+    it('then shows a Reload button that is reachable and says what happened', async () => {
+      await blockedReload();
+
+      jest.advanceTimersByTime(5000);
+
+      expect(overlayOpen()).toBe(true);
+      expect(overlayTitle()).toBe('This page needs a reload');
+      expect(overlay()?.textContent).not.toMatch(/automatic/i);
+      const button = visibleAction();
+      expect(button?.textContent).toBe('Reload');
+      expect(button?.tagName).toBe('BUTTON');
+      expect(button?.closest('[inert]')).toBeNull();
+      expect(document.activeElement).toBe(button);
+    });
+
+    it('requests exactly one new reload per click and opens no socket', async () => {
+      const { env, sockets } = await blockedReload();
+      jest.advanceTimersByTime(5000);
+
+      visibleAction()?.click();
+
+      expect(env.location.reload).toHaveBeenCalledTimes(2);
+      expect(FakeSocket.instances).toHaveLength(sockets + 1);
+      // Still blocked: the button stays and nothing reloads by itself.
+      jest.advanceTimersByTime(60_000);
+      expect(env.location.reload).toHaveBeenCalledTimes(2);
+      expect(visibleAction()?.textContent).toBe('Reload');
+      expect(FakeSocket.instances).toHaveLength(sockets + 1);
+    });
+
+    it('keeps the button and the detached socket through freeze, resume, pageshow and online', async () => {
+      const { env, sockets } = await blockedReload();
+      jest.advanceTimersByTime(5000);
+
+      for (const round of [1, 2]) {
+        document.dispatchEvent(new Event('freeze'));
+        document.dispatchEvent(new Event('resume'));
+        jest.advanceTimersByTime(1000);
+        window.dispatchEvent(new Event('pageshow'));
+        jest.advanceTimersByTime(1000);
+        window.dispatchEvent(new Event('online'));
+        jest.advanceTimersByTime(round * 1000);
+        expect(visibleAction()?.textContent).toBe('Reload');
+        expect(overlayTitle()).toBe('This page needs a reload');
+        expect(FakeSocket.instances).toHaveLength(sockets + 1);
+      }
+      expect(env.location.reload).toHaveBeenCalledTimes(1);
+      expect(reconnectPushes(env)).toHaveLength(0);
+    });
+
+    it('shows the button on a wake after the delay even if the timer was lost', async () => {
+      const { env, sockets } = await blockedReload();
+      jest.setSystemTime(Date.now() + 6000);
+      // The hidden-tab timer did not run; a wake event notices the late reload.
+      window.dispatchEvent(new Event('online'));
+
+      expect(visibleAction()?.textContent).toBe('Reload');
+      expect(FakeSocket.instances).toHaveLength(sockets + 1);
+      expect(env.location.reload).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('other reload requests that do not happen', () => {
+    it('offers the button after a protocol close whose reload is blocked', () => {
+      const env = load();
+      authOk();
+      lastSocket().serverClose(4400);
+      expect(env.location.reload).toHaveBeenCalledTimes(1);
+      expect(visibleAction()).toBeNull();
+
+      jest.advanceTimersByTime(5000);
+
+      expect(overlayTitle()).toBe('This page needs a reload');
+      visibleAction()?.click();
+      expect(env.location.reload).toHaveBeenCalledTimes(2);
+      expect(FakeSocket.instances).toHaveLength(1);
+    });
+
+    it('offers the button after the timed reload for a too large message is blocked', () => {
+      const env = load();
+      authOk();
+      lastSocket().serverClose(1009);
+      jest.advanceTimersByTime(2000);
+      expect(env.location.reload).toHaveBeenCalledTimes(1);
+      expect(visibleAction()).toBeNull();
+
+      jest.advanceTimersByTime(5000);
+
+      expect(overlayTitle()).toBe('This page needs a reload');
+      expect(visibleAction()?.textContent).toBe('Reload');
+    });
+  });
+
   it('cannot loop: the reloaded page starts fresh and connects without a reload', async () => {
     const first = await startPage(v2);
     await reconnectWith(first, undefined);
