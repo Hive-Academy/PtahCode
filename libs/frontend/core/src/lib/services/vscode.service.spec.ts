@@ -761,6 +761,176 @@ describe('VSCodeService', () => {
     });
   });
 
+  // ── REMOTE_RECONNECTED capability refresh ────────────────────────────────
+
+  describe('REMOTE_RECONNECTED capability refresh', () => {
+    const v2 = {
+      v: 2,
+      permissionCeiling: 'yolo',
+      alwaysAllow: true,
+      unavailable: [{ method: 'remoteAccess:enable', reason: 'desktop-admin' }],
+    } as unknown as WebviewConfig['remoteCapabilities'];
+    const v2Other = {
+      v: 2,
+      permissionCeiling: 'yolo',
+      alwaysAllow: true,
+      unavailable: [],
+    } as unknown as WebviewConfig['remoteCapabilities'];
+    const incomplete = {
+      incomplete: true,
+      permissionCeiling: 'auto-edit',
+      alwaysAllow: false,
+    } as unknown as WebviewConfig['remoteCapabilities'];
+
+    function replaceGlobalConfig(
+      remoteCapabilities: WebviewConfig['remoteCapabilities'],
+      extra: Partial<WebviewConfig> = {},
+    ): void {
+      // The bridge replaces the whole global after it validated the snapshot.
+      getPtahWindow().ptahConfig = {
+        ...getPtahWindow().ptahConfig,
+        remoteCapabilities,
+        ...extra,
+      };
+    }
+
+    function reconnect(payload?: unknown): void {
+      service.handleMessage({
+        type: MESSAGE_TYPES.REMOTE_RECONNECTED,
+        payload,
+      });
+    }
+
+    function availability() {
+      return {
+        fullAuto: service.fullAutoAvailable,
+        alwaysAllow: service.alwaysAllowAvailable,
+        method: service.isAvailableRemotely('remoteAccess:enable'),
+        other: service.isAvailableRemotely('workspace:listRecent'),
+      };
+    }
+
+    it('declares REMOTE_RECONNECTED in handledMessageTypes', () => {
+      installVsCodeApi({ isElectron: true, isRemoteClient: true });
+      TestBed.configureTestingModule({ providers: [VSCodeService] });
+      service = TestBed.inject(VSCodeService);
+
+      expect(service.handledMessageTypes).toContain(
+        MESSAGE_TYPES.REMOTE_RECONNECTED,
+      );
+    });
+
+    it('follows v2 -> incomplete -> v2 on one instance', () => {
+      installVsCodeApi({
+        isElectron: true,
+        isRemoteClient: true,
+        remoteCapabilities: v2,
+      });
+      TestBed.configureTestingModule({ providers: [VSCodeService] });
+      service = TestBed.inject(VSCodeService);
+      expect(availability()).toEqual({
+        fullAuto: true,
+        alwaysAllow: true,
+        method: false,
+        other: true,
+      });
+
+      replaceGlobalConfig(incomplete);
+      reconnect();
+      expect(service.remoteCapabilities).toBe(incomplete);
+      expect(availability()).toEqual({
+        fullAuto: false,
+        alwaysAllow: false,
+        method: false,
+        other: false,
+      });
+
+      replaceGlobalConfig(v2Other);
+      reconnect();
+      expect(service.remoteCapabilities).toBe(v2Other);
+      expect(availability()).toEqual({
+        fullAuto: true,
+        alwaysAllow: true,
+        method: true,
+        other: true,
+      });
+    });
+
+    it('shows the new value to a handler that runs after it in the same message', () => {
+      installVsCodeApi({
+        isElectron: true,
+        isRemoteClient: true,
+        remoteCapabilities: v2,
+      });
+      TestBed.configureTestingModule({ providers: [VSCodeService] });
+      service = TestBed.inject(VSCodeService);
+      const seen: boolean[] = [];
+      const consumer = {
+        handledMessageTypes: [MESSAGE_TYPES.REMOTE_RECONNECTED],
+        handleMessage: () => seen.push(service.fullAutoAvailable),
+      };
+      // The router calls the handlers of one type in registration order. The
+      // webview config registers VSCodeService before every other handler of
+      // this message.
+      const handlers = [service, consumer];
+
+      replaceGlobalConfig(incomplete);
+      for (const handler of handlers) {
+        handler.handleMessage({ type: MESSAGE_TYPES.REMOTE_RECONNECTED });
+      }
+      replaceGlobalConfig(v2);
+      for (const handler of handlers) {
+        handler.handleMessage({ type: MESSAGE_TYPES.REMOTE_RECONNECTED });
+      }
+
+      expect(seen).toEqual([false, true]);
+    });
+
+    it('takes the snapshot from the global, never from the message payload', () => {
+      installVsCodeApi({
+        isElectron: true,
+        isRemoteClient: true,
+        remoteCapabilities: incomplete,
+      });
+      TestBed.configureTestingModule({ providers: [VSCodeService] });
+      service = TestBed.inject(VSCodeService);
+
+      reconnect({ remoteCapabilities: v2, isRemoteClient: true });
+
+      expect(service.remoteCapabilities).toBe(incomplete);
+      expect(service.fullAutoAvailable).toBe(false);
+    });
+
+    it('does not change a desktop renderer', () => {
+      installVsCodeApi({ isElectron: true, isRemoteClient: false });
+      TestBed.configureTestingModule({ providers: [VSCodeService] });
+      service = TestBed.inject(VSCodeService);
+      const before = service.config();
+
+      replaceGlobalConfig(incomplete);
+      reconnect();
+
+      expect(service.config()).toBe(before);
+      expect(service.remoteCapabilities).toBeUndefined();
+      expect(service.fullAutoAvailable).toBe(true);
+    });
+
+    it('ignores a global that is no longer a remote client config', () => {
+      installVsCodeApi({
+        isElectron: true,
+        isRemoteClient: true,
+        remoteCapabilities: v2,
+      });
+      TestBed.configureTestingModule({ providers: [VSCodeService] });
+      service = TestBed.inject(VSCodeService);
+
+      replaceGlobalConfig(incomplete, { isRemoteClient: false });
+      reconnect();
+
+      expect(service.remoteCapabilities).toBe(v2);
+    });
+  });
+
   // ── Factory functions ─────────────────────────────────────────────────────
 
   describe('initializeVSCodeService()', () => {

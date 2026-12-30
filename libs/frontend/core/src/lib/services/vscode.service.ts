@@ -110,7 +110,10 @@ export class VSCodeService implements MessageHandler {
   private readonly _isConnected = signal(false);
   readonly config = this._config.asReadonly();
   readonly isConnected = this._isConnected.asReadonly();
-  readonly handledMessageTypes = [MESSAGE_TYPES.WORKSPACE_CHANGED] as const;
+  readonly handledMessageTypes = [
+    MESSAGE_TYPES.WORKSPACE_CHANGED,
+    MESSAGE_TYPES.REMOTE_RECONNECTED,
+  ] as const;
 
   /**
    * WORKSPACE_CHANGED handler — intentionally no origin-drop logic.
@@ -122,6 +125,10 @@ export class VSCodeService implements MessageHandler {
    * the workspace root string for the VS Code host context.
    */
   handleMessage(message: { type: string; payload?: unknown }): void {
+    if (message.type === MESSAGE_TYPES.REMOTE_RECONNECTED) {
+      this.refreshRemoteCapabilities();
+      return;
+    }
     const payload = message.payload as
       { workspaceInfo?: { path?: string } | null } | undefined;
     const path = payload?.workspaceInfo?.path;
@@ -160,6 +167,26 @@ export class VSCodeService implements MessageHandler {
     } else {
       this._isConnected.set(false);
     }
+  }
+
+  /**
+   * After an in-place reconnect the remote bridge replaces `window.ptahConfig`
+   * with a freshly validated one. Take only the capability snapshot from that
+   * global (never from the message payload) so the permission getters follow
+   * the host as it is now. This must run before the other reconnect handlers
+   * re-pull data: this service is registered ahead of them. A desktop or
+   * non-remote renderer is left untouched.
+   */
+  private refreshRemoteCapabilities(): void {
+    if (!this._config().isRemoteClient) return;
+    const fresh = getPtahWindow().ptahConfig;
+    if (!fresh || fresh.isRemoteClient !== true) return;
+    const next = fresh.remoteCapabilities;
+    if (this._config().remoteCapabilities === next) return;
+    this._config.update((current) => ({
+      ...current,
+      remoteCapabilities: next,
+    }));
   }
 
   getAssetUri(relativePath: string): string {
