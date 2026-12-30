@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -22,6 +23,12 @@ import {
   PtahInlineConfirmComponent,
 } from '@ptah-extension/ui';
 import { LucideAngularModule, Pin, PinOff, Trash2, X } from 'lucide-angular';
+import type { GraphFocusSteps } from '../../services/memory-graph-state.service';
+import {
+  MARKER_LABEL,
+  MARKER_SCOPE_NOTE,
+  type MarkerKind,
+} from './grouping/insight-markers';
 import {
   GRAPH_BUTTON_TEXT_SM_STYLE,
   GRAPH_HEADING_FOCUS_STYLE,
@@ -48,11 +55,35 @@ export interface InspectorLinkFocusTarget {
 
 const CONNECTED_PAGE_SIZE = 20;
 
+const FOCUS_OPTIONS: readonly {
+  steps: GraphFocusSteps;
+  label: string;
+  name: string;
+  hint: string;
+}[] = [
+  {
+    steps: 0,
+    label: 'Off',
+    name: 'Focus off',
+    hint: 'Show all memories in full color',
+  },
+  ...([1, 2, 3] as const).map((steps) => {
+    const distance = `${steps} ${steps === 1 ? 'step' : 'steps'}`;
+    return {
+      steps,
+      label: String(steps),
+      name: `Focus within ${distance}`,
+      hint: `Focus on memories within ${distance} of the selected one. The others are dimmed.`,
+    };
+  }),
+];
+
 @Component({
   selector: 'ptah-memory-inspector',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    NgTemplateOutlet,
     PtahBadgeDirective,
     PtahButtonDirective,
     PtahIconButtonDirective,
@@ -62,6 +93,44 @@ const CONNECTED_PAGE_SIZE = 20;
   host: { class: 'block h-full w-full min-h-0' },
   styles: [GRAPH_BUTTON_TEXT_SM_STYLE, GRAPH_HEADING_FOCUS_STYLE],
   template: `
+    <ng-template #focusControl>
+      <div class="space-y-1" data-testid="memory-graph-focus">
+        <div class="flex flex-wrap items-center gap-2">
+          <span
+            id="memory-inspector-focus-label"
+            class="text-base-content-muted"
+            >Focus (steps)</span
+          >
+          <div
+            role="group"
+            aria-labelledby="memory-inspector-focus-label"
+            aria-describedby="memory-inspector-focus-hint"
+            class="flex gap-1"
+          >
+            @for (option of focusOptions; track option.steps) {
+              <button
+                ptahButton
+                type="button"
+                size="xs"
+                variant="ghost"
+                class="text-sm"
+                [selected]="focusSteps() === option.steps"
+                [disabled]="nodes().length !== 1"
+                [attr.aria-label]="option.name"
+                [attr.title]="option.hint"
+                [attr.data-focus-steps]="option.steps"
+                (click)="focusStepsChange.emit(option.steps)"
+              >
+                {{ option.label }}
+              </button>
+            }
+          </div>
+        </div>
+        <p id="memory-inspector-focus-hint" class="text-base-content-muted">
+          {{ focusHint() }}
+        </p>
+      </div>
+    </ng-template>
     <aside
       [attr.role]="sheet() ? 'dialog' : null"
       [attr.aria-modal]="sheet() ? 'true' : null"
@@ -115,6 +184,7 @@ const CONNECTED_PAGE_SIZE = 20;
             <lucide-angular [img]="XIcon" class="size-4" aria-hidden="true" />
           </button>
         </div>
+        <ng-container [ngTemplateOutlet]="focusControl" />
         <ul class="space-y-1">
           @for (node of nodes(); track node.id) {
             <li>
@@ -189,7 +259,25 @@ const CONNECTED_PAGE_SIZE = 20;
           <dd>{{ date(node.lastUsedAt) }}</dd>
           <dt class="text-base-content-muted">Session</dt>
           <dd class="truncate">{{ node.sessionId || 'None' }}</dd>
+          @if (groupName(); as name) {
+            <dt class="text-base-content-muted">Group</dt>
+            <dd class="break-words" data-testid="memory-inspector-group">
+              {{ name }}
+            </dd>
+          }
+          @if (markers().length > 0) {
+            <dt class="text-base-content-muted">Markers</dt>
+            <dd data-testid="memory-inspector-markers">
+              <ul>
+                @for (marker of markers(); track marker) {
+                  <li>{{ markerLabel[marker] }}</li>
+                }
+              </ul>
+              <p class="text-base-content-muted">{{ markerScopeNote }}</p>
+            </dd>
+          }
         </dl>
+        <ng-container [ngTemplateOutlet]="focusControl" />
         <section aria-label="Connected memories" class="space-y-1.5">
           <h4 class="text-sm font-semibold">
             Connected ({{ connected().length.toLocaleString() }})
@@ -330,6 +418,12 @@ export class MemoryInspectorComponent {
   public readonly restoreLinkFocus = input<InspectorLinkFocusTarget | null>(
     null,
   );
+  /** Markers of the single selected memory. */
+  public readonly markers = input<readonly MarkerKind[]>([]);
+  /** Group of the single selected memory, or null without groups. */
+  public readonly groupName = input<string | null>(null);
+  public readonly focusSteps = input<GraphFocusSteps>(0);
+  public readonly focusStepsChange = output<GraphFocusSteps>();
   public readonly pin = output<string>();
   public readonly unpin = output<string>();
   public readonly forget = output<string>();
@@ -337,6 +431,14 @@ export class MemoryInspectorComponent {
   public readonly followLink = output<InspectorLinkSelection>();
   public readonly closed = output<void>();
 
+  protected readonly focusOptions = FOCUS_OPTIONS;
+  protected readonly markerLabel = MARKER_LABEL;
+  protected readonly markerScopeNote = MARKER_SCOPE_NOTE;
+  protected readonly focusHint = computed(() =>
+    this.nodes().length === 1
+      ? FOCUS_OPTIONS[this.focusSteps()].hint
+      : 'Select one memory to use focus.',
+  );
   protected readonly XIcon = X;
   protected readonly PinIcon = Pin;
   protected readonly PinOffIcon = PinOff;

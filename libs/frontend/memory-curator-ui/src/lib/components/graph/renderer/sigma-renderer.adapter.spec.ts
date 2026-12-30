@@ -9,6 +9,8 @@ const sigmaMockInstances: Array<{
   getCamera: jest.Mock;
   getDimensions: jest.Mock;
   graphToViewport: jest.Mock;
+  scaleSize: jest.Mock;
+  setCustomBBox: jest.Mock;
 }> = [];
 
 const fa2LayoutStart = jest.fn();
@@ -28,7 +30,12 @@ jest.mock('sigma', () => ({
       animate: jest.fn(),
       cancelAnimation: jest.fn(),
     };
+    let customBBox: unknown = null;
     const instance = {
+      getCustomBBox: jest.fn(() => customBBox),
+      setCustomBBox: jest.fn((box: unknown) => {
+        customBBox = box;
+      }),
       resize: jest.fn(),
       refresh: jest.fn(),
       scheduleRender: jest.fn(),
@@ -39,6 +46,7 @@ jest.mock('sigma', () => ({
       getCamera: jest.fn(() => camera),
       getDimensions: jest.fn(() => ({ width: 800, height: 600 })),
       graphToViewport: jest.fn(() => ({ x: 100, y: 100 })),
+      scaleSize: jest.fn((size: number) => size),
       graphToFramedGraph: jest.fn((p: { x: number; y: number }) => p),
       viewportToGraph: jest.fn((p: { x: number; y: number }) => p),
       // 800 x 600 viewport onto the framed unit square.
@@ -50,6 +58,12 @@ jest.mock('sigma', () => ({
     sigmaMockInstances.push(instance);
     return instance;
   }),
+}));
+
+// The layer reads WebGL constants, which jsdom does not have.
+jest.mock('sigma/rendering', () => ({
+  __esModule: true,
+  layerDashed: jest.fn(() => ({ name: 'dashed' })),
 }));
 
 jest.mock('graphology-layout-forceatlas2', () => ({
@@ -70,9 +84,12 @@ jest.mock('graphology-layout-forceatlas2/worker', () => ({
   })),
 }));
 
+import type Graph from 'graphology';
 import Sigma from 'sigma';
+import { FALLBACK_GRAPH_PALETTE } from '../graph-palette';
+import { buildGraphModel } from '../model/build-graph-model';
 import type { GraphModel } from '../model/graph.types';
-import { SELECTED_NODE_SCALE } from './graph-appearance';
+import { MARKER_RING_COLOR, SELECTED_NODE_SCALE } from './graph-appearance';
 import { createSigmaRenderer } from './sigma-renderer.adapter';
 
 type Reducers = {
@@ -82,7 +99,10 @@ type Reducers = {
     attributes: unknown,
     state: { isHovered: boolean },
   ) => Record<string, unknown>;
-  edgeReducer: (key: string, data: { color: string }) => { color: string };
+  edgeReducer: (
+    key: string,
+    data: { color: string },
+  ) => { color: string; gapColor: string };
 };
 /** Options of the Sigma instance created last. */
 const reducersOf = (): Reducers =>
@@ -197,6 +217,8 @@ const makeModel = (color = '#e4b94a'): GraphModel => ({
     },
   ],
   clusters: ['c1'],
+  groups: [],
+  layoutKey: 'none',
 });
 
 describe('SigmaRenderer', () => {
@@ -886,5 +908,649 @@ describe('SigmaRenderer', () => {
       fa2LayoutIsRunning.mockReturnValue(false);
       renderer.destroy();
     }
+  });
+
+  describe('grouping', () => {
+    const seeded = (layoutKey: string, offset = 0): GraphModel => {
+      const model = makeModel();
+      return {
+        ...model,
+        layoutKey,
+        nodes: model.nodes.map((node, index) => ({
+          ...node,
+          seed: { x: offset + index, y: offset - index },
+        })),
+      };
+    };
+    const grouped = (): GraphModel => ({
+      ...seeded('topic'),
+      groups: [
+        {
+          id: 'g1',
+          label: 'A topic name that is much too long for a chip',
+          count: 2,
+          slot: 0,
+          color: '#e57373',
+          other: false,
+          nodeIds: ['a', 'b', 'not-loaded'],
+        },
+      ],
+    });
+    const mount = (reducedMotion = false) => {
+      const container = document.createElement('div');
+      const renderer = createSigmaRenderer();
+      renderer.mount(container, { reducedMotion });
+      return { container, renderer, sigma: sigmaMockInstances[0] };
+    };
+
+    it('starts new nodes from their seed', () => {
+      const { renderer } = mount();
+      renderer.setModel(seeded('topic', 5));
+      expect(renderer.positions().get('b')).toEqual({ x: 6, y: 4 });
+      renderer.destroy();
+    });
+
+    it('seeds again and restarts the layout with a new worker only when the layout key changes', () => {
+      const { renderer } = mount();
+      renderer.setModel(seeded('none'));
+      fa2LayoutStart.mockClear();
+      fa2LayoutKill.mockClear();
+
+      renderer.setModel(seeded('none', 50));
+      expect(renderer.positions().get('a')).toEqual({ x: 0, y: 0 });
+      expect(fa2LayoutStart).not.toHaveBeenCalled();
+
+      renderer.setModel(seeded('topic', 50));
+      expect(renderer.positions().get('a')).toEqual({ x: 50, y: 50 });
+      expect(fa2LayoutKill).toHaveBeenCalledTimes(1);
+      expect(fa2LayoutStart).toHaveBeenCalledTimes(1);
+      renderer.destroy();
+    });
+
+    it('falls back to the hashed start position, but keeps a frozen picture', () => {
+      const { renderer } = mount();
+      renderer.setModel(makeModel());
+      const hashed = renderer.positions().get('a');
+      renderer.setModel(seeded('topic', 50));
+      renderer.setModel(makeModel());
+      expect(renderer.positions().get('a')).toEqual(hashed);
+
+      renderer.setModel(seeded('topic', 50));
+      renderer.setFrozen(true);
+      fa2LayoutStart.mockClear();
+      renderer.setModel(makeModel());
+      expect(renderer.positions().get('a')).toEqual({ x: 50, y: 50 });
+      expect(fa2LayoutStart).not.toHaveBeenCalled();
+      renderer.destroy();
+    });
+
+    it('fits the camera at the end of a layout that a new key started', () => {
+      jest.useFakeTimers();
+      try {
+        const { renderer, sigma } = mount();
+        renderer.setModel(seeded('none'));
+        jest.advanceTimersByTime(5000);
+        const camera = sigma.getCamera() as { animate: jest.Mock };
+        camera.animate.mockClear();
+        renderer.setModel(seeded('topic'));
+        expect(camera.animate).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(5000);
+        expect(camera.animate).toHaveBeenCalledTimes(1);
+        renderer.destroy();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it.each([
+      [
+        'a zoom',
+        (renderer: ReturnType<typeof createSigmaRenderer>) => renderer.zoom(1),
+      ],
+      [
+        'a pan to a node',
+        (renderer: ReturnType<typeof createSigmaRenderer>) =>
+          renderer.focus('a'),
+      ],
+    ])(
+      'fits the camera again after %s when a new key seeds again',
+      (_name, move) => {
+        jest.useFakeTimers();
+        try {
+          const { renderer, sigma } = mount();
+          renderer.setModel(seeded('none'));
+          jest.advanceTimersByTime(5000);
+          move(renderer);
+          const camera = sigma.getCamera() as { animate: jest.Mock };
+          camera.animate.mockClear();
+          renderer.setModel(seeded('topic'));
+          jest.advanceTimersByTime(5000);
+          expect(camera.animate).toHaveBeenCalledTimes(1);
+          expect(camera.animate.mock.calls[0][0]).toEqual({
+            x: expect.any(Number),
+            y: expect.any(Number),
+            ratio: expect.any(Number),
+          });
+          renderer.destroy();
+        } finally {
+          jest.useRealTimers();
+        }
+      },
+    );
+
+    describe('a frozen picture and a new key', () => {
+      /** Factor of the layout: seeds are 1 apart, real pictures are much larger. */
+      const LAYOUT_SCALE = 40;
+      const topics = {
+        t1: ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8'],
+        t2: ['b1', 'b2', 'b3', 'b4'],
+        t3: ['c1', 'c2', 'c3', 'c4'],
+      };
+      const topicModel = (
+        groups: Readonly<Record<string, readonly string[]>>,
+        collapse: boolean,
+        openGroupId: string | null = null,
+      ): GraphModel =>
+        buildGraphModel(
+          Object.values(groups)
+            .flat()
+            .map((id) => ({ ...makeModel().nodes[0].wire, id, subject: id })),
+          [],
+          { colorBy: 'cluster', sizeBy: 'salience' },
+          FALLBACK_GRAPH_PALETTE,
+          {
+            assignment: {
+              key: 'topic',
+              groups: Object.entries(groups).map(([id, nodeIds]) => ({
+                id,
+                label: id,
+                count: nodeIds.length,
+                nodeIds,
+                other: false,
+              })),
+              byNode: new Map(
+                Object.entries(groups).flatMap(([id, nodeIds]) =>
+                  nodeIds.map((node) => [node, id] as const),
+                ),
+              ),
+              loaded: Object.values(groups).flat().length,
+            },
+            collapse,
+            openGroupId,
+          },
+        );
+      /** A frozen picture at the scale that a layout gives. */
+      const frozenPicture = (model: GraphModel) => {
+        const { renderer, sigma } = mount();
+        renderer.setModel(model);
+        const graph = (Sigma as unknown as jest.Mock).mock.calls.at(
+          -1,
+        )?.[0] as Graph;
+        graph.updateEachNodeAttributes((_id, attributes) => ({
+          ...attributes,
+          x: attributes['x'] * LAYOUT_SCALE,
+          y: attributes['y'] * LAYOUT_SCALE,
+        }));
+        renderer.setFrozen(true);
+        fa2LayoutStart.mockClear();
+        const camera = sigma.getCamera() as {
+          animate: jest.Mock;
+          setState: jest.Mock;
+        };
+        return { renderer, sigma, graph, camera };
+      };
+      const positionsOf = (graph: Graph) =>
+        new Map(graph.mapNodes((id, { x, y }) => [id, { x, y }] as const));
+      /** Finite places, and no disc on another one, as Sigma draws them at `ratio`. */
+      const expectNoOverlap = (graph: Graph, ratio: number): void => {
+        const nodes = graph.mapNodes((id, { x, y, size }) => ({
+          id,
+          x: x as number,
+          y: y as number,
+          radius: (size as number) * Math.sqrt(ratio),
+        }));
+        for (const node of nodes) {
+          expect([node.x, node.y, node.radius].every(Number.isFinite)).toBe(
+            true,
+          );
+          for (const other of nodes)
+            if (other.id < node.id)
+              expect(
+                Math.hypot(node.x - other.x, node.y - other.y),
+              ).toBeGreaterThanOrEqual(node.radius + other.radius);
+        }
+      };
+      /** The `0` key: the camera shows every node centre. */
+      const expectFits = (
+        renderer: ReturnType<typeof createSigmaRenderer>,
+        camera: { animate: jest.Mock },
+        graph: Graph,
+      ): void => {
+        camera.animate.mockClear();
+        renderer.fit();
+        const { x, y, ratio } = camera.animate.mock.calls[0][0] as {
+          x: number;
+          y: number;
+          ratio: number;
+        };
+        graph.forEachNode((_id, node) => {
+          expect(Math.abs(node['x'] - x)).toBeLessThanOrEqual(ratio / 2);
+          expect(Math.abs(node['y'] - y)).toBeLessThanOrEqual(ratio / 2);
+        });
+      };
+
+      const fewer = { t1: topics.t1, t3: topics.t3 };
+      const split = {
+        t1: topics.t1.slice(0, 4),
+        t9: topics.t1.slice(4),
+        t2: topics.t2,
+        t3: topics.t3,
+      };
+      const merged = { t1: topics.t1, t8: [...topics.t2, ...topics.t3] };
+
+      it.each([
+        ['down after a forget', fewer],
+        ['down after a merge', merged],
+        ['up', split],
+      ])(
+        'keeps every memory in place with hulls when the group count goes %s',
+        (_name, next) => {
+          const { renderer, graph, camera } = frozenPicture(
+            topicModel(topics, false),
+          );
+          const before = positionsOf(graph);
+          renderer.setModel(topicModel(next, false));
+          const after = positionsOf(graph);
+          expect(after.size).toBe(Object.values(next).flat().length);
+          for (const [id, point] of after)
+            expect(point).toEqual(before.get(id));
+          expect(fa2LayoutStart).not.toHaveBeenCalled();
+          expectNoOverlap(graph, 1);
+          expectFits(renderer, camera, graph);
+          renderer.destroy();
+        },
+      );
+
+      it.each([
+        ['down after a forget', fewer, ['bubble:t1', 'bubble:t3']],
+        ['down after a merge', merged, ['bubble:t1']],
+        ['up', split, ['bubble:t1', 'bubble:t2', 'bubble:t3']],
+      ])(
+        'keeps the other bubbles in place when the group count goes %s',
+        (_name, next, survivors) => {
+          const { renderer, graph, camera } = frozenPicture(
+            topicModel(topics, true),
+          );
+          const before = positionsOf(graph);
+          renderer.setModel(topicModel(next, true));
+          const after = positionsOf(graph);
+          expect(after.size).toBe(Object.keys(next).length);
+          for (const id of survivors)
+            expect(after.get(id)).toEqual(before.get(id));
+          expect(fa2LayoutStart).not.toHaveBeenCalled();
+          expectNoOverlap(graph, 1.8);
+          expectFits(renderer, camera, graph);
+          renderer.destroy();
+        },
+      );
+
+      it('puts a bubble that split off next to the bubble its memories came from', () => {
+        const { renderer, graph } = frozenPicture(topicModel(topics, true));
+        const source = positionsOf(graph).get('bubble:t1');
+        renderer.setModel(topicModel(split, true));
+        const part = positionsOf(graph).get('bubble:t9');
+        expect(
+          Math.hypot(
+            (part?.x ?? NaN) - (source?.x ?? NaN),
+            (part?.y ?? NaN) - (source?.y ?? NaN),
+          ),
+        ).toBeLessThan(80);
+        renderer.destroy();
+      });
+
+      it('collapses, opens and expands groups without a disc on another one', () => {
+        const { renderer, graph } = frozenPicture(topicModel(topics, false));
+        for (const model of [
+          topicModel(topics, true),
+          topicModel(topics, true, 't1'),
+          topicModel(topics, false),
+        ]) {
+          renderer.setModel(model);
+          expect(graph.order).toBe(model.nodes.length);
+          expectNoOverlap(graph, 1);
+        }
+        renderer.destroy();
+      });
+
+      it('gives a new memory a free place beside its group', () => {
+        const { renderer, graph } = frozenPicture(topicModel(topics, false));
+        const before = positionsOf(graph);
+        renderer.setModel(
+          topicModel({ ...topics, t2: [...topics.t2, 'b5'] }, false),
+        );
+        for (const [id, point] of before)
+          expect(positionsOf(graph).get(id)).toEqual(point);
+        expectNoOverlap(graph, 1);
+        renderer.destroy();
+      });
+
+      it('gives a node with a broken position a new place', () => {
+        const { renderer, graph } = frozenPicture(topicModel(topics, false));
+        graph.setNodeAttribute('b1', 'x', NaN);
+        renderer.setModel(topicModel(split, false));
+        expectNoOverlap(graph, 1);
+        renderer.destroy();
+      });
+
+      it('keeps the camera of the user, and fits when the user did not move it', () => {
+        const { renderer, sigma, camera } = frozenPicture(
+          topicModel(topics, true),
+        );
+        camera.setState.mockClear();
+        sigma.refresh.mockClear();
+        renderer.setModel(topicModel(split, true));
+        expect(camera.setState).toHaveBeenCalledTimes(1);
+        expect(sigma.refresh.mock.invocationCallOrder[0]).toBeLessThan(
+          camera.setState.mock.invocationCallOrder[0],
+        );
+        renderer.zoom(1);
+        camera.setState.mockClear();
+        renderer.setModel(topicModel(topics, true));
+        expect(camera.setState).not.toHaveBeenCalled();
+        renderer.destroy();
+      });
+
+      it('frames one last bubble by its size, and stops when a second one comes', () => {
+        const { renderer, sigma, graph } = frozenPicture(
+          topicModel(topics, true),
+        );
+        expect(sigma.setCustomBBox).not.toHaveBeenCalled();
+        renderer.setModel(topicModel({ t1: topics.t1 }, true));
+        const { x, y, size } = graph.getNodeAttributes('bubble:t1');
+        const box = sigma.setCustomBBox.mock.calls[0][0];
+        expect((box.x[0] + box.x[1]) / 2).toBeCloseTo(x);
+        expect((box.y[0] + box.y[1]) / 2).toBeCloseTo(y);
+        expect(box.x[1] - box.x[0]).toBeGreaterThan(size * 8);
+        renderer.setModel(topicModel(fewer, true));
+        expect(sigma.setCustomBBox).toHaveBeenLastCalledWith(null);
+        renderer.destroy();
+      });
+
+      it.each([
+        ['a running layout', false, false],
+        ['reduced motion', true, false],
+        ['a frozen graph with nothing left to keep', false, true],
+      ])(
+        'keeps a lone node in the centre of its box: %s',
+        (_name, reducedMotion, frozen) => {
+          const { renderer, sigma } = mount(reducedMotion);
+          renderer.setModel(topicModel(topics, true));
+          renderer.setFrozen(frozen);
+          fa2LayoutStart.mockClear();
+          fa2Assign.mockClear();
+          renderer.setModel(topicModel({ n1: ['x1', 'x2'] }, true));
+          renderer.relayout();
+          expect(fa2LayoutStart).not.toHaveBeenCalled();
+          expect(fa2Assign).not.toHaveBeenCalled();
+          const point = renderer.positions().get('bubble:n1');
+          const box = sigma.setCustomBBox.mock.calls.at(-1)?.[0];
+          expect((box.x[0] + box.x[1]) / 2).toBeCloseTo(point?.x ?? NaN);
+          expect((box.y[0] + box.y[1]) / 2).toBeCloseTo(point?.y ?? NaN);
+          renderer.destroy();
+        },
+      );
+
+      it('fits a lone node with camera ratio 1', () => {
+        const { renderer, camera } = frozenPicture(topicModel(topics, true));
+        camera.setState.mockClear();
+        renderer.setModel(topicModel({ t1: topics.t1 }, true));
+        expect(camera.setState).toHaveBeenCalledWith(
+          expect.objectContaining({ ratio: 1 }),
+        );
+        camera.animate.mockClear();
+        renderer.fit();
+        expect(camera.animate.mock.calls[0][0].ratio).toBe(1);
+        renderer.destroy();
+      });
+
+      it.each([
+        ['the user moved the camera', split, true],
+        ['the key did not change', { ...topics, t2: ['b1', 'b2'] }, false],
+      ])(
+        'refreshes before it reports the viewport, without a fit, when %s',
+        (_name, next, zoom) => {
+          const { renderer, sigma, camera } = frozenPicture(
+            topicModel(topics, false),
+          );
+          if (zoom) renderer.zoom(1);
+          camera.setState.mockClear();
+          sigma.refresh.mockClear();
+          const refreshesSeen: number[] = [];
+          renderer.on('viewportChange', () =>
+            refreshesSeen.push(sigma.refresh.mock.calls.length),
+          );
+          renderer.setModel({
+            ...topicModel(next, false),
+            ...(zoom ? {} : { layoutKey: topicModel(topics, false).layoutKey }),
+          });
+          expect(refreshesSeen).toEqual([1]);
+          expect(camera.setState).not.toHaveBeenCalled();
+          renderer.destroy();
+        },
+      );
+
+      it.each([NaN, Infinity])(
+        'gives every node a finite place when a size or a position is %s',
+        (broken) => {
+          const { renderer, graph } = frozenPicture(topicModel(topics, false));
+          graph.setNodeAttribute('b1', 'x', broken);
+          const next = topicModel(
+            { ...topics, t2: [...topics.t2, 'b5'] },
+            false,
+          );
+          renderer.setModel({
+            ...next,
+            nodes: next.nodes.map((node) =>
+              ['a1', 'b5'].includes(node.id) ? { ...node, size: broken } : node,
+            ),
+          });
+          expect(graph.order).toBe(next.nodes.length);
+          for (const { x, y } of positionsOf(graph).values())
+            expect([x, y].every(Number.isFinite)).toBe(true);
+          renderer.destroy();
+        },
+      );
+
+      it('fits the one-step layout that follows an animated layout', () => {
+        const { renderer, camera } = frozenPicture(topicModel(topics, false));
+        camera.animate.mockClear();
+        renderer.setModel(topicModel({ n1: ['x1', 'x2', 'x3'] }, false));
+        expect(camera.animate).toHaveBeenCalledTimes(1);
+        renderer.destroy();
+      });
+
+      it('lays out once when nothing of the frozen picture is left to keep', () => {
+        const { renderer, graph } = frozenPicture(topicModel(topics, false));
+        fa2Assign.mockClear();
+        renderer.setModel(topicModel({ n1: ['x1', 'x2', 'x3'] }, false));
+        expect(graph.order).toBe(3);
+        expect(fa2Assign).toHaveBeenCalledTimes(1);
+        expect(fa2LayoutStart).not.toHaveBeenCalled();
+        renderer.destroy();
+      });
+    });
+
+    it('applies focus and markers in the reducers, and refreshes only on a change', async () => {
+      const { renderer, sigma } = mount();
+      renderer.setModel(makeModel());
+      const { nodeReducer, edgeReducer } = reducersOf();
+      const beta = { label: 'Beta', size: 6, color: '#e4b94a' };
+      sigma.refresh.mockClear();
+      renderer.setFocus(new Map([['a', 0]]));
+      renderer.setMarkers(new Set(['b']));
+      await Promise.resolve();
+      expect(sigma.refresh).toHaveBeenCalledTimes(1);
+      expect(nodeReducer('b', beta, {}, { isHovered: false })['color']).toBe(
+        '#56616d',
+      );
+      expect(edgeReducer('semantic:a:b', { color: '#69b3ec' }).color).toBe(
+        'rgba(86, 97, 109, 0.12)',
+      );
+      renderer.setFocus(new Map([['a', 0]]));
+      renderer.setMarkers(new Set(['b']));
+      await Promise.resolve();
+      expect(sigma.refresh).toHaveBeenCalledTimes(1);
+      renderer.setFocus(null);
+      expect(nodeReducer('b', beta, {}, { isHovered: false })).toMatchObject({
+        color: '#e4b94a',
+        backdropBorderColor: MARKER_RING_COLOR,
+      });
+      renderer.destroy();
+    });
+
+    it('labels a bubble with labels off and grows a counted edge up to a cap', () => {
+      const { renderer } = mount();
+      const model = makeModel();
+      const withCount = (count: number): GraphModel => ({
+        ...model,
+        nodes: model.nodes.map((node) => ({
+          ...node,
+          bubble: { groupId: 'g1', count: 4, nodeIds: [] },
+        })),
+        edges: [{ ...model.edges[0], count }],
+      });
+      const graph = (Sigma as unknown as jest.Mock).mock.calls.at(-1)?.[0] as {
+        getNodeAttributes(id: string): Record<string, unknown>;
+        getEdgeAttribute(id: string, name: string): number;
+      };
+      const sizes = [1, 8, 5000].map((count) => {
+        renderer.setModel(withCount(count));
+        return graph.getEdgeAttribute('semantic:a:b', 'size');
+      });
+      expect(sizes).toEqual([1, 4, 6]);
+      expect(
+        reducersOf().nodeReducer(
+          'a',
+          { label: 'Alpha', size: 6, color: '#e4b94a' },
+          graph.getNodeAttributes('a'),
+          { isHovered: false },
+        ),
+      ).toMatchObject({ label: 'Alpha', labelVisibility: 'visible' });
+      renderer.destroy();
+    });
+
+    it('draws gaps only in a mixed link, also after the kind of a link changes', () => {
+      const { renderer } = mount();
+      const model = makeModel();
+      const gapOf = (kind: 'session' | 'mixed') => {
+        renderer.setModel({
+          ...model,
+          edges: [{ ...model.edges[0], kind, count: 2 }],
+        });
+        return reducersOf().edgeReducer(model.edges[0].id, {
+          color: '#69b3ec',
+        }).gapColor;
+      };
+      expect(gapOf('session')).toBe('#69b3ec');
+      expect(gapOf('mixed')).toBe('rgba(0, 0, 0, 0)');
+      expect(gapOf('session')).toBe('#69b3ec');
+      renderer.destroy();
+    });
+
+    describe('hulls', () => {
+      const layers = (container: HTMLElement) =>
+        [...container.querySelectorAll<HTMLCanvasElement>('canvas')].map(
+          (canvas) => canvas.dataset['layer'],
+        );
+      const contexts: Array<Record<string, jest.Mock>> = [];
+      let getContext: jest.SpyInstance;
+      beforeEach(() => {
+        contexts.length = 0;
+        getContext = jest
+          .spyOn(HTMLCanvasElement.prototype, 'getContext')
+          .mockImplementation(function (this: HTMLCanvasElement) {
+            const methods = [
+              'arc',
+              'beginPath',
+              'clearRect',
+              'closePath',
+              'fill',
+              'fillText',
+              'roundRect',
+              'setTransform',
+              'stroke',
+            ];
+            const context = {
+              ...Object.fromEntries(methods.map((name) => [name, jest.fn()])),
+              measureText: jest.fn((text: string) => ({
+                width: text.length * 6,
+              })),
+              canvas: this,
+            };
+            contexts.push(context as unknown as Record<string, jest.Mock>);
+            return context as never;
+          });
+      });
+      afterEach(() => getContext.mockRestore());
+
+      it('adds no canvas and no draw work without groups', () => {
+        const { container, renderer, sigma } = mount();
+        renderer.setModel(makeModel());
+        sigmaHandler(sigma, 'afterRender')();
+        expect(layers(container)).toEqual([]);
+        expect(getContext).not.toHaveBeenCalled();
+        expect(sigma.graphToViewport).not.toHaveBeenCalled();
+        renderer.destroy();
+      });
+
+      it('draws a padded hull and a short name after each render, at the pixel ratio', () => {
+        const { container, renderer, sigma } = mount();
+        renderer.setModel(grouped());
+        expect(layers(container)).toEqual(['group-hulls', 'group-chips']);
+        sigma.graphToViewport.mockImplementation(
+          ({ x, y }: { x: number; y: number }) => ({
+            x: 400 + x * 100,
+            y: 300 - y * 100,
+          }),
+        );
+        const ratio = Object.getOwnPropertyDescriptor(
+          window,
+          'devicePixelRatio',
+        );
+        Object.defineProperty(window, 'devicePixelRatio', {
+          value: 2,
+          configurable: true,
+        });
+        try {
+          sigmaHandler(sigma, 'afterRender')();
+        } finally {
+          if (ratio) Object.defineProperty(window, 'devicePixelRatio', ratio);
+          else Reflect.deleteProperty(window, 'devicePixelRatio');
+        }
+        const [hull, chip] = contexts;
+        // Nodes a (0, 0) and b (1, -1): a capsule, 14 px plus the node size.
+        expect(hull['arc'].mock.calls.map((call) => call.slice(0, 3))).toEqual([
+          [400, 300, 20],
+          [500, 400, 20],
+        ]);
+        expect(hull['setTransform']).toHaveBeenCalledWith(2, 0, 0, 2, 0, 0);
+        const canvas = container.querySelector('canvas');
+        expect([canvas?.width, canvas?.height]).toEqual([1600, 1200]);
+        expect(canvas?.style.pointerEvents).toBe('none');
+        const name = chip['fillText'].mock.calls[0][0] as string;
+        expect([...name].length).toBeLessThanOrEqual(24);
+        expect(name.startsWith('A topic name')).toBe(true);
+        renderer.destroy();
+        expect(layers(container)).toEqual([]);
+      });
+
+      it('removes the hulls when the next model has no groups', () => {
+        const { container, renderer } = mount();
+        renderer.setModel(grouped());
+        renderer.setModel({ ...grouped(), groups: [] });
+        expect(layers(container)).toEqual([]);
+        renderer.destroy();
+      });
+    });
   });
 });

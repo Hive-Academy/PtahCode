@@ -19,6 +19,7 @@ import {
   type BackgroundTasksSnapshotEvent,
   calculateMessageCost,
   contextFillTokens,
+  isRuntimeModelPrice,
   resolveContextCapacity,
   type ContextCapacity,
   type ContextCapacityRoute,
@@ -29,7 +30,10 @@ import {
   type ResultStatsPayload,
   type SessionStatsEntry,
 } from '@ptah-extension/shared';
-import { PLATFORM_TOKENS, type IMcpGateway } from '@ptah-extension/platform-core';
+import {
+  PLATFORM_TOKENS,
+  type IMcpGateway,
+} from '@ptah-extension/platform-core';
 import { withGatewayServers } from './gateway-server-status';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import type {
@@ -64,7 +68,10 @@ import { isSubagentMessage } from './session-lifecycle/root-quiet';
 import type { IPricingProvider } from '../pricing.port';
 import type { NoActivityWatchdog } from './no-activity-watchdog';
 import { attributeProviderToolResults } from '../message-transform/user-message.transformer';
-import { hasParentToolUse, LiveSessionStatsPublisher } from './live-session-stats-publisher';
+import {
+  hasParentToolUse,
+  LiveSessionStatsPublisher,
+} from './live-session-stats-publisher';
 import type { SessionMcpStatusCallbackRegistry } from './session-mcp-status-callback-registry';
 import type { SessionPlanLimitCallbackRegistry } from './plan-limits/session-plan-limit-callback-registry';
 import {
@@ -379,7 +386,9 @@ function runGuardedCallback(
     logger.warn(failureMessage, {
       ...context,
       error:
-        callbackError instanceof Error ? callbackError.name : typeof callbackError,
+        callbackError instanceof Error
+          ? callbackError.name
+          : typeof callbackError,
     });
   };
   try {
@@ -409,13 +418,20 @@ function runGuardedCallback(
 export const STREAM_MONITOR_WAIT_MS = 15_000;
 
 function monitoredToolUseId(message: SDKMessage): string | null {
-  if ('parent_tool_use_id' in message && typeof message.parent_tool_use_id === 'string') {
+  if (
+    'parent_tool_use_id' in message &&
+    typeof message.parent_tool_use_id === 'string'
+  ) {
     return message.parent_tool_use_id;
   }
-  if (!isAssistantMessage(message) || !Array.isArray(message.message?.content)) return null;
+  if (!isAssistantMessage(message) || !Array.isArray(message.message?.content))
+    return null;
   for (const block of message.message.content) {
     if (!block || typeof block !== 'object') continue;
-    if (block.type === 'tool_use' && (block.name === 'Agent' || block.name === 'Task')) {
+    if (
+      block.type === 'tool_use' &&
+      (block.name === 'Agent' || block.name === 'Task')
+    ) {
       return block.id;
     }
   }
@@ -428,12 +444,19 @@ export async function waitForMonitorMessage(
   message: SDKMessage,
   onMessage: (message: SDKMessage) => void | Promise<void>,
 ): Promise<void> {
-  const context = { sessionId, messageType: message.type, toolUseId: monitoredToolUseId(message) };
+  const context = {
+    sessionId,
+    messageType: message.type,
+    toolUseId: monitoredToolUseId(message),
+  };
   const logFailure = (error: unknown): void => {
-    logger.warn('[StreamTransformer] onMessage callback failed; the stream continues', {
-      ...context,
-      error: error instanceof Error ? error.name : typeof error,
-    });
+    logger.warn(
+      '[StreamTransformer] onMessage callback failed; the stream continues',
+      {
+        ...context,
+        error: error instanceof Error ? error.name : typeof error,
+      },
+    );
   };
   let work: Promise<void>;
   try {
@@ -454,10 +477,13 @@ export async function waitForMonitorMessage(
       guardedWork,
       new Promise<void>((resolve) => {
         timer = setTimeout(() => {
-          logger.warn('[StreamTransformer] onMessage wait timed out; the stream continues', {
-            ...context,
-            waitedMs: STREAM_MONITOR_WAIT_MS,
-          });
+          logger.warn(
+            '[StreamTransformer] onMessage wait timed out; the stream continues',
+            {
+              ...context,
+              waitedMs: STREAM_MONITOR_WAIT_MS,
+            },
+          );
           resolve();
         }, STREAM_MONITOR_WAIT_MS);
         timer.unref?.();
@@ -490,7 +516,9 @@ async function* withRetirementWake(
   const iterator = source[Symbol.asyncIterator]();
   let resolveWake: (() => void) | null = null;
   const makeWake = (): Promise<void> =>
-    new Promise<void>((resolve) => { resolveWake = resolve; });
+    new Promise<void>((resolve) => {
+      resolveWake = resolve;
+    });
   let wake = makeWake();
   let pending: Promise<IteratorResult<SDKMessage>> | null = null;
   const unsubscribe = subscribe?.(() => resolveWake?.());
@@ -666,7 +694,11 @@ export class StreamTransformer {
           for await (const sdkMessage of withRetirementWake(
             sdkQuery,
             turnIdentity?.subscribeRetirement,
-            (error) => logger.warn('[StreamTransformer] SDK iterator return failed:', error),
+            (error) =>
+              logger.warn(
+                '[StreamTransformer] SDK iterator return failed:',
+                error,
+              ),
           )) {
             // Inspect raw work before yielding retirements or filtering SDK frames.
             // Result ownership is resolved below before closing the turn.
@@ -677,595 +709,658 @@ export class StreamTransformer {
             while (displacedId !== null) {
               yieldedEventCount++;
               activityWatchdog?.noteOutwardEvent();
-              yield messageTransformer.retirePromptOnly(effectiveSessionId, displacedId);
+              yield messageTransformer.retirePromptOnly(
+                effectiveSessionId,
+                displacedId,
+              );
               displacedId = turnIdentity?.takeDisplacedRetirement?.() ?? null;
             }
-            let interruptClientMessageId = turnIdentity?.takeInterruptRetirement() ?? null;
+            let interruptClientMessageId =
+              turnIdentity?.takeInterruptRetirement() ?? null;
             while (interruptClientMessageId !== null) {
               yieldedEventCount++;
               activityWatchdog?.noteOutwardEvent();
-              yield messageTransformer.settleInterruptedTurn(effectiveSessionId, interruptClientMessageId);
-              interruptClientMessageId = turnIdentity?.takeInterruptRetirement() ?? null;
+              yield messageTransformer.settleInterruptedTurn(
+                effectiveSessionId,
+                interruptClientMessageId,
+              );
+              interruptClientMessageId =
+                turnIdentity?.takeInterruptRetirement() ?? null;
             }
             if (sdkMessage === RETIREMENT_TICK) continue;
             // A result emitted during provider teardown cannot settle a turn.
-            if (isResultMessage(sdkMessage) &&
-                (activityWatchdog?.failure || isSubagentMessage(sdkMessage))) continue;
+            if (
+              isResultMessage(sdkMessage) &&
+              (activityWatchdog?.failure || isSubagentMessage(sdkMessage))
+            )
+              continue;
             let resultConsumedClientMessageId: string | null = null;
             let skippedLateResult = false;
             let turnEndPending = false;
             let resultNeedsSettle = false;
             try {
-            const providerFailure = activityWatchdog?.failure;
-            if (sdkMessage.type === 'user' && providerFailure) {
-              attributeProviderToolResults(
-                sdkMessage,
-                activityWatchdog.interruptedRootTools(),
-                providerFailure.message,
-              );
-            }
-            // An observer must never break the stream it observes.
-            if (onMessage) {
-              // Usually the handoff precedes the next parent message. A stuck
-              // monitor cannot hold the stream indefinitely; its work survives.
-              await waitForMonitorMessage(logger, sessionId, sdkMessage, onMessage);
-            }
-            sdkMessageCount++;
-
-            // The gauge measures the MAIN loop's prompt, so a partial event
-            // that belongs to a subagent must not overwrite it (same model,
-            // different conversation). `SDKPartialAssistantMessage` types
-            // `parent_tool_use_id` as `string | null`; the bundled CLI builds
-            // its stream events with `null` today, so this is the contract's
-            // guard, not a behaviour seen on the wire.
-            if (isStreamEvent(sdkMessage) && !sdkMessage.parent_tool_use_id) {
-              const event = sdkMessage.event;
-              if (isMessageStart(event)) {
-                const model = event.message.model;
-                const turnUsage = event.message.usage;
-                currentStreamModel = model ?? null;
-                const family = claudeModelFamily(model);
-                if (family) turnScopes.add(family);
-                if (model && turnUsage) {
-                  lastTurnContextByModel.set(model, {
-                    input: turnUsage.input_tokens ?? 0,
-                    cacheRead: turnUsage.cache_read_input_tokens ?? 0,
-                    cacheCreation: turnUsage.cache_creation_input_tokens ?? 0,
-                  });
-                }
-              } else if (isMessageDelta(event)) {
-                // Proxied providers (Codex/OpenRouter via the responses
-                // translation proxy) emit message_start with synthetic zero
-                // usage and the real input/cache numbers ONLY in the final
-                // message_delta. Read them here so the context gauge tracks
-                // the real prompt size. `MessageDeltaEvent.usage` is typed
-                // output-only because direct Anthropic deltas normally are,
-                // so read the optional input/cache fields through the same
-                // widened structural cast as
-                // stream-event.transformer's onMessageDelta.
-                const model = currentStreamModel;
-                const previous = model
-                  ? lastTurnContextByModel.get(model)
-                  : undefined;
-                const usage = (
-                  event as {
-                    usage?: {
-                      input_tokens?: number;
-                      cache_read_input_tokens?: number;
-                      cache_creation_input_tokens?: number;
-                    };
-                  }
-                ).usage;
-                if (model && previous && usage) {
-                  lastTurnContextByModel.set(model, {
-                    input: usage.input_tokens ?? previous.input,
-                    cacheRead:
-                      usage.cache_read_input_tokens ?? previous.cacheRead,
-                    cacheCreation:
-                      usage.cache_creation_input_tokens ??
-                      previous.cacheCreation,
-                  });
-                }
-              }
-            }
-            if (isSystemInit(sdkMessage)) {
-              const realSessionId = sdkMessage.session_id;
-              effectiveSessionId = realSessionId as SessionId;
-              if (onSessionIdResolved) {
-                onSessionIdResolved(tabId, realSessionId);
-              }
-              // After the callback above rebinds the owner to the real id; a
-              // refused bind leaves no owner under it and the publisher silent.
-              livePublisher.setSessionKey(realSessionId as SessionId);
-              if (!loggedEagerMcpTools) {
-                loggedEagerMcpTools = true;
-                const eagerPtahTools = sdkMessage.tools.filter((name) =>
-                  name.startsWith('mcp__ptah'),
+              const providerFailure = activityWatchdog?.failure;
+              if (sdkMessage.type === 'user' && providerFailure) {
+                attributeProviderToolResults(
+                  sdkMessage,
+                  activityWatchdog.interruptedRootTools(),
+                  providerFailure.message,
                 );
-                logger.debug(
-                  `[StreamTransformer] Eager-loaded ptah MCP tools (${eagerPtahTools.length})`,
-                  {
+              }
+              // An observer must never break the stream it observes.
+              if (onMessage) {
+                // Usually the handoff precedes the next parent message. A stuck
+                // monitor cannot hold the stream indefinitely; its work survives.
+                await waitForMonitorMessage(
+                  logger,
+                  sessionId,
+                  sdkMessage,
+                  onMessage,
+                );
+              }
+              sdkMessageCount++;
+
+              // The gauge measures the MAIN loop's prompt, so a partial event
+              // that belongs to a subagent must not overwrite it (same model,
+              // different conversation). `SDKPartialAssistantMessage` types
+              // `parent_tool_use_id` as `string | null`; the bundled CLI builds
+              // its stream events with `null` today, so this is the contract's
+              // guard, not a behaviour seen on the wire.
+              if (isStreamEvent(sdkMessage) && !sdkMessage.parent_tool_use_id) {
+                const event = sdkMessage.event;
+                if (isMessageStart(event)) {
+                  const model = event.message.model;
+                  const turnUsage = event.message.usage;
+                  currentStreamModel = model ?? null;
+                  const family = claudeModelFamily(model);
+                  if (family) turnScopes.add(family);
+                  if (model && turnUsage) {
+                    lastTurnContextByModel.set(model, {
+                      input: turnUsage.input_tokens ?? 0,
+                      cacheRead: turnUsage.cache_read_input_tokens ?? 0,
+                      cacheCreation: turnUsage.cache_creation_input_tokens ?? 0,
+                    });
+                  }
+                } else if (isMessageDelta(event)) {
+                  // Proxied providers (Codex/OpenRouter via the responses
+                  // translation proxy) emit message_start with synthetic zero
+                  // usage and the real input/cache numbers ONLY in the final
+                  // message_delta. Read them here so the context gauge tracks
+                  // the real prompt size. `MessageDeltaEvent.usage` is typed
+                  // output-only because direct Anthropic deltas normally are,
+                  // so read the optional input/cache fields through the same
+                  // widened structural cast as
+                  // stream-event.transformer's onMessageDelta.
+                  const model = currentStreamModel;
+                  const previous = model
+                    ? lastTurnContextByModel.get(model)
+                    : undefined;
+                  const usage = (
+                    event as {
+                      usage?: {
+                        input_tokens?: number;
+                        cache_read_input_tokens?: number;
+                        cache_creation_input_tokens?: number;
+                      };
+                    }
+                  ).usage;
+                  if (model && previous && usage) {
+                    lastTurnContextByModel.set(model, {
+                      input: usage.input_tokens ?? previous.input,
+                      cacheRead:
+                        usage.cache_read_input_tokens ?? previous.cacheRead,
+                      cacheCreation:
+                        usage.cache_creation_input_tokens ??
+                        previous.cacheCreation,
+                    });
+                  }
+                }
+              }
+              if (isSystemInit(sdkMessage)) {
+                const realSessionId = sdkMessage.session_id;
+                effectiveSessionId = realSessionId as SessionId;
+                if (onSessionIdResolved) {
+                  onSessionIdResolved(tabId, realSessionId);
+                }
+                // After the callback above rebinds the owner to the real id; a
+                // refused bind leaves no owner under it and the publisher silent.
+                livePublisher.setSessionKey(realSessionId as SessionId);
+                if (!loggedEagerMcpTools) {
+                  loggedEagerMcpTools = true;
+                  const eagerPtahTools = sdkMessage.tools.filter((name) =>
+                    name.startsWith('mcp__ptah'),
+                  );
+                  logger.debug(
+                    `[StreamTransformer] Eager-loaded ptah MCP tools (${eagerPtahTools.length})`,
+                    {
+                      sessionId: realSessionId,
+                      eagerPtahTools,
+                      eagerPtahToolCount: eagerPtahTools.length,
+                      mcpServers: sdkMessage.mcp_servers,
+                    },
+                  );
+                }
+                // Publish the same `mcp_servers` the log above prints. Before
+                // TASK_2026_375 this was the ONLY place it went: a hosted MCP
+                // server the CLI itself reported as `needs-auth` was logged at
+                // debug level and the UI showed it as installed and working.
+                //
+                // This is not turn state — it lands once per session, at init,
+                // and no chunk depends on it — so the direct channel is correct
+                // here in a way it is not for `turn_state`. See the registry's
+                // file header.
+                if (Array.isArray(sdkMessage.mcp_servers)) {
+                  mcpStatus.notifyAll({
+                    kind: 'servers',
                     sessionId: realSessionId,
-                    eagerPtahTools,
-                    eagerPtahToolCount: eagerPtahTools.length,
-                    mcpServers: sdkMessage.mcp_servers,
+                    servers: withGatewayServers(
+                      mcpGateway,
+                      sdkMessage.mcp_servers.map((server) => ({
+                        name: server.name,
+                        status: server.status,
+                      })),
+                      sdkMessage.cwd,
+                      logger,
+                      realSessionId,
+                    ),
+                  });
+                }
+              }
+              // After the context tracking above, so a flush reads the current
+              // main-loop context, and after `init`, so frames are keyed.
+              livePublisher.observe(sdkMessage);
+              // Usage can stay flat across parallel tool requests, and includes subagents.
+              const { onBudgetToolUses } = config;
+              if (
+                onBudgetToolUses &&
+                statsGeneration !== null &&
+                isAssistantMessage(sdkMessage) &&
+                !hasParentToolUse(sdkMessage) &&
+                sdkMessage.session_id === effectiveSessionId &&
+                Array.isArray(sdkMessage.message?.content)
+              ) {
+                runGuardedCallback(
+                  logger,
+                  'Tool budget observation failed',
+                  {},
+                  () => {
+                    const ids = sdkMessage.message.content.flatMap((block) =>
+                      block &&
+                      typeof block === 'object' &&
+                      block.type === 'tool_use' &&
+                      typeof block.id === 'string' &&
+                      block.id.trim()
+                        ? [block.id]
+                        : [],
+                    );
+                    if (
+                      ids.length &&
+                      statsOwner.leaseOf(effectiveSessionId)?.generation ===
+                        statsGeneration
+                    ) {
+                      onBudgetToolUses(effectiveSessionId, ids);
+                    }
                   },
                 );
               }
-              // Publish the same `mcp_servers` the log above prints. Before
-              // TASK_2026_375 this was the ONLY place it went: a hosted MCP
-              // server the CLI itself reported as `needs-auth` was logged at
-              // debug level and the UI showed it as installed and working.
-              //
-              // This is not turn state — it lands once per session, at init,
-              // and no chunk depends on it — so the direct channel is correct
-              // here in a way it is not for `turn_state`. See the registry's
-              // file header.
-              if (Array.isArray(sdkMessage.mcp_servers)) {
-                mcpStatus.notifyAll({
-                  kind: 'servers',
-                  sessionId: realSessionId,
-                  servers: withGatewayServers(
-                    mcpGateway,
-                    sdkMessage.mcp_servers.map((server) => ({
-                      name: server.name,
-                      status: server.status,
-                    })),
-                    sdkMessage.cwd,
-                    logger,
-                    realSessionId,
-                  ),
+              // Plan limits (TASK_2026_596). Placed after `init` so signals carry
+              // the real session id. Nothing here changes what is forwarded: the
+              // limit messages are not forwarded below, and a rate-limited
+              // assistant message still is.
+              if (turnStartPending && opensClaudeTurn(sdkMessage)) {
+                turnStartPending = false;
+                planLimits.notifyAll({
+                  sessionId: effectiveSessionId,
+                  signal: { kind: 'turn-start', observedAt: Date.now() },
                 });
               }
-            }
-            // After the context tracking above, so a flush reads the current
-            // main-loop context, and after `init`, so frames are keyed.
-            livePublisher.observe(sdkMessage);
-            // Usage can stay flat across parallel tool requests, and includes subagents.
-            const { onBudgetToolUses } = config;
-            if (
-              onBudgetToolUses &&
-              statsGeneration !== null &&
-              isAssistantMessage(sdkMessage) &&
-              !hasParentToolUse(sdkMessage) &&
-              sdkMessage.session_id === effectiveSessionId &&
-              Array.isArray(sdkMessage.message?.content)
-            ) {
-              runGuardedCallback(logger, 'Tool budget observation failed', {}, () => {
-                const ids = sdkMessage.message.content.flatMap((block) =>
-                  block &&
-                  typeof block === 'object' &&
-                  block.type === 'tool_use' &&
-                  typeof block.id === 'string' &&
-                  block.id.trim()
-                    ? [block.id]
-                    : [],
-                );
-                if (
-                  ids.length &&
-                  statsOwner.leaseOf(effectiveSessionId)?.generation === statsGeneration
-                ) {
-                  onBudgetToolUses(effectiveSessionId, ids);
-                }
-              });
-            }
-            // Plan limits (TASK_2026_596). Placed after `init` so signals carry
-            // the real session id. Nothing here changes what is forwarded: the
-            // limit messages are not forwarded below, and a rate-limited
-            // assistant message still is.
-            if (turnStartPending && opensClaudeTurn(sdkMessage)) {
-              turnStartPending = false;
-              planLimits.notifyAll({
-                sessionId: effectiveSessionId,
-                signal: { kind: 'turn-start', observedAt: Date.now() },
-              });
-            }
-            if (
-              isRateLimitEvent(sdkMessage) ||
-              isAPIRetryMessage(sdkMessage) ||
-              (isAssistantMessage(sdkMessage) &&
-                sdkMessage.error === 'rate_limit')
-            ) {
-              try {
-                const mapped = mapClaudePlanLimitMessage(
-                  sdkMessage,
-                  Date.now(),
-                );
-                if (mapped?.billing) turnBilling = mapped.billing;
-                if (mapped?.evidence) {
-                  planLimits.notifyAll({
-                    sessionId: effectiveSessionId,
-                    signal: { kind: 'evidence', evidence: mapped.evidence },
-                  });
-                }
-              } catch (error) {
-                // The payload is not logged: it is provider account data.
-                logger.debug(
-                  '[StreamTransformer] Plan-limit signal mapping failed; stream continues',
-                  {
-                    sessionId: effectiveSessionId,
-                    messageType: sdkMessage.type,
-                    error: error instanceof Error ? error.name : 'unknown',
-                  },
-                );
-              }
-            }
-            if (isResultMessage(sdkMessage)) {
-              const consumedClientMessageId = turnIdentity?.takeAtResult(sdkMessage) ?? null;
-              skippedLateResult = turnIdentity?.wasLastResultInterruptedLate?.() ?? false;
-              resultConsumedClientMessageId = consumedClientMessageId;
-              turnEndPending = !skippedLateResult;
-              if (turnEndPending) activityWatchdog?.endTurn();
-              // Keep the next prompt held until this result's terminal event
-              // has passed through the stream consumer.
-              // Before any await: the turn's estimate is dropped now, so every
-              // authoritative snapshot built below supersedes every live one.
-              livePublisher.onResult();
-              // Every exit of the branch settles a shown estimate exactly once:
-              // no owner, any `replaceRun` outcome, `markRunIncomplete`, empty
-              // usage, a duplicate, a `validateStats` rejection, no
-              // `onResultStats`, or a throw (which still propagates).
-              try {
-                // S1 success (Decision 4), then reset the per-turn state.
-                if (isSuccessResult(sdkMessage) && !sdkMessage.is_error) {
-                  planLimits.notifyAll({
-                    sessionId: effectiveSessionId,
-                    signal: {
-                      kind: 'success',
-                      turnScopes: [...turnScopes],
-                      billing: turnBilling,
-                      observedAt: Date.now(),
+              if (
+                isRateLimitEvent(sdkMessage) ||
+                isAPIRetryMessage(sdkMessage) ||
+                (isAssistantMessage(sdkMessage) &&
+                  sdkMessage.error === 'rate_limit')
+              ) {
+                try {
+                  const mapped = mapClaudePlanLimitMessage(
+                    sdkMessage,
+                    Date.now(),
+                  );
+                  if (mapped?.billing) turnBilling = mapped.billing;
+                  if (mapped?.evidence) {
+                    planLimits.notifyAll({
+                      sessionId: effectiveSessionId,
+                      signal: { kind: 'evidence', evidence: mapped.evidence },
+                    });
+                  }
+                } catch (error) {
+                  // The payload is not logged: it is provider account data.
+                  logger.debug(
+                    '[StreamTransformer] Plan-limit signal mapping failed; stream continues',
+                    {
+                      sessionId: effectiveSessionId,
+                      messageType: sdkMessage.type,
+                      error: error instanceof Error ? error.name : 'unknown',
                     },
-                  });
+                  );
                 }
-                turnScopes.clear();
-                turnBilling = 'unknown';
-                turnStartPending = true;
-                const reported = usageCostSource === 'reported';
-                // Footer/context rows, labelled by the resolved pricing id as
-                // they always were.
-                const modelUsageList: ResultModelUsage[] = [];
-                // Accounting rows, labelled by the SDK's OWN model id — the key
-                // its saved `cost-state` uses — with all four token classes.
-                const runModels: RunModelUsage[] = [];
-                if (sdkMessage.modelUsage) {
-                  const usageEntries = Object.entries(sdkMessage.modelUsage)
-                    .filter(
-                      ([model]) =>
-                        !(model.startsWith('<') && model.endsWith('>')),
-                    )
-                    .map(([model, usage]) => ({
+              }
+              if (isResultMessage(sdkMessage)) {
+                const consumedClientMessageId =
+                  turnIdentity?.takeAtResult(sdkMessage) ?? null;
+                skippedLateResult =
+                  turnIdentity?.wasLastResultInterruptedLate?.() ?? false;
+                resultConsumedClientMessageId = consumedClientMessageId;
+                turnEndPending = !skippedLateResult;
+                if (turnEndPending) activityWatchdog?.endTurn();
+                // Keep the next prompt held until this result's terminal event
+                // has passed through the stream consumer.
+                // Before any await: the turn's estimate is dropped now, so every
+                // authoritative snapshot built below supersedes every live one.
+                livePublisher.onResult();
+                // Every exit of the branch settles a shown estimate exactly once:
+                // no owner, any `replaceRun` outcome, `markRunIncomplete`, empty
+                // usage, a duplicate, a `validateStats` rejection, no
+                // `onResultStats`, or a throw (which still propagates).
+                try {
+                  // S1 success (Decision 4), then reset the per-turn state.
+                  if (isSuccessResult(sdkMessage) && !sdkMessage.is_error) {
+                    planLimits.notifyAll({
+                      sessionId: effectiveSessionId,
+                      signal: {
+                        kind: 'success',
+                        turnScopes: [...turnScopes],
+                        billing: turnBilling,
+                        observedAt: Date.now(),
+                      },
+                    });
+                  }
+                  turnScopes.clear();
+                  turnBilling = 'unknown';
+                  turnStartPending = true;
+                  const reported = usageCostSource === 'reported';
+                  // Footer/context rows, labelled by the resolved pricing id as
+                  // they always were.
+                  const modelUsageList: ResultModelUsage[] = [];
+                  // Accounting rows, labelled by the SDK's OWN model id — the key
+                  // its saved `cost-state` uses — with all four token classes.
+                  const runModels: RunModelUsage[] = [];
+                  if (sdkMessage.modelUsage) {
+                    const usageEntries = Object.entries(sdkMessage.modelUsage)
+                      .filter(
+                        ([model]) =>
+                          !(model.startsWith('<') && model.endsWith('>')),
+                      )
+                      .map(([model, usage]) => {
+                        // Alias resolution stays (proxy routes report Claude
+                        // aliases for other models), but against the query's
+                        // FROZEN effective env, never the mutable process-global
+                        // one.
+                        const priced = modelResolver.resolveForCost(
+                          model,
+                          accountingAuthEnv,
+                        );
+                        return {
+                          model,
+                          usage,
+                          priced,
+                          // Read with the price: a catalog fetch awaited below
+                          // can replace the map entry. A price missing here can
+                          // only come from the OpenRouter catalog.
+                          pricingSource:
+                            priced.pricing === null ||
+                            isRuntimeModelPrice(priced.modelId)
+                              ? ('openrouter' as const)
+                              : ('bundled' as const),
+                        };
+                      });
+                    const trackedContextByModel = matchTrackedContexts(
+                      usageEntries.map(({ model, usage, priced }) => ({
+                        key: model,
+                        aliases: [usage.canonicalModel, priced.modelId].filter(
+                          (alias): alias is string => Boolean(alias),
+                        ),
+                      })),
+                      lastTurnContextByModel,
+                    );
+                    const untrackedModels = usageEntries
+                      .map(({ model }) => model)
+                      .filter((model) => !trackedContextByModel.has(model));
+                    if (untrackedModels.length > 0) {
+                      // Not an error: a model that streamed nothing on the main
+                      // loop since the last compaction (a subagent-only model, a
+                      // turn with no API call) has no fill to report, and the
+                      // frontend falls back for it. Logged so a key mismatch
+                      // that slips past `matchTrackedContexts` is diagnosable.
+                      logger.debug(
+                        '[StreamTransformer] No last-turn context tracked for some modelUsage keys',
+                        {
+                          sessionId: effectiveSessionId,
+                          untrackedModels,
+                          modelUsageKeys: usageEntries.map(
+                            ({ model }) => model,
+                          ),
+                          canonicalModels: usageEntries.map(
+                            ({ usage }) => usage.canonicalModel ?? null,
+                          ),
+                          trackedKeys: [...lastTurnContextByModel.keys()],
+                        },
+                      );
+                    }
+                    for (const {
                       model,
                       usage,
-                      // Alias resolution stays (proxy routes report Claude
-                      // aliases for other models), but against the query's
-                      // FROZEN effective env, never the mutable process-global
-                      // one.
-                      priced: modelResolver.resolveForCost(
-                        model,
-                        accountingAuthEnv,
-                      ),
-                    }));
-                  const trackedContextByModel = matchTrackedContexts(
-                    usageEntries.map(({ model, usage, priced }) => ({
-                      key: model,
-                      aliases: [usage.canonicalModel, priced.modelId].filter(
-                        (alias): alias is string => Boolean(alias),
-                      ),
-                    })),
-                    lastTurnContextByModel,
-                  );
-                  const untrackedModels = usageEntries
-                    .map(({ model }) => model)
-                    .filter((model) => !trackedContextByModel.has(model));
-                  if (untrackedModels.length > 0) {
-                    // Not an error: a model that streamed nothing on the main
-                    // loop since the last compaction (a subagent-only model, a
-                    // turn with no API call) has no fill to report, and the
-                    // frontend falls back for it. Logged so a key mismatch
-                    // that slips past `matchTrackedContexts` is diagnosable.
-                    logger.debug(
-                      '[StreamTransformer] No last-turn context tracked for some modelUsage keys',
-                      {
-                        sessionId: effectiveSessionId,
-                        untrackedModels,
-                        modelUsageKeys: usageEntries.map(({ model }) => model),
-                        canonicalModels: usageEntries.map(
-                          ({ usage }) => usage.canonicalModel ?? null,
-                        ),
-                        trackedKeys: [...lastTurnContextByModel.keys()],
-                      },
-                    );
-                  }
-                  for (const { model, usage, priced } of usageEntries) {
-                    const resolvedModel = priced.modelId;
-                    const cacheRead = usage.cacheReadInputTokens ?? 0;
-                    const cacheCreation = usage.cacheCreationInputTokens ?? 0;
-                    let costUSD: number | null;
-                    let rate: ModelPricing | null = null;
-                    if (reported) {
-                      costUSD =
-                        typeof usage.costUSD === 'number'
-                          ? usage.costUSD
+                      priced,
+                      pricingSource,
+                    } of usageEntries) {
+                      const resolvedModel = priced.modelId;
+                      const cacheRead = usage.cacheReadInputTokens ?? 0;
+                      const cacheCreation = usage.cacheCreationInputTokens ?? 0;
+                      let costUSD: number | null;
+                      let rate: ModelPricing | null = null;
+                      if (reported) {
+                        costUSD =
+                          typeof usage.costUSD === 'number'
+                            ? usage.costUSD
+                            : null;
+                      } else {
+                        // Prefer the already-hydrated map; only pay for a catalog
+                        // round-trip when the model is genuinely unknown to it.
+                        rate =
+                          priced.pricing ??
+                          (await pricingProvider.getPricing(resolvedModel));
+                        costUSD = rate
+                          ? calculateMessageCost(
+                              resolvedModel,
+                              {
+                                input: usage.inputTokens,
+                                output: usage.outputTokens,
+                                cacheHit: cacheRead,
+                                cacheCreation,
+                              },
+                              rate,
+                            )
                           : null;
-                    } else {
-                      // Prefer the already-hydrated map; only pay for a catalog
-                      // round-trip when the model is genuinely unknown to it.
-                      rate =
-                        priced.pricing ??
-                        (await pricingProvider.getPricing(resolvedModel));
-                      costUSD = rate
-                        ? calculateMessageCost(
-                            resolvedModel,
-                            {
-                              input: usage.inputTokens,
-                              output: usage.outputTokens,
-                              cacheHit: cacheRead,
-                              cacheCreation,
-                            },
-                            rate,
-                          )
-                        : null;
-                    }
-                    runModels.push({
-                      model,
-                      inputTokens: usage.inputTokens,
-                      outputTokens: usage.outputTokens,
-                      cacheRead,
-                      cacheCreation,
-                      costUSD,
-                      ...(!reported && { pricing: rate }),
-                    });
-                    const trackedContext = trackedContextByModel.get(model);
-                    const contextCapacity = resolveContextCapacity({
-                      route: capacityRoute,
-                      model: resolvedModel,
-                      sdkContextWindow: usage.contextWindow,
-                    });
-                    modelUsageList.push({
-                      model: resolvedModel,
-                      inputTokens: usage.inputTokens,
-                      outputTokens: usage.outputTokens,
-                      contextWindow: contextCapacity.tokens ?? 0,
-                      contextCapacity,
-                      costUSD: reported ? usage.costUSD : costUSD,
-                      cacheReadInputTokens: cacheRead,
-                      lastTurnContextTokens: trackedContext
-                        ? contextFillTokens(trackedContext)
-                        : undefined,
-                    });
-                  }
-                  if (modelUsageList.length > 1) {
-                    modelUsageList.sort((a, b) => {
-                      if (initialModel) {
-                        const normalizedInit = initialModel.toLowerCase();
-                        const aFuzzy =
-                          a.model === initialModel ||
-                          a.model.toLowerCase().includes(normalizedInit) ||
-                          normalizedInit.includes(a.model.toLowerCase())
-                            ? 1
-                            : 0;
-                        const bFuzzy =
-                          b.model === initialModel ||
-                          b.model.toLowerCase().includes(normalizedInit) ||
-                          normalizedInit.includes(b.model.toLowerCase())
-                            ? 1
-                            : 0;
-                        if (aFuzzy !== bFuzzy) return bFuzzy - aFuzzy;
                       }
-                      return b.outputTokens - a.outputTokens;
-                    });
+                      runModels.push({
+                        model,
+                        inputTokens: usage.inputTokens,
+                        outputTokens: usage.outputTokens,
+                        cacheRead,
+                        cacheCreation,
+                        costUSD,
+                        ...(!reported && { pricing: rate }),
+                        ...(rate && { pricingSource }),
+                      });
+                      const trackedContext = trackedContextByModel.get(model);
+                      const contextCapacity = resolveContextCapacity({
+                        route: capacityRoute,
+                        model: resolvedModel,
+                        sdkContextWindow: usage.contextWindow,
+                      });
+                      modelUsageList.push({
+                        model: resolvedModel,
+                        inputTokens: usage.inputTokens,
+                        outputTokens: usage.outputTokens,
+                        contextWindow: contextCapacity.tokens ?? 0,
+                        contextCapacity,
+                        costUSD: reported ? usage.costUSD : costUSD,
+                        cacheReadInputTokens: cacheRead,
+                        lastTurnContextTokens: trackedContext
+                          ? contextFillTokens(trackedContext)
+                          : undefined,
+                      });
+                    }
+                    if (modelUsageList.length > 1) {
+                      modelUsageList.sort((a, b) => {
+                        if (initialModel) {
+                          const normalizedInit = initialModel.toLowerCase();
+                          const aFuzzy =
+                            a.model === initialModel ||
+                            a.model.toLowerCase().includes(normalizedInit) ||
+                            normalizedInit.includes(a.model.toLowerCase())
+                              ? 1
+                              : 0;
+                          const bFuzzy =
+                            b.model === initialModel ||
+                            b.model.toLowerCase().includes(normalizedInit) ||
+                            normalizedInit.includes(b.model.toLowerCase())
+                              ? 1
+                              : 0;
+                          if (aFuzzy !== bFuzzy) return bFuzzy - aFuzzy;
+                        }
+                        return b.outputTokens - a.outputTokens;
+                      });
+                    }
                   }
-                }
-                // The run's CUMULATIVE cost so far (per query process, subagents
-                // included). Handed to the session owner only; it is never a
-                // message cost.
-                let totalCost: number | null;
-                if (reported) {
-                  totalCost = sdkMessage.total_cost_usd;
-                } else if (
-                  runModels.length === 0 ||
-                  runModels.some((m) => m.costUSD === null)
-                ) {
-                  totalCost = null;
-                } else {
-                  totalCost = 0;
-                  for (const row of runModels) {
-                    totalCost += row.costUSD ?? 0;
+                  // The run's CUMULATIVE cost so far (per query process, subagents
+                  // included). Handed to the session owner only; it is never a
+                  // message cost.
+                  let totalCost: number | null;
+                  if (reported) {
+                    totalCost = sdkMessage.total_cost_usd;
+                  } else if (
+                    runModels.length === 0 ||
+                    runModels.some((m) => m.costUSD === null)
+                  ) {
+                    totalCost = null;
+                  } else {
+                    totalCost = 0;
+                    for (const row of runModels) {
+                      totalCost += row.costUSD ?? 0;
+                    }
                   }
-                }
 
-                const sdkTokens = {
-                  input: sdkMessage.usage.input_tokens,
-                  output: sdkMessage.usage.output_tokens,
-                  cacheRead: sdkMessage.usage.cache_read_input_tokens ?? 0,
-                  cacheCreation:
-                    sdkMessage.usage.cache_creation_input_tokens ?? 0,
-                };
-                const hasNoSdkTokenUsage =
-                  sdkTokens.input === 0 &&
-                  sdkTokens.output === 0 &&
-                  sdkTokens.cacheRead === 0 &&
-                  sdkTokens.cacheCreation === 0;
+                  const sdkTokens = {
+                    input: sdkMessage.usage.input_tokens,
+                    output: sdkMessage.usage.output_tokens,
+                    cacheRead: sdkMessage.usage.cache_read_input_tokens ?? 0,
+                    cacheCreation:
+                      sdkMessage.usage.cache_creation_input_tokens ?? 0,
+                  };
+                  const hasNoSdkTokenUsage =
+                    sdkTokens.input === 0 &&
+                    sdkTokens.output === 0 &&
+                    sdkTokens.cacheRead === 0 &&
+                    sdkTokens.cacheCreation === 0;
 
-                // Session accounting runs for EVERY result, whether or not a UI
-                // callback is registered. `modelUsage` is the query's cumulative
-                // running total (sdk.d.ts), so the owner REPLACES this run's
-                // stored value with it. `usage` is per-turn and main-loop only:
-                // it is never counted as a run total — a result that carries
-                // only that marks the run under-counted instead.
-                // The owner generation is checked HERE, after every pricing
-                // await above: a result whose owner was released or replaced
-                // meanwhile is dropped, and can never recreate an owner.
-                // The message cost is the owner's `turnCost` for an accepted
-                // result; with no owner, no model rows, or any other outcome it
-                // stays unknown — the cumulative `totalCost` is never published
-                // in its place. A duplicate is not published at all: it belongs
-                // to a turn whose cost was already published.
-                let sessionStats: SessionStatsEntry | undefined;
-                let turnCost: number | null = null;
-                let duplicate = false;
-                if (statsGeneration === null) {
-                  // No owner was prepared for this stream: nothing to publish.
-                } else if (runModels.length > 0) {
-                  const offered = statsOwner.replaceRun(
-                    effectiveSessionId,
-                    statsGeneration,
-                    runToken,
-                    {
-                      models: runModels,
-                      totalCost:
-                        typeof totalCost === 'number' ? totalCost : null,
-                      costSource: usageCostSource,
-                      providerId: capacityRoute?.providerId ?? null,
-                      isErrorResult:
-                        sdkMessage.subtype !== 'success' || sdkMessage.is_error,
-                      // Per turn; the owner adds it only when it accepts the
-                      // result, and validates it.
-                      durationMs: sdkMessage.duration_ms,
-                    },
-                  );
-                  const { outcome, snapshot, firstRejection } = offered;
-                  turnCost = offered.turnCost;
-                  duplicate = outcome === 'duplicate';
-                  if (offered.runCostDecreased) {
-                    logger.warn(
-                      '[StreamTransformer] The run cost went down between two accepted results (a model rate changed mid-run); this turn cost is unknown',
-                      { sessionId: effectiveSessionId },
-                    );
-                  }
-                  if (outcome === 'rejected-invalid') {
-                    logger.warn(
-                      '[StreamTransformer] Session stats owner rejected a malformed result; keeping the accepted snapshot',
-                      { sessionId: effectiveSessionId },
-                    );
-                  } else if (firstRejection) {
-                    // The owner reports this once per run: an SDK that keeps
-                    // omitting a model would otherwise log on every turn.
-                    logger.warn(
-                      '[StreamTransformer] Session stats owner rejected a result that does not continue the run total (a model is missing or a counter decreased); keeping the accepted snapshot',
-                      { sessionId: effectiveSessionId },
-                    );
-                  } else if (outcome === 'stale-owner') {
-                    logger.debug(
-                      '[StreamTransformer] Dropped a result for a released session stats owner',
-                      { sessionId: effectiveSessionId },
-                    );
-                  }
-                  sessionStats = snapshot ?? undefined;
-                } else if (!hasNoSdkTokenUsage) {
-                  sessionStats =
-                    statsOwner.markRunIncomplete(
+                  // Session accounting runs for EVERY result, whether or not a UI
+                  // callback is registered. `modelUsage` is the query's cumulative
+                  // running total (sdk.d.ts), so the owner REPLACES this run's
+                  // stored value with it. `usage` is per-turn and main-loop only:
+                  // it is never counted as a run total — a result that carries
+                  // only that marks the run under-counted instead.
+                  // The owner generation is checked HERE, after every pricing
+                  // await above: a result whose owner was released or replaced
+                  // meanwhile is dropped, and can never recreate an owner.
+                  // The message cost is the owner's `turnCost` for an accepted
+                  // result; with no owner, no model rows, or any other outcome it
+                  // stays unknown — the cumulative `totalCost` is never published
+                  // in its place. A duplicate is not published at all: it belongs
+                  // to a turn whose cost was already published.
+                  let sessionStats: SessionStatsEntry | undefined;
+                  let turnCost: number | null = null;
+                  let duplicate = false;
+                  if (statsGeneration === null) {
+                    // No owner was prepared for this stream: nothing to publish.
+                  } else if (runModels.length > 0) {
+                    const offered = statsOwner.replaceRun(
                       effectiveSessionId,
                       statsGeneration,
                       runToken,
-                    ) ?? undefined;
-                }
+                      {
+                        models: runModels,
+                        totalCost:
+                          typeof totalCost === 'number' ? totalCost : null,
+                        costSource: usageCostSource,
+                        providerId: capacityRoute?.providerId ?? null,
+                        isErrorResult:
+                          sdkMessage.subtype !== 'success' ||
+                          sdkMessage.is_error,
+                        // Per turn; the owner adds it only when it accepts the
+                        // result, and validates it.
+                        durationMs: sdkMessage.duration_ms,
+                      },
+                    );
+                    const { outcome, snapshot, firstRejection } = offered;
+                    turnCost = offered.turnCost;
+                    duplicate = outcome === 'duplicate';
+                    if (offered.runCostDecreased) {
+                      logger.warn(
+                        '[StreamTransformer] The run cost went down between two accepted results (a model rate changed mid-run); this turn cost is unknown',
+                        { sessionId: effectiveSessionId },
+                      );
+                    }
+                    if (outcome === 'rejected-invalid') {
+                      logger.warn(
+                        '[StreamTransformer] Session stats owner rejected a malformed result; keeping the accepted snapshot',
+                        { sessionId: effectiveSessionId },
+                      );
+                    } else if (firstRejection) {
+                      // The owner reports this once per run: an SDK that keeps
+                      // omitting a model would otherwise log on every turn.
+                      logger.warn(
+                        '[StreamTransformer] Session stats owner rejected a result that does not continue the run total (a model is missing or a counter decreased); keeping the accepted snapshot',
+                        { sessionId: effectiveSessionId },
+                      );
+                    } else if (outcome === 'stale-owner') {
+                      logger.debug(
+                        '[StreamTransformer] Dropped a result for a released session stats owner',
+                        { sessionId: effectiveSessionId },
+                      );
+                    }
+                    sessionStats = snapshot ?? undefined;
+                  } else if (!hasNoSdkTokenUsage) {
+                    sessionStats =
+                      statsOwner.markRunIncomplete(
+                        effectiveSessionId,
+                        statsGeneration,
+                        runToken,
+                      ) ?? undefined;
+                  }
 
-                if (!onResultStats) {
-                  logger.error(
-                    '[StreamTransformer] Result stats callback not set - stats will be lost!',
-                    { sessionId: effectiveSessionId },
-                  );
-                } else if (duplicate) {
-                  // Identical to the run's accepted cumulative value: a repeat of
-                  // a turn whose cost, footer and snapshot were already
-                  // published. Publishing it would overwrite that message's cost.
-                } else if (!hasNoSdkTokenUsage || modelUsageList.length > 0) {
-                  // A result with neither aggregate usage nor per-model usage is
-                  // a turn boundary, not a stats update. Emitting its zero values
-                  // would overwrite the populated session header after resume.
-                  // `sdkTokens` (main loop only) and `turnCost` (every model of
-                  // the turn, subagents included) are this turn's own figures
-                  // for the message footer; `modelUsageList` is cumulative per
-                  // query and must not be summed into them or earlier turns are
-                  // counted again.
-                  const rawStats: TransformerResultStats = {
-                    sessionId: effectiveSessionId,
-                    turnCost,
-                    tokens: sdkTokens,
-                    duration: sdkMessage.duration_ms,
-                    modelUsage:
-                      modelUsageList.length > 0 ? modelUsageList : undefined,
-                  };
-                  const validatedStats = validateStats(
-                    rawStats,
-                    totalCost,
-                    logger,
-                  );
-                  if (validatedStats) {
-                    onResultStats({
-                      ...validatedStats,
-                      ...(sessionStats && { sessionStats }),
-                    });
-                    if (sessionStats) {
-                      livePublisher.noteResultPublished(sessionStats);
+                  if (!onResultStats) {
+                    logger.error(
+                      '[StreamTransformer] Result stats callback not set - stats will be lost!',
+                      { sessionId: effectiveSessionId },
+                    );
+                  } else if (duplicate) {
+                    // Identical to the run's accepted cumulative value: a repeat of
+                    // a turn whose cost, footer and snapshot were already
+                    // published. Publishing it would overwrite that message's cost.
+                  } else if (!hasNoSdkTokenUsage || modelUsageList.length > 0) {
+                    // A result with neither aggregate usage nor per-model usage is
+                    // a turn boundary, not a stats update. Emitting its zero values
+                    // would overwrite the populated session header after resume.
+                    // `sdkTokens` (main loop only) and `turnCost` (every model of
+                    // the turn, subagents included) are this turn's own figures
+                    // for the message footer; `modelUsageList` is cumulative per
+                    // query and must not be summed into them or earlier turns are
+                    // counted again.
+                    const rawStats: TransformerResultStats = {
+                      sessionId: effectiveSessionId,
+                      turnCost,
+                      tokens: sdkTokens,
+                      duration: sdkMessage.duration_ms,
+                      modelUsage:
+                        modelUsageList.length > 0 ? modelUsageList : undefined,
+                    };
+                    const validatedStats = validateStats(
+                      rawStats,
+                      totalCost,
+                      logger,
+                    );
+                    if (validatedStats) {
+                      onResultStats({
+                        ...validatedStats,
+                        ...(sessionStats && { sessionStats }),
+                      });
+                      if (sessionStats) {
+                        livePublisher.noteResultPublished(sessionStats);
+                      }
                     }
                   }
+                } finally {
+                  resultNeedsSettle = true;
                 }
-              } finally {
-                resultNeedsSettle = true;
               }
-            }
-            if (isCompactBoundary(sdkMessage) && !hasParentToolUse(sdkMessage)) {
-              lastTurnContextByModel.clear();
-              onCompactBoundary?.(effectiveSessionId);
-            }
-
-            if (
-              sdkMessage.type === 'stream_event' ||
-              sdkMessage.type === 'assistant' ||
-              sdkMessage.type === 'user' ||
-              // The result's `turn_state` must travel IN the stream, after the
-              // last chunk of the turn it closes (TASK_2026_360).
-              (isResultMessage(sdkMessage) && !skippedLateResult) ||
-              isCompactBoundary(sdkMessage) ||
-              isLocalCommandOutput(sdkMessage) ||
-              isTaskStarted(sdkMessage) ||
-              isTaskProgress(sdkMessage) ||
-              isTaskUpdated(sdkMessage) ||
-              isTaskNotification(sdkMessage) ||
-              isBackgroundTasksChanged(sdkMessage)
-            ) {
-              let flatEvents: FlatStreamEventUnion[];
-              try {
-                flatEvents = messageTransformer.transform(
-                  sdkMessage,
-                  effectiveSessionId,
-                );
-              } catch (error: unknown) {
-                if (resultConsumedClientMessageId === null) throw error;
-                logger.warn('[StreamTransformer] Result transform failed; settling turn', {
-                  errorName: error instanceof Error ? error.name : 'Unknown',
-                });
-                flatEvents = [];
+              if (
+                isCompactBoundary(sdkMessage) &&
+                !hasParentToolUse(sdkMessage)
+              ) {
+                lastTurnContextByModel.clear();
+                onCompactBoundary?.(effectiveSessionId);
               }
 
-              let emittedTerminal = false;
-              for (const event of flatEvents) {
-                if (event.eventType === 'background_tasks_snapshot') {
-                  sawBackgroundTasksSnapshot = true;
+              if (
+                sdkMessage.type === 'stream_event' ||
+                sdkMessage.type === 'assistant' ||
+                sdkMessage.type === 'user' ||
+                // The result's `turn_state` must travel IN the stream, after the
+                // last chunk of the turn it closes (TASK_2026_360).
+                (isResultMessage(sdkMessage) && !skippedLateResult) ||
+                isCompactBoundary(sdkMessage) ||
+                isLocalCommandOutput(sdkMessage) ||
+                isTaskStarted(sdkMessage) ||
+                isTaskProgress(sdkMessage) ||
+                isTaskUpdated(sdkMessage) ||
+                isTaskNotification(sdkMessage) ||
+                isBackgroundTasksChanged(sdkMessage)
+              ) {
+                let flatEvents: FlatStreamEventUnion[];
+                try {
+                  flatEvents = messageTransformer.transform(
+                    sdkMessage,
+                    effectiveSessionId,
+                  );
+                } catch (error: unknown) {
+                  if (resultConsumedClientMessageId === null) throw error;
+                  logger.warn(
+                    '[StreamTransformer] Result transform failed; settling turn',
+                    {
+                      errorName:
+                        error instanceof Error ? error.name : 'Unknown',
+                    },
+                  );
+                  flatEvents = [];
                 }
-                yieldedEventCount++;
-                activityWatchdog?.noteOutwardEvent();
-                if (event.eventType === 'turn_state') {
-                  if (!emittedTerminal && resultConsumedClientMessageId !== null) {
-                    emittedTerminal = true;
-                    yield { ...event, consumedClientMessageId: resultConsumedClientMessageId };
+
+                let emittedTerminal = false;
+                for (const event of flatEvents) {
+                  if (event.eventType === 'background_tasks_snapshot') {
+                    sawBackgroundTasksSnapshot = true;
+                  }
+                  yieldedEventCount++;
+                  activityWatchdog?.noteOutwardEvent();
+                  if (event.eventType === 'turn_state') {
+                    if (
+                      !emittedTerminal &&
+                      resultConsumedClientMessageId !== null
+                    ) {
+                      emittedTerminal = true;
+                      yield {
+                        ...event,
+                        consumedClientMessageId: resultConsumedClientMessageId,
+                      };
+                    } else {
+                      emittedTerminal = true;
+                      yield event;
+                    }
                   } else {
-                    emittedTerminal = true;
                     yield event;
                   }
-                } else {
-                  yield event;
+                }
+                if (
+                  resultConsumedClientMessageId !== null &&
+                  !emittedTerminal
+                ) {
+                  yieldedEventCount++;
+                  activityWatchdog?.noteOutwardEvent();
+                  yield messageTransformer.settleInterruptedTurn(
+                    effectiveSessionId,
+                    resultConsumedClientMessageId,
+                  );
                 }
               }
-              if (resultConsumedClientMessageId !== null && !emittedTerminal) {
-                yieldedEventCount++;
-                activityWatchdog?.noteOutwardEvent();
-                yield messageTransformer.settleInterruptedTurn(effectiveSessionId, resultConsumedClientMessageId);
-              }
-            }
             } finally {
               // Runs after the result's terminal event was consumed, including
               // when the consumer closes the generator at that yield.
@@ -1279,19 +1374,29 @@ export class StreamTransformer {
             }
           }
 
-          let finalDisplacedId = turnIdentity?.takeDisplacedRetirement?.() ?? null;
+          let finalDisplacedId =
+            turnIdentity?.takeDisplacedRetirement?.() ?? null;
           while (finalDisplacedId !== null) {
             yieldedEventCount++;
             activityWatchdog?.noteOutwardEvent();
-            yield messageTransformer.retirePromptOnly(effectiveSessionId, finalDisplacedId);
-            finalDisplacedId = turnIdentity?.takeDisplacedRetirement?.() ?? null;
+            yield messageTransformer.retirePromptOnly(
+              effectiveSessionId,
+              finalDisplacedId,
+            );
+            finalDisplacedId =
+              turnIdentity?.takeDisplacedRetirement?.() ?? null;
           }
-          let finalInterruptClientMessageId = turnIdentity?.takeInterruptRetirement() ?? null;
+          let finalInterruptClientMessageId =
+            turnIdentity?.takeInterruptRetirement() ?? null;
           while (finalInterruptClientMessageId !== null) {
             yieldedEventCount++;
             activityWatchdog?.noteOutwardEvent();
-            yield messageTransformer.settleInterruptedTurn(effectiveSessionId, finalInterruptClientMessageId);
-            finalInterruptClientMessageId = turnIdentity?.takeInterruptRetirement() ?? null;
+            yield messageTransformer.settleInterruptedTurn(
+              effectiveSessionId,
+              finalInterruptClientMessageId,
+            );
+            finalInterruptClientMessageId =
+              turnIdentity?.takeInterruptRetirement() ?? null;
           }
 
           // Some SDK transports finish the iterator cleanly after closing input.

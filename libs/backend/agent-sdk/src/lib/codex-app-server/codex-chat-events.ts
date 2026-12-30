@@ -177,6 +177,13 @@ export class CodexChatEvents {
     private readonly releaseOnTerminal = false,
   ) {}
 
+  /** Accumulated root assistant text for the turn, before or after terminal. */
+  get currentText(): string {
+    return this.terminal
+      ? this.lastResultText
+      : [...this.text.values()].join('');
+  }
+
   get hasPendingChildren(): boolean {
     return (
       this.agentState.pending.size > 0 ||

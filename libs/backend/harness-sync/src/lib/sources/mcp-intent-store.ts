@@ -20,8 +20,9 @@
  *
  * ## Approval of an agent-recorded intent (#1506, #1569)
  *
- * Two kinds of intent an AGENT recorded are stored `pending`, and the gateway
- * serves neither until the user allows it in the Marketplace Installed tab:
+ * Two kinds of intent that an AGENT recorded, or that was IMPORTED from another
+ * CLI's config (#1503), are stored `pending`, and the gateway serves neither
+ * until the user allows it in the Marketplace Installed tab:
  *
  * - an stdio command, which Ptah would spawn itself (#1506);
  * - a remote intent whose URL or header values reference `${VAR}`, which the
@@ -159,8 +160,22 @@ export interface HarnessMcpIntent {
   config: McpServerConfig;
   targets: McpInstallTarget[];
   /**
+   * Which bucket this intent was read from: `global` or one workspace's own
+   * record. {@link McpIntentStore.listFor} always sets it; it is what lets a
+   * consumer that keys something per record (the imported-secret envelope,
+   * issue #1503) tell two same-key installs apart.
+   */
+  scope: CapabilityScope;
+  /**
+   * The canonical workspace key of a workspace-scoped record
+   * ({@link mcpIntentWorkspaceKey}), absent for a global one. A merged record
+   * (global and local buckets that serve identically) carries the workspace
+   * key: the local bucket is the more specific one.
+   */
+  workspaceKey?: string;
+  /**
    * The user's decision about this command or request (#1506, #1569). Present
-   * only when an AGENT recorded it, it needs approval
+   * only when an AGENT or an import recorded it, it needs approval
    * ({@link mcpApprovalNeeded}) and the user has not implicitly approved it
    * already. Absent means servable; ask {@link isMcpIntentServable}, never the
    * state.
@@ -202,10 +217,10 @@ export interface McpIntentRecordInput {
   /** Required when `scope` is `'workspace'`. */
   workspaceRoot?: string;
   /**
-   * Who asked for the install (#1506, #1569). REQUIRED: an `agent` record
-   * that needs approval is stored as pending and is not served until the user
-   * allows it, so the caller must state which surface it is. The host sets it,
-   * never a tool argument.
+   * Who asked for the install (#1506, #1569, #1503). REQUIRED: an `agent` or
+   * `imported` record that needs approval is stored as pending and is not
+   * served until the user allows it, so the caller must state which surface it
+   * is. The host sets it, never a tool argument.
    */
   provenance: McpInstallProvenance;
 }
@@ -368,13 +383,18 @@ export class McpIntentStore {
       const entry = file.servers[serverKey];
       const local = key === undefined ? undefined : entry.workspaces?.[key];
       const global = entry.global;
-      const push = (bucket: TargetsBucket, targets: McpInstallTarget[]) => {
+      const push = (
+        bucket: TargetsBucket,
+        targets: McpInstallTarget[],
+        where: { scope: CapabilityScope; workspaceKey?: string },
+      ) => {
         if (targets.length === 0) return;
         intents.push({
           serverKey,
           registryName: entry.registryName,
           config: bucket.config,
           targets,
+          ...where,
           ...(bucket.approval === undefined
             ? {}
             : { approval: bucket.approval }),
@@ -382,7 +402,15 @@ export class McpIntentStore {
       };
       if (local === undefined || global === undefined) {
         const bucket = local ?? global;
-        if (bucket !== undefined) push(bucket, union(bucket.targets));
+        if (bucket !== undefined) {
+          push(
+            bucket,
+            union(bucket.targets),
+            local === undefined
+              ? { scope: 'global' }
+              : { scope: 'workspace', workspaceKey: key as string },
+          );
+        }
         continue;
       }
       // Two buckets merge only when they would be served identically. A
@@ -392,14 +420,24 @@ export class McpIntentStore {
         sameConfig(local.config, global.config) &&
         sameApproval(local.approval, global.approval)
       ) {
-        push(local, union(global.targets, local.targets));
+        // The workspace bucket is the more specific identity: it is the one
+        // whose imported secrets apply here, with the global envelope as a
+        // fallback (see the import secret store).
+        push(local, union(global.targets, local.targets), {
+          scope: 'workspace',
+          workspaceKey: key as string,
+        });
         continue;
       }
       const localTargets = new Set(local.targets);
-      push(local, union(local.targets));
+      push(local, union(local.targets), {
+        scope: 'workspace',
+        workspaceKey: key as string,
+      });
       push(
         global,
         union(global.targets.filter((target) => !localTargets.has(target))),
+        { scope: 'global' },
       );
     }
     return intents;
@@ -813,6 +851,9 @@ function sameApproval(
  *   so a re-install can neither clear a DENY nor ask again for an allowed
  *   config. A bucket that holds the same run with no record at all is a user
  *   install the agent re-stated; it stays served.
+ * - An `imported` install follows the same rules, but one that needs approval
+ *   is ALWAYS a new question: its credentials sit in the encrypted store, so
+ *   {@link sameRun} cannot see that their values changed.
  */
 function nextApproval(
   previous: TargetsBucket | undefined,
@@ -827,6 +868,12 @@ function nextApproval(
     return unchanged
       ? kept
       : rewrittenApproval(kept, mcpApprovalFingerprint(input.config));
+  }
+  if (input.provenance === 'imported') {
+    return pendingApproval(
+      mcpApprovalFingerprint(input.config),
+      previous?.approval?.requestedAt,
+    );
   }
   if (previous?.approval !== undefined) {
     return unchanged

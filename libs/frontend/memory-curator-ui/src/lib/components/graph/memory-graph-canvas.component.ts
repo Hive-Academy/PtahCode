@@ -14,10 +14,7 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import type {
-  MemoryGraphEdgeKind,
-  MemoryGraphEdgeWire,
-} from '@ptah-extension/shared';
+import type { MemoryGraphEdgeWire } from '@ptah-extension/shared';
 import {
   PtahAlertComponent,
   PtahIconButtonDirective,
@@ -30,6 +27,8 @@ import {
   orderNodesBySubject,
   type GraphDirection,
 } from './model/keyboard-nav';
+import { BUBBLE_PREFIX, bubbleIdOf } from './grouping/collapse-groups';
+import type { NodeGroup, RenderEdgeKind } from './grouping/group.types';
 import type {
   GraphModel,
   GraphViewOptions,
@@ -59,6 +58,8 @@ import {
 const TOOLTIP_OFFSET_Y = 18;
 /** Docked inspector width cap, as in `.graph-inspector` (GRAPH_VIEW_STYLES). */
 const INSPECTOR_WIDTH_REM = 20;
+/** Wait before the live region reads a focus count, so a quick change reads once. */
+const FOCUS_ANNOUNCE_DELAY_MS = 500;
 
 function capitalizeWord(value: string): string {
   return value ? value.charAt(0).toUpperCase() + value.slice(1) : value;
@@ -82,6 +83,8 @@ function capitalizeWord(value: string): string {
     '[attr.aria-label]': 'ariaLabel()',
     'aria-describedby': 'memory-graph-keyboard-help',
     '(keydown)': 'onKeydown($event)',
+    '(wheel)': 'dropPendingPan()',
+    '(pointerdown)': 'dropPendingPan()',
   },
   template: `
     <div #rendererHost class="absolute inset-0 z-0"></div>
@@ -125,6 +128,9 @@ function capitalizeWord(value: string): string {
           [colorBy]="colorMode()"
           [colors]="legendColors()"
           [edgeColors]="edgeColors()"
+          [showMixedLinks]="hasMixedLinks()"
+          [groups]="groups()"
+          [groupPalette]="groupPalette()"
         />
       </div>
     }
@@ -183,6 +189,18 @@ export class MemoryGraphCanvasComponent {
   public readonly model = input.required<GraphModel>();
   public readonly selectedIds = input<readonly string[]>([]);
   public readonly highlightIds = input<ReadonlySet<string> | null>(null);
+  /** Steps from the selected memory; null draws no focus. */
+  public readonly focusDistances = input<ReadonlyMap<string, number> | null>(
+    null,
+  );
+  /** Memories that carry a marker the user turned on. */
+  public readonly markerIds = input<ReadonlySet<string> | null>(null);
+  /** The groups for the legend rows; empty without groups. */
+  public readonly groups = input<readonly NodeGroup[]>([]);
+  /** Colors of the group slots, from the theme. */
+  public readonly groupPalette = input<readonly string[]>([]);
+  /** Id of the open group in the collapsed view, or null. */
+  public readonly openGroupId = input<string | null>(null);
   public readonly frozen = input(false);
   public readonly showLabels = input(false);
   public readonly edges = input<readonly MemoryGraphEdgeWire[]>([]);
@@ -190,12 +208,13 @@ export class MemoryGraphCanvasComponent {
   public readonly showLegend = input(true);
   public readonly inspectorOpen = input(false);
   public readonly colorBy = input<GraphViewOptions['colorBy']>('kind');
-  public readonly mode = input<GraphViewOptions['mode']>('nodes');
   public readonly edgeColors =
-    input<Readonly<Record<MemoryGraphEdgeKind, string>>>(DEFAULT_EDGE_COLORS);
+    input<Readonly<Record<RenderEdgeKind, string>>>(DEFAULT_EDGE_COLORS);
   public readonly nodeSelect = output<{ id: string; additive: boolean }>();
   public readonly nodeEnter = output<string>();
   public readonly selectionClear = output<void>();
+  /** Escape with nothing selected while a group is open. */
+  public readonly groupClose = output<void>();
   public readonly rendererError = output<string>();
 
   protected readonly PlusIcon = Plus;
@@ -212,6 +231,9 @@ export class MemoryGraphCanvasComponent {
   private readonly port = signal<GraphRendererPort | null>(null);
   private destroyed = false;
   private layoutRunning = false;
+  private lastOpenGroupId: string | null | undefined;
+  private settingModel = false;
+  private pendingPan: { id: string; options: GraphFocusOptions } | null = null;
   private readonly unsubs: Array<() => void> = [];
   private readonly focusedId = signal<string | null>(null);
   private readonly hovered = signal<{
@@ -224,9 +246,23 @@ export class MemoryGraphCanvasComponent {
   protected readonly announcement = signal('');
   protected readonly minimapPositions = signal<readonly MinimapPoint[]>([]);
   protected readonly minimapViewport = signal<MinimapViewport | null>(null);
+  /** The memories on the canvas, also the ones inside bubbles, and their groups. */
+  private readonly memoriesText = computed(() => {
+    const memories = this.model().nodes.reduce(
+      (sum, node) => sum + (node.bubble?.count ?? 1),
+      0,
+    );
+    const groups = this.groups().length;
+    return groups === 0
+      ? `${memories} memories`
+      : `${memories} memories in ${groups} ${groups === 1 ? 'group' : 'groups'}`;
+  });
+  /** `edges` has every link; the model merges or drops the links of the bubbles. */
   protected readonly ariaLabel = computed(
-    () =>
-      `Memory graph, ${this.model().nodes.length} memories, ${this.model().edges.length} links`,
+    () => `Memory graph, ${this.memoriesText()}, ${this.edges().length} links`,
+  );
+  protected readonly hasMixedLinks = computed(() =>
+    this.model().edges.some((edge) => edge.kind === 'mixed'),
   );
   protected readonly colorMode = computed(() => this.colorBy());
   protected readonly hoveredInfo = computed(() => {
@@ -234,6 +270,14 @@ export class MemoryGraphCanvasComponent {
     if (!hover) return null;
     const node = this.model().nodes.find((item) => item.id === hover.id);
     if (!node) return null;
+    if (node.bubble) {
+      const { count } = node.bubble;
+      return {
+        label: `${node.cluster}: ${count} ${count === 1 ? 'memory' : 'memories'}. Click to open.`,
+        x: Math.max(12, Math.round((hover.x ?? 12) + 12)),
+        y: Math.max(12, Math.round((hover.y ?? 0) + TOOLTIP_OFFSET_Y)),
+      };
+    }
     const subject = node.wire.subject || 'Untitled memory';
     const base = `${subject} — ${capitalizeWord(node.wire.kind)} · ${capitalizeWord(node.wire.tier)}`;
     const group = this.activeGroupLabel(node);
@@ -268,6 +312,8 @@ export class MemoryGraphCanvasComponent {
     () => {
       const colors = new Map<string, string>();
       for (const node of this.model().nodes) {
+        // A bubble has a synthetic wire; its color belongs to a group, not to a kind or tier.
+        if (node.bubble && this.colorBy() !== 'cluster') continue;
         const label =
           this.colorBy() === 'kind'
             ? node.wire.kind
@@ -275,7 +321,7 @@ export class MemoryGraphCanvasComponent {
               ? node.wire.tier
               : this.colorBy() === 'session'
                 ? (node.wire.sessionId ?? 'No session')
-                : node.cluster;
+                : node.cluster || 'No group';
         if (!colors.has(label)) colors.set(label, node.color);
       }
       return [...colors].map(([label, color]) => ({ label, color }));
@@ -316,11 +362,30 @@ export class MemoryGraphCanvasComponent {
         this.tooltipBounds.set(next);
       },
     });
+    // Before the model: a renderer that learns it later starts a layout and stops it at once,
+    // which would freeze the raw start positions.
+    effect(() => {
+      const renderer = this.port();
+      const frozen = this.frozen();
+      if (renderer) untracked(() => renderer.setFrozen(frozen));
+    });
     effect(() => {
       const renderer = this.port();
       const model = this.model();
       if (!renderer) return;
-      untracked(() => renderer.setModel(model));
+      untracked(() => {
+        // The renderer reports the end of a layout inside `setModel`, before it holds the new
+        // nodes: a pan waits until the call has returned.
+        this.settingModel = true;
+        try {
+          renderer.setModel(model);
+        } finally {
+          this.settingModel = false;
+        }
+        this.flushPendingPan();
+        // A memory that this model does not contain will not appear for this pan.
+        if (!this.layoutRunning) this.pendingPan = null;
+      });
     });
     effect(() => {
       const renderer = this.port();
@@ -336,7 +401,7 @@ export class MemoryGraphCanvasComponent {
       const nodes = this.model().nodes;
       const focusedId = this.focusedId();
       if (focusedId && !nodes.some((node) => node.id === focusedId)) {
-        this.focusedId.set(null);
+        this.focusedId.set(this.firstMemoryOfBubble(focusedId));
         this.linkedIndex = 0;
       }
     });
@@ -352,8 +417,51 @@ export class MemoryGraphCanvasComponent {
     });
     effect(() => {
       const renderer = this.port();
-      const frozen = this.frozen();
-      if (renderer) untracked(() => renderer.setFrozen(frozen));
+      const distances = this.focusDistances();
+      if (renderer) untracked(() => renderer.setFocus(distances));
+    });
+    effect((onCleanup) => {
+      const distances = this.focusDistances();
+      if (!distances) return;
+      const timer = setTimeout(() => {
+        // Bubbles are in the map so that they dim like memories; only memories count.
+        let memories = 0;
+        for (const id of distances.keys())
+          if (!id.startsWith(BUBBLE_PREFIX)) memories++;
+        const count = Math.max(0, memories - 1);
+        this.announcement.set(
+          `${count} ${count === 1 ? 'memory' : 'memories'} within ${this.focusReach(distances)} ${this.focusReach(distances) === 1 ? 'step' : 'steps'} of the selected one`,
+        );
+      }, FOCUS_ANNOUNCE_DELAY_MS);
+      onCleanup(() => clearTimeout(timer));
+    });
+    effect(() => {
+      const openId = this.openGroupId();
+      const nodes = this.model().nodes;
+      untracked(() => {
+        if (openId === this.lastOpenGroupId) return;
+        if (openId) {
+          // The members arrive with the model: without a name, try again on the next model.
+          const label = nodes.find(
+            (node) => node.groupId === openId && !node.bubble,
+          )?.cluster;
+          if (!label) return;
+          const position = nodes.find((node) => node.id === this.focusedId());
+          this.announcement.set(
+            position?.groupId === openId
+              ? `Opened group ${label}. Now at ${position.wire.subject || 'Untitled'}`
+              : `Opened group ${label}`,
+          );
+        } else if (this.lastOpenGroupId) {
+          this.announcement.set('Group closed');
+        }
+        this.lastOpenGroupId = openId;
+      });
+    });
+    effect(() => {
+      const renderer = this.port();
+      const ids = this.markerIds();
+      if (renderer) untracked(() => renderer.setMarkers(ids));
     });
     effect(() => {
       const renderer = this.port();
@@ -380,7 +488,32 @@ export class MemoryGraphCanvasComponent {
    * detection has updated the `inspectorOpen` input.
    */
   public panToNode(id: string, inspectorOpen = this.inspectorOpen()): void {
-    this.port()?.focus(id, this.focusOptions(inspectorOpen));
+    const options = this.focusOptions(inspectorOpen);
+    // The memory is in a group that has just opened: the model reaches the renderer in the
+    // next change detection, and the layout has to finish before the memory has its place.
+    if (!this.model().nodes.some((node) => node.id === id)) {
+      this.pendingPan = { id, options };
+      return;
+    }
+    this.pendingPan = null;
+    this.port()?.focus(id, options);
+  }
+
+  /** The user takes the camera: a pan that waited for the layout must not take it back. */
+  protected dropPendingPan(): void {
+    this.pendingPan = null;
+  }
+
+  private flushPendingPan(): void {
+    const pending = this.pendingPan;
+    if (!pending || this.layoutRunning || this.settingModel) return;
+    if (!this.model().nodes.some((node) => node.id === pending.id)) {
+      // The layout is over and the memory is not here: no later model should pan to it.
+      this.pendingPan = null;
+      return;
+    }
+    this.pendingPan = null;
+    this.port()?.focus(pending.id, pending.options);
   }
   public focusCanvas(nodeId?: string): void {
     this.selfElement.nativeElement.focus({ preventScroll: true });
@@ -452,14 +585,13 @@ export class MemoryGraphCanvasComponent {
       this.unsubs.push(
         renderer.on('layoutState', ({ running }) => {
           this.layoutRunning = running;
+          if (!running) this.flushPendingPan();
           this.refreshMinimapPositions();
           this.refreshMinimapViewport();
         }),
       );
       this.port.set(renderer);
-      this.announcement.set(
-        `Graph loaded, ${this.model().nodes.length} memories`,
-      );
+      this.announcement.set(`Graph loaded, ${this.memoriesText()}`);
       this.refreshMinimapPositions();
       this.refreshMinimapViewport();
     } catch (error) {
@@ -545,8 +677,11 @@ export class MemoryGraphCanvasComponent {
         if (next) this.focusNode(next, true);
       }
     } else if (event.key === 'Escape') {
-      if (this.selectedIds().length === 0) return;
-      this.selectionClear.emit();
+      if (this.selectedIds().length > 0) {
+        this.selectionClear.emit();
+      } else if (this.openGroupId()) {
+        this.groupClose.emit();
+      } else return;
       event.stopPropagation();
     } else if (event.key === '+' || event.key === '=') this.zoom(1);
     else if (event.key === '-') this.zoom(-1);
@@ -561,21 +696,55 @@ export class MemoryGraphCanvasComponent {
     this.port()?.focus(id, this.focusOptions());
     const node = this.model().nodes.find((item) => item.id === id);
     if (!node) return;
-    const count = this.model().edges.filter(
-      (edge) => edge.source === id || edge.target === id,
-    ).length;
+    if (node.bubble) {
+      const { count } = node.bubble;
+      this.announcement.set(
+        `${node.cluster}, group of ${count} ${count === 1 ? 'memory' : 'memories'}. Press Enter to open it.`,
+      );
+      return;
+    }
+    // An edge to a bubble stands for `count` memory links.
+    const count = this.model().edges.reduce(
+      (sum, edge) =>
+        edge.source === id || edge.target === id
+          ? sum + (edge.count ?? 1)
+          : sum,
+      0,
+    );
     const base = `${node.wire.subject || 'Untitled'}, ${node.wire.kind}, ${node.wire.tier}, ${count} links`;
     const group = this.activeGroupLabel(node);
     this.announcement.set(group ? `${base}, ${group}` : base);
+  }
+
+  /**
+   * The keyboard position after a bubble opened: its first memory in the N order, so that the
+   * next step continues inside the group. Null when `id` was not a bubble.
+   */
+  private firstMemoryOfBubble(id: string): string | null {
+    const members = new Set(
+      this.model()
+        .nodes.filter(
+          (node) =>
+            !node.bubble && node.groupId && bubbleIdOf(node.groupId) === id,
+        )
+        .map((node) => node.id),
+    );
+    return this.orderedNodeIds().find((nodeId) => members.has(nodeId)) ?? null;
+  }
+
+  /** The largest distance in a focus map: the steps the user asked for, or fewer. */
+  private focusReach(distances: ReadonlyMap<string, number>): number {
+    let reach = 1;
+    for (const distance of distances.values())
+      reach = Math.max(reach, distance);
+    return reach;
   }
 
   private activeGroupLabel(node: RenderNode): string | null {
     if (this.colorBy() === 'session') {
       return `Session: ${node.wire.sessionId ?? 'No session'}`;
     }
-    if (this.colorBy() === 'cluster' || this.mode() === 'clusters') {
-      return `Cluster: ${node.cluster}`;
-    }
+    if (node.cluster) return `Group: ${node.cluster}`;
     return null;
   }
 

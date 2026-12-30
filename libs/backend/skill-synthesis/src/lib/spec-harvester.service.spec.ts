@@ -257,10 +257,10 @@ describe('SpecHarvesterService', () => {
       completedFromStore: 0,
       pending: 2,
       harvested: 1,
-      reasons: {},
+      reasons: { 'cancelled-awaiting-merge': 1 },
     });
-    expect(store.reconcileTaskEvents).toHaveBeenCalledWith(
-      expect.objectContaining({ taskId: 'TASK_2026_504', succeeded: false }),
+    expect(store.reconcileTaskEvents).not.toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: 'TASK_2026_504' }),
     );
     ledger.readMerged
       .mockResolvedValueOnce({ kind: 'unavailable', reason: 'timeout' })
@@ -1265,7 +1265,7 @@ describe('SpecHarvesterService', () => {
     expect(await fileExists(join(dir, HARVEST_MARKER_FILE))).toBe(false);
   });
 
-  it('reconciles by task verdict: cancelled fails, done follows the review, others stay pending', async () => {
+  it('reconciles by task verdict: cancelled without merge defers, done follows the review, others stay pending', async () => {
     await writeSpec('TASK_2026_311', {
       status: 'cancelled',
       review: 'Verdict: APPROVED',
@@ -1283,18 +1283,14 @@ describe('SpecHarvesterService', () => {
     expect(result).toMatchObject({
       scanned: 4,
       harvested: 3,
-      reconciled: 2,
+      reconciled: 1,
       pending: 1,
       skippedFolders: 1,
+      reasons: { 'cancelled-awaiting-merge': 1 },
     });
     const calls = store.reconcileTaskEvents.mock.calls.map(([input]) => input);
     expect(calls).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({
-          taskId: 'TASK_2026_311',
-          succeeded: false,
-          verdictSource: 'spec:TASK_2026_311',
-        }),
         expect.objectContaining({
           taskId: 'TASK_2026_312',
           succeeded: true,
@@ -1302,7 +1298,7 @@ describe('SpecHarvesterService', () => {
         }),
       ]),
     );
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(1);
   });
 
   it('skips reconcile and grade for a retired cancelled carrier but writes the marker (0e.6)', async () => {
@@ -1387,7 +1383,7 @@ describe('SpecHarvesterService', () => {
     expect(marker).toMatchObject({ version: 3, taskId: 'TASK_2026_333' });
   });
 
-  it("keeps today's failed verdict for a cancelled carrier without the mark (0e.6)", async () => {
+  it('defers the cancelled fallback for a non-retired carrier until merge evidence arrives (0e.6, #1637)', async () => {
     await writeSpec('TASK_2026_331', {
       status: 'cancelled',
       review: 'Verdict: REJECTED',
@@ -1398,15 +1394,11 @@ describe('SpecHarvesterService', () => {
 
     expect(result).toMatchObject({
       harvested: 1,
-      reconciled: 1,
+      reconciled: 0,
       failedTaskIds: [],
+      reasons: { 'cancelled-awaiting-merge': 1 },
     });
-    expect(store.reconcileTaskEvents).toHaveBeenCalledWith(
-      expect.objectContaining({
-        taskId: 'TASK_2026_331',
-        succeeded: false,
-      }),
-    );
+    expect(store.reconcileTaskEvents).not.toHaveBeenCalled();
   });
 
   it('re-harvests a retired carrier normally once the mark is withdrawn (0e.6)', async () => {
@@ -2118,6 +2110,55 @@ describe('SpecHarvesterService — real-store task reconciliation', () => {
           verdict_source: null,
         });
       }
+    },
+  );
+
+  maybe.each(['APPROVED', 'REJECTED'] as const)(
+    'a later merge applies the %s review after deferring a cancelled fallback',
+    async (review) => {
+      const taskId = 'TASK_2026_004';
+      recordRun(store, 'backend-developer', 1, taskId, root);
+      await writeReviewedSpec(specsRoot, taskId, review, 'cancelled');
+
+      // First harvest: no merged record yet. The cancelled fallback is deferred,
+      // so the optimistic event stays unreconciled instead of being stamped
+      // failed by the one-time guard.
+      expect(await svc.harvest()).toMatchObject({
+        harvested: 1,
+        reconciled: 0,
+        reasons: { 'cancelled-awaiting-merge': 1 },
+      });
+      expect(await svc.harvest()).toMatchObject({
+        alreadyHarvested: 1,
+        reconciled: 0,
+        reasons: { 'cancelled-awaiting-merge': 1 },
+      });
+      expect(eventRows(db)).toMatchObject([
+        { succeeded: 1, reconciled_at: null, verdict_source: null },
+      ]);
+
+      // The merged record arrives later with the work review. The marker
+      // already matches (the artifacts did not change), but reconciliation runs
+      // before the marker check, so the later verdict still reaches the row.
+      const mergedSvc = new SpecHarvesterService(
+        makeLogger() as never,
+        { getWorkspaceRoot: () => root } as never,
+        store as never,
+        undefined,
+        mergedLedger([root], [taskId]),
+      );
+      expect(await mergedSvc.harvest()).toMatchObject({
+        harvested: 0,
+        alreadyHarvested: 1,
+        reconciled: 1,
+      });
+      expect(eventRows(db)).toMatchObject([
+        {
+          succeeded: review === 'APPROVED' ? 1 : 0,
+          verdict_source: `spec:${taskId}`,
+        },
+      ]);
+      expect(eventRows(db)[0].reconciled_at).not.toBeNull();
     },
   );
 

@@ -83,7 +83,7 @@ const providerId = z
   .min(1)
   .describe(
     "Provider id this job pins (e.g. 'z-ai'), instead of the workspace's active provider. " +
-      "A provider with no background route (Codex, a provider-session id) is refused.",
+      'A provider with no background route (Codex, a provider-session id) is refused.',
   );
 const model = z
   .string()
@@ -163,6 +163,14 @@ export const CronRunsArgsSchema = z
       .min(1)
       .max(100)
       .describe('Newest runs first. Default: 20.')
+      .optional(),
+    offset: z
+      .number()
+      .int()
+      .min(0)
+      .describe(
+        "Runs to skip from newest. Pass limit: 1 with offset to read one older run's full toolTrace.",
+      )
       .optional(),
   })
   .strict();
@@ -269,8 +277,10 @@ const definitions: Record<CronToolName, MCPToolDefinition> = {
   [CRON_RUNS_TOOL_NAME]: {
     name: CRON_RUNS_TOOL_NAME,
     description:
-      'Run history of a scheduled job, newest first: status, scheduled / start / end time, ' +
-      'result summary, error message and the session id of the run.',
+      'Run history of a scheduled job, newest first: status, times, result summary, error ' +
+      'message, terminal subtype, turns, stop reason, toolTrace (last tool calls and ' +
+      'refusals) and session id. Multi-run lists cap total toolTrace size and set ' +
+      "toolTraceTruncated: true; pass limit: 1 with offset for one run's full trace.",
     inputSchema: inputSchemaOf(CronRunsArgsSchema),
     annotations: { readOnlyHint: true },
   },

@@ -204,7 +204,10 @@ describe('laneBlock', () => {
   });
 
   it('does not block a 99 % window', () => {
-    const almost = lane(cliRow('antigravity'), snapshot({ windows: [window(99)] }));
+    const almost = lane(
+      cliRow('antigravity'),
+      snapshot({ windows: [window(99)] }),
+    );
     expect(laneBlock(almost, NOW)).toBeUndefined();
     expect(effectiveLaneState(almost, NOW)).toBe('near-limit');
   });
@@ -253,7 +256,10 @@ describe('spawnGateVerdict', () => {
   });
 
   it('clears an uninstalled or disabled lane', () => {
-    const uninstalled = { ...EXHAUSTED, row: cliRow('codex', { installed: false }) };
+    const uninstalled = {
+      ...EXHAUSTED,
+      row: cliRow('codex', { installed: false }),
+    };
     const disabled = { ...EXHAUSTED, row: cliRow('codex', { disabled: true }) };
     expect(spawnGateVerdict([uninstalled], { cli: 'codex' }, NOW).kind).toBe(
       'clear',
@@ -399,6 +405,47 @@ describe('rowsWithSpawnModel', () => {
     ).toEqual([{ ...rows[0], model: 'opencode-go/model' }, rows[1]]);
   });
 
+  it('preserves explicit account selection without a model', () => {
+    const rows = [cliRow('claude'), cliRow('codex')];
+    const accountSelection = { kind: 'named', profileId: 'profile-a' } as const;
+    expect(
+      rowsWithSpawnModel(rows, { cli: 'claude', accountSelection }, undefined),
+    ).toEqual([{ ...rows[0], accountSelection }, rows[1]]);
+  });
+
+  it('forwards resume binding and owner onto the matching row only', () => {
+    const rows = [cliRow('claude'), cliRow('codex')];
+    const quotaOwner = {
+      providerId: 'anthropic',
+      identityKind: 'account' as const,
+      key: 'anthropic#account:named',
+      label: 'Named',
+    };
+    const accountBinding = { runId: 'run-1' };
+    expect(
+      rowsWithSpawnModel(
+        rows,
+        {
+          cli: 'claude',
+          resumeState: 'known',
+          quotaOwner,
+          accountBinding,
+          accountBindingId: 'run-1',
+        },
+        undefined,
+      ),
+    ).toEqual([
+      {
+        ...rows[0],
+        resumeState: 'known',
+        quotaOwner,
+        accountBinding,
+        accountBindingId: 'run-1',
+      },
+      rows[1],
+    ]);
+  });
+
   it('returns the rows unchanged without a model', () => {
     const rows = [cliRow('opencode')];
     expect(rowsWithSpawnModel(rows, { cli: 'opencode' }, undefined)).toBe(rows);
@@ -406,35 +453,69 @@ describe('rowsWithSpawnModel', () => {
 });
 
 it('offers a confirmed same-owner sibling pool first and clears an explicit retry (I6)', async () => {
-  const owner = { key: 'ag', providerId: 'antigravity', identityKind: 'account', label: 'Account' } as const;
-  const limit = lane(cliRow('antigravity'), snapshot({
-    owner,
-    windows: [
-      window(100, { modelScope: 'antigravity/claude-gpt' }),
-      window(0, { modelScope: 'antigravity/gemini' }),
-    ],
-  }));
+  const owner = {
+    key: 'ag',
+    providerId: 'antigravity',
+    identityKind: 'account',
+    label: 'Account',
+  } as const;
+  const limit = lane(
+    cliRow('antigravity'),
+    snapshot({
+      owner,
+      windows: [
+        window(100, { modelScope: 'antigravity/claude-gpt' }),
+        window(0, { modelScope: 'antigravity/gemini' }),
+      ],
+    }),
+  );
   const target = { cli: 'antigravity' } as const;
   const model = 'claude-opus-4';
-  const alternative = { laneId: 'antigravity', model: 'gemini-3-pro', effort: 'high', total: 70 };
+  const alternative = {
+    laneId: 'antigravity',
+    model: 'gemini-3-pro',
+    effort: 'high',
+    total: 70,
+  };
   const verdict = spawnGateVerdict([limit], target, NOW, model);
   expect(verdict.kind).toBe('blocked');
-  if (verdict.kind !== 'blocked') throw new Error('Expected a blocked Claude pool');
-  const text = formatSpawnRefusal([limit], verdict, NOW, { model, alternative });
-  expect(text).toMatch(/Retry this lane with "model": "gemini-3-pro"\.[\s\S]*Alternatives/);
-  expect(spawnGateVerdict([limit], target, NOW, alternative.model).kind).toBe('clear');
-  expect(formatSpawnRefusal([limit], verdict, NOW, {
-    model, alternative: { ...alternative, model: 'claude-sonnet-4' },
-  })).not.toContain('Retry this lane');
-  expect(formatSpawnRefusal([limit], verdict, NOW, { model })).not.toContain('Retry this lane');
+  if (verdict.kind !== 'blocked')
+    throw new Error('Expected a blocked Claude pool');
+  const text = formatSpawnRefusal([limit], verdict, NOW, {
+    model,
+    alternative,
+  });
+  expect(text).toMatch(
+    /Retry this lane with "model": "gemini-3-pro"\.[\s\S]*Alternatives/,
+  );
+  expect(spawnGateVerdict([limit], target, NOW, alternative.model).kind).toBe(
+    'clear',
+  );
+  expect(
+    formatSpawnRefusal([limit], verdict, NOW, {
+      model,
+      alternative: { ...alternative, model: 'claude-sonnet-4' },
+    }),
+  ).not.toContain('Retry this lane');
+  expect(formatSpawnRefusal([limit], verdict, NOW, { model })).not.toContain(
+    'Retry this lane',
+  );
   const now = jest.spyOn(Date, 'now').mockReturnValue(NOW);
   try {
     const lookup = jest.fn().mockResolvedValue([limit]);
-    const forced = await evaluateSpawnLimitGate(target, true, lookup, { model, alternative });
+    const forced = await evaluateSpawnLimitGate(target, true, lookup, {
+      model,
+      alternative,
+    });
     expect(forced).toMatchObject({ forced: true });
     expect(forced.refusal).toBeUndefined();
-    const unforced = await evaluateSpawnLimitGate(target, false, lookup, { model, alternative });
-    expect(unforced.refusal?.text).toContain('Retry this lane with "model": "gemini-3-pro"');
+    const unforced = await evaluateSpawnLimitGate(target, false, lookup, {
+      model,
+      alternative,
+    });
+    expect(unforced.refusal?.text).toContain(
+      'Retry this lane with "model": "gemini-3-pro"',
+    );
   } finally {
     now.mockRestore();
   }
@@ -455,10 +536,20 @@ describe('unhealthy lane (issue #1734 item 3)', () => {
     limitWindowKind: null,
     limitResetAt: null,
   });
-  const withOutcomes = (outcomes: Array<Omit<ReturnType<typeof failure>, 'verdict'> & { verdict: 'delivered' | 'no-deliverable' }>): AgentLimit => ({
+  const withOutcomes = (
+    outcomes: Array<
+      Omit<ReturnType<typeof failure>, 'verdict'> & {
+        verdict: 'delivered' | 'no-deliverable';
+      }
+    >,
+  ): AgentLimit => ({
     ...ROOM,
     localEvidence: {
-      lane: { verdict: 'confirmed-room', basis: 'windows', usageLimitFailures: 0 },
+      lane: {
+        verdict: 'confirmed-room',
+        basis: 'windows',
+        usageLimitFailures: 0,
+      },
       recentOutcomes: outcomes,
     },
   });
@@ -466,7 +557,11 @@ describe('unhealthy lane (issue #1734 item 3)', () => {
 
   it('blocks a lane with three fast failures, with the health reason', () => {
     const verdict = blocked(
-      spawnGateVerdict([withOutcomes([failure(1), failure(2), failure(3)])], target, NOW),
+      spawnGateVerdict(
+        [withOutcomes([failure(1), failure(2), failure(3)])],
+        target,
+        NOW,
+      ),
     );
     expect(verdict.block.kind).toBe('health');
     expect(verdict.block.detail).toBe('3 fast failures');
@@ -477,16 +572,26 @@ describe('unhealthy lane (issue #1734 item 3)', () => {
   });
 
   it('treats an unhealthy lane as clear when the health breaker setting is off', () => {
-    const off = { ...withOutcomes([failure(1), failure(2), failure(3)]), healthBreakerEnabled: false };
+    const off = {
+      ...withOutcomes([failure(1), failure(2), failure(3)]),
+      healthBreakerEnabled: false,
+    };
     expect(spawnGateVerdict([off], target, NOW).kind).toBe('clear');
     expect(formatAlternatives([off], { now: NOW })).not.toContain('UNHEALTHY');
   });
 
   it('keeps the lane clear with two failures, after a delivery, or without evidence', () => {
-    expect(spawnGateVerdict([withOutcomes([failure(1), failure(2)])], target, NOW).kind).toBe('clear');
+    expect(
+      spawnGateVerdict([withOutcomes([failure(1), failure(2)])], target, NOW)
+        .kind,
+    ).toBe('clear');
     const delivered = { ...failure(1), verdict: 'delivered' as const };
     expect(
-      spawnGateVerdict([withOutcomes([delivered, failure(2), failure(3), failure(4)])], target, NOW).kind,
+      spawnGateVerdict(
+        [withOutcomes([delivered, failure(2), failure(3), failure(4)])],
+        target,
+        NOW,
+      ).kind,
     ).toBe('clear');
     expect(spawnGateVerdict([ROOM], target, NOW).kind).toBe('clear');
   });
@@ -495,10 +600,14 @@ describe('unhealthy lane (issue #1734 item 3)', () => {
     const limit = withOutcomes([failure(1), failure(2), failure(3)]);
     const clock = jest.spyOn(Date, 'now').mockReturnValue(NOW);
     try {
-      const forced = await evaluateSpawnLimitGate(target, true, async () => [limit]);
+      const forced = await evaluateSpawnLimitGate(target, true, async () => [
+        limit,
+      ]);
       expect(forced.refusal).toBeUndefined();
       expect(forced.forced).toBe(true);
-      const refused = await evaluateSpawnLimitGate(target, false, async () => [limit]);
+      const refused = await evaluateSpawnLimitGate(target, false, async () => [
+        limit,
+      ]);
       expect(refused.refusal?.verdict.block.kind).toBe('health');
     } finally {
       clock.mockRestore();
@@ -520,7 +629,10 @@ describe('pooled lane evidence and unhealthy alternatives (issue #1734 fix round
       cliRow('antigravity'),
       snapshot({
         owner: POOL_OWNER,
-        windows: [poolWindow('Claude and GPT models'), poolWindow('Gemini Models')],
+        windows: [
+          poolWindow('Claude and GPT models'),
+          poolWindow('Gemini Models'),
+        ],
       }),
     );
     return {
@@ -552,11 +664,18 @@ describe('pooled lane evidence and unhealthy alternatives (issue #1734 fix round
   const target = { cli: 'antigravity' } as const;
 
   it('F1: a failure in the claude-gpt pool does not block a gemini-model spawn', () => {
-    expect(spawnGateVerdict([pooled()], target, NOW, 'gemini-2.5-pro').kind).toBe('clear');
+    expect(
+      spawnGateVerdict([pooled()], target, NOW, 'gemini-2.5-pro').kind,
+    ).toBe('clear');
   });
 
   it('F1: the same failure still blocks a spawn on the failed pool', () => {
-    const verdict = spawnGateVerdict([pooled()], target, NOW, 'claude-sonnet-4-5');
+    const verdict = spawnGateVerdict(
+      [pooled()],
+      target,
+      NOW,
+      'claude-sonnet-4-5',
+    );
     expect(verdict.kind).toBe('blocked');
   });
 
@@ -577,7 +696,11 @@ describe('pooled lane evidence and unhealthy alternatives (issue #1734 fix round
   const unhealthyRoom: AgentLimit = {
     ...ROOM,
     localEvidence: {
-      lane: { verdict: 'confirmed-room', basis: 'windows', usageLimitFailures: 0 },
+      lane: {
+        verdict: 'confirmed-room',
+        basis: 'windows',
+        usageLimitFailures: 0,
+      },
       recentOutcomes: crashes,
     },
   };
@@ -594,11 +717,20 @@ describe('pooled lane evidence and unhealthy alternatives (issue #1734 fix round
   it('F6: no sibling-pool retry hint for an unhealthy refusal', () => {
     const base = pooled();
     const evidence = base.localEvidence;
-    if (!evidence || 'unavailable' in evidence) throw new Error('fixture has evidence');
-    const limit: AgentLimit = { ...base, localEvidence: { ...evidence, recentOutcomes: crashes } };
-    const verdict = blocked(spawnGateVerdict([limit], target, NOW, 'claude-sonnet-4-5'));
+    if (!evidence || 'unavailable' in evidence)
+      throw new Error('fixture has evidence');
+    const limit: AgentLimit = {
+      ...base,
+      localEvidence: { ...evidence, recentOutcomes: crashes },
+    };
+    const verdict = blocked(
+      spawnGateVerdict([limit], target, NOW, 'claude-sonnet-4-5'),
+    );
     // The lane-wide check is health or the pool block; force health only.
-    const health = { ...verdict, block: { kind: 'health' as const, detail: '3 fast failures' } };
+    const health = {
+      ...verdict,
+      block: { kind: 'health' as const, detail: '3 fast failures' },
+    };
     const text = formatSpawnRefusal([limit], health, NOW, {
       model: 'claude-sonnet-4-5',
       alternative: { laneId: 'antigravity', model: 'gemini-2.5-pro' } as never,
@@ -609,26 +741,46 @@ describe('pooled lane evidence and unhealthy alternatives (issue #1734 fix round
   it('R2 N3: a pool-tagged gate state falls back to the lane verdict when evidence has no pools', () => {
     const base = pooled();
     const evidence = base.localEvidence;
-    if (!evidence || 'unavailable' in evidence) throw new Error('fixture has evidence');
+    if (!evidence || 'unavailable' in evidence)
+      throw new Error('fixture has evidence');
     const { pools: _pools, ...withoutPools } = evidence;
     const limit: AgentLimit = { ...base, localEvidence: withoutPools };
-    expect(spawnGateVerdict([limit], target, NOW, 'gemini-2.5-pro').kind).toBe('blocked');
+    expect(spawnGateVerdict([limit], target, NOW, 'gemini-2.5-pro').kind).toBe(
+      'blocked',
+    );
   });
 
   it('R2 N5: no sibling retry hint when a limit-blocked lane is also unhealthy', () => {
     const base = pooled();
     const evidence = base.localEvidence;
-    if (!evidence || 'unavailable' in evidence) throw new Error('fixture has evidence');
-    const limit: AgentLimit = { ...base, localEvidence: { ...evidence, recentOutcomes: crashes } };
-    const verdict = blocked(spawnGateVerdict([limit], target, NOW, 'claude-sonnet-4-5'));
+    if (!evidence || 'unavailable' in evidence)
+      throw new Error('fixture has evidence');
+    const limit: AgentLimit = {
+      ...base,
+      localEvidence: { ...evidence, recentOutcomes: crashes },
+    };
+    const verdict = blocked(
+      spawnGateVerdict([limit], target, NOW, 'claude-sonnet-4-5'),
+    );
     expect(verdict.block.kind).not.toBe('health');
-    const alternative = { laneId: 'antigravity', model: 'gemini-2.5-pro' } as never;
-    const text = formatSpawnRefusal([limit], verdict, NOW, { model: 'claude-sonnet-4-5', alternative });
-    expect(text).not.toContain('Retry this lane with');
-    const healthy = formatSpawnRefusal([pooled()], blocked(spawnGateVerdict([pooled()], target, NOW, 'claude-sonnet-4-5')), NOW, {
+    const alternative = {
+      laneId: 'antigravity',
+      model: 'gemini-2.5-pro',
+    } as never;
+    const text = formatSpawnRefusal([limit], verdict, NOW, {
       model: 'claude-sonnet-4-5',
       alternative,
     });
+    expect(text).not.toContain('Retry this lane with');
+    const healthy = formatSpawnRefusal(
+      [pooled()],
+      blocked(spawnGateVerdict([pooled()], target, NOW, 'claude-sonnet-4-5')),
+      NOW,
+      {
+        model: 'claude-sonnet-4-5',
+        alternative,
+      },
+    );
     expect(healthy).toContain('Retry this lane with');
   });
 
@@ -637,7 +789,9 @@ describe('pooled lane evidence and unhealthy alternatives (issue #1734 fix round
       ...unhealthyRoom,
       state: { ...unhealthyRoom.state, state: 'near-limit' },
     };
-    const text = formatSpawnLimitBlock([near], { cli: 'copilot' }, false, NOW, { forced: true });
+    const text = formatSpawnLimitBlock([near], { cli: 'copilot' }, false, NOW, {
+      forced: true,
+    });
     expect(text).toContain('is unhealthy (3 fast failures)');
   });
 });

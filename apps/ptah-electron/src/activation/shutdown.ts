@@ -229,6 +229,8 @@ export const TASK_END_HOOK_STOP_BUDGET_MS = 5_000;
  */
 export const CHAT_SESSION_DISPOSE_BUDGET_MS = 2000;
 export const PLAN_USAGE_DISPOSE_BUDGET_MS = 2000;
+/** How long `disposeAfterPersistence` waits for pending child notices to flush. */
+export const SESSION_SPAWNER_NOTICE_FLUSH_BUDGET_MS = 2000;
 
 export interface QuitSequenceDeps {
   /** The coordinator's stable refs object — read, never copied. */
@@ -297,6 +299,8 @@ export interface QuitSequenceDeps {
   searchWorkerExitBudgetMs?: number;
   /** Override for tests. Defaults to {@link USAGE_IMPORT_WORKER_EXIT_BUDGET_MS}. */
   usageImportWorkerExitBudgetMs?: number;
+  /** Override for tests. Defaults to {@link SESSION_SPAWNER_NOTICE_FLUSH_BUDGET_MS}. */
+  sessionSpawnerNoticeFlushBudgetMs?: number;
 }
 
 /** The subset of {@link QuitSequenceDeps} the disposal chain reads. */
@@ -320,6 +324,7 @@ export type DisposalDeps = Pick<
   | 'chatSessionDisposeBudgetMs'
   | 'searchWorkerExitBudgetMs'
   | 'usageImportWorkerExitBudgetMs'
+  | 'sessionSpawnerNoticeFlushBudgetMs'
 >;
 
 /** Run `fn`, log and continue on failure. Every disposal is non-fatal. */
@@ -499,8 +504,20 @@ async function disposeAfterPersistence(deps: DisposalDeps): Promise<void> {
   // Child sessions BEFORE the agents (TASK_2026_584): synchronous, so it holds
   // its place on a path Electron does not wait for. It ends every live child
   // (`host-shutdown`) and clears its timers, so nothing is pushed into a parent
-  // that is going away.
+  // that is going away. When a pending notice flush is exposed, await it under
+  // a bounded budget so durable held reports reach disk before quit.
   nonFatal('Session spawner dispose', () => refs.sessionSpawner?.dispose());
+  const spawnerFlush = refs.sessionSpawner?.flushPendingNotices;
+  if (spawnerFlush) {
+    const spawner = refs.sessionSpawner;
+    await withBudget(
+      'Session spawner notice flush',
+      () => spawnerFlush.call(spawner),
+      deps.sessionSpawnerNoticeFlushBudgetMs ??
+        SESSION_SPAWNER_NOTICE_FLUSH_BUDGET_MS,
+      'continuing shutdown.',
+    );
+  }
 
   // Main-chat sessions after their children and BEFORE `SQLite close`: a
   // session on a named Claude account releases its run lease through that
@@ -868,6 +885,7 @@ export function requiresDeferredDisposal(refs: BootRefs): boolean {
     refs.searchWorker !== null ||
     refs.usageImportWorker !== null ||
     refs.chatSessions !== null ||
+    Boolean(refs.sessionSpawner?.flushPendingNotices) ||
     refs.githubSetup !== null ||
     browserProfiles()?.hasLiveBrowser() === true ||
     runningCheckPids().length > 0
