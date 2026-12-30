@@ -765,6 +765,31 @@
     });
   }
 
+  /**
+   * A comparable form of a validated snapshot. The order of `unavailable`
+   * does not matter and the keys of each entry are sorted.
+   */
+  function capabilitiesKey(capabilities) {
+    if (!capabilities || capabilities.incomplete === true) return 'incomplete';
+    const entries = capabilities.unavailable
+      .map(function (entry) {
+        const sorted = {};
+        Object.keys(entry)
+          .sort()
+          .forEach(function (key) {
+            sorted[key] = entry[key];
+          });
+        return JSON.stringify(sorted);
+      })
+      .sort();
+    return JSON.stringify([
+      capabilities.v,
+      capabilities.permissionCeiling,
+      capabilities.alwaysAllow,
+      entries,
+    ]);
+  }
+
   function buildConfig(config, capabilities) {
     const c = config && typeof config === 'object' ? config : {};
     return Object.freeze({
@@ -804,8 +829,23 @@
       reloadPage();
       return;
     }
+    const nextConfig = buildConfig(frame.config, frame.capabilities);
+    if (
+      modulesStarted &&
+      window.ptahConfig &&
+      capabilitiesKey(window.ptahConfig.remoteCapabilities) !==
+        capabilitiesKey(nextConfig.remoteCapabilities)
+    ) {
+      // Another permission snapshot means another host build or setting. The
+      // loaded renderer code and its mounted controls read the old one, so
+      // start clean. No reconnect push goes to the old page, and `stopped`
+      // (set by reloadPage) keeps this bridge from reconnecting again. After
+      // the reload `modulesStarted` is false, so the reload cannot repeat.
+      reloadPage();
+      return;
+    }
     hideOverlay();
-    window.ptahConfig = buildConfig(frame.config, frame.capabilities);
+    window.ptahConfig = nextConfig;
     if (modulesStarted) {
       // Re-synchronise in place: keep Angular state and ask the renderer to re-pull.
       deliverPush({

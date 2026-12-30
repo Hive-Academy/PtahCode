@@ -1114,6 +1114,153 @@ describe('ambiguous failures and the session check', () => {
   });
 });
 
+describe('permission snapshot change on an in-place reconnect', () => {
+  const v2 = {
+    v: 2,
+    permissionCeiling: 'yolo',
+    alwaysAllow: true,
+    unavailable: [
+      { method: 'openFile', reason: 'browser-fallback', fallback: 'upload' },
+      { method: 'restart', reason: 'host-only' },
+    ],
+  };
+
+  async function startPage(capabilities?: unknown) {
+    const env = load({ modules: ['./main-BBBB.js'] });
+    authOk(lastSocket(), capabilities);
+    document.head
+      .querySelector<HTMLScriptElement>('script[type="module"]')
+      ?.dispatchEvent(new Event('load'));
+    return env;
+  }
+
+  async function reconnectWith(
+    env: ReturnType<typeof load>,
+    capabilities?: unknown,
+  ): Promise<void> {
+    const before = FakeSocket.instances.length;
+    env.fetch.mockImplementation(() => sessionReply(200, { status: 'valid' }));
+    lastSocket().serverClose(1006);
+    await flush();
+    jest.advanceTimersByTime(1000);
+    expect(FakeSocket.instances).toHaveLength(before + 1);
+    authOk(lastSocket(), capabilities);
+  }
+
+  function reconnectPushes(env: ReturnType<typeof load>): unknown[] {
+    return env.messages.filter(
+      (m) => (m as { type?: string }).type === 'remote:reconnected',
+    );
+  }
+
+  it('keeps the page and delivers the push when the snapshot is equal', async () => {
+    const env = await startPage(v2);
+    await reconnectWith(env, JSON.parse(JSON.stringify(v2)));
+
+    expect(env.location.reload).not.toHaveBeenCalled();
+    expect(reconnectPushes(env)).toHaveLength(1);
+  });
+
+  it('keeps the page when only the order of unavailable differs', async () => {
+    const env = await startPage(v2);
+    await reconnectWith(env, {
+      ...v2,
+      unavailable: [
+        { reason: 'host-only', method: 'restart' },
+        { fallback: 'upload', reason: 'browser-fallback', method: 'openFile' },
+      ],
+    });
+
+    expect(env.location.reload).not.toHaveBeenCalled();
+    expect(reconnectPushes(env)).toHaveLength(1);
+  });
+
+  it('keeps the page when two incomplete snapshots meet', async () => {
+    const env = await startPage({ v: 1 });
+    await reconnectWith(env, undefined);
+
+    expect(env.location.reload).not.toHaveBeenCalled();
+    expect(reconnectPushes(env)).toHaveLength(1);
+  });
+
+  it('reloads without a push when a v2 snapshot becomes incomplete', async () => {
+    const env = await startPage(v2);
+    await reconnectWith(env, { ...v2, v: 1 });
+
+    expect(env.location.reload).toHaveBeenCalledTimes(1);
+    expect(reconnectPushes(env)).toHaveLength(0);
+  });
+
+  it('reloads without a push when an incomplete snapshot becomes v2', async () => {
+    const env = await startPage(undefined);
+    await reconnectWith(env, v2);
+
+    expect(env.location.reload).toHaveBeenCalledTimes(1);
+    expect(reconnectPushes(env)).toHaveLength(0);
+  });
+
+  it('reloads when a method is added to unavailable', async () => {
+    const env = await startPage(v2);
+    await reconnectWith(env, {
+      ...v2,
+      unavailable: [
+        ...v2.unavailable,
+        { method: 'session:list', reason: 'host-only' },
+      ],
+    });
+
+    expect(env.location.reload).toHaveBeenCalledTimes(1);
+    expect(reconnectPushes(env)).toHaveLength(0);
+  });
+
+  it('reloads when the reason or the fallback of an entry changes', async () => {
+    const env = await startPage(v2);
+    await reconnectWith(env, {
+      ...v2,
+      unavailable: [
+        { method: 'openFile', reason: 'browser-fallback', fallback: 'link' },
+        { method: 'restart', reason: 'host-only' },
+      ],
+    });
+
+    expect(env.location.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reload on the first connect, whatever the snapshot is', () => {
+    const env = load({ modules: ['./main-BBBB.js'] });
+    authOk(lastSocket(), v2);
+
+    expect(env.location.reload).not.toHaveBeenCalled();
+    expect(
+      document.head.querySelectorAll('script[type="module"]'),
+    ).toHaveLength(1);
+  });
+
+  it('does not reconnect again or push to the old page after the reload', async () => {
+    const env = await startPage(v2);
+    const sockets = FakeSocket.instances.length;
+    await reconnectWith(env, undefined);
+    expect(env.location.reload).toHaveBeenCalledTimes(1);
+
+    jest.advanceTimersByTime(60_000);
+    expect(FakeSocket.instances).toHaveLength(sockets + 1);
+    expect(reconnectPushes(env)).toHaveLength(0);
+  });
+
+  it('cannot loop: the reloaded page starts fresh and connects without a reload', async () => {
+    const first = await startPage(v2);
+    await reconnectWith(first, undefined);
+    expect(first.location.reload).toHaveBeenCalledTimes(1);
+
+    // A reload evaluates the bridge again: modulesStarted is false again.
+    const second = load({ modules: ['./main-BBBB.js'] });
+    authOk(lastSocket(), undefined);
+
+    expect(second.location.reload).not.toHaveBeenCalled();
+    expect(reconnectPushes(second)).toHaveLength(0);
+  });
+});
+
 describe('prompt reconnect on visibility, pageshow, and online', () => {
   it('reconnects immediately on visibilitychange when visible, ignoring hidden', async () => {
     const env = load();
