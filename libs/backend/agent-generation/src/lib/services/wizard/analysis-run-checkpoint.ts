@@ -96,7 +96,10 @@ export class AnalysisRunCheckpoint {
     }
     const primary = storage.getRunDir(workspacePath, projectDescription);
     const { slugDir } = primary;
-    const existing = await storage.readManifest(slugDir);
+    const unreadableDirs = new Set<string>();
+    const existing = await storage.readManifest(slugDir, () =>
+      unreadableDirs.add(slugDir),
+    );
     let variant: 'primary' | 'legacy-fallback' = 'primary';
     if (existing?.kind === 'legacy-v3') {
       try {
@@ -119,7 +122,11 @@ export class AnalysisRunCheckpoint {
       projectDescription,
       'legacy-fallback',
     );
-    const fallback = resume ? await storage.readManifest(fallbackDir) : null;
+    const fallback = resume
+      ? await storage.readManifest(fallbackDir, () =>
+          unreadableDirs.add(fallbackDir),
+        )
+      : null;
     const primaryResumable =
       existing?.kind === 'current' &&
       isResumableForPair(existing.manifest, analysisPair);
@@ -159,10 +166,10 @@ export class AnalysisRunCheckpoint {
       variant = 'legacy-fallback';
     }
 
-    // Creating the folder deletes the run in it. A run that cannot be inspected
+    // Creating the folder deletes the run in it. A run that could not be read
     // may still be resumable, so a resume request must not replace it.
     const target = variant === 'primary' ? slugDir : fallbackDir;
-    if (resume && (await storage.inspectManifest(target)) === 'unreadable') {
+    if (resume && unreadableDirs.has(target)) {
       throw new Error('The saved analysis could not be read; it was kept.');
     }
 

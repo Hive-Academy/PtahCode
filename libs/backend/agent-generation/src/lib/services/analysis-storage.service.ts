@@ -604,9 +604,14 @@ export class AnalysisStorageService {
   }
 
   /** Read a current v4 or legacy-v3 manifest. Missing, malformed, v2, and
-   * unknown versions return null; this method never rewrites the file. */
-  async readManifest(slugDir: string): Promise<ManifestReadResult | null> {
-    const parsed = await this.readJson(slugDir, MANIFEST_FILE);
+   * unknown versions return null; this method never rewrites the file.
+   * `onReadError` runs when a manifest is there but the file system cannot
+   * inspect or read it; the result is null then too. */
+  async readManifest(
+    slugDir: string,
+    onReadError?: () => void,
+  ): Promise<ManifestReadResult | null> {
+    const parsed = await this.readJson(slugDir, MANIFEST_FILE, onReadError);
     if (parsed === undefined) return null;
     const version =
       typeof parsed === 'object' && parsed !== null && 'version' in parsed
@@ -1134,18 +1139,33 @@ export class AnalysisStorageService {
   /**
    * Read and parse a JSON file of an analysis folder. Returns `undefined` when
    * there is no such regular file or it is not valid JSON; it is never modified.
+   * A file system error also returns `undefined`, after `onReadError`.
    */
   private async readJson(
     dir: string,
     filename: string,
+    onReadError?: () => void,
   ): Promise<unknown | undefined> {
+    const file = await this.locateFile(dir, filename);
+    if (file.state !== 'found') {
+      if (file.state === 'unreadable') onReadError?.();
+      return undefined;
+    }
     let content: string;
     try {
-      content = await this.fs.readFile(await this.requireFile(dir, filename));
-    } catch {
+      content = await this.fs.readFile(file.path);
+    } catch (error: unknown) {
       // degradation-audit: optional-capability - a missing manifest file means
       // "no manifest saved yet", which is this method's documented undefined
-      // return.
+      // return. Any other error is logged and reported through `onReadError`.
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== 'ENOENT') {
+        this.logger.warn(`${SERVICE_TAG} File could not be read`, {
+          dir,
+          code,
+        });
+        onReadError?.();
+      }
       return undefined;
     }
     try {

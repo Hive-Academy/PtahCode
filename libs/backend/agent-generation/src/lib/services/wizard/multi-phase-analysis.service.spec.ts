@@ -2549,6 +2549,40 @@ describe('MultiPhaseAnalysisService', () => {
       );
     });
 
+    it.each(['EACCES', 'EIO'])(
+      'keeps a paused run when reading its manifest fails once with %s',
+      async (code) => {
+        const paused = await seedPausedManifest();
+        await storage.writeManifest(SLUG_DIR, paused);
+        await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
+        const manifestPath = join(SLUG_DIR, 'manifest.json');
+        const readFile =
+          fs.readFile.getMockImplementation() as typeof fs.readFile;
+        let failures = 0;
+        fs.readFile.mockImplementation(async (path) => {
+          if (path === manifestPath && failures++ === 0) {
+            throw Object.assign(new Error(code), { code });
+          }
+          return readFile(path);
+        });
+
+        const result = await service.analyzeWorkspace(WORKSPACE, {
+          mcpServerRunning: true,
+          resume: true,
+        });
+
+        expect(result.isErr()).toBe(true);
+        expect(execute).not.toHaveBeenCalled();
+        expect(failures).toBeGreaterThan(0);
+        expect((await storage.loadManifest(SLUG_DIR))?.runId).toBe(
+          paused.runId,
+        );
+        expect(await storage.readPhaseFile(SLUG_DIR, FILES[0])).toBe(
+          'OLD PROFILE',
+        );
+      },
+    );
+
     it('takes the slug of a resumed run from its folder', async () => {
       const paused = await seedPausedManifest();
       await storage.writeManifest(SLUG_DIR, { ...paused, slug: '../../other' });
