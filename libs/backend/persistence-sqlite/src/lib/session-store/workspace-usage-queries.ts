@@ -1,12 +1,35 @@
 import { setImmediate as yieldImmediate } from 'node:timers/promises';
 import { z } from 'zod';
-import { SESSION_RESIDUAL_MODEL_ID, SessionCostBasisSchema, UNATTRIBUTED_MODEL_ID, UNKNOWN_USAGE_PROVIDER_ID } from '@ptah-extension/shared';
 import {
-  ANALYTICS_VALUATION_LIMIT, analyticsAuthoritySql, analyticsCostSql, analyticsInputSql, analyticsModelSql,
-  canonicalProviderSql, compareBinary, joinOverridesSql, nonOverlappingReplaySql, overridesSql, replayExclusionArg,
-  replayExclusionSql, safeInteger, sqlLiteral, text, timeChunks, turnAccountRefSql, workspaceKeyInput,
-  workspaceTurnsArgs, workspaceTurnsCteSql,
-  type AnalyticsUsageOverride, type UsageReadFilter, type UsageStore,
+  SESSION_RESIDUAL_MODEL_ID,
+  SessionCostBasisSchema,
+  UNATTRIBUTED_MODEL_ID,
+  UNKNOWN_USAGE_PROVIDER_ID,
+} from '@ptah-extension/shared';
+import {
+  ANALYTICS_VALUATION_LIMIT,
+  analyticsAuthoritySql,
+  analyticsCostSql,
+  analyticsInputSql,
+  analyticsModelSql,
+  canonicalProviderSql,
+  compareBinary,
+  joinOverridesSql,
+  nonOverlappingReplaySql,
+  overridesSql,
+  replayExclusionArg,
+  replayExclusionSql,
+  safeInteger,
+  sqlLiteral,
+  text,
+  timeChunks,
+  turnAccountRefSql,
+  workspaceKeyInput,
+  workspaceTurnsArgs,
+  workspaceTurnsCteSql,
+  type AnalyticsUsageOverride,
+  type UsageReadFilter,
+  type UsageStore,
 } from './usage-analytics-sql';
 
 /**
@@ -29,6 +52,12 @@ const valuationRowSchema = z.object({
   cacheReadTokens: safeInteger.nullable(),
   cacheWriteTokens: safeInteger.nullable(),
   needsPrice: z.number().int().min(0).max(1),
+  costBasis: SessionCostBasisSchema.nullable(),
+  inputRateMicroUsdPerMtok: safeInteger.nullable(),
+  outputRateMicroUsdPerMtok: safeInteger.nullable(),
+  cacheReadRateMicroUsdPerMtok: safeInteger.nullable(),
+  cacheCreationRateMicroUsdPerMtok: safeInteger.nullable(),
+  pricingSource: z.string().nullable(),
 });
 
 const groupedRowSchema = z.object({
@@ -95,19 +124,44 @@ const GROUP_ROW_LIMIT = 100_001;
 
 /** Read eligible rows before aggregation so tiered rates see the original token buckets. */
 export async function getAnalyticsValuationRows(
-  store: UsageStore, workspaceKey: string, fromMs: number, untilMs: number, filter: UsageReadFilter = {},
+  store: UsageStore,
+  workspaceKey: string,
+  fromMs: number,
+  untilMs: number,
+  filter: UsageReadFilter = {},
 ) {
-  return readAnalyticsValuationRows(store, workspaceKey, fromMs, untilMs, undefined, filter);
+  return readAnalyticsValuationRows(
+    store,
+    workspaceKey,
+    fromMs,
+    untilMs,
+    undefined,
+    filter,
+  );
 }
 
 export async function getOtherWorktreeValuationRows(
-  store: UsageStore, workspaceKey: string, repositoryId: string, fromMs: number, untilMs: number,
+  store: UsageStore,
+  workspaceKey: string,
+  repositoryId: string,
+  fromMs: number,
+  untilMs: number,
 ) {
-  return readAnalyticsValuationRows(store, workspaceKey, fromMs, untilMs, text.parse(repositoryId));
+  return readAnalyticsValuationRows(
+    store,
+    workspaceKey,
+    fromMs,
+    untilMs,
+    text.parse(repositoryId),
+  );
 }
 
 async function readAnalyticsValuationRows(
-  store: UsageStore, workspaceKey: string, fromMs: number, untilMs: number, repositoryId?: string,
+  store: UsageStore,
+  workspaceKey: string,
+  fromMs: number,
+  untilMs: number,
+  repositoryId?: string,
   filter: UsageReadFilter = {},
 ) {
   const excluded = replayExclusionArg(filter);
@@ -125,11 +179,20 @@ async function readAnalyticsValuationRows(
       ${provider} AS providerId, t.model_id AS modelId, ${turnAccountRefSql('t')} AS accountRef,
       COALESCE(t.native_thread_id, CASE WHEN t.producer = 'codex-checkpoint' THEN t.run_id ELSE t.session_id END) AS nativeSessionId,
       ${analyticsInputSql} AS inputTokens, t.output_tokens AS outputTokens,
-      t.cache_read_tokens AS cacheReadTokens, t.cache_write_tokens AS cacheWriteTokens, ${needsPrice} AS needsPrice`;
+      t.cache_read_tokens AS cacheReadTokens, t.cache_write_tokens AS cacheWriteTokens, ${needsPrice} AS needsPrice,
+      t.cost_basis AS costBasis,
+      t.input_rate_micro_usd_per_mtok AS inputRateMicroUsdPerMtok,
+      t.output_rate_micro_usd_per_mtok AS outputRateMicroUsdPerMtok,
+      t.cache_read_rate_micro_usd_per_mtok AS cacheReadRateMicroUsdPerMtok,
+      t.cache_creation_rate_micro_usd_per_mtok AS cacheCreationRateMicroUsdPerMtok,
+      t.pricing_source AS pricingSource`;
 
   const limit = ANALYTICS_VALUATION_LIMIT + 1;
   // Walk slices newest-first so we preserve `ORDER BY occurred_at_ms DESC, rowid DESC LIMIT 20001`.
-  const chunks = until > from ? timeChunks(from, until).reverse() : [[from, until] as [number, number]];
+  const chunks =
+    until > from
+      ? timeChunks(from, until).reverse()
+      : [[from, until] as [number, number]];
   const collected: Array<z.infer<typeof valuationRowSchema>> = [];
 
   for (let i = 0; i < chunks.length && collected.length < limit; i++) {
@@ -137,7 +200,9 @@ async function readAnalyticsValuationRows(
     const remaining = limit - collected.length;
     let rows: unknown[];
     if (repositoryId === undefined) {
-      rows = db.prepare(`WITH ${workspaceTurnsCteSql(false)},
+      rows = db
+        .prepare(
+          `WITH ${workspaceTurnsCteSql(false)},
         candidates AS MATERIALIZED (
           SELECT t.rowid AS turn_rowid
           FROM ws_turns w
@@ -148,10 +213,17 @@ async function readAnalyticsValuationRows(
         FROM candidates c
         JOIN session_usage_turns t ON t.rowid = c.turn_rowid
         WHERE ${nonOverlappingReplaySql('t')}
-        ORDER BY t.occurred_at_ms DESC, t.rowid DESC LIMIT ?`)
-        .all(...workspaceTurnsArgs(scope, chunkFrom, chunkUntil), excluded, remaining);
+        ORDER BY t.occurred_at_ms DESC, t.rowid DESC LIMIT ?`,
+        )
+        .all(
+          ...workspaceTurnsArgs(scope, chunkFrom, chunkUntil),
+          excluded,
+          remaining,
+        );
     } else {
-      rows = db.prepare(`WITH candidates AS MATERIALIZED (
+      rows = db
+        .prepare(
+          `WITH candidates AS MATERIALIZED (
           SELECT t.rowid AS turn_rowid
           FROM session_usage_turns t
           LEFT JOIN sessions s ON s.session_id = t.session_id
@@ -166,7 +238,8 @@ async function readAnalyticsValuationRows(
         FROM candidates c
         JOIN session_usage_turns t ON t.rowid = c.turn_rowid
         WHERE ${nonOverlappingReplaySql('t')}
-        ORDER BY t.occurred_at_ms DESC, t.rowid DESC LIMIT ?`)
+        ORDER BY t.occurred_at_ms DESC, t.rowid DESC LIMIT ?`,
+        )
         .all(repositoryId, chunkFrom, chunkUntil, scope, excluded, remaining);
     }
     for (const row of rows) {
@@ -196,14 +269,27 @@ export async function getWorkspaceUsageGroups(
   const db = await store.ready();
   const chunks = timeChunks(from, until);
   if (chunks.length === 1) {
-    return readWorkspaceUsageGroups(db, workspaceKey, from, until, overrides, filter);
+    return readWorkspaceUsageGroups(
+      db,
+      workspaceKey,
+      from,
+      until,
+      overrides,
+      filter,
+    );
   }
   const overridesJson = overrides.length > 0 ? JSON.stringify(overrides) : null;
   const all: SessionUsageGroup[] = [];
   for (let i = 0; i < chunks.length && all.length < GROUP_ROW_LIMIT; i++) {
     const [chunkFrom, chunkUntil] = chunks[i];
     const part = readWorkspaceUsageGroupsWithJson(
-      db, workspaceKey, chunkFrom, chunkUntil, overridesJson, filter, GROUP_ROW_LIMIT - all.length,
+      db,
+      workspaceKey,
+      chunkFrom,
+      chunkUntil,
+      overridesJson,
+      filter,
+      GROUP_ROW_LIMIT - all.length,
     );
     for (const row of part) all.push(row);
     if (i + 1 < chunks.length && all.length < GROUP_ROW_LIMIT) {
@@ -226,7 +312,15 @@ export function readWorkspaceUsageGroups(
   filter: UsageReadFilter = {},
 ): SessionUsageGroup[] {
   const overridesJson = overrides.length > 0 ? JSON.stringify(overrides) : null;
-  return readWorkspaceUsageGroupsWithJson(db, workspaceKey, fromMs, untilMs, overridesJson, filter, GROUP_ROW_LIMIT);
+  return readWorkspaceUsageGroupsWithJson(
+    db,
+    workspaceKey,
+    fromMs,
+    untilMs,
+    overridesJson,
+    filter,
+    GROUP_ROW_LIMIT,
+  );
 }
 
 function readWorkspaceUsageGroupsWithJson(
@@ -378,7 +472,15 @@ export async function getWorkspaceTopSessions(
     cache_read_tokens: number;
     cache_write_tokens: number;
     messageKeys: Set<string>;
-    models: Map<string, { provider_id: string; model_id: string; known_cost: number; tokens: number }>;
+    models: Map<
+      string,
+      {
+        provider_id: string;
+        model_id: string;
+        known_cost: number;
+        tokens: number;
+      }
+    >;
   }
   const sessions = new Map<string, SessionAcc>();
 
@@ -419,7 +521,11 @@ export async function getWorkspaceTopSessions(
   for (let i = 0; i < chunks.length; i++) {
     const [chunkFrom, chunkUntil] = chunks[i];
     const wsArgs = workspaceTurnsArgs(scope, chunkFrom, chunkUntil);
-    const fullArgs = [...(overridesJson !== null ? [overridesJson] : []), ...wsArgs, excluded];
+    const fullArgs = [
+      ...(overridesJson !== null ? [overridesJson] : []),
+      ...wsArgs,
+      excluded,
+    ];
 
     const totalRows = db.prepare(totalsSql).all(...fullArgs);
     for (const rawRow of totalRows) {
@@ -432,10 +538,13 @@ export async function getWorkspaceTopSessions(
           models: new Map(),
         });
       } else {
-        if (compareBinary(row.title, existing.title) > 0) existing.title = row.title;
-        if (row.last_active_ms > existing.last_active_ms) existing.last_active_ms = row.last_active_ms;
+        if (compareBinary(row.title, existing.title) > 0)
+          existing.title = row.title;
+        if (row.last_active_ms > existing.last_active_ms)
+          existing.last_active_ms = row.last_active_ms;
         if (row.known_cost_micro_usd !== null) {
-          existing.known_cost_micro_usd = (existing.known_cost_micro_usd ?? 0) + row.known_cost_micro_usd;
+          existing.known_cost_micro_usd =
+            (existing.known_cost_micro_usd ?? 0) + row.known_cost_micro_usd;
         }
         if (row.has_unpriced === 1) existing.has_unpriced = 1;
         existing.input_tokens += row.input_tokens;
@@ -478,14 +587,22 @@ export async function getWorkspaceTopSessions(
 
   const ranked: TopUsageSession[] = [];
   for (const acc of sessions.values()) {
-    let bestModel: { provider_id: string; model_id: string; known_cost: number; tokens: number } | undefined;
+    let bestModel:
+      | {
+          provider_id: string;
+          model_id: string;
+          known_cost: number;
+          tokens: number;
+        }
+      | undefined;
     for (const candidate of acc.models.values()) {
       if (
         !bestModel ||
         candidate.known_cost > bestModel.known_cost ||
         (candidate.known_cost === bestModel.known_cost &&
           (candidate.tokens > bestModel.tokens ||
-            (candidate.tokens === bestModel.tokens && compareBinary(candidate.model_id, bestModel.model_id) < 0)))
+            (candidate.tokens === bestModel.tokens &&
+              compareBinary(candidate.model_id, bestModel.model_id) < 0)))
       ) {
         bestModel = candidate;
       }
@@ -507,15 +624,24 @@ export async function getWorkspaceTopSessions(
   }
 
   ranked.sort((a, b) => {
-    if (a.has_unpriced !== b.has_unpriced) return a.has_unpriced - b.has_unpriced;
+    if (a.has_unpriced !== b.has_unpriced)
+      return a.has_unpriced - b.has_unpriced;
     // SQLite `ORDER BY known_cost_micro_usd DESC` places NULL last (NULL < any integer).
     if (a.known_cost_micro_usd !== b.known_cost_micro_usd) {
       if (a.known_cost_micro_usd === null) return 1;
       if (b.known_cost_micro_usd === null) return -1;
       return b.known_cost_micro_usd - a.known_cost_micro_usd;
     }
-    const tokensA = a.input_tokens + a.output_tokens + a.cache_read_tokens + a.cache_write_tokens;
-    const tokensB = b.input_tokens + b.output_tokens + b.cache_read_tokens + b.cache_write_tokens;
+    const tokensA =
+      a.input_tokens +
+      a.output_tokens +
+      a.cache_read_tokens +
+      a.cache_write_tokens;
+    const tokensB =
+      b.input_tokens +
+      b.output_tokens +
+      b.cache_read_tokens +
+      b.cache_write_tokens;
     if (tokensA !== tokensB) return tokensB - tokensA;
     return compareBinary(a.session_id, b.session_id);
   });
@@ -557,7 +683,12 @@ export async function getWorkspaceSessionCount(
     WHERE ${replayExclusionSql('t')} AND ${nonOverlappingReplaySql('t')}`;
   for (let i = 0; i < chunks.length; i++) {
     const [chunkFrom, chunkUntil] = chunks[i];
-    const rows = db.prepare(stmtSql).all(...workspaceTurnsArgs(scope, chunkFrom, chunkUntil), excluded) as Array<{
+    const rows = db
+      .prepare(stmtSql)
+      .all(
+        ...workspaceTurnsArgs(scope, chunkFrom, chunkUntil),
+        excluded,
+      ) as Array<{
       session_id: string;
     }>;
     for (const row of rows) seen.add(row.session_id);
@@ -600,7 +731,12 @@ export async function getWorkspaceMessageCount(
     WHERE ${replayExclusionSql('t')} AND ${nonOverlappingReplaySql('t')}`;
   for (let i = 0; i < chunks.length; i++) {
     const [chunkFrom, chunkUntil] = chunks[i];
-    const rows = db.prepare(stmtSql).all(...workspaceTurnsArgs(scope, chunkFrom, chunkUntil), excluded) as Array<{
+    const rows = db
+      .prepare(stmtSql)
+      .all(
+        ...workspaceTurnsArgs(scope, chunkFrom, chunkUntil),
+        excluded,
+      ) as Array<{
       message_key: string;
     }>;
     for (const row of rows) seen.add(row.message_key);
