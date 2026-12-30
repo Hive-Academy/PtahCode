@@ -31,7 +31,13 @@ it.each(['remoteAccess:unknown', 'missing:method', 'constructor', '__proto__'])(
   },
 );
 
-it.each(REMOTE_ACCESS_RPC_METHOD_NAMES)('blocks desktop admin %s', (method) => {
+it.each(
+  REMOTE_ACCESS_RPC_METHOD_NAMES.filter(
+    (method) =>
+      method !== 'remoteAccess:disable' &&
+      method !== 'remoteAccess:signOutAllDevices',
+  ),
+)('blocks desktop admin %s', (method) => {
   expect(checkRemoteRpc(method, {})).toEqual({
     allow: false,
     method,
@@ -231,14 +237,14 @@ it('classifies every catalog method once and preserves the expected totals', () 
     counts[verdict.allow ? 'allowed' : verdict.errorCode]++;
   }
   expect(counts).toEqual({
-    allowed: 429, // +45 settings and key methods (TASK_2026_2708); +1 outputStyle:setVisualReports (TASK_2026_2652)
+    allowed: 431, // Includes the two remote device-management methods.
     // 165 before the knowledge library; its fourteen methods are all host-only,
     // because a base is built from the user's own documents and local paths.
     // Plus seven host-only bot conversation methods (Bots phase 2b), the
     // three host-only skill draft methods, bots:open, which creates the bot
     // chat tab link on the host, and the two host-only MCP import methods.
     HOST_ONLY: 179,
-    REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length,
+    REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length - 2,
   });
 });
 
@@ -324,13 +330,12 @@ it.each([
 
 describe('settings:set from a remote caller', () => {
   it.each([...REMOTE_PERMISSION_SETTING_KEYS])(
-    'refuses the permission key %s',
+    'accepts the permission key %s',
     (key) =>
       expect(checkRemoteRpc('settings:set', { key, value: false })).toEqual({
-        allow: false,
+        allow: true,
         method: 'settings:set',
-        errorCode: 'REMOTE_FORBIDDEN',
-        error: 'Permission settings can be changed only on the desktop.',
+        params: { key, value: false },
       }),
   );
   it.each([
@@ -376,8 +381,8 @@ describe('remote agent:setConfig field allowlist', () => {
     error: 'This action is unavailable remotely.',
   } as const;
   it.each([
-    ['codexAutoApprove', false],
-    ['mcpExternalCallerAccess', 'read-only'],
+    ['codexAutoApprove', 'false'],
+    ['mcpExternalCallerAccess', 'invalid'],
     ['mcpPort', 80],
     ['mcpPort', '51821'],
     ['cursorApiKey', 7],
@@ -394,7 +399,7 @@ describe('remote agent:setConfig field allowlist', () => {
     expect(
       checkRemoteRpc('agent:setConfig', {
         codexModel: 'gpt-5',
-        codexAutoApprove: true,
+        unlistedField: true,
       }),
     ).toMatchObject(refused));
   it.each([null, undefined, 'x', ['codexModel']].map((params) => ({ params })))(
@@ -409,6 +414,7 @@ describe('remote agent:setConfig field allowlist', () => {
     { decisionModel: { kind: 'unset' }, decisionModelJevApiKey: '' },
     { decisionModelCustomApiKey: 'dummy' },
     { codexModel: 'gpt-5' },
+    { codexAutoApprove: true, mcpExternalCallerAccess: 'full' },
     { claudeReasoningEffort: 'high' },
     { cliLaneDefaults: { codex: { permission: 'ask' } } },
     { codexSandboxMode: 'workspace-write-network' },
@@ -469,7 +475,7 @@ it.each([
   ).toMatchObject({ allow: true }),
 );
 
-it('downgrades agent standing approval once on a shallow copy', () => {
+it('preserves agent standing approval once on a shallow copy', () => {
   const params = Object.freeze({
     requestId: 'abcd-1234',
     decision: 'always_allow',
@@ -479,7 +485,7 @@ it('downgrades agent standing approval once on a shallow copy', () => {
   expect(verdict).toEqual({
     allow: true,
     method: 'agent:permissionResponse',
-    params: { ...params, decision: 'allow' },
+    params: { ...params, decision: 'always_allow' },
   });
   if (verdict.allow) {
     expect(verdict.params).not.toBe(params);

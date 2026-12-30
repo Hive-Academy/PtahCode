@@ -19,14 +19,15 @@ export type RemoteAccessRpcMethodName =
   (typeof REMOTE_ACCESS_RPC_METHOD_NAMES)[number];
 
 export interface RemoteCapabilitySnapshot {
-  readonly v: 1;
+  /** 2: the host lets a device reach Full Auto and "always allow". */
+  readonly v: 2;
   readonly unavailable: readonly {
     method: RpcMethodName;
     reason: 'host-only' | 'desktop-admin' | 'browser-fallback';
     fallback?: 'upload' | 'download' | 'new-tab' | 'known-workspaces';
   }[];
-  readonly permissionCeiling: 'auto-edit';
-  readonly alwaysAllow: false;
+  readonly permissionCeiling: 'yolo';
+  readonly alwaysAllow: true;
 }
 
 /**

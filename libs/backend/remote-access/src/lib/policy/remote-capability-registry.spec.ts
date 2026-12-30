@@ -109,14 +109,20 @@ describe('remote capability registry', () => {
     expect(Object.values(REMOTE_METHOD_POLICIES).every(Object.isFrozen)).toBe(
       true,
     );
-    expect(REMOTE_PERMISSION_CEILING).toBe('auto-edit');
+    expect(REMOTE_PERMISSION_CEILING).toBe('yolo');
   });
 
   it('reserves desktop-admin for exactly the remote administration RPCs', () => {
     const admin = RPC_METHOD_NAMES.filter(
       (method) => remotePolicyOf(method).policy === 'desktop-admin',
     );
-    expect(admin.sort()).toEqual([...REMOTE_ACCESS_RPC_METHOD_NAMES].sort());
+    expect(admin.sort()).toEqual(
+      REMOTE_ACCESS_RPC_METHOD_NAMES.filter(
+        (method) =>
+          method !== 'remoteAccess:disable' &&
+          method !== 'remoteAccess:signOutAllDevices',
+      ).sort(),
+    );
     expect(
       admin.every((method) => method.startsWith(REMOTE_ACCESS_RPC_PREFIX)),
     ).toBe(true);

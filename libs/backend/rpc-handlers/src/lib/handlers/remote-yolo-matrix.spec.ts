@@ -92,6 +92,7 @@ function harness(
       sdk = value;
     }),
     handleResponse: jest.fn(() => true),
+    applyExternalCallerAccess: jest.fn(),
   };
   const model = jest.fn();
   const adapter = { getActiveSessionIds: jest.fn(() => [id]) };
@@ -308,40 +309,33 @@ describe.each([desktop, remote])('$kind permission changes', (source) => {
   it.each(selections)('%s', async (_, method, params, initial) => {
     const h = harness(initial);
     const result = h.call(source, method, params);
-    if (source.kind === 'remote') {
-      await expect(result).rejects.toMatchObject({
-        errorCode: 'REMOTE_YOLO_FORBIDDEN',
-      });
-      h.unchanged();
-    } else {
-      await expect(result).resolves.toMatchObject(
-        method === toggle
-          ? { enabled: params['enabled'], permissionLevel: 'yolo' }
-          : { success: true },
+    await expect(result).resolves.toMatchObject(
+      method === toggle
+        ? { enabled: params['enabled'], permissionLevel: 'yolo' }
+        : { success: true },
+    );
+    if (method === setting)
+      expect(h.data.get(String(params['key']))).toEqual(params['value']);
+    if (method === toggle) {
+      expect(h.data.get(level)).toBe('yolo');
+      expect(h.data.get(enabled)).toBe(params['enabled']);
+      const live = params['enabled'] ? 'yolo' : 'ask';
+      expect(h.permission.getPermissionLevel()).toBe(live);
+      expect(h.session.permissionLevel).toBe(
+        params['sessionId'] === null ? 'ask' : live,
       );
-      if (method === setting)
-        expect(h.data.get(String(params['key']))).toEqual(params['value']);
-      if (method === toggle) {
-        expect(h.data.get(level)).toBe('yolo');
-        expect(h.data.get(enabled)).toBe(params['enabled']);
-        const live = params['enabled'] ? 'yolo' : 'ask';
-        expect(h.permission.getPermissionLevel()).toBe(live);
-        expect(h.session.permissionLevel).toBe(
-          params['sessionId'] === null ? 'ask' : live,
-        );
-      }
-      if (params['codexSandboxMode'])
-        expect(h.data.get(legacy)).toBe(params['codexSandboxMode']);
-      if (method === agent)
-        expect(h.data.get(defaults)).toMatchObject(
-          params['cliLaneDefaults'] ?? {
-            codex: expect.objectContaining({ permission: 'yolo' }),
-          },
-        );
-      if (method === 'config:model-set') {
-        expect(h.model).toHaveBeenCalled();
-        expect(h.data.get(enabled)).toBe(true);
-      }
+    }
+    if (params['codexSandboxMode'])
+      expect(h.data.get(legacy)).toBe(params['codexSandboxMode']);
+    if (method === agent)
+      expect(h.data.get(defaults)).toMatchObject(
+        params['cliLaneDefaults'] ?? {
+          codex: expect.objectContaining({ permission: 'yolo' }),
+        },
+      );
+    if (method === 'config:model-set') {
+      expect(h.model).toHaveBeenCalled();
+      expect(h.data.get(enabled)).toBe(true);
     }
     if (method === toggle && !('sessionId' in params))
       expect(h.adapter.getActiveSessionIds).toHaveBeenCalledTimes(1);
@@ -371,16 +365,9 @@ describe.each([desktop, remote])('$kind permission changes', (source) => {
   ])('$name', async ({ initial, method, params, rows }) => {
     const h = harness(initial);
     const result = h.call(source, method, params);
-    if (source.kind === 'remote') {
-      await expect(result).rejects.toMatchObject({
-        errorCode: 'REMOTE_YOLO_FORBIDDEN',
-      });
-      h.unchanged();
-    } else {
-      await expect(result).resolves.toMatchObject({ success: true });
-      expect(h.data.get(defaults)).toEqual(rows);
-      expect(h.data.get(legacy)).toBeUndefined();
-    }
+    await expect(result).resolves.toMatchObject({ success: true });
+    expect(h.data.get(defaults)).toEqual(rows);
+    expect(h.data.get(legacy)).toBeUndefined();
   });
   it.each([
     ['5 codex', 'codex'],
@@ -439,13 +426,6 @@ describe.each([desktop, remote])('$kind permission changes', (source) => {
           ? { key: legacy, value: danger }
           : { cliLaneDefaults: { codex: { permission: 'yolo' } } };
       const result = h.call(source, method, params);
-      if (source.kind === 'remote') {
-        await expect(result).rejects.toMatchObject({
-          errorCode: 'REMOTE_YOLO_FORBIDDEN',
-        });
-        h.unchanged();
-        return;
-      }
       await expect(result).resolves.toMatchObject({ success: true });
       expect(h.data.get(legacy)).toBe(danger);
       expect(h.data.get(defaults)).toEqual(
@@ -508,10 +488,10 @@ it('checks the live SDK level independently', async () => {
   const h = harness(saved, 'yolo');
   h.permission.setPermissionLevel('ask');
   h.permission.setPermissionLevel.mockClear();
-  await expect(h.call(remote, toggle, selection)).rejects.toMatchObject({
-    errorCode: 'REMOTE_YOLO_FORBIDDEN',
-  });
-  h.unchanged();
+  await expect(h.call(remote, toggle, selection)).resolves.toMatchObject(
+    selection,
+  );
+  expect(h.permission.getPermissionLevel()).toBe('yolo');
 });
 
 it.each([
@@ -558,3 +538,39 @@ it('matches the original answer id but logs only its reference and source', asyn
     /1234-4567|secret|"allow"/,
   );
 });
+
+for (const source of [remote, desktop]) {
+  it(`accepts auto-approve and persists MCP access for ${source.kind}`, async () => {
+    const h = harness();
+    for (const codexAutoApprove of [true, false]) {
+      for (const mcpExternalCallerAccess of ['full', 'read-only']) {
+        expect(
+          await h.call(source, agent, {
+            codexAutoApprove,
+            mcpExternalCallerAccess,
+          }),
+        ).toEqual({ success: true });
+        // The handler has never written this field, for any source.
+        expect(h.data.has('agentOrchestration.codexAutoApprove')).toBe(false);
+        expect(h.data.get('mcp.externalCallerAccess')).toBe(
+          mcpExternalCallerAccess,
+        );
+        expect(h.permission.applyExternalCallerAccess).toHaveBeenLastCalledWith(
+          mcpExternalCallerAccess,
+        );
+      }
+    }
+  });
+}
+
+it.each([true, false])(
+  'persists remote auto-approve %s through settings:set',
+  async (value) => {
+    const key = 'agentOrchestration.codexAutoApprove';
+    const h = harness({ [key]: !value });
+    await expect(h.call(remote, setting, { key, value })).resolves.toEqual({
+      success: true,
+    });
+    expect(h.data.get(key)).toBe(value);
+  },
+);

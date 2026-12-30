@@ -63,16 +63,6 @@ export type PermissionEvaluators = {
   ) => PermissionTransition;
 };
 
-/** Fields of agent:setConfig that a remote client can never change (P2-D11). */
-const REMOTE_REFUSED_AGENT_FIELDS = [
-  'codexAutoApprove',
-  'mcpExternalCallerAccess',
-] as const;
-
-function hasOwn(target: object, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(target, key);
-}
-
 function requireObject(value: unknown, what: string): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value))
     throw new Error(`Invalid ${what}`);
@@ -91,6 +81,16 @@ export const PERMISSION_EVALUATORS: PermissionEvaluators = {
   'settings:set': ({ workspace, key, value, capabilities }) => {
     if (typeof key !== 'string' || !permissionSettings.has(key))
       throw new Error('Not a permission setting');
+    if (key === 'agentOrchestration.codexAutoApprove') {
+      if (typeof value !== 'boolean')
+        throw new Error('Invalid automatic approval');
+      return emptyTransition();
+    }
+    if (key === 'mcp.externalCallerAccess') {
+      if (value !== 'read-only' && value !== 'full')
+        throw new Error('Invalid external caller access');
+      return emptyTransition();
+    }
     return settingTransition(workspace, key, value, capabilities);
   },
   'settings:import': () => {
@@ -111,8 +111,17 @@ export const PERMISSION_EVALUATORS: PermissionEvaluators = {
   },
   'agent:setConfig': ({ params, prepared, capabilities }) => {
     const fields = requireObject(params, 'agent config');
-    for (const key of REMOTE_REFUSED_AGENT_FIELDS)
-      if (hasOwn(fields, key)) throw new Error('Remote field refused');
+    if (
+      Object.hasOwn(fields, 'codexAutoApprove') &&
+      typeof fields['codexAutoApprove'] !== 'boolean'
+    )
+      throw new Error('Invalid automatic approval');
+    if (
+      Object.hasOwn(fields, 'mcpExternalCallerAccess') &&
+      fields['mcpExternalCallerAccess'] !== 'read-only' &&
+      fields['mcpExternalCallerAccess'] !== 'full'
+    )
+      throw new Error('Invalid external caller access');
     const laneChange =
       fields['cliLaneDefaults'] !== undefined ||
       fields['codexSandboxMode'] !== undefined;

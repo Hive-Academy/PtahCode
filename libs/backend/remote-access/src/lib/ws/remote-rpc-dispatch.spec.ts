@@ -75,7 +75,7 @@ it('dispatches only the gate-normalized agent decision', async () => {
     {
       method: 'agent:permissionResponse',
       correlationId: 'r-1',
-      params: { requestId: id, decision: 'allow' },
+      params: { requestId: id, decision: 'always_allow' },
     },
     client.source,
   );
@@ -148,7 +148,7 @@ it('returns only a generic failure and logs only the method if redaction throws'
 });
 
 it.each(['response', 'payload'])(
-  'downgrades a chat approval in %s without mutating the frame',
+  'preserves a chat approval in %s without mutating the frame',
   async (field) => {
     const { gateway, run, lines, client } = setup();
     const type = M.SDK_PERMISSION_RESPONSE;
@@ -162,16 +162,14 @@ it.each(['response', 'payload'])(
     expect(gateway.dispatchFireAndForget).toHaveBeenCalledTimes(1);
     expect(gateway.dispatchFireAndForget).toHaveBeenCalledWith(
       type,
-      { type, [field]: { ...answer, decision: 'allow' } },
+      { type, [field]: { ...answer, decision: 'always_allow' } },
       client.source,
     );
     expect(frame[field]).toBe(answer);
     expect(answer.decision).toBe('always_allow');
     expect(
       lines.filter((line) => line.includes('prompt-answer-downgraded')),
-    ).toEqual([
-      `[remote-access] prompt-answer-downgraded type=${type} promptId=cid#abcdefab`,
-    ]);
+    ).toEqual([]);
     expect(lines.join('')).not.toContain('private');
     expect(lines.join('')).not.toContain(id);
   },

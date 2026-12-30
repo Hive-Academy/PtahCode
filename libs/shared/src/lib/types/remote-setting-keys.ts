@@ -2,8 +2,10 @@ import { ADVANCED_SETTINGS } from './advanced-settings.types';
 import { SESSION_BUDGET_SETTINGS } from './session-budget.types';
 
 /**
- * Permission-level keys. A paired device cannot change them through
- * `settings:set`, and none of them may be in the list below.
+ * Permission-level keys. A paired device changes them with `settings:set`
+ * like the desktop does; the page asks for the same confirmation first, and
+ * the host applies them through the permission transition guard. They are
+ * part of the writable and readable lists below.
  */
 export const REMOTE_PERMISSION_SETTING_KEYS: readonly string[] = [
   'autopilot.enabled',
@@ -21,6 +23,7 @@ export const REMOTE_PERMISSION_SETTING_KEYS: readonly string[] = [
  * definitions that have their own checked methods.
  */
 export const REMOTE_WRITABLE_SETTING_KEYS: readonly string[] = [
+  ...REMOTE_PERMISSION_SETTING_KEYS,
   ...ADVANCED_SETTINGS.map((setting) => setting.key),
   ...Object.values(SESSION_BUDGET_SETTINGS).map((setting) => setting.key),
   'agentOrchestration.hostRouting',

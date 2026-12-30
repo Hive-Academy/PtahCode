@@ -1,6 +1,8 @@
+import 'reflect-metadata';
 import { once } from 'node:events';
 import { request, type IncomingHttpHeaders } from 'node:http';
 import { connect, createServer } from 'node:net';
+import { RemoteAccessRpcHandlers } from './remote-access-rpc.handlers';
 import { HttpHost } from './http/http-host';
 import WebSocket from 'ws';
 import { DeviceLimitError, DeviceStore } from './store/device-store';
@@ -15,8 +17,16 @@ import {
   type RemoteAccessService,
 } from './service/remote-access.service';
 import type { TailscaleCli, TailscaleCommand } from './tailscale/tailscale-cli';
+jest.mock('@ptah-extension/vscode-core', () => ({
+  TOKENS: { RPC_HANDLER: Symbol('rpc') },
+}));
 jest.mock('@ptah-extension/rpc-handlers', () => ({
   clientIdReference: () => 'cid#12345678',
+  currentRpcSource: () => ({
+    kind: 'remote',
+    deviceId: 'device',
+    clientId: 'client',
+  }),
 }));
 const domain = 'node.ts.net';
 const origin = 'https://' + domain;
@@ -971,4 +981,112 @@ it('refuses an old token after a failed bump, failed marker clear and successful
   expect(service.getStatus().urls.loopback).toBeNull();
   await service.enable();
   await refused(token, domain);
+});
+
+/** Route socket calls through the real method checks and service. */
+function remoteAdministration() {
+  const methods = new Map<string, (params: unknown) => Promise<unknown>>();
+  new RemoteAccessRpcHandlers(
+    {
+      registerMethod: (name, handler) => {
+        methods.set(name, handler as (params: unknown) => Promise<unknown>);
+      },
+    },
+    service,
+  ).register();
+  let complete!: (value: unknown) => void;
+  let fail!: (error: unknown) => void;
+  const completed = new Promise((resolve, reject) => {
+    complete = resolve;
+    fail = reject;
+  });
+  options.gateway.dispatchRpc = async (call) => {
+    try {
+      const handler = methods.get(call.method);
+      if (!handler) throw new Error('Unregistered method');
+      const data = await handler(call.params);
+      complete(data);
+      return {
+        type: 'rpc:response',
+        correlationId: call.correlationId,
+        success: true,
+        data,
+      };
+    } catch (error) {
+      fail(error);
+      throw error;
+    }
+  };
+  return completed;
+}
+
+it('a device signs out itself and another live device, revoking both tokens', async () => {
+  await service.enable();
+  const token = await pair();
+  const own = await login(token);
+  // Pairing admits one device today. Seed a second through the real store to
+  // exercise the hub's all-device revocation independently of that limit.
+  const devices = service['devices'];
+  const cap = jest.spyOn(devices, 'hasBlockingDevice').mockReturnValue(false);
+  const host = service['host'];
+  if (!host) throw new Error('Missing listener');
+  const other = await devices.createDevice({
+    label: 'other',
+    originKind: 'loopback',
+    listenerInstanceId: host.listenerInstanceId,
+    epochAtCompare: devices.epoch,
+  });
+  cap.mockRestore();
+  const peer = await login(other.token);
+  expect(service.hub.count).toBe(2);
+  const completed = remoteAdministration();
+  const closing = [closed(own, 4401, 'revoked'), closed(peer, 4401, 'revoked')];
+  own.send(
+    JSON.stringify({
+      type: 'rpc:call',
+      payload: {
+        method: 'remoteAccess:signOutAllDevices',
+        params: {},
+        correlationId: 'sign-out',
+      },
+    }),
+  );
+  await Promise.all(closing);
+  await expect(completed).resolves.toMatchObject({ ok: true });
+  expect(service.hub.count).toBe(0);
+  await refused(token);
+  await refused(other.token);
+});
+
+it('a device disables remote access and closes admission with 4410 disabled', async () => {
+  await service.enable();
+  const token = await pair();
+  const socket = await login(token);
+  const port = local();
+  const completed = remoteAdministration();
+  const closing = closed(socket, 4410, 'disabled');
+  socket.send(
+    JSON.stringify({
+      type: 'rpc:call',
+      payload: {
+        method: 'remoteAccess:disable',
+        params: {},
+        correlationId: 'disable',
+      },
+    }),
+  );
+  await closing;
+  await expect(completed).resolves.toMatchObject({ ok: true });
+  expect(service.getStatus()).toMatchObject({
+    enabled: false,
+    state: 'stopped',
+  });
+  expect(service.hub.count).toBe(0);
+  const probe = connect({ host: '127.0.0.1', port });
+  try {
+    const [error] = await once(probe, 'error');
+    expect(error).toMatchObject({ code: 'ECONNREFUSED' });
+  } finally {
+    probe.destroy();
+  }
 });
