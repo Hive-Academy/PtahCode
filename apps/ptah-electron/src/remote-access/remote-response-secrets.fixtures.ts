@@ -803,6 +803,7 @@ function directory(h: SweepHarness) {
     authSecrets,
     {},
     {},
+    storage,
     { isRegistered: () => false },
   );
   // The constructor owns these adapters. Replace their I/O before dispatch,

@@ -140,6 +140,41 @@ describe('NotificationService', () => {
     expect(service.recentNotices()).toHaveLength(1);
   });
 
+  it('restarts a Git warning clock when its presentation is replaced (#1617)', () => {
+    const warning = (presentationKey: string, title: string): AttentionItem => ({
+      ...failure('git-outage', 'warning'),
+      source: 'git',
+      presentationKey,
+      title,
+    });
+    service.upsert(warning('outage-1', 'Git status timed out'));
+    jest.advanceTimersByTime(9000);
+
+    // A reason change replaces the presentation 1 s before the first
+    // warning's clock expires; the new one must get its full display time.
+    service.upsert(warning('outage-2', 'Git index is locked'));
+    jest.advanceTimersByTime(9000);
+
+    expect(service.snackbars()).toHaveLength(1);
+    expect(service.snackbars()[0].title).toBe('Git index is locked');
+  });
+
+  it('keeps the remaining clock of a replaced non-Git warning presentation', () => {
+    const warning = (presentationKey: string): AttentionItem => ({
+      ...failure('chat-warning', 'warning'),
+      presentationKey,
+    });
+    service.upsert(warning('first'));
+    jest.advanceTimersByTime(9000);
+    service.upsert(warning('second'));
+    jest.advanceTimersByTime(2000);
+
+    // Only Git warnings restart on a presentation change (#1617); other
+    // sources keep the existing expiry so a flapping source cannot renew
+    // its snackbar forever.
+    expect(service.snackbars()).toHaveLength(0);
+  });
+
   it('keeps a hovered snackbar paused when the bell closes', () => {
     const key = attentionConditionKey('workspace', 'failed');
     service.upsert(failure('failed'));

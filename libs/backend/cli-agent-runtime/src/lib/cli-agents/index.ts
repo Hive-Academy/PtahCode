@@ -55,7 +55,11 @@ export {
   sessionChildVerdictOf,
   checkLaneDeliverable,
 } from './lane-completion-notifier.service';
-export { acknowledgeTerminalRead, reconcilePendingCompletionRead, wasTerminalReadAcknowledged } from './completion-read-ack';
+export {
+  acknowledgeTerminalRead,
+  reconcilePendingCompletionRead,
+  wasTerminalReadAcknowledged,
+} from './completion-read-ack';
 export type {
   LaneCompletionContext,
   DeliverableTarget,
@@ -70,3 +74,37 @@ export {
   createHarnessCliDetector,
   type HarnessCliDetectionReader,
 } from './harness-cli-detector';
+export {
+  decideCompletionWake,
+  formatStaleRecapLine,
+  isContainedIn,
+  normalizeNoticeText,
+  QUIET_AFTER_REPORT_MAX_MS,
+  staleRecapNote,
+  type ChildNoticeFacts,
+  type ChildNoticeSnapshot,
+  type ChildReportRecord,
+  type CompletionWakeDecision,
+  type CompletionWakeInput,
+} from './parent-notice-policy';
+export {
+  CHILD_NOTICE_LEDGER_MAX_CHILDREN,
+  CHILD_NOTICE_LEDGER_MAX_TOLD_TEXTS,
+  ChildNoticeLedger,
+} from './child-notice-ledger';
+export {
+  JOINED_NOTICE_HEADER_PREFIX,
+  JOINED_NOTICE_MAX_CHARS,
+  joinedNoticeHeader,
+  joinedNoticePartHeader,
+  ParentNoticeGate,
+  type GateNotice,
+  type QuietCarryItem,
+  type QuietCarrySource,
+} from './parent-delivery/parent-notice-gate';
+export {
+  AGENT_REPORT_COALESCE_WINDOW_MS,
+  AgentReportCoalescer,
+  attachFinalReport,
+  type HeldReport,
+} from './agent-report-coalescer';

@@ -47,11 +47,16 @@
 import { inject, injectable } from 'tsyringe';
 import { z } from 'zod';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
-import { PLATFORM_TOKENS, type UsageReconciliationTrigger } from '@ptah-extension/platform-core';
+import {
+  PLATFORM_TOKENS,
+  type UsageReconciliationTrigger,
+} from '@ptah-extension/platform-core';
 import type { PhaseKind } from '@ptah-extension/shared';
 import type { UsageExecutorType } from '@ptah-extension/platform-core';
 import {
+  appliedModelRate,
   calculateMessageCost,
+  type AppliedModelRate,
   type ModelPricing,
   type SessionStatsEntry,
 } from '@ptah-extension/shared';
@@ -184,6 +189,11 @@ export interface RunModelUsage {
    * SDK's saved dollars are not authoritative on such a route.
    */
   readonly pricing?: ModelPricing | null;
+  /**
+   * Where {@link pricing} came from, captured when it was resolved. The raw
+   * {@link model} id cannot tell: an alias is priced as another model.
+   */
+  readonly pricingSource?: AppliedModelRate['source'];
 }
 
 /**
@@ -295,6 +305,9 @@ export function subtractRunBase(
       cacheCreation: delta.cacheCreation,
       costUSD,
       ...(row.pricing !== undefined && { pricing: row.pricing }),
+      ...(row.pricingSource !== undefined && {
+        pricingSource: row.pricingSource,
+      }),
     };
   });
   let totalCost: number | null;
@@ -481,13 +494,19 @@ export class SessionStatsOwnerService {
     this.notifyReconciliation('session-closed', sessionId, 'unknown');
     if (!this.usageSink?.requestFinalization) return;
     try {
-      void Promise.resolve(this.usageSink.requestFinalization(sessionId)).catch((error: unknown) => {
-        this.logger?.error('[SessionStatsOwner] Finalization request failed',
-          error instanceof Error ? error : new Error(String(error)));
-      });
+      void Promise.resolve(this.usageSink.requestFinalization(sessionId)).catch(
+        (error: unknown) => {
+          this.logger?.error(
+            '[SessionStatsOwner] Finalization request failed',
+            error instanceof Error ? error : new Error(String(error)),
+          );
+        },
+      );
     } catch (error: unknown) {
-      this.logger?.error('[SessionStatsOwner] Finalization request failed',
-        error instanceof Error ? error : new Error(String(error)));
+      this.logger?.error(
+        '[SessionStatsOwner] Finalization request failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
     }
   }
 
@@ -495,20 +514,36 @@ export class SessionStatsOwnerService {
     this.usageSink?.setLiveSessionIdsProvider?.(provider);
   }
 
-  private notifyReconciliation(kind: 'turn-settled' | 'session-closed', sessionId: string, providerId: string): void {
+  private notifyReconciliation(
+    kind: 'turn-settled' | 'session-closed',
+    sessionId: string,
+    providerId: string,
+  ): void {
     try {
-      this.reconciliationTrigger?.enqueue({ kind, sessionId, providerId, occurredAtMs: Date.now() });
+      this.reconciliationTrigger?.enqueue({
+        kind,
+        sessionId,
+        providerId,
+        occurredAtMs: Date.now(),
+      });
     } catch (error: unknown) {
-      this.logger?.error('[SessionStatsOwner] Reconciliation notification failed', error instanceof Error ? error : new Error(String(error)));
+      this.logger?.error(
+        '[SessionStatsOwner] Reconciliation notification failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
     }
   }
 
   private resumeSession(sessionId: string): void {
     if (!this.usageSink?.resumeSession) return;
-    void Promise.resolve(this.usageSink.resumeSession(sessionId)).catch((error: unknown) => {
-      this.logger?.error('[SessionStatsOwner] Session resume failed',
-        error instanceof Error ? error : new Error(String(error)));
-    });
+    void Promise.resolve(this.usageSink.resumeSession(sessionId)).catch(
+      (error: unknown) => {
+        this.logger?.error(
+          '[SessionStatsOwner] Session resume failed',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      },
+    );
   }
 
   /**
@@ -601,10 +636,13 @@ export class SessionStatsOwnerService {
       old?.ttl === estimate?.ttl &&
       old?.lastRequestAt === estimate?.lastRequestAt &&
       old?.expiresAt === estimate?.expiresAt
-    ) return false;
+    )
+      return false;
     state.cacheEstimate = estimate;
     this.touch(state);
-    notifyWatchers([...state.watchers], (watcher) => watcher.onCacheChanged?.());
+    notifyWatchers([...state.watchers], (watcher) =>
+      watcher.onCacheChanged?.(),
+    );
     return true;
   }
 
@@ -620,7 +658,9 @@ export class SessionStatsOwnerService {
     state.idleCompactAt = at;
     if (visible) {
       this.touch(state);
-      notifyWatchers([...state.watchers], (watcher) => watcher.onCacheChanged?.());
+      notifyWatchers([...state.watchers], (watcher) =>
+        watcher.onCacheChanged?.(),
+      );
     }
     return visible;
   }
@@ -716,7 +756,11 @@ export class SessionStatsOwnerService {
           previous,
           turn,
         );
-        this.notifyReconciliation('turn-settled', sessionId, run.providerId ?? result.providerId ?? 'unknown');
+        this.notifyReconciliation(
+          'turn-settled',
+          sessionId,
+          run.providerId ?? result.providerId ?? 'unknown',
+        );
         break;
       case 'ignored-error':
       case 'rejected-invalid':
@@ -778,21 +822,35 @@ export class SessionStatsOwnerService {
         run.billingMode,
         run.ownerKey,
       );
-      const contribution = built === null ? null : parseSessionUsageContribution({
-        ...built,
-        coverageStartMs: Math.min(run.provisionalStartMs ?? run.turnStartMs, Date.now()),
-        coverageEndMs: Date.now(),
-      });
+      const contribution =
+        built === null
+          ? null
+          : parseSessionUsageContribution({
+              ...built,
+              coverageStartMs: Math.min(
+                run.provisionalStartMs ?? run.turnStartMs,
+                Date.now(),
+              ),
+              coverageEndMs: Date.now(),
+            });
       if (contribution !== null) {
-        void Promise.resolve(this.usageSink.recordUsage(contribution)).catch((error: unknown) => {
-          this.logger?.error('[SessionStatsOwner] Usage capture failed', error instanceof Error ? error : new Error(String(error)));
-        });
+        void Promise.resolve(this.usageSink.recordUsage(contribution)).catch(
+          (error: unknown) => {
+            this.logger?.error(
+              '[SessionStatsOwner] Usage capture failed',
+              error instanceof Error ? error : new Error(String(error)),
+            );
+          },
+        );
       }
       run.provisionalStartMs = null;
       run.lastCheckpointMs = null;
       run.turnStartMs = Date.now();
     } catch (error: unknown) {
-      this.logger?.error('[SessionStatsOwner] Usage capture failed', error instanceof Error ? error : new Error(String(error)));
+      this.logger?.error(
+        '[SessionStatsOwner] Usage capture failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
     }
   }
 
@@ -810,7 +868,11 @@ export class SessionStatsOwnerService {
     const state = this.currentState(sessionId, generation);
     if (!state) return null;
     const run = runFor(state, runToken);
-    if (run.provisional !== null && this.usageSink && run.lastCheckpointMs !== null) {
+    if (
+      run.provisional !== null &&
+      this.usageSink &&
+      run.lastCheckpointMs !== null
+    ) {
       // The latest measured estimate must survive a stream that ends without a result.
       this.writeCheckpoint(sessionId, state, runToken, run);
     }
@@ -867,7 +929,11 @@ export class SessionStatsOwnerService {
       run.provisional = rows;
       run.provisionalStartMs ??= Date.now();
       this.touch(state);
-      if (this.usageSink && (run.lastCheckpointMs === null || Date.now() - run.lastCheckpointMs >= 5_000)) {
+      if (
+        this.usageSink &&
+        (run.lastCheckpointMs === null ||
+          Date.now() - run.lastCheckpointMs >= 5_000)
+      ) {
         this.writeCheckpoint(sessionKey, state, runToken, run);
       }
       return this.build(sessionKey, state, true);
@@ -877,40 +943,64 @@ export class SessionStatsOwnerService {
       : this.publish(sessionKey, state);
   }
 
-  private writeCheckpoint(sessionKey: string, state: OwnerState, runToken: string, run: RunState): void {
-      if (this.usageSink && run.provisional) {
-        run.lastCheckpointMs = Date.now();
-        const rows = run.provisional;
-        const models: SessionUsageModelDelta[] = rows.map((row) => ({
-          modelId: row.model,
-          inputTokens: row.inputTokens,
-          outputTokens: row.outputTokens,
-          cacheReadTokens: row.cacheRead,
-          cacheCreationTokens: row.cacheCreation,
-          knownCostMicroUsd: row.costUSD === null ? null : usdToMicroUsd(row.costUSD),
-          costAuthority: row.costUSD === null ? 'unpriced' : 'model-priced',
-        }));
-        const contribution = parseSessionUsageContribution({
-          sessionId: sessionKey, producer: 'sdk-owner', runId: runToken,
-          turnId: String(run.turns + 1), eventKey: `${runToken}#${run.turns + 1}`,
-          parentSessionId: null, subagentId: null, providerId: run.providerId ?? null,
-          occurredAtMs: Date.now(), revision: state.revision, models,
-          totalCostMicroUsd: null, totalCostAuthority: 'unpriced',
-          pricingVersion: null, missingReason: 'aborted-before-result',
-          source: 'estimated',
-          billable: false,
-          coverageStartMs: run.provisionalStartMs ?? run.turnStartMs, coverageEndMs: Date.now(),
-        });
-        if (contribution) {
-          try {
-            void Promise.resolve(this.usageSink.recordUsage(contribution)).catch((error: unknown) => {
-              this.logger?.error('[SessionStatsOwner] Usage checkpoint failed', error instanceof Error ? error : new Error(String(error)));
-            });
-          } catch (error: unknown) {
-            this.logger?.error('[SessionStatsOwner] Usage checkpoint failed', error instanceof Error ? error : new Error(String(error)));
-          }
+  private writeCheckpoint(
+    sessionKey: string,
+    state: OwnerState,
+    runToken: string,
+    run: RunState,
+  ): void {
+    if (this.usageSink && run.provisional) {
+      run.lastCheckpointMs = Date.now();
+      const rows = run.provisional;
+      const models: SessionUsageModelDelta[] = rows.map((row) => ({
+        modelId: row.model,
+        inputTokens: row.inputTokens,
+        outputTokens: row.outputTokens,
+        cacheReadTokens: row.cacheRead,
+        cacheCreationTokens: row.cacheCreation,
+        knownCostMicroUsd:
+          row.costUSD === null ? null : usdToMicroUsd(row.costUSD),
+        costAuthority: row.costUSD === null ? 'unpriced' : 'model-priced',
+      }));
+      const contribution = parseSessionUsageContribution({
+        sessionId: sessionKey,
+        producer: 'sdk-owner',
+        runId: runToken,
+        turnId: String(run.turns + 1),
+        eventKey: `${runToken}#${run.turns + 1}`,
+        parentSessionId: null,
+        subagentId: null,
+        providerId: run.providerId ?? null,
+        occurredAtMs: Date.now(),
+        revision: state.revision,
+        models,
+        totalCostMicroUsd: null,
+        totalCostAuthority: 'unpriced',
+        pricingVersion: null,
+        missingReason: 'aborted-before-result',
+        source: 'estimated',
+        billable: false,
+        coverageStartMs: run.provisionalStartMs ?? run.turnStartMs,
+        coverageEndMs: Date.now(),
+      });
+      if (contribution) {
+        try {
+          void Promise.resolve(this.usageSink.recordUsage(contribution)).catch(
+            (error: unknown) => {
+              this.logger?.error(
+                '[SessionStatsOwner] Usage checkpoint failed',
+                error instanceof Error ? error : new Error(String(error)),
+              );
+            },
+          );
+        } catch (error: unknown) {
+          this.logger?.error(
+            '[SessionStatsOwner] Usage checkpoint failed',
+            error instanceof Error ? error : new Error(String(error)),
+          );
         }
       }
+    }
   }
 
   /**
@@ -1146,7 +1236,9 @@ export class SessionStatsOwnerService {
       ...(state.cacheEstimate && {
         cache: Object.freeze({
           ...state.cacheEstimate,
-          ...(state.idleCompactAt === null ? {} : { idleCompactAt: state.idleCompactAt }),
+          ...(state.idleCompactAt === null
+            ? {}
+            : { idleCompactAt: state.idleCompactAt }),
         }),
       }),
       ...(live && { provisional: true }),
@@ -1351,10 +1443,10 @@ function ownerTurnContribution(
     const inputTokens = row.inputTokens - (was?.inputTokens ?? 0);
     const outputTokens = row.outputTokens - (was?.outputTokens ?? 0);
     const cacheReadTokens = row.cacheRead - (was?.cacheRead ?? 0);
-    const cacheCreationTokens =
-      row.cacheCreation - (was?.cacheCreation ?? 0);
-    const costDeltaUsd =
-      runCostSnapshot ? row.costUSD : row.costUSD === null
+    const cacheCreationTokens = row.cacheCreation - (was?.cacheCreation ?? 0);
+    const costDeltaUsd = runCostSnapshot
+      ? row.costUSD
+      : row.costUSD === null
         ? null
         : was === undefined
           ? row.costUSD
@@ -1390,12 +1482,27 @@ function ownerTurnContribution(
           : reported
             ? 'provider-reported'
             : 'model-priced',
+      // The applied rate travels with the row so a later price change cannot
+      // rewrite what this turn was priced at (issue #1782).
+      ...(row.pricing
+        ? {
+            rate: appliedModelRate(
+              row.pricing,
+              row.pricingSource ?? 'unavailable',
+            ),
+          }
+        : {}),
     });
   }
   const totalCostMicroUsd = runCostSnapshot
-    ? (now.totalCost === null ? null : usdToMicroUsd(now.totalCost))
-    : (turnCost === null ? null : usdToMicroUsd(turnCost));
-  if (!runCostSnapshot && rows.length === 0 && (totalCostMicroUsd ?? 0) === 0) return null;
+    ? now.totalCost === null
+      ? null
+      : usdToMicroUsd(now.totalCost)
+    : turnCost === null
+      ? null
+      : usdToMicroUsd(turnCost);
+  if (!runCostSnapshot && rows.length === 0 && (totalCostMicroUsd ?? 0) === 0)
+    return null;
   return {
     sessionId,
     producer: 'sdk-owner',

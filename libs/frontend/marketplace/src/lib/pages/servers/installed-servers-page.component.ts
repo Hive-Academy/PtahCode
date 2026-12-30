@@ -48,6 +48,7 @@ import {
   notEnforcedProviders,
 } from '../../ui/capability-toggle.component';
 import { McpStdioApprovalComponent } from './mcp-stdio-approval.component';
+import { McpImportSectionComponent } from './mcp-import-section.component';
 import { ProviderListViewComponent } from './provider-list-view.component';
 
 /**
@@ -325,6 +326,7 @@ interface ConversionError {
     ProviderListViewComponent,
     CapabilityToggleComponent,
     McpStdioApprovalComponent,
+    McpImportSectionComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
@@ -369,6 +371,8 @@ interface ConversionError {
       </header>
 
       <ptah-mcp-stdio-approval />
+
+      <ptah-mcp-import-section />
 
       <ptah-provider-list-view
         heading="Installed MCP servers"

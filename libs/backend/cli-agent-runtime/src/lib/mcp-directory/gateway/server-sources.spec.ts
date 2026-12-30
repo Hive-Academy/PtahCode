@@ -36,7 +36,14 @@ function stdios(set: GatewayServerSet): GatewayStdioEndpoint[] {
 }
 
 function intent(serverKey: string, config: McpServerConfig): HarnessMcpIntent {
-  return { serverKey, config, targets: ['claude'] } as HarnessMcpIntent;
+  return {
+    serverKey,
+    config,
+    targets: ['claude'],
+    // A global record: the specs that care about a workspace envelope pass
+    // their own intent with a scope and a workspace key.
+    scope: 'global',
+  } as HarnessMcpIntent;
 }
 
 function capabilities(
@@ -568,6 +575,141 @@ describe('GatewayServerSources', () => {
         value: '',
         missing: ['B'],
       });
+    });
+  });
+
+  describe('imported secrets (#1503)', () => {
+    /** A secret store that serves exactly the given envelopes, by server key. */
+    function secrets(
+      envelopes: Record<
+        string,
+        { env?: Record<string, string>; header?: Record<string, string> }
+      >,
+    ) {
+      return {
+        read: jest.fn(async (serverKey: string) => envelopes[serverKey] ?? {}),
+      };
+    }
+
+    it('resolves a ptah-secret reference from its own server envelope', async () => {
+      const store = secrets({
+        acme: { header: { Authorization: 'Bearer stored-token' } },
+      });
+      const set = await sources({
+        secrets: store,
+        intents: {
+          listFor: () => [
+            intent('acme', {
+              type: 'http',
+              url: 'https://acme.example.com/mcp',
+              headers: { Authorization: 'ptah-secret:header.Authorization' },
+            }),
+          ],
+        },
+      }).list(ROOT);
+
+      const [endpoint] = remotes(set);
+      expect(await endpoint.resolveHeaders()).toEqual({
+        Authorization: 'Bearer stored-token',
+      });
+      expect(endpoint.authenticated).toBe(true);
+      expect(store.read).toHaveBeenCalledWith('acme', 'global', undefined);
+    });
+
+    it('resolves an env reference of a stdio intent', async () => {
+      const set = await sources({
+        secrets: secrets({ local: { env: { API_TOKEN: 'stdio-token' } } }),
+        intents: {
+          listFor: () => [
+            intent('local', {
+              type: 'stdio',
+              command: 'node',
+              args: ['server.js'],
+              env: { API_TOKEN: 'ptah-secret:env.API_TOKEN' },
+            }),
+          ],
+        },
+      }).list(ROOT);
+
+      expect(stdios(set)[0].env).toEqual({ API_TOKEN: 'stdio-token' });
+    });
+
+    it('skips a server whose referenced secret is not stored', async () => {
+      const warn = jest.fn();
+      const set = await sources({
+        logger: { debug: jest.fn(), warn },
+        secrets: secrets({}),
+        intents: {
+          listFor: () => [
+            intent('acme', {
+              type: 'http',
+              url: 'https://acme.example.com/mcp',
+              headers: { Authorization: 'ptah-secret:header.Authorization' },
+            }),
+          ],
+        },
+      }).list(ROOT);
+
+      expect(set.endpoints).toEqual([]);
+      expect(warn).toHaveBeenCalledWith(
+        'MCP gateway skipped a server',
+        expect.objectContaining({
+          serverName: 'acme',
+          reason: 'stored secret unavailable',
+        }),
+      );
+    });
+
+    it('skips a secret-bearing intent when the host has no secret store', async () => {
+      const set = await sources({
+        intents: {
+          listFor: () => [
+            intent('acme', {
+              type: 'http',
+              url: 'https://acme.example.com/mcp',
+              headers: { Authorization: 'ptah-secret:header.Authorization' },
+            }),
+          ],
+        },
+      }).list(ROOT);
+
+      expect(set.endpoints).toEqual([]);
+    });
+
+    it('keeps the other sources when one envelope read fails', async () => {
+      const warn = jest.fn();
+      const set = await sources({
+        logger: { debug: jest.fn(), warn },
+        secrets: {
+          read: jest.fn(async (serverKey: string) => {
+            if (serverKey === 'broken') throw new Error('keychain locked');
+            return { header: { Authorization: 'Bearer fine' } };
+          }),
+        },
+        intents: {
+          listFor: () => [
+            intent('broken', {
+              type: 'http',
+              url: 'https://broken.example.com/mcp',
+              headers: { Authorization: 'ptah-secret:header.Authorization' },
+            }),
+            intent('fine', {
+              type: 'http',
+              url: 'https://fine.example.com/mcp',
+              headers: { Authorization: 'ptah-secret:header.Authorization' },
+            }),
+          ],
+        },
+      }).list(ROOT);
+
+      expect(set.endpoints.map((row) => row.serverName)).toEqual(['fine']);
+      expect(warn).toHaveBeenCalledWith(
+        'MCP gateway skipped a server',
+        expect.objectContaining({
+          serverName: 'broken',
+          reason: 'stored secret unavailable',
+        }),
+      );
     });
   });
 

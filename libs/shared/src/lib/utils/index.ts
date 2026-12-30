@@ -26,7 +26,12 @@ export { classifyTestCommand } from './test-command-matcher';
 export {
   BUDGET_MONITOR_CLI,
   BUDGET_MONITOR_LABEL,
+  JOINED_NOTICE_HEADER_PREFIX,
+  joinedNoticeHeader,
+  joinedNoticePartHeader,
   laneEnvelopePeerLabel,
+  parseJoinedLaneBatch,
+  parseJoinedLaneNotices,
   parseLaneEnvelope,
   type LaneEnvelope,
   type LaneEnvelopeKind,

@@ -41,6 +41,10 @@ import { homedir } from 'os';
 import { join } from 'path';
 import { jsonToConfig } from '@ptah-extension/harness-sync';
 import type { McpServerConfig } from '@ptah-extension/shared';
+import {
+  extractClaudeServerMaps,
+  type ClaudeStateServerMaps,
+} from './import/claude-state-extractor';
 
 /** Which of the file's two maps an entry came from. */
 export type ClaudeUserMcpScope = 'user' | 'project';
@@ -58,6 +62,15 @@ export interface ClaudeUserMcpReaderOptions {
   /** Overridable so a spec never reaches the developer's real home. */
   homeDir?: string;
   /**
+   * Absolute path of the CLI state file. Defaults to
+   * `<homeDir>/.claude.json`.
+   *
+   * Named Claude accounts keep their own state file inside their config dir
+   * (`$CLAUDE_CONFIG_DIR/.claude.json`), so a caller that already knows one
+   * passes it here instead of faking a home directory.
+   */
+  configPath?: string;
+  /**
    * Whether to fold case when matching the project key. Defaults to `win32`
    * and `darwin`; see the file header for why it is not unconditional.
    */
@@ -65,8 +78,29 @@ export interface ClaudeUserMcpReaderOptions {
 }
 
 /** Absolute path of the Claude CLI state file. */
-export function claudeUserConfigPath(homeDir: string = homedir()): string {
-  return join(homeDir, '.claude.json');
+export function claudeUserConfigPath(
+  homeDir: string = homedir(),
+  configDir?: string,
+): string {
+  return configDir === undefined || configDir.trim() === ''
+    ? join(homeDir, '.claude.json')
+    : join(configDir, '.claude.json');
+}
+
+/** What one read of the state file established, for a caller that shows it. */
+export interface ClaudeUserMcpInspection {
+  /**
+   * `ok` = the file was read and understood (it may declare nothing);
+   * `missing` = it does not exist; `error` = it exists but is unreadable or
+   * malformed.
+   */
+  status: 'ok' | 'missing' | 'error';
+  entries: ClaudeUserMcpEntry[];
+  /**
+   * The server maps as the file declares them, in the shape of the document.
+   * Empty unless the status is `ok`.
+   */
+  root: Record<string, unknown>;
 }
 
 /**
@@ -107,10 +141,43 @@ export function readClaudeUserMcpServers(
       reason: 'verified-user-state-locator-unavailable',
     };
   }
-  const configPath = claudeUserConfigPath(options.homeDir);
+  const configPath =
+    options.configPath ?? claudeUserConfigPath(options.homeDir);
   const parsed = readJsonObject(configPath);
   if (parsed === null) return [];
+  return entriesFrom(parsed, workspaceRoot, options, configPath);
+}
 
+/**
+ * {@link readClaudeUserMcpServers} with the reason attached: whether the file
+ * was read, absent, or present and unreadable. Same entries, same rules.
+ *
+ * For the import scan: it builds only the server maps of the file, never the
+ * CLI state beside them. The caller checks the file size first.
+ *
+ * Never throws, for the same reason.
+ */
+export function inspectClaudeUserMcpServers(
+  workspaceRoot: string | undefined,
+  options: ClaudeUserMcpReaderOptions = {},
+): ClaudeUserMcpInspection {
+  const configPath =
+    options.configPath ?? claudeUserConfigPath(options.homeDir);
+  const read = readServerMaps(configPath);
+  if (read.status !== 'ok') return { ...read, entries: [], root: {} };
+  return {
+    ...read,
+    entries: entriesFrom(read.root, workspaceRoot, options, configPath),
+  };
+}
+
+/** Every server the parsed file declares for this workspace. */
+function entriesFrom(
+  parsed: Record<string, unknown>,
+  workspaceRoot: string | undefined,
+  options: ClaudeUserMcpReaderOptions,
+  configPath: string,
+): ClaudeUserMcpEntry[] {
   // A project entry wins over a user entry for the same key, matching how the
   // CLI resolves the two scopes.
   const byKey = new Map<string, ClaudeUserMcpEntry>();
@@ -173,6 +240,19 @@ function readServerMap(
     });
   }
   return entries;
+}
+
+/** The server maps of the file, or why it has none. */
+function readServerMaps(
+  configPath: string,
+): ClaudeStateServerMaps | { readonly status: 'missing' } {
+  try {
+    if (!existsSync(configPath)) return { status: 'missing' };
+    return extractClaudeServerMaps(readFileSync(configPath, 'utf-8'));
+  } catch {
+    // degradation-audit: reported - the caller shows `error` on this file's row.
+    return { status: 'error' };
+  }
 }
 
 /** The parsed file as an object, or `null` for absent / unreadable / invalid. */

@@ -40,7 +40,9 @@ import {
   palettesEqual,
   readGraphPalette,
 } from './graph-palette';
-import { buildGraphModel } from './model/build-graph-model';
+import { BUBBLE_PREFIX } from './grouping/collapse-groups';
+import { buildGraphModel, type GraphGrouping } from './model/build-graph-model';
+import { withBubbleDistances, withBubbleIds } from './model/bubble-sets';
 import type { GraphPalette } from './model/graph.types';
 import { orderNodesBySubject } from './model/keyboard-nav';
 import { MemoryGraphCanvasComponent } from './memory-graph-canvas.component';
@@ -207,26 +209,65 @@ export class MemoryGraphViewComponent {
   );
   private readonly modelViewOptions = computed(
     () => {
-      const { colorBy, sizeBy, clusterBy } = this.state.view();
-      return { colorBy, sizeBy, clusterBy };
+      const { colorBy, sizeBy } = this.state.view();
+      return { colorBy, sizeBy };
     },
     {
-      equal: (a, b) =>
-        a.colorBy === b.colorBy &&
-        a.sizeBy === b.sizeBy &&
-        a.clusterBy === b.clusterBy,
+      equal: (a, b) => a.colorBy === b.colorBy && a.sizeBy === b.sizeBy,
     },
   );
+  private readonly grouping = computed<GraphGrouping | null>(() => {
+    const assignment = this.state.groupAssignment();
+    if (!assignment) return null;
+    return {
+      assignment,
+      collapse: this.state.view().collapse,
+      openGroupId: this.state.openGroupId(),
+    };
+  });
   protected readonly model = computed(() =>
     buildGraphModel(
       this.state.nodes(),
       this.state.edges(),
       this.modelViewOptions(),
       this.palette(),
+      this.grouping(),
     ),
   );
+  /** Marker words and group name of the memory in the inspector (the first one selected). */
+  protected readonly inspectorMarkers = computed(() => {
+    const first = this.state.selectedNodes()[0];
+    return first ? (this.state.markers().byNode.get(first.id) ?? []) : [];
+  });
+  protected readonly inspectorGroupName = computed(() => {
+    const first = this.state.selectedNodes()[0];
+    const assignment = this.state.groupAssignment();
+    if (!first || !assignment) return null;
+    const groupId = assignment.byNode.get(first.id);
+    return (
+      assignment.groups.find((group) => group.id === groupId)?.label ?? null
+    );
+  });
   protected readonly highlightIds = computed(() =>
-    this.state.searchQuery().trim() ? this.state.matchIds() : null,
+    withBubbleIds(
+      this.state.searchQuery().trim() ? this.state.matchIds() : null,
+      this.model(),
+      this.state.groupAssignment(),
+    ),
+  );
+  protected readonly focusDistances = computed(() =>
+    withBubbleDistances(
+      this.state.focusDistances(),
+      this.model(),
+      this.state.groupAssignment(),
+    ),
+  );
+  protected readonly markerIds = computed(() =>
+    withBubbleIds(
+      this.state.markerRingIds(),
+      this.model(),
+      this.state.groupAssignment(),
+    ),
   );
   /** Bulk actions use only the selected memories that are on the screen. */
   protected readonly selectedNodeIds = computed(() =>
@@ -478,6 +519,7 @@ export class MemoryGraphViewComponent {
     const ids = this.orderedMatchIds();
     if (ids.length === 0) return;
     this.matchCursor = (this.matchCursor + delta + ids.length) % ids.length;
+    this.state.revealMemory(ids[this.matchCursor]);
     this.canvas()?.panToNode(ids[this.matchCursor], this.dockedInspectorOpen());
   }
 
@@ -493,6 +535,14 @@ export class MemoryGraphViewComponent {
     id: string;
     additive: boolean;
   }): void {
+    const bubble = this.model().nodes.find(
+      (node) => node.id === selection.id,
+    )?.bubble;
+    if (bubble) {
+      // A bubble stands for a whole group: a click opens the group.
+      this.state.openGroup(bubble.groupId);
+      return;
+    }
     const wasOpen = this.inspectorOpen();
     this.inspectorHistory = [];
     this.restoreLinkFocus.set(null);
@@ -513,6 +563,9 @@ export class MemoryGraphViewComponent {
   }
 
   protected onCanvasNodeEnter(id: string): void {
+    // Enter on a bubble opened its group in `onCanvasNodeSelect`; there is no memory to inspect.
+    // The model no longer has the bubble at this point, so only the id can tell.
+    if (id.startsWith(BUBBLE_PREFIX)) return;
     this.inspectorHistory = [];
     this.restoreLinkFocus.set(null);
     this.inspectorOpener = { kind: 'canvas', nodeId: id };

@@ -5,11 +5,11 @@ import {
   DEFAULT_GRAPH_VIEW,
   MemoryGraphStateService,
 } from '../../services/memory-graph-state.service';
+import type { GroupAssignment } from './grouping/group.types';
 import { GraphFilterRailComponent } from './graph-filter-rail.component';
 import {
   GRAPH_BUTTON_TEXT_SM_STYLE,
   GRAPH_HEADING_FOCUS_STYLE,
-  GRAPH_MODE_PILL_STYLE,
 } from './memory-graph-view.helpers';
 
 class MockGraphState {
@@ -19,6 +19,9 @@ class MockGraphState {
   public readonly edges = signal([]);
   public readonly edgeCounts = signal({ semantic: 3, subject: 4, session: 5 });
   public readonly sessions = signal(['s1']);
+  public readonly groupAssignment = signal<GroupAssignment | null>(null);
+  public readonly groupsPending = signal(false);
+  public readonly groupsFailed = signal(false);
   public readonly patchFilters = jest.fn(
     (patch: Partial<typeof DEFAULT_GRAPH_FILTERS>) =>
       this.filters.update((value) => ({ ...value, ...patch })),
@@ -68,21 +71,21 @@ describe('GraphFilterRailComponent', () => {
     );
     expect(sessionSelect?.textContent).toContain('All sessions');
 
-    // Cluster by only appears in Clusters mode
+    // Group by starts at None, with no collapse switch; choosing a way to group shows it.
     expect(
-      root.querySelector('ptah-select[labelledBy="graph-cluster-by-label"]'),
+      root.querySelector('ptah-select[labelledBy="graph-group-by-label"]')
+        ?.textContent,
+    ).toContain('None');
+    expect(
+      root.querySelector('[data-testid="memory-graph-collapse"]'),
     ).toBeNull();
-    const modeButtons = root.querySelectorAll(
-      '[data-testid="memory-graph-mode"] [role="radio"]',
-    );
-    expect(modeButtons[0].getAttribute('aria-checked')).toBe('true');
-    expect(modeButtons[0].textContent).toContain('✓');
-    (modeButtons[1] as HTMLButtonElement).click();
+    state.view.update((value) => ({ ...value, groupBy: 'subject' }));
     fixture.detectChanges();
-    expect(state.patchView).toHaveBeenCalledWith({ mode: 'clusters' });
-    expect(
-      root.querySelector('ptah-select[labelledBy="graph-cluster-by-label"]'),
-    ).toBeTruthy();
+    const collapse = root.querySelector(
+      '[data-testid="memory-graph-collapse"]',
+    ) as HTMLInputElement;
+    collapse.click();
+    expect(state.patchView).toHaveBeenCalledWith({ collapse: true });
 
     // Freeze & Re-run layout
     let relayouts = 0;
@@ -163,40 +166,34 @@ describe('GraphFilterRailComponent', () => {
     expect(closed).toBe(1);
   });
 
-  it('keeps the Clusters label rendered and non-wrapping when Clusters mode is selected', () => {
+  it('tells how many groups there are among the loaded memories, or that topics are pending or failed', () => {
     const state = new MockGraphState();
+    state.view.set({ ...DEFAULT_GRAPH_VIEW, groupBy: 'topic' });
     TestBed.configureTestingModule({
       providers: [{ provide: MemoryGraphStateService, useValue: state }],
     });
-    TestBed.overrideComponent(GraphFilterRailComponent, {
-      set: {
-        styles: [
-          GRAPH_BUTTON_TEXT_SM_STYLE,
-          GRAPH_HEADING_FOCUS_STYLE,
-          GRAPH_MODE_PILL_STYLE,
-        ],
-      },
-    });
     const fixture = TestBed.createComponent(GraphFilterRailComponent);
+    state.groupsPending.set(true);
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
-    const modeButtons = root.querySelectorAll<HTMLButtonElement>(
-      '[data-testid="memory-graph-mode"] [role="radio"]',
-    );
-    const clustersBtn = modeButtons[1];
-    clustersBtn.click();
-    fixture.detectChanges();
+    expect(root.textContent).toContain('Finding topics');
 
-    expect(clustersBtn.getAttribute('aria-checked')).toBe('true');
-    expect(clustersBtn.textContent).toContain('✓');
-    expect(clustersBtn.textContent).toContain('Clusters');
-    const labelSpan = [...clustersBtn.querySelectorAll('span')].find(
-      (s) => s.textContent?.trim() === 'Clusters',
+    state.groupsPending.set(false);
+    state.groupAssignment.set({
+      key: 'topic',
+      groups: [],
+      byNode: new Map(),
+      loaded: 1500,
+    });
+    fixture.detectChanges();
+    expect(root.textContent).toContain(
+      '0 groups among the 1,500 loaded memories',
     );
-    expect(labelSpan).toBeTruthy();
-    expect(getComputedStyle(labelSpan as HTMLElement).display).not.toBe('none');
-    expect(getComputedStyle(clustersBtn).flexWrap).toBe('nowrap');
-    expect(getComputedStyle(clustersBtn).paddingLeft).toBe('0.75rem');
+
+    state.groupAssignment.set(null);
+    state.groupsFailed.set(true);
+    fixture.detectChanges();
+    expect(root.textContent).toContain('Topics could not be found');
   });
 
   describe('Created control', () => {

@@ -1,4 +1,8 @@
 import { createMockLogger } from '@ptah-extension/shared/testing';
+import {
+  registerProviderPricing,
+  resetPricingMapForTesting,
+} from '@ptah-extension/shared';
 import { ProviderSessionUsageLedger } from './provider-session-usage-ledger';
 import {
   parseSessionUsageContribution,
@@ -144,6 +148,104 @@ it('persists the basis of a subscription valuation alongside its authority', () 
     ],
   });
 });
+
+it('keeps the rate that priced the turn on its row (issue #1782)', () => {
+  registerProviderPricing({
+    'zz-capture-rate': {
+      inputCostPerToken: 2e-6,
+      outputCostPerToken: 8e-6,
+      cacheReadCostPerToken: 2e-7,
+      cacheCreationCostPerToken: 2.5e-6,
+      catalogVersion: 'v9',
+    },
+  });
+  try {
+    const ledger = new ProviderSessionUsageLedger(
+      'session',
+      'subscription',
+      false,
+      {
+        profile: 'antigravity',
+      },
+    );
+    const usage = { inputTokens: 100, outputTokens: 10 };
+    const event = providerSessionUsageContribution({
+      sessionId: 'session',
+      providerId: 'antigravity',
+      model: 'zz-capture-rate',
+      usage,
+      recorded: ledger.record('zz-capture-rate', usage, 1, undefined),
+      startedAtMs: 10,
+      endedAtMs: 20,
+    });
+    expect(event).toMatchObject({
+      pricingVersion: 'v9',
+      models: [
+        {
+          rate: {
+            inputMicroUsdPerMtok: 2_000_000,
+            outputMicroUsdPerMtok: 8_000_000,
+            cacheReadMicroUsdPerMtok: 200_000,
+            cacheCreationMicroUsdPerMtok: 2_500_000,
+            source: 'openrouter',
+            version: 'v9',
+          },
+        },
+      ],
+    });
+  } finally {
+    resetPricingMapForTesting();
+  }
+});
+
+it.each([
+  {
+    inputTokens: 100_000,
+    expectedCostMicroUsd: 10_000,
+    inputRate: 100_000,
+    outputRate: 500_000,
+  },
+  {
+    inputTokens: 100_001,
+    expectedCostMicroUsd: 50_000,
+    inputRate: 500_000,
+    outputRate: 2_500_000,
+  },
+])(
+  'stores the Haiku 5.5 tier applied at $inputTokens input tokens with no contextTokens',
+  ({ inputTokens, expectedCostMicroUsd, inputRate, outputRate }) => {
+    const ledger = new ProviderSessionUsageLedger(
+      'session',
+      'subscription',
+      false,
+      {
+        profile: 'antigravity',
+      },
+    );
+    const usage = { inputTokens, outputTokens: 0 };
+    const event = providerSessionUsageContribution({
+      sessionId: 'session',
+      providerId: 'antigravity',
+      model: 'claude-haiku-5-5',
+      usage,
+      recorded: ledger.record('claude-haiku-5-5', usage, 1, undefined),
+      startedAtMs: 10,
+      endedAtMs: 20,
+    });
+    expect(event).toMatchObject({
+      models: [
+        {
+          knownCostMicroUsd: expectedCostMicroUsd,
+          rate: {
+            inputMicroUsdPerMtok: inputRate,
+            outputMicroUsdPerMtok: outputRate,
+            source: 'bundled',
+          },
+        },
+      ],
+    });
+  },
+);
 
 it('persists explicit Gemini basis, launch owner and replay identity through the sink boundary', () => {
   const target = sink(async () => totals);
