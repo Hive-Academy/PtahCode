@@ -113,6 +113,7 @@ import {
   isBuiltInProviderId,
   isNativeApiKeySlot,
   CUSTOM_PROVIDER_ID_PATTERN,
+  validateProviderBaseUrl,
 } from '@ptah-extension/shared';
 import type {
   BackgroundEligibilityResult,
@@ -991,7 +992,7 @@ export class ProviderRpcHandlers {
       return {
         entries:
           currentRpcSource().kind === 'remote'
-            ? entries.map((entry) => this.withCustomProviderOverride(entry))
+            ? entries.map((entry) => this.customEntryForDevice(entry))
             : [...entries],
       };
     });
@@ -1100,7 +1101,7 @@ export class ProviderRpcHandlers {
           return {
             entry:
               currentRpcSource().kind === 'remote'
-                ? this.withCustomProviderOverride(entry)
+                ? this.customEntryForDevice(entry)
                 : entry,
           };
         } catch (error: unknown) {
@@ -1172,6 +1173,17 @@ export class ProviderRpcHandlers {
     return typeof override === 'string' && override.trim()
       ? { ...entry, baseUrl: override.trim() }
       : entry;
+  }
+
+  /**
+   * The entry with the address in use. A hand-edited override that is not a
+   * valid address stays out: one bad value would fail the whole answer.
+   */
+  private customEntryForDevice(
+    entry: CustomProviderEntry,
+  ): CustomProviderEntry {
+    const effective = this.withCustomProviderOverride(entry);
+    return validateProviderBaseUrl(effective.baseUrl).ok ? effective : entry;
   }
 
   private async clearCustomProviderOverride(id: string): Promise<void> {

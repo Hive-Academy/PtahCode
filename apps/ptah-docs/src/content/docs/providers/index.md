@@ -36,6 +36,8 @@ Ptah works with many AI providers. You connect the services that you want to use
 
 You can add your own endpoint: any OpenAI- or Anthropic-compatible server. Click **Connect provider**, then **Configure** next to **Custom endpoint gateway**. Set the **Base URL**, the key, the models, and the tier mapping. Ptah does not operate or check a host that you add.
 
+Ptah does not send a key from your shell environment, such as `ANTHROPIC_AUTH_TOKEN`, to a custom endpoint. Save the key on the connection. If your server needs no key, save any text as the key.
+
 ## Connect a provider
 
 1. Open **Settings**. The **Providers** tab opens.

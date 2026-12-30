@@ -924,6 +924,7 @@ describe('ApiKeyStrategy', () => {
         }),
       );
       expect(result.configured).toBe(false);
+      expect(result.errorMessage).toContain('Save the key in Settings');
       expect(result.providerEnv).toBeUndefined();
       expect(
         harness.providerModels.switchActiveProvider,

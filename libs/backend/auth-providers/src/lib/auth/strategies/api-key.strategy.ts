@@ -645,7 +645,9 @@ export class ApiKeyStrategy implements IAuthStrategy {
       return {
         configured: false,
         details: [],
-        errorMessage: `No API key configured for ${providerName}. Add one in Settings, or choose a different provider.`,
+        errorMessage: provider.isCustom
+          ? `No API key configured for ${providerName}. Ptah does not send a key from your shell to a custom endpoint. Save the key in Settings; if the server needs no key, save any text.`
+          : `No API key configured for ${providerName}. Add one in Settings, or choose a different provider.`,
       };
     }
 
