@@ -94,6 +94,8 @@ export {
   normalizeOutputStyleSelection,
   readOutputStyleSelection,
   writeOutputStyleSelection,
+  readVisualReportsEnabled,
+  writeVisualReportsEnabled,
   resolveProviderBaseUrl,
   type OutputStyleSelectionContext,
 } from './lib/output-style-selection';

@@ -125,7 +125,10 @@ function makeService(
         .mockResolvedValue(undefined),
     } as never,
     // OutputStyleSessionActivationService — no style selected in these specs.
-    { resolveSessionFields: jest.fn().mockResolvedValue({}) } as never,
+    {
+      resolveSessionFields: jest.fn().mockResolvedValue({}),
+      resolveVisualReports: () => ({ enabled: false, selectedStyleName: null }),
+    } as never,
     // SessionMcpStatusRegistry + its agent-sdk fan-out (TASK_2026_375 B4.3).
     // The constructor subscribes to the fan-out, so `register` must exist; a
     // real registry is cheap and keeps the stub honest.

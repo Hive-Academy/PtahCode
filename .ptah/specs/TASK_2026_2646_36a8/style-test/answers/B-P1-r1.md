@@ -1,0 +1,1 @@
+No. A display panel id can't contain a colon. It must match `^[A-Za-z0-9][A-Za-z0-9._-]*$`, start with a letter or digit, be at most 128 characters, and contain no colon or space. Use `.`, `_`, or `-` as separators, for example `build-status`.

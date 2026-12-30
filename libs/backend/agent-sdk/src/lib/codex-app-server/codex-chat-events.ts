@@ -2,10 +2,18 @@ import type {
   CodexReportedUsage,
   CodexRuntimeEvent,
 } from '@ptah-extension/codex-runtime';
-import { isFileChangeToolInput, type FlatStreamEventUnion } from '@ptah-extension/shared';
+import {
+  isDesktopSecretTool,
+  isFileChangeToolInput,
+  redactDesktopToolInput,
+  type FlatStreamEventUnion,
+} from '@ptah-extension/shared';
 import { z } from 'zod';
 import { CodexChatAdapterError } from './codex-chat-adapter-error';
-import { presentCodexTool, presentCodexToolResult } from './codex-tool-presentation';
+import {
+  presentCodexTool,
+  presentCodexToolResult,
+} from './codex-tool-presentation';
 
 export const CODEX_FAILURE_NOTICE = 'Codex reported a runtime error.';
 
@@ -31,13 +39,25 @@ export interface CodexChatResult {
   readonly text: string;
   readonly usage?: CodexReportedUsage;
   readonly error?: string;
-  readonly limitReached?: { readonly reachedType: string; readonly resetsAt?: number };
+  readonly limitReached?: {
+    readonly reachedType: string;
+    readonly resetsAt?: number;
+  };
 }
 
 const limitReachedCause = z.object({
   limitReached: z.object({
-    reachedType: z.string().min(1).max(64).regex(/^[a-z][a-z0-9_]*$/),
-    resetsAt: z.number().int().nonnegative().max(8_640_000_000_000_000).optional(),
+    reachedType: z
+      .string()
+      .min(1)
+      .max(64)
+      .regex(/^[a-z][a-z0-9_]*$/),
+    resetsAt: z
+      .number()
+      .int()
+      .nonnegative()
+      .max(8_640_000_000_000_000)
+      .optional(),
   }),
 });
 
@@ -72,11 +92,14 @@ export interface CodexChatEventCallbacks {
 }
 
 interface AgentResultState {
-  readonly pending: Map<string, {
-    result: Extract<FlatStreamEventUnion, { eventType: 'tool_result' }>;
-    remaining: Set<string>;
-    receivers: readonly string[];
-  }>;
+  readonly pending: Map<
+    string,
+    {
+      result: Extract<FlatStreamEventUnion, { eventType: 'tool_result' }>;
+      remaining: Set<string>;
+      receivers: readonly string[];
+    }
+  >;
   readonly terminated: Set<string>;
   readonly texts: Map<string, string>;
 }
@@ -126,12 +149,18 @@ export class CodexChatEvents {
   private usage?: CodexReportedUsage;
   private readonly text = new Map<string, string>();
   private readonly blocks = new Map<string, number>();
-  private readonly tools = new Map<string, {
-    name: string;
-    fileStart?: Extract<FlatStreamEventUnion, { eventType: 'tool_start' }>;
-  }>();
+  private readonly tools = new Map<
+    string,
+    {
+      name: string;
+      fileStart?: Extract<FlatStreamEventUnion, { eventType: 'tool_start' }>;
+    }
+  >();
   private readonly agentStarts = new Set<string>();
-  private readonly nativeCards = new Map<string, Extract<CodexRuntimeEvent, { type: 'subagentActivity' }>>();
+  private readonly nativeCards = new Map<
+    string,
+    Extract<CodexRuntimeEvent, { type: 'subagentActivity' }>
+  >();
   private readonly nativeStarts = new Set<string>();
   private readonly nativeTerminals = new Set<string>();
   private readonly agentInputs = new Map<string, Record<string, unknown>>();
@@ -149,9 +178,15 @@ export class CodexChatEvents {
   ) {}
 
   get hasPendingChildren(): boolean {
-    return this.agentState.pending.size > 0 ||
-      [...this.nativeCards.values()].some((card) =>
-        !this.nativeTerminals.has(JSON.stringify([card.cardToolCallId, card.cycleId])));
+    return (
+      this.agentState.pending.size > 0 ||
+      [...this.nativeCards.values()].some(
+        (card) =>
+          !this.nativeTerminals.has(
+            JSON.stringify([card.cardToolCallId, card.cycleId]),
+          ),
+      )
+    );
   }
 
   /** The caller can end a bounded background drain without claiming a child answer. */
@@ -167,48 +202,72 @@ export class CodexChatEvents {
   }
 
   private flushHistoryResults(): FlatStreamEventUnion[] {
-    const results = [...this.agentState.pending.values()].map(({ result }) => result);
+    const results = [...this.agentState.pending.values()].map(
+      ({ result }) => result,
+    );
     this.agentState.pending.clear();
     return results;
   }
 
-  private completedAgentResult(toolId: string): FlatStreamEventUnion | undefined {
+  private completedAgentResult(
+    toolId: string,
+  ): FlatStreamEventUnion | undefined {
     const pending = this.agentState.pending.get(toolId);
     if (!pending || pending.remaining.size > 0) return undefined;
     this.agentState.pending.delete(toolId);
-    const text = pending.receivers.map((id) => this.agentState.texts.get(id) ?? '')
-      .filter(Boolean).join('\n');
+    const text = pending.receivers
+      .map((id) => this.agentState.texts.get(id) ?? '')
+      .filter(Boolean)
+      .join('\n');
     return { ...pending.result, output: text, timestamp: this.now() };
   }
 
   map(event: CodexRuntimeEvent): FlatStreamEventUnion[] {
-    if (event.parentToolUseId !== undefined &&
-      (event.threadId !== this.identity.threadId || event.turnId !== this.identity.turnId)) {
+    if (
+      event.parentToolUseId !== undefined &&
+      (event.threadId !== this.identity.threadId ||
+        event.turnId !== this.identity.turnId)
+    ) {
       const key = JSON.stringify([event.threadId, event.turnId]);
       let child = this.childProjections.get(key);
       if (!child) {
-        child = new CodexChatEvents(this.sessionId, {
-          contextId: event.contextId, processGeneration: event.processGeneration,
-          threadId: event.threadId, turnId: event.turnId,
-        }, {
-          ...this.callbacks,
-          // Child completion must not settle the root turn.
-          result: () => undefined,
-          // Child errors remain scoped to the child card.
-          error: () => undefined,
-        }, this.now, true, this.agentState, this.releaseOnTerminal);
+        child = new CodexChatEvents(
+          this.sessionId,
+          {
+            contextId: event.contextId,
+            processGeneration: event.processGeneration,
+            threadId: event.threadId,
+            turnId: event.turnId,
+          },
+          {
+            ...this.callbacks,
+            // Child completion must not settle the root turn.
+            result: () => undefined,
+            // Child errors remain scoped to the child card.
+            error: () => undefined,
+          },
+          this.now,
+          true,
+          this.agentState,
+          this.releaseOnTerminal,
+        );
         this.childProjections.set(key, child);
       }
       const childParent = event.parentToolUseId;
       const mapped: FlatStreamEventUnion[] = child
         .map({ ...event, parentToolUseId: undefined })
-        .map((entry): FlatStreamEventUnion => entry.eventType === 'agent_start'
-          ? entry : { ...entry, parentToolUseId: childParent });
+        .map((entry): FlatStreamEventUnion =>
+          entry.eventType === 'agent_start'
+            ? entry
+            : { ...entry, parentToolUseId: childParent },
+        );
       if (event.type === 'toolCompleted') {
         const pending = this.agentState.pending.get(event.toolId);
-        if (pending) pending.result = {
-          ...pending.result, parentToolUseId: event.parentToolUseId,
-        };
+        if (pending)
+          pending.result = {
+            ...pending.result,
+            parentToolUseId: event.parentToolUseId,
+          };
       }
       if (event.type === 'terminal') {
         this.agentState.terminated.add(event.threadId);
@@ -221,21 +280,47 @@ export class CodexChatEvents {
         const card = this.nativeCards.get(childParent);
         const native = event.native ?? card;
         if (native) {
-          const terminalKey = JSON.stringify([childParent, native.cycleId, event.status]);
+          const terminalKey = JSON.stringify([
+            childParent,
+            native.cycleId,
+            event.status,
+          ]);
           if (!this.nativeTerminals.has(terminalKey)) {
             this.nativeTerminals.add(terminalKey);
-            this.nativeTerminals.add(JSON.stringify([childParent, native.cycleId]));
-            mapped.push(this.nativeStatus({
-              agentThreadId: native.agentThreadId, activityId: native.activityId,
-              cycleId: native.cycleId, cycleOrdinal: native.cycleOrdinal,
-              kind: native.kind, cardToolCallId: childParent,
-            }, {
-              id: JSON.stringify([event.contextId, event.processGeneration, event.threadId, event.turnId, event.sequence]),
-              messageId: JSON.stringify([event.threadId, event.turnId]),
-              sessionId: this.sessionId, timestamp: this.now(), source: 'stream',
-            }, event.status === 'failed' || event.error !== undefined ? 'failed' :
-              event.status === 'interrupted' ? 'paused' : 'completed',
-            event.error?.message));
+            this.nativeTerminals.add(
+              JSON.stringify([childParent, native.cycleId]),
+            );
+            mapped.push(
+              this.nativeStatus(
+                {
+                  agentThreadId: native.agentThreadId,
+                  activityId: native.activityId,
+                  cycleId: native.cycleId,
+                  cycleOrdinal: native.cycleOrdinal,
+                  kind: native.kind,
+                  cardToolCallId: childParent,
+                },
+                {
+                  id: JSON.stringify([
+                    event.contextId,
+                    event.processGeneration,
+                    event.threadId,
+                    event.turnId,
+                    event.sequence,
+                  ]),
+                  messageId: JSON.stringify([event.threadId, event.turnId]),
+                  sessionId: this.sessionId,
+                  timestamp: this.now(),
+                  source: 'stream',
+                },
+                event.status === 'failed' || event.error !== undefined
+                  ? 'failed'
+                  : event.status === 'interrupted'
+                    ? 'paused'
+                    : 'completed',
+                event.error?.message,
+              ),
+            );
           }
         }
       }
@@ -266,18 +351,28 @@ export class CodexChatEvents {
       source: 'stream' as const,
     };
     if (event.type === 'steeredUserMessage') {
-      if (event.parentToolUseId || this.consumedPrompts.has(event.clientMessageId)) return [];
+      if (
+        event.parentToolUseId ||
+        this.consumedPrompts.has(event.clientMessageId)
+      )
+        return [];
       this.consumedPrompts.add(event.clientMessageId);
-      this.segmentId = JSON.stringify([event.threadId, event.turnId, event.clientMessageId]);
-      return [{
-        ...base,
-        source: 'complete',
-        eventType: 'message_start',
-        messageId: event.clientMessageId,
-        clientMessageId: event.clientMessageId,
-        role: 'user',
-        promptBoundary: 'steered',
-      }];
+      this.segmentId = JSON.stringify([
+        event.threadId,
+        event.turnId,
+        event.clientMessageId,
+      ]);
+      return [
+        {
+          ...base,
+          source: 'complete',
+          eventType: 'message_start',
+          messageId: event.clientMessageId,
+          clientMessageId: event.clientMessageId,
+          role: 'user',
+          promptBoundary: 'steered',
+        },
+      ];
     }
     const projected = this.project(event, base);
     // Neither a card-only question nor a diagnostic opens assistant content.
@@ -286,9 +381,13 @@ export class CodexChatEvents {
       (event.type === 'userInputAsync' && event.presentation !== 'text') ||
       (event.type === 'terminal' &&
         (event.status !== 'completed' || event.error !== undefined))
-    ) return projected;
+    )
+      return projected;
     const currentMessageId = this.segmentId ?? turnMessageId;
-    if (base.messageId !== currentMessageId || this.startedMessageId === currentMessageId)
+    if (
+      base.messageId !== currentMessageId ||
+      this.startedMessageId === currentMessageId
+    )
       return projected;
     this.startedMessageId = currentMessageId;
     return [
@@ -302,9 +401,13 @@ export class CodexChatEvents {
     ];
   }
 
-  private messageIdFor(event: CodexRuntimeEvent, turnMessageId: string): string {
+  private messageIdFor(
+    event: CodexRuntimeEvent,
+    turnMessageId: string,
+  ): string {
     const currentMessageId = this.segmentId ?? turnMessageId;
-    if (event.type === 'terminal') return this.startedMessageId ?? currentMessageId;
+    if (event.type === 'terminal')
+      return this.startedMessageId ?? currentMessageId;
     let key: string;
     switch (event.type) {
       case 'textDelta':
@@ -401,14 +504,18 @@ export class CodexChatEvents {
           if (event.text === '') return [];
           // Keep a continuation's first complete block behind its message
           // start in the same stream, including when the renderer resyncs.
-          if (base.messageId !== JSON.stringify([event.threadId, event.turnId])) {
-            return [{
-              ...base,
-              source: 'complete',
-              eventType: 'thinking_delta',
-              delta: event.text,
-              blockIndex,
-            }];
+          if (
+            base.messageId !== JSON.stringify([event.threadId, event.turnId])
+          ) {
+            return [
+              {
+                ...base,
+                source: 'complete',
+                eventType: 'thinking_delta',
+                delta: event.text,
+                blockIndex,
+              },
+            ];
           }
           this.track(
             this.callbacks.content({
@@ -431,42 +538,84 @@ export class CodexChatEvents {
         ];
       }
       case 'toolStarted': {
+        const toolName =
+          event.agentThreadIds !== undefined ? 'Task' : event.toolName;
+        const safeRawInput = redactDesktopToolInput(toolName, event.input);
+        const safeRecordInput =
+          typeof safeRawInput === 'object' &&
+          safeRawInput !== null &&
+          !Array.isArray(safeRawInput)
+            ? Object.fromEntries(Object.entries(safeRawInput))
+            : undefined;
         const start = this.toolStartEvent(
-          event.toolId, event.agentThreadIds !== undefined ? 'Task' : event.toolName,
-          event.agentThreadIds !== undefined, base,
-          typeof event.input === 'object' && event.input !== null && !Array.isArray(event.input)
-            ? Object.fromEntries(Object.entries(event.input)) : undefined,
+          event.toolId,
+          toolName,
+          event.agentThreadIds !== undefined,
+          base,
+          safeRecordInput,
         );
         this.tools.set(event.toolId, {
           name: event.toolName,
           fileStart: event.toolName === 'fileChange' ? start : undefined,
         });
-        if (event.agentThreadIds !== undefined && typeof event.input === 'object' &&
-          event.input !== null && !Array.isArray(event.input))
-          this.agentInputs.set(event.toolId, Object.fromEntries(Object.entries(event.input)));
-        return [
-          start,
-          ...this.agentStartEvents(event, base),
-        ];
+        if (
+          event.agentThreadIds !== undefined &&
+          typeof event.input === 'object' &&
+          event.input !== null &&
+          !Array.isArray(event.input)
+        )
+          this.agentInputs.set(
+            event.toolId,
+            Object.fromEntries(Object.entries(event.input)),
+          );
+        return [start, ...this.agentStartEvents(event, base)];
       }
       case 'subagentActivity': {
         // A limited child is untracked: no child terminal follows, so it
         // settles now as failed and does not hold the background drain.
         const limited = event.limitMessage !== undefined;
-        if (limited || event.kind === 'completed' || event.kind === 'interrupted')
-          this.nativeTerminals.add(JSON.stringify([event.cardToolCallId, event.cycleId]));
-        const first = event.kind === 'started' && !this.nativeStarts.has(event.cardToolCallId);
+        if (
+          limited ||
+          event.kind === 'completed' ||
+          event.kind === 'interrupted'
+        )
+          this.nativeTerminals.add(
+            JSON.stringify([event.cardToolCallId, event.cycleId]),
+          );
+        const first =
+          event.kind === 'started' &&
+          !this.nativeStarts.has(event.cardToolCallId);
         if (first) this.nativeStarts.add(event.cardToolCallId);
         this.nativeCards.set(event.cardToolCallId, event);
-        const label = event.agentPath.split('/').filter(Boolean).at(-1) ?? event.agentPath;
+        const label =
+          event.agentPath.split('/').filter(Boolean).at(-1) ?? event.agentPath;
         return [
-          ...(first ? [
-            this.toolStartEvent(event.cardToolCallId, 'Task', true, base, { description: label }),
-            this.agentStartEvent(event.cardToolCallId, event.agentThreadId, 'codex', label, base),
-          ] : []),
-          this.nativeStatus(event, base, limited ? 'failed' :
-            event.kind === 'interrupted' ? 'paused' : event.kind === 'completed' ? 'completed' : 'running',
-          event.limitMessage),
+          ...(first
+            ? [
+                this.toolStartEvent(event.cardToolCallId, 'Task', true, base, {
+                  description: label,
+                }),
+                this.agentStartEvent(
+                  event.cardToolCallId,
+                  event.agentThreadId,
+                  'codex',
+                  label,
+                  base,
+                ),
+              ]
+            : []),
+          this.nativeStatus(
+            event,
+            base,
+            limited
+              ? 'failed'
+              : event.kind === 'interrupted'
+                ? 'paused'
+                : event.kind === 'completed'
+                  ? 'completed'
+                  : 'running',
+            event.limitMessage,
+          ),
         ];
       }
       case 'toolCompleted': {
@@ -476,38 +625,63 @@ export class CodexChatEvents {
         this.tools.delete(event.toolId);
         const starts = this.agentStartEvents(event, base);
         this.agentInputs.delete(event.toolId);
-        const resultEvent: Extract<FlatStreamEventUnion, { eventType: 'tool_result' }> = {
+        const isSecretDesktop = isDesktopSecretTool(tool?.name);
+        const presentedResult = presentCodexToolResult({
+          toolName: tool?.name,
+          status: event.status,
+          output: event.output,
+          ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }),
+          ...(event.errorText === undefined
+            ? {}
+            : { errorText: event.errorText }),
+        });
+        const resultEvent: Extract<
+          FlatStreamEventUnion,
+          { eventType: 'tool_result' }
+        > = {
           ...base,
           eventType: 'tool_result',
           toolCallId: event.toolId,
-          ...presentCodexToolResult({
-            toolName: tool?.name,
-            status: event.status,
-            output: event.output,
-            ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }),
-            ...(event.errorText === undefined ? {} : { errorText: event.errorText }),
-          }),
+          ...(isSecretDesktop
+            ? {
+                output:
+                  event.status === 'cancelled'
+                    ? presentedResult.output
+                    : event.status === 'failed'
+                      ? 'Desktop control tool failed'
+                      : '',
+                isError: presentedResult.isError,
+              }
+            : presentedResult),
         };
         if (event.status === 'completed' && event.agentThreadIds?.length) {
           const receivers = event.agentThreadIds;
           this.agentState.pending.set(event.toolId, {
             result: resultEvent,
             receivers,
-            remaining: new Set(receivers.filter((id) => !this.agentState.terminated.has(id))),
+            remaining: new Set(
+              receivers.filter((id) => !this.agentState.terminated.has(id)),
+            ),
           });
           const completed = this.completedAgentResult(event.toolId);
           return completed ? [...starts, completed] : starts;
         }
-        if (tool?.fileStart && event.status === 'completed' && isFileChangeToolInput(event.output)) {
-          const presentation = presentCodexTool(tool.name, { changes: event.output.changes });
-          if (JSON.stringify(presentation.toolInput) !== JSON.stringify(tool.fileStart.toolInput)) {
+        if (
+          tool?.fileStart &&
+          event.status === 'completed' &&
+          isFileChangeToolInput(event.output)
+        ) {
+          const presentation = presentCodexTool(tool.name, {
+            changes: event.output.changes,
+          });
+          if (
+            JSON.stringify(presentation.toolInput) !==
+            JSON.stringify(tool.fileStart.toolInput)
+          ) {
             starts.push({ ...tool.fileStart, ...presentation });
           }
         }
-        return [
-          ...starts,
-          resultEvent,
-        ];
+        return [...starts, resultEvent];
       }
       case 'usage':
         this.usage = event.usage;
@@ -535,7 +709,8 @@ export class CodexChatEvents {
         return [];
       case 'terminal': {
         const unresolvedAgentResults = this.releaseOnTerminal
-          ? this.flushHistoryResults() : [];
+          ? this.flushHistoryResults()
+          : [];
         this.terminal = true;
         const failed = event.status === 'failed' || event.error !== undefined;
         const limitReached = failed ? reachedCause(event.error) : undefined;
@@ -563,9 +738,13 @@ export class CodexChatEvents {
         // adds the transcript notice separately. A completed terminal stays a
         // clean settlement.
         if (failed) {
-          this.streamFailure = new CodexChatAdapterError('runtime-failed', 'turn', {
-            webviewReported: true,
-          });
+          this.streamFailure = new CodexChatAdapterError(
+            'runtime-failed',
+            'turn',
+            {
+              webviewReported: true,
+            },
+          );
         } else if (event.status === 'interrupted') {
           this.streamFailure = new CodexChatAdapterError('cancelled', 'turn');
         }
@@ -589,13 +768,26 @@ export class CodexChatEvents {
   }
 
   private agentStartEvents(
-    event: Extract<CodexRuntimeEvent, { type: 'toolStarted' | 'toolCompleted' }>,
-    base: { id: string; messageId: string; sessionId: string; timestamp: number; source: 'stream' },
+    event: Extract<
+      CodexRuntimeEvent,
+      { type: 'toolStarted' | 'toolCompleted' }
+    >,
+    base: {
+      id: string;
+      messageId: string;
+      sessionId: string;
+      timestamp: number;
+      source: 'stream';
+    },
   ): FlatStreamEventUnion[] {
     const ids = event.agentThreadIds ?? [];
-    const input = event.type === 'toolStarted' && typeof event.input === 'object' &&
-      event.input !== null && !Array.isArray(event.input)
-      ? Object.fromEntries(Object.entries(event.input)) : this.agentInputs.get(event.toolId);
+    const input =
+      event.type === 'toolStarted' &&
+      typeof event.input === 'object' &&
+      event.input !== null &&
+      !Array.isArray(event.input)
+        ? Object.fromEntries(Object.entries(event.input))
+        : this.agentInputs.get(event.toolId);
     const agentType = input?.['subagent_type'];
     const description = input?.['description'];
     const prompt = input?.['prompt'];
@@ -603,40 +795,119 @@ export class CodexChatEvents {
       const key = JSON.stringify([event.toolId, agentId]);
       if (this.agentStarts.has(key)) return [];
       this.agentStarts.add(key);
-      return [this.agentStartEvent(event.toolId, agentId,
-        typeof agentType === 'string' ? agentType : 'codex',
-        typeof description === 'string' ? description : 'Codex sub-agent', base,
-        typeof prompt === 'string' ? prompt : undefined)];
+      return [
+        this.agentStartEvent(
+          event.toolId,
+          agentId,
+          typeof agentType === 'string' ? agentType : 'codex',
+          typeof description === 'string' ? description : 'Codex sub-agent',
+          base,
+          typeof prompt === 'string' ? prompt : undefined,
+        ),
+      ];
     });
   }
 
-  private toolStartEvent(toolCallId: string, toolName: string, isTaskTool: boolean,
-    base: { id: string; messageId: string; sessionId: string; timestamp: number; source: 'stream' },
-    input?: Record<string, unknown>): Extract<FlatStreamEventUnion, { eventType: 'tool_start' }> {
-    return { ...base, eventType: 'tool_start', toolCallId, isTaskTool,
-      ...presentCodexTool(toolName, input) };
+  private toolStartEvent(
+    toolCallId: string,
+    toolName: string,
+    isTaskTool: boolean,
+    base: {
+      id: string;
+      messageId: string;
+      sessionId: string;
+      timestamp: number;
+      source: 'stream';
+    },
+    input?: Record<string, unknown>,
+  ): Extract<FlatStreamEventUnion, { eventType: 'tool_start' }> {
+    const safeInput =
+      input === undefined ? undefined : redactDesktopToolInput(toolName, input);
+    const presented = presentCodexTool(toolName, safeInput);
+    const safePresentedInput =
+      presented.toolInput === undefined
+        ? undefined
+        : redactDesktopToolInput(
+            presented.toolName,
+            redactDesktopToolInput(toolName, presented.toolInput),
+          );
+    return {
+      ...base,
+      eventType: 'tool_start',
+      toolCallId,
+      isTaskTool,
+      toolName: presented.toolName,
+      ...(safePresentedInput === undefined
+        ? {}
+        : { toolInput: safePresentedInput }),
+    };
   }
 
-  private agentStartEvent(toolCallId: string, agentId: string, agentType: string,
+  private agentStartEvent(
+    toolCallId: string,
+    agentId: string,
+    agentType: string,
     agentDescription: string,
-    base: { id: string; messageId: string; sessionId: string; timestamp: number; source: 'stream' },
-    agentPrompt?: string): Extract<FlatStreamEventUnion, { eventType: 'agent_start' }> {
-    return { ...base, id: `${base.id}:agent:${agentId}`, eventType: 'agent_start',
-      toolCallId, agentId, agentType, agentDescription,
-      ...(agentPrompt === undefined ? {} : { agentPrompt }), parentToolUseId: toolCallId };
+    base: {
+      id: string;
+      messageId: string;
+      sessionId: string;
+      timestamp: number;
+      source: 'stream';
+    },
+    agentPrompt?: string,
+  ): Extract<FlatStreamEventUnion, { eventType: 'agent_start' }> {
+    return {
+      ...base,
+      id: `${base.id}:agent:${agentId}`,
+      eventType: 'agent_start',
+      toolCallId,
+      agentId,
+      agentType,
+      agentDescription,
+      ...(agentPrompt === undefined ? {} : { agentPrompt }),
+      parentToolUseId: toolCallId,
+    };
   }
 
-  private nativeStatus(event: Pick<Extract<CodexRuntimeEvent, { type: 'subagentActivity' }>,
-    'cardToolCallId' | 'agentThreadId' | 'activityId' | 'cycleId' | 'cycleOrdinal' | 'kind'>,
-    base: { id: string; messageId: string; sessionId: string; timestamp: number; source: 'stream' },
-    status: 'running' | 'paused' | 'completed' | 'failed', errorMessage?: string,
+  private nativeStatus(
+    event: Pick<
+      Extract<CodexRuntimeEvent, { type: 'subagentActivity' }>,
+      | 'cardToolCallId'
+      | 'agentThreadId'
+      | 'activityId'
+      | 'cycleId'
+      | 'cycleOrdinal'
+      | 'kind'
+    >,
+    base: {
+      id: string;
+      messageId: string;
+      sessionId: string;
+      timestamp: number;
+      source: 'stream';
+    },
+    status: 'running' | 'paused' | 'completed' | 'failed',
+    errorMessage?: string,
   ): Extract<FlatStreamEventUnion, { eventType: 'agent_status' }> {
-    return { ...base, eventType: 'agent_status', parentToolUseId: event.cardToolCallId,
-      agentId: event.agentThreadId, status,
-      ...(status === 'failed' && errorMessage !== undefined ? { errorMessage } : {}),
-      native: { provider: 'codex', agentThreadId: event.agentThreadId,
-        activityId: event.activityId, cycleId: event.cycleId,
-        cycleOrdinal: event.cycleOrdinal, kind: event.kind } };
+    return {
+      ...base,
+      eventType: 'agent_status',
+      parentToolUseId: event.cardToolCallId,
+      agentId: event.agentThreadId,
+      status,
+      ...(status === 'failed' && errorMessage !== undefined
+        ? { errorMessage }
+        : {}),
+      native: {
+        provider: 'codex',
+        agentThreadId: event.agentThreadId,
+        activityId: event.activityId,
+        cycleId: event.cycleId,
+        cycleOrdinal: event.cycleOrdinal,
+        kind: event.kind,
+      },
+    };
   }
 
   private block(kind: string, itemId: string): number {

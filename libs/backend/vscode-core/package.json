@@ -20,7 +20,6 @@
     "tsyringe": "*",
     "@ptah-extension/platform-core": "0.0.1",
     "@ptah-extension/shared": "0.0.1",
-    "@sentry/node": "*",
     "@types/vscode": "*",
     "which": "*",
     "zod": "*"

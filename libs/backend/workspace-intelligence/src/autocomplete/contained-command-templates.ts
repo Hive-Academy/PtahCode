@@ -777,6 +777,7 @@ export class ContainedCommandTemplates {
       folded,
       scope,
       description,
+      file,
     };
     entries.set(folded, {
       ref,

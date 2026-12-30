@@ -523,3 +523,63 @@ describe('resolveLinkedFilePath', () => {
     });
   });
 });
+
+describe('linked file remote options', () => {
+  const root = path.resolve('example-workspace');
+  const roots = { registered: [root], listWorktrees: async () => [] };
+  it('runs the lexical callback before filesystem inspection', async () => {
+    const api = { realpath: jest.fn(), stat: jest.fn(), lstat: jest.fn() };
+    const lexicalCheck = jest.fn(() => false);
+    expect(
+      await resolveLinkedFilePath(
+        { workspaceRoot: root, path: '.git/config' },
+        roots,
+        { fs: api, lexicalCheck },
+      ),
+    ).toEqual({ kind: 'rejected', reason: 'not-available-remotely' });
+    expect(lexicalCheck).toHaveBeenCalledWith(
+      path.join(root, '.git/config'),
+      root,
+    );
+    expect(api.realpath).not.toHaveBeenCalled();
+    expect(api.stat).not.toHaveBeenCalled();
+    expect(api.lstat).not.toHaveBeenCalled();
+  });
+  it('checks the resolved target before kind and size inspection', async () => {
+    const target = path.join(root, '.git/config');
+    const api = {
+      realpath: jest.fn(async (value) => (value === root ? root : target)),
+      stat: jest.fn(),
+    };
+    const realCheck = jest.fn(() => false);
+    expect(
+      await resolveLinkedFilePath(
+        { workspaceRoot: root, path: 'notes.md' },
+        roots,
+        { fs: api, realCheck },
+      ),
+    ).toEqual({ kind: 'rejected', reason: 'not-available-remotely' });
+    expect(realCheck).toHaveBeenCalledWith(target, root, [root]);
+    expect(api.stat).not.toHaveBeenCalled();
+  });
+
+  it('uses the unresolved-link option only when requested', async () => {
+    const api = {
+      realpath: jest.fn().mockRejectedValue({ code: 'ENOENT' }),
+      stat: jest.fn(),
+      lstat: jest.fn().mockResolvedValue({}),
+    };
+    const request = { workspaceRoot: root, path: 'notes.md' };
+    expect(await resolveLinkedFilePath(request, roots, { fs: api })).toEqual({
+      kind: 'rejected',
+      reason: 'not-found',
+    });
+    expect(api.lstat).not.toHaveBeenCalled();
+    expect(
+      await resolveLinkedFilePath(request, roots, {
+        fs: api,
+        refuseUnresolvedLinks: true,
+      }),
+    ).toEqual({ kind: 'rejected', reason: 'not-available-remotely' });
+  });
+});

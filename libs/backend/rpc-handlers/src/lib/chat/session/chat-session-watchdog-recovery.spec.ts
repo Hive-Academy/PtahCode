@@ -783,6 +783,7 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
           },
         },
         pendingLineage: new Map(),
+        pendingChildHandoffs: new Map(),
         subagentRegistry: { isResumeStateHydrated: () => false },
         ensureResumeStateHydrated: async () => false,
       });

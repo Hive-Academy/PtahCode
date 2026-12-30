@@ -31,6 +31,8 @@ export const RPC_USER_ERROR_CODES = [
   'BOT_POLICY_UNAVAILABLE',
   'BOT_ROLLOVER_IN_PROGRESS',
   'BOT_SESSION_OWNED',
+  /** Input for a bot session arrived without the admitted active run. */
+  'BOT_RUN_REQUIRED',
   'REVIEW_DISABLED',
   'SESSION_NOT_FOUND',
   /** The live session registration changed during follow-up admission. */
@@ -144,6 +146,20 @@ export const RPC_USER_ERROR_CODES = [
   'SETUP_MODEL_INVALID',
   'ANALYSIS_LOAD_FAILED',
   'SKILLS_RECOMMEND_FAILED',
+  /** The skill draft was replaced by a newer revision or removed before accept. */
+  'SKILL_DRAFT_NOT_FOUND',
+  /** The skill draft hash or destination changed after the user reviewed it. */
+  'SKILL_DRAFT_CHANGED',
+  /** A workspace-scoped skill draft cannot be accepted in the current workspace state. */
+  'SKILL_DRAFT_WORKSPACE_MISMATCH',
+  /** Accepting the skill draft would overwrite an existing skill in either scope. */
+  'SKILL_EXISTS',
+  /** Refused writing the skill because the folder is a link, outside the plugins root, or has an invalid id. */
+  'SKILL_DESTINATION_UNSAFE',
+  /** A skill draft could not be removed from the drafts folder; the draft stays and the user can try again. */
+  'SKILL_DRAFT_DISCARD_FAILED',
+  /** Another Ptah window holds the skill drafts lock; nothing was changed and the user can try again. */
+  'SKILL_DRAFTS_BUSY',
 ] as const;
 
 export type RpcUserErrorCode = (typeof RPC_USER_ERROR_CODES)[number];

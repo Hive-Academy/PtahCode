@@ -25,11 +25,25 @@ const HOST_SOURCES = Object.keys(HOST_SOURCE_SCALARS) as Array<
 >;
 
 const CLAUDE_PTAH_UI_HINT =
-  'In Ptah Electron use ```ptah-ui for compact summaries, stats, changed files, tests or charts. ```ptah-ui display [id] opens the side panel. Reuse the id to update in place. Reference $diff $tests $usage $agents $limits. The host supplies values. Never type them. For reports, dashboards or visual views, publish one self-contained HTML page via ptah_artifact_publish and describe it in one sentence. Blocks alone never suffice for reports. Before publishing load ptah-surface-authoring and any available design or data-visualization skill (frontend-design, dataviz).';
+  'In Ptah Electron use ```ptah-ui for compact summaries, stats, changed files, tests or charts. ```ptah-ui display [id] opens the side panel. Reuse the id to update in place. Reference $diff $tests $usage $agents $limits. The host supplies values. Never type them. For reports, dashboards or visual views, publish one self-contained HTML page via ptah_artifact_publish and describe it in one sentence. Blocks alone never suffice for reports. Also publish a page for more than 3 sections, 20 rows, 6 phases or 3 options, or for images. Before publishing load ptah-surface-authoring and any available design or data-visualization skill (frontend-design, dataviz).';
 
 describe('PTAH_UI_HINT', () => {
+  // 153 tokens measured. The cap was 140; the row-5 page sentence of the one
+  // form table (design 5.1, TASK_2026_2652) adds 27 tokens, so the cap is the
+  // measured value plus a small margin.
   it('stays within the report-rule token budget', () => {
-    expect(encode(PTAH_UI_HINT).length).toBeLessThanOrEqual(140);
+    expect(encode(PTAH_UI_HINT).length).toBeLessThanOrEqual(160);
+  });
+
+  it('carries the row-5 page threshold of the form table', () => {
+    const sentence =
+      'Also publish a page for more than 3 sections, 20 rows, 6 phases or 3 options, or for images.';
+    expect(PTAH_UI_HINT).toContain(sentence);
+    expect(PTAH_UI_HINT_CODEX).toContain(sentence);
+    // Row 4 (an explicit report request) comes first, row 5 right after it.
+    expect(
+      PTAH_UI_HINT.indexOf('For reports, dashboards or visual views'),
+    ).toBeLessThan(PTAH_UI_HINT.indexOf(sentence));
   });
 
   it('keeps the Claude text byte-identical, including the skill sentence', () => {
@@ -64,7 +78,9 @@ describe('PTAH_UI_HINT', () => {
 
   it('future-fence guard: every ptah-ui fence the hint may contain parses (it contains none today)', () => {
     const examples = Array.from(
-      PTAH_UI_HINT.matchAll(/```ptah-ui(?: display(?: \S+)?)?\n([\s\S]*?)\n```/g),
+      PTAH_UI_HINT.matchAll(
+        /```ptah-ui(?: display(?: \S+)?)?\n([\s\S]*?)\n```/g,
+      ),
       (match) => match[1],
     );
 
@@ -106,7 +122,8 @@ describe('PTAH_UI_HINT_CODEX', () => {
     expect(PTAH_UI_HINT_CODEX).not.toContain('skill');
     expect(PTAH_UI_HINT_CODEX).not.toContain('frontend-design');
     expect(PTAH_UI_HINT_CODEX).not.toContain('dataviz');
-    expect(encode(PTAH_UI_HINT_CODEX).length).toBeLessThanOrEqual(110);
+    // 126 tokens measured (was under 110 before the row-5 sentence).
+    expect(encode(PTAH_UI_HINT_CODEX).length).toBeLessThanOrEqual(135);
   });
 });
 
@@ -127,15 +144,22 @@ describe('routeSurfaceRequest', () => {
     'show a representational view of my work',
     'send me a report of all in-progress tasks',
     'make a dashboard of my work',
-  ])('routes visual request %s to a report', prompt => {
-    expect(routeSurfaceRequest(prompt, { skillLookup: false }).kind).toBe('report');
+  ])('routes visual request %s to a report', (prompt) => {
+    expect(routeSurfaceRequest(prompt, { skillLookup: false }).kind).toBe(
+      'report',
+    );
   });
 
   it.each([
-    'file a bug report', 'report this error', 'fix the chart component bug',
-    'rename the plot variable', 'what does the diagram.ts file do',
-    'show me the chart component source', 'create a chart component',
-    'fix the graph rendering bug', 'refactor plot.ts',
+    'file a bug report',
+    'report this error',
+    'fix the chart component bug',
+    'rename the plot variable',
+    'what does the diagram.ts file do',
+    'show me the chart component source',
+    'create a chart component',
+    'fix the graph rendering bug',
+    'refactor plot.ts',
     'add a test for the diagram module',
     'can you report on the crash',
     'debug a diagram of the module dependencies',
@@ -149,8 +173,10 @@ describe('routeSurfaceRequest', () => {
     'Why is the dashboard failing?',
     'the dashboard page is slow',
     'where is the dashboard component',
-  ])('keeps nonvisual request %s compact', prompt => {
-    expect(routeSurfaceRequest(prompt, { skillLookup: false }).kind).toBe('compact');
+  ])('keeps nonvisual request %s compact', (prompt) => {
+    expect(routeSurfaceRequest(prompt, { skillLookup: false }).kind).toBe(
+      'compact',
+    );
   });
   const report = 'send me a report of all in-progress tasks';
 

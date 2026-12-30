@@ -1,4 +1,5 @@
 import { injectable, inject } from 'tsyringe';
+import { redactDesktopToolInput } from '@ptah-extension/shared';
 import type {
   Logger,
   SubagentRegistryService,
@@ -25,6 +26,24 @@ import {
 } from './subagent-run-tag';
 
 const RUN_TAG_MISS_HISTORY_SIZE = 256;
+const DESKTOP_TOOL_PROBE: Record<string, unknown> = {};
+
+function isDesktopSecretTool(toolName: string): boolean {
+  return (
+    redactDesktopToolInput(toolName, DESKTOP_TOOL_PROBE) !== DESKTOP_TOOL_PROBE
+  );
+}
+
+function scrubDesktopOutput(
+  toolName: string,
+  success: boolean,
+  toolResponse: unknown,
+): unknown {
+  if (!isDesktopSecretTool(toolName)) {
+    return toolResponse;
+  }
+  return { ok: success };
+}
 
 /**
  * Upper bound for one output cap. The SDK's hook timeout defaults to 60 s; a
@@ -292,7 +311,12 @@ export class PostToolUseHookHandler {
       // file costs only disk.
       const outcome = await Promise.race([
         capper
-          .cap(input.tool_name, input.tool_input, input.tool_response, cwd)
+          .cap(
+            input.tool_name,
+            redactDesktopToolInput(input.tool_name, input.tool_input),
+            input.tool_response,
+            cwd,
+          )
           .then((output) => ({ output })),
         interruption,
       ]);
@@ -357,8 +381,12 @@ export class PostToolUseHookHandler {
       this.callbackRegistry.notifyAll({
         toolName: input.tool_name,
         toolUseId: input.tool_use_id,
-        toolInput: input.tool_input,
-        toolOutput: input.tool_response,
+        toolInput: redactDesktopToolInput(input.tool_name, input.tool_input),
+        toolOutput: scrubDesktopOutput(
+          input.tool_name,
+          success,
+          input.tool_response,
+        ),
         exitCode,
         success,
         sessionId: resolvedSessionId,

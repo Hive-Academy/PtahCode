@@ -30,6 +30,8 @@ import {
   resolveClaudeBuiltinPolicy,
   unverifiedCapabilityPolicy,
   withClaudeBuiltinSkillDenials,
+  VISUAL_REPORTS_TEXT,
+  VISUAL_REPORTS_TEXT_CODEX,
   type SdkPermissionHandler,
 } from '@ptah-extension/agent-sdk';
 import type { PtahSpawnAssembly } from '../ptah-cli/helpers/ptah-cli-spawn-options.service';
@@ -919,5 +921,26 @@ describe('buildClaudeSdkLaneOptions — lane tool gate (TASK_2026_2297 P4)', () 
       assertCertifiedLaunch(launch, claudeActualLaunch(options), 'final'),
     ).not.toThrow();
     await expect(preToolUse(options, 'Bash')).resolves.toEqual([deniedByPtah]);
+  });
+});
+
+describe('buildClaudeSdkLaneOptions — visual reports switch (TASK_2026_2652)', () => {
+  it('appends only the assembly prompt, so the switch text never reaches a lane', () => {
+    const options = buildClaudeSdkLaneOptions(
+      laneInput(assemblyFor(verifiedPolicy())),
+    );
+    expect(options.systemPrompt).toEqual({
+      type: 'preset',
+      preset: 'claude_code',
+      append: 'Role: reviewer',
+    });
+    const serialized = JSON.stringify(options);
+    expect(serialized).not.toContain(
+      JSON.stringify(VISUAL_REPORTS_TEXT).slice(1, 60),
+    );
+    expect(serialized).not.toContain(
+      JSON.stringify(VISUAL_REPORTS_TEXT_CODEX).slice(1, 60),
+    );
+    expect(serialized).not.toContain('# Visual reports');
   });
 });

@@ -14,14 +14,17 @@ jest.mock('@ptah-extension/workspace-intelligence', () => ({
 
 import {
   DelegateFirstService,
+  SessionAdmissionRefusedError,
   type SessionIdResolvedCallbackRegistry,
 } from '@ptah-extension/agent-sdk';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
-import type {
-  AIMessageOptions,
-  QueuedFollowUpSnapshot,
-  QueuedFollowUpStateChange,
-  SessionId,
+import {
+  CHAT_DELEGATE_FIRST_PERSONA,
+  type AIMessageOptions,
+  type PermissionLevel,
+  type QueuedFollowUpSnapshot,
+  type QueuedFollowUpStateChange,
+  type SessionId,
 } from '@ptah-extension/shared';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -40,13 +43,33 @@ mkdirSync(WORKSPACE);
 const TAB = '5b0f6c2e-1d7a-4f3b-8e9c-a1b2c3d4e5f6';
 const NEW_TAB = '6c1a7d3f-2e8b-4a4c-9f0d-b2c3d4e5f6a7';
 const SESSION = '0d4c3f0e-6a51-4c55-9a8e-2d3f8c1b7a10' as SessionId;
+const NEW_SESSION = '7d2b8e4a-3f9c-4b5d-8a1e-c3d4e5f6a7b8' as SessionId;
 const MESSAGE = '33333333-4444-4555-8666-777777777777';
 
 type ResolvedListener = Parameters<
   SessionIdResolvedCallbackRegistry['register']
 >[0];
 
-function makeHarness(opts: { busy?: boolean } = {}) {
+function makeHarness(
+  opts: {
+    busy?: boolean;
+    permissionLevel?: PermissionLevel;
+    globalLevel?: PermissionLevel;
+    isChildMetadata?: boolean;
+    providerId?: string;
+    metadataProviderId?: string;
+    wireSessionIdResolved?: boolean;
+  } = {},
+) {
+  // The global (autopilot) level a query without a level starts at.
+  let globalLevel: PermissionLevel = opts.globalLevel ?? 'yolo';
+  const endListeners: Array<
+    (event: {
+      sessionId: string;
+      cause: string;
+      workspaceRoot?: string;
+    }) => void
+  > = [];
   const logger = createMockLogger();
   const resolvedListeners: ResolvedListener[] = [];
   const resolvedEvents = {
@@ -65,12 +88,65 @@ function makeHarness(opts: { busy?: boolean } = {}) {
     settings,
   );
   const begin = jest.spyOn(delegateFirst, 'begin');
+  const setMode = jest.spyOn(delegateFirst, 'setMode');
+  const markChildSession = jest.fn().mockResolvedValue(undefined);
+  const metadataGet = jest.fn(async (id: string) =>
+    id === SESSION
+      ? {
+          workspaceId: WORKSPACE,
+          workingDirectory: WORKSPACE,
+          ...(opts.metadataProviderId
+            ? { providerId: opts.metadataProviderId }
+            : {}),
+          ...(opts.isChildMetadata ? { isChildSession: true } : {}),
+        }
+      : null,
+  );
   const resetUserMessage = jest.fn();
   const held: QueuedFollowUpSnapshot[] = [];
   let onFollowUp: ((change: QueuedFollowUpStateChange) => void) | undefined;
+  const record: {
+    tabId: string;
+    realSessionId: SessionId;
+    query: object;
+    abortController: AbortController;
+    rootSessionState: 'running' | 'idle';
+    turnInFlight: boolean;
+    messageQueue: unknown[];
+    config?: { systemPrompt?: string };
+    permissionLevel?: PermissionLevel;
+  } = {
+    tabId: TAB,
+    realSessionId: SESSION,
+    query: {},
+    abortController: new AbortController(),
+    rootSessionState: opts.busy ? 'running' : 'idle',
+    turnInFlight: opts.busy === true,
+    messageQueue: [],
+    ...(opts.permissionLevel ? { permissionLevel: opts.permissionLevel } : {}),
+  };
+  // The interrupt deregisters the record, as the real teardown does; the
+  // replacement query registers a new one.
+  let registered = true;
   const adapter = {
-    startChatSession: jest.fn().mockResolvedValue({}),
-    resumeSession: jest.fn().mockResolvedValue({}),
+    startChatSession: jest.fn(async (config: { systemPrompt?: string }) => {
+      record.config = config;
+      return {};
+    }),
+    resumeSession: jest.fn(
+      async (
+        _sessionId: SessionId,
+        config: {
+          systemPrompt?: string;
+          permissionLevel?: PermissionLevel;
+          resolvePermissionLevel?: () => PermissionLevel | undefined;
+        },
+      ) => {
+        registered = true;
+        record.config = config;
+        return {};
+      },
+    ),
     isSessionActive: jest.fn().mockReturnValue(true),
     // A busy provider holds a follow-up and reports it as queued.
     sendMessageToSession: jest.fn(
@@ -79,31 +155,42 @@ function makeHarness(opts: { busy?: boolean } = {}) {
         content: string,
         options?: AIMessageOptions,
       ) => {
+        if (options?.admission === 'require-idle' && record.turnInFlight) {
+          throw new SessionAdmissionRefusedError('busy', sessionId);
+        }
         const clientMessageId = options?.clientMessageId;
         if (!options?.queueIntent || !clientMessageId) return;
         held.push({ clientMessageId, content });
         onFollowUp?.({ sessionId, clientMessageId, state: 'queued' });
       },
     ),
-    interruptSession: jest.fn().mockResolvedValue(undefined),
+    interruptSession: jest.fn(async () => {
+      registered = false;
+    }),
     onQueuedFollowUpState: (next: typeof onFollowUp) => {
       onFollowUp = next;
       return () => undefined;
     },
     listQueuedFollowUps: () => held,
-    withdrawQueuedFollowUp: jest.fn(),
+    // Removes a held item before claim, as the provider queue does.
+    withdrawQueuedFollowUp: jest.fn(
+      async (sessionId: SessionId, clientMessageId: string) => {
+        const index = held.findIndex(
+          (item) => item.clientMessageId === clientMessageId,
+        );
+        if (index < 0) return false;
+        held.splice(index, 1);
+        onFollowUp?.({ sessionId, clientMessageId, state: 'withdrawn' });
+        return true;
+      },
+    ),
   };
-  const record = {
-    tabId: TAB,
-    realSessionId: SESSION,
-    query: {},
-    abortController: new AbortController(),
-    rootSessionState: opts.busy ? 'running' : 'idle',
-    turnInFlight: opts.busy === true,
-    messageQueue: [],
-  };
+  const extraRecords = new Map<string, typeof record>();
   const lifecycle = {
-    find: (id: string) => (id === SESSION || id === TAB ? record : undefined),
+    find: (id: string) => {
+      if (registered && (id === SESSION || id === TAB)) return record;
+      return extraRecords.get(id);
+    },
     hasLiveClientMessage: () => false,
     holdPendingAdmission: jest.fn(),
     releasePendingAdmission: jest.fn(),
@@ -126,6 +213,18 @@ function makeHarness(opts: { busy?: boolean } = {}) {
       },
     },
   );
+  const followUpQueue = new ChatFollowUpQueueService(
+    logger as never,
+    {
+      sendMessage: jest.fn(),
+      broadcastMessage: jest.fn().mockResolvedValue(undefined),
+    } as never,
+    adapter as never,
+    lifecycle as never,
+    undefined,
+    undefined,
+    submissions,
+  );
   const service = new ChatSessionService(
     logger as never,
     { broadcastMessage: jest.fn().mockResolvedValue(undefined) } as never,
@@ -136,19 +235,27 @@ function makeHarness(opts: { busy?: boolean } = {}) {
     adapter as never,
     { captureException: jest.fn() } as never,
     { getPort: () => 4321 } as never,
-    { resolveSessionFolder: jest.fn().mockResolvedValue(WORKSPACE) } as never,
+    {
+      resolveSessionFolder: jest.fn().mockResolvedValue(WORKSPACE),
+      readForResume: jest.fn().mockResolvedValue({
+        resolvedWorkspacePath: WORKSPACE,
+        events: [],
+        stats: null,
+        staleSnapshot: false,
+      }),
+    } as never,
     {
       hydrateResumeState: () => 0,
       isResumeStateHydrated: () => true,
+      registerFromHistoryEvents: () => 0,
       getResumableBySession: () => [],
       getInterruptedBySession: () => [],
     } as never,
     { intercept: () => ({ action: 'passthrough' }) } as never,
     {
-      get: async (id: string) =>
-        id === SESSION
-          ? { workspaceId: WORKSPACE, workingDirectory: WORKSPACE }
-          : null,
+      get: metadataGet,
+      saveResumeState: jest.fn().mockResolvedValue(undefined),
+      markChildSession,
     } as never,
     workspace as never,
     {
@@ -186,33 +293,36 @@ function makeHarness(opts: { busy?: boolean } = {}) {
         .fn()
         .mockResolvedValue(undefined),
     } as never,
-    { resolveSessionFields: jest.fn().mockResolvedValue({}) } as never,
+    {
+      resolveSessionFields: jest.fn().mockResolvedValue({}),
+      resolveVisualReports: () => ({ enabled: false, selectedStyleName: null }),
+    } as never,
     new SessionMcpStatusRegistry(),
     { register: () => () => undefined } as never,
-    { register: () => () => undefined } as never,
+    {
+      register: (listener: (typeof endListeners)[number]) => {
+        endListeners.push(listener);
+        return () => undefined;
+      },
+    } as never,
     undefined,
     undefined,
     undefined,
     undefined,
+    opts.providerId
+      ? ({
+          resolveActiveAuthForPath: () => ({ providerId: opts.providerId }),
+        } as never)
+      : undefined,
     undefined,
     undefined,
     undefined,
-    undefined,
-    undefined,
+    opts.wireSessionIdResolved
+      ? (resolvedEvents as never)
+      : ({ register: () => () => undefined } as never),
     createFakeDriverLockCoordinator(),
     undefined,
-    new ChatFollowUpQueueService(
-      logger as never,
-      {
-        sendMessage: jest.fn(),
-        broadcastMessage: jest.fn().mockResolvedValue(undefined),
-      } as never,
-      adapter as never,
-      lifecycle as never,
-      undefined,
-      undefined,
-      submissions,
-    ),
+    followUpQueue,
     undefined,
     undefined,
     lifecycle as never,
@@ -223,6 +333,9 @@ function makeHarness(opts: { busy?: boolean } = {}) {
     undefined,
     undefined,
     delegateFirst,
+    undefined,
+    undefined,
+    { getPermissionLevel: () => globalLevel },
   );
 
   let edits = 0;
@@ -238,8 +351,46 @@ function makeHarness(opts: { busy?: boolean } = {}) {
   return {
     service,
     adapter,
+    record,
+    deregister: () => {
+      registered = false;
+    },
+    setGlobalLevel: (level: PermissionLevel) => {
+      globalLevel = level;
+    },
+    endSession: (sessionId: string, extra: object = {}) =>
+      endListeners.forEach((listener) =>
+        listener({
+          sessionId,
+          cause: 'stream-exit',
+          workspaceRoot: WORKSPACE,
+          ...extra,
+        }),
+      ),
+    followUpQueue,
     delegateFirst,
     begin,
+    setMode,
+    metadataGet,
+    markChildSession,
+    registerLive: (
+      tabId: string,
+      sessionId: SessionId,
+      config?: { systemPrompt?: string },
+    ) => {
+      const entry = {
+        tabId,
+        realSessionId: sessionId,
+        query: {},
+        abortController: new AbortController(),
+        rootSessionState: 'idle' as const,
+        turnInFlight: false,
+        messageQueue: [],
+        ...(config ? { config } : {}),
+      };
+      extraRecords.set(tabId, entry);
+      extraRecords.set(sessionId, entry);
+    },
     resetUserMessage,
     editsNewFile,
     emitFollowUp: (change: QueuedFollowUpStateChange) => onFollowUp?.(change),
@@ -578,5 +729,1453 @@ describe('ChatSessionService and delegate-first', () => {
     expect(h.begin).not.toHaveBeenCalled();
     expect(h.delegateFirst.isActive({ tabId: NEW_TAB })).toBe(true);
     expect(h.delegateFirst.isActive({ sessionId: SESSION })).toBe(true);
+  });
+
+  it('does not record delegate-first for a start on an unsupported provider', async () => {
+    const h = makeHarness({ providerId: 'openai-codex' });
+    Object.assign(h.service, {
+      runtimeProfile: {
+        prepare: async () => ({
+          runtime: 'codex-app-server',
+          seed: { providerId: 'openai-codex' },
+          workspacePath: WORKSPACE,
+          cwd: WORKSPACE,
+          config: {},
+        }),
+        publishRuntimeNotices: async () => undefined,
+      },
+    });
+
+    await h.service.startSession({
+      tabId: TAB,
+      workspacePath: WORKSPACE,
+      prompt: 'hello',
+      delegateFirst: 'delegate-first',
+    });
+    expect(h.begin.mock.calls).toEqual([[TAB, 'chat']]);
+  });
+
+  it('starts, toggles, and resumes an ordinary chat in delegate-first mode while ignoring Command Center', async () => {
+    const h = makeHarness();
+
+    const startResult = await h.service.startSession({
+      tabId: TAB,
+      workspacePath: WORKSPACE,
+      prompt: 'hello',
+      delegateFirst: 'delegate-first',
+    });
+    expect(startResult.success).toBe(true);
+    expect(h.begin).toHaveBeenLastCalledWith(TAB, 'chat', 'delegate-first');
+    expect(h.delegateFirst.isActive({ tabId: TAB })).toBe(true);
+
+    h.resolve(TAB, SESSION);
+    expect(h.delegateFirst.isActive({ sessionId: SESSION })).toBe(true);
+
+    // Toggle to hands-on on continue
+    const offResult = await h.service.continueSession({
+      tabId: TAB,
+      sessionId: SESSION,
+      prompt: 'fix directly',
+      delegateFirst: 'hands-on',
+    });
+    expect(offResult.success).toBe(true);
+    expect(h.delegateFirst.isActive({ sessionId: SESSION })).toBe(false);
+
+    // Toggle back to delegate-first on activating resume
+    h.adapter.isSessionActive.mockReturnValue(false);
+    const resumeResult = await h.service.resumeSession({
+      tabId: TAB,
+      sessionId: SESSION,
+      workspacePath: WORKSPACE,
+      activate: true,
+      delegateFirst: 'delegate-first',
+      systemPrompt: 'delegate rules',
+    });
+    expect(resumeResult.success).toBe(true);
+    expect(h.delegateFirst.isActive({ sessionId: SESSION })).toBe(true);
+    expect(h.adapter.resumeSession).toHaveBeenLastCalledWith(
+      SESSION,
+      expect.objectContaining({ systemPrompt: 'delegate rules' }),
+    );
+
+    // Command Center ignores delegateFirst override
+    await h.service.startSession({
+      tabId: NEW_TAB,
+      workspacePath: WORKSPACE,
+      prompt: 'status',
+      sessionRole: 'command-center',
+      delegateFirst: 'delegate-first',
+    });
+    expect(h.begin).toHaveBeenLastCalledWith(NEW_TAB, 'chat');
+    expect(h.delegateFirst.isActive({ tabId: NEW_TAB })).toBe(false);
+  });
+
+  it('restarts an idle live query when delegateFirst changes the systemPrompt on continue', async () => {
+    const h = makeHarness();
+    await h.service.startSession({
+      tabId: TAB,
+      workspacePath: WORKSPACE,
+      prompt: 'hello',
+    });
+    h.resolve(TAB, SESSION);
+
+    await h.service.continueSession({
+      tabId: TAB,
+      sessionId: SESSION,
+      prompt: 'now delegate this',
+      delegateFirst: 'delegate-first',
+      systemPrompt: 'delegate rules',
+    });
+    expect(h.adapter.interruptSession).toHaveBeenCalledWith(
+      SESSION,
+      'stream-exit',
+    );
+    expect(h.adapter.resumeSession).toHaveBeenCalledWith(
+      SESSION,
+      expect.objectContaining({ systemPrompt: 'delegate rules' }),
+    );
+    expect(h.delegateFirst.isActive({ sessionId: SESSION })).toBe(true);
+  });
+
+  it('does not restart on an untouched chat, a second send with the same mode, or a busy query', async () => {
+    // 1. Untouched chat (delegateFirst omitted)
+    const untouched = makeHarness();
+    await untouched.service.startSession({
+      tabId: TAB,
+      workspacePath: WORKSPACE,
+      prompt: 'hello',
+    });
+    untouched.resolve(TAB, SESSION);
+    await untouched.service.continueSession({
+      tabId: TAB,
+      sessionId: SESSION,
+      prompt: 'follow up',
+    });
+    expect(untouched.adapter.interruptSession).not.toHaveBeenCalled();
+    expect(untouched.adapter.resumeSession).not.toHaveBeenCalled();
+
+    // 2. Second send with the same delegate-first mode
+    const sameMode = makeHarness();
+    await sameMode.service.startSession({
+      tabId: TAB,
+      workspacePath: WORKSPACE,
+      prompt: 'hello',
+      delegateFirst: 'delegate-first',
+      options: { systemPrompt: 'delegate rules' },
+    });
+    sameMode.resolve(TAB, SESSION);
+    await sameMode.service.continueSession({
+      tabId: TAB,
+      sessionId: SESSION,
+      prompt: 'second turn',
+      delegateFirst: 'delegate-first',
+      systemPrompt: 'delegate rules',
+    });
+    expect(sameMode.adapter.interruptSession).not.toHaveBeenCalled();
+    expect(sameMode.adapter.resumeSession).not.toHaveBeenCalled();
+
+    // 3. Busy query (toggling while a turn is running does not interrupt/restart)
+    const busy = makeHarness({ busy: true });
+    await busy.service.startSession({
+      tabId: TAB,
+      workspacePath: WORKSPACE,
+      prompt: 'hello',
+    });
+    busy.resolve(TAB, SESSION);
+    const queued = await busy.service.continueSession({
+      tabId: TAB,
+      sessionId: SESSION,
+      prompt: 'next turn',
+      clientMessageId: MESSAGE,
+      queueIntent: 'next-turn',
+      delegateFirst: 'delegate-first',
+      systemPrompt: 'delegate rules',
+    });
+    expect(queued.success).toBe(true);
+    expect(busy.adapter.interruptSession).not.toHaveBeenCalled();
+    expect(busy.adapter.resumeSession).not.toHaveBeenCalled();
+  });
+
+  it('restarts an idle live query with no systemPrompt when switching delegateFirst off', async () => {
+    const h = makeHarness();
+    await h.service.startSession({
+      tabId: TAB,
+      workspacePath: WORKSPACE,
+      prompt: 'hello',
+      delegateFirst: 'delegate-first',
+      options: { systemPrompt: 'delegate rules' },
+    });
+    h.resolve(TAB, SESSION);
+    expect(h.delegateFirst.isActive({ sessionId: SESSION })).toBe(true);
+
+    await h.service.continueSession({
+      tabId: TAB,
+      sessionId: SESSION,
+      prompt: 'handle directly',
+      delegateFirst: 'hands-on',
+    });
+    expect(h.adapter.interruptSession).toHaveBeenCalledWith(
+      SESSION,
+      'stream-exit',
+    );
+    expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
+    const resumeConfig = h.adapter.resumeSession.mock.calls[0]?.[1];
+    expect(resumeConfig).not.toHaveProperty('systemPrompt');
+    expect(h.delegateFirst.isActive({ sessionId: SESSION })).toBe(false);
+  });
+
+  it('does not change delegateFirst mode when a send is refused with TURN_IN_FLIGHT', async () => {
+    const h = makeHarness({ busy: true });
+    await h.service.startSession({
+      tabId: TAB,
+      workspacePath: WORKSPACE,
+      prompt: 'hello',
+    });
+    h.resolve(TAB, SESSION);
+    expect(h.delegateFirst.isActive({ sessionId: SESSION })).toBe(false);
+
+    const refused = await h.service.continueSession({
+      tabId: TAB,
+      sessionId: SESSION,
+      prompt: 'blocked while busy',
+      admission: 'require-idle',
+      delegateFirst: 'delegate-first',
+      systemPrompt: 'delegate rules',
+    });
+    expect(refused).toMatchObject({
+      success: false,
+      errorCode: 'TURN_IN_FLIGHT',
+    });
+    expect(h.delegateFirst.isActive({ sessionId: SESSION })).toBe(false);
+    expect(
+      h.delegateFirst.sessionState({ sessionId: SESSION })?.mode,
+    ).toBeUndefined();
+  });
+
+  describe('a follow-up held behind the running turn', () => {
+    type Mode = 'delegate-first' | 'hands-on';
+    const modeOf = (h: Harness) =>
+      h.delegateFirst.sessionState({ sessionId: SESSION })?.mode;
+
+    /** A busy ordinary chat in `running` mode, with a follow-up in `queued` mode held. */
+    async function heldFollowUp(running: Mode, queued: Mode) {
+      const h = makeHarness({ busy: true });
+      await h.service.startSession({
+        tabId: TAB,
+        workspacePath: WORKSPACE,
+        prompt: 'hello',
+        delegateFirst: running,
+      });
+      h.resolve(TAB, SESSION);
+      expect(modeOf(h)).toBe(running);
+      const result = await h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'next turn',
+        clientMessageId: MESSAGE,
+        queueIntent: 'next-turn',
+        delegateFirst: queued,
+      });
+      expect(result).toMatchObject({ success: true, queueState: 'queued' });
+      return h;
+    }
+
+    it.each([
+      ['delegate-first', 'hands-on'],
+      ['hands-on', 'delegate-first'],
+    ] as const)(
+      'keeps the running %s gate and applies %s when a turn claims the message',
+      async (running, queued) => {
+        const h = await heldFollowUp(running, queued);
+        expect(modeOf(h)).toBe(running);
+        expect(h.delegateFirst.isActive({ sessionId: SESSION })).toBe(
+          running === 'delegate-first',
+        );
+
+        h.emitFollowUp({
+          sessionId: SESSION,
+          clientMessageId: MESSAGE,
+          state: 'delivered',
+        });
+        expect(modeOf(h)).toBe(queued);
+        expect(h.delegateFirst.isActive({ sessionId: SESSION })).toBe(
+          queued === 'delegate-first',
+        );
+      },
+    );
+
+    it('addresses the session only when the tab moved to another conversation before the claim', async () => {
+      const h = await heldFollowUp('delegate-first', 'hands-on');
+      const setMode = jest.spyOn(h.delegateFirst, 'setMode');
+      h.followUpQueue.noteTabSession('other-session', TAB);
+
+      h.emitFollowUp({
+        sessionId: SESSION,
+        clientMessageId: MESSAGE,
+        state: 'delivered',
+      });
+      expect(setMode).toHaveBeenCalledTimes(1);
+      expect(setMode).toHaveBeenCalledWith(
+        { sessionId: SESSION },
+        'hands-on',
+        'chat',
+      );
+      expect(modeOf(h)).toBe('hands-on');
+    });
+
+    it.each([
+      [
+        'withdrawn',
+        (h: Harness) => h.followUpQueue.withdraw(SESSION, TAB, MESSAGE),
+      ],
+      [
+        'withdrawn by Stop',
+        (h: Harness) => h.followUpQueue.withdrawAllForStop(SESSION),
+      ],
+      [
+        'steered into the running turn',
+        (h: Harness) =>
+          h.emitFollowUp({
+            sessionId: SESSION,
+            clientMessageId: MESSAGE,
+            state: 'steered',
+          }),
+      ],
+      [
+        'failed',
+        (h: Harness) =>
+          h.emitFollowUp({
+            sessionId: SESSION,
+            clientMessageId: MESSAGE,
+            state: 'failed',
+            reason: 'Session ended',
+          }),
+      ],
+      [
+        'retired with its session',
+        (h: Harness) => h.followUpQueue.retireSession(SESSION),
+      ],
+    ])('never applies the mode of a message %s', async (_label, leave) => {
+      const h = await heldFollowUp('delegate-first', 'hands-on');
+      await leave(h);
+      expect(modeOf(h)).toBe('delegate-first');
+
+      // A late claim event for the same id finds no binding left.
+      h.emitFollowUp({
+        sessionId: SESSION,
+        clientMessageId: MESSAGE,
+        state: 'delivered',
+      });
+      expect(modeOf(h)).toBe('delegate-first');
+    });
+
+    it('applies the mode at once when the message starts its own turn (admitted)', async () => {
+      const h = makeHarness({ busy: true });
+      await h.service.startSession({
+        tabId: TAB,
+        workspacePath: WORKSPACE,
+        prompt: 'hello',
+        delegateFirst: 'delegate-first',
+      });
+      h.resolve(TAB, SESSION);
+      h.adapter.sendMessageToSession.mockImplementationOnce(async () => {
+        h.emitFollowUp({
+          sessionId: SESSION,
+          clientMessageId: MESSAGE,
+          state: 'delivered',
+        });
+      });
+
+      const result = await h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'next turn',
+        clientMessageId: MESSAGE,
+        queueIntent: 'next-turn',
+        delegateFirst: 'hands-on',
+      });
+      expect(result).toMatchObject({ success: true, queueState: 'admitted' });
+      expect(modeOf(h)).toBe('hands-on');
+    });
+
+    it('keeps no mode change for a Command Center follow-up at claim', async () => {
+      const h = makeHarness({ busy: true });
+      await h.service.startSession({
+        tabId: TAB,
+        workspacePath: WORKSPACE,
+        prompt: 'hello',
+        delegateFirst: 'delegate-first',
+      });
+      h.resolve(TAB, SESSION);
+      const result = await h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'next turn',
+        clientMessageId: MESSAGE,
+        queueIntent: 'next-turn',
+        sessionRole: 'command-center',
+        delegateFirst: 'hands-on',
+      });
+      expect(result).toMatchObject({ success: true, queueState: 'queued' });
+      h.emitFollowUp({
+        sessionId: SESSION,
+        clientMessageId: MESSAGE,
+        state: 'delivered',
+      });
+      expect(modeOf(h)).toBe('delegate-first');
+    });
+  });
+
+  it('returns effective delegateFirst and child flags in chat:resume and protects child gates', async () => {
+    const h = makeHarness();
+
+    // Untouched session omits both fields
+    const untouchedResume = await h.service.resumeSession({
+      tabId: NEW_TAB,
+      sessionId: SESSION,
+      workspacePath: WORKSPACE,
+    });
+    expect(untouchedResume.delegateFirst).toBeUndefined();
+    expect(untouchedResume.isChildSession).toBeUndefined();
+
+    // Persisted/active delegate-first chat returns 'delegate-first' on passive resume
+    await h.service.startSession({
+      tabId: TAB,
+      workspacePath: WORKSPACE,
+      prompt: 'hello',
+      delegateFirst: 'delegate-first',
+    });
+    h.resolve(TAB, SESSION);
+    const dfResume = await h.service.resumeSession({
+      tabId: NEW_TAB,
+      sessionId: SESSION,
+      workspacePath: WORKSPACE,
+    });
+    expect(dfResume.delegateFirst).toBe('delegate-first');
+    expect(dfResume.isChildSession).toBeUndefined();
+
+    // Child session returns isChildSession: true and ignores hands-on overrides
+    await startChild(h);
+    h.resolve(TAB, SESSION);
+    const childResume = await h.service.resumeSession({
+      tabId: NEW_TAB,
+      sessionId: SESSION,
+      workspacePath: WORKSPACE,
+      activate: true,
+      delegateFirst: 'hands-on',
+    });
+    expect(childResume.isChildSession).toBe(true);
+    expect(childResume.delegateFirst).toBe('delegate-first');
+    expect(h.delegateFirst.isActive({ sessionId: SESSION })).toBe(true);
+  });
+
+  describe('the permission level of a restarted idle live query', () => {
+    type Cause = 'delegate-first' | 'session role' | 'question cards';
+    const causeParams: Record<Cause, object> = {
+      'delegate-first': {
+        delegateFirst: 'delegate-first',
+        systemPrompt: 'delegate rules',
+      },
+      'session role': { sessionRole: 'command-center' },
+      'question cards': { questionCards: 'page' },
+    };
+
+    /**
+     * Restarts a live chat through `cause` and returns the level the
+     * replacement query was resumed with. `chat:continue` carries no level:
+     * without one, the adapter seeds the global default (the
+     * `permissionHandler.getPermissionLevel()` fallback of the executor).
+     */
+    async function restartedLevel(
+      level: PermissionLevel,
+      cause: Cause,
+      extra: {
+        toggleTo?: PermissionLevel;
+        callerLevel?: PermissionLevel;
+        globalLevel?: PermissionLevel;
+      } = {},
+    ): Promise<PermissionLevel | undefined> {
+      const h = makeHarness({
+        permissionLevel: level,
+        globalLevel: extra.globalLevel,
+      });
+      await h.service.startSession({
+        tabId: TAB,
+        workspacePath: WORKSPACE,
+        prompt: 'hello',
+      });
+      h.resolve(TAB, SESSION);
+      // A mid-session toggle writes the live record, as
+      // SessionControlService.setSessionPermissionLevel does.
+      if (extra.toggleTo) h.record.permissionLevel = extra.toggleTo;
+      await h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'next',
+        ...causeParams[cause],
+        ...(extra.callerLevel ? { permissionLevel: extra.callerLevel } : {}),
+      } as Parameters<ChatSessionService['continueSession']>[0]);
+      expect(h.adapter.interruptSession).toHaveBeenCalledWith(
+        SESSION,
+        'stream-exit',
+      );
+      expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
+      return h.adapter.resumeSession.mock.calls[0]?.[1]?.permissionLevel;
+    }
+
+    it.each<[PermissionLevel, Cause]>([
+      ['ask', 'delegate-first'],
+      ['plan', 'delegate-first'],
+      ['ask', 'session role'],
+      ['plan', 'question cards'],
+    ])(
+      'keeps the %s level of the chat over the global default for a %s restart',
+      async (level, cause) => {
+        expect(await restartedLevel(level, cause)).toBe(level);
+      },
+    );
+
+    it('keeps the own yolo level of a full-auto chat, not a stricter global default', async () => {
+      // The restart must not change the level the user runs the chat at.
+      expect(
+        await restartedLevel('yolo', 'delegate-first', { globalLevel: 'ask' }),
+      ).toBe('yolo');
+    });
+
+    it('uses a level the user set between the two messages', async () => {
+      expect(
+        await restartedLevel('ask', 'delegate-first', { toggleTo: 'plan' }),
+      ).toBe('plan');
+    });
+
+    it.each<[PermissionLevel, PermissionLevel, PermissionLevel]>([
+      ['plan', 'yolo', 'plan'],
+      ['ask', 'auto-edit', 'ask'],
+      ['yolo', 'ask', 'ask'],
+    ])(
+      'a %s chat with a caller level %s resumes at the stricter %s',
+      async (level, callerLevel, expected) => {
+        expect(
+          await restartedLevel(level, 'question cards', { callerLevel }),
+        ).toBe(expected);
+      },
+    );
+
+    const delegateTurn = {
+      tabId: TAB,
+      sessionId: SESSION,
+      prompt: 'next',
+      delegateFirst: 'delegate-first',
+      systemPrompt: 'delegate rules',
+    } as const;
+
+    async function liveChat(
+      level: PermissionLevel,
+      globalLevel?: PermissionLevel,
+    ): Promise<Harness> {
+      const h = makeHarness({ permissionLevel: level, globalLevel });
+      await h.service.startSession({
+        tabId: TAB,
+        workspacePath: WORKSPACE,
+        prompt: 'hello',
+      });
+      h.resolve(TAB, SESSION);
+      return h;
+    }
+
+    const resumedLevels = (h: Harness) =>
+      h.adapter.resumeSession.mock.calls.map(
+        (call) => call[1]?.permissionLevel,
+      );
+
+    it('keeps the level for the retry after the replacement resume failed', async () => {
+      const h = await liveChat('ask');
+      h.adapter.resumeSession.mockRejectedValueOnce(
+        new Error('prepare failed'),
+      );
+      expect((await h.service.continueSession(delegateTurn)).success).toBe(
+        false,
+      );
+      // The old query is gone and no replacement registered.
+      h.adapter.isSessionActive.mockReturnValue(false);
+      expect(
+        (await h.service.continueSession({ ...delegateTurn, prompt: 'retry' }))
+          .success,
+      ).toBe(true);
+      expect(resumedLevels(h)).toEqual(['ask', 'ask']);
+    });
+
+    it('clears the kept level once a resume succeeded', async () => {
+      const h = await liveChat('ask');
+      await h.service.continueSession(delegateTurn);
+      h.deregister();
+      h.adapter.isSessionActive.mockReturnValue(false);
+      await h.service.continueSession({ ...delegateTurn, prompt: 'later' });
+      // A dead-record resume keeps today's behaviour once nothing is kept.
+      expect(resumedLevels(h)).toEqual(['ask', undefined]);
+    });
+
+    it('keeps a stricter level the user set while the old query was ending', async () => {
+      const h = await liveChat('ask');
+      h.adapter.interruptSession.mockImplementationOnce(async () => {
+        h.record.permissionLevel = 'plan';
+        h.deregister();
+      });
+      await h.service.continueSession(delegateTurn);
+      expect(resumedLevels(h)).toEqual(['plan']);
+    });
+
+    it('does not loosen the early level when the old record is lowered while it ends', async () => {
+      const h = await liveChat('plan');
+      h.adapter.interruptSession.mockImplementationOnce(async () => {
+        h.record.permissionLevel = 'yolo';
+        h.deregister();
+      });
+      await h.service.continueSession(delegateTurn);
+      expect(resumedLevels(h)).toEqual(['plan']);
+    });
+
+    it('takes a stricter global level the user chose while the old query ended', async () => {
+      const h = await liveChat('ask', 'yolo');
+      h.adapter.interruptSession.mockImplementationOnce(async () => {
+        h.deregister();
+        // config:autopilot-toggle with no live record sets the global level.
+        h.setGlobalLevel('plan');
+      });
+      await h.service.continueSession(delegateTurn);
+      expect(resumedLevels(h)).toEqual(['plan']);
+    });
+
+    it('takes a stricter global level chosen between a failed resume and its retry', async () => {
+      const h = await liveChat('ask', 'yolo');
+      h.adapter.resumeSession.mockRejectedValueOnce(
+        new Error('prepare failed'),
+      );
+      await h.service.continueSession(delegateTurn);
+      h.adapter.isSessionActive.mockReturnValue(false);
+      h.setGlobalLevel('plan');
+      await h.service.continueSession({ ...delegateTurn, prompt: 'retry' });
+      expect(resumedLevels(h)).toEqual(['ask', 'plan']);
+    });
+
+    it('keeps the level for a retry from another tab after the first tab closed', async () => {
+      const h = await liveChat('ask');
+      h.adapter.resumeSession.mockRejectedValueOnce(
+        new Error('prepare failed'),
+      );
+      await h.service.continueSession(delegateTurn);
+      h.adapter.isSessionActive.mockReturnValue(false);
+      await h.service.noteTabClosed({ tabId: TAB, sessionId: SESSION });
+      await h.service.continueSession({
+        ...delegateTurn,
+        tabId: NEW_TAB,
+        prompt: 'retry',
+      });
+      expect(resumedLevels(h)).toEqual(['ask', 'ask']);
+    });
+
+    it('clears the kept level when the session ends', async () => {
+      const h = await liveChat('ask');
+      h.adapter.resumeSession.mockRejectedValueOnce(
+        new Error('prepare failed'),
+      );
+      await h.service.continueSession(delegateTurn);
+      h.adapter.isSessionActive.mockReturnValue(false);
+      h.endSession(SESSION);
+      await h.service.continueSession({ ...delegateTurn, prompt: 'later' });
+      expect(resumedLevels(h)).toEqual(['ask', undefined]);
+    });
+
+    it('reads the level of a Claude session when the routing adapter knows none', async () => {
+      const h = makeHarness({ permissionLevel: 'plan' });
+      Object.assign(h.adapter, { getPermissionLevel: () => undefined });
+      await h.service.startSession({
+        tabId: TAB,
+        workspacePath: WORKSPACE,
+        prompt: 'hello',
+      });
+      h.resolve(TAB, SESSION);
+      await h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'next',
+        delegateFirst: 'delegate-first',
+        systemPrompt: 'delegate rules',
+      });
+      expect(h.adapter.resumeSession.mock.calls[0]?.[1]).toEqual(
+        expect.objectContaining({ permissionLevel: 'plan' }),
+      );
+    });
+
+    it('replaces a pending restart yolo level with ask when the user selects ask explicitly with unchanged global ask', async () => {
+      const h = await liveChat('yolo', 'ask');
+      h.adapter.resumeSession.mockRejectedValueOnce(
+        new Error('prepare failed'),
+      );
+      await h.service.continueSession(delegateTurn);
+      h.adapter.isSessionActive.mockReturnValue(false);
+      // Global remains 'ask' (unchanged); user explicitly selects 'ask' for this chat.
+      h.service.applyExplicitRestartLevel(SESSION, 'ask');
+      await h.service.continueSession({ ...delegateTurn, prompt: 'retry' });
+      expect(resumedLevels(h)).toEqual(['yolo', 'ask']);
+    });
+
+    it('an explicit user choice for the chat wins in both directions when there is no live record: restart at ask, user selects yolo, retry resumes at yolo', async () => {
+      const h = await liveChat('ask', 'plan');
+      h.adapter.resumeSession.mockRejectedValueOnce(
+        new Error('prepare failed'),
+      );
+      await h.service.continueSession(delegateTurn);
+      h.adapter.isSessionActive.mockReturnValue(false);
+      h.service.applyExplicitRestartLevel(SESSION, 'yolo');
+      await h.service.continueSession({ ...delegateTurn, prompt: 'retry' });
+      expect(resumedLevels(h)).toEqual(['ask', 'yolo']);
+    });
+
+    it('sees the explicit level on reopen from another tab before process exit (including when targeted by tab alias)', async () => {
+      const h = await liveChat('yolo', 'ask');
+      h.adapter.resumeSession.mockRejectedValueOnce(
+        new Error('prepare failed'),
+      );
+      await h.service.continueSession(delegateTurn);
+      h.adapter.isSessionActive.mockReturnValue(false);
+      h.service.applyExplicitRestartLevel(TAB, 'ask');
+      await h.service.noteTabClosed({ tabId: TAB, sessionId: SESSION });
+      await h.service.resumeSession({
+        tabId: NEW_TAB,
+        sessionId: SESSION,
+        workspacePath: WORKSPACE,
+        activate: true,
+      });
+      expect(resumedLevels(h)).toEqual(['yolo', 'ask']);
+    });
+
+    it('leaves the restart level and stricter-only merge unchanged when no explicit toggle occurs', async () => {
+      const h = await liveChat('yolo', 'ask');
+      h.adapter.resumeSession.mockRejectedValueOnce(
+        new Error('prepare failed'),
+      );
+      await h.service.continueSession(delegateTurn);
+      h.adapter.isSessionActive.mockReturnValue(false);
+      // Global becomes stricter after the restart failed; no explicit chat toggle.
+      h.setGlobalLevel('plan');
+      await h.service.continueSession({ ...delegateTurn, prompt: 'retry' });
+      expect(resumedLevels(h)).toEqual(['yolo', 'plan']);
+    });
+
+    it('applies an explicit yolo -> ask toggle made during async preparation of the first live restart with unchanged global ask, then clears it on success', async () => {
+      const h = await liveChat('yolo', 'ask');
+      let prepPaused!: () => void;
+      let releasePrep!: () => void;
+      const paused = new Promise<void>((resolve) => {
+        prepPaused = resolve;
+      });
+      const gate = new Promise<void>((resolve) => {
+        releasePrep = resolve;
+      });
+      let pausedOnce = false;
+      h.metadataGet.mockImplementation(async () => {
+        if (h.adapter.interruptSession.mock.calls.length > 0 && !pausedOnce) {
+          pausedOnce = true;
+          prepPaused();
+          await gate;
+        }
+        return { workspaceId: WORKSPACE, workingDirectory: WORKSPACE };
+      });
+
+      const pending = h.service.continueSession(delegateTurn);
+      await paused;
+      // Global remains 'ask' (unchanged); explicit chat toggle lands while first restart prepares.
+      h.service.applyExplicitRestartLevel(SESSION, 'ask');
+      releasePrep();
+
+      expect((await pending).success).toBe(true);
+      expect(resumedLevels(h)).toEqual(['ask']);
+
+      // Success deleted the explicit choice; a subsequent dead-record resume gets no kept level.
+      h.deregister();
+      h.adapter.isSessionActive.mockReturnValue(false);
+      await h.service.continueSession({ ...delegateTurn, prompt: 'after' });
+      expect(resumedLevels(h)).toEqual(['ask', undefined]);
+    });
+
+    it('applies an explicit ask -> yolo toggle made during async preparation of the first live restart', async () => {
+      const h = await liveChat('ask', 'plan');
+      let prepPaused!: () => void;
+      let releasePrep!: () => void;
+      const paused = new Promise<void>((resolve) => {
+        prepPaused = resolve;
+      });
+      const gate = new Promise<void>((resolve) => {
+        releasePrep = resolve;
+      });
+      let pausedOnce = false;
+      h.metadataGet.mockImplementation(async () => {
+        if (h.adapter.interruptSession.mock.calls.length > 0 && !pausedOnce) {
+          pausedOnce = true;
+          prepPaused();
+          await gate;
+        }
+        return { workspaceId: WORKSPACE, workingDirectory: WORKSPACE };
+      });
+
+      const pending = h.service.continueSession(delegateTurn);
+      await paused;
+      h.service.applyExplicitRestartLevel(SESSION, 'yolo');
+      releasePrep();
+
+      expect((await pending).success).toBe(true);
+      expect(resumedLevels(h)).toEqual(['yolo']);
+    });
+
+    it.each<[PermissionLevel, PermissionLevel]>([
+      ['yolo', 'plan'],
+      ['ask', 'yolo'],
+    ])(
+      'gives the adapter a change from %s to %s made while resumeSession prepares',
+      async (level, choice) => {
+        const h = await liveChat(level, level);
+        const seeded: (PermissionLevel | undefined)[] = [];
+        h.adapter.resumeSession.mockImplementationOnce(async (_id, config) => {
+          seeded.push(config.permissionLevel);
+          await Promise.resolve();
+          h.setGlobalLevel(choice);
+          h.service.applyExplicitRestartLevel(SESSION, choice);
+          seeded.push(config.resolvePermissionLevel?.());
+          return {};
+        });
+        expect((await h.service.continueSession(delegateTurn)).success).toBe(
+          true,
+        );
+        expect(seeded).toEqual([level, choice]);
+      },
+    );
+
+    it('caps the replacement at a pending choice only while its save runs', async () => {
+      const h = await liveChat('auto-edit', 'auto-edit');
+      const seen: (PermissionLevel | undefined)[] = [];
+      h.adapter.resumeSession.mockImplementationOnce(async (_id, config) => {
+        const read = () => void seen.push(config.resolvePermissionLevel?.());
+        const releaseLooser = h.service.capStartLevel(SESSION, 'yolo');
+        read();
+        const release = h.service.capStartLevel(TAB, 'plan');
+        read();
+        release();
+        releaseLooser();
+        read();
+        const other = h.service.capStartLevel('another-chat', 'plan');
+        read();
+        other();
+        return {};
+      });
+      await h.service.continueSession(delegateTurn);
+      expect(seen).toEqual(['auto-edit', 'plan', 'auto-edit', 'auto-edit']);
+    });
+
+    describe('an automatic resume after the query ended', () => {
+      type Resume = (h: Harness) => Promise<unknown>;
+      const continuation: Resume = async (h) => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
+      };
+      const watchdog: Resume = (h) =>
+        h.service.recoverAfterWatchdogStop({
+          sessionId: SESSION,
+          tabId: TAB,
+          prompt: 'continue',
+          senderName: 'Ptah recovery',
+          endedAt: Date.now(),
+        });
+
+      async function ended(level: PermissionLevel, resume: Resume) {
+        const h = await liveChat(level, level);
+        h.followUpQueue.noteTabSession(SESSION, TAB);
+        h.deregister();
+        h.adapter.isSessionActive.mockReturnValue(false);
+        h.endSession(SESSION, {
+          permissionLevel: level,
+          ...(resume === continuation
+            ? {
+                pendingContinuation: {
+                  tabId: TAB,
+                  text: 'continue',
+                  yieldedAt: Date.now(),
+                },
+              }
+            : {}),
+        });
+        return h;
+      }
+      const start = (h: Harness) => {
+        const config = h.adapter.resumeSession.mock.calls[0]?.[1];
+        return [config?.permissionLevel, config?.resolvePermissionLevel?.()];
+      };
+
+      it.each([
+        ['continuation', continuation],
+        ['watchdog', watchdog],
+      ])(
+        '%s: keeps the ended ask level when the global level becomes yolo',
+        async (_name, resume) => {
+          const h = await ended('ask', resume);
+          h.setGlobalLevel('yolo');
+          await resume(h);
+          expect(start(h)[0]).toBe('ask');
+        },
+      );
+
+      it('takes a stricter global level chosen before it starts', async () => {
+        const h = await ended('yolo', continuation);
+        h.setGlobalLevel('plan');
+        await continuation(h);
+        expect(start(h)[0]).toBe('plan');
+      });
+
+      it('takes a looser level the user chose for this chat', async () => {
+        const h = await ended('ask', continuation);
+        h.setGlobalLevel('yolo');
+        h.service.applyExplicitRestartLevel(SESSION, 'yolo');
+        await continuation(h);
+        expect(start(h)[0]).toBe('yolo');
+      });
+
+      it('keeps the level of a query that ends before resumeSession returns', async () => {
+        const h = await liveChat('ask', 'ask');
+        h.adapter.resumeSession.mockImplementationOnce(async () => {
+          h.endSession(SESSION, { permissionLevel: 'ask' });
+          return {};
+        });
+        await h.service.continueSession(delegateTurn);
+        h.deregister();
+        h.adapter.isSessionActive.mockReturnValue(false);
+        h.adapter.resumeSession.mockClear();
+        h.setGlobalLevel('yolo');
+        await watchdog(h);
+        expect(start(h)[0]).toBe('ask');
+      });
+
+      it.each([
+        [false, undefined],
+        [true, 'ask'],
+      ])(
+        'a tab close after the query ended (still shown elsewhere: %s) leaves the level %s',
+        async (stillDisplayed, expected) => {
+          const h = await ended('ask', watchdog);
+          await h.service.abortSession({
+            sessionId: SESSION,
+            tabId: TAB,
+            source: 'tab-close',
+            stillDisplayed,
+          });
+          const levels = (
+            h.service as unknown as {
+              recoveryLevels?: Map<string, { level: PermissionLevel }>;
+            }
+          ).recoveryLevels;
+          expect(levels?.get(SESSION)?.level).toBe(expected);
+        },
+      );
+
+      it.each([
+        [false, undefined],
+        [true, 'ask'],
+      ])(
+        'a tab close while the query is ending (still shown elsewhere: %s) leaves the level %s',
+        async (stillDisplayed, expected) => {
+          const h = await liveChat('ask', 'ask');
+          Object.assign(h.record, { ending: true });
+          await h.service.abortSession({
+            sessionId: SESSION,
+            tabId: TAB,
+            source: 'tab-close',
+            stillDisplayed,
+          });
+          h.endSession(SESSION, { cause: 'user-stop', permissionLevel: 'ask' });
+          const levels = (
+            h.service as unknown as {
+              recoveryLevels?: Map<string, { level: PermissionLevel }>;
+            }
+          ).recoveryLevels;
+          expect(levels?.get(SESSION)?.level).toBe(expected);
+        },
+      );
+
+      it.each([
+        ['before the interrupt returns', false],
+        ['after the close returned', true],
+      ])(
+        'a query that ends on its own during the close of its last tab leaves no level (event %s)',
+        async (_name, late) => {
+          const h = await liveChat('ask', 'ask');
+          Object.assign((h.service as unknown as { ptahCli: object }).ptahCli, {
+            handleAbort: async () => ({ error: '__NOT_PTAH_CLI__' }),
+          });
+          const end = () => {
+            h.deregister();
+            h.endSession(SESSION, { permissionLevel: 'ask' });
+          };
+          h.adapter.interruptSession.mockImplementationOnce(async () => {
+            if (late) Object.assign(h.record, { ending: true });
+            else end();
+          });
+          await h.service.abortSession({
+            sessionId: SESSION,
+            tabId: TAB,
+            source: 'tab-close',
+          });
+          expect(h.adapter.interruptSession).toHaveBeenCalledTimes(1);
+          if (late) end();
+          const levels = (
+            h.service as unknown as { recoveryLevels?: Map<string, unknown> }
+          ).recoveryLevels;
+          expect(levels?.has(SESSION) ?? false).toBe(false);
+        },
+      );
+
+      it('leaves a resume by the user at the global level', async () => {
+        const h = await ended('ask', watchdog);
+        h.setGlobalLevel('yolo');
+        await h.service.continueSession(delegateTurn);
+        expect(start(h)).toEqual([undefined, undefined]);
+      });
+    });
+
+    it('applies an explicit toggle made during interruptSession after the old record deregistered (yolo -> ask and ask -> yolo)', async () => {
+      const hAsk = await liveChat('yolo', 'ask');
+      hAsk.adapter.interruptSession.mockImplementationOnce(async () => {
+        hAsk.deregister();
+        hAsk.service.applyExplicitRestartLevel(SESSION, 'ask');
+      });
+      expect((await hAsk.service.continueSession(delegateTurn)).success).toBe(
+        true,
+      );
+      expect(resumedLevels(hAsk)).toEqual(['ask']);
+
+      const hYolo = await liveChat('ask', 'plan');
+      hYolo.adapter.interruptSession.mockImplementationOnce(async () => {
+        hYolo.deregister();
+        hYolo.service.applyExplicitRestartLevel(SESSION, 'yolo');
+      });
+      expect((await hYolo.service.continueSession(delegateTurn)).success).toBe(
+        true,
+      );
+      expect(resumedLevels(hYolo)).toEqual(['yolo']);
+    });
+  });
+
+  describe('child session protection across restart, metadata, and handoff', () => {
+    it('never stores a persisted child session without an in-memory record as kind chat on continue or queued claim', async () => {
+      const h = makeHarness({ isChildMetadata: true });
+
+      const direct = await h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'next',
+        delegateFirst: 'delegate-first',
+      });
+      expect(direct.success).toBe(true);
+      expect(h.setMode).not.toHaveBeenCalled();
+      expect(
+        h.delegateFirst.sessionState({ sessionId: SESSION }),
+      ).toBeUndefined();
+
+      const busy = makeHarness({ busy: true, isChildMetadata: true });
+      const queued = await busy.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'queued next',
+        clientMessageId: MESSAGE,
+        queueIntent: 'next-turn',
+        delegateFirst: 'hands-on',
+      });
+      expect(queued).toMatchObject({ success: true, queueState: 'queued' });
+      busy.emitFollowUp({
+        sessionId: SESSION,
+        clientMessageId: MESSAGE,
+        state: 'delivered',
+      });
+      expect(busy.setMode).not.toHaveBeenCalled();
+      expect(
+        busy.delegateFirst.sessionState({ sessionId: SESSION }),
+      ).toBeUndefined();
+    });
+
+    it('does not restart a live in-memory child when chat:continue carries delegateFirst and a different systemPrompt', async () => {
+      const h = makeHarness();
+      await startChild(h);
+      h.resolve(TAB, SESSION);
+      h.record.config = { systemPrompt: 'child prompt' };
+
+      await h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'baseline',
+      });
+      const baselineReads = h.metadataGet.mock.calls.length;
+      h.metadataGet.mockClear();
+
+      const result = await h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'next',
+        delegateFirst: 'delegate-first',
+        systemPrompt: 'ordinary chat persona',
+      });
+
+      expect(result.success).toBe(true);
+      expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+      expect(h.adapter.resumeSession).not.toHaveBeenCalled();
+      expect(h.adapter.sendMessageToSession).toHaveBeenCalledTimes(2);
+      expect(h.delegateFirst.sessionState({ sessionId: SESSION })?.kind).toBe(
+        'child',
+      );
+      expect(h.metadataGet).toHaveBeenCalledTimes(baselineReads);
+    });
+
+    it('does not restart a live persisted child without an in-memory record when chat:continue carries delegateFirst and a different systemPrompt', async () => {
+      const h = makeHarness({ isChildMetadata: true });
+      h.record.config = { systemPrompt: 'child prompt' };
+
+      const result = await h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'next',
+        delegateFirst: 'delegate-first',
+        systemPrompt: 'ordinary chat persona',
+      });
+
+      expect(result.success).toBe(true);
+      expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+      expect(h.adapter.resumeSession).not.toHaveBeenCalled();
+      expect(h.adapter.sendMessageToSession).toHaveBeenCalledTimes(1);
+      expect(h.setMode).not.toHaveBeenCalled();
+      expect(
+        h.delegateFirst.sessionState({ sessionId: SESSION }),
+      ).toBeUndefined();
+    });
+
+    it('keeps the handoff successor of a child session as a child without restarting or overwriting its kind', async () => {
+      const h = makeHarness();
+      await startChild(h);
+      h.resolve(TAB, SESSION);
+
+      const handoff = await h.service.startHandoffSession({
+        sourceSessionId: SESSION,
+        tabId: NEW_TAB,
+        workspaceRoot: WORKSPACE,
+        cwd: WORKSPACE,
+        prompt: 'continue the work',
+        sessionName: 'Continued',
+      });
+      expect(handoff).toEqual({ success: true });
+
+      h.resolve(NEW_TAB, NEW_SESSION);
+      h.registerLive(NEW_TAB, NEW_SESSION, { systemPrompt: 'child successor' });
+
+      const continued = await h.service.continueSession({
+        tabId: NEW_TAB,
+        sessionId: NEW_SESSION,
+        prompt: 'follow up',
+        delegateFirst: 'hands-on',
+        systemPrompt: 'ordinary chat persona',
+      });
+      expect(continued.success).toBe(true);
+      expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+      expect(h.adapter.resumeSession).not.toHaveBeenCalled();
+      expect(
+        h.delegateFirst.sessionState({ sessionId: NEW_SESSION })?.kind,
+      ).toBe('child');
+      expect(h.delegateFirst.isActive({ sessionId: NEW_SESSION })).toBe(true);
+
+      const resumed = await h.service.resumeSession({
+        tabId: NEW_TAB,
+        sessionId: NEW_SESSION,
+        workspacePath: WORKSPACE,
+        activate: true,
+        delegateFirst: 'hands-on',
+      });
+      expect(resumed.isChildSession).toBe(true);
+      expect(resumed.delegateFirst).toBe('delegate-first');
+    });
+
+    it('marks stored metadata as isChildSession when a child handoff successor resolves its SDK id', async () => {
+      const h = makeHarness({ wireSessionIdResolved: true });
+      await startChild(h);
+      h.resolve(TAB, SESSION);
+
+      const handoff = await h.service.startHandoffSession({
+        sourceSessionId: SESSION,
+        tabId: NEW_TAB,
+        workspaceRoot: WORKSPACE,
+        cwd: WORKSPACE,
+        prompt: 'continue the work',
+        sessionName: 'Continued',
+      });
+      expect(handoff).toEqual({ success: true });
+
+      h.resolve(NEW_TAB, NEW_SESSION);
+      expect(h.markChildSession).toHaveBeenCalledWith(
+        NEW_SESSION,
+        WORKSPACE,
+        'Continued',
+      );
+    });
+
+    it('clears pending child handoff markers when the session ends before ID resolution', async () => {
+      const h = makeHarness({ wireSessionIdResolved: true });
+      await startChild(h);
+      h.resolve(TAB, SESSION);
+
+      const handoff = await h.service.startHandoffSession({
+        sourceSessionId: SESSION,
+        tabId: NEW_TAB,
+        workspaceRoot: WORKSPACE,
+        cwd: WORKSPACE,
+        prompt: 'continue the work',
+        sessionName: 'Continued',
+      });
+      expect(handoff).toEqual({ success: true });
+
+      // Session ends before its SDK id resolves (SessionControl emits tabId as sessionId).
+      h.endSession(NEW_TAB);
+
+      // A subsequent resolution for the same tabId must not mark child metadata.
+      h.resolve(NEW_TAB, NEW_SESSION);
+      expect(h.markChildSession).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('handoff and inactive resume delegate-first persona (PR #2208 round 5)', () => {
+    it('launches a delegate-first chat handoff successor with the chat delegate-first persona and does not restart on the next send', async () => {
+      const h = makeHarness({ providerId: 'anthropic' });
+      await h.service.startSession({
+        tabId: TAB,
+        workspacePath: WORKSPACE,
+        prompt: 'start',
+        delegateFirst: 'delegate-first',
+      });
+      h.resolve(TAB, SESSION);
+
+      const handoff = await h.service.startHandoffSession({
+        sourceSessionId: SESSION,
+        tabId: NEW_TAB,
+        workspaceRoot: WORKSPACE,
+        cwd: WORKSPACE,
+        prompt: 'continue the work',
+        sessionName: 'Continued',
+      });
+      expect(handoff).toEqual({ success: true });
+      const launchConfig = h.adapter.startChatSession.mock.calls.at(-1)?.[0];
+      expect(launchConfig).toEqual(
+        expect.objectContaining({
+          systemPrompt: CHAT_DELEGATE_FIRST_PERSONA,
+        }),
+      );
+
+      h.resolve(NEW_TAB, NEW_SESSION);
+      h.registerLive(NEW_TAB, NEW_SESSION, launchConfig);
+
+      const continued = await h.service.continueSession({
+        tabId: NEW_TAB,
+        sessionId: NEW_SESSION,
+        prompt: 'follow up',
+        delegateFirst: 'delegate-first',
+        systemPrompt: CHAT_DELEGATE_FIRST_PERSONA,
+      });
+      expect(continued.success).toBe(true);
+      expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+      expect(h.adapter.resumeSession).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {
+        label: 'hands-on ordinary chat',
+        startExtra: { delegateFirst: 'hands-on' as const },
+        handoffExtra: {},
+        providerId: 'anthropic',
+      },
+      {
+        label: 'unsupported provider (openai-codex)',
+        startExtra: { delegateFirst: 'delegate-first' as const },
+        handoffExtra: {},
+        providerId: 'openai-codex',
+      },
+      {
+        label: 'Command Center session',
+        startExtra: {
+          delegateFirst: 'delegate-first' as const,
+          sessionRole: 'command-center' as const,
+        },
+        handoffExtra: { sessionRole: 'command-center' as const },
+        providerId: 'anthropic',
+      },
+    ])(
+      'does not inject the chat delegate-first persona on handoff for $label',
+      async ({ startExtra, handoffExtra, providerId }) => {
+        const h = makeHarness({ providerId });
+        await h.service.startSession({
+          tabId: TAB,
+          workspacePath: WORKSPACE,
+          prompt: 'start',
+          ...startExtra,
+        });
+        h.resolve(TAB, SESSION);
+
+        const handoff = await h.service.startHandoffSession({
+          sourceSessionId: SESSION,
+          tabId: NEW_TAB,
+          workspaceRoot: WORKSPACE,
+          cwd: WORKSPACE,
+          prompt: 'continue',
+          sessionName: 'Continued',
+          ...handoffExtra,
+        });
+        expect(handoff).toEqual({ success: true });
+        expect(
+          h.adapter.startChatSession.mock.calls.at(-1)?.[0]?.systemPrompt,
+        ).toBeUndefined();
+      },
+    );
+
+    it('derives the chat delegate-first persona on activating chat:resume without systemPrompt/delegateFirst and avoids restarting on the next send', async () => {
+      const h = makeHarness({ providerId: 'anthropic' });
+      await h.service.startSession({
+        tabId: TAB,
+        workspacePath: WORKSPACE,
+        prompt: 'start',
+        delegateFirst: 'delegate-first',
+      });
+      h.resolve(TAB, SESSION);
+      h.deregister();
+      h.adapter.isSessionActive.mockReturnValue(false);
+
+      const resumed = await h.service.resumeSession({
+        sessionId: SESSION,
+        tabId: NEW_TAB,
+        workspacePath: WORKSPACE,
+        activate: true,
+      });
+      expect(resumed.activated).toBe(true);
+      expect(resumed.delegateFirst).toBe('delegate-first');
+      expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
+      expect(h.adapter.resumeSession.mock.calls[0]?.[1]).toEqual(
+        expect.objectContaining({
+          systemPrompt: CHAT_DELEGATE_FIRST_PERSONA,
+        }),
+      );
+
+      h.adapter.isSessionActive.mockReturnValue(true);
+      h.registerLive(
+        NEW_TAB,
+        SESSION,
+        h.adapter.resumeSession.mock.calls[0]?.[1],
+      );
+      const continued = await h.service.continueSession({
+        tabId: NEW_TAB,
+        sessionId: SESSION,
+        prompt: 'next message',
+        delegateFirst: 'delegate-first',
+        systemPrompt: CHAT_DELEGATE_FIRST_PERSONA,
+      });
+      expect(continued.success).toBe(true);
+      expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+      expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
+    });
+
+    it('derives the chat delegate-first persona on inactive continueSession when neither systemPrompt nor delegateFirst is sent', async () => {
+      const h = makeHarness({ providerId: 'anthropic' });
+      await h.service.startSession({
+        tabId: TAB,
+        workspacePath: WORKSPACE,
+        prompt: 'start',
+        delegateFirst: 'delegate-first',
+      });
+      h.resolve(TAB, SESSION);
+      h.deregister();
+      h.adapter.isSessionActive.mockReturnValue(false);
+
+      const continued = await h.service.continueSession({
+        tabId: NEW_TAB,
+        sessionId: SESSION,
+        prompt: 'worker turn',
+      });
+      expect(continued.success).toBe(true);
+      expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
+      expect(h.adapter.resumeSession.mock.calls[0]?.[1]).toEqual(
+        expect.objectContaining({
+          systemPrompt: CHAT_DELEGATE_FIRST_PERSONA,
+        }),
+      );
+    });
+
+    it('does not override an explicit systemPrompt or inject persona on inactive resume for hands-on, child, Command Center, or unsupported provider', async () => {
+      // Explicit systemPrompt preserved
+      const explicit = makeHarness({ providerId: 'anthropic' });
+      explicit.delegateFirst.begin(TAB, 'chat', 'delegate-first');
+      explicit.resolve(TAB, SESSION);
+      explicit.deregister();
+      explicit.adapter.isSessionActive.mockReturnValue(false);
+      await explicit.service.continueSession({
+        tabId: NEW_TAB,
+        sessionId: SESSION,
+        prompt: 'turn',
+        systemPrompt: 'custom explicit prompt',
+      });
+      expect(explicit.adapter.resumeSession.mock.calls[0]?.[1]).toEqual(
+        expect.objectContaining({ systemPrompt: 'custom explicit prompt' }),
+      );
+
+      // Persisted child metadata never gets chat delegate-first persona even if a chat record existed
+      const child = makeHarness({
+        providerId: 'anthropic',
+        isChildMetadata: true,
+      });
+      child.delegateFirst.begin(TAB, 'chat', 'delegate-first');
+      child.resolve(TAB, SESSION);
+      child.deregister();
+      child.adapter.isSessionActive.mockReturnValue(false);
+      await child.service.resumeSession({
+        sessionId: SESSION,
+        tabId: NEW_TAB,
+        workspacePath: WORKSPACE,
+        activate: true,
+      });
+      expect(
+        child.adapter.resumeSession.mock.calls[0]?.[1]?.systemPrompt,
+      ).toBeUndefined();
+
+      // Unsupported provider never gets chat delegate-first persona
+      const codex = makeHarness({ metadataProviderId: 'openai-codex' });
+      codex.delegateFirst.begin(TAB, 'chat', 'delegate-first');
+      codex.resolve(TAB, SESSION);
+      codex.deregister();
+      codex.adapter.isSessionActive.mockReturnValue(false);
+      await codex.service.resumeSession({
+        sessionId: SESSION,
+        tabId: NEW_TAB,
+        workspacePath: WORKSPACE,
+        activate: true,
+      });
+      expect(
+        codex.adapter.resumeSession.mock.calls[0]?.[1]?.systemPrompt,
+      ).toBeUndefined();
+
+      // Command Center role never gets chat delegate-first persona
+      const cc = makeHarness({ providerId: 'anthropic' });
+      cc.delegateFirst.begin(TAB, 'chat', 'delegate-first');
+      cc.resolve(TAB, SESSION);
+      cc.deregister();
+      cc.adapter.isSessionActive.mockReturnValue(false);
+      await cc.service.resumeSession({
+        sessionId: SESSION,
+        tabId: NEW_TAB,
+        workspacePath: WORKSPACE,
+        activate: true,
+        sessionRole: 'command-center',
+      });
+      expect(
+        cc.adapter.resumeSession.mock.calls[0]?.[1]?.systemPrompt,
+      ).toBeUndefined();
+    });
   });
 });

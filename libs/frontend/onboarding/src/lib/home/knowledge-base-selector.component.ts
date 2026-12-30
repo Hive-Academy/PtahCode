@@ -140,7 +140,7 @@ const AREA_LABELS: Readonly<
           data-testid="knowledge-no-bases"
         >
           No knowledge base yet. Prepare your documents and local repositories
-          in the Memory tab, then come back to turn one on.
+          in the Knowledge tab, then come back to turn one on.
         </p>
       } @else {
         <div class="mt-3 space-y-3">
@@ -281,7 +281,7 @@ const AREA_LABELS: Readonly<
       <p class="mt-3 text-sm">
         <a
           class="link link-hover"
-          routerLink="/thoth/memory"
+          routerLink="/thoth/knowledge/library"
           data-testid="knowledge-open-library"
           >Add or review documents in the Knowledge library</a
         >

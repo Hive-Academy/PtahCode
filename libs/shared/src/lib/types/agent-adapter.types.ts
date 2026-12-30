@@ -323,6 +323,13 @@ export interface AgentSessionResumeConfig extends AISessionConfig {
    * the SDK `'bypassPermissions'` alias.
    */
   permissionLevel?: PermissionLevel;
+  /**
+   * Reads the level again, synchronously, when the Claude query is seeded and
+   * launched. A user can change it while the resume prepares. `undefined`
+   * leaves the choice to {@link permissionLevel} and then the global default.
+   * A child limit still caps the result.
+   */
+  resolvePermissionLevel?: () => PermissionLevel | undefined;
   /** New user message to send as part of this resumed turn. */
   prompt?: string;
   /**
@@ -374,9 +381,7 @@ export interface AgentModelInfo {
  * runtime MUST throw an Error rather than silently no-op.
  */
 export interface IAgentAdapter
-  extends IAIProvider,
-    FollowUpQueueOperations,
-    ClientMessageLivenessProbe {
+  extends IAIProvider, FollowUpQueueOperations, ClientMessageLivenessProbe {
   /** Atomically remove undelivered peer turns from this session's queue. */
   claimHeldPeerMessages(sessionId: SessionId): readonly HeldPeerMessage[];
   /** Pre-warm any heavy SDK modules (no-op if nothing to pre-load). */
@@ -400,13 +405,17 @@ export interface IAgentAdapter
    */
   startChatSession(
     config: AgentSessionStartConfig,
-  ): Promise<AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }>;
+  ): Promise<
+    AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
+  >;
 
   /** Resume an existing session by its real SDK UUID. */
   resumeSession(
     sessionId: SessionId,
     config?: AgentSessionResumeConfig,
-  ): Promise<AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }>;
+  ): Promise<
+    AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
+  >;
 
   /** Whether a session is currently active in memory. */
   isSessionActive(sessionId: SessionId): boolean;
@@ -447,7 +456,10 @@ export interface IAgentAdapter
   ): Promise<AsyncIterable<FlatStreamEventUnion>>;
 
   /** Interrupt the current assistant turn; session stays alive. */
-  interruptCurrentTurn(sessionId: SessionId, cause?: TurnStopCause): Promise<boolean>;
+  interruptCurrentTurn(
+    sessionId: SessionId,
+    cause?: TurnStopCause,
+  ): Promise<boolean>;
 
   /** Interrupt and clean up the session entirely. */
   interruptSession(

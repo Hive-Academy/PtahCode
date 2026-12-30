@@ -79,6 +79,7 @@ const SAVE_REASON_FOR_VIEW_REFUSAL: Record<
   FileViewFailureReason,
   FileSaveFailureReason
 > = {
+  'not-available-remotely': 'unwritable',
   'invalid-request': 'invalid-request',
   'unsupported-path': 'invalid-request',
   'no-base-root': 'invalid-request',

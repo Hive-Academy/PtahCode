@@ -69,6 +69,7 @@ import type { SentryService } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from './di/tokens';
 import {
   CHILD_LIMIT_RECORD_VERSION,
+  narrowerChildLevel,
   type SessionChildLimit,
 } from './permission/child-limit-record';
 import { resolveChildResume } from './permission/restore-child-limit';
@@ -2032,6 +2033,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
       knownSessionChild?: boolean;
       /** See `ExecuteQueryConfig.continuationRedelivery`. */
       continuationRedelivery?: boolean;
+      /** See `AgentSessionResumeConfig.resolvePermissionLevel`. */
+      resolvePermissionLevel?: () => PermissionLevel | undefined;
     },
   ): Promise<
     AsyncIterable<FlatStreamEventUnion> & {
@@ -2069,6 +2072,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
       knownSessionChild?: boolean;
       /** See `ExecuteQueryConfig.continuationRedelivery`. */
       continuationRedelivery?: boolean;
+      /** See `AgentSessionResumeConfig.resolvePermissionLevel`. */
+      resolvePermissionLevel?: () => PermissionLevel | undefined;
     },
     started: LeaseHolder = {},
   ): Promise<
@@ -2288,12 +2293,27 @@ export class SdkAgentAdapter implements IAgentAdapter {
       sessionId as string,
       storedMetadata,
       routingId,
-      config?.permissionLevel,
+      config?.resolvePermissionLevel?.() ?? config?.permissionLevel,
     );
     const permissionLevel =
       restoredPlan.level ??
       config?.permissionLevel ??
       (botAdmission.isBot ? botAdmission.policyInitialLevel : undefined);
+    // A later change can narrow the level of a child, never widen it.
+    const latestLevel = config?.resolvePermissionLevel;
+    const resolvePermissionLevel =
+      latestLevel &&
+      (() => {
+        const level = narrowerChildLevel(restoredPlan.level, latestLevel());
+        // A child at yolo starts with no limit policy and with project
+        // settings and hooks. A lower level needs a new preparation.
+        if (restoredPlan.level === 'yolo' && level !== 'yolo') {
+          throw new SdkError(
+            'The permission level of this child session changed while it started. Try again.',
+          );
+        }
+        return level;
+      });
     started.lease = this.installRestoredLease(
       routingId,
       sessionId as string,
@@ -2326,6 +2346,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       mcpServerRunning,
       enhancedPromptsContent,
       permissionLevel,
+      ...(resolvePermissionLevel ? { resolvePermissionLevel } : {}),
       pathToClaudeCodeExecutable: effectiveCliJsPath || undefined,
       includePartialMessages,
       authEnvOverride: effectiveAuthEnv,
@@ -2954,6 +2975,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
           checkBeforeDispatch: options.checkBeforeDispatch,
         }),
         renderAtDelivery: options?.renderAtDelivery,
+        ...(options?.botRunId !== undefined
+          ? { botRunId: options.botRunId }
+          : {}),
       },
     );
   }
@@ -3185,6 +3209,11 @@ export class SdkAgentAdapter implements IAgentAdapter {
     const relaunchPhase = slashPhase?.success
       ? slashPhase.data
       : this.phaseBySession.get(sessionId as string);
+    const slashBotId = sessionBotId(slashMetadata);
+    const slashSessionConfig =
+      slashBotId && !sessionConfig?.botId
+        ? { ...sessionConfig, botId: slashBotId }
+        : sessionConfig;
     const {
       sdkQuery,
       initialModel,
@@ -3206,7 +3235,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
         // A phase (child) relaunch never redelivers, whatever the caller asked.
         continuationRedelivery:
           config.continuationRedelivery === true && relaunchPhase === undefined,
-        sessionConfig,
+        sessionConfig: slashSessionConfig,
+        ...(config.botRunId !== undefined ? { botRunId: config.botRunId } : {}),
         mcpServerRunning: config.mcpServerRunning,
         enhancedPromptsContent: config.enhancedPromptsContent,
         onCompactionStart: this.callbacks.getCompactionStart(),

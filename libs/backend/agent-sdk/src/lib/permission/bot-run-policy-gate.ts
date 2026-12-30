@@ -47,6 +47,7 @@ export interface DecideBotToolCallInput {
   readonly provider?: BotRunPolicyProvider;
   readonly ids: BotRunPolicyLookupIds;
   readonly toolName: string;
+  readonly toolInput?: unknown;
   readonly seam: BotToolCallSeam;
   /**
    * Whether the session is known to be a bot session.
@@ -128,6 +129,25 @@ function isDirectAllowEligible(toolName: string): boolean {
   return toolName !== 'AskUserQuestion' && toolName !== 'ExitPlanMode';
 }
 
+function isBackgroundShellToolCall(
+  toolName: string,
+  toolInput: unknown,
+): boolean {
+  if (toolName !== 'Bash' && toolName !== 'PowerShell') return false;
+  if (
+    typeof toolInput !== 'object' ||
+    toolInput === null ||
+    Array.isArray(toolInput)
+  ) {
+    return false;
+  }
+  const value = (toolInput as { run_in_background?: unknown })
+    .run_in_background;
+  // Only an absent flag, `false` or the string "false" runs in the foreground.
+  if (value === undefined || value === false) return false;
+  return !(typeof value === 'string' && value.trim().toLowerCase() === 'false');
+}
+
 /**
  * Evaluates a single tool call against the session's live bot run policy.
  *
@@ -200,13 +220,19 @@ export function decideBotToolCall(
 
     const { botId, runId } = lookup;
 
-    // Rule 2: hostDeny and deny win at every level, over allow, and for subagents.
+    // Rule 2: hostDeny, background shell calls, and deny win at every level,
+    // over allow, and for subagents.
     if (
       isBotHostDeniedTool(toolName) ||
       matchesBotToolList(policy.hostDeny, toolName)
     ) {
       return deny(
         `Tool "${toolName}" is denied by host policy for bot sessions.`,
+      );
+    }
+    if (isBackgroundShellToolCall(toolName, input.toolInput)) {
+      return deny(
+        `Tool "${toolName}" with run_in_background=true is denied by host policy for bot sessions.`,
       );
     }
     if (matchesBotToolList(policy.deny, toolName)) {
@@ -296,6 +322,7 @@ export function createBotRunPolicyGate(
         provider: options.provider,
         ids,
         toolName: hookInput.tool_name,
+        toolInput: hookInput.tool_input,
         seam: 'pre-tool-use',
         isBotSession,
         onError: options.onError,
@@ -318,6 +345,7 @@ export function createBotRunPolicyGate(
         provider: options.provider,
         ids: options.getIds(),
         toolName,
+        toolInput: input,
         seam: 'can-use-tool',
         isBotSession,
         onError: options.onError,

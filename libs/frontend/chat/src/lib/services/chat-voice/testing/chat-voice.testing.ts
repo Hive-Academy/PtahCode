@@ -114,6 +114,8 @@ export interface VoiceTab {
   claudeSessionId?: string;
   lastTerminalReason?: string;
   messages?: { id: string; role: string; streamingState?: unknown }[];
+  /** The flat events of the turn that streams. */
+  streamingState?: unknown;
 }
 
 export function voiceTabs(initial: VoiceTab[]) {
@@ -121,6 +123,7 @@ export function voiceTabs(initial: VoiceTab[]) {
   const pulses = signal<ReadonlyMap<string, TerminalTurnPulse>>(new Map());
   const closed = new Set<(event: { tabId: string }) => void>();
   const removedWorkspace = signal<{ path: string; seq: number } | null>(null);
+  const backgroundRevision = signal(0);
   let seq = 0;
   return {
     tabs,
@@ -139,6 +142,11 @@ export function voiceTabs(initial: VoiceTab[]) {
       return () => closed.delete(listener);
     }),
     removedWorkspace$: removedWorkspace.asReadonly(),
+    backgroundTabsRevision: backgroundRevision.asReadonly(),
+    /** A background-workspace stream mutated its tab state in place. */
+    bumpBackground(): void {
+      backgroundRevision.update((revision) => revision + 1);
+    },
     /** The workspace goes, and its tabs with it; no close event is sent. */
     removeWorkspace(tabIds: string[]): void {
       tabs.update((all) => all.filter((tab) => !tabIds.includes(tab.id)));

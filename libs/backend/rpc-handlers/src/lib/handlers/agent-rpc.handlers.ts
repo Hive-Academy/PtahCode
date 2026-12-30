@@ -117,8 +117,14 @@ import {
   type CliLaneDefaults,
   type CodexSandboxMode,
 } from '@ptah-extension/shared';
-import { readCliLaneDefaults, readCodexSandboxMode, saveCliLaneDefaults,
-  UnsupportedCliLaneDefaultError, nextCliLaneDefaultsWrite, validateCliLaneDefaultsPatch } from './agent-config/cli-lane-defaults-config';
+import {
+  readCliLaneDefaults,
+  readCodexSandboxMode,
+  saveCliLaneDefaults,
+  UnsupportedCliLaneDefaultError,
+  nextCliLaneDefaultsWrite,
+  validateCliLaneDefaultsPatch,
+} from './agent-config/cli-lane-defaults-config';
 import { classifyProviderAccountBinding } from '@ptah-extension/shared/schemas';
 import { ProviderAccountService } from '@ptah-extension/auth-providers';
 import {
@@ -205,7 +211,9 @@ function invalidReasoningEffort(params: AgentSetConfigParams): string | null {
 const CODEX_WEB_SEARCH_DEFAULT = true;
 function invalidCodexBudget(params: AgentSetConfigParams): string | null {
   const webSearch: unknown = params.codexWebSearch;
-  return webSearch !== undefined && typeof webSearch !== 'boolean' ? 'codexWebSearch' : null;
+  return webSearch !== undefined && typeof webSearch !== 'boolean'
+    ? 'codexWebSearch'
+    : null;
 }
 
 /** Host env var that overrides the subagent prompt-cache TTL inside the SDK. */
@@ -1406,9 +1414,26 @@ export class AgentRpcHandlers {
               ? { modifiedInput: params.modifiedInput }
               : {}),
           };
+          // This RPC serves CLI lane prompts. A bot run's prompt is answered
+          // only through the desktop chat, never through this method.
+          if (permissionHandler.isHostOnlyPrompt?.(params.requestId)) {
+            this.logger.warn(
+              'RPC: agent:permissionResponse refused for a host-only prompt',
+              {
+                requestId: clientIdReference(params.requestId),
+                source: source.kind,
+              },
+            );
+            return {
+              success: false,
+              error: 'This prompt can be answered only in the desktop app.',
+            };
+          }
           handled = permissionHandler.handleResponse(
             params.requestId,
             response,
+            // An internal (no dispatch) caller is not the host: fail closed.
+            source.kind === 'desktop' ? 'host' : 'remote',
           );
         }
 

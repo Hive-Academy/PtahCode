@@ -49,16 +49,25 @@ import {
   isPathWithinRoots,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
-import { RpcUserError, TOKENS, type GitInfoService } from '@ptah-extension/vscode-core';
-import { TASK_FOLDER_VISIBILITY_TOKEN, type ITaskFolderVisibility } from '@ptah-extension/task-specs';
+import {
+  RpcUserError,
+  TOKENS,
+  type GitInfoService,
+} from '@ptah-extension/vscode-core';
+import {
+  TASK_FOLDER_VISIBILITY_TOKEN,
+  type ITaskFolderVisibility,
+} from '@ptah-extension/task-specs';
 import { FILE_VIEW_MAX_BYTES } from '@ptah-extension/shared';
 import { admitGuardedTaskRoot } from './task-root-admission';
 
 import {
   checkLinkedPathForm,
+  realpathAll,
   realpathFailureReason,
   resolveLinkedFilePath,
   type LinkedFileRequest,
+  type LinkedFileResolveOptions,
   type LinkedFileResolution,
 } from './workspace-file-path';
 
@@ -73,18 +82,23 @@ import {
 export const CREDENTIAL_DENY_LIST = {
   /** Segment runs. Anything AT or BELOW one of these is refused. */
   directories: [
-    '.ssh',
-    '.gnupg',
-    '.aws',
-    '.azure',
-    '.kube',
-    '.docker',
-    '.config/gcloud',
-    '.config/gh',
-    '.config/git',
-    'AppData/Roaming/Microsoft/Credentials',
-    'AppData/Local/Microsoft/Credentials',
-    'AppData/Roaming/Microsoft/Protect',
+    { value: '.ssh', scope: 'local-and-remote' },
+    { value: '.gnupg', scope: 'local-and-remote' },
+    { value: '.aws', scope: 'local-and-remote' },
+    { value: '.azure', scope: 'local-and-remote' },
+    { value: '.kube', scope: 'local-and-remote' },
+    { value: '.docker', scope: 'local-and-remote' },
+    { value: '.config/gcloud', scope: 'local-and-remote' },
+    { value: '.config/gh', scope: 'local-and-remote' },
+    { value: '.config/git', scope: 'local-and-remote' },
+    {
+      value: 'AppData/Roaming/Microsoft/Credentials',
+      scope: 'local-and-remote',
+    },
+    { value: 'AppData/Local/Microsoft/Credentials', scope: 'local-and-remote' },
+    { value: 'AppData/Roaming/Microsoft/Protect', scope: 'local-and-remote' },
+    { value: '.git', scope: 'remote' },
+    { value: '.ptah', scope: 'remote' },
   ],
   /**
    * The separator class that makes a renamed copy of a deny-listed segment
@@ -121,17 +135,17 @@ export const CREDENTIAL_DENY_LIST = {
   renameSuffixes: ['.', '-', '_'],
   /** Segment runs matched against the TAIL of the path. */
   files: [
-    '.netrc',
-    '_netrc',
-    '.git-credentials',
-    '.npmrc',
-    '.pypirc',
-    '.pgpass',
-    '.claude/.credentials.json',
-    '.codex/auth.json',
+    { value: '.netrc', scope: 'local-and-remote' },
+    { value: '_netrc', scope: 'local-and-remote' },
+    { value: '.git-credentials', scope: 'local-and-remote' },
+    { value: '.npmrc', scope: 'local-and-remote' },
+    { value: '.pypirc', scope: 'local-and-remote' },
+    { value: '.pgpass', scope: 'local-and-remote' },
+    { value: '.claude/.credentials.json', scope: 'local-and-remote' },
+    { value: '.codex/auth.json', scope: 'local-and-remote' },
     // Ptah's own secret-envelope store — `~/.ptah/secrets.enc.json`, written by
     // `libs/backend/settings-core/src/encryption/secrets-file-store.ts`.
-    '.ptah/secrets.enc.json',
+    { value: '.ptah/secrets.enc.json', scope: 'local-and-remote' },
   ],
   /**
    * Basename patterns: private keys, certificates, dotenv files, and the
@@ -150,18 +164,26 @@ export const CREDENTIAL_DENY_LIST = {
    * and the deny-list is never consulted.
    */
   basenames: [
-    /^id_rsa/i,
-    /^id_ed25519/i,
-    /^id_ecdsa/i,
-    /\.pem$/i,
-    /\.key$/i,
-    /\.p12$/i,
-    /\.pfx$/i,
-    /^\.env$/i,
-    /^\.env\./i,
-    /^\.?credentials(\.|$)/i,
-    /^known_hosts(\.|$)/i,
-    /^authorized_keys(\.|$)/i,
+    { value: /^id_rsa/i, scope: 'local-and-remote' },
+    { value: /^id_ed25519/i, scope: 'local-and-remote' },
+    { value: /^id_ecdsa/i, scope: 'local-and-remote' },
+    { value: /\.pem$/i, scope: 'local-and-remote' },
+    { value: /\.key$/i, scope: 'local-and-remote' },
+    { value: /\.p12$/i, scope: 'local-and-remote' },
+    { value: /\.pfx$/i, scope: 'local-and-remote' },
+    { value: /^\.env$/i, scope: 'local-and-remote' },
+    { value: /^\.env\./i, scope: 'local-and-remote' },
+    { value: /^\.?credentials(\.|$)/i, scope: 'local-and-remote' },
+    { value: /^known_hosts(\.|$)/i, scope: 'local-and-remote' },
+    { value: /^authorized_keys(\.|$)/i, scope: 'local-and-remote' },
+    { value: /\.kdbx$/i, scope: 'remote' },
+    { value: /^secrets\.(json|ya?ml|toml|env|ini)$/i, scope: 'remote' },
+    { value: /\.jks$/i, scope: 'remote' },
+    { value: /\.keystore$/i, scope: 'remote' },
+    { value: /^\.vault-token$/i, scope: 'remote' },
+    { value: /^\.terraformrc$/i, scope: 'remote' },
+    { value: /^\.htpasswd$/i, scope: 'remote' },
+    { value: /^\.yarnrc\.yml$/i, scope: 'remote' },
   ],
 } as const;
 
@@ -267,18 +289,22 @@ export function isCredentialPath(
   if (segments.length === 0) return false;
 
   for (const entry of CREDENTIAL_DENY_LIST.directories) {
-    if (containsDirectoryRun(segments, segmentsOf(entry, platform)))
+    if (
+      entry.scope === 'local-and-remote' &&
+      containsDirectoryRun(segments, segmentsOf(entry.value, platform))
+    )
       return true;
   }
   for (const entry of CREDENTIAL_DENY_LIST.files) {
-    if (endsWithRun(segments, segmentsOf(entry, platform))) return true;
+    if (endsWithRun(segments, segmentsOf(entry.value, platform))) return true;
   }
 
   // The basename is compared in its ORIGINAL case on non-win32; the patterns
   // carry `/i` themselves, so `.PEM` is caught on every platform.
   const basename = path.basename(candidate.replace(/\\/g, '/'));
-  return CREDENTIAL_DENY_LIST.basenames.some((pattern) =>
-    pattern.test(basename),
+  return CREDENTIAL_DENY_LIST.basenames.some(
+    (pattern) =>
+      pattern.scope === 'local-and-remote' && pattern.value.test(basename),
   );
 }
 
@@ -290,7 +316,7 @@ export async function resolveGuardedTaskFile(
   request: LinkedFileRequest,
   workspace: IWorkspaceProvider,
   visibility: ITaskFolderVisibility | null | undefined,
-  options: { maxBytes?: number } = {},
+  options: LinkedFileResolveOptions = {},
 ): Promise<{ resolution: LinkedFileResolution; assertCurrent?: () => void }> {
   if (!visibility?.verifyTaskRootRegistration) {
     return { resolution: { kind: 'rejected', reason: 'root-not-open' } };
@@ -304,13 +330,31 @@ export async function resolveGuardedTaskFile(
   }
   try {
     const admitted = await admitGuardedTaskRoot(hint, workspace, visibility);
-    const target = path.isAbsolute(request.path) && isPathWithinRoots(request.path, [hint])
-      ? path.resolve(admitted.root, path.relative(hint, request.path))
-      : request.path;
+    const target =
+      path.isAbsolute(request.path) && isPathWithinRoots(request.path, [hint])
+        ? path.resolve(admitted.root, path.relative(hint, request.path))
+        : request.path;
+    const openFolders = workspace.getWorkspaceFolders();
+    const realOpenFolders = await realpathAll(openFolders, options.fs);
+    const rootCheck = options.rootCheck;
+    const lexicalCheck = options.lexicalCheck;
+    const realCheck = options.realCheck;
     const resolution = await resolveLinkedFilePath(
       { path: target, workspaceRoot: admitted.root },
       { registered: [admitted.root], listWorktrees: async () => [] },
-      options,
+      {
+        ...options,
+        rootCheck: rootCheck
+          ? (root) => rootCheck(root, openFolders)
+          : undefined,
+        lexicalCheck: lexicalCheck
+          ? (lexical, root) => lexicalCheck(lexical, root, realOpenFolders)
+          : undefined,
+        realCheck: realCheck
+          ? (realTarget, realRoot) =>
+              realCheck(realTarget, realRoot, realOpenFolders)
+          : undefined,
+      },
     );
     if (resolution.kind !== 'file') return { resolution };
 
@@ -319,7 +363,10 @@ export async function resolveGuardedTaskFile(
     if (current.root !== admitted.root) {
       return { resolution: { kind: 'rejected', reason: 'root-not-open' } };
     }
-    return { resolution, assertCurrent: current.assertCurrent };
+    return {
+      resolution: { ...resolution, realRegisteredRoots: realOpenFolders },
+      assertCurrent: current.assertCurrent,
+    };
   } catch (error: unknown) {
     if (!(error instanceof RpcUserError)) throw error;
     return { resolution: { kind: 'rejected', reason: 'root-not-open' } };
@@ -337,8 +384,17 @@ export class FileLinkRootPolicy {
     private readonly taskVisibility?: ITaskFolderVisibility,
   ) {}
 
-  resolveForGuardedTask(request: LinkedFileRequest, maxBytes: number) {
-    return resolveGuardedTaskFile(request, this.workspace, this.taskVisibility, { maxBytes });
+  resolveForGuardedTask(
+    request: LinkedFileRequest,
+    maxBytes: number,
+    options: LinkedFileResolveOptions = {},
+  ) {
+    return resolveGuardedTaskFile(
+      request,
+      this.workspace,
+      this.taskVisibility,
+      { ...options, maxBytes },
+    );
   }
 
   /**
@@ -351,15 +407,21 @@ export class FileLinkRootPolicy {
    */
   async resolveForView(
     request: LinkedFileRequest,
-    options: { maxBytes?: number; allowDirectory?: boolean } = {},
+    options: LinkedFileResolveOptions = {},
   ): Promise<LinkedFileResolution> {
+    const registered = this.workspace.getWorkspaceFolders();
+    const lexicalCheck = options.lexicalCheck;
     return resolveLinkedFilePath(
       request,
       {
-        registered: this.workspace.getWorkspaceFolders(),
+        registered,
         listWorktrees: (root) => this.listWorktrees(root),
       },
       {
+        ...options,
+        lexicalCheck: lexicalCheck
+          ? (lexicalPath, root) => lexicalCheck(lexicalPath, root, registered)
+          : undefined,
         maxBytes: options.maxBytes ?? FILE_VIEW_MAX_BYTES,
         allowDirectory: options.allowDirectory ?? false,
       },

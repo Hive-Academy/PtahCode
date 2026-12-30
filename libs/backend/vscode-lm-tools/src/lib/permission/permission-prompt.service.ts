@@ -25,6 +25,8 @@ import {
   isGrepToolInput,
   isReadToolInput,
   isWriteToolInput,
+  isDesktopControlToolName,
+  redactDesktopToolInput,
 } from '@ptah-extension/shared';
 import type {
   PermissionRequest,
@@ -80,6 +82,21 @@ export class PermissionPromptService {
     toolInput: Record<string, unknown>,
   ): 'allow' | 'deny' | 'ask' {
     const rules = this.getRules();
+    if (isDesktopControlToolName(toolName)) {
+      for (const rule of rules) {
+        if (rule.toolName !== toolName || rule.action !== 'deny') {
+          continue;
+        }
+        if (minimatch(`${toolName}:`, rule.pattern)) {
+          this.logger.debug('Permission deny rule matched for desktop tool', {
+            toolName,
+            action: rule.action,
+          });
+          return 'deny';
+        }
+      }
+      return 'ask';
+    }
     const matchString = `${toolName}:${JSON.stringify(toolInput)}`;
 
     for (const rule of rules) {
@@ -112,25 +129,30 @@ export class PermissionPromptService {
   ): PermissionRequest {
     const requestId = crypto.randomUUID();
     const timestamp = Date.now();
-    const description = this.buildDescription(
+    const redactedInput = redactDesktopToolInput(
       params.tool_name,
       params.input as Record<string, unknown>,
     );
+    const description = this.buildDescription(params.tool_name, redactedInput);
 
     const request: PermissionRequest = {
       id: requestId,
       toolName: params.tool_name,
-      toolInput: params.input as Record<string, unknown>,
+      toolInput: redactedInput,
       toolUseId: params.tool_use_id,
       timestamp,
       description,
       timeoutAt: timestamp + timeoutMs,
+      ...(isDesktopControlToolName(params.tool_name)
+        ? { canAlwaysAllow: false }
+        : {}),
       ...(ownerId ? { sessionId: ownerId, tabId: ownerId } : {}),
     };
 
     this.logger.info('Permission request created', {
       id: requestId,
-      toolName: params.tool_name,
+      toolName:
+        typeof params?.tool_name === 'string' ? params.tool_name : 'unknown',
     });
 
     return request;
@@ -212,10 +234,12 @@ export class PermissionPromptService {
     }
     this.pendingRequests.delete(response.id);
     clearTimeout(pending.timer);
-    // A request that forbids it is approved once and stores no rule.
+    // A request that forbids it (or targets a desktop control tool) is approved
+    // once and stores no rule.
     if (
       response.decision === 'always_allow' &&
-      pending.request.canAlwaysAllow !== false
+      pending.request.canAlwaysAllow !== false &&
+      !isDesktopControlToolName(pending.request.toolName)
     ) {
       this.createRuleFromRequest(pending.request);
       this.logger.info('Permission rule saved', {
