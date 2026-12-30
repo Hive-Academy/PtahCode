@@ -23,6 +23,7 @@ function git(h: SweepHarness) {
     handlers.GitRpcHandlers,
     workspace,
     {
+      resolveRepositoryRoot: respond(root),
       stageFiles: respond(done),
       unstageFiles: respond(done),
       discardChanges: respond(done),
