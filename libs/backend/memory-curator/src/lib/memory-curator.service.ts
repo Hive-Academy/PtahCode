@@ -84,6 +84,7 @@ import {
 } from './curator-bot-access';
 import { PreCompactThrottle } from './precompact-throttle';
 import { stripEmbeddedAttachments } from './strip-attachment-content';
+import { withoutAttachmentTurns } from './attachment-exclusion';
 import type { MemoryCuratorEvent } from './diagnostics.types';
 import type { CorpusStore } from './knowledge-agents/corpus.store';
 import type { KnowledgeAgentService } from './knowledge-agents/knowledge-agent.service';
@@ -555,13 +556,18 @@ export class MemoryCuratorService {
    */
   async curate(input: CurateInput): Promise<CuratorRunStats> {
     input = bindToPartition(input);
-    // A bot pass (every capture path names the bot's `access`) never curates
-    // the content of files attached to a message (TASK_2026_2696 A6).
-    // Ordinary passes keep the transcript as it is.
+    // A bot pass (every capture path names the bot's `access`) fails closed
+    // on attached files by exclusion (TASK_2026_2696 A6): the turn that holds
+    // the opening `<file path="` and every turn after it are dropped before
+    // any windowing or clamp; the strip on what remains is defense in depth
+    // only. A transcript left empty runs as a no-data pass. Ordinary passes
+    // keep the transcript as it is.
     if (input.access !== undefined && input.transcript) {
       input = {
         ...input,
-        transcript: stripEmbeddedAttachments(input.transcript),
+        transcript: stripEmbeddedAttachments(
+          withoutAttachmentTurns(input.transcript),
+        ),
       };
     }
     const key = curateCoalesceKey(input);

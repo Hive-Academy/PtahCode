@@ -63,6 +63,7 @@ import {
   type QueueScope,
   type SqlFragment,
 } from './memory-partition';
+import { observationHoldsAttachment } from './attachment-exclusion';
 
 export type ObservationKind =
   | 'tool-use'
@@ -535,6 +536,18 @@ export class ObservationQueueStore {
       return;
     }
 
+    if (scope.kind === 'bot' && observationHoldsAttachment(row)) {
+      // Bot observation fails closed on attached files by exclusion
+      // (TASK_2026_2696 A6): the raw row is checked for `<file path="` before
+      // the 16 KiB cut below can remove its closing tag, and a row that holds
+      // it is never stored. Ordinary rows are unchanged.
+      this.logger.warn(
+        '[memory-curator] observation-queue enqueue skipped — bot row holds an attached file',
+        { kind: row.kind },
+      );
+      return;
+    }
+
     if (this.pending.length >= MAX_PENDING_ROWS) {
       // Only reachable while the connection is down — a successful flush always
       // empties the buffer. Drop the observation rather than grow without bound.
@@ -882,7 +895,12 @@ export class ObservationQueueStore {
       ...pred.params,
       clamped,
     ) as ObservationRow[];
-    return rows.map(rowToObservation);
+    const observations = rows.map(rowToObservation);
+    // A bot row stored before the enqueue exclusion may hold an attached
+    // file (TASK_2026_2696 A6): a bot scope never reads it back.
+    return scope.kind === 'bot'
+      ? observations.filter((row) => !observationHoldsAttachment(row))
+      : observations;
   }
 
   /**

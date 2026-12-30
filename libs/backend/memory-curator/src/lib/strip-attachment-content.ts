@@ -1,6 +1,10 @@
 /**
  * Removes the content of files attached to a chat message from bot-owned
- * curation text, so a bot pass never stores or curates it (TASK_2026_2696 A6).
+ * curation text (TASK_2026_2696 A6).
+ *
+ * Defense in depth only: bot curation first excludes every unit that holds
+ * the attachment opening (`attachment-exclusion.ts`), so this strip runs on
+ * what remains and never decides whether a text is safe to curate.
  *
  * The chat message factory embeds a small attached text file verbatim as
  * `<file path="<path>" size="<bytes>" embedded="true">\n<content>\n</file>`
@@ -47,7 +51,7 @@ const DECODE_REPLACEMENT = '\uFFFD';
  * `SdkTranscriptReaderAdapter` (`USER: ` / `ASSISTANT: ` records) and the
  * trigger's `composeTranscript` (`- [kind]` rows, `# ` sections).
  */
-const UNIT_BOUNDARY =
+export const UNIT_BOUNDARY =
   /\n\n(?:USER|ASSISTANT): |\n\n# |\n- \[(?:user|assistant|tool|failure|read|commit)\]/g;
 
 /** UTF-8 bytes and U+FFFD characters of the text before an offset. */

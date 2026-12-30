@@ -2889,14 +2889,31 @@ describe('MemoryCuratorService — bot access passthrough (bots phase 2a, B5b)',
       // a text block, the image block renders to nothing, and an image a tool
       // returned renders as `[image]`.
       const FILE_BLOCK = `<file path="/w/.env" size="${FILE_BODY.length}" embedded="true">\n${FILE_BODY}\n</file>`;
-      const ATTACHED = [
-        'USER: Look at these',
-        FILE_BLOCK,
+      const EARLIER = [
+        'USER: What did we pick?',
         '',
         'ASSISTANT: [tool_use Screenshot] {}',
         '[tool_result] [image]',
         'The decision is alpha.',
       ].join('\n');
+      const ATTACHED = [
+        EARLIER,
+        '',
+        'USER: Look at these',
+        FILE_BLOCK,
+        '',
+        'ASSISTANT: The file sets a key.',
+      ].join('\n');
+      // Cut at 16 KiB before any strip: no closing tag, and a heading inside
+      // the file looked like a section to the strip's fallback.
+      const CUT_TURN =
+        `USER: big\n<file path="/w/big.md" size="30000" embedded="true">\n${'a'.repeat(500)}\n# Head\nHEADING-SECRET ${'b'.repeat(16_000)}`.slice(
+          0,
+          16 * 1024,
+        );
+      // An older producer wrote the raw byte count; one invalid byte became
+      // U+FFFD, so that count lands exactly on an inner closing line.
+      const LEGACY_TURN = `USER: legacy\n<file path="/w/l.bin" size="21" embedded="true">\n\uFFFD${'y'.repeat(20)}\n</file>\nLEGACY-SECRET\n</file>`;
 
       function extractedText(llm: ICuratorLLM): string {
         return (llm.extract as jest.Mock).mock.calls
@@ -2904,7 +2921,24 @@ describe('MemoryCuratorService — bot access passthrough (bots phase 2a, B5b)',
           .join('\n');
       }
 
-      it('a bot pass curates no embedded file content or image data', async () => {
+      function expectNoFileContent(sent: string): void {
+        for (const leak of [
+          FILE_BODY,
+          '/w/.env',
+          '/w/big.md',
+          '/w/l.bin',
+          'HEADING-SECRET',
+          '# Head',
+          'LEGACY-SECRET',
+          'yyyy',
+          '<file path="',
+          'base64',
+        ]) {
+          expect(sent).not.toContain(leak);
+        }
+      }
+
+      it('a bot pass excludes the turn that holds a file and the turns after it', async () => {
         const llm = llmResolving(jest.fn().mockResolvedValue([draft]));
 
         const stats = await buildWith(store, llm).curate({
@@ -2915,51 +2949,80 @@ describe('MemoryCuratorService — bot access passthrough (bots phase 2a, B5b)',
 
         expect(stats.created).toBe(1);
         const sent = extractedText(llm);
-        expect(sent).not.toContain(FILE_BODY);
-        expect(sent).not.toContain('/w/.env');
-        expect(sent).not.toContain('base64');
-        expect(sent).toContain('[attached file]');
+        expectNoFileContent(sent);
         expect(sent).toContain('The decision is alpha.');
+        expect(sent).not.toContain('Look at these');
+        expect(sent).not.toContain('The file sets a key.');
         const stored = JSON.stringify(
           fixture.db.prepare('SELECT * FROM memory_chunks').all(),
         );
         expect(stored).not.toContain(FILE_BODY);
       });
 
-      it('a bot pass curates no embedded file content when the path holds a newline', async () => {
-        const llm = llmResolving(jest.fn().mockResolvedValue([draft]));
-        const path = '/w/notes\nsecond-line.txt';
-        const block = `<file path="${path}" size="${FILE_BODY.length}" embedded="true">\n${FILE_BODY}\n</file>`;
+      it.each([
+        [
+          'a path that holds a newline',
+          ATTACHED.replace('/w/.env', '/w/a\nb.txt'),
+        ],
+        [
+          'a block cut at 16 KiB with a heading inside',
+          `${EARLIER}\n\n${CUT_TURN}`,
+        ],
+        [
+          'a legacy block sized by raw bytes',
+          `${EARLIER}\n\n${LEGACY_TURN}\n\nASSISTANT: later`,
+        ],
+      ])(
+        'a bot pass curates nothing of a file with %s',
+        async (_l, transcript) => {
+          const llm = llmResolving(jest.fn().mockResolvedValue([draft]));
 
-        await buildWith(store, llm).curate({
-          sessionId: 's-attach-newline-path',
-          transcript: ATTACHED.replace(FILE_BLOCK, block),
+          await buildWith(store, llm).curate({
+            sessionId: 's-attach-variant',
+            transcript,
+            access: ownedAccess(),
+          });
+
+          const sent = extractedText(llm);
+          expectNoFileContent(sent);
+          expect(sent).not.toContain('b.txt');
+          expect(sent).toContain('The decision is alpha.');
+        },
+      );
+
+      it('a bot pass whose only turn holds a file runs without extraction', async () => {
+        const llm = llmResolving(jest.fn().mockResolvedValue([draft]));
+
+        const stats = await buildWith(store, llm).curate({
+          sessionId: 's-attach-only',
+          transcript: `USER: Look at these\n${FILE_BLOCK}\n\nASSISTANT: ok`,
           access: ownedAccess(),
         });
 
-        const sent = extractedText(llm);
-        expect(sent).not.toContain(FILE_BODY);
-        expect(sent).not.toContain('second-line.txt');
-        expect(sent).toContain('[attached file]');
-        expect(sent).toContain('The decision is alpha.');
+        expect(llm.extract).not.toHaveBeenCalled();
+        expect(stats).toMatchObject({ outcome: 'ran', created: 0 });
       });
 
-      it('an ordinary pass curates the same transcript unchanged', async () => {
-        const llm = llmResolving(jest.fn().mockResolvedValue([draft]));
+      it.each([
+        ['a current block', ATTACHED, `USER: Look at these\n${FILE_BLOCK}`],
+        ['a legacy block', `${EARLIER}\n\n${LEGACY_TURN}`, LEGACY_TURN],
+      ])(
+        'an ordinary pass curates a transcript with %s unchanged',
+        async (_l, transcript, turn) => {
+          const llm = llmResolving(jest.fn().mockResolvedValue([draft]));
 
-        await buildWith(store, llm).curate({
-          sessionId: 's-attach-ordinary',
-          workspaceRoot: FIXTURE_ROOT_W1,
-          transcript: ATTACHED,
-        });
+          await buildWith(store, llm).curate({
+            sessionId: 's-attach-ordinary',
+            workspaceRoot: FIXTURE_ROOT_W1,
+            transcript,
+          });
 
-        expect(llm.extract).toHaveBeenCalledTimes(1);
-        // The embedded block reaches extraction verbatim, as before A6.
-        expect(extractedText(llm)).toContain(
-          `USER: Look at these\n${FILE_BLOCK}`,
-        );
-        expect(extractedText(llm)).not.toContain('[attached file]');
-      });
+          expect(llm.extract).toHaveBeenCalledTimes(1);
+          // The embedded block reaches extraction verbatim, as before A6.
+          expect(extractedText(llm)).toContain(turn);
+          expect(extractedText(llm)).not.toContain('[attached file]');
+        },
+      );
     });
 
     it('merges into its own row and never appends to an unowned row of the same subject', async () => {

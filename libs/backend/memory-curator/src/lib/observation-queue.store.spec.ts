@@ -1237,6 +1237,108 @@ describe('ObservationQueueStore — bot memory ownership (bots phase 2a, B3a)', 
       expect(store.pendingCount).toBe(0);
     });
 
+    describe('attached files (TASK_2026_2696 A6)', () => {
+      // Over the 16 KiB capture cap, with a heading inside the file and a
+      // secret after it: the opening is checked on the raw text, before the
+      // cap cuts the closing tag away.
+      const LONG_PROMPT = `big\n<file path="/w/big.md" size="30000" embedded="true">\n${'a'.repeat(500)}\n# Head\nHEADING-SECRET ${'b'.repeat(20_000)}\n</file>\nSUFFIX-SECRET`;
+
+      function storedText(sessionId: string): string {
+        return JSON.stringify(
+          fixture.db
+            .prepare('SELECT * FROM observation_queue WHERE session_id = ?')
+            .all(sessionId),
+        );
+      }
+
+      it.each([
+        ['userPrompt', { kind: 'user-prompt', userPrompt: LONG_PROMPT }],
+        [
+          'assistantMessage',
+          { kind: 'assistant-turn', assistantMessage: 'x <file path="/w/a"' },
+        ],
+        [
+          'toolResponseText',
+          { kind: 'tool-use', toolResponseText: '<file path="/w/b" size="1"' },
+        ],
+      ] as const)(
+        'refuses a bot row whose %s holds the opening',
+        (_l, fields) => {
+          fixture.seedBot(FIXTURE_BOT_A);
+          store.enqueue(
+            {
+              sessionId: 's-attach',
+              workspaceRoot: FIXTURE_ROOT_W1,
+              ...fields,
+            },
+            botScopeA,
+          );
+          store.flush();
+
+          expect(store.pendingCount).toBe(0);
+          expect(idsUnder('s-attach')).toEqual([]);
+          expect(storedText('s-attach')).not.toContain('SECRET');
+        },
+      );
+
+      it('stores an ordinary row with the same prompt as before, cut to the cap', () => {
+        store.enqueue({
+          sessionId: 's-attach-ordinary',
+          workspaceRoot: FIXTURE_ROOT_W1,
+          kind: 'user-prompt',
+          userPrompt: LONG_PROMPT,
+        });
+        const [row] = store.drainForSession('s-attach-ordinary');
+
+        expect(row.userPrompt?.startsWith('big\n<file path="/w/big.md"')).toBe(
+          true,
+        );
+        expect(Buffer.byteLength(row.userPrompt ?? '', 'utf8')).toBe(16 * 1024);
+      });
+
+      it('a bot peek hides a stored row that holds the opening; an ordinary peek does not', () => {
+        fixture.seedBot(FIXTURE_BOT_A);
+        store.enqueue(
+          {
+            sessionId: 's-peek',
+            workspaceRoot: FIXTURE_ROOT_W1,
+            kind: 'assistant-turn',
+            assistantMessage: 'kept',
+          },
+          botScopeA,
+        );
+        store.flush();
+        // A row stored before the enqueue check existed.
+        fixture.db
+          .prepare(
+            `INSERT INTO observation_queue
+               (session_id, workspace_root, kind, user_prompt, captured_at,
+                owner_bot_id, acting_bot_id)
+             VALUES (?, ?, 'user-prompt', ?, ?, ?, ?)`,
+          )
+          .run(
+            's-peek',
+            FIXTURE_ROOT_W1,
+            LONG_PROMPT.slice(0, 16 * 1024),
+            Date.now(),
+            FIXTURE_BOT_A,
+            FIXTURE_BOT_A,
+          );
+        fixture.db
+          .prepare(
+            `INSERT INTO observation_queue
+               (session_id, workspace_root, kind, user_prompt, captured_at)
+             VALUES (?, ?, 'user-prompt', ?, ?)`,
+          )
+          .run('s-peek', FIXTURE_ROOT_W1, LONG_PROMPT, Date.now());
+
+        const bot = store.peekForSession('s-peek', 50, botScopeA);
+        expect(bot.map((r) => r.assistantMessage)).toEqual(['kept']);
+        expect(JSON.stringify(bot)).not.toContain('SECRET');
+        expect(store.peekForSession('s-peek')).toHaveLength(1);
+      });
+    });
+
     it('keeps the two-argument construction working and drops bot rows fail-closed', () => {
       fixture.seedBot(FIXTURE_BOT_A);
       const bare = new ObservationQueueStore(logger, fixture.connection);

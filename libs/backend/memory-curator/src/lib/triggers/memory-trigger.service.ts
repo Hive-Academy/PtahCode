@@ -62,6 +62,10 @@ import { EpisodeTracker, type EpisodeBuffer } from './episode-tracker';
 import { PendingRekeyHold } from './pending-rekey-hold';
 import { sameCaptureOwner } from '../curator-bot-access';
 import { stripEmbeddedAttachments } from '../strip-attachment-content';
+import {
+  observationHoldsAttachment,
+  withoutAttachmentTurns,
+} from '../attachment-exclusion';
 import { redactSecrets } from './redact-secrets';
 import {
   MEMORY_TRIGGER_DEFAULTS,
@@ -1463,6 +1467,17 @@ export class MemoryTriggerService {
       'enqueue',
     );
     if (owner === null) return;
+    // Bot observation fails closed on attached files by exclusion
+    // (TASK_2026_2696 A6): a row whose raw text holds `<file path="` in any
+    // state is never queued, so the 16 KiB capture cut never sees it. The
+    // strip below is defense in depth only, on rows that hold no opening.
+    if (owner.kind === 'bot' && observationHoldsAttachment(row)) {
+      this.logger.debug(
+        '[memory-curator] bot observation excluded; it holds an attached file',
+        { sessionId: row.sessionId, kind: row.kind },
+      );
+      return;
+    }
     this.observationQueue.enqueue(
       owner.kind === 'bot' ? withoutAttachmentContent(row) : row,
       ...queueScopeArgs(owner),
@@ -1614,18 +1629,36 @@ export class MemoryTriggerService {
               captureQueueScope(owner),
             )
           : this.observationQueue.drainForSession(sessionId, limit);
-      // A bot pass strips attachment content per row and from the excerpt
-      // before either is cut to its preview or tail (TASK_2026_2696 A6), so
-      // a block that loses its closing tag can only take its own unit.
+      // A bot pass fails closed on attached files by exclusion
+      // (TASK_2026_2696 A6), before any row preview or excerpt tail cut: a
+      // drained row that holds `<file path="` is dropped (a row queued before
+      // the enqueue check, possibly cut at 16 KiB), and the excerpt loses the
+      // turn that holds it and every turn after it. The strip on what remains
+      // is defense in depth only. Excluded rows are still consumed below.
+      const curatedRows =
+        owner.kind === 'bot'
+          ? drainedRows.filter((row) => !observationHoldsAttachment(row))
+          : drainedRows;
       const transcript =
         owner.kind === 'bot'
           ? composeTranscript(
-              stripEmbeddedAttachments(jsonlText),
-              drainedRows.map(withoutAttachmentContent),
+              stripEmbeddedAttachments(withoutAttachmentTurns(jsonlText)),
+              curatedRows.map(withoutAttachmentContent),
               episodeSnap,
             )
           : composeTranscript(jsonlText, drainedRows, episodeSnap);
       if (owner.kind === 'bot' && transcript.trim() === '') {
+        // Excluded rows can never be curated: consume them, or every pass
+        // would drain and defer them again.
+        const excludedIds = drainedRows
+          .filter((row) => observationHoldsAttachment(row))
+          .map((row) => row.id);
+        if (excludedIds.length > 0) {
+          this.observationQueue.markProcessed(
+            excludedIds,
+            ...queueScopeArgs(owner),
+          );
+        }
         return this.deferPass(
           sessionId,
           source,
@@ -1645,7 +1678,8 @@ export class MemoryTriggerService {
         // record of which observations this transcript came from. Forward
         // them so every memory this pass inserts carries real provenance
         // instead of an empty `source_message_ids`.
-        sourceMessageIds: drainedRows.map((r) => String(r.id)),
+        // An excluded bot row informed nothing, so it is no provenance.
+        sourceMessageIds: curatedRows.map((r) => String(r.id)),
         ...(owner.kind === 'bot' ? { access: owner.access } : {}),
         // The memory step of a finishing task must not wait behind the
         // background passes (TASK_2026_2584). The key is absent for the other
@@ -1967,6 +2001,17 @@ export class MemoryTriggerService {
             // No placeholder for a bot: defer, and return the unspent slot.
             this.rateLimiter.refund(RATE_LIMIT_KEY);
             return 'failed';
+          }
+          if (owner.kind === 'bot') {
+            // Fail closed on attached files by exclusion (TASK_2026_2696 A6):
+            // the turn that holds `<file path="` and every turn after it are
+            // dropped before curate. Nothing left means nothing to curate in
+            // this file: the item is done, and the unspent slot is returned.
+            transcript = withoutAttachmentTurns(transcript);
+            if (transcript.trim() === '') {
+              this.rateLimiter.refund(RATE_LIMIT_KEY);
+              return 'ran';
+            }
           }
           let stats: CuratorRunStats;
           try {
