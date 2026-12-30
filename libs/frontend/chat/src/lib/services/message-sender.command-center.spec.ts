@@ -822,6 +822,38 @@ describe('Command Center sender + real FollowUpQueueService (Decision D1)', () =
     expect(ctx.followUpStore.get(queuedId)?.phase).toBe('queued');
   });
 
+  it('starts the conversation of an unbound tab despite a held composer item, and sends that item after bind and lock release', async () => {
+    const ctx = setupQueueSender();
+    ctx.patchTab('root', { claudeSessionId: null });
+    ctx.lock.engage('root', null, 'cc-owner');
+    const composerRef = ctx.followUps.enqueue('root', 'Composer first');
+
+    const outcome = await ctx.sender.send('CC goal', {
+      tabId: 'root',
+      ownerToken: 'cc-owner',
+    });
+
+    expect(outcome).toEqual({ success: true });
+    const calls = (name: string) =>
+      ctx.call.mock.calls.filter(([method]) => method === name);
+    expect(calls('chat:start')).toHaveLength(1);
+    expect(calls('chat:start')[0][1]).toMatchObject({ prompt: 'CC goal' });
+
+    ctx.patchTab('root', { claudeSessionId: sdkId, status: 'loaded' });
+    await ctx.flush();
+    expect(calls('chat:continue')).toHaveLength(0);
+
+    ctx.lock.release('cc-owner');
+    await ctx.flush();
+    expect(calls('chat:start')).toHaveLength(1);
+    expect(calls('chat:continue').map(([, params]) => params)).toEqual([
+      expect.objectContaining({
+        clientMessageId: composerRef?.clientMessageId,
+        prompt: 'Composer first',
+      }),
+    ]);
+  });
+
   it('allows Command Center send with ownerToken to pass a held composer item while keeping composer held until lock release (Decision D2)', async () => {
     const ctx = setupQueueSender();
     ctx.lock.engage('root', sdkId, 'cc-owner');

@@ -1170,7 +1170,8 @@ export class MessageSenderService {
       effectiveTabId != null &&
       !isSendingCommand &&
       (shouldHoldForPendingStart ||
-        hasPendingFollowUps ||
+        // Without a session nothing drains the queue: this send must start it.
+        (hasExistingSession && hasPendingFollowUps) ||
         shouldQueueRunningBoundTurn)
     ) {
       const bridge = this.followUpBridge.current;
