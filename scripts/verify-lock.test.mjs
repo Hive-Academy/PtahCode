@@ -24,8 +24,10 @@ import {
   defaultLockDir,
   markPassed,
   minFreeBytes,
+  prepareLockDir,
   readHolders,
   readQueue,
+  recordChild,
   resolveLockDir,
   slotCount,
 } from './verify-lock.mjs';
@@ -429,7 +431,7 @@ test('a folder another user creates before our mkdir is not used', () => {
     });
   assert.equal(resolve([SHARED]), OWN);
   assert.deepEqual(made, [
-    [SHARED, undefined],
+    [SHARED, { mode: 0o700 }],
     [OWN, { mode: 0o700 }],
   ]);
   assert.deepEqual(notices, [
@@ -493,7 +495,7 @@ const late = { ...base, now: 11 * MIN, maxWait: 10 * MIN };
 const limited = (name, slots = 1) => ({
   ...ticket(name),
   slots,
-  passedAt: '1970-01-01T00:00:00.000Z',
+  passed: true,
 });
 /** The decision for ticket `b` queued behind `first`, while slot 0 is busy. */
 const behind = (first, extra = {}) =>
@@ -646,9 +648,9 @@ test('a waiter held by the memory or settle rule does not drain', () => {
 });
 
 test('no drain until a later run has passed the waiter', () => {
-  const { passedAt, ...unpassed } = limited('s');
+  const { passed, ...unpassed } = limited('s');
   assert.deepEqual(behind(unpassed), { take: 1 });
-  assert.match(behind({ ...unpassed, passedAt }).wait, /drains for/);
+  assert.match(behind({ ...unpassed, passed }).wait, /drains for/);
 });
 
 test('a passed waiter still drains after a long run', () => {
@@ -706,41 +708,49 @@ const liveEntry = (token, extra = {}) => ({
   ...extra,
 });
 
-test('markPassed records the pass and keeps the ticket intact', (t) => {
+test('markPassed marks older lower-limit tickets and keeps them intact', (t) => {
   const dir = privateLock(t);
   const queueDir = path.join(dir, 'queue');
-  const entries = {
-    '1.json': liveEntry('one'),
-    '2.json': liveEntry('two', { slots: 2 }),
-    '3.json': liveEntry('old', { format: undefined, slots: undefined }),
-    '5.json': liveEntry('me', { slots: 2 }),
-    '6.json': liveEntry('behind'),
-  };
-  for (const [name, entry] of Object.entries(entries))
-    writeFile(path.join(queueDir, name), entry);
-  // 4.json left the queue between the read and the write.
-  const queue = [...readQueue(), { ...liveEntry('gone'), name: '4.json' }].sort(
-    (a, b) => a.name.localeCompare(b.name),
+  for (const [name, slots] of [
+    ['1.json', 1],
+    ['2.json', 2],
+    ['9.json', 1],
+  ])
+    writeFile(path.join(queueDir, name), liveEntry(name, { slots }));
+  const before = fs.readFileSync(path.join(queueDir, '1.json'), 'utf8');
+  const queue = [
+    ...readQueue().slice(0, 2),
+    { ...liveEntry('me'), name: '5.json' },
+    { ...liveEntry('9.json', { slots: 1 }), name: '9.json' },
+  ];
+  markPassed({ queue, ticketName: '5.json', slots: 2 });
+  assert.deepEqual(
+    readQueue().map((entry) => [entry.name, entry.passed]),
+    [
+      ['1.json', true],
+      ['2.json', false],
+      ['9.json', false],
+    ],
   );
-  markPassed({ queue, ticketName: '5.json', slots: 2, now: 1000 });
-  markPassed({ queue, ticketName: '5.json', slots: 2, now: 2000 });
-  assert.deepEqual(fs.readdirSync(queueDir).sort(), Object.keys(entries));
-  for (const [name, entry] of Object.entries(entries)) {
-    const expected = JSON.parse(JSON.stringify(entry));
-    if (name === '1.json') expected.passedAt = '1970-01-01T00:00:01.000Z';
-    assert.deepEqual(readFile(path.join(queueDir, name)), expected, name);
-  }
+  assert.equal(fs.readFileSync(path.join(queueDir, '1.json'), 'utf8'), before);
 });
 
-test('markPassed does not bring back the ticket of a started waiter', (t) => {
+test('markPassed does not bring back a ticket its owner removed', (t) => {
   const dir = privateLock(t);
   const file = path.join(dir, 'queue', '1.json');
   writeFile(file, liveEntry('one'));
   const queue = [...readQueue(), { ...liveEntry('me'), name: '2.json' }];
-  // The waiter takes its slot while its ticket is being rewritten.
-  writeFile(path.join(dir, 'holder.json'), liveEntry('one'));
+  // The waiter leaves (it ran and released, or was cancelled) just before
+  // markPassed writes. Its process is still alive, so a ghost would stay.
+  const write = fs.writeFileSync;
+  const mock = t.mock.method(fs, 'writeFileSync', (...args) => {
+    mock.mock.restore();
+    fs.rmSync(file);
+    write(...args);
+  });
   markPassed({ queue, ticketName: '2.json', slots: 2 });
-  assert.ok(!fs.existsSync(file));
+  assert.deepEqual(readQueue(), []);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'queue')), []);
 });
 
 test('a run that takes a slot marks the older waiter it passed', async (t) => {
@@ -755,7 +765,7 @@ test('a run that takes a slot marks the older waiter it passed', async (t) => {
   const lock = await acquire({ task: 'later', worktree: 'w' });
   lock.release();
   assert.equal(lock.slot, 1);
-  assert.match(readFile(waiter).passedAt, /^\d{4}-\d\d-\d\dT/);
+  assert.ok(fs.existsSync(`${waiter}.passed`));
 });
 
 test('a release removes only its own slot; a live holder keeps it', async (t) => {
@@ -769,6 +779,30 @@ test('a release removes only its own slot; a live holder keeps it', async (t) =>
   assert.equal(readFile(file).token, b.entry.token);
   b.release();
   assert.deepEqual(fs.readdirSync(dir), ['queue']);
+});
+
+test('the lock folder and its files are for the owner only', async (t) => {
+  if (process.platform === 'win32') return t.skip('no POSIX modes');
+  const umask = process.umask(0o002);
+  t.after(() => process.umask(umask));
+  const root = privateLock(t, { PTAH_VERIFY_SLOTS: '1' });
+  const dir = path.join(root, 'fresh');
+  const mode = (target) => fs.statSync(target).mode & 0o777;
+  process.env.PTAH_VERIFY_LOCK_DIR = dir;
+
+  const lock = await acquire({ task: 'a', worktree: 'w' });
+  assert.equal(mode(dir), 0o700);
+  assert.equal(mode(path.join(dir, 'queue')), 0o700);
+  assert.equal(mode(path.join(dir, 'holder.json')), 0o600);
+  lock.release();
+
+  // A folder an older copy made. A chosen folder keeps its mode.
+  const paths = { dir, queue: path.join(dir, 'queue') };
+  fs.chmodSync(dir, 0o775);
+  prepareLockDir(paths);
+  assert.equal(mode(dir), 0o775);
+  prepareLockDir(paths, { tighten: true });
+  assert.equal(mode(dir), 0o700);
 });
 
 /** Runs `change` just before the next rename, as another process would. */
@@ -803,13 +837,14 @@ test('breakStale keeps a holder that replaced the stale one', (t) => {
   assert.ok(!fs.existsSync(file));
 });
 
-test('putting a holder back never replaces a newer one', (t) => {
-  const dir = privateLock(t);
+test('putting a holder back never replaces a newer one or drops its own', async (t) => {
+  const dir = privateLock(t, { PTAH_VERIFY_SLOTS: '1' });
   const file = path.join(dir, 'holder.json');
+  const second = await acquire({ task: 'second', worktree: 'w' });
   const stale = liveEntry('stale');
   writeFile(file, stale);
   const rename = fs.renameSync;
-  beforeRename(t, () => writeFile(file, liveEntry('second')));
+  beforeRename(t, () => writeFile(file, second.entry));
   const link = t.mock.method(fs, 'linkSync', (from, to) => {
     link.mock.restore();
     // A third run takes the free path before the second one is put back.
@@ -818,8 +853,18 @@ test('putting a holder back never replaces a newer one', (t) => {
   });
   breakStale(0, stale);
   assert.equal(fs.renameSync, rename);
-  assert.equal(readFile(file).token, 'third');
+  assert.deepEqual(
+    readHolders().map((h) => [h.slot, h.holder.token]),
+    [
+      [0, 'third'],
+      [1, second.entry.token],
+    ],
+  );
+  recordChild(second.entry, process.pid, second.slot);
+  assert.equal(readHolders()[1].holder.childPid, process.pid);
+  second.release();
   assert.deepEqual(fs.readdirSync(dir).sort(), ['holder.json', 'queue']);
+  assert.equal(readFile(file).token, 'third');
 });
 
 test('--status reports a drain by the limits of the queued tickets', (t) => {
@@ -828,8 +873,9 @@ test('--status reports a drain by the limits of the queued tickets', (t) => {
   const queue = path.join(dir, 'queue');
   writeFile(
     path.join(queue, '1.json'),
-    liveEntry('one-slot', { startedAt: 0, passedAt: 'x' }),
+    liveEntry('one-slot', { startedAt: 0 }),
   );
+  writeFile(path.join(queue, '1.json.passed'), '');
   const status = () =>
     spawnSync(process.execPath, [NEW_SCRIPT, '--status'], {
       env: { ...process.env, PTAH_VERIFY_SLOTS: '1' },
