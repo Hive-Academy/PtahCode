@@ -379,9 +379,9 @@ export class McpPortConfigComponent implements OnInit {
   protected readonly canChange = computed(() =>
     this.vscode.isAvailableRemotely('agent:setConfig'),
   );
-  /** A permission-level field: the host refuses it from a remote client. */
+  /** Expose this permission-level field only when the host advertises full access. */
   protected readonly canChangeCallerAccess = computed(
-    () => !this.vscode.isRemoteClient,
+    () => this.vscode.fullAutoAvailable,
   );
   protected readonly writable = computed(
     () => this.loaded() && this.canChange(),

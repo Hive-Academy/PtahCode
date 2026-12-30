@@ -211,14 +211,33 @@ export class VSCodeService implements MessageHandler {
     return this._config().remoteCapabilities;
   }
 
-  /** "Always allow" needs a desktop session; a remote client cannot see it. */
+  /** Session-wide approval is available on desktop or with a complete version 2 host capability. */
   get alwaysAllowAvailable(): boolean {
-    return !this.isRemoteClient;
+    if (!this.isRemoteClient) return true;
+    const capabilities = this.remoteCapabilities;
+    return !!(
+      capabilities &&
+      !('incomplete' in capabilities) &&
+      capabilities.v === 2 &&
+      capabilities.alwaysAllow === true
+    );
+  }
+
+  /** Full Auto is available on desktop or with a complete version 2 host capability. */
+  get fullAutoAvailable(): boolean {
+    if (!this.isRemoteClient) return true;
+    const capabilities = this.remoteCapabilities;
+    return !!(
+      capabilities &&
+      !('incomplete' in capabilities) &&
+      capabilities.v === 2 &&
+      capabilities.permissionCeiling === 'yolo'
+    );
   }
 
   /**
    * Whether a remote client can reach `method` on the host right now. Always
-   * true on desktop. On a remote client, a missing or `incomplete` snapshot
+   * true on desktop. On a remote client, a missing, old, or `incomplete` snapshot
    * means we do not yet know which methods the host allows, so every method
    * is treated as unavailable until a real snapshot arrives — the host's own
    * RPC gate refuses a disallowed method regardless, so failing closed here
@@ -228,7 +247,8 @@ export class VSCodeService implements MessageHandler {
     if (!this.isRemoteClient) return true;
 
     const capabilities = this.remoteCapabilities;
-    if (!capabilities || 'incomplete' in capabilities) return false;
+    if (!capabilities || 'incomplete' in capabilities || capabilities.v !== 2)
+      return false;
     return !capabilities.unavailable.some((entry) => entry.method === method);
   }
 
@@ -318,8 +338,10 @@ export class VSCodeService implements MessageHandler {
         `slow sync state read ${JSON.stringify({ durationMs: Math.round(duration) })}`,
       );
     }
-    const state = value !== null && typeof value === 'object' && !Array.isArray(value)
-      ? value as Record<string, unknown> : {};
+    const state =
+      value !== null && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : {};
     this.pendingElectronState = { root, state };
     return state;
   }

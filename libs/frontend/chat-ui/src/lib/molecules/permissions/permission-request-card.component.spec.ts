@@ -21,8 +21,9 @@ describe(PermissionRequestCardComponent.name, () => {
   const vscode = {
     postMessage,
     isRemoteClient: false,
+    capable: false,
     get alwaysAllowAvailable() {
-      return !this.isRemoteClient;
+      return !this.isRemoteClient || this.capable;
     },
   };
 
@@ -72,6 +73,7 @@ describe(PermissionRequestCardComponent.name, () => {
       .setSystemTime(1_000);
     postMessage.mockClear();
     vscode.isRemoteClient = false;
+    vscode.capable = false;
     await TestBed.configureTestingModule({
       imports: [PermissionRequestCardComponent],
       providers: [{ provide: VSCodeService, useValue: vscode }],
@@ -175,12 +177,14 @@ describe(PermissionRequestCardComponent.name, () => {
       'utf8',
     );
     const styles = source.match(/styles:\s*`([^`]*)`/)?.[1] ?? '';
-    const compact = postcss.parse(styles).nodes.find(
-      (node): node is AtRule =>
-        node.type === 'atrule' &&
-        node.name === 'media' &&
-        node.params === LAYOUT_BREAKPOINT_QUERIES.compact,
-    );
+    const compact = postcss
+      .parse(styles)
+      .nodes.find(
+        (node): node is AtRule =>
+          node.type === 'atrule' &&
+          node.name === 'media' &&
+          node.params === LAYOUT_BREAKPOINT_QUERIES.compact,
+      );
     const input = compact?.nodes?.find(
       (node): node is Rule =>
         node.type === 'rule' &&
@@ -227,6 +231,22 @@ describe(PermissionRequestCardComponent.name, () => {
     ).toBeNull();
     expect(
       root.querySelector('[aria-label="Allow this request once"]'),
+    ).not.toBeNull();
+  });
+
+  it('shows Always allow in session on a device with the complete host capability', () => {
+    vscode.isRemoteClient = true;
+    vscode.capable = true;
+    render({
+      ...request(0),
+      sessionId:
+        '11111111-1111-4111-8111-111111111111' as PermissionRequest['sessionId'],
+      canAlwaysAllow: true,
+    });
+    expect(
+      fixture.nativeElement.querySelector(
+        '[aria-label="Always allow this tool in this session"]',
+      ),
     ).not.toBeNull();
   });
 

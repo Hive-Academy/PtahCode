@@ -8,7 +8,10 @@
  */
 
 import { TestBed } from '@angular/core/testing';
-import { BROWSER_FALLBACK_METHOD_NAMES, MESSAGE_TYPES } from '@ptah-extension/shared';
+import {
+  BROWSER_FALLBACK_METHOD_NAMES,
+  MESSAGE_TYPES,
+} from '@ptah-extension/shared';
 import { LoggingService } from './logging.service';
 import {
   VSCodeService,
@@ -261,9 +264,9 @@ describe('VSCodeService', () => {
 
   describe('isAvailableRemotely()', () => {
     const snapshot = {
-      v: 1,
-      permissionCeiling: 'auto-edit',
-      alwaysAllow: false,
+      v: 2,
+      permissionCeiling: 'yolo',
+      alwaysAllow: true,
       unavailable: [
         { method: 'workspace:registerFolder', reason: 'host-only' },
         { method: 'remoteAccess:enable', reason: 'desktop-admin' },
@@ -275,14 +278,26 @@ describe('VSCodeService', () => {
       isRemoteClient: boolean,
       remoteCapabilities: WebviewConfig['remoteCapabilities'],
     ) {
-      installVsCodeApi({ isElectron: true, isRemoteClient, remoteCapabilities });
+      installVsCodeApi({
+        isElectron: true,
+        isRemoteClient,
+        remoteCapabilities,
+      });
       TestBed.configureTestingModule({ providers: [VSCodeService] });
       service = TestBed.inject(VSCodeService);
       expect(service.remoteCapabilities).toEqual(remoteCapabilities);
     }
 
+    it('offers permission controls on desktop without a capability snapshot', () => {
+      setup(false, undefined);
+      expect(service.fullAutoAvailable).toBe(true);
+      expect(service.alwaysAllowAvailable).toBe(true);
+    });
+
     it('ignores all restrictions on desktop', () => {
       setup(false, snapshot);
+      expect(service.fullAutoAvailable).toBe(true);
+      expect(service.alwaysAllowAvailable).toBe(true);
       for (const { method } of snapshot.unavailable) {
         expect(service.isAvailableRemotely(method)).toBe(true);
       }
@@ -291,6 +306,8 @@ describe('VSCodeService', () => {
 
     it('blocks only listed methods for every snapshot reason', () => {
       setup(true, snapshot);
+      expect(service.fullAutoAvailable).toBe(true);
+      expect(service.alwaysAllowAvailable).toBe(true);
       for (const { method } of snapshot.unavailable) {
         expect(service.isAvailableRemotely(method)).toBe(false);
       }
@@ -300,6 +317,15 @@ describe('VSCodeService', () => {
 
     it.each([
       { state: 'missing', capabilities: undefined },
+      {
+        state: 'old',
+        capabilities: {
+          v: 1,
+          permissionCeiling: 'auto-edit',
+          alwaysAllow: false,
+          unavailable: [],
+        } as unknown as WebviewConfig['remoteCapabilities'],
+      },
       {
         state: 'incomplete',
         capabilities: {
@@ -312,6 +338,8 @@ describe('VSCodeService', () => {
       'fails closed for every method with $state capabilities',
       ({ capabilities }) => {
         setup(true, capabilities);
+        expect(service.fullAutoAvailable).toBe(false);
+        expect(service.alwaysAllowAvailable).toBe(false);
         // A host-only method the client has no fallback for either.
         expect(service.isAvailableRemotely('workspace:registerFolder')).toBe(
           false,
@@ -322,9 +350,7 @@ describe('VSCodeService', () => {
         }
         // A method that would otherwise be shared is also blocked: the
         // snapshot is not trusted at all until a real one arrives.
-        expect(service.isAvailableRemotely('workspace:listRecent')).toBe(
-          false,
-        );
+        expect(service.isAvailableRemotely('workspace:listRecent')).toBe(false);
       },
     );
   });
@@ -334,7 +360,11 @@ describe('VSCodeService', () => {
       isRemoteClient: boolean,
       remoteCapabilities: WebviewConfig['remoteCapabilities'],
     ) {
-      installVsCodeApi({ isElectron: true, isRemoteClient, remoteCapabilities });
+      installVsCodeApi({
+        isElectron: true,
+        isRemoteClient,
+        remoteCapabilities,
+      });
       TestBed.configureTestingModule({ providers: [VSCodeService] });
       service = TestBed.inject(VSCodeService);
     }
@@ -346,9 +376,9 @@ describe('VSCodeService', () => {
     it('opens the link itself and returns true when the host route is unavailable', () => {
       setup(true, undefined);
       const openSpy = jest.spyOn(window, 'open').mockReturnValue(null);
-      expect(
-        service.openExternalLinkFallback('https://example.com/doc'),
-      ).toBe(true);
+      expect(service.openExternalLinkFallback('https://example.com/doc')).toBe(
+        true,
+      );
       expect(openSpy).toHaveBeenCalledWith(
         'https://example.com/doc',
         '_blank',
@@ -368,9 +398,9 @@ describe('VSCodeService', () => {
     it('returns false without opening anything for a non-http(s) URL', () => {
       setup(true, undefined);
       const openSpy = jest.spyOn(window, 'open').mockReturnValue(null);
-      expect(
-        service.openExternalLinkFallback('javascript:alert(1)'),
-      ).toBe(false);
+      expect(service.openExternalLinkFallback('javascript:alert(1)')).toBe(
+        false,
+      );
       expect(openSpy).not.toHaveBeenCalled();
     });
   });
@@ -470,14 +500,17 @@ describe('VSCodeService', () => {
       expect(service.getState('third')).toBe(3);
     });
 
-    it.each([undefined, null, 42])('caches an invalid Electron host state: %s', (value) => {
-      const { getState } = installVsCodeApi({ isElectron: true });
-      getState.mockReturnValue(value);
-      service = TestBed.inject(VSCodeService);
-      expect(service.getState('missing')).toBeUndefined();
-      expect(service.getState('missing')).toBeUndefined();
-      expect(getState).toHaveBeenCalledTimes(1);
-    });
+    it.each([undefined, null, 42])(
+      'caches an invalid Electron host state: %s',
+      (value) => {
+        const { getState } = installVsCodeApi({ isElectron: true });
+        getState.mockReturnValue(value);
+        service = TestBed.inject(VSCodeService);
+        expect(service.getState('missing')).toBeUndefined();
+        expect(service.getState('missing')).toBeUndefined();
+        expect(getState).toHaveBeenCalledTimes(1);
+      },
+    );
 
     it('reads once for a new Electron root and not for the same root', () => {
       const { getState } = installVsCodeApi({ isElectron: true });
@@ -504,19 +537,30 @@ describe('VSCodeService', () => {
       expect(service.getState('fromB')).toBe('next');
       service.setState('k2', 'B value');
       expect(getState).toHaveBeenCalledTimes(2);
-      expect(setState).toHaveBeenLastCalledWith({ fromB: 'next', k2: 'B value' });
+      expect(setState).toHaveBeenLastCalledWith({
+        fromB: 'next',
+        k2: 'B value',
+      });
     });
 
     it('warns once for a slow Electron read without state content', () => {
       const { getState } = installVsCodeApi({ isElectron: true });
       getState.mockReturnValue({ secret: 'private-value' });
-      const warn = jest.spyOn(TestBed.inject(LoggingService), 'warn').mockImplementation();
-      jest.spyOn(performance, 'now').mockReturnValueOnce(10).mockReturnValueOnce(8122);
+      const warn = jest
+        .spyOn(TestBed.inject(LoggingService), 'warn')
+        .mockImplementation();
+      jest
+        .spyOn(performance, 'now')
+        .mockReturnValueOnce(10)
+        .mockReturnValueOnce(8122);
       service = TestBed.inject(VSCodeService);
       service.getState('secret');
       service.getState('secret');
       expect(warn).toHaveBeenCalledTimes(1);
-      expect(warn).toHaveBeenCalledWith('VSCodeService', 'slow sync state read {"durationMs":8112}');
+      expect(warn).toHaveBeenCalledWith(
+        'VSCodeService',
+        'slow sync state read {"durationMs":8112}',
+      );
       expect(JSON.stringify(warn.mock.calls)).not.toContain('private-value');
     });
 

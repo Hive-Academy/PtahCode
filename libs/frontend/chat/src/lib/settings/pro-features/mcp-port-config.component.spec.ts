@@ -69,6 +69,7 @@ describe('McpPortConfigComponent', () => {
   async function render(
     isRemoteClient = false,
     canWrite = !isRemoteClient,
+    fullAutoAvailable = !isRemoteClient,
   ): Promise<void> {
     TestBed.configureTestingModule({
       imports: [McpPortConfigComponent],
@@ -83,6 +84,7 @@ describe('McpPortConfigComponent', () => {
           provide: VSCodeService,
           useValue: {
             isRemoteClient,
+            fullAutoAvailable,
             isAvailableRemotely: () => canWrite,
             isElectron: false,
             config: signal({}),
@@ -747,6 +749,15 @@ describe('McpPortConfigComponent', () => {
     ).toBe(true);
     await component.onExternalCallerAccessChange('full');
     expect(component.externalCallerAccess()).toBe('read-only');
+  });
+
+  it('lets a capable device change external caller access', async () => {
+    await render(true, true, true);
+    await component.onExternalCallerAccessChange('full');
+    await settle();
+    expect(call).toHaveBeenCalledWith('agent:setConfig', {
+      mcpExternalCallerAccess: 'full',
+    });
   });
 
   it('B9c: a remote client without write access reads every value, but no control writes', async () => {

@@ -1331,6 +1331,7 @@ export class ProvidersSettingsStateService {
           (method, params) => this.require(method, params),
           {
             isRemoteClient: this.vscode.isRemoteClient,
+            fullAutoAvailable: this.vscode.fullAutoAvailable,
             detectedClis: this.orchestration().data?.detectedClis,
           },
         ),

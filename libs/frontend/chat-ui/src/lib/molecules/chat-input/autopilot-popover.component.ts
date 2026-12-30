@@ -11,7 +11,10 @@ import {
 import { LucideAngularModule, Shield, Zap, ZapOff } from 'lucide-angular';
 import { AutopilotStateService, VSCodeService } from '@ptah-extension/core';
 import { type PermissionLevel, type SessionId } from '@ptah-extension/shared';
-import { NativeDropdownComponent, PtahBadgeDirective } from '@ptah-extension/ui';
+import {
+  NativeDropdownComponent,
+  PtahBadgeDirective,
+} from '@ptah-extension/ui';
 
 let nextApprovalPopoverId = 0;
 
@@ -79,7 +82,12 @@ let nextApprovalPopoverId = 0;
             Autopilot Mode
           </span>
           @if (tabEnabled()) {
-            <span ptahBadge tone="accent" appearance="outline" size="xs" class="ml-auto"
+            <span
+              ptahBadge
+              tone="accent"
+              appearance="outline"
+              size="xs"
+              class="ml-auto"
               >Active</span
             >
           }
@@ -100,7 +108,7 @@ let nextApprovalPopoverId = 0;
                         : 'bg-primary/10 border border-primary/40'
                       : 'bg-base-300/50 border border-transparent hover:bg-base-300')
                   "
-                  [disabled]="level.id === 'yolo' && isRemoteClient()"
+                  [disabled]="level.id === 'yolo' && !fullAutoAvailable()"
                   (click)="selectLevel(level.id)"
                   type="button"
                 >
@@ -127,9 +135,9 @@ let nextApprovalPopoverId = 0;
               }
             </div>
 
-            @if (isRemoteClient()) {
+            @if (!fullAutoAvailable()) {
               <p class="text-[11px] text-base-content-muted mb-2 px-1">
-                Not available from a remote browser
+                Full Auto is unavailable on this host
               </p>
             }
             @if (selectedLevel() === 'yolo') {
@@ -214,7 +222,9 @@ export class AutopilotPopoverComponent {
   protected readonly popoverId = `ptah-approval-popover-${++nextApprovalPopoverId}`;
   readonly autopilotState = inject(AutopilotStateService);
   readonly vscode = inject(VSCodeService);
-  protected readonly isRemoteClient = computed(() => this.vscode.isRemoteClient);
+  protected readonly fullAutoAvailable = computed(
+    () => this.vscode.fullAutoAvailable,
+  );
 
   /**
    * SDK session id of the tab this composer belongs to, or null while the tab
@@ -317,10 +327,12 @@ export class AutopilotPopoverComponent {
   }
 
   selectLevel(level: PermissionLevel): void {
+    if (level === 'yolo' && !this.fullAutoAvailable()) return;
     this.selectedLevel.set(level);
   }
 
   async enableAutopilot(): Promise<void> {
+    if (this.selectedLevel() === 'yolo' && !this.fullAutoAvailable()) return;
     try {
       this._errorMessage.set(null);
       const sessionId = this.sessionId();

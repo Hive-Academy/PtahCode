@@ -334,6 +334,7 @@ describe('CliOrchestrationMatrixComponent', () => {
           provide: VSCodeService,
           useValue: {
             isAvailableRemotely: () => true,
+            fullAutoAvailable: true,
             get isElectron() {
               return electron;
             },

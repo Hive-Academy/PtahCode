@@ -63,7 +63,7 @@ export class CliLaneDefaultsStore {
     previous: Choice | null | undefined = this.state.orchestration().data
       ?.cliLaneDefaults?.[cli],
   ): boolean {
-    if (!this.vscode.isRemoteClient) return true;
+    if (this.vscode.fullAutoAvailable) return true;
     const target = this.permission(cli, next);
     // An unknown inherited mode cannot safely be restored remotely.
     return (

@@ -12,6 +12,7 @@ import type { ProvidersLaneRpc } from './providers-system-lane-test';
 
 export interface LaneDefaultRemoteGuard {
   readonly isRemoteClient: boolean;
+  readonly fullAutoAvailable?: boolean;
   readonly detectedClis?: RpcMethodResult<'agent:getConfig'>['detectedClis'];
 }
 
@@ -55,7 +56,10 @@ export function laneDefaultOperations(
           expected?.network === undefined
         )
           expected = undefined;
-        if (remoteGuard?.isRemoteClient) {
+        if (
+          remoteGuard?.isRemoteClient &&
+          remoteGuard.fullAutoAvailable !== true
+        ) {
           const detected = config.detectedClis ?? remoteGuard.detectedClis;
           const manifest = detected?.find((item) =>
             cli === 'ptah-cli'
