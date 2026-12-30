@@ -27,8 +27,8 @@ it.each([
   expect(
     nextLinked(
       [
-        { source: 'a', target: 'c', kind: 'subject', weight: 1 },
-        { source: 'a', target: 'b', kind: 'session', weight: 1 },
+        { source: 'a', target: 'c' },
+        { source: 'a', target: 'b' },
       ],
       'a',
       index,

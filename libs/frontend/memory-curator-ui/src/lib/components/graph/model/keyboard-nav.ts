@@ -118,7 +118,7 @@ export function nextInDirectionOrSubject(
 }
 
 export function nextLinked(
-  edges: readonly MemoryGraphEdgeWire[],
+  edges: readonly Pick<MemoryGraphEdgeWire, 'source' | 'target'>[],
   fromId: string,
   index: number,
 ): string | null {

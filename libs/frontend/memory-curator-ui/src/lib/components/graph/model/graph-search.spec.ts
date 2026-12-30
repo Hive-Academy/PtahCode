@@ -5,5 +5,11 @@ const nodes = [
   { id: 'b', subject: null, preview: 'BETA text' },
 ] as MemoryGraphNodeWire[];
 it.each([
-  ['alpha', ['a']], ['beta', ['b']], ['TEXT', ['b']], ['missing', []], ['', []],
-])('search %s', (query, ids) => expect([...graphSearch(nodes, query)]).toEqual(ids));
+  ['alpha', ['a']],
+  ['beta', ['b']],
+  ['TEXT', ['b']],
+  ['missing', []],
+  ['', []],
+])('search %s', (query, ids) =>
+  expect([...graphSearch(nodes, query)]).toEqual(ids),
+);

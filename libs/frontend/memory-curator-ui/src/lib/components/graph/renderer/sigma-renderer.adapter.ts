@@ -6,47 +6,28 @@ import type { GraphModel, RenderEdge, RenderNode } from '../model/graph.types';
 import {
   edgeAppearance,
   nodeAppearance,
+  sameDistances,
   sameIds,
   type GraphAppearanceState,
 } from './graph-appearance';
+import { edgeColor, edgePrimitives, edgeSize, gapColor } from './edge-style';
+import { GroupHullLayer } from './group-hull-layer';
 import type {
   GraphFocusOptions,
   GraphRendererEvents,
   GraphRendererPort,
 } from './graph-renderer.port';
+import {
+  cameraFrame,
+  loneNodeBox,
+  placeInFrozenPicture,
+  startPosition,
+  type PlacedPoint,
+} from './node-placement';
 
 export const SIGMA_ADAPTER_MARKER = 'ptah-sigma-adapter';
 
 type Point = { x: number; y: number };
-
-function startPosition(id: string): Point {
-  let hash = 2166136261;
-  for (const char of id) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
-  const angle = ((hash >>> 0) / 4294967296) * Math.PI * 2;
-  const radius = 0.4 + ((hash >>> 8) % 1000) / 2500;
-  return { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
-}
-
-function hexToRgb(hex: string): string | null {
-  const clean = hex.trim().replace(/^#/, '');
-  if (!/^[0-9a-f]{6}$/i.test(clean)) return null;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return `${r}, ${g}, ${b}`;
-}
-
-function edgeColor(edge: RenderEdge): string {
-  const fallbackRgb =
-    edge.kind === 'semantic'
-      ? '130, 196, 248'
-      : edge.kind === 'subject'
-        ? '244, 178, 85'
-        : '183, 188, 198';
-  const rgb = (edge.color ? hexToRgb(edge.color) : null) ?? fallbackRgb;
-  const alpha = Math.max(0.5, Math.min(1, edge.opacity));
-  return `rgba(${rgb}, ${alpha})`;
-}
 
 /** Pointer travel (px) after which a press on the canvas counts as a drag. */
 const DRAG_THRESHOLD_PX = 4;
@@ -58,6 +39,14 @@ const LAYOUT_DURATION_MS = 4000;
 const CAMERA_ANIMATION_MS = 300;
 /** Margin (px) inside the visible canvas that a revealed node must keep. */
 const REVEAL_MARGIN_PX = 48;
+/**
+ * Bubbles are drawn far larger than the distance the layout puts between them
+ * (the screen scales their size, not the layout), so the layout pushes them
+ * apart harder and the fit leaves more room around the outer ones.
+ */
+const BUBBLE_SCALING_FACTOR = 5;
+const FIT_PADDING = 1.25;
+const BUBBLE_FIT_PADDING = 1.8;
 
 class SigmaRenderer implements GraphRendererPort {
   private readonly graph = new Graph({ multi: true });
@@ -72,13 +61,23 @@ class SigmaRenderer implements GraphRendererPort {
   private readonly sigmaCleanup: Array<() => void> = [];
   private appearance: GraphAppearanceState = {
     selected: new Set<string>(),
+    focus: null,
     highlighted: null,
+    markers: null,
     labelsVisible: false,
   };
   private frozen = false;
   private reducedMotion = false;
   private destroyed = false;
   private hasModel = false;
+  /** Nodes of the current model: where each memory is, also inside a bubble. */
+  private modelNodes: readonly RenderNode[] = [];
+  /** The model has bubbles: a bubble is far larger than its distance to the next one. */
+  private hasBubbles = false;
+  private layoutKey: string | null = null;
+  private container: HTMLElement | null = null;
+  /** Exists only while the model has groups. */
+  private hulls: GroupHullLayer | null = null;
   private cachedPositions: ReadonlyMap<string, Point> | null = null;
   /** Set only by a user gesture: wheel, drag, pinch or the zoom controls. */
   private userMovedCamera = false;
@@ -99,17 +98,27 @@ class SigmaRenderer implements GraphRendererPort {
   ): void {
     if (this.destroyed || this.sigma) return;
     this.reducedMotion = options.reducedMotion;
+    this.container = container;
     container.dataset['renderer'] = SIGMA_ADAPTER_MARKER;
     const sigma = new Sigma(this.graph, container, {
       // Labels stay on: the reducer gives a label only to the selected and
       // hovered nodes unless "Show labels" is on, so no settings toggle (and
       // no extra full refresh) is needed when the selection changes.
       settings: { allowInvalidContainer: true, renderLabels: true },
-      nodeReducer: (key, data, _attributes, state) =>
-        nodeAppearance(key, data, this.appearance, state.isHovered),
+      primitives: { edges: edgePrimitives() },
+      nodeReducer: (key, data, attributes, state) =>
+        nodeAppearance(
+          key,
+          data,
+          this.appearance,
+          state.isHovered,
+          attributes['bubble'] === true,
+        ),
       edgeReducer: (key, data) => {
         const [source, target] = this.graph.extremities(key);
-        return edgeAppearance(source, target, data, this.appearance);
+        const { color } = edgeAppearance(source, target, data, this.appearance);
+        const mixed = this.graph.getEdgeAttribute(key, 'mixed') === true;
+        return { color, gapColor: gapColor(color, mixed) };
       },
     });
     this.sigma = sigma;
@@ -145,6 +154,7 @@ class SigmaRenderer implements GraphRendererPort {
     // pan to a node, a gesture), so it only reports the new viewport.
     const viewportChange = () => this.emit('viewportChange', undefined);
     const afterRender = () => {
+      this.hulls?.draw();
       if (!this.layout?.isRunning()) return;
       const now = performance.now();
       if (now - this.lastLayoutProgressAt < LAYOUT_PROGRESS_INTERVAL_MS) return;
@@ -233,7 +243,28 @@ class SigmaRenderer implements GraphRendererPort {
     if (this.destroyed) return;
     const incomingNodes = new Set(model.nodes.map((node) => node.id));
     const incomingEdges = new Set(model.edges.map((edge) => edge.id));
-    let topologyChanged = !this.hasModel;
+    const reseed = this.hasModel && model.layoutKey !== this.layoutKey;
+    this.layoutKey = model.layoutKey;
+    this.hasBubbles = model.nodes.some((node) => node.bubble !== undefined);
+    // Null on a frozen graph too when nothing of its picture is left to keep.
+    const frozenPlaces = this.frozen
+      ? placeInFrozenPicture(model.nodes, this.modelNodes, this.positions())
+      : null;
+    this.modelNodes = model.nodes;
+    if (reseed) {
+      // A restarted worker can still deliver a step from the old positions,
+      // which would undo the seeds, so the next layout gets a new worker.
+      this.stopLayout();
+      this.layout?.kill();
+      this.layout = null;
+      if (!frozenPlaces) {
+        // New seeds put the groups somewhere else: the camera follows them, even
+        // after a zoom or a pan by the user.
+        this.userMovedCamera = false;
+        this.focusedSinceFit = false;
+      }
+    }
+    let topologyChanged = !this.hasModel || reseed;
     for (const id of this.graph.edges()) {
       if (!incomingEdges.has(id)) {
         this.graph.dropEdge(id);
@@ -248,7 +279,7 @@ class SigmaRenderer implements GraphRendererPort {
     }
     for (const node of model.nodes) {
       if (!this.graph.hasNode(node.id)) topologyChanged = true;
-      this.upsertNode(node);
+      this.upsertNode(node, reseed, frozenPlaces);
     }
     for (const edge of model.edges) {
       if (!incomingNodes.has(edge.source) || !incomingNodes.has(edge.target))
@@ -264,27 +295,83 @@ class SigmaRenderer implements GraphRendererPort {
     }
     this.hasModel = true;
     this.cachedPositions = null;
+    this.updateHulls(model);
+    this.frameLoneNode();
     // No explicit refresh: Sigma listens to the graph events of the upserts
     // above and schedules one render for the next frame.
     if (topologyChanged) {
       this.stopLayout();
-      if (!this.frozen && this.graph.order > 0) this.startLayout();
+      if (this.graph.order === 1) {
+        // No layout: its gravity would pull the node out of the box set above.
+        this.focusedSinceFit = false;
+        this.layoutsRun++;
+        this.settleWithoutLayout(true);
+      } else if (this.graph.order > 1) {
+        if (!this.frozen) this.startLayout();
+        // Raw seeds are no picture: one layout pass makes the one that stays frozen.
+        else if (!frozenPlaces) this.runLayoutOnce();
+        // The nodes of the picture did not move, but new ones can be outside the view.
+        else this.settleWithoutLayout(reseed);
+      }
     }
     this.emit('viewportChange', undefined);
   }
 
-  private upsertNode(node: RenderNode): void {
-    const point = this.graph.hasNode(node.id)
-      ? {
-          x: this.graph.getNodeAttribute(node.id, 'x') as number,
-          y: this.graph.getNodeAttribute(node.id, 'y') as number,
-        }
+  /**
+   * Renders now, so that the listeners of `viewportChange` and a pan in the same task read the
+   * extent of the new nodes. Then fits, unless the user moved the camera or panned to a node.
+   */
+  private settleWithoutLayout(fit: boolean): void {
+    this.sigma?.refresh();
+    if (fit && !this.userMovedCamera && !this.focusedSinceFit)
+      this.applyFit(false);
+  }
+
+  private frameLoneNode(): void {
+    if (!this.sigma) return;
+    const box = loneNodeBox(this.graph);
+    if (box || this.sigma.getCustomBBox()) this.sigma.setCustomBBox(box);
+  }
+
+  private updateHulls(model: GraphModel): void {
+    if (model.groups.length === 0) {
+      this.hulls?.destroy();
+      this.hulls = null;
+      return;
+    }
+    if (!this.sigma || !this.container) return;
+    this.hulls ??= new GroupHullLayer(this.container, this.sigma, this.graph);
+    this.hulls.setGroups(model.groups);
+  }
+
+  /** Where the node goes, or null to keep the position the layout has found. */
+  private nextPosition(
+    node: RenderNode,
+    reseed: boolean,
+    frozenPlaces: ReadonlyMap<string, PlacedPoint> | null,
+  ): PlacedPoint | null {
+    if (frozenPlaces) return frozenPlaces.get(node.id) ?? null;
+    if (this.graph.hasNode(node.id) && !reseed) return null;
+    return node.seed
+      ? { x: node.seed.x, y: node.seed.y }
       : startPosition(node.id);
+  }
+
+  private upsertNode(
+    node: RenderNode,
+    reseed: boolean,
+    frozenPlaces: ReadonlyMap<string, PlacedPoint> | null,
+  ): void {
+    const point = this.nextPosition(node, reseed, frozenPlaces) ?? {
+      x: this.graph.getNodeAttribute(node.id, 'x') as number,
+      y: this.graph.getNodeAttribute(node.id, 'y') as number,
+    };
     const attributes = {
       ...point,
       size: node.size,
       color: node.color,
       label: node.label,
+      bubble: node.bubble !== undefined,
     };
     if (this.graph.hasNode(node.id))
       this.graph.replaceNodeAttributes(node.id, attributes);
@@ -295,8 +382,9 @@ class SigmaRenderer implements GraphRendererPort {
     const base = {
       source: edge.source,
       target: edge.target,
-      size: Math.max(0.5, edge.weight * 2),
+      size: edgeSize(edge),
       color: edgeColor(edge),
+      mixed: edge.kind === 'mixed',
     };
     if (
       this.graph.hasEdge(edge.id) &&
@@ -308,11 +396,13 @@ class SigmaRenderer implements GraphRendererPort {
       this.graph.replaceEdgeAttributes(edge.id, {
         size: base.size,
         color: base.color,
+        mixed: base.mixed,
       });
     else
       this.graph.addEdgeWithKey(edge.id, edge.source, edge.target, {
         size: base.size,
         color: base.color,
+        mixed: base.mixed,
       });
   }
 
@@ -325,6 +415,16 @@ class SigmaRenderer implements GraphRendererPort {
   public setHighlight(ids: ReadonlySet<string> | null): void {
     if (sameIds(ids, this.appearance.highlighted)) return;
     this.appearance = { ...this.appearance, highlighted: ids };
+    this.requestRefresh();
+  }
+  public setFocus(distances: ReadonlyMap<string, number> | null): void {
+    if (sameDistances(distances, this.appearance.focus)) return;
+    this.appearance = { ...this.appearance, focus: distances };
+    this.requestRefresh();
+  }
+  public setMarkers(ids: ReadonlySet<string> | null): void {
+    if (sameIds(ids, this.appearance.markers)) return;
+    this.appearance = { ...this.appearance, markers: ids };
     this.requestRefresh();
   }
   public setLabelsVisible(on: boolean): void {
@@ -353,39 +453,63 @@ class SigmaRenderer implements GraphRendererPort {
   }
 
   public relayout(): void {
-    if (!this.frozen && this.hasModel && this.graph.order > 0)
+    if (!this.frozen && this.hasModel && this.graph.order > 1)
       this.startLayout();
   }
 
+  /**
+   * Bubbles differ in size by a lot and the plain layout ignores size, so they would pile up.
+   * With `adjustSizes` the layout keeps two nodes apart by their sizes.
+   */
+  private layoutSettings(): ReturnType<typeof forceAtlas2.inferSettings> {
+    const settings = forceAtlas2.inferSettings(this.graph);
+    return this.hasBubbles
+      ? {
+          ...settings,
+          adjustSizes: true,
+          scalingRatio: (settings.scalingRatio ?? 1) * BUBBLE_SCALING_FACTOR,
+        }
+      : settings;
+  }
+
   private startLayout(): void {
+    if (this.reducedMotion) {
+      this.runLayoutOnce();
+      return;
+    }
     this.stopLayout();
     this.cachedPositions = null;
     // A pan from an earlier selection must not stop the fit of this layout; a
     // pan made while it runs sets the flag again.
     this.focusedSinceFit = false;
-    if (this.reducedMotion) {
-      this.emit('layoutState', { running: true });
-      forceAtlas2.assign(this.graph, {
-        iterations: 80,
-        settings: forceAtlas2.inferSettings(this.graph),
-      });
-      this.cachedPositions = null;
-      this.emit('layoutState', { running: false });
-      // The first layout needs no fit (the default camera frames the whole
-      // graph) and no extra full refresh before the first draw.
-      if (this.layoutsRun++ > 0) this.fitAfterLayout();
-      this.emit('viewportChange', undefined);
-      return;
-    }
     this.layout ??= new FA2Layout(this.graph, {
-      settings: forceAtlas2.inferSettings(this.graph),
+      settings: this.layoutSettings(),
     });
     this.layout.start();
+    this.layoutsRun++;
     this.emit('layoutState', { running: true });
     this.stopTimer = setTimeout(() => {
       this.stopLayout();
       this.fitAfterLayout();
     }, LAYOUT_DURATION_MS);
+  }
+
+  /** The whole layout in one step, without a worker and without motion. */
+  private runLayoutOnce(): void {
+    this.stopLayout();
+    this.cachedPositions = null;
+    this.focusedSinceFit = false;
+    this.emit('layoutState', { running: true });
+    forceAtlas2.assign(this.graph, {
+      iterations: 80,
+      settings: this.layoutSettings(),
+    });
+    this.cachedPositions = null;
+    this.emit('layoutState', { running: false });
+    // The first layout needs no fit (the default camera frames the whole
+    // graph) and no extra full refresh before the first draw.
+    if (this.layoutsRun++ > 0) this.fitAfterLayout();
+    this.emit('viewportChange', undefined);
   }
 
   /**
@@ -424,17 +548,8 @@ class SigmaRenderer implements GraphRendererPort {
     const points = [...this.positions().values()].map(
       (point) => this.sigma?.graphToFramedGraph(point) ?? point,
     );
-    const xs = points.map((point) => point.x);
-    const ys = points.map((point) => point.y);
-    const x = (Math.min(...xs) + Math.max(...xs)) / 2;
-    const y = (Math.min(...ys) + Math.max(...ys)) / 2;
-    const ratio =
-      Math.max(
-        0.15,
-        Math.max(...xs) - Math.min(...xs),
-        Math.max(...ys) - Math.min(...ys),
-      ) * 1.25;
-    this.moveCamera({ x, y, ratio }, animate);
+    const padding = this.hasBubbles ? BUBBLE_FIT_PADDING : FIT_PADDING;
+    this.moveCamera(cameraFrame(points, padding), animate);
   }
 
   public zoom(delta: 1 | -1): void {
@@ -670,6 +785,9 @@ class SigmaRenderer implements GraphRendererPort {
     this.stopWatchingPixelRatio = null;
     for (const cleanup of this.sigmaCleanup) cleanup();
     this.sigmaCleanup.length = 0;
+    this.hulls?.destroy();
+    this.hulls = null;
+    this.container = null;
     this.sigma?.kill();
     this.sigma = null;
     this.cachedPositions = null;

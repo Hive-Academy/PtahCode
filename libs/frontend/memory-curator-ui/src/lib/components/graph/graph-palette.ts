@@ -7,10 +7,37 @@ const DARK_EDGES_FALLBACK: NonNullable<GraphPalette['edges']> = {
   semantic: '#82c4f8',
   subject: '#f4b255',
   session: '#b7bcc6',
+  mixed: '#f4f3f0',
 };
 
 export const DEFAULT_EDGE_COLORS: NonNullable<GraphPalette['edges']> =
   DARK_EDGES_FALLBACK;
+
+/**
+ * Eight group colors, in the order of the slots `--graph-group-0..7`; the last one is for
+ * "Other". A group color is never the only sign of a group: the hull has a name chip.
+ */
+const DARK_GROUP_COLORS: readonly string[] = [
+  '#e57373',
+  '#4dd0e1',
+  '#aed581',
+  '#ffb74d',
+  '#ba68c8',
+  '#4db6ac',
+  '#f06292',
+  '#90a4ae',
+];
+
+const LIGHT_GROUP_COLORS: readonly string[] = [
+  '#c62828',
+  '#00838f',
+  '#558b2f',
+  '#e65100',
+  '#8e24aa',
+  '#00796b',
+  '#ad1457',
+  '#546e7a',
+];
 
 export const FALLBACK_GRAPH_PALETTE: GraphPalette = {
   kind: {
@@ -21,7 +48,7 @@ export const FALLBACK_GRAPH_PALETTE: GraphPalette = {
   },
   tier: { core: '#d5a348', recall: '#5b8def', archival: '#89919e' },
   session: ['#5b8def', '#ab7ee8', '#5fbf9f', '#e3a65b'],
-  cluster: ['#5fbf9f', '#e3a65b', '#ab7ee8', '#5b8def'],
+  cluster: DARK_GROUP_COLORS,
   fallback: '#89919e',
   edges: DARK_EDGES_FALLBACK,
   edgeFloor: DARK_EDGE_FLOOR,
@@ -47,17 +74,11 @@ const LIGHT_SESSION_FALLBACK: readonly string[] = [
   '#945a00',
 ];
 
-const LIGHT_CLUSTER_FALLBACK: readonly string[] = [
-  '#0b6e62',
-  '#945a00',
-  '#6a3fc2',
-  '#1f55c4',
-];
-
 const LIGHT_EDGES_FALLBACK: NonNullable<GraphPalette['edges']> = {
   semantic: '#143a8a',
   subject: '#613600',
   session: '#45433f',
+  mixed: '#17150f',
 };
 
 function isLightTheme(element: Element): boolean {
@@ -113,7 +134,9 @@ export function readGraphPalette(element: Element): GraphPalette {
       ),
     },
     session: light ? LIGHT_SESSION_FALLBACK : base.session,
-    cluster: light ? LIGHT_CLUSTER_FALLBACK : base.cluster,
+    cluster: (light ? LIGHT_GROUP_COLORS : base.cluster).map((color, slot) =>
+      token(`--graph-group-${slot}`, color),
+    ),
     fallback: token(
       '--color-base-content-muted',
       light ? LIGHT_TIER_FALLBACK.archival : base.fallback,
@@ -126,6 +149,7 @@ export function readGraphPalette(element: Element): GraphPalette {
           ),
           subject: token('--graph-edge-subject', LIGHT_EDGES_FALLBACK.subject),
           session: token('--graph-edge', LIGHT_EDGES_FALLBACK.session),
+          mixed: token('--graph-edge-mixed', LIGHT_EDGES_FALLBACK.mixed),
         }
       : {
           semantic: token(
@@ -134,6 +158,7 @@ export function readGraphPalette(element: Element): GraphPalette {
           ),
           subject: token('--graph-edge-subject', DARK_EDGES_FALLBACK.subject),
           session: token('--graph-edge', DARK_EDGES_FALLBACK.session),
+          mixed: token('--graph-edge-mixed', DARK_EDGES_FALLBACK.mixed),
         },
     edgeFloor: light ? LIGHT_EDGE_FLOOR : DARK_EDGE_FLOOR,
   };
@@ -158,6 +183,7 @@ export function palettesEqual(a: GraphPalette, b: GraphPalette): boolean {
     arraysEqual(a.cluster, b.cluster) &&
     a.edges?.semantic === b.edges?.semantic &&
     a.edges?.subject === b.edges?.subject &&
-    a.edges?.session === b.edges?.session
+    a.edges?.session === b.edges?.session &&
+    a.edges?.mixed === b.edges?.mixed
   );
 }
