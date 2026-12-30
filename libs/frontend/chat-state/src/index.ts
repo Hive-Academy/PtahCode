@@ -103,8 +103,14 @@ export {
 export {
   COMMAND_CENTER_PERSONA,
   COMMAND_CENTER_ORCHESTRATOR_RULES,
+  CHAT_DELEGATE_FIRST_PERSONA,
   commandCenterSessionRoleFor,
   commandCenterPersonaFor,
+  chatDelegateFirstModeFor,
+  sessionPersonaFor,
+  delegateFirstProviderSupported,
+  knownDelegateFirstProviderFor,
+  type DelegateFirstProviderContext,
 } from './lib/command-center-persona';
 export {
   CommandCenterRecordsService,

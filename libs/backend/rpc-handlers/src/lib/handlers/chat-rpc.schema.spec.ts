@@ -595,6 +595,7 @@ describe.each([
       'sessionRole',
       'questionCards',
       'ptahUiFence',
+      'delegateFirst',
       'accountSelection',
       'clientMessageId',
     ],
@@ -616,6 +617,7 @@ describe.each([
       'sessionRole',
       'questionCards',
       'ptahUiFence',
+      'delegateFirst',
       'accountSelection',
       // Backend-owned follow-up queue (TASK_2026_884).
       'queueIntent',
@@ -720,6 +722,39 @@ describe.each([
     });
   },
 );
+
+describe.each([
+  ['start', ChatStartParamsSchema, { tabId: VALID_TAB_UUID }],
+  [
+    'continue',
+    ChatContinueParamsSchema,
+    { tabId: VALID_TAB_UUID, sessionId: VALID_SESSION_UUID },
+  ],
+  [
+    'resume',
+    ChatResumeParamsSchema,
+    { tabId: VALID_TAB_UUID, sessionId: VALID_SESSION_UUID },
+  ],
+] as const)('delegateFirst validation for %s', (_method, schema, required) => {
+  it.each(['delegate-first', 'hands-on'] as const)(
+    'accepts %s',
+    (delegateFirst) => {
+      expect(schema.parse({ ...required, delegateFirst }).delegateFirst).toBe(
+        delegateFirst,
+      );
+    },
+  );
+
+  it('keeps an absent mode absent', () => {
+    expect(schema.parse(required)).not.toHaveProperty('delegateFirst');
+  });
+
+  it.each([true, false, 'always', 1])('rejects %p', (delegateFirst) => {
+    expect(() => schema.parse({ ...required, delegateFirst })).toThrow(
+      ZodError,
+    );
+  });
+});
 
 describe('chat:continue voice marker', () => {
   const required = {

@@ -81,7 +81,8 @@ import {
   TabSessionBinding,
   TabId,
   ConfirmationDialogService,
-  commandCenterPersonaFor,
+  knownDelegateFirstProviderFor,
+  sessionPersonaFor,
   commandCenterSessionRoleFor,
 } from '@ptah-extension/chat-state';
 import { questionBelongsToTab } from '../../services/question-visibility';
@@ -2075,7 +2076,7 @@ export class ChatViewComponent implements OnDestroy {
     const anchorHint = this.buildAnchorHint(messageId);
     const rewindTab = this._tabManager.findTabBySessionId(sessionId);
     const systemPrompt = rewindTab
-      ? commandCenterPersonaFor(rewindTab)
+      ? sessionPersonaFor(rewindTab, knownDelegateFirstProviderFor(rewindTab))
       : undefined;
     const sessionRole = rewindTab
       ? commandCenterSessionRoleFor(rewindTab)
