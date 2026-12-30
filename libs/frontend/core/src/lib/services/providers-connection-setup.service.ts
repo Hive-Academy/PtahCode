@@ -519,6 +519,7 @@ export class ProvidersConnectionSetupService {
           }
           changes.data = merged.data;
         } catch {
+          // degradation-audit: reported - block() shows this failure and no write runs.
           this.commits.block(
             ['Custom connection'],
             'Could not load the saved model defaults. Refresh and try again.',
