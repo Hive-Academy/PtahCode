@@ -408,10 +408,12 @@ jobs:
   # by filename pattern, not an explicit file list, so every current and
   # future `*.real-git.spec.ts` file (including the ones Batch 5 is still
   # adding under vscode-core) is picked up without another edit here.
-  # The macOS leg is slow and often gets no runner, so a pull request runs it
-  # only when its diff can behave differently on a Mac. The rules, and what
-  # makes them run it in doubt, are in tools/ci/macos-decision.mjs. A push to
-  # main always runs it, so a release never ships a commit without it.
+  # The macOS leg is slow and often gets no runner, so a pull request leaves it
+  # out when every changed file is shown to be irrelevant to it. The rules are
+  # in tools/ci/macos-decision.mjs, and doubt runs it. A push to main runs it,
+  # except where this workflow skips the whole run or job (paths-ignore, a
+  # `chore(release)` head), and a run on main that is replaced while it waits
+  # is covered only by the next one. So this is not a guarantee per release.
   macos-decision:
     runs-on: ubuntu-latest
     permissions:
