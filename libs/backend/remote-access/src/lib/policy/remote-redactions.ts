@@ -1,5 +1,6 @@
 import {
   CustomProviderEntrySchema,
+  HOOK_OUTPUT_TAIL_BYTES,
   HOOK_OUTPUT_TRUNCATED_NOTE,
   redactSecrets,
   type AgentGetQueuedMessageBodyResult,
@@ -324,21 +325,19 @@ export function redactGitText(text: string): string {
   return redactSecrets(text).replaceAll('[REDACTED]@', '');
 }
 
-/** Longer than any credential with the name in front of it. */
-const CUT_OUTPUT_MARGIN = 4096;
+/** Shown on a device in place of a hook output that the host shortened. */
+export const HOOK_OUTPUT_WITHHELD_NOTE = `[The output is longer than ${HOOK_OUTPUT_TAIL_BYTES / 1024} KiB, so it is not shown on a paired device.]\n`;
 
 /**
  * The host keeps only the end of a long hook output, below a note line. That
- * end can start inside a credential, or between its name and its value, where
- * the mask cannot see it. So a device gets the text after a margin.
+ * end can start inside a credential of any length, quoted over many lines,
+ * where the mask cannot see it. No cut makes the rest safe, so a device gets a
+ * note only.
  */
-function withoutCutStart(text: string): string {
-  if (!text.startsWith(HOOK_OUTPUT_TRUNCATED_NOTE)) return text;
-  const line = text.indexOf(
-    '\n',
-    HOOK_OUTPUT_TRUNCATED_NOTE.length + CUT_OUTPUT_MARGIN,
-  );
-  return HOOK_OUTPUT_TRUNCATED_NOTE + (line < 0 ? '' : text.slice(line + 1));
+function redactHookOutput(text: string): string {
+  return text.startsWith(HOOK_OUTPUT_TRUNCATED_NOTE)
+    ? HOOK_OUTPUT_WITHHELD_NOTE
+    : redactGitText(text);
 }
 
 /**
@@ -360,9 +359,8 @@ export function redactGitWriteResult(data: unknown): unknown {
   ]) {
     const text = result[key];
     if (typeof text !== 'string') continue;
-    // Mask first: the margin must not separate a name from its value.
-    const masked = redactGitText(text);
-    result[key] = key === 'hookOutput' ? withoutCutStart(masked) : masked;
+    result[key] =
+      key === 'hookOutput' ? redactHookOutput(text) : redactGitText(text);
   }
   return result;
 }

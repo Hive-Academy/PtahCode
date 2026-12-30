@@ -33,6 +33,7 @@ import {
   settingsGetRule,
 } from './remote-param-rules';
 import {
+  HOOK_OUTPUT_WITHHELD_NOTE,
   redactApiKeyStatus,
   redactAuthStatus,
   redactGitRemotes,
@@ -292,25 +293,17 @@ it.each([
 });
 
 describe('a hook output', () => {
-  const pad = `${'.'.repeat(5000)}\n`;
   const note = HOOK_OUTPUT_TRUNCATED_NOTE;
   it.each([
-    ['a cut value', `${note}nary-token\n${pad}lint failed\n`, 'lint failed\n'],
+    ['a cut value', 'nary-token\nlint failed\n'],
+    ['a value on the line after its cut name', '\n  canary-token\n'],
+    ['a long quoted value', `${'.'.repeat(5000)}\ncanary"\nlint failed\n`],
     [
-      'a value on the line after its cut name',
-      `${note}\npassword:\n  canary-token\n${pad}lint failed\n`,
-      'lint failed\n',
+      'a value that a mask moves',
+      `${'.'.repeat(4089)} pwd=x\ncanary"\n${'-'.repeat(5000)}\n`,
     ],
-    [
-      'a name at the end of the margin',
-      `${note}${'.'.repeat(4095)}\npassword:\n  canary-token\nlint failed\n`,
-      expect.not.stringContaining('canary'),
-    ],
-    ['one line without an end', `${note}canary-token${'.'.repeat(5000)}`, ''],
-  ])('loses its start when the host shortened it: %s', (_n, sent, shown) => {
-    const text = shownToDevice(sent);
-    expect(text.startsWith(note)).toBe(true);
-    expect(text.slice(note.length)).toEqual(shown);
+  ])('is withheld when the host shortened it: %s', (_n, rest) => {
+    expect(shownToDevice(note + rest)).toBe(HOOK_OUTPUT_WITHHELD_NOTE);
   });
   it('stays complete when a hook prints a similar line itself', () => {
     const text = '[Earlier output truncated; see lint.log]\nlint failed\n';
