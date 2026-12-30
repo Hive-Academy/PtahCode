@@ -40,10 +40,41 @@ export interface CommandCenterSentAttachments {
   readonly images: readonly ComposerImage[];
 }
 
+interface RestorePosition {
+  readonly texts: string[];
+  readonly index: number;
+}
+
+interface QueueSubscription {
+  cancelled: boolean;
+  readonly tabId: string;
+  readonly workspace: string | null;
+  position?: RestorePosition;
+}
+
 interface PendingQueuedRestore {
+  readonly position?: RestorePosition;
   readonly content: string;
   readonly attachments: CommandCenterSentAttachments | undefined;
   readonly failed: boolean;
+}
+
+function mergeQueuedText(
+  current: string,
+  content: string,
+  position?: RestorePosition,
+): string {
+  if (position) {
+    // Withdrawals can arrive individually, including before the abort reply.
+    // Insert after earlier sends only while that prefix is still intact.
+    const { texts, index } = position;
+    texts[index] = content;
+    const before = texts.slice(0, index).filter(Boolean).join('\n');
+    if (before && (current === before || current.startsWith(before + '\n'))) {
+      return before + '\n' + content + current.slice(before.length);
+    }
+  } else if (current.trim() === content.trim()) return current;
+  return current.trim() ? content + '\n' + current : content;
 }
 
 function pendingRestoreKey(workspace: string | null, tabId: string): string {
@@ -119,10 +150,8 @@ export class CommandCenterSessionCoordinator {
     Promise<boolean>,
     { id: string | null }
   >();
-  private readonly queuedSubscriptions = new Map<
-    string,
-    { cancelled: boolean; tabId: string; workspace: string | null }
-  >();
+  private readonly stops = new Map<string, Promise<boolean>>();
+  private readonly queuedSubscriptions = new Map<string, QueueSubscription>();
   private readonly pendingQueuedRestores = new Map<
     string,
     {
@@ -602,14 +631,37 @@ export class CommandCenterSessionCoordinator {
    * and the send lock are left as they are; only a confirmed abort shows Stopped.
    */
   /** True only when the abort succeeded and the stopped session is still the one shown. */
-  public async stop(): Promise<boolean> {
+  public stop(): Promise<boolean> {
     const tabId = this.store.markedTabId();
     const workspace = this.store.workspace();
     const sessionId =
       (tabId &&
         this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId) ??
       this.store.sessionId();
+    const key = JSON.stringify([workspace, tabId, sessionId]);
+    const pending = this.stops.get(key);
+    if (pending) return pending;
+    const stop = this.stopTarget(tabId, workspace, sessionId).finally(() =>
+      this.stops.delete(key),
+    );
+    this.stops.set(key, stop);
+    return stop;
+  }
+
+  private async stopTarget(
+    tabId: string | null,
+    workspace: string | null,
+    sessionId: string | null,
+  ): Promise<boolean> {
     const queue = this.followUps();
+    if (tabId && this.followUpStore) {
+      const texts: string[] = [];
+      const entries = this.followUpStore.forView(tabId, sessionId);
+      entries.forEach(({ clientMessageId }, index) => {
+        const subscription = this.queuedSubscriptions.get(clientMessageId);
+        if (subscription) subscription.position = { texts, index };
+      });
+    }
     if (!sessionId) {
       if (tabId) queue?.draftHeld(tabId, { cancelled: true });
       this.store.setSessionStatus('stopped');
@@ -726,7 +778,7 @@ export class CommandCenterSessionCoordinator {
           clientMessageId,
           tabId,
           workspace,
-          content,
+          statusContext && options?.attach === false ? '' : content,
           cloneSentAttachments(attachments),
         );
         return true;
@@ -773,7 +825,11 @@ export class CommandCenterSessionCoordinator {
   ): void {
     if (!this.followUpStore || this.queuedSubscriptions.has(clientMessageId))
       return;
-    const subscription = { cancelled: false, tabId, workspace };
+    const subscription: QueueSubscription = {
+      cancelled: false,
+      tabId,
+      workspace,
+    };
     this.queuedSubscriptions.set(clientMessageId, subscription);
     this.followUpStore.onSettled(
       clientMessageId,
@@ -806,22 +862,21 @@ export class CommandCenterSessionCoordinator {
           }
         }
         const failed = outcome === 'failed';
+        const item: PendingQueuedRestore = {
+          content,
+          attachments,
+          failed,
+          position: subscription.position,
+        };
         if (
           this.store.markedTabId() === tabId &&
           this.store.workspace() === workspace
         ) {
-          this.restoreQueuedSend(
-            content,
-            attachments,
-            failed,
-            tabId,
-            workspace,
-          );
+          this.restoreQueuedSend(item, tabId, workspace);
           return;
         }
         if (failed) this.showQueuedFailureToast();
         const key = pendingRestoreKey(workspace, tabId);
-        const item: PendingQueuedRestore = { content, attachments, failed };
         const existing = this.pendingQueuedRestores.get(key);
         if (existing) existing.items.push(item);
         else
@@ -850,13 +905,7 @@ export class CommandCenterSessionCoordinator {
     // Prepend newest-to-oldest so multiple settled items keep send order above newer draft text.
     for (let i = pending.items.length - 1; i >= 0; i--) {
       const item = pending.items[i];
-      this.restoreQueuedSend(
-        item.content,
-        item.attachments,
-        item.failed,
-        tabId,
-        workspace,
-      );
+      this.restoreQueuedSend(item, tabId, workspace);
     }
   }
 
@@ -882,21 +931,14 @@ export class CommandCenterSessionCoordinator {
   }
 
   private restoreQueuedSend(
-    content: string,
-    attachments: CommandCenterSentAttachments | undefined,
-    failed: boolean,
+    { content, attachments, failed, position }: PendingQueuedRestore,
     tabId: string,
     workspace: string | null,
   ): void {
     const trimmed = content.trim();
     if (trimmed) {
       const existing = this.store.draft();
-      const current = existing.text;
-      const merged = !current.trim()
-        ? content
-        : current.trim() === trimmed
-          ? current
-          : `${content}\n${current}`;
+      const merged = mergeQueuedText(existing.text, content, position);
       if (this.draftRestorer) {
         this.draftRestorer(merged);
       } else {

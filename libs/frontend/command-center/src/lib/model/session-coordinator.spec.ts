@@ -805,6 +805,30 @@ describe('CommandCenterSessionCoordinator', () => {
     });
   });
 
+  it('shares one Stop promise per target and frees it after an abort error', async () => {
+    store.setSession(rootId, sdkId, '/repo');
+    let reject!: (reason: Error) => void;
+    rpc.call.mockReturnValueOnce(
+      new Promise((_resolve, fail) => {
+        reject = fail;
+      }),
+    );
+    const first = coordinator.stop();
+    expect(coordinator.stop()).toBe(first);
+    expect(rpc.call).toHaveBeenCalledTimes(1);
+    tabs.findTabByIdAcrossWorkspaces.mockImplementation((id: string) => ({
+      tab: { ...root, id, claudeSessionId: id === rootId ? sdkId : otherId },
+    }));
+    store.setSession(otherId, otherId, '/repo');
+    expect(await coordinator.stop()).toBe(true);
+    store.setSession(rootId, sdkId, '/repo');
+    expect(coordinator.stop()).toBe(first);
+    reject(new Error('offline'));
+    expect(await first).toBe(false);
+    expect(await coordinator.stop()).toBe(true);
+    expect(rpc.call).toHaveBeenCalledTimes(3);
+  });
+
   it('leaves a newer binding untouched when an abort settles late', async () => {
     store.setSession(rootId, sdkId, '/repo');
     let resolveAbort!: (value: { success: boolean }) => void;
@@ -2082,6 +2106,89 @@ describe('Command Center Stop with the chat queue', () => {
     };
   }
   afterEach(() => TestBed.resetTestingModule());
+
+  it.each([true, false])(
+    'returns held owner entries in send order ahead of the draft (bound %s)',
+    async (bound) => {
+      const { coordinator, store, entries, call, flush } = setup(bound);
+      if (!bound)
+        TestBed.inject(MessageSenderService)['beginInitialStart'](tabId);
+      await coordinator.send('first');
+      await flush();
+      await coordinator.send('/review');
+      await coordinator.send('/compact');
+      expect(entries().map((e) => e.phase)).toEqual([
+        bound ? 'queued' : 'held',
+        'held',
+        'held',
+      ]);
+      store.setDraft({ ...store.draft(), text: 'older draft' });
+      call.mockResolvedValueOnce({
+        success: true,
+        data: { withdrawn: entries().slice(0, 1) },
+      });
+      expect(await coordinator.stop()).toBe(true);
+      expect(store.draft().text).toBe('first\n/review\n/compact\nolder draft');
+    },
+  );
+
+  it('keeps send order across separate backend withdrawal pushes and the reply', async () => {
+    const { coordinator, store, entries, queue, call, flush } = setup();
+    for (const text of ['one', 'two', 'three']) {
+      await coordinator.send(text);
+      await flush();
+    }
+    expect(entries().map((e) => e.phase)).toEqual([
+      'queued',
+      'queued',
+      'queued',
+    ]);
+    const withdrawn = entries();
+    store.setDraft({ ...store.draft(), text: 'older draft' });
+    call.mockImplementationOnce(async () => {
+      for (const entry of [withdrawn[1], withdrawn[2]]) {
+        queue.handleStateEvent({ ...entry, state: 'withdrawn' });
+        await flush();
+      }
+      return { success: true, data: { withdrawn } };
+    });
+    expect(await coordinator.stop()).toBe(true);
+    expect(store.draft().text).toBe('one\ntwo\nthree\nolder draft');
+  });
+
+  it('omits a silent status ping and restores the ordinary message with its attachment', async () => {
+    const { coordinator, store, call, entries, flush } = setup();
+    coordinator.setStatusContextProvider(() => 'private context');
+    const restoreAttachments = jest.fn();
+    const file: ChatFile = {
+      name: 'notes.txt',
+      path: '/notes.txt',
+      size: 1,
+      type: 'text',
+      tokenEstimate: 1,
+      isLarge: false,
+    };
+    coordinator.setAttachmentsProvider({
+      snapshot: () => ({
+        options: { files: [file.path] },
+        attachments: { files: [file], images: [] },
+        removeSent: jest.fn(),
+      }),
+      restoreAttachments,
+    });
+    await coordinator.sendStatusTurn('Status');
+    await flush();
+    await coordinator.send('Review my notes');
+    await flush();
+    expect(entries()).toHaveLength(2);
+    call.mockResolvedValueOnce({
+      success: true,
+      data: { withdrawn: entries() },
+    });
+    expect(await coordinator.stop()).toBe(true);
+    expect(store.draft().text).toBe('Review my notes');
+    expect(restoreAttachments.mock.calls).toEqual([[[file], []]]);
+  });
 
   it('withdraws queued and held work once, idles without sending and accepts a new follow-up', async () => {
     const { coordinator, store, call, flush, tabs, composer, queue, entries } =

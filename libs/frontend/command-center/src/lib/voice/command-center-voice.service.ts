@@ -287,7 +287,7 @@ export class CommandCenterVoiceService {
   public constructor() {
     const releaseDraftRestorer = this.coordinator.setDraftRestorer?.((text) => {
       if (this.store.micState() !== 'sending') {
-        this.voice.editDraft(text);
+        this.voice.editDraft(text, { restored: true });
         return;
       }
       const existing = this.store.draft();
@@ -661,7 +661,7 @@ export class CommandCenterVoiceService {
    * The only path to `coordinator.stop()` (chat:abort): a confirmed Stop work.
    * Mic, output and draft controls never abort running work.
    */
-  public async stopWork(): Promise<boolean> {
+  public stopWork(): Promise<boolean> {
     this.stoppedTabId = this.store.markedTabId();
     // Queued turns are dropped with the awaited one, so none stays awaited untracked.
     this.voice.abandonAllTurns();
@@ -670,7 +670,7 @@ export class CommandCenterVoiceService {
     // A Stop with nothing streaming (only local speech/synthesis pending)
     // has nothing for the backend to abort: skip chat:abort so a successful
     // local stop is never reported as a failure (gap c).
-    if (!this.isTurnStreaming()) return true;
+    if (!this.isTurnStreaming()) return Promise.resolve(true);
     return this.coordinator.stop();
   }
   /**

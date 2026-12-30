@@ -1418,6 +1418,51 @@ describe('CommandCenterVoiceService', () => {
       };
     };
 
+    it('keeps a Stop-restored draft after a short noise and sends it with new speech', async () => {
+      const { page, service, tabs, rpc, followUpStore, continueCalls } =
+        await startRealQueueHarness();
+      tabs.update((items) =>
+        items.map((tab) => ({ ...tab, status: 'streaming' })),
+      );
+      await flushTurn();
+      expect(await service.submitDraft('Check tests.', 'voice')).toBe('sent');
+      await flushTurn();
+      const withdrawn = followUpStore.entries();
+      expect(withdrawn[0].phase).toBe('queued');
+      answerOnce(rpc, 'chat:abort', () => ({
+        success: true,
+        data: { withdrawn },
+      }));
+      const stopping = service.stopWork();
+      expect(service.stopWork()).toBe(stopping);
+      expect(await stopping).toBe(true);
+      tabs.update((items) =>
+        items.map((tab) => ({ ...tab, status: 'loaded' })),
+      );
+      await flushTurn();
+      expect(page.store.draft().text).toBe('Check tests.');
+      expect(page.store.micState()).toBe('hands-free-listening');
+      const loop = service.voice;
+      const discarded = jest.spyOn(PcmCapture.prototype, 'discardUtterance');
+      jest.useFakeTimers({ doNotFake: ['performance'] });
+      try {
+        // 110 ms confirms onset but falls short of the minimum utterance.
+        for (const time of [0, 100, 110, 2500])
+          loop['onFrame'](new Float32Array([time < 110 ? 0.5 : 0]), time);
+        expect(discarded).toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(10000);
+        expect(continueCalls).toHaveLength(1);
+        expect(page.store.draft().text).toBe('Check tests.');
+        await loop['onClip'](clip);
+        await jest.advanceTimersByTimeAsync(10000);
+        expect(continueCalls).toHaveLength(2);
+        expect(continueCalls[1]['prompt']).toContain('Check tests.');
+        expect(continueCalls[1]['prompt']).toContain('Check the build');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('queues a hands-free follow-up with queueIntent next-turn while running instead of failing with CODEX_BUSY', async () => {
       const {
         rpc,

@@ -357,6 +357,9 @@ export class VoiceSessionLoop {
   private nextFailureSeq = 0;
   private captionTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly latencyMarks: VoiceLatencyMark[] = [];
+  // Compare speech onset, not when transcription resolves. A late snapshot
+  // or clip captured before the restore must not authorize an automatic send.
+  private draftRestoredAt: number | null = null;
   private autoFinishTimer: ReturnType<typeof setTimeout> | null = null;
   /** When the current open-clause hold began; null when the draft is not held. */
   private holdStartedAt: number | null = null;
@@ -2427,6 +2430,11 @@ export class VoiceSessionLoop {
       this.onsetDeferredSince = null;
       this.lastClipOpenClause = false;
       if (result.text) {
+        if (
+          this.draftRestoredAt !== null &&
+          this.utteranceSpeechStart >= this.draftRestoredAt
+        )
+          this.draftRestoredAt = null;
         const slot = this.draft.reserveClip();
         this.slotRawText.set(slotKey(slot), result.rawTranscript);
         this.draft.settleClip(slot, { state: 'text', text: result.text });
@@ -2528,6 +2536,7 @@ export class VoiceSessionLoop {
     clip: PcmClip,
     fromRetry = false,
   ): Promise<void> {
+    const speechStart = this.clipOverGroup.get(clip)?.speechStart ?? this.now();
     const nonRetrySettledBefore = this.nonRetrySettledSeq;
     let transcript: string | null = null;
     let remediation: string | undefined;
@@ -2640,10 +2649,13 @@ export class VoiceSessionLoop {
     } = processed;
     this.retainedClips.delete(slotKey(slot));
     const vadStarted = this.vadStartedClips.delete(clip);
+    const fresh =
+      this.draftRestoredAt === null || speechStart >= this.draftRestoredAt;
     if (text) {
       this.lastClipOpenClause = openClause;
       this.slotRawText.set(slotKey(slot), rawTranscript);
-      this.draft.settleClip(slot, { state: 'text', text });
+      if (this.draft.settleClip(slot, { state: 'text', text }) && fresh)
+        this.draftRestoredAt = null;
       if (this.exits === exits) this.showCaption('user', text);
       if (!fromRetry) this.nonRetrySettledSeq++;
     } else {
@@ -2664,7 +2676,7 @@ export class VoiceSessionLoop {
     }
     this.publishDraft();
     this.updateCaptureHold();
-    if (done && this.exits === exits) {
+    if (done && this.exits === exits && fresh) {
       void this.finishDraft();
       return;
     }
@@ -2944,6 +2956,8 @@ export class VoiceSessionLoop {
    */
   private startFinish(auto: boolean): Promise<SubmitDraftResult | null> {
     if (this.completion) return this.completion;
+    if (auto && this.draftRestoredAt !== null) return Promise.resolve(null);
+    this.draftRestoredAt = null;
     this.clearSnapshotTimer();
     this.clearAutoFinish();
     this.holdStartedAt = null;
@@ -3095,8 +3109,13 @@ export class VoiceSessionLoop {
     }
   }
 
-  public editDraft(text: string): void {
+  public editDraft(
+    text: string,
+    options?: { readonly restored: boolean },
+  ): void {
     if (this.port.state.micState() === 'sending') return;
+    this.draftRestoredAt = options?.restored ? this.now() : null;
+    if (options?.restored) this.clearAutoFinish();
     this.draft.edit(text);
     this.slotRawText.clear();
     this.port.state.setSendError(null);
@@ -3105,6 +3124,7 @@ export class VoiceSessionLoop {
 
   /** Discards the draft now; the mic device and lock are released synchronously (tap, PTT). */
   public cancelDraft(): void {
+    this.draftRestoredAt = null;
     const snapshot = this.draft.snapshot();
     if (this.utteranceOpen && this.capture) {
       this.capture.discardUtterance();
@@ -3285,6 +3305,7 @@ export class VoiceSessionLoop {
     // `resetTurnState()`.
     this.replies.clear();
     if (!keepDraft) {
+      this.draftRestoredAt = null;
       this.draft.reset();
       this.retainedClips.clear();
       this.slotRawText.clear();
