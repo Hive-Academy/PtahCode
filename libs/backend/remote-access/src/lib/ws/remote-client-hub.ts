@@ -23,19 +23,14 @@ function filteredPush(
     isDesktopOnlyMessageType(type)
   )
     return null;
-  if (type === 'git:operationOutput' || type === 'git:worktreeChanged') {
+  // A chunk can split a credential anywhere, so its text cannot be masked. The
+  // device shows the masked output that comes with the result instead.
+  if (type === 'git:operationOutput') return null;
+  if (type === 'git:worktreeChanged') {
     const payload = 'payload' in message ? message.payload : undefined;
     if (!payload || typeof payload !== 'object' || Array.isArray(payload))
       return null;
-    return {
-      ...message,
-      type,
-      payload:
-        type === 'git:operationOutput'
-          ? // Chunks can split a credential anywhere, so do not forward their text.
-            { ...payload, chunk: 'Git output is available on the host.' }
-          : redactGitWriteResult(payload),
-    };
+    return { ...message, type, payload: redactGitWriteResult(payload) };
   }
   if (type !== 'batch') return message as { type: string };
   const payload = 'payload' in message ? message.payload : null;
