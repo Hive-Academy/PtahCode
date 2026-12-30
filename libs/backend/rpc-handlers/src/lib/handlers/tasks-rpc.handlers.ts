@@ -5,7 +5,11 @@ import {
   checkRemoteRoot,
   REMOTE_FILE_REFUSAL_MESSAGE,
 } from '../remote-access/remote-file-access-policy';
-import { remoteTaskFolderDocumentsReadable } from '../remote-access/remote-task-documents';
+import {
+  isRemoteTaskDirectoryReadable,
+  remoteTaskFolderDocumentsReadable,
+  remoteTaskReadOptions,
+} from '../remote-access/remote-task-documents';
 import { checkRemoteReadableFiles } from '../remote-access/remote-readable-files';
 import {
   hideRestrictedExclusions,
@@ -63,6 +67,7 @@ import {
   canonicalPath,
   normalizeWorkspaceRoot,
   pathIdentity,
+  type ContainedTaskReadOptions,
   type ITaskFolderVisibility,
   type IndexListResult,
   type TaskIndexService,
@@ -875,7 +880,7 @@ export class TasksRpcHandlers {
         const parsed = this.parse(TasksGetParamsSchema, params);
         const { root, scope, assertCurrent } =
           await this.resolveTaskRoot(parsed);
-        if (remote) await this.requireRemoteRoot(root);
+        if (remote) await this.requireRemoteCarrier(root, parsed.taskId);
         try {
           // A sibling worktree is read from disk only: starting its index
           // would watch it and write a README into a checkout we only read.
@@ -883,9 +888,11 @@ export class TasksRpcHandlers {
           if (scope === 'open') await this.index.ensureStarted(root);
           assertCurrent?.();
           const task = remote
-            ? await this.index.getDetail(root, parsed.taskId, {
-                singleLink: true,
-              })
+            ? await this.index.getDetail(
+                root,
+                parsed.taskId,
+                this.remoteReadOptions(root, parsed.taskId),
+              )
             : await this.index.getDetail(root, parsed.taskId);
           return { task };
         } catch (error: unknown) {
@@ -903,15 +910,17 @@ export class TasksRpcHandlers {
         const parsed = this.parse(TasksGetDigestParamsSchema, params);
         const { root, scope, assertCurrent } =
           await this.resolveTaskRoot(parsed);
-        if (remote) await this.requireRemoteRoot(root);
+        if (remote) await this.requireRemoteCarrier(root, parsed.taskId);
         try {
           assertCurrent?.();
           if (scope === 'open') await this.index.ensureStarted(root);
           assertCurrent?.();
           const digest = remote
-            ? await this.digest.getDigest(root, parsed.taskId, {
-                singleLink: true,
-              })
+            ? await this.digest.getDigest(
+                root,
+                parsed.taskId,
+                this.remoteReadOptions(root, parsed.taskId),
+              )
             : await this.digest.getDigest(root, parsed.taskId);
           return { digest };
         } catch (error: unknown) {
@@ -1017,13 +1026,23 @@ export class TasksRpcHandlers {
       const remote = isRemoteCaller();
       const parsed = this.parse(TasksListFolderEntriesParamsSchema, params);
       const { root, assertCurrent } = await this.resolveTaskRoot(parsed);
-      if (remote) await this.requireRemoteRoot(root);
+      if (
+        remote &&
+        (!isRemoteTaskDirectoryReadable(
+          `${parsed.taskId}/${parsed.directory}`,
+        ) ||
+          !(await checkRemoteRoot(root, this.workspace.getWorkspaceFolders())))
+      )
+        throw new RpcUserError(REMOTE_FILE_REFUSAL_MESSAGE, 'INVALID_PARAMS');
       assertCurrent?.();
-      return this.index.listFolderEntries(
-        root,
-        parsed.taskId,
-        parsed.directory,
-      );
+      return remote
+        ? this.index.listFolderEntries(
+            root,
+            parsed.taskId,
+            parsed.directory,
+            this.remoteReadOptions(root, parsed.taskId),
+          )
+        : this.index.listFolderEntries(root, parsed.taskId, parsed.directory);
     });
   }
 
@@ -2152,9 +2171,10 @@ export class TasksRpcHandlers {
   }
 
   /**
-   * Refuse a remote write to a `task.md` that the caller may not read. The
-   * response carries the parsed row, and the write goes to the linked file. A
-   * link to a file that does not exist is refused; an absent `task.md` is not.
+   * Refuse a remote read of, or write to, a `task.md` that the caller may not
+   * read. The response carries the parsed row, and a write goes to the linked
+   * file. A link to a file that does not exist is refused; an absent `task.md`
+   * is not.
    */
   private async requireRemoteCarrier(
     root: string,
@@ -2166,6 +2186,17 @@ export class TasksRpcHandlers {
     );
     if (!readable)
       throw new RpcUserError(REMOTE_FILE_REFUSAL_MESSAGE, 'INVALID_PARAMS');
+  }
+
+  private remoteReadOptions(
+    root: string,
+    taskId: string,
+  ): ContainedTaskReadOptions {
+    return remoteTaskReadOptions(
+      root,
+      taskId,
+      this.workspace.getWorkspaceFolders(),
+    );
   }
 
   /** Refuse a remote task read below a restricted folder. */

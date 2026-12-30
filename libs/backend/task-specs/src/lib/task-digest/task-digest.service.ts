@@ -92,6 +92,7 @@ async function summarizeDirectories(
   folder: ContainedTaskFolder,
   entries: DirectoryEntry[],
   reasons: Set<Reason>,
+  options?: ContainedTaskReadOptions,
 ) {
   const directories: DirectorySummary[] = entries
     .filter(({ type }) => type === FileType.Directory)
@@ -134,7 +135,7 @@ async function summarizeDirectories(
       return [];
     }
     listsUsed++;
-    const listed = await folder.list(parts, 2);
+    const listed = await folder.list(parts, 2, options);
     if (listed.state !== 'ready') {
       stable = false;
       truncate(summary, 'nested');
@@ -276,7 +277,7 @@ export class TaskDigestService {
     if (opened.state !== 'ready')
       throw new Error(`Task folder unavailable: ${opened.state}`);
     const { folder } = opened;
-    const listing = await folder.list([], 2);
+    const listing = await folder.list([], 2, options);
     if (listing.state === 'missing') return null;
     if (listing.state !== 'ready')
       throw new Error(`Task folder listing failed: ${listing.state}`);
@@ -293,8 +294,11 @@ export class TaskDigestService {
         .filter(({ name }) => PRIORITY_NAMES.includes(name))
         .map(({ name, type }) => [name, type]),
     );
-    for (const name of PRIORITY_NAMES)
+    for (const name of PRIORITY_NAMES) {
+      // A filtered listing decides alone which names the reply can hold.
+      if (options?.filterEntries && !priorityTypes.has(name)) continue;
       if (!sources.has(name)) sources.set(name, priorityTypes.get(name));
+    }
     const metadata = new Map<string, FileMetadata>();
     const signatureEntries = [];
     const candidates = [];
@@ -335,6 +339,7 @@ export class TaskDigestService {
       folder,
       prefix,
       reasons,
+      options,
     );
     stable = stable && nestedStable;
     // One overlay read feeds both the signature and the projection below, so a

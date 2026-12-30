@@ -22,6 +22,14 @@ export type ContainedTaskRead =
   | { state: 'rejected' | 'missing' | 'unreadable' | 'directory' };
 export interface ContainedTaskReadOptions {
   readonly singleLink?: boolean;
+  /**
+   * The entries of the folder at `parts` that this caller may see. The other
+   * entries are left out of every listing and every count.
+   */
+  readonly filterEntries?: (
+    parts: readonly string[],
+    entries: DirectoryEntry[],
+  ) => Promise<DirectoryEntry[]>;
 }
 
 function inside(parent: string, child: string): boolean {
@@ -101,6 +109,7 @@ export class ContainedTaskFolder {
   async list(
     parts: readonly string[],
     maxDepth: number,
+    options?: ContainedTaskReadOptions,
   ): Promise<ContainedTaskList> {
     if (!ContainedTaskFolder.validParts(parts, maxDepth))
       return { state: 'rejected' };
@@ -120,7 +129,12 @@ export class ContainedTaskFolder {
       } catch {
         return { state: 'rejected' };
       }
-      return { state: 'ready', entries };
+      return {
+        state: 'ready',
+        entries: options?.filterEntries
+          ? await options.filterEntries(parts, entries)
+          : entries,
+      };
     } catch (error: unknown) {
       return failure(error);
     }
