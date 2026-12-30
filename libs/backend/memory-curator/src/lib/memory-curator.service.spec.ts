@@ -12,6 +12,7 @@ import {
   type ExtractedMemoryDraft,
   type ICompactionCallbackRegistry,
   type ITranscriptReader,
+  type TranscriptReadOptions,
 } from '@ptah-extension/memory-contracts';
 import type {
   IEmbedder,
@@ -3801,6 +3802,53 @@ describe('MemoryCuratorService — PreCompact capture owner (bots phase 2a, B5c)
     await h.fire();
     expect(h.logger.error).not.toHaveBeenCalled();
     expect(h.svc.recentEvents().some((e) => e.kind === 'error')).toBe(false);
+  });
+
+  describe('compaction summaries', () => {
+    const SUMMARY_TRANSCRIPT =
+      'USER: This session is being continued. SUMMARY-QUOTE alpha\n\nUSER: after';
+    const PLAIN_TRANSCRIPT = 'USER: after';
+
+    /** A reader that drops the summary only when the caller asks for it. */
+    function honorSummaryOption(read: jest.Mock): void {
+      read.mockImplementation(
+        async (
+          _sessionId: string,
+          _root: string,
+          options?: TranscriptReadOptions,
+        ) =>
+          options?.excludeCompactSummaries === true
+            ? PLAIN_TRANSCRIPT
+            : SUMMARY_TRANSCRIPT,
+      );
+    }
+
+    it('a bot PreCompact pass reads without compaction summaries', async () => {
+      const access = botAccess();
+      const h = harness(jest.fn(() => ({ kind: 'bot', access })));
+      honorSummaryOption(h.read);
+      await h.fire();
+      expect(h.read).toHaveBeenCalledWith('s-bot', FIXTURE_ROOT_W1, {
+        excludeCompactSummaries: true,
+      });
+      const input = h.curate.mock.calls[0][0];
+      expect(input.access).toBe(access);
+      expect(input.transcript).toBe(PLAIN_TRANSCRIPT);
+    });
+
+    it.each([
+      ['without a resolver', null],
+      ['with a `none` resolution', jest.fn(() => ({ kind: 'none' }))],
+    ])(
+      'an ordinary PreCompact pass %s reads as before and keeps the summary',
+      async (_l, resolve) => {
+        const h = harness(resolve);
+        honorSummaryOption(h.read);
+        await h.fire();
+        expect(h.read.mock.calls[0]).toEqual(['s-bot', FIXTURE_ROOT_W1]);
+        expect(h.curate.mock.calls[0][0].transcript).toBe(SUMMARY_TRANSCRIPT);
+      },
+    );
   });
 });
 

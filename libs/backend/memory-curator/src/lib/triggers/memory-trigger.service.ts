@@ -14,6 +14,7 @@ import {
   type CaptureOwnerResolution,
   type IMemoryOwnerResolver,
   type ITranscriptReader,
+  type TranscriptReadOptions,
 } from '@ptah-extension/memory-contracts';
 import {
   SDK_TOKENS,
@@ -1584,9 +1585,11 @@ export class MemoryTriggerService {
     let jsonlText: string;
     let transcriptRead: CurateTranscriptRead = 'read';
     try {
-      jsonlText = await this.transcriptReader.read(sessionId, workspaceRoot, {
-        tailBytes: TRANSCRIPT_TAIL_BYTES,
-      });
+      jsonlText = await this.transcriptReader.read(
+        sessionId,
+        workspaceRoot,
+        transcriptReadOptions(owner),
+      );
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.warn('[memory-curator] transcript read failed', {
@@ -1972,7 +1975,7 @@ export class MemoryTriggerService {
             transcript = await this.transcriptReader.read(
               scanSessionId,
               scanWorkspaceRoot,
-              { tailBytes: TRANSCRIPT_TAIL_BYTES },
+              transcriptReadOptions(owner),
             );
           } catch (err: unknown) {
             transcriptFailed = true;
@@ -2643,6 +2646,20 @@ function extractFilePath(toolInput: unknown): string | null {
     return input.path;
   }
   return null;
+}
+
+/**
+ * The transcript read of a curation pass. Bot memory never curates
+ * compaction summaries (TASK_2026_2696 A6): a summary can quote an attached
+ * file without its tag, after the attachment turn is gone. Ordinary reads
+ * keep today's exact options.
+ */
+function transcriptReadOptions(
+  owner: CaptureOwnerResolution,
+): TranscriptReadOptions {
+  return owner.kind === 'bot'
+    ? { tailBytes: TRANSCRIPT_TAIL_BYTES, excludeCompactSummaries: true }
+    : { tailBytes: TRANSCRIPT_TAIL_BYTES };
 }
 
 /**

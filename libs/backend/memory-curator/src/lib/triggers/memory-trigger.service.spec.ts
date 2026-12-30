@@ -9,6 +9,7 @@ import type {
   CaptureOwnerResolution,
   IMemoryOwnerResolver,
   ITranscriptReader,
+  TranscriptReadOptions,
 } from '@ptah-extension/memory-contracts';
 import {
   MemoryOwnershipError,
@@ -4955,6 +4956,114 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
         jest.advanceTimersByTime(60_000);
         expect(h.store.backfillSessionId).toHaveBeenCalledTimes(1);
       });
+    });
+  });
+
+  describe('compaction summaries', () => {
+    type BootRun = (
+      sessionId: string,
+      workspaceRoot: string,
+      signal?: AbortSignal,
+      owner?: CaptureOwnerResolution,
+    ) => Promise<BootScanItemOutcome>;
+
+    const WITH_SUMMARY =
+      'USER: This session is being continued. SUMMARY-QUOTE alpha\n\nUSER: after\n\nASSISTANT: DECISION beta';
+    const WITHOUT_SUMMARY = 'USER: after\n\nASSISTANT: DECISION beta';
+
+    /** A reader that drops the summary only when the caller asks for it. */
+    function honorSummaryOption(read: jest.Mock): void {
+      read.mockImplementation(
+        async (
+          _sessionId: string,
+          _root: string,
+          options?: TranscriptReadOptions,
+        ) =>
+          options?.excludeCompactSummaries === true
+            ? WITHOUT_SUMMARY
+            : WITH_SUMMARY,
+      );
+    }
+
+    it('a live bot pass reads without compaction summaries', async () => {
+      const h = harness({ resolver: resolverReturning(() => BOT_OWNER) });
+      honorSummaryOption(h.read);
+      h.seedRow();
+
+      await expect(
+        h.service.curateSessionForTaskEnd('s1', '/ws'),
+      ).resolves.toMatchObject({ kind: 'ran' });
+      expect(h.read).toHaveBeenCalledWith('s1', '/ws', {
+        tailBytes: expect.any(Number),
+        excludeCompactSummaries: true,
+      });
+      const transcript: string = h.curate.mock.calls[0][0].transcript;
+      expect(transcript).not.toContain('SUMMARY-QUOTE');
+      expect(transcript).toContain(WITHOUT_SUMMARY);
+    });
+
+    it('a turn-complete bot pass reads without compaction summaries', async () => {
+      const built = buildService({
+        ownerResolver: resolverReturning(() => BOT_OWNER),
+        workspace: makeWorkspace({ 'memory.triggers.turnThreshold': 1 }),
+      });
+      built.service.start();
+
+      built.stop.fire(stopPayload());
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+
+      expect(built.transcriptReader.read).toHaveBeenCalledWith('s1', '/ws', {
+        tailBytes: expect.any(Number),
+        excludeCompactSummaries: true,
+      });
+      built.service.stop();
+    });
+
+    it('a live ordinary pass reads as before and keeps the summary', async () => {
+      const h = harness({
+        resolver: resolverReturning(() => ({ kind: 'none' })),
+      });
+      honorSummaryOption(h.read);
+      h.seedRow();
+
+      await expect(
+        h.service.curateSessionForTaskEnd('s1', '/ws'),
+      ).resolves.toMatchObject({ kind: 'ran' });
+      expect(h.read.mock.calls[0]).toEqual([
+        's1',
+        '/ws',
+        { tailBytes: expect.any(Number) },
+      ]);
+      expect(h.curate.mock.calls[0][0].transcript).toContain(WITH_SUMMARY);
+    });
+
+    it('a bot boot scan reads without compaction summaries', async () => {
+      const h = harness({ resolver: resolverReturning(() => BOT_OWNER) });
+      honorSummaryOption(h.read);
+      const run = (await captureBootOptions(h)).run as BootRun;
+
+      await expect(run('s1', '/ws', undefined, BOT_OWNER)).resolves.toBe('ran');
+      expect(h.read).toHaveBeenCalledWith('s1', '/ws', {
+        tailBytes: expect.any(Number),
+        excludeCompactSummaries: true,
+      });
+      expect(h.curate.mock.calls[0][0].transcript).toBe(WITHOUT_SUMMARY);
+    });
+
+    it('an ordinary boot scan reads as before and keeps the summary', async () => {
+      const h = harness({
+        resolver: resolverReturning(() => ({ kind: 'none' })),
+      });
+      honorSummaryOption(h.read);
+      const run = (await captureBootOptions(h)).run as BootRun;
+
+      await expect(run('s1', '/ws')).resolves.toBe('ran');
+      expect(h.read.mock.calls[0]).toEqual([
+        's1',
+        '/ws',
+        { tailBytes: expect.any(Number) },
+      ]);
+      expect(h.curate.mock.calls[0][0].transcript).toBe(WITH_SUMMARY);
     });
   });
 

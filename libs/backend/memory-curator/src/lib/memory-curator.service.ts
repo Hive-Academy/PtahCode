@@ -385,7 +385,14 @@ export class MemoryCuratorService {
         let transcript = '';
         if (cwd) {
           try {
-            transcript = await this.transcriptReader.read(data.sessionId, cwd);
+            // Bot memory never curates compaction summaries (TASK_2026_2696
+            // A6): a summary can quote an attached file without its tag.
+            transcript =
+              owner.kind === 'bot'
+                ? await this.transcriptReader.read(data.sessionId, cwd, {
+                    excludeCompactSummaries: true,
+                  })
+                : await this.transcriptReader.read(data.sessionId, cwd);
           } catch (err: unknown) {
             const message = err instanceof Error ? err.message : String(err);
             this.logger.warn('[memory-curator] transcript read failed', {
