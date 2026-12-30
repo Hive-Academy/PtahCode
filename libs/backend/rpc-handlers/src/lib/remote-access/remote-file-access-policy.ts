@@ -7,6 +7,9 @@ import { currentRpcSource, type GuardSource } from './rpc-caller-context';
 export const REMOTE_FILE_REFUSAL_MESSAGE =
   'This file is not available on a remote device.';
 
+export const REMOTE_FOLDER_REFUSAL_MESSAGE =
+  'This folder is not available on a remote device.';
+
 export const REMOTE_GUARDED_CONTENT_METHODS = [
   'file:viewContent',
   'file:viewBinary',
@@ -420,5 +423,64 @@ export async function checkRemoteRoot(
     // degradation-audit: reported - a root that cannot be resolved is
     // refused; the caller returns the fixed remote refusal message.
     return false;
+  }
+}
+
+/**
+ * Whether a folder ends where a listed entry of two or more names begins, for
+ * example `.config` of `.config/gh`. Files below such a root would lose the
+ * first names of the entry and pass as ordinary files.
+ */
+function endsInsideListedEntry(realFolder: string): boolean {
+  const entries = [
+    ...CREDENTIAL_DENY_LIST.directories,
+    ...CREDENTIAL_DENY_LIST.files,
+  ].map(({ value }) => value.toLowerCase().split('/'));
+  return backslashReadings().some((reading) => {
+    const segments = parseSegments(stripPathRoot(realFolder), reading) ?? [];
+    return entries.some((entry) =>
+      entry.slice(1).some((_, index) => {
+        const start = entry.slice(0, index + 1);
+        const tail = segments.slice(-start.length);
+        return (
+          tail.length === start.length &&
+          tail.every((segment, i) => segmentMatches(segment, start[i]))
+        );
+      }),
+    );
+  });
+}
+
+/**
+ * Whether a folder must not become a new root for a remote caller. File checks
+ * run on the path below an open folder, so a restricted folder that opens as a
+ * root would hide its own name from them. A folder that does not exist yet is
+ * judged from its nearest existing parent. A folder that is open already is
+ * not restricted.
+ */
+export async function isRemoteRestrictedRoot(
+  folder: string,
+  registeredFolders: readonly string[],
+  fsApi: PolicyFileSystem = fs,
+): Promise<boolean> {
+  try {
+    const [realFolder, realRegistered] = await Promise.all([
+      resolveCandidate(path.resolve(folder), fsApi, false),
+      resolveRemoteRegisteredRoots(registeredFolders, fsApi),
+    ]);
+    if (
+      realRegistered.some(
+        (open) => canonicalPath(open) === canonicalPath(realFolder),
+      )
+    )
+      return false;
+    return (
+      isRestrictedRealTarget(realFolder, realRegistered, true) ||
+      endsInsideListedEntry(realFolder)
+    );
+  } catch {
+    // degradation-audit: reported - a folder that cannot be resolved counts
+    // as restricted; the caller returns the fixed remote refusal message.
+    return true;
   }
 }

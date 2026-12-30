@@ -595,6 +595,27 @@ interface RecoveryWatch {
 }
 
 /**
+ * A key of the maps indexed by both session and tab id. Each kind has its own
+ * namespace, so a session UUID that equals an unrelated tab id can never make
+ * one entity's entry look like the other's (#1634).
+ */
+type IntentKey = `session:${string}` | `tab:${string}`;
+
+const sessionIntentKey = (id: string): IntentKey => `session:${id}`;
+const tabIntentKey = (id: string): IntentKey => `tab:${id}`;
+
+/** The intent keys of a session and, when known, its tab. */
+function intentKeys(
+  sessionId: string | undefined,
+  tabId?: string | undefined,
+): IntentKey[] {
+  const keys: IntentKey[] = [];
+  if (sessionId) keys.push(sessionIntentKey(sessionId));
+  if (tabId) keys.push(tabIntentKey(tabId));
+  return keys;
+}
+
+/**
  * An open user `chat:continue` / `chat:resume`, registered at RPC entry. A
  * stop (`chat:abort`, tab close) of its session or tab sets `stopped`, so the
  * call never activates the session afterwards. A flag, not a counter sample:
@@ -603,23 +624,23 @@ interface RecoveryWatch {
 interface UserIntent {
   stopped: boolean;
   readonly end: () => void;
-  /** The session the call is for — `keys[0]` at `beginUserIntent`. */
+  /** The session the call is for. */
   readonly ownerSessionId: string;
 }
 
 @injectable()
 export class ChatSessionService {
-  /** Activation gates by session or tab id (see `withActivationGate`). */
-  private activationGateMap?: Map<string, Promise<void>>;
-  /** Watchdog recoveries in progress by session or tab id. */
-  private recoveryWatchMap?: Map<string, Set<RecoveryWatch>>;
+  /** Activation gates by namespaced session or tab key (see `withActivationGate`). */
+  private activationGateMap?: Map<IntentKey, Promise<void>>;
+  /** Watchdog recoveries in progress by namespaced session or tab key. */
+  private recoveryWatchMap?: Map<IntentKey, Set<RecoveryWatch>>;
 
   // Lazy so that receivers built without the constructor (prototype specs) still work.
-  private get activationGates(): Map<string, Promise<void>> {
+  private get activationGates(): Map<IntentKey, Promise<void>> {
     return (this.activationGateMap ??= new Map());
   }
 
-  private get recoveryWatches(): Map<string, Set<RecoveryWatch>> {
+  private get recoveryWatches(): Map<IntentKey, Set<RecoveryWatch>> {
     return (this.recoveryWatchMap ??= new Map());
   }
 
@@ -644,10 +665,10 @@ export class ChatSessionService {
     return (this.continuationRecoveryTabMap ??= new Map());
   }
 
-  /** Open user `chat:continue` / `chat:resume` calls by session or tab id. */
-  private userIntentMap?: Map<string, Set<UserIntent>>;
+  /** Open user `chat:continue` / `chat:resume` calls by namespaced session or tab key. */
+  private userIntentMap?: Map<IntentKey, Set<UserIntent>>;
 
-  private get userIntents(): Map<string, Set<UserIntent>> {
+  private get userIntents(): Map<IntentKey, Set<UserIntent>> {
     return (this.userIntentMap ??= new Map());
   }
 
@@ -4226,7 +4247,7 @@ export class ChatSessionService {
   ): Promise<ChatContinueResult> {
     // Before any await, so a watchdog recovery sees the user's turn during
     // its account, folder and MCP preflight (TASK_2026_2288 C).
-    const intent = this.beginUserIntent([params.sessionId, params.tabId]);
+    const intent = this.beginUserIntent(params.sessionId, params.tabId);
     try {
       const result = await this.continueSessionUnderIntent(params, intent);
       // Only the router knows whether a slash command launched a replacement query.
@@ -5061,7 +5082,7 @@ export class ChatSessionService {
   async resumeSession(
     params: ChatResumeParams & MainSessionAccountSelection,
   ): Promise<ChatResumeResult> {
-    const intent = this.beginUserIntent([params.sessionId, params.tabId]);
+    const intent = this.beginUserIntent(params.sessionId, params.tabId);
     try {
       return await this.resumeSessionUnderIntent(params, intent);
     } finally {
@@ -5747,7 +5768,7 @@ export class ChatSessionService {
     systemPrompt?: string,
     sessionRole?: ChatSessionRole,
   ): Promise<SessionActivation> {
-    return this.withActivationGate([sessionId, tabId], 'user', () =>
+    return this.withActivationGate(sessionId, tabId, 'user', () =>
       this.activateSession(
         sessionId,
         tabId,
@@ -5887,109 +5908,117 @@ export class ChatSessionService {
         return { activated: true };
       if (!end?.clean) return { activated: false, reason: 'no-clean-end' };
 
-      const result = await this.withRecoveryWatch(keys, (watch) =>
-        this.withActivationGate(
-          keys,
-          'recovery',
-          async (): Promise<ParentActivationResult> => {
-            const preflight = (): ParentActivationResult | undefined => {
-              if (stopped()) return { activated: false, reason: 'stopped' };
-              if (this.hasLiveSessionStream(sessionId, end.tabId))
-                return { activated: true };
-              if (watch.userArrived || this.hasUserIntent(keys)) {
-                return { activated: false, reason: 'user-active' };
-              }
-              if (
-                end.tabRebound ||
-                this.streamBroadcaster.getStreamEnd(sessionId) !== end ||
-                !this.followUpQueue?.isTabBoundToSession(sessionId, end.tabId)
-              ) {
-                return { activated: false, reason: 'not-owned' };
-              }
-              return undefined;
-            };
-            const beforeRead = preflight();
-            if (beforeRead) return beforeRead;
-            const metadata = await this.sessionMetadataStore.get(sessionId);
-            const afterMetadata = preflight();
-            if (afterMetadata) return afterMetadata;
-            if (
-              metadata?.codexExecution?.runtime === 'codex-app-server' ||
-              metadata?.providerSessionExecution?.runtime === 'provider-session'
-            ) {
-              return { activated: false, reason: 'unsupported-runtime' };
-            }
-            const folder =
-              await this.historyRead.resolveSessionFolder(sessionId);
-            const afterFolder = preflight();
-            if (afterFolder) return afterFolder;
-            if (!folder)
-              return {
-                activated: false,
-                reason: 'resume-failed',
-                detail: 'Session folder is missing',
+      const result = await this.withRecoveryWatch(
+        sessionId,
+        end.tabId,
+        (watch) =>
+          this.withActivationGate(
+            sessionId,
+            end.tabId,
+            'recovery',
+            async (): Promise<ParentActivationResult> => {
+              const preflight = (): ParentActivationResult | undefined => {
+                if (stopped()) return { activated: false, reason: 'stopped' };
+                if (this.hasLiveSessionStream(sessionId, end.tabId))
+                  return { activated: true };
+                if (
+                  watch.userArrived ||
+                  this.hasUserIntent(sessionId, end.tabId)
+                ) {
+                  return { activated: false, reason: 'user-active' };
+                }
+                if (
+                  end.tabRebound ||
+                  this.streamBroadcaster.getStreamEnd(sessionId) !== end ||
+                  !this.followUpQueue?.isTabBoundToSession(sessionId, end.tabId)
+                ) {
+                  return { activated: false, reason: 'not-owned' };
+                }
+                return undefined;
               };
-            const activation = await this.activateSession(
-              sessionId,
-              end.tabId,
-              folder,
-              undefined,
-              () => preflight() !== undefined,
-              true,
-              this.recoveryRoles?.get(sessionId)?.role,
-              true,
-            );
-            // Older sessions can have transcript history without metadata.
-            const deleted =
-              !stopped() &&
-              metadata != null &&
-              !(await this.sessionMetadataStore.get(sessionId));
-            if (stopped() || deleted) {
-              if ('resumed' in activation && activation.resumed)
-                await this.endRecoveredSession(sessionId);
-              return { activated: false, reason: 'stopped' };
-            }
-            if ('resumed' in activation && activation.resumed) {
-              // The durable signal first: a competing session's `chat:resume`
-              // already finished and rebound the tab away from this one. Report
-              // the nonretryable reason the delivery drainer expects for a lost
-              // tab.
+              const beforeRead = preflight();
+              if (beforeRead) return beforeRead;
+              const metadata = await this.sessionMetadataStore.get(sessionId);
+              const afterMetadata = preflight();
+              if (afterMetadata) return afterMetadata;
               if (
-                end.tabRebound ||
-                !this.followUpQueue?.isTabBoundToSession(sessionId, end.tabId)
+                metadata?.codexExecution?.runtime === 'codex-app-server' ||
+                metadata?.providerSessionExecution?.runtime ===
+                  'provider-session'
               ) {
-                await this.endRecoveredSession(sessionId);
-                return { activated: false, reason: 'not-owned' };
+                return { activated: false, reason: 'unsupported-runtime' };
               }
-              // A concurrent chat:resume/continue of a *different* session on
-              // this tab registers its intent (`beginUserIntent`) synchronously,
-              // before its own history read, but this SDK resume can still
-              // finish first — the tab binding above only updates once that
-              // other call's (possibly slow) history read completes. Report the
-              // retryable reason: that other call may yet fail and leave this
-              // tab free again. Scoped to a different session: `watch.userArrived`
-              // / `hasUserIntent` also trip on this same session's own open
-              // (e.g. history-only) call, which must not tear down the stream it
-              // just (successfully) brought back (#1580).
-              if (this.hasOtherSessionIntent(end.tabId, sessionId)) {
-                await this.endRecoveredSession(sessionId);
-                return { activated: false, reason: 'user-active' };
+              const folder =
+                await this.historyRead.resolveSessionFolder(sessionId);
+              const afterFolder = preflight();
+              if (afterFolder) return afterFolder;
+              if (!folder)
+                return {
+                  activated: false,
+                  reason: 'resume-failed',
+                  detail: 'Session folder is missing',
+                };
+              const activation = await this.activateSession(
+                sessionId,
+                end.tabId,
+                folder,
+                undefined,
+                () => preflight() !== undefined,
+                true,
+                this.recoveryRoles?.get(sessionId)?.role,
+                true,
+              );
+              // Older sessions can have transcript history without metadata.
+              const deleted =
+                !stopped() &&
+                metadata != null &&
+                !(await this.sessionMetadataStore.get(sessionId));
+              if (stopped() || deleted) {
+                if ('resumed' in activation && activation.resumed)
+                  await this.endRecoveredSession(sessionId);
+                return { activated: false, reason: 'stopped' };
               }
-            }
-            if ('alreadyActive' in activation || activation.resumed)
-              return { activated: true };
-            return (
-              preflight() ??
-              (activation.error === PARENT_RUNTIME_MISMATCH
-                ? { activated: false, reason: 'unsupported-runtime' }
-                : {
-                    activated: false,
-                    reason: 'resume-failed',
-                    detail: activation.error,
-                  })
-            );
-          },
-        ),
+              if ('resumed' in activation && activation.resumed) {
+                // The durable signal first: a competing session's `chat:resume`
+                // already finished and rebound the tab away from this one. Report
+                // the nonretryable reason the delivery drainer expects for a lost
+                // tab.
+                if (
+                  end.tabRebound ||
+                  !this.followUpQueue?.isTabBoundToSession(sessionId, end.tabId)
+                ) {
+                  await this.endRecoveredSession(sessionId);
+                  return { activated: false, reason: 'not-owned' };
+                }
+                // A concurrent chat:resume/continue of a *different* session on
+                // this tab registers its intent (`beginUserIntent`) synchronously,
+                // before its own history read, but this SDK resume can still
+                // finish first — the tab binding above only updates once that
+                // other call's (possibly slow) history read completes. Report the
+                // retryable reason: that other call may yet fail and leave this
+                // tab free again. Scoped to a different session: `watch.userArrived`
+                // / `hasUserIntent` also trip on this same session's own open
+                // (e.g. history-only) call, which must not tear down the stream it
+                // just (successfully) brought back (#1580).
+                if (this.hasOtherSessionIntent(end.tabId, sessionId)) {
+                  await this.endRecoveredSession(sessionId);
+                  return { activated: false, reason: 'user-active' };
+                }
+              }
+              if ('alreadyActive' in activation || activation.resumed)
+                return { activated: true };
+              return (
+                preflight() ??
+                (activation.error === PARENT_RUNTIME_MISMATCH
+                  ? { activated: false, reason: 'unsupported-runtime' }
+                  : {
+                      activated: false,
+                      reason: 'resume-failed',
+                      detail: activation.error,
+                    })
+              );
+            },
+          ),
       );
       return stopped() ? { activated: false, reason: 'stopped' } : result;
     } catch (error: unknown) {
@@ -6031,13 +6060,12 @@ export class ChatSessionService {
         (id) => this.followUpQueue?.stoppedSince(id, input.endedAt) === true,
       );
     if (stoppedSinceEnd()) return { recovered: false, reason: 'stopped' };
-    const keys = [...new Set([input.sessionId, input.tabId])];
     // A user continue or resume is already in its preflight: the turn is theirs.
-    if (this.hasUserIntent(keys)) {
+    if (this.hasUserIntent(input.sessionId, input.tabId)) {
       return { recovered: false, reason: 'already-active' };
     }
-    return this.withRecoveryWatch(keys, (watch) =>
-      this.withActivationGate(keys, 'recovery', () =>
+    return this.withRecoveryWatch(input.sessionId, input.tabId, (watch) =>
+      this.withActivationGate(input.sessionId, input.tabId, 'recovery', () =>
         this.runWatchdogRecovery(input, stoppedSinceEnd, watch),
       ),
     );
@@ -6102,8 +6130,7 @@ export class ChatSessionService {
       this.followUpQueue?.isTabBoundToSession(input.sessionId, input.tabId) ===
         false;
     if (stoppedSinceEnd()) return { recovered: false, reason: 'stopped' };
-    const keys = [...new Set([input.sessionId, input.tabId])];
-    if (this.hasUserIntent(keys)) {
+    if (this.hasUserIntent(input.sessionId, input.tabId)) {
       return { recovered: false, reason: 'already-active' };
     }
     const now = Date.now();
@@ -6121,15 +6148,18 @@ export class ChatSessionService {
     // Reserve the slot before the awaits so concurrent ends cannot exceed the cap.
     recent.push(now);
     this.continuationRecoveries.set(input.sessionId, recent);
-    const result = await this.withRecoveryWatch(keys, (watch) =>
-      this.withActivationGate(keys, 'recovery', () =>
-        this.runWatchdogRecovery(
-          { ...input, senderName: CONTINUATION_SENDER },
-          stoppedSinceEnd,
-          watch,
-          'cancelled-continuation',
+    const result = await this.withRecoveryWatch(
+      input.sessionId,
+      input.tabId,
+      (watch) =>
+        this.withActivationGate(input.sessionId, input.tabId, 'recovery', () =>
+          this.runWatchdogRecovery(
+            { ...input, senderName: CONTINUATION_SENDER },
+            stoppedSinceEnd,
+            watch,
+            'cancelled-continuation',
+          ),
         ),
-      ),
     );
     // A stop or a user activation launched nothing: give the slot back.
     // Resume and send failures keep it, so a failing resume cannot repeat.
@@ -6193,9 +6223,11 @@ export class ChatSessionService {
   }
 
   private async withRecoveryWatch<T>(
-    keys: readonly string[],
+    sessionId: string,
+    tabId: string | undefined,
     run: (watch: RecoveryWatch) => Promise<T>,
   ): Promise<T> {
+    const keys = intentKeys(sessionId, tabId);
     const watch: RecoveryWatch = { userArrived: false };
     for (const key of keys) {
       const watches = this.recoveryWatches.get(key) ?? new Set<RecoveryWatch>();
@@ -6341,29 +6373,31 @@ export class ChatSessionService {
   }
 
   /**
-   * Record an open user `chat:continue` / `chat:resume` for the keys and mark
-   * any watchdog recovery of them, so the recovery stands down. Call it at RPC
-   * entry, before the first await: a stop of either key from then on cancels
-   * the call's activation (TASK_2026_2288 C). `keys[0]` must be the session
-   * the call is for — every caller passes `[sessionId, tabId]`.
+   * Record an open user `chat:continue` / `chat:resume` for the session and
+   * tab and mark any watchdog recovery of them, so the recovery stands down.
+   * Call it at RPC entry, before the first await: a stop of either id from
+   * then on cancels the call's activation (TASK_2026_2288 C).
    */
-  private beginUserIntent(keys: readonly (string | undefined)[]): UserIntent {
-    const unique = [...new Set(keys.filter((key): key is string => !!key))];
+  private beginUserIntent(
+    sessionId: string | undefined,
+    tabId: string | undefined,
+  ): UserIntent {
+    const keys = intentKeys(sessionId, tabId);
     let ended = false;
     const intent: UserIntent = {
       stopped: false,
-      ownerSessionId: keys[0] ?? '',
+      ownerSessionId: sessionId ?? '',
       end: () => {
         if (ended) return;
         ended = true;
-        for (const key of unique) {
+        for (const key of keys) {
           const intents = this.userIntents.get(key);
           intents?.delete(intent);
           if (intents?.size === 0) this.userIntents.delete(key);
         }
       },
     };
-    for (const key of unique) {
+    for (const key of keys) {
       const intents = this.userIntents.get(key) ?? new Set<UserIntent>();
       intents.add(intent);
       this.userIntents.set(key, intents);
@@ -6374,8 +6408,13 @@ export class ChatSessionService {
     return intent;
   }
 
-  private hasUserIntent(keys: readonly string[]): boolean {
-    return keys.some((key) => (this.userIntents.get(key)?.size ?? 0) > 0);
+  private hasUserIntent(
+    sessionId: string,
+    tabId?: string | undefined,
+  ): boolean {
+    return intentKeys(sessionId, tabId).some(
+      (key) => (this.userIntents.get(key)?.size ?? 0) > 0,
+    );
   }
 
   /**
@@ -6389,15 +6428,22 @@ export class ChatSessionService {
     sessionId: string,
   ): boolean {
     if (!tabId) return false;
-    for (const intent of this.userIntents.get(tabId) ?? []) {
+    for (const intent of this.userIntents.get(tabIntentKey(tabId)) ?? []) {
       if (intent.ownerSessionId !== sessionId) return true;
     }
     return false;
   }
 
-  /** A stop of `id` cancels the activation of every open user intent for it. */
+  /**
+   * A stop of `id` cancels the activation of every open user intent for it.
+   * `chat:abort` carries one id whose kind is not known (a tab close aborts by
+   * tab id too), so both namespaces of that id are cancelled.
+   */
   private cancelUserIntents(id: string): void {
-    for (const intent of this.userIntents.get(id) ?? []) intent.stopped = true;
+    for (const key of [sessionIntentKey(id), tabIntentKey(id)]) {
+      for (const intent of this.userIntents.get(key) ?? [])
+        intent.stopped = true;
+    }
   }
 
   /**
@@ -6412,8 +6458,7 @@ export class ChatSessionService {
     tabId: string,
     run: () => Promise<T>,
   ): Promise<T | { error: ChatContinueResult }> {
-    const keys = [sessionId, tabId].filter((key) => key.length > 0);
-    return this.withActivationGate(keys, 'user', async () => {
+    return this.withActivationGate(sessionId, tabId, 'user', async () => {
       if (intent.stopped) {
         this.logger.info(
           '[RPC] Activation cancelled by a stop after the request',
@@ -6429,27 +6474,28 @@ export class ChatSessionService {
   }
 
   /**
-   * Run one session activation at a time per key (TASK_2026_2288 C). The
-   * user's `chat:continue`, `chat:resume` and rewind activations and the
+   * Run one session activation at a time per namespaced key (TASK_2026_2288 C).
+   * The user's `chat:continue`, `chat:resume` and rewind activations and the
    * watchdog recovery all go through it with the session and tab ids. A user
    * activation marks any recovery of the same keys on entry, before it waits,
    * so the recovery stands down instead of sending its prompt.
    */
   private async withActivationGate<T>(
-    keys: readonly string[],
+    sessionId: string,
+    tabId: string | undefined,
     owner: 'user' | 'recovery',
     run: () => Promise<T>,
   ): Promise<T> {
-    const unique = [...new Set(keys.filter((key) => key.length > 0))];
+    const keys = intentKeys(sessionId, tabId);
     if (owner === 'user') {
-      for (const key of unique) {
+      for (const key of keys) {
         for (const watch of this.recoveryWatches.get(key) ?? []) {
           watch.userArrived = true;
         }
       }
     }
     for (;;) {
-      const held = unique.flatMap((key) => {
+      const held = keys.flatMap((key) => {
         const gate = this.activationGates.get(key);
         return gate ? [gate] : [];
       });
@@ -6459,11 +6505,11 @@ export class ChatSessionService {
     // No await between the empty check above and these sets.
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => (release = resolve));
-    for (const key of unique) this.activationGates.set(key, gate);
+    for (const key of keys) this.activationGates.set(key, gate);
     try {
       return await run();
     } finally {
-      for (const key of unique) {
+      for (const key of keys) {
         if (this.activationGates.get(key) === gate)
           this.activationGates.delete(key);
       }

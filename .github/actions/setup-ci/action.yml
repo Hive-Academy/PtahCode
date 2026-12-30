@@ -11,6 +11,9 @@ inputs:
   NX_CACHE_RESTORE_KEY:
     description: Ordered restore-key prefixes for Nx task results (job first, then OS).
     required: true
+  NX_CACHE_SAVE:
+    description: "'false' restores the Nx task results and saves none."
+    default: 'true'
 
 runs:
   using: composite
@@ -19,36 +22,8 @@ runs:
       with:
         node-version: ${{ inputs.NODE_VERSION }}
 
-    # Cache node_modules directly — skips npm ci entirely on cache hit
-    - name: Cache node_modules
-      id: cache-modules
-      uses: actions/cache@v4
-      with:
-        path: node_modules
-        key: node-modules-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
-    - name: Install dependencies
-      if: steps.cache-modules.outputs.cache-hit != 'true'
-      # Lockfile only, no `npm install` fallback (githubactions:S8543). A
-      # lockfile out of sync with package.json now fails here instead of
-      # installing unpinned versions; fix the lockfile when that happens.
-      shell: bash
-      run: npm ci --ignore-scripts --no-audit --no-fund
-
-    # Cached node_modules may be missing Linux platform binaries
-    # (npm/cli#4828). Install them only when a fresh cache hit lacks them:
-    # the probe below requires both modules, so a stale cache still repairs
-    # itself. Pure binary packages with no lifecycle scripts, so
-    # --ignore-scripts is safe. Versions pinned to the package-lock.json
-    # resolution; bump them together with rollup / unrs-resolver.
-    - name: Install Linux platform binaries
-      shell: bash
-      run: |
-        if node -e "require('@rollup/rollup-linux-x64-gnu'); require('@unrs/resolver-binding-linux-x64-gnu')" >/dev/null 2>&1; then
-          echo "Linux platform binaries already present; skipping install."
-          exit 0
-        fi
-        npm install @rollup/rollup-linux-x64-gnu@4.63.4 @unrs/resolver-binding-linux-x64-gnu@1.12.2 --no-save --force --ignore-scripts
+    - name: Restore or install node_modules
+      uses: ./.github/actions/ci-node-modules
 
     # Cache key is keyed on package-lock.json only. When the runner Node
     # ABI changes (or when the cache was populated by a different OS), the
@@ -69,8 +44,21 @@ runs:
     # Nx writes to ~/.nx/<workspace-id>/ (nx.json sets no cacheDirectory), so
     # cache that path. The old `.nx/cache` path never existed, and nothing was
     # saved from the checks, test and git jobs.
+    # A composite action has no post step of its own, so an actions/cache/save
+    # step here would run before the job's tasks. actions/cache saves in its post
+    # step, after them; actions/cache/restore never saves.
     - name: Cache Nx task results
+      if: inputs.NX_CACHE_SAVE == 'true'
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ~/.nx
+        key: ${{ inputs.NX_CACHE_KEY }}
+        restore-keys: |
+          ${{ inputs.NX_CACHE_RESTORE_KEY }}
+
+    - name: Restore Nx task results (no save)
+      if: inputs.NX_CACHE_SAVE != 'true'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ~/.nx
         key: ${{ inputs.NX_CACHE_KEY }}

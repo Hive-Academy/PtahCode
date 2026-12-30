@@ -15,6 +15,7 @@ import {
 } from '@ptah-extension/rpc-handlers';
 import {
   BROWSER_FALLBACK_METHOD_NAMES,
+  HOOK_OUTPUT_TRUNCATED_NOTE,
   REMOTE_ACCESS_RPC_METHOD_NAMES,
   REMOTE_ACCESS_RPC_PREFIX,
   RPC_METHOD_NAMES,
@@ -33,6 +34,7 @@ import {
   settingsSetRule,
 } from './remote-param-rules';
 import {
+  HOOK_OUTPUT_WITHHELD_NOTE,
   redactApiKeyStatus,
   redactAuthStatus,
   redactCustomProviderEntry,
@@ -272,4 +274,56 @@ describe('remote capability registry', () => {
       'tasks:updateStatus',
     ]);
   });
+});
+
+it('classifies the synchronous worktree path reply as names-only', () => {
+  expect(REMOTE_CONTENT_CLASSIFICATION['git:addWorktree']).toBe('names-only');
+});
+
+it.each([
+  'git:push',
+  'git:commit',
+  'git:addWorktree',
+  'git:operationContinue',
+] as const)('cleans diagnostics of %s', (method) => {
+  const gate = checkRemoteRpc(method, {});
+  expect(gate.allow).toBe(true);
+  if (!gate.allow || !gate.redact) throw new Error('Missing Git redaction');
+  const result = gate.redact({
+    success: false,
+    error: 'https://user:canary-password@example.test/repo',
+    hookOutput: 'lint failed, token=canary-token',
+    subject: 'token=canary-subject',
+    commitHash: 'a'.repeat(40),
+  });
+  expect(result).toMatchObject({ commitHash: 'a'.repeat(40) });
+  expect(JSON.stringify(result)).not.toContain('canary');
+  expect(result).toMatchObject({
+    hookOutput: expect.stringContaining('lint failed'),
+  });
+});
+
+describe('a hook output', () => {
+  const note = HOOK_OUTPUT_TRUNCATED_NOTE;
+  it.each([
+    ['a cut value', 'nary-token\nlint failed\n'],
+    ['a value on the line after its cut name', '\n  canary-token\n'],
+    ['a long quoted value', `${'.'.repeat(5000)}\ncanary"\nlint failed\n`],
+    [
+      'a value that a mask moves',
+      `${'.'.repeat(4089)} pwd=x\ncanary"\n${'-'.repeat(5000)}\n`,
+    ],
+  ])('is withheld when the host shortened it: %s', (_n, rest) => {
+    expect(shownToDevice(note + rest)).toBe(HOOK_OUTPUT_WITHHELD_NOTE);
+  });
+  it('stays complete when a hook prints a similar line itself', () => {
+    const text = '[Earlier output truncated; see lint.log]\nlint failed\n';
+    expect(shownToDevice(text)).toBe(text);
+  });
+  function shownToDevice(hookOutput: string): string {
+    const gate = checkRemoteRpc('git:commit', {});
+    if (!gate.allow || !gate.redact) throw new Error('Missing Git redaction');
+    const result = gate.redact({ success: false, hookOutput });
+    return (result as { hookOutput: string }).hookOutput;
+  }
 });

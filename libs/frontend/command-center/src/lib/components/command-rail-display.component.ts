@@ -73,7 +73,10 @@ export type RailDisplaySource = Pick<DisplayDockTabState, 'surfaces' | 'files'>;
 /** Maps a panel strip key back to the dock selection it denotes. */
 function selectionForKey(key: string): DisplayDockSelection {
   if (key.startsWith(ARTIFACT_KEY_PREFIX)) {
-    return { kind: 'artifact', artifactId: key.slice(ARTIFACT_KEY_PREFIX.length) };
+    return {
+      kind: 'artifact',
+      artifactId: key.slice(ARTIFACT_KEY_PREFIX.length),
+    };
   }
   if (key.startsWith('file:')) return { kind: 'file', fileKey: key };
   return { kind: 'surface', surfaceKey: key };
@@ -142,7 +145,11 @@ function orderedCards(
     }
     const byRevision = b.artifact.revision - a.artifact.revision;
     if (byRevision !== 0) return byRevision;
-    return a.artifact.id < b.artifact.id ? -1 : a.artifact.id > b.artifact.id ? 1 : 0;
+    return a.artifact.id < b.artifact.id
+      ? -1
+      : a.artifact.id > b.artifact.id
+        ? 1
+        : 0;
   });
   const artifactCards = timed.map<UnmarkedCard>(({ artifact, time }) => {
     const age = time === null ? null : relativeTime(time, now);
@@ -201,8 +208,8 @@ export function railDisplayCards(
  * The rail's Display tab: an index of what the bound tab has displayed
  * (spec §4 Display). Only `tab` bindings have a list; surfaces, artifacts and
  * files carry no agent identity, so a worker binding gets the worker empty
- * state. Electron shows the card list and opens items in the Display window;
- * other hosts keep the inline `ptah-display-panel` below the list.
+ * state. The desktop shows the card list and opens items in the Display window;
+ * other clients keep the inline `ptah-display-panel` below the list.
  */
 @Component({
   selector: 'ptah-command-rail-display',
@@ -368,7 +375,10 @@ export class CommandRailDisplayComponent {
   protected readonly window = inject(DisplayWindowSync, { optional: true });
   private readonly rpc = inject(ClaudeRpcService);
   private readonly vscode = inject(VSCodeService);
-  protected readonly desktop = this.vscode.isElectron;
+  /** A remote client has no Display window, so it keeps the inline panel. */
+  protected readonly desktop =
+    this.vscode.isElectron &&
+    this.vscode.isAvailableRemotely('displayWindow:open');
   protected readonly emptyIcon = Monitor;
   protected readonly workerIcon = MonitorOff;
   protected readonly detachedIcon = MonitorUp;
@@ -395,7 +405,9 @@ export class CommandRailDisplayComponent {
     const id = this.boundTabId();
     return dock && id ? dock.tab(id) : null;
   });
-  protected readonly surfaces = computed(() => this.tabState()?.surfaces ?? NO_SURFACES);
+  protected readonly surfaces = computed(
+    () => this.tabState()?.surfaces ?? NO_SURFACES,
+  );
   protected readonly files = computed(() => this.tabState()?.files ?? NO_FILES);
   protected readonly viewStates = computed(
     () => this.tabState()?.viewStates ?? NO_VIEW_STATES,
@@ -434,7 +446,10 @@ export class CommandRailDisplayComponent {
   );
 
   /** Without a dock the selection is local; a new tab starts with none. */
-  private readonly localSelectedKey = linkedSignal<string | null, string | null>({
+  private readonly localSelectedKey = linkedSignal<
+    string | null,
+    string | null
+  >({
     source: this.boundTabId,
     computation: () => null,
   });

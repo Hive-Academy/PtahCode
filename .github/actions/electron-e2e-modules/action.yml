@@ -1,0 +1,57 @@
+name: Electron E2E node_modules
+description: >-
+  node_modules of the Electron E2E shards, with the native modules built for the
+  Electron ABI. Restore-only, except in dependency-caches.yml.
+
+inputs:
+  save:
+    description: "'true' saves the entry after a miss. Only dependency-caches.yml sets it."
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Restore the cache
+      id: cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: node_modules
+        key: node-modules-v3-${{ runner.os }}-${{ hashFiles('package-lock.json', '.github/actions/electron-e2e-modules/action.yml', 'apps/ptah-electron/scripts/rebuild-native.js', 'apps/ptah-electron/scripts/lib/native-addon.js', 'apps/ptah-electron/scripts/patch-transformers-onnx-dep.js') }}
+
+    - name: Install dependencies
+      if: steps.cache.outputs.cache-hit != 'true'
+      # Lockfile only, no `npm install` fallback (githubactions:S8543).
+      shell: bash
+      run: npm ci --ignore-scripts --no-audit --no-fund
+
+    # Cached node_modules may be missing Linux platform binaries
+    # (npm/cli#4828: package-lock.json generated on Windows omits them).
+    # Without unrs-resolver, Angular's build emits incomplete output
+    # (missing index.html in browser/), breaking copy-renderer. Install
+    # only when the probe finds them missing, as setup-ci does.
+    - name: Install Linux platform binaries
+      shell: bash
+      run: |
+        if node -e "require('@rollup/rollup-linux-x64-gnu'); require('@unrs/resolver-binding-linux-x64-gnu')" >/dev/null 2>&1; then
+          echo "Linux platform binaries already present; skipping install."
+          exit 0
+        fi
+        npm install @rollup/rollup-linux-x64-gnu@4.63.4 @unrs/resolver-binding-linux-x64-gnu@1.12.2 --no-save --force --ignore-scripts
+
+    # The install above skips lifecycle scripts, which also skips the root
+    # postinstall. Run it explicitly on a fresh install: it builds
+    # better-sqlite3 for the Electron ABI (not the Node ABI) and fetches the
+    # Electron binary. A cache hit already holds that Electron build.
+    - name: Rebuild native modules for Electron
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        node apps/ptah-electron/scripts/rebuild-native.js
+        node apps/ptah-electron/scripts/patch-transformers-onnx-dep.js
+
+    - name: Save the cache
+      if: inputs.save == 'true' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: node_modules
+        key: ${{ steps.cache.outputs.cache-primary-key }}

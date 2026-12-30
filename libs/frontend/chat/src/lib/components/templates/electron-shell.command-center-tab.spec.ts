@@ -110,6 +110,7 @@ describe('ElectronShellComponent Command Center tab', () => {
           provide: VSCodeService,
           useValue: {
             isElectron: true,
+            isAvailableRemotely: () => true,
             getPtahIconUri: () => 'icon.png',
             config: () => ({ platform: 'win32' }),
           },

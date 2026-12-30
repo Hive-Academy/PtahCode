@@ -1,0 +1,31 @@
+name: Playwright Chromium
+description: >-
+  Chromium of the Playwright version in the lock file. Restore-only, except in
+  dependency-caches.yml. Needs node_modules.
+
+inputs:
+  save:
+    description: "'true' saves the entry after a miss. Only dependency-caches.yml sets it."
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Restore the cache
+      id: cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+    - name: Install Chromium
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: node_modules/.bin/playwright install --with-deps chromium
+
+    - name: Save the cache
+      if: inputs.save == 'true' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: ${{ steps.cache.outputs.cache-primary-key }}

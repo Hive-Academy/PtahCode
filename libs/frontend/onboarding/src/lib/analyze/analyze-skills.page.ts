@@ -31,9 +31,13 @@ import {
   safeFailureCopy,
   SetupRunStore,
   WizardRpcService,
+  type SetupRunRecord,
 } from '@ptah-extension/setup-wizard';
 import { StackSkillStore } from '../proposal/stack-skill.store';
-import type { RecommendationApplyResult } from '../proposal/stack-coverage';
+import {
+  canonicalCandidateId,
+  type RecommendationApplyResult,
+} from '../proposal/stack-coverage';
 import { StackSkillConsentComponent } from '../proposal/stack-skill-consent.component';
 import {
   StackSkillReviewComponent,
@@ -48,7 +52,7 @@ import {
 import { AnalysisStepStore } from './analysis-step.store';
 
 type SetupRecoveryAction =
-    'choose-provider' | 'choose-model' | 'sign-in' | 'open-provider' | 'retry';
+  'choose-provider' | 'choose-model' | 'sign-in' | 'open-provider' | 'retry';
 
 export interface SetupBlockView {
   readonly message: string;
@@ -109,7 +113,10 @@ function buildSetupBlock(
     source: state.source,
     hasPriorResult,
   };
-  if (state.cause === 'not-installed' || state.cause === 'runtime-unavailable') {
+  if (
+    state.cause === 'not-installed' ||
+    state.cause === 'runtime-unavailable'
+  ) {
     return {
       ...base,
       actionLabel: 'Open provider settings',
@@ -255,7 +262,7 @@ function fallbackSetupBlock(hasPriorResult: boolean): SetupBlockView {
                 variant="ghost"
                 type="button"
                 [disabled]="leaving()"
-                (click)="continueToGuidance()"
+                (click)="skipSkills()"
               >
                 Skip skills
               </button>
@@ -391,7 +398,7 @@ function fallbackSetupBlock(hasPriorResult: boolean): SetupBlockView {
           (draftPreviewRequested)="generateDraftPreview($event)"
           (draftCreateRequested)="createDraft($event)"
           (continueRequested)="preview()"
-          (skip)="continueToGuidance()"
+          (skip)="skipSkills()"
           (back)="back()"
         >
           <div reviewActions class="flex flex-col items-end gap-1">
@@ -517,6 +524,10 @@ export class AnalyzeSkillsPage implements OnInit {
   private searchVersion = 0;
   private identity = '\u0000';
   private installRunId: string | null = null;
+  private committedReview: {
+    readonly recordId: string | null;
+    readonly skillIds: readonly string[];
+  } | null = null;
   private readonly setupRuns = inject(SetupRunStore);
   private readonly reviewRecordId = signal<string | null>(null);
 
@@ -543,6 +554,7 @@ export class AnalyzeSkillsPage implements OnInit {
       this.loadErrorState.set(true);
       this.backOnLoadErrorState.set(false);
       this.skillsInstalledState.set(false);
+      this.committedReview = null;
       if (!runId) this.state.setError('Choose a completed analysis first.');
       else if (root)
         untracked(() => void this.enterReview(runId, this.version));
@@ -560,8 +572,16 @@ export class AnalyzeSkillsPage implements OnInit {
     });
     effect(() => {
       const id = this.reviewRecordId();
-      if (!id || !this.summary()) return;
-      const selection = this.state.selectedSelectionKeys();
+      if (
+        !id ||
+        !this.summary() ||
+        this.state.loading() ||
+        this.loadError() ||
+        this.committedReview?.recordId === id
+      ) {
+        return;
+      }
+      const selection = this.draftSelectionKeys();
       untracked(() => this.saveSelection(id, selection));
     });
     this.destroyRef.onDestroy(() => {
@@ -689,10 +709,7 @@ export class AnalyzeSkillsPage implements OnInit {
           error: null,
         });
       }
-      const result = this.state.applyRecommendationResult(review, {
-        selection: record.selection?.skillIds,
-      });
-      this.handleApplyRecommendationResult(result, review, false, version);
+      this.applyLoadedReview(review, record.id, { rerun: false, version });
     } catch (error: unknown) {
       // degradation-audit: reported - applyReviewFailure shows the load error or setup block in the current view.
       if (version !== this.version || this.destroyRef.destroyed) return;
@@ -766,10 +783,25 @@ export class AnalyzeSkillsPage implements OnInit {
   private releaseReview(): void {
     const id = this.reviewRecordId();
     if (!id) return;
-    if (this.summary())
-      this.saveSelection(id, this.state.selectedSelectionKeys());
+    if (
+      this.committedReview?.recordId !== id &&
+      this.summary() &&
+      !this.state.loading() &&
+      !this.loadError()
+    ) {
+      this.saveSelection(id, this.draftSelectionKeys());
+    }
+    this.committedReview = null;
     this.setupRuns.release(id);
     this.reviewRecordId.set(null);
+  }
+
+  /**
+   * Draft selection persisted during edits and navigation away. Keeps
+   * unresolved search picks in the draft until explicitly continued or resolved.
+   */
+  private draftSelectionKeys(): readonly string[] {
+    return this.state.selectedSelectionKeys();
   }
 
   private saveSelection(id: string, selection: readonly string[]): void {
@@ -780,6 +812,96 @@ export class AnalyzeSkillsPage implements OnInit {
     )
       return;
     this.setupRuns.setSelection(id, selection);
+  }
+
+  private applyLoadedReview(
+    review: WizardRecommendAnalysisSkillsResult,
+    recordId: string,
+    options: {
+      readonly rerun: boolean;
+      readonly discardDirtyDraft?: boolean;
+      readonly version: number;
+    },
+  ): void {
+    this.committedReview = null;
+    const savedSelection = options.rerun
+      ? undefined
+      : this.setupRuns.get(recordId)?.selection?.skillIds;
+    const applyResult = this.state.applyRecommendationResult(review, {
+      discardDirtyDraft: options.discardDirtyDraft,
+      selection: savedSelection,
+    });
+    this.handleApplyRecommendationResult(
+      applyResult,
+      review,
+      options.rerun,
+      options.version,
+    );
+    if (
+      applyResult.status === 'ok' &&
+      !options.rerun &&
+      this.state.unpooledSelectionKeys().length > 0
+    ) {
+      void this.resolveUnpooledSelections(recordId, options.version);
+    }
+  }
+
+  private async resolveUnpooledSelections(
+    recordId: string,
+    version: number,
+  ): Promise<void> {
+    const unresolved = this.state.unpooledSelectionKeys();
+    if (!unresolved.length) return;
+    const queries = new Map<string, Set<string>>();
+    for (const key of unresolved) {
+      const cid = canonicalCandidateId(key);
+      const parts = key.split('/').filter(Boolean);
+      const raw =
+        parts.length >= 3 ? parts.slice(2).join('/') : (parts.at(-1) ?? key);
+      const query = raw.trim().length >= 2 ? raw.trim() : key.trim();
+      if (query.length < 2) continue;
+      const bucket = queries.get(query) ?? new Set<string>();
+      bucket.add(cid);
+      queries.set(query, bucket);
+    }
+    await Promise.all(
+      [...queries.entries()].map(async ([query, targetSet]) => {
+        if (
+          version !== this.version ||
+          this.destroyRef.destroyed ||
+          this.reviewRecordId() !== recordId ||
+          this.committedReview !== null
+        ) {
+          return;
+        }
+        try {
+          const response = await this.rpc.call('wizard:search-skills', {
+            query,
+          });
+          if (
+            version !== this.version ||
+            this.destroyRef.destroyed ||
+            this.reviewRecordId() !== recordId ||
+            this.committedReview !== null
+          ) {
+            return;
+          }
+          if (!response.isSuccess() || !Array.isArray(response.data?.skills)) {
+            return;
+          }
+          const selected = this.state.selectedCandidateIds();
+          const matched = response.data.skills.filter((skill) => {
+            const cid = canonicalCandidateId(skill);
+            return targetSet.has(cid) && selected.has(cid);
+          });
+          if (matched.length > 0) {
+            this.state.mergeRetainedSearchResults(matched);
+          }
+        } catch {
+          // degradation-audit: optional-capability - unresolved search picks stay in the draft, excluded from consent until validated.
+        }
+      }),
+    );
   }
 
   private applySetupBlock(block: SetupBlockView): void {
@@ -833,6 +955,7 @@ export class AnalyzeSkillsPage implements OnInit {
     version: number,
   ): void {
     if (applyResult.status === 'ok') {
+      this.committedReview = null;
       this.pendingDirtyActionState.set(null);
       this.recommendationBlockedReasonState.set(null);
       this.selectionResetState.set(rerun);
@@ -935,13 +1058,11 @@ export class AnalyzeSkillsPage implements OnInit {
       const discardDirtyDraft = Boolean(
         confirmedDirtyDraft && this.matchesDirtyDraft(confirmedDirtyDraft),
       );
-      const applyResult = this.state.applyRecommendationResult(review, {
+      this.applyLoadedReview(review, record.id, {
+        rerun,
         discardDirtyDraft,
-        selection: rerun
-          ? undefined
-          : this.setupRuns.get(record.id)?.selection?.skillIds,
+        version,
       });
-      this.handleApplyRecommendationResult(applyResult, review, rerun, version);
     } catch {
       // degradation-audit: reported - applyLoadFailure shows a recommendation error in the current view.
       if (version === this.version && !this.destroyRef.destroyed) {
@@ -962,7 +1083,8 @@ export class AnalyzeSkillsPage implements OnInit {
     this.appState.requestSettingsTab({
       tab: 'providers',
       section: 'setup',
-      ...((block.action === 'sign-in' || block.action === 'open-provider') && block.provider
+      ...((block.action === 'sign-in' || block.action === 'open-provider') &&
+      block.provider
         ? { providerId: block.provider }
         : {}),
     });
@@ -1034,6 +1156,7 @@ export class AnalyzeSkillsPage implements OnInit {
     runId: string,
     confirmedDirtyDraft?: ConfirmedDirtyDraft,
   ): void {
+    this.committedReview = null;
     this.pendingDirtyActionState.set(null);
     this.recommendationBlockedReasonState.set(null);
     this.searchVersion++;
@@ -1178,8 +1301,9 @@ export class AnalyzeSkillsPage implements OnInit {
     }
     if (this.selectionBusy() || this.leaving() || this.state.draftOpen())
       return;
-    if (this.loadError() || !this.state.selectedIds().size) {
-      await this.continueToGuidance();
+    const selected = new Set(this.state.pooledSelectionKeys());
+    if (this.loadError() || !selected.size) {
+      await this.skipSkills();
       return;
     }
     const version = this.version;
@@ -1189,20 +1313,25 @@ export class AnalyzeSkillsPage implements OnInit {
     try {
       const response = await this.rpc.call(
         'wizard:preview-skills-for-consent',
-        { skills: [...this.state.selectedIds()] },
-        { timeout: skillPreviewRpcTimeoutMs(this.state.selectedIds().size) },
+        { skills: [...selected] },
+        { timeout: skillPreviewRpcTimeoutMs(selected.size) },
       );
       if (version !== this.version) return;
+      const previews = response.isSuccess() ? response.data.skills : null;
+      const distinctNames = previews
+        ? new Set(previews.map((item) => item.skillName))
+        : null;
       if (
-        !response.isSuccess() ||
-        response.data.skills.length !== this.state.selectedIds().size ||
-        response.data.skills.some(
-          (item) =>
-            !this.state.selectedIds().has(item.skillName) || !item.contentHash,
+        !previews ||
+        !distinctNames ||
+        previews.length !== selected.size ||
+        distinctNames.size !== selected.size ||
+        previews.some(
+          (item) => !selected.has(item.skillName) || !item.contentHash,
         )
       )
         throw new Error('Preview incomplete');
-      this.state.openConsent(response.data.skills);
+      this.state.openConsent(previews);
     } catch {
       if (version === this.version)
         this.state.setError('Could not preview skills. Try again.');
@@ -1233,6 +1362,7 @@ export class AnalyzeSkillsPage implements OnInit {
       version === this.version &&
       installWorkspace ===
         normalizeSetupWorkspacePath(this.workspace.config().workspaceRoot);
+    const submittedSkills = previews.map((item) => item.skillName);
     const installRunId = crypto.randomUUID();
     this.installRunId = installRunId;
     this.state.setStage('installing');
@@ -1243,7 +1373,7 @@ export class AnalyzeSkillsPage implements OnInit {
         {
           workspacePath,
           installRunId,
-          skills: previews.map((item) => item.skillName),
+          skills: submittedSkills,
           consentRecords: previews
             .filter((item) => item.hasScripts)
             .map((item) => ({
@@ -1286,6 +1416,10 @@ export class AnalyzeSkillsPage implements OnInit {
         this.closeConsent();
         return;
       }
+      this.committedReview = {
+        recordId: this.reviewRecordId(),
+        skillIds: submittedSkills,
+      };
       this.skillsInstalledState.set(true);
       await this.continueToGuidance();
     } catch {
@@ -1329,10 +1463,21 @@ export class AnalyzeSkillsPage implements OnInit {
     return `${this.identity}:${this.route.snapshot.queryParamMap.get('analysis') ?? ''}:${this.route.snapshot.queryParamMap.get('run') ?? ''}`;
   }
 
-  public async continueToGuidance(): Promise<void> {
+  public skipSkills(): Promise<void> {
+    return this.continueToGuidance([]);
+  }
+
+  public async continueToGuidance(snapshot?: readonly string[]): Promise<void> {
     if (this.leaving()) return;
     this.leavingState.set(true);
     const identity = this.guidanceIdentity();
+    let previousRecord: {
+      readonly id: string;
+      readonly status: SetupRunRecord['status'];
+      readonly step: SetupRunRecord['step'];
+      readonly error: string | null;
+      readonly selection: readonly string[] | undefined;
+    } | null = null;
     try {
       const runId = this.loadedRunId() || null;
       const parent = runId ? this.attachReview(runId) : null;
@@ -1346,8 +1491,32 @@ export class AnalyzeSkillsPage implements OnInit {
             record.workflow === 'project-guidance' &&
             !isTerminalSetupRunStatus(record.status),
         );
+      const parentId = parent?.id ?? null;
+      const selection =
+        snapshot !== undefined
+          ? snapshot
+          : this.skillsInstalled() &&
+              this.committedReview &&
+              this.committedReview.recordId === parentId
+            ? this.committedReview.skillIds
+            : [];
       if (parent) {
-        this.saveSelection(parent.id, this.state.selectedSelectionKeys());
+        previousRecord = {
+          id: parent.id,
+          status: parent.status,
+          step: parent.step,
+          error: parent.error ?? null,
+          selection: parent.selection?.skillIds
+            ? [...parent.selection.skillIds]
+            : undefined,
+        };
+      }
+      this.committedReview = {
+        recordId: parentId,
+        skillIds: [...selection],
+      };
+      if (parent) {
+        this.saveSelection(parent.id, selection);
         this.setupRuns.report(parent.id, {
           status: 'completed',
           step: 'selecting',
@@ -1367,6 +1536,21 @@ export class AnalyzeSkillsPage implements OnInit {
       if (!navigated) throw new Error('Navigation cancelled');
     } catch {
       if (!this.destroyRef.destroyed && identity === this.guidanceIdentity()) {
+        if (!this.skillsInstalled()) {
+          this.committedReview = null;
+          if (previousRecord && this.reviewRecordId() === previousRecord.id) {
+            this.setupRuns.report(previousRecord.id, {
+              status: previousRecord.status,
+              step: previousRecord.step,
+              error: previousRecord.error,
+            });
+            if (this.summary() && !this.state.loading() && !this.loadError()) {
+              this.saveSelection(previousRecord.id, this.draftSelectionKeys());
+            } else if (previousRecord.selection !== undefined) {
+              this.saveSelection(previousRecord.id, previousRecord.selection);
+            }
+          }
+        }
         this.state.setError(
           this.skillsInstalled()
             ? 'Skills are installed. Could not open the next step. Try again.'

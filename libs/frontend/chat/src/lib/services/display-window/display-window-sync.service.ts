@@ -56,6 +56,8 @@ const UNAVAILABLE_TEXT: Readonly<
     'A separate Display window is available in the desktop app only.',
   'not-ready': 'The Display window is not ready yet. Try again in a moment.',
 };
+const REMOTE_TEXT =
+  'The Display window opens only on the desktop. On this device, use the Display tab of the Command Center.';
 const OPEN_FAILED_TEXT = 'Could not open the Display window.';
 const CLOSE_FAILED_TEXT = 'Could not close the Display window.';
 const TOO_LARGE_TEXT = 'The display is too large to show in a separate window.';
@@ -157,7 +159,12 @@ export class DisplayWindowSync implements MessageHandler {
       untracked(() => this.schedulePublish());
     });
     inject(DestroyRef).onDestroy(() => this.cancelTimer());
-    if (this.vscode.isElectron) void this.restoreStatus();
+    if (this.vscode.isElectron && this.available) void this.restoreStatus();
+  }
+
+  /** False on a remote client: the separate window belongs to the desktop. */
+  private get available(): boolean {
+    return this.vscode.isAvailableRemotely('displayWindow:open');
   }
 
   /**
@@ -169,22 +176,37 @@ export class DisplayWindowSync implements MessageHandler {
     if (!source.passive && (this.source() === null || !this.hasFocused))
       this.source.set(source);
     let lastRequest = untracked(source.dock.windowRequest)?.sequence ?? 0;
-    const requestEffect = effect(() => {
-      const request = source.dock.windowRequest();
-      if (!request || request.sequence <= lastRequest) return;
-      lastRequest = request.sequence;
-      untracked(() => {
-        source.dock.consumeWindowRequest(request.sequence);
-        if (!this.vscode.isElectron || !source.dock.tab(request.tabId).open) return;
-        this.clearStaleRequestedTab();
-        const boundTabId = this.requestedTabId() ?? this.source()?.tabId() ?? null;
-        if (this._detached() && !request.focus && request.tabId !== boundTabId) return;
-        if (request.focus) this.hasFocused = true;
-        this.source.set(source);
-        this.requestedTabId.set(request.tabId);
-        if (request.focus || !this._detached()) void this.ensureOpen(request.focus);
-      });
-    }, { injector: this.injector });
+    const requestEffect = effect(
+      () => {
+        const request = source.dock.windowRequest();
+        if (!request || request.sequence <= lastRequest) return;
+        lastRequest = request.sequence;
+        untracked(() => {
+          source.dock.consumeWindowRequest(request.sequence);
+          if (!this.vscode.isElectron || !source.dock.tab(request.tabId).open)
+            return;
+          if (!this.available) {
+            if (request.focus) this.reportFailure(REMOTE_TEXT, true);
+            return;
+          }
+          this.clearStaleRequestedTab();
+          const boundTabId =
+            this.requestedTabId() ?? this.source()?.tabId() ?? null;
+          if (
+            this._detached() &&
+            !request.focus &&
+            request.tabId !== boundTabId
+          )
+            return;
+          if (request.focus) this.hasFocused = true;
+          this.source.set(source);
+          this.requestedTabId.set(request.tabId);
+          if (request.focus || !this._detached())
+            void this.ensureOpen(request.focus);
+        });
+      },
+      { injector: this.injector },
+    );
     let lastFocusVersion = source.focusVersion();
     let previousTabId = source.tabId();
     const focusEffect = effect(
@@ -202,7 +224,8 @@ export class DisplayWindowSync implements MessageHandler {
             this.sources.splice(index, 1);
             this.sources.push(source);
             if (untracked(this.source)?.passive !== true) {
-              if (untracked(this.source) !== source) this.requestedTabId.set(null);
+              if (untracked(this.source) !== source)
+                this.requestedTabId.set(null);
               this.source.set(source);
             }
           }
@@ -284,7 +307,10 @@ export class DisplayWindowSync implements MessageHandler {
       return;
     }
     const source = untracked(this.source);
-    if (source === null || (untracked(this.requestedTabId) ?? untracked(source.tabId)) !== push.tabId) {
+    if (
+      source === null ||
+      (untracked(this.requestedTabId) ?? untracked(source.tabId)) !== push.tabId
+    ) {
       // Stale: the window acted on an older tab. Send it the current view.
       this.lastPublished = null;
       this.schedulePublish();
@@ -308,11 +334,16 @@ export class DisplayWindowSync implements MessageHandler {
     const epoch = this.closeEpoch;
     if (pending !== null && this.openingEpoch === epoch) return pending;
     this.openingEpoch = epoch;
-    const opening = pending === null
-      ? this.open()
-      : pending.then(() => epoch === this.closeEpoch ? this.open() : undefined);
+    const opening =
+      pending === null
+        ? this.open()
+        : pending.then(() =>
+            epoch === this.closeEpoch ? this.open() : undefined,
+          );
     this.opening = opening;
-    try { await opening; } finally {
+    try {
+      await opening;
+    } finally {
       if (this.opening === opening) this.opening = null;
     }
   }
@@ -335,7 +366,8 @@ export class DisplayWindowSync implements MessageHandler {
       this.markDetached();
     } catch {
       // degradation-audit: reported — the request remains available for retry; `error` tells the user.
-      if (closeEpoch === this.closeEpoch) this.reportFailure(OPEN_FAILED_TEXT, true);
+      if (closeEpoch === this.closeEpoch)
+        this.reportFailure(OPEN_FAILED_TEXT, true);
     }
   }
 
@@ -351,7 +383,9 @@ export class DisplayWindowSync implements MessageHandler {
   private async restoreStatus(): Promise<void> {
     try {
       const result = await this.rpc.call('displayWindow:status', {});
-      const status = result.success ? statusSchema.safeParse(result.data) : null;
+      const status = result.success
+        ? statusSchema.safeParse(result.data)
+        : null;
       if (status?.success && status.data.supported && status.data.open) {
         this.lastTabId = status.data.tabId ?? null;
         this.markDetached();
@@ -371,7 +405,9 @@ export class DisplayWindowSync implements MessageHandler {
   private markAttached(): void {
     this.closeEpoch += 1;
     const source = untracked(this.source);
-    const tabId = untracked(this.requestedTabId) ?? (source ? untracked(source.tabId) : null);
+    const tabId =
+      untracked(this.requestedTabId) ??
+      (source ? untracked(source.tabId) : null);
     if (source && tabId) source.dock.close(tabId);
     this._detached.set(false);
     this.cancelTimer();

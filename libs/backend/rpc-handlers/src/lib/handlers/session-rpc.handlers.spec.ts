@@ -57,6 +57,7 @@ import { join } from 'node:path';
  */
 
 import 'reflect-metadata';
+import { runWithRpcSource } from '../remote-access/rpc-caller-context';
 import { normalizeCodexWorkspaceKey } from '@ptah-extension/codex-runtime';
 
 import * as fs from 'fs/promises';
@@ -4421,6 +4422,25 @@ describe('SessionRpcHandlers', () => {
       expect(h.sentry.captureException).not.toHaveBeenCalled();
     });
 
+    it('hides the file name of a Pi conflict from a paired device', async () => {
+      const { h, branches, sessionId, userMessageId } = piHarness();
+      branches.rewind.mockReturnValueOnce({
+        conflict: true,
+        canRewind: false,
+        error: 'Changed file .env',
+      });
+      const result = await runWithRpcSource(
+        { kind: 'remote', deviceId: 'device', clientId: 'client' },
+        () =>
+          callRaw(h, 'session:rewindFiles', {
+            sessionId,
+            userMessageId,
+          }),
+      );
+      expect(result.errorCode).toBe('PROVIDER_SESSION_RUNTIME_FAILED');
+      expect(result.error).toBe('Files changed since the agent edited them.');
+    });
+
     it('routes both Pi actions to the saved thread and persists a new attach mapping', async () => {
       const { h, branches, sessionId, userMessageId, update, execution } =
         piHarness();
@@ -4784,6 +4804,138 @@ describe('SessionRpcHandlers', () => {
   // -------------------------------------------------------------------------
 
   describe('session:rewindFiles', () => {
+    describe('remote target validation', () => {
+      let root: string;
+      const source = {
+        kind: 'remote',
+        deviceId: 'device',
+        clientId: 'client',
+      } as const;
+      beforeEach(() => {
+        root = realpathSync(mkdtempSync(join(tmpdir(), 'rewind-policy-')));
+      });
+      afterEach(() => rmSync(root, { recursive: true, force: true }));
+      function setup() {
+        const h = makeHarness();
+        h.workspace.getWorkspaceFolders.mockReturnValue([root]);
+        h.metadataStore.get.mockResolvedValue(
+          makeMetadata({
+            sessionId: VALID_SESSION_ID,
+            workspaceId: root,
+          }) as never,
+        );
+        h.sdkAdapter.isSessionActive.mockReturnValue(true);
+        h.handlers.register();
+        return h;
+      }
+      const invoke = (h: Harness, dryRun = false) =>
+        runWithRpcSource(source, () =>
+          call(h, 'session:rewindFiles', {
+            sessionId: VALID_SESSION_ID,
+            userMessageId: VALID_USER_MESSAGE_ID,
+            dryRun,
+          }),
+        );
+      it('returns the single checked dry-run list and fixed provider notices', async () => {
+        const h = setup();
+        h.sdkAdapter.rewindFiles.mockResolvedValue({
+          canRewind: true,
+          filesChanged: [join(root, 'a.ts')],
+          error: 'Protected .env cannot be restored',
+        });
+        expect(await invoke(h, true)).toMatchObject({
+          canRewind: true,
+          filesChanged: [join(root, 'a.ts')],
+        });
+        expect(h.sdkAdapter.rewindFiles).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(await invoke(h, true))).not.toContain('.env');
+      });
+      it('executes a normal SDK rewind after matching previews', async () => {
+        const h = setup();
+        h.sdkAdapter.rewindFiles.mockResolvedValue({
+          canRewind: true,
+          filesChanged: [join(root, 'a.ts')],
+        });
+        expect(await invoke(h)).toMatchObject({ canRewind: true });
+        expect(
+          h.sdkAdapter.rewindFiles.mock.calls.map((args) => args[2]),
+        ).toEqual([true, true, false]);
+      });
+      it.each([['.env'], ['a.ts', '.env']])(
+        'refuses restricted preview targets %j',
+        async (...names) => {
+          const h = setup();
+          h.sdkAdapter.rewindFiles.mockResolvedValue({
+            canRewind: true,
+            filesChanged: names.map((name) => join(root, name)),
+          });
+          expect(await invoke(h)).toMatchObject({ canRewind: false });
+          expect(h.sdkAdapter.rewindFiles).toHaveBeenCalledTimes(1);
+        },
+      );
+      it('refuses targets changed between the two previews', async () => {
+        const h = setup();
+        h.sdkAdapter.rewindFiles
+          .mockResolvedValueOnce({
+            canRewind: true,
+            filesChanged: [join(root, 'a.ts')],
+          })
+          .mockResolvedValueOnce({
+            canRewind: true,
+            filesChanged: [join(root, 'b.ts')],
+          });
+        expect(await invoke(h)).toMatchObject({ canRewind: false });
+        expect(h.sdkAdapter.rewindFiles).toHaveBeenCalledTimes(2);
+      });
+      it('reports an unexpected execution set without exposing it', async () => {
+        const h = setup();
+        h.sdkAdapter.rewindFiles
+          .mockResolvedValueOnce({
+            canRewind: true,
+            filesChanged: [join(root, 'a.ts')],
+          })
+          .mockResolvedValueOnce({
+            canRewind: true,
+            filesChanged: [join(root, 'a.ts')],
+          })
+          .mockResolvedValueOnce({
+            canRewind: true,
+            filesChanged: [join(root, '.env')],
+          });
+        const result = await invoke(h);
+        expect(result).toMatchObject({ canRewind: false });
+        expect(JSON.stringify(result)).not.toContain('.env');
+      });
+      it('keeps the not-active prefix that stops the page, without the detail', async () => {
+        const h = setup();
+        h.sdkAdapter.rewindFiles.mockRejectedValue(
+          new Error('session-not-active: cannot read .env'),
+        );
+        await expect(invoke(h)).rejects.toThrow(
+          'session-not-active: This rewind is not possible.',
+        );
+      });
+      it.each(['notice', 'exception'])(
+        'hides protected names from a failed provider %s',
+        async (kind) => {
+          const h = setup();
+          if (kind === 'notice')
+            h.sdkAdapter.rewindFiles.mockResolvedValue({
+              canRewind: false,
+              filesChanged: [],
+              error: 'Cannot restore .env',
+            });
+          else
+            h.sdkAdapter.rewindFiles.mockRejectedValue(
+              new Error('Cannot restore .env'),
+            );
+          const result = await invoke(h);
+          expect(result).toMatchObject({ canRewind: false });
+          expect(JSON.stringify(result)).not.toContain('.env');
+        },
+      );
+    });
+
     it.each([true, false])(
       'returns a typed account refusal before checking or rewinding an active=%s session',
       async (active) => {

@@ -64,7 +64,8 @@ import {
 } from '../remote-access/remote-file-access-policy';
 import type { LinkedFileResolveOptions } from './workspace-file-path';
 
-function remoteViewOptions(remote: boolean): LinkedFileResolveOptions {
+/** The remote file access policy for a resolution; no extra rule on the desktop. */
+export function remoteViewOptions(remote: boolean): LinkedFileResolveOptions {
   return remote
     ? {
         lexicalCheck: checkRemoteOpenedFile,

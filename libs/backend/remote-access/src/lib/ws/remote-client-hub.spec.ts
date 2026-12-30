@@ -172,3 +172,27 @@ it('filters nested admin and auth pushes on a copy, serializes once and isolates
   expect(b.ws.send).toHaveBeenCalledTimes(2);
   expect(() => hub.deliver({ type: 'bad', payload: BigInt(1) })).not.toThrow();
 });
+
+it('drops live Git output and cleans worktree errors including batches without changing desktop payloads', () => {
+  const { ws } = connect();
+  const output = {
+    type: 'git:operationOutput',
+    payload: { operationId: 'op', stream: 'stderr', chunk: 'canary-fragment' },
+  };
+  const change = {
+    type: 'git:worktreeChanged',
+    payload: {
+      operationId: 'op',
+      success: false,
+      error: 'https://user:canary-password@example.test/repo',
+    },
+  };
+  hub.deliver(output);
+  hub.deliver({ type: 'batch', payload: { events: [output, change] } });
+  const sent = JSON.stringify(ws.send.mock.calls);
+  expect(sent).not.toContain('canary');
+  expect(sent).not.toContain('git:operationOutput');
+  expect(sent).toContain('git:worktreeChanged');
+  expect(output.payload.chunk).toBe('canary-fragment');
+  expect(change.payload.error).toContain('canary-password');
+});

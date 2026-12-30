@@ -35,6 +35,7 @@ import type { IFileSystemProvider } from '@ptah-extension/platform-core';
 import type { IAgentAdapter } from '@ptah-extension/shared';
 import { CliDetectionService } from '../cli-agents/cli-detection.service';
 import { AgentProcessManager } from '../cli-agents/agent-process-manager.service';
+import { GRACEFUL_EXIT_DELAY_MS } from '../cli-agents/agent-process-manager-helpers';
 import type { LaneTerminalCheckpoint } from '../cli-agents/lane-terminal-checkpoint.port';
 import {
   registerAgentMessageJournal,
@@ -362,6 +363,9 @@ export function registerCliAgentRuntimeServices(
     { lifecycle: Lifecycle.Singleton },
   );
 
+  container.register(CLI_AGENT_RUNTIME_TOKENS.LANE_EXIT_GRACE_MS, {
+    useValue: GRACEFUL_EXIT_DELAY_MS,
+  });
   container.registerSingleton(
     TOKENS.CLI_DETECTION_SERVICE,
     CliDetectionService,

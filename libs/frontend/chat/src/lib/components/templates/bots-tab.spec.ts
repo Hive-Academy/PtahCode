@@ -83,6 +83,7 @@ describe('Electron shell Bots tab', () => {
           provide: VSCodeService,
           useValue: {
             isElectron: true,
+            isAvailableRemotely: () => true,
             getPtahIconUri: () => 'icon.png',
             config: () => ({ platform: 'win32' }),
           },

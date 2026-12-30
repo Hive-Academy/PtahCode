@@ -3,6 +3,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import {
   GIT_HOOK_TIMEOUT_MS,
+  redactSecrets,
   type GitConflictKind,
   type GitFileStatus,
   type GitOperationAbortResult,
@@ -492,7 +493,8 @@ function isInsideWorkTree(
  * and the line is capped at {@link MAX_ERROR_LINE}.
  */
 function gitReasonLine(output: string, workspacePath: string): string | null {
-  const lines = output
+  // Mask first: one line of a quoted value has nothing that marks it as secret.
+  const lines = redactSecrets(output)
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !line.startsWith('hint:'));

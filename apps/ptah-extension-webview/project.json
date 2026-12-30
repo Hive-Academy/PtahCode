@@ -163,6 +163,7 @@
       "inputs": [
         "default",
         "^production",
+        "rootPackageHash",
         {
           "externalDependencies": [
             "typescript",

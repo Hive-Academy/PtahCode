@@ -153,6 +153,15 @@ import {
   SessionMessageCounter,
   type SessionTranscriptRef,
 } from './session-message-count';
+import { isRemoteCaller } from '../remote-access/remote-file-access-policy';
+import {
+  remoteRewindRefusal,
+  remoteRewindResult,
+  sameRewindTargets,
+  REMOTE_REWIND_CONFLICT_MESSAGE,
+  REMOTE_REWIND_REFUSAL_MESSAGE,
+  REMOTE_REWIND_UNAVAILABLE_MESSAGE,
+} from '../remote-access/remote-rewind';
 import { readSessionStatsRangeFromLedger } from './session-stats-ledger-reader';
 import {
   BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
@@ -2224,6 +2233,9 @@ export class SessionRpcHandlers {
    * `session-not-active` error code so the existing frontend error path
    * still works — but the routine success path no longer requires the
    * frontend retry dance.
+   *
+   * For a remote caller, a dry run comes first. The rewind is refused when a
+   * file of that list is one the caller cannot open.
    */
   private registerRewindFiles(): void {
     this.rpcHandler.registerMethod<
@@ -2231,6 +2243,7 @@ export class SessionRpcHandlers {
       | SessionRewindResult
       | NonNullable<ReturnType<typeof mainSessionAccountFailure>>
     >('session:rewindFiles', async (params: SessionRewindParams) => {
+      const remote = isRemoteCaller();
       try {
         const activation = RewindActivationSchema.safeParse(params);
         if (!activation.success) {
@@ -2256,13 +2269,24 @@ export class SessionRpcHandlers {
         const anchorHint = this.sanitizeAnchorHint(params.anchorHint);
         const dryRun = params.dryRun;
         await this.chatSession.gateSessionAccount(sessionId as SessionId);
-        if (pi)
-          return pi.rewind({
+        if (pi) {
+          const request = {
             sessionId: params.sessionId,
             userMessageId,
             anchorHint,
-            dryRun,
-          });
+          };
+          if (!remote) return pi.rewind({ ...request, dryRun });
+          const preview = pi.rewind({ ...request, dryRun: true });
+          const refusal = await remoteRewindRefusal(
+            preview,
+            this.workspaceProvider.getWorkspaceFolders() ?? [],
+          );
+          if (refusal) return refusal;
+          if (dryRun) return remoteRewindResult(preview);
+          return remoteRewindResult(
+            pi.rewind({ ...request, dryRun }, preview.filesChanged),
+          );
+        }
 
         this.logger.debug('RPC: session:rewindFiles called', {
           sessionId,
@@ -2294,6 +2318,52 @@ export class SessionRpcHandlers {
             if (outcome.accountRefusal) throw outcome.accountRefusal;
             throw new Error(`session-not-active: ${outcome.error}`);
           }
+        }
+
+        if (remote) {
+          const preview = await this.sdkAdapter.rewindFiles(
+            sessionId as SessionId,
+            userMessageId,
+            true,
+            anchorHint,
+          );
+          const refusal = await remoteRewindRefusal(
+            preview,
+            this.workspaceProvider.getWorkspaceFolders() ?? [],
+          );
+          if (refusal) return refusal;
+          if (dryRun) return remoteRewindResult(preview);
+          const approved = [...(preview.filesChanged ?? [])];
+          const latest = await this.sdkAdapter.rewindFiles(
+            sessionId as SessionId,
+            userMessageId,
+            true,
+            anchorHint,
+          );
+          const latestRefusal = await remoteRewindRefusal(
+            latest,
+            this.workspaceProvider.getWorkspaceFolders() ?? [],
+          );
+          if (latestRefusal) return latestRefusal;
+          if (!sameRewindTargets(approved, latest.filesChanged))
+            return { canRewind: false, error: REMOTE_REWIND_REFUSAL_MESSAGE };
+          // The SDK has no target binding: a small window remains between this check and execution.
+          const result = await this.sdkAdapter.rewindFiles(
+            sessionId as SessionId,
+            userMessageId,
+            dryRun,
+            anchorHint,
+          );
+          if (
+            result.filesChanged &&
+            !sameRewindTargets(approved, result.filesChanged)
+          )
+            return {
+              canRewind: false,
+              error:
+                'The rewind changed an unexpected set of files. Check the host for details.',
+            };
+          return remoteRewindResult(result);
         }
 
         const result = await this.sdkAdapter.rewindFiles(
@@ -2350,24 +2420,36 @@ export class SessionRpcHandlers {
       } catch (error) {
         const refusal = mainSessionAccountFailure(error);
         if (refusal) return refusal;
-        if (error instanceof RpcUserError) throw error;
+        if (error instanceof RpcUserError) {
+          // A Pi conflict names the file, and it can be a protected one.
+          if (remote && error.errorCode === 'PROVIDER_SESSION_RUNTIME_FAILED')
+            throw new RpcUserError(
+              REMOTE_REWIND_CONFLICT_MESSAGE,
+              error.errorCode,
+            );
+          throw error;
+        }
         const errorObj =
           error instanceof Error ? error : new Error(String(error));
         this.logger.error('RPC: session:rewindFiles failed', errorObj);
+        const detail = remote
+          ? REMOTE_REWIND_UNAVAILABLE_MESSAGE
+          : errorObj.message;
         if (error instanceof SessionNotActiveError) {
-          throw new Error(`session-not-active: ${errorObj.message}`);
+          throw new Error(`session-not-active: ${detail}`);
         }
         if (
           /is not active or has no live Query handle/i.test(errorObj.message)
         ) {
-          throw new Error(`session-not-active: ${errorObj.message}`);
+          throw new Error(`session-not-active: ${detail}`);
         }
         if (errorObj.message.startsWith('session-not-active:')) {
-          throw errorObj;
+          throw remote ? new Error(`session-not-active: ${detail}`) : errorObj;
         }
         if (errorObj.message.startsWith('unauthorized-path-rewrite:')) {
           throw errorObj;
         }
+        if (remote) return { canRewind: false, error: detail };
         this.sentryService.captureException(errorObj, {
           errorSource: 'SessionRpcHandlers.registerRewindFiles',
         });

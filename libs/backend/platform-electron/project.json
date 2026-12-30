@@ -34,7 +34,15 @@
       ],
       "options": {
         "passWithNoTests": true
-      }
+      },
+      "inputs": [
+        "default",
+        "^production",
+        "jestRuntime",
+        "{workspaceRoot}/apps/ptah-electron/project.json",
+        "{workspaceRoot}/apps/ptah-electron/tsconfig.workspace-watch-host.json",
+        { "dependentTasksOutputFiles": "**/*.mjs", "transitive": false }
+      ]
     },
     "typecheck": {
       "executor": "nx:run-commands",
@@ -52,6 +60,7 @@
         "{workspaceRoot}/eslint.angular.config.mjs",
         "{workspaceRoot}/eslint.spec-change-detection.mjs",
         "{workspaceRoot}/tools/eslint-rules/**/*",
+        "rootPackageHash",
         {
           "externalDependencies": ["eslint"]
         }

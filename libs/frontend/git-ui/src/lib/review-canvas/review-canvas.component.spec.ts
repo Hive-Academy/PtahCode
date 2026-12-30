@@ -360,7 +360,10 @@ describe('ReviewCanvasComponent', () => {
     TestBed.configureTestingModule({
       imports: [Canvas],
       providers: [
-        { provide: VSCodeService, useValue: {} },
+        {
+          provide: VSCodeService,
+          useValue: { isAvailableRemotely: () => true },
+        },
         { provide: ElectronLayoutService, useValue: layout },
         { provide: ReviewNavigationService, useValue: navigationService },
         { provide: GitStatusService, useValue: gitStatus },
@@ -453,7 +456,9 @@ describe('ReviewCanvasComponent', () => {
       expect(byTestId('tree-stage')).toBeNull();
       expect(byTestId('tree-unstage')).toBeNull();
       expect(byTestId('tree-discard')).toBeNull();
-      expect(host().querySelector('ptah-changed-file-section-actions')).toBeNull();
+      expect(
+        host().querySelector('ptah-changed-file-section-actions'),
+      ).toBeNull();
       expect(sectionInstances().every((section) => section.readOnly())).toBe(
         true,
       );
@@ -462,7 +467,7 @@ describe('ReviewCanvasComponent', () => {
       expect(navigationService.openFile).not.toHaveBeenCalled();
     });
 
-    it("ignores a read of another root and says it is reading the worktree", async () => {
+    it('ignores a read of another root and says it is reading the worktree', async () => {
       worktreeStatus.set({
         root: '/elsewhere',
         loading: false,

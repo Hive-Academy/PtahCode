@@ -18,6 +18,7 @@ import {
   redactCustomProviderEntries,
   redactCustomProviderEntry,
   redactGitRemotes,
+  redactGitWriteResult,
   redactQueuedList,
   redactQueuedMessageBody,
 } from './remote-redactions';
@@ -161,10 +162,11 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
 
   /**
    * Config the host later executes or acts on: workspace files and skills,
-   * harness presets, bots and their approval modes, indexing pipelines against
-   * a caller-selected root, voice model sources, review publication settings.
+   * harness presets, bots and their approval modes, voice model sources, review
+   * publication settings.
    */
-  'file:saveContent': HOST_ONLY,
+  // The handler checks the real target with the remote file access policy.
+  'file:saveContent': SHARED,
   'agent:setClaudeBuiltin': SHARED,
   'bots:create': HOST_ONLY,
   'bots:update': HOST_ONLY,
@@ -186,37 +188,43 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'skillSynthesis:rebaseClone': HOST_ONLY,
   'skillSynthesis:revertEnhancement': HOST_ONLY,
   'skillSynthesis:saveCloneBody': HOST_ONLY,
-  'indexing:start': HOST_ONLY,
-  'indexing:resume': HOST_ONLY,
-  'indexing:setPipelineEnabled': HOST_ONLY,
-  'indexing:dismissStale': HOST_ONLY,
-  'indexing:acknowledgeDisclosure': HOST_ONLY,
+  // The gateway admits only an open workspace folder as the root.
+  'indexing:start': SHARED,
+  'indexing:resume': SHARED,
+  'indexing:setPipelineEnabled': SHARED,
+  'indexing:dismissStale': SHARED,
+  'indexing:acknowledgeDisclosure': SHARED,
   'voice:setConfig': SHARED,
   'voice:setTtsConfig': SHARED,
   'review:updateSettings': SHARED,
   'review:setPublicationPause': SHARED,
 
-  /** Git operations that change the repository, contact a remote or run hooks. */
-  'git:stage': HOST_ONLY,
-  'git:unstage': HOST_ONLY,
-  'git:discard': HOST_ONLY,
-  'git:applyHunks': HOST_ONLY,
-  'git:commit': HOST_ONLY,
-  'git:checkout': HOST_ONLY,
-  'git:fetch': HOST_ONLY,
-  'git:pull': HOST_ONLY,
-  'git:push': HOST_ONLY,
-  'git:stashApply': HOST_ONLY,
-  'git:stashPop': HOST_ONLY,
-  'git:stashDrop': HOST_ONLY,
-  'git:operationContinue': HOST_ONLY,
-  'git:operationAbort': HOST_ONLY,
-  'git:addWorktree': HOST_ONLY,
-  'git:removeWorktree': HOST_ONLY,
+  /**
+   * Git operations that change the repository, contact a remote or run hooks: a
+   * paired device does the same Git work as the desktop. `git:addWorktree`
+   * refuses a restricted folder in its handler.
+   */
+  'git:stage': redacted(redactGitWriteResult),
+  'git:unstage': redacted(redactGitWriteResult),
+  'git:discard': redacted(redactGitWriteResult),
+  'git:applyHunks': redacted(redactGitWriteResult),
+  'git:commit': redacted(redactGitWriteResult),
+  'git:checkout': redacted(redactGitWriteResult),
+  'git:fetch': redacted(redactGitWriteResult),
+  'git:pull': redacted(redactGitWriteResult),
+  'git:push': redacted(redactGitWriteResult),
+  'git:stashApply': redacted(redactGitWriteResult),
+  'git:stashPop': redacted(redactGitWriteResult),
+  'git:stashDrop': redacted(redactGitWriteResult),
+  'git:operationContinue': redacted(redactGitWriteResult),
+  'git:operationAbort': redacted(redactGitWriteResult),
+  'git:addWorktree': redacted(redactGitWriteResult),
+  'git:removeWorktree': redacted(redactGitWriteResult),
 
-  /** Destructive: wipes host state, or restores files outside a checked root. */
+  /** Destructive: wipes host state. */
   'db:reset': HOST_ONLY,
-  'session:rewindFiles': HOST_ONLY,
+  // The handler refuses a rewind that changes a restricted file.
+  'session:rewindFiles': SHARED,
 
   /**
    * Config the host later executes (MCP servers, CLI installs and definitions,

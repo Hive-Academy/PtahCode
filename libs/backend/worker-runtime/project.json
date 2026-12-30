@@ -9,7 +9,13 @@
     "test": {
       "options": {
         "passWithNoTests": true
-      }
+      },
+      "inputs": [
+        "default",
+        "^production",
+        "jestRuntime",
+        "{workspaceRoot}/libs/worker-protocol/src/lib/testing/v2.1.4/**/*"
+      ]
     },
     "typecheck": {
       "executor": "nx:run-commands",

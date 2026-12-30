@@ -118,6 +118,247 @@ describe('GitInfoService paths (real git)', () => {
     return repo;
   }
 
+  const denyProtected = async (paths: readonly string[]) => {
+    if (paths.some((file) => file.split('/').includes('.env')))
+      throw new Error('Remote file refused');
+  };
+
+  it.each(['stage', 'unstage', 'discard'] as const)(
+    'checks expanded remote %s paths before any write',
+    async (operation) => {
+      const repo = repoWithModified('.env');
+      fs.writeFileSync(path.join(repo, 'safe.txt'), 'safe');
+      if (operation === 'unstage') git(repo, 'add', '.');
+      const before = git(repo, 'diff', '--cached');
+      const result =
+        operation === 'stage'
+          ? await service.stageFiles(repo, ['.'], denyProtected)
+          : operation === 'unstage'
+            ? await service.unstageFiles(repo, ['.'], denyProtected)
+            : await service.discardChanges(repo, ['.'], {
+                authorizePaths: denyProtected,
+              });
+      expect(result.success).toBe(false);
+      expect(git(repo, 'diff', '--cached')).toBe(before);
+      expect(fs.readFileSync(path.join(repo, '.env'), 'utf8')).toBe(
+        'one\ntwo\n',
+      );
+      expect(fs.existsSync(path.join(repo, 'safe.txt'))).toBe(true);
+    },
+  );
+
+  it.each(['stage', 'unstage', 'discard'] as const)(
+    'checks the hidden source of a rename for remote %s',
+    async (operation) => {
+      const repo = repoWithModified('.env');
+      git(repo, 'mv', '.env', 'safe.txt');
+      const before = git(repo, 'diff', '--cached');
+      const result =
+        operation === 'stage'
+          ? await service.stageFiles(repo, ['safe.txt'], denyProtected)
+          : operation === 'unstage'
+            ? await service.unstageFiles(repo, ['safe.txt'], denyProtected)
+            : await service.discardChanges(repo, ['safe.txt'], {
+                authorizePaths: denyProtected,
+              });
+      expect(result.success).toBe(false);
+      expect(git(repo, 'diff', '--cached')).toBe(before);
+      expect(fs.existsSync(path.join(repo, 'safe.txt'))).toBe(true);
+    },
+  );
+
+  it('ignores an unchanged protected file when a folder is staged', async () => {
+    const repo = repoWithModified('.env');
+    git(repo, 'commit', '-qam', 'settled');
+    fs.writeFileSync(path.join(repo, 'safe.txt'), 'safe');
+    const result = await service.stageFiles(repo, ['.'], denyProtected);
+    expect(result.success).toBe(true);
+    expect(git(repo, 'diff', '--cached', '--name-only').trim()).toBe(
+      'safe.txt',
+    );
+  });
+
+  it('stages and unstages both sides of an edited staged rename', async () => {
+    const repo = repoWithModified('old.txt');
+    git(repo, 'commit', '-qam', 'settled');
+    git(repo, 'mv', 'old.txt', 'new.txt');
+    fs.appendFileSync(path.join(repo, 'new.txt'), 'three\n');
+    const both = ['old.txt', 'new.txt'];
+    expect(await service.stageFiles(repo, ['.'], denyProtected)).toMatchObject({
+      success: true,
+    });
+    expect(git(repo, 'diff', '--name-only')).toBe('');
+    expect(await service.unstageFiles(repo, both, denyProtected)).toMatchObject(
+      { success: true },
+    );
+    expect(git(repo, 'diff', '--cached', '--name-only')).toBe('');
+  });
+
+  it('stages a folder that has a staged deletion', async () => {
+    const repo = repoWithModified('old.txt');
+    fs.writeFileSync(path.join(repo, 'keep.txt'), 'keep');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'settled');
+    git(repo, 'rm', '-q', 'old.txt');
+    fs.writeFileSync(path.join(repo, 'keep.txt'), 'changed');
+    expect(await service.stageFiles(repo, ['.'], denyProtected)).toMatchObject({
+      success: true,
+    });
+    expect(git(repo, 'status', '--porcelain')).toBe(
+      'M  keep.txt\nD  old.txt\n',
+    );
+  });
+
+  it.each(['desktop', 'remote'] as const)(
+    'discards only the named file when its name is also a pattern: %s',
+    async (caller) => {
+      const repo = repoWithModified('page[id].txt');
+      fs.writeFileSync(path.join(repo, 'pagei.txt'), 'other');
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-qm', 'settled');
+      fs.writeFileSync(path.join(repo, 'page[id].txt'), 'edit');
+      fs.writeFileSync(path.join(repo, 'pagei.txt'), 'keep this edit');
+      const result = await service.discardChanges(
+        repo,
+        ['page[id].txt'],
+        caller === 'remote' ? { authorizePaths: denyProtected } : {},
+      );
+      expect(result.success).toBe(true);
+      expect(git(repo, 'status', '--porcelain').trim()).toBe('M pagei.txt');
+      expect(fs.readFileSync(path.join(repo, 'pagei.txt'), 'utf8')).toBe(
+        'keep this edit',
+      );
+    },
+  );
+
+  it.each(['café.txt', 'page[id].txt'])(
+    'applies a hunk of %s with the options of the preview',
+    async (name) => {
+      const repo = repoWithModified(name);
+      const options = {
+        literalPathspecs: true,
+        acceptPath: () => true,
+        readWorktreeFile: (file: string) => fsp.readFile(file),
+      };
+      const preview = await service.diffFile(
+        repo,
+        { path: name, comparison: 'worktree' },
+        fileReader,
+        options,
+      );
+      if (!preview.snapshotToken) throw new Error('Missing diff snapshot');
+      const result = await service.applyHunks(
+        repo,
+        {
+          path: name,
+          comparison: 'worktree',
+          operation: 'stage',
+          hunkIndices: [0],
+          snapshotToken: preview.snapshotToken,
+        },
+        {
+          ...fileReader,
+          writeFileBytes: (file, bytes) => fsp.writeFile(file, bytes),
+        },
+        denyProtected,
+        options,
+      );
+      expect(result).toMatchObject({ success: true });
+      expect(git(repo, 'diff', '--name-only')).toBe('');
+    },
+  );
+
+  it('refuses a hunk when the name only matches another file as a pattern', async () => {
+    const repo = repoWithModified('pagei.txt');
+    const options = {
+      literalPathspecs: true,
+      acceptPath: () => true,
+      readWorktreeFile: async (file: string) =>
+        fs.existsSync(file) ? fsp.readFile(file) : null,
+    };
+    const loose = await service.diffFile(
+      repo,
+      { path: 'page[i].txt', comparison: 'worktree' },
+      fileReader,
+    );
+    const result = await service.applyHunks(
+      repo,
+      {
+        path: 'page[i].txt',
+        comparison: 'worktree',
+        operation: 'stage',
+        hunkIndices: [0],
+        snapshotToken: loose.snapshotToken ?? 'none',
+      },
+      {
+        ...fileReader,
+        writeFileBytes: (file, bytes) => fsp.writeFile(file, bytes),
+      },
+      denyProtected,
+      options,
+    );
+    expect(result.success).toBe(false);
+    expect(git(repo, 'diff', '--cached')).toBe('');
+  });
+
+  it('runs path authorization inside the write lock', async () => {
+    const repo = repoWithModified('safe.txt');
+    const order: string[] = [];
+    let release!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const first = service.stageFiles(repo, ['safe.txt'], async () => {
+      order.push('authorize');
+      entered();
+      await paused;
+      order.push('release');
+    });
+    await started;
+    const second = service.unstageFiles(repo, ['safe.txt'], async () => {
+      order.push('next');
+    });
+    release();
+    expect((await first).success).toBe(true);
+    expect((await second).success).toBe(true);
+    expect(order).toEqual(['authorize', 'release', 'next']);
+  });
+
+  it('refuses a valid remote hunk before staging a protected file', async () => {
+    const repo = repoWithModified('.env');
+    const diff = await service.diffFile(
+      repo,
+      { path: '.env', comparison: 'worktree' },
+      fileReader,
+    );
+    expect(diff.hunks).toHaveLength(1);
+    if (!diff.snapshotToken) throw new Error('Missing diff snapshot');
+    const authorize = jest.fn(denyProtected);
+    const result = await service.applyHunks(
+      repo,
+      {
+        path: '.env',
+        comparison: 'worktree',
+        operation: 'stage',
+        hunkIndices: [0],
+        snapshotToken: diff.snapshotToken,
+      },
+      {
+        ...fileReader,
+        writeFileBytes: (file, bytes) => fsp.writeFile(file, bytes),
+      },
+      authorize,
+    );
+    expect(authorize).toHaveBeenCalledWith(expect.arrayContaining(['.env']));
+    expect(result.success).toBe(false);
+    expect(git(repo, 'diff', '--cached')).toBe('');
+    expect(fs.readFileSync(path.join(repo, '.env'), 'utf8')).toBe('one\ntwo\n');
+  });
+
   it.each(NAMES)(
     'status, numstat, diff, stage, unstage, discard: %j',
     async (name) => {

@@ -172,42 +172,19 @@ it.each([
   'bots:runs',
   'bots:transcript',
   'db:reset',
-  'file:saveContent',
   'gateway:blockBinding',
   'gateway:getAllowList',
   'gateway:listBindings',
   'gateway:listDiscordGuilds',
-  'git:addWorktree',
-  'git:applyHunks',
-  'git:checkout',
-  'git:commit',
-  'git:discard',
-  'git:fetch',
-  'git:operationAbort',
-  'git:operationContinue',
-  'git:pull',
-  'git:push',
-  'git:removeWorktree',
-  'git:stage',
-  'git:stashApply',
-  'git:stashDrop',
-  'git:stashPop',
-  'git:unstage',
   'harness:initialize',
   'harness:load-presets',
   'harness:start-new-project',
   'harness:extract-facts',
   'harness:get-project-state',
-  'indexing:acknowledgeDisclosure',
-  'indexing:dismissStale',
-  'indexing:resume',
-  'indexing:setPipelineEnabled',
-  'indexing:start',
   'machines:inventory',
   'machines:retry',
   'mcpDirectory:disconnectOAuth',
   'mcpDirectory:listInstalled',
-  'session:rewindFiles',
   'skillSynthesis:applyProposal',
   'skillSynthesis:rebaseClone',
   'skillSynthesis:revertEnhancement',
@@ -231,13 +208,16 @@ it('classifies every catalog method once and preserves the expected totals', () 
     counts[verdict.allow ? 'allowed' : verdict.errorCode]++;
   }
   expect(counts).toEqual({
-    allowed: 429, // +45 settings and key methods (TASK_2026_2708); +1 outputStyle:setVisualReports (TASK_2026_2652)
+    // +45 settings and key methods (TASK_2026_2708), +23 chat work (TASK_2026_2707),
+    // +1 outputStyle:setVisualReports (TASK_2026_2652)
+    allowed: 452,
     // 165 before the knowledge library; its fourteen methods are all host-only,
     // because a base is built from the user's own documents and local paths.
     // Plus seven host-only bot conversation methods (Bots phase 2b), the
     // three host-only skill draft methods, bots:open, which creates the bot
     // chat tab link on the host, and the two host-only MCP import methods.
-    HOST_ONLY: 179,
+    // Minus the 23 chat work methods and the 45 settings and key methods.
+    HOST_ONLY: 156,
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length,
   });
 });
@@ -286,6 +266,45 @@ it('fails closed without exposing a throwing parameter rule', () => {
     errorCode: 'REMOTE_FORBIDDEN',
     error: 'This action is unavailable remotely.',
   });
+});
+
+it.each([
+  'git:stage',
+  'git:unstage',
+  'git:discard',
+  'git:applyHunks',
+  'git:commit',
+  'git:checkout',
+  'git:fetch',
+  'git:pull',
+  'git:push',
+  'git:stashApply',
+  'git:stashPop',
+  'git:stashDrop',
+  'git:operationContinue',
+  'git:operationAbort',
+  'git:addWorktree',
+  'git:removeWorktree',
+  'file:saveContent',
+  'session:rewindFiles',
+  'indexing:start',
+  'indexing:resume',
+  'indexing:setPipelineEnabled',
+  'indexing:dismissStale',
+  'indexing:acknowledgeDisclosure',
+])('opens %s for the chat work of a paired device', (method) =>
+  expect(checkRemoteRpc(method, {})).toMatchObject({ allow: true }),
+);
+
+it('keeps every memory and corpus method open for a paired device', () => {
+  const methods = RPC_METHOD_NAMES.filter((method) =>
+    /^(memory|mem|corpus):/.test(method),
+  );
+  for (const prefix of ['memory:', 'mem:', 'corpus:'])
+    expect(methods.some((method) => method.startsWith(prefix))).toBe(true);
+  expect(methods.filter((method) => !checkRemoteRpc(method, {}).allow)).toEqual(
+    [],
+  );
 });
 
 it.each(['config:model-set', 'config:autopilot-toggle', 'session:rename'])(
