@@ -809,11 +809,10 @@ export async function runSelected(
     );
   }
   const runsSpecs = selected.some((guard) => guard.specs);
-  // An older pass must not outlive a full run that fails or is stopped.
-  if (full && runsSpecs) rmSync(stampFile, { force: true });
+  // An older pass must not outlive a run of any spec that fails or is stopped.
+  // A cancel ends the process, so the stamp goes before the guards start.
+  if (runsSpecs) rmSync(stampFile, { force: true });
   const { code, skips } = await execute(selected);
-  // Nor a failed run of some of the specs.
-  if (code !== 0 && runsSpecs) rmSync(stampFile, { force: true });
   if (code === 0 && full && runsSpecs) {
     const after = state();
     if (before.clean && after.clean && after.head === before.head)

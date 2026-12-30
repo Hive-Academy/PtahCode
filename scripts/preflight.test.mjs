@@ -413,26 +413,29 @@ test('a full run that fails or stops leaves no earlier pass', async (t) => {
   await runSelected(full, { stampFile, state, execute: failed });
   assert.equal(existsSync(stampFile), false);
 
-  await runSelected(full, { stampFile, state, execute: passed });
-  await assert.rejects(
-    runSelected(full, {
-      stampFile,
-      state,
-      // Already gone when the guards start, so a killed run leaves none.
-      execute: async () => {
-        assert.equal(existsSync(stampFile), false);
-        throw new Error('stopped');
-      },
-    }),
-    /stopped/,
-  );
+  for (const run of [full, { ...full, full: false }]) {
+    await runSelected(full, { stampFile, state, execute: passed });
+    await assert.rejects(
+      runSelected(run, {
+        stampFile,
+        state,
+        // Already gone when the guards start, so a killed run leaves none.
+        execute: async () => {
+          assert.equal(existsSync(stampFile), false);
+          throw new Error('stopped');
+        },
+      }),
+      /stopped/,
+    );
+  }
 
+  // A run without specs says nothing about them.
   await runSelected(full, { stampFile, state, execute: passed });
   await runSelected(
-    { ...full, full: false },
+    { hook: false, full: false, guards: [{ name: 'lint' }] },
     { stampFile, state, execute: failed },
   );
-  assert.equal(existsSync(stampFile), false);
+  assert.ok(existsSync(stampFile));
 });
 
 // A group leader that exits on the first signal, with a descendant that
