@@ -2,6 +2,7 @@ import {
   BOT_DRAFT_LIMITS,
   BOT_GET_DATA_NOTE,
   BotDraftViewSchema,
+  BotProposeToolResultSchema,
   revealHiddenCharacters,
   type BotEditable,
   type BotRecord,
@@ -137,6 +138,7 @@ class InMemoryDraftRepository implements BotDraftRepositoryPort {
     proposedHash: string,
     claim: string,
     now: number,
+    accepted?: { editedByUser: boolean; finalName: string },
   ): boolean {
     const row = this.rows.get(draftId);
     if (
@@ -149,6 +151,7 @@ class InMemoryDraftRepository implements BotDraftRepositoryPort {
     }
     this.rows.set(draftId, {
       ...row,
+      ...accepted,
       status: 'accepting',
       acceptClaim: claim,
       acceptClaimedAt: now,
@@ -2546,4 +2549,125 @@ it('leaves fresh claims alone and releases unchanged stale update claims before 
   advance(BOT_DRAFT_LIMITS.idleTtlMs);
   expect(await service.expireDue()).toBe(1);
   expect(repository.get(draft.draftId)?.status).toBe('expired');
+});
+
+it('saves parsed changed values and preserves untouched saved text', async () => {
+  const { service, bots, caller, viewer, repository } = createHarness();
+  const id = makeUuid(950);
+  const instructions = 'Unchanged\r\n' + 'I'.repeat(16001);
+  bots.bots.set(id, makeBotRecord(id, { instructions }));
+  const draft = await service.proposeUpdate(
+    {
+      botId: id,
+      expectedRevision: 1,
+      changes: { name: 'New name' },
+      rationale: 'Why',
+    },
+    caller,
+  );
+  const view = await service.view(draft.draftId, viewer);
+  await service.accept(
+    {
+      operation: 'update',
+      draftId: draft.draftId,
+      draftRevision: view.draftRevision,
+      proposedHash: view.proposedHash,
+      instructionsShown: true,
+      confirmations: { toolWidening: true },
+      definition: {
+        ...view.proposed,
+        name: 'New name' + ' '.repeat(1000) + '\r',
+        toolRequirements: { allow: [' read_file '], deny: [' bash '] },
+      },
+    },
+    viewer,
+  );
+  expect(bots.updateInputs[0].definition).toMatchObject({
+    name: 'New name',
+    instructions,
+    toolRequirements: { allow: ['read_file'], deny: ['bash'] },
+  });
+  expect(repository.get(draft.draftId)?.finalName).toBe('New name');
+});
+
+it('bounds and deduplicates diagnostics for large saved skill lists', async () => {
+  const { service, bots, caller, viewer } = createHarness();
+  const id = makeUuid(951);
+  bots.bots.set(
+    id,
+    makeBotRecord(id, {
+      skills: [
+        ...Array.from({ length: 200000 }, () => ({ id: 'missing' })),
+        ...Array.from({ length: 150 }, (_, i) => ({
+          id: String(i) + 'x'.repeat(290),
+        })),
+      ],
+    }),
+  );
+  const draft = BotProposeToolResultSchema.parse(
+    await service.proposeUpdate(
+      {
+        botId: id,
+        expectedRevision: 1,
+        changes: { description: 'Changed' },
+        rationale: 'Why',
+      },
+      caller,
+    ),
+  );
+  expect(draft.diagnostics.length).toBeLessThanOrEqual(100);
+  expect(
+    draft.diagnostics.filter(
+      (d) => d.message === 'Skill missing is not installed.',
+    ),
+  ).toHaveLength(1);
+  BotDraftViewSchema.parse(await service.view(draft.draftId, viewer));
+});
+
+it('does not insert a proposal when collecting diagnostics fails', async () => {
+  const { service, bots, caller, repository } = createHarness();
+  jest.spyOn(bots, 'listVisible').mockRejectedValue(new Error('unavailable'));
+  await expect(
+    service.propose(
+      { draft: { name: 'New', whyBot: 'Why', instructions: 'Do' } },
+      caller,
+    ),
+  ).rejects.toThrow();
+  expect(repository.rows.size).toBe(0);
+});
+
+it('keeps an unwritten update claim until its workspace can be inspected', async () => {
+  const { service, bots, caller, viewer, repository, advance } =
+    createHarness();
+  const id = makeUuid(952);
+  bots.bots.set(id, makeBotRecord(id));
+  const draft = await service.proposeUpdate(
+    {
+      botId: id,
+      expectedRevision: 1,
+      changes: { description: 'Changed' },
+      rationale: 'Why',
+    },
+    caller,
+  );
+  const view = await service.view(draft.draftId, viewer);
+  repository.claimAccept(
+    draft.draftId,
+    view.draftRevision,
+    view.proposedHash,
+    'interrupted',
+    1000000,
+  );
+  const get = jest
+    .spyOn(bots, 'get')
+    .mockImplementation(async (_id, ...args: unknown[]) => {
+      if (args[0] === WS_A) throw new BotDraftError('WORKSPACE_CHANGED');
+      return null;
+    });
+  advance(300001);
+  await service.expireDue();
+  expect(repository.get(draft.draftId)?.status).toBe('accepting');
+  get.mockRestore();
+  await service.expireDue();
+  expect(repository.get(draft.draftId)?.status).toBe('pending-review');
 });

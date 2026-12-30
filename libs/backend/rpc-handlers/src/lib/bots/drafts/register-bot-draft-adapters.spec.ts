@@ -63,7 +63,7 @@ describe('registerBotDraftAdapters & BotDraftSessionLookupAdapter', () => {
     const child = container.createChildContainer();
     const events = new EventEmitter();
     const expireSession = jest.fn((id: string) =>
-      id === 'tab-1' ? ['draft-1'] : [],
+      id === 's-1' ? ['draft-1'] : [],
     );
     const expireDue = jest.fn(() => []);
     const notifier = jest.fn();
@@ -134,7 +134,8 @@ describe('registerBotDraftAdapters & BotDraftSessionLookupAdapter', () => {
     });
     await Promise.resolve();
     expect(expireSession).toHaveBeenCalledWith('s-1', expect.any(Number));
-    expect(expireSession).toHaveBeenCalledWith('tab-1', expect.any(Number));
+    expect(expireSession).not.toHaveBeenCalledWith('tab-1', expect.any(Number));
+    expect(expireSession).toHaveBeenCalledTimes(1);
     expect(notifier).toHaveBeenCalledWith('draft-1');
 
     expireSession.mockImplementationOnce(() => {

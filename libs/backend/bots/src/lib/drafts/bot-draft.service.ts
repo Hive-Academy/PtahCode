@@ -631,6 +631,13 @@ export class BotDraftService {
       toSupersede.length,
     );
 
+    const diagnostics = await collectProposalDiagnostics(
+      this.deps.bots,
+      input.proposed,
+      input.boundWorkspaceRoot,
+      input.targetBotId,
+      'warning',
+    );
     const draftId = this.newId();
     const row = buildInitialDraftRow({
       draftId,
@@ -671,13 +678,6 @@ export class BotDraftService {
       }
     }
 
-    const diagnostics = await collectProposalDiagnostics(
-      this.deps.bots,
-      input.proposed,
-      input.boundWorkspaceRoot,
-      input.targetBotId,
-      'warning',
-    );
     this.notifyChanged(changedIds);
     return {
       draftId,

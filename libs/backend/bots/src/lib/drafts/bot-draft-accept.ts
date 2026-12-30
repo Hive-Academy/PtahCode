@@ -36,6 +36,22 @@ import type {
 
 const STALE_ACCEPT_CLAIM_MS = 5 * 60 * 1000;
 
+function acceptanceMetadata(
+  row: BotDraftRow,
+  definition: BotDraftInput,
+): { editedByUser: boolean; finalName: string } {
+  const acceptedHash = computeBotDraftHash({
+    operation: row.operation,
+    targetBotId: row.targetBotId,
+    baseRevision: row.baseRevision,
+    workspaceRoot: row.workspaceRoot,
+    rationale: row.rationale,
+    proposed: definition,
+  });
+  const editedByUser = acceptedHash !== row.proposedHash;
+  return { editedByUser, finalName: definition.name };
+}
+
 class AsyncMutex {
   private tail: Promise<void> = Promise.resolve();
 
@@ -122,7 +138,7 @@ export class BotDraftAcceptCoordinator {
 
     this.assertNoRevealMarkers(row, parsed.definition);
 
-    const definition = parsed.definition;
+    let definition = parsed.definition;
     if (definition.scope === 'user' && definition.memory === 'workspace') {
       throw new BotDraftError(
         'INVALID_PARAMS',
@@ -142,7 +158,7 @@ export class BotDraftAcceptCoordinator {
         ),
         'whyBot',
       ]);
-      parseDraftSchema(
+      const changes = parseDraftSchema(
         BotDraftChangesSchema,
         Object.fromEntries(
           Object.entries(definition).filter(([field]) =>
@@ -150,6 +166,7 @@ export class BotDraftAcceptCoordinator {
           ),
         ),
       );
+      definition = { ...definition, ...changes };
     }
     const requiredConfirmations = targetBot
       ? mapUpdateConfirmations(definition, targetBot)
@@ -189,6 +206,7 @@ export class BotDraftAcceptCoordinator {
         row.proposedHash,
         claim,
         now,
+        acceptanceMetadata(row, definition),
       ),
     );
     if (!claimed) {
@@ -204,7 +222,12 @@ export class BotDraftAcceptCoordinator {
       throw new BotDraftError('DRAFT_NOT_PENDING');
     }
 
-    return this.commitClaimedAccept(row, parsed, targetBot, claim);
+    return this.commitClaimedAccept(
+      row,
+      { ...parsed, definition },
+      targetBot,
+      claim,
+    );
   }
 
   /**
@@ -290,15 +313,7 @@ export class BotDraftAcceptCoordinator {
       row.workspaceRoot,
       targetBot?.avatar,
     );
-    const acceptedHash = computeBotDraftHash({
-      operation: row.operation,
-      targetBotId: row.targetBotId,
-      baseRevision: row.baseRevision,
-      workspaceRoot: row.workspaceRoot,
-      rationale: row.rationale,
-      proposed: parsed.definition,
-    });
-    const editedByUser = acceptedHash !== row.proposedHash;
+    const { editedByUser } = acceptanceMetadata(row, parsed.definition);
 
     // Once the bot write has succeeded the claim must stay: releasing it would
     // show a pending draft whose bot already exists (and may be turned on).
@@ -409,7 +424,12 @@ export class BotDraftAcceptCoordinator {
       const target =
         stale.targetBotId === null
           ? null
-          : await this.deps.bots.get(stale.targetBotId);
+          : await this.deps.bots.get(
+              stale.targetBotId,
+              parseProposedDraft(stale).scope === 'workspace'
+                ? (stale.workspaceRoot ?? undefined)
+                : undefined,
+            );
       if (
         !target ||
         target.archivedAt !== null ||
@@ -446,8 +466,15 @@ export class BotDraftAcceptCoordinator {
           claim,
           result.status,
           JSON.stringify(result),
-          stale.editedByUser,
-          stale.finalName ?? proposed.name,
+          stale.finalName !== null
+            ? stale.editedByUser
+            : existingBot.record
+              ? computeChangedFields(proposed, {
+                  ...fromBotRecordToDraftInput(existingBot.record),
+                  whyBot: proposed.whyBot,
+                }).length > 0
+              : stale.editedByUser,
+          stale.finalName ?? existingBot.record?.name ?? proposed.name,
           now,
         ),
       );

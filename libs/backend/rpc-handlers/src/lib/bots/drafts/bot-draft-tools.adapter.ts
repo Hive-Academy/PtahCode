@@ -46,6 +46,8 @@ export class BotDraftToolsAdapter implements BotDraftToolsPort {
   constructor(
     private readonly resolveService: BotDraftToolsServiceResolver,
     private readonly workspaceAuthorization: BotWorkspaceAuthorizationPort,
+    private readonly resolveSessionId: (id: string) => string | null = () =>
+      null,
   ) {}
 
   async list(raw: unknown, caller: BotDraftCaller): Promise<BotListToolResult> {
@@ -105,6 +107,12 @@ export class BotDraftToolsAdapter implements BotDraftToolsPort {
   private async canonicalizeCaller(
     caller: BotDraftCaller,
   ): Promise<BotDraftCaller> {
+    caller = {
+      ...caller,
+      sessionId: this.resolveSessionId(caller.sessionId) ?? caller.sessionId,
+      rootSessionId:
+        this.resolveSessionId(caller.rootSessionId) ?? caller.rootSessionId,
+    };
     if (caller.workspaceRoot === null) {
       return caller;
     }

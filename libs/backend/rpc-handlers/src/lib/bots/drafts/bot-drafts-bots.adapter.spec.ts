@@ -325,6 +325,7 @@ describe('BotDraftsBotsAdapter', () => {
       });
 
       await expect(adapter.findByOriginDraft(DRAFT_ID)).resolves.toEqual({
+        record: archived,
         id: BOT_ID,
         revision: 2,
         enabled: false,
@@ -364,4 +365,28 @@ it('forwards the draft selection to catalog discovery', async () => {
   const selection = { runtime, skills, toolRequirements };
   expect((await adapter.catalog(scope, selection)).status).toBe('available');
   expect(read).toHaveBeenCalledWith(scope, selection);
+});
+
+it('distinguishes a closed recovery workspace from a missing bot', async () => {
+  const get = jest
+    .fn()
+    .mockRejectedValue(new BotDomainError('BOT_NOT_FOUND', 'Missing'));
+  const adapter = new BotDraftsBotsAdapter({
+    application: {
+      get,
+      create: jest.fn(),
+      update: jest.fn(),
+      setEnabled: jest.fn(),
+    },
+    catalog: { read: jest.fn() } as BotCatalogPort,
+    workspaceAuthorization: { authorize: async (root) => root },
+    workspace: { getWorkspaceFolders: () => ['/other'] },
+    botRepository: { list: () => [] },
+    draftRepository: { get: () => null },
+  });
+  await expect(adapter.get(BOT_ID, '/repo')).rejects.toMatchObject({
+    code: 'WORKSPACE_CHANGED',
+  });
+  expect(get).not.toHaveBeenCalled();
+  await expect(adapter.get(BOT_ID, '/other')).resolves.toBeNull();
 });

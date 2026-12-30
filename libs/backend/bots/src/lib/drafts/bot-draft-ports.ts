@@ -91,6 +91,7 @@ export interface BotDraftRepositoryPort {
     proposedHash: string,
     claim: string,
     now: number,
+    accepted?: { editedByUser: boolean; finalName: string },
   ): boolean;
   completeAccept(
     draftId: string,
@@ -116,7 +117,7 @@ export type BotDraftChangeListener = (draftIds: readonly string[]) => void;
 export interface BotDraftBotsPort {
   /** Unarchived workspace bots of `workspaceRoot` plus user bots. */
   listVisible(workspaceRoot: string | null): Promise<BotRecord[]>;
-  get(id: string): Promise<BotRecord | null>;
+  get(id: string, workspaceRoot?: string): Promise<BotRecord | null>;
   catalog(
     scope: BotScope,
     selection?: Pick<BotEditable, 'runtime' | 'skills' | 'toolRequirements'>,
@@ -143,9 +144,12 @@ export interface BotDraftBotsPort {
     expectedRevision: number;
     enabled: true;
   }): Promise<{ id: string; revision: number; enabled: boolean }>;
-  findByOriginDraft(
-    draftId: string,
-  ): Promise<{ id: string; revision: number; enabled: boolean } | null>;
+  findByOriginDraft(draftId: string): Promise<{
+    id: string;
+    revision: number;
+    enabled: boolean;
+    record?: BotRecord;
+  } | null>;
 }
 
 export interface BotDraftCaller {

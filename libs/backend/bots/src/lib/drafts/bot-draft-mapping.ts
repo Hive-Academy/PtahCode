@@ -350,11 +350,12 @@ export async function collectBotCatalogDiagnostics(
   severity: 'warning' | 'error',
   toolRequirements: BotEditable['toolRequirements'],
 ): Promise<BotDraftToolDiagnostic[]> {
+  const uniqueSkillIds = [...new Set(skillIds)];
   let catalog;
   try {
     catalog = await bots.catalog(scope, {
       runtime,
-      skills: skillIds.map((id) => ({ id })),
+      skills: uniqueSkillIds.map((id) => ({ id })),
       toolRequirements,
     });
   } catch {
@@ -375,11 +376,12 @@ export async function collectBotCatalogDiagnostics(
     });
     if (catalog.status === 'unavailable') return diagnostics;
   }
-  for (const skillId of skillIds) {
+  for (const skillId of uniqueSkillIds) {
+    if (diagnostics.length >= 98) break;
     if (!catalog.skillIds.includes(skillId)) {
       diagnostics.push({
         code: 'SKILL_UNRESOLVED',
-        message: `Skill ${skillId} is not installed.`,
+        message: `Skill ${skillId} is not installed.`.slice(0, 300),
         field: 'skills',
         severity,
       });

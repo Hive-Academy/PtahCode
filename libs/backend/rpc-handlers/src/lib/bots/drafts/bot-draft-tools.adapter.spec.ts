@@ -70,3 +70,32 @@ describe('BotDraftToolsAdapter', () => {
     ).rejects.toMatchObject({ code: 'UNAVAILABLE' });
   });
 });
+
+it('binds proposals to each real session when a tab is reused', async () => {
+  const propose = jest.fn();
+  const service = { propose } as unknown as BotDraftService;
+  let realId: string | null = 'real-A';
+  const adapter = new BotDraftToolsAdapter(
+    () => service,
+    new BotWorkspaceAuthorizer({ getWorkspaceFolders: () => ['/repo'] }),
+    () => realId,
+  );
+  const caller = makeCaller('/repo');
+  await adapter.propose({}, caller);
+  expect(propose).toHaveBeenLastCalledWith(
+    {},
+    expect.objectContaining({ sessionId: 'real-A', rootSessionId: 'real-A' }),
+  );
+  realId = 'real-B';
+  await adapter.propose({}, caller);
+  expect(propose).toHaveBeenLastCalledWith(
+    {},
+    expect.objectContaining({ sessionId: 'real-B' }),
+  );
+  realId = null;
+  await adapter.propose({}, caller);
+  expect(propose).toHaveBeenLastCalledWith(
+    {},
+    expect.objectContaining({ sessionId: caller.sessionId }),
+  );
+});

@@ -56,6 +56,7 @@ class FakeRepo implements BotDraftRepositoryPort {
     proposedHash: string,
     claim: string,
     now: number,
+    accepted?: { editedByUser: boolean; finalName: string },
   ): boolean {
     const row = this.rows.get(draftId);
     if (
@@ -68,6 +69,7 @@ class FakeRepo implements BotDraftRepositoryPort {
     }
     this.rows.set(draftId, {
       ...row,
+      ...accepted,
       status: 'accepting',
       acceptClaim: claim,
       acceptClaimedAt: now,
@@ -187,7 +189,12 @@ class FakeBots implements BotDraftBotsPort {
     const id = this.originDrafts.get(draftId);
     const bot = id ? this.bots.get(id) : undefined;
     return bot
-      ? { id: bot.id, revision: bot.revision, enabled: bot.enabled }
+      ? {
+          id: bot.id,
+          revision: bot.revision,
+          enabled: bot.enabled,
+          record: bot,
+        }
       : null;
   }
 }
@@ -536,6 +543,7 @@ describe('BotDraftAcceptCoordinator', () => {
       const draftId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000003';
       const params = insertDraft(draftId);
 
+      params.definition = { ...params.definition, name: 'Edited saved name' };
       repo.failComplete = true;
       await expect(
         coordinator.accept(params, { workspaceRoots: [WS_A] }),
@@ -551,7 +559,35 @@ describe('BotDraftAcceptCoordinator', () => {
         workspaceRoots: [WS_A],
       });
       expect(replayed).toMatchObject({ status: 'created', replayed: true });
+      expect(repo.get(draftId)).toMatchObject({
+        finalName: 'Edited saved name',
+        editedByUser: true,
+      });
       expect(bots.createCalls).toBe(1);
+    });
+
+    it('recovers draft-only edits from claim metadata even if the bot changes later', async () => {
+      const { repo, bots, coordinator, insertDraft, advance } = setup();
+      const draftId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000009';
+      const params = insertDraft(draftId);
+      params.definition = {
+        ...params.definition,
+        whyBot: 'User changed the rationale',
+      };
+      repo.failComplete = true;
+      await expect(
+        coordinator.accept(params, { workspaceRoots: [WS_A] }),
+      ).rejects.toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE' });
+      repo.failComplete = false;
+      for (const [id, bot] of bots.bots)
+        bots.bots.set(id, { ...bot, name: 'Later rename' });
+      advance(300001);
+      await coordinator.recover();
+      expect(repo.get(draftId)).toMatchObject({
+        finalName: 'Saved Bot',
+        editedByUser: true,
+        status: 'created',
+      });
     });
 
     it('does not let one broken stale row block another accept', async () => {

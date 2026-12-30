@@ -394,19 +394,30 @@ export class SqliteBotDraftRepository {
     proposedHash: string,
     claim: string,
     now: number,
+    accepted?: { editedByUser: boolean; finalName: string },
   ): boolean {
     const result = this.db
       .prepare(
         `UPDATE bot_drafts
          SET status = 'accepting',
              accept_claim = ?,
-             accept_claimed_at = ?
+             accept_claimed_at = ?,
+             edited_by_user = ?,
+             final_name = ?
          WHERE draft_id = ?
            AND status = 'pending-review'
            AND draft_revision = ?
            AND proposed_hash = ?`,
       )
-      .run(claim, now, draftId, draftRevision, proposedHash);
+      .run(
+        claim,
+        now,
+        accepted?.editedByUser ? 1 : 0,
+        accepted?.finalName ?? null,
+        draftId,
+        draftRevision,
+        proposedHash,
+      );
     return result.changes === 1;
   }
 

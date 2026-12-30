@@ -119,7 +119,13 @@ export class BotDraftsBotsAdapter implements BotDraftBotsPort {
     return records;
   }
 
-  async get(id: string): Promise<BotRecord | null> {
+  async get(id: string, workspaceRoot?: string): Promise<BotRecord | null> {
+    if (
+      workspaceRoot !== undefined &&
+      !this.deps.workspace.getWorkspaceFolders().includes(workspaceRoot)
+    ) {
+      throw new BotDraftError('WORKSPACE_CHANGED');
+    }
     try {
       const result = await this.deps.application.get(
         { id },
@@ -257,9 +263,12 @@ export class BotDraftsBotsAdapter implements BotDraftBotsPort {
     }
   }
 
-  async findByOriginDraft(
-    draftId: string,
-  ): Promise<{ id: string; revision: number; enabled: boolean } | null> {
+  async findByOriginDraft(draftId: string): Promise<{
+    id: string;
+    revision: number;
+    enabled: boolean;
+    record?: BotRecord;
+  } | null> {
     try {
       const draftRow = this.deps.draftRepository.get(draftId);
       const scopes: BotScope[] = [];
@@ -296,6 +305,7 @@ export class BotDraftsBotsAdapter implements BotDraftBotsPort {
             record.origin.generationId === draftId
           ) {
             return {
+              record,
               id: record.id,
               revision: record.revision,
               enabled: record.enabled,

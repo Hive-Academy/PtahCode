@@ -154,20 +154,7 @@ export function registerBotDraftAdapters(container: DependencyContainer): void {
         const unsubscribe = store.onMetadataChanged(({ sessionId, kind }) => {
           if (disposed || kind !== 'deleted') return;
           try {
-            const lifecycle = c.isRegistered(
-              SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
-              true,
-            )
-              ? c.resolve<SessionLifecycleManager>(
-                  SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
-                )
-              : undefined;
-            const routingId = lifecycle?.find(sessionId)?.tabId ?? sessionId;
-            void Promise.all(
-              [...new Set([sessionId, routingId])].map((id) =>
-                service.expireSession(id),
-              ),
-            ).catch((error: unknown) => {
+            void service.expireSession(sessionId).catch((error: unknown) => {
               logger?.warn(
                 '[BotDrafts] Failed to expire drafts for deleted session',
                 {
@@ -271,6 +258,14 @@ export function registerBotDraftToolBindings(
           c.resolve<BotWorkspaceAuthorizationPort>(
             BOTS_TOKENS.WORKSPACE_AUTHORIZATION,
           ),
+          (id) =>
+            c.isRegistered(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, true)
+              ? (c
+                  .resolve<SessionLifecycleManager>(
+                    SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
+                  )
+                  .find(id)?.realSessionId ?? null)
+              : null,
         ),
     ),
   });
