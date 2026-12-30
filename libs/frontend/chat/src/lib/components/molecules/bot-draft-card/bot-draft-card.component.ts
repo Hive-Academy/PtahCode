@@ -447,6 +447,7 @@ export class BotDraftCardComponent {
   protected async recheckDraft(): Promise<void> {
     const id = this.draftId();
     if (!id || this.submitting()) return;
+    const pressed = document.activeElement;
     this.submitting.set(true);
     this.acceptError.set(null);
     const result = await this.client.get(id);
@@ -455,6 +456,7 @@ export class BotDraftCardComponent {
       this.errorTitle.set('Check failed.');
       this.acceptError.set(result.error ?? 'Could not check the draft.');
     }
+    this.restoreFocus(pressed);
   }
 
   protected inputValue(event: Event): string {
@@ -721,18 +723,26 @@ export class BotDraftCardComponent {
   /**
    * An action disables or removes its own button, which drops focus to the
    * page body. Focus goes back to the button, or to the card title when the
-   * result replaced the buttons. Focus that the user moved stays where it is.
+   * button is gone or disabled. Focus that the user moved stays where it is,
+   * and the chat does not scroll back to a card that the user scrolled away.
    */
   private restoreFocus(pressed: Element | null): void {
     if (this.destroyRef.destroyed) return;
+    const card = this.host.nativeElement.querySelector('[data-bot-draft-id]');
+    const box = card?.getBoundingClientRect();
+    const inView = !!box && box.bottom > 0 && box.top < window.innerHeight;
     afterNextRender(
       () => {
         const active = document.activeElement;
         if (active && active !== document.body) return;
-        const next = pressed?.isConnected
-          ? pressed
-          : this.host.nativeElement.querySelector('.bd-title');
-        if (next instanceof HTMLElement) next.focus();
+        const title = this.host.nativeElement.querySelector('.bd-title');
+        for (const next of [pressed, title]) {
+          if (!(next instanceof HTMLElement) || !next.isConnected) continue;
+          next.focus({ preventScroll: true });
+          if (document.activeElement !== next) continue;
+          if (inView) next.scrollIntoView?.({ block: 'nearest' });
+          return;
+        }
       },
       { injector: this.injector },
     );
@@ -753,6 +763,7 @@ export class BotDraftCardComponent {
   protected async onTurnOnAndTalk(): Promise<void> {
     const d = this.draft();
     if (!d?.result || this.submitting()) return;
+    const pressed = document.activeElement;
     this.submitting.set(true);
     this.acceptError.set(null);
     this.desktopControlBlocked.set(false);
@@ -761,11 +772,14 @@ export class BotDraftCardComponent {
     if (this.destroyRef.destroyed || this.draftId() !== d.draftId) return;
     if (result.isSuccess()) {
       this.talkToBot.emit({ botId: result.data.botId });
-    } else if (result.errorCode === 'DESKTOP_CONTROL_ACTIVE') {
+      return;
+    }
+    if (result.errorCode === 'DESKTOP_CONTROL_ACTIVE') {
       this.desktopControlBlocked.set(true);
     } else {
       this.acceptError.set(result.error ?? 'Ptah could not turn on the bot.');
     }
+    this.restoreFocus(pressed);
   }
 
   private async submitAccept(d: BotDraftView, turnOn: boolean): Promise<void> {

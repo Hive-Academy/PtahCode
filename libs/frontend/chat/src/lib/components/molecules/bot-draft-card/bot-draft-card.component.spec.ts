@@ -1274,6 +1274,87 @@ describe('BotDraftCardComponent', () => {
       fixture.detectChanges();
       expect(document.activeElement).toBe(button);
     });
+
+    it('moves focus to the title when the pressed button stays disabled', async () => {
+      const fixture = await mountCard();
+      review(fixture);
+      rpcMock.call.mockImplementationOnce(async () => {
+        (document.activeElement as HTMLElement).blur();
+        return new RpcResult(false, undefined, 'x', 'REVISION_CONFLICT');
+      });
+      const button = buttonByText(fixture, ACTION);
+      button.focus();
+      button.click();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(button.isConnected && !button.disabled).toBe(false);
+      expect(document.activeElement).toBe(requireEl(el(fixture), '.bd-title'));
+    });
+
+    it.each([
+      [
+        'Turn on and talk',
+        {
+          status: 'created' as const,
+          result: { botId: BOT_ID, revision: 1, enabled: false },
+        },
+      ],
+      [
+        'Check again',
+        {
+          diagnostics: [
+            {
+              code: 'CATALOG_UNAVAILABLE' as const,
+              message: 'Bot catalog is unavailable.',
+              severity: 'error' as const,
+            },
+          ],
+        },
+      ],
+    ])('gives focus back to "%s" after a failure', async (name, draft) => {
+      const fixture = await mountCard(makeDraft(draft));
+      rpcMock.call.mockImplementationOnce(async () => {
+        (document.activeElement as HTMLElement).blur();
+        return new RpcResult(false, undefined, 'Data store is busy');
+      });
+      const button = buttonByText(fixture, name);
+      button.focus();
+      button.click();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(document.activeElement).toBe(button);
+    });
+
+    it.each([
+      ['in view', 10, 1],
+      ['scrolled away', -900, 0],
+    ])(
+      'keeps the scroll position right for a card that is %s',
+      async (_state, top, scrolls) => {
+        const fixture = await mountCard();
+        review(fixture);
+        jest
+          .spyOn(
+            requireEl(el(fixture), '[data-bot-draft-id]'),
+            'getBoundingClientRect',
+          )
+          .mockReturnValue({ top, bottom: top + 300 } as DOMRect);
+        rpcMock.call.mockImplementationOnce(async () => {
+          (document.activeElement as HTMLElement).blur();
+          return new RpcResult(false, undefined, 'Data store is busy');
+        });
+        const button = buttonByText(fixture, ACTION);
+        const scrollIntoView = jest.fn();
+        button.scrollIntoView = scrollIntoView;
+        button.focus();
+        const focus = jest.spyOn(button, 'focus');
+        button.click();
+        await flushMicrotasks();
+        fixture.detectChanges();
+        expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
+        expect(scrollIntoView).toHaveBeenCalledTimes(scrolls);
+      },
+    );
   });
 
   it.each([
@@ -1479,11 +1560,11 @@ describe('BotDraftCardComponent', () => {
 
     fixture.componentRef.setInput('node', {
       ...node,
-      toolOutput: 'DRAFT_LIMIT: review the open drafts first.',
+      toolOutput: '\uFEFFDRAFT_LIMIT: \n review\uFEFF the open drafts first. ',
     });
     fixture.detectChanges();
     expect((fixture.nativeElement as HTMLElement).textContent).toContain(
-      'Bot draft failed. DRAFT_LIMIT: review the open drafts first.',
+      'Bot draft failed. ⟦U+FEFF⟧DRAFT_LIMIT: review⟦U+FEFF⟧ the open drafts first.',
     );
 
     // An MCP content array works the same, as plain text of limited length.

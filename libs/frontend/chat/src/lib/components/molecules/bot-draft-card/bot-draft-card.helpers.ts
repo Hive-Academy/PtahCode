@@ -199,13 +199,14 @@ export function parseBotDraftToolResult(
 export function extractDraftFailureReason(output: unknown): string | null {
   const text = (extractToolOutputText(output) ?? '')
     .slice(0, FAILURE_REASON_SCAN_LIMIT)
-    .replace(/\s+/g, ' ')
-    .trim();
+    // `\s` and `trim` also match U+FEFF, which must become a marker.
+    .replace(/[^\S\uFEFF]+/g, ' ')
+    .replace(/^ | $/g, '');
   if (!text || /^[[{]/.test(text)) return null;
   const characters = Array.from(text);
   return reveal(
     characters.length > FAILURE_REASON_LIMIT
-      ? `${characters.slice(0, FAILURE_REASON_LIMIT).join('').trimEnd()}…`
+      ? `${characters.slice(0, FAILURE_REASON_LIMIT).join('').replace(/ $/, '')}…`
       : text,
   );
 }
