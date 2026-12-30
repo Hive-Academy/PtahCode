@@ -53,6 +53,7 @@ function service() {
     },
     outputStyleActivation: {
       resolveSessionFields: jest.fn().mockResolvedValue({}),
+      resolveVisualReports: () => ({ enabled: false, selectedStyleName: null }),
     },
     resolveWorkflowsDisabled: jest.fn().mockReturnValue(false),
     // Ambient host (no account service): the gate reads local metadata only,

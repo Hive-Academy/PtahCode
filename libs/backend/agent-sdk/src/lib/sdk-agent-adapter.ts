@@ -3246,8 +3246,13 @@ export class SdkAgentAdapter implements IAgentAdapter {
       command,
       {
         phase: relaunchPhase,
-        // A limited child keeps its level; it never takes the global one.
-        ...(slashLevel ? { permissionLevel: slashLevel } : {}),
+        // A limited child keeps its level; it never takes the global one. The
+        // resolver is for an ordinary chat only.
+        ...(slashLevel
+          ? { permissionLevel: slashLevel }
+          : config.resolvePermissionLevel
+            ? { resolvePermissionLevel: config.resolvePermissionLevel }
+            : {}),
         // A phase (child) relaunch never redelivers, whatever the caller asked.
         continuationRedelivery:
           config.continuationRedelivery === true && relaunchPhase === undefined,

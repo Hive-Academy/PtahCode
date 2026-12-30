@@ -64,6 +64,7 @@ import type {
   WorktreeRemovedCallback,
 } from './worktree-hook-handler';
 import type { IModelResolver } from '../auth-env.port';
+import { narrowerChildLevel } from '../permission/child-limit-record';
 import {
   SessionRegistry,
   type SessionRecord,
@@ -342,8 +343,13 @@ export interface ExecuteQueryConfig {
  */
 export interface SlashCommandConfig {
   phase?: PhaseDispatchV1;
-  /** Level of a limited child. Absent: the relaunch takes the global level. */
+  /** Level of a limited child. Absent: the relaunch keeps the level of the chat. */
   permissionLevel?: PermissionLevel;
+  /**
+   * See `AgentSessionResumeConfig.resolvePermissionLevel`. Also read right
+   * before the old query is retired. Ignored for a limited child and for a bot.
+   */
+  resolvePermissionLevel?: () => PermissionLevel | undefined;
   /** Synchronous refusal message read immediately before replacing the query. */
   readQueryReplacementBlocker?: () => string | undefined;
   sessionConfig?: AISessionConfig;
@@ -1338,6 +1344,11 @@ export class SessionLifecycleManager {
     // Keep the work read and the start of teardown in the same synchronous step.
     const blocker = config.readQueryReplacementBlocker?.();
     if (blocker !== undefined) throw new Error(blocker);
+    // A limited child brings its own level, and a bot takes the policy level.
+    const keepsOwnLevel = !config.permissionLevel && !effectiveBotId;
+    const levelBefore = keepsOwnLevel
+      ? (config.resolvePermissionLevel?.() ?? rec?.permissionLevel)
+      : undefined;
     if (rec) {
       if (
         !isRootBusy(rec) &&
@@ -1387,13 +1398,18 @@ export class SessionLifecycleManager {
       effectiveBotId && !config.sessionConfig?.botId
         ? { ...config.sessionConfig, botId: effectiveBotId }
         : config.sessionConfig;
+    // A change made while the old query ended can only make the level stricter.
+    const permissionLevel = keepsOwnLevel
+      ? narrowerChildLevel(levelBefore, rec?.permissionLevel)
+      : config.permissionLevel;
     return this._queryExecutor.executeQuery({
       phase: config.phase,
       sessionId,
       sessionConfig: effectiveSessionConfig,
       resumeSessionId: realSessionId,
-      ...(config.permissionLevel
-        ? { permissionLevel: config.permissionLevel }
+      ...(permissionLevel ? { permissionLevel } : {}),
+      ...(keepsOwnLevel && config.resolvePermissionLevel
+        ? { resolvePermissionLevel: config.resolvePermissionLevel }
         : {}),
       initialPrompt: {
         content: command,

@@ -2,6 +2,7 @@ import type {
   MemoryGraphEdgeKind,
   MemoryGraphNodeWire,
 } from '@ptah-extension/shared';
+import type { RenderEdgeKind } from '../grouping/group.types';
 import type { GraphPalette, GraphViewOptions } from './graph.types';
 
 function paletteIndex(value: string, length: number): number {
@@ -10,38 +11,25 @@ function paletteIndex(value: string, length: number): number {
   return length ? hash % length : 0;
 }
 
-export function clusterKeyOf(
-  node: MemoryGraphNodeWire,
-  clusterBy: GraphViewOptions['clusterBy'],
-): string | null {
-  if (clusterBy === 'kind') return node.kind;
-  if (clusterBy === 'session') return node.sessionId || null;
-  return node.subject || null;
-}
-
-export function clusterLabelOf(
-  node: MemoryGraphNodeWire,
-  clusterBy: GraphViewOptions['clusterBy'],
-): string {
-  if (clusterBy === 'kind') return node.kind;
-  if (clusterBy === 'session')
-    return clusterKeyOf(node, 'session') ?? 'No session';
-  return clusterKeyOf(node, 'subject') ?? 'No subject';
-}
-
+/**
+ * Fill of a memory. Without a group the `cluster` color falls back to the neutral color; with a
+ * group it is the color slot of the group.
+ */
 export function colorOf(
   node: MemoryGraphNodeWire,
   colorBy: GraphViewOptions['colorBy'],
   palette: GraphPalette,
-  clusterBy: GraphViewOptions['clusterBy'] = 'subject',
+  groupSlot: number | null = null,
 ): string {
   if (colorBy === 'kind') return palette.kind[node.kind];
   if (colorBy === 'tier') return palette.tier[node.tier];
-  const key =
-    colorBy === 'session'
-      ? node.sessionId || null
-      : clusterKeyOf(node, clusterBy);
-  const colors = colorBy === 'session' ? palette.session : palette.cluster;
+  if (colorBy === 'cluster') {
+    return groupSlot !== null && palette.cluster.length
+      ? palette.cluster[groupSlot % palette.cluster.length]
+      : palette.fallback;
+  }
+  const key = node.sessionId || null;
+  const colors = palette.session;
   return key && colors.length
     ? colors[paletteIndex(key, colors.length)]
     : palette.fallback;
@@ -63,10 +51,8 @@ export function radiusOf(
   return node.tier === 'core' ? base * CORE_RADIUS_SCALE : base;
 }
 
-export function edgeDash(
-  kind: MemoryGraphEdgeKind,
-): 'solid' | 'dashed' | 'dotted' {
-  return kind === 'subject'
+export function edgeDash(kind: RenderEdgeKind): 'solid' | 'dashed' | 'dotted' {
+  return kind === 'subject' || kind === 'mixed'
     ? 'dashed'
     : kind === 'session'
       ? 'dotted'

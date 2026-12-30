@@ -9,7 +9,13 @@
     "test": {
       "options": {
         "passWithNoTests": true
-      }
+      },
+      "inputs": [
+        "default",
+        "^production",
+        "jestRuntime",
+        "{workspaceRoot}/libs/frontend/ui/src/test-setup.ts"
+      ]
     },
     "typecheck": {
       "executor": "nx:run-commands",

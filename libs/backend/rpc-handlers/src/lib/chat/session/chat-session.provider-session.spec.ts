@@ -103,7 +103,13 @@ function harness() {
       },
       pendingLineage,
       codeExecutionMcp: { getPort: () => undefined },
-      outputStyleActivation: { resolveSessionFields: async () => ({}) },
+      outputStyleActivation: {
+        resolveSessionFields: async () => ({}),
+        resolveVisualReports: () => ({
+          enabled: false,
+          selectedStyleName: null,
+        }),
+      },
       streamBroadcaster: { streamEventsToWebview: jest.fn() },
       buildMcpServersOverride: async () => undefined,
     },

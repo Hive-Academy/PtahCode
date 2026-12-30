@@ -14,6 +14,7 @@ import {
 } from '../../services/memory-graph-state.service';
 import { MemoryRpcService } from '../../services/memory-rpc.service';
 import { MemoryStateService } from '../../services/memory-state.service';
+import type { GroupAssignment } from './grouping/group.types';
 import { FakeGraphRenderer } from './renderer/fake-graph-renderer';
 import { GRAPH_RENDERER_FACTORY } from './renderer/graph-renderer.token';
 import { MemoryGraphViewComponent } from './memory-graph-view.component';
@@ -64,6 +65,28 @@ class MockGraphState {
   // prettier-ignore
   public readonly matchIds = computed(() => new Set(this.nodes().filter(item => item.subject?.includes(this.searchQuery())).map(item => item.id)));
   public readonly sessions = computed(() => ['s1']);
+  public readonly groupAssignment = signal<GroupAssignment | null>(null);
+  public readonly groupsPending = signal(false);
+  public readonly groupsFailed = signal(false);
+  public readonly openGroupId = signal<string | null>(null);
+  public readonly focusSteps = signal<0 | 1 | 2 | 3>(0);
+  public readonly focusDistances = signal<ReadonlyMap<string, number> | null>(
+    null,
+  );
+  public readonly markers = signal({
+    byNode: new Map<string, readonly string[]>(),
+    counts: { 'near-duplicate': 0, isolated: 0, old: 0 },
+  });
+  public readonly activeMarkers = signal<ReadonlySet<string>>(new Set());
+  public readonly markerRingIds = signal<ReadonlySet<string> | null>(null);
+  public readonly openGroup = jest.fn((id: string | null) =>
+    this.openGroupId.set(id),
+  );
+  public readonly setFocusSteps = jest.fn((steps: 0 | 1 | 2 | 3) =>
+    this.focusSteps.set(steps),
+  );
+  public readonly toggleMarker = jest.fn();
+  public readonly revealMemory = jest.fn();
   public readonly edgeCounts = computed(() => ({
     semantic: 0,
     subject: this.edges().length,
@@ -278,6 +301,129 @@ describe('MemoryGraphViewComponent', () => {
     await flush();
     renderer.emit('nodeClick', { id: 'a', additive: false });
     expect(state.select).toHaveBeenCalledWith('a', false);
+  });
+  it('opens the group of a bubble instead of selecting it', async () => {
+    state.groupAssignment.set({
+      key: 'kind',
+      loaded: 2,
+      groups: [
+        {
+          id: 'fact',
+          label: 'Fact',
+          count: 2,
+          nodeIds: ['a', 'b'],
+          other: false,
+        },
+      ],
+      byNode: new Map([
+        ['a', 'fact'],
+        ['b', 'fact'],
+      ]),
+    });
+    state.view.update((view) => ({
+      ...view,
+      groupBy: 'kind',
+      collapse: true,
+    }));
+    fixture.detectChanges();
+    await flush();
+    const bubbleId = fixture.debugElement
+      .query(By.directive(MemoryGraphCanvasComponent))
+      .componentInstance.model()
+      .nodes.find((item: { bubble?: unknown }) => item.bubble)?.id;
+    expect(bubbleId).toBeDefined();
+    renderer.emit('nodeClick', { id: bubbleId, additive: false });
+    expect(state.openGroup).toHaveBeenCalledWith('fact');
+    expect(state.select).not.toHaveBeenCalled();
+  });
+  describe('Enter on a group bubble', () => {
+    const memoryGroup = (id: string, label: string, nodeId: string) => ({
+      id,
+      label,
+      count: 1,
+      nodeIds: [nodeId],
+      other: false,
+    });
+    const press = (key: string): void => {
+      find('memory-graph-canvas')?.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+      );
+    };
+    /** Steps through the canvas with the keyboard until a bubble has the focus. */
+    const focusBubble = (): void => {
+      const live = (): string =>
+        find('memory-graph-live')?.textContent?.trim() ?? '';
+      for (let i = 0; i < 2 && !live().includes('Press Enter'); i++) {
+        press('n');
+        fixture.detectChanges();
+      }
+      expect(live()).toContain('Press Enter to open it.');
+    };
+    beforeEach(async () => {
+      state.groupAssignment.set({
+        key: 'kind',
+        loaded: 2,
+        groups: [
+          memoryGroup('fact', 'Fact', 'a'),
+          memoryGroup('event', 'Event', 'b'),
+        ],
+        byNode: new Map([
+          ['a', 'fact'],
+          ['b', 'event'],
+        ]),
+      });
+      state.view.update((view) => ({
+        ...view,
+        groupBy: 'kind',
+        collapse: true,
+      }));
+      state.openGroupId.set('fact');
+      await flush();
+      find('memory-graph-canvas')?.focus();
+    });
+
+    it('opens the group and leaves no focus request for a later click', async () => {
+      focusBubble();
+      press('Enter');
+      await flush();
+      expect(state.openGroup).toHaveBeenCalledWith('event');
+      expect(state.select).not.toHaveBeenCalled();
+
+      renderer.emit('nodeClick', { id: 'b', additive: false });
+      await flush();
+      expect(find('memory-inspector')).toBeTruthy();
+      expect(document.activeElement).toBe(find('memory-graph-canvas'));
+    });
+
+    it('keeps the focus on the canvas and the inspector history', async () => {
+      renderer.emit('nodeClick', { id: 'a', additive: false });
+      await flush();
+      root
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="memory-inspector"] button[data-node-id="b"]',
+        )
+        ?.click();
+      state.openGroupId.set('event');
+      await flush();
+      expect(state.selectedIds()).toEqual(['b']);
+
+      find('memory-graph-canvas')?.focus();
+      focusBubble();
+      press('Enter');
+      await flush();
+      expect(state.openGroup).toHaveBeenCalledWith('fact');
+      expect(document.activeElement).toBe(find('memory-graph-canvas'));
+
+      find('memory-inspector')?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await flush();
+      expect(state.selectedIds()).toEqual(['a']);
+    });
   });
   it('clears selection from canvas', () => {
     state.select('a');

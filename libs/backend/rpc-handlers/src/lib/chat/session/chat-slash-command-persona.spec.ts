@@ -87,6 +87,8 @@ function harness(live: boolean, stored?: { questionCards?: string }) {
   ) as ChatSlashCommandRouterService;
   const service = Object.assign(Object.create(ChatSessionService.prototype), {
     driverLock: createFakeDriverLockCoordinator(),
+    activeLiveRestarts: new Set(),
+    pendingLevelCaps: new Set(),
     logger,
     ptahCli: {
       handleContinue: jest
@@ -245,5 +247,23 @@ describe('slash command persona on chat:continue', () => {
     expect(callOptions.knownSessionChild).toBe(true);
     expect(callOptions.continuationRedelivery).toBeUndefined();
     expect(callOptions.sessionConfig).not.toHaveProperty('systemPrompt');
+  });
+
+  it('hands the live level of the chat to the relaunch', async () => {
+    const h = harness(true);
+    const record = { tabId, permissionLevel: 'ask' };
+    Object.assign(h.service, {
+      handoffLifecycle: { find: () => record },
+      globalPermissions: { getPermissionLevel: () => 'yolo' },
+    });
+    let level: string | undefined;
+    h.executeSlashCommand.mockImplementationOnce(
+      async (_id, _command, config) => {
+        level = config.resolvePermissionLevel?.();
+        return (async function* () {})();
+      },
+    );
+    await h.service.continueSession(params('/compact'));
+    expect(level).toBe('ask');
   });
 });

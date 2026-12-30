@@ -123,6 +123,7 @@ interface Harness {
   resolveEnhancedPromptsContent: jest.Mock;
   resolveProviderProfileForWorkspace: jest.Mock;
   resolveSessionFields: jest.Mock;
+  resolveVisualReports: jest.Mock;
   captureException: jest.Mock;
   logger: ReturnType<typeof createMockLogger>;
   metadataGet: jest.Mock;
@@ -168,6 +169,11 @@ function makeHarness(
     .fn()
     .mockResolvedValue(undefined);
   const resolveSessionFields = jest.fn().mockResolvedValue({});
+  // The "Visual reports" switch is ON in every case: only a main chat may
+  // carry it (TASK_2026_2652).
+  const resolveVisualReports = jest
+    .fn()
+    .mockReturnValue({ enabled: true, selectedStyleName: null });
   const captureException = jest.fn();
   const stub = { then: undefined } as unknown;
   const workspaceProvider = createMockWorkspaceProvider({
@@ -237,7 +243,7 @@ function makeHarness(
       resolveStoredModel: (_path: string, model: string) => model || 'default',
       resolveProviderProfileForWorkspace,
     } as never,
-    { resolveSessionFields } as never,
+    { resolveSessionFields, resolveVisualReports } as never,
     new SessionMcpStatusRegistry(),
     { register: jest.fn().mockReturnValue(() => undefined) } as never,
     { register: registerEnd } as never,
@@ -270,6 +276,7 @@ function makeHarness(
     resolveEnhancedPromptsContent,
     resolveProviderProfileForWorkspace,
     resolveSessionFields,
+    resolveVisualReports,
     captureException,
     logger,
     metadataGet,
@@ -373,7 +380,10 @@ describe('ChatSessionService — SDK launch identity (TASK_2026_584)', () => {
           ]);
           await expect(
             h.service.resolveAgentChildModel({ ...input, model: tier }),
-          ).resolves.toEqual({ accepted: true, resolvedModel: preferred(tier) });
+          ).resolves.toEqual({
+            accepted: true,
+            resolvedModel: preferred(tier),
+          });
           expect(h.modelCatalog.getNativeClaudeModels).toHaveBeenCalled();
           expect(h.modelCatalog.resolveModelId).not.toHaveBeenCalled();
           expect(h.modelCatalog.getSupportedModels).not.toHaveBeenCalled();
@@ -393,7 +403,10 @@ describe('ChatSessionService — SDK launch identity (TASK_2026_584)', () => {
         });
         expect(h.logger.warn).toHaveBeenCalledWith(
           expect.stringContaining('Native tier preference is not live'),
-          expect.objectContaining({ tier: 'opus', preferred: preferred('opus') }),
+          expect.objectContaining({
+            tier: 'opus',
+            preferred: preferred('opus'),
+          }),
         );
       });
 
@@ -405,7 +418,10 @@ describe('ChatSessionService — SDK launch identity (TASK_2026_584)', () => {
         ]);
         await expect(
           h.service.resolveAgentChildModel({ ...input, model: 'fable' }),
-        ).resolves.toEqual({ accepted: true, resolvedModel: 'claude-fable-5-10' });
+        ).resolves.toEqual({
+          accepted: true,
+          resolvedModel: 'claude-fable-5-10',
+        });
       });
 
       it('admits a concrete live id and refuses one the catalog does not list', async () => {
@@ -415,7 +431,10 @@ describe('ChatSessionService — SDK launch identity (TASK_2026_584)', () => {
             ...input,
             model: 'claude-live-model',
           }),
-        ).resolves.toEqual({ accepted: true, resolvedModel: 'claude-live-model' });
+        ).resolves.toEqual({
+          accepted: true,
+          resolvedModel: 'claude-live-model',
+        });
         await expect(
           h.service.resolveAgentChildModel({
             ...input,
@@ -450,7 +469,10 @@ describe('ChatSessionService — SDK launch identity (TASK_2026_584)', () => {
             ...input,
             model: 'claude-any-model',
           }),
-        ).resolves.toEqual({ accepted: true, resolvedModel: 'claude-any-model' });
+        ).resolves.toEqual({
+          accepted: true,
+          resolvedModel: 'claude-any-model',
+        });
         const passThroughWarns = h.logger.warn.mock.calls.filter(([message]) =>
           String(message).includes('passing the requested child model through'),
         );
@@ -705,6 +727,7 @@ describe('ChatSessionService — SDK launch identity (TASK_2026_584)', () => {
       );
       expect(h.resolveSessionFields).toHaveBeenCalledWith({
         workspaceRoot: ROOT,
+        selectedStyleName: null,
       });
     });
     it('still reads the .mcp.json registration and downgrades MCP when it is absent', async () => {
@@ -739,16 +762,80 @@ describe('ChatSessionService — SDK launch identity (TASK_2026_584)', () => {
       );
     });
   });
+  describe('answer audience and the visual reports switch (TASK_2026_2652)', () => {
+    it('marks a main chat start as answering the user, with the switch snapshot', async () => {
+      const h = makeHarness();
+      await h.service.startSession({
+        tabId: 'tab-1',
+        prompt: 'Hello',
+        workspacePath: ROOT,
+      });
+      const config = startConfig(h);
+      expect(config['answerAudience']).toBe('user');
+      expect(config['visualReports']).toEqual({
+        enabled: true,
+        selectedStyleName: null,
+      });
+      // The active-workspace scope the style activation reads: one read
+      // feeds both the style and the gate.
+      expect(h.resolveVisualReports).toHaveBeenCalledWith();
+      expect(h.resolveSessionFields).toHaveBeenCalledWith({
+        workspaceRoot: ROOT,
+        selectedStyleName: null,
+      });
+    });
+
+    it.each([
+      ['a surface chat', { surfaceMode: true }],
+      ['an apps chat', { mcpToolProfile: 'apps' as const }],
+    ])('keeps %s as agent with the switch on', async (_label, extra) => {
+      const h = makeHarness();
+      await h.service.startSession({
+        tabId: 'tab-1',
+        prompt: 'Hello',
+        workspacePath: ROOT,
+        ...extra,
+      });
+      const config = startConfig(h);
+      expect('answerAudience' in config).toBe(false);
+      expect('visualReports' in config).toBe(false);
+      expect(h.resolveVisualReports).not.toHaveBeenCalled();
+    });
+
+    it('keeps a child session (ptah_session_start) as agent with the switch on', async () => {
+      const h = makeHarness();
+      await h.service.startAgentChildSession(childParams());
+      const config = startConfig(h);
+      expect('answerAudience' in config).toBe(false);
+      expect('visualReports' in config).toBe(false);
+      expect('ptahUiFence' in config).toBe(false);
+      expect(h.resolveVisualReports).not.toHaveBeenCalled();
+    });
+
+    it('keeps a handoff session as agent with the switch on', async () => {
+      const h = makeHarness();
+      await h.service.startHandoffSession(handoffParams());
+      const config = startConfig(h);
+      expect('answerAudience' in config).toBe(false);
+      expect('visualReports' in config).toBe(false);
+      expect(h.resolveVisualReports).not.toHaveBeenCalled();
+    });
+  });
+
   describe('startAgentChildSession', () => {
     it('reports only the tool profile evidence returned by the SDK start', async () => {
       const h = makeHarness();
-      expect(await h.service.startAgentChildSession(childParams())).toEqual({ success: true });
+      expect(await h.service.startAgentChildSession(childParams())).toEqual({
+        success: true,
+      });
       const observed = makeHarness();
       observed.startChatSession.mockResolvedValueOnce({
         [Symbol.asyncIterator]: jest.fn(),
         toolProfileApplied: true,
       });
-      expect(await observed.service.startAgentChildSession(childParams())).toEqual({
+      expect(
+        await observed.service.startAgentChildSession(childParams()),
+      ).toEqual({
         success: true,
         toolProfileApplied: true,
       });
@@ -1123,7 +1210,11 @@ describe('ChatSessionService — SDK launch identity (TASK_2026_584)', () => {
           h.registerEnd.mock.calls[0][0]({
             sessionId: SOURCE_TAB,
             workspaceRoot: ROOT,
-            pendingContinuation: { tabId: SOURCE_TAB, text: 'rest', yieldedAt: 1 },
+            pendingContinuation: {
+              tabId: SOURCE_TAB,
+              text: 'rest',
+              yieldedAt: 1,
+            },
           });
         } catch {
           // Resume-state persistence needs a registry this harness has no stub for.

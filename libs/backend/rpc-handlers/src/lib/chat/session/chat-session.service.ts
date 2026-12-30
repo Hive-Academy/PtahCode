@@ -422,6 +422,8 @@ interface SdkSessionLaunch {
  */
 export interface CarryOverLaunch {
   readonly expectedProviderId: string;
+  /** The old session: the new chat keeps its Delegate first state. */
+  readonly sourceSessionId?: SessionId;
   /**
    * Called synchronously once the provider pin passed, right before the
    * adapter starts the session, so the next resolution of the tab can be
@@ -472,6 +474,16 @@ function findLevelKey(
     if (entry.tabId === sessionIdOrTabId) return key;
   }
   return undefined;
+}
+
+interface ActiveRestart {
+  readonly sessionId: string;
+  readonly tabId: string;
+  explicit?: {
+    level: PermissionLevel;
+    globalAtRestart: PermissionLevel | undefined;
+  };
+  closed?: boolean;
 }
 
 /**
@@ -583,6 +595,27 @@ interface RecoveryWatch {
 }
 
 /**
+ * A key of the maps indexed by both session and tab id. Each kind has its own
+ * namespace, so a session UUID that equals an unrelated tab id can never make
+ * one entity's entry look like the other's (#1634).
+ */
+type IntentKey = `session:${string}` | `tab:${string}`;
+
+const sessionIntentKey = (id: string): IntentKey => `session:${id}`;
+const tabIntentKey = (id: string): IntentKey => `tab:${id}`;
+
+/** The intent keys of a session and, when known, its tab. */
+function intentKeys(
+  sessionId: string | undefined,
+  tabId?: string | undefined,
+): IntentKey[] {
+  const keys: IntentKey[] = [];
+  if (sessionId) keys.push(sessionIntentKey(sessionId));
+  if (tabId) keys.push(tabIntentKey(tabId));
+  return keys;
+}
+
+/**
  * An open user `chat:continue` / `chat:resume`, registered at RPC entry. A
  * stop (`chat:abort`, tab close) of its session or tab sets `stopped`, so the
  * call never activates the session afterwards. A flag, not a counter sample:
@@ -591,23 +624,23 @@ interface RecoveryWatch {
 interface UserIntent {
   stopped: boolean;
   readonly end: () => void;
-  /** The session the call is for — `keys[0]` at `beginUserIntent`. */
+  /** The session the call is for. */
   readonly ownerSessionId: string;
 }
 
 @injectable()
 export class ChatSessionService {
-  /** Activation gates by session or tab id (see `withActivationGate`). */
-  private activationGateMap?: Map<string, Promise<void>>;
-  /** Watchdog recoveries in progress by session or tab id. */
-  private recoveryWatchMap?: Map<string, Set<RecoveryWatch>>;
+  /** Activation gates by namespaced session or tab key (see `withActivationGate`). */
+  private activationGateMap?: Map<IntentKey, Promise<void>>;
+  /** Watchdog recoveries in progress by namespaced session or tab key. */
+  private recoveryWatchMap?: Map<IntentKey, Set<RecoveryWatch>>;
 
   // Lazy so that receivers built without the constructor (prototype specs) still work.
-  private get activationGates(): Map<string, Promise<void>> {
+  private get activationGates(): Map<IntentKey, Promise<void>> {
     return (this.activationGateMap ??= new Map());
   }
 
-  private get recoveryWatches(): Map<string, Set<RecoveryWatch>> {
+  private get recoveryWatches(): Map<IntentKey, Set<RecoveryWatch>> {
     return (this.recoveryWatchMap ??= new Map());
   }
 
@@ -632,10 +665,10 @@ export class ChatSessionService {
     return (this.continuationRecoveryTabMap ??= new Map());
   }
 
-  /** Open user `chat:continue` / `chat:resume` calls by session or tab id. */
-  private userIntentMap?: Map<string, Set<UserIntent>>;
+  /** Open user `chat:continue` / `chat:resume` calls by namespaced session or tab key. */
+  private userIntentMap?: Map<IntentKey, Set<UserIntent>>;
 
-  private get userIntents(): Map<string, Set<UserIntent>> {
+  private get userIntents(): Map<IntentKey, Set<UserIntent>> {
     return (this.userIntentMap ??= new Map());
   }
 
@@ -655,8 +688,8 @@ export class ChatSessionService {
   // The level of a live query that a restart interrupted, with the global
   // level when the restart began. It is kept until a resume of the session
   // succeeds or the session ends, so a failed replacement resume does not let
-  // the retry start at the global default. A tab close keeps it: another tab
-  // can still show the session.
+  // the retry start at the global default. A tab close keeps it while another
+  // tab still shows the session, else no looser than the global level.
   private restartLevels?: Map<
     string,
     {
@@ -681,23 +714,18 @@ export class ChatSessionService {
 
   // Levels the user chose for a chat whose save is still pending. Each one
   // only caps a start of that chat, so an unsaved looser level has no effect.
+  // The live record already shows the choice, so `previous` keeps the level
+  // that the query ran at before it.
   private readonly pendingLevelCaps = new Set<{
     readonly id: string;
     readonly level: PermissionLevel;
+    readonly previous: PermissionLevel | undefined;
   }>();
 
-  // Active live-restart interrupts awaiting teardown, so an explicit toggle
-  // during interruptSession (before restartLevels is written) is preserved.
-  private readonly activeLiveRestarts: Record<
-    string,
-    {
-      tabId: string;
-      explicit?: {
-        level: PermissionLevel;
-        globalAtRestart: PermissionLevel | undefined;
-      };
-    }
-  > = Object.create(null);
+  // Live restarts and slash relaunches in progress, one entry for each call. An
+  // explicit choice of the user meanwhile (before restartLevels is written) is
+  // kept in each entry of the chat. `closed`: the chat closed meanwhile.
+  private readonly activeLiveRestarts = new Set<ActiveRestart>();
 
   private recordQueryRole(
     sessionId: string,
@@ -864,7 +892,7 @@ export class ChatSessionService {
     string,
     {
       readonly workspaceId: string;
-      readonly sessionName: string;
+      readonly sessionName?: string;
     }
   >();
 
@@ -1356,12 +1384,18 @@ export class ChatSessionService {
         this.restartLevels?.delete(sessionId);
         if (tabId) this.restartLevels?.delete(tabId);
         const closed = this.closedWhileEnding?.delete(sessionId) === true;
+        const endedLevel = this.levelBeforePendingChoice(
+          permissionLevel,
+          sessionId,
+          tabId ?? sessionId,
+        );
         if (closed || cause === 'tab-close' || cause === 'workspace-close') {
           this.recoveryLevels?.delete(sessionId);
-        } else if (permissionLevel) {
+          this.noteRestartClosed(sessionId);
+        } else if (endedLevel) {
           (this.recoveryLevels ??= new Map()).set(sessionId, {
             tabId: tabId ?? sessionId,
-            level: permissionLevel,
+            level: endedLevel,
           });
         }
         if (cause === 'stream-exit' && pendingContinuation) {
@@ -1780,6 +1814,37 @@ export class ChatSessionService {
   }
 
   /**
+   * The Delegate first state a carry-over keeps from the old session. The
+   * switch of the tab wins over the stored mode, because it can be unsent. A
+   * child stays a child, and a provider that does not support the mode gets none.
+   */
+  private async carriedDelegateFirst(
+    sourceSessionId: SessionId,
+    tabMode: ChatStartParams['delegateFirst'],
+    providerId: string,
+  ): Promise<{
+    readonly isChild: boolean;
+    readonly mode?: ChatStartParams['delegateFirst'];
+    readonly persona?: string;
+  }> {
+    const metadata =
+      await this.resolveDelegateFirstChildMetadata(sourceSessionId);
+    if (metadata?.isChildSession) return { isChild: true };
+    if (!delegateFirstProviderSupported(providerId)) return { isChild: false };
+    const mode =
+      tabMode ??
+      this.delegateFirst?.sessionState({ sessionId: sourceSessionId })?.mode;
+    return {
+      isChild: false,
+      mode,
+      persona: this.delegateFirstChatPersonaForState(
+        { kind: 'chat', mode },
+        providerId,
+      ),
+    };
+  }
+
+  /**
    * The mode change of a follow-up held behind the running turn, kept by the
    * follow-up queue until a turn claims it. Built here, not inline in
    * `continueSessionUnderIntent`, so the held action keeps only these values
@@ -2113,6 +2178,15 @@ export class ChatSessionService {
         }
       }
 
+      const carried = launch?.sourceSessionId
+        ? await this.carriedDelegateFirst(
+            launch.sourceSessionId,
+            params.delegateFirst,
+            launch.expectedProviderId,
+          )
+        : undefined;
+      const delegateFirst = carried ? carried.mode : params.delegateFirst;
+
       const { runtime } = await this.launchSdkSession({
         spaceSnapshotAtDispatch: this.spaceSnapshotAtDispatch(
           tabId,
@@ -2128,18 +2202,26 @@ export class ChatSessionService {
         beforeDispatch: () => {
           // Here, not earlier: a start refused before the launch must keep the
           // record of the session that still lives in this tab.
-          if (
-            params.delegateFirst &&
+          if (carried?.isChild) {
+            this.delegateFirst?.begin(tabId, 'child');
+            this.pendingChildHandoffs.set(tabId, {
+              workspaceId: workspacePath,
+              ...(name !== undefined ? { sessionName: name } : {}),
+            });
+          } else if (
+            delegateFirst &&
             !params.sessionRole &&
             delegateFirstProviderSupported(preparationProviderId)
           ) {
-            this.delegateFirst?.begin(tabId, 'chat', params.delegateFirst);
+            this.delegateFirst?.begin(tabId, 'chat', delegateFirst);
           } else {
             this.delegateFirst?.begin(tabId, 'chat');
           }
           return this.userLanePins?.noteChat(params, launch ? '' : prompt);
         },
-        ...(params.surfaceMode || params.mcpToolProfile === 'apps'
+        ...(params.surfaceMode ||
+        params.mcpToolProfile === 'apps' ||
+        carried?.isChild
           ? {}
           : { mainChat: true }),
         tabId,
@@ -2150,7 +2232,9 @@ export class ChatSessionService {
           ? { clientMessageId: params.clientMessageId }
           : {}),
         name,
-        options,
+        options: carried?.persona
+          ? { ...options, systemPrompt: carried.persona }
+          : options,
         mcpServerRunning,
         mcpServersOverride: pi ? undefined : params.mcpServersOverride,
         surfaceMode: params.surfaceMode,
@@ -2190,6 +2274,7 @@ export class ChatSessionService {
     } catch (error) {
       timingResult = 'error';
       localCommandPin?.undo();
+      if (launch) this.pendingChildHandoffs.delete(params.tabId);
       const neverAdmitted = !launched
         ? { attachmentsNeverAdmitted: true as const }
         : {};
@@ -3409,7 +3494,15 @@ export class ChatSessionService {
    * Call it before the choice is saved: a query can start during the save.
    */
   capStartLevel(sessionIdOrTabId: string, level: PermissionLevel): () => void {
-    const cap = { id: sessionIdOrTabId, level };
+    const cap = {
+      id: sessionIdOrTabId,
+      level,
+      previous: this.levelBeforePendingChoice(
+        this.getLiveSessionPermissionLevel(sessionIdOrTabId as SessionId),
+        sessionIdOrTabId,
+        sessionIdOrTabId,
+      ),
+    };
     this.pendingLevelCaps.add(cap);
     return () => void this.pendingLevelCaps.delete(cap);
   }
@@ -3425,10 +3518,8 @@ export class ChatSessionService {
   ): void {
     const matchKey = findLevelKey(this.restartLevels, sessionIdOrTabId);
     const recoveryKey = findLevelKey(this.recoveryLevels, sessionIdOrTabId);
-    const activeKey =
-      matchKey ??
-      this.findActiveLiveRestartKey(sessionIdOrTabId) ??
-      recoveryKey;
+    const active = this.activeRestartsOf(sessionIdOrTabId);
+    const activeKey = matchKey ?? active[0]?.sessionId ?? recoveryKey;
     if (!activeKey) return;
     const liveRecord = this.handoffLifecycle?.find(activeKey);
     const adapterWithGetter = this.sdkAdapter as {
@@ -3448,6 +3539,7 @@ export class ChatSessionService {
     const recovery = recoveryKey && this.recoveryLevels?.get(recoveryKey);
     if (recovery) recovery.level = level;
     const globalAtRestart = this.globalPermissions?.getPermissionLevel();
+    for (const restart of active) restart.explicit = { level, globalAtRestart };
     if (matchKey) {
       if (!this.restartLevels) return;
       const entry = this.restartLevels.get(matchKey);
@@ -3458,29 +3550,20 @@ export class ChatSessionService {
         globalAtRestart,
         explicit: true,
       });
-      return;
-    }
-    const active = this.activeLiveRestarts[activeKey];
-    if (active) {
-      active.explicit = { level, globalAtRestart };
     }
   }
 
-  private findActiveLiveRestartKey(
-    sessionIdOrTabId: string,
-  ): string | undefined {
-    if (
-      Object.prototype.hasOwnProperty.call(
-        this.activeLiveRestarts,
-        sessionIdOrTabId,
-      )
-    ) {
-      return sessionIdOrTabId;
-    }
-    for (const [key, entry] of Object.entries(this.activeLiveRestarts)) {
-      if (entry.tabId === sessionIdOrTabId) return key;
-    }
-    return undefined;
+  private activeRestartsOf(sessionIdOrTabId: string): ActiveRestart[] {
+    return [...(this.activeLiveRestarts ?? [])].filter(
+      ({ sessionId, tabId }) =>
+        sessionId === sessionIdOrTabId || tabId === sessionIdOrTabId,
+    );
+  }
+
+  /** A relaunch that fails after the chat closed must keep no level for it. */
+  private noteRestartClosed(sessionIdOrTabId: string): void {
+    for (const restart of this.activeRestartsOf(sessionIdOrTabId))
+      restart.closed = true;
   }
 
   /**
@@ -3504,6 +3587,145 @@ export class ChatSessionService {
         ? globalNow
         : undefined,
     );
+  }
+
+  /** Narrows a start level by each choice for the chat whose save is pending. */
+  private levelWithPendingCaps(
+    level: PermissionLevel | undefined,
+    sessionId: string,
+    tabId: string,
+  ): PermissionLevel | undefined {
+    const caps = this.pendingCapsOf(sessionId, tabId);
+    return caps.length === 0
+      ? level
+      : stricterPermissionLevel(
+          level ?? this.globalPermissions?.getPermissionLevel(),
+          ...caps.map((cap) => cap.level),
+        );
+  }
+
+  /**
+   * Narrows the level of a live query to the level before each choice whose
+   * save is pending, because the query already runs at that choice.
+   */
+  private levelBeforePendingChoice(
+    liveLevel: PermissionLevel | undefined,
+    sessionId: string,
+    tabId: string,
+  ): PermissionLevel | undefined {
+    return stricterPermissionLevel(
+      liveLevel,
+      ...this.pendingCapsOf(sessionId, tabId).map((cap) => cap.previous),
+    );
+  }
+
+  private pendingCapsOf(sessionId: string, tabId: string) {
+    return [...(this.pendingLevelCaps ?? [])].filter(
+      ({ id }) => id === sessionId || id === tabId,
+    );
+  }
+
+  /**
+   * The level a slash relaunch of the chat starts at. The relaunch retires the
+   * live query itself, so the level comes from the live record until then.
+   * With no live record, the level that a failed restart or the ended query
+   * left applies. A choice the user makes for the chat meanwhile wins.
+   * `settle` must run once the relaunch returned.
+   */
+  private slashStartLevel(
+    sessionId: SessionId,
+    tabId: string,
+  ): {
+    resolve: () => PermissionLevel | undefined;
+    settle: (started: boolean) => void;
+  } {
+    let liveRecord = this.handoffLifecycle?.find(sessionId);
+    const globalAtRestart = this.globalPermissions?.getPermissionLevel();
+    const restart: ActiveRestart = { sessionId, tabId };
+    this.activeLiveRestarts.add(restart);
+    let liveLevel =
+      liveRecord &&
+      this.levelBeforePendingChoice(
+        liveRecord.permissionLevel,
+        sessionId,
+        tabId,
+      );
+    // Only a Claude relaunch reads the level; another route leaves it kept.
+    let resolved = false;
+
+    const resolve = (): PermissionLevel | undefined => {
+      resolved = true;
+      // The saved level of the running query, which an overlapping relaunch can
+      // have started. While a save is pending, the level read before it stays:
+      // the record already shows the unsaved choice. A choice saved while the
+      // query ends arrives as `restart.explicit`.
+      const current = this.handoffLifecycle?.find(sessionId);
+      if (
+        current?.query &&
+        !current.ending &&
+        this.pendingCapsOf(sessionId, tabId).length === 0
+      ) {
+        liveRecord = current;
+        liveLevel = current.permissionLevel;
+      }
+      const kept =
+        this.restartLevels?.get(sessionId) ?? this.restartLevels?.get(tabId);
+      const ended = this.recoveryLevels?.get(sessionId);
+      let level: PermissionLevel | undefined;
+      if (restart.explicit) {
+        level = this.levelWithRestartChanges(
+          restart.explicit.level,
+          undefined,
+          restart.explicit.globalAtRestart,
+        );
+      } else if (liveLevel) {
+        level = this.levelWithRestartChanges(
+          liveLevel,
+          liveRecord?.permissionLevel,
+          globalAtRestart,
+        );
+      } else if (kept) {
+        level = this.levelWithRestartChanges(
+          kept.level,
+          undefined,
+          kept.globalAtRestart,
+        );
+      } else if (ended) {
+        level = stricterPermissionLevel(
+          ended.level,
+          this.globalPermissions?.getPermissionLevel(),
+        );
+      }
+      return this.levelWithPendingCaps(level, sessionId, tabId);
+    };
+
+    const settle = (started: boolean): void => {
+      this.activeLiveRestarts.delete(restart);
+      if (!resolved) return;
+      if (started) {
+        // The new query carries the level now.
+        this.restartLevels?.delete(sessionId);
+        this.restartLevels?.delete(tabId);
+        return;
+      }
+      if (restart.closed) return;
+      // The old query is gone and nothing replaced it: keep the level for the
+      // next start, as a failed live restart does.
+      const level =
+        restart.explicit?.level ??
+        stricterPermissionLevel(liveLevel, liveRecord?.permissionLevel);
+      if (!liveRecord || !level || this.sdkAdapter.isSessionActive(sessionId))
+        return;
+      (this.restartLevels ??= new Map()).set(sessionId, {
+        tabId,
+        level,
+        globalAtRestart: restart.explicit
+          ? restart.explicit.globalAtRestart
+          : globalAtRestart,
+        ...(restart.explicit ? { explicit: true } : {}),
+      });
+    };
+    return { resolve, settle };
   }
 
   /**
@@ -3654,9 +3876,18 @@ export class ChatSessionService {
           // Spreads to at most one field — `outputStyleName` for the flag tier or
           // `outputStyleBody` for the user-tier-file-on-localhost fallback, never
           // both (R3 / Req 5.3).
+          // A main chat reads the style selection ONCE, in the scope the style
+          // activation uses, and feeds that value to both the style and the
+          // visual reports gate, so they never disagree (TASK_2026_2652).
+          const visualReports = input.mainChat
+            ? this.outputStyleActivation.resolveVisualReports()
+            : undefined;
           const outputStyle =
             await this.outputStyleActivation.resolveSessionFields({
               workspaceRoot: workspaceId,
+              ...(visualReports
+                ? { selectedStyleName: visualReports.selectedStyleName }
+                : {}),
             });
           // Read after the last await before prepare(), so the model and the
           // provider profile see the same provider.
@@ -3701,6 +3932,11 @@ export class ChatSessionService {
               : {}),
             ...(input.ptahUiFence !== undefined
               ? { ptahUiFence: input.ptahUiFence }
+              : {}),
+            // Only a main chat answers the user. Every other start stays
+            // `agent` by leaving both fields absent (fail closed, TASK_2026_2652).
+            ...(visualReports
+              ? { answerAudience: 'user' as const, visualReports }
               : {}),
             ...(input.botId ? { botId: input.botId } : {}),
           };
@@ -4011,7 +4247,7 @@ export class ChatSessionService {
   ): Promise<ChatContinueResult> {
     // Before any await, so a watchdog recovery sees the user's turn during
     // its account, folder and MCP preflight (TASK_2026_2288 C).
-    const intent = this.beginUserIntent([params.sessionId, params.tabId]);
+    const intent = this.beginUserIntent(params.sessionId, params.tabId);
     try {
       const result = await this.continueSessionUnderIntent(params, intent);
       // Only the router knows whether a slash command launched a replacement query.
@@ -4445,8 +4681,14 @@ export class ChatSessionService {
         };
       }
       if (isSlashCommand) record();
-      const slashResult =
-        await this.slashCommandRouter.routeFollowUpSlashCommand(
+      const slashLevel = isSlashCommand
+        ? this.slashStartLevel(sessionId, tabId)
+        : undefined;
+      let slashResult: Awaited<
+        ReturnType<ChatSlashCommandRouterService['routeFollowUpSlashCommand']>
+      > = null;
+      try {
+        slashResult = await this.slashCommandRouter.routeFollowUpSlashCommand(
           prompt,
           sessionId,
           tabId,
@@ -4455,6 +4697,9 @@ export class ChatSessionService {
             ? {
                 ...params,
                 pluginConfigAncestorRoots: slashLineage.roots,
+                ...(slashLevel
+                  ? { resolvePermissionLevel: slashLevel.resolve }
+                  : {}),
                 ...(slashChildSession ? { isChildSession: true } : {}),
                 ...(slashDerivedPersona
                   ? { derivedSystemPrompt: slashDerivedPersona }
@@ -4478,6 +4723,11 @@ export class ChatSessionService {
             ? [preparationProviderId]
             : []),
         );
+      } finally {
+        slashLevel?.settle(
+          slashResult?.success === true && slashResult.startedQuery === true,
+        );
+      }
       if (slashResult) {
         sent = slashResult.success;
         if (sent) {
@@ -4832,7 +5082,7 @@ export class ChatSessionService {
   async resumeSession(
     params: ChatResumeParams & MainSessionAccountSelection,
   ): Promise<ChatResumeResult> {
-    const intent = this.beginUserIntent([params.sessionId, params.tabId]);
+    const intent = this.beginUserIntent(params.sessionId, params.tabId);
     try {
       return await this.resumeSessionUnderIntent(params, intent);
     } finally {
@@ -5253,9 +5503,22 @@ export class ChatSessionService {
     }
   }
 
-  /** A closed chat keeps no recovery level, also when its query still ends. */
+  /**
+   * A closed chat keeps no recovery level, also when its query still ends, and
+   * no restart level looser than the global level. A stricter restart level
+   * stays: a replacement query that still prepares must honor it.
+   */
   private dropRecoveryLevel(sessionId: SessionId): void {
     this.recoveryLevels?.delete(sessionId);
+    const kept = this.restartLevels?.get(sessionId);
+    if (kept) {
+      kept.level =
+        stricterPermissionLevel(
+          kept.level,
+          this.globalPermissions?.getPermissionLevel(),
+        ) ?? kept.level;
+    }
+    this.noteRestartClosed(sessionId);
     const record = this.handoffLifecycle?.find(sessionId);
     if (record?.ending) {
       (this.closedWhileEnding ??= new Set()).add(
@@ -5505,7 +5768,7 @@ export class ChatSessionService {
     systemPrompt?: string,
     sessionRole?: ChatSessionRole,
   ): Promise<SessionActivation> {
-    return this.withActivationGate([sessionId, tabId], 'user', () =>
+    return this.withActivationGate(sessionId, tabId, 'user', () =>
       this.activateSession(
         sessionId,
         tabId,
@@ -5645,109 +5908,117 @@ export class ChatSessionService {
         return { activated: true };
       if (!end?.clean) return { activated: false, reason: 'no-clean-end' };
 
-      const result = await this.withRecoveryWatch(keys, (watch) =>
-        this.withActivationGate(
-          keys,
-          'recovery',
-          async (): Promise<ParentActivationResult> => {
-            const preflight = (): ParentActivationResult | undefined => {
-              if (stopped()) return { activated: false, reason: 'stopped' };
-              if (this.hasLiveSessionStream(sessionId, end.tabId))
-                return { activated: true };
-              if (watch.userArrived || this.hasUserIntent(keys)) {
-                return { activated: false, reason: 'user-active' };
-              }
-              if (
-                end.tabRebound ||
-                this.streamBroadcaster.getStreamEnd(sessionId) !== end ||
-                !this.followUpQueue?.isTabBoundToSession(sessionId, end.tabId)
-              ) {
-                return { activated: false, reason: 'not-owned' };
-              }
-              return undefined;
-            };
-            const beforeRead = preflight();
-            if (beforeRead) return beforeRead;
-            const metadata = await this.sessionMetadataStore.get(sessionId);
-            const afterMetadata = preflight();
-            if (afterMetadata) return afterMetadata;
-            if (
-              metadata?.codexExecution?.runtime === 'codex-app-server' ||
-              metadata?.providerSessionExecution?.runtime === 'provider-session'
-            ) {
-              return { activated: false, reason: 'unsupported-runtime' };
-            }
-            const folder =
-              await this.historyRead.resolveSessionFolder(sessionId);
-            const afterFolder = preflight();
-            if (afterFolder) return afterFolder;
-            if (!folder)
-              return {
-                activated: false,
-                reason: 'resume-failed',
-                detail: 'Session folder is missing',
+      const result = await this.withRecoveryWatch(
+        sessionId,
+        end.tabId,
+        (watch) =>
+          this.withActivationGate(
+            sessionId,
+            end.tabId,
+            'recovery',
+            async (): Promise<ParentActivationResult> => {
+              const preflight = (): ParentActivationResult | undefined => {
+                if (stopped()) return { activated: false, reason: 'stopped' };
+                if (this.hasLiveSessionStream(sessionId, end.tabId))
+                  return { activated: true };
+                if (
+                  watch.userArrived ||
+                  this.hasUserIntent(sessionId, end.tabId)
+                ) {
+                  return { activated: false, reason: 'user-active' };
+                }
+                if (
+                  end.tabRebound ||
+                  this.streamBroadcaster.getStreamEnd(sessionId) !== end ||
+                  !this.followUpQueue?.isTabBoundToSession(sessionId, end.tabId)
+                ) {
+                  return { activated: false, reason: 'not-owned' };
+                }
+                return undefined;
               };
-            const activation = await this.activateSession(
-              sessionId,
-              end.tabId,
-              folder,
-              undefined,
-              () => preflight() !== undefined,
-              true,
-              this.recoveryRoles?.get(sessionId)?.role,
-              true,
-            );
-            // Older sessions can have transcript history without metadata.
-            const deleted =
-              !stopped() &&
-              metadata != null &&
-              !(await this.sessionMetadataStore.get(sessionId));
-            if (stopped() || deleted) {
-              if ('resumed' in activation && activation.resumed)
-                await this.endRecoveredSession(sessionId);
-              return { activated: false, reason: 'stopped' };
-            }
-            if ('resumed' in activation && activation.resumed) {
-              // The durable signal first: a competing session's `chat:resume`
-              // already finished and rebound the tab away from this one. Report
-              // the nonretryable reason the delivery drainer expects for a lost
-              // tab.
+              const beforeRead = preflight();
+              if (beforeRead) return beforeRead;
+              const metadata = await this.sessionMetadataStore.get(sessionId);
+              const afterMetadata = preflight();
+              if (afterMetadata) return afterMetadata;
               if (
-                end.tabRebound ||
-                !this.followUpQueue?.isTabBoundToSession(sessionId, end.tabId)
+                metadata?.codexExecution?.runtime === 'codex-app-server' ||
+                metadata?.providerSessionExecution?.runtime ===
+                  'provider-session'
               ) {
-                await this.endRecoveredSession(sessionId);
-                return { activated: false, reason: 'not-owned' };
+                return { activated: false, reason: 'unsupported-runtime' };
               }
-              // A concurrent chat:resume/continue of a *different* session on
-              // this tab registers its intent (`beginUserIntent`) synchronously,
-              // before its own history read, but this SDK resume can still
-              // finish first — the tab binding above only updates once that
-              // other call's (possibly slow) history read completes. Report the
-              // retryable reason: that other call may yet fail and leave this
-              // tab free again. Scoped to a different session: `watch.userArrived`
-              // / `hasUserIntent` also trip on this same session's own open
-              // (e.g. history-only) call, which must not tear down the stream it
-              // just (successfully) brought back (#1580).
-              if (this.hasOtherSessionIntent(end.tabId, sessionId)) {
-                await this.endRecoveredSession(sessionId);
-                return { activated: false, reason: 'user-active' };
+              const folder =
+                await this.historyRead.resolveSessionFolder(sessionId);
+              const afterFolder = preflight();
+              if (afterFolder) return afterFolder;
+              if (!folder)
+                return {
+                  activated: false,
+                  reason: 'resume-failed',
+                  detail: 'Session folder is missing',
+                };
+              const activation = await this.activateSession(
+                sessionId,
+                end.tabId,
+                folder,
+                undefined,
+                () => preflight() !== undefined,
+                true,
+                this.recoveryRoles?.get(sessionId)?.role,
+                true,
+              );
+              // Older sessions can have transcript history without metadata.
+              const deleted =
+                !stopped() &&
+                metadata != null &&
+                !(await this.sessionMetadataStore.get(sessionId));
+              if (stopped() || deleted) {
+                if ('resumed' in activation && activation.resumed)
+                  await this.endRecoveredSession(sessionId);
+                return { activated: false, reason: 'stopped' };
               }
-            }
-            if ('alreadyActive' in activation || activation.resumed)
-              return { activated: true };
-            return (
-              preflight() ??
-              (activation.error === PARENT_RUNTIME_MISMATCH
-                ? { activated: false, reason: 'unsupported-runtime' }
-                : {
-                    activated: false,
-                    reason: 'resume-failed',
-                    detail: activation.error,
-                  })
-            );
-          },
-        ),
+              if ('resumed' in activation && activation.resumed) {
+                // The durable signal first: a competing session's `chat:resume`
+                // already finished and rebound the tab away from this one. Report
+                // the nonretryable reason the delivery drainer expects for a lost
+                // tab.
+                if (
+                  end.tabRebound ||
+                  !this.followUpQueue?.isTabBoundToSession(sessionId, end.tabId)
+                ) {
+                  await this.endRecoveredSession(sessionId);
+                  return { activated: false, reason: 'not-owned' };
+                }
+                // A concurrent chat:resume/continue of a *different* session on
+                // this tab registers its intent (`beginUserIntent`) synchronously,
+                // before its own history read, but this SDK resume can still
+                // finish first — the tab binding above only updates once that
+                // other call's (possibly slow) history read completes. Report the
+                // retryable reason: that other call may yet fail and leave this
+                // tab free again. Scoped to a different session: `watch.userArrived`
+                // / `hasUserIntent` also trip on this same session's own open
+                // (e.g. history-only) call, which must not tear down the stream it
+                // just (successfully) brought back (#1580).
+                if (this.hasOtherSessionIntent(end.tabId, sessionId)) {
+                  await this.endRecoveredSession(sessionId);
+                  return { activated: false, reason: 'user-active' };
+                }
+              }
+              if ('alreadyActive' in activation || activation.resumed)
+                return { activated: true };
+              return (
+                preflight() ??
+                (activation.error === PARENT_RUNTIME_MISMATCH
+                  ? { activated: false, reason: 'unsupported-runtime' }
+                  : {
+                      activated: false,
+                      reason: 'resume-failed',
+                      detail: activation.error,
+                    })
+              );
+            },
+          ),
       );
       return stopped() ? { activated: false, reason: 'stopped' } : result;
     } catch (error: unknown) {
@@ -5789,13 +6060,12 @@ export class ChatSessionService {
         (id) => this.followUpQueue?.stoppedSince(id, input.endedAt) === true,
       );
     if (stoppedSinceEnd()) return { recovered: false, reason: 'stopped' };
-    const keys = [...new Set([input.sessionId, input.tabId])];
     // A user continue or resume is already in its preflight: the turn is theirs.
-    if (this.hasUserIntent(keys)) {
+    if (this.hasUserIntent(input.sessionId, input.tabId)) {
       return { recovered: false, reason: 'already-active' };
     }
-    return this.withRecoveryWatch(keys, (watch) =>
-      this.withActivationGate(keys, 'recovery', () =>
+    return this.withRecoveryWatch(input.sessionId, input.tabId, (watch) =>
+      this.withActivationGate(input.sessionId, input.tabId, 'recovery', () =>
         this.runWatchdogRecovery(input, stoppedSinceEnd, watch),
       ),
     );
@@ -5860,8 +6130,7 @@ export class ChatSessionService {
       this.followUpQueue?.isTabBoundToSession(input.sessionId, input.tabId) ===
         false;
     if (stoppedSinceEnd()) return { recovered: false, reason: 'stopped' };
-    const keys = [...new Set([input.sessionId, input.tabId])];
-    if (this.hasUserIntent(keys)) {
+    if (this.hasUserIntent(input.sessionId, input.tabId)) {
       return { recovered: false, reason: 'already-active' };
     }
     const now = Date.now();
@@ -5879,15 +6148,18 @@ export class ChatSessionService {
     // Reserve the slot before the awaits so concurrent ends cannot exceed the cap.
     recent.push(now);
     this.continuationRecoveries.set(input.sessionId, recent);
-    const result = await this.withRecoveryWatch(keys, (watch) =>
-      this.withActivationGate(keys, 'recovery', () =>
-        this.runWatchdogRecovery(
-          { ...input, senderName: CONTINUATION_SENDER },
-          stoppedSinceEnd,
-          watch,
-          'cancelled-continuation',
+    const result = await this.withRecoveryWatch(
+      input.sessionId,
+      input.tabId,
+      (watch) =>
+        this.withActivationGate(input.sessionId, input.tabId, 'recovery', () =>
+          this.runWatchdogRecovery(
+            { ...input, senderName: CONTINUATION_SENDER },
+            stoppedSinceEnd,
+            watch,
+            'cancelled-continuation',
+          ),
         ),
-      ),
     );
     // A stop or a user activation launched nothing: give the slot back.
     // Resume and send failures keep it, so a failing resume cannot repeat.
@@ -5951,9 +6223,11 @@ export class ChatSessionService {
   }
 
   private async withRecoveryWatch<T>(
-    keys: readonly string[],
+    sessionId: string,
+    tabId: string | undefined,
     run: (watch: RecoveryWatch) => Promise<T>,
   ): Promise<T> {
+    const keys = intentKeys(sessionId, tabId);
     const watch: RecoveryWatch = { userArrived: false };
     for (const key of keys) {
       const watches = this.recoveryWatches.get(key) ?? new Set<RecoveryWatch>();
@@ -6099,29 +6373,31 @@ export class ChatSessionService {
   }
 
   /**
-   * Record an open user `chat:continue` / `chat:resume` for the keys and mark
-   * any watchdog recovery of them, so the recovery stands down. Call it at RPC
-   * entry, before the first await: a stop of either key from then on cancels
-   * the call's activation (TASK_2026_2288 C). `keys[0]` must be the session
-   * the call is for — every caller passes `[sessionId, tabId]`.
+   * Record an open user `chat:continue` / `chat:resume` for the session and
+   * tab and mark any watchdog recovery of them, so the recovery stands down.
+   * Call it at RPC entry, before the first await: a stop of either id from
+   * then on cancels the call's activation (TASK_2026_2288 C).
    */
-  private beginUserIntent(keys: readonly (string | undefined)[]): UserIntent {
-    const unique = [...new Set(keys.filter((key): key is string => !!key))];
+  private beginUserIntent(
+    sessionId: string | undefined,
+    tabId: string | undefined,
+  ): UserIntent {
+    const keys = intentKeys(sessionId, tabId);
     let ended = false;
     const intent: UserIntent = {
       stopped: false,
-      ownerSessionId: keys[0] ?? '',
+      ownerSessionId: sessionId ?? '',
       end: () => {
         if (ended) return;
         ended = true;
-        for (const key of unique) {
+        for (const key of keys) {
           const intents = this.userIntents.get(key);
           intents?.delete(intent);
           if (intents?.size === 0) this.userIntents.delete(key);
         }
       },
     };
-    for (const key of unique) {
+    for (const key of keys) {
       const intents = this.userIntents.get(key) ?? new Set<UserIntent>();
       intents.add(intent);
       this.userIntents.set(key, intents);
@@ -6132,8 +6408,13 @@ export class ChatSessionService {
     return intent;
   }
 
-  private hasUserIntent(keys: readonly string[]): boolean {
-    return keys.some((key) => (this.userIntents.get(key)?.size ?? 0) > 0);
+  private hasUserIntent(
+    sessionId: string,
+    tabId?: string | undefined,
+  ): boolean {
+    return intentKeys(sessionId, tabId).some(
+      (key) => (this.userIntents.get(key)?.size ?? 0) > 0,
+    );
   }
 
   /**
@@ -6147,15 +6428,22 @@ export class ChatSessionService {
     sessionId: string,
   ): boolean {
     if (!tabId) return false;
-    for (const intent of this.userIntents.get(tabId) ?? []) {
+    for (const intent of this.userIntents.get(tabIntentKey(tabId)) ?? []) {
       if (intent.ownerSessionId !== sessionId) return true;
     }
     return false;
   }
 
-  /** A stop of `id` cancels the activation of every open user intent for it. */
+  /**
+   * A stop of `id` cancels the activation of every open user intent for it.
+   * `chat:abort` carries one id whose kind is not known (a tab close aborts by
+   * tab id too), so both namespaces of that id are cancelled.
+   */
   private cancelUserIntents(id: string): void {
-    for (const intent of this.userIntents.get(id) ?? []) intent.stopped = true;
+    for (const key of [sessionIntentKey(id), tabIntentKey(id)]) {
+      for (const intent of this.userIntents.get(key) ?? [])
+        intent.stopped = true;
+    }
   }
 
   /**
@@ -6170,8 +6458,7 @@ export class ChatSessionService {
     tabId: string,
     run: () => Promise<T>,
   ): Promise<T | { error: ChatContinueResult }> {
-    const keys = [sessionId, tabId].filter((key) => key.length > 0);
-    return this.withActivationGate(keys, 'user', async () => {
+    return this.withActivationGate(sessionId, tabId, 'user', async () => {
       if (intent.stopped) {
         this.logger.info(
           '[RPC] Activation cancelled by a stop after the request',
@@ -6187,27 +6474,28 @@ export class ChatSessionService {
   }
 
   /**
-   * Run one session activation at a time per key (TASK_2026_2288 C). The
-   * user's `chat:continue`, `chat:resume` and rewind activations and the
+   * Run one session activation at a time per namespaced key (TASK_2026_2288 C).
+   * The user's `chat:continue`, `chat:resume` and rewind activations and the
    * watchdog recovery all go through it with the session and tab ids. A user
    * activation marks any recovery of the same keys on entry, before it waits,
    * so the recovery stands down instead of sending its prompt.
    */
   private async withActivationGate<T>(
-    keys: readonly string[],
+    sessionId: string,
+    tabId: string | undefined,
     owner: 'user' | 'recovery',
     run: () => Promise<T>,
   ): Promise<T> {
-    const unique = [...new Set(keys.filter((key) => key.length > 0))];
+    const keys = intentKeys(sessionId, tabId);
     if (owner === 'user') {
-      for (const key of unique) {
+      for (const key of keys) {
         for (const watch of this.recoveryWatches.get(key) ?? []) {
           watch.userArrived = true;
         }
       }
     }
     for (;;) {
-      const held = unique.flatMap((key) => {
+      const held = keys.flatMap((key) => {
         const gate = this.activationGates.get(key);
         return gate ? [gate] : [];
       });
@@ -6217,11 +6505,11 @@ export class ChatSessionService {
     // No await between the empty check above and these sets.
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => (release = resolve));
-    for (const key of unique) this.activationGates.set(key, gate);
+    for (const key of keys) this.activationGates.set(key, gate);
     try {
       return await run();
     } finally {
-      for (const key of unique) {
+      for (const key of keys) {
         if (this.activationGates.get(key) === gate)
           this.activationGates.delete(key);
       }
@@ -6373,7 +6661,13 @@ export class ChatSessionService {
       ? this.globalPermissions?.getPermissionLevel()
       : kept?.globalAtRestart;
     let restartLevel = stricterPermissionLevel(
-      live ? this.getLiveSessionPermissionLevel(sessionId) : undefined,
+      live
+        ? this.levelBeforePendingChoice(
+            this.getLiveSessionPermissionLevel(sessionId),
+            sessionId,
+            tabId,
+          )
+        : undefined,
       kept?.level,
       params.permissionLevel,
     );
@@ -6400,15 +6694,13 @@ export class ChatSessionService {
           : '[RPC] Session is registered but has no attached stream — ending the dead record before resume',
         { sessionId, tabId },
       );
-      if (live) {
-        this.activeLiveRestarts[sessionId] = { tabId };
-      }
+      const restart: ActiveRestart = { sessionId, tabId };
+      if (live) this.activeLiveRestarts.add(restart);
       try {
         await this.sdkAdapter.interruptSession(sessionId, 'stream-exit');
         // The old query has ended. Recovery must honor the switch even if resume fails.
         if (live) {
-          const explicitDuringInterrupt =
-            this.activeLiveRestarts[sessionId]?.explicit;
+          const explicitDuringInterrupt = restart.explicit;
           this.recordRecoveryRole(sessionId, tabId, params.sessionRole);
           restartLevel = explicitDuringInterrupt
             ? stricterPermissionLevel(
@@ -6422,7 +6714,7 @@ export class ChatSessionService {
           const keptEntryLevel = explicitDuringInterrupt
             ? explicitDuringInterrupt.level
             : restartLevel;
-          if (keptEntryLevel) {
+          if (keptEntryLevel && !restart.closed) {
             (this.restartLevels ??= new Map()).set(sessionId, {
               tabId,
               level: keptEntryLevel,
@@ -6442,7 +6734,7 @@ export class ChatSessionService {
             : new Error(String(cleanupError)),
         );
       } finally {
-        if (live) delete this.activeLiveRestarts[sessionId];
+        if (live) this.activeLiveRestarts.delete(restart);
       }
     }
 
@@ -6523,7 +6815,7 @@ export class ChatSessionService {
       // over from the original start: the provider or the style may have
       // changed since, and Req 5.6 forbids caching the decision across sessions.
       // Named resumes bound this preparation by the handler-entry deadline (D76).
-      const { config, execution, knownSessionChild, metadata } =
+      const { config, execution, knownSessionChild, mainChat, metadata } =
         await this.withinNamedAdmissionDeadline(
           named,
           params.admissionDeadline,
@@ -6531,20 +6823,35 @@ export class ChatSessionService {
             const metadata = await this.sessionMetadataStore.get(sessionId);
             const providerWorkspace =
               pi && metadata ? metadata.workspaceId : workspacePath;
+            const knownSessionChild = this.isDelegateFirstChildSession(
+              sessionId,
+              tabId,
+              metadata,
+            );
+            // A bot session has its own instructions: it is never a main chat,
+            // so the visual reports switch cannot change them.
+            const mainChat =
+              !params.botId &&
+              !knownSessionChild &&
+              !params.surfaceMode &&
+              params.mcpToolProfile !== 'apps';
+            // As the start path: one selection read feeds both the style and
+            // the visual reports gate.
+            const visualReports = mainChat
+              ? this.outputStyleActivation.resolveVisualReports()
+              : undefined;
             const outputStyle =
               await this.outputStyleActivation.resolveSessionFields({
                 workspaceRoot: providerWorkspace,
+                ...(visualReports
+                  ? { selectedStyleName: visualReports.selectedStyleName }
+                  : {}),
               });
             // The stored mode survives recovery, rewind and restart, which
             // re-send no questionCards. An explicit `cards` wins for this turn: a
             // client without the project page must get the question cards.
             const questionCards =
               params.questionCards ?? sessionQuestionCards(metadata);
-            const knownSessionChild = this.isDelegateFirstChildSession(
-              sessionId,
-              tabId,
-              metadata,
-            );
             const identity = this.runtimeProfile
               ? storedChatRuntimeIdentity(
                   sessionId,
@@ -6586,6 +6893,10 @@ export class ChatSessionService {
               ...(params.ptahUiFence !== undefined
                 ? { ptahUiFence: params.ptahUiFence }
                 : {}),
+              // As the start path: only a main chat answers the user.
+              ...(visualReports
+                ? { answerAudience: 'user' as const, visualReports }
+                : {}),
             };
             const execution = this.runtimeProfile
               ? await this.runtimeProfile.prepare(
@@ -6599,7 +6910,13 @@ export class ChatSessionService {
                   currentModel,
                   modelIsStored,
                 );
-            return { config, execution, knownSessionChild, metadata };
+            return {
+              config,
+              execution,
+              knownSessionChild,
+              mainChat,
+              metadata,
+            };
           },
         );
       this.assertPreparationProvider(
@@ -6627,11 +6944,6 @@ export class ChatSessionService {
           },
         };
       }
-      const mainChat =
-        !params.botId &&
-        !knownSessionChild &&
-        !params.surfaceMode &&
-        params.mcpToolProfile !== 'apps';
       const effectiveProviderId =
         execution.runtime === 'claude-sdk'
           ? (execution.providerProfile?.providerId ??
@@ -6685,16 +6997,7 @@ export class ChatSessionService {
           : undefined;
       };
       const cappedStartLevel = (): PermissionLevel | undefined => {
-        const level = startLevel();
-        const caps = [...this.pendingLevelCaps].filter(
-          ({ id }) => id === sessionId || id === tabId,
-        );
-        return caps.length === 0
-          ? level
-          : stricterPermissionLevel(
-              level ?? this.globalPermissions?.getPermissionLevel(),
-              ...caps.map((cap) => cap.level),
-            );
+        return this.levelWithPendingCaps(startLevel(), sessionId, tabId);
       };
       const resumeConfig: AgentSessionResumeConfig = {
         ...config,

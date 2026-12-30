@@ -16,12 +16,21 @@
  */
 
 import { inject, injectable } from 'tsyringe';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'path';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'path';
 import { ulid } from 'ulid';
 import { z } from 'zod';
 import {
   PLATFORM_TOKENS,
   FileType,
+  isPathWithinRoots,
   type IFileSystemProvider,
 } from '@ptah-extension/platform-core';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
@@ -42,6 +51,7 @@ import {
   type GenerationCheckpointManifest,
 } from '../types/generation-checkpoint.types';
 import type { EnhancedPromptTraceMetadata } from '../types/enhanced-prompts.types';
+import { sha256Hex } from './analysis-fingerprint';
 import { extractStackSummary } from './wizard/stack-summary.extractor';
 
 const SERVICE_TAG = '[AnalysisStorage]';
@@ -58,6 +68,14 @@ export type RunDirVariant = 'primary' | 'legacy-fallback';
 export function isLegacyArchiveDirName(name: string): boolean {
   return name.includes(LEGACY_ARCHIVE_MARKER);
 }
+
+/**
+ * State of a file in an analysis folder. `link` is a link directly in the folder,
+ * `refused` is anything else that is not a regular file there, and `unreadable`
+ * is a file system error other than a missing entry.
+ */
+export type AnalysisFileState =
+  'found' | 'missing' | 'link' | 'refused' | 'unreadable';
 
 /** The latest run that still has work a resume can pick up. */
 export interface ResumableRun {
@@ -167,20 +185,30 @@ export class AnalysisStorageService {
   /**
    * Generate a slug from a project type string.
    * e.g., "Angular Nx Monorepo" -> "angular-nx-monorepo"
+   * A name with no Latin letters or digits gets `workspace-` and a short hash of
+   * the name, so the slug is never empty and always names a run folder.
    */
   slugify(text: string): string {
-    return text
-      .toLowerCase()
+    const name = text.toLowerCase();
+    const slug = name
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '')
       .substring(0, 40);
+    return slug || `workspace-${sha256Hex(name.normalize('NFC')).slice(0, 12)}`;
   }
 
   /**
    * Get the absolute path for a slug subdirectory within .ptah/analysis/.
+   * Throws when the slug does not name a direct child of that directory, so a
+   * run folder is never created or deleted anywhere else.
    */
   getSlugDir(workspacePath: string, slug: string): string {
-    return join(this.getAnalysisDir(workspacePath), slug);
+    const root = this.getAnalysisDir(workspacePath);
+    const slugDir = join(root, slug);
+    if (dirname(resolve(slugDir)) !== resolve(root)) {
+      throw new Error('Analysis folder is not inside the analysis root.');
+    }
+    return slugDir;
   }
 
   /** Resolve a run directory without I/O. Slugify never emits `--`, so the
@@ -203,8 +231,9 @@ export class AnalysisStorageService {
    * under `<workspace>/.ptah/analysis`.
    *
    * Accepts an absolute path or a path relative to the workspace. Returns the
-   * canonical absolute path, or null when the candidate escapes the analysis
-   * root through `..` segments or an absolute path elsewhere.
+   * canonical absolute path, or null when the candidate is neither the analysis
+   * root nor a direct child of it. This is a path check without I/O; the file
+   * operations of this service refuse a run folder that is a link.
    */
   resolveAuthorizedAnalysisDir(
     workspacePath: string,
@@ -216,7 +245,8 @@ export class AnalysisStorageService {
       : resolve(workspacePath, candidate);
     const rel = relative(root, canonical);
     if (rel === '') return canonical;
-    if (rel.startsWith('..') || isAbsolute(rel)) return null;
+    if (rel.startsWith('..') || rel.includes(sep) || isAbsolute(rel))
+      return null;
     return canonical;
   }
 
@@ -285,18 +315,110 @@ export class AnalysisStorageService {
   // ---------------------------------------------------------------------------
 
   /**
-   * Write a phase output file to a slug directory.
+   * Find a file of an analysis folder by name. It is `found` only when it is a
+   * regular file directly in that folder and the resolved path stays there.
+   * A run folder must not be a link itself; the analysis root may be one.
+   * `link` is a link directly in the folder: it is never followed, but it can be
+   * replaced. Every file operation on a run folder goes through this check.
    */
+  private async locateFile(
+    dir: string,
+    filename: string,
+  ): Promise<
+    | { state: 'found'; path: string }
+    | { state: Exclude<AnalysisFileState, 'found'> }
+  > {
+    const folder = resolve(dir);
+    const target = join(folder, filename);
+    const isAnalysisRoot =
+      basename(folder) === 'analysis' && basename(dirname(folder)) === '.ptah';
+    let state: 'link' | 'refused' = 'refused';
+    try {
+      if (!isAbsolute(filename) && dirname(target) === folder) {
+        const folderStat = isAnalysisRoot
+          ? await this.fs.stat(folder)
+          : await this.fs.lstat(folder);
+        if (folderStat.type === FileType.Directory) {
+          const { type } = await this.fs.lstat(target);
+          if (type === FileType.SymbolicLink) state = 'link';
+          if (type === FileType.File) {
+            const realFolder = await this.fs.realpath(folder);
+            const path = await this.fs.realpath(target);
+            if (isPathWithinRoots(path, [realFolder]))
+              return { state: 'found', path };
+          }
+        }
+      }
+    } catch (error: unknown) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (code === 'ENOENT') return { state: 'missing' };
+      // Reported in the log: readers handle the file as absent,
+      // writers fail, and the freshness check reports the run as stale.
+      this.logger.warn(`${SERVICE_TAG} File could not be inspected`, {
+        dir,
+        code,
+      });
+      return { state: 'unreadable' };
+    }
+    this.logger.warn(
+      `${SERVICE_TAG} File ignored: not a regular file in its analysis folder`,
+      { dir },
+    );
+    return { state };
+  }
+
+  /** State of a run's manifest file, without reading it. */
+  async inspectManifest(slugDir: string): Promise<AnalysisFileState> {
+    return (await this.locateFile(slugDir, MANIFEST_FILE)).state;
+  }
+
+  /** `locateFile` for readers: the path, or an error when there is no such file. */
+  private async requireFile(dir: string, filename: string): Promise<string> {
+    const file = await this.locateFile(dir, filename);
+    if (file.state !== 'found') throw new Error('Analysis file not found.');
+    return file.path;
+  }
+
+  /**
+   * Write a file of an analysis folder. A link at that name is replaced and
+   * never followed. Throws when the folder is a link, or when the name is not
+   * directly in the folder or belongs to something other than a file.
+   */
+  private async writeFile(
+    dir: string,
+    filename: string,
+    content: string,
+  ): Promise<void> {
+    await this.fs.createDirectory(dir);
+    const { state } = await this.locateFile(dir, filename);
+    if (state === 'refused' || state === 'unreadable') {
+      throw new Error('Not a regular file in its analysis folder.');
+    }
+    const target = join(dir, filename);
+    if (state === 'link') await this.fs.delete(target);
+    await this.fs.writeFile(target, content);
+  }
+
+  /** Write a phase output file to a slug directory. */
   async writePhaseFile(
     slugDir: string,
     filename: string,
     content: string,
   ): Promise<void> {
-    await this.fs.createDirectory(slugDir);
-    await this.fs.writeFile(
-      join(slugDir, filename),
-      content.replace(/\r\n/g, '\n'),
-    );
+    await this.writeFile(slugDir, filename, content.replace(/\r\n/g, '\n'));
+  }
+
+  /**
+   * Remove a phase file that is a link, so that the phase writes a new regular
+   * file. Only the link is removed, never its target. Other files stay.
+   */
+  async removeLinkedPhaseFile(
+    slugDir: string,
+    filename: string,
+  ): Promise<void> {
+    if ((await this.locateFile(slugDir, filename)).state === 'link') {
+      await this.fs.delete(join(slugDir, filename));
+    }
   }
 
   /** Create sharing rules once, preserving user-maintained versions. */
@@ -316,13 +438,15 @@ export class AnalysisStorageService {
           await this.fs.lstat(file);
           continue;
         } catch (error) {
-          if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') throw error;
+          if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT')
+            throw error;
         }
         await this.fs.createDirectory(analysisDir);
         try {
           await this.fs.writeFileExclusive(file, content);
         } catch (error) {
-          if ((error as NodeJS.ErrnoException | undefined)?.code !== 'EEXIST') throw error;
+          if ((error as NodeJS.ErrnoException | undefined)?.code !== 'EEXIST')
+            throw error;
         }
       } catch (error) {
         // degradation-audit: reported — sharing metadata is optional to the
@@ -336,7 +460,7 @@ export class AnalysisStorageService {
    * Whether a phase output file exists in a slug directory.
    */
   async phaseFileExists(slugDir: string, filename: string): Promise<boolean> {
-    return this.fs.exists(join(slugDir, filename));
+    return (await this.locateFile(slugDir, filename)).state === 'found';
   }
 
   /**
@@ -348,7 +472,7 @@ export class AnalysisStorageService {
     filename: string,
   ): Promise<string | null> {
     try {
-      return await this.fs.readFile(join(slugDir, filename));
+      return await this.fs.readFile(await this.requireFile(slugDir, filename));
     } catch {
       // degradation-audit: optional-capability - the doc comment above says a
       // missing or unreadable phase file returns null; callers (loadMultiPhase)
@@ -373,7 +497,8 @@ export class AnalysisStorageService {
     filename: string,
   ): Promise<number | null> {
     try {
-      return (await this.fs.stat(join(slugDir, filename))).mtime;
+      return (await this.fs.stat(await this.requireFile(slugDir, filename)))
+        .mtime;
     } catch {
       // degradation-audit: optional-capability - a missing file or a provider
       // with no usable stat returns null, and the caller falls back to the
@@ -392,7 +517,7 @@ export class AnalysisStorageService {
     filename: string,
   ): Promise<boolean> {
     try {
-      await this.fs.delete(join(slugDir, filename));
+      await this.fs.delete(await this.requireFile(slugDir, filename));
       return true;
     } catch {
       // degradation-audit: optional-capability - some providers may reject a
@@ -415,7 +540,13 @@ export class AnalysisStorageService {
   ): Promise<void> {
     await this.fs.createDirectory(slugDir);
     const content = JSON.stringify(manifest, null, 2);
-    const temp = join(slugDir, `.${MANIFEST_FILE}.${ulid()}.tmp`);
+    const tempName = `.${MANIFEST_FILE}.${ulid()}.tmp`;
+    // The rename below replaces a linked manifest, so only the folder matters.
+    const { state } = await this.locateFile(slugDir, tempName);
+    if (state === 'refused' || state === 'unreadable') {
+      throw new Error('The run folder is not a regular folder.');
+    }
+    const temp = join(slugDir, tempName);
     let staged = false;
     try {
       await this.fs.writeFileExclusive(temp, content);
@@ -423,7 +554,10 @@ export class AnalysisStorageService {
       await this.renameWithRetry(temp, join(slugDir, MANIFEST_FILE));
     } catch (error) {
       // An exclusive create collision leaves an entry we do not own.
-      if (staged || (error as NodeJS.ErrnoException | undefined)?.code !== 'EEXIST') {
+      if (
+        staged ||
+        (error as NodeJS.ErrnoException | undefined)?.code !== 'EEXIST'
+      ) {
         try {
           await this.fs.delete(temp);
         } catch {
@@ -438,14 +572,21 @@ export class AnalysisStorageService {
    * Windows refuses a rename over a file another process (antivirus, indexer) holds open
    * without delete sharing. Those locks are brief, so retry a few times before failing.
    */
-  private async renameWithRetry(source: string, destination: string): Promise<void> {
+  private async renameWithRetry(
+    source: string,
+    destination: string,
+  ): Promise<void> {
     for (let attempt = 0; ; attempt++) {
       try {
         await this.fs.rename(source, destination);
         return;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException | undefined)?.code;
-        if (attempt >= 4 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) throw error;
+        if (
+          attempt >= 4 ||
+          (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')
+        )
+          throw error;
         await new Promise((resolve) => setTimeout(resolve, 25 * 2 ** attempt));
       }
     }
@@ -463,9 +604,14 @@ export class AnalysisStorageService {
   }
 
   /** Read a current v4 or legacy-v3 manifest. Missing, malformed, v2, and
-   * unknown versions return null; this method never rewrites the file. */
-  async readManifest(slugDir: string): Promise<ManifestReadResult | null> {
-    const parsed = await this.readJson(join(slugDir, MANIFEST_FILE));
+   * unknown versions return null; this method never rewrites the file.
+   * `onReadError` runs when a manifest is there but was not read: a link, not
+   * a regular file, or a file system error. The result is null then too. */
+  async readManifest(
+    slugDir: string,
+    onReadError?: () => void,
+  ): Promise<ManifestReadResult | null> {
+    const parsed = await this.readJson(slugDir, MANIFEST_FILE, onReadError);
     if (parsed === undefined) return null;
     const version =
       typeof parsed === 'object' && parsed !== null && 'version' in parsed
@@ -676,8 +822,11 @@ export class AnalysisStorageService {
     manifest: GenerationCheckpointManifest,
   ): Promise<string> {
     const filePath = this.getGenerationManifestPath(workspacePath, analysisDir);
-    await this.fs.createDirectory(dirname(filePath));
-    await this.fs.writeFile(filePath, JSON.stringify(manifest, null, 2));
+    await this.writeFile(
+      dirname(filePath),
+      GENERATION_MANIFEST_FILE,
+      JSON.stringify(manifest, null, 2),
+    );
     return filePath;
   }
 
@@ -690,7 +839,10 @@ export class AnalysisStorageService {
     analysisDir: string | null,
   ): Promise<GenerationCheckpointManifest | null> {
     const filePath = this.getGenerationManifestPath(workspacePath, analysisDir);
-    const parsed = await this.readJson(filePath);
+    const parsed = await this.readJson(
+      dirname(filePath),
+      GENERATION_MANIFEST_FILE,
+    );
     if (parsed === undefined) return null;
     const result = GenerationCheckpointManifestSchema.safeParse(parsed);
     if (!result.success) {
@@ -748,9 +900,12 @@ export class AnalysisStorageService {
     const markdownPath = join(targetDir, ENHANCED_PROMPT_MARKDOWN_FILE);
     const metadataPath = join(targetDir, ENHANCED_PROMPT_METADATA_FILE);
 
-    await this.fs.createDirectory(targetDir);
-    await this.fs.writeFile(markdownPath, prompt);
-    await this.fs.writeFile(metadataPath, JSON.stringify(metadata, null, 2));
+    await this.writeFile(targetDir, ENHANCED_PROMPT_MARKDOWN_FILE, prompt);
+    await this.writeFile(
+      targetDir,
+      ENHANCED_PROMPT_METADATA_FILE,
+      JSON.stringify(metadata, null, 2),
+    );
 
     this.logger.info(`${SERVICE_TAG} Enhanced prompt trace written`, {
       markdownPath,
@@ -780,9 +935,9 @@ export class AnalysisStorageService {
     const match = await this.findRunById(workspacePath, runId);
     if (!match) return null;
     const filePath = join(match.slugDir, SKILL_REVIEW_FILE);
-    await this.fs.createDirectory(match.slugDir);
-    await this.fs.writeFile(
-      filePath,
+    await this.writeFile(
+      match.slugDir,
+      SKILL_REVIEW_FILE,
       JSON.stringify(
         {
           version: 1,
@@ -809,7 +964,7 @@ export class AnalysisStorageService {
     const match = await this.findRunById(workspacePath, runId);
     if (!match) return null;
     const filePath = join(match.slugDir, SKILL_REVIEW_FILE);
-    const parsed = await this.readJson(filePath);
+    const parsed = await this.readJson(match.slugDir, SKILL_REVIEW_FILE);
     if (parsed === undefined) return null;
     const result = SkillReviewFileSchema.safeParse(parsed);
     if (!result.success) {
@@ -982,17 +1137,35 @@ export class AnalysisStorageService {
   }
 
   /**
-   * Read and parse a JSON file. Returns `undefined` when the file is missing
-   * or is not valid JSON; the file itself is never modified.
+   * Read and parse a JSON file of an analysis folder. Returns `undefined` when
+   * there is no such regular file or it is not valid JSON; it is never modified.
+   * `onReadError` runs first when something is there that could not be read.
    */
-  private async readJson(filePath: string): Promise<unknown | undefined> {
+  private async readJson(
+    dir: string,
+    filename: string,
+    onReadError?: () => void,
+  ): Promise<unknown | undefined> {
+    const file = await this.locateFile(dir, filename);
+    if (file.state !== 'found') {
+      if (file.state !== 'missing') onReadError?.();
+      return undefined;
+    }
     let content: string;
     try {
-      content = await this.fs.readFile(filePath);
-    } catch {
+      content = await this.fs.readFile(file.path);
+    } catch (error: unknown) {
       // degradation-audit: optional-capability - a missing manifest file means
       // "no manifest saved yet", which is this method's documented undefined
-      // return.
+      // return. Any other error is logged and reported through `onReadError`.
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== 'ENOENT') {
+        this.logger.warn(`${SERVICE_TAG} File could not be read`, {
+          dir,
+          code,
+        });
+        onReadError?.();
+      }
       return undefined;
     }
     try {
@@ -1004,7 +1177,7 @@ export class AnalysisStorageService {
       this.logger.warn(
         `${SERVICE_TAG} Manifest is not valid JSON; left as-is`,
         {
-          filePath,
+          filePath: join(dir, filename),
           error: error instanceof Error ? error.message : String(error),
         },
       );

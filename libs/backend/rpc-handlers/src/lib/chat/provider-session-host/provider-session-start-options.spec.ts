@@ -17,6 +17,12 @@ jest.mock('@ptah-extension/agent-sdk', () => ({
     '../../../../../agent-sdk/src/lib/provider-session/provider-session-chat-adapter-error',
   ).ProviderSessionChatAdapterError,
   PTAH_UI_HINT_CODEX: 'PTAH-UI-HINT',
+  VISUAL_REPORTS_TEXT_CODEX: 'VISUAL-REPORTS-TEXT',
+  // The real gate, so the spec tests the decision and not a stub.
+  visualReportsActive: jest.requireActual<
+    typeof import('../../../../../agent-sdk/src/lib/prompt-harness/visual-reports-gate')
+  >('../../../../../agent-sdk/src/lib/prompt-harness/visual-reports-gate')
+    .visualReportsActive,
   // The contract of the real helper: no resolver fails closed (unverified, ptah kept).
   resolveSessionCapabilityPolicy: async (
     resolver: ICapabilityResolver | undefined,
@@ -109,6 +115,56 @@ describe('provider-session start options', () => {
         'fix the login bug',
         workspace,
       );
+    });
+
+    describe('visual reports switch (TASK_2026_2652)', () => {
+      const userChat = {
+        ptahUiFence: true,
+        answerAudience: 'user' as const,
+        visualReports: { enabled: true, selectedStyleName: null },
+        systemPrompt: 'User system prompt.',
+      };
+
+      it('adds the switch text right after the hint for a user chat', async () => {
+        const open = await harness().options.resolve(start(userChat), {
+          workspacePath: workspace,
+        });
+        expect(open.instructions).toContain(
+          'PTAH-UI-HINT\n\nVISUAL-REPORTS-TEXT\n\nUser system prompt.',
+        );
+      });
+
+      it.each([
+        ['answerAudience absent', { ...userChat, answerAudience: undefined }],
+        [
+          'answerAudience agent',
+          { ...userChat, answerAudience: 'agent' as const },
+        ],
+        [
+          'the switch off',
+          {
+            ...userChat,
+            visualReports: { enabled: false, selectedStyleName: null },
+          },
+        ],
+        ['no ptah-ui fence', { ...userChat, ptahUiFence: false }],
+        ['the apps profile', { ...userChat, mcpToolProfile: 'apps' as const }],
+        [
+          'the "Visual Reports" style selected',
+          {
+            ...userChat,
+            visualReports: {
+              enabled: true,
+              selectedStyleName: 'Visual Reports',
+            },
+          },
+        ],
+      ])('adds no switch text with %s', async (_label, config) => {
+        const open = await harness().options.resolve(start(config), {
+          workspacePath: workspace,
+        });
+        expect(open.instructions ?? '').not.toContain('VISUAL-REPORTS-TEXT');
+      });
     });
 
     it('keeps Claude-only core prompt content out of the provider-neutral identity', () => {
@@ -384,6 +440,8 @@ describe('provider-session start options', () => {
             outputStyleBody: 'b',
             mcpToolProfile: 'apps',
             ptahUiFence: true,
+            answerAudience: 'user',
+            visualReports: { enabled: true, selectedStyleName: null },
             runtime: 'provider-session',
             pluginConfigAncestorRoots: undefined,
           }),

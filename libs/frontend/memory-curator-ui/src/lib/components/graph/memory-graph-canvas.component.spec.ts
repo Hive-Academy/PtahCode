@@ -56,6 +56,8 @@ const model: GraphModel = {
   ],
   edges: [],
   clusters: [],
+  groups: [],
+  layoutKey: 'none',
 };
 
 const settle = async () => {
@@ -146,6 +148,19 @@ describe('MemoryGraphCanvasComponent', () => {
     expect(
       fake.calls.findLast((call) => call.method === 'setFrozen')?.args[0],
     ).toBe(true);
+  });
+  it('freezes a new renderer before it gets the model, so it does not start a layout to stop it', async () => {
+    const fixture = TestBed.createComponent(MemoryGraphCanvasComponent);
+    fixture.componentRef.setInput('model', model);
+    fixture.componentRef.setInput('frozen', true);
+    fixture.detectChanges();
+    await settle();
+    fixture.detectChanges();
+    const methods = fake.calls.map((call) => call.method);
+    expect(methods).toContain('setModel');
+    expect(methods.indexOf('setFrozen')).toBeLessThan(
+      methods.indexOf('setModel'),
+    );
   });
   it('forwards renderer events and handles navigation without moving DOM focus', async () => {
     const fixture = await create();
@@ -637,6 +652,8 @@ describe('MemoryGraphCanvasComponent', () => {
       nodes: ['A', 'B', 'C', 'D', 'E'].map(makeNode),
       edges: [],
       clusters: ['A', 'B', 'C', 'D', 'E'],
+      groups: [],
+      layoutKey: 'none',
     };
     fake.positions = () =>
       new Map([
@@ -682,7 +699,56 @@ describe('MemoryGraphCanvasComponent', () => {
     expect(visitedBackward).toEqual(['D', 'C', 'B', 'A', 'E']);
   });
 
-  it('exposes the active cluster or session group as text in the tooltip and live region', async () => {
+  it('names the color of nodes without a group in the legend', async () => {
+    const fixture = await create();
+    fixture.componentRef.setInput('model', {
+      ...model,
+      nodes: model.nodes.map((node) => ({
+        ...node,
+        cluster: '',
+        color: '#112233',
+      })),
+    });
+    fixture.componentRef.setInput('colorBy', 'cluster');
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance['legendColors']()).toEqual([
+      { label: 'No group', color: '#112233' },
+    ]);
+  });
+
+  it('shows the mixed links row only while the model has a mixed link', async () => {
+    const fixture = await create();
+    const host = fixture.nativeElement as HTMLElement;
+    const row = () =>
+      host.querySelector('[data-testid="memory-graph-legend-mixed"]');
+    const show = (kind: 'session' | 'mixed') => {
+      fixture.componentRef.setInput('model', {
+        ...model,
+        edges: [
+          {
+            id: 'ab',
+            source: 'a',
+            target: 'b',
+            kind,
+            weight: 1,
+            dash: 'solid',
+            opacity: 1,
+            count: 2,
+          },
+        ],
+      });
+      fixture.detectChanges();
+    };
+    show('session');
+    expect(row()).toBeNull();
+    show('mixed');
+    expect(row()).not.toBeNull();
+    show('session');
+    expect(row()).toBeNull();
+  });
+
+  it('exposes the active group or session as text in the tooltip and live region', async () => {
     const groupedModel: GraphModel = {
       nodes: [
         {
@@ -700,11 +766,12 @@ describe('MemoryGraphCanvasComponent', () => {
       ],
       edges: [],
       clusters: ['s1'],
+      groups: [],
+      layoutKey: 'none',
     };
     const fixture = await create();
     fixture.componentRef.setInput('model', groupedModel);
     fixture.componentRef.setInput('colorBy', 'cluster');
-    fixture.componentRef.setInput('mode', 'clusters');
     fixture.detectChanges();
     const host = fixture.nativeElement as HTMLElement;
 
@@ -716,7 +783,7 @@ describe('MemoryGraphCanvasComponent', () => {
     fixture.detectChanges();
     expect(
       host.querySelector('[data-testid="memory-graph-tooltip"]')?.textContent,
-    ).toContain('Cluster: s1');
+    ).toContain('Group: s1');
 
     host.focus();
     host.dispatchEvent(
@@ -725,10 +792,9 @@ describe('MemoryGraphCanvasComponent', () => {
     fixture.detectChanges();
     expect(
       host.querySelector('[data-testid="memory-graph-live"]')?.textContent,
-    ).toContain('Cluster: s1');
+    ).toContain('Group: s1');
 
     fixture.componentRef.setInput('colorBy', 'session');
-    fixture.componentRef.setInput('mode', 'nodes');
     fixture.detectChanges();
     expect(
       host.querySelector('[data-testid="memory-graph-tooltip"]')?.textContent,
@@ -791,6 +857,371 @@ describe('MemoryGraphCanvasComponent', () => {
     const styledFixture = await create();
     const styledHost = styledFixture.nativeElement as HTMLElement;
     expect(getComputedStyle(styledHost).outlineOffset).toBe('-3px');
+  });
+
+  it('passes focus and marker ids to the renderer', async () => {
+    const fixture = await create();
+    const distances = new Map([
+      ['a', 0],
+      ['b', 1],
+    ]);
+    const markers = new Set(['b']);
+    fixture.componentRef.setInput('focusDistances', distances);
+    fixture.componentRef.setInput('markerIds', markers);
+    fixture.detectChanges();
+    const last = (method: string) =>
+      fake.calls.filter((call) => call.method === method).at(-1)?.args[0];
+    expect(last('setFocus')).toBe(distances);
+    expect(last('setMarkers')).toBe(markers);
+    fixture.componentRef.setInput('focusDistances', null);
+    fixture.detectChanges();
+    expect(last('setFocus')).toBeNull();
+  });
+
+  it('reads the focus count once, after a pause', async () => {
+    jest.useFakeTimers();
+    try {
+      const fixture = await create();
+      fixture.componentRef.setInput(
+        'focusDistances',
+        new Map([
+          ['a', 0],
+          ['b', 2],
+        ]),
+      );
+      fixture.detectChanges();
+      const live = (fixture.nativeElement as HTMLElement).querySelector(
+        '[data-testid="memory-graph-live"]',
+      );
+      expect(live?.textContent).not.toContain('within');
+      jest.advanceTimersByTime(600);
+      fixture.detectChanges();
+      expect(live?.textContent).toContain('1 memory within 2 steps');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('closes the open group with Escape when nothing is selected', async () => {
+    const fixture = await create();
+    const closed = jest.fn();
+    fixture.componentInstance.groupClose.subscribe(closed);
+    const host = fixture.nativeElement as HTMLElement;
+    const press = () =>
+      host.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    press();
+    expect(closed).not.toHaveBeenCalled();
+    fixture.componentRef.setInput('openGroupId', 'g1');
+    fixture.detectChanges();
+    press();
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it('describes a bubble as a group that Enter opens', async () => {
+    const bubble = {
+      ...model.nodes[0],
+      id: 'bubble:g1',
+      cluster: 'Billing',
+      bubble: { groupId: 'g1', count: 5, nodeIds: [] },
+    };
+    const fixture = TestBed.createComponent(MemoryGraphCanvasComponent);
+    fixture.componentRef.setInput('model', { ...model, nodes: [bubble] });
+    fixture.detectChanges();
+    await settle();
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    host.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+    );
+    fixture.detectChanges();
+    expect(
+      host.querySelector('[data-testid="memory-graph-live"]')?.textContent,
+    ).toContain('Billing, group of 5 memories. Press Enter to open it.');
+  });
+
+  it('announces every memory link that an edge to a bubble stands for', async () => {
+    const fixture = await create();
+    const edge = {
+      source: 'a',
+      kind: 'semantic',
+      weight: 1,
+      dash: 'solid',
+      opacity: 1,
+    } as const;
+    fixture.componentRef.setInput('model', {
+      ...model,
+      edges: [
+        { ...edge, id: 'semantic:a:b', target: 'b' },
+        {
+          ...edge,
+          id: 'bubble-edge:a|bubble:g1',
+          target: 'bubble:g1',
+          count: 3,
+        },
+      ],
+    } satisfies GraphModel);
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    host.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'n', bubbles: true }),
+    );
+    fixture.detectChanges();
+    expect(
+      host.querySelector('[data-testid="memory-graph-live"]')?.textContent,
+    ).toContain('Alpha, fact, core, 4 links');
+  });
+
+  describe('with groups', () => {
+    const memory = (id: string, subject: string, groupId: string) => ({
+      ...model.nodes[0],
+      id,
+      groupId,
+      cluster: groupId,
+      wire: { ...model.nodes[0].wire, id, subject },
+    });
+    const bubble = (groupId: string, subject: string, count: number) => ({
+      ...memory(`bubble:${groupId}`, subject, groupId),
+      bubble: { groupId, count, nodeIds: [] },
+    });
+    const link = (source: string, target: string) =>
+      ({ source, target, kind: 'subject', weight: 1 }) as const;
+    const group = (id: string, count: number) => ({
+      id,
+      label: id,
+      count,
+      nodeIds: [],
+      other: false,
+    });
+    const collapsed: GraphModel = {
+      ...model,
+      nodes: [bubble('g1', 'Alpha', 1), bubble('g2', 'Beta', 3)],
+    };
+    const opened: GraphModel = {
+      ...model,
+      nodes: [
+        bubble('g1', 'Alpha', 1),
+        memory('m1', 'Kiwi', 'g2'),
+        memory('m2', 'Lemon', 'g2'),
+        memory('m3', 'Mango', 'g2'),
+      ],
+    };
+    const live = (host: HTMLElement) =>
+      host
+        .querySelector('[data-testid="memory-graph-live"]')
+        ?.textContent?.trim();
+    const createGrouped = async () => {
+      const fixture = TestBed.createComponent(MemoryGraphCanvasComponent);
+      fixture.componentRef.setInput('model', collapsed);
+      fixture.componentRef.setInput('groups', [group('g1', 1), group('g2', 3)]);
+      fixture.componentRef.setInput('edges', [
+        link('m1', 'm2'),
+        link('m2', 'm3'),
+        link('m1', 'x'),
+      ]);
+      fixture.detectChanges();
+      await settle();
+      fixture.detectChanges();
+      return fixture;
+    };
+
+    it('counts the memories and links behind the bubbles and names the groups', async () => {
+      const fixture = await createGrouped();
+      const host = fixture.nativeElement as HTMLElement;
+      const label = 'Memory graph, 4 memories in 2 groups, 3 links';
+      expect(host.getAttribute('aria-label')).toBe(label);
+      expect(live(host)).toBe('Graph loaded, 4 memories in 2 groups');
+
+      fixture.componentRef.setInput('model', opened);
+      fixture.detectChanges();
+      expect(host.getAttribute('aria-label')).toBe(label);
+
+      fixture.componentRef.setInput('groups', [group('g1', 4)]);
+      fixture.detectChanges();
+      expect(host.getAttribute('aria-label')).toBe(
+        'Memory graph, 4 memories in 1 group, 3 links',
+      );
+    });
+
+    it('moves the keyboard position from an opened bubble to its first memory', async () => {
+      const fixture = await createGrouped();
+      const host = fixture.nativeElement as HTMLElement;
+      const press = (key: string) => {
+        host.dispatchEvent(new KeyboardEvent('keydown', { key }));
+        fixture.detectChanges();
+      };
+      fixture.componentInstance.nodeSelect.subscribe(() => {
+        fixture.componentRef.setInput('model', opened);
+        fixture.componentRef.setInput('openGroupId', 'g2');
+      });
+      host.focus();
+      press('n');
+      press('n');
+      expect(live(host)).toContain('g2, group of 3 memories');
+      press('Enter');
+      expect(live(host)).toBe('Opened group g2. Now at Kiwi');
+      press('n');
+      expect(live(host)).toContain('Lemon');
+    });
+  });
+
+  it('keeps the wording of the canvas name without groups', async () => {
+    const fixture = await create();
+    const link = {
+      source: 'a',
+      target: 'b',
+      kind: 'subject',
+      weight: 1,
+    } as const;
+    fixture.componentRef.setInput('edges', [link]);
+    fixture.componentRef.setInput('model', {
+      ...model,
+      edges: [{ ...link, id: 'subject:a:b', dash: 'dashed', opacity: 1 }],
+    } satisfies GraphModel);
+    fixture.detectChanges();
+    expect(
+      (fixture.nativeElement as HTMLElement).getAttribute('aria-label'),
+    ).toBe('Memory graph, 2 memories, 1 links');
+  });
+
+  describe('pan to a memory that is not in the model yet', () => {
+    const withC: GraphModel = {
+      ...model,
+      nodes: [...model.nodes, { ...model.nodes[0], id: 'c', label: 'C' }],
+    };
+    const focused = () =>
+      fake.calls
+        .filter((call) => call.method === 'focus')
+        .map((call) => call.args[0]);
+
+    it('pans once, after the model with the memory reached the renderer', async () => {
+      const fixture = await create();
+      fixture.componentInstance.panToNode('c');
+      expect(focused()).toEqual([]);
+
+      fixture.componentRef.setInput('model', withC);
+      fixture.detectChanges();
+      fake.emit('layoutState', { running: false });
+      expect(focused()).toEqual(['c']);
+      const methods = fake.calls.map((call) => call.method);
+      expect(methods.lastIndexOf('setModel')).toBeLessThan(
+        methods.indexOf('focus'),
+      );
+    });
+
+    it('waits for the end of a running layout', async () => {
+      const fixture = await create();
+      fake.emit('layoutState', { running: true });
+      fixture.componentInstance.panToNode('c');
+      fixture.componentRef.setInput('model', withC);
+      fixture.detectChanges();
+      expect(focused()).toEqual([]);
+
+      fake.emit('layoutState', { running: false });
+      fake.emit('layoutState', { running: false });
+      expect(focused()).toEqual(['c']);
+    });
+
+    it('drops the pending pan when the user takes the camera', async () => {
+      const fixture = await create();
+      fixture.componentInstance.panToNode('c');
+      (fixture.nativeElement as HTMLElement).dispatchEvent(
+        new WheelEvent('wheel', { bubbles: true }),
+      );
+      fixture.componentRef.setInput('model', withC);
+      fixture.detectChanges();
+      expect(focused()).toEqual([]);
+    });
+
+    it('drops a pending pan for a memory that never arrives', async () => {
+      const fixture = await create();
+      fake.emit('layoutState', { running: true });
+      fixture.componentInstance.panToNode('zzz');
+      fixture.componentRef.setInput('model', withC);
+      fixture.detectChanges();
+      fake.emit('layoutState', { running: false });
+      expect(focused()).toEqual([]);
+      // The memory shows up much later: the old pan must not fire.
+      fake.emit('layoutState', { running: true });
+      fixture.componentRef.setInput('model', {
+        ...withC,
+        nodes: [...withC.nodes, { ...model.nodes[0], id: 'zzz', label: 'Z' }],
+      });
+      fixture.detectChanges();
+      fake.emit('layoutState', { running: false });
+      expect(focused()).toEqual([]);
+    });
+
+    it('drops the pending pan on a press on the canvas', async () => {
+      const fixture = await create();
+      fixture.componentInstance.panToNode('c');
+      (fixture.nativeElement as HTMLElement).dispatchEvent(
+        new Event('pointerdown', { bubbles: true }),
+      );
+      fixture.componentRef.setInput('model', withC);
+      fixture.detectChanges();
+      expect(focused()).toEqual([]);
+    });
+
+    it('drops the pending pan when another memory is panned to', async () => {
+      const fixture = await create();
+      fixture.componentInstance.panToNode('c');
+      fixture.componentInstance.panToNode('a');
+      fixture.componentRef.setInput('model', withC);
+      fixture.detectChanges();
+      expect(focused()).toEqual(['a']);
+    });
+  });
+
+  it('announces a group that opens and closes', async () => {
+    const fixture = await create();
+    const live = () =>
+      (fixture.nativeElement as HTMLElement)
+        .querySelector('[data-testid="memory-graph-live"]')
+        ?.textContent?.trim();
+    expect(live()).toBe('Graph loaded, 2 memories');
+
+    fixture.componentRef.setInput('model', {
+      ...model,
+      nodes: model.nodes.map((node) => ({
+        ...node,
+        cluster: 'Billing',
+        groupId: 'g1',
+      })),
+    });
+    fixture.componentRef.setInput('openGroupId', 'g1');
+    fixture.detectChanges();
+    expect(live()).toBe('Opened group Billing');
+
+    fixture.componentRef.setInput('openGroupId', null);
+    fixture.detectChanges();
+    expect(live()).toBe('Group closed');
+  });
+
+  it('waits for the group name before it announces an open group', async () => {
+    const fixture = await create();
+    const live = () =>
+      (fixture.nativeElement as HTMLElement)
+        .querySelector('[data-testid="memory-graph-live"]')
+        ?.textContent?.trim();
+    const group = (groupId: string, cluster: string): GraphModel => ({
+      ...model,
+      nodes: model.nodes.map((node) => ({ ...node, cluster, groupId })),
+    });
+
+    fixture.componentRef.setInput('openGroupId', 'g1');
+    fixture.detectChanges();
+    expect(live()).toBe('Graph loaded, 2 memories');
+
+    fixture.componentRef.setInput('model', group('g1', 'Billing'));
+    fixture.detectChanges();
+    expect(live()).toBe('Opened group Billing');
+
+    fixture.componentRef.setInput('model', group('g2', 'Search'));
+    fixture.componentRef.setInput('openGroupId', 'g2');
+    fixture.detectChanges();
+    expect(live()).toBe('Opened group Search');
   });
 
   it('keeps the hover tooltip inside the pane near the right and bottom edges', async () => {
