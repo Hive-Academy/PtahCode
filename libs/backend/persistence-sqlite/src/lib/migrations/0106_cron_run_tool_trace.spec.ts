@@ -71,6 +71,8 @@ itWithDriver(
       const result = await runner.applyAll(bundle, options);
       expect(result.appliedVersions).toEqual([106]);
       expect(result.finalVersion).toBe(108);
+      // The late 0106 must not move user_version back down from 108.
+      expect(db.pragma('user_version', { simple: true })).toBe(108);
       expect(
         db.prepare('SELECT status, tool_trace FROM job_runs').get(),
       ).toMatchObject({ status: 'pending', tool_trace: null });
