@@ -137,7 +137,11 @@ function schemaShapedSendMessageParams(params: unknown): unknown {
   if (!isPlain(turn) || !Array.isArray(turn['images'])) return params;
   let changed = false;
   const images = turn['images'].map((entry: unknown) => {
-    if (isPlain(entry) && Object.keys(entry).length === 1 && typeof entry['uploadId'] === 'string') {
+    if (
+      isPlain(entry) &&
+      Object.keys(entry).length === 1 &&
+      typeof entry['uploadId'] === 'string'
+    ) {
       changed = true;
       return PLACEHOLDER_IMAGE;
     }
@@ -210,8 +214,11 @@ function dispatchOutcome(
     return isPlain(data) ? laneOutcome(data) : { kind: 'lane' };
   if (!isPlain(data)) return { kind: 'replied' };
   const neverAdmitted =
-    data['attachmentsNeverAdmitted'] === true ? { neverAdmitted: true as const } : {};
-  if (data['cancelled'] === true) return { kind: 'cancelled', ...neverAdmitted };
+    data['attachmentsNeverAdmitted'] === true
+      ? { neverAdmitted: true as const }
+      : {};
+  if (data['cancelled'] === true)
+    return { kind: 'cancelled', ...neverAdmitted };
   if (data['success'] === false) return { kind: 'failed', ...neverAdmitted };
   const { sessionId, settled, queueState, enqueued, deduplicated } = data;
   return {
@@ -267,6 +274,14 @@ export class ElectronRemoteGateway implements RemoteRendererGateway {
               path: admission.switchPath,
             },
           };
+    if (admission.indexingRoot !== undefined)
+      admitted = {
+        ...admitted,
+        params: {
+          ...(typeof admitted.params === 'object' ? admitted.params : null),
+          workspaceRoot: admission.indexingRoot,
+        },
+      };
     // Before claiming any attachment: a retry of an already-accepted
     // `agent:sendMessage` call must recover its own receipt, not be refused
     // because this call's files are no longer pending (P2 round 7).
@@ -278,7 +293,9 @@ export class ElectronRemoteGateway implements RemoteRendererGateway {
       if (!namespaced.ok) return refusal(call, 'Invalid request.');
       if (namespaced.params !== admitted.params)
         admitted = { ...admitted, params: namespaced.params };
-      if (isValidSendMessageParams(schemaShapedSendMessageParams(admitted.params))) {
+      if (
+        isValidSendMessageParams(schemaShapedSendMessageParams(admitted.params))
+      ) {
         let duplicate: AgentMessageOutcome | undefined;
         try {
           duplicate = await findDuplicateOutcome(

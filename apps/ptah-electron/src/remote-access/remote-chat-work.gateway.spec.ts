@@ -366,6 +366,23 @@ describe('chat work of a paired device', () => {
   });
 
   describe('session:rewindFiles', () => {
+    it('gives a remote preview without file changes fixed text without refusing conversation rewind', async () => {
+      h.rewindFiles.mockResolvedValue({
+        canRewind: false,
+        error: '/private/provider-detail',
+      });
+      const preview = await h.remote('session:rewindFiles', rewind(true));
+      expect(preview.data).toEqual({
+        canRewind: false,
+        error: 'Ptah found no file changes that it can restore.',
+      });
+      const executed = await h.remote('session:rewindFiles', rewind(false));
+      expect(executed.data).toEqual({
+        canRewind: false,
+        error: 'This rewind is not possible. Check the host for details.',
+      });
+    });
+
     it.each(['remote', 'desktop'] as const)(
       'rewinds a normal file for the %s caller',
       async (caller) => {

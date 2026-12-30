@@ -37,9 +37,15 @@ async function isAvailable(
 export async function remoteRewindRefusal(
   preview: SessionRewindResult,
   registeredFolders: readonly string[],
+  previewOnly = false,
 ): Promise<SessionRewindResult | undefined> {
   if (!preview.canRewind)
-    return { canRewind: false, error: REMOTE_REWIND_UNAVAILABLE_MESSAGE };
+    return {
+      canRewind: false,
+      error: previewOnly
+        ? 'Ptah found no file changes that it can restore.'
+        : REMOTE_REWIND_UNAVAILABLE_MESSAGE,
+    };
   const checked = await Promise.all(
     (preview.filesChanged ?? ['']).map((file) =>
       isAvailable(file, registeredFolders),

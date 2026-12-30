@@ -285,6 +285,54 @@ describe('Electron remote dispatch', () => {
     expect(handler).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    'indexing:start',
+    'indexing:resume',
+    'indexing:setPipelineEnabled',
+    'indexing:dismissStale',
+    'indexing:acknowledgeDisclosure',
+  ])(
+    '%s admits only open roots and dispatches the registered spelling',
+    async (method) => {
+      const base = mkdtempSync(join(tmpdir(), 'ptah-indexing-'));
+      try {
+        const registered = join(base, 'repo');
+        mkdirSync(join(registered, 'sub'), { recursive: true });
+        const alias = join(base, 'alias');
+        symlinkSync(registered, alias, 'dir');
+        h.scope.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+          getWorkspaceFolders: () => [registered],
+        });
+        const handler = jest.fn(async (params: unknown) => params);
+        h.rpc.registerMethod(method, handler);
+        await h.one.run(
+          call(method, { workspaceRoot: join(registered, 'sub') }),
+        );
+        expect(h.one.messages.at(-1)).toMatchObject({
+          success: false,
+          errorCode: 'REMOTE_FORBIDDEN',
+        });
+        expect(handler).not.toHaveBeenCalled();
+        for (const workspaceRoot of [registered, alias]) {
+          await h.one.run(call(method, { workspaceRoot, enabled: true }));
+          expect(h.one.messages.at(-1)).toMatchObject({ success: true });
+          expect(handler.mock.calls.at(-1)?.[0]).toEqual({
+            workspaceRoot: registered,
+            enabled: true,
+          });
+        }
+        await h.desktop(
+          call(method, { workspaceRoot: join(registered, 'sub') }),
+        );
+        expect(handler.mock.calls.at(-1)?.[0]).toEqual({
+          workspaceRoot: join(registered, 'sub'),
+        });
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('dispatches a remote switch through a symlink alias with the registered spelling only', async () => {
     const base = mkdtempSync(join(tmpdir(), 'ptah-switch-'));
     try {

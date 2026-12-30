@@ -1468,8 +1468,58 @@ export class GitInfoService {
         checked.add(file.origPath);
       }
     }
+    await this.assertRequestedPathsExist(
+      workspacePath,
+      paths,
+      [...checked].map(fromFolder),
+    );
     await authorize([...checked].map(fromFolder), [...gitlinks]);
     return [...selected].map(fromFolder);
+  }
+
+  /** Preserve valid no-ops, but never acknowledge an unmatched missing path. */
+  private async assertRequestedPathsExist(
+    workspacePath: string,
+    requested: readonly string[],
+    statusPaths: readonly string[],
+  ): Promise<void> {
+    for (const requestedPath of requested) {
+      const absolute = path.resolve(workspacePath, requestedPath);
+      const relative = path
+        .relative(workspacePath, absolute)
+        .split(path.sep)
+        .join('/');
+      if (
+        relative === '' ||
+        statusPaths.some(
+          (file) => file === relative || file.startsWith(relative + '/'),
+        )
+      )
+        continue;
+      try {
+        await lstat(absolute);
+        continue;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR')
+          throw new Error('Cannot determine affected files.', { cause: error });
+      }
+      const tracked = await this.execGit(
+        [
+          '--literal-pathspecs',
+          'ls-files',
+          '--cached',
+          '-z',
+          '--',
+          requestedPath,
+        ],
+        workspacePath,
+      );
+      if (tracked.exitCode !== 0)
+        throw new Error('Cannot determine affected files.');
+      if (!tracked.stdout)
+        throw new Error('A requested path does not exist in this workspace.');
+    }
   }
 
   /**
