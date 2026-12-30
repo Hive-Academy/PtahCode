@@ -133,13 +133,9 @@ function samePricing(
  * writes the address in its normal form and removes the user, query and hash.
  */
 function shownToDevice(address: string): string | null {
-  try {
-    const { protocol, host, pathname } = new URL(address);
-    return `${protocol}//${host}${pathname}`;
-  } catch {
-    // degradation-audit: optional - not an address, so the caller reports it as not saved.
-    return null;
-  }
+  if (!URL.canParse(address)) return null;
+  const { protocol, host, pathname } = new URL(address);
+  return `${protocol}//${host}${pathname}`;
 }
 
 /**
