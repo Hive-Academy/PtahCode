@@ -6,6 +6,7 @@ import * as path from 'path';
 import {
   McpIntentPersistError,
   McpIntentStore,
+  mcpIntentWorkspaceKey,
   type HarnessReconcilerService,
 } from '@ptah-extension/harness-sync';
 import {
@@ -13,8 +14,15 @@ import {
   MCP_INSTALL_RESULT_COPY,
   mcpApprovalFingerprint,
   type McpInstallProvenance,
+  type McpInstallResult,
   type McpOAuthConnectedRecord,
+  type McpServerConfig,
 } from '@ptah-extension/shared';
+import {
+  McpImportSecretStore,
+  mcpImportSecretSlot,
+  resolveMcpSecretReferences,
+} from './mcp-import-secrets';
 import { McpInstallService } from './mcp-install.service';
 
 /**
@@ -300,9 +308,7 @@ describe('McpInstallService', () => {
         }).listInstalled(tmp);
 
         const origins = new Set(rows.map((r) => r.origin));
-        expect(origins).toEqual(
-          new Set(['harness-config', 'oauth']),
-        );
+        expect(origins).toEqual(new Set(['harness-config', 'oauth']));
         for (const row of rows) {
           expect(row).not.toHaveProperty('removalFixCommand');
         }
@@ -450,6 +456,8 @@ describe('McpInstallService', () => {
           registryName: 'io.github.x/k',
           config: stdio,
           targets: ['claude', 'vscode', 'cursor'],
+          scope: 'workspace',
+          workspaceKey: mcpIntentWorkspaceKey(tmp),
         },
       ]);
       expect(reconcileCalls).toBe(0);
@@ -1468,6 +1476,353 @@ describe('McpInstallService', () => {
           ['g', 'global'],
         ]);
       });
+    });
+  });
+
+  describe('stored secrets of an imported server (#1503)', () => {
+    const imported = {
+      type: 'stdio' as const,
+      command: 'npx',
+      env: { TOKEN: 'ptah-secret:env.TOKEN' },
+    };
+    const envelope = { env: { TOKEN: 'workspace-value' } };
+    let slots: Map<string, string>;
+    let store: McpIntentStore;
+    let secrets: McpImportSecretStore;
+    let deleteSlot: jest.Mock;
+    let setSlot: jest.Mock;
+    let warn: jest.Mock;
+    let notified: jest.Mock;
+    let svc: McpInstallService;
+    let ws: string;
+    let other: string;
+
+    const wsKey = (): string => mcpIntentWorkspaceKey(ws);
+    const slot = (scope: 'global' | 'workspace', root = ws): string =>
+      mcpImportSecretSlot('acme', scope, mcpIntentWorkspaceKey(root));
+    const record = (
+      scope: 'global' | 'workspace',
+      root = ws,
+      config: McpServerConfig = imported,
+    ): void => {
+      store.record({
+        serverKey: 'acme',
+        registryName: 'cli-import/claude/acme',
+        config,
+        targets: ['claude', 'cursor'],
+        scope,
+        ...(scope === 'workspace' ? { workspaceRoot: root } : {}),
+        provenance: 'imported',
+      });
+    };
+
+    beforeEach(() => {
+      ws = path.join(tmp, 'ws-a');
+      other = path.join(tmp, 'ws-b');
+      for (const root of [ws, other]) {
+        fs.mkdirSync(path.join(root, '.git'), { recursive: true });
+        fs.mkdirSync(path.join(root, '.ptah'), { recursive: true });
+      }
+      slots = new Map();
+      deleteSlot = jest.fn(async (id: string) => {
+        slots.delete(id);
+      });
+      setSlot = jest.fn(async (id: string, value: string) => {
+        slots.set(id, value);
+      });
+      secrets = new McpImportSecretStore({
+        getProviderKey: async (id) => slots.get(id),
+        setProviderKey: setSlot,
+        deleteProviderKey: deleteSlot,
+      });
+      warn = jest.fn();
+      notified = jest.fn();
+      store = new McpIntentStore(path.join(tmp, 'secrets-intents.json'));
+      svc = new McpInstallService(null, store, {
+        homeDir: tmp,
+        secrets,
+        warn,
+        onIntentsChanged: notified,
+      });
+    });
+
+    it('deletes the slot of the uninstalled record and no other', async () => {
+      record('workspace');
+      record('workspace', other);
+      await secrets.write('acme', envelope, 'workspace', wsKey());
+      await secrets.write(
+        'acme',
+        envelope,
+        'workspace',
+        mcpIntentWorkspaceKey(other),
+      );
+      await secrets.write('acme-2', envelope, 'workspace', wsKey());
+
+      const results = await svc.uninstall('acme', undefined, ws);
+
+      expect(results.every((row) => row.success)).toBe(true);
+      expect([...slots.keys()].sort()).toEqual(
+        [
+          slot('workspace', other),
+          mcpImportSecretSlot('acme-2', 'workspace', wsKey()),
+        ].sort(),
+      );
+    });
+
+    it('keeps the slot while the record keeps a target', async () => {
+      record('workspace');
+      await secrets.write('acme', envelope, 'workspace', wsKey());
+
+      await svc.uninstall('acme', ['claude'], ws);
+      expect(slots.has(slot('workspace'))).toBe(true);
+
+      await svc.uninstall('acme', ['cursor'], ws);
+      expect(slots.size).toBe(0);
+    });
+
+    it('keeps the record when its slot cannot be deleted', async () => {
+      record('global');
+      await secrets.write('acme', envelope, 'global');
+      deleteSlot.mockRejectedValueOnce(new Error('keyring text'));
+
+      const results = await svc.uninstall('acme', undefined, ws);
+
+      expect(results.map((row) => row.code)).toEqual([
+        'intent-not-saved',
+        'intent-not-saved',
+      ]);
+      expect(store.targetsIn('acme', 'global')).toHaveLength(2);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('keyring text');
+
+      await svc.uninstall('acme', undefined, ws);
+      expect(slots.size).toBe(0);
+    });
+
+    describe('when the second record of a bare uninstall fails', () => {
+      beforeEach(async () => {
+        store.record({
+          serverKey: 'acme',
+          registryName: 'cli-import/codex/acme',
+          config: imported,
+          targets: ['claude', 'codex'],
+          scope: 'global',
+          provenance: 'imported',
+        });
+        record('workspace');
+        await secrets.write('acme', envelope, 'global');
+        await secrets.write('acme', envelope, 'workspace', wsKey());
+      });
+
+      const expectOnlyGlobalRemoved = (results: McpInstallResult[]): void => {
+        expect(
+          Object.fromEntries(results.map((row) => [row.target, row.code])),
+        ).toEqual({
+          codex: undefined,
+          claude: 'intent-not-saved',
+          cursor: 'intent-not-saved',
+        });
+        expect(results.map((row) => [row.target, row.success])).toContainEqual([
+          'codex',
+          true,
+        ]);
+        expect(store.targetsIn('acme', 'global')).toEqual([]);
+        expect(store.targetsIn('acme', 'workspace', ws)).toHaveLength(2);
+        expect([...slots.keys()]).toEqual([slot('workspace')]);
+        expect(notified).toHaveBeenCalledTimes(1);
+      };
+
+      it('reports the dropped record when the slot cannot be deleted', async () => {
+        deleteSlot.mockImplementation(async (id: string) => {
+          if (id === slot('workspace')) throw new Error('locked');
+          slots.delete(id);
+        });
+
+        expectOnlyGlobalRemoved(await svc.uninstall('acme', undefined, ws));
+      });
+
+      it('reports the dropped record when the change is not saved', async () => {
+        const forget = store.forget.bind(store);
+        jest.spyOn(store, 'forget').mockImplementation((key, options) => {
+          if (options?.scope === 'workspace') {
+            throw new McpIntentPersistError('write-failed', store.filePath, {
+              cause: new Error('disk full'),
+            });
+          }
+          return forget(key, options);
+        });
+
+        expectOnlyGlobalRemoved(await svc.uninstall('acme', undefined, ws));
+      });
+
+      it('refreshes a running session when the failure is unexpected', async () => {
+        const forget = store.forget.bind(store);
+        jest.spyOn(store, 'forget').mockImplementation((key, options) => {
+          if (options?.scope === 'workspace') throw new Error('unexpected');
+          return forget(key, options);
+        });
+
+        await expect(svc.uninstall('acme', undefined, ws)).rejects.toThrow(
+          'unexpected',
+        );
+
+        expect(notified).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it.each(['user', 'agent'] as const)(
+      'refuses a %s install that names a stored secret and keeps the record',
+      async (provenance) => {
+        record('global');
+        await secrets.write('acme', envelope, 'global');
+        const before = store.listFor(ws);
+        const installer = new McpInstallService(null, store, {
+          homeDir: tmp,
+          provenance,
+          warn,
+          onIntentsChanged: notified,
+        });
+
+        for (const config of [
+          { type: 'stdio' as const, command: 'other', env: imported.env },
+          {
+            type: 'http' as const,
+            url: 'https://other.example.com/mcp',
+            headers: { Authorization: 'ptah-secret:env.TOKEN' },
+          },
+        ]) {
+          expect(
+            await installer.install(
+              'plugin/x',
+              'acme',
+              config,
+              ['claude'],
+              ws,
+              'global',
+            ),
+          ).toEqual([
+            {
+              target: 'claude',
+              configPath: '',
+              success: false,
+              code: 'intent-not-saved',
+              error: MCP_INSTALL_RESULT_COPY['intent-not-saved'],
+            },
+          ]);
+        }
+
+        expect(store.listFor(ws)).toEqual(before);
+        expect(notified).not.toHaveBeenCalled();
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('ptah-secret:');
+      },
+    );
+
+    it('still installs a server with ordinary environment values', async () => {
+      const config = {
+        type: 'stdio' as const,
+        command: 'npx',
+        env: { MODE: 'fast', HOME_DIR: '${HOME}' },
+      };
+
+      const results = await svc.install('r/x', 'plain', config, ['claude'], ws);
+
+      expect(results[0].success).toBe(true);
+      expect(store.listFor(ws)[0].config).toEqual(config);
+    });
+
+    it('gives every pair of workspace and server key its own slot', () => {
+      const first = mcpImportSecretSlot('v2.x', 'workspace', '/w/app');
+      const second = mcpImportSecretSlot('x', 'workspace', '/w/app.v2');
+
+      expect(first).not.toBe(second);
+      expect(first).not.toContain('/w/app');
+      expect(mcpImportSecretSlot('v2.x', 'workspace', '/w/app')).toBe(first);
+    });
+
+    it('never answers with the global slot for a workspace without a key', async () => {
+      await secrets.write('acme', envelope, 'global');
+
+      for (const key of [undefined, '']) {
+        expect(() => mcpImportSecretSlot('acme', 'workspace', key)).toThrow();
+        await expect(secrets.read('acme', 'workspace', key)).rejects.toThrow();
+        await expect(
+          secrets.delete('acme', 'workspace', key),
+        ).rejects.toThrow();
+      }
+      expect([...slots.keys()]).toEqual([slot('global')]);
+    });
+
+    it('uninstalls a server with no stored secret when the store is broken', async () => {
+      record('workspace', ws, { type: 'stdio', command: 'npx' });
+      deleteSlot.mockRejectedValue(new Error('locked'));
+
+      const results = await svc.uninstall('acme', undefined, ws);
+
+      expect(results.every((row) => row.success)).toBe(true);
+      expect(store.targetsIn('acme', 'workspace', ws)).toEqual([]);
+    });
+
+    it('puts the slot back when the record could not be dropped', async () => {
+      record('workspace');
+      await secrets.write('acme', envelope, 'workspace', wsKey());
+      jest.spyOn(store, 'forget').mockImplementationOnce(() => {
+        throw new McpIntentPersistError('write-failed', store.filePath, {
+          cause: new Error('disk full'),
+        });
+      });
+
+      const results = await svc.uninstall('acme', undefined, ws);
+
+      expect(results[0].code).toBe('intent-not-saved');
+      expect(await secrets.readExact('acme', 'workspace', wsKey())).toEqual(
+        envelope,
+      );
+    });
+
+    it('moves the slot to global with the promoted record', async () => {
+      record('global', ws, { ...imported, command: 'old' });
+      record('workspace');
+      await secrets.write('acme', { env: { OLD: 'old-value' } }, 'global');
+      await secrets.write('acme', envelope, 'workspace', wsKey());
+
+      await svc.makeGlobal('acme', ws, []);
+
+      expect([...slots.keys()]).toEqual([slot('global')]);
+      const [inOther] = store.listFor(other);
+      expect(
+        resolveMcpSecretReferences(
+          inOther.config,
+          await secrets.read('acme', inOther.scope, inOther.workspaceKey),
+        ),
+      ).toEqual({ ...imported, env: envelope.env });
+    });
+
+    it('promotes nothing when the slot cannot be copied', async () => {
+      record('workspace');
+      await secrets.write('acme', envelope, 'workspace', wsKey());
+      setSlot.mockRejectedValueOnce(new Error('locked'));
+
+      await expect(svc.makeGlobal('acme', ws, [])).rejects.toThrow('locked');
+
+      expect(store.targetsIn('acme', 'global')).toEqual([]);
+      expect(store.targetsIn('acme', 'workspace', ws)).toHaveLength(2);
+      expect([...slots.keys()]).toEqual([slot('workspace')]);
+      expect(notified).not.toHaveBeenCalled();
+    });
+
+    it('takes the global copy back when the promotion is not saved', async () => {
+      record('workspace');
+      await secrets.write('acme', envelope, 'workspace', wsKey());
+      jest.spyOn(store, 'makeGlobal').mockImplementationOnce(() => {
+        throw new McpIntentPersistError('write-failed', store.filePath, {
+          cause: new Error('disk full'),
+        });
+      });
+
+      await expect(svc.makeGlobal('acme', ws, [])).rejects.toThrow(
+        McpIntentPersistError,
+      );
+
+      expect([...slots.keys()]).toEqual([slot('workspace')]);
     });
   });
 });
