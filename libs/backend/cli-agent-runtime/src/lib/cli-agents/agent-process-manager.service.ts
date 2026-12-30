@@ -809,6 +809,8 @@ export class AgentProcessManager {
     >,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS, { isOptional: true })
     private readonly configuredModels?: import('@ptah-extension/auth-providers').ProviderModelsService,
+    @inject(CLI_AGENT_RUNTIME_TOKENS.LANE_EXIT_GRACE_MS, { isOptional: true })
+    private readonly exitGraceMs?: number,
   ) {
     // Lane state and failure callbacks are adapted to the shared admission queue.
     const hasOtherActiveLane = (waiting: TrackedAgent) =>
@@ -5508,7 +5510,7 @@ export class AgentProcessManager {
           exitCode: code,
           signal,
         });
-      }, GRACEFUL_EXIT_DELAY_MS),
+      }, this.exitGraceMs ?? GRACEFUL_EXIT_DELAY_MS),
     );
 
     // The single settle point, and therefore the only place a queued message
