@@ -1892,6 +1892,92 @@ describe('remote writes to output styles', () => {
       ).toMatchObject({ parity: { written: true } });
     });
 
+    describe('and a remote save or delete by name', () => {
+      const HIDDEN_TEXT =
+        '---\nname: Parsed secret\nkeep-coding-instructions: true\n---\n\nBody.\n';
+      const edit = (originalName: string) =>
+        remote<OutputStyleSaveResult>(
+          'outputStyle:save',
+          save({ name: 'renamed', originalName }),
+        );
+      const remove = (name: string) =>
+        remote<OutputStyleDeleteResult>('outputStyle:delete', {
+          name,
+          tier: 'project',
+        });
+      const textOf = async (result: Promise<object>, name: string) =>
+        JSON.stringify(await result).replaceAll(name, '<name>');
+
+      it('answers for a right guess as for a wrong one', async () => {
+        await writeHidden('house.md');
+        for (const call of [edit, remove]) {
+          const wrong = await textOf(call('Wrong guess'), 'Wrong guess');
+          expect(wrong).toContain('NOT_FOUND');
+          expect(await textOf(call('Parsed secret'), 'Parsed secret')).toBe(
+            wrong,
+          );
+        }
+        expect(await stored('house')).toBe(HIDDEN_TEXT);
+      });
+
+      it('refuses the listed name of the hidden file', async () => {
+        await writeHidden('house.md');
+        for (const call of [edit, remove]) {
+          expect(await call('house')).toMatchObject({
+            success: false,
+            error: { code: 'IMMUTABLE' },
+          });
+        }
+        expect(await stored('house')).toBe(HIDDEN_TEXT);
+      });
+
+      it('uses the readable file when a hidden one has the same name', async () => {
+        // The hidden file comes first, so a search by name alone finds it.
+        await writeHidden('house.md');
+        await writeNamed('zebra.md', 'Parsed secret');
+        const { style } = await remote<OutputStyleGetResult>(
+          'outputStyle:get',
+          { name: 'Parsed secret', tier: 'project' },
+        );
+        expect(style).toMatchObject({
+          fileName: 'zebra.md',
+          byteLength: Buffer.byteLength(styleFile('Parsed secret')),
+        });
+        expect(await edit('Parsed secret')).toMatchObject({ success: true });
+        expect(await h.fs.exists(path.join(directory, 'zebra.md'))).toBe(false);
+        await writeNamed('zebra.md', 'Parsed secret');
+        expect(await remove('Parsed secret')).toMatchObject({ success: true });
+        expect(await stored('house')).toBe(HIDDEN_TEXT);
+      });
+
+      it('keeps the selection of a hidden style that has the same name', async () => {
+        await writeHidden('house.md');
+        await remote('outputStyle:activate', { name: 'house' });
+        await writeNamed('guess.md', 'Parsed secret');
+        expect(await edit('Parsed secret')).toMatchObject({
+          success: true,
+          rebound: false,
+        });
+        await writeNamed('guess.md', 'Parsed secret');
+        expect(await remove('Parsed secret')).toEqual({
+          success: true,
+          clearedActive: false,
+        });
+        expect((await desktopList()).active.name).toBe('Parsed secret');
+      });
+
+      it('creates a style with the name in the hidden file like any other', async () => {
+        await writeHidden('house.md');
+        const create = (name: string) =>
+          remote<OutputStyleSaveResult>('outputStyle:save', save({ name }));
+        expect(await create('Parsed secret')).toMatchObject({
+          success: true,
+          rebound: false,
+        });
+        expect(await stored('house')).toBe(HIDDEN_TEXT);
+      });
+    });
+
     it('does not name a selection without a style in this folder', async () => {
       // The selection can come from a hidden file of another folder.
       h = makeHarness({

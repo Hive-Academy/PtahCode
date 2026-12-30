@@ -248,8 +248,10 @@ export type TasksHygieneUndoResult =
 export type TasksHygieneDiffResult =
   | {
       ok: true;
-      files: Array<{ path: string; patch: string; contentHidden?: true }>;
+      files: Array<{ path: string; patch: string }>;
       truncated: boolean;
+      /** Files of the commit are left out because this caller may not read them. */
+      someFilesHidden?: true;
     }
   | TasksHygieneFailure;
 export interface TasksHygieneRestoreSuccess {

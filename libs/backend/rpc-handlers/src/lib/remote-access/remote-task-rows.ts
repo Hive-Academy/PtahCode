@@ -16,7 +16,7 @@ import {
 type HiddenTaskRow = TaskSpecSummary & { readonly contentHidden: true };
 
 export function isHiddenTaskRow(row: TaskSpecSummary): row is HiddenTaskRow {
-  return 'contentHidden' in row;
+  return row.contentHidden === true;
 }
 
 /** The `task.md` of a task folder as a policy candidate. */

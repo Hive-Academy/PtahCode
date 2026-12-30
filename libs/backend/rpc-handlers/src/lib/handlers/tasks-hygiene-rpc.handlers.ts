@@ -127,9 +127,21 @@ async function isHygieneFileReadable(
     }
     return (await fs.stat(path.resolve(root, file.path))).isFile();
   } catch {
-    // degradation-audit: reported - the section is marked as hidden.
+    // degradation-audit: reported - the result tells that files are hidden.
     return false;
   }
+}
+
+/** The commit files that a remote caller may see. */
+async function readableHygieneFiles(
+  root: string,
+  files: readonly { path: string; patch: string }[],
+  registeredFolders: readonly string[],
+): Promise<{ path: string; patch: string }[]> {
+  const readable = await Promise.all(
+    files.map((file) => isHygieneFileReadable(root, file, registeredFolders)),
+  );
+  return files.filter((_, index) => readable[index]);
 }
 
 /** Whether the open checkout has this carrier and a remote caller may read it. */
@@ -303,15 +315,26 @@ export class TasksHygieneRpcHandlers {
       const parsed = this.parse(TasksHygieneDiffParamsSchema, params);
       const root = this.resolveRoot(parsed.workspaceRoot);
       return this.guard('tasks:hygieneDiff', async () => {
+        const registeredFolders = this.workspace.getWorkspaceFolders();
+        if (remote && !(await checkRemoteRoot(root, registeredFolders))) {
+          throw new RpcUserError(REMOTE_FILE_REFUSAL_MESSAGE, 'INVALID_PARAMS');
+        }
         const outcome = await this.hygiene.diff(root, parsed.batchId);
         const files =
           remote && outcome.ok
-            ? await this.remoteFiles(root, outcome.value.files)
+            ? await readableHygieneFiles(
+                root,
+                outcome.value.files,
+                registeredFolders,
+              )
             : undefined;
         return this.toWire(outcome, (value) => ({
           ok: true as const,
           files: files ?? value.files,
           truncated: value.truncated,
+          ...(files && files.length < value.files.length
+            ? { someFilesHidden: true as const }
+            : {}),
         }));
       });
     });
@@ -349,25 +372,6 @@ export class TasksHygieneRpcHandlers {
         }));
       });
     });
-  }
-
-  /** Commit files for a remote caller; a refused one keeps no name or text. */
-  private remoteFiles(
-    root: string,
-    files: readonly { path: string; patch: string }[],
-  ): Promise<{ path: string; patch: string; contentHidden?: true }[]> {
-    const registeredFolders = this.workspace.getWorkspaceFolders();
-    return Promise.all(
-      files.map(async (file, index) =>
-        (await isHygieneFileReadable(root, file, registeredFolders))
-          ? file
-          : {
-              path: `Hidden file ${index + 1}`,
-              patch: '',
-              contentHidden: true as const,
-            },
-      ),
-    );
   }
 
   /**

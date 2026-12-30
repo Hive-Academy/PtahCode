@@ -97,6 +97,8 @@ export interface SaveOutputStyleParams
   readonly body: string;
   /** The `name` this style had before the edit. Absent means "create". */
   readonly originalName?: string;
+  /** Looks for `originalName` in this file only; other files can have the name. */
+  readonly originalFileName?: string;
   /** `mtime` captured when the style was opened (E8). */
   readonly expectedMtime?: number;
   /** Byte length captured when the style was opened (E8). */
@@ -108,6 +110,8 @@ export interface SaveOutputStyleParams
 export interface StatOutputStyleParams extends OutputStyleFileTarget {
   /** The frontmatter `name`, never a filename (E1). */
   readonly name: string;
+  /** Looks for `name` in this file only; other files can have the same name. */
+  readonly fileName?: string;
 }
 
 export interface DeleteOutputStyleParams
@@ -214,6 +218,7 @@ export class OutputStyleFileWriter {
         directory.directory,
         originalName,
         context,
+        params.originalFileName,
       );
       if (existing === undefined) {
         return failure(
@@ -334,6 +339,7 @@ export class OutputStyleFileWriter {
       directory.directory,
       name,
       context,
+      params.fileName,
     );
     if (existing === undefined) {
       return failure(
@@ -391,6 +397,7 @@ export class OutputStyleFileWriter {
       directory.directory,
       name,
       context,
+      params.fileName,
     );
     if (existing === undefined) {
       return failure('NOT_FOUND', `"${name}" was not found in this tier.`);
@@ -485,6 +492,7 @@ export class OutputStyleFileWriter {
     directory: string,
     name: string,
     context?: ClaudeAccountResolvedResourceContext,
+    onlyFileName?: string,
   ): Promise<OutputStyleFileLocation | undefined> {
     let fileNames: string[];
     try {
@@ -507,6 +515,7 @@ export class OutputStyleFileWriter {
     }
 
     for (const fileName of fileNames) {
+      if (onlyFileName !== undefined && fileName !== onlyFileName) continue;
       const absolutePath = path.join(directory, fileName);
       let content: string;
       try {

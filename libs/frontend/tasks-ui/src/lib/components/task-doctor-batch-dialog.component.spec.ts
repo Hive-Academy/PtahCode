@@ -160,35 +160,66 @@ describe('TaskDoctorBatchDialogComponent', () => {
     );
 
   it('previews the surviving successor when the intermediate row is selected', () => {
-    const intermediate = { ...mergedRow, taskId: 'TASK_2026_2413', supersededBy: 'TASK_LAST' };
-    const fixture = render(state({ plan: plan([supersededRow, intermediate]) }));
+    const intermediate = {
+      ...mergedRow,
+      taskId: 'TASK_2026_2413',
+      supersededBy: 'TASK_LAST',
+    };
+    const fixture = render(
+      state({ plan: plan([supersededRow, intermediate]) }),
+    );
     const boxes = all(fixture, 'tasks-doctor-row-toggle');
     for (const box of boxes) box.click();
     fixture.detectChanges();
-    const changes = all(fixture, 'tasks-doctor-row-changes').map(node => node.textContent);
-    expect(changes.some(text => text?.includes('+ superseded_by: TASK_LAST'))).toBe(true);
+    const changes = all(fixture, 'tasks-doctor-row-changes').map(
+      (node) => node.textContent,
+    );
+    expect(
+      changes.some((text) => text?.includes('+ superseded_by: TASK_LAST')),
+    ).toBe(true);
     boxes[0].click();
     fixture.detectChanges();
-    expect(el(fixture).textContent).toContain('+ superseded_by: TASK_2026_2413');
+    expect(el(fixture).textContent).toContain(
+      '+ superseded_by: TASK_2026_2413',
+    );
   });
 
-  it.each([false, true])('counts only resolved retirements in the footer and terminal breakdown (cycle=%s)', cycle => {
-    const merged = { ...mergedRow, taskId: 'TASK_2026_2413', supersededBy: cycle ? supersededRow.taskId : undefined };
-    const fixture = render(state({ plan: plan([supersededRow, merged]) }));
-    for (const box of all(fixture, 'tasks-doctor-row-toggle')) box.click();
-    fixture.detectChanges();
-    const apply = q(fixture, 'tasks-doctor-apply') as HTMLButtonElement;
-    expect(apply.disabled).toBe(cycle);
-    expect(apply.textContent).toContain('Apply ' + (cycle ? 0 : 2) + ' change(s)');
-    const changes = all(fixture, 'tasks-doctor-row-changes').map(node => node.textContent);
-    if (cycle) {
-      expect(changes.every(text => text?.includes('Deferred'))).toBe(true);
-      expect(q(fixture, 'tasks-doctor-x1-line')?.textContent ?? '').not.toContain('2 retired');
-    } else {
-      expect(changes.some(text => text?.includes('+ superseded_by: TASK_2026_2413'))).toBe(true);
-      expect(q(fixture, 'tasks-doctor-x1-line')?.textContent).toContain('2 retired');
-    }
-  });
+  it.each([false, true])(
+    'counts only resolved retirements in the footer and terminal breakdown (cycle=%s)',
+    (cycle) => {
+      const merged = {
+        ...mergedRow,
+        taskId: 'TASK_2026_2413',
+        supersededBy: cycle ? supersededRow.taskId : undefined,
+      };
+      const fixture = render(state({ plan: plan([supersededRow, merged]) }));
+      for (const box of all(fixture, 'tasks-doctor-row-toggle')) box.click();
+      fixture.detectChanges();
+      const apply = q(fixture, 'tasks-doctor-apply') as HTMLButtonElement;
+      expect(apply.disabled).toBe(cycle);
+      expect(apply.textContent).toContain(
+        'Apply ' + (cycle ? 0 : 2) + ' change(s)',
+      );
+      const changes = all(fixture, 'tasks-doctor-row-changes').map(
+        (node) => node.textContent,
+      );
+      if (cycle) {
+        expect(changes.every((text) => text?.includes('Deferred'))).toBe(true);
+        expect(
+          q(fixture, 'tasks-doctor-x1-line')?.textContent ?? '',
+        ).not.toContain('2 retired');
+      } else {
+        expect(
+          changes.some((text) =>
+            text?.includes('+ superseded_by: TASK_2026_2413'),
+          ),
+        ).toBe(true);
+        expect(q(fixture, 'tasks-doctor-x1-line')?.textContent).toContain(
+          '2 retired',
+        );
+      }
+    },
+  );
 
   it('scanning: announces the scan and offers only Cancel', () => {
     const fixture = render(state({ phase: 'scanning' }));
@@ -215,7 +246,8 @@ describe('TaskDoctorBatchDialogComponent', () => {
     expect(q(fixture, 'tasks-doctor-group-merged')).not.toBeNull();
     expect(q(fixture, 'tasks-doctor-group-superseded')).toBeNull();
     expect(q(fixture, 'tasks-doctor-group-artifacts')).not.toBeNull();
-    const mergedHint = q(fixture, 'tasks-doctor-group-hint-merged')?.textContent ?? '';
+    const mergedHint =
+      q(fixture, 'tasks-doctor-group-hint-merged')?.textContent ?? '';
     expect(mergedHint).toContain('cancelled and archived');
     expect(mergedHint).toContain('Not selected by default.');
     expect(mergedHint).not.toContain('only archives');
@@ -481,6 +513,28 @@ describe('TaskDoctorBatchDialogComponent', () => {
     expect(q(fixture, 'tasks-doctor-undo')).toBeNull();
   });
 
+  it.each([undefined, true] as const)(
+    'says in one line that files of the diff are hidden (someFilesHidden=%s)',
+    (someFilesHidden) => {
+      const fixture = render(
+        state({
+          phase: 'applied',
+          result,
+          diff: {
+            ok: true,
+            files: [{ path: 'a/task.md', patch: '+x' }],
+            truncated: false,
+            someFilesHidden,
+          },
+        }),
+      );
+      expect(q(fixture, 'tasks-doctor-diff')?.textContent).toContain('+x');
+      expect(q(fixture, 'tasks-doctor-diff-hidden')?.textContent?.trim()).toBe(
+        someFilesHidden && 'Some files are not available from this device.',
+      );
+    },
+  );
+
   it('after undo: a diff that lands late is not shown', () => {
     const fixture = render(
       state({
@@ -660,7 +714,9 @@ describe('TaskDoctorBatchDialogComponent', () => {
     const outputs = variants.map((v) => formatDoctorBatchEvidence(v));
     expect(outputs[0]).toContain('byte order mark');
     expect(outputs[1]).toContain('implementation-plan.md');
-    expect(outputs[2]).toContain('merged (git) abc1234 2026-12-01 feat: ship it · PR #42');
+    expect(outputs[2]).toContain(
+      'merged (git) abc1234 2026-12-01 feat: ship it · PR #42',
+    );
     expect(outputs[3]).toContain('Replaced by TASK_2026_999 (Newer task)');
     expect(outputs[4]).toContain('Found test-report.md (pass)');
   });
@@ -708,7 +764,9 @@ describe('TaskDoctorBatchDialogComponent', () => {
     toggles[2].click();
     fixture.detectChanges();
 
-    expect(q(fixture, 'tasks-doctor-apply')?.textContent).toContain('Apply 2 change(s)');
+    expect(q(fixture, 'tasks-doctor-apply')?.textContent).toContain(
+      'Apply 2 change(s)',
+    );
     expect(q(fixture, 'tasks-doctor-x1-line')?.textContent).toBe(
       '2 task(s) move to a finished status. 1 retired (no close-out run). Close-out runs this starts: 1 (at most 1 at a time; 1 deferred to a later batch).',
     );

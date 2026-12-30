@@ -379,11 +379,9 @@ it('returns remote content copies while preserving the hygiene service result', 
   const after = await runWithRpcSource({ kind: 'desktop' }, invoke);
   expect(remote).toEqual({
     ok: true,
-    files: [
-      { path: 'Hidden file 1', patch: '', contentHidden: true },
-      value.files[1],
-    ],
+    files: [value.files[1]],
     truncated: false,
+    someFilesHidden: true,
   });
   expect(before).toEqual(after);
   expect(value.files[0].patch).toBe('example-token-value');
@@ -414,8 +412,9 @@ it('hides the remote patch of a section whose rename source is a listed path', a
   );
   expect(remote).toEqual({
     ok: true,
-    files: [{ path: 'Hidden file 1', patch: '', contentHidden: true }, plain],
+    files: [plain],
     truncated: false,
+    someFilesHidden: true,
   });
   const desktop = await runWithRpcSource({ kind: 'desktop' }, () =>
     call('tasks:hygieneDiff', { batchId: '20261206-101112' }),
@@ -440,13 +439,22 @@ describe('remote tasks:hygieneDiff section names', () => {
       call('tasks:hygieneDiff', { batchId: '20261206-101112' });
     const desktop = await runWithRpcSource({ kind: 'desktop' }, invoke);
     expect(desktop).toMatchObject({ files: [file] });
-    const remote = (await runWithRpcSource(
+    return runWithRpcSource(
       { kind: 'remote', deviceId: 'device-a', clientId: 'client-a' },
       invoke,
-    )) as { files: unknown[] };
-    return remote.files[0];
+    );
   }
-  const hidden = { path: 'Hidden file 1', patch: '', contentHidden: true };
+  const hidden = {
+    ok: true,
+    files: [],
+    truncated: false,
+    someFilesHidden: true,
+  };
+  const shown = (file: object) => ({
+    ok: true,
+    files: [file],
+    truncated: false,
+  });
   const renamed = (from: string) => ({
     path: 'notes.md',
     patch: `diff --git "a/x" b/notes.md\nsimilarity index 90%\nrename from ${from}\nrename to notes.md\nindex 1111111..2222222 100644\n--- ${from.replace('"', '"a/')}\n+++ b/notes.md\n@@ -1 +1 @@\n-old\n+example text\n`,
@@ -467,7 +475,7 @@ describe('remote tasks:hygieneDiff section names', () => {
 
   it('keeps a section whose quoted source is an ordinary file', async () => {
     const file = renamed('"docs/caf\\303\\251 \\"1\\".md"');
-    expect(await remoteFile(file)).toEqual(file);
+    expect(await remoteFile(file)).toEqual(shown(file));
   });
 
   it.each([
@@ -504,7 +512,7 @@ describe('remote tasks:hygieneDiff section names', () => {
       path: 'my b/notes.md',
       patch: `diff --git a/my b/notes.md b/my b/notes.md\nindex 1111111..2222222 100644\n--- a/my b/notes.md\t\n+++ b/my b/notes.md\t\n@@ -1 +1 @@\n${line}\n`,
     };
-    expect(await remoteFile(file)).toEqual(file);
+    expect(await remoteFile(file)).toEqual(shown(file));
   });
 });
 
@@ -1024,10 +1032,11 @@ describe('remote access to a task.md with a second name', () => {
     path: name,
     patch: `diff --git a/${name} b/${name}\n${created ? 'new file mode 100644\n' : ''}index 1111111..2222222 100644\n--- ${created ? '/dev/null' : `a/${name}`}\n+++ b/${name}\n@@ -1 +1 @@\n+example text\n`,
   });
-  const hiddenFile = (position: number) => ({
-    path: `Hidden file ${position}`,
-    patch: '',
-    contentHidden: true,
+  const reply = (files: object[], hidden: boolean) => ({
+    ok: true,
+    files,
+    truncated: false,
+    ...(hidden ? { someFilesHidden: true } : {}),
   });
 
   beforeEach(async () => {
@@ -1046,28 +1055,35 @@ describe('remote access to a task.md with a second name', () => {
     });
     const invoke = () =>
       call('tasks:hygieneDiff', { batchId: '20261206-101112' });
-    expect(await runWithRpcSource({ kind: 'desktop' }, invoke)).toMatchObject({
-      files,
-    });
-    return (await runWithRpcSource(remoteSource, invoke)) as {
-      files: unknown[];
-    };
+    expect(await runWithRpcSource({ kind: 'desktop' }, invoke)).toEqual(
+      reply(files, false),
+    );
+    return runWithRpcSource(remoteSource, invoke);
   }
 
   it('hides the patch and the name of the file, and keeps its neighbour', async () => {
     const plain = patchOf(spec(PLAIN));
     const result = await remoteDiff([patchOf(spec(HIDDEN)), plain]);
-    expect(result.files).toEqual([hiddenFile(1), plain]);
+    expect(result).toEqual(reply([plain], true));
+    expect(await remoteDiff([plain])).toEqual(reply([plain], false));
+  });
+
+  it('answers the same for one and for more hidden files', async () => {
+    const plain = patchOf(spec(PLAIN));
+    const hidden = patchOf(spec(HIDDEN));
+    expect(await remoteDiff([hidden, plain, hidden])).toEqual(
+      await remoteDiff([plain, hidden]),
+    );
   });
 
   it('hides a changed file that is absent or not a regular file', async () => {
     await fs.mkdir(path.join(root, 'folder'));
     const result = await remoteDiff([patchOf('absent.md'), patchOf('folder')]);
-    expect(result.files).toEqual([hiddenFile(1), hiddenFile(2)]);
+    expect(result).toEqual(reply([], true));
   });
 
   it.each([false, true])(
-    'hides the patches of a workspace root in a listed folder (link=%s)',
+    'refuses a remote diff of a workspace root in a listed folder (link=%s)',
     async (linked) => {
       const listed = path.join(root, '.ssh/project');
       await writeText(path.join(listed, 'notes.txt'), 'text');
@@ -1087,9 +1103,11 @@ describe('remote access to a task.md with a second name', () => {
       expect(await runWithRpcSource({ kind: 'desktop' }, invoke)).toMatchObject(
         { files },
       );
-      expect(await runWithRpcSource(remoteSource, invoke)).toMatchObject({
-        files: [hiddenFile(1)],
-      });
+      hygiene.diff.mockClear();
+      await expect(runWithRpcSource(remoteSource, invoke)).rejects.toThrow(
+        new RpcUserError(REMOTE_FILE_REFUSAL_MESSAGE, 'INVALID_PARAMS'),
+      );
+      expect(hygiene.diff).not.toHaveBeenCalled();
     },
   );
 
@@ -1104,7 +1122,7 @@ describe('remote access to a task.md with a second name', () => {
       patchOf(spec('TASK_2026_024'), true),
       patchOf(spec('TASK_2026_025'), true),
     ]);
-    expect(result.files).toEqual([allowed, hiddenFile(2), hiddenFile(3)]);
+    expect(result).toEqual(reply([allowed], true));
   });
 
   const row = (kind: string, taskId: string, rest: object) => ({
@@ -1280,7 +1298,7 @@ describe('remote access to a task.md with a second name', () => {
       linked('TASK_2026_099'),
       linked('../../elsewhere'),
     ]);
-    expect(result.files).toEqual([...visible, ...[4, 5, 6, 7].map(hiddenFile)]);
+    expect(result).toEqual(reply(visible, true));
   });
 
   it('refuses a remote restore of a hidden, unknown or invalid task', async () => {

@@ -291,6 +291,7 @@ export class OutputStyleRpcHandlers {
           const stamped = await this.fileWriter.stat({
             tier: parsed.tier,
             name: parsed.name,
+            fileName: remote ? match.source.fileName : undefined,
             workspaceRoot,
           });
 
@@ -443,6 +444,58 @@ export class OutputStyleRpcHandlers {
       source: styles[index],
       visible: { ...visible, shadowed: last.get(visible.name) !== index },
     }));
+  }
+
+  /**
+   * The file that a remote save or delete by name is about. The name is one that
+   * the list gave: the name in a hidden file counts as unknown, so a guess of it
+   * is not confirmed.
+   */
+  private async remoteWriteTarget(
+    tier: WritableOutputStyleTier,
+    requested: string,
+    workspaceRoot: string | undefined,
+  ): Promise<
+    | { readonly ok: false; readonly error: OutputStyleOperationError }
+    | {
+        readonly ok: true;
+        readonly fileName: string | undefined;
+        /** The name selects a hidden style, so a selection of it stays. */
+        readonly selectsHidden: boolean;
+      }
+  > {
+    const name = requested.trim();
+    const { styles } = await this.discovery.discover({
+      workspaceRoot,
+      activeName: null,
+    });
+    const listed = await this.remoteStyles(styles, workspaceRoot);
+    const matches = listed.filter(
+      ({ visible }) => visible.name === name && visible.tier === tier,
+    );
+    if (matches.length === 0) {
+      return {
+        ok: false,
+        error: {
+          code: 'NOT_FOUND',
+          message: `"${name}" was not found in this tier, so nothing was changed.`,
+        },
+      };
+    }
+    const readable = matches.find(({ visible }) => !visible.contentHidden);
+    if (readable === undefined) {
+      return { ok: false, error: REMOTE_STYLE_REFUSAL };
+    }
+    return {
+      ok: true,
+      fileName: readable.source.fileName,
+      selectsHidden: listed.some(
+        ({ source, visible }) =>
+          source.name === name &&
+          source.shadowed !== true &&
+          visible.contentHidden === true,
+      ),
+    };
   }
 
   /**
@@ -759,6 +812,17 @@ export class OutputStyleRpcHandlers {
         const workspaceRoot = remote
           ? await this.checkRemoteStyleRoots(parsed.workspaceRoot)
           : parsed.workspaceRoot;
+        const target =
+          remote && parsed.originalName?.trim()
+            ? await this.remoteWriteTarget(
+                parsed.tier,
+                parsed.originalName,
+                workspaceRoot,
+              )
+            : undefined;
+        if (target?.ok === false) {
+          return { success: false, error: target.error };
+        }
         const result = await this.fileWriter.save({
           tier: parsed.tier,
           name: parsed.name,
@@ -766,6 +830,7 @@ export class OutputStyleRpcHandlers {
           keepCodingInstructions: parsed.keepCodingInstructions,
           body: parsed.body,
           originalName: parsed.originalName,
+          originalFileName: target?.fileName,
           expectedMtime: parsed.expectedMtime,
           expectedByteLength: parsed.expectedByteLength,
           overwrite: parsed.overwrite,
@@ -778,7 +843,7 @@ export class OutputStyleRpcHandlers {
         if (!result.ok) return { success: false, error: result.error };
 
         const rebound = await this.rebindSelection(
-          result.renamedFrom,
+          target?.selectsHidden ? undefined : result.renamedFrom,
           parsed.name.trim(),
         );
 
@@ -815,9 +880,20 @@ export class OutputStyleRpcHandlers {
         const workspaceRoot = remote
           ? await this.checkRemoteStyleRoots(parsed.workspaceRoot)
           : parsed.workspaceRoot;
+        const target = remote
+          ? await this.remoteWriteTarget(
+              parsed.tier,
+              parsed.name,
+              workspaceRoot,
+            )
+          : undefined;
+        if (target?.ok === false) {
+          return { success: false, clearedActive: false, error: target.error };
+        }
         const result = await this.fileWriter.delete({
           tier: parsed.tier,
           name: parsed.name,
+          fileName: target?.fileName,
           workspaceRoot,
           checkWrite: remote
             ? this.remoteWriteCheck(parsed.tier, workspaceRoot)
@@ -828,7 +904,8 @@ export class OutputStyleRpcHandlers {
           return { success: false, clearedActive: false, error: result.error };
         }
 
-        const wasActive = this.readSelectedName() === parsed.name;
+        const wasActive =
+          !target?.selectsHidden && this.readSelectedName() === parsed.name;
         if (wasActive) await this.writeSelectedName(null);
 
         return { success: true, clearedActive: wasActive };

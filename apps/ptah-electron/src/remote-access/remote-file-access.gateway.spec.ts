@@ -526,8 +526,9 @@ describe('ElectronRemoteGateway remote file access policy', () => {
     const remoteEnvelope = await h.runRemote('tasks:hygieneDiff', params);
     expect(remoteEnvelope.data).toEqual({
       ok: true,
-      files: [{ path: 'Hidden file 1', patch: '', contentHidden: true }],
+      files: [],
       truncated: false,
+      someFilesHidden: true,
     });
     expect(JSON.stringify(remoteEnvelope)).not.toContain(EXAMPLE_VALUE);
 
