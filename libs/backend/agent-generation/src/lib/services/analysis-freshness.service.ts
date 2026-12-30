@@ -1,4 +1,4 @@
-import { isAbsolute, join, relative } from 'path';
+import { join, relative } from 'path';
 import { inject, injectable } from 'tsyringe';
 import {
   FileType,
@@ -170,21 +170,24 @@ export class AnalysisFreshnessService {
         continue;
       if (excludeSlug && entry.name === excludeSlug) continue;
       const dir = join(analysisRoot, entry.name);
-      const manifestPath = join(dir, 'manifest.json');
+      const state = await this.storage.inspectManifest(dir);
+      if (state === 'missing') continue;
+      if (state === 'unreadable') {
+        throw new Error('The analysis manifest could not be inspected.');
+      }
+      if (state !== 'found') {
+        rejectedDir ??= dir;
+        continue;
+      }
       try {
-        await this.fs.readFile(manifestPath);
+        await this.fs.readFile(join(dir, 'manifest.json'));
       } catch (error) {
         if (isMissing(error)) continue;
         throw error;
       }
       const read = await this.storage.readManifest(dir);
       if (!read) {
-        try {
-          await this.fs.readFileBytes(manifestPath);
-        } catch (error) {
-          if (isMissing(error)) continue;
-          throw error;
-        }
+        if ((await this.storage.inspectManifest(dir)) === 'missing') continue;
         rejectedDir ??= dir;
         this.logger.debug(`${SERVICE_TAG} Manifest rejected`, { dir });
         continue;
@@ -241,20 +244,17 @@ export class AnalysisFreshnessService {
     if (fingerprint.digest !== manifest.workspaceFingerprint.digest) {
       return { state: 'stale', reason: 'workspace-changed' };
     }
-    for (const { id } of PHASE_CONFIGS) {
+    for (const { id, file } of PHASE_CONFIGS) {
       const phase = manifest.phases[id];
       if (
-        !phase.file ||
-        phase.file === '.' ||
-        phase.file === '..' ||
-        isAbsolute(phase.file) ||
-        /[/\\]/.test(phase.file)
+        phase.file !== file ||
+        !(await this.storage.phaseFileExists(dir, file))
       ) {
         return { state: 'stale', reason: 'output-mismatch' };
       }
       let bytes: Uint8Array;
       try {
-        bytes = await this.fs.readFileBytes(join(dir, phase.file));
+        bytes = await this.fs.readFileBytes(join(dir, file));
       } catch (error) {
         if (isMissing(error))
           return { state: 'stale', reason: 'output-mismatch' };
