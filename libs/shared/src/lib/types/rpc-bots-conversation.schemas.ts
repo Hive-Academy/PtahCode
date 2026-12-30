@@ -57,9 +57,39 @@ export const BotRunChannelSchema = z.enum([
   'cli',
   'lane',
 ]);
-/** Files of a bot message: the bounds of a queued chat turn. */
+/** True when `value` holds a C0 control character (U+0000-U+001F) or DEL. */
+function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+/** Opening text of the embedded `<file>` tag the chat path writes. */
+const ATTACHMENT_TAG_OPENING = '<file path="';
+/**
+ * Files of a bot message: the bounds of a queued chat turn. The chat path
+ * writes the path verbatim into the embedded `<file>` tag that bot memory
+ * curation strips, so a path with a control character or with that tag's
+ * opening text (which the strip pass never lets a path span) is refused.
+ */
 export const BotMessageFilesSchema = z
-  .array(z.string().min(1).max(CHAT_TURN_ATTACHMENT_LIMITS.maxFilePathLength))
+  .array(
+    z
+      .string()
+      .min(1)
+      .max(CHAT_TURN_ATTACHMENT_LIMITS.maxFilePathLength)
+      .refine(
+        (value) => !hasControlCharacter(value),
+        'File path must not contain control characters',
+      )
+      .refine(
+        // With the quote the tag writer adds after the path, so a path that
+        // ends in `<file path=` cannot complete the opening text either.
+        (value) => !`${value}"`.includes(ATTACHMENT_TAG_OPENING),
+        'File path must not contain an attachment tag',
+      ),
+  )
   .max(CHAT_TURN_ATTACHMENT_LIMITS.maxFiles);
 /**
  * Inline images of a bot message: the chat shape and queued-turn bounds. The

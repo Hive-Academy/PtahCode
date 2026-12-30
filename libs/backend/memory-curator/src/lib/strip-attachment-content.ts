@@ -21,16 +21,22 @@
  * messages and rows are kept.
  */
 
+import { CHAT_TURN_ATTACHMENT_LIMITS } from '@ptah-extension/shared';
+
 export const ATTACHED_FILE_MARKER = '[attached file]';
 
 /**
  * The factory's opening tag. The path is matched lazily up to the trailing
- * `" size="N" embedded="true">`, so a quote or `>` in a file name is part of
- * the path, not the end of the tag. The path never spans another
- * `<file path="`, so a literal one earlier on the line keeps the text after it.
+ * `" size="N" embedded="true">`, so a quote, `>` or line break in a file name
+ * is part of the path, not the end of the tag. The path is at most the chat
+ * turn's file path length, which bounds the search from each opening prefix.
+ * It never spans another `<file path="`, so a literal one earlier in the text
+ * keeps the text after it.
  */
-const EMBEDDED_FILE_OPEN =
-  /<file path="(?:(?!<file path=")[^\n])*?" size="(\d{1,9})" embedded="true">\n/g;
+const EMBEDDED_FILE_OPEN = new RegExp(
+  `<file path="(?:(?!<file path=")[\\s\\S]){0,${CHAT_TURN_ATTACHMENT_LIMITS.maxFilePathLength}}?" size="(\\d{1,9})" embedded="true">\\n`,
+  'g',
+);
 const BODY_CLOSE = '\n</file>';
 /** What a UTF-8 decode writes for a byte sequence that is not valid UTF-8. */
 const DECODE_REPLACEMENT = '\uFFFD';

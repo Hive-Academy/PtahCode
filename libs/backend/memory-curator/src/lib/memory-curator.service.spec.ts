@@ -2926,6 +2926,24 @@ describe('MemoryCuratorService — bot access passthrough (bots phase 2a, B5b)',
         expect(stored).not.toContain(FILE_BODY);
       });
 
+      it('a bot pass curates no embedded file content when the path holds a newline', async () => {
+        const llm = llmResolving(jest.fn().mockResolvedValue([draft]));
+        const path = '/w/notes\nsecond-line.txt';
+        const block = `<file path="${path}" size="${FILE_BODY.length}" embedded="true">\n${FILE_BODY}\n</file>`;
+
+        await buildWith(store, llm).curate({
+          sessionId: 's-attach-newline-path',
+          transcript: ATTACHED.replace(FILE_BLOCK, block),
+          access: ownedAccess(),
+        });
+
+        const sent = extractedText(llm);
+        expect(sent).not.toContain(FILE_BODY);
+        expect(sent).not.toContain('second-line.txt');
+        expect(sent).toContain('[attached file]');
+        expect(sent).toContain('The decision is alpha.');
+      });
+
       it('an ordinary pass curates the same transcript unchanged', async () => {
         const llm = llmResolving(jest.fn().mockResolvedValue([draft]));
 

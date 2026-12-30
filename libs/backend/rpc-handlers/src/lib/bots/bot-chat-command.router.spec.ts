@@ -131,7 +131,10 @@ function fakeConversation() {
   };
 }
 
-function setup(inspection: BotOwnershipInspection = botInspection()) {
+function setup(
+  inspection: BotOwnershipInspection = botInspection(),
+  options: Pick<BotChatCommandRouterDependencies, 'source'> = {},
+) {
   const service = fakeConversation();
   const history = {
     readForResume: jest.fn(async () => ({
@@ -156,6 +159,7 @@ function setup(inspection: BotOwnershipInspection = botInspection()) {
         BotChatCommandRouterDependencies['resolveHistory']
       >,
     newId: () => CLIENT_MSG_ID,
+    ...options,
   });
   return { router, service, history, ownership, logger };
 }
@@ -291,6 +295,33 @@ describe('BotChatCommandRouter — command table rows', () => {
       'voice',
     );
   });
+
+  it.each([
+    [undefined, false, 'ui', 'tab'],
+    [undefined, true, 'ui', 'voice'],
+    ['ui', false, 'ui', 'tab'],
+    ['ui', true, 'ui', 'voice'],
+    ['cli', false, 'cli', 'cli'],
+    ['cli', true, 'cli', 'cli'],
+  ] as const)(
+    'chat:continue with host source %s (voice=%s) records source %s and channel %s',
+    async (source, voice, expectedSource, expectedChannel) => {
+      const { router, service } = setup(
+        botInspection(),
+        source === undefined ? {} : { source },
+      );
+      await routeAny(router, 'chat:continue', BOT_IDS, {
+        ...ROUTED['chat:continue'],
+        ...(voice ? { voice: true } : {}),
+      });
+      expect(service.message).toHaveBeenCalledTimes(1);
+      expect(service.message).toHaveBeenCalledWith(
+        expect.objectContaining({ botId: BOT_ID, mode: 'queue' }),
+        expectedSource,
+        expectedChannel,
+      );
+    },
+  );
 
   it('chat:continue with attachments from a remote caller stays refused', async () => {
     const { router, service } = setup();

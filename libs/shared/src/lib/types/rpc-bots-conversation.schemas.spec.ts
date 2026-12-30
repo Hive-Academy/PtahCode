@@ -279,6 +279,51 @@ describe('bot conversation contracts', () => {
     expect(ok({ files: Array(L.maxFiles + 1).fill('/a') })).toBe(false);
     expect(ok({ files: [''] })).toBe(false);
     expect(ok({ files: ['x'.repeat(L.maxFilePathLength + 1)] })).toBe(false);
+    // A control character in a path would reach the embedded `<file>` tag.
+    for (const bad of ['/w/a\nb.ts', '/w/a\tb.ts', '/w/a\u0000b.ts']) {
+      expect(ok({ files: [bad] })).toBe(false);
+    }
+    for (const code of [0x00, 0x0d, 0x1b, 0x1f, 0x7f]) {
+      expect(ok({ files: [`/w/a${String.fromCharCode(code)}b.ts`] })).toBe(
+        false,
+      );
+    }
+    const refused = BotsMessageParamsSchema.safeParse({
+      ...valid,
+      files: ['/w/a\nb.ts'],
+    });
+    expect(refused.error?.issues.map((issue) => issue.message)).toContain(
+      'File path must not contain control characters',
+    );
+    // An attachment tag in a path would hide the file from the strip pass.
+    for (const bad of [
+      '/w/<file path="x',
+      '<file path="',
+      '/w/a<file path="b.ts',
+      // The tag writer's closing quote would complete the opening text.
+      '/w/<file path=',
+    ]) {
+      expect(ok({ files: [bad] })).toBe(false);
+    }
+    const tagged = BotsMessageParamsSchema.safeParse({
+      ...valid,
+      files: ['/w/<file path="x'],
+    });
+    expect(tagged.error?.issues.map((issue) => issue.message)).toContain(
+      'File path must not contain an attachment tag',
+    );
+    for (const good of [
+      '/w/<file>.ts',
+      '/w/file path.md',
+      '/w/<file path=x.md',
+      '/w/<file name="x".md',
+      '/workspace/project/a b.ts',
+      'C:\\repo\\notes.md',
+      '/w/caf\u00e9 \u20ac.md',
+      '/w/a"b>c.ts',
+    ]) {
+      expect(ok({ files: [good] })).toBe(true);
+    }
     const image = { data: 'aGVsbG8=', mediaType: 'image/png' };
     expect(ok({ images: Array(L.maxImages).fill(image) })).toBe(true);
     expect(ok({ images: Array(L.maxImages + 1).fill(image) })).toBe(false);
