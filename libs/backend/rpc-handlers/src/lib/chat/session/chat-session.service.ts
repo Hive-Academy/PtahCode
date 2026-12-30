@@ -5311,6 +5311,13 @@ export class ChatSessionService {
       withdrawn =
         (await this.followUpQueue?.withdrawAllForStop(sessionId)) ?? [];
       await this.sdkAdapter.interruptSession(sessionId, cause);
+      // The query can end on its own during the awaits above and keep its level.
+      if (
+        (cause === 'tab-close' || cause === 'workspace-close') &&
+        params.stillDisplayed !== true
+      ) {
+        this.recoveryLevels?.delete(sessionId);
+      }
       // A user interrupt skips the Stop hook, so end the turn here (D9).
       this.turnAttribution?.onTurnAborted(sessionId);
 

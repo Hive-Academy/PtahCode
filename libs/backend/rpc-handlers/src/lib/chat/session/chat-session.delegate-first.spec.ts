@@ -1673,6 +1673,24 @@ describe('ChatSessionService and delegate-first', () => {
         },
       );
 
+      it('a query that ends during the close of its last tab leaves no level', async () => {
+        const h = await liveChat('ask', 'ask');
+        h.adapter.interruptSession.mockImplementationOnce(async () => {
+          h.deregister();
+          h.endSession(SESSION, { permissionLevel: 'ask' });
+        });
+        await h.service.abortSession({
+          sessionId: SESSION,
+          tabId: TAB,
+          source: 'tab-close',
+        });
+        const levels = (
+          h.service as unknown as { recoveryLevels?: Map<string, unknown> }
+        ).recoveryLevels;
+        expect(levels?.has(SESSION) ?? false).toBe(false);
+        expect(h.adapter.interruptSession).toHaveBeenCalledTimes(1);
+      });
+
       it('leaves a resume by the user at the global level', async () => {
         const h = await ended('ask', watchdog);
         h.setGlobalLevel('yolo');
