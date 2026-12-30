@@ -12,6 +12,7 @@ import {
 import type { BotRepository } from '@ptah-extension/persistence-sqlite';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import type {
+  BotDiagnostic,
   BotEditable,
   BotRecord,
   BotRuntime,
@@ -147,6 +148,7 @@ export class BotDraftsBotsAdapter implements BotDraftBotsPort {
     status: 'available' | 'partial' | 'unavailable';
     skillIds: readonly string[];
     toolIds: readonly string[];
+    diagnostics: readonly BotDiagnostic[];
     runtimeAvailable(runtime: BotRuntime): boolean;
   }> {
     const snapshot = await this.deps.catalog.read(scope, selection);
@@ -154,6 +156,7 @@ export class BotDraftsBotsAdapter implements BotDraftBotsPort {
       status: snapshot.status,
       skillIds: snapshot.skills.map((skill) => skill.id),
       toolIds: snapshot.toolIds,
+      diagnostics: snapshot.diagnostics,
       runtimeAvailable: (runtime: BotRuntime): boolean => {
         if (runtime.kind === 'default') return true;
         if (runtime.kind === 'main') {

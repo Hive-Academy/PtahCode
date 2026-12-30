@@ -375,26 +375,46 @@ export async function collectBotCatalogDiagnostics(
       message: 'Bot catalog is unavailable.',
       severity,
     });
-    if (catalog.status === 'unavailable') return diagnostics;
   }
-  for (const skillId of uniqueSkillIds) {
-    if (diagnostics.length >= 98) break;
-    if (!catalog.skillIds.includes(skillId)) {
+  if (catalog.status !== 'unavailable') {
+    for (const skillId of uniqueSkillIds) {
+      if (diagnostics.length >= 98) break;
+      if (!catalog.skillIds.includes(skillId)) {
+        diagnostics.push({
+          code: 'SKILL_UNRESOLVED',
+          message: `Skill ${skillId} is not installed.`.slice(0, 300),
+          field: 'skills',
+          severity,
+        });
+      }
+    }
+    if (!catalog.runtimeAvailable(runtime)) {
       diagnostics.push({
-        code: 'SKILL_UNRESOLVED',
-        message: `Skill ${skillId} is not installed.`.slice(0, 300),
-        field: 'skills',
+        code: 'RUNTIME_UNRESOLVED',
+        message: 'Selected runtime is unavailable.',
+        field: 'runtime',
         severity,
       });
     }
   }
-  if (!catalog.runtimeAvailable(runtime)) {
-    diagnostics.push({
-      code: 'RUNTIME_UNRESOLVED',
-      message: 'Selected runtime is unavailable.',
-      field: 'runtime',
-      severity,
-    });
+  // The cases above block accept, so they keep the severity of the caller.
+  // The catalog reports the same cases as plain warnings: skip those.
+  const reported = new Set(diagnostics.map(({ code }) => code));
+  for (const diagnostic of catalog.diagnostics ?? []) {
+    if (diagnostics.length >= 98) break;
+    if (reported.has(diagnostic.code)) continue;
+    const field = BotDraftFieldNameSchema.safeParse(
+      diagnostic.field?.split('.')[0],
+    );
+    const mapped: BotDraftToolDiagnostic = {
+      code: diagnostic.code,
+      message: diagnostic.message.slice(0, 300),
+      severity: diagnostic.severity,
+      ...(field.success ? { field: field.data } : {}),
+    };
+    if (!diagnostics.some((existing) => isDeepStrictEqual(existing, mapped))) {
+      diagnostics.push(mapped);
+    }
   }
   // A tool id the catalog does not know is shown, not silently accepted. When
   // the catalog is only partial, a missing id may be a gap in the catalog.

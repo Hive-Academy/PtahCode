@@ -336,7 +336,17 @@ describe('BotDraftsBotsAdapter', () => {
   });
 });
 
-it('forwards the draft selection to catalog discovery', async () => {
+it('forwards the draft selection and catalog warnings', async () => {
+  const diagnostics = [
+    { code: 'MODEL_UNRESOLVED', field: 'runtime.model' },
+    { code: 'EFFORT_UNSUPPORTED', field: 'runtime.effort' },
+    { code: 'MODEL_TIER_UNSUPPORTED', field: 'runtime.modelTier' },
+    { code: 'TOOL_UNRESOLVED', field: 'toolRequirements' },
+  ].map((diagnostic) => ({
+    ...diagnostic,
+    message: 'Selected value is unavailable.',
+    severity: 'warning' as const,
+  }));
   const read = jest.fn<
     ReturnType<BotCatalogPort['read']>,
     Parameters<BotCatalogPort['read']>
@@ -346,7 +356,7 @@ it('forwards the draft selection to catalog discovery', async () => {
     lanes: [],
     skills: [],
     toolIds: [],
-    diagnostics: [],
+    diagnostics,
   }));
   const adapter = new BotDraftsBotsAdapter({
     application: {
@@ -363,7 +373,10 @@ it('forwards the draft selection to catalog discovery', async () => {
   });
   const { scope, runtime, skills, toolRequirements } = makeEditable();
   const selection = { runtime, skills, toolRequirements };
-  expect((await adapter.catalog(scope, selection)).status).toBe('available');
+  expect(await adapter.catalog(scope, selection)).toMatchObject({
+    status: 'available',
+    diagnostics,
+  });
   expect(read).toHaveBeenCalledWith(scope, selection);
 });
 

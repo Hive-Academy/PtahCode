@@ -290,7 +290,7 @@ class InMemoryBotsPort implements BotDraftBotsPort {
   async catalog(
     _scope: BotScope,
     _selection?: Parameters<BotDraftBotsPort['catalog']>[1],
-  ) {
+  ): ReturnType<BotDraftBotsPort['catalog']> {
     if (this.catalogThrows) throw new Error('Catalog crashed');
     return {
       status: this.catalogStatus,
@@ -2439,6 +2439,109 @@ describe('BotDraftService', () => {
 });
 
 describe('review regressions', () => {
+  it.each([
+    ['MODEL_UNRESOLVED', 'runtime.model', 'runtime'],
+    ['EFFORT_UNSUPPORTED', 'runtime.effort', 'runtime'],
+    ['MODEL_TIER_UNSUPPORTED', 'runtime.modelTier', 'runtime'],
+    ['TOOL_UNRESOLVED', 'toolRequirements', 'toolRequirements'],
+  ])(
+    'keeps %s as one warning through propose, review and accept',
+    async (code, field, draftField) => {
+      const { service, bots, caller, viewer } = createHarness();
+      const diagnostic = {
+        code,
+        field,
+        message: 'Selected value is unavailable.',
+        severity: 'warning' as const,
+      };
+      jest.spyOn(bots, 'catalog').mockResolvedValue({
+        status: 'available',
+        skillIds: [],
+        toolIds: [],
+        diagnostics: [diagnostic, diagnostic],
+        runtimeAvailable: () => true,
+      });
+      const draft = await service.propose(
+        { draft: { name: 'Warning bot', whyBot: 'Why', instructions: 'Do' } },
+        caller,
+      );
+      const expected = [{ ...diagnostic, field: draftField }];
+      expect(draft.diagnostics).toEqual(expected);
+      const view = await service.view(draft.draftId, viewer);
+      expect(view.diagnostics).toEqual(expected);
+      const result = await service.accept(
+        {
+          operation: 'create',
+          draftId: draft.draftId,
+          draftRevision: view.draftRevision,
+          proposedHash: view.proposedHash,
+          instructionsShown: true,
+          definition: view.proposed,
+          enableAfterCreate: false,
+        },
+        viewer,
+      );
+      expect(result.status).toBe('created');
+      expect(
+        (await service.getForAgent({ id: result.botId }, caller)).diagnostics,
+      ).toEqual(expected);
+    },
+  );
+
+  it('keeps blocking diagnostics as errors in the review when the catalog reports them as warnings', async () => {
+    const { service, bots, caller, viewer } = createHarness();
+    const diagnostics = [
+      { code: 'SKILL_UNRESOLVED', field: 'skills' },
+      { code: 'RUNTIME_UNRESOLVED', field: 'runtime' },
+      { code: 'CATALOG_UNAVAILABLE' },
+    ].map((diagnostic) => ({
+      ...diagnostic,
+      message: 'Catalog warning.',
+      severity: 'warning' as const,
+    }));
+    jest.spyOn(bots, 'catalog').mockResolvedValue({
+      status: 'partial',
+      skillIds: [],
+      toolIds: [],
+      diagnostics,
+      runtimeAvailable: () => false,
+    });
+    const draft = await service.propose(
+      {
+        draft: {
+          name: 'Fallback warnings',
+          whyBot: 'Why',
+          instructions: 'Do',
+          skills: ['missing-one', 'missing-two'],
+        },
+      },
+      caller,
+    );
+    const expected = (severity: 'warning' | 'error') => [
+      {
+        code: 'CATALOG_UNAVAILABLE',
+        message: 'Bot catalog is unavailable.',
+        severity,
+      },
+      ...['missing-one', 'missing-two'].map((id) => ({
+        code: 'SKILL_UNRESOLVED',
+        message: `Skill ${id} is not installed.`,
+        field: 'skills',
+        severity,
+      })),
+      {
+        code: 'RUNTIME_UNRESOLVED',
+        message: 'Selected runtime is unavailable.',
+        field: 'runtime',
+        severity,
+      },
+    ];
+    expect(draft.diagnostics).toEqual(expected('warning'));
+    expect((await service.view(draft.draftId, viewer)).diagnostics).toEqual(
+      expected('error'),
+    );
+  });
+
   it('uses the selected catalog for propose, view, diagnostics and accept despite unrelated discovery failure', async () => {
     const { service, bots, caller, viewer } = createHarness();
     const catalog = jest
