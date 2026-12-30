@@ -237,9 +237,11 @@ export class BotDraftCardComponent {
     return this.workingDefinition().skills.filter((id) => missing.has(id));
   });
 
-  protected readonly deniedToolWarnings = computed(() =>
-    (this.draft()?.diagnostics ?? []).filter(
-      (diag) => diag.code === 'TOOL_UNRESOLVED' && diag.severity === 'warning',
+  /** Denied tools that the catalog does not know; an edit that drops the deny clears it. */
+  protected readonly uncheckedDeniedTools = computed(() =>
+    h.uncheckedDeniedTools(
+      this.draft()?.diagnostics ?? [],
+      this.workingDefinition().toolRequirements,
     ),
   );
   protected readonly runtimeWarning = computed(() =>

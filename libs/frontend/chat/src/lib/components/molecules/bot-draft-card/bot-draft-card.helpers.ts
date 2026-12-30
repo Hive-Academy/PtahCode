@@ -492,7 +492,7 @@ export function computeDiagnosticBlockers(
   }
   for (const diag of errors) {
     if (diag.code !== 'TOOL_UNRESOLVED') continue;
-    const toolId = /^Tool (.+) is unavailable\.?$/s.exec(diag.message)?.[1];
+    const toolId = unavailableToolId(diag);
     if (!toolId) {
       list.push({ kind: 'tools', message: reveal(diag.message) });
     } else if (tools.allow.includes(toolId)) {
@@ -503,6 +503,23 @@ export function computeDiagnosticBlockers(
     }
   }
   return list;
+}
+
+function unavailableToolId(diag: BotDiagnostic): string | undefined {
+  return /^Tool (.+) is unavailable\.?$/s.exec(diag.message)?.[1];
+}
+
+/** The denied tools that the host could not find; a deny never blocks the draft. */
+export function uncheckedDeniedTools(
+  diagnostics: readonly BotDiagnostic[],
+  tools: BotDraftInput['toolRequirements'],
+): readonly string[] {
+  const unknown = new Set(
+    diagnostics
+      .filter((diag) => diag.code === 'TOOL_UNRESOLVED')
+      .map(unavailableToolId),
+  );
+  return [...new Set(tools.deny)].filter((tool) => unknown.has(tool));
 }
 
 export const EMPTY_DRAFT_INPUT: BotDraftInput = {

@@ -725,10 +725,10 @@
         </div>
       }
 
-      @for (warning of deniedToolWarnings(); track $index) {
+      @for (tool of uncheckedDeniedTools(); track tool) {
         <p class="bd-mx bd-note bd-note-amber" role="status">
-          {{ reveal(warning.message) }} Ptah does not know this tool, so the
-          deny may have no effect.
+          Ptah cannot check the denied tool <bdi>{{ reveal(tool) }}</bdi
+          >. If the name has a mistake, the deny has no effect.
         </p>
       }
       @if (runtimeWarning(); as warning) {

@@ -810,23 +810,35 @@ describe('BotDraftCardComponent', () => {
     expect(buttonByText(fixture, 'Approve scripts and install')).toBeTruthy();
   });
 
-  it('warns about an unknown deny without blocking acceptance', async () => {
-    const fixture = await mountCard(
-      makeDraft({
-        diagnostics: [
-          {
-            code: 'TOOL_UNRESOLVED',
-            severity: 'warning',
-            field: 'toolRequirements',
-            message: 'Tool typo is unavailable.',
-          },
-        ],
+  it('warns about an unknown deny until an edit removes it', async () => {
+    const draft = makeDraft({
+      diagnostics: ['typo', 'Granted'].map((tool) => ({
+        code: 'TOOL_UNRESOLVED' as const,
+        severity: 'warning' as const,
+        field: 'toolRequirements' as const,
+        message: `Tool ${tool} is unavailable.`,
+      })),
+    });
+    const toolRequirements = { allow: ['Granted'], deny: ['typo'] };
+    const fixture = await mountCard({
+      ...draft,
+      proposed: { ...draft.proposed, toolRequirements },
+    });
+    const notes = () =>
+      [...el(fixture).querySelectorAll('.bd-note-amber')]
+        .map((note) => note.textContent ?? '')
+        .filter((text) => text.includes('denied tool'));
+    expect(notes()).toHaveLength(1);
+    expect(notes()[0]).toContain('typo');
+
+    (fixture.componentInstance as never)['workingDefinition'].update(
+      (definition: BotDraftView['proposed']) => ({
+        ...definition,
+        toolRequirements: { allow: ['Granted'], deny: [] },
       }),
     );
-    expect(el(fixture).querySelector('.bd-note-amber')?.textContent).toContain(
-      'typo',
-    );
-    expect(el(fixture).textContent).toContain('deny may have no effect');
+    fixture.detectChanges();
+    expect(notes()).toHaveLength(0);
   });
 
   it('requires confirmation for a dangerous tool added by an edit to an old create draft', async () => {

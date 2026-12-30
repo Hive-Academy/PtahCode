@@ -1662,6 +1662,7 @@ function setup(h: SweepHarness) {
     writeSkillReview: respond(true),
     getGuidance: respond({ content: 'Review' }),
     hasScripts: () => false,
+    inspectScripts: () => ({ hasScripts: false, scriptFiles: [] }),
     computeContentHash: () => run.headSha,
   };
   const instance = h.register(
