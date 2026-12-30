@@ -1,5 +1,6 @@
 import {
   containsHiddenCharacterMarker,
+  BotDraftChangesSchema,
   type BotDraftAcceptParams,
   type BotDraftAcceptResult,
   type BotDraftInput,
@@ -11,6 +12,9 @@ import { computeBotDraftHash } from './bot-draft-hash';
 import {
   assertDesktopControlInactive,
   checkBotDuplicateName,
+  computeChangedFields,
+  fromBotRecordToDraftInput,
+  parseDraftSchema,
   lazilyExpireDraftRow,
   mapCreateConfirmations,
   mapUpdateConfirmations,
@@ -32,6 +36,22 @@ import type {
 
 const STALE_ACCEPT_CLAIM_MS = 5 * 60 * 1000;
 const DEFAULT_EXTERNAL_CALL_TIMEOUT_MS = 15_000;
+
+function acceptanceMetadata(
+  row: BotDraftRow,
+  definition: BotDraftInput,
+): { editedByUser: boolean; finalName: string } {
+  const acceptedHash = computeBotDraftHash({
+    operation: row.operation,
+    targetBotId: row.targetBotId,
+    baseRevision: row.baseRevision,
+    workspaceRoot: row.workspaceRoot,
+    rationale: row.rationale,
+    proposed: definition,
+  });
+  const editedByUser = acceptedHash !== row.proposedHash;
+  return { editedByUser, finalName: definition.name };
+}
 
 class AsyncMutex {
   private tail: Promise<void> = Promise.resolve();
@@ -60,6 +80,7 @@ export interface BotDraftAcceptDependencies {
   logger?: { warn(message: string, meta?: unknown): void };
   /** Longest wait for a read of the catalog, bots or settings. Default 15 s. */
   externalCallTimeoutMs?: number;
+  onChanged?: (draftIds: readonly string[]) => void;
 }
 
 /** Coordinates serialized draft acceptance, confirmation checks, claims, and recovery. */
@@ -107,6 +128,13 @@ export class BotDraftAcceptCoordinator {
     );
   }
 
+  /** Used by startup and expiry sweeps, serialized with active accepts. */
+  recover(): Promise<void> {
+    return this.acceptMutex.runExclusive(() =>
+      this.recoverStaleClaims(this.deps.now()),
+    );
+  }
+
   private async executeAccept(
     parsed: BotDraftAcceptParams,
     viewer: BotDraftViewer,
@@ -144,7 +172,7 @@ export class BotDraftAcceptCoordinator {
 
     this.assertNoRevealMarkers(row, parsed.definition);
 
-    const definition = parsed.definition;
+    let definition = parsed.definition;
     if (definition.scope === 'user' && definition.memory === 'workspace') {
       throw new BotDraftError(
         'INVALID_PARAMS',
@@ -156,6 +184,24 @@ export class BotDraftAcceptCoordinator {
     }
 
     const targetBot = await this.verifyAcceptTarget(row, definition, now);
+    if (targetBot) {
+      const changedFields = new Set([
+        ...computeChangedFields(
+          fromBotRecordToDraftInput(targetBot),
+          definition,
+        ),
+        'whyBot',
+      ]);
+      const changes = parseDraftSchema(
+        BotDraftChangesSchema,
+        Object.fromEntries(
+          Object.entries(definition).filter(([field]) =>
+            changedFields.has(field),
+          ),
+        ),
+      );
+      definition = { ...definition, ...changes };
+    }
     const requiredConfirmations = targetBot
       ? mapUpdateConfirmations(definition, targetBot)
       : mapCreateConfirmations(definition);
@@ -203,6 +249,7 @@ export class BotDraftAcceptCoordinator {
         row.proposedHash,
         claim,
         now,
+        acceptanceMetadata(row, definition),
       ),
     );
     if (!claimed) {
@@ -218,7 +265,12 @@ export class BotDraftAcceptCoordinator {
       throw new BotDraftError('DRAFT_NOT_PENDING');
     }
 
-    return this.commitClaimedAccept(row, parsed, targetBot, claim);
+    return this.commitClaimedAccept(
+      row,
+      { ...parsed, definition },
+      targetBot,
+      claim,
+    );
   }
 
   /**
@@ -304,19 +356,11 @@ export class BotDraftAcceptCoordinator {
       row.workspaceRoot,
       targetBot?.avatar,
     );
-    const acceptedHash = computeBotDraftHash({
-      operation: row.operation,
-      targetBotId: row.targetBotId,
-      baseRevision: row.baseRevision,
-      workspaceRoot: row.workspaceRoot,
-      rationale: row.rationale,
-      proposed: parsed.definition,
-    });
-    const editedByUser = acceptedHash !== row.proposedHash;
+    const { editedByUser } = acceptanceMetadata(row, parsed.definition);
 
     // Once the bot write has succeeded the claim must stay: releasing it would
     // show a pending draft whose bot already exists (and may be turned on).
-    // Stale-claim recovery finishes the row from the bot that was written.
+    // Recovery resolves the stale row without repeating the bot write.
     let botWritten = false;
     try {
       await assertDesktopControlInactive(this.boundedDesktopControl);
@@ -400,6 +444,7 @@ export class BotDraftAcceptCoordinator {
     for (const stale of staleRows) {
       try {
         await this.recoverStaleClaim(stale, now);
+        this.deps.onChanged?.([stale.draftId]);
       } catch (error: unknown) {
         // One bad row must not block every accept.
         this.deps.logger?.warn('Failed to recover a stale bot draft claim.', {
@@ -416,24 +461,46 @@ export class BotDraftAcceptCoordinator {
   ): Promise<void> {
     const claim = stale.acceptClaim;
     if (!claim) return;
-    // A create leaves a bot with the draft as its origin. An update leaves no
-    // origin, so a target whose revision moved past the draft base counts as
-    // the saved update (any later change needs a new draft either way).
-    let existingBot = await this.bounded(
+    // Updates have no durable write receipt. A moved revision cannot prove this
+    // draft was applied, so expire it instead of reporting success or retrying.
+    if (stale.operation === 'update') {
+      const target =
+        stale.targetBotId === null
+          ? null
+          : await this.bounded(
+              this.deps.bots.get(
+                stale.targetBotId,
+                parseProposedDraft(stale).scope === 'workspace'
+                  ? (stale.workspaceRoot ?? undefined)
+                  : undefined,
+              ),
+            );
+      if (
+        !target ||
+        target.archivedAt !== null ||
+        target.revision !== stale.baseRevision
+      ) {
+        runDraftRepo(() =>
+          this.deps.repository.setStatus(
+            stale.draftId,
+            ['accepting'],
+            'expired',
+            { updatedAt: now },
+          ),
+        );
+      } else {
+        runDraftRepo(() =>
+          this.deps.repository.releaseAccept(stale.draftId, claim),
+        );
+      }
+      return;
+    }
+    const existingBot = await this.bounded(
       this.deps.bots.findByOriginDraft(stale.draftId),
     );
-    if (
-      !existingBot &&
-      stale.operation === 'update' &&
-      stale.targetBotId !== null &&
-      stale.baseRevision !== null
-    ) {
-      const target = await this.bounded(this.deps.bots.get(stale.targetBotId));
-      if (target && target.revision > stale.baseRevision) existingBot = target;
-    }
     if (existingBot) {
       const result: BotDraftAcceptResult = {
-        status: stale.operation === 'update' ? 'updated' : 'created',
+        status: 'created',
         botId: existingBot.id,
         revision: existingBot.revision,
         enabled: existingBot.enabled,
@@ -446,8 +513,15 @@ export class BotDraftAcceptCoordinator {
           claim,
           result.status,
           JSON.stringify(result),
-          stale.editedByUser,
-          stale.finalName ?? proposed.name,
+          stale.finalName !== null
+            ? stale.editedByUser
+            : existingBot.record
+              ? computeChangedFields(proposed, {
+                  ...fromBotRecordToDraftInput(existingBot.record),
+                  whyBot: proposed.whyBot,
+                }).length > 0
+              : stale.editedByUser,
+          stale.finalName ?? existingBot.record?.name ?? proposed.name,
           now,
         ),
       );

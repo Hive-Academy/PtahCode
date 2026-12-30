@@ -7,10 +7,21 @@
  * a Ptah CLI lane without an owner rule reads the owner its last run carried.
  */
 import 'reflect-metadata';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
-import { tmpdir } from 'os';
-import { join } from 'path';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  ProviderOwnerResolver,
+  cliStoreOwnerKey,
+} from '@ptah-extension/auth-providers';
 import type { ClaudeAccountNamedRoute } from '@ptah-extension/auth-providers-tokens';
+import * as laneSpawn from '../cli-adapters/provider-session/lane-acp-spawn';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
@@ -1067,6 +1078,77 @@ describe('LaneLimitLookupService on named Claude accounts', () => {
 
     expect(result.lookup).toBe('no-owner');
     expect(result.owner).toBeUndefined();
+  });
+});
+
+describe('Antigravity pre-launch lookup with real owner resolvers', () => {
+  it('reports an exhausted signed-in profile and never reads its store after sign-out', async () => {
+    mkdirSync(join(process.cwd(), '.ptah/tmp'), { recursive: true });
+    const home = mkdtempSync(join(process.cwd(), '.ptah/tmp/agy-lookup-'));
+    const profile = join(home, '.gemini');
+    const marker = join(profile, 'google_accounts.json');
+    mkdirSync(profile);
+    writeFileSync(marker, JSON.stringify({ active: 'synthetic-account' }));
+    const env = jest.spyOn(laneSpawn, 'laneAcpBaseEnv').mockReturnValue({
+      HOME: home,
+      USERPROFILE: home,
+    });
+    const logger = createMockLogger() as unknown as Logger;
+    type Dependencies = ConstructorParameters<typeof ProviderOwnerResolver>;
+    const providerOwners = new ProviderOwnerResolver(
+      logger,
+      {} as Dependencies[1],
+      {} as Dependencies[2],
+      {} as Dependencies[3],
+      {} as Dependencies[4],
+      {} as Dependencies[5],
+    );
+    const rules = new LaneOwnerResolver(logger, providerOwners);
+    const storeKey = cliStoreOwnerKey('antigravity', profile);
+    const readStore = jest.fn((ref: QuotaOwnerRef) =>
+      snapshot(ref, [
+        {
+          key: 'other:agy-weekly',
+          kind: 'weekly',
+          label: 'Weekly',
+          group: 'Claude and GPT models',
+          used: { kind: 'percent', percent: 100 },
+          usedSource: 'provider-unofficial',
+          resetsAt: Date.now() + 60_000,
+          observedAt: Date.now(),
+        },
+      ]),
+    );
+    const service = new LaneLimitLookupService(
+      logger,
+      rules,
+      {
+        getOwnerSnapshot: async (target) =>
+          target.ownerRef.key === storeKey
+            ? readStore(target.ownerRef)
+            : snapshot(target.ownerRef),
+      },
+      { snapshotFor: () => undefined },
+    );
+    try {
+      const rows = [
+        { cli: 'antigravity' as const, model: 'claude-opus-5-5-medium' },
+      ];
+      const [signedIn] = await service.lookup(rows);
+      expect(signedIn.owner?.key).toBe(storeKey);
+      expect(signedIn.state.state).toBe('at-limit');
+      expect(readStore).toHaveBeenCalledTimes(1);
+
+      unlinkSync(marker);
+      readStore.mockClear();
+      const [signedOut] = await service.lookup(rows);
+      expect(signedOut.owner?.identityKind).toBe('unknown');
+      expect(signedOut.state.state).not.toBe('at-limit');
+      expect(readStore).not.toHaveBeenCalled();
+    } finally {
+      env.mockRestore();
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 

@@ -15,6 +15,7 @@ jest.mock('@ptah-extension/vscode-core', () => ({
   TOKENS: { LOGGER: Symbol.for('Logger') },
 }));
 
+import { FileType } from '@ptah-extension/platform-core';
 import {
   createMockFileSystemProvider,
   type MockFileSystemProvider,
@@ -70,7 +71,7 @@ describe('AnalysisFreshnessService', () => {
         id,
         {
           status: 'completed',
-          file: `${index + 1}-${id}.md`,
+          file: `0${index + 1}-${id}.md`,
           durationMs: 1,
           attempt: 1,
           sessionId: 'sdk-session',
@@ -330,6 +331,29 @@ describe('AnalysisFreshnessService', () => {
     });
   });
 
+  it('accepts only the configured phase file names', async () => {
+    const { phases } = await saveManifest();
+    const profile = { ...phases['project-profile'], file: '01-other-notes.md' };
+    await saveManifest({ phases: { ...phases, 'project-profile': profile } });
+    expect(await service.getStatus(ROOT)).toMatchObject({
+      state: 'stale',
+      reason: 'output-mismatch',
+    });
+  });
+
+  it('does not accept a phase file that is a link', async () => {
+    const manifest = await saveManifest();
+    const linked = join(DIR, manifest.phases['project-profile'].file);
+    fs.lstat.mockImplementation(async (path) => {
+      const stat = await fs.stat(path);
+      return path === linked ? { ...stat, type: FileType.SymbolicLink } : stat;
+    });
+    expect(await service.getStatus(ROOT)).toMatchObject({
+      state: 'stale',
+      reason: 'output-mismatch',
+    });
+  });
+
   it('checks v1 manifests with the v1 fingerprint algorithm', async () => {
     const v1 = await computeWorkspaceFingerprint(ROOT, fs, 'sha256-v1');
     await saveManifest({ workspaceFingerprint: v1 });
@@ -352,14 +376,14 @@ describe('AnalysisFreshnessService', () => {
 
   it('detects changed or missing phase output', async () => {
     await saveManifest();
-    await fs.writeFile(join(DIR, '1-project-profile.md'), 'tampered');
+    await fs.writeFile(join(DIR, '01-project-profile.md'), 'tampered');
     jest.clearAllMocks();
     expect(await service.getStatus(ROOT)).toMatchObject({
       state: 'stale',
       reason: 'output-mismatch',
     });
     expectNoWrites();
-    await fs.delete(join(DIR, '1-project-profile.md'));
+    await fs.delete(join(DIR, '01-project-profile.md'));
     jest.clearAllMocks();
     expect(await service.getStatus(ROOT)).toMatchObject({
       state: 'stale',
@@ -378,6 +402,40 @@ describe('AnalysisFreshnessService', () => {
       state: 'stale',
       reason: 'unreadable',
       analysisDir: REL_DIR,
+    });
+    expectNoWrites();
+  });
+
+  it.each([
+    ['manifest', () => join(DIR, 'manifest.json')],
+    ['run folder', () => DIR],
+  ])('rejects a run whose %s is a link and does not read it', async (_, at) => {
+    await saveManifest();
+    fs.lstat.mockImplementation(async (path) => {
+      const stat = await fs.stat(path);
+      return path === at() ? { ...stat, type: FileType.SymbolicLink } : stat;
+    });
+    jest.clearAllMocks();
+    expect(await service.getStatus(ROOT)).toMatchObject({
+      state: 'stale',
+      reason: 'unreadable',
+      analysisDir: REL_DIR,
+    });
+    const reads = [...fs.readFile.mock.calls, ...fs.readFileBytes.mock.calls];
+    expect(reads.filter(([path]) => path.startsWith(DIR))).toEqual([]);
+    expectNoWrites();
+  });
+
+  it('reports a manifest that cannot be inspected as unreadable', async () => {
+    await saveManifest();
+    fs.lstat.mockImplementation(async (path) => {
+      if (path === DIR)
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      return fs.stat(path);
+    });
+    expect(await service.getStatus(ROOT)).toMatchObject({
+      state: 'stale',
+      reason: 'unreadable',
     });
     expectNoWrites();
   });

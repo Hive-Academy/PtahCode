@@ -448,3 +448,39 @@ describe('rpc-bot-drafts schemas', () => {
     });
   });
 });
+
+it('accepts unrestricted saved values while keeping agent changes and creates bounded', () => {
+  const saved = {
+    ...BotDraftInputSchema.parse(baseDraftInput),
+    name: 'N'.repeat(61),
+    description: 'D'.repeat(301),
+    instructions: 'Line one\r\n' + 'I'.repeat(16001),
+    skills: Array.from({ length: 13 }, (_, i) => `skill-${i}`),
+    triggerNotes: Array.from({ length: 4 }, () => 'T'.repeat(201)),
+  };
+  expect(BotDraftSavedValuesSchema.parse(saved)).toEqual(saved);
+  const key = {
+    draftId: BOT_ID,
+    draftRevision: 1,
+    proposedHash: 'a'.repeat(64),
+    instructionsShown: true,
+  };
+  expect(
+    BotDraftAcceptParamsSchema.safeParse({
+      ...key,
+      operation: 'update',
+      definition: saved,
+    }).success,
+  ).toBe(true);
+  expect(
+    BotDraftAcceptParamsSchema.safeParse({
+      ...key,
+      operation: 'create',
+      definition: saved,
+      enableAfterCreate: false,
+    }).success,
+  ).toBe(false);
+  expect(
+    BotDraftChangesSchema.safeParse({ description: saved.description }).success,
+  ).toBe(false);
+});

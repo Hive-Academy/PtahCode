@@ -44,6 +44,7 @@
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
   OUTPUT_STYLE_SELECTED_NAME_DEF,
+  OUTPUT_STYLE_VISUAL_REPORTS_DEF,
   type ISettingsStore,
   type WorkspaceScopeResolver,
 } from '@ptah-extension/settings-core';
@@ -139,6 +140,43 @@ export async function writeOutputStyleSelection(
     return;
   }
   await ctx.settingsStore.writeGlobal(key, value);
+}
+
+/**
+ * The global "Visual reports" switch (TASK_2026_2652).
+ *
+ * Global, not workspace-scoped: it is one preference for how answers look, so
+ * it skips the scope resolver. Never throws: a store that fails to read, or a
+ * value the schema rejects, reads as `false` (fail closed, no switch text).
+ */
+export function readVisualReportsEnabled(
+  ctx: OutputStyleSelectionContext,
+): boolean {
+  const key = OUTPUT_STYLE_VISUAL_REPORTS_DEF.key;
+  let raw: unknown;
+  try {
+    raw = ctx.settingsStore.readGlobal<unknown>(key);
+  } catch (error: unknown) {
+    // degradation-audit: reported - logged at warn here; false means the
+    // switch adds no text, which is the safe default for every session.
+    ctx.logger.warn(`${ctx.logTag} visual reports switch could not be read`, {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+  const parsed = OUTPUT_STYLE_VISUAL_REPORTS_DEF.schema.safeParse(raw);
+  return parsed.success ? parsed.data : OUTPUT_STYLE_VISUAL_REPORTS_DEF.default;
+}
+
+/** Persist the global "Visual reports" switch. A store failure propagates. */
+export async function writeVisualReportsEnabled(
+  ctx: OutputStyleSelectionContext,
+  enabled: boolean,
+): Promise<void> {
+  await ctx.settingsStore.writeGlobal(
+    OUTPUT_STYLE_VISUAL_REPORTS_DEF.key,
+    enabled,
+  );
 }
 
 /**

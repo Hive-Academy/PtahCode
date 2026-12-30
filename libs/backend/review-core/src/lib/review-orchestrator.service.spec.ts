@@ -40,6 +40,7 @@ import { VerificationStageRunner } from './stages/verification-stage.runner';
 import { PublicationStageRunner } from './stages/publication-stage.runner';
 import { ReviewWorktreeService } from './context/review-worktree.service';
 import { ReviewStatusCoordinatorService } from './status/review-status-coordinator.service';
+import { reviewStatusConclusion } from './status/review-status-conclusion';
 import { ReviewLaneSelectionService } from './lanes/review-lane-selection.service';
 import { ReviewLaneAdmissionService } from './lanes/review-lane-admission.service';
 import { ReviewLaneAttempt } from './lanes/review-lane-attempt';
@@ -211,28 +212,24 @@ function fixture(
   const publication = Object.create(
     PublicationStageRunner.prototype,
   ) as PublicationStageRunner;
-  const publicationRun = jest
-    .spyOn(publication, 'run')
-    .mockResolvedValue({
-      artifactPath: '/attempt/out/review-preview.md',
-      exportPath: '/attempt/out/review-export.json',
-      acceptedCount: 0,
-      suppressedCount: 0,
-    });
+  const publicationRun = jest.spyOn(publication, 'run').mockResolvedValue({
+    artifactPath: '/attempt/out/review-preview.md',
+    exportPath: '/attempt/out/review-export.json',
+    acceptedCount: 0,
+    suppressedCount: 0,
+  });
   const github: IGitHubReviewPort = {
-    getPull: jest
-      .fn()
-      .mockResolvedValue({
-        number: 1,
-        headSha: sha,
-        baseSha: 'b'.repeat(40),
-        state: 'open',
-        draft: false,
-        authorLogin: 'maintainer',
-        headRepoId: 1,
-        baseRepoId: 1,
-        headIsFork: false,
-      }),
+    getPull: jest.fn().mockResolvedValue({
+      number: 1,
+      headSha: sha,
+      baseSha: 'b'.repeat(40),
+      state: 'open',
+      draft: false,
+      authorLogin: 'maintainer',
+      headRepoId: 1,
+      baseRepoId: 1,
+      headIsFork: false,
+    }),
     getDiff: jest.fn(),
     listOpenPulls: jest.fn(),
     listOwnIssueComments: jest.fn(),
@@ -1595,6 +1592,205 @@ describe('ReviewOrchestratorService', () => {
       { generation: claim.generation },
     );
   });
+  it('marks a run partial and does not count a salvaged deadline lens as completed', async () => {
+    const f = fixture(true);
+    f.triageRun.mockResolvedValue({
+      status: 'completed',
+      family: 'codex',
+      output: { schemaVersion: 1, headSha: sha, findings: [], coverage: [] },
+    });
+    f.lensRun.mockResolvedValue([
+      {
+        lens: 'correctness-lifecycle',
+        result: {
+          status: 'partial',
+          reason: 'deadline',
+          deadlinePublished: true,
+          family: 'codex',
+          output: {
+            schemaVersion: 1,
+            headSha: sha,
+            findings: [],
+            coverage: [],
+          },
+        },
+      },
+      {
+        lens: 'contracts-callers',
+        result: {
+          status: 'completed',
+          family: 'claude',
+          output: {
+            schemaVersion: 1,
+            headSha: sha,
+            findings: [],
+            coverage: [],
+          },
+        },
+      },
+    ]);
+    await f.coordinator.drain('worker', Date.now() + 10_000);
+    expect(f.verificationRun).toHaveBeenCalled();
+    expect(f.publicationRun).toHaveBeenCalled();
+    expect(f.release).toHaveBeenCalledWith(
+      claim.attemptId,
+      claim.lease.owner,
+      'partial',
+      { generation: claim.generation },
+    );
+    expect(f.finished).toHaveBeenCalledWith(claim, 'partial', [], {
+      completedLenses: 1,
+      totalLenses: 2,
+      salvagedLenses: 1,
+      published: false,
+    });
+  });
+
+  it('marks a run partial even when a checkpointed salvaged lens has completed status', async () => {
+    const f = fixture(true);
+    f.triageRun.mockResolvedValue({
+      status: 'completed',
+      family: 'codex',
+      output: { schemaVersion: 1, headSha: sha, findings: [], coverage: [] },
+    });
+    f.lensRun.mockResolvedValue([
+      {
+        lens: 'correctness-lifecycle',
+        result: {
+          status: 'completed',
+          deadlinePublished: true,
+          family: 'codex',
+          output: {
+            schemaVersion: 1,
+            headSha: sha,
+            findings: [],
+            coverage: [],
+          },
+        },
+      },
+    ]);
+    await f.coordinator.drain('worker', Date.now() + 10_000);
+    expect(f.release).toHaveBeenCalledWith(
+      claim.attemptId,
+      claim.lease.owner,
+      'partial',
+      { generation: claim.generation },
+    );
+    expect(f.finished).toHaveBeenCalledWith(claim, 'partial', [], {
+      completedLenses: 0,
+      totalLenses: 1,
+      salvagedLenses: 1,
+      published: false,
+    });
+  });
+  it('reports no salvaged lens when every lens ended without output, even if publication returned', async () => {
+    const publish = jest
+      .spyOn(ReviewPolicyService.prototype, 'publication')
+      .mockReturnValue({ allowed: true, reason: 'allowed' });
+    const f = fixture(true);
+    f.triageRun.mockResolvedValue({
+      status: 'completed',
+      family: 'codex',
+      output: { schemaVersion: 1, headSha: sha, findings: [], coverage: [] },
+    });
+    f.lensRun.mockResolvedValue([
+      {
+        lens: 'correctness-lifecycle',
+        result: { status: 'partial', reason: 'no-confirmed-room' },
+      },
+      {
+        lens: 'contracts-callers',
+        result: { status: 'partial', reason: 'no-confirmed-room' },
+      },
+    ]);
+    try {
+      await f.coordinator.drain('worker', Date.now() + 10_000);
+    } finally {
+      publish.mockRestore();
+    }
+    expect(f.publicationRun).toHaveBeenCalled();
+    expect(f.finished).toHaveBeenCalledWith(claim, 'partial', [], {
+      completedLenses: 0,
+      totalLenses: 2,
+      salvagedLenses: 0,
+      published: true,
+    });
+    const coverage = f.finished.mock.calls[0]?.[3];
+    expect(reviewStatusConclusion('partial', [], coverage).description).toBe(
+      'Review incomplete: no lens ran',
+    );
+  });
+  it('flags a salvaged verifier batch in the coverage', async () => {
+    const publish = jest
+      .spyOn(ReviewPolicyService.prototype, 'publication')
+      .mockReturnValue({ allowed: true, reason: 'allowed' });
+    const f = fixture(true);
+    const finding = CandidateFindingSchema.parse({
+      schemaVersion: 1,
+      lens: 'security-privacy',
+      title: 'Unsafe output',
+      failureMode: 'Leaks a token',
+      affectedBehavior: 'Preview contains token',
+      scenario: 'Open preview',
+      path: 'src/a.ts',
+      line: 1,
+      evidence: [{ path: 'src/a.ts', line: 1, excerpt: 'token' }],
+      affectedCaller: null,
+      severity: 'Major',
+      category: 'security',
+      confidence: 0.9,
+      suggestedDiff: null,
+      fixPrompt: 'Remove token',
+    });
+    f.triageRun.mockResolvedValue({
+      status: 'completed',
+      family: 'codex',
+      output: { schemaVersion: 1, headSha: sha, findings: [], coverage: [] },
+    });
+    f.lensRun.mockResolvedValue([
+      {
+        lens: 'security-privacy',
+        result: {
+          status: 'completed',
+          family: 'claude',
+          output: {
+            schemaVersion: 1,
+            headSha: sha,
+            findings: [],
+            coverage: [],
+          },
+        },
+      },
+    ]);
+    f.verificationRun.mockResolvedValue([
+      {
+        lens: 'security-privacy',
+        finding,
+        verification: 'verified',
+        result: {
+          status: 'completed',
+          deadlinePublished: true,
+          family: 'codex',
+          output: { verdict: 'accepted', reason: 'confirmed' },
+        },
+      },
+    ] as never);
+    try {
+      await f.coordinator.drain('worker', Date.now() + 10_000);
+    } finally {
+      publish.mockRestore();
+    }
+    expect(f.finished).toHaveBeenCalledWith(
+      claim,
+      'partial',
+      ['Major'],
+      expect.objectContaining({
+        completedLenses: 1,
+        verifierSalvaged: true,
+        published: true,
+      }),
+    );
+  });
   it('skips the lens stages for a docs-only diff and reports the skip', async () => {
     const f = fixture(true);
     f.contextRun.mockResolvedValue({
@@ -1787,6 +1983,66 @@ describe('ReviewOrchestratorService', () => {
     );
   });
 
+  it('posts the verdicts of a salvaged verifier batch and keeps the run partial', async () => {
+    const f = fixture();
+    const finding = CandidateFindingSchema.parse({
+      schemaVersion: 1,
+      lens: 'security-privacy',
+      title: 'Unsafe output',
+      failureMode: 'Leaks a token',
+      affectedBehavior: 'Preview contains token',
+      scenario: 'Open preview',
+      path: 'src/a.ts',
+      line: 1,
+      evidence: [{ path: 'src/a.ts', line: 1, excerpt: 'token' }],
+      affectedCaller: null,
+      severity: 'Major',
+      category: 'security',
+      confidence: 0.9,
+      suggestedDiff: null,
+      fixPrompt: 'Remove token',
+    });
+    f.verificationRun.mockResolvedValue([
+      {
+        lens: 'security-privacy',
+        finding,
+        verification: 'cross-family',
+        result: {
+          status: 'completed',
+          family: 'claude',
+          evidenceStrength: 'strong',
+          deadlinePublished: true,
+          output: {
+            schemaVersion: 1,
+            candidateId: 'security-privacy-0',
+            headSha: sha,
+            verdict: 'accepted',
+            checkedEvidence: [
+              { path: 'src/a.ts', line: 1, observation: 'Confirmed' },
+            ],
+            reason: 'Confirmed',
+            confidence: 0.9,
+            verifierFamily: 'claude',
+          },
+        },
+      },
+    ]);
+    await f.coordinator.drain('worker', Date.now() + 10_000);
+    expect(f.publicationRun).toHaveBeenCalled();
+    expect(f.checkpoints.get('verification:3')).toEqual([
+      expect.objectContaining({
+        verification: 'cross-family',
+        result: expect.objectContaining({ deadlinePublished: true }),
+      }),
+    ]);
+    expect(f.release).toHaveBeenCalledWith(
+      claim.attemptId,
+      claim.lease.owner,
+      'partial',
+      { generation: claim.generation },
+    );
+  });
+
   it.each([
     ['no room', 'no-confirmed-room'],
     ['deadline', 'deadline'],
@@ -1907,19 +2163,17 @@ describe('ReviewOrchestratorService', () => {
   it('supersedes when the head changes at a stage boundary', async () => {
     const f = fixture();
     let reads = 0;
-    jest
-      .spyOn(f.github, 'getPull')
-      .mockImplementation(async () => ({
-        number: 1,
-        headSha: ++reads === 1 ? sha : 'c'.repeat(40),
-        baseSha: 'b'.repeat(40),
-        state: 'open',
-        draft: false,
-        authorLogin: 'maintainer',
-        headRepoId: 1,
-        baseRepoId: 1,
-        headIsFork: false,
-      }));
+    jest.spyOn(f.github, 'getPull').mockImplementation(async () => ({
+      number: 1,
+      headSha: ++reads === 1 ? sha : 'c'.repeat(40),
+      baseSha: 'b'.repeat(40),
+      state: 'open',
+      draft: false,
+      authorLogin: 'maintainer',
+      headRepoId: 1,
+      baseRepoId: 1,
+      headIsFork: false,
+    }));
     await f.coordinator.drain('worker', Date.now() + 10_000);
     expect(f.contextRun).toHaveBeenCalledTimes(1);
     expect(f.triageRun).not.toHaveBeenCalled();
@@ -1934,19 +2188,17 @@ describe('ReviewOrchestratorService', () => {
   it('stops when trust is revoked on recheck', async () => {
     const f = fixture();
     let reads = 0;
-    jest
-      .spyOn(f.github, 'getPull')
-      .mockImplementation(async () => ({
-        number: 1,
-        headSha: sha,
-        baseSha: 'b'.repeat(40),
-        state: 'open',
-        draft: ++reads > 1,
-        authorLogin: 'maintainer',
-        headRepoId: 1,
-        baseRepoId: 1,
-        headIsFork: false,
-      }));
+    jest.spyOn(f.github, 'getPull').mockImplementation(async () => ({
+      number: 1,
+      headSha: sha,
+      baseSha: 'b'.repeat(40),
+      state: 'open',
+      draft: ++reads > 1,
+      authorLogin: 'maintainer',
+      headRepoId: 1,
+      baseRepoId: 1,
+      headIsFork: false,
+    }));
     await f.coordinator.drain('worker', Date.now() + 10_000);
     expect(f.triageRun).not.toHaveBeenCalled();
     expect(f.release).toHaveBeenCalledWith(

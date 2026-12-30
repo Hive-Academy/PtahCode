@@ -161,7 +161,13 @@ function harness(
           model || 'default',
         resolveProviderProfileForWorkspace: async () => undefined,
       },
-      outputStyleActivation: { resolveSessionFields: async () => ({}) },
+      outputStyleActivation: {
+        resolveSessionFields: async () => ({}),
+        resolveVisualReports: () => ({
+          enabled: false,
+          selectedStyleName: null,
+        }),
+      },
       modelSettings: { selectedModel: { get: () => 'default' } },
       workspaceProvider: createMockWorkspaceProvider({
         folders: [OPEN_FOLDER],
@@ -399,7 +405,9 @@ describe('chat:continue Codex resume delivers the follow-up once', () => {
   }
 
   it('refuses to create a live session without billing evidence', async () => {
-    await expect(liveAdapterHarness(false)).rejects.toMatchObject({ code: 'unavailable' });
+    await expect(liveAdapterHarness(false)).rejects.toMatchObject({
+      code: 'unavailable',
+    });
   });
 
   it('returns enqueued while a real Codex adapter is still publishing the follow-up', async () => {

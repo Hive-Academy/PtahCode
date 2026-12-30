@@ -1,0 +1,952 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-width="desktop">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Visual agent reports — mock-up</title>
+<style>
+/* Fallback tokens = the anubis-light / anubis theme values (tailwind.config.js, styles.css).
+   The host theme bridge overrides the shared variables inline; the state inks are page-owned. */
+:root {
+  color-scheme: light;
+  --b1: #faf7f5; --b2: #efeae6; --b3: #e7e2df;
+  --bc: #291334; --bcm: #745665;
+  --ptah-gold: #a76c00; --ptah-accent-ink: #874e00; --ptah-link: #874e00;
+  --state-ink-err: #b4232a; --state-ink-done: #13713a;
+  --surface-highlight: color-mix(in oklch, var(--bc) 10%, transparent);
+  --line: color-mix(in oklch, var(--bc) 18%, transparent);
+  /* State inks, light: the theme's --state-ink-* values (measured >= 4.7:1 on base-200). */
+  --s-done: #13713a; --s-run: #2a56c6; --s-queued: #6b6570; --s-review: #75570a;
+  --s-blocked: #8f5200; --s-failed: #b4232a;
+  --pick: color-mix(in oklch, var(--ptah-gold) 9%, var(--b2));
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --b1: #131317; --b2: #1a1a20; --b3: #242430;
+  --bc: #e8e6e1; --bcm: #989291;
+  --ptah-gold: #d4af37; --ptah-accent-ink: #f5d97d; --ptah-link: #f5d97d;
+  --state-ink-err: #ef4444; --state-ink-done: #16a34a;
+  --surface-highlight: color-mix(in oklch, var(--bc) 13%, transparent);
+  --line: color-mix(in oklch, var(--bc) 17%, transparent);
+  /* State inks, dark: one step lighter than the theme inks so words stay >= 4.5:1 on base-300 too. */
+  --s-done: #4ade80; --s-run: #60a5fa; --s-queued: #9ca3af; --s-review: #efd48c;
+  --s-blocked: #f97316; --s-failed: #f87171;
+  --pick: color-mix(in oklch, var(--ptah-gold) 11%, var(--b2));
+}
+
+* { box-sizing: border-box; }
+html { background: var(--b2); }
+body {
+  margin: 0; background: var(--b2); color: var(--bc);
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+h1, h2, h3, h4, p, ul, ol, figure, dl, dd { margin: 0; }
+ul, ol { padding: 0; list-style: none; }
+a { color: var(--ptah-link); text-underline-offset: 2px; }
+code, pre, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+:focus-visible { outline: 2px solid var(--ptah-accent-ink); outline-offset: 2px; border-radius: 4px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+.wrap { max-width: 1280px; margin: 0 auto; padding: 0 20px; }
+.muted { color: var(--bcm); }
+
+/* Header */
+.top { position: sticky; top: 0; z-index: 10; background: var(--b1); border-bottom: 1px solid var(--line); }
+.top::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px;
+  background: linear-gradient(90deg, var(--ptah-gold), transparent 42%); }
+.top .wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 28px; padding-block: 10px; }
+.top h1 { font-size: 16px; font-weight: 650; flex: 1 1 260px; letter-spacing: -.005em; }
+.switch { display: flex; align-items: center; gap: 8px; }
+.switch-l { font-size: 12.5px; color: var(--bcm); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; padding: 2px; background: var(--b2); }
+.seg button { font: inherit; font-size: 12.5px; font-weight: 600; color: var(--bcm); background: transparent;
+  border: 0; border-radius: 6px; padding: 4px 11px; cursor: pointer; }
+.seg button:hover { color: var(--bc); }
+.seg button[aria-pressed="true"] { background: var(--b1); color: var(--bc); box-shadow: inset 0 0 0 1px var(--line); }
+
+/* Intro and legend */
+.intro { padding-block: 24px 22px; display: grid; gap: 18px; }
+.intro > p { max-width: 76ch; color: var(--bcm); }
+.intro h2 { font-size: 14px; font-weight: 650; margin-bottom: 10px; }
+.legend { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px 22px; }
+.legend li { display: grid; gap: 2px; align-content: start; }
+.legend .d { font-size: 12.5px; color: var(--bcm); }
+
+/* Situations */
+.sit { padding-block: 28px 30px; border-top: 1px solid var(--line); }
+.sit > h2 { font-size: 17px; font-weight: 650; letter-spacing: -.005em; }
+.sit > .ask { color: var(--bcm); margin: 4px 0 16px; max-width: 86ch; }
+.pair { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 20px; align-items: start; }
+[data-width="phone"] .pair { grid-template-columns: minmax(0, 1fr) 392px; }
+.col-l { font-size: 12.5px; font-weight: 600; color: var(--bcm); margin-bottom: 8px; }
+.col-l b { color: var(--bc); font-weight: 650; }
+.chat { background: var(--b1); border: 1px solid var(--line); border-radius: 12px; padding: 16px;
+  container: chat / inline-size; }
+[data-width="phone"] .proposed .chat { width: 392px; max-width: 100%; margin-inline: auto; border-radius: 24px;
+  padding: 16px 12px; box-shadow: 0 0 0 6px var(--b3), 0 0 0 7px var(--line); }
+.who { font-size: 12px; color: var(--bcm); margin-bottom: 8px; }
+.load { margin-top: 10px; font-size: 12.5px; color: var(--bcm); font-variant-numeric: tabular-nums; }
+@media (max-width: 700px) {
+  .pair, [data-width="phone"] .pair { grid-template-columns: minmax(0, 1fr); }
+  .wrap { padding: 0 12px; }
+}
+
+/* Today: a plain Markdown answer */
+.md { font-size: 14px; line-height: 1.6; }
+.md > * + * { margin-top: 10px; }
+.md h3 { font-size: 14.5px; font-weight: 650; margin-top: 14px; }
+.md ul { list-style: disc; padding-left: 20px; }
+.md ol { list-style: decimal; padding-left: 22px; }
+.md li + li { margin-top: 4px; }
+.md code { font-size: 12.5px; background: var(--b3); padding: 1px 5px; border-radius: 4px; }
+.md pre { background: var(--b2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+  overflow: auto; font-size: 12px; line-height: 1.55; }
+.md pre code { background: none; padding: 0; font-size: inherit; }
+.md .reason { font-size: 12.5px; color: var(--bcm); }
+.md .fade { position: relative; max-height: 15.5em; overflow: hidden; }
+.md .fade::after { content: ""; position: absolute; inset: auto 0 0 0; height: 3em;
+  background: linear-gradient(transparent, var(--b2)); }
+
+/* Proposed: result line, block, after lines */
+.result { font-size: 14.5px; font-weight: 600; line-height: 1.45; margin-bottom: 10px; }
+.after { margin-top: 10px; font-size: 14px; }
+.blk { background: var(--b2); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px;
+  display: grid; gap: 12px; }
+.blk + .blk { margin-top: 10px; }
+.blk-h { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; }
+.blk-h h3 { font-size: 13.5px; font-weight: 650; }
+.meta { font-size: 12px; color: var(--bcm); font-variant-numeric: tabular-nums; }
+.prov { font-size: 12px; color: var(--bcm); }
+.prov code { font-size: 11.5px; }
+
+/* State token: icon + word + colour */
+.ic { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6;
+  stroke-linecap: round; stroke-linejoin: round; }
+.st { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; line-height: 1.35;
+  color: var(--c); white-space: nowrap; }
+.box { border: 1px solid color-mix(in oklch, var(--c) 55%, transparent); border-radius: 999px; padding: 1px 8px 1px 5px; }
+.s-done { --c: var(--s-done); } .s-run { --c: var(--s-run); } .s-queued { --c: var(--s-queued); }
+.s-review { --c: var(--s-review); } .s-blocked { --c: var(--s-blocked); } .s-failed { --c: var(--s-failed); }
+.s-skipped, .s-unknown { --c: var(--bcm); }
+.s-skipped.box, .s-unknown.box { border: 1px dashed var(--bcm); }
+.s-skipped, .s-unknown { font-style: italic; }
+.s-skipped .ic, .s-unknown .ic, .hv .ic { font-style: normal; }
+
+/* Honest values in cells */
+.hv { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; font-style: italic;
+  color: var(--bcm); border: 1px dashed var(--bcm); border-radius: 999px; padding: 0 7px 0 4px; white-space: nowrap; }
+.est { white-space: nowrap; }
+.tag-est { display: inline-block; font-size: 11px; font-weight: 600; color: var(--bcm); border: 1px dotted var(--bcm);
+  border-radius: 4px; padding: 0 4px; margin-left: 4px; line-height: 1.4; vertical-align: 1px; font-style: normal; }
+.rec { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 650; color: var(--ptah-accent-ink);
+  border: 1px solid color-mix(in oklch, var(--ptah-gold) 65%, transparent); border-radius: 999px; padding: 0 7px 0 5px;
+  white-space: nowrap; vertical-align: 1px; }
+.rec .ic { width: 12px; height: 12px; }
+
+/* Notes (the alert family: tone border + icon + tone word, neutral surface) */
+.note { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; line-height: 1.45; padding: 8px 10px;
+  border: 1px solid var(--tone); border-radius: 8px; background: var(--b1); }
+.note .ic { width: 16px; height: 16px; color: var(--tone); margin-top: 1px; }
+.note b { font-weight: 650; }
+.n-warn { --tone: var(--s-blocked); } .n-info { --tone: var(--s-run); }
+.n-error { --tone: var(--s-failed); } .n-ok { --tone: var(--s-done); }
+.notes { display: grid; gap: 6px; }
+
+/* Status board */
+.sum { display: flex; flex-wrap: wrap; gap: 6px; }
+.board { border-top: 1px solid var(--line); display: grid; column-gap: 12px;
+  grid-template-columns: max-content minmax(7.5rem, 1fr) minmax(0, 1fr) max-content max-content; }
+.board > li, .board > .bh { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; row-gap: 3px;
+  align-items: center; padding: 8px 0; grid-template-areas: "st nm dt ci ag"; border-bottom: 1px solid var(--line); }
+.board > .bh { font-size: 11.5px; color: var(--bcm); padding: 5px 0; }
+.b-st { grid-area: st; } .b-nm { grid-area: nm; font-weight: 600; overflow-wrap: anywhere; }
+.b-dt { grid-area: dt; font-size: 13px; } .b-ci { grid-area: ci; }
+.b-ag { grid-area: ag; text-align: right; font-size: 12px; color: var(--bcm); font-variant-numeric: tabular-nums; }
+.b-none { font-size: 12px; color: var(--bcm); }
+@container chat (max-width: 560px) {
+  .board { display: block; }
+  .board > .bh { display: none; }
+  .board > li { column-gap: 10px; grid-template-columns: 5.6rem minmax(0, 1fr) auto; grid-template-areas: "st nm ag" ". dt dt" ". ci ci"; }
+  .b-ci { justify-self: start; }
+}
+
+/* Verdict card */
+.v-h { display: flex; gap: 10px; align-items: flex-start; }
+.v-h > .ic { width: 22px; height: 22px; color: var(--s-failed); margin-top: 1px; }
+.v-h h3 { font-size: 15px; font-weight: 650; }
+.v-h .vw { color: var(--s-failed); }
+.counts { display: flex; flex-wrap: wrap; gap: 6px; }
+.finds > li { display: grid; grid-template-columns: 5.6rem minmax(0, 1fr); gap: 1px 10px; padding: 7px 0; border-top: 1px solid var(--line); }
+.finds .ft { font-size: 13.5px; }
+.finds .loc { grid-column: 2; font-size: 12px; color: var(--bcm); overflow-wrap: anywhere; }
+.sub-h { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; align-items: baseline; }
+.sub-h h4 { font-size: 13px; font-weight: 650; }
+.bar { border-radius: 5px; overflow: hidden; background: var(--b3); }
+.bar svg { display: block; width: 100%; height: 12px; }
+.bar rect { stroke: var(--b2); stroke-width: 1.5; }
+.f-done { fill: var(--s-done); } .f-run { fill: var(--s-run); } .f-run-soft { fill: color-mix(in oklch, var(--s-run) 35%, var(--b2)); }
+.f-failed { fill: var(--s-failed); } .f-review { fill: var(--s-review); } .f-blocked { fill: var(--s-blocked); }
+.f-queued { fill: var(--s-queued); }
+.keys { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.keys li { display: inline-flex; align-items: center; gap: 6px; }
+.keys .k { width: 10px; height: 10px; border-radius: 2px; background: var(--x); flex: none; }
+.k-done { --x: var(--s-done); } .k-failed { --x: var(--s-failed); } .k-run { --x: var(--s-run); }
+.k-review { --x: var(--s-review); } .k-blocked { --x: var(--s-blocked); } .k-queued { --x: var(--s-queued); }
+.keys .k.hatch { background: repeating-linear-gradient(45deg, var(--s-run) 0 2px, color-mix(in oklch, var(--s-run) 35%, var(--b2)) 2px 4px); }
+.jobs > li { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: center; padding: 5px 0; font-size: 13px; }
+.jobs .mono { font-size: 12.5px; }
+.jobs .meta { margin-left: auto; }
+.fold { font-size: 12.5px; color: var(--bcm); }
+
+/* Comparison table */
+.tw { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--b2); }
+.cmp { width: 100%; border-collapse: collapse; font-size: 13px; }
+.cmp th, .cmp td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+.cmp thead th { font-size: 12px; font-weight: 600; color: var(--bcm); white-space: nowrap; }
+.cmp .r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cmp tbody tr:last-child > * { border-bottom: 0; }
+.cmp tbody th { font-weight: 600; color: var(--bc); min-width: 9.5rem; }
+.cmp tbody th .rec { margin-top: 3px; }
+.cmp tr.pick > * { background: var(--pick); }
+.cmp tr.pick > th { box-shadow: inset 3px 0 0 var(--ptah-gold); }
+@container chat (max-width: 560px) {
+  .cmp tbody th, .cmp thead th:first-child { position: sticky; left: 0; z-index: 1; background: var(--b2); }
+  .cmp tr.pick > th { background: var(--pick); }
+}
+.fallback { border: 1px dashed var(--bcm); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; display: grid; gap: 4px; }
+.fallback .fl-h { display: flex; flex-wrap: wrap; gap: 2px 10px; justify-content: space-between; color: var(--bcm); }
+.fallback .fl-h b { color: var(--bc); font-weight: 650; }
+.fallback p.mono { font-size: 12px; color: var(--bc); }
+
+/* Steps tracker */
+.steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.step { position: relative; display: grid; justify-items: start; align-content: start; gap: 2px; padding-right: 8px; }
+.step::before { content: ""; position: absolute; top: 13px; left: 32px; right: 6px; border-top: 2px dashed var(--line); }
+.step:last-child::before { display: none; }
+.step.s-done::before { border-top-style: solid; border-color: var(--s-done); }
+.step .mk { position: relative; z-index: 1; display: grid; place-items: center; width: 26px; height: 26px; color: var(--c); margin-bottom: 4px; }
+.step .mk .ic { width: 22px; height: 22px; stroke-width: 1.5; }
+.step .n { font-size: 11.5px; color: var(--bcm); }
+.step .lab { font-size: 13px; font-weight: 600; line-height: 1.35; }
+.step[aria-current="step"] .lab { color: var(--bc); }
+.mini { display: block; width: 100%; max-width: 110px; height: 4px; border-radius: 2px; background: var(--b3); overflow: hidden; margin-top: 3px; }
+.mini i { display: block; height: 100%; width: 0; background: var(--s-run); }
+@container chat (max-width: 560px) {
+  .steps { grid-template-columns: minmax(0, 1fr); }
+  .step { grid-template-columns: 26px minmax(0, 1fr); column-gap: 10px; padding: 0 0 14px; }
+  .step > :not(.mk) { grid-column: 2; }
+  .step .mk { grid-row: 1 / span 4; margin: 0; }
+  .step::before { top: 30px; bottom: 2px; left: 12px; right: auto; border-top: 0; border-left: 2px dashed var(--line); }
+  .step.s-done::before { border-left-style: solid; border-color: var(--s-done); }
+  .step:last-child { padding-bottom: 0; }
+}
+
+/* Decision card */
+.decide h3 { font-size: 14px; font-weight: 650; }
+.opts { display: grid; gap: 8px; }
+.opt { font: inherit; text-align: left; color: var(--bc); background: var(--b1); border: 1px solid var(--line); border-radius: 10px;
+  padding: 10px 12px; display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; cursor: pointer; }
+.opt:hover { border-color: var(--bcm); }
+.opt[aria-pressed="true"] { border-color: var(--ptah-gold); box-shadow: inset 0 0 0 1px var(--ptah-gold); background: var(--pick); }
+.opt-n { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--line);
+  font-weight: 650; font-size: 12.5px; }
+.opt[aria-pressed="true"] .opt-n { background: var(--ptah-accent-ink); color: var(--b1); border-color: var(--ptah-accent-ink); }
+.opt-b { display: grid; gap: 3px; }
+.opt-l { font-weight: 650; font-size: 13.5px; }
+.opt-w { font-size: 13px; color: var(--bc); }
+.hint { font-size: 12.5px; color: var(--bcm); }
+.composer-fig { margin-top: 12px; }
+.composer-fig figcaption { font-size: 12px; color: var(--bcm); margin-bottom: 6px; }
+.composer { display: flex; align-items: flex-end; gap: 10px; border: 1px solid var(--line); border-radius: 14px;
+  background: var(--b2); padding: 9px 9px 9px 13px; }
+.ctext { flex: 1; font-size: 13.5px; min-height: 1.5em; }
+.ctext.empty { color: var(--bcm); }
+.caret { display: inline-block; width: 1.5px; height: 1.1em; background: var(--bc); vertical-align: -3px; margin-left: 1px; }
+.send { font-size: 12.5px; font-weight: 650; padding: 4px 12px; border-radius: 8px; background: var(--b3); color: var(--bc);
+  border: 1px solid var(--line); flex: none; }
+
+/* Task strip */
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 8px; }
+.tile { border: 1px solid var(--line); border-radius: 8px; background: var(--b1); padding: 6px 10px; }
+.tile dt { font-size: 12px; color: var(--bcm); }
+.tile dd { font-size: 18px; font-weight: 650; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.tile.need { border-color: var(--s-blocked); }
+.tile.need dt { color: var(--s-blocked); font-weight: 600; }
+.blocked > li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 10px; align-items: baseline;
+  padding: 6px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.blocked .mono { font-size: 12px; color: var(--bcm); }
+.blocked .why { grid-column: 2 / -1; font-size: 12.5px; color: var(--bcm); }
+.open { font-size: 13px; font-weight: 600; }
+
+/* Block source */
+details.src { margin-top: 12px; border-top: 1px dashed var(--line); padding-top: 8px; }
+details.src summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--bcm); width: max-content; max-width: 100%; }
+details.src summary:hover { color: var(--bc); }
+details.src pre { margin: 8px 0 0; background: var(--b2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+  overflow: auto; font-size: 12px; line-height: 1.55; color: var(--bc); }
+
+footer.wrap { padding: 18px 20px 30px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--bcm); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .mini i { transition: width .5s ease; }
+  .opt { transition: border-color .15s ease, background-color .15s ease; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+
+<svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-done" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M5.2 8.3l1.9 1.9 3.8-4.2"/></symbol>
+  <symbol id="i-run" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 3.4a4.6 4.6 0 0 1 0 9.2z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-queued" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/></symbol>
+  <symbol id="i-review" viewBox="0 0 16 16"><path d="M1.4 8s2.5-4.4 6.6-4.4S14.6 8 14.6 8s-2.5 4.4-6.6 4.4S1.4 8 1.4 8z"/><circle cx="8" cy="8" r="1.9"/></symbol>
+  <symbol id="i-blocked" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M6.4 5.6v4.8M9.6 5.6v4.8"/></symbol>
+  <symbol id="i-failed" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2"/></symbol>
+  <symbol id="i-skipped" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" stroke-dasharray="2.4 1.9"/><path d="M5.3 8h5.4"/></symbol>
+  <symbol id="i-unknown" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" stroke-dasharray="2.4 1.9"/><path d="M6.4 6.3a1.7 1.7 0 1 1 2.4 1.6c-.5.25-.8.6-.8 1.1v.3"/><circle cx="8" cy="11.3" r=".6" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 16 16"><path d="M7.1 2.6 1.6 12.3a1 1 0 0 0 .9 1.5h11a1 1 0 0 0 .9-1.5L8.9 2.6a1 1 0 0 0-1.8 0z"/><path d="M8 6.2v3.3"/><circle cx="8" cy="11.6" r=".6" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.3v4"/><circle cx="8" cy="5" r=".6" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-star" viewBox="0 0 16 16"><path d="M8 1.9l1.8 3.8 4.2.6-3 2.9.7 4.1L8 11.4l-3.7 1.9.7-4.1-3-2.9 4.2-.6z"/></symbol>
+</svg>
+
+<header class="top">
+  <div class="wrap">
+    <h1>Visual agent reports — mock-up</h1>
+    <div class="switch" role="group" aria-labelledby="sw-theme">
+      <span class="switch-l" id="sw-theme">Theme</span>
+      <span class="seg">
+        <button type="button" data-set-theme="dark" aria-pressed="true">Dark</button>
+        <button type="button" data-set-theme="light" aria-pressed="false">Light</button>
+      </span>
+    </div>
+    <div class="switch" role="group" aria-labelledby="sw-width">
+      <span class="switch-l" id="sw-width">Width</span>
+      <span class="seg">
+        <button type="button" data-set-width="desktop" aria-pressed="true">Desktop</button>
+        <button type="button" data-set-width="phone" aria-pressed="false">Phone 390 px</button>
+      </span>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="wrap intro" aria-labelledby="intro-h">
+    <h2 class="sr-only" id="intro-h">About this mock-up</h2>
+    <p>Each situation shows the same answer twice: the text an agent sends today, and the proposed visual answer as it renders in a Ptah chat message. The proposed blocks use the components of the design proposal: status board, verdict card, picked table row, steps tracker and decision card. Open "Block source" under an answer to see the text the agent would write. "Phone 390 px" puts every proposed answer in a 390 px frame (an approximation of the chat column, not the Electron app at 390 px).</p>
+    <p><b>Block or page.</b> These are the smaller answers: a status of up to 12 items, a verdict, 2 or 3 options, a plan of up to 6 phases, a decision. They get one block in the chat. A request for a report, a dashboard or an audit, or an answer with more than 3 sections, 20 rows, 6 phases or 3 options, still gets a designed HTML page built from the shared page kit (design.md, sections 5.1 and 10).</p>
+    <div>
+      <h2>State tokens</h2>
+      <ul class="legend">
+        <li><span class="st s-done"><svg class="ic" aria-hidden="true"><use href="#i-done"/></svg>Done</span><span class="d">Finished and checked.</span></li>
+        <li><span class="st s-run"><svg class="ic" aria-hidden="true"><use href="#i-run"/></svg>Running</span><span class="d">Work is in progress now.</span></li>
+        <li><span class="st s-queued"><svg class="ic" aria-hidden="true"><use href="#i-queued"/></svg>Queued</span><span class="d">Waits for its turn.</span></li>
+        <li><span class="st s-review"><svg class="ic" aria-hidden="true"><use href="#i-review"/></svg>Review</span><span class="d">Waits for a review.</span></li>
+        <li><span class="st s-blocked"><svg class="ic" aria-hidden="true"><use href="#i-blocked"/></svg>Blocked</span><span class="d">Cannot continue without an answer or another item.</span></li>
+        <li><span class="st s-failed"><svg class="ic" aria-hidden="true"><use href="#i-failed"/></svg>Failed</span><span class="d">Ran and did not pass.</span></li>
+        <li><span class="st box s-skipped"><svg class="ic" aria-hidden="true"><use href="#i-skipped"/></svg>Skipped / not run</span><span class="d">Did not run. Never counts as a pass.</span></li>
+        <li><span class="st box s-unknown"><svg class="ic" aria-hidden="true"><use href="#i-unknown"/></svg>Unknown</span><span class="d">The value is not available. Never shown as 0.</span></li>
+        <li><span class="st">about 2 d<span class="tag-est">estimate</span></span><span class="d">A guess, marked as one.</span></li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============ 1. Status board ============ -->
+  <section class="sit wrap" id="s1" aria-labelledby="s1-h">
+    <h2 id="s1-h">1. Status of four parallel sessions</h2>
+    <p class="ask">The user asks: "How are the parallel sessions doing?"</p>
+    <div class="pair">
+      <div class="today">
+        <p class="col-l"><b>Today:</b> text answer</p>
+        <div class="chat">
+          <p class="who">Agent</p>
+          <div class="md">
+            <p>Here's where things stand with the four parallel sessions.</p>
+            <p><strong>checkout-redesign</strong> — This one is finished. PR #41 was merged about two hours ago after all 9 CI checks passed, so there's nothing left to do here.</p>
+            <p><strong>search-indexer</strong> — Still working. PR #44 is open and CI is in progress: 5 of the 9 checks have passed so far and 4 are still running. Nothing looks wrong yet, but the e2e suite usually takes the longest.</p>
+            <p><strong>billing-export</strong> — This session is paused. It asked a question about 25 minutes ago and is waiting for your answer: should the CSV export keep its header row when a file is appended to? It can't continue until you reply, and it has no PR yet.</p>
+            <p><strong>docs-refresh</strong> — PR #46 is open and ready for review. Note that CI didn't actually run on it, because the path filter skipped the workflow (only Markdown files changed), so the check list doesn't mean the build was verified.</p>
+            <p>Overall, one session is done, one is running, one needs you and one is in review. Let me know how you want to answer billing-export, and whether you want me to trigger CI on PR #46 by hand.</p>
+          </div>
+        </div>
+      </div>
+      <div class="proposed">
+        <p class="col-l"><b>Proposed:</b> status board</p>
+        <div class="chat">
+          <p class="who">Agent</p>
+          <p class="result">2 of 4 sessions need you: billing-export waits for your answer, and PR #46 has no CI run.</p>
+          <section class="blk" aria-labelledby="b1-h">
+            <div class="blk-h"><h3 id="b1-h">Parallel work</h3><span class="meta">4 sessions</span></div>
+            <ul class="sum" aria-label="Summary">
+              <li class="st box s-blocked"><svg class="ic" aria-hidden="true"><use href="#i-blocked"/></svg>1 blocked</li>
+              <li class="st box s-review"><svg class="ic" aria-hidden="true"><use href="#i-review"/></svg>1 review</li>
+              <li class="st box s-run"><svg class="ic" aria-hidden="true"><use href="#i-run"/></svg>1 running</li>
+              <li class="st box s-done"><svg class="ic" aria-hidden="true"><use href="#i-done"/></svg>1 done</li>
+            </ul>
+            <ul class="board" aria-label="Sessions, most urgent first">
+              <li class="bh"><span class="b-st">State</span><span class="b-nm">Session</span><span class="b-dt">Detail</span><span class="b-ci">CI</span><span class="b-ag">Updated</span></li>
+              <li>
+                <span class="b-st st s-blocked"><svg class="ic" aria-hidden="true"><use href="#i-blocked"/></svg>Blocked</span>
+                <span class="b-nm">billing-export</span>
+                <span class="b-dt">Waits for your answer</span>
+                <span class="b-ci b-none">No PR yet</span>
+                <span class="b-ag">25 min</span>
+              </li>
+              <li>
+                <span class="b-st st s-review"><svg class="ic" aria-hidden="true"><use href="#i-review"/></svg>Review</span>
+                <span class="b-nm">docs-refresh</span>
+                <span class="b-dt">PR #46 waits for review</span>
+                <span class="b-ci"><span class="st box s-skipped"><svg class="ic" aria-hidden="true"><use href="#i-skipped"/></svg>CI not run</span></span>
+                <span class="b-ag">40 min</span>
+              </li>
+              <li>
+                <span class="b-st st s-run"><svg class="ic" aria-hidden="true"><use href="#i-run"/></svg>Running</span>
+                <span class="b-nm">search-indexer</span>
+                <span class="b-dt">PR #44 open</span>
+                <span class="b-ci"><span class="st box s-run"><svg class="ic" aria-hidden="true"><use href="#i-run"/></svg>CI 5 of 9, 4 running</span></span>
+                <span class="b-ag">12 min</span>
+              </li>
+              <li>
+                <span class="b-st st s-done"><svg class="ic" aria-hidden="true"><use href="#i-done"/></svg>Done</span>
+                <span class="b-nm">checkout-redesign</span>
+                <span class="b-dt">PR #41 merged</span>
+                <span class="b-ci"><span class="st box s-done"><svg class="ic" aria-hidden="true"><use href="#i-done"/></svg>CI 9 of 9 passed</span></span>
+                <span class="b-ag">2 h</span>
+              </li>
+            </ul>
+            <div class="notes">
+              <p class="note n-warn"><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg><span><b>Warning</b> PR #46: CI did not run. A path filter skipped it, so it is not a pass.</span></p>
+              <p class="note n-info"><svg class="ic" aria-hidden="true"><use href="#i-info"/></svg><span><b>Decision needed:</b> billing-export asks whether the CSV export keeps its header row on append.</span></p>
+            </div>
+            <p class="prov">from <code>$sessions</code> · <code>$prs</code> · <code>$ci</code> · as of 21:40</p>
+          </section>
+          <p class="after">Answer billing-export in its tab, or tell me to start CI on PR #46.</p>
+          <details class="src"><summary>Block source</summary><pre><code>```ptah-ui
+title Parallel work
+status $sessions
+note warn PR #46: CI did not run. A path filter skipped it, so it is not a pass.
+note info Decision needed: billing-export asks whether the CSV export keeps its header row on append.
+```</code></pre></details>
+        </div>
+      </div>
+    </div>
+    <p class="load" data-load></p>
+  </section>
+
+  <!-- ============ 2. Verdict card ============ -->
+  <section class="sit wrap" id="s2" aria-labelledby="s2-h">
+    <h2 id="s2-h">2. Review verdict for a pull request</h2>
+    <p class="ask">The user asks: "Can PR #47 merge?"</p>
+    <div class="pair">
+      <div class="today">
+        <p class="col-l"><b>Today:</b> text answer</p>
+        <div class="chat">
+          <p class="who">Agent</p>
+          <div class="md">
+            <p>I reviewed PR #47 (cart totals and token refresh). Short version: I wouldn't merge it yet.</p>
+            <h3>Findings</h3>
+            <ol>
+              <li><strong>Token refresh loop (important).</strong> In <code>src/auth/refresh.ts</code> around line 88, when the server answers 401 the refresh call is retried without a limit. If the refresh token itself has expired, the client keeps retrying forever, which can hammer the auth service and freeze the session. This should be fixed before merging.</li>
+              <li><strong>Missing test.</strong> There's no test that covers an empty cart in <code>src/cart/cart.spec.ts</code>. The code path looks correct, but nothing exercises it.</li>
+              <li><strong>Naming nit.</strong> <code>tmpTotal</code> in <code>src/cart/cart.ts:41</code> would read better as <code>subtotal</code>. Optional.</li>
+            </ol>
+            <h3>CI</h3>
+            <p>CI on the head commit is partly done: 6 of the 9 checks passed. <code>e2e-checkout</code> failed (it looks related to the totals change, but I haven't confirmed that), and <code>lint-styles</code> and <code>unit-web</code> are still running.</p>
+            <p>So: fix the refresh loop, look at the e2e failure, and wait for the two running checks. After that it should be in good shape.</p>
+          </div>
+        </div>
+      </div>
+      <div class="proposed">
+        <p class="col-l"><b>Proposed:</b> verdict card</p>
+        <div class="chat">
+          <p class="who">Agent</p>
+          <p class="result">Do not merge PR #47 yet: 1 error to fix, and CI has 1 failed and 2 running checks.</p>
+          <section class="blk" aria-labelledby="b2-h">
+            <div class="v-h">
+              <svg class="ic" aria-hidden="true"><use href="#i-failed"/></svg>
+              <div>
+                <h3 id="b2-h"><span class="vw">Error:</span> Do not merge yet</h3>
+                <p class="meta">PR #47 review</p>
+              </div>
+            </div>
+            <ul class="counts" aria-label="Findings by severity">
+              <li class="st box s-failed"><svg class="ic" aria-hidden="true"><use href="#i-failed"/></svg>1 error</li>
+              <li class="st box s-blocked"><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg>1 warning</li>
+              <li class="st box s-run"><svg class="ic" aria-hidden="true"><use href="#i-info"/></svg>1 info</li>
+            </ul>
+            <ol class="finds" aria-label="Findings, most severe first">
+              <li><span class="st s-failed"><svg class="ic" aria-hidden="true"><use href="#i-failed"/></svg>Error</span><span class="ft">Token refresh retries forever after a 401</span><span class="loc mono">src/auth/refresh.ts:88</span></li>
+              <li><span class="st s-blocked"><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg>Warning</span><span class="ft">No test covers an empty cart</span><span class="loc mono">src/cart/cart.spec.ts</span></li>
+              <li><span class="st s-run"><svg class="ic" aria-hidden="true"><use href="#i-info"/></svg>Info</span><span class="ft"><code class="mono">tmpTotal</code> reads better as <code class="mono">subtotal</code></span><span class="loc mono">src/cart/cart.ts:41</span></li>
+            </ol>
+            <div class="sub-h"><h4 id="ci-h">CI checks</h4><span class="meta">6 of 9 passed, 1 failed, 2 running</span></div>
+            <div class="bar">
+              <svg role="img" aria-labelledby="ci-svg-t" xmlns="http://www.w3.org/2000/svg">
+                <title id="ci-svg-t">CI checks of PR #47: 6 passed, 1 failed, 2 running, of 9.</title>
+                <defs><pattern id="hatch-ci" patternUnits="userSpaceOnUse" width="5" height="5" patternTransform="rotate(45)"><rect width="5" height="5" class="f-run-soft" stroke="none"/><rect width="2.2" height="5" class="f-run" stroke="none"/></pattern></defs>
+                <rect x="0" y="0" width="66.667%" height="12" class="f-done"/>
+                <rect x="66.667%" y="0" width="11.111%" height="12" class="f-failed"/>
+                <rect x="77.778%" y="0" width="22.222%" height="12" fill="url(#hatch-ci)"/>
+              </svg>
+            </div>
+            <table class="sr-only"><caption>CI checks of PR #47</caption><thead><tr><th scope="col">State</th><th scope="col">Checks</th></tr></thead>
+              <tbody><tr><th scope="row">Passed</th><td>6</td></tr><tr><th scope="row">Failed</th><td>1</td></tr><tr><th scope="row">Running</th><td>2</td></tr><tr><th scope="row">Total</th><td>9</td></tr></tbody></table>
+            <ul class="keys" aria-hidden="true">
+              <li><span class="k k-done"></span>6 passed</li>
+              <li><span class="k k-failed"></span>1 failed</li>
+              <li><span class="k hatch"></span>2 running</li>
+            </ul>
+            <ul class="jobs" aria-label="Checks that did not pass yet">
+              <li><span class="st s-failed"><svg class="ic" aria-hidden="true"><use href="#i-failed"/></svg>Failed</span><span class="mono">e2e-checkout</span><span class="meta">4 min</span></li>
+              <li><span class="st s-run"><svg class="ic" aria-hidden="true"><use href="#i-run"/></svg>Running</span><span class="mono">lint-styles</span><span class="meta">2 min so far</span></li>
+              <li><span class="st s-run"><svg class="ic" aria-hidden="true"><use href="#i-run"/></svg>Running</span><span class="mono">unit-web</span><span class="meta">5 min so far</span></li>
+            </ul>
+            <p class="fold">6 passed checks are folded into the count.</p>
+            <p class="prov">CI from <code>$ci</code> · as of 21:40</p>
+          </section>
+          <p class="after">Next: fix the refresh loop, then check whether the e2e failure is related.</p>
+          <details class="src"><summary>Block source</summary><pre><code>```ptah-ui
+title PR #47 review
+verdict error Do not merge yet
+  - warn | No test covers an empty cart | src/cart/cart.spec.ts
+  - error | Token refresh retries forever after a 401 | src/auth/refresh.ts:88
+  - info | tmpTotal reads better as subtotal | src/cart/cart.ts:41
+status $ci
+```</code></pre></details>
+        </div>
+      </div>
+    </div>
+    <p class="load" data-load></p>
+  </section>
+
+  <!-- ============ 3. Comparison ============ -->
+  <section class="sit wrap" id="s3" aria-labelledby="s3-h">
+    <h2 id="s3-h">3. Comparison of two options with a recommendation</h2>
+    <p class="ask">The user asks: "Should we build our own charts or add a chart library?"</p>
+    <div class="pair">
+      <div class="today">
+        <p class="col-l"><b>Today:</b> text answer</p>
+        <div class="chat">
+          <p class="who">Agent</p>
+          <div class="md">
+            <p>You asked whether we should build our own charts or pull in a chart library. Here's how I see the trade-off.</p>
+            <p><strong>Option A: built-in SVG charts.</strong> We'd write a small set of chart components ourselves (bar, line, stacked bar). The bundle cost is tiny, roughly +4 KB compared to main, and we keep full control over theming and accessibility. The downside is effort: I'd estimate around 2 days including tests.</p>
+            <p><strong>Option B: a chart library.</strong> Faster to start, about 1 day of work by my estimate, and we get many chart types for free. But it adds roughly +180 KB to the bundle, and we'd have to fight its styling to match both themes.</p>
+            <p><strong>Render time:</strong> I didn't measure render time for either option, so I can't say which is faster in practice.</p>
+            <p>My recommendation is Option A. The extra day is worth it for a bundle cost that's about 45 times smaller and charts that match the rest of the UI. If render time matters a lot, we should measure it before deciding.</p>
+          </div>
+        </div>
+      </div>
+      <div class="proposed">
+        <p class="col-l"><b>Proposed:</b> table with a picked row, after one correction</p>
+        <div class="chat">
+          <p class="who">Agent</p>
+          <p class="result">Recommended: built-in SVG charts. They add 4 KB instead of 180 KB, for about 1 more day of work.</p>
+          <div class="fallback" role="note" aria-label="Block that did not render, shown as text">
+            <p class="fl-h"><b>Block 1 did not render</b><span>Corrected below</span></p>
+            <p class="mono">Chart library | +180 KB | about 1 d (estimate)</p>
+            <p>Row 2 has 3 cells where the header has 4 (line 5).</p>
+          </div>
+          <section class="blk" aria-labelledby="b3-h">
+            <div class="blk-h"><h3 id="b3-h">Charts: build or add a library</h3></div>
+            <div class="tw" tabindex="0" role="region" aria-labelledby="b3-h">
+              <table class="cmp">
+                <thead><tr><th scope="col">Option</th><th scope="col" class="r">Bundle vs main</th><th scope="col" class="r">Effort</th><th scope="col" class="r">Render time</th></tr></thead>
+                <tbody>
+                  <tr class="pick">
+                    <th scope="row">Built-in SVG charts<br><span class="rec"><svg class="ic" aria-hidden="true"><use href="#i-star"/></svg>Recommended</span></th>
+                    <td class="r">+4 KB</td>
+                    <td class="r"><span class="est">about 2 d<span class="tag-est">estimate</span></span></td>
+                    <td class="r"><span class="hv"><svg class="ic" aria-hidden="true"><use href="#i-unknown"/></svg>not measured</span></td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Chart library</th>
+                    <td class="r">+180 KB</td>
+                    <td class="r"><span class="est">about 1 d<span class="tag-est">estimate</span></span></td>
+                    <td class="r"><span class="hv"><svg class="ic" aria-hidden="true"><use href="#i-unknown"/></svg>not measured</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="notes">
+              <p class="note n-warn"><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg><span><b>Warning</b> Render time is not measured for either option.</span></p>
+              <p class="note n-ok"><svg class="ic" aria-hidden="true"><use href="#i-done"/></svg><span><b>Recommended:</b> built-in SVG charts. 45 times less bundle cost for 1 more day.</span></p>
+            </div>
+          </section>
+          <p class="after">I can measure render time first if speed decides it.</p>
+          <details class="src"><summary>Block source</summary><pre><code>```ptah-ui
+title Charts: build or add a library
+table pick 1
+  Option | Bundle vs main:right | Effort:right | Render time:right
+  Built-in SVG charts | +4 KB | about 2 d (estimate) | not measured
+  Chart library | +180 KB | about 1 d (estimate) | not measured
+note warn Render time is not measured for either option.
+note ok Recommended: built-in SVG charts. 45 times less bundle cost for 1 more day.
+```</code></pre></details>
+        </div>
+      </div>
+    </div>
+    <p class="load" data-load></p>
+  </section>
+
+  <!-- ============ 4. Steps tracker ============ -->
+  <section class="sit wrap" id="s4" aria-labelledby="s4-h">
+    <h2 id="s4-h">4. A plan with five phases</h2>
+    <p class="ask">The user asks: "Where are we with the plan?"</p>
+    <div class="pair">
+      <div class="today">
+        <p class="col-l"><b>Today:</b> text answer</p>
+        <div class="chat">
+          <p class="who">Agent</p>
+          <div class="md">
+            <p>Here's the plan and where we are.</p>
+            <ul>
+              <li><strong>Phase 1 – Design:</strong> done. The component set and the output style are written up.</li>
+              <li><strong>Phase 2 – Grammar and parser:</strong> in progress. 3 of the 5 tasks are done (the <code>status</code>, <code>steps</code> and <code>verdict</code> parsers); <code>decide</code> and the grammar extensions are still open.</li>
+              <li><strong>Phase 3 – Renderer components:</strong> not started yet; it starts once the parser is finished.</li>
+              <li><strong>Phase 4 – Host sources:</strong> blocked. Before I can build <code>$prs</code> I need a decision from you on how long PR data may be cached. I'd suggest 60 seconds, but 5 minutes would reduce <code>gh</code> calls further.</li>
+              <li><strong>Phase 5 – Gallery and docs:</strong> not started.</li>
+            </ul>
+            <p>So overall we're roughly 30% through, and the main thing holding up phase 4 is the cache decision. Phases 2 and 3 can continue in the meantime. Let me know which cache time you prefer.</p>
+          </div>
+        </div>
+      </div>
+      <div class="proposed">
+        <p class="col-l"><b>Proposed:</b> steps tracker and decision note</p>
+        <div class="chat">
+          <p class="who">Agent</p>
+          <p class="result">Phase 2 of 5 is running (3 of 5 tasks done). Phase 4 is blocked until you choose the PR cache time.</p>
+          <section class="blk" aria-labelledby="b4-h">
+            <div class="blk-h"><h3 id="b4-h">Plan: visual reports</h3><span class="meta">1 of 5 phases done</span></div>
+            <ol class="steps" aria-label="Phases">
+              <li class="step s-done"><span class="mk" aria-hidden="true"><svg class="ic"><use href="#i-done"/></svg></span><span class="n">Phase 1</span><span class="lab">Design</span><span class="st">Done</span></li>
+              <li class="step s-run" aria-current="step"><span class="mk" aria-hidden="true"><svg class="ic"><use href="#i-run"/></svg></span><span class="n">Phase 2</span><span class="lab">Grammar and parser</span><span class="st">Running, 3 of 5 tasks</span><span class="mini" aria-hidden="true"><i data-w="60"></i></span></li>
+              <li class="step s-queued"><span class="mk" aria-hidden="true"><svg class="ic"><use href="#i-queued"/></svg></span><span class="n">Phase 3</span><span class="lab">Renderer components</span><span class="st">Queued</span></li>
+              <li class="step s-blocked"><span class="mk" aria-hidden="true"><svg class="ic"><use href="#i-blocked"/></svg></span><span class="n">Phase 4</span><span class="lab">Host sources</span><span class="st">Blocked by a decision</span></li>
+              <li class="step s-queued"><span class="mk" aria-hidden="true"><svg class="ic"><use href="#i-queued"/></svg></span><span class="n">Phase 5</span><span class="lab">Gallery and docs</span><span class="st">Queued</span></li>
+            </ol>
+            <p class="note n-info"><svg class="ic" aria-hidden="true"><use href="#i-info"/></svg><span><b>Decision needed:</b> how long may PR data be cached? 60 s (recommended: fresh enough for a status board) or 5 min (fewer <code class="mono">gh</code> calls).</span></p>
+          </section>
+          <p class="after">Phases 2 and 3 continue while you decide.</p>
+          <details class="src"><summary>Block source</summary><pre><code>```ptah-ui
+title Plan: visual reports
+steps Phases
+  - Design | done
+  - Grammar and parser | running | 3 of 5
+  - Renderer components | queued
+  - Host sources | blocked
+  - Gallery and docs | queued
+note info Decision needed: how long may PR data be cached? 60 s (recommended: fresh enough for a status board) or 5 min (fewer gh calls).
+```</code></pre></details>
+        </div>
+      </div>
+    </div>
+    <p class="load" data-load></p>
+  </section>
+
+  <!-- ============ 5. Decision card ============ -->
+  <section class="sit wrap" id="s5" aria-labelledby="s5-h">
+    <h2 id="s5-h">5. A decision the user must make</h2>
+    <p class="ask">The agent needs an answer before it can continue.</p>
+    <div class="pair">
+      <div class="today">
+        <p class="col-l"><b>Today:</b> text answer</p>
+        <div class="chat">
+          <p class="who">Agent</p>
+          <div class="md">
+            <p>Before I continue I need you to decide something. PR #51 (cart discount rounding) and PR #52 (multi-currency totals) both change <code>src/cart/totals.ts</code>, so whichever merges second will need a rebase and probably some conflict resolution.</p>
+            <p>There are two ways to go:</p>
+            <ol>
+              <li><strong>Merge #51 first, then rebase #52.</strong> #51 is the smaller change (3 files), so the rebase of #52 should be manageable. I'd guess it takes around 20 minutes, but that's an estimate.</li>
+              <li><strong>Merge #52 first, then rebase #51.</strong> This gets multi-currency in sooner, but I don't know how big the conflict on #51 would be, because #52 hasn't been rebased on main yet and has drifted.</li>
+            </ol>
+            <p>I'd recommend option 1, since the smaller change goes in cleanly and the conflict is easier to reason about. Reply with "1" or "2" (or tell me something else) and I'll continue.</p>
+          </div>
+        </div>
+      </div>
+      <div class="proposed">
+        <p class="col-l"><b>Proposed:</b> decision card that fills the message box (shown after a click on option 1; no option is preselected)</p>
+        <div class="chat">
+          <p class="who">Agent</p>
+          <p class="result">Choose the merge order: PR #51 and PR #52 both change src/cart/totals.ts.</p>
+          <section class="blk decide" aria-labelledby="b5-h">
+            <h3 id="b5-h">Which pull request merges first?</h3>
+            <div class="opts" role="group" aria-labelledby="b5-h">
+              <button type="button" class="opt" aria-pressed="true" data-fill="Option 1: Merge PR #51 first, then rebase PR #52">
+                <span class="opt-n" aria-hidden="true">1</span>
+                <span class="opt-b">
+                  <span class="opt-l">Merge PR #51 first, then rebase PR #52 <span class="rec"><svg class="ic" aria-hidden="true"><use href="#i-star"/></svg>Recommended</span></span>
+                  <span class="opt-w">Smaller change, 3 files. Rebase of PR #52: about 20 min<span class="tag-est">estimate</span></span>
+                </span>
+              </button>
+              <button type="button" class="opt" aria-pressed="false" data-fill="Option 2: Merge PR #52 first, then rebase PR #51">
+                <span class="opt-n" aria-hidden="true">2</span>
+                <span class="opt-b">
+                  <span class="opt-l">Merge PR #52 first, then rebase PR #51</span>
+                  <span class="opt-w">Conflict size on PR #51: <span class="hv"><svg class="ic" aria-hidden="true"><use href="#i-unknown"/></svg>unknown</span> PR #52 is not rebased on main yet.</span>
+                </span>
+              </button>
+            </div>
+            <p class="hint">A click puts the choice in the message box. Nothing is sent until you press Send.</p>
+          </section>
+          <figure class="composer-fig">
+            <figcaption>Message box after a click (illustration)</figcaption>
+            <div class="composer" aria-live="polite">
+              <span class="ctext" data-composer>Option 1: Merge PR #51 first, then rebase PR #52<span class="caret" aria-hidden="true"></span></span>
+              <span class="send" aria-hidden="true">Send</span>
+            </div>
+          </figure>
+          <details class="src"><summary>Block source</summary><pre><code>```ptah-ui
+decide Which pull request merges first?
+  - Merge PR #51 first, then rebase PR #52 | Smaller change, 3 files. Rebase of PR #52: about 20 min (estimate) | recommended
+  - Merge PR #52 first, then rebase PR #51 | Conflict size on PR #51: unknown. PR #52 is not rebased on main yet.
+```</code></pre></details>
+        </div>
+      </div>
+    </div>
+    <p class="load" data-load></p>
+  </section>
+
+  <!-- ============ 6. Task board ============ -->
+  <section class="sit wrap" id="s6" aria-labelledby="s6-h">
+    <h2 id="s6-h">6. A board of 712 tasks</h2>
+    <p class="ask">The user asks: "Show me the task board." A big board becomes counts and the items that need action, not a 712-row table.</p>
+    <div class="pair">
+      <div class="today">
+        <p class="col-l"><b>Today:</b> a block that is too long</p>
+        <div class="chat">
+          <p class="who">Agent</p>
+          <div class="md">
+            <p>Here are all the tasks on the board:</p>
+            <p class="reason">Block not shown: more than 200 lines.</p>
+            <div class="fade"><pre><code>```ptah-ui
+table
+  ID | Title | Status | Updated
+  TASK-0712 | Search filters on phone | blocked | 5 h ago
+  TASK-0711 | Export totals as CSV | blocked | 1 d ago
+  TASK-0710 | Rename cart helpers | done | 3 h ago
+  TASK-0709 | Dark theme chart colors | review | 5 h ago
+  TASK-0708 | Retry for webhook sends | backlog | 6 h ago
+  TASK-0707 | Docs: billing export | backlog | 8 h ago
+  TASK-0706 | Flaky e2e on checkout | active | 9 h ago
+  TASK-0705 | Payment retries | blocked | 3 d ago
+  TASK-0704 | Empty cart message | done | 1 d ago
+  TASK-0703 | Cache warmup script | backlog | 1 d ago
+  …</code></pre></div>
+            <p>Let me know if you want me to filter this list.</p>
+          </div>
+        </div>
+      </div>
+      <div class="proposed">
+        <p class="col-l"><b>Proposed:</b> counts, blocked items and a link</p>
+        <div class="chat">
+          <p class="who">Agent</p>
+          <p class="result">712 tasks on the board; 3 are blocked and need you.</p>
+          <section class="blk" aria-labelledby="b6-h">
+            <div class="blk-h"><h3 id="b6-h">Task board</h3><span class="meta">712 tasks</span></div>
+            <dl class="tiles">
+              <div class="tile need"><dt>Blocked</dt><dd>3</dd></div>
+              <div class="tile"><dt>Active</dt><dd>37</dd></div>
+              <div class="tile"><dt>In review</dt><dd>21</dd></div>
+              <div class="tile"><dt>Done</dt><dd>233</dd></div>
+              <div class="tile"><dt>Backlog</dt><dd>418</dd></div>
+            </dl>
+            <div class="bar">
+              <svg role="img" aria-labelledby="tb-svg-t" xmlns="http://www.w3.org/2000/svg">
+                <title id="tb-svg-t">Tasks by state, 712 in all: 233 done, 37 active, 21 in review, 3 blocked, 418 backlog.</title>
+                <rect x="0" y="0" width="32.725%" height="12" class="f-done"/>
+                <rect x="32.725%" y="0" width="5.197%" height="12" class="f-run"/>
+                <rect x="37.922%" y="0" width="2.949%" height="12" class="f-review"/>
+                <rect x="40.871%" y="0" width="0.421%" height="12" class="f-blocked"/>
+                <rect x="41.292%" y="0" width="58.708%" height="12" class="f-queued"/>
+              </svg>
+            </div>
+            <table class="sr-only"><caption>Tasks by state</caption><thead><tr><th scope="col">State</th><th scope="col">Tasks</th></tr></thead>
+              <tbody><tr><th scope="row">Done</th><td>233</td></tr><tr><th scope="row">Active</th><td>37</td></tr><tr><th scope="row">In review</th><td>21</td></tr><tr><th scope="row">Blocked</th><td>3</td></tr><tr><th scope="row">Backlog</th><td>418</td></tr><tr><th scope="row">Total</th><td>712</td></tr></tbody></table>
+            <ul class="keys" aria-hidden="true">
+              <li><span class="k k-done"></span>Done 33%</li>
+              <li><span class="k k-run"></span>Active 5%</li>
+              <li><span class="k k-review"></span>In review 3%</li>
+              <li><span class="k k-blocked"></span>Blocked under 1%</li>
+              <li><span class="k k-queued"></span>Backlog 59%</li>
+            </ul>
+            <ul class="blocked" aria-label="Blocked tasks">
+              <li><span class="st s-blocked"><svg class="ic" aria-hidden="true"><use href="#i-blocked"/></svg>Blocked</span><span>Payment retries <span class="mono">TASK-0705</span></span><span class="meta">3 d</span><span class="why">Waits for the API key decision.</span></li>
+              <li><span class="st s-blocked"><svg class="ic" aria-hidden="true"><use href="#i-blocked"/></svg>Blocked</span><span>Export totals as CSV <span class="mono">TASK-0711</span></span><span class="meta">1 d</span><span class="why">Waits for the merge order of PR #51 and PR #52.</span></li>
+              <li><span class="st s-blocked"><svg class="ic" aria-hidden="true"><use href="#i-blocked"/></svg>Blocked</span><span>Search filters on phone <span class="mono">TASK-0712</span></span><span class="meta">5 h</span><span class="why">Waits for a design answer.</span></li>
+            </ul>
+            <p class="open"><a href="#s6">Open the Tasks page</a></p>
+            <p class="prov">from <code>$tasks</code> · as of 21:40</p>
+          </section>
+          <details class="src"><summary>Block source</summary><pre><code>```ptah-ui
+title Task board
+stats
+  Blocked | $tasks.blocked
+  Active | $tasks.active
+  In review | $tasks.review
+  Done | $tasks.done
+  Backlog | $tasks.backlog
+chart stack Tasks by state | $tasks
+status $tasks blocked
+```</code></pre></details>
+        </div>
+      </div>
+    </div>
+    <p class="load" data-load></p>
+  </section>
+</main>
+
+<footer class="wrap">Invented data. Mock-up for design review; not product code.</footer>
+
+<script>
+const CHANNEL_VARS = new Set(['--b1', '--b2', '--b3', '--bc', '--bcm']);
+const BARE_OKLCH = /^(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none)\s+(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:deg|rad|grad|turn)?|none)(?:\s*\/\s*(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?|none))?$/i;
+let nonce = null;
+let pendingUrl = null;
+let lastSent = '';
+const textRange = document.createRange();
+const lowest = (nodes) => {
+  let max = 0;
+  for (const node of nodes) max = Math.max(max, bottomOf(node));
+  return max;
+};
+const halfLeading = (style) => {
+  const lineHeight = parseFloat(style.lineHeight);
+  if (!lineHeight) return 1;
+  return Math.max(0, (lineHeight - (parseFloat(style.fontSize) || 0)) / 2);
+};
+const bottomOf = (node) => {
+  if (node.nodeType === Node.TEXT_NODE) {
+    if (!node.nodeValue.trim()) return 0;
+    textRange.selectNodeContents(node);
+    return textRange.getBoundingClientRect().bottom + scrollY + halfLeading(getComputedStyle(node.parentElement));
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return 0;
+  const style = getComputedStyle(node);
+  if (style.display === 'none' || style.position === 'fixed') return 0;
+  if (style.display === 'contents') return lowest(node.childNodes);
+  const box = node.getBoundingClientRect();
+  const end = box.top + scrollY + Math.max(box.height, node.scrollHeight);
+  if (style.display === 'inline') return end + halfLeading(style);
+  return end + (parseFloat(style.marginBottom) || 0);
+};
+const contentHeight = () => {
+  const body = document.body;
+  const own = getComputedStyle(body);
+  const bottom = lowest(body.childNodes);
+  const tail = ['paddingBottom', 'borderBottomWidth', 'marginBottom']
+    .reduce((sum, key) => sum + (parseFloat(own[key]) || 0), 0);
+  return Math.ceil(bottom + tail);
+};
+const sendHeight = () => {
+  if (!nonce) return;
+  const px = Math.max(160, Math.min(1600, contentHeight()));
+  const key = nonce + ':' + px;
+  if (key === lastSent) return;
+  lastSent = key;
+  parent.postMessage({ type: 'height', px, nonce }, '*');
+};
+addEventListener('message', (event) => {
+  if (event.source !== parent) return;
+  const data = event.data;
+  if (data?.type !== 'theme' || !['light', 'dark'].includes(data.mode) ||
+      typeof data.nonce !== 'string' || !data.nonce || !data.vars ||
+      typeof data.vars !== 'object') return;
+  nonce = data.nonce;
+  document.documentElement.dataset.theme = data.mode;
+  for (const [name, value] of Object.entries(data.vars)) {
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    const resolved = CHANNEL_VARS.has(name) && BARE_OKLCH.test(trimmed)
+      ? `oklch(${trimmed})`
+      : value;
+    document.documentElement.style.setProperty(name, resolved);
+  }
+  sendHeight();
+  if (pendingUrl) {
+    parent.postMessage({ type: 'open-link', url: pendingUrl, nonce }, '*');
+    pendingUrl = null;
+  }
+});
+new ResizeObserver(sendHeight).observe(document.body);
+new MutationObserver(sendHeight).observe(document.body, {
+  subtree: true, childList: true, characterData: true, attributes: true,
+});
+addEventListener('click', (event) => {
+  if (parent === window) return;
+  const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+  if (!link) return;
+  const url = new URL(link.href, location.href);
+  if (!['http:', 'https:'].includes(url.protocol)) return;
+  if (url.href.split('#')[0] === location.href.split('#')[0]) return;
+  event.preventDefault();
+  if (nonce) {
+    parent.postMessage({ type: 'open-link', url: url.href, nonce }, '*');
+  } else {
+    pendingUrl = url.href;
+  }
+});
+</script>
+<script>
+(() => {
+  const root = document.documentElement;
+
+  // Theme switch. A local choice drops the host's inline variables so the page tokens apply;
+  // a later host theme message sets them again through the bridge above.
+  const themeButtons = document.querySelectorAll('[data-set-theme]');
+  const syncTheme = () => {
+    for (const b of themeButtons) b.setAttribute('aria-pressed', String(b.dataset.setTheme === root.dataset.theme));
+  };
+  for (const b of themeButtons) {
+    b.addEventListener('click', () => {
+      for (const name of Array.from(root.style)) if (name.startsWith('--')) root.style.removeProperty(name);
+      root.dataset.theme = b.dataset.setTheme;
+    });
+  }
+  new MutationObserver(syncTheme).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+  syncTheme();
+
+  // Width switch: Phone puts every proposed answer in a 390 px frame.
+  const widthButtons = document.querySelectorAll('[data-set-width]');
+  for (const b of widthButtons) {
+    b.addEventListener('click', () => {
+      root.dataset.width = b.dataset.setWidth;
+      for (const o of widthButtons) o.setAttribute('aria-pressed', String(o === b));
+    });
+  }
+
+  // Bar widths through the CSSOM (no style attributes needed for these).
+  for (const el of document.querySelectorAll('[data-w]')) el.style.width = Math.max(0, Math.min(100, Number(el.dataset.w))) + '%';
+
+  // Decision card: a click fills the message box illustration; nothing is sent.
+  const composer = document.querySelector('[data-composer]');
+  const opts = document.querySelectorAll('.opt[data-fill]');
+  for (const opt of opts) {
+    opt.addEventListener('click', () => {
+      for (const o of opts) o.setAttribute('aria-pressed', String(o === opt));
+      composer.textContent = opt.dataset.fill;
+      const caret = document.createElement('span');
+      caret.className = 'caret';
+      caret.setAttribute('aria-hidden', 'true');
+      composer.appendChild(caret);
+    });
+  }
+
+  // Reading load per situation, counted from the page text.
+  const words = (nodes) => Array.from(nodes)
+    .map((n) => n.textContent.trim().split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length)
+    .reduce((a, b) => a + b, 0);
+  for (const sit of document.querySelectorAll('.sit')) {
+    const out = sit.querySelector('[data-load]');
+    if (!out) continue; // sections without a comparison, such as the strip and the states
+    const today = words(sit.querySelectorAll('.today .md'));
+    const proposed = words(sit.querySelectorAll('.proposed .result, .proposed .after'));
+    out.textContent = `Words to read outside the block: today ${today}, proposed ${proposed}.`;
+  }
+})();
+</script>
+</body>
+</html>

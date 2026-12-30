@@ -105,18 +105,23 @@ const VerificationSchema = z.array(
         family: z.string(),
         evidenceStrength: z.enum(['strong', 'weaker']).optional(),
         output: VerifierVerdictSchema,
+        deadlinePublished: z.literal(true).optional(),
       }),
     ]),
   }),
 );
 const CompletedTriageSchema = z.object({
-  status: z.literal('completed'),
+  status: z.enum(['completed', 'partial']),
   family: z.string().min(1).max(64),
+  deadlinePublished: z.literal(true).optional(),
 });
 /** The family of the lane that completed triage, from a fresh or a reused checkpoint; `null` otherwise. */
 function completedTriageFamily(value: unknown): string | null {
   const parsed = CompletedTriageSchema.safeParse(value);
-  return parsed.success ? parsed.data.family : null;
+  if (!parsed.success) return null;
+  return parsed.data.status === 'completed' || parsed.data.deadlinePublished
+    ? parsed.data.family
+    : null;
 }
 const LaneSettingsUnavailableSchema = z.object({
   status: z.literal('partial'),
@@ -782,7 +787,8 @@ export class ReviewOrchestratorService {
           'status' in triage &&
           triage.status === 'partial' &&
           'reason' in triage &&
-          triage.reason === 'deadline'
+          triage.reason === 'deadline' &&
+          !('deadlinePublished' in triage && triage.deadlinePublished)
         ) {
           status = 'partial';
           return;
@@ -792,7 +798,9 @@ export class ReviewOrchestratorService {
           (typeof triage === 'object' &&
             triage !== null &&
             'status' in triage &&
-            triage.status === 'partial')
+            (triage.status === 'partial' ||
+              ('deadlinePublished' in triage &&
+                triage.deadlinePublished === true)))
         )
           status = 'partial';
         if (signal?.aborted) {
@@ -830,9 +838,14 @@ export class ReviewOrchestratorService {
           );
           coverage = {
             completedLenses: recovered.filter(
-              (entry) => entry.result.status === 'completed',
+              (entry) =>
+                entry.result.status === 'completed' &&
+                !entry.result.deadlinePublished,
             ).length,
             totalLenses: recovered.length,
+            salvagedLenses: recovered.filter(
+              (entry) => entry.result.deadlinePublished,
+            ).length,
             published: false,
           };
           status = 'partial';
@@ -840,9 +853,14 @@ export class ReviewOrchestratorService {
         }
         coverage = {
           completedLenses: lensResults.filter(
-            (entry) => entry.result.status === 'completed',
+            (entry) =>
+              entry.result.status === 'completed' &&
+              !entry.result.deadlinePublished,
           ).length,
           totalLenses: lensResults.length,
+          salvagedLenses: lensResults.filter(
+            (entry) => entry.result.deadlinePublished,
+          ).length,
           published: false,
         };
         if (
@@ -853,14 +871,21 @@ export class ReviewOrchestratorService {
           )
         )
           status = 'partial';
-        if (lensResults.some((entry) => entry.result.status === 'partial'))
+        if (
+          lensResults.some(
+            (entry) =>
+              entry.result.status === 'partial' ||
+              entry.result.deadlinePublished,
+          )
+        )
           status = 'partial';
         if (
           lensResults.length > 0 &&
           lensResults.every(
             (entry) =>
               entry.result.status === 'partial' &&
-              entry.result.reason === 'deadline',
+              entry.result.reason === 'deadline' &&
+              !entry.result.deadlinePublished,
           )
         )
           return;
@@ -896,8 +921,18 @@ export class ReviewOrchestratorService {
           status = 'partial';
           return;
         }
-        if (verdicts.some((entry) => entry.verification === 'unavailable'))
+        // A verifier batch salvaged at its window keeps its verdicts, but the run stays partial.
+        const verifierSalvaged = verdicts.some(
+          (entry) =>
+            entry.result.status === 'completed' &&
+            entry.result.deadlinePublished,
+        );
+        if (
+          verifierSalvaged ||
+          verdicts.some((entry) => entry.verification === 'unavailable')
+        )
           status = 'partial';
+        if (verifierSalvaged) coverage = { ...coverage, verifierSalvaged };
         acceptedSeverities = verdicts
           .filter(
             (entry) =>
@@ -944,7 +979,9 @@ export class ReviewOrchestratorService {
                 typeof triage === 'object' &&
                   triage !== null &&
                   'status' in triage &&
-                  triage.status === 'completed',
+                  (triage.status === 'completed' ||
+                    ('deadlinePublished' in triage &&
+                      triage.deadlinePublished === true)),
                 completedTriageFamily(triage),
               ),
             ),

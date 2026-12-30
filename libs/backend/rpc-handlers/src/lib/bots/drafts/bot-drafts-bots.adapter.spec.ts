@@ -325,6 +325,7 @@ describe('BotDraftsBotsAdapter', () => {
       });
 
       await expect(adapter.findByOriginDraft(DRAFT_ID)).resolves.toEqual({
+        record: archived,
         id: BOT_ID,
         revision: 2,
         enabled: false,
@@ -333,4 +334,59 @@ describe('BotDraftsBotsAdapter', () => {
       db.close();
     }
   });
+});
+
+it('forwards the draft selection to catalog discovery', async () => {
+  const read = jest.fn<
+    ReturnType<BotCatalogPort['read']>,
+    Parameters<BotCatalogPort['read']>
+  >(async (_scope, selection) => ({
+    status: selection ? 'available' : 'partial',
+    mainProviders: [],
+    lanes: [],
+    skills: [],
+    toolIds: [],
+    diagnostics: [],
+  }));
+  const adapter = new BotDraftsBotsAdapter({
+    application: {
+      get: jest.fn(),
+      create: jest.fn(),
+      update: jest.fn(),
+      setEnabled: jest.fn(),
+    },
+    catalog: { read },
+    workspaceAuthorization: { authorize: async (root) => root },
+    workspace: { getWorkspaceFolders: () => ['/repo'] },
+    botRepository: { list: () => [] },
+    draftRepository: { get: () => null },
+  });
+  const { scope, runtime, skills, toolRequirements } = makeEditable();
+  const selection = { runtime, skills, toolRequirements };
+  expect((await adapter.catalog(scope, selection)).status).toBe('available');
+  expect(read).toHaveBeenCalledWith(scope, selection);
+});
+
+it('distinguishes a closed recovery workspace from a missing bot', async () => {
+  const get = jest
+    .fn()
+    .mockRejectedValue(new BotDomainError('BOT_NOT_FOUND', 'Missing'));
+  const adapter = new BotDraftsBotsAdapter({
+    application: {
+      get,
+      create: jest.fn(),
+      update: jest.fn(),
+      setEnabled: jest.fn(),
+    },
+    catalog: { read: jest.fn() } as BotCatalogPort,
+    workspaceAuthorization: { authorize: async (root) => root },
+    workspace: { getWorkspaceFolders: () => ['/other'] },
+    botRepository: { list: () => [] },
+    draftRepository: { get: () => null },
+  });
+  await expect(adapter.get(BOT_ID, '/repo')).rejects.toMatchObject({
+    code: 'WORKSPACE_CHANGED',
+  });
+  expect(get).not.toHaveBeenCalled();
+  await expect(adapter.get(BOT_ID, '/other')).resolves.toBeNull();
 });

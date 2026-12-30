@@ -616,6 +616,39 @@ export class ReviewLaneGateway implements IReviewLaneGateway {
     };
   }
 
+  /**
+   * The provider's latest session usage evidence, or null. A lane stopped at its deadline
+   * never ends its turn, so its turn total never arrives; this keeps the tokens the
+   * discarded work spent on the record.
+   */
+  private readEvidenceUsage(agentId: string): LaneUsageRead | null {
+    const evidence =
+      this.manager.findAgentInfo(agentId)?.sessionUsageEvidence?.usage;
+    if (!evidence) return null;
+    const read: LaneUsageRead = {
+      inputTokens: fieldOf(USAGE_FIELDS.inputTokens, evidence.inputTokens),
+      outputTokens: fieldOf(USAGE_FIELDS.outputTokens, evidence.outputTokens),
+      cacheReadTokens: fieldOf(
+        USAGE_FIELDS.cacheReadTokens,
+        evidence.cacheReadTokens,
+      ),
+      cacheWriteTokens: fieldOf(
+        USAGE_FIELDS.cacheWriteTokens,
+        evidence.cacheWriteTokens,
+      ),
+      costUsd: fieldOf(USAGE_FIELDS.costUsd, evidence.costUsd),
+      model: fieldOf(USAGE_FIELDS.model, evidence.model),
+    };
+    if (
+      read.inputTokens === null &&
+      read.outputTokens === null &&
+      read.cacheReadTokens === null &&
+      read.cacheWriteTokens === null
+    )
+      return null;
+    return read;
+  }
+
   private async runLane(
     agentId: string,
     signal: AbortSignal,
@@ -734,8 +767,10 @@ export class ReviewLaneGateway implements IReviewLaneGateway {
         error: messageOf(error),
       });
     }
-    // A record released by stop can read empty; the newest earlier read then stands.
-    const usage = this.readUsage(agentId) ?? last ?? UNREAD_USAGE;
+    // A record released by stop can read empty; the provider evidence, then the newest earlier read, stands.
+    const direct = this.readUsage(agentId);
+    const evidence = direct ? null : this.readEvidenceUsage(agentId);
+    const usage = direct ?? evidence ?? last ?? UNREAD_USAGE;
     if (pollFailed)
       throw ReviewLaneSpawnError.from(pollError, true, {
         ...usage,
@@ -746,6 +781,6 @@ export class ReviewLaneGateway implements IReviewLaneGateway {
         ...usage,
         partial: true,
       });
-    return { usage: { ...usage, partial: false } };
+    return { usage: { ...usage, partial: evidence !== null } };
   }
 }

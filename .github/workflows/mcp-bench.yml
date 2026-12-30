@@ -39,6 +39,7 @@ on:
       - 'libs/backend/**'
       - 'libs/shared/**'
       - '.github/workflows/mcp-bench.yml'
+      - '.github/actions/ci-node-modules/**'
   schedule:
     # Nightly, 03:30 UTC.
     - cron: '30 3 * * *'
@@ -97,10 +98,11 @@ jobs:
 
       - name: Cache node_modules
         id: cache-modules
-        uses: actions/cache@v4
+        # Restore-only: dependency-caches.yml saves this entry on main.
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: node_modules
-          key: node-modules-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: node-modules-ci-${{ runner.os }}-${{ hashFiles('package-lock.json', '.github/actions/ci-node-modules/action.yml') }}
 
       - name: Install dependencies
         if: steps.cache-modules.outputs.cache-hit != 'true'
@@ -171,10 +173,11 @@ jobs:
 
       - name: Cache node_modules
         id: cache-modules
-        uses: actions/cache@v4
+        # Restore-only: dependency-caches.yml saves this entry on main.
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: node_modules
-          key: node-modules-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: node-modules-ci-${{ runner.os }}-${{ hashFiles('package-lock.json', '.github/actions/ci-node-modules/action.yml') }}
 
       - name: Install dependencies
         if: steps.cache-modules.outputs.cache-hit != 'true'

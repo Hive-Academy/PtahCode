@@ -9,7 +9,13 @@
     "test": {
       "options": {
         "passWithNoTests": true
-      }
+      },
+      "inputs": [
+        "default",
+        "^production",
+        "jestRuntime",
+        "{workspaceRoot}/apps/ptah-electron/src/assets/remote-access/**/*"
+      ]
     },
     "typecheck": {
       "executor": "nx:run-commands",

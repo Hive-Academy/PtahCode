@@ -1,17 +1,30 @@
 import { join } from 'path';
 import { randomUUID } from 'crypto';
 import { inject, injectable } from 'tsyringe';
-import { FileType, PLATFORM_TOKENS, type IFileSystemProvider } from '@ptah-extension/platform-core';
+import {
+  FileType,
+  PLATFORM_TOKENS,
+  type IFileSystemProvider,
+} from '@ptah-extension/platform-core';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { AGENT_GENERATION_TOKENS } from '../di/tokens';
 import { PHASE_CONFIGS } from '../types/multi-phase.types';
-import { AnalysisStorageService, isLegacyArchiveDirName } from './analysis-storage.service';
+import {
+  AnalysisStorageService,
+  isLegacyArchiveDirName,
+} from './analysis-storage.service';
 import { normalizeEolBytes, sha256Hex } from './analysis-fingerprint';
 
 const BEGIN = '<!-- ptah:analysis:begin -->';
 const END = '<!-- ptah:analysis:end -->';
 type LinkResult = { written: boolean; error?: string };
-type Candidate = { slug: string; dir: string; files: string[]; at: number; hashes: string[] };
+type Candidate = {
+  slug: string;
+  dir: string;
+  files: string[];
+  at: number;
+  hashes: string[];
+};
 
 /** Maintains only the marked analysis index in the workspace root CLAUDE.md. */
 @injectable()
@@ -28,7 +41,9 @@ export class AnalysisClaudeMdLinker {
 
   /** Serialize each workspace's read-modify-write cycle within this process. */
   link(workspaceRoot: string): Promise<LinkResult> {
-    return this.enqueue(workspaceRoot, (path) => this.linkUnlocked(workspaceRoot, path));
+    return this.enqueue(workspaceRoot, (path) =>
+      this.linkUnlocked(workspaceRoot, path),
+    );
   }
 
   /** Upgrade only an existing legacy block, without requiring analysis manifests. */
@@ -41,11 +56,15 @@ export class AnalysisClaudeMdLinker {
         }
         const stat = await this.fs.lstat(path);
         if (stat.type !== FileType.File) {
-          this.logger.debug('Analysis index migration skipped: CLAUDE.md is not a regular file');
+          this.logger.debug(
+            'Analysis index migration skipped: CLAUDE.md is not a regular file',
+          );
           return { written: false };
         }
         if ((stat.nlink ?? 1) > 1) {
-          this.logger.debug('Analysis index migration skipped: CLAUDE.md has multiple hard links');
+          this.logger.debug(
+            'Analysis index migration skipped: CLAUDE.md has multiple hard links',
+          );
           return { written: false };
         }
         const bytes = Buffer.from(await this.fs.readFileBytes(path));
@@ -53,47 +72,84 @@ export class AnalysisClaudeMdLinker {
         const current = bytes.toString('latin1');
         const begins = current.split(BEGIN).length - 1;
         const ends = current.split(END).length - 1;
-        if (begins !== 1 || ends !== 1 || current.indexOf(BEGIN) > current.indexOf(END)) {
-          this.logger.debug('Analysis index migration skipped: absent or malformed markers');
+        if (
+          begins !== 1 ||
+          ends !== 1 ||
+          current.indexOf(BEGIN) > current.indexOf(END)
+        ) {
+          this.logger.debug(
+            'Analysis index migration skipped: absent or malformed markers',
+          );
           return { written: false };
         }
         const start = current.indexOf(BEGIN) + BEGIN.length;
         const end = current.indexOf(END);
-        const lines = current.slice(start, end).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-        if (lines.length === 0 || lines.some((line) =>
-          !/^@\.ptah\/analysis\/[a-z0-9][a-z0-9-]*\/[0-9]{2}-[a-z-]+\.md$/.test(line))) {
-          this.logger.debug('Analysis index migration skipped: block is not legacy imports');
+        const lines = current
+          .slice(start, end)
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean);
+        if (
+          lines.length === 0 ||
+          lines.some(
+            (line) =>
+              !/^@\.ptah\/analysis\/[a-z0-9][a-z0-9-]*\/[0-9]{2}-[a-z-]+\.md$/.test(
+                line,
+              ),
+          )
+        ) {
+          this.logger.debug(
+            'Analysis index migration skipped: block is not legacy imports',
+          );
           return { written: false };
         }
         const eol = this.eol(current);
-        const index = this.formatIndex(lines.map((line) => line.slice(1)), eol);
+        const index = this.formatIndex(
+          lines.map((line) => line.slice(1)),
+          eol,
+        );
         const updated = Buffer.concat([
-          bytes.subarray(0, start), Buffer.from(`${eol}${index}${eol}`, 'utf8'), bytes.subarray(end),
+          bytes.subarray(0, start),
+          Buffer.from(`${eol}${index}${eol}`, 'utf8'),
+          bytes.subarray(end),
         ]);
         const temp = join(workspaceRoot, `.CLAUDE.md.${randomUUID()}.tmp`);
         let cleanup = true;
         try {
           try {
-            await this.fs.writeFileExclusive(temp, updated, { mode: stat.mode });
+            await this.fs.writeFileExclusive(temp, updated, {
+              mode: stat.mode,
+            });
           } catch (error: unknown) {
             // An exclusive-create collision belongs to someone else, never remove it.
-            if (error instanceof Error && 'code' in error && error.code === 'EEXIST') {
+            if (
+              error instanceof Error &&
+              'code' in error &&
+              error.code === 'EEXIST'
+            ) {
               cleanup = false;
             }
             throw error;
           }
           const latest = await this.fs.lstat(path);
-          if (latest.type !== FileType.File || (latest.nlink ?? 1) > 1 ||
-              (latest.mode !== undefined && stat.mode !== undefined && latest.mode !== stat.mode) ||
-              !bytes.equals(Buffer.from(await this.fs.readFileBytes(path)))) {
-            this.logger.debug('Analysis index migration skipped: CLAUDE.md changed');
+          if (
+            latest.type !== FileType.File ||
+            (latest.nlink ?? 1) > 1 ||
+            (latest.mode !== undefined &&
+              stat.mode !== undefined &&
+              latest.mode !== stat.mode) ||
+            !bytes.equals(Buffer.from(await this.fs.readFileBytes(path)))
+          ) {
+            this.logger.debug(
+              'Analysis index migration skipped: CLAUDE.md changed',
+            );
             return { written: false };
           }
           // Rename is atomic, but not a filesystem compare-and-swap. Keep the final
           // read adjacent to it and never truncate the original inode in place.
           await this.fs.rename(temp, path);
         } finally {
-          if (cleanup && await this.fs.exists(temp)) {
+          if (cleanup && (await this.fs.exists(temp))) {
             await this.fs.delete(temp);
           }
         }
@@ -101,7 +157,9 @@ export class AnalysisClaudeMdLinker {
       } catch (error: unknown) {
         // degradation-audit: reported — migration must not interrupt workspace startup.
         const message = error instanceof Error ? error.message : String(error);
-        this.logger.debug('Could not migrate CLAUDE.md analysis imports', { error: message });
+        this.logger.debug('Could not migrate CLAUDE.md analysis imports', {
+          error: message,
+        });
         return { written: false, error: message };
       }
     });
@@ -120,7 +178,10 @@ export class AnalysisClaudeMdLinker {
     ].join(eol);
   }
 
-  private enqueue(workspaceRoot: string, action: (path: string) => Promise<LinkResult>): Promise<LinkResult> {
+  private enqueue(
+    workspaceRoot: string,
+    action: (path: string) => Promise<LinkResult>,
+  ): Promise<LinkResult> {
     const path = join(workspaceRoot, 'CLAUDE.md');
     const previous = this.pending.get(path) ?? Promise.resolve();
     const work = previous.then(() => action(path));
@@ -132,36 +193,55 @@ export class AnalysisClaudeMdLinker {
     return work;
   }
 
-  private async linkUnlocked(workspaceRoot: string, path: string): Promise<LinkResult> {
+  private async linkUnlocked(
+    workspaceRoot: string,
+    path: string,
+  ): Promise<LinkResult> {
     try {
       const analysisRoot = this.storage.getAnalysisDir(workspaceRoot);
       const entries = await this.fs.readDirectory(analysisRoot);
       const candidates: Candidate[] = [];
       let unsafeSlug = false;
       for (const entry of entries) {
-        if (entry.type !== FileType.Directory || isLegacyArchiveDirName(entry.name)) continue;
+        if (
+          entry.type !== FileType.Directory ||
+          isLegacyArchiveDirName(entry.name)
+        )
+          continue;
         const dir = join(analysisRoot, entry.name);
         const manifest = await this.storage.loadManifest(dir);
-        if (!manifest || manifest.version !== 4 || manifest.lifecycle !== 'completed') continue;
+        if (
+          !manifest ||
+          manifest.version !== 4 ||
+          manifest.lifecycle !== 'completed'
+        )
+          continue;
         if (!/^[a-z0-9][a-z0-9-]*$/.test(entry.name)) {
           unsafeSlug = true;
           continue;
         }
         const phases = PHASE_CONFIGS.map(({ id }) => manifest.phases[id]);
-        if (phases.some((phase) =>
-          phase?.status !== 'completed' ||
-          phase?.verification.status !== 'verified' ||
-          !phase?.verification.outputSha256 ||
-          !/^[0-9]{2}-[a-z-]+\.md$/.test(phase?.file ?? ''),
-        )) continue;
+        if (
+          phases.some(
+            (phase, index) =>
+              phase?.status !== 'completed' ||
+              phase?.verification.status !== 'verified' ||
+              !phase?.verification.outputSha256 ||
+              phase?.file !== PHASE_CONFIGS[index].file,
+          )
+        )
+          continue;
         const at = Date.parse(manifest.analyzedAt);
-        if (Number.isFinite(at)) candidates.push({
-          slug: entry.name,
-          dir,
-          at,
-          files: phases.map((phase) => phase?.file ?? ''),
-          hashes: phases.map((phase) => phase?.verification.outputSha256 ?? ''),
-        });
+        if (Number.isFinite(at))
+          candidates.push({
+            slug: entry.name,
+            dir,
+            at,
+            files: PHASE_CONFIGS.map(({ file }) => file),
+            hashes: phases.map(
+              (phase) => phase?.verification.outputSha256 ?? '',
+            ),
+          });
       }
       candidates.sort((a, b) => b.at - a.at);
       let latest: Candidate | undefined;
@@ -169,28 +249,57 @@ export class AnalysisClaudeMdLinker {
         let outputsMatch = true;
         for (let index = 0; index < candidate.files.length; index++) {
           const file = join(candidate.dir, candidate.files[index]);
-          if (!(await this.fs.exists(file))) { outputsMatch = false; break; }
+          if (
+            !(await this.storage.phaseFileExists(
+              candidate.dir,
+              candidate.files[index],
+            ))
+          ) {
+            outputsMatch = false;
+            break;
+          }
           const bytes = await this.fs.readFileBytes(file);
-          if (sha256Hex(bytes) !== candidate.hashes[index] &&
-              sha256Hex(normalizeEolBytes(bytes)) !== candidate.hashes[index]) {
+          if (
+            sha256Hex(bytes) !== candidate.hashes[index] &&
+            sha256Hex(normalizeEolBytes(bytes)) !== candidate.hashes[index]
+          ) {
             outputsMatch = false;
             break;
           }
         }
-        if (outputsMatch) { latest = candidate; break; }
+        if (outputsMatch) {
+          latest = candidate;
+          break;
+        }
       }
-      if (!latest) return { written: false, error: unsafeSlug
-        ? 'Analysis slug contains unsupported characters.'
-        : 'No completed analysis with phase files was found.' };
+      if (!latest)
+        return {
+          written: false,
+          error: unsafeSlug
+            ? 'Analysis slug contains unsupported characters.'
+            : 'No completed analysis with phase files was found.',
+        };
 
-      const current = await this.fs.exists(path) ? await this.fs.readFile(path) : '';
+      const current = (await this.fs.exists(path))
+        ? await this.fs.readFile(path)
+        : '';
       const eol = this.eol(current);
-      const index = this.formatIndex(latest.files.map((file) => `.ptah/analysis/${latest.slug}/${file}`), eol);
+      const index = this.formatIndex(
+        latest.files.map((file) => `.ptah/analysis/${latest.slug}/${file}`),
+        eol,
+      );
       const begins = current.split(BEGIN).length - 1;
       const ends = current.split(END).length - 1;
-      if ((begins !== 0 || ends !== 0) &&
-          (begins !== 1 || ends !== 1 || current.indexOf(BEGIN) > current.indexOf(END))) {
-        return { written: false, error: 'CLAUDE.md has unpaired or out-of-order analysis markers.' };
+      if (
+        (begins !== 0 || ends !== 0) &&
+        (begins !== 1 ||
+          ends !== 1 ||
+          current.indexOf(BEGIN) > current.indexOf(END))
+      ) {
+        return {
+          written: false,
+          error: 'CLAUDE.md has unpaired or out-of-order analysis markers.',
+        };
       }
       let updated: string;
       if (begins === 1) {
@@ -198,14 +307,24 @@ export class AnalysisClaudeMdLinker {
         const after = current.slice(current.indexOf(END));
         updated = `${before}${eol}${index}${eol}${after}`;
       } else {
-        const separator = current.length === 0 || current.endsWith(`${eol}${eol}`)
-          ? '' : current.endsWith(eol) ? eol : `${eol}${eol}`;
+        const separator =
+          current.length === 0 || current.endsWith(`${eol}${eol}`)
+            ? ''
+            : current.endsWith(eol)
+              ? eol
+              : `${eol}${eol}`;
         updated = `${current}${separator}${BEGIN}${eol}${index}${eol}${END}${eol}`;
       }
       if (updated === current) return { written: false };
       // Catch an editor save that occurred while phase files were inspected.
-      const beforeWrite = await this.fs.exists(path) ? await this.fs.readFile(path) : '';
-      if (beforeWrite !== current) return { written: false, error: 'CLAUDE.md changed during analysis linking.' };
+      const beforeWrite = (await this.fs.exists(path))
+        ? await this.fs.readFile(path)
+        : '';
+      if (beforeWrite !== current)
+        return {
+          written: false,
+          error: 'CLAUDE.md changed during analysis linking.',
+        };
       await this.fs.writeFile(path, updated);
       return { written: true };
     } catch (error: unknown) {

@@ -348,12 +348,17 @@ export async function collectBotCatalogDiagnostics(
   skillIds: readonly string[],
   runtime: BotRuntime,
   severity: 'warning' | 'error',
-  toolRequirements?: BotDraftInput['toolRequirements'],
+  toolRequirements: BotEditable['toolRequirements'],
   savedAllow: readonly string[] = [],
 ): Promise<BotDraftToolDiagnostic[]> {
+  const uniqueSkillIds = [...new Set(skillIds)];
   let catalog;
   try {
-    catalog = await bots.catalog(scope);
+    catalog = await bots.catalog(scope, {
+      runtime,
+      skills: uniqueSkillIds.map((id) => ({ id })),
+      toolRequirements,
+    });
   } catch {
     return [
       {
@@ -372,11 +377,12 @@ export async function collectBotCatalogDiagnostics(
     });
     if (catalog.status === 'unavailable') return diagnostics;
   }
-  for (const skillId of skillIds) {
+  for (const skillId of uniqueSkillIds) {
+    if (diagnostics.length >= 98) break;
     if (!catalog.skillIds.includes(skillId)) {
       diagnostics.push({
         code: 'SKILL_UNRESOLVED',
-        message: `Skill ${skillId} is not installed.`,
+        message: `Skill ${skillId} is not installed.`.slice(0, 300),
         field: 'skills',
         severity,
       });
@@ -464,7 +470,11 @@ export async function verifyAcceptCatalog(
 ): Promise<void> {
   let catalog;
   try {
-    catalog = await bots.catalog(scope);
+    catalog = await bots.catalog(scope, {
+      runtime: definition.runtime,
+      skills: definition.skills.map((id) => ({ id })),
+      toolRequirements: definition.toolRequirements,
+    });
   } catch {
     throw new BotDraftError('CATALOG_UNAVAILABLE');
   }

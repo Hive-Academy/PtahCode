@@ -119,7 +119,13 @@ export class BotDraftsBotsAdapter implements BotDraftBotsPort {
     return records;
   }
 
-  async get(id: string): Promise<BotRecord | null> {
+  async get(id: string, workspaceRoot?: string): Promise<BotRecord | null> {
+    if (
+      workspaceRoot !== undefined &&
+      !this.deps.workspace.getWorkspaceFolders().includes(workspaceRoot)
+    ) {
+      throw new BotDraftError('WORKSPACE_CHANGED');
+    }
     try {
       const result = await this.deps.application.get(
         { id },
@@ -134,13 +140,16 @@ export class BotDraftsBotsAdapter implements BotDraftBotsPort {
     }
   }
 
-  async catalog(scope: BotScope): Promise<{
+  async catalog(
+    scope: BotScope,
+    selection?: Pick<BotEditable, 'runtime' | 'skills' | 'toolRequirements'>,
+  ): Promise<{
     status: 'available' | 'partial' | 'unavailable';
     skillIds: readonly string[];
     toolIds: readonly string[];
     runtimeAvailable(runtime: BotRuntime): boolean;
   }> {
-    const snapshot = await this.deps.catalog.read(scope);
+    const snapshot = await this.deps.catalog.read(scope, selection);
     return {
       status: snapshot.status,
       skillIds: snapshot.skills.map((skill) => skill.id),
@@ -254,9 +263,12 @@ export class BotDraftsBotsAdapter implements BotDraftBotsPort {
     }
   }
 
-  async findByOriginDraft(
-    draftId: string,
-  ): Promise<{ id: string; revision: number; enabled: boolean } | null> {
+  async findByOriginDraft(draftId: string): Promise<{
+    id: string;
+    revision: number;
+    enabled: boolean;
+    record?: BotRecord;
+  } | null> {
     try {
       const draftRow = this.deps.draftRepository.get(draftId);
       const scopes: BotScope[] = [];
@@ -293,6 +305,7 @@ export class BotDraftsBotsAdapter implements BotDraftBotsPort {
             record.origin.generationId === draftId
           ) {
             return {
+              record,
               id: record.id,
               revision: record.revision,
               enabled: record.enabled,

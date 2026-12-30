@@ -114,6 +114,38 @@ describe('SqliteBotDraftRepository', () => {
     store.raw.close();
   });
 
+  it('stores accepted name and edit metadata atomically with the claim', () => {
+    const row = makeRow();
+    store.repo.insert(row);
+    expect(
+      store.repo.claimAccept(row.draftId, 1, row.proposedHash, 'claim', 2000, {
+        finalName: 'Edited',
+        editedByUser: true,
+      }),
+    ).toBe(true);
+    expect(store.repo.get(row.draftId)).toMatchObject({
+      status: 'accepting',
+      finalName: 'Edited',
+      editedByUser: true,
+    });
+    expect(
+      store.repo.claimAccept(row.draftId, 1, row.proposedHash, 'other', 2001, {
+        finalName: 'Wrong',
+        editedByUser: false,
+      }),
+    ).toBe(false);
+    expect(store.repo.get(row.draftId)).toMatchObject({
+      finalName: 'Edited',
+      editedByUser: true,
+    });
+    expect(store.repo.releaseAccept(row.draftId, 'claim')).toBe(true);
+    expect(store.repo.get(row.draftId)).toMatchObject({
+      status: 'pending-review',
+      finalName: null,
+      editedByUser: false,
+    });
+  });
+
   it('applies the SQL idempotently without losing existing rows', () => {
     const row = makeRow({ clientKey: 'k1' });
     store.repo.insert(row);

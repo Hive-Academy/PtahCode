@@ -370,7 +370,23 @@ export type BotDraftConfirmationKind = z.infer<
 
 /** Saved bot values in draft form. A saved bot has no `whyBot` (empty). */
 export const BotDraftSavedValuesSchema = BotDraftInputSchema.extend({
+  name: z.string().refine((value) => value.trim().length > 0),
+  description: z.string().default(''),
   whyBot: z.string(),
+  instructions: z.string().refine((value) => value.trim().length > 0),
+  skills: z.array(z.string()).default([]),
+  toolRequirements: z
+    .strictObject({
+      allow: z.array(z.string()),
+      deny: z.array(z.string()),
+    })
+    .default({ allow: [], deny: [] }),
+  triggerNotes: z.array(z.string()).default([]),
+});
+
+// Update drafts may carry unchanged saved values beyond the agent input limits.
+const BotDraftUpdateValuesSchema = BotDraftSavedValuesSchema.extend({
+  whyBot: BotDraftFieldShape.whyBot,
 });
 export type BotDraftSavedValues = z.infer<typeof BotDraftSavedValuesSchema>;
 
@@ -398,7 +414,7 @@ export const BotDraftViewSchema = z.strictObject({
     /** Tab title of the proposing session, when known. */
     sessionTitle: z.string().max(200).nullable(),
   }),
-  proposed: BotDraftInputSchema,
+  proposed: BotDraftUpdateValuesSchema,
   target: BotDraftTargetSchema.optional(),
   rationale: z.string().optional(),
   changedFields: z.array(BotDraftFieldNameSchema),
@@ -475,7 +491,7 @@ export const BotDraftAcceptParamsSchema = z.discriminatedUnion('operation', [
   z.strictObject({
     operation: z.literal('update'),
     ...AcceptKey,
-    definition: BotDraftInputSchema,
+    definition: BotDraftUpdateValuesSchema,
   }),
 ]);
 export type BotDraftAcceptParams = z.infer<typeof BotDraftAcceptParamsSchema>;
