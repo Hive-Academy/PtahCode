@@ -2257,6 +2257,8 @@ export class FollowUpQueueService {
     if (this.stoppingTabs.has(tabId)) {
       this.cancelledSubmits.set(clientMessageId, { mode: 'stop' });
     }
+    const previousAttachmentOutcome =
+      this.attachmentOutcomes.get(clientMessageId);
     // An in-flight request can have consumed uploads even before its reply.
     this.attachmentOutcomes.set(clientMessageId, 'possibly-used');
     this.store.update(clientMessageId, { phase: 'submitting', sessionId });
@@ -2274,6 +2276,17 @@ export class FollowUpQueueService {
         this.sendingCommandTabs.delete(tabId);
       }
       outcome = await sending;
+      if (
+        outcome.success === false &&
+        outcome.attachmentsNeverAdmitted === true &&
+        this.store.get(clientMessageId)?.phase === 'submitting'
+      ) {
+        // Proof applies only to this attempt, never to an earlier uncertain send.
+        this.attachmentOutcomes.set(
+          clientMessageId,
+          previousAttachmentOutcome ?? 'never-admitted',
+        );
+      }
       const commandCancelInfo =
         this.cancelledSubmits.get(clientMessageId) ??
         (this.stoppingTabs.has(tabId) ? { mode: 'stop' as const } : undefined);

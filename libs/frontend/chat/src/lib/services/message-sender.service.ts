@@ -200,6 +200,8 @@ export function isCompactCommand(content: string): boolean {
  * `in_progress` transition on a session that never actually started).
  */
 export interface SendOutcome {
+  /** This failed attempt provably did not admit or consume its attachments. */
+  attachmentsNeverAdmitted?: true;
   errorCode?: string;
   success: boolean;
   error?: string;
@@ -237,6 +239,7 @@ export interface SendOutcome {
 /** The tab moves to a new chat: nothing was sent and nothing was written. */
 const CARRY_OVER_REFUSED: SendOutcome = {
   success: false,
+  attachmentsNeverAdmitted: true,
   error: CARRY_OVER_BUSY_TEXT,
   keepDraft: true,
 };
@@ -419,12 +422,16 @@ export class MessageSenderService {
     tabId: string,
     key: string | null,
     message: string,
+    attachmentsNeverAdmitted?: boolean,
   ): SendOutcome {
     return {
       success: false,
       errorCode: SESSION_FOLDER_UNAVAILABLE_CODE,
       error: message,
       errorAlreadyShown: this.folderUnavailable.mark(tabId, key, message),
+      ...(attachmentsNeverAdmitted === true
+        ? { attachmentsNeverAdmitted: true as const }
+        : {}),
     };
   }
 
@@ -742,6 +749,7 @@ export class MessageSenderService {
       return this.hasBackgroundWork(tabId, sessionId)
         ? {
             success: false,
+            attachmentsNeverAdmitted: true,
             error: BACKGROUND_WORK_TEXT,
             errorIsFullText: true,
             keepDraft: true,
@@ -752,6 +760,7 @@ export class MessageSenderService {
       return this.sessionProviderDiffers(tabId, tab)
         ? {
             success: false,
+            attachmentsNeverAdmitted: true,
             error: CARRY_OVER_CHECK_FAILED_TEXT,
             errorIsFullText: true,
             keepDraft: true,
@@ -760,10 +769,18 @@ export class MessageSenderService {
     }
     // Refused before any start: complete copy, and the command can be retried.
     if (result.error === CARRY_OVER_IN_FLIGHT_TEXT) {
-      return { ...result, errorIsFullText: true, keepDraft: true };
+      return {
+        ...result,
+        errorIsFullText: true,
+        keepDraft: true,
+        attachmentsNeverAdmitted: true,
+      };
     }
+    // Carry-over never receives this command's attachments.
     // No bubble holds the command, so the composer must keep it.
-    return result.success ? { ...result } : { ...result, keepDraft: true };
+    return result.success
+      ? { ...result }
+      : { ...result, keepDraft: true, attachmentsNeverAdmitted: true };
   }
 
   /** A carry-over ends the old session, and its background work with it. */
@@ -1096,6 +1113,7 @@ export class MessageSenderService {
         errorCode: SESSION_FOLDER_UNAVAILABLE_CODE,
         error: folderUnavailable,
         errorAlreadyShown: true,
+        attachmentsNeverAdmitted: true,
       };
     }
     // Across workspaces, not `tabs()`: an explicit tabId can name a canvas tile
@@ -1487,7 +1505,12 @@ export class MessageSenderService {
           this.pendingInitialStarts.delete(activeTabId);
           this.abandonHeldStart(activeTabId, { error: message });
           this.notifyStartAbandoned(activeTabId);
-          return this.folderFailure(activeTabId, folderKey, message);
+          return this.folderFailure(
+            activeTabId,
+            folderKey,
+            message,
+            result.data?.attachmentsNeverAdmitted,
+          );
         }
         console.error(
           '[MessageSender] Failed to start chat:',
@@ -1823,6 +1846,10 @@ export class MessageSenderService {
     }
     /** Set once the bubble + boundary are written, so every failure exit after it rolls back. */
     let sentPromptId: string | null = null;
+    // Capture before the first await; the dispatch marker is synchronous.
+    const queuedCommand = activeTabId
+      ? this.followUpBridge.current?.isSendingCommand(activeTabId) === true
+      : false;
     let directContinueTracked = false;
     const flight: DirectContinueFlight =
       activeTabId && this.stoppingContinueTabs.has(activeTabId)
@@ -1833,9 +1860,12 @@ export class MessageSenderService {
       directContinueTracked = false;
       this.endDirectContinue(activeTabId, flight, pump);
     };
-    const cancelledOutcome = (errorText?: string): SendOutcome => {
+    const cancelledOutcome = (
+      errorText?: string,
+      attachmentsNeverAdmitted = true,
+    ): SendOutcome => {
       const bridge =
-        !options?.idleOnly && activeTabId
+        !queuedCommand && !options?.idleOnly && activeTabId
           ? this.followUpBridge.current
           : undefined;
       const restored = Boolean(bridge?.restoreCancelledDirectContinue);
@@ -1843,6 +1873,9 @@ export class MessageSenderService {
         bridge?.restoreCancelledDirectContinue?.(activeTabId, content, options);
       }
       const restoredFields = restored ? { draftAlreadyRestored: true } : {};
+      const admissionFields = attachmentsNeverAdmitted
+        ? { attachmentsNeverAdmitted: true as const }
+        : {};
       const draftFields = options?.idleOnly ? { keepDraft: true } : {};
       if (flight.cancelled === 'stop') {
         return {
@@ -1850,6 +1883,7 @@ export class MessageSenderService {
           cancelled: true,
           ...draftFields,
           ...restoredFields,
+          ...admissionFields,
         };
       }
       return {
@@ -1857,6 +1891,7 @@ export class MessageSenderService {
         error: errorText ?? 'Failed to continue chat',
         ...draftFields,
         ...restoredFields,
+        ...admissionFields,
       };
     };
     if (activeTabId) {
@@ -1986,6 +2021,7 @@ export class MessageSenderService {
             success: false,
             error: 'Message held by Command Center.',
             keepDraft: true,
+            attachmentsNeverAdmitted: true,
           };
         // A switch may have started during that check.
         if (this.isMovingToNewChat(activeTabId)) return CARRY_OVER_REFUSED;
@@ -2076,6 +2112,11 @@ export class MessageSenderService {
       }
 
       const errorCode = result.data?.errorCode ?? result.errorCode;
+      const attachmentAdmission =
+        result.data?.success === false &&
+        result.data.attachmentsNeverAdmitted === true
+          ? { attachmentsNeverAdmitted: true as const }
+          : {};
       if (
         errorCode === 'TURN_IN_FLIGHT' ||
         errorCode === 'CODEX_BUSY' ||
@@ -2090,11 +2131,13 @@ export class MessageSenderService {
         if (flight.cancelled) {
           return cancelledOutcome(
             this.sendFailureMessage(result, 'Failed to continue chat'),
+            attachmentAdmission.attachmentsNeverAdmitted === true,
           );
         }
         if (errorCode === 'HANDOFF_WORK_RUNNING') {
           return {
             success: false,
+            ...attachmentAdmission,
             errorCode,
             error: this.sendFailureMessage(result, 'Failed to continue chat'),
           };
@@ -2122,6 +2165,7 @@ export class MessageSenderService {
           return errorCode === 'TURN_IN_FLIGHT'
             ? {
                 success: false,
+                ...attachmentAdmission,
                 turnInFlight: true,
                 keepDraft: true,
                 errorCode,
@@ -2129,6 +2173,7 @@ export class MessageSenderService {
               }
             : {
                 success: false,
+                ...attachmentAdmission,
                 keepDraft: true,
                 errorCode,
                 error: this.sendFailureMessage(
@@ -2137,7 +2182,7 @@ export class MessageSenderService {
                 ),
               };
         }
-        return { success: false, turnInFlight: true };
+        return { success: false, ...attachmentAdmission, turnInFlight: true };
       }
 
       if (result.data?.cancelled === true) {
@@ -2145,7 +2190,7 @@ export class MessageSenderService {
         this.tabManager.markLoaded(activeTabId);
         this.tabManager.markTabIdle(activeTabId);
         this.sessionManager.setStatus('loaded');
-        return { success: false, cancelled: true };
+        return { success: false, ...attachmentAdmission, cancelled: true };
       }
       if (
         result.data?.settled === true &&
@@ -2158,6 +2203,7 @@ export class MessageSenderService {
         // CHAT_ERROR already owns the terminal state and error message.
         return {
           success: false,
+          ...attachmentAdmission,
           errorAlreadyShown: true,
         };
       }
@@ -2182,7 +2228,12 @@ export class MessageSenderService {
           previousTabStatus,
         );
         this.tabManager.markTabIdle(activeTabId);
-        return this.folderFailure(activeTabId, folderKey, message);
+        return this.folderFailure(
+          activeTabId,
+          folderKey,
+          message,
+          result.data?.attachmentsNeverAdmitted,
+        );
       }
       if (!result.success || authFailed || result.data?.success === false) {
         console.error(
@@ -2209,12 +2260,14 @@ export class MessageSenderService {
         if (flight.cancelled === 'stop') {
           return {
             success: false,
+            ...attachmentAdmission,
             cancelled: true,
             ...(options?.idleOnly ? { keepDraft: true } : {}),
           };
         }
         return {
           success: false,
+          ...attachmentAdmission,
           error: this.sendFailureMessage(result, 'Failed to continue chat'),
         };
       }

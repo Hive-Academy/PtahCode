@@ -1046,6 +1046,78 @@ describe('FollowUpQueueService', () => {
       expect(send).not.toHaveBeenCalled();
     });
 
+    it.each(['withdraw', 'stop', 'error', 'session-change'] as const)(
+      'keeps unused handoff uploads on %s after a proved refusal',
+      async (action) => {
+        rpcCall.mockResolvedValue(quiet);
+        send.mockResolvedValueOnce({
+          success: false,
+          errorCode: 'HANDOFF_WORK_RUNNING',
+          attachmentsNeverAdmitted: true,
+        });
+        const ref = service.enqueue('tab-1', '/session-handoff', {
+          files: ['ptah-upload:file-upload'],
+          images: [
+            { uploadId: 'image-upload' } as unknown as InlineImageAttachment,
+          ],
+        });
+        if (!ref) throw new Error('Expected queued handoff');
+        await jest.advanceTimersByTimeAsync(0);
+        expect(store.get(ref.clientMessageId)?.phase).toBe('held');
+        if (action === 'withdraw')
+          await service.withdraw(ref, { restore: true });
+        else if (action === 'stop') {
+          const held = service.takeHeldForStop('tab-1', S1);
+          service.restoreAfterStop('tab-1', [], held);
+        } else if (action === 'error') service.draftHeld('tab-1');
+        else {
+          patchTab('tab-1', {
+            claudeSessionId: S2 as TabState['claudeSessionId'],
+          });
+          await flush();
+        }
+        expect(restore.pendingFor('tab-1')).toBe('/session-handoff');
+        expect(restore.pendingAttachmentsFor('tab-1')?.files).toEqual([
+          expect.objectContaining({ path: 'ptah-upload:file-upload' }),
+        ]);
+        expect(restore.pendingAttachmentsFor('tab-1')?.images).toEqual([
+          expect.objectContaining({ uploadId: 'image-upload' }),
+        ]);
+      },
+    );
+
+    it.each([true, false])(
+      'drops handoff uploads when one retry is uncertain (first proved: %s)',
+      async (firstProved) => {
+        rpcCall.mockResolvedValue(quiet);
+        for (const proved of [firstProved, !firstProved]) {
+          send.mockResolvedValueOnce({
+            success: false,
+            errorCode: 'HANDOFF_WORK_RUNNING',
+            ...(proved ? { attachmentsNeverAdmitted: true } : {}),
+          });
+        }
+        const ref = service.enqueue('tab-1', '/session-handoff', {
+          files: ['ptah-upload:file-upload', '/repo/local.ts'],
+          images: [
+            { uploadId: 'image-upload' } as unknown as InlineImageAttachment,
+          ],
+        });
+        if (!ref) throw new Error('Expected queued handoff');
+        await jest.advanceTimersByTimeAsync(0);
+        await jest.advanceTimersByTimeAsync(2_000);
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(store.get(ref.clientMessageId)?.phase).toBe('held');
+        await service.withdraw(ref, { restore: true });
+        expect(restore.pendingAttachmentsFor('tab-1')?.files).toEqual([
+          expect.objectContaining({ path: '/repo/local.ts' }),
+        ]);
+        expect(restore.pendingAttachmentsFor('tab-1')?.images ?? []).toEqual(
+          [],
+        );
+      },
+    );
+
     it('holds a handoff refused after a quiet check and retries it once', async () => {
       rpcCall.mockResolvedValue(quiet);
       send.mockResolvedValueOnce({

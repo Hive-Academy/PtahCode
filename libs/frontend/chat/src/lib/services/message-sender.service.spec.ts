@@ -626,6 +626,42 @@ describe('MessageSenderService', () => {
       expect(payload).not.toHaveProperty('queueIntent');
     });
 
+    it.each([true, false])(
+      'passes only explicit handoff non-admission proof (%s)',
+      async (proved) => {
+        tabsSignal.set([
+          makeTab({ id: 'tab-1', claudeSessionId: 'sess-X', status: 'loaded' }),
+        ]);
+        rpcCall.mockImplementation(async (method: string) =>
+          method === 'session:validate'
+            ? rpcSuccess({ exists: true })
+            : rpcSuccess({
+                success: false,
+                errorCode: 'HANDOFF_WORK_RUNNING',
+                ...(proved ? { attachmentsNeverAdmitted: true } : {}),
+              }),
+        );
+        const outcome = await service.send('/session-handoff', {
+          tabId: 'tab-1',
+          files: ['ptah-upload:file-upload'],
+          images: [
+            { uploadId: 'image-upload' } as unknown as InlineImageAttachment,
+          ],
+        });
+        expect(outcome).toEqual(
+          expect.objectContaining({
+            success: false,
+            errorCode: 'HANDOFF_WORK_RUNNING',
+          }),
+        );
+        expect(
+          'attachmentsNeverAdmitted' in outcome
+            ? outcome.attachmentsNeverAdmitted
+            : undefined,
+        ).toBe(proved ? true : undefined);
+      },
+    );
+
     it.each(['TURN_IN_FLIGHT', 'HANDOFF_WORK_RUNNING'])(
       'withdraws the bubble and keeps the tab status on %s',
       async (errorCode) => {
@@ -3757,76 +3793,93 @@ describe('MessageSenderService', () => {
       },
     );
 
-    it('restores a held slash command once (not twice) when Stop hits before a busy refusal', async () => {
-      const followUps = TestBed.inject(FollowUpQueueService);
-      const followUpStore = TestBed.inject(QueuedFollowUpStore);
-      const composerRestore = TestBed.inject(ComposerRestoreService);
-      tabsSignal.set([
-        makeTab({
-          id: 'tab-1',
-          claudeSessionId: 'sess-X',
-          status: 'streaming',
-        }),
-      ]);
-      let resolveCommand: (value: unknown) => void = () => undefined;
-      rpcCall.mockImplementation((method: string, params?: unknown) => {
-        if (method === 'session:validate') {
-          return Promise.resolve({ success: true, data: { exists: true } });
-        }
-        const payload = params as
-          { queueIntent?: string; prompt?: string } | undefined;
-        if (
-          method === 'chat:continue' &&
-          !payload?.queueIntent &&
-          payload?.prompt === '/review'
-        ) {
-          return new Promise((resolve) => {
-            resolveCommand = resolve;
+    it.each([true, false])(
+      'restores a held slash command once when Stop hits before a busy refusal (proved: %s)',
+      async (proved) => {
+        const followUps = TestBed.inject(FollowUpQueueService);
+        const followUpStore = TestBed.inject(QueuedFollowUpStore);
+        const composerRestore = TestBed.inject(ComposerRestoreService);
+        tabsSignal.set([
+          makeTab({
+            id: 'tab-1',
+            claudeSessionId: 'sess-X',
+            status: 'streaming',
+          }),
+        ]);
+        let resolveCommand: (value: unknown) => void = () => undefined;
+        rpcCall.mockImplementation((method: string, params?: unknown) => {
+          if (method === 'session:validate') {
+            return Promise.resolve({ success: true, data: { exists: true } });
+          }
+          const payload = params as
+            { queueIntent?: string; prompt?: string } | undefined;
+          if (
+            method === 'chat:continue' &&
+            !payload?.queueIntent &&
+            payload?.prompt === '/review'
+          ) {
+            return new Promise((resolve) => {
+              resolveCommand = resolve;
+            });
+          }
+          return Promise.resolve({
+            success: true,
+            data: { success: true, queueState: 'queued' },
           });
-        }
-        return Promise.resolve({
-          success: true,
-          data: { success: true, queueState: 'queued' },
         });
-      });
 
-      const ref = followUps.enqueue('tab-1', '/review', {
-        files: ['a.md'],
-      });
-      if (!ref) throw new Error('Expected ref');
-      const outcomes: string[] = [];
-      followUpStore.onSettled(ref.clientMessageId, (o) => outcomes.push(o));
+        const ref = followUps.enqueue('tab-1', '/review', {
+          files: ['a.md', 'ptah-upload:file-upload'],
+          images: [
+            { uploadId: 'image-upload' } as unknown as InlineImageAttachment,
+          ],
+        });
+        if (!ref) throw new Error('Expected ref');
+        const outcomes: string[] = [];
+        followUpStore.onSettled(ref.clientMessageId, (o) => outcomes.push(o));
 
-      // Turn finishes so FollowUpQueueService dispatches the held command via sender.send (no idleOnly).
-      tabsSignal.update((tabs) =>
-        tabs.map((t) => (t.id === 'tab-1' ? { ...t, status: 'loaded' } : t)),
-      );
-      for (let i = 0; i < 6; i++) await Promise.resolve();
-      TestBed.tick();
-      for (let i = 0; i < 6; i++) await Promise.resolve();
-      expect(followUpStore.get(ref.clientMessageId)?.phase).toBe('submitting');
+        // Turn finishes so FollowUpQueueService dispatches the held command via sender.send (no idleOnly).
+        tabsSignal.update((tabs) =>
+          tabs.map((t) => (t.id === 'tab-1' ? { ...t, status: 'loaded' } : t)),
+        );
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+        TestBed.tick();
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+        expect(followUpStore.get(ref.clientMessageId)?.phase).toBe(
+          'submitting',
+        );
 
-      // Stop hits while chat:continue is in flight.
-      const heldTexts = followUps.takeHeldForStop('tab-1', 'sess-X');
-      followUps.beginStop('sess-X');
-      const pushed = followUps.endStop('sess-X');
-      followUps.restoreAfterStop('tab-1', pushed, heldTexts);
+        // Stop hits while chat:continue is in flight.
+        const heldTexts = followUps.takeHeldForStop('tab-1', 'sess-X');
+        followUps.beginStop('sess-X');
+        const pushed = followUps.endStop('sess-X');
+        followUps.restoreAfterStop('tab-1', pushed, heldTexts);
 
-      resolveCommand({
-        success: true,
-        data: { success: false, errorCode: 'CODEX_BUSY', error: 'busy' },
-      });
-      for (let i = 0; i < 8; i++) await Promise.resolve();
-      TestBed.tick();
-      for (let i = 0; i < 8; i++) await Promise.resolve();
+        resolveCommand({
+          success: true,
+          data: {
+            success: false,
+            errorCode: 'CODEX_BUSY',
+            error: 'busy',
+            ...(proved ? { attachmentsNeverAdmitted: true } : {}),
+          },
+        });
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+        TestBed.tick();
+        for (let i = 0; i < 8; i++) await Promise.resolve();
 
-      expect(outcomes).toEqual(['withdrawn']);
-      expect(followUpStore.entries()).toEqual([]);
-      expect(composerRestore.consume('tab-1')).toBe('/review');
-      expect(
-        composerRestore.consumeAttachments('tab-1')?.files.map((f) => f.path),
-      ).toEqual(['a.md']);
-    });
+        expect(outcomes).toEqual(['withdrawn']);
+        expect(followUpStore.entries()).toEqual([]);
+        expect(composerRestore.consume('tab-1')).toBe('/review');
+        const attachments = composerRestore.consumeAttachments('tab-1');
+        expect(attachments?.files.map((f) => f.path)).toEqual(
+          proved ? ['a.md', 'ptah-upload:file-upload'] : ['a.md'],
+        );
+        expect(attachments?.images ?? []).toEqual(
+          proved ? [expect.objectContaining({ uploadId: 'image-upload' })] : [],
+        );
+      },
+    );
 
     it('restores a held slash command once (not twice) when chat:error (draftHeld) hits before a session validation failure', async () => {
       const followUps = TestBed.inject(FollowUpQueueService);
@@ -3999,6 +4052,30 @@ describe('MessageSenderService', () => {
       activeProvider.set('openai-codex');
     });
 
+    it('keeps unused uploads when a queued command meets a local carry-over refusal', async () => {
+      const followUps = TestBed.inject(FollowUpQueueService);
+      const restore = TestBed.inject(ComposerRestoreService);
+      carryOver.setSwitching('tab-1', true);
+      const ref = followUps.enqueue('tab-1', '/review', {
+        files: ['ptah-upload:file-upload'],
+        images: [
+          { uploadId: 'image-upload' } as unknown as InlineImageAttachment,
+        ],
+      });
+      if (!ref) throw new Error('Expected queued command');
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      TestBed.tick();
+      expect(restore.pendingFor('tab-1')).toBe('/review');
+      expect(restore.pendingAttachmentsFor('tab-1')?.files).toEqual([
+        expect.objectContaining({ path: 'ptah-upload:file-upload' }),
+      ]);
+      expect(restore.pendingAttachmentsFor('tab-1')?.images).toEqual([
+        expect.objectContaining({ uploadId: 'image-upload' }),
+      ]);
+      expect(callsOf('chat:continue')).toEqual([]);
+      expect(callsOf('chat:start')).toEqual([]);
+    });
+
     describe('offer origin on a refused continue', () => {
       const REFUSED = {
         success: true,
@@ -4123,11 +4200,13 @@ describe('MessageSenderService', () => {
         ).resolves.toEqual({
           success: false,
           error: CARRY_OVER_BUSY_TEXT,
+          attachmentsNeverAdmitted: true,
           keepDraft: true,
         });
         await expect(service.send('/compact')).resolves.toEqual({
           success: false,
           error: CARRY_OVER_BUSY_TEXT,
+          attachmentsNeverAdmitted: true,
           keepDraft: true,
         });
         expect(rpcCall).not.toHaveBeenCalled();
@@ -4141,6 +4220,7 @@ describe('MessageSenderService', () => {
         ).resolves.toEqual({
           success: false,
           error: CARRY_OVER_BUSY_TEXT,
+          attachmentsNeverAdmitted: true,
           keepDraft: true,
         });
         expect(rpcCall).not.toHaveBeenCalled();
@@ -4168,6 +4248,7 @@ describe('MessageSenderService', () => {
         ).resolves.toEqual({
           success: false,
           error: BACKGROUND_WORK_TEXT,
+          attachmentsNeverAdmitted: true,
           errorIsFullText: true,
           keepDraft: true,
         });
@@ -4189,6 +4270,7 @@ describe('MessageSenderService', () => {
           ).resolves.toEqual({
             success: false,
             error: CARRY_OVER_IN_FLIGHT_TEXT,
+            attachmentsNeverAdmitted: true,
             errorIsFullText: true,
             keepDraft: true,
           });
@@ -4201,6 +4283,7 @@ describe('MessageSenderService', () => {
       const refused = {
         success: false,
         error: CARRY_OVER_BUSY_TEXT,
+        attachmentsNeverAdmitted: true,
         keepDraft: true,
       };
 
@@ -4389,6 +4472,7 @@ describe('MessageSenderService', () => {
           ).resolves.toEqual({
             success: false,
             error: CARRY_OVER_CHECK_FAILED_TEXT,
+            attachmentsNeverAdmitted: true,
             errorIsFullText: true,
             keepDraft: true,
           });
@@ -4495,6 +4579,7 @@ describe('MessageSenderService', () => {
         ).resolves.toEqual({
           success: false,
           error: CARRY_OVER_BUSY_TEXT,
+          attachmentsNeverAdmitted: true,
           keepDraft: true,
         });
 
@@ -4556,60 +4641,70 @@ describe('MessageSenderService', () => {
       );
     });
 
-    it('keeps upload references for a second follow-up pumped into a recorded local folder block', async () => {
-      const followUps = TestBed.inject(FollowUpQueueService);
-      const queue = TestBed.inject(QueuedFollowUpStore);
-      const restore = TestBed.inject(ComposerRestoreService);
-      const showInfo = jest.spyOn(
-        TestBed.inject(ActionBannerService),
-        'showInfo',
-      );
-      tabsSignal.set([
-        makeTab({ id: tabId, claudeSessionId: sessionId, status: 'streaming' }),
-      ]);
-      let resolveFirst!: (value: unknown) => void;
-      rpcCall.mockImplementation(
-        () =>
-          new Promise((resolve) => {
-            resolveFirst = resolve;
+    it.each(['second follow-up', '/review'])(
+      'keeps upload references for %s pumped into a recorded local folder block',
+      async (content) => {
+        const followUps = TestBed.inject(FollowUpQueueService);
+        const queue = TestBed.inject(QueuedFollowUpStore);
+        const restore = TestBed.inject(ComposerRestoreService);
+        const showInfo = jest.spyOn(
+          TestBed.inject(ActionBannerService),
+          'showInfo',
+        );
+        tabsSignal.set([
+          makeTab({
+            id: tabId,
+            claudeSessionId: sessionId,
+            status: 'streaming',
           }),
-      );
-      const first = followUps.enqueue(tabId, 'first follow-up');
-      const second = followUps.enqueue(tabId, 'second follow-up', {
-        files: ['ptah-upload:file-upload'],
-        images: [
-          { uploadId: 'image-upload' } as unknown as InlineImageAttachment,
-        ],
-      });
-      if (!first || !second) throw new Error('Expected queued follow-ups');
-      expect(queue.get(first.clientMessageId)?.phase).toBe('submitting');
-      expect(queue.get(second.clientMessageId)?.phase).toBe('held');
-      resolveFirst(rpcSuccess(failure));
-      for (let i = 0; i < 20; i++) await Promise.resolve();
-      TestBed.tick();
-      for (let i = 0; i < 20; i++) await Promise.resolve();
+        ]);
+        let resolveFirst!: (value: unknown) => void;
+        rpcCall.mockImplementation(
+          () =>
+            new Promise((resolve) => {
+              resolveFirst = resolve;
+            }),
+        );
+        const first = followUps.enqueue(tabId, 'first follow-up');
+        const second = followUps.enqueue(tabId, content, {
+          files: ['ptah-upload:file-upload'],
+          images: [
+            { uploadId: 'image-upload' } as unknown as InlineImageAttachment,
+          ],
+        });
+        if (!first || !second) throw new Error('Expected queued follow-ups');
+        expect(queue.get(first.clientMessageId)?.phase).toBe('submitting');
+        expect(queue.get(second.clientMessageId)?.phase).toBe('held');
+        tabsSignal.set([
+          makeTab({ id: tabId, claudeSessionId: sessionId, status: 'loaded' }),
+        ]);
+        resolveFirst(rpcSuccess(failure));
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+        TestBed.tick();
+        for (let i = 0; i < 20; i++) await Promise.resolve();
 
-      expect(store.forTab(tabId)).toBe(failure.error);
-      expect(rpcCall).toHaveBeenCalledTimes(1);
-      expect(rpcCall).toHaveBeenCalledWith(
-        'chat:continue',
-        expect.objectContaining({
-          clientMessageId: first.clientMessageId,
-        }),
-      );
-      expect(queue.get(second.clientMessageId)).toBeNull();
-      expect(restore.pendingFor(tabId)).toContain('second follow-up');
-      expect(restore.pendingAttachmentsFor(tabId)?.files).toEqual([
-        expect.objectContaining({
-          path: 'ptah-upload:file-upload',
-          name: 'Attached file',
-        }),
-      ]);
-      expect(restore.pendingAttachmentsFor(tabId)?.images).toEqual([
-        expect.objectContaining({ uploadId: 'image-upload' }),
-      ]);
-      expect(showInfo).not.toHaveBeenCalled();
-    });
+        expect(store.forTab(tabId)).toBe(failure.error);
+        expect(rpcCall).toHaveBeenCalledTimes(1);
+        expect(rpcCall).toHaveBeenCalledWith(
+          'chat:continue',
+          expect.objectContaining({
+            clientMessageId: first.clientMessageId,
+          }),
+        );
+        expect(queue.get(second.clientMessageId)).toBeNull();
+        expect(restore.pendingFor(tabId)).toContain(content);
+        expect(restore.pendingAttachmentsFor(tabId)?.files).toEqual([
+          expect.objectContaining({
+            path: 'ptah-upload:file-upload',
+            name: 'Attached file',
+          }),
+        ]);
+        expect(restore.pendingAttachmentsFor(tabId)?.images).toEqual([
+          expect.objectContaining({ uploadId: 'image-upload' }),
+        ]);
+        expect(showInfo).not.toHaveBeenCalled();
+      },
+    );
 
     it('withdraws a refused continue and blocks repeats before any RPC', async () => {
       const expected = { ...failure, errorAlreadyShown: true };
@@ -4618,10 +4713,11 @@ describe('MessageSenderService', () => {
       expect(tabsSignal()[0].messages).toHaveLength(0);
       rpcCall.mockClear();
 
+      const localExpected = { ...expected, attachmentsNeverAdmitted: true };
       await expect(service.send('second', { tabId })).resolves.toEqual(
-        expected,
+        localExpected,
       );
-      await expect(service.send('third')).resolves.toEqual(expected);
+      await expect(service.send('third')).resolves.toEqual(localExpected);
       await expect(
         service.submitQueuedFollowUp({
           content: 'queued',
