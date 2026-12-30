@@ -29,6 +29,7 @@ import { ChatResumeParamsSchema } from './chat-rpc.schema';
 import {
   Logger,
   RpcHandler,
+  RemoteRewindRefusal,
   RpcUserError,
   TOKENS,
 } from '@ptah-extension/vscode-core';
@@ -158,7 +159,6 @@ import {
   remoteRewindRefusal,
   remoteRewindResult,
   sameRewindTargets,
-  REMOTE_REWIND_CONFLICT_MESSAGE,
   REMOTE_REWIND_REFUSAL_MESSAGE,
   REMOTE_REWIND_UNAVAILABLE_MESSAGE,
 } from '../remote-access/remote-rewind';
@@ -2425,33 +2425,27 @@ export class SessionRpcHandlers {
         if (error instanceof RpcUserError) {
           // A Pi conflict names the file, and it can be a protected one.
           if (remote && error.errorCode === 'PROVIDER_SESSION_RUNTIME_FAILED')
-            throw new RpcUserError(
-              REMOTE_REWIND_CONFLICT_MESSAGE,
-              error.errorCode,
-            );
+            throw new RemoteRewindRefusal('conflict');
           throw error;
         }
         const errorObj =
           error instanceof Error ? error : new Error(String(error));
         this.logger.error('RPC: session:rewindFiles failed', errorObj);
-        const detail = remote
-          ? REMOTE_REWIND_UNAVAILABLE_MESSAGE
-          : errorObj.message;
-        if (error instanceof SessionNotActiveError) {
-          throw new Error(`session-not-active: ${detail}`);
-        }
         if (
-          /is not active or has no live Query handle/i.test(errorObj.message)
+          error instanceof SessionNotActiveError ||
+          /is not active or has no live Query handle/i.test(errorObj.message) ||
+          errorObj.message.startsWith('session-not-active:')
         ) {
-          throw new Error(`session-not-active: ${detail}`);
-        }
-        if (errorObj.message.startsWith('session-not-active:')) {
-          throw remote ? new Error(`session-not-active: ${detail}`) : errorObj;
+          if (remote) throw new RemoteRewindRefusal('inactive');
+          if (errorObj.message.startsWith('session-not-active:'))
+            throw errorObj;
+          throw new Error(`session-not-active: ${errorObj.message}`);
         }
         if (errorObj.message.startsWith('unauthorized-path-rewrite:')) {
           throw errorObj;
         }
-        if (remote) return { canRewind: false, error: detail };
+        if (remote)
+          return { canRewind: false, error: REMOTE_REWIND_UNAVAILABLE_MESSAGE };
         this.sentryService.captureException(errorObj, {
           errorSource: 'SessionRpcHandlers.registerRewindFiles',
         });
