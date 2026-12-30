@@ -19,6 +19,7 @@ it.each([
 
 it('does not classify ordinary push messages as desktop-only', () => {
   expect(isDesktopOnlyMessageType(MESSAGE_TYPES.BATCH)).toBe(false);
+  expect(isDesktopOnlyMessageType(MESSAGE_TYPES.AUTOPILOT_CHANGED)).toBe(false);
   expect(isDesktopOnlyMessageType('chat:bots:future')).toBe(false);
   expect(isDesktopOnlyMessageType(undefined)).toBe(false);
 });

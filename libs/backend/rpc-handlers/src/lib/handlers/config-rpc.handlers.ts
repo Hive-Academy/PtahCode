@@ -18,6 +18,7 @@ import {
   RpcHandler,
   TOKENS,
   ConfigManager,
+  type WebviewManager,
 } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import {
@@ -76,6 +77,7 @@ import {
   type PermissionChangeSource,
   type PermissionLevel,
   type SessionId,
+  MESSAGE_TYPES,
   type SessionRuntimeControls,
 } from '@ptah-extension/shared';
 import type { RpcMethodName } from '@ptah-extension/shared';
@@ -163,6 +165,8 @@ export class ConfigRpcHandlers {
       ChatSessionService,
       'applyExplicitRestartLevel' | 'capStartLevel'
     > | null = null,
+    @inject(TOKENS.WEBVIEW_MANAGER, { isOptional: true })
+    private readonly webviewManager?: Pick<WebviewManager, 'broadcastMessage'>,
   ) {}
 
   /**
@@ -692,6 +696,7 @@ export class ConfigRpcHandlers {
         enabled,
         permissionLevel,
       });
+      this.publishAutopilotChanged(targetSessionId);
 
       return { enabled, permissionLevel };
     } catch (error) {
@@ -715,6 +720,23 @@ export class ConfigRpcHandlers {
     } finally {
       releaseCap?.();
     }
+  }
+
+  /**
+   * Tells every client (desktop windows and paired devices) that a toggle
+   * succeeded. The push carries no level: each page re-reads
+   * `config:autopilot-get`, so a missed or reordered push cannot show a wrong
+   * level. A failed toggle publishes nothing.
+   */
+  private publishAutopilotChanged(sessionId: SessionId | undefined): void {
+    void this.webviewManager
+      ?.broadcastMessage(
+        MESSAGE_TYPES.AUTOPILOT_CHANGED,
+        sessionId ? { sessionId } : {},
+      )
+      .catch((error: unknown) =>
+        this.logger.warn('Failed to deliver the autopilot change', { error }),
+      );
   }
 
   /**

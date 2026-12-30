@@ -594,4 +594,182 @@ describe('AutopilotStateService', () => {
       });
     });
   });
+
+  describe('another client changes the level', () => {
+    interface Host {
+      enabled: boolean;
+      permissionLevel: PermissionLevel;
+      sessions: Map<string, PermissionLevel>;
+    }
+    let host: Host;
+
+    /** A host that answers `config:autopilot-get` and `-toggle` from `host`. */
+    function serveHost(): void {
+      const answer = async (
+        method: string,
+        params?: { sessionId?: string | null },
+      ) => {
+        if (method === 'config:autopilot-toggle') return rpcSuccess({});
+        const live = params?.sessionId
+          ? (host.sessions.get(params.sessionId) ?? null)
+          : undefined;
+        return rpcSuccess({
+          enabled: host.enabled,
+          permissionLevel: host.permissionLevel,
+          ...(live === undefined ? {} : { sessionPermissionLevel: live }),
+        });
+      };
+      rpc.call.mockImplementation(answer as never);
+    }
+
+    async function ready(
+      initial: Partial<Pick<Host, 'enabled'>> = {},
+    ): Promise<{
+      service: AutopilotStateService;
+      settle: () => Promise<void>;
+    }> {
+      Object.assign(host, initial);
+      serveHost();
+      const service = createService();
+      const harness = makeSignalStoreHarness<AutopilotStoreState>(service);
+      await harness.flush();
+      return { service, settle: () => harness.flush() };
+    }
+
+    beforeEach(() => {
+      host = { enabled: false, permissionLevel: 'ask', sessions: new Map() };
+    });
+
+    it('handles the push and the reconnect message', async () => {
+      const { service } = await ready();
+      expect(service.handledMessageTypes).toEqual(
+        expect.arrayContaining([
+          MESSAGE_TYPES.AUTOPILOT_CHANGED,
+          MESSAGE_TYPES.REMOTE_RECONNECTED,
+        ]),
+      );
+    });
+
+    it('moves the saved default from Manual to Full Auto and back', async () => {
+      const { service, settle } = await ready();
+      expect(service.statusText()).toBe('Manual');
+
+      host.enabled = true;
+      host.permissionLevel = 'yolo';
+      service.handleMessage({ type: MESSAGE_TYPES.AUTOPILOT_CHANGED });
+      await settle();
+      expect(service.statusText()).toBe(PERMISSION_LEVEL_NAMES.yolo);
+      expect(service.enabled()).toBe(true);
+
+      host.enabled = false;
+      service.handleMessage({ type: MESSAGE_TYPES.AUTOPILOT_CHANGED });
+      await settle();
+      expect(service.statusText()).toBe('Manual');
+    });
+
+    it('moves the live level of a known session', async () => {
+      const { service, settle } = await ready();
+      const sessionId = SessionId.create();
+      host.sessions.set(sessionId, 'ask');
+      await service.refreshSession(sessionId);
+      expect(service.stateFor(sessionId).enabled).toBe(false);
+
+      host.sessions.set(sessionId, 'yolo');
+      service.handleMessage({ type: MESSAGE_TYPES.AUTOPILOT_CHANGED });
+      await settle();
+      expect(service.stateFor(sessionId)).toEqual({
+        enabled: true,
+        permissionLevel: 'yolo',
+      });
+
+      host.sessions.set(sessionId, 'ask');
+      service.handleMessage({ type: MESSAGE_TYPES.AUTOPILOT_CHANGED });
+      await settle();
+      expect(service.stateFor(sessionId).enabled).toBe(false);
+    });
+
+    it('reads the session that the push names, even when unknown', async () => {
+      const { service, settle } = await ready();
+      const sessionId = SessionId.create();
+      host.sessions.set(sessionId, 'auto-edit');
+      service.handleMessage({
+        type: MESSAGE_TYPES.AUTOPILOT_CHANGED,
+        payload: { sessionId },
+      });
+      await settle();
+      expect(service.stateFor(sessionId).permissionLevel).toBe('auto-edit');
+    });
+
+    it('reads again after a reconnect', async () => {
+      const { service, settle } = await ready();
+      const sessionId = SessionId.create();
+      host.sessions.set(sessionId, 'ask');
+      await service.refreshSession(sessionId);
+
+      host.enabled = true;
+      host.permissionLevel = 'yolo';
+      host.sessions.set(sessionId, 'yolo');
+      service.handleMessage({ type: MESSAGE_TYPES.REMOTE_RECONNECTED });
+      await settle();
+      expect(service.statusText()).toBe(PERMISSION_LEVEL_NAMES.yolo);
+      expect(service.stateFor(sessionId).permissionLevel).toBe('yolo');
+    });
+
+    it('keeps the shown level when the read fails', async () => {
+      const { service, settle } = await ready();
+      host.enabled = true;
+      host.permissionLevel = 'yolo';
+      rpc.call.mockResolvedValue(rpcError('offline'));
+      service.handleMessage({ type: MESSAGE_TYPES.AUTOPILOT_CHANGED });
+      await settle();
+      expect(service.statusText()).toBe('Manual');
+    });
+
+    it('does not let a late read undo a newer toggle', async () => {
+      const { service, settle } = await ready({ enabled: true });
+      let finishRead = (): void => undefined;
+      rpc.call.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishRead = () =>
+              resolve(rpcSuccess({ enabled: false, permissionLevel: 'ask' }));
+          }),
+      );
+      service.handleMessage({ type: MESSAGE_TYPES.AUTOPILOT_CHANGED });
+
+      host.enabled = true;
+      host.permissionLevel = 'yolo';
+      await service.setPermissionLevel('yolo');
+      expect(service.statusText()).toBe(PERMISSION_LEVEL_NAMES.yolo);
+
+      finishRead();
+      await settle();
+      expect(service.statusText()).toBe(PERMISSION_LEVEL_NAMES.yolo);
+    });
+
+    it('waits for an own toggle, then reads the host once', async () => {
+      const { service, settle } = await ready({ enabled: true });
+      let finishToggle = (): void => undefined;
+      rpc.call.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishToggle = () => resolve(rpcSuccess({}));
+          }),
+      );
+      host.enabled = true;
+      host.permissionLevel = 'auto-edit';
+      const toggle = service.setPermissionLevel('auto-edit');
+      const calls = rpc.call.mock.calls.length;
+
+      service.handleMessage({ type: MESSAGE_TYPES.AUTOPILOT_CHANGED });
+      expect(rpc.call).toHaveBeenCalledTimes(calls);
+      expect(service.statusText()).toBe(PERMISSION_LEVEL_NAMES['auto-edit']);
+
+      finishToggle();
+      await toggle;
+      await settle();
+      expect(rpc.call).toHaveBeenLastCalledWith('config:autopilot-get', {});
+      expect(service.statusText()).toBe(PERMISSION_LEVEL_NAMES['auto-edit']);
+    });
+  });
 });

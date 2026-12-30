@@ -67,13 +67,26 @@ export interface AutopilotTabState {
 @Injectable({ providedIn: 'root' })
 export class AutopilotStateService implements MessageHandler {
   private readonly rpc = inject(ClaudeRpcService);
-  readonly handledMessageTypes = [MESSAGE_TYPES.PLAN_MODE_CHANGED] as const;
+  readonly handledMessageTypes = [
+    MESSAGE_TYPES.PLAN_MODE_CHANGED,
+    MESSAGE_TYPES.AUTOPILOT_CHANGED,
+    MESSAGE_TYPES.REMOTE_RECONNECTED,
+  ] as const;
 
   handleMessage(message: { type: string; payload?: unknown }): void {
     const payload = message.payload as
       { active?: boolean; sessionId?: string } | undefined;
-    // An approved plan of a provider session changes that chat's level only.
     const sessionId = SessionId.safeParse(payload?.sessionId);
+    // Another client changed the level, or this page missed pushes while it
+    // was offline. The push names no level: read the host again.
+    if (
+      message.type === MESSAGE_TYPES.AUTOPILOT_CHANGED ||
+      message.type === MESSAGE_TYPES.REMOTE_RECONNECTED
+    ) {
+      this.resync(sessionId ?? undefined);
+      return;
+    }
+    // An approved plan of a provider session changes that chat's level only.
     if (sessionId && this._isPending()) this.staleSessions.add(sessionId);
     else if (sessionId) void this.refreshSession(sessionId);
     else if (typeof payload?.active === 'boolean') {
@@ -101,6 +114,10 @@ export class AutopilotStateService implements MessageHandler {
   private readonly sessionWrites = new Map<SessionId, number>();
   /** Chats whose level the host changed while a toggle was in progress. */
   private readonly staleSessions = new Set<SessionId>();
+  /** Toggles sent. A read of the saved default is discarded after one. */
+  private defaultWrites = 0;
+  /** The host changed the saved default while a toggle was in progress. */
+  private defaultStale = false;
   /**
    * Autopilot enabled state (the saved default for new and resumed sessions)
    * Read-only signal, updates reactively when toggled
@@ -144,7 +161,7 @@ export class AutopilotStateService implements MessageHandler {
   );
 
   constructor() {
-    this.loadPersistedState();
+    void this.refreshDefault();
   }
 
   /**
@@ -281,6 +298,7 @@ export class AutopilotStateService implements MessageHandler {
       return;
     }
     this._isPending.set(true);
+    this.defaultWrites++;
     if (sessionId) {
       this.sessionWrites.set(
         sessionId,
@@ -316,9 +334,28 @@ export class AutopilotStateService implements MessageHandler {
       }
     } finally {
       this._isPending.set(false);
+      if (this.defaultStale) void this.refreshDefault();
+      this.defaultStale = false;
       for (const id of this.staleSessions) void this.refreshSession(id);
       this.staleSessions.clear();
     }
+  }
+
+  /**
+   * Read the saved default and the live level of every session a tab has
+   * shown, plus `extra`. While a toggle is in progress the reads wait until it
+   * ends, so they cannot undo it.
+   */
+  private resync(extra?: SessionId): void {
+    const ids = new Set<SessionId>(this._sessionLevels().keys());
+    if (extra) ids.add(extra);
+    if (this._isPending()) {
+      this.defaultStale = true;
+      for (const id of ids) this.staleSessions.add(id);
+      return;
+    }
+    void this.refreshDefault();
+    for (const id of ids) void this.refreshSession(id);
   }
 
   /** Record (or, with null, forget) a session's live level. */
@@ -354,17 +391,16 @@ export class AutopilotStateService implements MessageHandler {
   }
 
   /**
-   * Load persisted state from backend
-   *
-   * Called on service construction to initialize state from backend configuration.
-   * Also called internally if needed to recover from errors.
-   *
-   * @private
+   * Read the saved default from the host. A failed read keeps the value shown,
+   * and a read overtaken by a toggle is discarded, so it cannot undo that
+   * toggle.
    */
-  private async loadPersistedState(): Promise<void> {
+  private async refreshDefault(): Promise<void> {
+    const writes = this.defaultWrites;
     const result = await this.rpc.call('config:autopilot-get', {});
 
     if (result.isSuccess() && result.data) {
+      if (writes !== this.defaultWrites || this._isPending()) return;
       const { enabled, permissionLevel } = result.data;
       this._enabled.set(enabled);
       if (isPermissionLevel(permissionLevel)) {
