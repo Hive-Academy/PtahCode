@@ -64,7 +64,8 @@ export interface ReviewLaneAttemptDeps {
 export function catalogLaneIds(settings: ReviewLaneSettings): string[] {
   const entries = [...settings.pool, ...Object.values(settings.pins)];
   const ids = new Set<string>();
-  for (const entry of entries) if (entry && entry.model !== null) ids.add(entry.lane);
+  for (const entry of entries)
+    if (entry && entry.model !== null) ids.add(entry.lane);
   return [...ids];
 }
 
@@ -93,7 +94,19 @@ export class ReviewLaneAttempt {
     if (resetAt === undefined || resetAt <= now) return;
     // A shorter default must not cut an earlier, longer usage-limit expiry.
     const existing = this.observedStops.get(laneId);
-    this.observedStops.set(laneId, existing !== undefined && existing > resetAt ? existing : resetAt);
+    this.observedStops.set(
+      laneId,
+      existing !== undefined && existing > resetAt ? existing : resetAt,
+    );
+  }
+
+  /**
+   * The attempt's lane settings, read at most once. Throws
+   * `ReviewLaneSettingsUnavailableError` when they cannot be read; the runner
+   * reports that and ends the role partial.
+   */
+  laneSettings(): Promise<ReviewLaneSettings> {
+    return this.loadSettings();
   }
 
   /**
@@ -104,41 +117,71 @@ export class ReviewLaneAttempt {
   async choose(input: ReviewLaneChooseInput): Promise<ReviewLaneAttemptChoice> {
     const settings = await this.loadSettings();
     const catalog = await this.loadCatalog(settings);
-    const listing = parseReviewLaneList(await this.deps.source.list(), this.deps.logger);
+    const listing = parseReviewLaneList(
+      await this.deps.source.list(),
+      this.deps.logger,
+    );
     const now = this.deps.clock.now();
     for (const [laneId, resetAt] of this.observedStops) {
       if (resetAt <= now) this.observedStops.delete(laneId);
     }
-    let lanes = listing.lanes.filter((lane) => !this.unavailableLanes.has(lane.id)).map((lane) => this.observedStops.has(lane.id)
-      ? { ...lane, limitState: 'at-limit' as const } : lane);
-    const blocked = (model: string): boolean => this.deps.source.modelBlocked(model);
+    let lanes = listing.lanes
+      .filter((lane) => !this.unavailableLanes.has(lane.id))
+      .map((lane) =>
+        this.observedStops.has(lane.id)
+          ? { ...lane, limitState: 'at-limit' as const }
+          : lane,
+      );
+    const blocked = (model: string): boolean =>
+      this.deps.source.modelBlocked(model);
     const avoidFamilies = new Set(input.usedFamilies ?? []);
     for (const lens of input.laterLenses ?? []) {
       const pin = settings.pins[lens];
       if (!pin) continue;
-      const availability = reviewLaneEntryAvailability(pin, lanes, catalog, blocked);
+      const availability = reviewLaneEntryAvailability(
+        pin,
+        lanes,
+        catalog,
+        blocked,
+      );
       if (availability.available) avoidFamilies.add(availability.lane.family);
     }
-    const choose = () => selectReviewLane({
-      usedFamilies: input.usedFamilies, usedLanes: input.usedLanes,
-      kind: input.kind,
-      lanes,
-      settings,
-      catalog,
-      blocked,
-      avoidFamilies,
-      ...(input.failoverFrom ? { failoverFrom: input.failoverFrom } : {}),
-      ...(input.authorFamilyCounts ? { authorFamilyCounts: new Map(Object.entries(input.authorFamilyCounts)) } : {}),
-    });
+    const choose = () =>
+      selectReviewLane({
+        usedFamilies: input.usedFamilies,
+        usedLanes: input.usedLanes,
+        kind: input.kind,
+        lanes,
+        settings,
+        catalog,
+        blocked,
+        avoidFamilies,
+        ...(input.failoverFrom ? { failoverFrom: input.failoverFrom } : {}),
+        ...(input.authorFamilyCounts
+          ? {
+              authorFamilyCounts: new Map(
+                Object.entries(input.authorFamilyCounts),
+              ),
+            }
+          : {}),
+      });
     let selection = choose();
     while (selection.choice && this.deps.source.resolveAvailableModel) {
       const { lane, model } = selection.choice;
-      const available = await this.deps.source.resolveAvailableModel(lane.id, model, this.deps.signal);
+      const available = await this.deps.source.resolveAvailableModel(
+        lane.id,
+        model,
+        this.deps.signal,
+      );
       if (available !== undefined) {
         selection = { ...selection, choice: { lane, model: available } };
         break;
       }
-      lanes = lanes.map((candidate) => candidate.id === lane.id ? { ...candidate, limitState: 'at-limit' as const } : candidate);
+      lanes = lanes.map((candidate) =>
+        candidate.id === lane.id
+          ? { ...candidate, limitState: 'at-limit' as const }
+          : candidate,
+      );
       selection = choose();
     }
     return { ...selection, maxConcurrentAgents: listing.maxConcurrentAgents };
@@ -151,7 +194,9 @@ export class ReviewLaneAttempt {
     return this.settingsRead;
   }
 
-  private loadCatalog(settings: ReviewLaneSettings): Promise<ReviewLaneCatalogs> {
+  private loadCatalog(
+    settings: ReviewLaneSettings,
+  ): Promise<ReviewLaneCatalogs> {
     this.catalogRead ??= this.readCatalog(catalogLaneIds(settings));
     return this.catalogRead;
   }
@@ -165,19 +210,32 @@ export class ReviewLaneAttempt {
     const controller = new AbortController();
     const onAbort = (): void => controller.abort();
     this.deps.signal?.addEventListener('abort', onAbort, { once: true });
-    const timer = this.deps.clock.setTimeout(() => controller.abort(), REVIEW_CATALOG_TIMEOUT_MS);
+    const timer = this.deps.clock.setTimeout(
+      () => controller.abort(),
+      REVIEW_CATALOG_TIMEOUT_MS,
+    );
     const stopped = new Promise<never>((_resolve, reject) => {
-      controller.signal.addEventListener('abort', () => reject(new Error('Review lane catalog read stopped')), { once: true });
+      controller.signal.addEventListener(
+        'abort',
+        () => reject(new Error('Review lane catalog read stopped')),
+        { once: true },
+      );
     });
     try {
-      const raw = await Promise.race([this.deps.source.listModels(laneIds, controller.signal), stopped]);
+      const raw = await Promise.race([
+        this.deps.source.listModels(laneIds, controller.signal),
+        stopped,
+      ]);
       return parseCatalogs(raw, laneIds);
     } catch (error: unknown) {
       // degradation-audit: reported - a failed catalog read is logged and saved models pass unchecked (requirement 4.2)
-      this.deps.logger.warn('Review lane model catalogs could not be read; saved models are passed unchecked', {
-        name: error instanceof Error ? error.name : 'UnknownError',
-        timedOut: controller.signal.aborted && !this.deps.signal?.aborted,
-      });
+      this.deps.logger.warn(
+        'Review lane model catalogs could not be read; saved models are passed unchecked',
+        {
+          name: error instanceof Error ? error.name : 'UnknownError',
+          timedOut: controller.signal.aborted && !this.deps.signal?.aborted,
+        },
+      );
       return {};
     } finally {
       this.deps.clock.clearTimeout(timer);
@@ -189,9 +247,13 @@ export class ReviewLaneAttempt {
 const CatalogResultSchema = z.record(z.string(), z.unknown());
 
 /** Keeps only requested lanes with a valid catalog; anything else counts as not read. */
-function parseCatalogs(raw: unknown, laneIds: readonly string[]): ReviewLaneCatalogs {
+function parseCatalogs(
+  raw: unknown,
+  laneIds: readonly string[],
+): ReviewLaneCatalogs {
   const result = CatalogResultSchema.safeParse(raw);
-  if (!result.success) throw new Error('Review lane catalog result is not an object');
+  if (!result.success)
+    throw new Error('Review lane catalog result is not an object');
   const catalogs: Record<string, ReviewLaneCatalog> = {};
   for (const id of laneIds) {
     if (!Object.prototype.hasOwnProperty.call(result.data, id)) continue;
