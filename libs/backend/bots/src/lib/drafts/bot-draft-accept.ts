@@ -157,7 +157,13 @@ export class BotDraftAcceptCoordinator {
 
     await assertDesktopControlInactive(this.boundedDesktopControl);
     await this.bounded(
-      lazilyExpireDraftRow(this.deps.repository, this.deps.bots, row, now),
+      lazilyExpireDraftRow(
+        this.deps.repository,
+        this.deps.bots,
+        row,
+        now,
+        this.deps.onChanged,
+      ),
     );
     if (row.status === 'expired') throw new BotDraftError('DRAFT_EXPIRED');
     if (row.status !== 'pending-review')
@@ -305,7 +311,7 @@ export class BotDraftAcceptCoordinator {
       ? await this.bounded(this.deps.bots.get(row.targetBotId))
       : null;
     if (!targetBot || targetBot.archivedAt !== null) {
-      runDraftRepo(() =>
+      const expired = runDraftRepo(() =>
         this.deps.repository.setStatus(
           row.draftId,
           ['pending-review'],
@@ -315,6 +321,7 @@ export class BotDraftAcceptCoordinator {
           },
         ),
       );
+      if (expired) this.deps.onChanged?.([row.draftId]);
       throw new BotDraftError('DRAFT_EXPIRED');
     }
     if (definition.scope !== targetBot.scope.kind) {

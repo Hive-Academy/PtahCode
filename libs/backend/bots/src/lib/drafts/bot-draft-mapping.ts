@@ -690,6 +690,7 @@ export async function lazilyExpireDraftRow(
   bots: BotDraftBotsPort,
   row: BotDraftRow,
   now: number,
+  onExpired: ((draftIds: readonly string[]) => void) | undefined,
 ): Promise<void> {
   if (row.status !== 'pending-review') return;
   let shouldExpire = now > row.expiresAt || now > row.absoluteExpiresAt;
@@ -706,5 +707,6 @@ export async function lazilyExpireDraftRow(
   if (changed) {
     row.status = 'expired';
     row.updatedAt = now;
+    onExpired?.([row.draftId]);
   }
 }

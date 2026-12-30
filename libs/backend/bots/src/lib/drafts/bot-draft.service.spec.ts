@@ -2243,6 +2243,66 @@ describe('BotDraftService', () => {
       );
     });
 
+    it('tells the card when another proposal or a status read expires a draft', async () => {
+      const { service, bots, caller, viewer, onChanged, advance } =
+        createHarness();
+      const draft = (name: string) => ({
+        draft: { name, whyBot: 'Why', instructions: 'v1' },
+      });
+      const first = await service.propose(draft('First'), caller);
+      advance(BOT_DRAFT_LIMITS.idleTtlMs + 1);
+      onChanged.mockClear();
+      const second = await service.propose(draft('Second'), caller);
+      expect(onChanged.mock.calls).toEqual([
+        [[first.draftId]],
+        [[second.draftId]],
+      ]);
+
+      advance(BOT_DRAFT_LIMITS.idleTtlMs + 1);
+      onChanged.mockClear();
+      const status = await service.statusForAgent(
+        { draftId: second.draftId },
+        caller,
+      );
+      expect(status.status).toBe('expired');
+      expect(onChanged.mock.calls).toEqual([[[second.draftId]]]);
+
+      const id = '10000000-0000-4000-8000-000000000001';
+      const record = makeBotRecord(id);
+      bots.bots.set(id, record);
+      const update = await service.proposeUpdate(
+        {
+          botId: id,
+          expectedRevision: 1,
+          changes: { instructions: 'v2' },
+          rationale: 'Why',
+        },
+        caller,
+      );
+      const view = await service.view(update.draftId, viewer);
+      onChanged.mockClear();
+      // The target goes away between the two reads of one accept.
+      jest
+        .spyOn(bots, 'get')
+        .mockResolvedValueOnce(record)
+        .mockResolvedValueOnce(null);
+      await expectDraftError(
+        service.accept(
+          {
+            operation: 'update',
+            draftId: update.draftId,
+            draftRevision: view.draftRevision,
+            proposedHash: view.proposedHash,
+            instructionsShown: true,
+            definition: view.proposed,
+          },
+          viewer,
+        ),
+        'DRAFT_EXPIRED',
+      );
+      expect(onChanged.mock.calls).toEqual([[[update.draftId]]]);
+    });
+
     it('calls onChanged once per state change (including superseded drafts) and ignores listener throws', async () => {
       const { service, bots, caller, viewer, onChanged, advance } =
         createHarness();

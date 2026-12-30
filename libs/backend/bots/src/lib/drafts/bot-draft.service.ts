@@ -182,7 +182,7 @@ export class BotDraftService {
     }
     const { cleaned, hints } = this.sanitizeFullDraft(args.draft);
     const now = this.now();
-    runDraftRepo(() => this.deps.repository.expireDue(now));
+    this.notifyChanged(runDraftRepo(() => this.deps.repository.expireDue(now)));
     this.limits.enforceProposalRateLimit(caller.rootSessionId, now);
 
     return this.saveOrUpdateProposal({
@@ -262,7 +262,7 @@ export class BotDraftService {
       changedFields.has(hint.field),
     );
     const now = this.now();
-    runDraftRepo(() => this.deps.repository.expireDue(now));
+    this.notifyChanged(runDraftRepo(() => this.deps.repository.expireDue(now)));
     this.limits.enforceProposalRateLimit(caller.rootSessionId, now);
 
     const boundWorkspaceRoot =
@@ -306,6 +306,7 @@ export class BotDraftService {
       this.deps.bots,
       row,
       this.now(),
+      this.onExpired,
     );
     const status: BotDraftStatus =
       row.status === 'accepting' ? 'pending-review' : row.status;
@@ -338,6 +339,7 @@ export class BotDraftService {
       this.deps.bots,
       row,
       this.now(),
+      this.onExpired,
     );
     const proposed = parseProposedDraft(row);
 
@@ -409,6 +411,7 @@ export class BotDraftService {
       this.deps.bots,
       row,
       this.now(),
+      this.onExpired,
     );
     return checkBotDuplicateName(
       this.deps.bots,
@@ -484,7 +487,13 @@ export class BotDraftService {
       viewer,
     );
     const now = this.now();
-    await lazilyExpireDraftRow(this.deps.repository, this.deps.bots, row, now);
+    await lazilyExpireDraftRow(
+      this.deps.repository,
+      this.deps.bots,
+      row,
+      now,
+      this.onExpired,
+    );
     if (row.status === 'expired') throw new BotDraftError('DRAFT_EXPIRED');
     if (row.status !== 'pending-review')
       throw new BotDraftError('DRAFT_NOT_PENDING');
@@ -513,7 +522,13 @@ export class BotDraftService {
       viewer,
     );
     const now = this.now();
-    await lazilyExpireDraftRow(this.deps.repository, this.deps.bots, row, now);
+    await lazilyExpireDraftRow(
+      this.deps.repository,
+      this.deps.bots,
+      row,
+      now,
+      this.onExpired,
+    );
     if (row.status !== 'expired') {
       throw new BotDraftError(
         'DRAFT_NOT_PENDING',
@@ -715,6 +730,7 @@ export class BotDraftService {
       this.deps.bots,
       existing,
       now,
+      this.onExpired,
     );
     if (existing.status !== 'pending-review') {
       throw new BotDraftError(
@@ -818,6 +834,9 @@ export class BotDraftService {
     this.limits.assertPayloadWithinSizeLimit(parsed);
     return parsed;
   }
+
+  private readonly onExpired = (draftIds: readonly string[]): void =>
+    this.notifyChanged(draftIds);
 
   private notifyChanged(draftIds: readonly string[]): void {
     if (!this.deps.onChanged || draftIds.length === 0) return;
