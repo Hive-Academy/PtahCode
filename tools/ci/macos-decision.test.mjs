@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
   decideMac,
   importClosure,
+  JOB_SPECS,
   macReason,
   printable,
 } from './macos-decision.mjs';
@@ -134,4 +136,83 @@ test('runs macOS for every file that the specs import', () => {
 
 test('keeps file names from writing workflow commands', () => {
   assert.equal(printable('a\n::error::b'), 'a\\u000a::error::b');
+});
+
+// The decision job has no node_modules, so the workflow is read as text.
+const read = (file) =>
+  readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8').replaceAll(
+    '\r\n',
+    '\n',
+  );
+
+test('JOB_SPECS matches the test commands of the git-real-git job', () => {
+  const job = read('.github/workflows/ci.yml')
+    .split(/^ {2}git-real-git:\n/m)[1]
+    .split(/^ {2}[\w-]+:\n/m)[0];
+  const commands = job
+    .split('\n')
+    .map((line) => line.trim().replace(/^(- )?run: /, ''))
+    .filter(
+      (line) =>
+        !line.startsWith('#') &&
+        /\b(nx (run|test|affected)|jest |npm (test|run)|npx )|--test\b/.test(
+          line,
+        ),
+    );
+  const selected = commands.map((command) => {
+    const match = /^node_modules\/\.bin\/nx (?:run (\S+)|test (\S+))( |$)/.exec(
+      command,
+    );
+    assert.ok(match, `unknown test command in the job: ${command}`);
+    const task = match[1] ?? `${match[2]}:test`;
+    const path = /--testPathPatterns=(?:'([^']*)'|(\S+))/.exec(command);
+    if (task.endsWith(':test-real-git')) {
+      assert.equal(path, null, command);
+      return `${task} ${String.raw`\.real-git\.spec\.ts$`}`;
+    }
+    assert.ok(path, `no --testPathPatterns: ${command}`);
+    return `${task} ${path[1] ?? path[2]}`;
+  });
+  assert.deepEqual(
+    [...new Set(selected)].sort(),
+    JOB_SPECS.map(({ task, pattern }) => `${task} ${pattern}`).sort(),
+  );
+
+  for (const { root, task } of JOB_SPECS) {
+    const [project, target] = task.split(':');
+    const { name, targets } = JSON.parse(read(`${root}/project.json`));
+    assert.equal(name, project, root);
+    if (target === 'test') {
+      // TEST_FILE stands for the testMatch of the preset.
+      assert.doesNotMatch(
+        read(`${root}/jest.config.ts`),
+        /\b(testMatch|testRegex|roots)\s*:/,
+        root,
+      );
+    } else {
+      const config = `${root}/jest.real-git.config.ts`;
+      assert.ok(targets[target].options.command.includes(config), task);
+      assert.ok(
+        read(config).includes("testMatch: ['**/*.real-git.spec.ts']"),
+        config,
+      );
+    }
+  }
+});
+
+test('runs macOS for every name of a spec that the job selects', () => {
+  // None of these exists, as after a deletion or a rename.
+  for (const file of [
+    'libs/backend/vscode-core/src/gone.real-git.spec.ts',
+    'apps/ptah-electron/src/services/gone.real-git-flow.spec.ts',
+    'apps/ptah-electron/src/services/gone.real-git.test.ts',
+    'apps/ptah-electron/src/real-git/gone.spec.ts',
+    'apps/ptah-electron/src/di/REAL-GIT.spec.ts',
+    'apps/ptah-electron/src/di/pi/pi-gone.spec.ts',
+    'apps/ptah-electron/src/di/pi/pi-gone.test.ts',
+    'libs/backend/platform-electron/src/editor-merge-real.spec.ts',
+    'libs/backend/vscode-lm-tools/src/browser-request-guard.real.test.ts',
+  ]) {
+    assert.equal(decide([file]).macos, true, file);
+  }
 });

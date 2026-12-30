@@ -17,18 +17,46 @@ import { pathToFileURL } from 'node:url';
 
 const ALL_OS = ['ubuntu-latest', 'windows-latest', 'macos-latest'];
 
-// The specs the leg runs (keep in step with the `git-real-git` steps) and the
-// entry points of the processes that they start.
-export const SEED_DIRS = [
-  ['libs/backend/vscode-core/src', /\.real-git\.spec\.ts$/],
-  ['apps/ptah-electron/src', /\.real-git\.spec\.ts$/],
-  ['apps/ptah-electron/src/di/pi', /(^|\/)pi-[^/]*\.spec\.ts$/],
-  ['libs/backend/platform-electron/src', /editor-merge\.real[^/]*\.spec\.ts$/],
-  [
-    'libs/backend/vscode-lm-tools/src',
-    /(host-resolver-process|browser-connection-proxy|browser-request-guard)\.real[^/]*\.spec\.ts$/,
-  ],
+// What the `git-real-git` job runs, one entry per test selection, with the
+// entry points of the processes that its specs start. `pattern` is the
+// --testPathPatterns of the step (for `test-real-git`, the testMatch of its Jest
+// config). macos-decision.test.mjs compares these entries with the job.
+export const JOB_SPECS = [
+  {
+    root: 'libs/backend/vscode-core',
+    task: '@ptah-extension/vscode-core:test-real-git',
+    pattern: '\\.real-git\\.spec\\.ts$',
+  },
+  {
+    root: 'apps/ptah-electron',
+    task: 'ptah-electron:test',
+    pattern: 'real-git',
+  },
+  {
+    root: 'apps/ptah-electron',
+    task: 'ptah-electron:test',
+    pattern: 'di.pi.pi-',
+  },
+  {
+    root: 'libs/backend/platform-electron',
+    task: '@ptah-extension/platform-electron:test',
+    pattern: 'editor-merge.real',
+  },
+  {
+    root: 'libs/backend/vscode-lm-tools',
+    task: '@ptah-extension/vscode-lm-tools:test',
+    pattern:
+      '(host-resolver-process|browser-connection-proxy|browser-request-guard)\\.real',
+  },
 ];
+// The testMatch of the Nx Jest preset.
+const TEST_FILE = /(^|[/.])(spec|test)\.[mc]?[jt]sx?$/;
+
+// Jest ignores case in a path pattern.
+const selects = ({ root, pattern }, file) =>
+  file.startsWith(`${root}/`) &&
+  TEST_FILE.test(file) &&
+  new RegExp(pattern, 'i').test(file);
 export const SEED_FILES = [
   'apps/ptah-electron/src/di/pi/pi-worker.ts',
   'libs/backend/platform-electron/src/workspace-watch/workspace-watch-host.entry.ts',
@@ -78,9 +106,13 @@ const listTree = (root, dir) =>
 
 /** The specs and entry points of the leg. Throws when one is gone. */
 export function seedFiles(root) {
-  const seeds = SEED_DIRS.flatMap(([dir, pattern]) => {
-    const found = listTree(root, dir).filter((file) => pattern.test(file));
-    if (!found.length) throw new Error(`no spec matches ${pattern} in ${dir}`);
+  const seeds = JOB_SPECS.flatMap((entry) => {
+    const found = listTree(root, entry.root).filter(
+      (file) => !file.includes('/node_modules/') && selects(entry, file),
+    );
+    if (!found.length) {
+      throw new Error(`no spec matches ${entry.pattern} in ${entry.root}`);
+    }
     return found;
   });
   for (const file of SEED_FILES) {
@@ -149,6 +181,10 @@ export function importClosure(root) {
  * the old and new text of the file and throws when it cannot.
  */
 export function macReason(file, readTexts, closure) {
+  // By path, so that a deleted or renamed spec counts too.
+  if (JOB_SPECS.some((entry) => selects(entry, file))) {
+    return 'a spec of the leg';
+  }
   if (closure.has(file)) return 'imported by the specs of the leg';
   if (IRRELEVANT.some((pattern) => pattern.test(file))) return null;
   if (
