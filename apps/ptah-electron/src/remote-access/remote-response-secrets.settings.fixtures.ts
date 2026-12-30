@@ -133,7 +133,7 @@ export function settingsLeakFixtures(kit: SettingsFixtureKit) {
       kit.telemetry,
       {
         load: () => ({ entries: [], dropped: [] }),
-        get: () => entry,
+        get: (id: string) => (id === entry.id ? entry : undefined),
         add: async () => entry,
         update: async () => entry,
         remove: yes,
@@ -156,7 +156,16 @@ export function settingsLeakFixtures(kit: SettingsFixtureKit) {
       },
       kit.workspace,
       kit.broadcaster,
-      { onStateChanged: () => () => undefined },
+      {
+        onStateChanged: () => () => undefined,
+        signOut: async () => ({ code: 'ok', ...planted }),
+        cancelSignIn: async () => ({ code: 'cancelled', ...planted }),
+        revealEmail: async () => ({
+          ok: true,
+          email: 'account@example.test',
+          ...planted,
+        }),
+      },
       kit.ambient,
     );
   };
@@ -275,7 +284,7 @@ export function settingsLeakFixtures(kit: SettingsFixtureKit) {
       apiKey: key,
     }),
     'llm:clearProviderBaseUrl': drive(writes(kit.llm), success, {
-      provider: providerId,
+      provider: 'ollama',
     }),
     'llm:setDefaultProvider': drive(writes(kit.llm), success, {
       provider: providerId,
@@ -324,10 +333,14 @@ export function settingsLeakFixtures(kit: SettingsFixtureKit) {
         expectedSelectionRevisions: { main: 1, lane: 1 },
       },
     ),
-    'provider:signOutAccount': drive(accounts, {}, { ...change, ...profile }),
+    'provider:signOutAccount': drive(
+      accounts,
+      { ok: true },
+      { ...change, ...profile },
+    ),
     'provider:cancelAccountSignIn': drive(
       accounts,
-      {},
+      { ok: true },
       {
         ...change,
         profileId: kit.account.profileId,
@@ -336,7 +349,7 @@ export function settingsLeakFixtures(kit: SettingsFixtureKit) {
     ),
     'provider:revealAccountEmail': drive(
       accounts,
-      {},
+      { ok: true, email: 'account@example.test' },
       {
         profileId: kit.account.profileId,
       },

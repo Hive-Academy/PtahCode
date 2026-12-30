@@ -2,7 +2,10 @@ import {
   RemoteCallerRefusal,
   type IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
-import { NON_AUTH_PROVIDER_KEY_SLOT_PREFIXES } from '@ptah-extension/platform-core';
+import {
+  DestinationWriteLock,
+  NON_AUTH_PROVIDER_KEY_SLOT_PREFIXES,
+} from '@ptah-extension/platform-core';
 import {
   getAnthropicProvider,
   OLLAMA_AUTH_TOKEN_PLACEHOLDER,
@@ -78,4 +81,14 @@ export async function checkRemoteAddressChange({
   )
     return true;
   throw new RemoteCallerRefusal(NEW_ADDRESS_NEEDS_KEY);
+}
+
+// One queue for every handler that writes a provider's address or key.
+const providerWrites = new DestinationWriteLock();
+
+export function withProviderWriteLock<T>(
+  providerId: string,
+  write: () => Promise<T>,
+): Promise<T> {
+  return providerWrites.run(providerId, write);
 }

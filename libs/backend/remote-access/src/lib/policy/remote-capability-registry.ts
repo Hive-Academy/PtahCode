@@ -12,6 +12,8 @@ import {
 } from './remote-param-rules';
 import {
   redactApiKeyStatus,
+  redactProviderBaseUrls,
+  redactProviderStatus,
   redactAuthStatus,
   redactCustomProviderEntries,
   redactCustomProviderEntry,
@@ -528,8 +530,8 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'knowledge:search': HOST_ONLY,
   'knowledge:coverage': HOST_ONLY,
   'llm:getDefaultProvider': SHARED,
-  'llm:getProviderBaseUrl': SHARED,
-  'llm:getProviderStatus': SHARED,
+  'llm:getProviderBaseUrl': redacted(redactProviderBaseUrls),
+  'llm:getProviderStatus': redacted(redactProviderStatus),
   'llm:listProviderModels': SHARED,
   'llm:listVsCodeModels': SHARED,
   'llm:setDefaultModel': SHARED,

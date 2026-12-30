@@ -1235,6 +1235,15 @@ describe('llm key and address writes from a paired device', () => {
     );
     const params = { provider: 'openrouter', apiKey: planted };
     const result = await asDevice(() => call(h, 'llm:setApiKey', params));
+    expect(h.logger.error).toHaveBeenCalledWith(
+      'RPC: llm:setApiKey failed',
+      new Error('Could not save the provider setting.'),
+    );
+    expect(h.sentry.captureException).toHaveBeenCalledWith(
+      new Error('Could not save the provider setting.'),
+      { errorSource: 'LlmRpcHandlers.registerSetApiKey' },
+    );
+
     expect(result).toEqual({
       success: false,
       error: 'Could not save the provider setting.',
@@ -1243,5 +1252,90 @@ describe('llm key and address writes from a paired device', () => {
       success: false,
       error: 'cannot store ' + planted,
     });
+  });
+  it('refuses clearing an address that would redirect a saved key', async () => {
+    const h = makeHarness({
+      configSeed: { 'provider.z-ai.baseUrl': 'https://gateway.test/v1' },
+      authProviderKeys: { 'z-ai': 'saved-key' },
+    });
+    h.handlers.register();
+    await expect(
+      asDevice(() => call(h, 'llm:clearProviderBaseUrl', { provider: 'z-ai' })),
+    ).rejects.toThrow('Enter the API key again');
+    expect(h.configManager.set).not.toHaveBeenCalled();
+    expect(await h.authSecrets.getProviderKey('z-ai')).toBe('saved-key');
+  });
+
+  it.each([
+    [
+      'z-ai',
+      { ptahCliAgents: [{ id: 'worker', providerId: 'z-ai' }] },
+      { 'ptahCli.worker': 'cli-key' },
+      'A CLI agent has its own key',
+    ],
+    ['anthropic', {}, {}, 'only on the desktop'],
+  ])(
+    'applies address guards when clearing %s',
+    async (provider, configSeed, authProviderKeys, refusal) => {
+      const h = makeHarness({
+        configSeed: {
+          ...configSeed,
+          [`provider.${provider}.baseUrl`]: 'https://gateway.test/v1',
+        },
+        authProviderKeys,
+      });
+      h.handlers.register();
+      await expect(
+        asDevice(() => call(h, 'llm:clearProviderBaseUrl', { provider })),
+      ).rejects.toThrow(refusal);
+      expect(h.configManager.set).not.toHaveBeenCalled();
+    },
+  );
+
+  it('allows clearing when no effective address changes', async () => {
+    const h = await seeded();
+    expect(
+      await asDevice(() =>
+        call(h, 'llm:clearProviderBaseUrl', { provider: 'openrouter' }),
+      ),
+    ).toEqual({ success: true });
+  });
+
+  it('serializes saves through the final key write, including a failed second write', async () => {
+    const h = await seeded();
+    let release!: () => void;
+    let entered!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const store = h.authSecrets.setProviderKey.getMockImplementation();
+    if (!store) throw new Error('Missing mock key store');
+    h.authSecrets.setProviderKey
+      .mockImplementationOnce(async (id, key) => {
+        entered();
+        await pending;
+        await store(id, key);
+      })
+      .mockRejectedValueOnce(new Error('store failed'));
+    const first = asDevice(() =>
+      call(h, 'llm:setProviderBaseUrl', { ...change, apiKey: 'first-key' }),
+    );
+    await firstEntered;
+    const second = asDevice(() =>
+      call(h, 'llm:setProviderBaseUrl', {
+        ...change,
+        baseUrl: 'https://second.test/v1',
+        apiKey: 'second-key',
+      }),
+    );
+    await Promise.resolve();
+    expect(h.configManager.set).toHaveBeenCalledTimes(1);
+    release();
+    expect(await first).toEqual({ success: true });
+    expect(await second).toMatchObject({ success: false });
+    expect(await h.authSecrets.getProviderKey('openrouter')).toBeUndefined();
   });
 });

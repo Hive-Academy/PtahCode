@@ -53,6 +53,17 @@ describe('McpPortConfigComponent', () => {
     });
   });
 
+  it('shows the safe reason for a remote save refusal', async () => {
+    await render(true, true);
+    const message = 'Change this setting on the desktop.';
+    responses['agent:setConfig'] = () =>
+      new RpcResult(false, undefined, message, 'REMOTE_FORBIDDEN');
+    component.portValue.set(52001);
+    await component.savePort();
+    await settle();
+    expect(feedback.toast()?.message).toContain(message);
+    expect(component.saveError()).toBe(message);
+  });
   afterEach(() => {
     feedback?.dismiss();
     fixture?.destroy();

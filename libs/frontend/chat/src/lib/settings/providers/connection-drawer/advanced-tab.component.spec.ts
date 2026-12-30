@@ -417,6 +417,23 @@ describe('AdvancedTabComponent', () => {
     });
   });
 
+  it('does not send a redacted endpoint back when saving unrelated metadata', async () => {
+    state.entry.set({
+      ...ENTRY,
+      baseUrl: 'https://example.invalid/v1',
+      modelsEndpoint: 'https://example.invalid/models',
+    });
+    fixture.detectChanges();
+    type('advanced-help-url', 'https://docs.example/new');
+    query('advanced-save-help')?.click();
+    await flush();
+    expect(state.updateCustomEntryFields).toHaveBeenCalledWith(
+      'sovereigneg',
+      { helpUrl: 'https://docs.example/new' },
+      CONTEXT,
+    );
+    expect(state.updateCustomEntryEndpoint).not.toHaveBeenCalled();
+  });
   it('help URL saves directly through updateCustomEntryFields; a non-http value cannot be saved', async () => {
     type('advanced-help-url', 'javascript:alert(1)');
     expect(disabled('advanced-save-help')).toBe(true);

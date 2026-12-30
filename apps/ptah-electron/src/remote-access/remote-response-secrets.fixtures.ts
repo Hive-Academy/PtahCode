@@ -56,7 +56,9 @@ const settings: Record<string, unknown> = {
   authMethod: 'thirdParty',
   anthropicProviderId: providerId,
   'llm.defaultProvider': providerId,
-  'provider.openrouter.baseUrl': 'https://example.invalid/v1',
+  'provider.openrouter.baseUrl':
+    'https://user:password-sentinel@example.invalid/v1',
+  'provider.z-ai.baseUrl': 'https://example.invalid/v1?token=query-sentinel',
   'webSearch.providers': ['tavily'],
   'webSearch.maxResults': 7,
   'canvas.maxRunningSessions': 15,
@@ -1924,7 +1926,7 @@ export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> =
     'llm:getDefaultProvider': drive(llm, { provider: providerId }),
     'llm:getProviderBaseUrl': drive(
       llm,
-      { baseUrl: settings['provider.openrouter.baseUrl'] },
+      { baseUrl: 'https://example.invalid/v1' },
       { provider: providerId },
     ),
     'llm:listProviderModels': drive(

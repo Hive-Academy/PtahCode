@@ -1,3 +1,7 @@
+import {
+  redactProviderBaseUrls,
+  redactProviderStatus,
+} from './remote-redactions';
 import 'reflect-metadata';
 
 // Mirror the RPC project's VS Code test environment. The unrelated AST
@@ -651,4 +655,37 @@ describe('agent:getQueuedMessageBody', () => {
   ])('rejects %s', (_, data) => {
     expect(() => redactQueuedMessageBody(data)).toThrow();
   });
+});
+
+it('redacts password and query credentials from both provider URL replies', () => {
+  const urls = [
+    'https://user:password-sentinel@example.test/v1',
+    'https://example.test/v1?token=query-sentinel',
+  ];
+  for (const baseUrl of urls) {
+    expect(
+      redactProviderBaseUrls({ baseUrl, defaultBaseUrl: baseUrl }),
+    ).toEqual({
+      baseUrl: 'https://example.test/v1',
+      defaultBaseUrl: 'https://example.test/v1',
+    });
+    expect(
+      redactProviderStatus({
+        defaultProvider: 'openrouter',
+        providers: [
+          {
+            name: 'openrouter',
+            displayName: 'OpenRouter',
+            hasApiKey: true,
+            isDefault: true,
+            authType: 'apiKey',
+            requiresProxy: false,
+            isLocal: false,
+            baseUrl,
+            baseUrlOverridden: true,
+          },
+        ],
+      }),
+    ).toMatchObject({ providers: [{ baseUrl: 'https://example.test/v1' }] });
+  }
 });

@@ -29,7 +29,11 @@ describe('providers-settings-sections', () => {
   describe('createSectionStore', () => {
     it('starts unloaded with no data, no error and no read', () => {
       const store = createSectionStore<string>();
-      expect(store.value()).toEqual({ status: 'unloaded', data: null, error: null });
+      expect(store.value()).toEqual({
+        status: 'unloaded',
+        data: null,
+        error: null,
+      });
       expect(store.generation).toBe(0);
       expect(store.scopeKey).toBe('');
     });
@@ -39,7 +43,11 @@ describe('providers-settings-sections', () => {
     it('publishes ready data for the workspace it was read in', async () => {
       const store = createSectionStore<string>();
       await readSection(store, workspace, async () => 'value');
-      expect(store.value()).toEqual({ status: 'ready', data: 'value', error: null });
+      expect(store.value()).toEqual({
+        status: 'ready',
+        data: 'value',
+        error: null,
+      });
       expect(store.scopeKey).toBe('workspace-a');
     });
 
@@ -48,10 +56,18 @@ describe('providers-settings-sections', () => {
       await readSection(store, workspace, async () => 'saved');
       const pending = deferred<string>();
       const reading = readSection(store, workspace, () => pending.promise);
-      expect(store.value()).toEqual({ status: 'loading', data: 'saved', error: null });
+      expect(store.value()).toEqual({
+        status: 'loading',
+        data: 'saved',
+        error: null,
+      });
       pending.reject(new Error('raw host text with secret'));
       await reading;
-      expect(store.value()).toEqual({ status: 'error', data: 'saved', error: SECTION_LOAD_ERROR });
+      expect(store.value()).toEqual({
+        status: 'error',
+        data: 'saved',
+        error: SECTION_LOAD_ERROR,
+      });
       expect(JSON.stringify(store.value())).not.toContain('secret');
     });
 
@@ -77,7 +93,11 @@ describe('providers-settings-sections', () => {
       const next = deferred<string>();
       const readingB = readSection(store, workspace, () => next.promise);
       // Data read in workspace A is never shown while workspace B loads.
-      expect(store.value()).toEqual({ status: 'loading', data: null, error: null });
+      expect(store.value()).toEqual({
+        status: 'loading',
+        data: null,
+        error: null,
+      });
       next.resolve('from-b');
       await readingB;
       expect(store.value().data).toBe('from-b');
@@ -93,13 +113,23 @@ describe('providers-settings-sections', () => {
       expect(store.value().status).toBe('loading');
       visible.resolve('visible');
       await reading;
-      expect(store.value()).toEqual({ status: 'ready', data: 'visible', error: null });
+      expect(store.value()).toEqual({
+        status: 'ready',
+        data: 'visible',
+        error: null,
+      });
     });
 
     it('discards a silent result that a visible read outlived', async () => {
       const store = createSectionStore<string>();
       const silent = deferred<string>();
-      const polling = readSection(store, workspace, () => silent.promise, true, true);
+      const polling = readSection(
+        store,
+        workspace,
+        () => silent.promise,
+        true,
+        true,
+      );
       await readSection(store, workspace, async () => 'visible');
       silent.resolve('stale-silent');
       await polling;
@@ -110,11 +140,27 @@ describe('providers-settings-sections', () => {
       const store = createSectionStore<string>();
       const visible = deferred<string>();
       const reading = readSection(store, workspace, () => visible.promise);
-      await readSection(store, workspace, async () => Promise.reject(new Error('x')), true, true);
+      await readSection(
+        store,
+        workspace,
+        async () => Promise.reject(new Error('x')),
+        true,
+        true,
+      );
       visible.reject(new Error('boom'));
       await reading;
-      expect(store.value()).toEqual({ status: 'error', data: null, error: SECTION_LOAD_ERROR });
-      await readSection(store, workspace, async () => Promise.reject(new Error('x')), true, true);
+      expect(store.value()).toEqual({
+        status: 'error',
+        data: null,
+        error: SECTION_LOAD_ERROR,
+      });
+      await readSection(
+        store,
+        workspace,
+        async () => Promise.reject(new Error('x')),
+        true,
+        true,
+      );
       expect(store.value().status).toBe('error');
     });
 
@@ -122,7 +168,11 @@ describe('providers-settings-sections', () => {
       const store = createSectionStore<string>();
       await readSection(store, workspace, async () => 'first');
       await readSection(store, workspace, async () => 'polled', true, true);
-      expect(store.value()).toEqual({ status: 'ready', data: 'polled', error: null });
+      expect(store.value()).toEqual({
+        status: 'ready',
+        data: 'polled',
+        error: null,
+      });
       expect(store.generation).toBe(1);
     });
   });
@@ -150,7 +200,12 @@ describe('providers-settings-sections', () => {
     it('hides the value while an effort change is pending or after a newer change', async () => {
       const store = createSectionStore<string>();
       const readRevision = signal(0);
-      const view = effortFreshSectionView(store, readRevision, workspace, effortChanges);
+      const view = effortFreshSectionView(
+        store,
+        readRevision,
+        workspace,
+        effortChanges,
+      );
       expect(view().status).toBe('unloaded');
       await readSection(store, workspace, async () => 'high');
       expect(view()).toEqual({ status: 'ready', data: 'high', error: null });
@@ -165,12 +220,21 @@ describe('providers-settings-sections', () => {
 
     it('never keeps previous data after a failed read', async () => {
       const store = createSectionStore<string>();
-      const view = effortFreshSectionView(store, () => 0, workspace, effortChanges);
+      const view = effortFreshSectionView(
+        store,
+        () => 0,
+        workspace,
+        effortChanges,
+      );
       await readSection(store, workspace, async () => 'high');
       await readSection(store, workspace, async () => {
         throw new Error('failed');
       });
-      expect(view()).toEqual({ status: 'error', data: null, error: SECTION_LOAD_ERROR });
+      expect(view()).toEqual({
+        status: 'error',
+        data: null,
+        error: SECTION_LOAD_ERROR,
+      });
     });
   });
 
@@ -178,7 +242,9 @@ describe('providers-settings-sections', () => {
     it('keeps the documented shape: four bullets, a space, the last 4 characters', () => {
       expect(hostKeyHint('•••• 8f21')).toEqual({ keyHint: '•••• 8f21' });
       // Code points, not UTF-16 units: an astral last character still counts as one.
-      expect(hostKeyHint('•••• ab\u{1F511}c')).toEqual({ keyHint: '•••• ab\u{1F511}c' });
+      expect(hostKeyHint('•••• ab\u{1F511}c')).toEqual({
+        keyHint: '•••• ab\u{1F511}c',
+      });
     });
 
     it.each([
@@ -200,7 +266,9 @@ describe('providers-settings-sections', () => {
     it('returns the data and passes a timeout only when one is given', async () => {
       const call = jest.fn(async () => new RpcResult(true, { model: 'm' }));
       const rpc = { call } as unknown as Parameters<typeof requireRpcData>[0];
-      await expect(requireRpcData(rpc, 'config:model-get', {})).resolves.toEqual({ model: 'm' });
+      await expect(
+        requireRpcData(rpc, 'config:model-get', {}),
+      ).resolves.toEqual({ model: 'm' });
       await requireRpcData(rpc, 'config:model-get', {}, 5000);
       expect(call.mock.calls).toEqual([
         ['config:model-get', {}, undefined],
@@ -210,11 +278,30 @@ describe('providers-settings-sections', () => {
 
     it('throws a fixed message that never carries the host error text', async () => {
       const rpc = {
-        call: jest.fn(async (method: RpcMethodName) => new RpcResult(false, undefined, `${method}: key sk-secret`)),
+        call: jest.fn(
+          async (method: RpcMethodName) =>
+            new RpcResult(false, undefined, `${method}: key sk-secret`),
+        ),
       } as unknown as Parameters<typeof requireRpcData>[0];
       await expect(requireRpcData(rpc, 'config:model-get', {})).rejects.toThrow(
         new Error('Settings request failed'),
       );
     });
+  });
+});
+
+it('preserves the safe message of a remote settings refusal', async () => {
+  const rpc = {
+    call: async () => ({
+      isSuccess: () => false,
+      errorCode: 'REMOTE_FORBIDDEN',
+      error: 'Enter the API key again.',
+    }),
+  } as unknown as Parameters<typeof requireRpcData>[0];
+  await expect(
+    requireRpcData(rpc, 'config:model-get', {}),
+  ).rejects.toMatchObject({
+    code: 'REMOTE_FORBIDDEN',
+    message: 'Enter the API key again.',
   });
 });

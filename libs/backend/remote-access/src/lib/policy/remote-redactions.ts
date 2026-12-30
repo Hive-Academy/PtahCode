@@ -329,3 +329,48 @@ export function redactQueuedMessageBody(data: unknown): unknown {
     },
   } satisfies AgentGetQueuedMessageBodyResult;
 }
+
+const providerBaseUrls = plain.pipe(
+  z.object({
+    baseUrl: z
+      .string()
+      .nullable()
+      .transform((url) => (url === null ? null : redactUrl(url))),
+    defaultBaseUrl: z
+      .string()
+      .nullable()
+      .transform((url) => (url === null ? null : redactUrl(url))),
+  }),
+);
+
+export function redactProviderBaseUrls(data: unknown): unknown {
+  return project(providerBaseUrls, data);
+}
+
+const providerStatus = plain.pipe(
+  z.object({
+    defaultProvider: z.string(),
+    providers: z.array(
+      plain.pipe(
+        z.object({
+          name: z.string(),
+          displayName: z.string(),
+          hasApiKey: z.boolean(),
+          isDefault: z.boolean(),
+          authType: z.enum(['apiKey', 'oauth', 'cli', 'none']),
+          requiresProxy: z.boolean(),
+          isLocal: z.boolean(),
+          baseUrl: z
+            .string()
+            .nullable()
+            .transform((url) => (url === null ? null : redactUrl(url))),
+          baseUrlOverridden: z.boolean(),
+        }),
+      ),
+    ),
+  }),
+);
+
+export function redactProviderStatus(data: unknown): unknown {
+  return project(providerStatus, data);
+}

@@ -328,8 +328,14 @@ export class CliSetupService implements MessageHandler {
     }
   }
 
+  get signInAvailable(): boolean {
+    return (
+      this.available && this.vscode.isAvailableRemotely('agent:openCliSignIn')
+    );
+  }
+
   async openSignIn(id: CliSetupProviderId): Promise<CliSignInOpenResult> {
-    if (!this.available || this.disposed)
+    if (!this.signInAvailable || this.disposed)
       return { ok: false, reason: 'launch-failed' };
     try {
       const result = await this.rpc.call(
