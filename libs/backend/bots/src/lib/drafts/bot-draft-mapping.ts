@@ -368,8 +368,40 @@ export async function collectBotCatalogDiagnostics(
     ];
   }
   const diagnostics: BotDraftToolDiagnostic[] = [];
+  if (catalog.status !== 'available') {
+    diagnostics.push({
+      code: 'CATALOG_UNAVAILABLE',
+      message: 'Bot catalog is unavailable.',
+      severity,
+    });
+  }
+  if (catalog.status !== 'unavailable') {
+    for (const skillId of uniqueSkillIds) {
+      if (diagnostics.length >= 98) break;
+      if (!catalog.skillIds.includes(skillId)) {
+        diagnostics.push({
+          code: 'SKILL_UNRESOLVED',
+          message: `Skill ${skillId} is not installed.`.slice(0, 300),
+          field: 'skills',
+          severity,
+        });
+      }
+    }
+    if (!catalog.runtimeAvailable(runtime)) {
+      diagnostics.push({
+        code: 'RUNTIME_UNRESOLVED',
+        message: 'Selected runtime is unavailable.',
+        field: 'runtime',
+        severity,
+      });
+    }
+  }
+  // The cases above block accept, so they keep the severity of the caller.
+  // The catalog reports the same cases as plain warnings: skip those.
+  const reported = new Set(diagnostics.map(({ code }) => code));
   for (const diagnostic of catalog.diagnostics ?? []) {
     if (diagnostics.length >= 98) break;
+    if (reported.has(diagnostic.code)) continue;
     const field = BotDraftFieldNameSchema.safeParse(
       diagnostic.field?.split('.')[0],
     );
@@ -382,42 +414,6 @@ export async function collectBotCatalogDiagnostics(
     if (!diagnostics.some((existing) => isDeepStrictEqual(existing, mapped))) {
       diagnostics.push(mapped);
     }
-  }
-  const hasDiagnostic = (code: string): boolean =>
-    diagnostics.some((diagnostic) => diagnostic.code === code);
-  if (catalog.status !== 'available') {
-    if (!hasDiagnostic('CATALOG_UNAVAILABLE'))
-      diagnostics.push({
-        code: 'CATALOG_UNAVAILABLE',
-        message: 'Bot catalog is unavailable.',
-        severity,
-      });
-    if (catalog.status === 'unavailable') return diagnostics;
-  }
-  for (const skillId of uniqueSkillIds) {
-    if (diagnostics.length >= 98) break;
-    if (
-      !catalog.skillIds.includes(skillId) &&
-      !catalog.diagnostics?.some(({ code }) => code === 'SKILL_UNRESOLVED')
-    ) {
-      diagnostics.push({
-        code: 'SKILL_UNRESOLVED',
-        message: `Skill ${skillId} is not installed.`.slice(0, 300),
-        field: 'skills',
-        severity,
-      });
-    }
-  }
-  if (
-    !catalog.runtimeAvailable(runtime) &&
-    !hasDiagnostic('RUNTIME_UNRESOLVED')
-  ) {
-    diagnostics.push({
-      code: 'RUNTIME_UNRESOLVED',
-      message: 'Selected runtime is unavailable.',
-      field: 'runtime',
-      severity,
-    });
   }
   return diagnostics;
 }

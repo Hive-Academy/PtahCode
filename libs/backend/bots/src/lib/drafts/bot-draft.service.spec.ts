@@ -2299,7 +2299,7 @@ describe('review regressions', () => {
     },
   );
 
-  it('does not duplicate catalog diagnostics with fallback skill, runtime or availability diagnostics', async () => {
+  it('keeps blocking diagnostics as errors in the review when the catalog reports them as warnings', async () => {
     const { service, bots, caller, viewer } = createHarness();
     const diagnostics = [
       { code: 'SKILL_UNRESOLVED', field: 'skills' },
@@ -2323,14 +2323,33 @@ describe('review regressions', () => {
           name: 'Fallback warnings',
           whyBot: 'Why',
           instructions: 'Do',
-          skills: ['missing-skill'],
+          skills: ['missing-one', 'missing-two'],
         },
       },
       caller,
     );
-    expect(draft.diagnostics).toEqual(diagnostics);
+    const expected = (severity: 'warning' | 'error') => [
+      {
+        code: 'CATALOG_UNAVAILABLE',
+        message: 'Bot catalog is unavailable.',
+        severity,
+      },
+      ...['missing-one', 'missing-two'].map((id) => ({
+        code: 'SKILL_UNRESOLVED',
+        message: `Skill ${id} is not installed.`,
+        field: 'skills',
+        severity,
+      })),
+      {
+        code: 'RUNTIME_UNRESOLVED',
+        message: 'Selected runtime is unavailable.',
+        field: 'runtime',
+        severity,
+      },
+    ];
+    expect(draft.diagnostics).toEqual(expected('warning'));
     expect((await service.view(draft.draftId, viewer)).diagnostics).toEqual(
-      diagnostics,
+      expected('error'),
     );
   });
 
