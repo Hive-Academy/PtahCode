@@ -481,5 +481,64 @@ describe('StdioServerHost', () => {
       expect(logged).not.toContain('server.js');
       await h.host.dispose();
     });
+
+    it('redacts a secret-bearing server name at the stdio host log boundary', async () => {
+      const h = harness();
+      const client = h.host.createClient(
+        h.options({ serverName: `srv-${SECRET}` }),
+      );
+      await client.connect();
+      h.spawned[0].stderr.write(`boom ${SECRET}\n`);
+      await flush();
+      await crash(h.spawned[0]);
+
+      expect(h.logs).toContainEqual([
+        'MCP gateway started a stdio server',
+        { server: 'srv-<redacted>', status: 'started' },
+      ]);
+      expect(h.logs).toContainEqual([
+        'MCP gateway stdio server stopped',
+        { server: 'srv-<redacted>', status: 'exited' },
+      ]);
+      expect(JSON.stringify(h.logs)).not.toContain(SECRET);
+      await h.host.dispose();
+    });
+
+    it('masks literal spec URL arguments before rewriting queries when close rejects', async () => {
+      const secretArg = 'https://example.com/token/STDIO-PATH-SECRET?x=1';
+      const h = harness();
+      const client = h.host.createClient(
+        h.options({
+          serverName: `srv-${secretArg}`,
+          spec: { ...SPEC, args: ['server.js', secretArg] },
+        }),
+      );
+      await client.connect();
+      const closeSpy = jest
+        .spyOn(InMemoryTransport.prototype, 'close')
+        .mockRejectedValueOnce(
+          Object.assign(new Error('close failed'), {
+            name: `Oops:${secretArg}:https://other.example.com/p?k=QUERY_SECRET`,
+          }),
+        );
+      try {
+        await client.close();
+      } finally {
+        closeSpy.mockRestore();
+      }
+
+      expect(h.logs).toContainEqual([
+        'MCP gateway could not close a stdio transport',
+        {
+          server: 'srv-<redacted>',
+          error: 'Oops:<redacted>:https://other.example.com/p?<redacted>',
+        },
+      ]);
+      const logged = JSON.stringify(h.logs);
+      expect(logged).not.toContain('STDIO-PATH-SECRET');
+      expect(logged).not.toContain('QUERY_SECRET');
+      expect(logged).not.toContain('example.com/token');
+      await h.host.dispose();
+    });
   });
 });
