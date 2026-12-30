@@ -1,3 +1,11 @@
+const ARABIC_LETTER_VARIANTS: Readonly<Record<string, string>> = {
+  ة: 'ه',
+  ى: 'ي',
+  ؤ: 'و',
+  ئ: 'ي',
+};
+
+/** Normalized words for comparison only; the result is never shown or sent. */
 function words(text: string): string[] {
   return (
     text
@@ -6,6 +14,9 @@ function words(text: string): string[] {
       .replace(/[\p{Mn}\u0640]/gu, '')
       // Normalize Arabic alef forms and curly apostrophes so STT spelling variants match.
       .replace(/[أإآٱ]/gu, 'ا')
+      .replace(/[ةىؤئ]/gu, (letter) => ARABIC_LETTER_VARIANTS[letter])
+      // Arabic-Indic and Eastern Arabic-Indic digits: the low four bits are the value.
+      .replace(/[٠-٩۰-۹]/gu, (digit) => String(digit.charCodeAt(0) & 0xf))
       .replace(/’/g, "'")
       .replace(/[^\p{L}\p{N}'\s]/gu, ' ')
       .split(/\s+/)
@@ -13,9 +24,32 @@ function words(text: string): string[] {
   );
 }
 
+/** Words that always cut the agent's audio when said alone over it. */
+const CONTROL_WORDS: ReadonlySet<string> = new Set(
+  ['stop', 'wait', 'no', 'لا', 'وقف', 'استنى'].flatMap(words),
+);
+
+/** True when the transcript holds nothing but control words. */
+export function isControlWord(transcript: string): boolean {
+  const heard = words(transcript);
+  return heard.length > 0 && heard.every((word) => CONTROL_WORDS.has(word));
+}
+
 /** A run this long, or this share of one sentence, is the agent speaking, not a coincidence. */
 const MIN_ECHO_WORDS = 5;
 const MIN_ECHO_SHARE = 0.7;
+
+/**
+ * True when a 1–2 word transcript equals the last words of the sentence that
+ * just ended: its acoustic tail reached the microphone after playback stopped.
+ */
+export function isEchoTail(transcript: string, endedSentence: string): boolean {
+  const heard = words(transcript);
+  if (heard.length === 0 || heard.length > 2) return false;
+  return (
+    words(endedSentence).slice(-heard.length).join(' ') === heard.join(' ')
+  );
+}
 
 export interface EchoCheckOptions {
   /** True when the clip began while agent playback was active. */

@@ -29,10 +29,11 @@ const ALL_CAPS = /^\p{Lu}{2,}$/u;
 const MILLIMETRE = /^m{2}$/iu;
 const ENDS_WITH_NUMBER = /\p{N}$/u;
 /**
- * Stretched Arabic hesitation sounds: "آآآ", "اااا", "ممم". Arabic has no
- * letter case, so none of the Latin-only exceptions below apply here.
+ * Stretched Arabic hesitation sounds: "آآآ", "اااا", "ممم", "امم", "إممم". Arabic has
+ * no letter case, so none of the Latin-only exceptions below apply here. "أمم" is a real
+ * word ("nations") and stays.
  */
-const ARABIC_FILLER = /^(?:آ+|ا{2,}|م{2,})$/u;
+const ARABIC_FILLER = /^(?:آ+|ا{2,}|[اإ]?م{2,})$/u;
 
 /** A filler unless it is all caps, or "mm" used as a unit after a number ("4 mm"). */
 function isFiller(core: string, previous: string | undefined): boolean {
@@ -190,11 +191,13 @@ function removeAdjacentRepetition(text: string): string {
 export interface FilterTranscriptOptions {
   /** True for very short (<250 ms) hands-free clips, where STT cough/thud hallucinations are dropped. */
   readonly shortClip?: boolean;
+  /** True for hands-free clips of any length that started while agent audio played. */
+  readonly overPlayback?: boolean;
 }
 
 /**
  * Exact normalized phrases Whisper/STT commonly hallucinates on short (<250 ms)
- * non-speech bursts (coughs, keyboard thuds). Kept disjoint from short user answers
+ * non-speech bursts (coughs, keyboard thuds) and on noise over playback. Kept disjoint from short user answers
  * ("no", "yes", "stop", "wait", "ok", "لا", "نعم", "وقف", "استنى", "خلاص").
  */
 const SHORT_CLIP_HALLUCINATIONS = new Set([
@@ -233,6 +236,18 @@ const SHORT_CLIP_HALLUCINATIONS = new Set([
   'لا تنسوا الاشتراك',
 ]);
 
+/** Said alone over playback these are noise or a listener's nod; in silence they are answers. */
+const PLAYBACK_NODS = new Set([
+  'yeah',
+  'okay',
+  'ok',
+  'اه',
+  'ايوه',
+  'ايوة',
+  'اوكي',
+  'تمام',
+]);
+
 // "عفوا" stays out of the list: it is also a real one-word reply ("pardon?").
 const SUBTITLE_ATTRIBUTION =
   /^(?:(?:subtitles?|captions?|translated|transcribed)\s+by\b|ترجمة\s+\S+)/u;
@@ -247,12 +262,21 @@ function normalizeForHallucination(text: string): string {
     .trim();
 }
 
-function isShortClipHallucination(text: string): boolean {
+/** A longer text can open like a credit and be a real request ("ترجمة الملف ده محتاجة…"). */
+const MAX_ATTRIBUTION_WORDS = 3;
+
+function isHallucination(
+  text: string,
+  { shortClip, overPlayback }: FilterTranscriptOptions,
+): boolean {
+  if (!shortClip && !overPlayback) return false;
   const normalized = normalizeForHallucination(text);
-  if (!normalized) return false;
+  if (SHORT_CLIP_HALLUCINATIONS.has(normalized)) return true;
+  if (overPlayback && PLAYBACK_NODS.has(normalized)) return true;
   return (
-    SHORT_CLIP_HALLUCINATIONS.has(normalized) ||
-    SUBTITLE_ATTRIBUTION.test(normalized)
+    SUBTITLE_ATTRIBUTION.test(normalized) &&
+    (shortClip === true ||
+      text.trim().split(/\s+/u).length <= MAX_ATTRIBUTION_WORDS)
   );
 }
 
@@ -260,7 +284,8 @@ function isShortClipHallucination(text: string): boolean {
  * Removes audio-event tags (`[music]`, `[outro jingle]`, `(laughs)`), standalone filler
  * (`um`, `uh`, Arabic stretched vowels), a repeated phrase, and corrects known recognizer
  * mishearings via the glossary. For very short (<250 ms) clips (`options.shortClip`),
- * exact normalized Whisper hallucination phrases are also dropped. Returns `''` when
+ * exact normalized Whisper hallucination phrases are also dropped; clips that started over
+ * playback (`options.overPlayback`) lose those and a lone "yeah" or "okay". Returns `''` when
  * nothing meaningful remains, so the caller can discard the clip before any caption,
  * draft insertion or send.
  */
@@ -274,7 +299,7 @@ export function filterTranscriptNoise(
     .replace(LEADING_SEPARATORS, '')
     .replace(TRAILING_SEPARATORS, '');
   if (!MEANINGFUL.test(cleaned)) return '';
-  if (options.shortClip && isShortClipHallucination(cleaned)) return '';
+  if (isHallucination(cleaned, options)) return '';
   return cleaned;
 }
 

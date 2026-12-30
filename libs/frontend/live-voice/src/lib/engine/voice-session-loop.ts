@@ -29,7 +29,7 @@ import {
   waitForClass,
   type HandsFreePreset,
 } from './turn-end';
-import { isEchoOfSpeech } from './speech-echo';
+import { isControlWord, isEchoOfSpeech, isEchoTail } from './speech-echo';
 import {
   CAPTURE_PRE_ROLL_MS,
   PcmCapture,
@@ -147,8 +147,12 @@ const PTT_MIN_HOLD_MS = 250;
 /** Hands-free clips shorter than the legacy 250 ms bar drop known STT cough/thud hallucinations. */
 const SHORT_CLIP_HALLUCINATION_MAX_MS = LEGACY_MIN_UTTERANCE_MS;
 
+type DroppedReason = 'short' | 'noise' | 'echo' | 'control';
+
 interface OverGroupInfo {
   readonly group: SpeechGroup | null;
+  /** True when agent audio was playing at the onset, not only queued, held or paused. */
+  readonly overPlayback: boolean;
   readonly spokenFrom: number;
   readonly clipStart: number;
   readonly clipEnd: number;
@@ -160,7 +164,9 @@ interface ProcessedTranscript {
   readonly text: string;
   readonly openClause: boolean;
   readonly done: boolean;
-  readonly droppedReason?: 'noise' | 'echo';
+  readonly droppedReason?: DroppedReason;
+  /** The control word that cut the audio without being sent. */
+  readonly controlWord?: string;
 }
 
 type SnapshotOutcome =
@@ -350,6 +356,8 @@ export class VoiceSessionLoop {
     seq: number;
     startedAt: number;
     endedAt: number | undefined;
+    /** False while it plays, and for a sentence that was held, paused or cut. */
+    playedToEnd: boolean;
   }[] = [];
   private spokenSeq = 0;
   /** `spokenSeq` when the utterance now captured began. */
@@ -375,6 +383,10 @@ export class VoiceSessionLoop {
   private onsetDeferredSince: number | null = null;
   /** The speech the utterance now captured began over; `undefined` when the agent was silent. */
   private utteranceOverGroup: SpeechGroup | null | undefined = undefined;
+  /** Agent audio was playing when the utterance now captured began. */
+  private utteranceOverPlayback = false;
+  /** The last "Stopped." notice; an empty push-to-talk release must not replace it. */
+  private controlNotice: ReturnType<VoiceSurfacePort['state']['toast']> = null;
   /** Voiced duration (ms) of the latest VAD-ended utterance, passed to the clip's transcript check. */
   private utteranceClipVoicedMs: number | undefined = undefined;
   /** The group of the sentence that played last. */
@@ -591,7 +603,7 @@ export class VoiceSessionLoop {
       if (this.active && !this.outputMuted)
         this.showCaption('held', sentence.text);
     } else {
-      this.closeSpokenEntry(sentence);
+      this.closeSpokenEntry(sentence, event.state === 'ended');
       this.sentenceOrigins.delete(sentence.id);
       // Nothing of this attempt is left anywhere in the queue (active or
       // pending): a multi-sentence reply shares one attempt across several
@@ -646,18 +658,24 @@ export class VoiceSessionLoop {
       seq: this.spokenSeq++,
       startedAt: this.now(),
       endedAt: undefined,
+      playedToEnd: false,
     });
     if (this.recentSpoken.length > RECENT_SPOKEN_LIMIT)
       this.recentSpoken.shift();
   }
 
   /** Closes the still-open `recentSpoken` entry this sentence played, if any is left. */
-  private closeSpokenEntry(sentence: SpeechSentence): void {
+  private closeSpokenEntry(
+    sentence: SpeechSentence,
+    playedToEnd = false,
+  ): void {
     const entry = this.recentSpoken.find(
       (candidate) =>
         candidate.id === sentence.id && candidate.endedAt === undefined,
     );
-    if (entry) entry.endedAt = this.now();
+    if (!entry) return;
+    entry.endedAt = this.now();
+    entry.playedToEnd = playedToEnd;
   }
 
   /**
@@ -1911,6 +1929,7 @@ export class VoiceSessionLoop {
       this.onsetDeferredSince = null;
       this.utteranceOverGroup =
         playing || this.playback.hasPending ? this.lastSpokenGroup : undefined;
+      this.utteranceOverPlayback = playing;
       this.utteranceClipVoicedMs = undefined;
       capture.beginUtterance();
       this.utteranceOpen = true;
@@ -1995,6 +2014,7 @@ export class VoiceSessionLoop {
       // (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up).
       this.clipOverGroup.set(clip, {
         group: this.utteranceOverGroup ?? null,
+        overPlayback: this.utteranceOverPlayback,
         spokenFrom: this.utteranceSpokenFrom,
         clipStart: this.utteranceClipStart,
         clipEnd: this.utteranceClipEnd,
@@ -2066,6 +2086,7 @@ export class VoiceSessionLoop {
       speechStart !== null ? Math.max(0, pauseAt - speechStart) : undefined;
     const over: OverGroupInfo = {
       group: this.utteranceOverGroup ?? null,
+      overPlayback: this.utteranceOverPlayback,
       spokenFrom: this.utteranceSpokenFrom,
       clipStart: this.utteranceClipStart,
       clipEnd: this.now(),
@@ -2359,7 +2380,10 @@ export class VoiceSessionLoop {
         this.utteranceHadVadStart &&
         this.port.state.micMode() === 'hands-free'
       ) {
-        this.notifyDroppedClip(result.droppedReason ?? 'noise');
+        this.notifyDroppedClip(
+          result.droppedReason ?? 'noise',
+          result.controlWord,
+        );
       }
       this.utteranceOpen = false;
       this.utteranceHadVadStart = false;
@@ -2550,7 +2574,14 @@ export class VoiceSessionLoop {
     this.clipOverGroup.delete(clip);
     const processed =
       adoptedProcessed ?? this.processTranscript(transcript as string, over);
-    const { text, rawTranscript, openClause, done, droppedReason } = processed;
+    const {
+      text,
+      rawTranscript,
+      openClause,
+      done,
+      droppedReason,
+      controlWord,
+    } = processed;
     this.retainedClips.delete(slotKey(slot));
     const vadStarted = this.vadStartedClips.delete(clip);
     if (text) {
@@ -2568,9 +2599,11 @@ export class VoiceSessionLoop {
         vadStarted &&
         this.active &&
         this.exits === exits &&
-        this.port.state.micMode() === 'hands-free'
+        // A control word cut the audio, so every mode says why nothing was sent.
+        (this.port.state.micMode() === 'hands-free' ||
+          droppedReason === 'control')
       ) {
-        this.notifyDroppedClip(droppedReason ?? 'noise');
+        this.notifyDroppedClip(droppedReason ?? 'noise', controlWord);
       }
     }
     this.publishDraft();
@@ -2619,7 +2652,7 @@ export class VoiceSessionLoop {
     }
   }
 
-  private notifyDroppedClip(reason: 'short' | 'noise' | 'echo'): void {
+  private notifyDroppedClip(reason: DroppedReason, controlWord = ''): void {
     const current = this.port.state.toast();
     if (current && (current.tone === 'error' || current.action !== undefined))
       return;
@@ -2628,8 +2661,11 @@ export class VoiceSessionLoop {
         ? 'Clip was too short and was ignored.'
         : reason === 'echo'
           ? 'Ignored audio matching playback.'
-          : 'No speech heard; clip was ignored.';
+          : reason === 'control'
+            ? `Stopped. Say it again to send "${controlWord}".`
+            : 'No speech heard; clip was ignored.';
     this.port.state.setToast({ message, tone: 'info' });
+    if (reason === 'control') this.controlNotice = this.port.state.toast();
   }
 
   private processTranscript(
@@ -2637,11 +2673,15 @@ export class VoiceSessionLoop {
     over: OverGroupInfo | undefined,
   ): ProcessedTranscript {
     const trimmed = rawTranscript.trim();
+    const handsFree = this.port.state.micMode() === 'hands-free';
     const shortClip =
-      this.port.state.micMode() === 'hands-free' &&
+      handsFree &&
       over?.voicedMs !== undefined &&
       over.voicedMs < SHORT_CLIP_HALLUCINATION_MAX_MS;
-    let text = filterTranscriptNoise(trimmed, { shortClip });
+    let text = filterTranscriptNoise(trimmed, {
+      shortClip,
+      overPlayback: handsFree && over?.overPlayback === true,
+    });
     if (!text) {
       return {
         rawTranscript: trimmed,
@@ -2654,7 +2694,8 @@ export class VoiceSessionLoop {
     // The cleanup removes a trailing comma or joiner dash, so read the tail before it.
     const openClause = endsInOpenClause(rawTranscript);
     const overGroup = over?.group;
-    let droppedReason: 'noise' | 'echo' | undefined;
+    let droppedReason: DroppedReason | undefined;
+    let controlWord: string | undefined;
     if (over !== undefined && overGroup !== undefined) {
       // The user spoke over the agent. The agent's own voice heard again is dropped;
       // real words cancel that speech for good, instead of resuming the same sentence.
@@ -2688,14 +2729,29 @@ export class VoiceSessionLoop {
               )
               .map((entry) => entry.text)
           : [];
-      if (
+      // The agent is silent, but the last words of its last sentence can still arrive.
+      const lastSpoken = inWindow.at(-1);
+      const echoTail =
+        handsFree &&
+        overGroup === null &&
+        lastSpoken?.playedToEnd === true &&
+        isEchoTail(text, lastSpoken.text);
+      const echo =
         isEchoOfSpeech(text, spokenOver) ||
+        echoTail ||
         (overGroup !== null &&
-          isEchoOfSpeech(text, activeSpokenOver, { overPlayback: true }))
-      ) {
+          isEchoOfSpeech(text, activeSpokenOver, { overPlayback: true }));
+      // "Stop" over the agent always cuts it. When the agent said the same word it may be
+      // an echo, so it is not sent and the notice asks the user to repeat it.
+      const control = overGroup !== null && isControlWord(text);
+      if (echo) {
+        if (control)
+          controlWord = text.replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, '');
+        droppedReason = control ? 'control' : 'echo';
         text = '';
-        droppedReason = 'echo';
-      } else if (
+      }
+      if (
+        (!echo || control) &&
         overGroup !== null &&
         sameGroup(overGroup, this.lastSpokenGroup)
       ) {
@@ -2718,6 +2774,7 @@ export class VoiceSessionLoop {
       openClause,
       done,
       droppedReason,
+      controlWord,
     };
   }
 
@@ -2874,7 +2931,8 @@ export class VoiceSessionLoop {
     if (retired()) return null;
     const text = snapshot.text.trim();
     if (!text) {
-      if (!auto)
+      const toast = this.port.state.toast();
+      if (!auto && (toast === null || toast !== this.controlNotice))
         this.port.state.setToast({
           message: 'Nothing to send yet.',
           tone: 'info',

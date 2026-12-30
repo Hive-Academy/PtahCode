@@ -10,6 +10,7 @@ const ABBREVIATIONS = new Set([
   'i.e',
   'vs',
   'etc',
+  'u.s',
 ]);
 
 /** Markdown-free caption and speech text; list, table and link structure reads as prose. */
@@ -110,6 +111,11 @@ export class SentenceChunker {
           .match(/([\p{L}.]+)$/u)?.[1]
           ?.toLowerCase();
         if (word && ABBREVIATIONS.has(word)) continue;
+        // "No. 5" is a number label; while more text can come, wait for what follows.
+        if (word === 'no') {
+          const rest = this.buffer.slice(i + 1).trimStart();
+          if (/^\p{N}/u.test(rest) || (!rest && !final)) continue;
+        }
       }
       if (next && !/\s|["')\]]/.test(next)) continue;
       if (!final && requireNextSentence && !this.hasNextSentenceStart(i + 1)) {

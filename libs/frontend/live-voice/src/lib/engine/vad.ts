@@ -23,10 +23,10 @@ export const DEFAULT_SPEECH_START_MS = 100;
  * captured clip: do not copy this number elsewhere (TASK_2026_2553_03d0
  * CodeRabbit #1961 finding 1 follow-up).
  *
- * Floor: during active playback, utterances shorter than 140 ms never emit
- * `'start'` — an intentional guard against brief speaker echo spikes.
+ * Floor: during active playback, utterances shorter than 200 ms never emit
+ * `'start'` — an intentional guard against brief noise and speaker echo spikes.
  */
-export const DEFAULT_PLAYBACK_START_MS = 140;
+export const DEFAULT_PLAYBACK_START_MS = 200;
 /** Default minimum voiced duration for an utterance; shorter clips are discarded. */
 export const DEFAULT_MIN_UTTERANCE_MS = 120;
 

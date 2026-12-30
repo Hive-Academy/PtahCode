@@ -1835,6 +1835,195 @@ describe('VoiceSessionLoop', () => {
       expect(h.loop['playback'].hasPending).toBe(true);
     });
 
+    it.each([
+      ['There are no errors in the build.', 'No.', 'No'],
+      ['I will wait for the tests.', 'wait', 'wait'],
+      ['I can stop the build.', 'Stop!', 'Stop'],
+      ['لا توجد أخطاء في البناء.', 'لا', 'لا'],
+      ['يمكنني وقف البناء.', 'وقف', 'وقف'],
+      ['قلت استنى حتى ينتهي البناء.', 'استني.', 'استني'],
+    ])(
+      'over %j, %j cuts the audio, is not sent and shows a notice',
+      async (spoken, word, shown) => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        await speakReply(h, spoken);
+        await flush();
+        speakOver(h, 'a');
+        await h.transcribe('a', word);
+        expect(h.loop['playback'].hasPending).toBe(false);
+        expect(h.submitDraft).not.toHaveBeenCalled();
+        expect(h.store.draft().text).toBe('');
+        expect(h.store.toast()).toEqual({
+          message: `Stopped. Say it again to send "${shown}".`,
+          tone: 'info',
+        });
+      },
+    );
+
+    it.each(['No.', 'Stop', 'لا', 'استنى'])(
+      'cuts the audio and sends %j when the agent did not say it',
+      async (word) => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        await speakReply(h, 'The build finished and all tests passed.');
+        await flush();
+        speakOver(h, 'a');
+        await h.transcribe('a', word);
+        expect(h.loop['playback'].hasPending).toBe(false);
+        expect(h.submitDraft).toHaveBeenCalledWith(word, 'voice');
+      },
+    );
+
+    it('sends the control word when the user says it again right after the notice', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      // The last word is the control word, but this sentence never played to its end.
+      await speakReply(h, 'Please answer yes or no.');
+      await flush();
+      speakOver(h, 'a');
+      await h.transcribe('a', 'no');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      speakOver(h, 'b');
+      await h.transcribe('b', 'no');
+      expect(h.submitDraft).toHaveBeenCalledWith('no', 'voice');
+    });
+
+    it.each([
+      ['Thank you.', 'The build finished and all tests passed.'],
+      ['Yeah.', 'The build finished and all tests passed.'],
+      ['تمام', 'اكتمل البناء والاختبارات نجحت.'],
+    ])(
+      'drops %j over playback and lets the agent resume',
+      async (heard, spoken) => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        await speakReply(h, spoken);
+        await flush();
+        speakOver(h, 'a');
+        await h.transcribe('a', heard);
+        expect(h.submitDraft).not.toHaveBeenCalled();
+        expect(h.loop['playback'].hasPending).toBe(true);
+      },
+    );
+
+    it('sends "Yeah." while the reply is paused by the user, because the agent is silent', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, 'The build finished and all tests passed.');
+      await flush();
+      h.loop.toggleOutputPause();
+      speakOver(h, 'a');
+      await h.transcribe('a', 'Yeah.');
+      expect(h.submitDraft).toHaveBeenCalledWith('Yeah.', 'voice');
+    });
+
+    describe('after playback ended', () => {
+      async function speakToEnd(h: Harness, text: string): Promise<void> {
+        await speakBackendReply(h, text);
+        await flush();
+        h.audio.ended.shift()?.();
+        await flush();
+        expect(h.loop['playback'].hasPending).toBe(false);
+      }
+
+      it.each([
+        ['All tests have passed.', 'passed'],
+        ['All tests have passed.', 'have passed.'],
+        ['اكتمل البناء والاختبارات نجحت.', 'نجحت'],
+        ['هذه هي الحالة النهائية.', 'الحاله النهائيه'],
+      ])('drops the last words of %j heard again: %j', async (spoken, tail) => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        await speakToEnd(h, spoken);
+        h.advance(100);
+        speakOver(h, 'a');
+        await h.transcribe('a', tail);
+        expect(h.submitDraft).not.toHaveBeenCalled();
+        expect(h.store.toast()?.message).toBe(
+          'Ignored audio matching playback.',
+        );
+      });
+
+      it.each([
+        ['Should I deploy now?', 'yes'],
+        ['Should I deploy now?', 'Deploy.'],
+        ['There are no errors.', 'No.'],
+        ['هل أنشر الآن؟', 'لا'],
+        ['هل أنشر الآن؟', 'أيوه'],
+      ])('after %j, sends the quick answer %j', async (spoken, answer) => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        await speakToEnd(h, spoken);
+        h.advance(100);
+        speakOver(h, 'a');
+        await h.transcribe('a', answer);
+        expect(h.submitDraft).toHaveBeenCalledWith(answer, 'voice');
+      });
+
+      it('sends the last word itself once the echo tail is over', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        await speakToEnd(h, 'Do you want dark or light?');
+        h.advance(1000);
+        speakOver(h, 'a');
+        await h.transcribe('a', 'Light.');
+        expect(h.submitDraft).toHaveBeenCalledWith('Light.', 'voice');
+      });
+    });
+
+    describe('push to talk', () => {
+      async function press(
+        h: Harness,
+        name: string,
+        heard: string,
+      ): Promise<void> {
+        expect(await h.loop.startPtt()).toBe(true);
+        h.frame('start');
+        h.advance(1000);
+        endUtteranceClip = clip(name);
+        const released = h.loop.releasePtt();
+        await h.transcribe(name, heard);
+        await released;
+      }
+
+      it.each(['Yeah.', 'Thank you.', 'تمام', 'Stop.', 'لا'])(
+        'sends %j pressed over the reply',
+        async (heard) => {
+          const h = createHarness('ptt');
+          await press(h, 'a', 'Check the build');
+          await speakReply(h, 'The build finished and all tests passed.');
+          await flush();
+          await press(h, 'b', heard);
+          expect(h.submitDraft).toHaveBeenLastCalledWith(heard, 'voice');
+        },
+      );
+
+      it('sends the last words of a reply that just ended', async () => {
+        const h = createHarness('ptt');
+        await press(h, 'a', 'Check the build');
+        await speakReply(h, 'Do you want dark or light?');
+        await flush();
+        h.audio.ended.shift()?.();
+        await flush();
+        await press(h, 'b', 'Light.');
+        expect(h.submitDraft).toHaveBeenLastCalledWith('Light.', 'voice');
+      });
+
+      it('cuts the reply and shows the notice for a control word the agent also said', async () => {
+        const h = createHarness('ptt');
+        await press(h, 'a', 'Check the build');
+        await speakReply(h, 'There are no errors in the build.');
+        await flush();
+        await press(h, 'b', 'No.');
+        expect(h.submitDraft).toHaveBeenCalledTimes(1);
+        expect(h.loop['playback'].hasPending).toBe(false);
+        expect(h.store.toast()?.message).toBe(
+          'Stopped. Say it again to send "No".',
+        );
+      });
+    });
+
     it('keeps a reply that began while the clip was transcribed', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
@@ -1866,6 +2055,7 @@ describe('VoiceSessionLoop', () => {
         seq: -1,
         startedAt: -100_000,
         endedAt: -100_000,
+        playedToEnd: true,
       });
       await speakReply(h, 'The build finished and all tests passed.');
       await flush();
@@ -1888,6 +2078,7 @@ describe('VoiceSessionLoop', () => {
         seq: h.loop['spokenSeq']++,
         startedAt: 0,
         endedAt: undefined,
+        playedToEnd: false,
       });
       await h.transcribe('a', 'two lanes are still running now');
       expect(h.submitDraft).not.toHaveBeenCalled();

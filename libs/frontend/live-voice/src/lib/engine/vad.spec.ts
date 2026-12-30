@@ -214,7 +214,7 @@ describe('EnergyVad', () => {
     expect(vad.processFrame(frame(0), 400)).toBeNull();
     expect(vad.consumePauseTransition()).toEqual({ kind: 'pause', atMs: 400 });
 
-    // 120 ms burst in playback mode (< 140 ms playback onset)
+    // 120 ms burst in playback mode (< 200 ms playback onset)
     expect(vad.processFrame(frame(0.1), 800, true)).toBeNull();
     expect(vad.processFrame(frame(0.1), 900, true)).toBeNull();
     expect(vad.consumePauseTransition()).toBeNull();
@@ -226,6 +226,16 @@ describe('EnergyVad', () => {
   });
 
   describe('short words (B5)', () => {
+    it('ignores a 180 ms noise during playback and starts at 200 ms', () => {
+      const vad = new EnergyVad();
+      for (let t = 0; t <= 180; t += 20)
+        expect(vad.processFrame(frame(0.1), t, true)).toBeNull();
+      expect(vad.processFrame(frame(0), 200, true)).toBeNull();
+      for (let t = 400; t < 600; t += 20)
+        expect(vad.processFrame(frame(0.1), t, true)).toBeNull();
+      expect(vad.processFrame(frame(0.1), 600, true)).toBe('start');
+    });
+
     it('accepts a 120 ms idle voiced utterance and emits end after hangover', () => {
       const vad = new EnergyVad();
       for (let t = 0; t < 100; t += 20) {
@@ -258,15 +268,15 @@ describe('EnergyVad', () => {
     it('confirms a short non-echo utterance during playback within 0.3 s', () => {
       const vad = new EnergyVad();
       let startedAt: number | null = null;
-      for (let t = 0; t <= 160; t += 20) {
+      for (let t = 0; t <= 200; t += 20) {
         const res = vad.processFrame(frame(0.1), t, true);
         if (res === 'start') startedAt = t;
       }
       expect(startedAt).not.toBeNull();
       expect(startedAt as number).toBeLessThan(300);
-      expect(vad.processFrame(frame(0), 180, true)).toBeNull();
-      expect(vad.processFrame(frame(0), 1480, true)).toBe('end');
-      expect(vad.lastUtteranceMs).toBe(180);
+      expect(vad.processFrame(frame(0), 220, true)).toBeNull();
+      expect(vad.processFrame(frame(0), 1520, true)).toBe('end');
+      expect(vad.lastUtteranceMs).toBe(220);
     });
 
     it('switches cleanly between hands-free and legacy tap/PTT thresholds', () => {

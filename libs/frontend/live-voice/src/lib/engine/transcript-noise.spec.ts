@@ -121,9 +121,19 @@ describe('filterTranscriptNoise Arabic filler (PR K)', () => {
     ['stretched alef madda', 'آآآ'],
     ['stretched alef', 'اااا'],
     ['stretched meem', 'ممم'],
+    ['alef and meem', 'امم'],
+    ['alef and stretched meem', 'اممم'],
+    ['alef with hamza below and meem', 'إممم'],
   ])('discards %s alone', (_label, input) => {
     expect(filterTranscriptNoise(input)).toBe('');
   });
+
+  it.each(['أمم', 'الأمم المتحدة', 'ام', 'إمام'])(
+    'keeps the real word %j',
+    (input) => {
+      expect(filterTranscriptNoise(input)).toBe(input);
+    },
+  );
 
   it('keeps meaningful Arabic speech mixed with a filler', () => {
     expect(filterTranscriptNoise('آآآ انشر الكود دلوقتي')).toBe(
@@ -323,6 +333,50 @@ describe('filterTranscriptNoise short-clip hallucinations (B5 fix)', () => {
   ])(
     'keeps short one-word answer %j even on a short (<250 ms) clip',
     (input) => {
+      expect(filterTranscriptNoise(input, { shortClip: true })).toBe(input);
+    },
+  );
+});
+
+describe('filterTranscriptNoise over agent playback', () => {
+  it.each([
+    'Thank you.',
+    'you',
+    'Subtitles by Amara.org',
+    'شكراً',
+    'ترجمة نانسي قنقر',
+    'Yeah.',
+    'Okay.',
+    'OK',
+    'آه',
+    'أيوه.',
+    'أيوة',
+    'أوكي',
+    'تمام',
+  ])('drops %j on its own', (input) => {
+    expect(filterTranscriptNoise(input, { overPlayback: true })).toBe('');
+  });
+
+  it.each([
+    'no',
+    'yes',
+    'stop',
+    'لا',
+    'نعم',
+    'وقف',
+    'Okay, run the lint',
+    'Yeah, deploy it',
+    'تمام، انشر الكود',
+    // Starts like a subtitle credit, but it is a real request.
+    'ترجمة الملف ده محتاجة تتصلح',
+  ])('keeps %j', (input) => {
+    expect(filterTranscriptNoise(input, { overPlayback: true })).toBe(input);
+  });
+
+  it.each(['Yeah.', 'Okay.', 'أيوه', 'تمام'])(
+    'keeps the answer %j while the agent is silent, also on a short clip',
+    (input) => {
+      expect(filterTranscriptNoise(input)).toBe(input);
       expect(filterTranscriptNoise(input, { shortClip: true })).toBe(input);
     },
   );

@@ -970,7 +970,7 @@ describe('G28 hands-free turn-end timing (real EnergyVad + VoiceSessionLoop)', (
         expect(run.plays.length).toBeGreaterThanOrEqual(1);
 
         const speechStartAt = Date.now();
-        await frames(run, 160, 0.1);
+        await frames(run, 220, 0.1);
         expect(run.stops.length).toBeGreaterThanOrEqual(1);
         expect(run.stops[0] - speechStartAt).toBeLessThan(300);
 
@@ -979,6 +979,96 @@ describe('G28 hands-free turn-end timing (real EnergyVad + VoiceSessionLoop)', (
         expect(run.sttCalls).toHaveLength(1);
         expect(run.sends).toHaveLength(1);
         expect(run.sends[0].text).toBe(word);
+        await run.loop.exit();
+      },
+    );
+
+    it('does not stop playback on a 180 ms noise', async () => {
+      const run = makeRun({
+        provider: 'local',
+        preset: 'normal',
+        sttMs: 100,
+        ttsMs: 50,
+        transcripts: ['never called'],
+      });
+      await run.loop.start();
+      run.loop['speakStatus']('The build finished.', 'reply');
+      await frames(run, 200, 0);
+      await frames(run, 180, 0.1);
+      await frames(run, 1500, 0);
+      expect(run.stops).toHaveLength(0);
+      expect(run.sttCalls).toHaveLength(0);
+      await run.loop.exit();
+    });
+
+    it.each([
+      ['There are no errors. Second sentence.', 'No.', 'No'],
+      ['لا توجد أخطاء. الجملة الثانية.', 'لا', 'لا'],
+    ])(
+      'cuts playback for good on a control word the agent also said (%s)',
+      async (spoken, word, shown) => {
+        const run = makeRun({
+          provider: 'local',
+          preset: 'normal',
+          sttMs: 100,
+          ttsMs: 50,
+          transcripts: [word],
+        });
+        await run.loop.start();
+        run.loop['speakStatus'](spoken, 'reply');
+        await frames(run, 200, 0);
+        const playsBefore = run.plays.length;
+        await frames(run, 260, 0.1);
+        await frames(run, 2500, 0);
+        expect(run.plays).toHaveLength(playsBefore);
+        expect(run.loop['playback'].hasPending).toBe(false);
+        expect(run.sends).toHaveLength(0);
+        expect(run.store.toast()).toEqual({
+          message: `Stopped. Say it again to send "${shown}".`,
+          tone: 'info',
+        });
+        await run.loop.exit();
+      },
+    );
+
+    it.each(['Thank you.', 'Yeah.', 'Okay.', 'شكراً', 'تمام'])(
+      'drops a 400 ms %j over playback and resumes the reply',
+      async (heard) => {
+        const run = makeRun({
+          provider: 'local',
+          preset: 'normal',
+          sttMs: 100,
+          ttsMs: 50,
+          transcripts: [heard],
+        });
+        await run.loop.start();
+        run.loop['speakStatus']('The build finished. Next step.', 'reply');
+        await frames(run, 200, 0);
+        const playsBefore = run.plays.length;
+        await frames(run, 400, 0.1);
+        await frames(run, 2500, 0);
+        expect(run.sttCalls).toHaveLength(1);
+        expect(run.sends).toHaveLength(0);
+        expect(run.plays.length).toBeGreaterThan(playsBefore);
+        expect(run.store.toast()?.tone).toBe('info');
+        await run.loop.exit();
+      },
+    );
+
+    it.each(['Yeah.', 'Okay.', 'تمام'])(
+      'sends the answer %j while the agent is silent',
+      async (answer) => {
+        const run = makeRun({
+          provider: 'local',
+          preset: 'normal',
+          sttMs: 100,
+          transcripts: [answer],
+        });
+        await run.loop.start();
+        await frames(run, 200, 0);
+        await frames(run, 400, 0.1);
+        await frames(run, 2500, 0);
+        expect(run.sends.map((send) => send.text)).toEqual([answer]);
         await run.loop.exit();
       },
     );
@@ -1000,7 +1090,7 @@ describe('G28 hands-free turn-end timing (real EnergyVad + VoiceSessionLoop)', (
       await frames(run, 200, 0);
       expect(run.plays.length).toBeGreaterThanOrEqual(1);
 
-      await frames(run, 160, 0.1);
+      await frames(run, 220, 0.1);
       await frames(run, 1500, 0);
 
       expect(run.stops).toHaveLength(0);
@@ -1056,7 +1146,7 @@ describe('G28 hands-free turn-end timing (real EnergyVad + VoiceSessionLoop)', (
         expect(playsBefore).toBeGreaterThanOrEqual(1);
         const invalidate = jest.spyOn(run.loop['playback'], 'invalidate');
 
-        await frames(run, 160, 0.1);
+        await frames(run, 220, 0.1);
         await frames(run, 1500, 0);
 
         expect(run.sttCalls).toHaveLength(1);
@@ -1152,7 +1242,7 @@ describe('G28 hands-free turn-end timing (real EnergyVad + VoiceSessionLoop)', (
         expect(playsBefore).toBeGreaterThanOrEqual(1);
         const invalidate = jest.spyOn(run.loop['playback'], 'invalidate');
 
-        await frames(run, 160, 0.1);
+        await frames(run, 220, 0.1);
         await frames(run, 1500, 0);
 
         expect(run.sttCalls).toHaveLength(1);
