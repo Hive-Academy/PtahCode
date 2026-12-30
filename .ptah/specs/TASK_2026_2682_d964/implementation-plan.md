@@ -256,3 +256,6 @@ then G27-3 and G27-4, then G27-5, then G27-6. G26-4 to G26-6 are independent of 
 (a) refuse the bot on that CLI (recommended; it keeps the host deny rule); (b) allow it as a
 `loosened` result that the user confirms per bot; the helpers run in the same process, sandbox and
 level and count in the bot's usage.
+
+Decision (2026-12-29, reversible): (a). A bot is refused on a CLI that cannot turn off its own
+helper agents. Changing to (b) later needs the confirmation step above.

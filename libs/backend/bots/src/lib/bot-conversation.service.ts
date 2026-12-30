@@ -9,21 +9,28 @@ import {
 } from '@ptah-extension/persistence-sqlite';
 import {
   BotsMessageParamsSchema,
+  BotsOpenParamsSchema,
+  BotsPromoteToSteerParamsSchema,
   BotsRolloverParamsSchema,
   BotsRunsParamsSchema,
   BotsStartParamsSchema,
   BotsStatusParamsSchema,
   BotsStopParamsSchema,
+  BotsWithdrawParamsSchema,
   type BotConversation,
   type BotRecord,
   type BotRolloverPrompt,
+  type BotRunChannel,
   type BotRunSource,
   type BotsMessageResult,
+  type BotsOpenResult,
+  type BotsPromoteToSteerResult,
   type BotsRolloverResult,
   type BotsRunsResult,
   type BotsStartResult,
   type BotsStatusResult,
   type BotsStopResult,
+  type BotsWithdrawResult,
 } from '@ptah-extension/shared';
 import {
   logInternalBotFailure,
@@ -31,6 +38,7 @@ import {
   sanitizeRunErrorCode,
   type BotDiagnosticLogger,
 } from './bot-error-sanitization';
+import { observeRunRepositoryChanges } from './bot-conversation-change-feed';
 import type {
   BotHostEvent,
   BotHostIdentity,
@@ -64,6 +72,13 @@ export interface BotConversationDependencies {
   readonly summarizeTimeoutMs?: number;
   readonly rolloverTimeoutMs?: number;
   readonly logger?: BotDiagnosticLogger;
+  /**
+   * Receives a fresh snapshot after every change of a conversation (open,
+   * message, stop, rollover, withdraw, promote, run state changes from host
+   * events and background dispatch). Changes in one tick are coalesced.
+   * Listener errors are logged and never break the operation.
+   */
+  readonly onConversationChanged?: (conversation: BotConversation) => void;
 }
 
 export type { BotReconcileResult };
@@ -77,6 +92,9 @@ export class BotConversationService {
   private readonly now: () => number;
   private readonly newId: () => string;
   private readonly hostIdentityValue: BotHostIdentity;
+  private readonly runRepository: BotRunRepository;
+  private readonly changedConversationIds = new Set<string>();
+  private changeFlushScheduled = false;
   private readonly configResolver: BotRunConfigResolver;
   private readonly pump: BotRunPump;
   private readonly rolloverCoordinator: BotRolloverCoordinator;
@@ -90,6 +108,11 @@ export class BotConversationService {
   constructor(private readonly deps: BotConversationDependencies) {
     this.now = deps.now ?? Date.now;
     this.newId = deps.newId ?? randomUUID;
+    this.runRepository = deps.onConversationChanged
+      ? observeRunRepositoryChanges(deps.runRepository, (conversationId) =>
+          this.markConversationChanged(conversationId),
+        )
+      : deps.runRepository;
     const hostFromPort = deps.sessionHost.hostIdentity?.();
     this.hostIdentityValue = {
       pid: deps.hostPid ?? hostFromPort?.pid ?? process.pid,
@@ -102,7 +125,7 @@ export class BotConversationService {
       deps.logger,
     );
     this.pump = new BotRunPump({
-      runRepository: deps.runRepository,
+      runRepository: this.runRepository,
       configResolver: this.configResolver,
       sessionHost: deps.sessionHost,
       newId: this.newId,
@@ -110,7 +133,7 @@ export class BotConversationService {
       logger: deps.logger,
     });
     this.rolloverCoordinator = new BotRolloverCoordinator({
-      runRepository: deps.runRepository,
+      runRepository: this.runRepository,
       configResolver: this.configResolver,
       sessionHost: deps.sessionHost,
       newId: this.newId,
@@ -177,9 +200,16 @@ export class BotConversationService {
     return { conversation: this.buildConversation(fresh, resolved.bot) };
   }
 
+  /**
+   * Queues, steers or starts a bot message. `channel` is set by the caller
+   * (bot tab, voice stage, CLI); absent stores null. The message's files and
+   * images go only to the run's attachment rows and from there to the host
+   * start or send: never to the run record, the snapshot or bot memory.
+   */
   async message(
     input: unknown,
     source: BotRunSource = 'ui',
+    channel: BotRunChannel | null = null,
   ): Promise<BotsMessageResult> {
     this.assertNotDisposed();
     await this.ensureReconciled();
@@ -222,14 +252,14 @@ export class BotConversationService {
       snapshot = this.findConversationOrThrow(bot.id, authorizedRoot);
     }
 
-    let existing = this.deps.runRepository.findRunByClientMessageId(
+    let existing = this.runRepository.findRunByClientMessageId(
       snapshot.conversation.id,
       params.clientMessageId,
     );
     if (existing && this.pump.isPendingSteerRejection(existing.id)) {
       await this.pump.resolvePendingSteerRejection(target, existing.id);
       existing =
-        this.deps.runRepository.findRunByClientMessageId(
+        this.runRepository.findRunByClientMessageId(
           snapshot.conversation.id,
           params.clientMessageId,
         ) ?? existing;
@@ -281,24 +311,32 @@ export class BotConversationService {
       );
     }
 
+    const attachments = {
+      files: params.files ?? [],
+      images: params.images ?? [],
+    };
     let run: StoredBotRun;
     if (params.mode === 'steer') {
       run = await this.pump.steer({
         target,
         clientMessageId: params.clientMessageId,
         source,
+        channel,
         prompt: params.prompt,
+        attachments,
         expectedStopGeneration: stopGeneration,
       });
     } else {
       let enqueued;
       try {
-        enqueued = this.deps.runRepository.enqueue({
+        enqueued = this.runRepository.enqueue({
           conversationId: snapshot.conversation.id,
           clientMessageId: params.clientMessageId,
           mode: params.mode,
           source,
+          channel,
           prompt: params.prompt,
+          attachments,
         });
       } catch (error: unknown) {
         mapRunRepoError(error);
@@ -315,7 +353,7 @@ export class BotConversationService {
       ) {
         await this.pump.dispatchNext(target, { propagateConfigError: true });
         run =
-          this.deps.runRepository.findRunByClientMessageId(
+          this.runRepository.findRunByClientMessageId(
             snapshot.conversation.id,
             params.clientMessageId,
           ) ?? run;
@@ -327,6 +365,153 @@ export class BotConversationService {
       run: toBotRun(run),
       conversation: this.buildConversation(fresh, bot),
     };
+  }
+
+  /**
+   * Gets or creates the direct conversation and its active session link in
+   * one transaction, and returns the link's tab id. Idempotent: an existing
+   * active link keeps its tab id. No model turn starts.
+   */
+  async open(input: unknown): Promise<BotsOpenResult> {
+    this.assertNotDisposed();
+    await this.ensureReconciled();
+    const params = this.parse(BotsOpenParamsSchema, input);
+    const authorizedRoot = await this.configResolver.authorizeWorkspace(
+      params.workspaceRoot,
+    );
+    const bot = this.configResolver.loadBot(params.botId, authorizedRoot);
+    if (bot.archivedAt !== null) {
+      throw new BotDomainError('BOT_ARCHIVED', 'Archived bots cannot run.');
+    }
+    let snapshot: BotConversationSnapshot;
+    try {
+      snapshot = this.runRepository.openConversationWithLink({
+        botId: bot.id,
+        workspaceRoot: authorizedRoot,
+        tabId: this.newId(),
+      });
+    } catch (error: unknown) {
+      mapRunRepoError(error);
+    }
+    const link = snapshot.activeLink;
+    if (link === null) {
+      throw new BotDomainError(
+        'PERSISTENCE_UNAVAILABLE',
+        'Bot storage did not return the active session link.',
+      );
+    }
+    this.pump.rememberTarget({
+      conversationId: snapshot.conversation.id,
+      botId: bot.id,
+      workspaceRoot: authorizedRoot,
+    });
+    return {
+      conversation: this.buildConversation(snapshot, bot),
+      tabId: link.tabId,
+    };
+  }
+
+  /**
+   * Cancels one queued run (compare-and-set `queued` -> `cancelled`). A run
+   * that already started, is a steer, or belongs to another conversation is
+   * left unchanged and `withdrawn` is false.
+   */
+  async withdraw(input: unknown): Promise<BotsWithdrawResult> {
+    this.assertNotDisposed();
+    await this.ensureReconciled();
+    const params = this.parse(BotsWithdrawParamsSchema, input);
+    const authorizedRoot = await this.configResolver.authorizeWorkspace(
+      params.workspaceRoot,
+    );
+    const bot = this.configResolver.loadBot(params.botId, authorizedRoot);
+    const snapshot = this.openConversation(bot.id, authorizedRoot);
+    this.pump.rememberTarget({
+      conversationId: snapshot.conversation.id,
+      botId: bot.id,
+      workspaceRoot: authorizedRoot,
+    });
+    let withdrawn: boolean;
+    try {
+      withdrawn = this.runRepository.withdrawQueuedRun(
+        snapshot.conversation.id,
+        params.runId,
+      ).withdrawn;
+    } catch (error: unknown) {
+      mapRunRepoError(error);
+    }
+    const fresh = this.findConversationOrThrow(bot.id, authorizedRoot);
+    return { withdrawn, conversation: this.buildConversation(fresh, bot) };
+  }
+
+  /**
+   * "Send now": turns one queued run into the steering run with the same run
+   * id (one compare-and-set), interrupts the active turn and dispatches the
+   * run first. A run that is not a plain queued run returns `promoted: false`.
+   * An active run owned by another host is refused with `BOT_SESSION_OWNED`,
+   * as `message(mode: 'steer')` does.
+   */
+  async promoteToSteer(input: unknown): Promise<BotsPromoteToSteerResult> {
+    this.assertNotDisposed();
+    await this.ensureReconciled();
+    const params = this.parse(BotsPromoteToSteerParamsSchema, input);
+    const authorizedRoot = await this.configResolver.authorizeWorkspace(
+      params.workspaceRoot,
+    );
+    const bot = this.configResolver.loadBot(params.botId, authorizedRoot);
+    let snapshot = this.openConversation(bot.id, authorizedRoot);
+    const target: BotPumpTarget = {
+      conversationId: snapshot.conversation.id,
+      botId: bot.id,
+      workspaceRoot: authorizedRoot,
+    };
+    this.pump.rememberTarget(target);
+    const notPromoted = (): BotsPromoteToSteerResult => ({
+      promoted: false,
+      conversation: this.buildConversation(
+        this.findConversationOrThrow(bot.id, authorizedRoot),
+        bot,
+      ),
+    });
+    const candidate = this.runRepository.findRun(
+      snapshot.conversation.id,
+      params.runId,
+    );
+    // A released steer run keeps `steersRunId` and is a plain queued run.
+    if (
+      candidate === null ||
+      candidate.state !== 'queued' ||
+      candidate.steerPending === true
+    ) {
+      return notPromoted();
+    }
+    if (bot.archivedAt !== null) {
+      throw new BotDomainError('BOT_ARCHIVED', 'Archived bots cannot run.');
+    }
+    if (!bot.enabled) {
+      throw new BotDomainError('BOT_DISABLED', 'Bot is disabled.');
+    }
+
+    const stopGeneration = this.pump.stopGeneration(snapshot.conversation.id);
+    if (
+      snapshot.activeRun !== null &&
+      this.pump.hasPendingCancelledPreparation(snapshot.conversation.id)
+    ) {
+      await this.pump.resolvePendingCancelledPreparations(target);
+      snapshot = this.findConversationOrThrow(bot.id, authorizedRoot);
+    }
+    if (this.pump.hasPendingSteerConfirmation(snapshot.conversation.id)) {
+      await this.pump.resolvePendingSteerConfirmations(target);
+    }
+    await this.configResolver.resolveForClaim(bot.id, authorizedRoot);
+
+    const promoted = await this.pump.promoteToSteer({
+      target,
+      runId: params.runId,
+      expectedStopGeneration: stopGeneration,
+    });
+    if (!promoted) return notPromoted();
+    const fresh = this.findConversationOrThrow(bot.id, authorizedRoot);
+    return { promoted: true, conversation: this.buildConversation(fresh, bot) };
   }
 
   async stop(input: unknown): Promise<BotsStopResult> {
@@ -374,10 +559,7 @@ export class BotConversationService {
       params.workspaceRoot,
     );
     const bot = this.configResolver.loadBot(params.botId, authorizedRoot);
-    let snapshot = this.deps.runRepository.findConversation(
-      bot.id,
-      authorizedRoot,
-    );
+    let snapshot = this.runRepository.findConversation(bot.id, authorizedRoot);
     if (!snapshot) {
       return { conversation: null };
     }
@@ -393,14 +575,12 @@ export class BotConversationService {
     ) {
       await this.pump.resolvePendingCancelledPreparations(target);
       snapshot =
-        this.deps.runRepository.findConversation(bot.id, authorizedRoot) ??
-        snapshot;
+        this.runRepository.findConversation(bot.id, authorizedRoot) ?? snapshot;
     }
 
     if (this.reconcileMissedTurnSettle(snapshot)) {
       snapshot =
-        this.deps.runRepository.findConversation(bot.id, authorizedRoot) ??
-        snapshot;
+        this.runRepository.findConversation(bot.id, authorizedRoot) ?? snapshot;
     }
 
     return { conversation: this.buildConversation(snapshot, bot) };
@@ -413,7 +593,7 @@ export class BotConversationService {
     const authorizedRoot = await this.configResolver.authorizeWorkspace(
       params.workspaceRoot,
     );
-    const preRollover = this.deps.runRepository.findConversation(
+    const preRollover = this.runRepository.findConversation(
       params.botId,
       authorizedRoot,
     );
@@ -451,7 +631,7 @@ export class BotConversationService {
       params.workspaceRoot,
     );
     const bot = this.configResolver.loadBot(params.botId, authorizedRoot);
-    const snapshot = this.deps.runRepository.findConversation(
+    const snapshot = this.runRepository.findConversation(
       bot.id,
       authorizedRoot,
     );
@@ -459,7 +639,7 @@ export class BotConversationService {
       return { runs: [], links: [], nextCursor: null };
     }
     try {
-      const page = this.deps.runRepository.listRuns({
+      const page = this.runRepository.listRuns({
         conversationId: snapshot.conversation.id,
         cursor: params.cursor,
         limit: params.limit,
@@ -499,7 +679,7 @@ export class BotConversationService {
       return this.lastReconcileResult;
     }
     const run = runBotReconcile({
-      runRepository: this.deps.runRepository,
+      runRepository: this.runRepository,
       sessionHost: this.deps.sessionHost,
       hostIdentity: this.hostIdentityValue,
       isDispatching: (runId) => this.pump.isDispatching(runId),
@@ -528,6 +708,7 @@ export class BotConversationService {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.changedConversationIds.clear();
     this.unsubscribeHost();
     this.rolloverCoordinator.dispose();
     this.pump.dispose();
@@ -540,7 +721,7 @@ export class BotConversationService {
     }
 
     if (event.type === 'session-bound') {
-      const link = this.deps.runRepository.findLinkBySession(event.tabId);
+      const link = this.runRepository.findLinkBySession(event.tabId);
       if (!link || link.state === 'superseded') {
         return;
       }
@@ -557,7 +738,7 @@ export class BotConversationService {
         return;
       }
       try {
-        this.deps.runRepository.bindSession(event.tabId, event.sessionId);
+        this.runRepository.bindSession(event.tabId, event.sessionId);
       } catch {
         this.deps.logger?.debug('Ignoring late or conflicting session bind.');
       }
@@ -565,10 +746,8 @@ export class BotConversationService {
     }
 
     const link =
-      this.deps.runRepository.findLinkBySession(event.sessionId) ??
-      (event.tabId
-        ? this.deps.runRepository.findLinkBySession(event.tabId)
-        : null);
+      this.runRepository.findLinkBySession(event.sessionId) ??
+      (event.tabId ? this.runRepository.findLinkBySession(event.tabId) : null);
     if (!link || link.state === 'failed' || link.state === 'superseded') {
       return;
     }
@@ -588,7 +767,7 @@ export class BotConversationService {
       }
 
       if (link.state !== 'active') return;
-      const run = this.deps.runRepository.activeOrLatestRun(link.id);
+      const run = this.runRepository.activeOrLatestRun(link.id);
       if (!run || (run.state !== 'starting' && run.state !== 'running')) return;
       if (event.runId !== run.id) {
         // Only the turn of the active run settles it. A turn without a run id
@@ -636,7 +815,7 @@ export class BotConversationService {
         !this.pump.isPendingSteerRejection(steeringSteerRunId)
       ) {
         try {
-          const confirmed = this.deps.runRepository.confirmSteer({
+          const confirmed = this.runRepository.confirmSteer({
             targetRunId: run.id,
             steerRunId: steeringSteerRunId,
           });
@@ -662,7 +841,7 @@ export class BotConversationService {
           return;
         }
       } else {
-        const settled = this.deps.runRepository.settleRun({
+        const settled = this.runRepository.settleRun({
           runId: run.id,
           state,
           error: persistedError,
@@ -705,7 +884,7 @@ export class BotConversationService {
         return;
       }
       if (link.state !== 'active') return;
-      const run = this.deps.runRepository.activeOrLatestRun(link.id);
+      const run = this.runRepository.activeOrLatestRun(link.id);
       if (!run || (run.state !== 'starting' && run.state !== 'running')) return;
       if (this.pump.isStopping(run.id) || this.pump.isSteering(run.id)) return;
       if (event.reason !== undefined) {
@@ -715,7 +894,7 @@ export class BotConversationService {
           event.reason,
         );
       }
-      this.deps.runRepository.settleRun({
+      this.runRepository.settleRun({
         runId: run.id,
         state: 'interrupted',
         error: sanitizeRunErrorCode({
@@ -770,11 +949,61 @@ export class BotConversationService {
     if (this.deps.sessionHost.isTurnActive(sessionId)) {
       return false;
     }
-    return this.deps.runRepository.settleRun({
+    return this.runRepository.settleRun({
       runId: activeRun.id,
       state: 'interrupted',
       error: 'TURN_SETTLE_MISSED',
     }).settled;
+  }
+
+  /** Queues one coalesced change event for the conversation. */
+  private markConversationChanged(conversationId: string): void {
+    if (this.disposed) return;
+    this.changedConversationIds.add(conversationId);
+    if (this.changeFlushScheduled) return;
+    this.changeFlushScheduled = true;
+    queueMicrotask(() => {
+      this.changeFlushScheduled = false;
+      this.flushConversationChanges();
+    });
+  }
+
+  private flushConversationChanges(): void {
+    const listener = this.deps.onConversationChanged;
+    const ids = [...this.changedConversationIds];
+    this.changedConversationIds.clear();
+    if (this.disposed || !listener) return;
+    for (const conversationId of ids) {
+      let conversation: BotConversation;
+      try {
+        const snapshot =
+          this.runRepository.findConversationById(conversationId);
+        if (snapshot === null) continue;
+        const bot = this.configResolver.loadBot(
+          snapshot.conversation.botId,
+          snapshot.conversation.workspaceRoot,
+        );
+        conversation = this.buildConversation(snapshot, bot);
+      } catch (error: unknown) {
+        // degradation-audit: reported — logged; the next change of this conversation sends a fresh snapshot
+        logInternalBotFailure(
+          this.deps.logger,
+          'Failed to read bot conversation for change event',
+          error,
+        );
+        continue;
+      }
+      try {
+        listener(conversation);
+      } catch (error: unknown) {
+        // degradation-audit: reported — logged; a listener failure never breaks the bot operation
+        logInternalBotFailure(
+          this.deps.logger,
+          'Bot conversation change listener failed',
+          error,
+        );
+      }
+    }
   }
 
   private buildConversation(
@@ -805,7 +1034,7 @@ export class BotConversationService {
     workspaceRoot: string,
   ): BotConversationSnapshot {
     try {
-      return this.deps.runRepository.openConversation({ botId, workspaceRoot });
+      return this.runRepository.openConversation({ botId, workspaceRoot });
     } catch (error: unknown) {
       mapRunRepoError(error);
     }
@@ -815,10 +1044,7 @@ export class BotConversationService {
     botId: string,
     workspaceRoot: string,
   ): BotConversationSnapshot {
-    const snapshot = this.deps.runRepository.findConversation(
-      botId,
-      workspaceRoot,
-    );
+    const snapshot = this.runRepository.findConversation(botId, workspaceRoot);
     if (!snapshot) {
       throw new BotDomainError('BOT_NOT_FOUND', 'Bot conversation not found.');
     }

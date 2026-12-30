@@ -435,6 +435,10 @@ export class SubagentMessageDispatcher {
         'SESSION_NOT_FOUND',
       );
     }
+    // A bot run's work must stay inside its turn and its run policy.
+    if (getSessionBotMarker(session)) {
+      throw new RpcUserError(BOT_SESSION_REFUSED_MESSAGE, 'BOT_SESSION_OWNED');
+    }
 
     if (!session.query) {
       throw new RpcUserError(

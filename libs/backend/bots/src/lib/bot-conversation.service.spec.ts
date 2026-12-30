@@ -11,11 +11,15 @@ import {
 } from '@ptah-extension/persistence-sqlite';
 import {
   BotsMessageResultSchema,
+  BotsOpenResultSchema,
+  BotsPromoteToSteerResultSchema,
   BotsRolloverResultSchema,
   BotsRunsResultSchema,
   BotsStartResultSchema,
   BotsStatusResultSchema,
   BotsStopResultSchema,
+  BotsWithdrawResultSchema,
+  type BotConversation,
   type BotDefinitionV2,
   type BotRolloverPrompt,
   type BotScope,
@@ -50,7 +54,7 @@ function openSqlite(dbPath = ':memory:', initialize = true) {
   const raw = new DatabaseSync(dbPath);
   raw.exec('PRAGMA foreign_keys = ON');
   if (initialize) {
-    for (const version of [84, 105]) {
+    for (const version of [84, 105, 108]) {
       const migration = MIGRATIONS.find((entry) => entry.version === version);
       if (!migration?.sql) throw new Error(`Migration ${version} missing`);
       raw.exec(migration.sql);
@@ -3337,6 +3341,620 @@ describe('BotConversationService — run-scoped settle and idle end', () => {
         expect.objectContaining({ runId: second.run.id }),
       );
       expect(host.retireForRevision).not.toHaveBeenCalled();
+    } finally {
+      service.dispose();
+    }
+  });
+});
+
+describe('BotConversationService chat router operations', () => {
+  let stores: ReturnType<typeof openSqlite>;
+
+  beforeEach(() => {
+    stores = openSqlite();
+  });
+
+  afterEach(() => {
+    stores.raw.close();
+  });
+
+  const flushEvents = () => new Promise((r) => setTimeout(r, 0));
+
+  function countRuns(conversationId: string): number {
+    const row = stores.raw
+      .prepare('SELECT COUNT(*) AS n FROM bot_runs WHERE conversation_id = ?')
+      .get(conversationId) as { n: number };
+    return Number(row.n);
+  }
+
+  function countActiveLinks(conversationId: string): number {
+    const row = stores.raw
+      .prepare(
+        "SELECT COUNT(*) AS n FROM bot_session_links WHERE conversation_id = ? AND state = 'active'",
+      )
+      .get(conversationId) as { n: number };
+    return Number(row.n);
+  }
+
+  async function sendQueued(
+    service: BotConversationService,
+    botId: string,
+    prompt: string,
+  ) {
+    return service.message({
+      botId,
+      workspaceRoot: ROOT,
+      prompt,
+      clientMessageId: randomUUID(),
+      mode: 'queue',
+    });
+  }
+
+  it('opens the bot tab idempotently with one active link and no turn', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      const first = BotsOpenResultSchema.parse(
+        await service.open({ botId: bot.id, workspaceRoot: ROOT }),
+      );
+      expect(first.conversation.activeLink?.tabId).toBe(first.tabId);
+      expect(first.conversation.activeLink?.sessionId).toBeNull();
+      expect(first.conversation.phase).toBe('idle');
+      const second = await service.open({ botId: bot.id, workspaceRoot: ROOT });
+      expect(second.tabId).toBe(first.tabId);
+      expect(second.conversation.id).toBe(first.conversation.id);
+      expect(countActiveLinks(first.conversation.id)).toBe(1);
+      expect(countRuns(first.conversation.id)).toBe(0);
+      expect(host.start).not.toHaveBeenCalled();
+      expect(host.send).not.toHaveBeenCalled();
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('starts the first turn on the tab that open created', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, started } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      const opened = await service.open({ botId: bot.id, workspaceRoot: ROOT });
+      const sent = await sendQueued(service, bot.id, 'Hello');
+      expect(started.map((s) => s.tabId)).toEqual([opened.tabId]);
+      expect(sent.conversation.activeLink?.id).toBe(
+        opened.conversation.activeLink?.id,
+      );
+      expect(sent.conversation.activeLink?.sessionId).toBe(
+        `sdk-${opened.tabId}`,
+      );
+      expect(countActiveLinks(opened.conversation.id)).toBe(1);
+      const reopened = await service.open({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+      });
+      expect(reopened.tabId).toBe(opened.tabId);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('refuses to open an archived bot', async () => {
+    const bot = makeBot({
+      archivedAt: 2000,
+      updatedAt: 2000,
+      enabled: false,
+    });
+    stores.botRepo.save(bot, null);
+    const { host } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      await expect(
+        service.open({ botId: bot.id, workspaceRoot: ROOT }),
+      ).rejects.toMatchObject({ code: 'BOT_ARCHIVED' });
+      expect(stores.runRepo.findConversation(bot.id, ROOT)).toBeNull();
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('withdraws only a queued run of this conversation', async () => {
+    const bot = makeBot();
+    const otherBot = makeBot();
+    stores.botRepo.save(bot, null);
+    stores.botRepo.save(otherBot, null);
+    const { host } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      const first = await sendQueued(service, bot.id, 'First');
+      const second = await sendQueued(service, bot.id, 'Second');
+      expect(second.run.state).toBe('queued');
+      await sendQueued(service, otherBot.id, 'Other first');
+      const otherQueued = await sendQueued(service, otherBot.id, 'Other next');
+
+      const foreign = BotsWithdrawResultSchema.parse(
+        await service.withdraw({
+          botId: bot.id,
+          workspaceRoot: ROOT,
+          runId: otherQueued.run.id,
+        }),
+      );
+      expect(foreign.withdrawn).toBe(false);
+      expect(
+        stores.runRepo.findRun(otherQueued.conversation.id, otherQueued.run.id)
+          ?.state,
+      ).toBe('queued');
+
+      const started = await service.withdraw({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        runId: first.run.id,
+      });
+      expect(started.withdrawn).toBe(false);
+      expect(started.conversation.activeRun?.id).toBe(first.run.id);
+
+      const withdrawn = await service.withdraw({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        runId: second.run.id,
+      });
+      expect(withdrawn.withdrawn).toBe(true);
+      expect(withdrawn.conversation.queued).toEqual([]);
+      expect(
+        stores.runRepo.findRun(second.conversation.id, second.run.id)?.state,
+      ).toBe('cancelled');
+
+      const again = await service.withdraw({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        runId: second.run.id,
+      });
+      expect(again.withdrawn).toBe(false);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('promotes a queued run to the steering run with the same id', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, sent } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      const first = await sendQueued(service, bot.id, 'First');
+      const earlier = await sendQueued(service, bot.id, 'Earlier');
+      const later = await sendQueued(service, bot.id, 'Later');
+      const before = countRuns(first.conversation.id);
+
+      const result = BotsPromoteToSteerResultSchema.parse(
+        await service.promoteToSteer({
+          botId: bot.id,
+          workspaceRoot: ROOT,
+          runId: later.run.id,
+        }),
+      );
+      expect(result.promoted).toBe(true);
+      expect(host.interruptTurn).toHaveBeenCalledTimes(1);
+      expect(sent.map((s) => s.prompt)).toEqual(['Later']);
+      expect(sent[0]?.runId).toBe(later.run.id);
+      expect(result.conversation.activeRun?.id).toBe(later.run.id);
+      expect(result.conversation.activeRun?.steersRunId).toBe(first.run.id);
+      expect(result.conversation.queued.map((r) => r.id)).toEqual([
+        earlier.run.id,
+      ]);
+      expect(
+        stores.runRepo.findRun(first.conversation.id, first.run.id)?.state,
+      ).toBe('steered');
+      expect(countRuns(first.conversation.id)).toBe(before);
+
+      const again = await service.promoteToSteer({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        runId: later.run.id,
+      });
+      expect(again.promoted).toBe(false);
+      const missing = await service.promoteToSteer({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        runId: randomUUID(),
+      });
+      expect(missing.promoted).toBe(false);
+      expect(host.interruptTurn).toHaveBeenCalledTimes(1);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('sends the requested run, not the queue head, when no run is active', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, sent } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      const first = await sendQueued(service, bot.id, 'First');
+      const a = await sendQueued(service, bot.id, 'A');
+      const b = await sendQueued(service, bot.id, 'B');
+      // The active turn ended failed: the queue [A, B] stays idle.
+      stores.runRepo.settleRun({
+        runId: first.run.id,
+        state: 'failed',
+        error: 'PROVIDER_SESSION_RUNTIME_FAILED',
+      });
+
+      const result = await service.promoteToSteer({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        runId: b.run.id,
+      });
+      expect(result.promoted).toBe(true);
+      expect(host.interruptTurn).not.toHaveBeenCalled();
+      expect(sent.map((s) => s.runId)).toEqual([b.run.id]);
+      expect(result.conversation.activeRun?.id).toBe(b.run.id);
+      expect(result.conversation.queued.map((r) => r.id)).toEqual([a.run.id]);
+      expect(stores.runRepo.findRun(a.conversation.id, a.run.id)?.state).toBe(
+        'queued',
+      );
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('sends the promoted run first when the active turn ends during the interrupt', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, sent } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      const first = await sendQueued(service, bot.id, 'First');
+      const earlier = await sendQueued(service, bot.id, 'Earlier');
+      const later = await sendQueued(service, bot.id, 'Later');
+      jest.mocked(host.interruptTurn).mockImplementationOnce(async () => {
+        stores.runRepo.settleRun({ runId: first.run.id, state: 'completed' });
+        return false;
+      });
+
+      const result = await service.promoteToSteer({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        runId: later.run.id,
+      });
+      expect(result.promoted).toBe(true);
+      expect(sent.map((s) => s.runId)).toEqual([later.run.id]);
+      expect(result.conversation.activeRun?.id).toBe(later.run.id);
+      expect(result.conversation.queued.map((r) => r.id)).toEqual([
+        earlier.run.id,
+      ]);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it.each(['completed', 'failed'] as const)(
+    'sends the promoted run first when the target settles %s and the interrupt succeeds',
+    async (state) => {
+      const bot = makeBot();
+      stores.botRepo.save(bot, null);
+      const { host, sent } = createFakeHost();
+      const service = createService(stores, host);
+      try {
+        const first = await sendQueued(service, bot.id, 'First');
+        const earlier = await sendQueued(service, bot.id, 'Earlier');
+        const later = await sendQueued(service, bot.id, 'Later');
+        jest.mocked(host.interruptTurn).mockImplementationOnce(async () => {
+          stores.runRepo.settleRun({ runId: first.run.id, state });
+          return true;
+        });
+
+        const result = await service.promoteToSteer({
+          botId: bot.id,
+          workspaceRoot: ROOT,
+          runId: later.run.id,
+        });
+        expect(result.promoted).toBe(true);
+        expect(sent.map((s) => s.runId)).toEqual([later.run.id]);
+        expect(result.conversation.activeRun?.id).toBe(later.run.id);
+        expect(result.conversation.queued.map((r) => r.id)).toEqual([
+          earlier.run.id,
+        ]);
+      } finally {
+        service.dispose();
+      }
+    },
+  );
+
+  it('answers not promoted when the idle send of the promoted run is refused', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      const first = await sendQueued(service, bot.id, 'First');
+      const a = await sendQueued(service, bot.id, 'A');
+      const b = await sendQueued(service, bot.id, 'B');
+      stores.runRepo.settleRun({
+        runId: first.run.id,
+        state: 'failed',
+        error: 'PROVIDER_SESSION_RUNTIME_FAILED',
+      });
+      jest.mocked(host.send).mockResolvedValueOnce({
+        sent: false,
+        code: 'BOT_RESOURCE_MISSING',
+        reason: 'Model gone',
+      });
+
+      const result = await service.promoteToSteer({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        runId: b.run.id,
+      });
+      expect(result.promoted).toBe(false);
+      expect(stores.runRepo.findRun(b.conversation.id, b.run.id)?.state).toBe(
+        'failed',
+      );
+      expect(stores.runRepo.findRun(a.conversation.id, a.run.id)?.state).toBe(
+        'queued',
+      );
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('answers not promoted when the send of the promoted run is refused after the interrupt', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      await sendQueued(service, bot.id, 'First');
+      const earlier = await sendQueued(service, bot.id, 'Earlier');
+      const later = await sendQueued(service, bot.id, 'Later');
+      jest.mocked(host.send).mockResolvedValueOnce({
+        sent: false,
+        code: 'BOT_RESOURCE_MISSING',
+        reason: 'Model gone',
+      });
+
+      const result = await service.promoteToSteer({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        runId: later.run.id,
+      });
+      expect(host.interruptTurn).toHaveBeenCalledTimes(1);
+      expect(result.promoted).toBe(false);
+      expect(
+        stores.runRepo.findRun(later.conversation.id, later.run.id)?.state,
+      ).toBe('failed');
+      expect(
+        stores.runRepo.findRun(earlier.conversation.id, earlier.run.id)?.state,
+      ).toBe('queued');
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('answers promoted for a promoted run that was sent and then ended at once', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      const first = await sendQueued(service, bot.id, 'First');
+      const a = await sendQueued(service, bot.id, 'A');
+      const b = await sendQueued(service, bot.id, 'B');
+      stores.runRepo.settleRun({ runId: first.run.id, state: 'failed' });
+      jest.mocked(host.send).mockImplementationOnce(async (input) => {
+        stores.runRepo.markRunning(input.runId);
+        stores.runRepo.settleRun({ runId: input.runId, state: 'failed' });
+        return { sent: true as const };
+      });
+
+      const result = await service.promoteToSteer({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        runId: b.run.id,
+      });
+      expect(result.promoted).toBe(true);
+      expect(stores.runRepo.findRun(b.conversation.id, b.run.id)?.state).toBe(
+        'failed',
+      );
+      expect(stores.runRepo.findRun(a.conversation.id, a.run.id)?.state).toBe(
+        'queued',
+      );
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('claims the queue head when the promoted run is withdrawn while the claim resolves', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, sent } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      await sendQueued(service, bot.id, 'First');
+      const earlier = await sendQueued(service, bot.id, 'Earlier');
+      const later = await sendQueued(service, bot.id, 'Later');
+      let armed = false;
+      const resolve = jest.mocked(host.resolve).getMockImplementation();
+      if (resolve === undefined) throw new Error('fake host has no resolve');
+      jest.mocked(host.resolve).mockImplementation(async (...args) => {
+        if (armed) {
+          armed = false;
+          expect(
+            stores.runRepo.withdrawQueuedRun(
+              later.conversation.id,
+              later.run.id,
+            ).withdrawn,
+          ).toBe(true);
+        }
+        return resolve(...args);
+      });
+      jest.mocked(host.interruptTurn).mockImplementationOnce(async () => {
+        armed = true;
+        return true;
+      });
+
+      const result = await service.promoteToSteer({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        runId: later.run.id,
+      });
+      expect(result.promoted).toBe(false);
+      expect(sent.map((s) => s.runId)).toEqual([earlier.run.id]);
+      expect(result.conversation.activeRun?.id).toBe(earlier.run.id);
+      expect(
+        stores.runRepo.findRun(later.conversation.id, later.run.id)?.state,
+      ).toBe('cancelled');
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('keeps the run queued when the interrupt fails during promotion', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host } = createFakeHost();
+    const service = createService(stores, host);
+    try {
+      const first = await sendQueued(service, bot.id, 'First');
+      const queued = await sendQueued(service, bot.id, 'Queued');
+      const before = countRuns(first.conversation.id);
+      jest.mocked(host.interruptTurn).mockResolvedValueOnce(false);
+      await expect(
+        service.promoteToSteer({
+          botId: bot.id,
+          workspaceRoot: ROOT,
+          runId: queued.run.id,
+        }),
+      ).rejects.toMatchObject({ code: 'BOT_ACTIVE_WORK' });
+      const run = stores.runRepo.findRun(queued.conversation.id, queued.run.id);
+      expect(run?.state).toBe('queued');
+      expect(run?.steersRunId).toBeNull();
+      expect(run?.steerPending).toBe(false);
+      expect(countRuns(first.conversation.id)).toBe(before);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('refuses promotion when another host owns the active run', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const ownerHost = createFakeHost({ processAlive: () => true });
+    const owner = createService(stores, ownerHost.host);
+    const otherHost = createFakeHost({ processAlive: () => true });
+    const other = createService(stores, otherHost.host, {
+      hostPid: 5151,
+      hostStartedAt: 20_000,
+    });
+    try {
+      const first = await sendQueued(owner, bot.id, 'First');
+      expect(first.run.state).toBe('running');
+      const queued = await sendQueued(other, bot.id, 'Queued');
+      expect(queued.run.state).toBe('queued');
+      await expect(
+        other.promoteToSteer({
+          botId: bot.id,
+          workspaceRoot: ROOT,
+          runId: queued.run.id,
+        }),
+      ).rejects.toMatchObject({ code: 'BOT_SESSION_OWNED' });
+      const run = stores.runRepo.findRun(queued.conversation.id, queued.run.id);
+      expect(run?.state).toBe('queued');
+      expect(run?.steersRunId).toBeNull();
+      expect(otherHost.host.interruptTurn).not.toHaveBeenCalled();
+    } finally {
+      owner.dispose();
+      other.dispose();
+    }
+  });
+
+  it('pushes a fresh snapshot after every conversation change', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host, emit } = createFakeHost();
+    const events: BotConversation[] = [];
+    const service = createService(stores, host, {
+      onConversationChanged: (conversation) => events.push(conversation),
+    });
+    try {
+      const opened = await service.open({ botId: bot.id, workspaceRoot: ROOT });
+      await flushEvents();
+      expect(events.at(-1)?.activeLink?.tabId).toBe(opened.tabId);
+
+      const first = await sendQueued(service, bot.id, 'First');
+      await flushEvents();
+      expect(events.at(-1)?.activeRun?.id).toBe(first.run.id);
+
+      const queued = await sendQueued(service, bot.id, 'Queued');
+      await flushEvents();
+      expect(events.at(-1)?.queued.map((r) => r.id)).toEqual([queued.run.id]);
+
+      await service.withdraw({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        runId: queued.run.id,
+      });
+      await flushEvents();
+      expect(events.at(-1)?.queued).toEqual([]);
+
+      const promoted = await sendQueued(service, bot.id, 'Promote me');
+      await service.promoteToSteer({
+        botId: bot.id,
+        workspaceRoot: ROOT,
+        runId: promoted.run.id,
+      });
+      await flushEvents();
+      expect(events.at(-1)?.activeRun?.id).toBe(promoted.run.id);
+
+      const count = events.length;
+      const sessionId = `sdk-${opened.tabId}`;
+      emit({
+        type: 'turn-settled',
+        sessionId,
+        runId: promoted.run.id,
+        outcome: 'completed',
+      });
+      await flushEvents();
+      expect(events.length).toBeGreaterThan(count);
+      expect(events.at(-1)?.activeRun).toBeNull();
+      expect(events.at(-1)?.phase).toBe('idle');
+
+      await sendQueued(service, bot.id, 'Then stop');
+      await service.stop({ botId: bot.id, workspaceRoot: ROOT });
+      await flushEvents();
+      expect(events.at(-1)?.activeRun).toBeNull();
+      expect(events.every((e) => e.id === opened.conversation.id)).toBe(true);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('logs a throwing change listener and completes the operation', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host } = createFakeHost();
+    const debug = jest.fn();
+    const listener = jest.fn(() => {
+      throw new Error('listener broke');
+    });
+    const service = createService(stores, host, {
+      onConversationChanged: listener,
+      logger: { debug },
+    });
+    try {
+      const opened = await service.open({ botId: bot.id, workspaceRoot: ROOT });
+      const sent = await sendQueued(service, bot.id, 'Still works');
+      expect(sent.run.state).toBe('running');
+      await flushEvents();
+      expect(listener).toHaveBeenCalled();
+      expect(
+        debug.mock.calls.some(([message]) =>
+          String(message).includes('Bot conversation change listener failed'),
+        ),
+      ).toBe(true);
+      expect(opened.tabId).toBe(sent.conversation.activeLink?.tabId);
     } finally {
       service.dispose();
     }

@@ -505,7 +505,7 @@ function queued(h: SweepHarness) {
     { list: () => [item], withdraw: respond(true), steer: respond(ok) },
     workspace,
     broadcaster,
-    { assertNotBotOwned: async () => undefined },
+    { route: async () => ({ kind: 'ordinary' as const }) },
   );
 }
 function motion(h: SweepHarness) {

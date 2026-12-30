@@ -251,6 +251,13 @@ export {
   type BotRunPolicyProvider,
 } from './lib/permission/bot-run-policy.provider';
 export {
+  BOT_RUN_ATTENDANCE_TOKEN,
+  UNATTENDED_BOT_RUN_ATTENDANCE,
+  type BotRunAttendanceLookup,
+  type BotRunAttendancePort,
+  type PromptAnswerSource,
+} from './lib/permission/bot-run-attendance.port';
+export {
   BOT_HOST_DENIED_BUILTIN_TOOLS,
   BOT_HOST_DENIED_MCP_BASE_NAMES,
   BOT_HOST_DENIED_TOOLS,

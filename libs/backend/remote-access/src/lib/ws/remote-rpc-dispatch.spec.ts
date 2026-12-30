@@ -177,6 +177,22 @@ it.each(['response', 'payload'])(
   },
 );
 
+it('forwards a permission answer with the remote client source, never as the desktop', async () => {
+  // The host maps any non-desktop source to a remote answer, which a bot
+  // run's prompt refuses; the frame cannot pick its own source.
+  const { gateway, run, client } = setup();
+  const type = M.SDK_PERMISSION_RESPONSE;
+  await run({ type, response: { id, decision: 'allow' }, source: 'desktop' });
+  expect(gateway.dispatchFireAndForget).toHaveBeenCalledTimes(1);
+  const [, , source] = gateway.dispatchFireAndForget.mock.calls[0];
+  expect(source).toEqual(client.source);
+  expect(source).toEqual({
+    kind: 'remote',
+    deviceId: 'dev',
+    clientId: expect.any(String),
+  });
+});
+
 it('uses host ids and restores the client id only on the reply', async () => {
   const { ws, gateway, run } = setup();
   await run(call());

@@ -151,6 +151,20 @@ it('escalates a stuck child and bounds the wait even without an exit', async () 
   expect(jest.getTimerCount()).toBe(0);
 });
 
+it.each([0, 1, -1, Number.NaN, 1.5, process.pid])(
+  'never escalates to the unsafe pid %s',
+  async (pid) => {
+    jest.useFakeTimers();
+    const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
+    const { child, transport } = setup();
+    child.pid = pid;
+    const done = transport.terminate();
+    jest.advanceTimersByTime(7000);
+    await done;
+    expect(kill).not.toHaveBeenCalled();
+  },
+);
+
 it('bounds a failed spawn without signalling a missing pid', async () => {
   jest.useFakeTimers();
   const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
