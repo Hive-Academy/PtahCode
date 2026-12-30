@@ -769,6 +769,8 @@ export interface ChatCarryOverParams {
   workspacePath: string;
   name?: string;
   ptahUiFence?: boolean;
+  /** The Delegate first switch of the tab. Absent: the host uses the stored mode. */
+  delegateFirst?: DelegateFirstMode;
   /**
    * UUID the renderer mints per launch. The host stamps it on the first
    * `SESSION_ID_RESOLVED` of this tab after the launch's start, as
