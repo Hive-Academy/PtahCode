@@ -24,6 +24,9 @@ export interface CollapsedView {
   readonly bubbles: readonly Bubble[];
   /** Memories shown as single nodes: the members of the open group. */
   readonly visibleNodeIds: readonly string[];
+  /** Links between two memories of the open group, unchanged: each keeps its kind and weight. */
+  readonly memberEdges: readonly GroupEdge[];
+  /** Links with a bubble at one end or at both ends, counted per pair of ends. */
   readonly edges: readonly CollapsedEdge[];
 }
 
@@ -33,8 +36,8 @@ export function bubbleIdOf(groupId: string): string {
 
 /**
  * Collapses every group into a bubble, except `openGroupId`, whose memories stay visible.
- * Links between two memories of one bubble are dropped; the other links are counted per pair of
- * ends (bubble or memory). Same input, same output.
+ * Links between two memories of one bubble are dropped, links between two visible memories stay
+ * as they are, and the other links are counted per pair of ends. Same input, same output.
  */
 export function collapseGroups(
   assignment: GroupAssignment,
@@ -63,6 +66,7 @@ export function collapseGroups(
     return groupId === openGroupId ? nodeId : bubbleIdOf(groupId);
   };
 
+  const memberEdges: GroupEdge[] = [];
   const counts = new Map<
     string,
     { source: string; target: string; count: number }
@@ -71,6 +75,10 @@ export function collapseGroups(
     const from = endOf(edge.source);
     const to = endOf(edge.target);
     if (from === null || to === null || from === to) continue;
+    if (from === edge.source && to === edge.target) {
+      memberEdges.push(edge);
+      continue;
+    }
     const [source, target] = from < to ? [from, to] : [to, from];
     const key = `${source}\u0000${target}`;
     const entry = counts.get(key);
@@ -81,5 +89,5 @@ export function collapseGroups(
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([, entry]) => ({ id: `${entry.source}|${entry.target}`, ...entry }));
 
-  return { bubbles, visibleNodeIds, edges: collapsed };
+  return { bubbles, visibleNodeIds, memberEdges, edges: collapsed };
 }

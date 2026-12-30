@@ -5,7 +5,7 @@ import type {
 import { collapseGroups } from '../grouping/collapse-groups';
 import { assignGroupColors } from '../grouping/group-color';
 import { groupSeedPositions } from '../grouping/group-layout';
-import type { GroupAssignment } from '../grouping/group.types';
+import type { GroupAssignment, GroupEdge } from '../grouping/group.types';
 import type {
   GraphModel,
   GraphPalette,
@@ -124,7 +124,7 @@ export function buildGraphModel(
 }
 
 function toRenderEdge(
-  edge: MemoryGraphEdgeWire,
+  edge: GroupEdge,
   theme: GraphPalette,
   edgeFloor: number,
 ): RenderEdge {
@@ -228,9 +228,12 @@ function buildCollapsed(
   }
   nodes.sort((a, b) => a.id.localeCompare(b.id));
 
-  const renderEdges: RenderEdge[] = view.edges.map((edge) => {
+  const renderEdges: RenderEdge[] = view.memberEdges.map((edge) =>
+    toRenderEdge(edge, theme, edgeFloor),
+  );
+  for (const edge of view.edges) {
     const weight = Math.min(1, 0.3 + edge.count / 20);
-    return {
+    renderEdges.push({
       id: `bubble-edge:${edge.id}`,
       source: edge.source,
       target: edge.target,
@@ -240,8 +243,8 @@ function buildCollapsed(
       opacity: Math.max(edgeFloor, 0.6),
       count: edge.count,
       ...(theme.edges ? { color: theme.edges.semantic } : {}),
-    };
-  });
+    });
+  }
   renderEdges.sort((a, b) => a.id.localeCompare(b.id));
   return {
     nodes,

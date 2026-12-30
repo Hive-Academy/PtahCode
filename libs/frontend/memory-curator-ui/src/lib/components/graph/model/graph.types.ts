@@ -71,7 +71,7 @@ export interface RenderEdge {
   readonly dash: 'solid' | 'dashed' | 'dotted';
   readonly opacity: number;
   readonly color?: string;
-  /** Set on an edge between bubbles: the number of memory links it stands for. */
+  /** Set on an edge with a bubble at one end or both: the number of memory links it stands for. */
   readonly count?: number;
 }
 

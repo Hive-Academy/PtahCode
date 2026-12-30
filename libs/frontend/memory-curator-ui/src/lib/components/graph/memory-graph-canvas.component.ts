@@ -686,9 +686,14 @@ export class MemoryGraphCanvasComponent {
       );
       return;
     }
-    const count = this.model().edges.filter(
-      (edge) => edge.source === id || edge.target === id,
-    ).length;
+    // An edge to a bubble stands for `count` memory links.
+    const count = this.model().edges.reduce(
+      (sum, edge) =>
+        edge.source === id || edge.target === id
+          ? sum + (edge.count ?? 1)
+          : sum,
+      0,
+    );
     const base = `${node.wire.subject || 'Untitled'}, ${node.wire.kind}, ${node.wire.tier}, ${count} links`;
     const group = this.activeGroupLabel(node);
     this.announcement.set(group ? `${base}, ${group}` : base);

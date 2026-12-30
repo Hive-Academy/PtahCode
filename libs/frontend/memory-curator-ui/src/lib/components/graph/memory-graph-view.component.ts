@@ -40,6 +40,7 @@ import {
   palettesEqual,
   readGraphPalette,
 } from './graph-palette';
+import { BUBBLE_PREFIX } from './grouping/collapse-groups';
 import { buildGraphModel, type GraphGrouping } from './model/build-graph-model';
 import { withBubbleDistances, withBubbleIds } from './model/bubble-sets';
 import type { GraphPalette } from './model/graph.types';
@@ -563,8 +564,8 @@ export class MemoryGraphViewComponent {
 
   protected onCanvasNodeEnter(id: string): void {
     // Enter on a bubble opened its group in `onCanvasNodeSelect`; there is no memory to inspect.
-    if (this.model().nodes.some((node) => node.id === id && node.bubble))
-      return;
+    // The model no longer has the bubble at this point, so only the id can tell.
+    if (id.startsWith(BUBBLE_PREFIX)) return;
     this.inspectorHistory = [];
     this.restoreLinkFocus.set(null);
     this.inspectorOpener = { kind: 'canvas', nodeId: id };

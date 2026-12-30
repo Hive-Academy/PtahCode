@@ -336,6 +336,95 @@ describe('MemoryGraphViewComponent', () => {
     expect(state.openGroup).toHaveBeenCalledWith('fact');
     expect(state.select).not.toHaveBeenCalled();
   });
+  describe('Enter on a group bubble', () => {
+    const memoryGroup = (id: string, label: string, nodeId: string) => ({
+      id,
+      label,
+      count: 1,
+      nodeIds: [nodeId],
+      other: false,
+    });
+    const press = (key: string): void => {
+      find('memory-graph-canvas')?.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+      );
+    };
+    /** Steps through the canvas with the keyboard until a bubble has the focus. */
+    const focusBubble = (): void => {
+      const live = (): string =>
+        find('memory-graph-live')?.textContent?.trim() ?? '';
+      for (let i = 0; i < 2 && !live().includes('Press Enter'); i++) {
+        press('n');
+        fixture.detectChanges();
+      }
+      expect(live()).toContain('Press Enter to open it.');
+    };
+    beforeEach(async () => {
+      state.groupAssignment.set({
+        key: 'kind',
+        loaded: 2,
+        groups: [
+          memoryGroup('fact', 'Fact', 'a'),
+          memoryGroup('event', 'Event', 'b'),
+        ],
+        byNode: new Map([
+          ['a', 'fact'],
+          ['b', 'event'],
+        ]),
+      });
+      state.view.update((view) => ({
+        ...view,
+        groupBy: 'kind',
+        collapse: true,
+      }));
+      state.openGroupId.set('fact');
+      await flush();
+      find('memory-graph-canvas')?.focus();
+    });
+
+    it('opens the group and leaves no focus request for a later click', async () => {
+      focusBubble();
+      press('Enter');
+      await flush();
+      expect(state.openGroup).toHaveBeenCalledWith('event');
+      expect(state.select).not.toHaveBeenCalled();
+
+      renderer.emit('nodeClick', { id: 'b', additive: false });
+      await flush();
+      expect(find('memory-inspector')).toBeTruthy();
+      expect(document.activeElement).toBe(find('memory-graph-canvas'));
+    });
+
+    it('keeps the focus on the canvas and the inspector history', async () => {
+      renderer.emit('nodeClick', { id: 'a', additive: false });
+      await flush();
+      root
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="memory-inspector"] button[data-node-id="b"]',
+        )
+        ?.click();
+      state.openGroupId.set('event');
+      await flush();
+      expect(state.selectedIds()).toEqual(['b']);
+
+      find('memory-graph-canvas')?.focus();
+      focusBubble();
+      press('Enter');
+      await flush();
+      expect(state.openGroup).toHaveBeenCalledWith('fact');
+      expect(document.activeElement).toBe(find('memory-graph-canvas'));
+
+      find('memory-inspector')?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await flush();
+      expect(state.selectedIds()).toEqual(['a']);
+    });
+  });
   it('clears selection from canvas', () => {
     state.select('a');
     fixture.detectChanges();

@@ -198,6 +198,53 @@ describe('with a grouping', () => {
     );
   });
 
+  it('draws the links inside the open group as without a grouping and counts the links to bubbles', () => {
+    const theme: GraphPalette = {
+      ...groupPalette,
+      edges: { semantic: '#a00', subject: '#0a0', session: '#00a' },
+    };
+    const inside = [
+      { source: '1', target: '2', kind: 'semantic', weight: 0.8 },
+      { source: '1', target: '2', kind: 'session', weight: 1 },
+      { source: '1', target: '2', kind: 'subject', weight: 1 },
+    ] as MemoryGraphEdgeWire[];
+    const toBubble = [
+      { source: '1', target: '3', kind: 'subject', weight: 1 },
+      { source: '1', target: '3', kind: 'session', weight: 1 },
+    ] as MemoryGraphEdgeWire[];
+    const assignment = groupNodesByField(grouped, 'session');
+    const model = buildGraphModel(
+      grouped,
+      [...toBubble, ...inside],
+      DEFAULT_GRAPH_VIEW,
+      theme,
+      {
+        assignment,
+        collapse: true,
+        openGroupId: assignment.byNode.get('1') ?? null,
+      },
+    );
+    const ungrouped = buildGraphModel(
+      grouped,
+      inside,
+      DEFAULT_GRAPH_VIEW,
+      theme,
+    );
+    expect(ungrouped.edges.map((edge) => edge.kind)).toEqual([
+      'semantic',
+      'session',
+      'subject',
+    ]);
+    expect(model.edges.filter((edge) => edge.count === undefined)).toEqual(
+      ungrouped.edges,
+    );
+    expect(
+      model.edges
+        .filter((edge) => edge.count !== undefined)
+        .map((edge) => edge.count),
+    ).toEqual([2]);
+  });
+
   it.each([false, true])(
     'keeps the layout key when only the group counts change (collapse: %s)',
     (collapse) => {

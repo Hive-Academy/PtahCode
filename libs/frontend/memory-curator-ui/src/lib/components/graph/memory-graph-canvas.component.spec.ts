@@ -879,6 +879,38 @@ describe('MemoryGraphCanvasComponent', () => {
     ).toContain('Billing, group of 5 memories. Press Enter to open it.');
   });
 
+  it('announces every memory link that an edge to a bubble stands for', async () => {
+    const fixture = await create();
+    const edge = {
+      source: 'a',
+      kind: 'semantic',
+      weight: 1,
+      dash: 'solid',
+      opacity: 1,
+    } as const;
+    fixture.componentRef.setInput('model', {
+      ...model,
+      edges: [
+        { ...edge, id: 'semantic:a:b', target: 'b' },
+        {
+          ...edge,
+          id: 'bubble-edge:a|bubble:g1',
+          target: 'bubble:g1',
+          count: 3,
+        },
+      ],
+    } satisfies GraphModel);
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    host.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'n', bubbles: true }),
+    );
+    fixture.detectChanges();
+    expect(
+      host.querySelector('[data-testid="memory-graph-live"]')?.textContent,
+    ).toContain('Alpha, fact, core, 4 links');
+  });
+
   describe('pan to a memory that is not in the model yet', () => {
     const withC: GraphModel = {
       ...model,

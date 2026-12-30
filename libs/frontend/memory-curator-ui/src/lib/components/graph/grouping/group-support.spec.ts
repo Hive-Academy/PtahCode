@@ -149,7 +149,8 @@ describe('collapseGroups', () => {
     expect(keys).toContain(`a>${bubbleIdOf('g2')}:1`);
     expect(keys).toContain(`b>${bubbleIdOf('g2')}:1`);
     expect(keys).toContain(`${bubbleIdOf('g2')}>${bubbleIdOf('g3')}:1`);
-    expect(keys.some((k) => k.startsWith('a>b'))).toBe(true);
+    expect(result.edges).toHaveLength(3);
+    expect(result.memberEdges).toEqual([edges[0]]);
   });
 
   it('skips edges whose ends are not grouped', () => {
