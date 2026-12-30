@@ -62,7 +62,9 @@ describe('registerBotDraftAdapters & BotDraftSessionLookupAdapter', () => {
   it('expires session drafts on metadata deleted events, ignores other kinds, logs failures, and unsubscribes on dispose', async () => {
     const child = container.createChildContainer();
     const events = new EventEmitter();
-    const expireSession = jest.fn(() => ['draft-1']);
+    const expireSession = jest.fn((id: string) =>
+      id === 'tab-1' ? ['draft-1'] : [],
+    );
     const expireDue = jest.fn(() => []);
     const notifier = jest.fn();
     const logger = {
@@ -88,6 +90,7 @@ describe('registerBotDraftAdapters & BotDraftSessionLookupAdapter', () => {
     child.registerInstance(PERSISTENCE_TOKENS.BOT_DRAFT_REPOSITORY, {
       expireSession,
       expireDue,
+      listStaleAccepting: () => [],
     } as unknown as BotDraftRepositoryPort);
     child.registerInstance(BOT_DRAFT_TOKENS.CHANGE_NOTIFIER, notifier);
     child.registerInstance(MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER, {
@@ -118,6 +121,12 @@ describe('registerBotDraftAdapters & BotDraftSessionLookupAdapter', () => {
     });
     expect(expireSession).not.toHaveBeenCalled();
 
+    child.registerInstance(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, {
+      find: (id: string) =>
+        id === 's-1'
+          ? { realSessionId: 's-1', tabId: 'tab-1', config: { tabId: 'tab-1' } }
+          : undefined,
+    });
     events.emit('changed', {
       kind: 'deleted',
       sessionId: 's-1',
@@ -125,6 +134,7 @@ describe('registerBotDraftAdapters & BotDraftSessionLookupAdapter', () => {
     });
     await Promise.resolve();
     expect(expireSession).toHaveBeenCalledWith('s-1', expect.any(Number));
+    expect(expireSession).toHaveBeenCalledWith('tab-1', expect.any(Number));
     expect(notifier).toHaveBeenCalledWith('draft-1');
 
     expireSession.mockImplementationOnce(() => {

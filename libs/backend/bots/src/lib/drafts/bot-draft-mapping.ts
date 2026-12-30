@@ -348,10 +348,15 @@ export async function collectBotCatalogDiagnostics(
   skillIds: readonly string[],
   runtime: BotRuntime,
   severity: 'warning' | 'error',
+  toolRequirements: BotEditable['toolRequirements'],
 ): Promise<BotDraftToolDiagnostic[]> {
   let catalog;
   try {
-    catalog = await bots.catalog(scope);
+    catalog = await bots.catalog(scope, {
+      runtime,
+      skills: skillIds.map((id) => ({ id })),
+      toolRequirements,
+    });
   } catch {
     return [
       {
@@ -425,6 +430,7 @@ export async function collectProposalDiagnostics(
       proposed.skills,
       proposed.runtime,
       severity,
+      proposed.toolRequirements,
     )),
   );
   return diagnostics;
@@ -438,7 +444,11 @@ export async function verifyAcceptCatalog(
 ): Promise<void> {
   let catalog;
   try {
-    catalog = await bots.catalog(scope);
+    catalog = await bots.catalog(scope, {
+      runtime: definition.runtime,
+      skills: definition.skills.map((id) => ({ id })),
+      toolRequirements: definition.toolRequirements,
+    });
   } catch {
     throw new BotDraftError('CATALOG_UNAVAILABLE');
   }

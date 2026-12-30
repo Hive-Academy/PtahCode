@@ -2,6 +2,7 @@ import { instanceCachingFactory, type DependencyContainer } from 'tsyringe';
 import {
   SDK_TOKENS,
   type SessionMetadataStore,
+  type SessionLifecycleManager,
 } from '@ptah-extension/agent-sdk';
 import {
   BOTS_TOKENS,
@@ -153,18 +154,28 @@ export function registerBotDraftAdapters(container: DependencyContainer): void {
         const unsubscribe = store.onMetadataChanged(({ sessionId, kind }) => {
           if (disposed || kind !== 'deleted') return;
           try {
-            void Promise.resolve(service.expireSession(sessionId)).catch(
-              (error: unknown) => {
-                logger?.warn(
-                  '[BotDrafts] Failed to expire drafts for deleted session',
-                  {
-                    sessionId,
-                    error:
-                      error instanceof Error ? error.message : String(error),
-                  },
-                );
-              },
-            );
+            const lifecycle = c.isRegistered(
+              SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
+              true,
+            )
+              ? c.resolve<SessionLifecycleManager>(
+                  SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
+                )
+              : undefined;
+            const routingId = lifecycle?.find(sessionId)?.tabId ?? sessionId;
+            void Promise.all(
+              [...new Set([sessionId, routingId])].map((id) =>
+                service.expireSession(id),
+              ),
+            ).catch((error: unknown) => {
+              logger?.warn(
+                '[BotDrafts] Failed to expire drafts for deleted session',
+                {
+                  sessionId,
+                  error: error instanceof Error ? error.message : String(error),
+                },
+              );
+            });
           } catch (error: unknown) {
             logger?.warn(
               '[BotDrafts] Failed to expire drafts for deleted session',

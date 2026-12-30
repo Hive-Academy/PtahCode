@@ -276,7 +276,10 @@ class InMemoryBotsPort implements BotDraftBotsPort {
     return this.bots.get(id) ?? null;
   }
 
-  async catalog(_scope: BotScope) {
+  async catalog(
+    _scope: BotScope,
+    _selection?: Parameters<BotDraftBotsPort['catalog']>[1],
+  ) {
     if (this.catalogThrows) throw new Error('Catalog crashed');
     return {
       status: this.catalogStatus,
@@ -2239,4 +2242,308 @@ describe('BotDraftService', () => {
       expect(throwingHarness.logger.warn).toHaveBeenCalledTimes(1);
     });
   });
+});
+
+describe('review regressions', () => {
+  it('uses the selected catalog for propose, view, diagnostics and accept despite unrelated discovery failure', async () => {
+    const { service, bots, caller, viewer } = createHarness();
+    const catalog = jest
+      .spyOn(bots, 'catalog')
+      .mockImplementation(async (_scope, selection) => ({
+        status: selection?.runtime.kind === 'default' ? 'available' : 'partial',
+        skillIds: [],
+        toolIds: [],
+        runtimeAvailable: () => true,
+      }));
+    const draft = await service.propose(
+      { draft: { name: 'Selected bot', whyBot: 'Why', instructions: 'Do' } },
+      caller,
+    );
+    expect(draft.diagnostics).toEqual([]);
+    const view = await service.view(draft.draftId, viewer);
+    expect(view.diagnostics).toEqual([]);
+    const result = await service.accept(
+      {
+        operation: 'create',
+        draftId: draft.draftId,
+        draftRevision: view.draftRevision,
+        proposedHash: view.proposedHash,
+        instructionsShown: true,
+        definition: view.proposed,
+        enableAfterCreate: false,
+      },
+      viewer,
+    );
+    expect(result.status).toBe('created');
+    expect(
+      (await service.getForAgent({ id: result.botId }, caller)).diagnostics,
+    ).toEqual([]);
+    expect(catalog).toHaveBeenCalledWith(expect.anything(), {
+      runtime: { kind: 'default' },
+      skills: [],
+      toolRequirements: { allow: [], deny: [] },
+    });
+  });
+
+  it('preserves saved values beyond agent limits through proposal, view and accept', async () => {
+    const { service, bots, caller, viewer } = createHarness();
+    const id = makeUuid(900);
+    const saved = makeBotRecord(id, {
+      name: 'N'.repeat(61),
+      description: 'D'.repeat(301),
+      instructions: 'Line one\r\n' + 'I'.repeat(16001) + '\u200b',
+      skills: Array.from({ length: 13 }, (_, i) => ({ id: `skill-${i}` })),
+      origin: {
+        kind: 'legacy',
+        source: {
+          kind: 'preset',
+          presetId: 'preset',
+          sourceLocationId: 'source',
+          itemId: 'item',
+        },
+        fingerprint: 'fingerprint',
+        originalRole: 'role',
+        originalInstructions: 'instructions',
+        inactiveTriggers: Array.from({ length: 4 }, () => 'T'.repeat(201)),
+        inactiveModes: [],
+      },
+    });
+    bots.bots.set(id, saved);
+    saved.skills.forEach((skill) => bots.installedSkills.add(skill.id));
+    const draft = await service.proposeUpdate(
+      {
+        botId: id,
+        expectedRevision: 1,
+        changes: { approvalMode: 'deny' },
+        rationale: 'Require denial',
+      },
+      caller,
+    );
+    const view = BotDraftViewSchema.parse(
+      await service.view(draft.draftId, viewer),
+    );
+    expect(view.proposed).toMatchObject({
+      name: saved.name,
+      description: saved.description,
+      instructions: saved.instructions,
+      skills: saved.skills.map((skill) => skill.id),
+      triggerNotes:
+        saved.origin.kind === 'legacy' ? saved.origin.inactiveTriggers : [],
+    });
+    expect(view.changedFields).toEqual(['approvalMode']);
+    const params = {
+      operation: 'update',
+      draftId: draft.draftId,
+      draftRevision: view.draftRevision,
+      proposedHash: view.proposedHash,
+      instructionsShown: true,
+      definition: view.proposed,
+    };
+    await expect(
+      service.accept(
+        {
+          ...params,
+          definition: { ...view.proposed, description: 'X'.repeat(301) },
+        },
+        viewer,
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    await expect(
+      service.proposeUpdate(
+        {
+          botId: id,
+          expectedRevision: 1,
+          changes: { instructions: 'X'.repeat(16001) },
+          rationale: 'Change instructions',
+        },
+        caller,
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect((await service.accept(params, viewer)).status).toBe('updated');
+    expect(bots.updateInputs[0].definition).toMatchObject({
+      name: saved.name,
+      description: saved.description,
+      instructions: saved.instructions,
+      skills: saved.skills,
+    });
+    bots.bots.set(id, { ...saved, revision: 3, description: 'D'.repeat(1000) });
+    expect(
+      BotDraftViewSchema.parse(await service.view(draft.draftId, viewer)).target
+        ?.current.description,
+    ).toBe('D'.repeat(1000));
+  });
+
+  it.each(['accept', 'sweep'] as const)(
+    'never credits an unrelated edit during stale update recovery via %s',
+    async (via) => {
+      const { service, bots, repository, caller, viewer, advance, onChanged } =
+        createHarness();
+      const id = makeUuid(901);
+      const saved = makeBotRecord(id);
+      bots.bots.set(id, saved);
+      const draft = await service.proposeUpdate(
+        {
+          botId: id,
+          expectedRevision: 1,
+          changes: { instructions: 'Proposed change' },
+          rationale: 'Why',
+        },
+        caller,
+      );
+      const view = await service.view(draft.draftId, viewer);
+      repository.claimAccept(
+        draft.draftId,
+        view.draftRevision,
+        view.proposedHash,
+        'interrupted',
+        1_000_000,
+      );
+      bots.bots.set(id, {
+        ...saved,
+        revision: 2,
+        description: 'Unrelated manual edit',
+      });
+      advance(300_001);
+      onChanged.mockClear();
+      if (via === 'accept') {
+        await expect(
+          service.accept(
+            {
+              operation: 'update',
+              draftId: draft.draftId,
+              draftRevision: view.draftRevision,
+              proposedHash: view.proposedHash,
+              instructionsShown: true,
+              definition: view.proposed,
+            },
+            viewer,
+          ),
+        ).rejects.toMatchObject({ code: 'DRAFT_EXPIRED' });
+      } else {
+        await service.expireDue();
+        expect(onChanged).toHaveBeenCalledWith([draft.draftId]);
+      }
+      expect(repository.get(draft.draftId)).toMatchObject({
+        status: 'expired',
+        resultJson: null,
+      });
+      expect(bots.updateInputs).toHaveLength(0);
+    },
+  );
+
+  it('sweeps stale creates after a saved bot and releases unwritten claims without an accept', async () => {
+    const { service, bots, repository, caller, viewer, advance, onChanged } =
+      createHarness();
+    const saved = await service.propose(
+      { draft: { name: 'Saved', whyBot: 'Why', instructions: 'Do' } },
+      caller,
+    );
+    const pending = await service.propose(
+      { draft: { name: 'Pending', whyBot: 'Why', instructions: 'Do' } },
+      caller,
+    );
+    for (const draft of [saved, pending]) {
+      const view = await service.view(draft.draftId, viewer);
+      repository.claimAccept(
+        draft.draftId,
+        view.draftRevision,
+        view.proposedHash,
+        draft.draftId,
+        1_000_000,
+      );
+    }
+    const botId = makeUuid(902);
+    bots.bots.set(botId, makeBotRecord(botId));
+    bots.originDrafts.set(saved.draftId, botId);
+    advance(300_001);
+    onChanged.mockClear();
+    await service.expireDue();
+    expect(repository.get(saved.draftId)?.status).toBe('created');
+    expect(repository.get(pending.draftId)?.status).toBe('pending-review');
+    expect(onChanged).toHaveBeenCalledWith([saved.draftId]);
+    expect(onChanged).toHaveBeenCalledWith([pending.draftId]);
+    expect(bots.createInputs).toHaveLength(0);
+    await service.reject({ draftId: pending.draftId }, viewer);
+    expect(repository.get(pending.draftId)?.status).toBe('rejected');
+  });
+});
+
+it('does not write an update twice when completion fails after a user-edited save', async () => {
+  const { service, bots, repository, caller, viewer, advance } =
+    createHarness();
+  const id = makeUuid(903);
+  bots.bots.set(id, makeBotRecord(id));
+  const draft = await service.proposeUpdate(
+    {
+      botId: id,
+      expectedRevision: 1,
+      changes: { instructions: 'Proposed change' },
+      rationale: 'Why',
+    },
+    caller,
+  );
+  const view = await service.view(draft.draftId, viewer);
+  const params = {
+    operation: 'update',
+    draftId: draft.draftId,
+    draftRevision: view.draftRevision,
+    proposedHash: view.proposedHash,
+    instructionsShown: true,
+    definition: { ...view.proposed, instructions: 'User-edited change' },
+  };
+  jest.spyOn(repository, 'completeAccept').mockImplementationOnce(() => {
+    throw new Error('write unavailable');
+  });
+  await expect(service.accept(params, viewer)).rejects.toMatchObject({
+    code: 'PERSISTENCE_UNAVAILABLE',
+  });
+  expect(repository.get(draft.draftId)?.status).toBe('accepting');
+  expect(bots.bots.get(id)?.instructions).toBe('User-edited change');
+  advance(300_001);
+  await service.expireDue();
+  await expect(service.accept(params, viewer)).rejects.toMatchObject({
+    code: 'DRAFT_EXPIRED',
+  });
+  expect(bots.updateInputs).toHaveLength(1);
+  expect(repository.get(draft.draftId)?.resultJson).toBeNull();
+});
+
+it('leaves fresh claims alone and releases unchanged stale update claims before expiry', async () => {
+  const { service, bots, repository, caller, viewer, advance } =
+    createHarness();
+  const id = makeUuid(904);
+  bots.bots.set(id, makeBotRecord(id));
+  const draft = await service.proposeUpdate(
+    {
+      botId: id,
+      expectedRevision: 1,
+      changes: { instructions: 'Proposed change' },
+      rationale: 'Why',
+    },
+    caller,
+  );
+  const view = await service.view(draft.draftId, viewer);
+  repository.claimAccept(
+    draft.draftId,
+    view.draftRevision,
+    view.proposedHash,
+    'claim',
+    1_000_000,
+  );
+  await service.expireDue();
+  expect(repository.get(draft.draftId)?.status).toBe('accepting');
+  advance(300_001);
+  await service.expireDue();
+  expect(repository.get(draft.draftId)?.status).toBe('pending-review');
+  expect(bots.updateInputs).toHaveLength(0);
+  repository.claimAccept(
+    draft.draftId,
+    view.draftRevision,
+    view.proposedHash,
+    'claim-2',
+    1_300_001,
+  );
+  advance(BOT_DRAFT_LIMITS.idleTtlMs);
+  expect(await service.expireDue()).toBe(1);
+  expect(repository.get(draft.draftId)?.status).toBe('expired');
 });

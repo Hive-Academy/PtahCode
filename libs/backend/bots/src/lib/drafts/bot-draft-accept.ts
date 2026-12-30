@@ -1,5 +1,6 @@
 import {
   containsHiddenCharacterMarker,
+  BotDraftChangesSchema,
   type BotDraftAcceptParams,
   type BotDraftAcceptResult,
   type BotDraftInput,
@@ -11,6 +12,9 @@ import { computeBotDraftHash } from './bot-draft-hash';
 import {
   assertDesktopControlInactive,
   checkBotDuplicateName,
+  computeChangedFields,
+  fromBotRecordToDraftInput,
+  parseDraftSchema,
   lazilyExpireDraftRow,
   mapCreateConfirmations,
   mapUpdateConfirmations,
@@ -57,6 +61,7 @@ export interface BotDraftAcceptDependencies {
   now: () => number;
   newId: () => string;
   logger?: { warn(message: string, meta?: unknown): void };
+  onChanged?: (draftIds: readonly string[]) => void;
 }
 
 /** Coordinates serialized draft acceptance, confirmation checks, claims, and recovery. */
@@ -72,6 +77,13 @@ export class BotDraftAcceptCoordinator {
   ): Promise<BotDraftAcceptResult> {
     return this.acceptMutex.runExclusive(() =>
       this.executeAccept(params, viewer),
+    );
+  }
+
+  /** Used by startup and expiry sweeps, serialized with active accepts. */
+  recover(): Promise<void> {
+    return this.acceptMutex.runExclusive(() =>
+      this.recoverStaleClaims(this.deps.now()),
     );
   }
 
@@ -122,6 +134,23 @@ export class BotDraftAcceptCoordinator {
     }
 
     const targetBot = await this.verifyAcceptTarget(row, definition, now);
+    if (targetBot) {
+      const changedFields = new Set([
+        ...computeChangedFields(
+          fromBotRecordToDraftInput(targetBot),
+          definition,
+        ),
+        'whyBot',
+      ]);
+      parseDraftSchema(
+        BotDraftChangesSchema,
+        Object.fromEntries(
+          Object.entries(definition).filter(([field]) =>
+            changedFields.has(field),
+          ),
+        ),
+      );
+    }
     const requiredConfirmations = targetBot
       ? mapUpdateConfirmations(definition, targetBot)
       : mapCreateConfirmations(definition);
@@ -273,7 +302,7 @@ export class BotDraftAcceptCoordinator {
 
     // Once the bot write has succeeded the claim must stay: releasing it would
     // show a pending draft whose bot already exists (and may be turned on).
-    // Stale-claim recovery finishes the row from the bot that was written.
+    // Recovery resolves the stale row without repeating the bot write.
     let botWritten = false;
     try {
       await assertDesktopControlInactive(this.deps.desktopControl);
@@ -357,6 +386,7 @@ export class BotDraftAcceptCoordinator {
     for (const stale of staleRows) {
       try {
         await this.recoverStaleClaim(stale, now);
+        this.deps.onChanged?.([stale.draftId]);
       } catch (error: unknown) {
         // One bad row must not block every accept.
         this.deps.logger?.warn('Failed to recover a stale bot draft claim.', {
@@ -373,22 +403,37 @@ export class BotDraftAcceptCoordinator {
   ): Promise<void> {
     const claim = stale.acceptClaim;
     if (!claim) return;
-    // A create leaves a bot with the draft as its origin. An update leaves no
-    // origin, so a target whose revision moved past the draft base counts as
-    // the saved update (any later change needs a new draft either way).
-    let existingBot = await this.deps.bots.findByOriginDraft(stale.draftId);
-    if (
-      !existingBot &&
-      stale.operation === 'update' &&
-      stale.targetBotId !== null &&
-      stale.baseRevision !== null
-    ) {
-      const target = await this.deps.bots.get(stale.targetBotId);
-      if (target && target.revision > stale.baseRevision) existingBot = target;
+    // Updates have no durable write receipt. A moved revision cannot prove this
+    // draft was applied, so expire it instead of reporting success or retrying.
+    if (stale.operation === 'update') {
+      const target =
+        stale.targetBotId === null
+          ? null
+          : await this.deps.bots.get(stale.targetBotId);
+      if (
+        !target ||
+        target.archivedAt !== null ||
+        target.revision !== stale.baseRevision
+      ) {
+        runDraftRepo(() =>
+          this.deps.repository.setStatus(
+            stale.draftId,
+            ['accepting'],
+            'expired',
+            { updatedAt: now },
+          ),
+        );
+      } else {
+        runDraftRepo(() =>
+          this.deps.repository.releaseAccept(stale.draftId, claim),
+        );
+      }
+      return;
     }
+    const existingBot = await this.deps.bots.findByOriginDraft(stale.draftId);
     if (existingBot) {
       const result: BotDraftAcceptResult = {
-        status: stale.operation === 'update' ? 'updated' : 'created',
+        status: 'created',
         botId: existingBot.id,
         revision: existingBot.revision,
         enabled: existingBot.enabled,

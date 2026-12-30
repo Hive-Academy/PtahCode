@@ -334,3 +334,34 @@ describe('BotDraftsBotsAdapter', () => {
     }
   });
 });
+
+it('forwards the draft selection to catalog discovery', async () => {
+  const read = jest.fn<
+    ReturnType<BotCatalogPort['read']>,
+    Parameters<BotCatalogPort['read']>
+  >(async (_scope, selection) => ({
+    status: selection ? 'available' : 'partial',
+    mainProviders: [],
+    lanes: [],
+    skills: [],
+    toolIds: [],
+    diagnostics: [],
+  }));
+  const adapter = new BotDraftsBotsAdapter({
+    application: {
+      get: jest.fn(),
+      create: jest.fn(),
+      update: jest.fn(),
+      setEnabled: jest.fn(),
+    },
+    catalog: { read },
+    workspaceAuthorization: { authorize: async (root) => root },
+    workspace: { getWorkspaceFolders: () => ['/repo'] },
+    botRepository: { list: () => [] },
+    draftRepository: { get: () => null },
+  });
+  const { scope, runtime, skills, toolRequirements } = makeEditable();
+  const selection = { runtime, skills, toolRequirements };
+  expect((await adapter.catalog(scope, selection)).status).toBe('available');
+  expect(read).toHaveBeenCalledWith(scope, selection);
+});

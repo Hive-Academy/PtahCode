@@ -134,13 +134,16 @@ export class BotDraftsBotsAdapter implements BotDraftBotsPort {
     }
   }
 
-  async catalog(scope: BotScope): Promise<{
+  async catalog(
+    scope: BotScope,
+    selection?: Pick<BotEditable, 'runtime' | 'skills' | 'toolRequirements'>,
+  ): Promise<{
     status: 'available' | 'partial' | 'unavailable';
     skillIds: readonly string[];
     toolIds: readonly string[];
     runtimeAvailable(runtime: BotRuntime): boolean;
   }> {
-    const snapshot = await this.deps.catalog.read(scope);
+    const snapshot = await this.deps.catalog.read(scope, selection);
     return {
       status: snapshot.status,
       skillIds: snapshot.skills.map((skill) => skill.id),

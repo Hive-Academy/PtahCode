@@ -6,6 +6,7 @@ import {
   BOT_GET_DATA_NOTE,
   BotDraftAcceptParamsSchema,
   BotDraftCheckNameParamsSchema,
+  BotDraftChangesSchema,
   BotDraftEnableParamsSchema,
   BotDraftFieldNameSchema,
   BotDraftInputSchema,
@@ -96,6 +97,7 @@ export class BotDraftService {
       now: this.now,
       newId: this.newId,
       logger: deps.logger,
+      onChanged: (ids) => this.notifyChanged(ids),
     });
   }
 
@@ -143,6 +145,7 @@ export class BotDraftService {
       bot.skills.map((skill) => skill.id),
       bot.runtime,
       'warning',
+      bot.toolRequirements,
     );
     const mapped = fromBotRecordToDraftInput(bot);
     return {
@@ -244,7 +247,20 @@ export class BotDraftService {
         },
       );
     }
-    const { cleaned, hints } = this.sanitizeFullDraft(mergedRaw);
+    const sanitized = sanitizeAndInspectBotDraft(mergedRaw);
+    const changedFields = new Set([...Object.keys(args.changes), 'whyBot']);
+    const cleanedChanges = parseDraftSchema(
+      BotDraftChangesSchema,
+      Object.fromEntries(
+        Object.entries(sanitized.cleaned).filter(([field]) =>
+          changedFields.has(field),
+        ),
+      ),
+    );
+    const cleaned: BotDraftInput = { ...mergedRaw, ...cleanedChanges };
+    const hints = sanitized.hints.filter((hint) =>
+      changedFields.has(hint.field),
+    );
     const now = this.now();
     runDraftRepo(() => this.deps.repository.expireDue(now));
     this.limits.enforceProposalRateLimit(caller.rootSessionId, now);
@@ -253,7 +269,7 @@ export class BotDraftService {
       target.scope.kind === 'workspace'
         ? target.scope.workspaceRoot
         : caller.workspaceRoot;
-    const changedFields = BotDraftFieldNameSchema.options.filter((field) =>
+    const proposedFields = BotDraftFieldNameSchema.options.filter((field) =>
       Object.hasOwn(args.changes, field),
     );
     const result = await this.saveOrUpdateProposal({
@@ -269,7 +285,7 @@ export class BotDraftService {
       clientKey: args.clientKey,
       now,
     });
-    return { ...result, changedFields };
+    return { ...result, changedFields: proposedFields };
   }
 
   async statusForAgent(
@@ -540,6 +556,7 @@ export class BotDraftService {
   }
 
   async expireDue(): Promise<number> {
+    await this.acceptor.recover();
     const ids = runDraftRepo(() => this.deps.repository.expireDue(this.now()));
     if (ids.length > 0) this.notifyChanged(ids);
     return ids.length;

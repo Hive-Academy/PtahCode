@@ -117,7 +117,10 @@ export interface BotDraftBotsPort {
   /** Unarchived workspace bots of `workspaceRoot` plus user bots. */
   listVisible(workspaceRoot: string | null): Promise<BotRecord[]>;
   get(id: string): Promise<BotRecord | null>;
-  catalog(scope: BotScope): Promise<{
+  catalog(
+    scope: BotScope,
+    selection?: Pick<BotEditable, 'runtime' | 'skills' | 'toolRequirements'>,
+  ): Promise<{
     status: 'available' | 'partial' | 'unavailable';
     skillIds: readonly string[];
     toolIds: readonly string[];
