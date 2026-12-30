@@ -75,6 +75,17 @@ const DROPPED_INHERITED = [
   'PTAH_SETTINGS_DIR',
   'PTAH_CONFIG_PATH',
 ] as const;
+/**
+ * Variables that name where a provider CLI keeps its login. An isolated launch
+ * does not inherit them from the shell; a spec that needs a login passes them
+ * explicitly through `realLoginEnv()`.
+ */
+const LOGIN_ROOT_KEYS = [
+  'CLAUDE_CONFIG_DIR',
+  'CODEX_HOME',
+  'GROK_HOME',
+  'KIMI_CODE_HOME',
+] as const;
 const GIT_IDENTITY: ReadonlyArray<readonly [string, string, string]> = [
   ['GIT_AUTHOR_NAME', 'GIT_COMMITTER_NAME', 'user.name'],
   ['GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_EMAIL', 'user.email'],
@@ -145,6 +156,8 @@ export function resolveLaunchEnv(
     for (const key of HOME_KEYS) env[key] = ownedHome;
     for (const [key, parts] of Object.entries(XDG_DIRS))
       env[key] = path.join(ownedHome, ...parts);
+    // A login folder of the shell must not reach an isolated launch either.
+    for (const key of LOGIN_ROOT_KEYS) delete env[key];
     // Windows keeps per-user app data under these two variables.
     env['APPDATA'] = path.join(ownedHome, 'AppData', 'Roaming');
     env['LOCALAPPDATA'] = path.join(ownedHome, 'AppData', 'Local');
@@ -190,6 +203,13 @@ export function resolveLaunchEnv(
  * needs a real login (a live or evidence run) merges this into `opts.env`; the
  * app then reads that folder while its own settings stay in the temporary
  * home. It names the folders only and reads nothing from them.
+ *
+ * Covered: Claude, Codex, Grok, Kimi (their own variables) and OpenCode, which
+ * keeps its login under `$XDG_DATA_HOME/opencode`, so the data root is named.
+ * Not covered: Antigravity (`~/.gemini`), Copilot and Cursor. They find their
+ * login through the home directory and no variable of theirs names it. A spec
+ * that needs one of them has to pass a home of its own through `opts.env`,
+ * which gives up the isolation of that launch on purpose.
  */
 export function realLoginEnv(
   base: NodeJS.ProcessEnv = process.env,
@@ -200,6 +220,7 @@ export function realLoginEnv(
     CODEX_HOME: base['CODEX_HOME'] || path.join(home, '.codex'),
     GROK_HOME: base['GROK_HOME'] || path.join(home, '.grok'),
     KIMI_CODE_HOME: base['KIMI_CODE_HOME'] || path.join(home, '.kimi-code'),
+    XDG_DATA_HOME: base['XDG_DATA_HOME'] || path.join(home, '.local', 'share'),
   };
 }
 
