@@ -156,6 +156,11 @@ test.describe('launch home isolation', () => {
       path.join(real, '.gemini', 'config', 'mcp_config.json'),
       '{"fixture":3}',
     );
+    // A dangling link must not stop the entries after it from being linked.
+    fs.symlinkSync(
+      path.join(real, 'does-not-exist'),
+      path.join(real, '.gemini', '0-dangling'),
+    );
     fs.mkdirSync(path.join(real, '.copilot'));
     fs.writeFileSync(path.join(real, '.copilot', 'token.json'), '{"f":4}');
     fs.writeFileSync(path.join(real, '.copilot', 'mcp-config.json'), '{"f":5}');
@@ -185,6 +190,9 @@ test.describe('launch home isolation', () => {
       expect(
         fs.readFileSync(path.join(gemini, 'config', 'settings.json'), 'utf8'),
       ).toBe('{"fixture":2}');
+      expect(
+        fs.lstatSync(path.join(gemini, '0-dangling')).isSymbolicLink(),
+      ).toBe(true);
       // The MCP configuration files are not reachable from the launch.
       expect(
         fs.existsSync(path.join(gemini, 'config', 'mcp_config.json')),
@@ -206,6 +214,7 @@ test.describe('launch home isolation', () => {
         // Remove every link first so nothing is removed through one.
         for (const rel of [
           ['.gemini', 'login.json'],
+          ['.gemini', '0-dangling'],
           ['.gemini', 'config', 'settings.json'],
           ['.copilot', 'token.json'],
           ['.cursor'],

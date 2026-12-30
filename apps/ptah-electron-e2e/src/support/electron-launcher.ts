@@ -140,9 +140,28 @@ const MCP_CONFIG_FILES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Link one entry. A file link needs privileges on some Windows setups; when it
+ * is refused the file is copied instead, which keeps a login readable.
+ */
+function linkEntry(from: string, to: string, isDir: boolean): void {
+  if (isDir) {
+    fs.symlinkSync(from, to, 'junction');
+    return;
+  }
+  try {
+    fs.symlinkSync(from, to, 'file');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+    fs.copyFileSync(from, to);
+  }
+}
+
+/**
  * Link the entries of one real login folder into the temporary home, one by
  * one. A folder that holds a file of {@link MCP_CONFIG_FILES} becomes a real
  * folder in the temporary home, so that file stays out of reach of the app.
+ * An entry that cannot be linked (a dangling link, a refused permission) is
+ * skipped with a warning, so it never leaves the entries after it unlinked.
  */
 function linkEntries(source: string, target: string, rel: string): void {
   fs.mkdirSync(target, { recursive: true });
@@ -151,12 +170,27 @@ function linkEntries(source: string, target: string, rel: string): void {
     if (MCP_CONFIG_FILES.has(entryRel)) continue;
     const from = path.join(source, name);
     const to = path.join(target, name);
-    const isDir = fs.statSync(from).isDirectory();
-    const holdsConfig = [...MCP_CONFIG_FILES].some((file) =>
-      file.startsWith(entryRel + path.sep),
-    );
-    if (isDir && holdsConfig) linkEntries(from, to, entryRel);
-    else fs.symlinkSync(from, to, isDir ? 'junction' : 'file');
+    try {
+      let isDir = false;
+      try {
+        isDir = fs.statSync(from).isDirectory();
+      } catch (error) {
+        // A dangling link has no target to stat; it is linked as a file.
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        fs.lstatSync(from);
+      }
+      const holdsConfig = [...MCP_CONFIG_FILES].some((file) =>
+        file.startsWith(entryRel + path.sep),
+      );
+      if (isDir && holdsConfig) linkEntries(from, to, entryRel);
+      else linkEntry(from, to, isDir);
+    } catch (error) {
+      console.warn(
+        `[e2e] login entry ${entryRel} was not linked: ${
+          (error as Error).message
+        }`,
+      );
+    }
   }
 }
 
@@ -262,6 +296,17 @@ function removeTree(dir: string): void {
   setTimeout(remove, 3_000).unref();
 }
 
+/**
+ * True for an absolute path of this platform. On Windows only a drive or a UNC
+ * path counts: `/c/Users/x` is "absolute" to Node's path module, but names no
+ * folder there.
+ */
+function isNativeAbsolute(candidate: string): boolean {
+  return process.platform === 'win32'
+    ? /^(?:[A-Za-z]:[\\/]|\\\\)/.test(candidate)
+    : path.isAbsolute(candidate);
+}
+
 export interface LaunchEnv {
   env: Record<string, string | undefined>;
   /** Temporary home created for this launch; the caller removes it. */
@@ -295,10 +340,11 @@ export function resolveLaunchEnv(
     // A login folder of the shell must not reach an isolated launch either.
     for (const key of LOGIN_ROOT_KEYS) delete env[key];
     if (callerEnv[LINK_LOGIN_HOMES_KEY] === '1') {
-      // The same home `realLoginEnv` names; a shell value that is not an
-      // absolute path (Git Bash style) falls back to the operating system's.
+      // The same home `realLoginEnv` names; a shell value that is not a real
+      // absolute path (Git Bash writes `/c/Users/x`) falls back to the
+      // operating system's.
       const named = base['HOME'] || base['USERPROFILE'];
-      const realHome = named && path.isAbsolute(named) ? named : os.homedir();
+      const realHome = named && isNativeAbsolute(named) ? named : os.homedir();
       linkLoginHomes(realHome, ownedHome);
     }
     // Windows keeps per-user app data under these two variables.
