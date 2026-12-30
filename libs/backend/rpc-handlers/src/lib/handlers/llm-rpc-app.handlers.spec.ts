@@ -49,6 +49,10 @@
  */
 
 import 'reflect-metadata';
+import {
+  setCustomProviderEntries,
+  clearCustomProviderEntries,
+} from '@ptah-extension/shared';
 
 import type { DependencyContainer } from 'tsyringe';
 import type {
@@ -1198,6 +1202,78 @@ describe('llm key and address writes from a paired device', () => {
     h.authSecrets.setProviderKey.mockClear();
     return h;
   };
+
+  it.each([false, true])(
+    'refuses a second destination for a custom entry (remote=%s)',
+    async (remote) => {
+      setCustomProviderEntries([
+        {
+          id: 'fixture-gateway',
+          name: 'Fixture gateway',
+          baseUrl: 'https://saved.test/v1',
+          lane: 'anthropic',
+          authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
+          keyPrefix: '',
+          helpUrl: '',
+        },
+      ]);
+      try {
+        const h = await seeded();
+        const write = () =>
+          call(h, 'llm:setProviderBaseUrl', {
+            provider: 'fixture-gateway',
+            baseUrl: 'https://other.test/v1',
+            apiKey: 'invented-key',
+          });
+        expect(await (remote ? asDevice(write) : write())).toEqual({
+          success: false,
+          error: expect.stringContaining('provider:updateCustomEntry'),
+        });
+        expect(h.configManager.set).not.toHaveBeenCalled();
+        expect(h.authSecrets.setProviderKey).not.toHaveBeenCalled();
+      } finally {
+        clearCustomProviderEntries();
+      }
+    },
+  );
+
+  it('deletes an unreadable key slot before resetting its destination', async () => {
+    const h = makeHarness({
+      configSeed: { 'provider.z-ai.baseUrl': 'https://gateway.test/v1' },
+      authProviderKeys: { 'z-ai': 'invented-encrypted-key' },
+    });
+    h.handlers.register();
+    h.authSecrets.getProviderKey.mockResolvedValue(undefined);
+    expect(
+      await asDevice(() =>
+        call(h, 'llm:clearProviderBaseUrl', { provider: 'z-ai' }),
+      ),
+    ).toEqual({ success: true });
+    expect(h.authSecrets.__dumpProviderKeys().has('z-ai')).toBe(false);
+    expect(
+      h.authSecrets.deleteProviderKey.mock.invocationCallOrder[0],
+    ).toBeLessThan(h.configManager.set.mock.invocationCallOrder[0]);
+  });
+
+  it.each(['llm:setProviderBaseUrl', 'llm:clearProviderBaseUrl'])(
+    '%s invalidates checks on success and partial failure',
+    async (method) => {
+      const clear = jest.spyOn(ConnectionCheckRecorder.prototype, 'clear');
+      try {
+        const h = await seeded();
+        await call(h, method, change);
+        expect(clear).toHaveBeenCalledWith(change.provider);
+        clear.mockClear();
+        h.configManager.set.mockRejectedValueOnce(
+          new Error('invented-write-failure'),
+        );
+        expect(await call(h, method, change)).toMatchObject({ success: false });
+        expect(clear).toHaveBeenCalledWith(change.provider);
+      } finally {
+        clear.mockRestore();
+      }
+    },
+  );
 
   it('refuses a new address without a new key; the desktop can save it', async () => {
     const h = await seeded();

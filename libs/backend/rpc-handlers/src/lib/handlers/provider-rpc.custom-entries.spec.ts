@@ -414,6 +414,28 @@ describe('provider:updateCustomEntry', () => {
     expect(secrets.__dumpProviderKeys().get('my-gateway')).toBe('sk-rotated');
   });
 
+  it('clears an old override before publishing an address and replacement key', async () => {
+    const { rpc, store, secrets, configManager } = buildSuite();
+    await getHandler(
+      rpc,
+      'provider:updateCustomEntry',
+    )({
+      id: 'my-gateway',
+      changes: { baseUrl: 'https://new.test/v1' },
+      apiKey: 'invented-new-key',
+    });
+    expect(configManager.set).toHaveBeenCalledWith(
+      'provider.my-gateway.baseUrl',
+      '',
+    );
+    expect(configManager.set.mock.invocationCallOrder[0]).toBeLessThan(
+      store.update.mock.invocationCallOrder[0],
+    );
+    expect(store.update.mock.invocationCallOrder[0]).toBeLessThan(
+      secrets.setProviderKey.mock.invocationCallOrder[0],
+    );
+  });
+
   it('leaves the stored key alone when apiKey is omitted', async () => {
     const { rpc, secrets } = buildSuite();
     await secrets.setProviderKey('my-gateway', 'sk-existing');
@@ -461,8 +483,8 @@ describe('provider:removeCustomEntry', () => {
     expect(secrets.__dumpProviderKeys().has('my-gateway')).toBe(false);
   });
 
-  it('does not delete a secret when the entry was already gone', async () => {
-    const { rpc, store, secrets } = buildSuite();
+  it('still deletes the secret when the entry was already gone', async () => {
+    const { rpc, store, secrets, configManager } = buildSuite();
     store.remove.mockResolvedValueOnce(false);
     await secrets.setProviderKey('ghost', 'sk-orphan');
 
@@ -474,7 +496,11 @@ describe('provider:removeCustomEntry', () => {
     });
 
     expect(result).toEqual({ removed: false });
-    expect(secrets.__dumpProviderKeys().has('ghost')).toBe(true);
+    expect(configManager.set).toHaveBeenCalledWith(
+      'provider.ghost.baseUrl',
+      '',
+    );
+    expect(secrets.__dumpProviderKeys().has('ghost')).toBe(false);
   });
 
   it('does not delete a reserved connector slot when no custom entry exists', async () => {

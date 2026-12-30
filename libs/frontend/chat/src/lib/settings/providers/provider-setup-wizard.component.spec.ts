@@ -736,6 +736,24 @@ describe('ProviderSetupWizardComponent', () => {
       expect(button(fixture, 'wizard-continue')?.disabled).toBe(false);
     });
 
+    it('replaces device sign-in shortcuts and the OAuth action with a desktop reason', () => {
+      const availability = jest
+        .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+        .mockReturnValue(false);
+      try {
+        const fixture = createComponent();
+        expect(query(fixture, 'wizard-provider-sign-in')).toBeNull();
+        selectProvider(fixture, 'openai-codex');
+        click(fixture, 'wizard-continue');
+        expect(query(fixture, 'wizard-sign-in')).toBeNull();
+        expect(document.body.textContent).toContain(
+          'Sign in on the desktop app.',
+        );
+      } finally {
+        availability.mockRestore();
+      }
+    });
+
     it('drives the OAuth sign-in states through the external action output', () => {
       const fixture = createComponent();
       selectProvider(fixture, 'openai-codex');
@@ -1789,7 +1807,9 @@ describe('ProviderSetupWizardComponent', () => {
     ])(
       'names the Save to targets for the $host host',
       async ({ isElectron, app }) => {
-        TestBed.overrideProvider(VSCodeService, { useValue: { isElectron } });
+        TestBed.overrideProvider(VSCodeService, {
+          useValue: { isElectron, isAvailableRemotely: () => true },
+        });
         const fixture = createComponent(
           { supportedSaveTargets: ['global', 'app', 'workspace'] },
           verifyEcho(),

@@ -261,6 +261,38 @@ describe('ProviderSetupWizardComponent — stored key with a saved endpoint', ()
     },
   );
 
+  it('skips existing custom IDs as well as built-ins when naming a new connection', () => {
+    fixture.componentRef.setInput(
+      'connectedProviderIds',
+      new Set(['cursor-2', 'cursor-3', 'my-gateway']),
+    );
+    const wizard = fixture.componentInstance as unknown as {
+      _selection: { set(value: unknown): void };
+      _customName: { set(value: string): void };
+      verifyProviderId(): string;
+    };
+    wizard._selection.set({ kind: 'custom' });
+    wizard._customName.set('Cursor');
+    expect(wizard.verifyProviderId()).toBe('cursor-4');
+    wizard._customName.set('My gateway');
+    expect(wizard.verifyProviderId()).toBe('my-gateway-2');
+  });
+
+  it('keeps the saved credential summary after clearing the committed key draft', () => {
+    const wizard = fixture.componentInstance as unknown as {
+      _selection: { set(value: unknown): void };
+      _apiKeyDraft: { set(value: string): void; (): string };
+      credentialReviewLabel(): string;
+    };
+    fixture.componentRef.setInput('existingCredentialPresent', false);
+    wizard._selection.set({ kind: 'custom' });
+    wizard._apiKeyDraft.set('invented-key');
+    fixture.componentRef.setInput('commitState', 'saved');
+    fixture.detectChanges();
+    expect(wizard._apiKeyDraft()).toBe('');
+    expect(wizard.credentialReviewLabel()).toBe('Key saved');
+  });
+
   it.each([
     ['Cursor', 'cursor-2'],
     ['OpenRouter', 'openrouter-2'],

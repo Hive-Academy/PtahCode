@@ -852,6 +852,13 @@ export class LlmRpcHandlers {
         return withProviderWriteLock(params.provider, async () => {
           const refusal = providerSessionRefusal(params.provider);
           if (refusal) return refusal;
+          if (getAnthropicProvider(params.provider)?.isCustom) {
+            return {
+              success: false,
+              error:
+                'Change a custom connection address through provider:updateCustomEntry.',
+            };
+          }
 
           // The scheme check moved to `validateProviderBaseUrl` in
           // `@ptah-extension/shared` so the user-defined-provider path
@@ -884,7 +891,6 @@ export class LlmRpcHandlers {
             // After the address: a bound key is saved for the current address.
             if (apiKey) {
               await this.authSecrets.setProviderKey(params.provider, apiKey);
-              this.connectionChecks.clear(params.provider);
             }
             return { success: true };
           } catch (error) {
@@ -899,6 +905,8 @@ export class LlmRpcHandlers {
               success: false,
               error: clientError(error),
             };
+          } finally {
+            this.connectionChecks.clear(params.provider);
           }
         });
       },
@@ -997,8 +1005,9 @@ export class LlmRpcHandlers {
             .get<string>(`provider.${params.provider}.baseUrl`)
             ?.trim();
           const defaultUrl = getAnthropicProvider(params.provider)?.baseUrl;
+          let dropSavedKey = false;
           if (saved && saved !== defaultUrl) {
-            await this.checkNewBaseUrl(
+            dropSavedKey = await this.checkNewBaseUrl(
               params.provider,
               defaultUrl ?? '',
               undefined,
@@ -1010,6 +1019,8 @@ export class LlmRpcHandlers {
               provider: params.provider,
             });
             const configManager = this.getConfigManager();
+            if (dropSavedKey)
+              await this.authSecrets.deleteProviderKey(params.provider);
             await configManager.set(`provider.${params.provider}.baseUrl`, '');
             return { success: true };
           } catch (error) {
@@ -1024,6 +1035,8 @@ export class LlmRpcHandlers {
               success: false,
               error: clientError(error),
             };
+          } finally {
+            this.connectionChecks.clear(params.provider);
           }
         });
       },

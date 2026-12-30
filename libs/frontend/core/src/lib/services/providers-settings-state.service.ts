@@ -595,8 +595,12 @@ export class ProvidersSettingsStateService {
         : undefined;
       return {
         providerId,
-        baseUrl: endpoint.baseUrl ?? endpoint.defaultBaseUrl,
-        tiers,
+        baseUrl: custom?.baseUrl ?? endpoint.baseUrl ?? endpoint.defaultBaseUrl,
+        tiers: {
+          sonnet: tiers.sonnet ?? custom?.defaultTiers?.sonnet ?? null,
+          opus: tiers.opus ?? custom?.defaultTiers?.opus ?? null,
+          haiku: tiers.haiku ?? custom?.defaultTiers?.haiku ?? null,
+        },
         ...(custom
           ? { customName: custom.name, customProtocol: custom.lane }
           : {}),

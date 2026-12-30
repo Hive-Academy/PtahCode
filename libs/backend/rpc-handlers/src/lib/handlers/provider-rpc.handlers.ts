@@ -111,6 +111,7 @@ import {
   PROVIDER_SESSION_PROVIDER_IDS,
   isNativeApiProviderId,
   isBuiltInProviderId,
+  CUSTOM_PROVIDER_ID_PATTERN,
 } from '@ptah-extension/shared';
 import type {
   BackgroundEligibilityResult,
@@ -1043,14 +1044,17 @@ export class ProviderRpcHandlers {
       const validated = ProviderUpdateCustomEntrySchema.parse(params);
       return withProviderWriteLock(validated.id, async () => {
         const current = this.customProviders.get(validated.id);
+        const addressChanged =
+          !!current && customEntryAddressChanged(current, validated.changes);
         const dropSavedKey =
-          !!current &&
-          customEntryAddressChanged(current, validated.changes) &&
+          addressChanged &&
           (await this.checkAddress(validated.id, validated.apiKey));
         try {
           // First, so that a failed save never leaves it with the new address.
           if (dropSavedKey)
             await this.authSecretsService.deleteProviderKey(validated.id);
+          if (addressChanged)
+            await this.clearCustomProviderOverride(validated.id);
           const entry = await this.customProviders.update(
             validated.id,
             validated.changes,
@@ -1099,7 +1103,10 @@ export class ProviderRpcHandlers {
         }
         try {
           const removed = await this.customProviders.remove(validated.id);
-          if (removed) {
+          if (
+            CUSTOM_PROVIDER_ID_PATTERN.test(validated.id) &&
+            !isBuiltInProviderId(validated.id)
+          ) {
             await this.authSecretsService.deleteProviderKey(validated.id);
             await this.clearCustomProviderOverride(validated.id);
           }
