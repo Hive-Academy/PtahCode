@@ -680,7 +680,12 @@ export class TaskIndexService implements ITaskIndexNotifier {
       const raw = carrier.content;
       const parsed = parseTaskFile(folderName, raw);
       if (parsed.kind !== 'task') return null;
-      const listing = await this.listFolderEntries(root, folderName, '');
+      const listing = await this.listFolderEntries(
+        root,
+        folderName,
+        '',
+        options,
+      );
       if (listing.state !== 'ready') {
         this.logger.warn('[task-specs] getDetail listing failed', {
           folderName,
@@ -854,6 +859,7 @@ export class TaskIndexService implements ITaskIndexNotifier {
     workspaceRoot: string,
     taskId: string,
     directory: string,
+    options?: ContainedTaskReadOptions,
   ): Promise<TasksListFolderEntriesResult> {
     const result = (
       state: TasksListFolderEntriesResult['state'],
@@ -863,7 +869,7 @@ export class TaskIndexService implements ITaskIndexNotifier {
     if (!ContainedTaskFolder.validParts(parts, 4)) return result('rejected');
     const opened = await this.openContainedTask(workspaceRoot, taskId);
     if (opened.state !== 'ready') return result(opened.state);
-    const listed = await opened.folder.list(parts, 4);
+    const listed = await opened.folder.list(parts, 4, options);
     if (listed.state !== 'ready') return result(listed.state);
     if (listed.entries.length > 200) return result('too_many');
     return result(

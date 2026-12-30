@@ -30,6 +30,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import * as fsp from 'node:fs/promises';
@@ -108,7 +109,9 @@ import {
 import type {
   ExcludedTaskFolder,
   SavedTaskView,
+  TaskDigest,
   TaskFilterSpec,
+  TaskSpecDetail,
   TaskSpecSummary,
   TasksAdoptResult,
   TasksBoardResult,
@@ -116,6 +119,7 @@ import type {
   TasksBulkUpdateLabelResult,
   TasksDoctorPlanResult,
   TasksGetViewsResult,
+  TasksListFolderEntriesResult,
   TasksListResult,
   TasksSaveViewsResult,
 } from '@ptah-extension/shared';
@@ -5983,6 +5987,144 @@ describe('remote task document names', () => {
   );
 });
 
+/** The handlers over the real index and digest services on a real folder. */
+function buildDiskSuite(root: string) {
+  const toType = (s: {
+    isSymbolicLink: () => boolean;
+    isFile: () => boolean;
+    isDirectory: () => boolean;
+  }) =>
+    s.isSymbolicLink()
+      ? FileType.SymbolicLink
+      : s.isFile()
+        ? FileType.File
+        : s.isDirectory()
+          ? FileType.Directory
+          : FileType.Unknown;
+  const realFs: IFileSystemProvider = {
+    readFile: (p) => fsp.readFile(p, 'utf8'),
+    readFileBytes: async (p) => new Uint8Array(await fsp.readFile(p)),
+    writeFile: async (p, c) => {
+      await fsp.mkdir(path.dirname(p), { recursive: true });
+      await fsp.writeFile(p, c, 'utf8');
+    },
+    writeFileExclusive: async (p, c) => {
+      await fsp.writeFile(p, c, { flag: 'wx' });
+    },
+    writeFileBytes: async (p, c) => {
+      await fsp.mkdir(path.dirname(p), { recursive: true });
+      await fsp.writeFile(p, c);
+    },
+    readDirectory: async (dir) =>
+      (await fsp.readdir(dir, { withFileTypes: true })).map((e) => ({
+        name: e.name,
+        type: toType(e),
+      })),
+    stat: async (p): Promise<FileStat> => {
+      const s = await fsp.stat(p);
+      return {
+        type: toType(s),
+        ctime: s.ctimeMs,
+        mtime: s.mtimeMs,
+        size: s.size,
+        nlink: s.nlink,
+      };
+    },
+    lstat: async (p): Promise<FileStat> => {
+      const s = await fsp.lstat(p);
+      return {
+        type: toType(s),
+        ctime: s.ctimeMs,
+        mtime: s.mtimeMs,
+        size: s.size,
+        nlink: s.nlink,
+      };
+    },
+    realpath: (p) => fsp.realpath(p),
+    readFileBoundedNoFollow: async (p, maxBytes) => {
+      const handle = await fsp.open(
+        p,
+        fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0),
+      );
+      try {
+        const buf = Buffer.alloc(maxBytes + 1);
+        const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+        return {
+          bytes: new Uint8Array(buf.subarray(0, Math.min(bytesRead, maxBytes))),
+          truncated: bytesRead > maxBytes,
+        };
+      } finally {
+        await handle.close();
+      }
+    },
+    readFileRangeNoFollow: async () => ({
+      bytes: new Uint8Array(),
+      truncated: false,
+    }),
+    exists: async (p) => {
+      try {
+        await fsp.access(p);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    rename: (a, b) => fsp.rename(a, b),
+    delete: (p) => fsp.rm(p, { recursive: true, force: true }),
+    createDirectory: async (p) => {
+      await fsp.mkdir(p, { recursive: true });
+    },
+    createDirectoryExclusive: async (p) => {
+      await fsp.mkdir(p);
+    },
+    copy: (src, dest) => fsp.cp(src, dest, { recursive: true }),
+    findFiles: async () => [],
+    createFileWatcher: () => ({
+      onDidChange: () => ({ dispose: () => undefined }),
+      onDidCreate: () => ({ dispose: () => undefined }),
+      onDidDelete: () => ({ dispose: () => undefined }),
+      dispose: () => undefined,
+    }),
+  };
+
+  const logger = createMockLogger();
+  const rpc = createMockRpcHandler();
+  const workspace = createMockWorkspaceProvider({ folders: [root] });
+  workspace.getWorkspaceRoot.mockReturnValue(root);
+  const scanner = new TaskScannerService(realFs, logger as unknown as Logger);
+  const index = new TaskIndexService(
+    logger as unknown as Logger,
+    realFs,
+    scanner,
+    new InMemoryTaskIndexStore(logger as unknown as Logger),
+  );
+  const digest = new TaskDigestService(index);
+  new TasksRpcHandlers(
+    logger as unknown as Logger,
+    rpc as unknown as RpcHandler,
+    {
+      broadcastMessage: jest.fn().mockResolvedValue(undefined),
+    } as unknown as WebviewManager,
+    workspace as unknown as IWorkspaceProvider,
+    index,
+    {
+      create: jest.fn(),
+      updateStatus: jest.fn(),
+      adoptFolder: jest.fn(),
+    } as unknown as TaskWriterService,
+    { generate: jest.fn() } as unknown as RegistryGeneratorService,
+    {
+      plan: jest.fn(),
+      apply: jest.fn(),
+      undo: jest.fn(),
+    } as unknown as TaskDoctorService,
+    createInertSweep() as unknown as TaskSweepService,
+    createMockTasksSettings() as unknown as TasksSettings,
+    digest,
+  ).register();
+  return { rpc, index };
+}
+
 describe('remote task document roots', () => {
   const remote = {
     kind: 'remote',
@@ -6102,144 +6244,7 @@ describe('remote task document roots', () => {
         throw error;
       }
 
-      const toType = (s: {
-        isSymbolicLink: () => boolean;
-        isFile: () => boolean;
-        isDirectory: () => boolean;
-      }) =>
-        s.isSymbolicLink()
-          ? FileType.SymbolicLink
-          : s.isFile()
-            ? FileType.File
-            : s.isDirectory()
-              ? FileType.Directory
-              : FileType.Unknown;
-      const realFs: IFileSystemProvider = {
-        readFile: (p) => fsp.readFile(p, 'utf8'),
-        readFileBytes: async (p) => new Uint8Array(await fsp.readFile(p)),
-        writeFile: async (p, c) => {
-          await fsp.mkdir(path.dirname(p), { recursive: true });
-          await fsp.writeFile(p, c, 'utf8');
-        },
-        writeFileExclusive: async (p, c) => {
-          await fsp.writeFile(p, c, { flag: 'wx' });
-        },
-        writeFileBytes: async (p, c) => {
-          await fsp.mkdir(path.dirname(p), { recursive: true });
-          await fsp.writeFile(p, c);
-        },
-        readDirectory: async (dir) =>
-          (await fsp.readdir(dir, { withFileTypes: true })).map((e) => ({
-            name: e.name,
-            type: toType(e),
-          })),
-        stat: async (p): Promise<FileStat> => {
-          const s = await fsp.stat(p);
-          return {
-            type: toType(s),
-            ctime: s.ctimeMs,
-            mtime: s.mtimeMs,
-            size: s.size,
-            nlink: s.nlink,
-          };
-        },
-        lstat: async (p): Promise<FileStat> => {
-          const s = await fsp.lstat(p);
-          return {
-            type: toType(s),
-            ctime: s.ctimeMs,
-            mtime: s.mtimeMs,
-            size: s.size,
-            nlink: s.nlink,
-          };
-        },
-        realpath: (p) => fsp.realpath(p),
-        readFileBoundedNoFollow: async (p, maxBytes) => {
-          const handle = await fsp.open(
-            p,
-            fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0),
-          );
-          try {
-            const buf = Buffer.alloc(maxBytes + 1);
-            const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
-            return {
-              bytes: new Uint8Array(
-                buf.subarray(0, Math.min(bytesRead, maxBytes)),
-              ),
-              truncated: bytesRead > maxBytes,
-            };
-          } finally {
-            await handle.close();
-          }
-        },
-        readFileRangeNoFollow: async () => ({
-          bytes: new Uint8Array(),
-          truncated: false,
-        }),
-        exists: async (p) => {
-          try {
-            await fsp.access(p);
-            return true;
-          } catch {
-            return false;
-          }
-        },
-        rename: (a, b) => fsp.rename(a, b),
-        delete: (p) => fsp.rm(p, { recursive: true, force: true }),
-        createDirectory: async (p) => {
-          await fsp.mkdir(p, { recursive: true });
-        },
-        createDirectoryExclusive: async (p) => {
-          await fsp.mkdir(p);
-        },
-        copy: (src, dest) => fsp.cp(src, dest, { recursive: true }),
-        findFiles: async () => [],
-        createFileWatcher: () => ({
-          onDidChange: () => ({ dispose: () => undefined }),
-          onDidCreate: () => ({ dispose: () => undefined }),
-          onDidDelete: () => ({ dispose: () => undefined }),
-          dispose: () => undefined,
-        }),
-      };
-
-      const logger = createMockLogger();
-      const rpc = createMockRpcHandler();
-      const workspace = createMockWorkspaceProvider({ folders: [root] });
-      workspace.getWorkspaceRoot.mockReturnValue(root);
-      const scanner = new TaskScannerService(
-        realFs,
-        logger as unknown as Logger,
-      );
-      const index = new TaskIndexService(
-        logger as unknown as Logger,
-        realFs,
-        scanner,
-        new InMemoryTaskIndexStore(logger as unknown as Logger),
-      );
-      const digest = new TaskDigestService(index);
-      new TasksRpcHandlers(
-        logger as unknown as Logger,
-        rpc as unknown as RpcHandler,
-        {
-          broadcastMessage: jest.fn().mockResolvedValue(undefined),
-        } as unknown as WebviewManager,
-        workspace as unknown as IWorkspaceProvider,
-        index,
-        {
-          create: jest.fn(),
-          updateStatus: jest.fn(),
-          adoptFolder: jest.fn(),
-        } as unknown as TaskWriterService,
-        { generate: jest.fn() } as unknown as RegistryGeneratorService,
-        {
-          plan: jest.fn(),
-          apply: jest.fn(),
-          undo: jest.fn(),
-        } as unknown as TaskDoctorService,
-        createInertSweep() as unknown as TaskSweepService,
-        createMockTasksSettings() as unknown as TasksSettings,
-        digest,
-      ).register();
+      const { rpc, index } = buildDiskSuite(root);
 
       try {
         await expect(
@@ -6337,6 +6342,171 @@ describe('remote task document roots', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('remote names inside a task folder', () => {
+  const remote = {
+    kind: 'remote',
+    deviceId: 'device-example',
+    clientId: 'client-example',
+  } as const;
+  const taskId = 'TASK_2026_402';
+  const SHOWN = ['context.md', 'notes', 'review.md', 'shot.png', 'task.md'];
+  let root: string;
+  let taskDir: string;
+  let suite: ReturnType<typeof buildDiskSuite>;
+
+  const write = (file: string, content = 'text'): string => {
+    const target = path.join(taskDir, file);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, content);
+    return target;
+  };
+  const call = <T>(
+    source: Parameters<typeof runWithRpcSource>[0],
+    method: string,
+    params: object = {},
+  ) =>
+    runWithRpcSource(source, () =>
+      getHandler(suite.rpc, method)({ taskId, ...params }),
+    ) as Promise<T>;
+  const sorted = (entries: readonly { name: string }[] = []) =>
+    entries.map(({ name }) => name).sort();
+
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(path.join(tmpdir(), 'task-names-')));
+    taskDir = path.join(root, '.ptah', 'specs', taskId);
+    write(
+      'task.md',
+      '---\nstatus: backlog\ntype: FEATURE\ntitle: Ordinary\n---\nBody\n',
+    );
+    for (const file of ['context.md', 'review.md', 'shot.png', 'notes/a.md'])
+      write(file);
+    suite = buildDiskSuite(root);
+  });
+  afterEach(() => {
+    suite.index.dispose();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  /** Entries of each kind that the policy refuses, with a late mtime. */
+  const addHidden = () => {
+    writeFileSync(path.join(root, '.env'), 'example-token-value');
+    write('.ssh/a.md');
+    write('data.json');
+    const files = [
+      write('credentials.md'),
+      write('notes/credentials.md'),
+      write('notes/.ssh/b.md'),
+    ];
+    const linked = ['decisions.md', 'code-logic-review.md', 'notes/linked.md'];
+    for (const name of linked) {
+      linkSync(path.join(root, '.env'), path.join(taskDir, name));
+      files.push(path.join(taskDir, name));
+    }
+    symlinkSync(path.join(root, '.env'), path.join(taskDir, 'link.md'));
+    const late = new Date(Date.now() + 60_000);
+    for (const file of files) utimesSync(file, late, late);
+  };
+
+  it('tasks:getDigest is the same remotely with and without hidden entries', async () => {
+    type Result = { digest: TaskDigest };
+    const { digest: before } = await call<Result>(remote, 'tasks:getDigest');
+    expect(before.entryCount).toBe(SHOWN.length);
+    expect(before.directories).toMatchObject([{ name: 'notes', files: 1 }]);
+
+    addHidden();
+    const { digest } = await call<Result>(remote, 'tasks:getDigest');
+    expect(digest).toStrictEqual(before);
+
+    const desktop = await call<Result>({ kind: 'desktop' }, 'tasks:getDigest');
+    expect(desktop.digest.entryCount).toBe(SHOWN.length + 6);
+    expect(sorted(desktop.digest.documents)).toEqual(
+      expect.arrayContaining(['credentials.md', 'decisions.md']),
+    );
+    expect(desktop.digest.directories).toMatchObject([
+      { name: '.ssh' },
+      { name: 'notes', files: 3, directories: 1 },
+    ]);
+  });
+
+  it('tasks:get names only the entries that a remote caller can open', async () => {
+    addHidden();
+    type Result = { task: TaskSpecDetail };
+    const { task } = await call<Result>(remote, 'tasks:get');
+    expect([...task.artifacts].sort()).toEqual(SHOWN);
+    expect(sorted(task.entries)).toEqual(SHOWN);
+
+    const desktop = await call<Result>({ kind: 'desktop' }, 'tasks:get');
+    expect(desktop.task.artifacts).toHaveLength(SHOWN.length + 6);
+    expect(desktop.task.artifacts).toEqual(
+      expect.arrayContaining(['.ssh', 'credentials.md', 'link.md']),
+    );
+  });
+
+  it('tasks:listFolderEntries names only the entries that a remote caller can open', async () => {
+    addHidden();
+    const list = async (
+      source: Parameters<typeof runWithRpcSource>[0],
+      directory: string,
+    ) =>
+      sorted(
+        (
+          await call<TasksListFolderEntriesResult>(
+            source,
+            'tasks:listFolderEntries',
+            { directory },
+          )
+        ).entries,
+      );
+    expect(await list(remote, '')).toEqual(SHOWN);
+    expect(await list(remote, 'notes')).toEqual(['a.md']);
+
+    expect(await list({ kind: 'desktop' }, '')).toHaveLength(SHOWN.length + 6);
+    expect(await list({ kind: 'desktop' }, 'notes')).toEqual([
+      '.ssh',
+      'a.md',
+      'credentials.md',
+      'linked.md',
+    ]);
+  });
+
+  it('tasks:listFolderEntries does not confirm a hidden name remotely', async () => {
+    addHidden();
+    write('credentials.json');
+    const list = (
+      source: Parameters<typeof runWithRpcSource>[0],
+      directory: string,
+    ) => call(source, 'tasks:listFolderEntries', { directory });
+    const absent = await list(remote, 'absent.md');
+    expect(absent).toMatchObject({ state: 'missing' });
+    for (const name of [
+      'credentials.json',
+      'credentials.json/a',
+      'decisions.md',
+      'link.md',
+      'notes/linked.md',
+    ]) {
+      expect(await list(remote, name)).toStrictEqual({
+        ...(absent as TasksListFolderEntriesResult),
+        directory: name,
+      });
+    }
+    expect(await list({ kind: 'desktop' }, 'credentials.json')).toMatchObject({
+      state: 'rejected',
+    });
+  });
+
+  it('tasks:listFolderEntries refuses a restricted directory remotely only', async () => {
+    const directory = 'AppData/Roaming/Microsoft/Credentials';
+    write(`${directory}/a.md`);
+    await expect(
+      call(remote, 'tasks:listFolderEntries', { directory }),
+    ).rejects.toThrow(REMOTE_FILE_REFUSAL_MESSAGE);
+    await expect(
+      call({ kind: 'desktop' }, 'tasks:listFolderEntries', { directory }),
+    ).resolves.toMatchObject({ entries: [{ name: 'a.md' }] });
   });
 });
 
@@ -6787,6 +6957,36 @@ describe('remote task rows from a restricted task.md', () => {
     await call({ kind: 'desktop' }, 'tasks:sweepFinished', params);
     expect(sweep.sweep.mock.calls[1][1]).toBe(rows);
   });
+
+  it.each([
+    ['tasks:get', 'getDetail', '.ssh'],
+    ['tasks:get', 'getDetail', HIDDEN],
+    ['tasks:getDigest', 'getDigest', '.ssh'],
+    ['tasks:getDigest', 'getDigest', HIDDEN],
+    ['tasks:listFolderEntries', 'listFolderEntries', '.ssh'],
+  ] as const)(
+    '%s (%s) refuses the restricted task folder %s for a remote caller only',
+    async (method, read, taskId) => {
+      const { index, digest, call } = buildRows();
+      writeCarrier('.ssh');
+      const reader = read === 'getDigest' ? digest[read] : index[read];
+      const params = (id: string) => ({ taskId: id, directory: '' });
+
+      await expect(call(remote, method, params(taskId))).rejects.toThrow(
+        REMOTE_FILE_REFUSAL_MESSAGE,
+      );
+      expect(index.ensureStarted).not.toHaveBeenCalled();
+      expect(reader).not.toHaveBeenCalled();
+
+      await call(remote, method, params(CHILD));
+      expect(reader).toHaveBeenCalledTimes(1);
+      expect(reader.mock.calls[0][1]).toBe(CHILD);
+
+      await call({ kind: 'desktop' }, method, params(taskId));
+      expect(reader).toHaveBeenCalledTimes(2);
+      expect(reader.mock.calls[1][1]).toBe(taskId);
+    },
+  );
 
   it.each([
     ['tasks:updateStatus', { status: 'blocked' }],
