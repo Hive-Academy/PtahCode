@@ -3237,6 +3237,33 @@ describe('remote Git writes (real git)', () => {
     },
   );
 
+  it.each(
+    (['stage', 'unstage', 'discard'] as const).flatMap((operation) =>
+      (['', 'folder'] as const).map((target) => [operation, target] as const),
+    ),
+  )(
+    'runs %s all in a folder that is opened through a link to "/%s"',
+    async (operation, target) => {
+      const link = `${repo}-link`;
+      await fs.symlink(path.join(repo, target), link, 'junction');
+      try {
+        await fs.writeFile(path.join(repo, 'folder', 'safe.txt'), 'after');
+        if (operation === 'unstage') git(repo, 'add', '.');
+        expect(await setup(link)(`git:${operation}`)).toMatchObject({
+          success: true,
+        });
+        expect(git(repo, 'diff', '--cached', '--name-only')).toBe(
+          operation === 'stage' ? 'folder/safe.txt' : '',
+        );
+        expect(
+          await fs.readFile(path.join(repo, 'folder', 'safe.txt'), 'utf8'),
+        ).toBe(operation === 'discard' ? 'before' : 'after');
+      } finally {
+        await fs.unlink(link);
+      }
+    },
+  );
+
   it.each(['stage', 'unstage', 'discard'] as const)(
     'refuses a restricted file in a subfolder before %s',
     async (operation) => {

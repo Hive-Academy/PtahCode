@@ -627,16 +627,14 @@ export class GitRpcHandlers {
     const folders = this.workspace.getWorkspaceFolders();
     return [
       async (paths, gitlinks = []) => {
-        // Expanded status paths arrive absolute; the opened root remains the policy boundary.
         if (!(await checkRemoteReadable(root, paths, undefined, folders)).ok) {
           throw new Error(REMOTE_FILE_REFUSAL_MESSAGE);
         }
         for (const file of paths) {
           try {
-            const absolute = path.resolve(root, file);
             if (
-              (await fs.lstat(absolute)).isDirectory() &&
-              !(allowGitlinks && gitlinks.includes(absolute))
+              (await fs.lstat(path.resolve(root, file))).isDirectory() &&
+              !(allowGitlinks && gitlinks.includes(file))
             ) {
               throw new Error(REMOTE_FILE_REFUSAL_MESSAGE);
             }

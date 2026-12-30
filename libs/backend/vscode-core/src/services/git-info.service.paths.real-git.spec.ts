@@ -134,7 +134,7 @@ describe('GitInfoService paths (real git)', () => {
       }
       if (operation === 'unstage') git(repo, 'add', '.');
       const authorize = jest.fn(async (files: readonly string[]) => {
-        expect(files).toEqual([path.join(folder, 'selected.txt')]);
+        expect(files).toEqual(['selected.txt']);
       });
       const result =
         operation === 'stage'
@@ -163,11 +163,7 @@ describe('GitInfoService paths (real git)', () => {
   );
 
   const denyProtected = async (paths: readonly string[]) => {
-    if (
-      paths.some((file) =>
-        path.normalize(file).split(path.sep).includes('.env'),
-      )
-    )
+    if (paths.some((file) => file.split('/').includes('.env')))
       throw new Error('Remote file refused');
   };
 
