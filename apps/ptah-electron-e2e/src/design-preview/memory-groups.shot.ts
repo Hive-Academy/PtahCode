@@ -286,8 +286,8 @@ async function timeGroupsDrawn(
   }, CHIP_LAYER);
 }
 
-/** The number of drawn nodes (memories and bubbles), from the canvas name. */
-async function drawnNodes(page: Page): Promise<number> {
+/** The number of memories, also the ones inside bubbles, from the canvas name. */
+async function namedMemories(page: Page): Promise<number> {
   const label = (await canvasHost(page).getAttribute('aria-label')) ?? '';
   return Number(/^Memory graph, (\d+) memories/.exec(label)?.[1] ?? -1);
 }
@@ -344,7 +344,7 @@ for (const size of SIZES) {
     await expect(
       canvasHost(page).locator('[data-renderer] canvas').first(),
     ).toBeAttached();
-    await expect.poll(() => drawnNodes(page)).toBe(NODE_COUNT);
+    await expect.poll(() => namedMemories(page)).toBe(NODE_COUNT);
     // Boot errors from before the mocks do not belong to the Memory page.
     const bootErrors = rendererConsoleErrors.length;
 
@@ -430,8 +430,8 @@ for (const size of SIZES) {
       await collapse.click();
       await expect(collapse).toBeChecked();
       await uncoverGraph(page);
-      await expect.poll(() => drawnNodes(page)).toBeLessThan(10);
-      const bubbles = await drawnNodes(page);
+      // Bubbles have no group areas, so the layer with the group names goes away.
+      await expect(canvasHost(page).locator(CHIP_LAYER)).toHaveCount(0);
       await parkPointer(page);
       await settleGraph(page, LAYOUT_MS);
       await shotBoth(page, 'bubbles', width);
@@ -454,14 +454,18 @@ for (const size of SIZES) {
         'Click to open.',
       );
       await page.mouse.click(center.x, center.y);
-      await expect.poll(() => drawnNodes(page)).toBeGreaterThan(bubbles);
+      await expect(page.getByTestId('memory-graph-live')).toContainText(
+        'Opened group',
+      );
       await parkPointer(page);
       await settleGraph(page, LAYOUT_MS);
       await shotBoth(page, 'bubble-open', width);
 
       await canvasHost(page).focus();
       await page.keyboard.press('Escape');
-      await expect.poll(() => drawnNodes(page)).toBe(bubbles);
+      await expect(page.getByTestId('memory-graph-live')).toContainText(
+        'Group closed',
+      );
       await settleGraph(page, LAYOUT_MS);
       await shotBoth(page, 'bubble-closed', width);
     });

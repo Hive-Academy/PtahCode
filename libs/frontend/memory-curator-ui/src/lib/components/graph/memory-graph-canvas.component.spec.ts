@@ -911,6 +911,118 @@ describe('MemoryGraphCanvasComponent', () => {
     ).toContain('Alpha, fact, core, 4 links');
   });
 
+  describe('with groups', () => {
+    const memory = (id: string, subject: string, groupId: string) => ({
+      ...model.nodes[0],
+      id,
+      groupId,
+      cluster: groupId,
+      wire: { ...model.nodes[0].wire, id, subject },
+    });
+    const bubble = (groupId: string, subject: string, count: number) => ({
+      ...memory(`bubble:${groupId}`, subject, groupId),
+      bubble: { groupId, count },
+    });
+    const link = (source: string, target: string) =>
+      ({ source, target, kind: 'subject', weight: 1 }) as const;
+    const group = (id: string, count: number) => ({
+      id,
+      label: id,
+      count,
+      nodeIds: [],
+      other: false,
+    });
+    const collapsed: GraphModel = {
+      ...model,
+      nodes: [bubble('g1', 'Alpha', 1), bubble('g2', 'Beta', 3)],
+    };
+    const opened: GraphModel = {
+      ...model,
+      nodes: [
+        bubble('g1', 'Alpha', 1),
+        memory('m1', 'Kiwi', 'g2'),
+        memory('m2', 'Lemon', 'g2'),
+        memory('m3', 'Mango', 'g2'),
+      ],
+    };
+    const live = (host: HTMLElement) =>
+      host
+        .querySelector('[data-testid="memory-graph-live"]')
+        ?.textContent?.trim();
+    const createGrouped = async () => {
+      const fixture = TestBed.createComponent(MemoryGraphCanvasComponent);
+      fixture.componentRef.setInput('model', collapsed);
+      fixture.componentRef.setInput('groups', [group('g1', 1), group('g2', 3)]);
+      fixture.componentRef.setInput('edges', [
+        link('m1', 'm2'),
+        link('m2', 'm3'),
+        link('m1', 'x'),
+      ]);
+      fixture.detectChanges();
+      await settle();
+      fixture.detectChanges();
+      return fixture;
+    };
+
+    it('counts the memories and links behind the bubbles and names the groups', async () => {
+      const fixture = await createGrouped();
+      const host = fixture.nativeElement as HTMLElement;
+      const label = 'Memory graph, 4 memories in 2 groups, 3 links';
+      expect(host.getAttribute('aria-label')).toBe(label);
+      expect(live(host)).toBe('Graph loaded, 4 memories in 2 groups');
+
+      fixture.componentRef.setInput('model', opened);
+      fixture.detectChanges();
+      expect(host.getAttribute('aria-label')).toBe(label);
+
+      fixture.componentRef.setInput('groups', [group('g1', 4)]);
+      fixture.detectChanges();
+      expect(host.getAttribute('aria-label')).toBe(
+        'Memory graph, 4 memories in 1 group, 3 links',
+      );
+    });
+
+    it('moves the keyboard position from an opened bubble to its first memory', async () => {
+      const fixture = await createGrouped();
+      const host = fixture.nativeElement as HTMLElement;
+      const press = (key: string) => {
+        host.dispatchEvent(new KeyboardEvent('keydown', { key }));
+        fixture.detectChanges();
+      };
+      fixture.componentInstance.nodeSelect.subscribe(() => {
+        fixture.componentRef.setInput('model', opened);
+        fixture.componentRef.setInput('openGroupId', 'g2');
+      });
+      host.focus();
+      press('n');
+      press('n');
+      expect(live(host)).toContain('g2, group of 3 memories');
+      press('Enter');
+      expect(live(host)).toBe('Opened group g2. Now at Kiwi');
+      press('n');
+      expect(live(host)).toContain('Lemon');
+    });
+  });
+
+  it('keeps the wording of the canvas name without groups', async () => {
+    const fixture = await create();
+    const link = {
+      source: 'a',
+      target: 'b',
+      kind: 'subject',
+      weight: 1,
+    } as const;
+    fixture.componentRef.setInput('edges', [link]);
+    fixture.componentRef.setInput('model', {
+      ...model,
+      edges: [{ ...link, id: 'subject:a:b', dash: 'dashed', opacity: 1 }],
+    } satisfies GraphModel);
+    fixture.detectChanges();
+    expect(
+      (fixture.nativeElement as HTMLElement).getAttribute('aria-label'),
+    ).toBe('Memory graph, 2 memories, 1 links');
+  });
+
   describe('pan to a memory that is not in the model yet', () => {
     const withC: GraphModel = {
       ...model,

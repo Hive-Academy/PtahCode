@@ -25,6 +25,12 @@ import {
   type MarkerKind,
   type MarkerResult,
 } from '../components/graph/grouping/insight-markers';
+import {
+  keepGroupIds,
+  limitAssignment,
+  sameTopicInput,
+  type TopicInput,
+} from '../components/graph/grouping/topic-continuity';
 import { graphFiltersToParams } from '../components/graph/model/graph-filters-to-params';
 import { graphSearch } from '../components/graph/model/graph-search';
 import type {
@@ -90,13 +96,21 @@ export class MemoryGraphStateService {
   private readonly _focusSteps = signal<GraphFocusSteps>(0);
   private readonly _openGroupId = signal<string | null>(null);
   private readonly _activeMarkers = signal<ReadonlySet<MarkerKind>>(new Set());
-  /** The topic groups of one result. A new result or new nodes make it stale. */
+  /**
+   * The topic groups that were found last, with the input they were found for. A load of other
+   * data clears them (`showResult`), so another input here means that this page changed the
+   * loaded memories, for example with a forget.
+   */
   private readonly _topic = signal<{
-    readonly nodes: readonly MemoryGraphNodeWire[];
+    readonly input: TopicInput;
     readonly assignment: GroupAssignment;
   } | null>(null);
   private readonly _topicFailed = signal(false);
-  private topicSeq = 0;
+  /** Stays the same object while the topics stay the same, for example after a pin. */
+  private readonly topicInput = computed<TopicInput>(
+    () => ({ nodes: this.nodes(), edges: this._result()?.edges ?? [] }),
+    { equal: sameTopicInput },
+  );
   private requestSeq = 0;
   private lastWorkspacePath = this.appState.workspaceInfo()?.path ?? null;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -112,23 +126,26 @@ export class MemoryGraphStateService {
     effect(() => {
       // Topic groups need Louvain, which loads with the graph code and not with this service.
       const wanted = this._view().groupBy === 'topic';
-      const nodes = this.nodes();
-      const edges = this._result()?.edges ?? [];
-      if (!wanted || nodes.length === 0) return;
+      const input = this.topicInput();
+      if (!wanted || input.nodes.length === 0) return;
       const current = untracked(() => this._topic());
-      if (current?.nodes === nodes) return;
-      const seq = ++this.topicSeq;
+      if (current?.input === input) return;
+      // The memories can change while the code loads: an old answer must not replace a newer one.
+      const isCurrent = (): boolean =>
+        !this.destroyRef.destroyed && this.topicInput() === input;
       untracked(() => this._topicFailed.set(false));
       void import('../components/graph/grouping/topic-groups').then(
         (module) => {
-          if (seq !== this.topicSeq) return;
+          if (!isCurrent()) return;
+          const found = module.groupNodesByTopic(input.nodes, input.edges);
+          const previous = this.topicAssignment();
           this._topic.set({
-            nodes,
-            assignment: module.groupNodesByTopic(nodes, edges),
+            input,
+            assignment: previous ? keepGroupIds(found, previous) : found,
           });
         },
         (error: unknown) => {
-          if (seq !== this.topicSeq) return;
+          if (!isCurrent()) return;
           console.warn('[memory-graph] topic groups failed', error);
           this._topicFailed.set(true);
         },
@@ -144,7 +161,6 @@ export class MemoryGraphStateService {
       }
     });
     this.destroyRef.onDestroy(() => {
-      ++this.topicSeq;
       if (this.refreshTimer !== null) clearTimeout(this.refreshTimer);
       ++this.requestSeq;
     });
@@ -212,6 +228,15 @@ export class MemoryGraphStateService {
   );
   public readonly sessions = this._sessions.asReadonly();
 
+  /** The found topics; until the topics after a forget are found, the old ones without it. */
+  private readonly topicAssignment = computed<GroupAssignment | null>(() => {
+    const topic = this._topic();
+    if (!topic) return null;
+    const input = this.topicInput();
+    return topic.input === input
+      ? topic.assignment
+      : limitAssignment(topic.assignment, input.nodes);
+  });
   /**
    * The groups of the loaded memories, or null for "no groups". Topic groups arrive a moment
    * later than the other kinds (see `groupsPending`).
@@ -221,10 +246,7 @@ export class MemoryGraphStateService {
     if (groupBy === 'none') return null;
     const nodes = this.nodes();
     if (nodes.length === 0) return null;
-    if (groupBy === 'topic') {
-      const topic = this._topic();
-      return topic && topic.nodes === nodes ? topic.assignment : null;
-    }
+    if (groupBy === 'topic') return this.topicAssignment();
     return groupNodesByField(nodes, groupBy);
   });
   public readonly groupsPending = computed(
@@ -323,7 +345,7 @@ export class MemoryGraphStateService {
     try {
       const result = await this.rpc.graph(params);
       if (seq === this.requestSeq) {
-        this._result.set(result);
+        this.showResult(result);
         this.resultContext = context;
         // A selected memory that is not in the new result is not on the
         // screen: a bulk action must not include it.
@@ -349,6 +371,13 @@ export class MemoryGraphStateService {
     } finally {
       if (seq === this.requestSeq) this._loading.set(false);
     }
+  }
+
+  /** Shows a loaded result. Topics of other data must not stay, not even for a moment. */
+  private showResult(result: MemoryGraphResult): void {
+    const topic = this._topic();
+    if (topic && !sameTopicInput(topic.input, result)) this._topic.set(null);
+    this._result.set(result);
   }
 
   private async updateSessions(

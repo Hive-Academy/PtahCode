@@ -2,6 +2,9 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { AppStateManager } from '@ptah-extension/core';
 import type { MemoryGraphResult } from '@ptah-extension/shared';
+import { FALLBACK_GRAPH_PALETTE } from '../components/graph/graph-palette';
+import { clique } from '../components/graph/grouping/grouping.fixtures';
+import { buildGraphModel } from '../components/graph/model/build-graph-model';
 import { MemoryGraphStateService } from './memory-graph-state.service';
 import { MemoryRpcService } from './memory-rpc.service';
 
@@ -320,6 +323,122 @@ describe('MemoryGraphStateService', () => {
     service.patchView({ collapse: false });
     service.select('b');
     expect(service.openGroupId()).toBeNull();
+  });
+  describe('topic groups', () => {
+    const billing = ['a1', 'a2', 'a3', 'a4'];
+    const search = ['b1', 'b2', 'b3', 'b4'];
+    const topicResult = (
+      ...topics: readonly (readonly string[])[]
+    ): MemoryGraphResult => ({
+      ...result,
+      nodes: topics.flat().map(node),
+      edges: topics.flatMap((ids) => clique(ids)),
+    });
+    /** Runs the effects and lets the lazy topic code arrive. */
+    const settle = async (): Promise<void> => {
+      TestBed.flushEffects();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      TestBed.flushEffects();
+    };
+    const members = (): (readonly string[])[] | undefined =>
+      service
+        .groupAssignment()
+        ?.groups.map((group) => group.nodeIds)
+        .sort((a, b) => (a[0] < b[0] ? -1 : 1));
+    const layoutKey = (collapse = false): string => {
+      const assignment = service.groupAssignment();
+      return buildGraphModel(
+        service.nodes(),
+        service.edges(),
+        service.view(),
+        FALLBACK_GRAPH_PALETTE,
+        assignment && {
+          assignment,
+          collapse,
+          openGroupId: service.openGroupId(),
+        },
+      ).layoutKey;
+    };
+    beforeEach(async () => {
+      graph.mockResolvedValue(topicResult(billing, search));
+      service.patchView({ groupBy: 'topic' });
+      await service.refresh();
+      await settle();
+      expect(members()).toEqual([billing, search]);
+    });
+
+    it('keeps the same groups and layout key when a memory is pinned', async () => {
+      const assignment = service.groupAssignment();
+      const key = layoutKey();
+      service.patchNode('a1', { pinned: true });
+      expect(service.groupAssignment()).toBe(assignment);
+      expect(layoutKey()).toBe(key);
+      await settle();
+      expect(service.groupAssignment()).toBe(assignment);
+      expect(service.groupsPending()).toBe(false);
+    });
+
+    it('keeps the groups when a reload brings the same memories', async () => {
+      const assignment = service.groupAssignment();
+      graph.mockResolvedValue(topicResult(billing, search));
+      await service.refresh();
+      expect(service.groupAssignment()).toBe(assignment);
+    });
+
+    it('keeps the other groups while the topics are found again after a forget', async () => {
+      const key = layoutKey();
+      service.removeNodes(['a2']);
+      expect(members()).toEqual([['a1', 'a3', 'a4'], search]);
+      expect(service.groupAssignment()?.byNode.has('a2')).toBe(false);
+      expect(service.groupAssignment()?.loaded).toBe(7);
+      expect(service.groupsPending()).toBe(false);
+      expect(layoutKey()).toBe(key);
+      await settle();
+      expect(members()).toEqual([['a1', 'a3', 'a4'], search]);
+      expect(layoutKey()).toBe(key);
+    });
+
+    it('drops a group that the forget emptied', () => {
+      service.removeNodes(billing);
+      expect(members()).toEqual([search]);
+    });
+
+    it('keeps the group open when the memory that gave the group its id is forgotten', async () => {
+      service.patchView({ collapse: true });
+      service.openGroup(service.groupAssignment()?.byNode.get('a1') ?? null);
+      const key = layoutKey(true);
+      service.removeNodes(['a1']);
+      await settle();
+      expect(members()).toEqual([['a2', 'a3', 'a4'], search]);
+      expect(service.openGroupId()).toBe(
+        service.groupAssignment()?.byNode.get('a2'),
+      );
+      expect(layoutKey(true)).toBe(key);
+    });
+
+    it('does not show old groups for another set of memories', async () => {
+      // `a1` to `a4` are in both results, but now in another topic.
+      const other = [...billing, 'c1', 'c2'];
+      graph.mockResolvedValue(topicResult(other));
+      await service.refresh();
+      expect(service.groupAssignment()).toBeNull();
+      expect(service.groupsPending()).toBe(true);
+      await settle();
+      expect(members()).toEqual([other]);
+    });
+
+    it('ignores the late topics of an older set of memories', async () => {
+      const other = [...billing, 'c1', 'c2'];
+      graph.mockResolvedValue(topicResult(other));
+      service.removeNodes(['a1']);
+      // The request for the seven memories starts here and ends after the new load.
+      TestBed.flushEffects();
+      await service.refresh();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(service.groupAssignment()).toBeNull();
+      await settle();
+      expect(members()).toEqual([other]);
+    });
   });
   it('deselects one id and clears selection when the workspace changes', async () => {
     await service.refresh();

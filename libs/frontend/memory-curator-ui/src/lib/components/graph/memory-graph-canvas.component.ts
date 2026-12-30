@@ -30,7 +30,7 @@ import {
   orderNodesBySubject,
   type GraphDirection,
 } from './model/keyboard-nav';
-import { BUBBLE_PREFIX } from './grouping/collapse-groups';
+import { BUBBLE_PREFIX, bubbleIdOf } from './grouping/collapse-groups';
 import type { NodeGroup } from './grouping/group.types';
 import type {
   GraphModel,
@@ -248,9 +248,20 @@ export class MemoryGraphCanvasComponent {
   protected readonly announcement = signal('');
   protected readonly minimapPositions = signal<readonly MinimapPoint[]>([]);
   protected readonly minimapViewport = signal<MinimapViewport | null>(null);
+  /** The memories on the canvas, also the ones inside bubbles, and their groups. */
+  private readonly memoriesText = computed(() => {
+    const memories = this.model().nodes.reduce(
+      (sum, node) => sum + (node.bubble?.count ?? 1),
+      0,
+    );
+    const groups = this.groups().length;
+    return groups === 0
+      ? `${memories} memories`
+      : `${memories} memories in ${groups} ${groups === 1 ? 'group' : 'groups'}`;
+  });
+  /** `edges` has every link; the model merges or drops the links of the bubbles. */
   protected readonly ariaLabel = computed(
-    () =>
-      `Memory graph, ${this.model().nodes.length} memories, ${this.model().edges.length} links`,
+    () => `Memory graph, ${this.memoriesText()}, ${this.edges().length} links`,
   );
   protected readonly colorMode = computed(() => this.colorBy());
   protected readonly hoveredInfo = computed(() => {
@@ -382,7 +393,7 @@ export class MemoryGraphCanvasComponent {
       const nodes = this.model().nodes;
       const focusedId = this.focusedId();
       if (focusedId && !nodes.some((node) => node.id === focusedId)) {
-        this.focusedId.set(null);
+        this.focusedId.set(this.firstMemoryOfBubble(focusedId));
         this.linkedIndex = 0;
       }
     });
@@ -427,7 +438,12 @@ export class MemoryGraphCanvasComponent {
             (node) => node.groupId === openId && !node.bubble,
           )?.cluster;
           if (!label) return;
-          this.announcement.set(`Opened group ${label}`);
+          const position = nodes.find((node) => node.id === this.focusedId());
+          this.announcement.set(
+            position?.groupId === openId
+              ? `Opened group ${label}. Now at ${position.wire.subject || 'Untitled'}`
+              : `Opened group ${label}`,
+          );
         } else if (this.lastOpenGroupId) {
           this.announcement.set('Group closed');
         }
@@ -572,9 +588,7 @@ export class MemoryGraphCanvasComponent {
         }),
       );
       this.port.set(renderer);
-      this.announcement.set(
-        `Graph loaded, ${this.model().nodes.length} memories`,
-      );
+      this.announcement.set(`Graph loaded, ${this.memoriesText()}`);
       this.refreshMinimapPositions();
       this.refreshMinimapViewport();
     } catch (error) {
@@ -697,6 +711,22 @@ export class MemoryGraphCanvasComponent {
     const base = `${node.wire.subject || 'Untitled'}, ${node.wire.kind}, ${node.wire.tier}, ${count} links`;
     const group = this.activeGroupLabel(node);
     this.announcement.set(group ? `${base}, ${group}` : base);
+  }
+
+  /**
+   * The keyboard position after a bubble opened: its first memory in the N order, so that the
+   * next step continues inside the group. Null when `id` was not a bubble.
+   */
+  private firstMemoryOfBubble(id: string): string | null {
+    const members = new Set(
+      this.model()
+        .nodes.filter(
+          (node) =>
+            !node.bubble && node.groupId && bubbleIdOf(node.groupId) === id,
+        )
+        .map((node) => node.id),
+    );
+    return this.orderedNodeIds().find((nodeId) => members.has(nodeId)) ?? null;
   }
 
   /** The largest distance in a focus map: the steps the user asked for, or fewer. */
