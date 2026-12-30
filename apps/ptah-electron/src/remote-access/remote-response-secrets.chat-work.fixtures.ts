@@ -35,7 +35,11 @@ function git(h: SweepHarness) {
       }),
       fetch: respond(done),
       pull: respond(done),
-      push: respond(done),
+      push: respond({
+        success: false,
+        error:
+          'remote: rejected https://user:push-canary-password@example.test/repo.git',
+      }),
       stashApply: respond(done),
       stashPop: respond(done),
       stashDrop: respond(done),
@@ -143,7 +147,10 @@ export const chatWorkFixtures = (drive: DriveFixture) => {
     ),
     'git:fetch': drive(git, done),
     'git:pull': drive(git, done),
-    'git:push': drive(git, done),
+    'git:push': drive(git, {
+      success: false,
+      error: 'remote: rejected https://example.test/repo.git',
+    }),
     'git:stashApply': drive(git, done, stash),
     'git:stashPop': drive(git, done, stash),
     'git:stashDrop': drive(git, done, stash),

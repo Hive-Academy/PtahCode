@@ -685,6 +685,9 @@ export interface GitCommitOptions extends GitCommitRunOptions {
   readonly operationId?: string;
 }
 
+/** Host policy, called inside the repository write lock on the complete file plan. */
+type AuthorizeGitPaths = (paths: readonly string[]) => Promise<void>;
+
 /** Request shape for {@link GitInfoService.applyHunks}. */
 export interface ApplyHunksRequest extends DiffFileRequest {
   operation: GitApplyHunksOperation;
@@ -1317,18 +1320,23 @@ export class GitInfoService {
   async stageFiles(
     workspacePath: string,
     paths: string[],
+    authorizePaths?: AuthorizeGitPaths,
   ): Promise<GitStageResult> {
     try {
       this.validatePaths(paths);
-      return await this.writeLock.run(workspacePath, async () =>
-        writeOutcome(
-          await this.writeLock.execWrite(
-            ['add', '--', ...paths],
-            workspacePath,
-          ),
+      return await this.writeLock.run(workspacePath, async () => {
+        const targets = authorizePaths
+          ? await this.authorizedPathspec(workspacePath, paths, authorizePaths)
+          : paths;
+        if (!targets.length) return { success: true };
+        return this.writeInChunks(
+          workspacePath,
+          ['add'],
+          targets,
+          !!authorizePaths,
           'Failed to stage files',
-        ),
-      );
+        );
+      });
     } catch (error) {
       const outcome = thrownOutcome(error);
       this.logger.error('[GitInfoService] stageFiles failed', {
@@ -1347,18 +1355,28 @@ export class GitInfoService {
   async unstageFiles(
     workspacePath: string,
     paths: string[],
+    authorizePaths?: AuthorizeGitPaths,
   ): Promise<GitUnstageResult> {
     try {
       this.validatePaths(paths);
-      return await this.writeLock.run(workspacePath, async () =>
-        writeOutcome(
-          await this.writeLock.execWrite(
-            ['reset', 'HEAD', '--', ...paths],
-            workspacePath,
-          ),
+      return await this.writeLock.run(workspacePath, async () => {
+        const targets = authorizePaths
+          ? await this.authorizedPathspec(
+              workspacePath,
+              paths,
+              authorizePaths,
+              true,
+            )
+          : paths;
+        if (!targets.length) return { success: true };
+        return this.writeInChunks(
+          workspacePath,
+          ['reset', 'HEAD'],
+          targets,
+          !!authorizePaths,
           'Failed to unstage files',
-        ),
-      );
+        );
+      });
     } catch (error) {
       const outcome = thrownOutcome(error);
       this.logger.error('[GitInfoService] unstageFiles failed', {
@@ -1368,6 +1386,70 @@ export class GitInfoService {
       } as unknown as Error);
       return outcome;
     }
+  }
+
+  /**
+   * Run `command -- paths`. An authorized write names each file, so its list
+   * can be longer than one command line allows; it runs in batches.
+   */
+  private async writeInChunks(
+    workspacePath: string,
+    command: string[],
+    paths: string[],
+    authorized: boolean,
+    fallback: string,
+  ): Promise<GitStageResult> {
+    const prefix = authorized ? ['--literal-pathspecs'] : [];
+    const batches = authorized ? chunkPathsByLength(paths) : [paths];
+    for (const batch of batches) {
+      const outcome = writeOutcome(
+        await this.writeLock.execWrite(
+          [...prefix, ...command, '--', ...batch],
+          workspacePath,
+        ),
+        fallback,
+      );
+      if (!outcome.success) return outcome;
+    }
+    return { success: true };
+  }
+
+  /**
+   * The changed files under `paths`, after the host policy accepted all of
+   * them. The other side of a rename is checked too. An unchanged file is not
+   * part of the write, so it is neither checked nor returned. `git add` fails
+   * on the source of a staged rename, so only an unstage asks for the sources.
+   */
+  private async authorizedPathspec(
+    workspacePath: string,
+    paths: string[],
+    authorize: AuthorizeGitPaths,
+    withRenameSources = false,
+  ): Promise<string[]> {
+    const status = await this.readDiscardStatus(workspacePath, paths);
+    if ('error' in status) throw new Error('Cannot determine affected files.');
+    const selected = new Set<string>();
+    for (const file of status.files) {
+      selected.add(file.path);
+      if (file.origPath && withRenameSources) selected.add(file.origPath);
+    }
+    const all = await this.execGit(
+      [...STATUS_Z, '--untracked-files=no'],
+      workspacePath,
+    );
+    if (all.exitCode !== 0) throw new Error('Cannot determine affected files.');
+    const checked = new Set(selected);
+    for (const file of parseStatusV2Z(all.stdout).files) {
+      if (
+        file.origPath &&
+        (selected.has(file.path) || selected.has(file.origPath))
+      ) {
+        checked.add(file.path);
+        checked.add(file.origPath);
+      }
+    }
+    await authorize([...checked]);
+    return [...selected];
   }
 
   /**
@@ -1389,7 +1471,10 @@ export class GitInfoService {
   async discardChanges(
     workspacePath: string,
     paths: string[],
-    options: { worktreeOnly?: boolean } = {},
+    options: {
+      worktreeOnly?: boolean;
+      authorizePaths?: AuthorizeGitPaths;
+    } = {},
   ): Promise<GitDiscardResult> {
     try {
       this.validatePaths(paths);
@@ -1400,7 +1485,12 @@ export class GitInfoService {
           ? await this.classifyWorktreeOnly(workspacePath, paths)
           : await this.classifyForDiscard(workspacePath, paths);
         if ('error' in plan) return { success: false, ...plan };
-        return this.runDiscard(workspacePath, plan);
+        await options.authorizePaths?.([
+          ...plan.trackedPaths,
+          ...plan.renamePaths,
+          ...plan.untrackedPaths,
+        ]);
+        return this.runDiscard(workspacePath, plan, !!options.authorizePaths);
       });
     } catch (error) {
       const outcome = thrownOutcome(error);
@@ -1417,6 +1507,7 @@ export class GitInfoService {
   private async runDiscard(
     workspacePath: string,
     { trackedPaths, renamePaths, untrackedPaths }: DiscardPlan,
+    literal = false,
   ): Promise<GitDiscardResult> {
     const steps: Array<[string[], string[], string]> = [
       [['checkout'], trackedPaths, 'Failed to discard tracked file changes'],
@@ -1437,7 +1528,12 @@ export class GitInfoService {
       for (const chunk of chunkPathsByLength(stepPaths)) {
         const outcome = writeOutcome(
           await this.writeLock.execWrite(
-            [...command, '--', ...chunk],
+            [
+              ...(literal ? ['--literal-pathspecs'] : []),
+              ...command,
+              '--',
+              ...chunk,
+            ],
             workspacePath,
           ),
           fallback,
@@ -2496,12 +2592,18 @@ export class GitInfoService {
     workspacePath: string,
     request: ApplyHunksRequest,
     fileSystem: WorktreeFileAccess,
+    authorizePaths?: AuthorizeGitPaths,
   ): Promise<GitApplyHunksResult> {
     try {
       // The whole ladder — snapshot, restore point, check, apply, verify,
       // rollback — is one lock scope; every step is awaited inside it.
       return await this.writeLock.run(workspacePath, () =>
-        this.applyHunksLocked(workspacePath, request, fileSystem),
+        this.applyHunksLocked(
+          workspacePath,
+          request,
+          fileSystem,
+          authorizePaths,
+        ),
       );
     } catch (error: unknown) {
       this.logger.error('[GitInfoService] applyHunks could not take the lock', {
@@ -2519,6 +2621,7 @@ export class GitInfoService {
     workspacePath: string,
     request: ApplyHunksRequest,
     fileSystem: WorktreeFileAccess,
+    authorizePaths?: AuthorizeGitPaths,
   ): Promise<GitApplyHunksResult> {
     const modifiedPath = request.path;
     const originalPath = request.originalPath ?? request.path;
@@ -2529,6 +2632,7 @@ export class GitInfoService {
       // read and applied under its pre-rename path as well.
       this.validatePathSegment(modifiedPath);
       this.validatePathSegment(originalPath);
+      await authorizePaths?.([modifiedPath, originalPath]);
 
       // [AC12] The matrix is enforced here, not only in the Zod schema: the
       // schema can prove `operation` is one of three strings, but only this
@@ -2564,6 +2668,7 @@ export class GitInfoService {
         },
         fileSystem,
       );
+      await authorizePaths?.([before.path, before.originalPath ?? before.path]);
 
       if (before.snapshotToken !== request.snapshotToken) {
         this.logger.warn(

@@ -278,7 +278,7 @@ export const REMOTE_CONTENT_CLASSIFICATION = {
   'gateway:status': 'none',
   'gateway:stop': 'none',
   'gateway:test': 'none',
-  'git:addWorktree': 'none',
+  'git:addWorktree': 'names-only',
   'git:applyHunks': 'none',
   'git:cancelOperation': 'none',
   'git:commit': 'none',

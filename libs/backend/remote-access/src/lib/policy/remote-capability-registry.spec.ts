@@ -262,3 +262,29 @@ describe('remote capability registry', () => {
     ]);
   });
 });
+
+it('classifies the synchronous worktree path reply as names-only', () => {
+  expect(REMOTE_CONTENT_CLASSIFICATION['git:addWorktree']).toBe('names-only');
+});
+
+it.each([
+  'git:push',
+  'git:commit',
+  'git:addWorktree',
+  'git:operationContinue',
+] as const)('cleans diagnostics of %s', (method) => {
+  const gate = checkRemoteRpc(method, {});
+  expect(gate.allow).toBe(true);
+  if (!gate.allow || !gate.redact) throw new Error('Missing Git redaction');
+  const result = gate.redact({
+    success: false,
+    error: 'https://user:canary-password@example.test/repo',
+    hookOutput: 'lint failed, token=canary-token',
+    commitHash: 'a'.repeat(40),
+  });
+  expect(result).toMatchObject({ commitHash: 'a'.repeat(40) });
+  expect(JSON.stringify(result)).not.toContain('canary');
+  expect(result).toMatchObject({
+    hookOutput: expect.stringContaining('lint failed'),
+  });
+});

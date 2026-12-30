@@ -514,6 +514,7 @@ export class GitRpcHandlers {
       GitRemoveWorktreeParams,
       GitRemoveWorktreeResult
     >('git:removeWorktree', async (params) => {
+      const remote = isRemoteCaller();
       const wsRoot = await this.roots.resolve(
         params?.workspaceRoot,
         'git:removeWorktree',
@@ -526,6 +527,19 @@ export class GitRpcHandlers {
         return { success: false, error: 'path is required' };
       }
 
+      const targetPath = remote
+        ? path.resolve(wsRoot, params.path)
+        : params.path;
+      if (
+        remote &&
+        (await isRemoteRestrictedRoot(
+          targetPath,
+          this.workspace.getWorkspaceFolders(),
+        ))
+      ) {
+        return { success: false, error: REMOTE_FOLDER_REFUSAL_MESSAGE };
+      }
+
       this.logger.info('[GitRpc] Removing worktree', {
         worktreePath: params.path,
         force: params.force,
@@ -533,7 +547,7 @@ export class GitRpcHandlers {
       } as unknown as Error);
 
       const work = this.gitInfo
-        .removeWorktree(wsRoot, params.path, params.force)
+        .removeWorktree(wsRoot, targetPath, params.force)
         .then((result) => {
           if (result.success) {
             const cleanup = this.organization?.clearRemovedWorktree?.(
@@ -598,6 +612,29 @@ export class GitRpcHandlers {
       });
   }
 
+  private remoteWritePolicy(
+    root: string,
+  ): [] | [(paths: readonly string[]) => Promise<void>] {
+    if (!isRemoteCaller()) return [];
+    const folders = this.workspace.getWorkspaceFolders();
+    return [
+      async (paths) => {
+        if (!(await checkRemoteReadable(root, paths, undefined, folders)).ok) {
+          throw new Error(REMOTE_FILE_REFUSAL_MESSAGE);
+        }
+        for (const file of paths) {
+          try {
+            if ((await fs.lstat(path.resolve(root, file))).isDirectory()) {
+              throw new Error(REMOTE_FILE_REFUSAL_MESSAGE);
+            }
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          }
+        }
+      },
+    ];
+  }
+
   /**
    * git:stage - Stage files in the git index.
    */
@@ -618,7 +655,11 @@ export class GitRpcHandlers {
           return { success: false, error: 'paths must be a non-empty array' };
         }
 
-        return this.gitInfo.stageFiles(wsRoot, params.paths);
+        return this.gitInfo.stageFiles(
+          wsRoot,
+          params.paths,
+          ...this.remoteWritePolicy(wsRoot),
+        );
       },
     );
   }
@@ -643,7 +684,11 @@ export class GitRpcHandlers {
           return { success: false, error: 'paths must be a non-empty array' };
         }
 
-        return this.gitInfo.unstageFiles(wsRoot, params.paths);
+        return this.gitInfo.unstageFiles(
+          wsRoot,
+          params.paths,
+          ...this.remoteWritePolicy(wsRoot),
+        );
       },
     );
   }
@@ -682,6 +727,9 @@ export class GitRpcHandlers {
 
         return this.gitInfo.discardChanges(wsRoot, params.paths, {
           worktreeOnly,
+          ...(isRemoteCaller()
+            ? { authorizePaths: this.remoteWritePolicy(wsRoot)[0] }
+            : {}),
         });
       },
     );
@@ -1166,6 +1214,7 @@ export class GitRpcHandlers {
               snapshotToken: params.snapshotToken,
             },
             this.fileSystem,
+            ...this.remoteWritePolicy(wsRoot),
           );
         } catch (error: unknown) {
           // `applyHunks` maps its own failures; reaching here means something

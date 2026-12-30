@@ -1,3 +1,4 @@
+import { redactGitWriteResult } from '../policy/remote-redactions';
 import { isDesktopOnlyMessageType } from '@ptah-extension/shared';
 import type { Clock, RemotePushSink } from '../ports';
 import type { RemoteLog } from '../log';
@@ -10,7 +11,9 @@ import {
   type ClientDevice,
 } from './remote-client';
 
-function filteredPush(message: unknown): { type: string } | null {
+function filteredPush(
+  message: unknown,
+): { type: string; [key: string]: unknown } | null {
   if (!message || typeof message !== 'object' || !('type' in message))
     return null;
   const { type } = message;
@@ -20,6 +23,20 @@ function filteredPush(message: unknown): { type: string } | null {
     isDesktopOnlyMessageType(type)
   )
     return null;
+  if (type === 'git:operationOutput' || type === 'git:worktreeChanged') {
+    const payload = 'payload' in message ? message.payload : undefined;
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+      return null;
+    return {
+      ...message,
+      type,
+      payload:
+        type === 'git:operationOutput'
+          ? // Chunks can split a credential anywhere, so do not forward their text.
+            { ...payload, chunk: 'Git output is available on the host.' }
+          : redactGitWriteResult(payload),
+    };
+  }
   if (type !== 'batch') return message as { type: string };
   const payload = 'payload' in message ? message.payload : null;
   if (

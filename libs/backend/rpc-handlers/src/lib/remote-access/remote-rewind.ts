@@ -5,6 +5,13 @@ import { checkRemoteReadable } from './remote-file-access-policy';
 export const REMOTE_REWIND_REFUSAL_MESSAGE =
   'This rewind changes a file that is not available on a remote device.';
 
+/** Fixed text: the reason of the provider can name a protected file. */
+export const REMOTE_REWIND_UNAVAILABLE_MESSAGE =
+  'This rewind is not possible. Check the host for details.';
+
+export const REMOTE_REWIND_CONFLICT_MESSAGE =
+  'Files changed since the agent edited them.';
+
 async function isAvailable(
   file: string,
   registeredFolders: readonly string[],
@@ -31,7 +38,8 @@ export async function remoteRewindRefusal(
   preview: SessionRewindResult,
   registeredFolders: readonly string[],
 ): Promise<SessionRewindResult | undefined> {
-  if (!preview.canRewind) return preview;
+  if (!preview.canRewind)
+    return { canRewind: false, error: REMOTE_REWIND_UNAVAILABLE_MESSAGE };
   const checked = await Promise.all(
     (preview.filesChanged ?? ['']).map((file) =>
       isAvailable(file, registeredFolders),
@@ -40,4 +48,33 @@ export async function remoteRewindRefusal(
   return checked.every(Boolean)
     ? undefined
     : { canRewind: false, error: REMOTE_REWIND_REFUSAL_MESSAGE };
+}
+
+/** Provider notices may name files absent from filesChanged. */
+export function remoteRewindResult(
+  result: SessionRewindResult,
+): SessionRewindResult {
+  return {
+    canRewind: result.canRewind,
+    filesChanged: result.filesChanged,
+    insertions: result.insertions,
+    deletions: result.deletions,
+    ...(result.error
+      ? {
+          error: result.canRewind
+            ? 'Some changes may not be restored. Check the host for details.'
+            : REMOTE_REWIND_UNAVAILABLE_MESSAGE,
+        }
+      : {}),
+  };
+}
+
+export function sameRewindTargets(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  if (!a || !b) return false;
+  const left = new Set(a);
+  const right = new Set(b);
+  return left.size === right.size && [...left].every((file) => right.has(file));
 }

@@ -3067,3 +3067,86 @@ describe('remote git file reads', () => {
     }
   });
 });
+
+describe('remote worktree removal policy', () => {
+  it.each([undefined, 'remove-op'])(
+    'refuses a restricted worktree before either route (%s)',
+    async (operationId) => {
+      const root = await fs.realpath(
+        await fs.mkdtemp(path.join(tmpdir(), 'git-remove-policy-')),
+      );
+      try {
+        const suite = buildSuite(root);
+        suite.handlers.register();
+        const target = path.join(root, '.ssh', 'tree');
+        await fs.mkdir(target, { recursive: true });
+        const result = await runWithRpcSource(
+          { kind: 'remote', deviceId: 'device', clientId: 'client' },
+          () =>
+            getHandler(
+              suite.rpc,
+              'git:removeWorktree',
+            )({ path: target, force: true, operationId }),
+        );
+        expect(result).toMatchObject({ success: false });
+        expect(suite.gitInfo.removeWorktree).not.toHaveBeenCalled();
+        await runWithRpcSource({ kind: 'desktop' }, () =>
+          getHandler(
+            suite.rpc,
+            'git:removeWorktree',
+          )({ path: target, force: true }),
+        );
+        expect(suite.gitInfo.removeWorktree).toHaveBeenCalled();
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe('remote Git write authorization', () => {
+  it.each(['git:stage', 'git:discard', 'git:applyHunks'] as const)(
+    'passes a restricted-path check into %s execution',
+    async (method) => {
+      const root = await fs.realpath(
+        await fs.mkdtemp(path.join(tmpdir(), 'git-write-policy-')),
+      );
+      try {
+        await fs.writeFile(path.join(root, 'safe.ts'), 'safe');
+        const suite = buildSuite(root);
+        suite.handlers.register();
+        await runWithRpcSource(
+          { kind: 'remote', deviceId: 'device', clientId: 'client' },
+          () =>
+            getHandler(
+              suite.rpc,
+              method,
+            )(
+              method === 'git:applyHunks'
+                ? {
+                    path: 'safe.ts',
+                    comparison: 'worktree',
+                    operation: 'stage',
+                    hunkIndices: [0],
+                    snapshotToken: 'snapshot',
+                  }
+                : { paths: ['safe.ts'] },
+            ),
+        );
+        const authorize =
+          method === 'git:stage'
+            ? suite.gitInfo.stageFiles.mock.calls[0]?.[2]
+            : method === 'git:discard'
+              ? suite.gitInfo.discardChanges.mock.calls[0]?.[2]?.authorizePaths
+              : suite.gitInfo.applyHunks.mock.calls[0]?.[3];
+        if (!authorize) throw new Error('Missing remote write authorization');
+        await expect(authorize(['.env'])).rejects.toThrow(
+          REMOTE_FILE_REFUSAL_MESSAGE,
+        );
+        await expect(authorize(['safe.ts'])).resolves.toBeUndefined();
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+});
