@@ -53,10 +53,17 @@ export interface RenderNode {
   readonly cluster: string;
   /** Id of the group, or null without groups. */
   readonly groupId?: string | null;
-  /** Start position for the layout; used when `GraphModel.layoutKey` changes. */
+  /**
+   * Start position for the layout, used when `GraphModel.layoutKey` changes. Seeds are about one
+   * unit apart, closer than the node sizes: only a layout makes a picture of them.
+   */
   readonly seed?: { readonly x: number; readonly y: number };
   /** Set on a bubble: the node stands for a whole group. */
-  readonly bubble?: { readonly groupId: string; readonly count: number };
+  readonly bubble?: {
+    readonly groupId: string;
+    readonly count: number;
+    readonly nodeIds: readonly string[];
+  };
   readonly pinned: boolean;
   readonly core: boolean;
   readonly wire: MemoryGraphNodeWire;
@@ -95,7 +102,8 @@ export interface GraphModel {
   readonly groups: readonly RenderGroup[];
   /**
    * Changes when the nodes must start from their `seed` again (a new grouping, collapse or
-   * open group). Equal keys keep the positions the layout has found.
+   * open group). Equal keys keep the positions the layout has found. A frozen picture keeps
+   * them with any key.
    */
   readonly layoutKey: string;
 }

@@ -11,33 +11,48 @@ export interface TopicInput {
   readonly edges: readonly GroupEdge[];
 }
 
+/** Weight per link kind and pair of memories. Topics have no link direction. */
+function linkWeights(edges: readonly GroupEdge[]): Map<string, number> {
+  const weights = new Map<string, number>();
+  for (const { source, target, kind, weight } of edges) {
+    const ends = source < target ? [source, target] : [target, source];
+    const key = [kind, ...ends].join('\u0000');
+    weights.set(key, (weights.get(key) ?? 0) + weight);
+  }
+  return weights;
+}
+
 /**
  * True when both inputs give the same topics: the same memories with the same text (the topic
- * names come from it) and the same links. Other fields, for example `pinned`, do not count.
+ * names come from it) and the same links, in any order. Other fields, for example `pinned`, do
+ * not count.
  */
 export function sameTopicInput(a: TopicInput, b: TopicInput): boolean {
+  return sameNodes(a.nodes, b.nodes) && sameLinks(a.edges, b.edges);
+}
+
+function sameNodes(a: readonly GroupNode[], b: readonly GroupNode[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  const byId = new Map(b.map((node) => [node.id, node] as const));
+  return a.every((node) => {
+    const other = byId.get(node.id);
+    return (
+      other !== undefined &&
+      node.subject === other.subject &&
+      node.preview === other.preview
+    );
+  });
+}
+
+function sameLinks(a: readonly GroupEdge[], b: readonly GroupEdge[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  const left = linkWeights(a);
+  const right = linkWeights(b);
   return (
-    (a.nodes === b.nodes ||
-      (a.nodes.length === b.nodes.length &&
-        a.nodes.every((node, index) => {
-          const other = b.nodes[index];
-          return (
-            node.id === other.id &&
-            node.subject === other.subject &&
-            node.preview === other.preview
-          );
-        }))) &&
-    (a.edges === b.edges ||
-      (a.edges.length === b.edges.length &&
-        a.edges.every((edge, index) => {
-          const other = b.edges[index];
-          return (
-            edge.source === other.source &&
-            edge.target === other.target &&
-            edge.kind === other.kind &&
-            edge.weight === other.weight
-          );
-        })))
+    left.size === right.size &&
+    [...left].every(([key, weight]) => right.get(key) === weight)
   );
 }
 

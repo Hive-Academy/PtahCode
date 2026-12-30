@@ -9,7 +9,7 @@ const node = (id: string, groupId: string, count?: number): RenderNode => ({
   size: 5,
   cluster: groupId,
   groupId,
-  ...(count === undefined ? {} : { bubble: { groupId, count } }),
+  ...(count === undefined ? {} : { bubble: { groupId, count, nodeIds: [] } }),
   pinned: false,
   core: false,
   wire: {

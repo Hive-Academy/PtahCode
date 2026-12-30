@@ -361,6 +361,13 @@ export class MemoryGraphCanvasComponent {
         this.tooltipBounds.set(next);
       },
     });
+    // Before the model: a renderer that learns it later starts a layout and stops it at once,
+    // which would freeze the raw start positions.
+    effect(() => {
+      const renderer = this.port();
+      const frozen = this.frozen();
+      if (renderer) untracked(() => renderer.setFrozen(frozen));
+    });
     effect(() => {
       const renderer = this.port();
       const model = this.model();
@@ -454,11 +461,6 @@ export class MemoryGraphCanvasComponent {
       const renderer = this.port();
       const ids = this.markerIds();
       if (renderer) untracked(() => renderer.setMarkers(ids));
-    });
-    effect(() => {
-      const renderer = this.port();
-      const frozen = this.frozen();
-      if (renderer) untracked(() => renderer.setFrozen(frozen));
     });
     effect(() => {
       const renderer = this.port();

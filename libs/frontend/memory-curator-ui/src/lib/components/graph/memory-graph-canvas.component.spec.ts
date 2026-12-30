@@ -149,6 +149,19 @@ describe('MemoryGraphCanvasComponent', () => {
       fake.calls.findLast((call) => call.method === 'setFrozen')?.args[0],
     ).toBe(true);
   });
+  it('freezes a new renderer before it gets the model, so it does not start a layout to stop it', async () => {
+    const fixture = TestBed.createComponent(MemoryGraphCanvasComponent);
+    fixture.componentRef.setInput('model', model);
+    fixture.componentRef.setInput('frozen', true);
+    fixture.detectChanges();
+    await settle();
+    fixture.detectChanges();
+    const methods = fake.calls.map((call) => call.method);
+    expect(methods).toContain('setModel');
+    expect(methods.indexOf('setFrozen')).toBeLessThan(
+      methods.indexOf('setModel'),
+    );
+  });
   it('forwards renderer events and handles navigation without moving DOM focus', async () => {
     const fixture = await create();
     const component = fixture.componentInstance;
@@ -862,7 +875,7 @@ describe('MemoryGraphCanvasComponent', () => {
       ...model.nodes[0],
       id: 'bubble:g1',
       cluster: 'Billing',
-      bubble: { groupId: 'g1', count: 5 },
+      bubble: { groupId: 'g1', count: 5, nodeIds: [] },
     };
     const fixture = TestBed.createComponent(MemoryGraphCanvasComponent);
     fixture.componentRef.setInput('model', { ...model, nodes: [bubble] });
@@ -921,7 +934,7 @@ describe('MemoryGraphCanvasComponent', () => {
     });
     const bubble = (groupId: string, subject: string, count: number) => ({
       ...memory(`bubble:${groupId}`, subject, groupId),
-      bubble: { groupId, count },
+      bubble: { groupId, count, nodeIds: [] },
     });
     const link = (source: string, target: string) =>
       ({ source, target, kind: 'subject', weight: 1 }) as const;

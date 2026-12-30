@@ -200,7 +200,11 @@ function buildCollapsed(
       cluster: bubble.label,
       groupId: bubble.groupId,
       ...(seed ? { seed } : {}),
-      bubble: { groupId: bubble.groupId, count: bubble.count },
+      bubble: {
+        groupId: bubble.groupId,
+        count: bubble.count,
+        nodeIds: group?.nodeIds ?? [],
+      },
       pinned: false,
       core: false,
       wire: bubbleWire(bubble.id, bubble.label, bubble.count),

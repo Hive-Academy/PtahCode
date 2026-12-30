@@ -10,6 +10,7 @@ const sigmaMockInstances: Array<{
   getDimensions: jest.Mock;
   graphToViewport: jest.Mock;
   scaleSize: jest.Mock;
+  setCustomBBox: jest.Mock;
 }> = [];
 
 const fa2LayoutStart = jest.fn();
@@ -29,7 +30,12 @@ jest.mock('sigma', () => ({
       animate: jest.fn(),
       cancelAnimation: jest.fn(),
     };
+    let customBBox: unknown = null;
     const instance = {
+      getCustomBBox: jest.fn(() => customBBox),
+      setCustomBBox: jest.fn((box: unknown) => {
+        customBBox = box;
+      }),
       resize: jest.fn(),
       refresh: jest.fn(),
       scheduleRender: jest.fn(),
@@ -72,7 +78,10 @@ jest.mock('graphology-layout-forceatlas2/worker', () => ({
   })),
 }));
 
+import type Graph from 'graphology';
 import Sigma from 'sigma';
+import { FALLBACK_GRAPH_PALETTE } from '../graph-palette';
+import { buildGraphModel } from '../model/build-graph-model';
 import type { GraphModel } from '../model/graph.types';
 import { MARKER_RING_COLOR, SELECTED_NODE_SCALE } from './graph-appearance';
 import { createSigmaRenderer } from './sigma-renderer.adapter';
@@ -1020,31 +1029,346 @@ describe('SigmaRenderer', () => {
       },
     );
 
-    it('fits a frozen graph at once when a new key seeds again, because no layout runs', () => {
-      const { renderer, sigma } = mount();
-      renderer.setModel(seeded('none'));
-      renderer.setFrozen(true);
-      renderer.zoom(1);
-      const camera = sigma.getCamera() as { setState: jest.Mock };
-      camera.setState.mockClear();
-      sigma.refresh.mockClear();
-      fa2LayoutStart.mockClear();
+    describe('a frozen picture and a new key', () => {
+      /** Factor of the layout: seeds are 1 apart, real pictures are much larger. */
+      const LAYOUT_SCALE = 40;
+      const topics = {
+        t1: ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8'],
+        t2: ['b1', 'b2', 'b3', 'b4'],
+        t3: ['c1', 'c2', 'c3', 'c4'],
+      };
+      const topicModel = (
+        groups: Readonly<Record<string, readonly string[]>>,
+        collapse: boolean,
+        openGroupId: string | null = null,
+      ): GraphModel =>
+        buildGraphModel(
+          Object.values(groups)
+            .flat()
+            .map((id) => ({ ...makeModel().nodes[0].wire, id, subject: id })),
+          [],
+          { colorBy: 'cluster', sizeBy: 'salience' },
+          FALLBACK_GRAPH_PALETTE,
+          {
+            assignment: {
+              key: 'topic',
+              groups: Object.entries(groups).map(([id, nodeIds]) => ({
+                id,
+                label: id,
+                count: nodeIds.length,
+                nodeIds,
+                other: false,
+              })),
+              byNode: new Map(
+                Object.entries(groups).flatMap(([id, nodeIds]) =>
+                  nodeIds.map((node) => [node, id] as const),
+                ),
+              ),
+              loaded: Object.values(groups).flat().length,
+            },
+            collapse,
+            openGroupId,
+          },
+        );
+      /** A frozen picture at the scale that a layout gives. */
+      const frozenPicture = (model: GraphModel) => {
+        const { renderer, sigma } = mount();
+        renderer.setModel(model);
+        const graph = (Sigma as unknown as jest.Mock).mock.calls.at(
+          -1,
+        )?.[0] as Graph;
+        graph.updateEachNodeAttributes((_id, attributes) => ({
+          ...attributes,
+          x: attributes['x'] * LAYOUT_SCALE,
+          y: attributes['y'] * LAYOUT_SCALE,
+        }));
+        renderer.setFrozen(true);
+        fa2LayoutStart.mockClear();
+        const camera = sigma.getCamera() as {
+          animate: jest.Mock;
+          setState: jest.Mock;
+        };
+        return { renderer, sigma, graph, camera };
+      };
+      const positionsOf = (graph: Graph) =>
+        new Map(graph.mapNodes((id, { x, y }) => [id, { x, y }] as const));
+      /** Finite places, and no disc on another one, as Sigma draws them at `ratio`. */
+      const expectNoOverlap = (graph: Graph, ratio: number): void => {
+        const nodes = graph.mapNodes((id, { x, y, size }) => ({
+          id,
+          x: x as number,
+          y: y as number,
+          radius: (size as number) * Math.sqrt(ratio),
+        }));
+        for (const node of nodes) {
+          expect([node.x, node.y, node.radius].every(Number.isFinite)).toBe(
+            true,
+          );
+          for (const other of nodes)
+            if (other.id < node.id)
+              expect(
+                Math.hypot(node.x - other.x, node.y - other.y),
+              ).toBeGreaterThanOrEqual(node.radius + other.radius);
+        }
+      };
+      /** The `0` key: the camera shows every node centre. */
+      const expectFits = (
+        renderer: ReturnType<typeof createSigmaRenderer>,
+        camera: { animate: jest.Mock },
+        graph: Graph,
+      ): void => {
+        camera.animate.mockClear();
+        renderer.fit();
+        const { x, y, ratio } = camera.animate.mock.calls[0][0] as {
+          x: number;
+          y: number;
+          ratio: number;
+        };
+        graph.forEachNode((_id, node) => {
+          expect(Math.abs(node['x'] - x)).toBeLessThanOrEqual(ratio / 2);
+          expect(Math.abs(node['y'] - y)).toBeLessThanOrEqual(ratio / 2);
+        });
+      };
 
-      // Same key: the picture and the camera of the user stay.
-      renderer.setModel(seeded('none', 50));
-      expect(camera.setState).not.toHaveBeenCalled();
+      const fewer = { t1: topics.t1, t3: topics.t3 };
+      const split = {
+        t1: topics.t1.slice(0, 4),
+        t9: topics.t1.slice(4),
+        t2: topics.t2,
+        t3: topics.t3,
+      };
+      const merged = { t1: topics.t1, t8: [...topics.t2, ...topics.t3] };
 
-      renderer.setModel(seeded('topic', 50));
-      expect(fa2LayoutStart).not.toHaveBeenCalled();
-      expect(camera.setState).toHaveBeenCalledTimes(1);
-      // The seeds are (50, 50) and (51, 49).
-      expect(camera.setState).toHaveBeenCalledWith(
-        expect.objectContaining({ x: 50.5, y: 49.5, ratio: 1.25 }),
+      it.each([
+        ['down after a forget', fewer],
+        ['down after a merge', merged],
+        ['up', split],
+      ])(
+        'keeps every memory in place with hulls when the group count goes %s',
+        (_name, next) => {
+          const { renderer, graph, camera } = frozenPicture(
+            topicModel(topics, false),
+          );
+          const before = positionsOf(graph);
+          renderer.setModel(topicModel(next, false));
+          const after = positionsOf(graph);
+          expect(after.size).toBe(Object.values(next).flat().length);
+          for (const [id, point] of after)
+            expect(point).toEqual(before.get(id));
+          expect(fa2LayoutStart).not.toHaveBeenCalled();
+          expectNoOverlap(graph, 1);
+          expectFits(renderer, camera, graph);
+          renderer.destroy();
+        },
       );
-      expect(sigma.refresh.mock.invocationCallOrder[0]).toBeLessThan(
-        camera.setState.mock.invocationCallOrder[0],
+
+      it.each([
+        ['down after a forget', fewer, ['bubble:t1', 'bubble:t3']],
+        ['down after a merge', merged, ['bubble:t1']],
+        ['up', split, ['bubble:t1', 'bubble:t2', 'bubble:t3']],
+      ])(
+        'keeps the other bubbles in place when the group count goes %s',
+        (_name, next, survivors) => {
+          const { renderer, graph, camera } = frozenPicture(
+            topicModel(topics, true),
+          );
+          const before = positionsOf(graph);
+          renderer.setModel(topicModel(next, true));
+          const after = positionsOf(graph);
+          expect(after.size).toBe(Object.keys(next).length);
+          for (const id of survivors)
+            expect(after.get(id)).toEqual(before.get(id));
+          expect(fa2LayoutStart).not.toHaveBeenCalled();
+          expectNoOverlap(graph, 1.8);
+          expectFits(renderer, camera, graph);
+          renderer.destroy();
+        },
       );
-      renderer.destroy();
+
+      it('puts a bubble that split off next to the bubble its memories came from', () => {
+        const { renderer, graph } = frozenPicture(topicModel(topics, true));
+        const source = positionsOf(graph).get('bubble:t1');
+        renderer.setModel(topicModel(split, true));
+        const part = positionsOf(graph).get('bubble:t9');
+        expect(
+          Math.hypot(
+            (part?.x ?? NaN) - (source?.x ?? NaN),
+            (part?.y ?? NaN) - (source?.y ?? NaN),
+          ),
+        ).toBeLessThan(80);
+        renderer.destroy();
+      });
+
+      it('collapses, opens and expands groups without a disc on another one', () => {
+        const { renderer, graph } = frozenPicture(topicModel(topics, false));
+        for (const model of [
+          topicModel(topics, true),
+          topicModel(topics, true, 't1'),
+          topicModel(topics, false),
+        ]) {
+          renderer.setModel(model);
+          expect(graph.order).toBe(model.nodes.length);
+          expectNoOverlap(graph, 1);
+        }
+        renderer.destroy();
+      });
+
+      it('gives a new memory a free place beside its group', () => {
+        const { renderer, graph } = frozenPicture(topicModel(topics, false));
+        const before = positionsOf(graph);
+        renderer.setModel(
+          topicModel({ ...topics, t2: [...topics.t2, 'b5'] }, false),
+        );
+        for (const [id, point] of before)
+          expect(positionsOf(graph).get(id)).toEqual(point);
+        expectNoOverlap(graph, 1);
+        renderer.destroy();
+      });
+
+      it('gives a node with a broken position a new place', () => {
+        const { renderer, graph } = frozenPicture(topicModel(topics, false));
+        graph.setNodeAttribute('b1', 'x', NaN);
+        renderer.setModel(topicModel(split, false));
+        expectNoOverlap(graph, 1);
+        renderer.destroy();
+      });
+
+      it('keeps the camera of the user, and fits when the user did not move it', () => {
+        const { renderer, sigma, camera } = frozenPicture(
+          topicModel(topics, true),
+        );
+        camera.setState.mockClear();
+        sigma.refresh.mockClear();
+        renderer.setModel(topicModel(split, true));
+        expect(camera.setState).toHaveBeenCalledTimes(1);
+        expect(sigma.refresh.mock.invocationCallOrder[0]).toBeLessThan(
+          camera.setState.mock.invocationCallOrder[0],
+        );
+        renderer.zoom(1);
+        camera.setState.mockClear();
+        renderer.setModel(topicModel(topics, true));
+        expect(camera.setState).not.toHaveBeenCalled();
+        renderer.destroy();
+      });
+
+      it('frames one last bubble by its size, and stops when a second one comes', () => {
+        const { renderer, sigma, graph } = frozenPicture(
+          topicModel(topics, true),
+        );
+        expect(sigma.setCustomBBox).not.toHaveBeenCalled();
+        renderer.setModel(topicModel({ t1: topics.t1 }, true));
+        const { x, y, size } = graph.getNodeAttributes('bubble:t1');
+        const box = sigma.setCustomBBox.mock.calls[0][0];
+        expect((box.x[0] + box.x[1]) / 2).toBeCloseTo(x);
+        expect((box.y[0] + box.y[1]) / 2).toBeCloseTo(y);
+        expect(box.x[1] - box.x[0]).toBeGreaterThan(size * 8);
+        renderer.setModel(topicModel(fewer, true));
+        expect(sigma.setCustomBBox).toHaveBeenLastCalledWith(null);
+        renderer.destroy();
+      });
+
+      it.each([
+        ['a running layout', false, false],
+        ['reduced motion', true, false],
+        ['a frozen graph with nothing left to keep', false, true],
+      ])(
+        'keeps a lone node in the centre of its box: %s',
+        (_name, reducedMotion, frozen) => {
+          const { renderer, sigma } = mount(reducedMotion);
+          renderer.setModel(topicModel(topics, true));
+          renderer.setFrozen(frozen);
+          fa2LayoutStart.mockClear();
+          fa2Assign.mockClear();
+          renderer.setModel(topicModel({ n1: ['x1', 'x2'] }, true));
+          renderer.relayout();
+          expect(fa2LayoutStart).not.toHaveBeenCalled();
+          expect(fa2Assign).not.toHaveBeenCalled();
+          const point = renderer.positions().get('bubble:n1');
+          const box = sigma.setCustomBBox.mock.calls.at(-1)?.[0];
+          expect((box.x[0] + box.x[1]) / 2).toBeCloseTo(point?.x ?? NaN);
+          expect((box.y[0] + box.y[1]) / 2).toBeCloseTo(point?.y ?? NaN);
+          renderer.destroy();
+        },
+      );
+
+      it('fits a lone node with camera ratio 1', () => {
+        const { renderer, camera } = frozenPicture(topicModel(topics, true));
+        camera.setState.mockClear();
+        renderer.setModel(topicModel({ t1: topics.t1 }, true));
+        expect(camera.setState).toHaveBeenCalledWith(
+          expect.objectContaining({ ratio: 1 }),
+        );
+        camera.animate.mockClear();
+        renderer.fit();
+        expect(camera.animate.mock.calls[0][0].ratio).toBe(1);
+        renderer.destroy();
+      });
+
+      it.each([
+        ['the user moved the camera', split, true],
+        ['the key did not change', { ...topics, t2: ['b1', 'b2'] }, false],
+      ])(
+        'refreshes before it reports the viewport, without a fit, when %s',
+        (_name, next, zoom) => {
+          const { renderer, sigma, camera } = frozenPicture(
+            topicModel(topics, false),
+          );
+          if (zoom) renderer.zoom(1);
+          camera.setState.mockClear();
+          sigma.refresh.mockClear();
+          const refreshesSeen: number[] = [];
+          renderer.on('viewportChange', () =>
+            refreshesSeen.push(sigma.refresh.mock.calls.length),
+          );
+          renderer.setModel({
+            ...topicModel(next, false),
+            ...(zoom ? {} : { layoutKey: topicModel(topics, false).layoutKey }),
+          });
+          expect(refreshesSeen).toEqual([1]);
+          expect(camera.setState).not.toHaveBeenCalled();
+          renderer.destroy();
+        },
+      );
+
+      it.each([NaN, Infinity])(
+        'gives every node a finite place when a size or a position is %s',
+        (broken) => {
+          const { renderer, graph } = frozenPicture(topicModel(topics, false));
+          graph.setNodeAttribute('b1', 'x', broken);
+          const next = topicModel(
+            { ...topics, t2: [...topics.t2, 'b5'] },
+            false,
+          );
+          renderer.setModel({
+            ...next,
+            nodes: next.nodes.map((node) =>
+              ['a1', 'b5'].includes(node.id) ? { ...node, size: broken } : node,
+            ),
+          });
+          expect(graph.order).toBe(next.nodes.length);
+          for (const { x, y } of positionsOf(graph).values())
+            expect([x, y].every(Number.isFinite)).toBe(true);
+          renderer.destroy();
+        },
+      );
+
+      it('fits the one-step layout that follows an animated layout', () => {
+        const { renderer, camera } = frozenPicture(topicModel(topics, false));
+        camera.animate.mockClear();
+        renderer.setModel(topicModel({ n1: ['x1', 'x2', 'x3'] }, false));
+        expect(camera.animate).toHaveBeenCalledTimes(1);
+        renderer.destroy();
+      });
+
+      it('lays out once when nothing of the frozen picture is left to keep', () => {
+        const { renderer, graph } = frozenPicture(topicModel(topics, false));
+        fa2Assign.mockClear();
+        renderer.setModel(topicModel({ n1: ['x1', 'x2', 'x3'] }, false));
+        expect(graph.order).toBe(3);
+        expect(fa2Assign).toHaveBeenCalledTimes(1);
+        expect(fa2LayoutStart).not.toHaveBeenCalled();
+        renderer.destroy();
+      });
     });
 
     it('applies focus and markers in the reducers, and refreshes only on a change', async () => {
@@ -1082,7 +1406,7 @@ describe('SigmaRenderer', () => {
         ...model,
         nodes: model.nodes.map((node) => ({
           ...node,
-          bubble: { groupId: 'g1', count: 4 },
+          bubble: { groupId: 'g1', count: 4, nodeIds: [] },
         })),
         edges: [{ ...model.edges[0], count }],
       });

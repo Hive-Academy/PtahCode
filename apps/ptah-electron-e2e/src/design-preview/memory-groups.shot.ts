@@ -475,3 +475,241 @@ for (const size of SIZES) {
     });
   });
 }
+
+/**
+ * Frozen picture (PR #2214): forgets memories while "Freeze" is on, so the
+ * number of groups changes without a layout, then presses `0`. Run alone with
+ * `--grep "frozen picture"`.
+ */
+const ids = (subject: string): string[] =>
+  GRAPH.nodes.filter((node) => node.subject === subject).map((node) => node.id);
+/** The smallest topic (5 memories): three fewer and it is under the minimum. */
+const SMALL_TOPIC = ids('alert routing');
+/** Two cliques only, so that forgetting one of them leaves exactly one bubble. */
+const CLIQUES = [SMALL_TOPIC, ids('color tokens').slice(0, 5)];
+const TWO_TOPICS = {
+  ...GRAPH,
+  nodes: GRAPH.nodes.filter((node) => CLIQUES.flat().includes(node.id)),
+  edges: CLIQUES.flatMap((members) =>
+    members.flatMap((source, index) =>
+      members.slice(index + 1).map((target) => ({
+        source,
+        target,
+        kind: 'semantic' as const,
+        weight: 0.9,
+      })),
+    ),
+  ),
+  totalMatching: CLIQUES.flat().length,
+};
+
+/**
+ * Forgets `targets` one by one through the inspector. `N` walks the memories;
+ * a bubble opens only when its name matches `bubble`.
+ */
+async function forgetInInspector(
+  page: Page,
+  targets: readonly string[],
+  bubble: RegExp,
+): Promise<void> {
+  const left = new Set(targets);
+  const live = page.getByTestId('memory-graph-live');
+  for (let step = 0; step < 250 && left.size > 0; step++) {
+    await canvasHost(page).focus();
+    await page.keyboard.press('n');
+    await page.waitForTimeout(150);
+    const said = (await live.textContent()) ?? '';
+    if (said.includes('Press Enter to open it.')) {
+      if (bubble.test(said)) await page.keyboard.press('Enter');
+      await page.waitForTimeout(300);
+      continue;
+    }
+    await page.keyboard.press('Enter');
+    await expect(inspector(page)).toBeVisible();
+    const forget = inspector(page).getByTestId('memory-entry-forget');
+    const label = (await forget.getAttribute('aria-label')) ?? '';
+    const id = label.replace('Forget entry ', '');
+    if (!left.has(id)) {
+      await inspector(page)
+        .getByRole('button', { name: 'Close inspector' })
+        .click();
+      continue;
+    }
+    const before = await namedMemories(page);
+    await forget.click();
+    await inspector(page)
+      .getByRole('button', { name: 'Forget', exact: true })
+      .click();
+    await expect.poll(() => namedMemories(page)).toBe(before - 1);
+    left.delete(id);
+    const close = inspector(page).getByRole('button', {
+      name: 'Close inspector',
+    });
+    if (await close.isVisible()) await close.click();
+    await expect(inspector(page)).toHaveCount(0);
+  }
+  expect([...left], 'memories not reached').toEqual([]);
+}
+
+async function fitGraph(page: Page): Promise<void> {
+  await canvasHost(page).focus();
+  await page.keyboard.press('0');
+  await parkPointer(page);
+  await settleGraph(page, CAMERA_MS + 300);
+}
+
+const FROZEN_CASES = [
+  { name: 'open', width: 1920, height: 1080, graph: GRAPH },
+  { name: 'bubbles', width: 1920, height: 1080, graph: GRAPH },
+  { name: 'one-bubble', width: 1920, height: 1080, graph: TWO_TOPICS },
+  { name: 'narrow', width: 390, height: 800, graph: GRAPH },
+] as const;
+
+for (const scenario of FROZEN_CASES) {
+  const { name, width, height, graph } = scenario;
+  test(`frozen picture: ${name} at ${width}`, async ({
+    ui,
+    mainWindow: page,
+    rendererConsoleErrors,
+  }) => {
+    mkdirSync(OUT, { recursive: true });
+    await ui.mockRpc({
+      ...mocks(),
+      'memory:graph': graph,
+      'memory:forget': { success: true },
+    });
+    await ui.prepare({
+      initialView: 'chat',
+      workspaceRoot: MEMORY_WORKSPACE,
+      workspaceName: 'ptah-e2e-ws',
+    });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width);
+    await ui.openTab('memory');
+    await setTheme(page, 'dark');
+    await page
+      .getByTestId('thoth-section-memory')
+      .locator('[role="tab"][data-tab-id="graph"]')
+      .click();
+    await expect.poll(() => namedMemories(page)).toBe(graph.nodes.length);
+    const bootErrors = rendererConsoleErrors.length;
+    const counts: Record<string, string> = {};
+    const record = async (step: string): Promise<void> => {
+      await openRail(page);
+      counts[step] =
+        (await rail(page)
+          .getByText(/groups? among the/)
+          .textContent()
+          .catch(() => null)) ?? 'no group line';
+      await uncoverGraph(page);
+      await parkPointer(page);
+    };
+    const shot = async (step: string): Promise<void> => {
+      await parkPointer(page);
+      await shotBoth(page, `frozen-${name}-${step}`, width);
+    };
+    const toggleRail = async (action: () => Promise<void>): Promise<void> => {
+      await openRail(page);
+      await action();
+      await uncoverGraph(page);
+      await parkPointer(page);
+    };
+    const freeze = (): Promise<void> =>
+      toggleRail(() => page.getByTestId('memory-graph-freeze').click());
+    const collapse = (): Promise<void> =>
+      toggleRail(() =>
+        rail(page).getByLabel('Collapse groups to bubbles').click(),
+      );
+    const groupBy = async (option: string): Promise<void> => {
+      await (await groupOption(page, option)).click();
+      await expect(page.getByText('Finding topics…')).toHaveCount(0);
+      await uncoverGraph(page);
+      await parkPointer(page);
+      await settleGraph(page, LAYOUT_MS);
+    };
+
+    await groupBy('Topic (automatic)');
+    if (name === 'bubbles' || name === 'one-bubble') {
+      await collapse();
+      await settleGraph(page, LAYOUT_MS);
+    }
+    await fitGraph(page);
+    await record('1-before');
+    await shot('1-before-freeze');
+    await freeze();
+    await shot('2-frozen');
+
+    // The bubble of the small topic is named after its subject or its words.
+    // Under the minimum size, the rest of the topic is in "Other topics".
+    const smallBubble = /alert|routing|dashboard|metrics|other/i;
+    const targets =
+      name === 'one-bubble' ? SMALL_TOPIC : SMALL_TOPIC.slice(0, 3);
+    await forgetInInspector(page, targets, smallBubble);
+    if (name === 'one-bubble') {
+      // Close the group that the forgetting opened: only bubbles stay.
+      await canvasHost(page).focus();
+      await page.keyboard.press('Escape');
+    }
+    await settleGraph(page, CAMERA_MS + 300);
+    await record('3-after-forget');
+    await shot('3-after-forget');
+    await fitGraph(page);
+    await shot('4-after-forget-fit');
+
+    if (name === 'open') {
+      await collapse();
+      await settleGraph(page, CAMERA_MS + 300);
+      await shot('5-frozen-collapse');
+      await fitGraph(page);
+      await shot('6-frozen-collapse-fit');
+      await collapse();
+      await settleGraph(page, CAMERA_MS + 300);
+      await groupBy('Subject');
+      await record('7-subject');
+      await shot('7-frozen-subject');
+      await groupBy('None');
+      await shot('8-frozen-none');
+      await groupBy('Topic (automatic)');
+      await record('9-topic-again');
+      await fitGraph(page);
+      await shot('9-frozen-topic-again-fit');
+    }
+    if (name === 'narrow') {
+      await collapse();
+      await fitGraph(page);
+      await shot('5-frozen-collapse-fit');
+      await collapse();
+    }
+    if (name === 'bubbles') {
+      await canvasHost(page).focus();
+      await page.keyboard.press('Escape');
+      await settleGraph(page, CAMERA_MS + 300);
+      await fitGraph(page);
+      await shot('5-frozen-group-closed-fit');
+      await groupBy('Subject');
+      await fitGraph(page);
+      await shot('6-frozen-subject-fit');
+      await groupBy('Topic (automatic)');
+      await fitGraph(page);
+      await shot('7-frozen-topic-again-fit');
+    }
+    await freeze();
+    await settleGraph(page, LAYOUT_MS);
+    await shot('10-unfrozen');
+    await fitGraph(page);
+    await shot('11-unfrozen-fit');
+
+    const errors = rendererConsoleErrors.slice(bootErrors);
+    writeFileSync(
+      join(OUT, `${PHASE}-frozen-${name}-${width}.json`),
+      JSON.stringify({ counts, errors, bootErrors }, null, 2),
+    );
+    expect(errors).toEqual([]);
+  });
+}
