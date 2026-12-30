@@ -56,7 +56,11 @@ import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { CLI_AGENT_RUNTIME_TOKENS } from '../di/tokens';
 import type { AgentProcessManager } from '../cli-agents/agent-process-manager.service';
 import type { IChildChatSessionHost } from './child-chat-session-host.port';
-import { SessionChildRegistry } from './session-child.registry';
+import {
+  hasUndeliveredQuietNote,
+  hasUndeliveredWakingCompletion,
+  SessionChildRegistry,
+} from './session-child.registry';
 import { bindAdoptedChildOwner } from './bind-adopted-child-owner';
 import type {
   ISessionSpawner,
@@ -114,7 +118,10 @@ type CallerRecord = Pick<SdkCallerRecord, 'tabId' | 'realSessionId'> & {
   currentModel?: string;
   permissionLevel?: SdkCallerRecord['permissionLevel'];
   runtime?: LiveChatSession['runtime'];
-  config: Pick<SdkCallerRecord['config'], 'projectPath' | 'workspaceId' | 'sessionName'>;
+  config: Pick<
+    SdkCallerRecord['config'],
+    'projectPath' | 'workspaceId' | 'sessionName'
+  >;
 };
 type HandoffRefusal = Extract<SessionHandoffResult, { ok: false }>;
 
@@ -197,7 +204,10 @@ export class SessionHandoffService
   private readonly stopWaiters = new Map<string, (success: boolean) => void>();
   /** Kept successors whose SDK id is not known yet. Not the 64-cap refusal map. */
   private readonly pending = new Map<string, PendingChainBind>();
-  private readonly unsettledLaneAdoptions = new Map<string, readonly string[]>();
+  private readonly unsettledLaneAdoptions = new Map<
+    string,
+    readonly string[]
+  >();
   private readonly releaseIdResolved: () => void;
   private readonly endedInFlight = new Set<string>();
   private readonly inFlightSdkIds = new Map<string, string | null>();
@@ -258,7 +268,8 @@ export class SessionHandoffService
     private readonly liveChatSessions?: LiveChatSessionResolver,
   ) {
     this.watchdogRecovery = new HandoffWatchdogRecovery({
-      findSuccessor: async (id) => (await this.ackStore?.findBySuccessor(id)) ?? undefined,
+      findSuccessor: async (id) =>
+        (await this.ackStore?.findBySuccessor(id)) ?? undefined,
       isSessionChild: (id) => this.registry.get(id) !== undefined,
       recover: () => {
         const host = this.lookupHost();
@@ -312,7 +323,8 @@ export class SessionHandoffService
     if (!request.tabId || !request.sessionId || !request.workspaceRoot)
       return { state: 'unavailable', successorSessionId: null };
     try {
-      if (!this.ackStore) throw new Error('handoff acknowledgement storage unavailable');
+      if (!this.ackStore)
+        throw new Error('handoff acknowledgement storage unavailable');
       const record = await this.ackStore.statusForPredecessor(
         request.tabId,
         request.sessionId,
@@ -323,15 +335,24 @@ export class SessionHandoffService
         return {
           state: record.state,
           successorSessionId: record.successorSdkId,
-          ...(record.state === 'closePending' && arm?.callerSdkId === request.sessionId && arm.deferred
-            ? { retirementDeferred: arm.deferred, retirementWorkCount: arm.workIds?.length ?? 0 }
+          ...(record.state === 'closePending' &&
+          arm?.callerSdkId === request.sessionId &&
+          arm.deferred
+            ? {
+                retirementDeferred: arm.deferred,
+                retirementWorkCount: arm.workIds?.length ?? 0,
+              }
             : {}),
         };
       }
       const known = this.recoverableRecords.get(request.tabId);
-      if ((known?.predecessorSdkId === request.sessionId && known.workspaceRoot === request.workspaceRoot) ||
-          (this.inFlight.has(request.tabId) && this.inFlightSdkIds.get(request.tabId) === request.sessionId) ||
-          this.findHandedOff(request.tabId, request.sessionId))
+      if (
+        (known?.predecessorSdkId === request.sessionId &&
+          known.workspaceRoot === request.workspaceRoot) ||
+        (this.inFlight.has(request.tabId) &&
+          this.inFlightSdkIds.get(request.tabId) === request.sessionId) ||
+        this.findHandedOff(request.tabId, request.sessionId)
+      )
         return { state: 'unavailable', successorSessionId: null };
       return { state: 'absent', successorSessionId: null };
     } catch (error: unknown) {
@@ -354,7 +375,11 @@ export class SessionHandoffService
     if (this.isChildCaller(request.callerSessionId)) {
       // The spawner owns child succession: an idle predecessor is retired now,
       // one whose turn still runs retires at its turn end.
-      if (this.spawner?.retireAcknowledgedPredecessor?.(request.callerSessionId ?? '') === 'awaiting-work')
+      if (
+        this.spawner?.retireAcknowledgedPredecessor?.(
+          request.callerSessionId ?? '',
+        ) === 'awaiting-work'
+      )
         return retry('predecessor retirement deferred while its work settles');
       return {
         status: 'already-closed',
@@ -536,9 +561,10 @@ export class SessionHandoffService
         );
         if (!this.stopping.has(record.predecessorTabId)) {
           const previousArm = this.armed.get(record.predecessorTabId);
-          const existingArm = previousArm?.successorTabId === record.successorTabId
-            ? previousArm
-            : undefined;
+          const existingArm =
+            previousArm?.successorTabId === record.successorTabId
+              ? previousArm
+              : undefined;
           this.armed.set(record.predecessorTabId, {
             ...existingArm,
             callerTabId: record.predecessorTabId,
@@ -550,15 +576,16 @@ export class SessionHandoffService
             acknowledgement: request,
             recheck: false,
             runtimeClosePending:
-              record.runtimeClosePending ??
-              existingArm?.runtimeClosePending,
+              record.runtimeClosePending ?? existingArm?.runtimeClosePending,
             runtimeCloseSucceeded:
-              record.runtimeCloseSucceeded ?? existingArm?.runtimeCloseSucceeded,
+              record.runtimeCloseSucceeded ??
+              existingArm?.runtimeCloseSucceeded,
           });
         }
         if (
           this.flushed.has(record.predecessorTabId) ||
-          (record.predecessorSdkId && this.flushed.has(record.predecessorSdkId)) ||
+          (record.predecessorSdkId &&
+            this.flushed.has(record.predecessorSdkId)) ||
           this.armed.get(record.predecessorTabId)?.deferred
         ) {
           this.onCallerTurnFlushed({
@@ -570,9 +597,11 @@ export class SessionHandoffService
             this.stopWaiters.delete(record.predecessorTabId);
           if (stopped !== true) {
             const deferred = this.armed.get(record.predecessorTabId)?.deferred;
-            return retry(deferred
-              ? `predecessor retirement deferred (${deferred}); retry later`
-              : 'predecessor execution stop failed; retry later');
+            return retry(
+              deferred
+                ? `predecessor retirement deferred (${deferred}); retry later`
+                : 'predecessor execution stop failed; retry later',
+            );
           }
         } else {
           this.stopWaiters.delete(record.predecessorTabId);
@@ -616,7 +645,9 @@ export class SessionHandoffService
   private isChildCaller(...ids: Array<string | null | undefined>): boolean {
     return ids.some((id) => {
       if (!id) return false;
-      return this.registry.isChild(id) || this.spawner?.isChildSession(id) === true;
+      return (
+        this.registry.isChild(id) || this.spawner?.isChildSession(id) === true
+      );
     });
   }
 
@@ -709,7 +740,11 @@ export class SessionHandoffService
     } catch {
       return this.refuse('live-work', handoffLiveWorkDetail(undefined));
     }
-    const initialWork = this.admissionWork(record, predecessorRuntime, predecessorQueryToken);
+    const initialWork = this.admissionWork(
+      record,
+      predecessorRuntime,
+      predecessorQueryToken,
+    );
     if (!initialWork || initialWork.length)
       return this.refuse('live-work', handoffLiveWorkDetail(initialWork));
     const handoffFile = await this.checkHandoffFile(request.handoffPath);
@@ -761,7 +796,11 @@ export class SessionHandoffService
         this.reportError('handoff acknowledgement record failed', error);
       }
     }
-    const work = this.admissionWork(record, predecessorRuntime, predecessorQueryToken);
+    const work = this.admissionWork(
+      record,
+      predecessorRuntime,
+      predecessorQueryToken,
+    );
     if (!work || work.length > 0) {
       this.pending.delete(tabId);
       if (recordSaved) await this.discardStartingRecord(key);
@@ -783,20 +822,18 @@ export class SessionHandoffService
       tabId,
       handoffFile,
       sessionRole,
-    ).catch(
-      (error: unknown) => {
-        // degradation-audit: reported - logged by kind only (its message may
-        // quote the prompt) and returned as the closed `session-start-failed`.
-        this.reportError(
-          'handoff start faulted',
-          new Error(safeErrorKind(error)),
-        );
-        return this.refuse(
-          'session-start-failed',
-          SESSION_HANDOFF_START_FAILED_DETAIL,
-        );
-      },
-    );
+    ).catch((error: unknown) => {
+      // degradation-audit: reported - logged by kind only (its message may
+      // quote the prompt) and returned as the closed `session-start-failed`.
+      this.reportError(
+        'handoff start faulted',
+        new Error(safeErrorKind(error)),
+      );
+      return this.refuse(
+        'session-start-failed',
+        SESSION_HANDOFF_START_FAILED_DETAIL,
+      );
+    });
     const result = await withDeadline(
       attempt,
       SESSION_HANDOFF_START_TIMEOUT_MS,
@@ -1040,8 +1077,12 @@ export class SessionHandoffService
   ): readonly string[] | undefined {
     try {
       const current = this.findLiveCaller(predecessor.tabId);
-      if (!current || current.realSessionId !== predecessor.realSessionId ||
-          (current.runtime ?? 'claude-sdk') !== runtime) return undefined;
+      if (
+        !current ||
+        current.realSessionId !== predecessor.realSessionId ||
+        (current.runtime ?? 'claude-sdk') !== runtime
+      )
+        return undefined;
       if (runtime !== 'claude-sdk') return [];
       const sdkRecord = this.lifecycle.find(predecessor.tabId);
       return queryToken && sdkRecord?.token === queryToken
@@ -1221,7 +1262,9 @@ export class SessionHandoffService
         try {
           this.agents.settleLaneAdoption([id], 'reverted');
         } catch (rollbackError: unknown) {
-          this.log(`lane adoption rollback faulted: ${safeErrorKind(rollbackError)}`);
+          this.log(
+            `lane adoption rollback faulted: ${safeErrorKind(rollbackError)}`,
+          );
         }
       }
       failure = error;
@@ -1264,10 +1307,14 @@ export class SessionHandoffService
   }
 
   private liveLaneIds(ownerIds: readonly string[]): string[] {
-    return this.agents.listTrackedAgents()
-      .filter((lane) =>
-        (lane.status === 'starting' || lane.status === 'running') &&
-        lane.parentSessionId && ownerIds.includes(lane.parentSessionId))
+    return this.agents
+      .listTrackedAgents()
+      .filter(
+        (lane) =>
+          (lane.status === 'starting' || lane.status === 'running') &&
+          lane.parentSessionId &&
+          ownerIds.includes(lane.parentSessionId),
+      )
       .map((lane) => lane.agentId);
   }
 
@@ -1277,26 +1324,41 @@ export class SessionHandoffService
       this.agents.settleLaneAdoption(unsettled, 'kept');
       this.unsettledLaneAdoptions.delete(arm.successorTabId);
     }
-    const ownerIds = [arm.callerTabId, ...(arm.callerSdkId ? [arm.callerSdkId] : [])];
+    const ownerIds = [
+      arm.callerTabId,
+      ...(arm.callerSdkId ? [arm.callerSdkId] : []),
+    ];
     const remaining = () => [
       ...this.liveLaneIds(ownerIds),
-      ...this.registry.childrenOf(ownerIds)
-        .filter((child) => !child.terminalStatus || child.heldCompletion)
+      ...this.registry
+        .childrenOf(ownerIds)
+        .filter(
+          (child) =>
+            !child.terminalStatus ||
+            hasUndeliveredWakingCompletion(child) ||
+            hasUndeliveredQuietNote(child),
+        )
         .map((child) => child.childSessionId),
     ];
     const ids = remaining();
     if (!ids.length) return ids;
     const successor = this.findLiveCaller(arm.successorTabId);
     if (!successor) return ids;
-    const adoption = this.adoptWork({
-      tabId: arm.callerTabId,
-      realSessionId: arm.callerSdkId,
-    }, arm.successorTabId);
+    const adoption = this.adoptWork(
+      {
+        tabId: arm.callerTabId,
+        realSessionId: arm.callerSdkId,
+      },
+      arm.successorTabId,
+    );
     this.settleAdoption(adoption, arm.successorTabId, 'kept');
     const sdkId = successor.realSessionId ?? arm.successorSdkId;
     if (adoption.children.length && sdkId)
       this.bindAdoptedChildren(arm.successorTabId, sdkId);
-    return [...remaining(), ...(this.unsettledLaneAdoptions.get(arm.successorTabId) ?? [])];
+    return [
+      ...remaining(),
+      ...(this.unsettledLaneAdoptions.get(arm.successorTabId) ?? []),
+    ];
   }
 
   /**
@@ -1356,9 +1418,10 @@ export class SessionHandoffService
     return {
       runtime: session.runtime === 'claude-sdk' ? undefined : session.runtime,
       tabId: session.tabId ?? session.sessionId,
-      realSessionId: session.runtime === 'claude-sdk' && session.sessionId === session.tabId
-        ? this.lifecycle.find(session.tabId)?.realSessionId ?? null
-        : session.sessionId,
+      realSessionId:
+        session.runtime === 'claude-sdk' && session.sessionId === session.tabId
+          ? (this.lifecycle.find(session.tabId)?.realSessionId ?? null)
+          : session.sessionId,
       currentModel: session.model,
       permissionLevel: session.permissionLevel,
       config: {
@@ -1482,8 +1545,12 @@ export class SessionHandoffService
     let sdkRecord: SdkCallerRecord | undefined;
     try {
       result = this.liveChatSessions?.resolve(arm.callerTabId);
-      if (result?.kind === 'ambiguous') return this.deferRetirement(arm, 'work-state-unknown');
-      if (result?.kind !== 'resolved' || result.session.runtime === 'claude-sdk')
+      if (result?.kind === 'ambiguous')
+        return this.deferRetirement(arm, 'work-state-unknown');
+      if (
+        result?.kind !== 'resolved' ||
+        result.session.runtime === 'claude-sdk'
+      )
         sdkRecord = this.lifecycle.find(arm.callerTabId);
     } catch {
       // degradation-audit: reported - an unreadable owner defers retirement.
@@ -1491,29 +1558,50 @@ export class SessionHandoffService
     }
     const session = result?.kind === 'resolved' ? result.session : undefined;
     // An adapter can remove its live entry before teardown rejects.
-    if (!arm.runtimeCloseSucceeded && arm.runtimeClosePending &&
-        session?.runtime !== arm.runtimeClosePending) {
-      throw new Error('Handoff predecessor runtime is unavailable after a failed close');
+    if (
+      !arm.runtimeCloseSucceeded &&
+      arm.runtimeClosePending &&
+      session?.runtime !== arm.runtimeClosePending
+    ) {
+      throw new Error(
+        'Handoff predecessor runtime is unavailable after a failed close',
+      );
     }
     const currentSessionId = sdkRecord?.realSessionId ?? session?.sessionId;
-    const currentRuntime = session?.runtime ?? (sdkRecord ? 'claude-sdk' : undefined);
-    if ((session || sdkRecord) && arm.callerSdkId && currentSessionId !== arm.callerSdkId) {
+    const currentRuntime =
+      session?.runtime ?? (sdkRecord ? 'claude-sdk' : undefined);
+    if (
+      (session || sdkRecord) &&
+      arm.callerSdkId &&
+      currentSessionId !== arm.callerSdkId
+    ) {
       throw new Error('Handoff predecessor no longer owns its tab');
     }
-    if ((currentRuntime && arm.predecessorRuntime && currentRuntime !== arm.predecessorRuntime) ||
-        (sdkRecord && arm.predecessorQueryToken && sdkRecord.token !== arm.predecessorQueryToken)) {
+    if (
+      (currentRuntime &&
+        arm.predecessorRuntime &&
+        currentRuntime !== arm.predecessorRuntime) ||
+      (sdkRecord &&
+        arm.predecessorQueryToken &&
+        sdkRecord.token !== arm.predecessorQueryToken)
+    ) {
       throw new Error('Handoff predecessor runtime changed');
     }
     if (arm.runtimeCloseSucceeded) {
-      if (arm.runtimeClosePending) await this.persistRuntimeClose(arm, undefined);
+      if (arm.runtimeClosePending)
+        await this.persistRuntimeClose(arm, undefined);
       return true;
     }
     if (session && session.runtime !== 'claude-sdk') {
-      const token = session.runtime === 'codex-app-server'
-        ? SDK_TOKENS.CODEX_CHAT_ADAPTER
-        : SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER;
-      const adapter = this.container?.resolve<CodexChatAdapter | ProviderSessionChatAdapter>(token);
-      if (!adapter) throw new Error('Handoff predecessor runtime is unavailable');
+      const token =
+        session.runtime === 'codex-app-server'
+          ? SDK_TOKENS.CODEX_CHAT_ADAPTER
+          : SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER;
+      const adapter = this.container?.resolve<
+        CodexChatAdapter | ProviderSessionChatAdapter
+      >(token);
+      if (!adapter)
+        throw new Error('Handoff predecessor runtime is unavailable');
       // Persist before calling the adapter, which can drop the live row even
       // when teardown fails. Keep a confirmed success on the arm if the write fails.
       if (!arm.runtimeClosePending) {
@@ -1534,27 +1622,51 @@ export class SessionHandoffService
         this.logRetirement(arm, 'retirement-deferred', 'turn-in-flight');
         arm.deferred = 'turn-in-flight';
       }
-      while (isRootBusy(record) && !record.retired && !record.abortController.signal.aborted) {
+      while (
+        isRootBusy(record) &&
+        !record.retired &&
+        !record.abortController.signal.aborted
+      ) {
         await whenRootQuiet(record, token);
         const owner = this.liveChatSessions?.resolve(arm.callerTabId);
-        if (this.lifecycle.find(arm.callerTabId) !== record || record.token !== token ||
-            owner?.kind === 'ambiguous' ||
-            (owner?.kind === 'resolved' && owner.session.runtime !== 'claude-sdk')) {
-          throw new Error('Handoff predecessor query changed while waiting for its turn');
+        if (
+          this.lifecycle.find(arm.callerTabId) !== record ||
+          record.token !== token ||
+          owner?.kind === 'ambiguous' ||
+          (owner?.kind === 'resolved' && owner.session.runtime !== 'claude-sdk')
+        ) {
+          throw new Error(
+            'Handoff predecessor query changed while waiting for its turn',
+          );
         }
       }
     }
-    if (!this.checkRetirementWork(arm, currentRuntime ? readHandoffSdkWork(sdkRecord) : []))
+    if (
+      !this.checkRetirementWork(
+        arm,
+        currentRuntime ? readHandoffSdkWork(sdkRecord) : [],
+      )
+    )
       return false;
     if (!currentRuntime) return true;
     const token = arm.predecessorQueryToken ?? sdkRecord?.token;
-    if (!token || !await this.lifecycle.endSessionIfTokenMatches(
-      SessionId.from(arm.callerTabId), token, 'parent-stop', true,
-    )) throw new Error('Handoff predecessor query is unavailable');
+    if (
+      !token ||
+      !(await this.lifecycle.endSessionIfTokenMatches(
+        SessionId.from(arm.callerTabId),
+        token,
+        'parent-stop',
+        true,
+      ))
+    )
+      throw new Error('Handoff predecessor query is unavailable');
     return true;
   }
 
-  private checkRetirementWork(arm: ArmedCallerStop, work: readonly string[] | undefined): boolean {
+  private checkRetirementWork(
+    arm: ArmedCallerStop,
+    work: readonly string[] | undefined,
+  ): boolean {
     if (!work) return this.deferRetirement(arm, 'work-state-unknown');
     if (work.length) return this.deferRetirement(arm, 'live-work', work);
     let remaining: readonly string[];
@@ -1563,7 +1675,9 @@ export class SessionHandoffService
     } catch {
       return this.deferRetirement(arm, 'work-state-unknown');
     }
-    return !remaining.length || this.deferRetirement(arm, 'live-work', remaining);
+    return (
+      !remaining.length || this.deferRetirement(arm, 'live-work', remaining)
+    );
   }
 
   private deferRetirement(
@@ -1572,7 +1686,10 @@ export class SessionHandoffService
     workIds: readonly string[] = [],
   ): false {
     const ids = [...new Set(workIds)].sort();
-    if (arm.deferred !== reason || JSON.stringify(arm.workIds) !== JSON.stringify(ids)) {
+    if (
+      arm.deferred !== reason ||
+      JSON.stringify(arm.workIds) !== JSON.stringify(ids)
+    ) {
       this.logRetirement(arm, 'retirement-deferred', reason, ids);
     }
     arm.deferred = reason;
@@ -1585,7 +1702,8 @@ export class SessionHandoffService
           if (!pending.recheck) continue;
           pending.recheck = false;
           pending.recheckDelayMs = Math.min(
-            2 * (pending.recheckDelayMs ?? RETIREMENT_RECHECK_MS), MAX_RETIREMENT_RECHECK_MS,
+            2 * (pending.recheckDelayMs ?? RETIREMENT_RECHECK_MS),
+            MAX_RETIREMENT_RECHECK_MS,
           );
           void this.acknowledgeOnce(pending.acknowledgement);
         }
@@ -1601,17 +1719,19 @@ export class SessionHandoffService
     reason?: ArmedCallerStop['deferred'],
     workIds?: readonly string[],
   ): void {
-    this.log(JSON.stringify({
-      event,
-      origin: 'handoff-ack',
-      sessionId: arm.callerSdkId ?? arm.callerTabId,
-      disposition: reason ?? 'retired',
-      predecessorTabId: arm.callerTabId,
-      predecessorSessionId: arm.callerSdkId,
-      successorTabId: arm.successorTabId,
-      reason,
-      workIds,
-    }));
+    this.log(
+      JSON.stringify({
+        event,
+        origin: 'handoff-ack',
+        sessionId: arm.callerSdkId ?? arm.callerTabId,
+        disposition: reason ?? 'retired',
+        predecessorTabId: arm.callerTabId,
+        predecessorSessionId: arm.callerSdkId,
+        successorTabId: arm.successorTabId,
+        reason,
+        workIds,
+      }),
+    );
   }
 
   private async persistRuntimeClose(
@@ -1648,7 +1768,8 @@ export class SessionHandoffService
       (id): id is string => typeof id === 'string' && id.length > 0,
     );
     try {
-      const current = arm.predecessorQueryToken && this.lifecycle.find(arm.callerTabId);
+      const current =
+        arm.predecessorQueryToken && this.lifecycle.find(arm.callerTabId);
       if (!current || current.token === arm.predecessorQueryToken) {
         for (const id of ids) {
           try {
@@ -1659,7 +1780,10 @@ export class SessionHandoffService
         }
       }
     } catch (error: unknown) {
-      this.reportError('handoff predecessor lookup failed after retirement', error);
+      this.reportError(
+        'handoff predecessor lookup failed after retirement',
+        error,
+      );
     }
     this.stopping.delete(arm.callerTabId);
     this.stopped.add(arm.callerTabId);

@@ -92,7 +92,7 @@
   }
   <div [id]="bodyId()" data-testid="lane-event-body" [hidden]="!expanded()" class="mt-2 pl-[50px]" role="list" aria-label="Parent and lane communication">
     @if (expanded()) {
-      @for (event of row().events; track event.messageId; let first = $first) {
+      @for (event of row().events; track event.key; let first = $first) {
         <section role="listitem" [attr.aria-label]="row().agent + ' · ' + row().cli + ', ' + time(event.timestamp) + ', ' + (event.kind === 'report' ? 'report' : 'completion')"
           [class.border-t]="!first" [class.border-l-error]="event.kind === 'completed' && event.verdict === 'failed'" [class.border-l-success]="event.kind !== 'completed' || event.verdict !== 'failed'" class="mt-2 border-l-2 border-base-content/10 px-2 pt-2">
           <h4 class="flex items-center gap-1 text-[11px] font-semibold text-base-content-muted">

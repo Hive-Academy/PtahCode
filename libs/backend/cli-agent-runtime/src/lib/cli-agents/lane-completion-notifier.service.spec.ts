@@ -51,6 +51,7 @@ import { ParentEnvelopeStoreService } from './parent-delivery/parent-envelope-st
 import { ParentDeliveryDrainerService } from './parent-delivery/parent-delivery-drainer.service';
 import { FakeStateStorage } from './parent-delivery/__fixtures__/fake-state-storage';
 import { SessionHandoffAckStore } from '../session-children/session-handoff-ack.store';
+import { ChildNoticeLedger } from './child-notice-ledger';
 
 const PARENT = '11111111-2222-4333-8444-555555555555';
 const AGENT_ID = 'agent-abc';
@@ -192,7 +193,7 @@ describe('LaneCompletionNotifier.signal', () => {
       deliverStandalone: jest.fn().mockResolvedValue(undefined),
       markEnqueued,
     };
-    coalescer.hold(AGENT_ID, held, jest.fn());
+    coalescer.hold(AGENT_ID, held);
     const notifier = new LaneCompletionNotifier(
       h.logger,
       { exists: h.exists, stat: h.stat } as never,
@@ -234,17 +235,13 @@ describe('LaneCompletionNotifier.signal', () => {
     );
     const coalescer = new AgentReportCoalescer();
     const deliverStandalone = jest.fn().mockResolvedValue(undefined);
-    coalescer.hold(
-      AGENT_ID,
-      {
-        message: 'large',
-        envelopeBody: 'x'.repeat(1_048_476),
-        heldAt: Date.now(),
-        deliverStandalone,
-        markEnqueued: jest.fn(),
-      },
-      jest.fn(),
-    );
+    coalescer.hold(AGENT_ID, {
+      message: 'large',
+      envelopeBody: 'x'.repeat(1_048_476),
+      heldAt: Date.now(),
+      deliverStandalone,
+      markEnqueued: jest.fn(),
+    });
     const notifier = new LaneCompletionNotifier(
       h.logger,
       { exists: h.exists, stat: h.stat } as never,
@@ -281,17 +278,13 @@ describe('LaneCompletionNotifier.signal', () => {
     );
     const coalescer = new AgentReportCoalescer();
     const standalone = jest.fn().mockResolvedValue(undefined);
-    coalescer.hold(
-      AGENT_ID,
-      {
-        message: 'Done',
-        envelopeBody: '<agent-report>Done</agent-report>',
-        heldAt: Date.now(),
-        deliverStandalone: standalone,
-        markEnqueued: jest.fn(),
-      },
-      jest.fn(),
-    );
+    coalescer.hold(AGENT_ID, {
+      message: 'Done',
+      envelopeBody: '<agent-report>Done</agent-report>',
+      heldAt: Date.now(),
+      deliverStandalone: standalone,
+      markEnqueued: jest.fn(),
+    });
     const notifier = new LaneCompletionNotifier(
       h.logger,
       { exists: h.exists, stat: h.stat } as never,
@@ -310,6 +303,102 @@ describe('LaneCompletionNotifier.signal', () => {
     ).toBeDefined();
     expect(standalone).not.toHaveBeenCalled();
     drainer.dispose();
+  });
+
+  it('does not swallow a held lane report when completion was already acknowledged', async () => {
+    const h = createHarness();
+    const coalescer = new AgentReportCoalescer();
+    const held: HeldReport = {
+      message: 'Closing',
+      envelopeBody: '<agent-report>Closing</agent-report>',
+      heldAt: Date.now(),
+      deliverStandalone: jest.fn().mockResolvedValue(undefined),
+      markEnqueued: jest.fn(),
+    };
+    const info = createInfo({
+      agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174999'),
+    });
+    coalescer.hold(info.agentId, held);
+    const notifier = new LaneCompletionNotifier(
+      h.logger,
+      { exists: h.exists, stat: h.stat } as never,
+      {
+        isSessionActive: h.isSessionActive,
+        sendMessageToSession: h.sendMessageToSession,
+      } as never,
+      () => null,
+      null,
+      () => null,
+      coalescer,
+    );
+    await acknowledgeTerminalRead(info, PARENT);
+    const result = await notifier.signal(info);
+    expect(result).toMatchObject({
+      delivered: false,
+      reason: 'already-signalled',
+    });
+    expect(coalescer.pending(info.agentId)).toEqual([held]);
+    await coalescer.dispose();
+  });
+
+  it('releases a held lane report standalone on no-parent-recorded and chat-runtime-unavailable (and logs failures)', async () => {
+    const h = createHarness();
+    const coalescer = new AgentReportCoalescer(h.logger);
+
+    const deliverOk = jest.fn().mockResolvedValue(undefined);
+    const infoNoParent = createInfo({
+      agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174111'),
+      parentSessionId: undefined,
+    });
+    coalescer.hold(infoNoParent.agentId, {
+      message: 'Closing no parent',
+      envelopeBody: '<agent-report>Closing no parent</agent-report>',
+      heldAt: Date.now(),
+      deliverStandalone: deliverOk,
+      markEnqueued: jest.fn(),
+    });
+    const notifierNoAdapter = new LaneCompletionNotifier(
+      h.logger,
+      { exists: h.exists, stat: h.stat } as never,
+      null,
+      () => null,
+      null,
+      () => null,
+      coalescer,
+    );
+
+    const noParentResult = await notifierNoAdapter.signal(infoNoParent);
+    expect(noParentResult).toMatchObject({
+      delivered: false,
+      reason: 'no-parent-recorded',
+    });
+    expect(deliverOk).toHaveBeenCalledTimes(1);
+    expect(coalescer.pending(infoNoParent.agentId)).toEqual([]);
+
+    const deliverFail = jest.fn().mockRejectedValue(new Error('inbox missing'));
+    const infoNoAdapter = createInfo({
+      agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174222'),
+    });
+    coalescer.hold(infoNoAdapter.agentId, {
+      message: 'Closing no adapter',
+      envelopeBody: '<agent-report>Closing no adapter</agent-report>',
+      heldAt: Date.now(),
+      deliverStandalone: deliverFail,
+      markEnqueued: jest.fn(),
+    });
+
+    const noAdapterResult = await notifierNoAdapter.signal(infoNoAdapter);
+    expect(noAdapterResult).toMatchObject({
+      delivered: false,
+      reason: 'chat-runtime-unavailable',
+    });
+    expect(deliverFail).toHaveBeenCalledTimes(1);
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('not accepted; retry in'),
+      expect.objectContaining({ message: 'inbox missing' }),
+    );
+
+    await coalescer.dispose();
   });
 
   it('holds a tab-id completion until the real parent session resolves', async () => {
@@ -415,9 +504,20 @@ describe('LaneCompletionNotifier.signal', () => {
   });
   it('records a review deadline stop as a timeout in lane outcomes', async () => {
     const h = createHarness();
-    await h.notifier.signal(createInfo({ status: 'timeout', taskKind: 'review', deliverables: ['out/lane-output.json'] }));
+    await h.notifier.signal(
+      createInfo({
+        status: 'timeout',
+        taskKind: 'review',
+        deliverables: ['out/lane-output.json'],
+      }),
+    );
     expect(h.recordLaneCompletion).toHaveBeenCalledWith(
-      expect.objectContaining({ taskKind: 'review', status: 'timeout', verdict: 'failed', failureClass: 'timeout' }),
+      expect.objectContaining({
+        taskKind: 'review',
+        status: 'timeout',
+        verdict: 'failed',
+        failureClass: 'timeout',
+      }),
       expect.any(Object),
     );
   });
@@ -1137,24 +1237,47 @@ describe('LaneCompletionNotifier.signal', () => {
 describe('terminal read reconciliation', () => {
   it('keeps a delivered completion delivered when the parent reads afterward', async () => {
     const h = createHarness();
-    const store = new ParentEnvelopeStoreService(h.logger, new FakeStateStorage());
-    const adapter = { isSessionActive: h.isSessionActive, sendMessageToSession: h.sendMessageToSession } as never;
-    const drainer = new ParentDeliveryDrainerService(h.logger, store, adapter, null, null);
+    const store = new ParentEnvelopeStoreService(
+      h.logger,
+      new FakeStateStorage(),
+    );
+    const adapter = {
+      isSessionActive: h.isSessionActive,
+      sendMessageToSession: h.sendMessageToSession,
+    } as never;
+    const drainer = new ParentDeliveryDrainerService(
+      h.logger,
+      store,
+      adapter,
+      null,
+      null,
+    );
     const cancel = jest.spyOn(drainer, 'cancel');
-    const notifier = new LaneCompletionNotifier(h.logger, { exists: h.exists, stat: h.stat } as never,
-      adapter, () => null, drainer);
-    const info = createInfo({ agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174111') });
+    const notifier = new LaneCompletionNotifier(
+      h.logger,
+      { exists: h.exists, stat: h.stat } as never,
+      adapter,
+      () => null,
+      drainer,
+    );
+    const info = createInfo({
+      agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174111'),
+    });
     const result = await notifier.signal(info);
     expect(result.delivered).toBe(true);
     await acknowledgeTerminalRead(info, PARENT);
-    expect(store.find(`${info.agentId}:${info.completedAt}`)?.state).toBe('delivered');
+    expect(store.find(`${info.agentId}:${info.completedAt}`)?.state).toBe(
+      'delivered',
+    );
     expect(cancel).not.toHaveBeenCalled();
     drainer.dispose();
   });
 
   it('read before delayed completion suppresses push; a different terminal transition still pushes', async () => {
     const h = createHarness();
-    const first = createInfo({ agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174101') });
+    const first = createInfo({
+      agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174101'),
+    });
     await acknowledgeTerminalRead(first, PARENT);
     const skipped = await h.notifier.signal(first);
     expect(skipped.delivered).toBe(false);
@@ -1174,7 +1297,9 @@ describe('terminal read reconciliation', () => {
 
   it('delayed completion reconciles with the existing agent and never pushes duplicate work', async () => {
     const h = createHarness();
-    const info = createInfo({ agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174102') });
+    const info = createInfo({
+      agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174102'),
+    });
     await h.notifier.signal(info);
     await h.notifier.signal(info);
     expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
@@ -1183,18 +1308,32 @@ describe('terminal read reconciliation', () => {
 
   it('a read cancels a pending queued completion', async () => {
     const h = createHarness({ sessionActive: false });
-    const store = new ParentEnvelopeStoreService(h.logger, new FakeStateStorage());
+    const store = new ParentEnvelopeStoreService(
+      h.logger,
+      new FakeStateStorage(),
+    );
     const adapter = {
       isSessionActive: h.isSessionActive,
       sendMessageToSession: h.sendMessageToSession,
     } as never;
-    const drainer = new ParentDeliveryDrainerService(h.logger, store, adapter, null, null);
+    const drainer = new ParentDeliveryDrainerService(
+      h.logger,
+      store,
+      adapter,
+      null,
+      null,
+    );
     const cancel = jest.spyOn(drainer, 'cancel');
     const notifier = new LaneCompletionNotifier(
-      h.logger, { exists: h.exists, stat: h.stat } as never,
-      adapter, () => null, drainer,
+      h.logger,
+      { exists: h.exists, stat: h.stat } as never,
+      adapter,
+      () => null,
+      drainer,
     );
-    const info = createInfo({ agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174105') });
+    const info = createInfo({
+      agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174105'),
+    });
     const queued = await notifier.signal(info);
     expect(queued.recorded).toBe(true);
     await acknowledgeTerminalRead(info, PARENT);
@@ -1208,20 +1347,43 @@ describe('terminal read reconciliation', () => {
     const h = createHarness({ sessionActive: false });
     const storage = new FakeStateStorage();
     const store = new ParentEnvelopeStoreService(h.logger, storage);
-    const adapter = { isSessionActive: h.isSessionActive, sendMessageToSession: h.sendMessageToSession } as never;
-    const drainer = new ParentDeliveryDrainerService(h.logger, store, adapter, null, null);
+    const adapter = {
+      isSessionActive: h.isSessionActive,
+      sendMessageToSession: h.sendMessageToSession,
+    } as never;
+    const drainer = new ParentDeliveryDrainerService(
+      h.logger,
+      store,
+      adapter,
+      null,
+      null,
+    );
     let release: (() => void) | undefined;
     let entered: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    const checkpointEntered = new Promise<void>((resolve) => { entered = resolve; });
-    const notifier = new LaneCompletionNotifier(h.logger, { exists: h.exists, stat: h.stat } as never,
-      adapter, () => null, drainer, () => ({ checkpoint: async (entry) => {
-        entered?.();
-        await gate;
-        await store.putCompletionOutbox(entry);
-        return 'durable';
-      } }));
-    const info = createInfo({ agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174107') });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const checkpointEntered = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const notifier = new LaneCompletionNotifier(
+      h.logger,
+      { exists: h.exists, stat: h.stat } as never,
+      adapter,
+      () => null,
+      drainer,
+      () => ({
+        checkpoint: async (entry) => {
+          entered?.();
+          await gate;
+          await store.putCompletionOutbox(entry);
+          return 'durable';
+        },
+      }),
+    );
+    const info = createInfo({
+      agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174107'),
+    });
     const signaling = notifier.signal(info);
     await checkpointEntered;
     await acknowledgeTerminalRead(info, PARENT);
@@ -1229,8 +1391,20 @@ describe('terminal read reconciliation', () => {
     await signaling;
     expect(await store.listCompletionOutbox(PARENT)).toHaveLength(0);
     const restarted = new ParentEnvelopeStoreService(h.logger, storage);
-    const restartedDrainer = new ParentDeliveryDrainerService(h.logger, restarted, adapter, null, null);
-    const restartedNotifier = new LaneCompletionNotifier(h.logger, { exists: h.exists, stat: h.stat } as never, adapter, () => null, restartedDrainer);
+    const restartedDrainer = new ParentDeliveryDrainerService(
+      h.logger,
+      restarted,
+      adapter,
+      null,
+      null,
+    );
+    const restartedNotifier = new LaneCompletionNotifier(
+      h.logger,
+      { exists: h.exists, stat: h.stat } as never,
+      adapter,
+      () => null,
+      restartedDrainer,
+    );
     await restartedNotifier.replayOutbox(PARENT);
     expect(h.sendMessageToSession).not.toHaveBeenCalled();
     drainer.dispose();
@@ -1239,15 +1413,43 @@ describe('terminal read reconciliation', () => {
 
   it('an acknowledged outbox stays consumed after 256 newer reads', async () => {
     const h = createHarness({ sessionActive: false });
-    const store = new ParentEnvelopeStoreService(h.logger, new FakeStateStorage());
-    const adapter = { isSessionActive: h.isSessionActive, sendMessageToSession: h.sendMessageToSession } as never;
-    const drainer = new ParentDeliveryDrainerService(h.logger, store, adapter, null, null);
-    const notifier = new LaneCompletionNotifier(h.logger, { exists: h.exists, stat: h.stat } as never, adapter, () => null, drainer);
-    const info = createInfo({ agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174108') });
+    const store = new ParentEnvelopeStoreService(
+      h.logger,
+      new FakeStateStorage(),
+    );
+    const adapter = {
+      isSessionActive: h.isSessionActive,
+      sendMessageToSession: h.sendMessageToSession,
+    } as never;
+    const drainer = new ParentDeliveryDrainerService(
+      h.logger,
+      store,
+      adapter,
+      null,
+      null,
+    );
+    const notifier = new LaneCompletionNotifier(
+      h.logger,
+      { exists: h.exists, stat: h.stat } as never,
+      adapter,
+      () => null,
+      drainer,
+    );
+    const info = createInfo({
+      agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174108'),
+    });
     await notifier.signal(info);
     await acknowledgeTerminalRead(info, PARENT);
     for (let index = 0; index < 256; index++)
-      await acknowledgeTerminalRead(createInfo({ agentId: info.agentId, completedAt: new Date(Date.parse(COMPLETED_AT) + index + 1).toISOString() }), PARENT);
+      await acknowledgeTerminalRead(
+        createInfo({
+          agentId: info.agentId,
+          completedAt: new Date(
+            Date.parse(COMPLETED_AT) + index + 1,
+          ).toISOString(),
+        }),
+        PARENT,
+      );
     await notifier.replayOutbox(PARENT);
     expect(await store.listCompletionOutbox(PARENT)).toHaveLength(0);
     expect(h.sendMessageToSession).not.toHaveBeenCalled();
@@ -1256,15 +1458,42 @@ describe('terminal read reconciliation', () => {
 
   it('keeps refused cancellation pending for reconciliation', async () => {
     const h = createHarness({ sessionActive: false });
-    const store = new ParentEnvelopeStoreService(h.logger, new FakeStateStorage());
-    const adapter = { isSessionActive: h.isSessionActive, sendMessageToSession: h.sendMessageToSession } as never;
-    const drainer = new ParentDeliveryDrainerService(h.logger, store, adapter, null, null);
-    const notifier = new LaneCompletionNotifier(h.logger, { exists: h.exists, stat: h.stat } as never, adapter, () => null, drainer);
-    const info = createInfo({ agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174109') });
+    const store = new ParentEnvelopeStoreService(
+      h.logger,
+      new FakeStateStorage(),
+    );
+    const adapter = {
+      isSessionActive: h.isSessionActive,
+      sendMessageToSession: h.sendMessageToSession,
+    } as never;
+    const drainer = new ParentDeliveryDrainerService(
+      h.logger,
+      store,
+      adapter,
+      null,
+      null,
+    );
+    const notifier = new LaneCompletionNotifier(
+      h.logger,
+      { exists: h.exists, stat: h.stat } as never,
+      adapter,
+      () => null,
+      drainer,
+    );
+    const info = createInfo({
+      agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174109'),
+    });
     await notifier.signal(info);
-    const cancel = jest.spyOn(drainer, 'cancel').mockResolvedValueOnce({ refused: 'parent-session-deleted' });
-    await expect(acknowledgeTerminalRead(info, PARENT)).rejects.toThrow('cancellation refused');
-    expect(h.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Could not cancel'), expect.any(Error));
+    const cancel = jest
+      .spyOn(drainer, 'cancel')
+      .mockResolvedValueOnce({ refused: 'parent-session-deleted' });
+    await expect(acknowledgeTerminalRead(info, PARENT)).rejects.toThrow(
+      'cancellation refused',
+    );
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Could not cancel'),
+      expect.any(Error),
+    );
     await acknowledgeTerminalRead(info, PARENT);
     expect(cancel).toHaveBeenCalledTimes(2);
     drainer.dispose();
@@ -1272,44 +1501,80 @@ describe('terminal read reconciliation', () => {
 
   it('does not reject signaling when cancellation is refused during enqueue', async () => {
     const h = createHarness({ sessionActive: false });
-    const store = new ParentEnvelopeStoreService(h.logger, new FakeStateStorage());
-    const adapter = { isSessionActive: h.isSessionActive, sendMessageToSession: h.sendMessageToSession } as never;
-    const drainer = new ParentDeliveryDrainerService(h.logger, store, adapter, null, null);
-    const info = createInfo({ agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174110') });
-    const cancel = jest.spyOn(drainer, 'cancel').mockResolvedValue({ refused: 'parent-session-deleted' });
-    const enqueue = drainer.enqueue.bind(drainer);
-    jest.spyOn(drainer, 'enqueue').mockImplementation(async (input, onAccepted) => {
-      const saved = await enqueue(input, onAccepted);
-      await acknowledgeTerminalRead(info, PARENT).catch(() => undefined);
-      return saved;
+    const store = new ParentEnvelopeStoreService(
+      h.logger,
+      new FakeStateStorage(),
+    );
+    const adapter = {
+      isSessionActive: h.isSessionActive,
+      sendMessageToSession: h.sendMessageToSession,
+    } as never;
+    const drainer = new ParentDeliveryDrainerService(
+      h.logger,
+      store,
+      adapter,
+      null,
+      null,
+    );
+    const info = createInfo({
+      agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174110'),
     });
-    const notifier = new LaneCompletionNotifier(h.logger, { exists: h.exists, stat: h.stat } as never, adapter, () => null, drainer);
-    await expect(notifier.signal(info)).resolves.toMatchObject({ delivered: false, reason: 'already-signalled' });
+    const cancel = jest
+      .spyOn(drainer, 'cancel')
+      .mockResolvedValue({ refused: 'parent-session-deleted' });
+    const enqueue = drainer.enqueue.bind(drainer);
+    jest
+      .spyOn(drainer, 'enqueue')
+      .mockImplementation(async (input, onAccepted) => {
+        const saved = await enqueue(input, onAccepted);
+        await acknowledgeTerminalRead(info, PARENT).catch(() => undefined);
+        return saved;
+      });
+    const notifier = new LaneCompletionNotifier(
+      h.logger,
+      { exists: h.exists, stat: h.stat } as never,
+      adapter,
+      () => null,
+      drainer,
+    );
+    await expect(notifier.signal(info)).resolves.toMatchObject({
+      delivered: false,
+      reason: 'already-signalled',
+    });
     expect(cancel).toHaveBeenCalled();
-    expect(h.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Could not cancel'), expect.any(Error));
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Could not cancel'),
+      expect.any(Error),
+    );
     drainer.dispose();
   });
 
   it('exit 0 with missing deliverables stays no-deliverable', async () => {
     const h = createHarness();
-    const result = await h.notifier.signal(createInfo({
-      agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174103'),
-      deliverables: ['missing.md'],
-    }));
+    const result = await h.notifier.signal(
+      createInfo({
+        agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174103'),
+        deliverables: ['missing.md'],
+      }),
+    );
     expect(result.signal?.verdict).toBe('no-deliverable');
   });
 
   it('delivered verdict still shows MCP not attached and report status', async () => {
     const h = createHarness({ files: { '/ws/report.md': 42 } });
-    const result = await h.notifier.signal(createInfo({
-      agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174104'),
-      deliverables: ['report.md'],
-      mcpAttachment: 'not-attached',
-      mcpAttachmentWarning: 'connection timed out',
-    }));
+    const result = await h.notifier.signal(
+      createInfo({
+        agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174104'),
+        deliverables: ['report.md'],
+        mcpAttachment: 'not-attached',
+        mcpAttachmentWarning: 'connection timed out',
+      }),
+    );
     expect(result.signal?.verdict).toBe('delivered');
     expect(result.signal?.mcpAttachment).toBe('not-attached');
-    expect(h.envelope()).toContain('MCP attachment: not attached (connection timed out).');
+    expect(h.envelope()).toContain(
+      'MCP attachment: not attached (connection timed out).',
+    );
     expect(h.envelope()).toContain('Report delivery: 0 sent; 0 failed.');
   });
 
@@ -1317,19 +1582,25 @@ describe('terminal read reconciliation', () => {
     ['attached', 'attached'],
     ['not-configured', 'not configured'],
     [undefined, 'status unavailable'],
-  ] as const)('renders MCP attachment status %s', async (mcpAttachment, label) => {
-    const h = createHarness();
-    const result = await h.notifier.signal(createInfo({ mcpAttachment }));
-    expect(result.signal?.mcpAttachment).toBe(mcpAttachment);
-    expect(h.envelope()).toContain(`MCP attachment: ${label}.`);
-  });
+  ] as const)(
+    'renders MCP attachment status %s',
+    async (mcpAttachment, label) => {
+      const h = createHarness();
+      const result = await h.notifier.signal(createInfo({ mcpAttachment }));
+      expect(result.signal?.mcpAttachment).toBe(mcpAttachment);
+      expect(h.envelope()).toContain(`MCP attachment: ${label}.`);
+    },
+  );
 
   it('exit 0 with a fresh deliverable makes failed reports explicit', async () => {
     const h = createHarness({ files: { '/ws/report.md': 42 } });
-    const result = await h.notifier.signal(createInfo({
-      agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174106'),
-      deliverables: ['report.md'],
-    }), { reportsDelivered: 0, reportAttempts: 1, reportsFailed: 1 });
+    const result = await h.notifier.signal(
+      createInfo({
+        agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174106'),
+        deliverables: ['report.md'],
+      }),
+      { reportsDelivered: 0, reportAttempts: 1, reportsFailed: 1 },
+    );
     expect(result.signal?.verdict).toBe('delivered');
     expect(h.envelope()).toContain('reports-failed="1"');
     expect(parseLaneEnvelope(h.envelope() ?? '')?.kind).toBe('completed');
@@ -1350,17 +1621,39 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
   it('delivers a completion addressed to a predecessor to its kept successor', async () => {
     const h = createHarness();
     const handoffs = new SessionHandoffAckStore(new FakeStateStorage());
-    await handoffs.record({ predecessorTabId: PARENT, predecessorSdkId: null,
-      successorTabId: PARENT_SDK, successorSdkId: null, workspaceRoot: '/ws',
-      handoffPath: '/ws/HANDOFF.md', state: 'recorded' });
-    const adapter = { isSessionActive: jest.fn((id: string) => id === PARENT_SDK),
-      sendMessageToSession: h.sendMessageToSession } as never;
-    const notifier = new LaneCompletionNotifier(h.logger,
-      { exists: h.exists, stat: h.stat } as never, adapter, () => null,
-      null, () => null, null, handoffs);
+    await handoffs.record({
+      predecessorTabId: PARENT,
+      predecessorSdkId: null,
+      successorTabId: PARENT_SDK,
+      successorSdkId: null,
+      workspaceRoot: '/ws',
+      handoffPath: '/ws/HANDOFF.md',
+      state: 'recorded',
+    });
+    const adapter = {
+      isSessionActive: jest.fn((id: string) => id === PARENT_SDK),
+      sendMessageToSession: h.sendMessageToSession,
+    } as never;
+    const notifier = new LaneCompletionNotifier(
+      h.logger,
+      { exists: h.exists, stat: h.stat } as never,
+      adapter,
+      () => null,
+      null,
+      () => null,
+      null,
+      handoffs,
+    );
     const result = await notifier.signalSessionChild(subject(), settle());
-    expect(result).toMatchObject({ delivered: true, parentSessionId: PARENT_SDK });
-    expect(h.sendMessageToSession).toHaveBeenCalledWith(PARENT_SDK, expect.any(String), expect.any(Object));
+    expect(result).toMatchObject({
+      delivered: true,
+      parentSessionId: PARENT_SDK,
+    });
+    expect(h.sendMessageToSession).toHaveBeenCalledWith(
+      PARENT_SDK,
+      expect.any(String),
+      expect.any(Object),
+    );
   });
 
   function subject(
@@ -1585,23 +1878,37 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
       const child = { ...subject(), endState: () => state };
       await h.notifier.signalSessionChild(child, settle());
       const [, admitted, options] = h.sendMessageToSession.mock.calls[0];
-      expect(admitted).not.toContain('This signal is from before the child session was stopped');
+      expect(admitted).not.toContain(
+        'This signal is from before the child session was stopped',
+      );
       state = stop;
-      const { renderAtDelivery } = options as { renderAtDelivery?: () => string | undefined };
+      const { renderAtDelivery } = options as {
+        renderAtDelivery?: () => string | undefined;
+      };
       expect(renderAtDelivery).toEqual(expect.any(Function));
       const rendered = renderAtDelivery?.();
-      expect(rendered).toContain('This signal is from before the child session was stopped');
+      expect(rendered).toContain(
+        'This signal is from before the child session was stopped',
+      );
       expect(rendered).toContain(stop.endedAt);
     });
 
-    it.each(['absent', 'undefined'])('preserves admitted text with endState %s', async (mode) => {
-      const h = createHarness();
-      const child = mode === 'absent' ? subject() : { ...subject(), endState: () => undefined };
-      await h.notifier.signalSessionChild(child, settle());
-      const [, admitted, options] = h.sendMessageToSession.mock.calls[0];
-      const { renderAtDelivery } = options as { renderAtDelivery?: () => string | undefined };
-      expect(renderAtDelivery?.()).toBe(admitted);
-    });
+    it.each(['absent', 'undefined'])(
+      'preserves admitted text with endState %s',
+      async (mode) => {
+        const h = createHarness();
+        const child =
+          mode === 'absent'
+            ? subject()
+            : { ...subject(), endState: () => undefined };
+        await h.notifier.signalSessionChild(child, settle());
+        const [, admitted, options] = h.sendMessageToSession.mock.calls[0];
+        const { renderAtDelivery } = options as {
+          renderAtDelivery?: () => string | undefined;
+        };
+        expect(renderAtDelivery?.()).toBe(admitted);
+      },
+    );
 
     it('[review-codex-7.md finding 4] sends the cause that became authoritative while the send waited', async () => {
       const h = createHarness();
@@ -1617,9 +1924,16 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
         isSessionActive: h.isSessionActive,
         sendMessageToSession: h.sendMessageToSession,
       } as never;
-      const notifier = new LaneCompletionNotifier(h.logger,
-        { exists: h.exists, stat: h.stat } as never, adapter, () => null,
-        null, () => null, null, handoffs);
+      const notifier = new LaneCompletionNotifier(
+        h.logger,
+        { exists: h.exists, stat: h.stat } as never,
+        adapter,
+        () => null,
+        null,
+        () => null,
+        null,
+        handoffs,
+      );
       let current: SessionEndCause = 'provider-error';
 
       const pending = notifier.signalSessionChild(
@@ -1670,8 +1984,12 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
         isSessionActive: h.isSessionActive,
         sendMessageToSession,
       } as never;
-      const notifier = new LaneCompletionNotifier(h.logger,
-        { exists: h.exists, stat: h.stat } as never, adapter, () => null);
+      const notifier = new LaneCompletionNotifier(
+        h.logger,
+        { exists: h.exists, stat: h.stat } as never,
+        adapter,
+        () => null,
+      );
       let current: SessionEndCause = 'provider-error';
 
       const pending = notifier.signalSessionChild(
@@ -1732,6 +2050,123 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
       expect(result.envelope.childSessionId).toBe(CHILD);
       expect(result.envelope.turn).toBe(3);
       expect(result.envelope.text).toContain('turn="3"');
+    });
+
+    it('wakes after a recent report when a rollback step failed', async () => {
+      const h = createHarness();
+      const ledger = new ChildNoticeLedger();
+      const now = Date.parse(SETTLED);
+      ledger.recordReportSent(CHILD, 'Working on it', 1, now - 1_000);
+      const notifier = new LaneCompletionNotifier(
+        h.logger,
+        { exists: h.exists, stat: h.stat } as never,
+        {
+          isSessionActive: h.isSessionActive,
+          sendMessageToSession: h.sendMessageToSession,
+        } as never,
+        () => null,
+        null,
+        () => null,
+        null,
+        null,
+        () => null,
+        null,
+        ledger,
+      );
+
+      const res = await notifier.signalSessionChild(
+        subject({
+          neverStartedReason: 'failed after checkout',
+          rollback: [{ step: 'remove-worktree', ok: false, detail: 'locked' }],
+          turnRecap: 'Working on it',
+        }),
+        settle({ status: 'failed' }),
+      );
+      expect(res.delivered).toBe(true);
+      expect('quiet' in res && res.quiet).toBeFalsy();
+      expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+    });
+
+    it('wakes on completed verdict after a recent report when rollback has a failed step', async () => {
+      const h = createHarness();
+      const ledger = new ChildNoticeLedger();
+      const now = Date.parse(SETTLED);
+      ledger.recordReportSent(CHILD, 'Report sent', 1, now - 1_000);
+      const notifier = new LaneCompletionNotifier(
+        h.logger,
+        { exists: h.exists, stat: h.stat } as never,
+        {
+          isSessionActive: h.isSessionActive,
+          sendMessageToSession: h.sendMessageToSession,
+        } as never,
+        () => null,
+        null,
+        () => null,
+        null,
+        null,
+        () => null,
+        null,
+        ledger,
+      );
+
+      const res = await notifier.signalSessionChild(
+        subject({
+          rollback: [{ step: 'delete-branch', ok: false }],
+          turnRecap: 'Report sent',
+        }),
+        settle({ status: 'completed' }),
+      );
+      expect(res.delivered).toBe(true);
+      expect('quiet' in res && res.quiet).toBeFalsy();
+      expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+    });
+
+    it('omits carried quiet line on a quiet completion with no turnRecap and preserves carriedQuietNote on wake', async () => {
+      const h = createHarness();
+      const ledger = new ChildNoticeLedger();
+      const now = Date.parse(SETTLED);
+      ledger.recordReportSent(CHILD, 'Blocker', 1, now - 1_000);
+      const notifier = new LaneCompletionNotifier(
+        h.logger,
+        { exists: h.exists, stat: h.stat } as never,
+        {
+          isSessionActive: h.isSessionActive,
+          sendMessageToSession: h.sendMessageToSession,
+        } as never,
+        () => null,
+        null,
+        () => null,
+        null,
+        null,
+        () => null,
+        null,
+        ledger,
+      );
+
+      const quietRes = await notifier.signalSessionChild(
+        subject({ turnRecap: undefined, lastRecap: 'Older recap' }),
+        settle({ turn: 1 }),
+      );
+      expect(quietRes).toMatchObject({ delivered: true, quiet: true });
+      if (!quietRes.delivered) throw new Error('expected delivered');
+      expect(quietRes.envelope.text).not.toContain(
+        'Not new, written after the report:',
+      );
+
+      const wakeRes = await notifier.signalSessionChild(
+        subject({
+          turnRecap: 'Failed now',
+          lastRecap: 'Failed now',
+          carriedQuietNote: 'Prior quiet summary',
+        }),
+        settle({ turn: 2, status: 'failed' }),
+      );
+      expect(wakeRes.delivered).toBe(true);
+      expect('quiet' in wakeRes && wakeRes.quiet).toBeFalsy();
+      if (!wakeRes.delivered) throw new Error('expected delivered');
+      expect(wakeRes.envelope.text).toContain(
+        'Not new, written after the report: Prior quiet summary',
+      );
     });
 
     it('returns the envelope on chat-runtime-unavailable and delivery-failed too', async () => {
@@ -1815,30 +2250,95 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
       });
       expect(h.sendMessageToSession).toHaveBeenCalledTimes(2);
     });
+
+    it('releases held reports when the full completion envelope exceeds PARENT_ENVELOPE_MAX_BODY_CHARS even if closingReport alone fits', async () => {
+      const h = createHarness();
+      const coalescer = new AgentReportCoalescer();
+      const deliverStandalone = jest.fn().mockResolvedValue(undefined);
+      const body = 'x'.repeat(524_001);
+      coalescer.hold(`session:${CHILD}`, {
+        message: body,
+        envelopeBody: `<agent-report>${body}</agent-report>`,
+        heldAt: Date.now(),
+        deliverStandalone,
+        markEnqueued: jest.fn(),
+      });
+      coalescer.hold(`session:${CHILD}`, {
+        message: body,
+        envelopeBody: `<agent-report>${body}</agent-report>`,
+        heldAt: Date.now(),
+        deliverStandalone,
+        markEnqueued: jest.fn(),
+      });
+      const notifier = new LaneCompletionNotifier(
+        h.logger,
+        { exists: h.exists, stat: h.stat } as never,
+        {
+          isSessionActive: h.isSessionActive,
+          sendMessageToSession: h.sendMessageToSession,
+        } as never,
+        () => null,
+        null,
+        () => null,
+        coalescer,
+      );
+
+      const res = await notifier.signalSessionChild(subject(), settle());
+      expect(res.delivered).toBe(true);
+      expect(deliverStandalone).toHaveBeenCalledTimes(2);
+      if (res.delivered) {
+        expect(res.envelope.text).not.toContain('Closing report:');
+        expect(res.envelope.text.length).toBeLessThanOrEqual(1_048_576);
+      }
+      await coalescer.dispose();
+    });
   });
 
   describe('envelope', () => {
     it('names resources remaining after a failed queued rollback', () => {
-      const envelope = buildSessionChildCompletionEnvelope(subject({
-        neverStartedReason: 'provisioning failed before start: git failed',
-        rollback: [{ step: 'remove-worktree', ok: false }, { step: 'delete-branch', ok: false }],
-      }), settle({ status: 'failed' }), []);
+      const envelope = buildSessionChildCompletionEnvelope(
+        subject({
+          neverStartedReason: 'provisioning failed before start: git failed',
+          rollback: [
+            { step: 'remove-worktree', ok: false },
+            { step: 'delete-branch', ok: false },
+          ],
+        }),
+        settle({ status: 'failed' }),
+        [],
+      );
       expect(envelope.text).toContain(`worktree ${WT}`);
       expect(envelope.text).toContain('branch feat/auth-fix');
-      expect(envelope.text).not.toContain('No worktree or child tab was created.');
+      expect(envelope.text).not.toContain(
+        'No worktree or child tab was created.',
+      );
     });
     it('keeps the clean queued rollback completion text', () => {
-      const envelope = buildSessionChildCompletionEnvelope(subject({
-        neverStartedReason: 'provisioning failed before start: host failed',
-        rollback: [{ step: 'remove-worktree', ok: true }, { step: 'delete-branch', ok: true }],
-      }), settle({ status: 'failed' }), []);
+      const envelope = buildSessionChildCompletionEnvelope(
+        subject({
+          neverStartedReason: 'provisioning failed before start: host failed',
+          rollback: [
+            { step: 'remove-worktree', ok: true },
+            { step: 'delete-branch', ok: true },
+          ],
+        }),
+        settle({ status: 'failed' }),
+        [],
+      );
       expect(envelope.text).toContain('No worktree or child tab was created.');
     });
     it('uses plain language for failed internal rollback steps', () => {
-      const envelope = buildSessionChildCompletionEnvelope(subject({
-        neverStartedReason: 'provisioning failed before start: host failed',
-        rollback: [{ step: 'release-mcp-root', ok: false }, { step: 'release-policy', ok: false }],
-      }), settle({ status: 'failed' }), []);
+      const envelope = buildSessionChildCompletionEnvelope(
+        subject({
+          neverStartedReason: 'provisioning failed before start: host failed',
+          rollback: [
+            { step: 'release-mcp-root', ok: false },
+            { step: 'release-policy', ok: false },
+          ],
+        }),
+        settle({ status: 'failed' }),
+        [],
+      );
       expect(envelope.text).toContain('Ptah tool access for the worktree');
       expect(envelope.text).toContain('child permission policy');
       expect(envelope.text).not.toContain('release-mcp-root');
@@ -1848,16 +2348,23 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
       ['cancelled before start: parent session ended', 'unverified'],
       ['memory wait timed out before start: waited for memory', 'failed'],
       ['provisioning failed before start: disk full', 'failed'],
-    ] as const)('describes a child that never started: %s', (reason, verdict) => {
-      const envelope = buildSessionChildCompletionEnvelope(
-        subject({ neverStartedReason: reason }), settle({ status: 'failed' }), [],
-      );
-      expect(envelope.verdict).toBe(verdict);
-      expect(envelope.text).toContain(`did not start: ${reason}`);
-      expect(envelope.text).toContain('No worktree or child tab was created.');
-      expect(envelope.text).not.toContain('ptah_session_read');
-      expect(envelope.text).not.toContain('holds a slot');
-    });
+    ] as const)(
+      'describes a child that never started: %s',
+      (reason, verdict) => {
+        const envelope = buildSessionChildCompletionEnvelope(
+          subject({ neverStartedReason: reason }),
+          settle({ status: 'failed' }),
+          [],
+        );
+        expect(envelope.verdict).toBe(verdict);
+        expect(envelope.text).toContain(`did not start: ${reason}`);
+        expect(envelope.text).toContain(
+          'No worktree or child tab was created.',
+        );
+        expect(envelope.text).not.toContain('ptah_session_read');
+        expect(envelope.text).not.toContain('holds a slot');
+      },
+    );
     it('renders the full envelope (snapshot)', () => {
       const envelope = buildSessionChildCompletionEnvelope(
         subject({
@@ -2061,15 +2568,31 @@ describe('LaneCompletionNotifier.notifyActionNotice', () => {
     reason: 'weighted-budget',
     nextStep: 'write-notes-and-return',
   } as const;
-  const RUNNING = { status: 'running', completedAt: undefined, exitCode: undefined } as const;
+  const RUNNING = {
+    status: 'running',
+    completedAt: undefined,
+    exitCode: undefined,
+  } as const;
 
   function withDrainer(
     h: Harness,
     enqueue: jest.Mock = jest.fn().mockResolvedValue({ id: 'saved' }),
   ): { notifier: LaneCompletionNotifier; enqueue: jest.Mock } {
-    const adapter = { isSessionActive: h.isSessionActive, sendMessageToSession: h.sendMessageToSession } as never;
-    const store = new ParentEnvelopeStoreService(h.logger, new FakeStateStorage());
-    const drainer = new ParentDeliveryDrainerService(h.logger, store, adapter, null, null);
+    const adapter = {
+      isSessionActive: h.isSessionActive,
+      sendMessageToSession: h.sendMessageToSession,
+    } as never;
+    const store = new ParentEnvelopeStoreService(
+      h.logger,
+      new FakeStateStorage(),
+    );
+    const drainer = new ParentDeliveryDrainerService(
+      h.logger,
+      store,
+      adapter,
+      null,
+      null,
+    );
     jest.spyOn(drainer, 'enqueue').mockImplementation(enqueue);
     const notifier = new LaneCompletionNotifier(
       h.logger,
@@ -2086,8 +2609,12 @@ describe('LaneCompletionNotifier.notifyActionNotice', () => {
     const { notifier, enqueue } = withDrainer(h);
     const info = createInfo(RUNNING);
 
-    await expect(notifier.notifyActionNotice(info, PAUSE, 'Paused text')).resolves.toBe('queued');
-    await expect(notifier.notifyActionNotice(info, PAUSE, 'Paused text')).resolves.toBe('duplicate');
+    await expect(
+      notifier.notifyActionNotice(info, PAUSE, 'Paused text'),
+    ).resolves.toBe('queued');
+    await expect(
+      notifier.notifyActionNotice(info, PAUSE, 'Paused text'),
+    ).resolves.toBe('duplicate');
 
     const key = `${AGENT_ID}:notice:paused:weighted-budget`;
     expect(enqueue).toHaveBeenCalledTimes(1);
@@ -2102,7 +2629,11 @@ describe('LaneCompletionNotifier.notifyActionNotice', () => {
     expect(h.sendMessageToSession).not.toHaveBeenCalled();
 
     await expect(
-      notifier.notifyActionNotice(info, { ...PAUSE, reason: 'duration' }, 'Duration text'),
+      notifier.notifyActionNotice(
+        info,
+        { ...PAUSE, reason: 'duration' },
+        'Duration text',
+      ),
     ).resolves.toBe('queued');
     expect(enqueue).toHaveBeenCalledTimes(2);
   });
@@ -2111,21 +2642,31 @@ describe('LaneCompletionNotifier.notifyActionNotice', () => {
     const h = createHarness();
     const { notifier, enqueue } = withDrainer(h);
 
-    const result = await notifier.notifyActionNotice(createInfo({ ...RUNNING, parentSessionId: undefined }), PAUSE, 'x');
+    const result = await notifier.notifyActionNotice(
+      createInfo({ ...RUNNING, parentSessionId: undefined }),
+      PAUSE,
+      'x',
+    );
 
     expect(result).toBe('no-parent');
     expect(enqueue).not.toHaveBeenCalled();
     expect(h.sendMessageToSession).not.toHaveBeenCalled();
     expect(h.logger.info).toHaveBeenCalledWith(
       '[LaneCompletionNotifier] Lane notice has no parent',
-      expect.objectContaining({ agentId: AGENT_ID, action: 'paused', reason: 'weighted-budget' }),
+      expect.objectContaining({
+        agentId: AGENT_ID,
+        action: 'paused',
+        reason: 'weighted-budget',
+      }),
     );
   });
 
   it('falls back to sendMessageToSession without a drainer', async () => {
     const h = createHarness();
 
-    await expect(h.notifier.notifyActionNotice(createInfo(RUNNING), PAUSE, 'Direct text')).resolves.toBe('delivered');
+    await expect(
+      h.notifier.notifyActionNotice(createInfo(RUNNING), PAUSE, 'Direct text'),
+    ).resolves.toBe('delivered');
 
     expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
     expect(h.sendMessageToSession.mock.calls[0]?.[0]).toBe(PARENT);
@@ -2136,28 +2677,46 @@ describe('LaneCompletionNotifier.notifyActionNotice', () => {
   });
 
   it('forgets the key after a failed direct send so a later notice retries', async () => {
-    const h = createHarness({ sendImpl: () => Promise.reject(new Error('offline')) });
+    const h = createHarness({
+      sendImpl: () => Promise.reject(new Error('offline')),
+    });
     const info = createInfo(RUNNING);
 
-    await expect(h.notifier.notifyActionNotice(info, PAUSE, 'x')).resolves.toBe('failed');
-    expect(h.logger.error).toHaveBeenCalledWith('[LaneCompletionNotifier] Lane notice delivery failed', expect.any(Error));
+    await expect(h.notifier.notifyActionNotice(info, PAUSE, 'x')).resolves.toBe(
+      'failed',
+    );
+    expect(h.logger.error).toHaveBeenCalledWith(
+      '[LaneCompletionNotifier] Lane notice delivery failed',
+      expect.any(Error),
+    );
 
     h.sendMessageToSession.mockResolvedValueOnce(undefined);
-    await expect(h.notifier.notifyActionNotice(info, PAUSE, 'x')).resolves.toBe('delivered');
+    await expect(h.notifier.notifyActionNotice(info, PAUSE, 'x')).resolves.toBe(
+      'delivered',
+    );
     expect(h.sendMessageToSession).toHaveBeenCalledTimes(2);
   });
 
   it('fails and retries when the parent is inactive or the drainer refuses', async () => {
     const inactive = createHarness({ sessionActive: false });
-    await expect(inactive.notifier.notifyActionNotice(createInfo(RUNNING), PAUSE, 'x')).resolves.toBe('failed');
+    await expect(
+      inactive.notifier.notifyActionNotice(createInfo(RUNNING), PAUSE, 'x'),
+    ).resolves.toBe('failed');
     expect(inactive.sendMessageToSession).not.toHaveBeenCalled();
 
     const h = createHarness();
-    const enqueue = jest.fn().mockResolvedValueOnce({ refused: 'capacity' }).mockResolvedValueOnce({ id: 'saved' });
+    const enqueue = jest
+      .fn()
+      .mockResolvedValueOnce({ refused: 'capacity' })
+      .mockResolvedValueOnce({ id: 'saved' });
     const { notifier } = withDrainer(h, enqueue);
     const info = createInfo(RUNNING);
-    await expect(notifier.notifyActionNotice(info, PAUSE, 'x')).resolves.toBe('failed');
-    await expect(notifier.notifyActionNotice(info, PAUSE, 'x')).resolves.toBe('queued');
+    await expect(notifier.notifyActionNotice(info, PAUSE, 'x')).resolves.toBe(
+      'failed',
+    );
+    await expect(notifier.notifyActionNotice(info, PAUSE, 'x')).resolves.toBe(
+      'queued',
+    );
     expect(enqueue).toHaveBeenCalledTimes(2);
   });
 });
