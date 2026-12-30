@@ -232,7 +232,12 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Install Linux platform binaries
-        run: npm install @rollup/rollup-linux-x64-gnu@4.63.4 @unrs/resolver-binding-linux-x64-gnu@1.12.2 --no-save --force --ignore-scripts
+        run: |
+          if node -e "require('@unrs/resolver-binding-linux-x64-gnu')" >/dev/null 2>&1; then
+            echo "Linux platform binaries already present; skipping install."
+            exit 0
+          fi
+          npm install @unrs/resolver-binding-linux-x64-gnu@1.12.2 --no-save --force --ignore-scripts
 
       # Lifecycle scripts were skipped above; run the root postinstall that
       # builds better-sqlite3 for the Electron ABI and fetches Electron.

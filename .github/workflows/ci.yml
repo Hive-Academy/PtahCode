@@ -175,6 +175,7 @@ jobs:
           node --test scripts/perf/clean-stale-nx.test.mjs
           node --test scripts/seo/check-site.test.mjs
           node --test tools/ci/rerun-unacquired.test.mjs
+          node --test tools/ci/assign-test-shard.test.mjs
 
       # The test and lint tasks replay cached results. A spec that reads files
       # outside its project would replay an old pass, so every such guard runs
@@ -287,11 +288,16 @@ jobs:
   # Its own job, parallel to `checks`: `typecheck` has no `dependsOn`, and a
   # full-graph build already uses most of the `checks` 45-min budget.
   typecheck:
+    name: typecheck (shard ${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: read
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     if: |
       (github.event_name != 'pull_request' || github.event.pull_request.state == 'open') &&
       !startsWith(github.head_ref, 'chore/bump-electron-v') &&
@@ -305,16 +311,32 @@ jobs:
       - uses: ./.github/actions/setup-ci
         with:
           NODE_VERSION: ${{ env.NODE_VERSION }}
-          NX_CACHE_KEY: nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-typecheck-${{ github.sha }}
+          NX_CACHE_KEY: nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-typecheck-${{ matrix.shard }}-${{ github.sha }}
           NX_CACHE_RESTORE_KEY: |
-            nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-typecheck-
+            nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-typecheck-${{ matrix.shard }}-
           # Saved on main only, like the checks job, and for the same reasons:
           # pull-request entries fill the 10 GB limit, and a wider restore key
           # would take a test entry of this pull request before main's entry.
           NX_CACHE_SAVE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
-      - name: Typecheck affected projects and specs
-        run: node_modules/.bin/nx affected -t typecheck typecheck-spec --parallel=3
+      # Both shards compute the same split, so each affected project is checked
+      # in exactly one of them (tools/ci/assign-test-shard.test.mjs).
+      - name: Assign affected typecheck projects to this shard
+        id: bucket
+        shell: bash
+        run: |
+          AFFECTED_PROJECTS="$(node_modules/.bin/nx show projects --affected -t typecheck typecheck-spec --json)"
+          export AFFECTED_PROJECTS
+          node tools/ci/assign-test-shard.mjs "${{ matrix.shard }}" 2 typecheck >> "$GITHUB_OUTPUT"
+
+      - name: Typecheck assigned affected projects and specs
+        shell: bash
+        run: |
+          if [ -z "${{ steps.bucket.outputs.projects }}" ]; then
+            echo "No affected typecheck projects assigned to shard ${{ matrix.shard }}/2."
+            exit 0
+          fi
+          node_modules/.bin/nx run-many -t typecheck typecheck-spec -p "${{ steps.bucket.outputs.projects }}" --parallel=3
 
   test-shard:
     name: test (shard ${{ matrix.shard }}/4)
@@ -561,16 +583,28 @@ jobs:
 
       - name: Install Linux platform binaries
         if: matrix.os == 'ubuntu-latest'
-        # Pure binary packages with no lifecycle scripts, so --ignore-scripts
-        # is safe. Versions pinned to the package-lock.json resolution -- bump
-        # them together with rollup / unrs-resolver.
-        run: npm install @rollup/rollup-linux-x64-gnu@4.63.4 @unrs/resolver-binding-linux-x64-gnu@1.12.2 --no-save --force --ignore-scripts
+        # npm ci installs the unrs binding from the lockfile; this repairs a
+        # lockfile without it (npm/cli#4828). No rollup binary: the lockfile
+        # holds no rollup package. A pure binary package with no lifecycle
+        # scripts, so --ignore-scripts is safe. The version is pinned to the
+        # package-lock.json resolution; bump it together with unrs-resolver.
+        run: |
+          if node -e "require('@unrs/resolver-binding-linux-x64-gnu')" >/dev/null 2>&1; then
+            echo "Linux platform binaries already present; skipping install."
+            exit 0
+          fi
+          npm install @unrs/resolver-binding-linux-x64-gnu@1.12.2 --no-save --force --ignore-scripts
 
-      # better-sqlite3 ships a prebuilt binary per Node ABI/OS; rebuilding is
-      # cheap and idempotent, and guards a cache hit populated for a
-      # different Node ABI or OS (same rationale as the main job's step).
-      - name: Rebuild native modules for runner Node ABI
-        run: npm rebuild better-sqlite3
+      # better-sqlite3 ships a Node-API prebuild per OS, which its loader takes
+      # before any local build. The rebuild compiled only an unused test
+      # extension (50-75 s on Windows), so it runs only if the binary fails.
+      - name: Rebuild better-sqlite3 when its binary does not load
+        run: |
+          if node -e "new (require('better-sqlite3'))(':memory:').close()"; then
+            echo "better-sqlite3 loads; skipping the rebuild."
+            exit 0
+          fi
+          npm rebuild better-sqlite3
 
       # `nx test ptah-electron` already declares build-main,
       # build-embedder-worker, build-integrity-worker,

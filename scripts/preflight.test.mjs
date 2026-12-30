@@ -52,6 +52,7 @@ const CI_ONLY = [
   'node --test scripts/perf/clean-stale-nx.test.mjs',
   'node --test scripts/seo/check-site.test.mjs',
   'node --test tools/ci/rerun-unacquired.test.mjs',
+  'node --test tools/ci/assign-test-shard.test.mjs',
   'node_modules/.bin/nx affected -t build --exclude=ptah-docs --parallel=3',
   'node scripts/seo/check-site.mjs --dir dist/ptah-landing-page/browser',
   // Preflight runs the same list in its spec guards.
