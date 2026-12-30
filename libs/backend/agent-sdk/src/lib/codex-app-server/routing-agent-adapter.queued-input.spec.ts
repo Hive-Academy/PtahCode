@@ -14,6 +14,9 @@ const id = SessionId.from('44444444-4444-4444-8444-444444444444');
 interface Counted {
   owns: jest.Mock;
   queuedInputCount?: jest.Mock;
+  batchesPeerNotices?: jest.Mock;
+  isTurnQueued?: jest.Mock;
+  peerNoticeKey?: jest.Mock;
 }
 
 function stub(counted: Counted): NativeChatAdapter {
@@ -88,5 +91,44 @@ describe('RoutingAgentAdapter.queuedInputCount', () => {
     const routing = router({ identity });
     expect(routing.queuedInputCount(id)).toBe(0);
     expect(() => routing.endSession(id)).toThrow(ChatRuntimeAdmissionError);
+  });
+});
+
+describe('RoutingAgentAdapter peer notice capabilities', () => {
+  it('delegates batchesPeerNotices, isTurnQueued, and peerNoticeKey to the routed adapter', () => {
+    const hook = () => 'text';
+    const legacy = {
+      owns: jest.fn(),
+      batchesPeerNotices: jest.fn().mockReturnValue(true),
+      isTurnQueued: jest.fn().mockReturnValue(true),
+      peerNoticeKey: jest.fn().mockReturnValue('canonical-id'),
+    };
+    const routing = router({ legacy });
+
+    expect(routing.batchesPeerNotices(id)).toBe(true);
+    expect(routing.isTurnQueued(id, hook)).toBe(true);
+    expect(routing.peerNoticeKey(id)).toBe('canonical-id');
+    expect(legacy.isTurnQueued).toHaveBeenCalledWith(id, hook);
+  });
+
+  it('returns false for native adapters without batching support and falls back safely on admission error', () => {
+    const native = { owns: jest.fn().mockReturnValue(true) };
+    const routingNative = router({ native });
+    expect(routingNative.batchesPeerNotices(id)).toBe(false);
+    expect(routingNative.isTurnQueued(id, () => undefined)).toBe(false);
+    expect(routingNative.peerNoticeKey(id)).toBe(id);
+
+    const identity: SessionRuntimeIdentity = {
+      version: 1,
+      sessionId: id,
+      providerId: 'openai-codex',
+      workspaceId: '/workspace',
+      runtime: 'codex-app-server',
+      codex: { normalizedHome: '/home' },
+    };
+    const routingBroken = router({ identity });
+    expect(routingBroken.batchesPeerNotices(id)).toBe(false);
+    expect(routingBroken.isTurnQueued(id, () => undefined)).toBe(false);
+    expect(routingBroken.peerNoticeKey(id)).toBe(id);
   });
 });

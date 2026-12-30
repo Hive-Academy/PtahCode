@@ -5,7 +5,8 @@
 // many concurrent Nx/Jest runs exhaust its RAM. This lock replaces the old
 // "is the slot free?" messages between sessions.
 //
-// Layout under <lockDir> (default: <os.tmpdir()>/ptah-verify-lock):
+// Layout under <lockDir> (default: see below; PTAH_VERIFY_LOCK_DIR overrides
+// it):
 //   holder.json        slot 0. The path is the one the single-holder lock used,
 //                      so a client that runs an older copy of this script still
 //                      sees (and competes for) slot 0 only.
@@ -14,11 +15,48 @@
 //                      fails with EEXIST, so a reader never sees a half-written
 //                      holder and two processes never own the same slot.
 //   queue/<seq>.json   one ticket per waiter. Tickets sort by creation time.
+//   queue/<seq>.json.passed
+//                      marks that a later waiter went past that ticket.
+//   On POSIX the default folder is 0700 and the files are 0600: entries hold
+//   task text and worktree paths.
 //
-// Admission (FIFO): a waiter takes a free slot only when no ticket ahead of it
-// can take a free slot now. Tickets of the older single-holder client (no
-// `format` field) can only take slot 0, and only from the head of the queue,
-// so a newer waiter goes past an old ticket that cannot move.
+// The default folder ignores TMPDIR: os.tmpdir() follows it, so a check run
+// with a private TMPDIR used its own lock folder, which no other check saw, and
+// more than the slot limit ran at once. The defaults:
+//   macOS    <DARWIN_USER_TEMP_DIR>/ptah-verify-lock, the per-user temp folder
+//            from getconf (os.tmpdir() if getconf gives nothing).
+//   Windows  <os.tmpdir()>/ptah-verify-lock.
+//   others   /tmp/ptah-verify-lock. All users share /tmp, so when that path is
+//            a symlink, another user's or not writable, this user gets
+//            /tmp/ptah-verify-lock-<uid> and a notice on stderr.
+// A folder that cannot be used (also an explicit one) is an error, not a wait.
+// Rollout: older copies used os.tmpdir(). On Linux that is /tmp, so they share
+// the folder unless they had TMPDIR set; on macOS it is the same per-user
+// folder as before.
+//
+// Admission (FIFO): a waiter has a limit, its own PTAH_VERIFY_SLOTS. It can
+// take a slot only while fewer slots are held than that limit AND a slot below
+// the limit is free. It takes it only when no ticket ahead of it can take a
+// slot by the same rule, so a waiter that cannot start (e.g. a limit of 1 while
+// one check runs) does not block those behind it. Tickets of the older
+// single-holder client (no `format` field) can only take slot 0, and only from
+// the head of the queue, so a newer waiter goes past an old ticket that cannot
+// move.
+//
+// Drain (no starvation): later waiters with a higher limit could pass such a
+// waiter for ever. A waiter that takes a slot writes a `.passed` marker next to
+// the ticket of each older waiter with a lower limit. It never rewrites a ticket,
+// so a ticket its owner removed stays removed; a marker without a ticket is
+// deleted on the next queue read. Such a passed waiter, once it is
+// queued for PTAH_VERIFY_MAX_WAIT_SEC (default 600) and its limit still stops
+// it, drains the lock: the tickets behind it take no new slot until it starts.
+// So waiters with the same limit never drain for each other, however long the
+// queue is, and a waiter that nobody passed, or that only the memory or settle
+// rule below holds, does not drain either. Neither do dead or silent tickets
+// (removed from the queue), unreadable ones, or old-client ones. The waiter
+// that asks applies its own PTAH_VERIFY_MAX_WAIT_SEC.
+// During rollout, older multi-slot copies of this script neither write
+// markers nor drain, so a pass by such a copy does not count.
 //
 // Memory gate: when at least one slot is held, a waiter also needs
 // os.freemem() >= PTAH_VERIFY_MIN_FREE_GB, and the newest holder must have run
@@ -35,10 +73,16 @@
 // A holder is stale when its PID is dead or it is older than the maximum age.
 // Only one waiter may remove a stale holder, so two waiters never race to
 // replace it: the queue head for slot 0 (old clients do the same), and the
-// first new-format ticket for the other slots. Waiters refresh their ticket
+// first new-format ticket for the other slots. A release or a takeover removes
+// a slot file only while it still holds the entry it is meant for: it renames
+// the file aside, checks it, and puts another holder's file back without
+// replacing a newer one. If a newer one claimed the slot meanwhile, the moved
+// holder goes to the next free slot file, so it stays counted; it releases by
+// token, wherever its entry is. Waiters refresh their ticket
 // every poll. A ticket whose PID is dead, or that has not been refreshed for
 // TICKET_TTL_MS, is removed.
 
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -51,22 +95,157 @@ const DEFAULT_MAX_AGE_MIN = 120;
 const DEFAULT_SLOTS = 2;
 const DEFAULT_MIN_FREE_GB = 5;
 const DEFAULT_SETTLE_SEC = 30;
+const DEFAULT_MAX_WAIT_SEC = 600;
 const GB = 1024 ** 3;
 // Marks tickets and holders of this (multi-slot) version. See the header.
 const FORMAT = 2;
+const DIR_MODE = 0o700;
+const FILE_MODE = 0o600;
 const SLOT_FILE = /^holder(?:-(\d+))?\.json$/;
+const PASSED = '.passed';
 
 export const TOKEN_ENV = 'PTAH_VERIFY_LOCK_TOKEN';
 
-export function lockPaths() {
-  const dir =
-    process.env.PTAH_VERIFY_LOCK_DIR ||
-    path.join(os.tmpdir(), 'ptah-verify-lock');
+const darwinTempDir = () =>
+  execFileSync('getconf', ['DARWIN_USER_TEMP_DIR'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+    timeout: 2000,
+  });
+
+/** The lock folder before any check of it. See the header. */
+export function defaultLockDir({
+  platform = process.platform,
+  env = process.env,
+  getconf = darwinTempDir,
+  tmpdir = os.tmpdir(),
+  notice = (message) => console.error(message),
+} = {}) {
+  if (env.PTAH_VERIFY_LOCK_DIR) return env.PTAH_VERIFY_LOCK_DIR;
+  if (platform === 'win32') return path.join(tmpdir, 'ptah-verify-lock');
+  if (platform !== 'darwin') return '/tmp/ptah-verify-lock';
+  let userTemp = '';
+  try {
+    userTemp = getconf().trim();
+  } catch {
+    // Falls back to tmpdir.
+  }
+  if (!userTemp)
+    notice(
+      `[verify-lock] getconf gave no user temp folder; using os.tmpdir() (${tmpdir})`,
+    );
+  return path.posix.join(userTemp || tmpdir, 'ptah-verify-lock');
+}
+
+/**
+ * Why `dir` cannot be the lock folder, or null. A missing folder is fine: it is
+ * created later. With `uid`, the folder must belong to that user.
+ */
+function dirProblem(dir, { stat, access, uid }) {
+  let info;
+  try {
+    info = stat(dir);
+  } catch (error) {
+    return error.code === 'ENOENT'
+      ? null
+      : `cannot be examined (${error.code})`;
+  }
+  if (!info.isDirectory()) return 'is not a real directory';
+  if (uid !== undefined && info.uid !== uid) return 'belongs to another user';
+  try {
+    access(dir, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
+  } catch {
+    return 'is not writable for us';
+  }
+  return null;
+}
+
+/**
+ * The lock folder to use. Throws when it cannot be used, so that no caller
+ * waits for a folder that never works. With `create`, a default folder in the
+ * shared /tmp is made now and checked again, since another user can make it
+ * between the first check and the mkdir.
+ */
+export function resolveLockDir({
+  platform = process.platform,
+  env = process.env,
+  getconf,
+  tmpdir,
+  uid = process.getuid?.(),
+  lstat = fs.lstatSync,
+  stat = fs.statSync,
+  access = fs.accessSync,
+  mkdir = fs.mkdirSync,
+  create = false,
+  notice = (message) => console.error(message),
+} = {}) {
+  const dir = defaultLockDir({ platform, env, getconf, tmpdir, notice });
+  const fail = (folder, problem) => {
+    throw new Error(
+      `the verify lock folder ${folder} ${problem}. Remove it, or set PTAH_VERIFY_LOCK_DIR to a folder you can write.`,
+    );
+  };
+  // Only the default in the shared /tmp is checked for its owner and for a
+  // symlink (lstat), and has a second choice.
+  const shared =
+    !env.PTAH_VERIFY_LOCK_DIR && platform !== 'win32' && platform !== 'darwin';
+  if (!shared) {
+    const problem = dirProblem(dir, { stat, access });
+    return problem ? fail(dir, problem) : dir;
+  }
+  const checks = { stat: lstat, access, uid };
+  const claim = (folder, options) => {
+    const before = dirProblem(folder, checks);
+    if (before || !create) return before;
+    try {
+      mkdir(folder, options);
+    } catch (error) {
+      if (error.code !== 'EEXIST') return `cannot be created (${error.code})`;
+    }
+    return dirProblem(folder, checks);
+  };
+  // Owner-only: older copies of the same user still use it.
+  const problem = claim(dir, { mode: 0o700 });
+  if (!problem) return dir;
+  const own = `${dir}-${uid}`;
+  const ownProblem = claim(own, { mode: 0o700 });
+  if (ownProblem) fail(own, ownProblem);
+  notice(`[verify-lock] ${dir} ${problem}; using ${own}`);
+  return own;
+}
+
+// Resolved once, so a process never changes folders and the notice prints once.
+let resolvedDefault;
+
+export function lockPaths({ create = false } = {}) {
+  let dir;
+  if (process.env.PTAH_VERIFY_LOCK_DIR) dir = resolveLockDir();
+  else {
+    if (create || !resolvedDefault)
+      resolvedDefault = resolveLockDir({ create });
+    dir = resolvedDefault;
+  }
   return {
     dir,
     holder: path.join(dir, 'holder.json'),
     queue: path.join(dir, 'queue'),
   };
+}
+
+/**
+ * Creates the lock folders for the owner only. With `tighten` (the default
+ * folder, never one the user chose) an existing own folder loses its access for
+ * others too. Windows has no such modes.
+ */
+export function prepareLockDir(
+  { dir, queue },
+  { tighten = !process.env.PTAH_VERIFY_LOCK_DIR } = {},
+) {
+  fs.mkdirSync(queue, { recursive: true, mode: DIR_MODE });
+  if (!tighten) return;
+  const info = fs.lstatSync(dir);
+  if (info.isDirectory() && info.uid === process.getuid?.())
+    fs.chmodSync(dir, DIR_MODE);
 }
 
 export function slotFile(slot) {
@@ -102,6 +281,11 @@ export function freeMemory() {
 /** PTAH_VERIFY_SETTLE_SEC: how long the newest run runs before a second run. */
 function settleMs() {
   return (envNumber('PTAH_VERIFY_SETTLE_SEC') ?? DEFAULT_SETTLE_SEC) * 1000;
+}
+
+/** PTAH_VERIFY_MAX_WAIT_SEC: how long a passed waiter waits before a drain. */
+function maxWaitMs() {
+  return (envNumber('PTAH_VERIFY_MAX_WAIT_SEC') ?? DEFAULT_MAX_WAIT_SEC) * 1000;
 }
 
 export const formatGb = (bytes) => `${(bytes / GB).toFixed(1)} GB`;
@@ -169,7 +353,7 @@ function pause(ms) {
 // Publishes a complete file in one step, so readers never see it half written.
 function writeAtomic(target, data) {
   const tmp = `${target}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  fs.writeFileSync(tmp, data);
+  fs.writeFileSync(tmp, data, { mode: FILE_MODE });
   for (let attempt = 0; ; attempt++) {
     try {
       fs.renameSync(tmp, target);
@@ -258,9 +442,11 @@ export function readHolder(slot = 0) {
  * list would wrongly admit a waiter past the memory gate.
  */
 export function readHolders() {
+  // Outside the try: an unusable folder must fail, not read as "wait".
+  const { dir } = lockPaths();
   let names;
   try {
-    names = fs.readdirSync(lockPaths().dir);
+    names = fs.readdirSync(dir);
   } catch (error) {
     return error.code === 'ENOENT' ? [] : null;
   }
@@ -277,9 +463,25 @@ export function readHolders() {
   return held;
 }
 
+/**
+ * The slot file that holds `token`: `file`, or the one removeSlot() moved the
+ * entry to. `file` when no slot file has it.
+ */
+function holderFile(file, token) {
+  const holds = (candidate) => readJson(candidate)?.token === token;
+  if (holds(file)) return file;
+  const dir = path.dirname(file);
+  try {
+    const slots = fs.readdirSync(dir).filter((name) => SLOT_FILE.test(name));
+    return slots.map((name) => path.join(dir, name)).find(holds) ?? file;
+  } catch {
+    return file;
+  }
+}
+
 /** Records the PID of the command the holder runs. See staleReason(). */
 export function recordChild(entry, childPid, slot = 0) {
-  const file = slotFile(slot);
+  const file = holderFile(slotFile(slot), entry.token);
   const current = readJson(file);
   if (!current || current.token !== entry.token) return;
   writeAtomic(file, JSON.stringify({ ...current, childPid }, null, 2));
@@ -291,15 +493,17 @@ export function recordChild(entry, childPid, slot = 0) {
  */
 export function readQueue(now = Date.now()) {
   const { queue } = lockPaths();
-  let names;
+  let all;
   try {
-    names = fs
-      .readdirSync(queue)
-      .filter((n) => n.endsWith('.json'))
-      .sort();
+    all = new Set(fs.readdirSync(queue));
   } catch {
     return [];
   }
+  for (const name of all) {
+    if (name.endsWith(PASSED) && !all.has(name.slice(0, -PASSED.length)))
+      unlinkQuiet(path.join(queue, name));
+  }
+  const names = [...all].filter((n) => n.endsWith('.json')).sort();
   const live = [];
   for (const name of names) {
     const file = path.join(queue, name);
@@ -309,7 +513,7 @@ export function readQueue(now = Date.now()) {
     const silent = now - mtime > TICKET_TTL_MS;
     if (result.status === 'ok') {
       if (!isAlive(result.value.pid) || silent) unlinkQuiet(file);
-      else live.push({ name, ...result.value });
+      else live.push({ name, ...result.value, passed: all.has(name + PASSED) });
       continue;
     }
     // Tickets are published with rename(), so 'corrupt' is real damage. Drop
@@ -325,7 +529,7 @@ export function readQueue(now = Date.now()) {
 
 function writeExclusive(target, data) {
   const tmp = `${target}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  fs.writeFileSync(tmp, data);
+  fs.writeFileSync(tmp, data, { mode: FILE_MODE });
   try {
     fs.linkSync(tmp, target);
     return true;
@@ -334,7 +538,7 @@ function writeExclusive(target, data) {
     // No hard links on this file system. An exclusive create is still atomic
     // for the "who wins" part. readHolder() retries a briefly empty file.
     try {
-      fs.writeFileSync(target, data, { flag: 'wx' });
+      fs.writeFileSync(target, data, { flag: 'wx', mode: FILE_MODE });
       return true;
     } catch (fallbackError) {
       if (fallbackError.code === 'EEXIST') return false;
@@ -345,31 +549,52 @@ function writeExclusive(target, data) {
   }
 }
 
-/** Removes a slot file only if it still is the stale entry we inspected. */
-function breakStale(slot, expected) {
-  const file = slotFile(slot);
-  const moved = `${file}.stale-${process.pid}`;
+/**
+ * Puts a holder that was moved aside by mistake back. rename() would replace a
+ * holder that claimed the free path meanwhile, so this only creates: in `file`,
+ * else in the first free slot file, where it still counts as a held run.
+ */
+function putBack(file, data) {
+  if (writeExclusive(file, data)) return;
+  let slot = 0;
+  while (!writeExclusive(slotFile(slot), data)) slot++;
+}
+
+/**
+ * Removes a slot file only while `isTarget` accepts its content (null when it
+ * does not parse). The file is checked, renamed aside and checked again, so a
+ * holder that replaced it between the two steps is put back, not deleted.
+ */
+function removeSlot(file, isTarget) {
+  if (!isTarget(readJson(file))) return;
+  const moved = `${file}.stale-${process.pid}-${randomBytes(4).toString('hex')}`;
   try {
     fs.renameSync(file, moved);
   } catch {
     return;
   }
-  const current = readJson(moved);
-  // expected === null: we judged a corrupt file. If it parses now, a holder
-  // replaced it meanwhile, so it is not ours to drop.
-  const replaced = expected
-    ? current && current.token !== expected.token
-    : current && typeof current.pid === 'number';
-  if (replaced) {
-    // The holder changed between our read and the rename. Put it back.
+  if (!isTarget(readJson(moved))) {
     try {
-      fs.renameSync(moved, file);
-      return;
+      putBack(file, fs.readFileSync(moved, 'utf8'));
     } catch {
-      // A new holder exists already. The moved one is ours to drop.
+      // Keep the file aside rather than lose the only copy of the entry.
+      return;
     }
   }
   unlinkQuiet(moved);
+}
+
+/**
+ * Removes a slot file only if it still is the stale entry we inspected.
+ * `expected === null` means we judged a corrupt file: if it parses now, a
+ * holder replaced it meanwhile.
+ */
+export function breakStale(slot, expected) {
+  removeSlot(slotFile(slot), (current) =>
+    expected
+      ? !current || current.token === expected.token
+      : !(current && typeof current.pid === 'number'),
+  );
 }
 
 // Tickets written by the single-holder client have no `format`. An unreadable
@@ -378,14 +603,64 @@ const isOldTicket = (ticket) => !ticket.unreadable && ticket.format !== FORMAT;
 
 /**
  * Whether `ticket` at queue index `index` can take one of the `free` slots
- * now. An old client takes only slot 0, and only from the head of the queue.
- * A new client takes only slots below its own PTAH_VERIFY_SLOTS (`slots`).
- * A waiter that needs fewer holders blocks later tickets so the lock can drain.
+ * now, while `held` slots are held. An old client takes only slot 0, and only
+ * from the head of the queue. A new client starts only while fewer slots are
+ * held than its own PTAH_VERIFY_SLOTS (`slots`) and a slot below it is free:
+ * the same rule as its own admission().
  */
-function canTakeNow(ticket, index, free) {
+function canTakeNow(ticket, index, free, held) {
   if (isOldTicket(ticket)) return index === 0 && free.includes(0);
   const limit = typeof ticket.slots === 'number' ? ticket.slots : Infinity;
-  return free.some((slot) => slot < limit);
+  return held < limit && free.some((slot) => slot < limit);
+}
+
+/**
+ * The oldest of `tickets` (FIFO order) that a waiter with the limit `slots`
+ * must drain the lock for, or undefined. See "Drain" in the header. An
+ * unreadable or old-client ticket has no `slots`, so it never matches.
+ */
+export function drainingTicket({
+  tickets,
+  holders,
+  slots = slotCount(),
+  maxWait = maxWaitMs(),
+  now = Date.now(),
+}) {
+  return tickets.find(
+    (t) =>
+      !isOldTicket(t) &&
+      Boolean(t.passed) &&
+      t.slots < slots &&
+      holders.length >= t.slots &&
+      now - t.startedAt >= maxWait,
+  );
+}
+
+/**
+ * Marks each older ticket with a lower limit than `slots` as passed, after the
+ * ticket `ticketName` took a slot. Best effort. A marker for a ticket that is
+ * gone meanwhile is deleted by the next readQueue().
+ */
+export function markPassed({ queue, ticketName, slots }) {
+  const position = queue.findIndex((t) => t.name === ticketName);
+  for (const ticket of queue.slice(0, Math.max(position, 0))) {
+    if (!(ticket.slots < slots) || ticket.passed) continue;
+    try {
+      const marker = path.join(lockPaths().queue, ticket.name + PASSED);
+      fs.writeFileSync(marker, '', { mode: FILE_MODE });
+    } catch {
+      // The next run that passes this ticket marks it.
+    }
+  }
+}
+
+/** Why no slot is free for a waiter with the limit `slots`. */
+function slotWait(holders, slots) {
+  const busy = holders.map((h) => h.slot).sort((a, b) => a - b);
+  const total = Math.max(DEFAULT_SLOTS, slots, busy.at(-1) + 1);
+  const alone =
+    slots === 1 ? '; this check starts only when no other check runs' : '';
+  return `waiting for a slot: ${busy.length > 1 ? 'slots' : 'slot'} ${busy.join(', ')} busy, ${holders.length} of ${total} slots held${alone}`;
 }
 
 /**
@@ -400,6 +675,7 @@ export function admission({
   freeBytes = freeMemory(),
   minFree = minFreeBytes(),
   settle = settleMs(),
+  maxWait = maxWaitMs(),
   now = Date.now(),
 }) {
   const occupied = new Set(holders.map((h) => h.slot));
@@ -415,10 +691,24 @@ export function admission({
 
   if (holders.length >= slots || !free.length) {
     return {
-      wait: `waiting for a slot: ${holders.length}/${slots} held by ${heldBy} (queue position ${position + 1})`,
+      wait: `${slotWait(holders, slots)}; held by ${heldBy} (queue position ${position + 1})`,
     };
   }
-  const ahead = queue.slice(0, position).find((t, i) => canTakeNow(t, i, free));
+  const before = queue.slice(0, position);
+  const starved = drainingTicket({
+    tickets: before,
+    holders,
+    slots,
+    maxWait,
+    now,
+  });
+  if (starved) {
+    const minutes = Math.floor((now - starved.startedAt) / 60_000);
+    return {
+      wait: `waiting: the lock drains for ${describe(starved)}, which has waited ${minutes} min`,
+    };
+  }
+  const ahead = before.find((t, i) => canTakeNow(t, i, free, holders.length));
   if (ahead) return { wait: `waiting on queued ${describe(ahead)}` };
 
   if (holders.length) {
@@ -446,7 +736,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * `onWait(message)` receives progress lines for the user.
  */
 export async function acquire({ task, worktree, onWait = () => {} }) {
-  const paths = lockPaths();
+  const paths = lockPaths({ create: true });
   const inherited = process.env[TOKEN_ENV];
   if (inherited) {
     // An unreadable directory or slot file may hide the parent's slot. Wait
@@ -469,7 +759,7 @@ export async function acquire({ task, worktree, onWait = () => {} }) {
     }
   }
 
-  fs.mkdirSync(paths.queue, { recursive: true });
+  prepareLockDir(paths);
   const entry = {
     pid: process.pid,
     task,
@@ -478,11 +768,15 @@ export async function acquire({ task, worktree, onWait = () => {} }) {
     startedAt: Date.now(),
     format: FORMAT,
     slots: slotCount(),
+    maxWait: maxWaitMs(),
   };
   const ticketName = `${String(Date.now()).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}.json`;
   const ticketFile = path.join(paths.queue, ticketName);
   const ticketData = JSON.stringify(entry);
-  const leaveQueue = () => unlinkQuiet(ticketFile);
+  const leaveQueue = () => {
+    unlinkQuiet(ticketFile);
+    unlinkQuiet(ticketFile + PASSED);
+  };
   process.once('exit', leaveQueue);
 
   let lastMessage = '';
@@ -543,12 +837,14 @@ export async function acquire({ task, worktree, onWait = () => {} }) {
     if (writeExclusive(slotFile(slot), JSON.stringify(entry, null, 2))) {
       leaveQueue();
       process.removeListener('exit', leaveQueue);
-      const release = () => {
-        const current = readJson(slotFile(slot));
-        if (current && current.token === entry.token)
-          unlinkQuiet(slotFile(slot));
-      };
+      const file = slotFile(slot);
+      const release = () =>
+        removeSlot(
+          holderFile(file, entry.token),
+          (current) => current?.token === entry.token,
+        );
       process.once('exit', release);
+      markPassed({ queue, ticketName, slots: entry.slots });
       return { entry, slot, release, reentrant: false };
     }
     // Another process took the slot first. Do not spin.

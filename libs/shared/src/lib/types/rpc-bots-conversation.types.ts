@@ -4,6 +4,7 @@ import type * as schemas from './rpc-bots-conversation.schemas';
 export type BotRunState = z.output<typeof schemas.BotRunStateSchema>;
 export type BotRunKind = z.output<typeof schemas.BotRunKindSchema>;
 export type BotRunSource = z.output<typeof schemas.BotRunSourceSchema>;
+export type BotRunChannel = z.output<typeof schemas.BotRunChannelSchema>;
 export type BotRunPolicyMode = z.output<typeof schemas.BotRunPolicyModeSchema>;
 export type BotRunInitialLevel = z.output<
   typeof schemas.BotRunInitialLevelSchema
@@ -61,6 +62,24 @@ export type BotsTranscriptParams = z.output<
 >;
 export type BotsTranscriptResult = z.output<
   typeof schemas.BotsTranscriptResultSchema
+>;
+
+export type BotsOpenParams = z.output<typeof schemas.BotsOpenParamsSchema>;
+export type BotsOpenResult = z.output<typeof schemas.BotsOpenResultSchema>;
+export type BotsWithdrawParams = z.output<
+  typeof schemas.BotsWithdrawParamsSchema
+>;
+export type BotsWithdrawResult = z.output<
+  typeof schemas.BotsWithdrawResultSchema
+>;
+export type BotsPromoteToSteerParams = z.output<
+  typeof schemas.BotsPromoteToSteerParamsSchema
+>;
+export type BotsPromoteToSteerResult = z.output<
+  typeof schemas.BotsPromoteToSteerResultSchema
+>;
+export type BotsConversationChangedEvent = z.output<
+  typeof schemas.BotsConversationChangedEventSchema
 >;
 
 /** Wire inputs and validated results for bot conversation RPC methods. */

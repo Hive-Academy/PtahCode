@@ -176,7 +176,8 @@ function buildSuite(
     opts.followUpQueue ?? null,
     opts.workspace,
     opts.webviewManager,
-    { assertNotBotOwned: jest.fn().mockResolvedValue(undefined) },
+    // Every session in this suite is ordinary: the router lets it through.
+    { route: jest.fn().mockResolvedValue({ kind: 'ordinary' }) },
   );
 
   return {

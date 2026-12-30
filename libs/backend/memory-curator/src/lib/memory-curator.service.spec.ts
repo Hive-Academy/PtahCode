@@ -12,6 +12,7 @@ import {
   type ExtractedMemoryDraft,
   type ICompactionCallbackRegistry,
   type ITranscriptReader,
+  type TranscriptReadOptions,
 } from '@ptah-extension/memory-contracts';
 import type {
   IEmbedder,
@@ -2882,6 +2883,149 @@ describe('MemoryCuratorService — bot access passthrough (bots phase 2a, B5b)',
       ]);
     });
 
+    describe('attachment content (A6)', () => {
+      const FILE_BODY = 'API_KEY=attached-file-secret';
+      // What the transcript reader renders for a bot message that attached a
+      // small file and an inline image: the factory's embedded `<file>` block is
+      // a text block, the image block renders to nothing, and an image a tool
+      // returned renders as `[image]`.
+      const FILE_BLOCK = `<file path="/w/.env" size="${FILE_BODY.length}" embedded="true">\n${FILE_BODY}\n</file>`;
+      const EARLIER = [
+        'USER: What did we pick?',
+        '',
+        'ASSISTANT: [tool_use Screenshot] {}',
+        '[tool_result] [image]',
+        'The decision is alpha.',
+      ].join('\n');
+      const ATTACHED = [
+        EARLIER,
+        '',
+        'USER: Look at these',
+        FILE_BLOCK,
+        '',
+        'ASSISTANT: The file sets a key.',
+      ].join('\n');
+      // Cut at 16 KiB before any strip: no closing tag, and a heading inside
+      // the file looked like a section to the strip's fallback.
+      const CUT_TURN =
+        `USER: big\n<file path="/w/big.md" size="30000" embedded="true">\n${'a'.repeat(500)}\n# Head\nHEADING-SECRET ${'b'.repeat(16_000)}`.slice(
+          0,
+          16 * 1024,
+        );
+      // An older producer wrote the raw byte count; one invalid byte became
+      // U+FFFD, so that count lands exactly on an inner closing line.
+      const LEGACY_TURN = `USER: legacy\n<file path="/w/l.bin" size="21" embedded="true">\n\uFFFD${'y'.repeat(20)}\n</file>\nLEGACY-SECRET\n</file>`;
+
+      function extractedText(llm: ICuratorLLM): string {
+        return (llm.extract as jest.Mock).mock.calls
+          .map((call) => String(call[0]))
+          .join('\n');
+      }
+
+      function expectNoFileContent(sent: string): void {
+        for (const leak of [
+          FILE_BODY,
+          '/w/.env',
+          '/w/big.md',
+          '/w/l.bin',
+          'HEADING-SECRET',
+          '# Head',
+          'LEGACY-SECRET',
+          'yyyy',
+          '<file path="',
+          'base64',
+        ]) {
+          expect(sent).not.toContain(leak);
+        }
+      }
+
+      it('a bot pass excludes the turn that holds a file and the turns after it', async () => {
+        const llm = llmResolving(jest.fn().mockResolvedValue([draft]));
+
+        const stats = await buildWith(store, llm).curate({
+          sessionId: 's-attach',
+          transcript: ATTACHED,
+          access: ownedAccess(),
+        });
+
+        expect(stats.created).toBe(1);
+        const sent = extractedText(llm);
+        expectNoFileContent(sent);
+        expect(sent).toContain('The decision is alpha.');
+        expect(sent).not.toContain('Look at these');
+        expect(sent).not.toContain('The file sets a key.');
+        const stored = JSON.stringify(
+          fixture.db.prepare('SELECT * FROM memory_chunks').all(),
+        );
+        expect(stored).not.toContain(FILE_BODY);
+      });
+
+      it.each([
+        [
+          'a path that holds a newline',
+          ATTACHED.replace('/w/.env', '/w/a\nb.txt'),
+        ],
+        [
+          'a block cut at 16 KiB with a heading inside',
+          `${EARLIER}\n\n${CUT_TURN}`,
+        ],
+        [
+          'a legacy block sized by raw bytes',
+          `${EARLIER}\n\n${LEGACY_TURN}\n\nASSISTANT: later`,
+        ],
+      ])(
+        'a bot pass curates nothing of a file with %s',
+        async (_l, transcript) => {
+          const llm = llmResolving(jest.fn().mockResolvedValue([draft]));
+
+          await buildWith(store, llm).curate({
+            sessionId: 's-attach-variant',
+            transcript,
+            access: ownedAccess(),
+          });
+
+          const sent = extractedText(llm);
+          expectNoFileContent(sent);
+          expect(sent).not.toContain('b.txt');
+          expect(sent).toContain('The decision is alpha.');
+        },
+      );
+
+      it('a bot pass whose only turn holds a file runs without extraction', async () => {
+        const llm = llmResolving(jest.fn().mockResolvedValue([draft]));
+
+        const stats = await buildWith(store, llm).curate({
+          sessionId: 's-attach-only',
+          transcript: `USER: Look at these\n${FILE_BLOCK}\n\nASSISTANT: ok`,
+          access: ownedAccess(),
+        });
+
+        expect(llm.extract).not.toHaveBeenCalled();
+        expect(stats).toMatchObject({ outcome: 'ran', created: 0 });
+      });
+
+      it.each([
+        ['a current block', ATTACHED, `USER: Look at these\n${FILE_BLOCK}`],
+        ['a legacy block', `${EARLIER}\n\n${LEGACY_TURN}`, LEGACY_TURN],
+      ])(
+        'an ordinary pass curates a transcript with %s unchanged',
+        async (_l, transcript, turn) => {
+          const llm = llmResolving(jest.fn().mockResolvedValue([draft]));
+
+          await buildWith(store, llm).curate({
+            sessionId: 's-attach-ordinary',
+            workspaceRoot: FIXTURE_ROOT_W1,
+            transcript,
+          });
+
+          expect(llm.extract).toHaveBeenCalledTimes(1);
+          // The embedded block reaches extraction verbatim, as before A6.
+          expect(extractedText(llm)).toContain(turn);
+          expect(extractedText(llm)).not.toContain('[attached file]');
+        },
+      );
+    });
+
     it('merges into its own row and never appends to an unowned row of the same subject', async () => {
       const owned = fixture.seedMemory({
         id: 'owned-alpha',
@@ -3658,6 +3802,53 @@ describe('MemoryCuratorService — PreCompact capture owner (bots phase 2a, B5c)
     await h.fire();
     expect(h.logger.error).not.toHaveBeenCalled();
     expect(h.svc.recentEvents().some((e) => e.kind === 'error')).toBe(false);
+  });
+
+  describe('compaction summaries', () => {
+    const SUMMARY_TRANSCRIPT =
+      'USER: This session is being continued. SUMMARY-QUOTE alpha\n\nUSER: after';
+    const PLAIN_TRANSCRIPT = 'USER: after';
+
+    /** A reader that drops the summary only when the caller asks for it. */
+    function honorSummaryOption(read: jest.Mock): void {
+      read.mockImplementation(
+        async (
+          _sessionId: string,
+          _root: string,
+          options?: TranscriptReadOptions,
+        ) =>
+          options?.excludeCompactSummaries === true
+            ? PLAIN_TRANSCRIPT
+            : SUMMARY_TRANSCRIPT,
+      );
+    }
+
+    it('a bot PreCompact pass reads without compaction summaries', async () => {
+      const access = botAccess();
+      const h = harness(jest.fn(() => ({ kind: 'bot', access })));
+      honorSummaryOption(h.read);
+      await h.fire();
+      expect(h.read).toHaveBeenCalledWith('s-bot', FIXTURE_ROOT_W1, {
+        excludeCompactSummaries: true,
+      });
+      const input = h.curate.mock.calls[0][0];
+      expect(input.access).toBe(access);
+      expect(input.transcript).toBe(PLAIN_TRANSCRIPT);
+    });
+
+    it.each([
+      ['without a resolver', null],
+      ['with a `none` resolution', jest.fn(() => ({ kind: 'none' }))],
+    ])(
+      'an ordinary PreCompact pass %s reads as before and keeps the summary',
+      async (_l, resolve) => {
+        const h = harness(resolve);
+        honorSummaryOption(h.read);
+        await h.fire();
+        expect(h.read.mock.calls[0]).toEqual(['s-bot', FIXTURE_ROOT_W1]);
+        expect(h.curate.mock.calls[0][0].transcript).toBe(SUMMARY_TRANSCRIPT);
+      },
+    );
   });
 });
 

@@ -296,6 +296,33 @@ describe('bots contracts', () => {
       expect(BotAvatarDataSchema.safeParse(value).success).toBe(false);
     }
   });
+  it('stops at an aborting max, so a check after it never sees an oversize string (zod v4)', () => {
+    const probe = jest.fn(() => true);
+    expect(z.string().max(4).refine(probe).safeParse('AAAAAAAA').success).toBe(
+      false,
+    );
+    // Without abort, zod v4 still runs the next check after a failed max.
+    expect(probe).toHaveBeenCalledTimes(1);
+    probe.mockClear();
+    expect(
+      z.string().max(4, { abort: true }).refine(probe).safeParse('AAAAAAAA')
+        .success,
+    ).toBe(false);
+    expect(probe).not.toHaveBeenCalled();
+  });
+  it('refuses 7,000,000-character avatar data with only the size issue', () => {
+    for (const value of ['A'.repeat(7_000_000), 'A'.repeat(6_999_999) + '!']) {
+      const parsed = BotAvatarDataSchema.safeParse(value);
+      expect(parsed.success).toBe(false);
+      expect(parsed.error?.issues.map((issue) => issue.code)).toEqual([
+        'too_big',
+      ]);
+    }
+    const nearLimit = 'A'.repeat(4 * Math.ceil(BOT_AVATAR_MAX_BYTES / 3) - 1);
+    expect(
+      BotAvatarDataSchema.safeParse(nearLimit + '!').error?.issues,
+    ).toEqual([expect.objectContaining({ code: 'custom' })]);
+  });
   it('accepts boolean execution availability and rejects non-booleans and result extras', () => {
     const result = { record, diagnostics: [], executionAvailable: false };
     expect(BotsRpcSchemas['bots:get'].result.parse(result)).toEqual(result);

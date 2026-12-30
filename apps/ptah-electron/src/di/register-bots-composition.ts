@@ -14,6 +14,7 @@ import {
   BOT_TRANSCRIPT_READER_TOKEN,
   BotsRpcHandlers,
   type BotTranscriptReaderPort,
+  createBotConversationChangedBroadcaster,
   registerBotAdapters,
   registerBotDraftAdapters,
   registerBotDraftToolBindings,
@@ -31,7 +32,11 @@ export function registerBotsComposition(
   logger: Logger,
 ): void {
   registerBotAdapters(container);
-  registerBotsServices(container);
+  // Each conversation change is pushed to the host renderer
+  // (`bots:conversation-changed`); the bot panel no longer polls.
+  registerBotsServices(container, {
+    onConversationChanged: createBotConversationChangedBroadcaster(container),
+  });
   // The draft store, service and review RPC, then the push that tells the
   // renderer a draft changed, then the five MCP tools. The tools are bound
   // only here, in the desktop host, because only the desktop window can show

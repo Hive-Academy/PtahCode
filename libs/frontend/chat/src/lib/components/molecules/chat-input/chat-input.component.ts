@@ -40,6 +40,9 @@ import { ComposerRestoreService } from '../../../services/composer-restore.servi
 import {
   CommandCenterSendLockService,
   TabManagerService,
+  delegateFirstProviderSupported,
+  knownDelegateFirstProviderFor,
+  validCommandCenterOrigin,
 } from '@ptah-extension/chat-state';
 import {
   SESSION_CONTEXT,
@@ -61,6 +64,7 @@ import {
   CommandDiscoveryFacade,
   AppStateManager,
   LayoutBreakpointService,
+  PtahCliStateService,
   SURFACE_ACTIVE,
   VSCodeService,
 } from '@ptah-extension/core';
@@ -86,7 +90,10 @@ import {
   VoiceOrbComponent,
   type ClipSlotId,
 } from '@ptah-extension/live-voice';
-import { PtahIconButtonDirective } from '@ptah-extension/ui';
+import {
+  PtahIconButtonDirective,
+  PtahToggleDirective,
+} from '@ptah-extension/ui';
 import type { ChatFile } from '../../../services/file-picker.service';
 import { UnifiedSuggestionsDropdownComponent } from '../../file-suggestions/unified-suggestions-dropdown.component';
 import { AttachmentTrayComponent } from '../attachment-tray/attachment-tray.component';
@@ -170,6 +177,7 @@ function folderName(root: string): string {
     ComposerTypeToExpandDirective,
     ComposerAttachMenuComponent,
     PtahIconButtonDirective,
+    PtahToggleDirective,
     ChatVoiceStageComponent,
     VoiceOrbComponent,
   ],
@@ -486,6 +494,37 @@ function folderName(root: string): string {
                     class="min-w-0"
                     [sessionId]="tabSessionId()"
                   />
+
+                  @if (!isCommandCenterTab() && !isChildOrAgentTab()) {
+                    <label
+                      class="inline-flex items-center gap-1.5 h-7 px-1.5 rounded-md text-xs text-base-content-muted select-none min-w-0 flex-shrink compact:min-h-11"
+                      [class.hover:text-base-content]="
+                        !delegateFirstUnsupported()
+                      "
+                      [class.cursor-pointer]="!delegateFirstUnsupported()"
+                      [class.cursor-not-allowed]="delegateFirstUnsupported()"
+                      [class.opacity-50]="delegateFirstUnsupported()"
+                      [title]="delegateFirstTooltip()"
+                      data-testid="composer-delegate-first-switch"
+                    >
+                      <input
+                        type="checkbox"
+                        ptahToggle
+                        size="xs"
+                        class="flex-shrink-0"
+                        aria-label="Delegate first"
+                        [checked]="
+                          !delegateFirstUnsupported() && delegateFirstEnabled()
+                        "
+                        [disabled]="delegateFirstUnsupported()"
+                        (change)="onDelegateFirstChange($event)"
+                        data-testid="composer-delegate-first-toggle"
+                      />
+                      <span class="ptah-composer-label truncate"
+                        >Delegate first</span
+                      >
+                    </label>
+                  }
                 </div>
 
                 <!-- Right: model / effort, stop, send -->
@@ -708,6 +747,9 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   protected readonly voice = inject(ChatVoiceRegistry);
   readonly commandDiscovery = inject(CommandDiscoveryFacade);
   private readonly authState = inject(AuthStateService);
+  private readonly ptahCliState = inject(PtahCliStateService, {
+    optional: true,
+  });
 
   /**
    * Auth badge label, read straight off `AuthStateService`.
@@ -873,6 +915,63 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     const tab = this.resolvedTab();
     return tab != null && this.commandCenterSendLock.isHeld(tab.id);
   });
+
+  protected readonly isCommandCenterTab = computed(() =>
+    validCommandCenterOrigin(this.resolvedTab()?.commandCenterOrigin),
+  );
+
+  protected readonly isChildOrAgentTab = computed(() => {
+    const tab = this.resolvedTab();
+    return tab?.agentOrigin != null || tab?.isChildSession === true;
+  });
+
+  private readonly knownDelegateFirstProvider = computed(() =>
+    knownDelegateFirstProviderFor(this.resolvedTab(), {
+      selectedPtahCliAgentId: this.ptahCliState?.selectedAgentId?.(),
+      activeProviderId: this.authState.activeProviderId?.(),
+    }),
+  );
+
+  protected readonly delegateFirstUnsupported = computed(
+    () => !delegateFirstProviderSupported(this.knownDelegateFirstProvider()),
+  );
+
+  protected readonly delegateFirstTooltip = computed(() => {
+    const providerId = this.knownDelegateFirstProvider();
+    if (!providerId) {
+      return 'Delegate first: answer briefly first, delegate larger work, and end the turn. Works with Claude sessions only.';
+    }
+    if (this.delegateFirstUnsupported()) {
+      return 'Delegate first works with Claude sessions only.';
+    }
+    return 'Delegate first: answer briefly first, delegate larger work, and end the turn.';
+  });
+
+  protected readonly delegateFirstEnabled = computed(
+    () => this.resolvedTab()?.delegateFirst === true,
+  );
+
+  protected onDelegateFirstChange(event: Event): void {
+    if (
+      this.delegateFirstUnsupported() ||
+      this.isCommandCenterTab() ||
+      this.isChildOrAgentTab()
+    ) {
+      return;
+    }
+    const enabled = (event.target as HTMLInputElement).checked;
+    let tabId = this.composerTabId();
+    if (!tabId) {
+      tabId = this.tabManager.createTab();
+      if (!this.draftTabId) {
+        // The new tab owns the text typed before it existed. Without this the
+        // tab-change effect restores the empty draft of the tab over it.
+        this.draftTabId = tabId;
+        this.saveDraft();
+      }
+    }
+    this.tabManager.setDelegateFirst(tabId, enabled);
+  }
 
   // ---- Live voice (the session lives in ChatVoiceRegistry) ----
   /** This tab's live voice while it is on. */

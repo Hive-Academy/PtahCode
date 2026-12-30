@@ -28,10 +28,18 @@ export class SdkTranscriptReaderAdapter implements ITranscriptReader {
     options?: TranscriptReadOptions,
   ): Promise<string> {
     try {
+      // Only the keys a caller set are forwarded, so a read without
+      // `excludeCompactSummaries` makes the same call as before it existed.
+      const windowOptions = {
+        ...(options?.tailBytes ? { tailBytes: options.tailBytes } : {}),
+        ...(options?.excludeCompactSummaries === true
+          ? { excludeCompactSummaries: true }
+          : {}),
+      };
       const messages = await this.historyReader.readHistoryForCuration(
         sessionId,
         workspacePath,
-        options?.tailBytes ? { tailBytes: options.tailBytes } : undefined,
+        Object.keys(windowOptions).length > 0 ? windowOptions : undefined,
       );
       if (messages.length === 0) return '';
       return messages

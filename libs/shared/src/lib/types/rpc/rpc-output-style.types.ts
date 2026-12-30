@@ -157,6 +157,8 @@ export interface OutputStyleEntry {
   readonly immutableReason?: string;
   /** Trimmed markdown body. `undefined` for built-ins, whose text lives in the binary. */
   readonly body?: string;
+  /** The body is unavailable for this caller. */
+  readonly contentHidden?: true;
   /** Basename with extension, for delete confirmations (Req 4.5). Absent for built-ins. */
   readonly fileName?: string;
   /** Workspace-relative or `~`-relative path. Never absolute (Req 7.6). Absent for built-ins. */

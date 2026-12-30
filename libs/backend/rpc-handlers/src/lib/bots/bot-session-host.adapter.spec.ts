@@ -15,6 +15,7 @@ import {
   BotSessionHostAdapter,
   type BotSessionHostDependencies,
 } from './bot-session-host.adapter';
+import { BotRunAttendanceRegistry } from './bot-run-attendance.registry';
 
 function createHarness(overrides: Partial<BotSessionHostDependencies> = {}) {
   let idResolvedCb: ((payload: SessionIdResolvedPayload) => void) | undefined;
@@ -33,10 +34,17 @@ function createHarness(overrides: Partial<BotSessionHostDependencies> = {}) {
   // Models the registry's turn-end sequence: a real turn end advances it, a
   // snapshot re-commit (`recommit`) does not.
   let turnEndCounter = 0;
-  const turnEnds = new Map<string, number>();
-  const noteTurnEnd = (id: string) => {
+  const turnEnds = new Map<
+    string,
+    { sequence: number; clientMessageId: string | null; unattributed: boolean }
+  >();
+  const noteTurnEnd = (id: string, origin: TurnEndOriginInput = {}) => {
     turnEndCounter += 1;
-    turnEnds.set(id, turnEndCounter);
+    turnEnds.set(id, {
+      sequence: turnEndCounter,
+      clientMessageId: origin.clientMessageId ?? null,
+      unattributed: origin.unattributed === true,
+    });
   };
 
   const deps: BotSessionHostDependencies = {
@@ -105,7 +113,7 @@ function createHarness(overrides: Partial<BotSessionHostDependencies> = {}) {
     turnStateRegistry: {
       get: jest.fn((id: string) => turnStates.get(id)),
       generatingSessions: jest.fn(() => generatingList),
-      turnEndSequence: jest.fn((id: string) => turnEnds.get(id) ?? 0),
+      lastTurnEnd: jest.fn((id: string) => turnEnds.get(id)),
       onGeneratingChange: jest.fn((cb) => {
         generatingChangeCb = cb;
         return () => {
@@ -181,11 +189,11 @@ function createHarness(overrides: Partial<BotSessionHostDependencies> = {}) {
       tabId: string,
       sessionId: string | undefined,
       state: SessionTurnState,
-      options: { recommit?: boolean } = {},
+      options: { recommit?: boolean; origin?: TurnEndOriginInput } = {},
     ) => {
       turnStates.set(sessionId ?? tabId, state);
       if (state.phase !== 'generating' && !options.recommit) {
-        noteTurnEnd(sessionId ?? tabId);
+        noteTurnEnd(sessionId ?? tabId, options.origin);
       }
       turnStateCb?.({
         tabId,
@@ -205,14 +213,14 @@ function createHarness(overrides: Partial<BotSessionHostDependencies> = {}) {
       botRunId: string,
       realSessionId: string | null = sessionId,
       tabId = 'tab-1',
-      previousEndPending = false,
+      previousEndRetirementId: string | null = null,
     ) =>
       dispatchCb?.({
         sessionId,
         tabId,
         realSessionId,
         botRunId,
-        previousEndPending,
+        previousEndRetirementId,
       }),
     seedTurnState: (sessionId: string, state: SessionTurnState) => {
       turnStates.set(sessionId, state);
@@ -222,16 +230,26 @@ function createHarness(overrides: Partial<BotSessionHostDependencies> = {}) {
     },
     setGenerating: (
       ids: string[],
-      settled?: { id: string; state: SessionTurnState },
+      settled?: {
+        id: string;
+        state: SessionTurnState;
+        origin?: TurnEndOriginInput;
+      },
     ) => {
       if (settled) {
         turnStates.set(settled.id, settled.state);
-        noteTurnEnd(settled.id);
+        noteTurnEnd(settled.id, settled.origin);
       }
       generatingList = ids.map((sessionId) => ({ sessionId, since: 100 }));
       generatingChangeCb?.();
     },
   };
+}
+
+/** What a turn end's caller knew about the turn, as the registry records it. */
+interface TurnEndOriginInput {
+  readonly clientMessageId?: string;
+  readonly unattributed?: boolean;
 }
 
 describe('BotSessionHostAdapter', () => {
@@ -1349,6 +1367,122 @@ describe('BotSessionHostAdapter', () => {
       );
     });
 
+    it('forwards the run attachments to the bot session start and send', async () => {
+      const h = createHarness();
+      const image = { data: 'aGVsbG8=', mediaType: 'image/png' };
+      const { sessionId: _unused, ...startBase } = sendInput('run-8');
+      void _unused;
+      await h.adapter.start({
+        ...startBase,
+        files: ['/ws/a.ts'],
+        images: [image],
+      });
+      expect(h.deps.chatSession.startBotSession).toHaveBeenCalledWith(
+        expect.objectContaining({ files: ['/ws/a.ts'], images: [image] }),
+      );
+
+      await h.adapter.send({
+        ...sendInput('run-9'),
+        files: ['/ws/b.ts'],
+        images: [image],
+      });
+      expect(h.deps.chatSession.continueBotSession).toHaveBeenCalledWith(
+        expect.objectContaining({ files: ['/ws/b.ts'], images: [image] }),
+      );
+
+      await h.adapter.send(sendInput('run-10'));
+      const last = (
+        h.deps.chatSession.continueBotSession as jest.Mock
+      ).mock.calls.at(-1)?.[0];
+      expect(last).not.toHaveProperty('files');
+      expect(last).not.toHaveProperty('images');
+    });
+
+    describe('attendance binding (R11)', () => {
+      const attended = (registry: BotRunAttendanceRegistry, runId: string) =>
+        registry.isAttended({ runId, routingId: 'tab-1' });
+
+      it('binds a continued run to its tab before the send, so an open tab attends it', async () => {
+        const attendance = new BotRunAttendanceRegistry();
+        attendance.setTabAttended('tab-1', true);
+        let attendedDuringSend = false;
+        const h = createHarness({ attendance });
+        (h.deps.chatSession.continueBotSession as jest.Mock).mockImplementation(
+          async () => {
+            attendedDuringSend = attended(attendance, 'run-7');
+            return { success: true };
+          },
+        );
+
+        await h.adapter.send(sendInput('run-7'));
+
+        expect(attendedDuringSend).toBe(true);
+        expect(attended(attendance, 'run-7')).toBe(true);
+      });
+
+      it('leaves a bound run unattended while no tab is marked open', async () => {
+        const attendance = new BotRunAttendanceRegistry();
+        const h = createHarness({ attendance });
+
+        await h.adapter.send(sendInput('run-7'));
+
+        expect(attended(attendance, 'run-7')).toBe(false);
+      });
+
+      it('releases the run when its turn settles', async () => {
+        const attendance = new BotRunAttendanceRegistry();
+        attendance.setTabAttended('tab-1', true);
+        const h = createHarness({ attendance });
+        const events: BotHostEvent[] = [];
+        h.adapter.subscribe((e) => events.push(e));
+
+        await h.adapter.send(sendInput('run-a'));
+        h.emitDispatch('sdk-1', 'run-a');
+        expect(attended(attendance, 'run-a')).toBe(true);
+        h.emitTurnState('tab-1', 'sdk-1', idleState(2));
+
+        expect(settledRunIds(events)).toEqual(['run-a']);
+        expect(attended(attendance, 'run-a')).toBe(false);
+      });
+
+      it('releases the run when the send fails or throws', async () => {
+        const attendance = new BotRunAttendanceRegistry();
+        attendance.setTabAttended('tab-1', true);
+        const h = createHarness({ attendance });
+        const send = h.deps.chatSession.continueBotSession as jest.Mock;
+
+        send.mockResolvedValueOnce({ success: false, error: 'nope' });
+        await h.adapter.send(sendInput('run-f'));
+        expect(attended(attendance, 'run-f')).toBe(false);
+
+        send.mockRejectedValueOnce(new Error('boom'));
+        await h.adapter.send(sendInput('run-t'));
+        expect(attended(attendance, 'run-t')).toBe(false);
+      });
+
+      it('binds a started run and releases it when the start fails', async () => {
+        const attendance = new BotRunAttendanceRegistry();
+        attendance.setTabAttended('tab-1', true);
+        const h = createHarness({ attendance });
+        const start = h.deps.chatSession.startBotSession as jest.Mock;
+        let attendedDuringStart = false;
+        start.mockImplementationOnce(async () => {
+          attendedDuringStart = attended(attendance, 'run-s');
+          return { success: true };
+        });
+
+        const { sessionId, ...startInput } = sendInput('run-s');
+        expect(sessionId).toBe('sdk-1');
+        await h.adapter.start(startInput);
+        expect(attendedDuringStart).toBe(true);
+        expect(attended(attendance, 'run-s')).toBe(true);
+
+        start.mockResolvedValueOnce({ success: false, error: 'nope' });
+        await h.adapter.start({ ...startInput, runId: 'run-x' });
+        expect(attended(attendance, 'run-x')).toBe(false);
+      });
+    });
+
     const generatingState = (revision: number): SessionTurnState => ({
       ...idleState(revision),
       phase: 'generating',
@@ -1518,10 +1652,11 @@ describe('BotSessionHostAdapter', () => {
       await h.adapter.send(sendInput('run-s'));
       // The interrupt acknowledgement released the pump; S is dispatched
       // while the retirement of A's turn is still waiting in the stream.
-      h.emitDispatch('sdk-1', 'run-s', 'sdk-1', 'tab-1', true);
+      h.emitDispatch('sdk-1', 'run-s', 'sdk-1', 'tab-1', 'msg-a');
       h.setGenerating([], {
         id: 'sdk-1',
         state: { ...idleState(2), terminalReason: 'aborted_streaming' },
+        origin: { clientMessageId: 'msg-a' },
       });
 
       expect(settledRunIds(events)).toEqual([undefined]);
@@ -1591,8 +1726,10 @@ describe('BotSessionHostAdapter', () => {
       registry.markGenerating('sdk-1');
       // Steer: S is dispatched while B's interrupt retirement is pending.
       await h.adapter.send(sendInput('run-s'));
-      h.emitDispatch('sdk-1', 'run-s', 'sdk-1', 'tab-1', true);
-      registry.settleTurn('sdk-1', 'aborted_streaming');
+      h.emitDispatch('sdk-1', 'run-s', 'sdk-1', 'tab-1', 'msg-b');
+      registry.settleTurn('sdk-1', 'aborted_streaming', {
+        clientMessageId: 'msg-b',
+      });
       registry.markGenerating('sdk-1');
       registry.settleTurn('sdk-1', 'completed');
 
@@ -1628,12 +1765,14 @@ describe('BotSessionHostAdapter', () => {
       h.adapter.subscribe((e) => events.push(e));
 
       await h.adapter.send(sendInput('run-s'));
-      h.emitDispatch('sdk-1', 'run-s', 'sdk-1', 'tab-1', true);
+      h.emitDispatch('sdk-1', 'run-s', 'sdk-1', 'tab-1', 'msg-a');
       // The retirement of the interrupted turn settles first.
-      h.emitTurnState('tab-1', 'sdk-1', {
-        ...idleState(2),
-        terminalReason: 'aborted_streaming',
-      });
+      h.emitTurnState(
+        'tab-1',
+        'sdk-1',
+        { ...idleState(2), terminalReason: 'aborted_streaming' },
+        { origin: { clientMessageId: 'msg-a' } },
+      );
       h.emitTurnState('tab-1', 'sdk-1', idleState(3));
 
       expect(settledRunIds(events)).toEqual([undefined, 'run-s']);
@@ -1645,12 +1784,256 @@ describe('BotSessionHostAdapter', () => {
       h.adapter.subscribe((e) => events.push(e));
 
       await h.adapter.send(sendInput('run-s'));
-      h.emitDispatch('sdk-1', 'run-s', 'sdk-1', 'tab-1', true);
+      h.emitDispatch('sdk-1', 'run-s', 'sdk-1', 'tab-1', 'msg-a');
       // The pending retirement is never drained; S's own turn starts.
       h.setGenerating(['sdk-1']);
       h.setGenerating([], { id: 'sdk-1', state: idleState(2) });
 
       expect(settledRunIds(events)).toEqual(['run-s']);
+    });
+
+    it('keeps the next run bound over an unattributed late result of the interrupted turn, and settles it once on its own end', async () => {
+      const registry = new SessionTurnStateRegistry();
+      const h = createHarness({ turnStateRegistry: registry });
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-a'));
+      h.emitDispatch('sdk-1', 'run-a');
+      registry.markGenerating('sdk-1');
+      await h.adapter.send(sendInput('run-s'));
+      // The acknowledged interrupt of A is drained before S is dispatched.
+      registry.settleTurn('sdk-1', 'aborted_streaming', {
+        clientMessageId: 'msg-a',
+      });
+      h.emitDispatch('sdk-1', 'run-s');
+      // A's late result carries no message id: it may close either turn.
+      h.emitTurnState(
+        'tab-1',
+        'sdk-1',
+        registry.settleTurn('sdk-1', 'aborted_streaming', {
+          unattributed: true,
+        }),
+      );
+
+      expect(settledRunIds(events)).toEqual(['run-a', undefined]);
+
+      registry.markGenerating('sdk-1');
+      registry.settleTurn('sdk-1', 'completed');
+
+      expect(settledRunIds(events)).toEqual(['run-a', undefined, 'run-s']);
+      expect(
+        events.filter((e) => e.type === 'turn-settled' && e.runId === 'run-s'),
+      ).toEqual([expect.objectContaining({ outcome: 'completed' })]);
+    });
+
+    it('settles a run whose pending previous retirement was abandoned, on its only end without a generating phase', async () => {
+      const registry = new SessionTurnStateRegistry();
+      const h = createHarness({ turnStateRegistry: registry });
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-s'));
+      h.emitDispatch('sdk-1', 'run-s', 'sdk-1', 'tab-1', 'msg-a');
+      // The cleanup of A's interrupt was abandoned: its retirement never
+      // drains, and S's only end comes without a generating phase.
+      h.emitTurnState(
+        'tab-1',
+        'sdk-1',
+        registry.settleTurn('sdk-1', 'completed'),
+      );
+
+      expect(settledRunIds(events)).toEqual(['run-s']);
+    });
+
+    it('settles a run over an abandoned retirement while the previous turn still reads generating', async () => {
+      const registry = new SessionTurnStateRegistry();
+      const h = createHarness({ turnStateRegistry: registry });
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-a'));
+      h.emitDispatch('sdk-1', 'run-a');
+      registry.markGenerating('sdk-1');
+      await h.adapter.send(sendInput('run-s'));
+      h.emitDispatch('sdk-1', 'run-s', 'sdk-1', 'tab-1', 'msg-a');
+      // A's retirement is abandoned while A still reads generating, so S's
+      // turn shows no new generating edge before its end.
+      registry.markGenerating('sdk-1');
+      registry.settleTurn('sdk-1', 'completed');
+
+      expect(settledRunIds(events)).toEqual(['run-s']);
+    });
+
+    it('settles a run whose own interrupt retirement replaced the pending one', async () => {
+      const registry = new SessionTurnStateRegistry();
+      const h = createHarness({ turnStateRegistry: registry });
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-s'));
+      h.emitDispatch('sdk-1', 'run-s', 'sdk-1', 'tab-1', 'msg-a');
+      // A second interrupt, of S, replaced A's retirement before the drain.
+      h.emitTurnState(
+        'tab-1',
+        'sdk-1',
+        registry.settleTurn('sdk-1', 'aborted_streaming', {
+          clientMessageId: 'msg-s',
+        }),
+      );
+
+      expect(settledRunIds(events)).toEqual(['run-s']);
+    });
+
+    it('keeps skipping the pending retirement when a trailing chunk of the previous turn marks generating', async () => {
+      const registry = new SessionTurnStateRegistry();
+      const h = createHarness({ turnStateRegistry: registry });
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-s'));
+      h.emitDispatch('sdk-1', 'run-s', 'sdk-1', 'tab-1', 'msg-a');
+      // A had not generated; its first message passes after S's dispatch
+      // and before the stream drains A's retirement.
+      registry.markGenerating('sdk-1');
+      registry.settleTurn('sdk-1', 'aborted_streaming', {
+        clientMessageId: 'msg-a',
+      });
+
+      expect(settledRunIds(events)).toEqual([undefined]);
+
+      registry.markGenerating('sdk-1');
+      registry.settleTurn('sdk-1', 'completed');
+
+      expect(settledRunIds(events)).toEqual([undefined, 'run-s']);
+    });
+
+    it('settles each run once through an acknowledged interrupt, the dispatch and the drain with the real registry', async () => {
+      const registry = new SessionTurnStateRegistry();
+      const h = createHarness({ turnStateRegistry: registry });
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-a'));
+      h.emitDispatch('sdk-1', 'run-a');
+      registry.markGenerating('sdk-1');
+      await h.adapter.send(sendInput('run-s'));
+      // The interrupt is acknowledged: A's retirement is queued and the pump
+      // dispatches S before the stream drains it.
+      h.emitDispatch('sdk-1', 'run-s', 'sdk-1', 'tab-1', 'msg-a');
+      // The drain settles A's turn under A's prompt id.
+      registry.settleTurn('sdk-1', 'aborted_streaming', {
+        clientMessageId: 'msg-a',
+      });
+      // A's late result, without a message id.
+      h.emitTurnState(
+        'tab-1',
+        'sdk-1',
+        registry.settleTurn('sdk-1', 'aborted_streaming', {
+          unattributed: true,
+        }),
+      );
+      registry.markGenerating('sdk-1');
+      registry.settleTurn('sdk-1', 'completed');
+      await h.adapter.send(sendInput('run-t'));
+      h.emitDispatch('sdk-1', 'run-t');
+      h.emitTurnState(
+        'tab-1',
+        'sdk-1',
+        registry.settleTurn('sdk-1', 'completed'),
+      );
+
+      expect(settledRunIds(events)).toEqual([
+        undefined,
+        undefined,
+        'run-s',
+        'run-t',
+      ]);
+    });
+
+    it('does not settle the next run on an unattributed end that comes before the pending retirement drains', async () => {
+      const registry = new SessionTurnStateRegistry();
+      const h = createHarness({ turnStateRegistry: registry });
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      h.emitDispatch('sdk-1', 'run-s', 'sdk-1', 'tab-1', 'msg-a');
+      h.emitTurnState(
+        'tab-1',
+        'sdk-1',
+        registry.settleTurn('sdk-1', 'aborted_streaming', {
+          unattributed: true,
+        }),
+      );
+      h.emitTurnState(
+        'tab-1',
+        'sdk-1',
+        registry.settleTurn('sdk-1', 'aborted_streaming', {
+          clientMessageId: 'msg-a',
+        }),
+      );
+
+      expect(settledRunIds(events)).toEqual([undefined, undefined]);
+
+      h.emitTurnState(
+        'tab-1',
+        'sdk-1',
+        registry.settleTurn('sdk-1', 'completed'),
+      );
+
+      expect(settledRunIds(events)).toEqual([undefined, undefined, 'run-s']);
+    });
+
+    it('does not settle a run twice when an unattributed end follows its own end', async () => {
+      const registry = new SessionTurnStateRegistry();
+      const h = createHarness({ turnStateRegistry: registry });
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      h.emitDispatch('sdk-1', 'run-s');
+      h.emitTurnState(
+        'tab-1',
+        'sdk-1',
+        registry.settleTurn('sdk-1', 'completed'),
+      );
+      h.emitTurnState(
+        'tab-1',
+        'sdk-1',
+        registry.settleTurn('sdk-1', 'aborted_streaming', {
+          unattributed: true,
+        }),
+      );
+
+      expect(settledRunIds(events)).toEqual(['run-s', undefined]);
+    });
+
+    it('skips a retirement still pending across a rekey to the real session id', async () => {
+      const registry = new SessionTurnStateRegistry();
+      const h = createHarness({ turnStateRegistry: registry });
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      h.emitDispatch('tab-9', 'run-s', null, 'tab-9', 'msg-a');
+      registry.markGenerating('tab-9');
+      h.emitIdResolved('tab-9', 'sdk-9');
+      registry.rekey('tab-9', 'sdk-9');
+      h.emitTurnState(
+        'tab-9',
+        'sdk-9',
+        registry.settleTurn('sdk-9', 'aborted_streaming', {
+          clientMessageId: 'msg-a',
+        }),
+      );
+
+      expect(settledRunIds(events)).toEqual([undefined]);
+
+      h.emitTurnState(
+        'tab-9',
+        'sdk-9',
+        registry.settleTurn('sdk-9', 'completed'),
+      );
+
+      expect(settledRunIds(events)).toEqual([undefined, 'run-s']);
     });
 
     it('settles the start run across a registry rekey to the real session id', async () => {

@@ -1054,16 +1054,53 @@ describe('SdkQueryRunner', () => {
       expect(h.moduleLoader.getQueryFunction).not.toHaveBeenCalled();
     });
 
-    it('retains unrelated health errors with an explicit auth selection', async () => {
-      const h = withHealthError('Claude CLI installation not found');
+    it('dispatches a pinned background route while the main selection is Codex-only (#1596)', async () => {
+      // The reported shape: native Codex is the main chat, so the adapter's
+      // health verdict is the Codex refusal, while the job pins a
+      // background-compatible provider and carries that provider's own
+      // credentials. The pin, not the main selection, decides readiness.
+      const h = withHealthError();
 
-      await expect(h.runner.runOneShot({ ...input, auth })).rejects.toThrow(
-        'Claude CLI installation not found',
-      );
+      await h.runner.runOneShot({
+        ...input,
+        auth: { env: { ANTHROPIC_AUTH_TOKEN: 'pinned-key' } },
+      });
 
-      expect(h.runtimeState.getCliJsPath).not.toHaveBeenCalled();
-      expect(h.moduleLoader.getCliJsPath).not.toHaveBeenCalled();
-      expect(h.moduleLoader.getQueryFunction).not.toHaveBeenCalled();
+      expect(h.queryFn).toHaveBeenCalledTimes(1);
+      const [{ options }] = h.queryFn.mock.calls[0] as [
+        { options: SdkQueryOptions },
+      ];
+      expect(options.env?.['ANTHROPIC_AUTH_TOKEN']).toBe('pinned-key');
+      expect(options.env?.['ANTHROPIC_BASE_URL']).toBeUndefined();
+    });
+
+    it('does not inherit a main-selection health error when the pin supplies its own auth', async () => {
+      // Not only the Codex refusal: any error verdict describes the MAIN
+      // selection. A pin that resolves its own credentials is dispatched, and
+      // its own provider resolution decides whether it can run.
+      const h = withHealthError('missing api key');
+
+      await h.runner.runOneShot({
+        ...input,
+        auth: { env: { ANTHROPIC_AUTH_TOKEN: 'pinned-key' } },
+      });
+
+      expect(h.queryFn).toHaveBeenCalledTimes(1);
+    });
+
+    it('names the pinned provider when the pin itself has no SDK route', async () => {
+      // The main selection's error must not mask the pin's own refusal: the
+      // user needs to read which provider actually cannot run.
+      const h = withHealthError('missing api key');
+
+      await expect(
+        h.runner.runOneShot({
+          ...input,
+          auth: { providerId: 'antigravity-cli', env: {} },
+        }),
+      ).rejects.toThrow(/Antigravity \(subscription\) runs only as a chat/);
+
+      expect(h.queryFn).not.toHaveBeenCalled();
     });
 
     it('surfaces a module load failure after explicit auth admission', async () => {

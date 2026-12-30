@@ -1,3 +1,4 @@
+import { BOTS_CONVERSATION_CHANGED_EVENT } from '../rpc-bots-conversation.schemas';
 import { isDesktopOnlyMessageType, MESSAGE_TYPES } from './message-constants';
 
 it.each([
@@ -8,7 +9,15 @@ it.each([
   expect(isDesktopOnlyMessageType(type)).toBe(true);
 });
 
+it.each([BOTS_CONVERSATION_CHANGED_EVENT, 'bots:future'])(
+  'keeps the bot conversation push %s out of remote pushes and replay',
+  (type) => {
+    expect(isDesktopOnlyMessageType(type)).toBe(true);
+  },
+);
+
 it('does not classify ordinary push messages as desktop-only', () => {
   expect(isDesktopOnlyMessageType(MESSAGE_TYPES.BATCH)).toBe(false);
+  expect(isDesktopOnlyMessageType('chat:bots:future')).toBe(false);
   expect(isDesktopOnlyMessageType(undefined)).toBe(false);
 });

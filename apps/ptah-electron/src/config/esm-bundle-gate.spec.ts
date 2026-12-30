@@ -73,6 +73,7 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { spawn } from 'node:child_process';
+import { signalPid } from '../di/safe-pid';
 import { describeIfBuiltOrFail } from './build-artifact-gate';
 
 const REPO_ROOT = join(__dirname, '..', '..', '..', '..');
@@ -414,7 +415,7 @@ function runBundleBare(bundlePath: string): Promise<BareRunResult> {
       timedOut = true;
       if (child.pid) {
         try {
-          process.kill(child.pid, 'SIGKILL');
+          signalPid(child.pid, 'SIGKILL');
         } catch {
           // Already exited between the timer firing and the kill call.
         }

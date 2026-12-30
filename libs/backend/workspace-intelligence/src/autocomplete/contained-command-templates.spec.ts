@@ -2,8 +2,10 @@ import 'reflect-metadata';
 import {
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -111,6 +113,21 @@ describe('ContainedCommandTemplates', () => {
     await expect(templates.read(reviewRef)).resolves.toBe(
       'Run project review on $ARGUMENTS',
     );
+  });
+
+  it('gives each template the file that was read', async () => {
+    const inner = writeProjectCmd('nested.md/nested.md', 'Inner text');
+    const target = writeUserCmd('folder/target.md', 'Linked text');
+    symlinkSync(target, join(homeDir, '.claude', 'commands', 'linked.md'));
+
+    const listed = await templates.list({ workspaceRoot });
+    const identity = (file: string) => {
+      const { dev, ino } = statSync(file);
+      return { realPath: realpathSync(file), dev, ino };
+    };
+    const files = new Map(listed.map((ref) => [ref.name, ref.file]));
+    expect(files.get('nested')).toEqual(identity(inner));
+    expect(files.get('linked')).toEqual(identity(target));
   });
 
   it('rejects escaping project and user symlinks without falling back to user and without leaking paths', async () => {

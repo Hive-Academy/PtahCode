@@ -701,6 +701,52 @@ describe('ChatVoiceRegistry', () => {
       expect(harness.spoken()).toEqual(['I will check the build.']);
     });
 
+    it('speaks the opening once, before turn end, for a tab of a background workspace', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      // A background stream keeps one state object and mutates it in place.
+      const live = streamOf([]);
+      harness.tabs.tabs.set([
+        {
+          id: 'a',
+          status: 'streaming',
+          claudeSessionId: 'sa',
+          streamingState: live,
+        },
+      ]);
+      await flush();
+      const added = streamOf([{ text: OPENING }, { tool: 't1' }]);
+      live.eventsByMessage
+        .get('m1')
+        ?.push(...(added.eventsByMessage.get('m1') ?? []));
+      await flush();
+      // No signal changed yet: the mutation alone is not seen.
+      expect(harness.spoken()).toEqual([]);
+      harness.tabs.bumpBackground();
+      await flush();
+      expect(harness.spoken()).toEqual(['I will check the build.']);
+      // A bump with no new text speaks nothing again.
+      harness.tabs.bumpBackground();
+      await flush();
+      expect(harness.spoken()).toEqual(['I will check the build.']);
+      await finish(harness, BOTH);
+      expect(harness.spoken()).toEqual([
+        'I will check the build.',
+        'The build passed.',
+      ]);
+    });
+
+    it('still speaks the opening of a foreground tab once, with or without a background bump', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      stream(harness, [{ text: OPENING }, { tool: 't1' }]);
+      await flush();
+      expect(harness.spoken()).toEqual(['I will check the build.']);
+      harness.tabs.bumpBackground();
+      await flush();
+      expect(harness.spoken()).toEqual(['I will check the build.']);
+    });
+
     it('speaks the opening of the next turn after voice was off during the previous one', async () => {
       const harness = setup();
       await harness.registry.turnOn('a', () => '');

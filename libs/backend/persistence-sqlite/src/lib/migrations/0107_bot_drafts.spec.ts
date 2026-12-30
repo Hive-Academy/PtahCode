@@ -1,4 +1,8 @@
+import 'reflect-metadata';
 import { DatabaseSync } from 'node:sqlite';
+import { SqliteMigrationRunner } from '../migration-runner';
+import type { SqliteDatabase } from '../sqlite-connection.service';
+import { MIGRATIONS } from './index';
 import { sql } from './0107_bot_drafts';
 
 type Param = string | number | null;
@@ -155,4 +159,49 @@ describe('migration 0107_bot_drafts', () => {
       db.close();
     }
   });
+});
+
+// The runner's own migrations call `db.pragma`, so this case needs the
+// better-sqlite3 driver the app uses. It is skipped where that binary is absent.
+let Driver: (new (file: string) => SqliteDatabase) | undefined;
+try {
+  Driver = require('better-sqlite3');
+  new (Driver as NonNullable<typeof Driver>)(':memory:').close();
+} catch {
+  Driver = undefined;
+}
+const itWithDriver = Driver ? it : it.skip;
+
+// 0106 and 0108 landed before 0107. A database that already recorded them must
+// still get this one.
+itWithDriver('applies 0107 after 0106 and 0108 are recorded', async () => {
+  const bundle = MIGRATIONS.filter((m) => m.version <= 108);
+  const logger = {
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+  };
+  const db = new (Driver as NonNullable<typeof Driver>)(':memory:');
+  try {
+    const runner = new SqliteMigrationRunner(db, logger);
+    const options = { vecExtensionLoaded: false };
+    const before = await runner.applyAll(
+      bundle.filter((m) => m.version !== 107),
+      options,
+    );
+    expect(before.finalVersion).toBe(108);
+    const result = await runner.applyAll(bundle, options);
+    expect(result.appliedVersions).toEqual([107]);
+    expect(result.finalVersion).toBe(108);
+    expect(db.pragma('user_version', { simple: true })).toBe(108);
+    expect(
+      db.prepare('SELECT count(*) AS n FROM bot_drafts').get(),
+    ).toMatchObject({ n: 0 });
+    expect((await runner.applyAll(bundle, options)).appliedVersions).toEqual(
+      [],
+    );
+  } finally {
+    db.close();
+  }
 });

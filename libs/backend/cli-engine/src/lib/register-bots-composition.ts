@@ -31,7 +31,9 @@ export function registerBotsComposition(
   enableRpc: boolean,
 ): void {
   registerHarnessServices(container);
-  registerBotAdapters(container);
+  // The same run source as `bots:message` below: a chat:continue on a bot
+  // tab of this host records source and channel `cli`.
+  registerBotAdapters(container, { source: 'cli' });
   registerBotsServices(container);
   // The review RPC refuses every decision here (only a desktop window may
   // decide a draft), and the MCP tool ports stay unbound.

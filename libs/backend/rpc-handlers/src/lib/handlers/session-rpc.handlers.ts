@@ -1453,6 +1453,8 @@ export class SessionRpcHandlers {
       async (params: SessionRenameParams) => {
         try {
           const sessionId = this.validateSessionId(params.sessionId);
+          // A bot tab's title is the bot's name; rename refused (G25 table).
+          await this.botOwnershipGuard.assertNotBotOwned({ sessionId });
           await this.authorizeSessionAccess(sessionId);
           const { name } = params;
           const trimmedName = name.trim();
@@ -1483,6 +1485,13 @@ export class SessionRpcHandlers {
 
           return { success: true };
         } catch (error) {
+          if (
+            error instanceof RpcUserError &&
+            (error.errorCode === 'BOT_SESSION_OWNED' ||
+              error.errorCode === 'BOT_POLICY_UNAVAILABLE')
+          ) {
+            throw error;
+          }
           this.logger.error(
             'RPC: session:rename failed',
             error instanceof Error ? error : new Error(String(error)),

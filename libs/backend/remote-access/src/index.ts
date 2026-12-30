@@ -11,6 +11,10 @@ export {
   type RemoteReachableMethod,
   remotePolicyOf,
 } from './lib/policy/remote-capability-registry';
+export {
+  REMOTE_CONTENT_CLASSIFICATION,
+  type RemoteContentClass,
+} from './lib/policy/remote-content-classification';
 export type {
   RemoteUploadStore,
   MessageRefs,
