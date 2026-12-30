@@ -149,6 +149,19 @@ export {
   ARTIFACT_NOTIFICATION_TOKEN,
   PROJECT_STATE_NOTIFICATION_TOKEN,
 } from './lib/code-execution/mcp-http/http-mcp-server.service';
+export {
+  BOT_DRAFT_TOOLS_TOKEN,
+  BOT_SESSION_PROBE_TOKEN,
+  BOT_DRAFT_SESSION_LOOKUP_TOKEN,
+  type BotDraftSessionLookup,
+} from './lib/code-execution/mcp-core/bot-draft-tokens';
+export {
+  handleBotDraftToolCall,
+  type BotDraftCaller,
+  type BotDraftToolReply,
+  type BotDraftToolsPort,
+  type BotSessionProbe,
+} from './lib/code-execution/mcp-core/bot-draft-tool-handlers';
 export type { ProjectStateNotification } from './lib/code-execution/mcp-core/project-state-tool-handlers';
 export {
   projectStateFilePath,

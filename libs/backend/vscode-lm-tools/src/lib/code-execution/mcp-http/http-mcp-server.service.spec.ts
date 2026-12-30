@@ -135,6 +135,16 @@ import {
 
 // Import AFTER jest.mock so the SUT receives the mocked module.
 import { CodeExecutionMCP } from './http-mcp-server.service';
+import {
+  BOT_DRAFT_SESSION_LOOKUP_TOKEN,
+  BOT_DRAFT_TOOLS_TOKEN,
+  BOT_SESSION_PROBE_TOKEN,
+  type BotDraftSessionLookup,
+} from '../mcp-core/bot-draft-tokens';
+import type {
+  BotDraftToolsPort,
+  BotSessionProbe,
+} from '../mcp-core/bot-draft-tool-handlers';
 import type { ArtifactNotification } from '../mcp-core/artifact-tool-handlers';
 import { IDE_CAPABILITIES_TOKEN } from '../ptah-api-builder.service';
 import type { PtahAPIBuilder } from '../ptah-api-builder.service';
@@ -1012,5 +1022,128 @@ describe('CodeExecutionMCP — MCP gateway wiring', () => {
     await config.onMCPRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
     const deps = handleMCPRequest.mock.calls[0][1];
     expect(deps.gateway).toBeUndefined();
+  });
+
+  it('forwards optional bot draft ports into dispatchDependencies and omits ptah_bot_* when not injected', async () => {
+    container.clearInstances();
+    container.reset();
+
+    const api = buildApi();
+    const apiBuilder = buildApiBuilder(api);
+    const logger = createMockLogger();
+    const workspaceState = createMockStateStorage();
+    const workspaceProvider = createMockWorkspaceProvider({
+      folders: ['/repo'],
+    });
+    const permissionPromptService = buildPermissionPromptService();
+    const botDraftTools: BotDraftToolsPort = {
+      list: jest.fn(),
+      get: jest.fn(),
+      propose: jest.fn(),
+      proposeUpdate: jest.fn(),
+      status: jest.fn(),
+    };
+    const botSessionProbe: BotSessionProbe = {
+      isBotOrBotChild: jest.fn(async () => false),
+    };
+    const botDraftSessionLookup: BotDraftSessionLookup = {
+      isChildCaller: jest.fn(async () => false),
+      getParentSessionId: jest.fn(() => null),
+      getSessionTitle: jest.fn(async () => 'Tab 1'),
+    };
+
+    const injectionTokens = Reflect.getMetadata(
+      'injectionTokens',
+      CodeExecutionMCP,
+    ) as Record<number, { token: symbol } | symbol>;
+    const tokenValues = Object.values(injectionTokens ?? {}).map((entry) =>
+      typeof entry === 'object' && entry !== null && 'token' in entry
+        ? entry.token
+        : entry,
+    );
+    expect(tokenValues).toEqual(
+      expect.arrayContaining([
+        BOT_DRAFT_TOOLS_TOKEN,
+        BOT_SESSION_PROBE_TOKEN,
+        BOT_DRAFT_SESSION_LOOKUP_TOKEN,
+      ]),
+    );
+
+    const injectedService = new CodeExecutionMCP(
+      apiBuilder,
+      asLogger(logger),
+      workspaceState as unknown as IStateStorage,
+      workspaceProvider as unknown as IWorkspaceProvider,
+      permissionPromptService,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      botDraftTools,
+      botSessionProbe,
+      botDraftSessionLookup,
+    );
+    await injectedService.start();
+    const withBotsConfig = startHttpServer.mock.calls[0][0];
+    await withBotsConfig.onMCPRequest({
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/list',
+    });
+    const depsWithBots = handleMCPRequest.mock.calls[0][1];
+    expect(depsWithBots.botDraftTools).toBe(botDraftTools);
+    expect(depsWithBots.botSessionProbe).toBe(botSessionProbe);
+    await expect(depsWithBots.isChildCaller?.('s1')).resolves.toBe(false);
+    expect(depsWithBots.getParentSessionId?.('s1')).toBeNull();
+    await expect(depsWithBots.getSessionTitle?.('s1')).resolves.toBe('Tab 1');
+    await injectedService.stop();
+
+    startHttpServer.mockClear();
+    handleMCPRequest.mockClear();
+    const { service: withoutBotsService } = build();
+    await withoutBotsService.start();
+    const withoutBotsConfig = startHttpServer.mock.calls[0][0];
+    await withoutBotsConfig.onMCPRequest({
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/list',
+    });
+    const depsWithoutBots = handleMCPRequest.mock.calls[0][1];
+    expect(depsWithoutBots.botDraftTools).toBeUndefined();
+    expect(depsWithoutBots.botSessionProbe).toBeUndefined();
+    expect(depsWithoutBots.isChildCaller).toBeUndefined();
+    expect(depsWithoutBots.getParentSessionId).toBeUndefined();
+    expect(depsWithoutBots.getSessionTitle).toBeUndefined();
+
+    const { canListBotDraftTools } = jest.requireActual<
+      typeof import('../mcp-core/bot-draft-tool-handlers')
+    >('../mcp-core/bot-draft-tool-handlers');
+    await expect(
+      canListBotDraftTools(
+        {
+          sessionId: 's1',
+          capability: 'privileged',
+          binding: {
+            kind: 'session',
+            sessionId: 's1',
+            capability: 'privileged',
+          },
+        },
+        depsWithoutBots,
+      ),
+    ).resolves.toBe(false);
+    await withoutBotsService.stop();
   });
 });

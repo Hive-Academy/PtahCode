@@ -172,6 +172,14 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'bots:rollover': HOST_ONLY,
   'bots:runs': HOST_ONLY,
   'bots:transcript': HOST_ONLY,
+  // A draft is read, decided (accepted, rejected, renewed) and its bot turned
+  // on by the user at the desktop only.
+  'bots:draft-get': HOST_ONLY,
+  'bots:draft-check-name': HOST_ONLY,
+  'bots:draft-accept': HOST_ONLY,
+  'bots:draft-enable': HOST_ONLY,
+  'bots:draft-reject': HOST_ONLY,
+  'bots:draft-renew': HOST_ONLY,
   'ptahCli:delete': HOST_ONLY,
   'harness:initialize': HOST_ONLY,
   'harness:load-presets': HOST_ONLY,

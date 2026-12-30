@@ -306,6 +306,15 @@ export {
   type BotConversationRpcSource,
   type BotsRpcHandlerOptions,
 } from './lib/handlers/bots-rpc.handlers';
+export {
+  BotDraftsRpcHandlers,
+  type BotDraftServiceResolver,
+} from './lib/bots/drafts/bot-drafts-rpc.handlers';
+export {
+  registerBotDraftAdapters,
+  registerBotDraftToolBindings,
+  expireDueBotDrafts,
+} from './lib/bots/drafts/register-bot-draft-adapters';
 
 export * from './lib/remote-access';
 export {

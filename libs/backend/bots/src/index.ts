@@ -9,3 +9,4 @@ export * from './lib/bot-run-retention';
 export * from './lib/bot-import-preview.service';
 export * from './lib/bot-schema-upgrades';
 export * from './lib/register-bots-services';
+export * from './lib/drafts';
