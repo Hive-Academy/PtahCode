@@ -63,8 +63,9 @@ export const SEED_FILES = [
 ];
 
 // Documentation, task specs, frontend libs, the renderer and the websites.
+// The Pi specs of the leg read the root CLAUDE.md.
 const IRRELEVANT = [
-  /\.md$/,
+  /^(?!CLAUDE\.md$).*\.md$/,
   /^(docs|\.ptah\/specs)\//,
   /^libs\/(frontend|web)\//,
   /^apps\/ptah-(extension-webview|landing-page|landing-page-e2e|docs)\//,
@@ -95,9 +96,16 @@ const SENSITIVE_TEXT = new RegExp(
   ].join('|'),
 );
 
-// Imports and re-exports, without the ones that only name types.
+// Imports and re-exports. A comment between the names may hold a quote.
 const IMPORT =
-  /^\s*(?:import|export)\s+(type\s+)?(?:[^'";]*?\sfrom\s+|(?=['"]))['"]([^'"\n]+)['"]|\b(?:import|require)\(\s*['"]([^'"\n]+)['"]\s*\)/gm;
+  /^\s*(?:import|export)\s+(type\s+)?(?:(?:[^'";/]|\/\/[^\n]*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*?\sfrom\s+|(?=['"]))['"]([^'"\n]+)['"]|\b(?:import|require|requireActual)\(\s*['"]([^'"\n]+)['"]\s*\)/gm;
+
+/** What `text` imports, without the imports that only name types. */
+export function importsOf(text) {
+  return [...text.matchAll(IMPORT)]
+    .filter((match) => !match[1])
+    .map((match) => match[2] ?? match[3]);
+}
 
 const listTree = (root, dir) =>
   readdirSync(path.join(root, dir), { recursive: true }).map(
@@ -167,9 +175,8 @@ export function importClosure(root) {
     seen.add(file);
     if (!CODE_FILE.test(file)) continue;
     const text = readFileSync(path.join(root, file), 'utf8');
-    for (const match of text.matchAll(IMPORT)) {
-      if (match[1]) continue;
-      const found = resolve(file, match[2] ?? match[3]);
+    for (const specifier of importsOf(text)) {
+      const found = resolve(file, specifier);
       if (found) queue.push(found);
     }
   }

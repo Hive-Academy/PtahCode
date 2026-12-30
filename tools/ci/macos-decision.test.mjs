@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   decideMac,
   importClosure,
+  importsOf,
   JOB_SPECS,
   macReason,
   printable,
@@ -42,6 +43,7 @@ test('runs macOS for every kind of trigger path', () => {
     '.github/actions/setup-ci/action.yml',
     'tools/ci/macos-decision.mjs',
     'package-lock.json',
+    'CLAUDE.md',
     'tsconfig.base.json',
     'jest.preset.js',
     'libs/backend/bots/project.json',
@@ -132,6 +134,27 @@ test('runs macOS for every file that the specs import', () => {
   for (const file of closure) {
     assert.equal(decide([file]).macos, true, file);
   }
+});
+
+test('follows imports with comments and requireActual', () => {
+  const text = [
+    'import {',
+    '  a, // the worker\'s one; "b" stays',
+    "  /* it's old */ c,",
+    "} from './one';",
+    "import type { T } from './type';",
+    "export * from './two';",
+    "import './three';",
+    "const x = jest.requireActual('./four');",
+    "const y = await import('./five');",
+  ].join('\n');
+  assert.deepEqual(importsOf(text), [
+    './one',
+    './two',
+    './three',
+    './four',
+    './five',
+  ]);
 });
 
 test('keeps file names from writing workflow commands', () => {
