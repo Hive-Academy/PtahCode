@@ -2204,7 +2204,12 @@ describe('ChatSessionService and delegate-first', () => {
     describe('an automatic resume after the query ended', () => {
       type Resume = (h: Harness) => Promise<unknown>;
       const continuation: Resume = async (h) => {
-        await new Promise((resolve) => setTimeout(resolve, 5));
+        // The end event starts the resume in the background.
+        const deadline = Date.now() + 4_000;
+        while (!h.adapter.resumeSession.mock.calls.length) {
+          if (Date.now() > deadline) break;
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
         expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
       };
       const watchdog: Resume = (h) =>
