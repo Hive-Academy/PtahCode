@@ -1,6 +1,7 @@
 import {
   BOT_AVATAR_MAX_BYTES,
   BotAvatarMediaTypeSchema,
+  isBase64Text,
   type BotAvatarMediaType,
 } from '@ptah-extension/shared';
 
@@ -218,7 +219,7 @@ export function validateBotAvatarUpload(input: {
   // Refuse before scanning or allocating any decoded storage.
   if (data.length > MAX_ENCODED_LENGTH)
     return refuse('AVATAR_TOO_LARGE', 'The avatar exceeds 2 MiB.');
-  if (data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data))
+  if (!isBase64Text(data, { wholeQuads: true }))
     return refuse('AVATAR_INVALID_BASE64', 'Expected canonical base64.');
   const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
   const last = ALPHABET.indexOf(data.charAt(data.length - padding - 1));
