@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2708_b0db
-status: in_progress
+status: in_review
 type: FEATURE
 title: Open settings and provider keys for paired devices
 depends_on: []
 created: '2026-12-30T19:06:48.685Z'
-updated: '2026-12-30T19:30:08.924Z'
+updated: '2026-12-30T21:39:50.724Z'
 description: >-
   A paired device can change providers, keys, accounts, voice, web search,
   review and CLI lane settings. Keys are write-only.
