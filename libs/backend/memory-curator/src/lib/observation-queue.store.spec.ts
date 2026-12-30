@@ -1237,6 +1237,146 @@ describe('ObservationQueueStore — bot memory ownership (bots phase 2a, B3a)', 
       expect(store.pendingCount).toBe(0);
     });
 
+    describe('attached files (TASK_2026_2696 A6)', () => {
+      // Over the 16 KiB capture cap, with a heading inside the file and a
+      // secret after it: the opening is checked on the raw text, before the
+      // cap cuts the closing tag away.
+      const LONG_PROMPT = `big\n<file path="/w/big.md" size="30000" embedded="true">\n${'a'.repeat(500)}\n# Head\nHEADING-SECRET ${'b'.repeat(20_000)}\n</file>\nSUFFIX-SECRET`;
+
+      function storedText(sessionId: string): string {
+        return JSON.stringify(
+          fixture.db
+            .prepare('SELECT * FROM observation_queue WHERE session_id = ?')
+            .all(sessionId),
+        );
+      }
+
+      it.each([
+        ['userPrompt', { kind: 'user-prompt', userPrompt: LONG_PROMPT }],
+        [
+          'assistantMessage',
+          { kind: 'assistant-turn', assistantMessage: 'x <file path="/w/a"' },
+        ],
+        [
+          'toolResponseText',
+          { kind: 'tool-use', toolResponseText: '<file path="/w/b" size="1"' },
+        ],
+        // The trigger serializes a tool input and an object tool response
+        // with JSON.stringify, which escapes the quote of the opening.
+        [
+          'JSON tool input',
+          {
+            kind: 'tool-use',
+            toolInputJson: JSON.stringify({ content: LONG_PROMPT }),
+          },
+        ],
+        [
+          'JSON tool response',
+          {
+            kind: 'tool-use',
+            toolResponseText: JSON.stringify({ result: [LONG_PROMPT] }),
+          },
+        ],
+        [
+          'doubly escaped tool input',
+          {
+            kind: 'tool-use',
+            toolInputJson: JSON.stringify({
+              input: JSON.stringify({ content: LONG_PROMPT }),
+            }),
+          },
+        ],
+      ] as const)(
+        'refuses a bot row whose %s holds the opening',
+        (_l, fields) => {
+          fixture.seedBot(FIXTURE_BOT_A);
+          store.enqueue(
+            {
+              sessionId: 's-attach',
+              workspaceRoot: FIXTURE_ROOT_W1,
+              ...fields,
+            },
+            botScopeA,
+          );
+          store.flush();
+
+          expect(store.pendingCount).toBe(0);
+          expect(idsUnder('s-attach')).toEqual([]);
+          expect(storedText('s-attach')).not.toContain('SECRET');
+        },
+      );
+
+      it('stores an ordinary row with the same prompt as before, cut to the cap', () => {
+        store.enqueue({
+          sessionId: 's-attach-ordinary',
+          workspaceRoot: FIXTURE_ROOT_W1,
+          kind: 'user-prompt',
+          userPrompt: LONG_PROMPT,
+        });
+        const [row] = store.drainForSession('s-attach-ordinary');
+
+        expect(row.userPrompt?.startsWith('big\n<file path="/w/big.md"')).toBe(
+          true,
+        );
+        expect(Buffer.byteLength(row.userPrompt ?? '', 'utf8')).toBe(16 * 1024);
+      });
+
+      it('stores an ordinary row with a JSON tool input that holds the opening', () => {
+        const toolInputJson = JSON.stringify({ content: '<file path="/w/a"' });
+        store.enqueue({
+          sessionId: 's-attach-ordinary-json',
+          workspaceRoot: FIXTURE_ROOT_W1,
+          kind: 'tool-use',
+          toolInputJson,
+        });
+        const [row] = store.drainForSession('s-attach-ordinary-json');
+
+        expect(row.toolInputJson).toBe(toolInputJson);
+      });
+
+      it('a bot peek hides a stored row that holds the opening; an ordinary peek does not', () => {
+        fixture.seedBot(FIXTURE_BOT_A);
+        store.enqueue(
+          {
+            sessionId: 's-peek',
+            workspaceRoot: FIXTURE_ROOT_W1,
+            kind: 'assistant-turn',
+            assistantMessage: 'kept',
+          },
+          botScopeA,
+        );
+        store.flush();
+        // A row stored before the enqueue check existed.
+        fixture.db
+          .prepare(
+            `INSERT INTO observation_queue
+               (session_id, workspace_root, kind, user_prompt, captured_at,
+                owner_bot_id, acting_bot_id)
+             VALUES (?, ?, 'user-prompt', ?, ?, ?, ?)`,
+          )
+          .run(
+            's-peek',
+            FIXTURE_ROOT_W1,
+            LONG_PROMPT.slice(0, 16 * 1024),
+            Date.now(),
+            FIXTURE_BOT_A,
+            FIXTURE_BOT_A,
+          );
+        fixture.db
+          .prepare(
+            `INSERT INTO observation_queue
+               (session_id, workspace_root, kind, user_prompt, captured_at)
+             VALUES (?, ?, 'user-prompt', ?, ?)`,
+          )
+          .run('s-peek', FIXTURE_ROOT_W1, LONG_PROMPT, Date.now());
+
+        const bot = store.peekForSession('s-peek', 50, botScopeA);
+        expect(bot.map((r) => r.assistantMessage)).toEqual(['kept']);
+        expect(JSON.stringify(bot)).not.toContain('SECRET');
+        expect(store.peekForSession('s-peek')).toHaveLength(1);
+      });
+    });
+
     it('keeps the two-argument construction working and drops bot rows fail-closed', () => {
       fixture.seedBot(FIXTURE_BOT_A);
       const bare = new ObservationQueueStore(logger, fixture.connection);
@@ -1500,6 +1640,119 @@ describe('ObservationQueueStore — bot memory ownership (bots phase 2a, B3a)', 
         store.refuseDestinationOfBot('s-ordinary', 's-o2', 'rekey-unavailable'),
       ).toBe(false);
       expect(fixture.association.get('s-o2')).toBeNull();
+    });
+  });
+
+  describe('desktop tool input redaction guard at write', () => {
+    it('redacts ptah_desktop_type_text, ptah_desktop_press_keys, toolResponseText, and malformed JSON in raw SQLite storage while leaving other tools intact', () => {
+      const sentinel = 'SENTINEL-hunter2-xyz';
+      store.enqueue({
+        sessionId: 's-desktop-1',
+        workspaceRoot: FIXTURE_ROOT_W1,
+        kind: 'tool-use',
+        toolName: 'mcp__ptah__ptah_desktop_type_text',
+        toolInputJson: JSON.stringify({ text: sentinel }),
+        toolResponseText: `echoed ${sentinel}`,
+      });
+      store.enqueue({
+        sessionId: 's-desktop-1',
+        workspaceRoot: FIXTURE_ROOT_W1,
+        kind: 'tool-use',
+        toolName: 'ptah_desktop_press_keys',
+        toolInputJson: JSON.stringify({ keys: ['Control', 'x', 'Enter'] }),
+        toolResponseText: `keys ${sentinel}`,
+      });
+      store.enqueue({
+        sessionId: 's-desktop-1',
+        workspaceRoot: FIXTURE_ROOT_W1,
+        kind: 'tool-use',
+        toolName: 'ptah_desktop_press_keys',
+        toolInputJson: JSON.stringify({ keys: ['Control', 'Enter'] }),
+      });
+      store.enqueue({
+        sessionId: 's-desktop-1',
+        workspaceRoot: FIXTURE_ROOT_W1,
+        kind: 'tool-use',
+        toolName: 'ptah_desktop_type_text',
+        toolInputJson: `{"text":"${sentinel}`,
+      });
+      store.enqueue({
+        sessionId: 's-desktop-1',
+        workspaceRoot: FIXTURE_ROOT_W1,
+        kind: 'tool-use',
+        toolName: 'Bash',
+        toolInputJson: JSON.stringify({ command: 'echo safe' }),
+        toolResponseText: 'bash output',
+      });
+      store.flush();
+
+      // Inspect raw SQLite columns directly before reading through store guards.
+      const rawRows = fixture.db
+        .prepare(
+          'SELECT tool_name, tool_input_json, tool_response_text FROM observation_queue WHERE session_id = ? ORDER BY id ASC',
+        )
+        .all('s-desktop-1') as Array<{
+        tool_name: string;
+        tool_input_json: string | null;
+        tool_response_text: string | null;
+      }>;
+      expect(rawRows).toHaveLength(5);
+      expect(JSON.stringify(rawRows)).not.toContain(sentinel);
+      expect(rawRows[0]?.tool_input_json).toBe(
+        JSON.stringify({ text: '[redacted]' }),
+      );
+      expect(rawRows[0]?.tool_response_text).toBe('[redacted]');
+      expect(rawRows[1]?.tool_input_json).toBe(
+        JSON.stringify({ keys: '[redacted]' }),
+      );
+      expect(rawRows[1]?.tool_response_text).toBe('[redacted]');
+      expect(rawRows[4]?.tool_response_text).toBe('bash output');
+
+      const drained = store.drainForSession('s-desktop-1');
+      const serialized = JSON.stringify(drained);
+      expect(serialized).not.toContain(sentinel);
+      expect(serialized).not.toContain('\\"x\\"');
+      expect(serialized).toContain('[redacted]');
+      expect(serialized).toContain('Control');
+      expect(serialized).toContain('Enter');
+      expect(serialized).toContain('echo safe');
+      expect(drained[1].toolInputJson).toBe(
+        JSON.stringify({ keys: '[redacted]' }),
+      );
+    });
+
+    it('redacts stored older raw observation rows on read in drainForSession and peekForSession', () => {
+      const sentinel = 'SENTINEL-hunter2-xyz';
+      fixture.db
+        .prepare(
+          `INSERT INTO observation_queue
+             (session_id, workspace_root, prompt_number, kind, tool_name,
+              tool_input_json, tool_response_text, assistant_message, user_prompt,
+              file_path, captured_at, processed_at, owner_bot_id, acting_bot_id)
+           VALUES (?, ?, NULL, 'tool-use', ?, ?, ?, NULL, NULL, NULL, ?, NULL, NULL, NULL)`,
+        )
+        .run(
+          's-legacy-raw',
+          FIXTURE_ROOT_W1,
+          'mcp__ptah__ptah_desktop_type_text',
+          JSON.stringify({ text: sentinel }),
+          `echo ${sentinel}`,
+          Date.now(),
+        );
+
+      const peeked = store.peekForSession('s-legacy-raw', 10);
+      expect(JSON.stringify(peeked)).not.toContain(sentinel);
+      expect(peeked[0]?.toolInputJson).toBe(
+        JSON.stringify({ text: '[redacted]' }),
+      );
+      expect(peeked[0]?.toolResponseText).toBe('[redacted]');
+
+      const drained = store.drainForSession('s-legacy-raw');
+      expect(JSON.stringify(drained)).not.toContain(sentinel);
+      expect(drained[0]?.toolInputJson).toBe(
+        JSON.stringify({ text: '[redacted]' }),
+      );
+      expect(drained[0]?.toolResponseText).toBe('[redacted]');
     });
   });
 });

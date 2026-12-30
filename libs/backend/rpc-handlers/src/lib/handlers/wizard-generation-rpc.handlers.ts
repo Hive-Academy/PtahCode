@@ -54,8 +54,15 @@ import type {
   IBackgroundTargetResolver,
   SetupLaunch,
 } from '@ptah-extension/agent-sdk';
-import { SETTINGS_TOKENS, type WorkspaceScopeResolver } from '@ptah-extension/settings-core';
-import { requireSetupLaunch, resolveSetupForRpc, SetupCooldownError } from './setup-rpc.handlers';
+import {
+  SETTINGS_TOKENS,
+  type WorkspaceScopeResolver,
+} from '@ptah-extension/settings-core';
+import {
+  requireSetupLaunch,
+  resolveSetupForRpc,
+  SetupCooldownError,
+} from './setup-rpc.handlers';
 import { CodeExecutionMCP } from '@ptah-extension/vscode-lm-tools';
 import type {
   WizardPreviewGenerationParams,
@@ -784,15 +791,17 @@ export class WizardGenerationRpcHandlers {
     location: GenerationCheckpointLocation,
   ): Promise<void> {
     try {
-      this.logger.error('RPC: wizard:submit-selection launch failed');
-      this.sentryService.captureException(
+      const launchError =
         error instanceof Error
           ? error
-          : new Error('Generation run launch failed'),
-        {
-          errorSource: 'WizardGenerationRpcHandlers.registerSubmitSelection',
-        },
+          : new Error('Generation run launch failed');
+      this.logger.error(
+        'RPC: wizard:submit-selection launch failed',
+        launchError,
       );
+      this.sentryService.captureException(launchError, {
+        errorSource: 'WizardGenerationRpcHandlers.registerSubmitSelection',
+      });
     } finally {
       await this.checkpoints.finalize(location, 'failed');
     }
@@ -1292,7 +1301,10 @@ export class WizardGenerationRpcHandlers {
             )
           : null;
         if (parsed.tabBinding && !canonicalWorkspace)
-          return { success: false, rejection: { reason: 'workspace-mismatch' } };
+          return {
+            success: false,
+            rejection: { reason: 'workspace-mismatch' },
+          };
         const retryBinding =
           parsed.tabBinding && canonicalWorkspace
             ? { ...parsed.tabBinding, workspacePath: canonicalWorkspace }
@@ -1321,7 +1333,8 @@ export class WizardGenerationRpcHandlers {
             retryBinding &&
             (!boundCheckpoint ||
               boundCheckpoint.manifest.runId !== retryBinding.runId ||
-              boundCheckpoint.manifest.tabBinding?.tabId !== retryBinding.tabId ||
+              boundCheckpoint.manifest.tabBinding?.tabId !==
+                retryBinding.tabId ||
               !this.checkpoints.isTrusted(
                 boundCheckpoint.location,
                 boundCheckpoint.manifest,
@@ -1475,7 +1488,11 @@ export class WizardGenerationRpcHandlers {
           return { success: false, error: errorMessage };
         } catch (error: unknown) {
           if (error instanceof SetupCooldownError) {
-            const refusal = { success: false, error: error.message, retryAfterMs: error.retryAfterMs };
+            const refusal = {
+              success: false,
+              error: error.message,
+              retryAfterMs: error.retryAfterMs,
+            };
             return refusal;
           }
           if (error instanceof RpcUserError) throw error;
@@ -1522,7 +1539,9 @@ export class WizardGenerationRpcHandlers {
   // ---------------------------------------------------------------------------
 
   /** Resolve one strict Setup snapshot for a single launch attempt. */
-  private async resolveSetupLaunch(workspaceRoot: string): Promise<SetupLaunch> {
+  private async resolveSetupLaunch(
+    workspaceRoot: string,
+  ): Promise<SetupLaunch> {
     const resolution = await resolveSetupForRpc((signal) => {
       const scope = this.container.resolve<WorkspaceScopeResolver>(
         SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER,
@@ -1530,7 +1549,11 @@ export class WizardGenerationRpcHandlers {
       const resolver = this.container.resolve<IBackgroundTargetResolver>(
         SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER,
       );
-      return resolver.resolveSetupTarget(workspaceRoot, scope.readSetupPair(), signal);
+      return resolver.resolveSetupTarget(
+        workspaceRoot,
+        scope.readSetupPair(),
+        signal,
+      );
     });
     return requireSetupLaunch(resolution, 'agent generation');
   }

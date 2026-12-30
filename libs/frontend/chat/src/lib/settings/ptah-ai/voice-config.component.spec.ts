@@ -12,7 +12,9 @@ import {
   ProvidersSettingsStateService,
   RpcResult,
   VSCodeService,
+  type CommandHandsFreePreset,
 } from '@ptah-extension/core';
+import { HANDS_FREE_PRESET_WAITS } from '@ptah-extension/live-voice';
 import type {
   VoiceProviderCapabilityDto,
   VoiceProviderConfigDto,
@@ -562,15 +564,18 @@ describe('VoiceConfigComponent', () => {
     ).not.toBe('true');
   });
 
-  describe('hands-free wait control', () => {
-    function appStateStub(sendWaitMs: number) {
-      const commandCenterSendWaitMs = signal(sendWaitMs);
+  describe('hands-free speed control', () => {
+    function appStateStub(initial: CommandHandsFreePreset, writeResult = true) {
+      const commandCenterHandsFreePreset =
+        signal<CommandHandsFreePreset>(initial);
       return {
-        commandCenterSendWaitMs,
-        setCommandCenterSendWaitMs: jest.fn((ms: number) => {
-          commandCenterSendWaitMs.set(ms);
-          return true;
-        }),
+        commandCenterHandsFreePreset,
+        setCommandCenterHandsFreePreset: jest.fn(
+          (preset: CommandHandsFreePreset) => {
+            commandCenterHandsFreePreset.set(preset);
+            return writeResult;
+          },
+        ),
       };
     }
 
@@ -607,31 +612,133 @@ describe('VoiceConfigComponent', () => {
       await settle();
     }
 
-    it('defaults to showing the real send wait of 4 s', async () => {
-      await renderWithAppState(appStateStub(4000));
-      const slider = byTestId<HTMLInputElement>('settings-hands-free-wait');
-      expect(slider.min).toBe('2');
-      expect(slider.max).toBe('8');
-      expect(slider.value).toBe('4');
-      expect(element.textContent).toContain('4 s');
+    function speedRadio(preset: CommandHandsFreePreset): HTMLButtonElement {
+      return byTestId<HTMLButtonElement>(`settings-hands-free-speed-${preset}`);
+    }
+
+    it('defaults to Normal in a radiogroup with the expected label, hint, and per-option waits', async () => {
+      await renderWithAppState(appStateStub('normal'));
+      const group = byTestId('settings-hands-free-speed');
+      expect(group.getAttribute('role')).toBe('radiogroup');
+      expect(group.closest('ptah-setting-row')?.textContent).toContain(
+        'Hands-free speed',
+      );
+      expect(group.closest('ptah-setting-row')?.textContent).toContain(
+        'How long Ptah waits after you stop talking.',
+      );
+      expect(group.closest('ptah-setting-row')?.textContent).toContain(
+        'a cloud speech service gets more requests.',
+      );
+      expect(speedRadio('fast').getAttribute('aria-checked')).toBe('false');
+      expect(speedRadio('fast').tabIndex).toBe(-1);
+      expect(speedRadio('normal').getAttribute('aria-checked')).toBe('true');
+      expect(speedRadio('normal').tabIndex).toBe(0);
+      expect(speedRadio('patient').getAttribute('aria-checked')).toBe('false');
+      expect(speedRadio('patient').tabIndex).toBe(-1);
+
+      const hints =
+        byTestId('settings-hands-free-speed-waits').textContent ?? '';
+      for (const preset of ['fast', 'normal', 'patient'] as const) {
+        const waits = HANDS_FREE_PRESET_WAITS[preset];
+        for (const ms of [
+          waits.question,
+          waits.statement,
+          waits.none,
+          waits.openHoldMax,
+        ]) {
+          expect(hints).toContain(`${Number((ms / 1000).toFixed(2))} s`);
+        }
+      }
     });
 
-    it('shows the literal persisted send wait, not a derived sum', async () => {
-      await renderWithAppState(appStateStub(6000));
-      const slider = byTestId<HTMLInputElement>('settings-hands-free-wait');
-      expect(slider.value).toBe('6');
-      expect(element.textContent).toContain('6 s');
+    it('shows the persisted preset as checked', async () => {
+      await renderWithAppState(appStateStub('patient'));
+      expect(speedRadio('patient').getAttribute('aria-checked')).toBe('true');
+      expect(speedRadio('normal').getAttribute('aria-checked')).toBe('false');
     });
 
-    it('saves the whole send wait on release, through the save-feedback pattern', async () => {
-      const appState = appStateStub(4000);
+    it('saves on selection through the save-feedback pattern and supports Undo', async () => {
+      const appState = appStateStub('normal');
       await renderWithAppState(appState);
-      const slider = byTestId<HTMLInputElement>('settings-hands-free-wait');
-      slider.valueAsNumber = 8;
-      slider.dispatchEvent(new Event('change'));
+
+      speedRadio('fast').click();
       await settle();
-      expect(appState.setCommandCenterSendWaitMs).toHaveBeenCalledWith(8000);
-      expect(slider.value).toBe('8');
+      expect(appState.setCommandCenterHandsFreePreset).toHaveBeenCalledWith(
+        'fast',
+      );
+      expect(speedRadio('fast').getAttribute('aria-checked')).toBe('true');
+      expect(feedback.toast()?.tone).toBe('status');
+      expect(feedback.toast()?.message).toContain('hands-free speed');
+      expect(feedback.toast()?.canUndo).toBe(true);
+
+      await feedback.undo();
+      await settle();
+      expect(appState.setCommandCenterHandsFreePreset).toHaveBeenLastCalledWith(
+        'normal',
+      );
+      expect(speedRadio('normal').getAttribute('aria-checked')).toBe('true');
+    });
+
+    it('reverts and raises an alert toast when persisting fails, and ignores clicking the active option', async () => {
+      const appState = appStateStub('normal', false);
+      await renderWithAppState(appState);
+
+      speedRadio('normal').click();
+      await settle();
+      expect(appState.setCommandCenterHandsFreePreset).not.toHaveBeenCalled();
+
+      speedRadio('patient').click();
+      await settle();
+      expect(appState.setCommandCenterHandsFreePreset).toHaveBeenNthCalledWith(
+        1,
+        'patient',
+      );
+      expect(appState.setCommandCenterHandsFreePreset).toHaveBeenNthCalledWith(
+        2,
+        'normal',
+      );
+      expect(speedRadio('normal').getAttribute('aria-checked')).toBe('true');
+      expect(feedback.toast()?.tone).toBe('alert');
+    });
+
+    it('supports arrow, Home, and End keys with roving focus inside the radiogroup', async () => {
+      const appState = appStateStub('normal');
+      await renderWithAppState(appState);
+
+      const normal = speedRadio('normal');
+      normal.focus();
+      normal.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+      await settle();
+      expect(document.activeElement).toBe(speedRadio('patient'));
+      expect(speedRadio('patient').getAttribute('aria-checked')).toBe('true');
+
+      speedRadio('patient').dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+      await settle();
+      expect(document.activeElement).toBe(speedRadio('fast'));
+      expect(speedRadio('fast').getAttribute('aria-checked')).toBe('true');
+
+      speedRadio('fast').dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }),
+      );
+      await settle();
+      expect(document.activeElement).toBe(speedRadio('patient'));
+      expect(speedRadio('patient').getAttribute('aria-checked')).toBe('true');
+
+      speedRadio('patient').dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Home', bubbles: true }),
+      );
+      await settle();
+      expect(document.activeElement).toBe(speedRadio('fast'));
+
+      speedRadio('fast').dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'End', bubbles: true }),
+      );
+      await settle();
+      expect(document.activeElement).toBe(speedRadio('patient'));
     });
   });
 });

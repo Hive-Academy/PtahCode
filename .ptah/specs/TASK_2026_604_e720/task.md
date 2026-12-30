@@ -1,14 +1,17 @@
 ---
 id: TASK_2026_604_e720
-status: backlog
+status: cancelled
 type: REFACTORING
-title: Bring the oversized settings files under 700 lines and drop spec codes from comments
+title: >-
+  Bring the oversized settings files under 700 lines and drop spec codes from
+  comments
 depends_on: []
-created: "2026-10-03T12:10:06.444Z"
-updated: '2026-11-07T00:00:00.000Z'
+created: '2026-10-03T12:10:06.444Z'
+updated: '2026-12-29T13:15:02.441Z'
 description: >-
-  Seven files that Settings uses are past the 700-line cap (up to 4084 lines for styles.css), and
-  Settings comments cite internal spec codes (A10, D15, M8) that a reader cannot resolve.
+  Seven files that Settings uses are past the 700-line cap (up to 4084 lines for
+  styles.css), and Settings comments cite internal spec codes (A10, D15, M8)
+  that a reader cannot resolve.
 executor: frontend-developer
 estimate: M
 labels:

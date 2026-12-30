@@ -196,7 +196,12 @@ function createMockModelService(): jest.Mocked<
 function createMockMetadataStore(): jest.Mocked<
   Pick<
     SessionMetadataStore,
-    'create' | 'touch' | 'get' | 'updateProvider' | 'setChildUserLevel' | 'getChildUserLevel'
+    | 'create'
+    | 'touch'
+    | 'get'
+    | 'updateProvider'
+    | 'setChildUserLevel'
+    | 'getChildUserLevel'
   >
 > {
   return {
@@ -517,7 +522,9 @@ function makeAdapter(
     },
     agentNoticeRegistry,
     options.ownerResolver ?? null,
-    options.broadcastMessage ? { broadcastMessage: options.broadcastMessage } : null,
+    options.broadcastMessage
+      ? { broadcastMessage: options.broadcastMessage }
+      : null,
     options.unattendedPolicies,
   );
 
@@ -1295,11 +1302,15 @@ describe('SdkAgentAdapter', () => {
       const record = registry.register('tab_a', {}, new AbortController());
       record.turnInFlight = true;
       h.sessionLifecycle.find.mockImplementation((id) => registry.find(id));
-      h.sessionLifecycle.getSessionToken.mockImplementation((id) => registry.getToken(id));
-      h.sessionLifecycle.endSessionIfTokenMatches.mockImplementation(async () => {
-        registry.remove(record);
-        return true;
-      });
+      h.sessionLifecycle.getSessionToken.mockImplementation((id) =>
+        registry.getToken(id),
+      );
+      h.sessionLifecycle.endSessionIfTokenMatches.mockImplementation(
+        async () => {
+          registry.remove(record);
+          return true;
+        },
+      );
       const finalize = jest.spyOn(h.statsOwner, 'requestFinalization');
       const disposed = jest.fn();
       h.events.onDisposed(disposed);
@@ -1309,7 +1320,9 @@ describe('SdkAgentAdapter', () => {
 
       expect(write).toHaveBeenCalledTimes(1);
       expect(record.staleConfig).toBe(true);
-      expect(h.sessionLifecycle.endSessionIfTokenMatches).not.toHaveBeenCalled();
+      expect(
+        h.sessionLifecycle.endSessionIfTokenMatches,
+      ).not.toHaveBeenCalled();
       expect(h.sessionLifecycle.disposeAllSessions).not.toHaveBeenCalled();
       expect(disposed).not.toHaveBeenCalled();
       expect(h.authManager.clearAuthentication).not.toHaveBeenCalled();
@@ -1320,9 +1333,13 @@ describe('SdkAgentAdapter', () => {
       expect(h.adapter.getHealth().status).toBe('available');
       registry.markTurnEnded('tab_a');
       await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(h.sessionLifecycle.endSessionIfTokenMatches).toHaveBeenCalledTimes(1);
+      expect(h.sessionLifecycle.endSessionIfTokenMatches).toHaveBeenCalledTimes(
+        1,
+      );
       expect(h.sessionLifecycle.endSessionIfTokenMatches).toHaveBeenCalledWith(
-        'tab_a', record.token, 'config-reinit',
+        'tab_a',
+        record.token,
+        'config-reinit',
       );
       expect(h.sessionBudget.release).toHaveBeenCalledWith('tab_a');
       expect(finalize).toHaveBeenCalledWith('tab_a');
@@ -1369,31 +1386,47 @@ describe('SdkAgentAdapter', () => {
       h.activeAuthView.active.mockReturnValue(authEnv);
       await h.adapter.initialize();
       const registry = new SessionRegistry(h.logger as unknown as Logger);
-      const record = registry.register('tab_a', {}, new AbortController(), undefined, {
-        usageCostSource: 'reported', authEnv,
-      });
+      const record = registry.register(
+        'tab_a',
+        {},
+        new AbortController(),
+        undefined,
+        {
+          usageCostSource: 'reported',
+          authEnv,
+        },
+      );
       record.turnInFlight = true;
       h.sessionLifecycle.getLiveSessionIds.mockReturnValue(['tab_a']);
       h.sessionLifecycle.find.mockImplementation((id) => registry.find(id));
-      h.sessionLifecycle.getSessionToken.mockImplementation((id) => registry.getToken(id));
+      h.sessionLifecycle.getSessionToken.mockImplementation((id) =>
+        registry.getToken(id),
+      );
       h.sessionLifecycle.onRecordRemoved.mockImplementation((callback) =>
         registry.onRecordRemoved(callback),
       );
-      h.sessionLifecycle.endSessionIfTokenMatches.mockImplementation(async () => {
-        registry.remove(record);
-        return true;
-      });
+      h.sessionLifecycle.endSessionIfTokenMatches.mockImplementation(
+        async () => {
+          registry.remove(record);
+          return true;
+        },
+      );
 
       await h.adapter.reset();
       expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(1);
       expect(record.staleConfig).toBe(true);
-      expect(h.sessionLifecycle.endSessionIfTokenMatches).not.toHaveBeenCalled();
-      await expect(h.adapter.startChatSession(makeSessionConfig()))
-        .rejects.toThrow('Shared authentication is refreshing');
+      expect(
+        h.sessionLifecycle.endSessionIfTokenMatches,
+      ).not.toHaveBeenCalled();
+      await expect(
+        h.adapter.startChatSession(makeSessionConfig()),
+      ).rejects.toThrow('Shared authentication is refreshing');
 
       registry.markTurnEnded('tab_a');
       await flush();
-      expect(h.sessionLifecycle.endSessionIfTokenMatches).toHaveBeenCalledTimes(1);
+      expect(h.sessionLifecycle.endSessionIfTokenMatches).toHaveBeenCalledTimes(
+        1,
+      );
       expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
     });
 
@@ -1404,20 +1437,36 @@ describe('SdkAgentAdapter', () => {
       await h.adapter.initialize();
       const registry = new SessionRegistry(h.logger as unknown as Logger);
       const options = { usageCostSource: 'reported' as const, authEnv };
-      const a = registry.register('tab_a', {}, new AbortController(), undefined, options);
-      const b = registry.register('tab_b', {}, new AbortController(), undefined, options);
+      const a = registry.register(
+        'tab_a',
+        {},
+        new AbortController(),
+        undefined,
+        options,
+      );
+      const b = registry.register(
+        'tab_b',
+        {},
+        new AbortController(),
+        undefined,
+        options,
+      );
       a.turnInFlight = true;
       h.sessionLifecycle.getLiveSessionIds.mockReturnValue(['tab_a', 'tab_b']);
       h.sessionLifecycle.getSessionIdsForWorkspace.mockReturnValue(['tab_a']);
       h.sessionLifecycle.find.mockImplementation((id) => registry.find(id));
-      h.sessionLifecycle.getSessionToken.mockImplementation((id) => registry.getToken(id));
+      h.sessionLifecycle.getSessionToken.mockImplementation((id) =>
+        registry.getToken(id),
+      );
       h.sessionLifecycle.onRecordRemoved.mockImplementation((callback) =>
         registry.onRecordRemoved(callback),
       );
-      h.sessionLifecycle.endSessionIfTokenMatches.mockImplementation(async () => {
-        registry.remove(a);
-        return true;
-      });
+      h.sessionLifecycle.endSessionIfTokenMatches.mockImplementation(
+        async () => {
+          registry.remove(a);
+          return true;
+        },
+      );
 
       await h.adapter.applyWorkspaceAuthChange('/ws/a', async () => undefined);
       expect(a.staleConfig).toBe(true);
@@ -1426,7 +1475,9 @@ describe('SdkAgentAdapter', () => {
 
       registry.markTurnEnded('tab_a');
       await flush();
-      expect(h.sessionLifecycle.endSessionIfTokenMatches).toHaveBeenCalledTimes(1);
+      expect(h.sessionLifecycle.endSessionIfTokenMatches).toHaveBeenCalledTimes(
+        1,
+      );
       expect(registry.find('tab_b')).toBe(b);
       expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
     });
@@ -1528,21 +1579,21 @@ describe('SdkAgentAdapter', () => {
       expect(
         h.sessionLifecycle.getSessionIdsForWorkspace,
       ).toHaveBeenCalledTimes(1);
-      expect(
-        h.sessionLifecycle.getSessionIdsForWorkspace,
-      ).toHaveBeenCalledWith('/ws/b');
+      expect(h.sessionLifecycle.getSessionIdsForWorkspace).toHaveBeenCalledWith(
+        '/ws/b',
+      );
     });
 
     it('a burst during a queued pass joins it; one during a running pass adds one', async () => {
       const h = makeAdapter();
       await h.adapter.initialize();
       let releaseConfigure: () => void = () => undefined;
-      h.authManager.configureAuthentication.mockImplementationOnce(
-        async () => {
-          await new Promise<void>((resolve) => { releaseConfigure = resolve; });
-          return { configured: true, details: [], errorMessage: undefined };
-        },
-      );
+      h.authManager.configureAuthentication.mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => {
+          releaseConfigure = resolve;
+        });
+        return { configured: true, details: [], errorMessage: undefined };
+      });
 
       // A settings import writes several auth keys back to back: one pass.
       for (let i = 0; i < 5; i++) {
@@ -1569,7 +1620,9 @@ describe('SdkAgentAdapter', () => {
       h.authManager.configureAuthentication
         .mockImplementationOnce(async () => {
           order.push('config:configure');
-          await new Promise<void>((resolve) => { releaseConfigure = resolve; });
+          await new Promise<void>((resolve) => {
+            releaseConfigure = resolve;
+          });
           return { configured: true, details: [], errorMessage: undefined };
         })
         .mockImplementationOnce(async () => {
@@ -1701,39 +1754,48 @@ describe('SdkAgentAdapter', () => {
       },
     );
 
-    it.each([undefined, 'openrouter'])('records the executed provider in stats and metadata (capacity route: %s)', async (capacityProviderId) => {
-      const h = makeAdapter();
-      await h.adapter.initialize();
-      h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
-        sdkQuery: createFakeQuery(),
-        initialModel: 'claude',
-        abortController: new AbortController(),
-        capacityRoute: capacityProviderId ? { kind: 'proxy', providerId: capacityProviderId } : undefined,
-      } as ExecuteQueryResult);
-      const beginRun = jest.spyOn(h.statsOwner, 'beginRun');
-      const config = {
-        ...makeSessionConfig(),
-        ...(!capacityProviderId && { providerProfile: { providerId: 'openrouter' } as ProviderProfile }),
-      };
-      await h.adapter.startChatSession(config);
-      expect(beginRun.mock.calls[0][4]).toMatchObject({ providerId: 'openrouter' });
-      const resolved =
-        h.streamTransformer.transform.mock.calls[0][0].onSessionIdResolved;
-      if (!resolved) throw new Error('Expected session ID callback');
-      await resolved('tab_1', 'resolved-session-id');
-      expect(h.metadataStore.create).toHaveBeenCalledWith(
-        'resolved-session-id',
-        '/fake/workspace',
-        expect.any(String),
-        'created',
-        undefined,
-        'openrouter',
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-      );
-    });
+    it.each([undefined, 'openrouter'])(
+      'records the executed provider in stats and metadata (capacity route: %s)',
+      async (capacityProviderId) => {
+        const h = makeAdapter();
+        await h.adapter.initialize();
+        h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+          sdkQuery: createFakeQuery(),
+          initialModel: 'claude',
+          abortController: new AbortController(),
+          capacityRoute: capacityProviderId
+            ? { kind: 'proxy', providerId: capacityProviderId }
+            : undefined,
+        } as ExecuteQueryResult);
+        const beginRun = jest.spyOn(h.statsOwner, 'beginRun');
+        const config = {
+          ...makeSessionConfig(),
+          ...(!capacityProviderId && {
+            providerProfile: { providerId: 'openrouter' } as ProviderProfile,
+          }),
+        };
+        await h.adapter.startChatSession(config);
+        expect(beginRun.mock.calls[0][4]).toMatchObject({
+          providerId: 'openrouter',
+        });
+        const resolved =
+          h.streamTransformer.transform.mock.calls[0][0].onSessionIdResolved;
+        if (!resolved) throw new Error('Expected session ID callback');
+        await resolved('tab_1', 'resolved-session-id');
+        expect(h.metadataStore.create).toHaveBeenCalledWith(
+          'resolved-session-id',
+          '/fake/workspace',
+          expect.any(String),
+          'created',
+          undefined,
+          'openrouter',
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+        );
+      },
+    );
 
     it.each([
       ['page', true],
@@ -1786,49 +1848,52 @@ describe('SdkAgentAdapter', () => {
       expect(resolved).not.toHaveBeenCalled();
     });
 
-    it.each([undefined, 'page'] as const)('creates the record of a limited child with its limit in the same write (question cards: %s)', async (questionCards) => {
-      const registry = new UnattendedSessionPolicyRegistry();
-      registry.register('tab_1', {
-        bashAllowlist: ['git status'],
-        writableRoot: '/work/tree',
-        denyWindowMs: 0,
-        ownerLabel: 'owner',
-        parentRoutingId: 'tab-parent',
-        childLabel: 'child one',
-        limitedByChild: true,
-      });
-      const h = makeAdapter({ unattendedPolicies: registry });
-      await h.adapter.initialize();
-      h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
-        sdkQuery: createFakeQuery(),
-        initialModel: 'claude',
-        abortController: new AbortController(),
-      } as ExecuteQueryResult);
-      await h.adapter.startChatSession({
-        ...makeSessionConfig(),
-        ...(questionCards ? { questionCards } : {}),
-      });
-      h.sessionLifecycle.find.mockReturnValue({
-        tabId: 'tab_1',
-        realSessionId: null,
-        permissionLevel: 'plan',
-      } as never);
-      const callback =
-        h.streamTransformer.transform.mock.calls[0][0].onSessionIdResolved;
-      if (!callback) throw new Error('Expected session ID callback');
-      await callback('tab_1', 'resolved-session-id');
-      expect(h.metadataStore.create).toHaveBeenCalledTimes(1);
-      expect(h.metadataStore.create.mock.calls[0][8]).toEqual({
-        version: 1,
-        level: 'plan',
-        writableRoot: '/work/tree',
-        parentRoutingId: 'tab-parent',
-        childLabel: 'child one',
-        bashAllowlist: ['git status'],
-        denyWindowMs: 0,
-      });
-      expect(h.metadataStore.create.mock.calls[0][9]).toBe(questionCards);
-    });
+    it.each([undefined, 'page'] as const)(
+      'creates the record of a limited child with its limit in the same write (question cards: %s)',
+      async (questionCards) => {
+        const registry = new UnattendedSessionPolicyRegistry();
+        registry.register('tab_1', {
+          bashAllowlist: ['git status'],
+          writableRoot: '/work/tree',
+          denyWindowMs: 0,
+          ownerLabel: 'owner',
+          parentRoutingId: 'tab-parent',
+          childLabel: 'child one',
+          limitedByChild: true,
+        });
+        const h = makeAdapter({ unattendedPolicies: registry });
+        await h.adapter.initialize();
+        h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+          sdkQuery: createFakeQuery(),
+          initialModel: 'claude',
+          abortController: new AbortController(),
+        } as ExecuteQueryResult);
+        await h.adapter.startChatSession({
+          ...makeSessionConfig(),
+          ...(questionCards ? { questionCards } : {}),
+        });
+        h.sessionLifecycle.find.mockReturnValue({
+          tabId: 'tab_1',
+          realSessionId: null,
+          permissionLevel: 'plan',
+        } as never);
+        const callback =
+          h.streamTransformer.transform.mock.calls[0][0].onSessionIdResolved;
+        if (!callback) throw new Error('Expected session ID callback');
+        await callback('tab_1', 'resolved-session-id');
+        expect(h.metadataStore.create).toHaveBeenCalledTimes(1);
+        expect(h.metadataStore.create.mock.calls[0][8]).toEqual({
+          version: 1,
+          level: 'plan',
+          writableRoot: '/work/tree',
+          parentRoutingId: 'tab-parent',
+          childLabel: 'child one',
+          bashAllowlist: ['git status'],
+          denyWindowMs: 0,
+        });
+        expect(h.metadataStore.create.mock.calls[0][9]).toBe(questionCards);
+      },
+    );
 
     describe('policy shaped like the one the session spawner registers', () => {
       // Same fields as SessionSpawnerService.policyFor() (for a started child
@@ -2371,8 +2436,12 @@ describe('SdkAgentAdapter', () => {
 
     describe('run billing attribution (issue #1583)', () => {
       const apiKeyEnv = { ANTHROPIC_API_KEY: 'sk-ant-test' } as AuthEnv;
-      const owner = { key: 'anthropic#credential:abc', providerId: 'anthropic',
-        identityKind: 'credential', label: 'Anthropic key' };
+      const owner = {
+        key: 'anthropic#credential:abc',
+        providerId: 'anthropic',
+        identityKind: 'credential',
+        label: 'Anthropic key',
+      };
 
       async function start(
         ownerForSession: jest.Mock,
@@ -2391,18 +2460,22 @@ describe('SdkAgentAdapter', () => {
           ...result,
         } as ExecuteQueryResult);
         const beginRun = jest.spyOn(h.statsOwner, 'beginRun');
-        const session = await h.adapter.startChatSession(
-          { ...makeSessionConfig(), ...config } as Parameters<typeof h.adapter.startChatSession>[0],
-        );
+        const session = await h.adapter.startChatSession({
+          ...makeSessionConfig(),
+          ...config,
+        } as Parameters<typeof h.adapter.startChatSession>[0]);
         return { h, beginRun, session };
       }
 
       it('marks a direct Anthropic API-key run and captures its owner once', async () => {
         const ownerForSession = jest.fn().mockResolvedValue(owner);
-        const { beginRun } = await start(ownerForSession, { accountingAuthEnv: apiKeyEnv });
+        const { beginRun } = await start(ownerForSession, {
+          accountingAuthEnv: apiKeyEnv,
+        });
         expect(ownerForSession).toHaveBeenCalledTimes(1);
         expect(beginRun.mock.calls[0][4]).toMatchObject({
-          billingMode: 'api-key', ownerKey: owner.key,
+          billingMode: 'api-key',
+          ownerKey: owner.key,
         });
       });
 
@@ -2410,99 +2483,170 @@ describe('SdkAgentAdapter', () => {
         const ownerForSession = jest.fn();
         const { beginRun } = await start(
           ownerForSession,
-          { accountingAuthEnv: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:4000',
-            ANTHROPIC_AUTH_TOKEN: 'token' } as AuthEnv },
-          { providerProfile: { providerId: 'openai-codex' } as ProviderProfile },
+          {
+            accountingAuthEnv: {
+              ANTHROPIC_BASE_URL: 'http://127.0.0.1:4000',
+              ANTHROPIC_AUTH_TOKEN: 'token',
+            } as AuthEnv,
+          },
+          {
+            providerProfile: { providerId: 'openai-codex' } as ProviderProfile,
+          },
         );
         expect(ownerForSession).not.toHaveBeenCalled();
-        expect(beginRun.mock.calls[0][4]).toMatchObject({ billingMode: 'subscription' });
+        expect(beginRun.mock.calls[0][4]).toMatchObject({
+          billingMode: 'subscription',
+        });
         expect(beginRun.mock.calls[0][4]).not.toHaveProperty('ownerKey');
       });
 
       it('leaves a native OAuth (plan) run unattributed', async () => {
         const ownerForSession = jest.fn();
-        const { beginRun } = await start(ownerForSession, { accountingAuthEnv: {} as AuthEnv });
+        const { beginRun } = await start(ownerForSession, {
+          accountingAuthEnv: {} as AuthEnv,
+        });
         expect(ownerForSession).not.toHaveBeenCalled();
         expect(beginRun.mock.calls[0][4]).not.toHaveProperty('billingMode');
         expect(beginRun.mock.calls[0][4]).not.toHaveProperty('ownerKey');
       });
 
       it('still starts the session when the owner lookup fails', async () => {
-        const ownerForSession = jest.fn().mockRejectedValue(new Error('secret store down'));
-        const { h, beginRun, session } = await start(ownerForSession, { accountingAuthEnv: apiKeyEnv });
+        const ownerForSession = jest
+          .fn()
+          .mockRejectedValue(new Error('secret store down'));
+        const { h, beginRun, session } = await start(ownerForSession, {
+          accountingAuthEnv: apiKeyEnv,
+        });
         expect(session).toBeDefined();
-        expect(beginRun.mock.calls[0][4]).toMatchObject({ billingMode: 'api-key' });
+        expect(beginRun.mock.calls[0][4]).toMatchObject({
+          billingMode: 'api-key',
+        });
         expect(beginRun.mock.calls[0][4]).not.toHaveProperty('ownerKey');
         expect(h.logger.warn).toHaveBeenCalled();
       });
 
       it('does not attribute spend to an unknown owner with no key-owner fallback', async () => {
-        const ownerForSession = jest.fn().mockResolvedValue({ ...owner, identityKind: 'unknown' });
-        const { beginRun } = await start(ownerForSession, { accountingAuthEnv: apiKeyEnv });
-        expect(beginRun.mock.calls[0][4]).toMatchObject({ billingMode: 'api-key' });
+        const ownerForSession = jest
+          .fn()
+          .mockResolvedValue({ ...owner, identityKind: 'unknown' });
+        const { beginRun } = await start(ownerForSession, {
+          accountingAuthEnv: apiKeyEnv,
+        });
+        expect(beginRun.mock.calls[0][4]).toMatchObject({
+          billingMode: 'api-key',
+        });
         expect(beginRun.mock.calls[0][4]).not.toHaveProperty('ownerKey');
       });
 
       describe('direct API-key owner fallback (issue #1727)', () => {
         const keyOwner = {
-          key: 'anthropic#credential:def0', providerId: 'anthropic',
-          identityKind: 'credential', label: 'Anthropic API key',
+          key: 'anthropic#credential:def0',
+          providerId: 'anthropic',
+          identityKind: 'credential',
+          label: 'Anthropic API key',
         };
 
         it("falls back to the run's own captured key's owner when the account is unknown", async () => {
-          const ownerForSession = jest.fn().mockResolvedValue({ ...owner, identityKind: 'unknown' });
+          const ownerForSession = jest
+            .fn()
+            .mockResolvedValue({ ...owner, identityKind: 'unknown' });
           const ownerForCredential = jest.fn().mockReturnValue(keyOwner);
           const { beginRun } = await start(
-            ownerForSession, { accountingAuthEnv: apiKeyEnv }, {}, ownerForCredential,
+            ownerForSession,
+            { accountingAuthEnv: apiKeyEnv },
+            {},
+            ownerForCredential,
           );
-          expect(ownerForCredential).toHaveBeenCalledWith('anthropic', apiKeyEnv.ANTHROPIC_API_KEY);
+          expect(ownerForCredential).toHaveBeenCalledWith(
+            'anthropic',
+            apiKeyEnv.ANTHROPIC_API_KEY,
+          );
           expect(beginRun.mock.calls[0][4]).toMatchObject({
-            billingMode: 'api-key', ownerKey: keyOwner.key,
+            billingMode: 'api-key',
+            ownerKey: keyOwner.key,
           });
         });
 
         it('gives a different stored key a different owner', async () => {
-          const ownerForSession = jest.fn().mockResolvedValue({ ...owner, identityKind: 'unknown' });
-          const firstKeyOwner = { ...keyOwner, key: 'anthropic#credential:aaaa' };
-          const secondKeyOwner = { ...keyOwner, key: 'anthropic#credential:bbbb' };
+          const ownerForSession = jest
+            .fn()
+            .mockResolvedValue({ ...owner, identityKind: 'unknown' });
+          const firstKeyOwner = {
+            ...keyOwner,
+            key: 'anthropic#credential:aaaa',
+          };
+          const secondKeyOwner = {
+            ...keyOwner,
+            key: 'anthropic#credential:bbbb',
+          };
           const { beginRun: firstRun } = await start(
-            ownerForSession, { accountingAuthEnv: apiKeyEnv }, {},
+            ownerForSession,
+            { accountingAuthEnv: apiKeyEnv },
+            {},
             jest.fn().mockReturnValue(firstKeyOwner),
           );
           const { beginRun: secondRun } = await start(
-            ownerForSession, { accountingAuthEnv: { ANTHROPIC_API_KEY: 'sk-ant-other' } as AuthEnv }, {},
+            ownerForSession,
+            {
+              accountingAuthEnv: {
+                ANTHROPIC_API_KEY: 'sk-ant-other',
+              } as AuthEnv,
+            },
+            {},
             jest.fn().mockReturnValue(secondKeyOwner),
           );
-          expect(firstRun.mock.calls[0][4]).toMatchObject({ ownerKey: firstKeyOwner.key });
-          expect(secondRun.mock.calls[0][4]).toMatchObject({ ownerKey: secondKeyOwner.key });
+          expect(firstRun.mock.calls[0][4]).toMatchObject({
+            ownerKey: firstKeyOwner.key,
+          });
+          expect(secondRun.mock.calls[0][4]).toMatchObject({
+            ownerKey: secondKeyOwner.key,
+          });
           expect(firstRun.mock.calls[0][4]!['ownerKey']).not.toBe(
             secondRun.mock.calls[0][4]!['ownerKey'],
           );
         });
 
         it('does not attribute spend when the key-owner fallback is also unknown', async () => {
-          const ownerForSession = jest.fn().mockResolvedValue({ ...owner, identityKind: 'unknown' });
-          const ownerForCredential = jest.fn().mockReturnValue({ ...keyOwner, identityKind: 'unknown' });
+          const ownerForSession = jest
+            .fn()
+            .mockResolvedValue({ ...owner, identityKind: 'unknown' });
+          const ownerForCredential = jest
+            .fn()
+            .mockReturnValue({ ...keyOwner, identityKind: 'unknown' });
           const { beginRun } = await start(
-            ownerForSession, { accountingAuthEnv: apiKeyEnv }, {}, ownerForCredential,
+            ownerForSession,
+            { accountingAuthEnv: apiKeyEnv },
+            {},
+            ownerForCredential,
           );
-          expect(beginRun.mock.calls[0][4]).toMatchObject({ billingMode: 'api-key' });
+          expect(beginRun.mock.calls[0][4]).toMatchObject({
+            billingMode: 'api-key',
+          });
           expect(beginRun.mock.calls[0][4]).not.toHaveProperty('ownerKey');
         });
 
         it('still starts the session when the key-owner fallback fails, and never logs the key', async () => {
-          const ownerForSession = jest.fn().mockResolvedValue({ ...owner, identityKind: 'unknown' });
+          const ownerForSession = jest
+            .fn()
+            .mockResolvedValue({ ...owner, identityKind: 'unknown' });
           const ownerForCredential = jest.fn().mockImplementation(() => {
             throw new Error('secret store down');
           });
           const { h, beginRun, session } = await start(
-            ownerForSession, { accountingAuthEnv: apiKeyEnv }, {}, ownerForCredential,
+            ownerForSession,
+            { accountingAuthEnv: apiKeyEnv },
+            {},
+            ownerForCredential,
           );
           expect(session).toBeDefined();
-          expect(beginRun.mock.calls[0][4]).toMatchObject({ billingMode: 'api-key' });
+          expect(beginRun.mock.calls[0][4]).toMatchObject({
+            billingMode: 'api-key',
+          });
           expect(beginRun.mock.calls[0][4]).not.toHaveProperty('ownerKey');
           expect(h.logger.warn).toHaveBeenCalled();
-          expect(JSON.stringify(h.logger.warn.mock.calls)).not.toContain(apiKeyEnv.ANTHROPIC_API_KEY);
+          expect(JSON.stringify(h.logger.warn.mock.calls)).not.toContain(
+            apiKeyEnv.ANTHROPIC_API_KEY,
+          );
         });
       });
     });
@@ -2715,9 +2859,7 @@ describe('SdkAgentAdapter', () => {
         registry: UnattendedSessionPolicyRegistry | undefined,
       ) {
         const h = makeAdapter({ unattendedPolicies: registry });
-        h.metadataStore.get.mockResolvedValue(
-          stored as never,
-        );
+        h.metadataStore.get.mockResolvedValue(stored as never);
         h.sessionLifecycle.find.mockReturnValue(undefined);
         h.sessionLifecycle.executeQuery.mockResolvedValue({
           sdkQuery: createFakeQuery(),
@@ -2737,9 +2879,11 @@ describe('SdkAgentAdapter', () => {
       });
 
       const executedLevel = (h: AdapterHarness) =>
-        (h.sessionLifecycle.executeQuery.mock.calls[0][0] as {
-          permissionLevel?: string;
-        }).permissionLevel;
+        (
+          h.sessionLifecycle.executeQuery.mock.calls[0][0] as {
+            permissionLevel?: string;
+          }
+        ).permissionLevel;
 
       it.each(['ask', 'auto-edit', 'plan'] as const)(
         'registers the policy under the tab id before executeQuery at level %s',
@@ -2811,9 +2955,11 @@ describe('SdkAgentAdapter', () => {
           await resumeOn(h, 'sess-c', 'tab-t');
           expect(registry.get('tab-t')?.limitedByChild).toBe(true);
 
-          h.metadataStore.get.mockResolvedValue(
-            { sessionId: 'sess-o', workspaceId: '/w', name: 'o' } as never,
-          );
+          h.metadataStore.get.mockResolvedValue({
+            sessionId: 'sess-o',
+            workspaceId: '/w',
+            name: 'o',
+          } as never);
           await resumeOn(h, 'sess-o', 'tab-t');
 
           expect(registry.get('tab-t')).toBeUndefined();
@@ -2912,10 +3058,7 @@ describe('SdkAgentAdapter', () => {
           await resumeOn(h, 'sess-c', 'tab-t');
 
           await expect(
-            h.adapter.endSessionIfTokenMatches(
-              'tab-t' as SessionId,
-              'token',
-            ),
+            h.adapter.endSessionIfTokenMatches('tab-t' as SessionId, 'token'),
           ).rejects.toThrow('end');
 
           expect(registry.get('tab-t')).toBeUndefined();
@@ -3124,7 +3267,10 @@ describe('SdkAgentAdapter', () => {
         it('gives no write root outside its directory for a damaged record', async () => {
           const registry = new UnattendedSessionPolicyRegistry();
           const h = setup(
-            { ...recordFor('sess-c', { version: 99 }), workingDirectory: undefined },
+            {
+              ...recordFor('sess-c', { version: 99 }),
+              workingDirectory: undefined,
+            },
             registry,
           );
           await h.adapter.initialize();
@@ -3313,7 +3459,10 @@ describe('SdkAgentAdapter', () => {
 
         await h.adapter.resumeSession(
           'sess-c' as SessionId,
-          { tabId: 'tab-c', permissionLevel: 'auto-edit' } as AISessionConfig & {
+          {
+            tabId: 'tab-c',
+            permissionLevel: 'auto-edit',
+          } as AISessionConfig & {
             tabId: string;
           },
         );
@@ -3413,6 +3562,59 @@ describe('SdkAgentAdapter', () => {
           return h;
         };
 
+        it.each<[Level, Level]>([
+          ['yolo', 'ask'],
+          ['plan', 'plan'],
+        ])(
+          'a level %s chosen while the resume prepares gives an ask child %s',
+          async (choice, expected) => {
+            const h = setup(
+              childRecord(limitRecord('ask')),
+              registryWithParent('ask'),
+            );
+            await h.adapter.initialize();
+            let latest: Level = 'ask';
+            await h.adapter.resumeSession(
+              'sess-c' as SessionId,
+              {
+                tabId: 'tab-c',
+                permissionLevel: 'ask',
+                resolvePermissionLevel: () => latest,
+              } as AISessionConfig & { tabId: string },
+            );
+            latest = choice;
+            const executed = h.sessionLifecycle.executeQuery.mock
+              .calls[0][0] as {
+              resolvePermissionLevel?: () => Level | undefined;
+            };
+            expect(executed.resolvePermissionLevel?.()).toBe(expected);
+          },
+        );
+
+        it('refuses the start when a yolo child is lowered after its preparation', async () => {
+          const h = setup(
+            childRecord(limitRecord('ask')),
+            registryWithParent('yolo'),
+          );
+          await h.adapter.initialize();
+          let latest: Level | undefined = undefined;
+          await h.adapter.resumeSession(
+            'sess-c' as SessionId,
+            {
+              tabId: 'tab-c',
+              resolvePermissionLevel: () => latest,
+            } as AISessionConfig & { tabId: string },
+          );
+          const executed = h.sessionLifecycle.executeQuery.mock.calls[0][0] as {
+            resolvePermissionLevel?: () => Level | undefined;
+          };
+          expect(executed.resolvePermissionLevel?.()).toBe('yolo');
+          latest = 'ask';
+          expect(() => executed.resolvePermissionLevel?.()).toThrow(
+            'changed while it started',
+          );
+        });
+
         it('resumes at yolo with no policy when the parent was raised to yolo', async () => {
           const registry = registryWithParent('yolo');
           const h = await resume(limitRecord('ask'), registry);
@@ -3471,7 +3673,10 @@ describe('SdkAgentAdapter', () => {
           const h = await resume({ version: 99 }, registry, 'yolo');
           expect(executedLevel(h)).toBe('ask');
           expect(registry.get('tab-c')).toEqual(
-            expect.objectContaining({ limitedByChild: true, bashAllowlist: [] }),
+            expect.objectContaining({
+              limitedByChild: true,
+              bashAllowlist: [],
+            }),
           );
           expect(h.logger.warn).toHaveBeenCalledWith(
             expect.stringContaining('Stored child limit is damaged'),
@@ -3709,8 +3914,13 @@ describe('SdkAgentAdapter', () => {
       await h.adapter.initialize();
       const tab = 'tab_resume';
       const fork = 'aaaaaaaa-bbbb-4ccc-8ddd-000000000534' as SessionId;
-      h.sessionLifecycle.executeQuery.mockResolvedValueOnce(queryResult('resumed'));
-      await h.adapter.resumeSession(SESSION as SessionId, makeSessionConfig({ tabId: tab }));
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce(
+        queryResult('resumed'),
+      );
+      await h.adapter.resumeSession(
+        SESSION as SessionId,
+        makeSessionConfig({ tabId: tab }),
+      );
       const stream = h.streamTransformer.transform.mock.calls[0][0];
       await stream.onSessionIdResolved?.(tab, fork);
       const record = {
@@ -3726,8 +3936,14 @@ describe('SdkAgentAdapter', () => {
       stream.onBudgetToolUses?.(fork, ['call']);
       stream.onTurnEnd?.();
       stream.onBudgetStreamEnd?.();
-      expect(h.sessionBudget.observeToolUses).toHaveBeenCalledWith(fork, ['call']);
-      expect(h.sessionLifecycle.onTurnTerminal).toHaveBeenCalledWith(tab, false, stream.runToken);
+      expect(h.sessionBudget.observeToolUses).toHaveBeenCalledWith(fork, [
+        'call',
+      ]);
+      expect(h.sessionLifecycle.onTurnTerminal).toHaveBeenCalledWith(
+        tab,
+        false,
+        stream.runToken,
+      );
       expect(h.sessionBudget.onBudgetStreamEnd).toHaveBeenCalledWith(fork);
     });
 
@@ -4288,24 +4504,34 @@ describe('SdkAgentAdapter', () => {
       'reports a %s change once, after the live change',
       async (source) => {
         const { h, listener } = setup();
-        h.sessionLifecycle.setSessionPermissionLevel.mockImplementation(async () => {
-          expect(listener).not.toHaveBeenCalled();
-        });
-        await h.adapter.setSessionPermissionLevel('sess-c' as SessionId, 'acceptEdits', source);
+        h.sessionLifecycle.setSessionPermissionLevel.mockImplementation(
+          async () => {
+            expect(listener).not.toHaveBeenCalled();
+          },
+        );
+        await h.adapter.setSessionPermissionLevel(
+          'sess-c' as SessionId,
+          'acceptEdits',
+          source,
+        );
         expect(listener.mock.calls).toEqual([['sess-c', 'auto-edit', source]]);
       },
     );
 
     it('reports a user change by default, also when the level cannot be stored', async () => {
       const { h, listener } = setup();
-      h.metadataStore.setChildUserLevel.mockRejectedValue(new Error('disk full'));
+      h.metadataStore.setChildUserLevel.mockRejectedValue(
+        new Error('disk full'),
+      );
       await h.adapter.setSessionPermissionLevel('sess-c' as SessionId, 'plan');
       expect(listener.mock.calls).toEqual([['sess-c', 'plan', 'user']]);
     });
 
     it('reports nothing when the live change fails', async () => {
       const { h, listener } = setup();
-      h.sessionLifecycle.setSessionPermissionLevel.mockRejectedValue(new Error('no session'));
+      h.sessionLifecycle.setSessionPermissionLevel.mockRejectedValue(
+        new Error('no session'),
+      );
       await expect(
         h.adapter.setSessionPermissionLevel('sess-c' as SessionId, 'yolo'),
       ).rejects.toThrow('no session');
@@ -4314,11 +4540,16 @@ describe('SdkAgentAdapter', () => {
 
     it('does not fail the change when the listener throws', async () => {
       const { h, listener } = setup();
-      listener.mockImplementation(() => { throw new Error('listener down'); });
+      listener.mockImplementation(() => {
+        throw new Error('listener down');
+      });
       await expect(
         h.adapter.setSessionPermissionLevel('sess-c' as SessionId, 'plan'),
       ).resolves.toBeUndefined();
-      expect(h.metadataStore.setChildUserLevel).toHaveBeenCalledWith('sess-c', 'plan');
+      expect(h.metadataStore.setChildUserLevel).toHaveBeenCalledWith(
+        'sess-c',
+        'plan',
+      );
     });
   });
 
@@ -4357,7 +4588,9 @@ describe('SdkAgentAdapter', () => {
 
     it('logs a store error and does not reject', async () => {
       const h = makeAdapter();
-      h.metadataStore.setChildUserLevel.mockRejectedValue(new Error('disk full'));
+      h.metadataStore.setChildUserLevel.mockRejectedValue(
+        new Error('disk full'),
+      );
       await expect(
         h.adapter.setSessionPermissionLevel('sess-c' as SessionId, 'yolo'),
       ).resolves.toBeUndefined();
@@ -4371,8 +4604,14 @@ describe('SdkAgentAdapter', () => {
       'applies a %s change and stores no user level',
       async (source) => {
         const h = makeAdapter();
-        await h.adapter.setSessionPermissionLevel('sess-c' as SessionId, 'yolo', source);
-        expect(h.sessionLifecycle.setSessionPermissionLevel).toHaveBeenCalledWith('sess-c', 'yolo');
+        await h.adapter.setSessionPermissionLevel(
+          'sess-c' as SessionId,
+          'yolo',
+          source,
+        );
+        expect(
+          h.sessionLifecycle.setSessionPermissionLevel,
+        ).toHaveBeenCalledWith('sess-c', 'yolo');
         expect(h.metadataStore.setChildUserLevel).not.toHaveBeenCalled();
       },
     );
@@ -4385,10 +4624,17 @@ describe('SdkAgentAdapter', () => {
       } as unknown as ReturnType<typeof h.sessionLifecycle.find>);
       h.metadataStore.getChildUserLevel.mockResolvedValue('plan');
 
-      expect(await h.adapter.readUserPermissionLevel('tab-c' as SessionId)).toBe('plan');
+      expect(
+        await h.adapter.readUserPermissionLevel('tab-c' as SessionId),
+      ).toBe('plan');
       expect(h.metadataStore.getChildUserLevel).toHaveBeenCalledWith('sess-c');
-      await h.adapter.restoreUserPermissionLevel('tab-c' as SessionId, undefined);
-      expect(h.metadataStore.setChildUserLevel.mock.calls).toEqual([['sess-c', undefined]]);
+      await h.adapter.restoreUserPermissionLevel(
+        'tab-c' as SessionId,
+        undefined,
+      );
+      expect(h.metadataStore.setChildUserLevel.mock.calls).toEqual([
+        ['sess-c', undefined],
+      ]);
     });
 
     it('reads and restores the pending level before the SDK id is known', async () => {
@@ -4409,7 +4655,9 @@ describe('SdkAgentAdapter', () => {
 
     it('rejects when the stored level cannot be restored', async () => {
       const h = makeAdapter();
-      h.metadataStore.setChildUserLevel.mockRejectedValue(new Error('disk full'));
+      h.metadataStore.setChildUserLevel.mockRejectedValue(
+        new Error('disk full'),
+      );
       await expect(
         h.adapter.restoreUserPermissionLevel('sess-c' as SessionId, 'plan'),
       ).rejects.toThrow('disk full');
@@ -4458,7 +4706,8 @@ describe('SdkAgentAdapter', () => {
         await h.adapter.setSessionPermissionLevel('tab_1' as SessionId, 'yolo');
         expect(h.metadataStore.setChildUserLevel).not.toHaveBeenCalled();
         if (removed) {
-          for (const [listener] of h.sessionLifecycle.onRecordRemoved.mock.calls)
+          for (const [listener] of h.sessionLifecycle.onRecordRemoved.mock
+            .calls)
             listener(live);
         }
 
@@ -4467,7 +4716,9 @@ describe('SdkAgentAdapter', () => {
         if (!callback) throw new Error('Expected session ID callback');
         await callback('tab_1', 'sess-c');
 
-        expect(h.metadataStore.create.mock.calls[0][8]?.userLevel).toBe(expected);
+        expect(h.metadataStore.create.mock.calls[0][8]?.userLevel).toBe(
+          expected,
+        );
       },
     );
   });
@@ -4590,7 +4841,12 @@ describe('SdkAgentAdapter', () => {
         async (level) => {
           const registry = new UnattendedSessionPolicyRegistry();
           const register = jest.spyOn(registry, 'register');
-          const h = await relaunch(record(limitRecord(level)), registry, undefined, 'tab-c');
+          const h = await relaunch(
+            record(limitRecord(level)),
+            registry,
+            undefined,
+            'tab-c',
+          );
           expect(register).toHaveBeenCalledTimes(1);
           expect(register.mock.calls[0][0]).toBe('tab-c');
           expect(slashConfig(h).permissionLevel).toBe(level);
@@ -4615,20 +4871,26 @@ describe('SdkAgentAdapter', () => {
 
       it('treats a damaged record as limited at ask', async () => {
         const registry = new UnattendedSessionPolicyRegistry();
-        const h = await relaunch(record({ version: 1, level: 'bogus' }), registry);
+        const h = await relaunch(
+          record({ version: 1, level: 'bogus' }),
+          registry,
+        );
         expect(slashConfig(h).permissionLevel).toBe('ask');
       });
 
       it.each([
         ['an absent record', record()],
         ['no record', null],
-      ])('registers nothing and passes no level for %s', async (_name, stored) => {
-        const registry = new UnattendedSessionPolicyRegistry();
-        const register = jest.spyOn(registry, 'register');
-        const h = await relaunch(stored, registry);
-        expect(register).not.toHaveBeenCalled();
-        expect('permissionLevel' in slashConfig(h)).toBe(false);
-      });
+      ])(
+        'registers nothing and passes no level for %s',
+        async (_name, stored) => {
+          const registry = new UnattendedSessionPolicyRegistry();
+          const register = jest.spyOn(registry, 'register');
+          const h = await relaunch(stored, registry);
+          expect(register).not.toHaveBeenCalled();
+          expect('permissionLevel' in slashConfig(h)).toBe(false);
+        },
+      );
 
       it('never falls back to the global level when a policy exists but no record is stored yet', async () => {
         const registry = new UnattendedSessionPolicyRegistry();
@@ -4750,11 +5012,9 @@ describe('SdkAgentAdapter', () => {
           abortController: new AbortController(),
         } as ExecuteQueryResult);
         await h.adapter.initialize();
-        await h.adapter.executeSlashCommand(
-          'tab-c' as SessionId,
-          '/compact',
-          { tabId: 'tab-c' } as never,
-        );
+        await h.adapter.executeSlashCommand('tab-c' as SessionId, '/compact', {
+          tabId: 'tab-c',
+        } as never);
         expect(h.metadataStore.get).toHaveBeenCalledWith('sess-c');
         expect(slashConfig(h).permissionLevel).toBe('plan');
       });
@@ -4769,22 +5029,26 @@ describe('SdkAgentAdapter', () => {
     it.each([
       [true, true],
       [undefined, false],
-    ] as const)('forwards continuationRedelivery %s to an ambient relaunch as %s', async (asked, forwarded) => {
-      const h = makeAdapter();
-      await h.adapter.initialize();
-      h.sessionLifecycle.executeSlashCommandQuery.mockResolvedValueOnce({
-        sdkQuery: createFakeQuery(),
-        initialModel: 'claude',
-        abortController: new AbortController(),
-      } as ExecuteQueryResult);
-      await h.adapter.executeSlashCommand('sess-1' as SessionId, '/compact', {
-        tabId: 'tab-1',
-        ...(asked ? { continuationRedelivery: asked } : {}),
-      });
-      expect(
-        h.sessionLifecycle.executeSlashCommandQuery.mock.calls[0][2].continuationRedelivery,
-      ).toBe(forwarded);
-    });
+    ] as const)(
+      'forwards continuationRedelivery %s to an ambient relaunch as %s',
+      async (asked, forwarded) => {
+        const h = makeAdapter();
+        await h.adapter.initialize();
+        h.sessionLifecycle.executeSlashCommandQuery.mockResolvedValueOnce({
+          sdkQuery: createFakeQuery(),
+          initialModel: 'claude',
+          abortController: new AbortController(),
+        } as ExecuteQueryResult);
+        await h.adapter.executeSlashCommand('sess-1' as SessionId, '/compact', {
+          tabId: 'tab-1',
+          ...(asked ? { continuationRedelivery: asked } : {}),
+        });
+        expect(
+          h.sessionLifecycle.executeSlashCommandQuery.mock.calls[0][2]
+            .continuationRedelivery,
+        ).toBe(forwarded);
+      },
+    );
 
     it('refuses a legacy child slash relaunch without phase evidence', async () => {
       const h = makeAdapter();
@@ -5451,10 +5715,15 @@ describe('SdkAgentAdapter', () => {
       const arg = await startNewSession(h);
       const snapshot = { ...snapshotFor(REAL_ID), provisional: true };
       const record = {
-        token: arg.runToken, turnInFlight: true, realSessionId: REAL_ID,
-        abortController: new AbortController(), lastResultWasInterruptedLate: false,
+        token: arg.runToken,
+        turnInFlight: true,
+        realSessionId: REAL_ID,
+        abortController: new AbortController(),
+        lastResultWasInterruptedLate: false,
       };
-      h.sessionLifecycle.find.mockReturnValue(record as ReturnType<SessionLifecycleManager['find']>);
+      h.sessionLifecycle.find.mockReturnValue(
+        record as ReturnType<SessionLifecycleManager['find']>,
+      );
       arg.onBudgetUsage?.(snapshot);
       expect(h.sessionBudget.observeInTurn).toHaveBeenCalledWith(snapshot);
       const tools = () => arg.onBudgetToolUses?.(REAL_ID as SessionId, ['id']);
@@ -5470,7 +5739,9 @@ describe('SdkAgentAdapter', () => {
       expect(h.sessionBudget.recordCompaction).not.toHaveBeenCalled();
       record.turnInFlight = true;
       record.lastResultWasInterruptedLate = true;
-      (arg.onResultStats as ResultStatsCallback)(resultStats(snapshotFor(REAL_ID)));
+      (arg.onResultStats as ResultStatsCallback)(
+        resultStats(snapshotFor(REAL_ID)),
+      );
       expect(h.sessionBudget.observe).not.toHaveBeenCalled();
       record.abortController.abort();
       tools();
@@ -5903,7 +6174,11 @@ describe('SdkAgentAdapter', () => {
 
       (arg.onTurnEnd as () => void)();
 
-      expect(h.sessionLifecycle.onTurnTerminal).toHaveBeenCalledWith('tab_1', false, arg.runToken);
+      expect(h.sessionLifecycle.onTurnTerminal).toHaveBeenCalledWith(
+        'tab_1',
+        false,
+        arg.runToken,
+      );
       expect(callOrder).toEqual(['terminal', 'markTurnEnded']);
     });
 
@@ -6831,37 +7106,44 @@ describe('SdkAgentAdapter', () => {
         },
       );
 
-      it.each(['openrouter', 'anthropic', 'claude-cli'])('emits the resumed session ID when the %s provider write fails', async (providerId) => {
-        const h = makeAdapter();
-        await h.adapter.initialize();
-        const failure = new Error('storage unavailable');
-        h.metadataStore.updateProvider.mockRejectedValueOnce(failure);
-        h.sessionLifecycle.bindRealSessionId.mockReturnValue('bound');
-        h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
-          sdkQuery: createFakeQuery(),
-          initialModel: 'claude',
-          abortController: new AbortController(),
-          sessionToken: 'resume-owner',
-          capacityRoute: { kind: 'proxy', providerId: 'openrouter' },
-        } as ExecuteQueryResult);
-        const resolved = jest.fn();
-        h.adapter.setSessionIdResolvedCallback(resolved);
+      it.each(['openrouter', 'anthropic', 'claude-cli'])(
+        'emits the resumed session ID when the %s provider write fails',
+        async (providerId) => {
+          const h = makeAdapter();
+          await h.adapter.initialize();
+          const failure = new Error('storage unavailable');
+          h.metadataStore.updateProvider.mockRejectedValueOnce(failure);
+          h.sessionLifecycle.bindRealSessionId.mockReturnValue('bound');
+          h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+            sdkQuery: createFakeQuery(),
+            initialModel: 'claude',
+            abortController: new AbortController(),
+            sessionToken: 'resume-owner',
+            capacityRoute: { kind: 'proxy', providerId: 'openrouter' },
+          } as ExecuteQueryResult);
+          const resolved = jest.fn();
+          h.adapter.setSessionIdResolvedCallback(resolved);
 
-        await h.adapter.resumeSession(
-          REAL_ID as SessionId,
-          {
+          await h.adapter.resumeSession(REAL_ID as SessionId, {
             ...makeSessionConfig({ tabId: TAB_ID }),
-            ...(providerId !== 'openrouter' && { providerProfile: { providerId } as ProviderProfile }),
-          },
-        );
-        await expect(deliverInit(h, REAL_ID)).resolves.toBeUndefined();
-        expect(h.metadataStore.updateProvider).toHaveBeenCalledWith(REAL_ID, providerId);
-        expect(resolved).toHaveBeenCalledWith(TAB_ID, REAL_ID);
-        expect(h.logger.error).toHaveBeenCalledWith(
-          expect.stringContaining('Failed to update resumed session provider'),
-          failure,
-        );
-      });
+            ...(providerId !== 'openrouter' && {
+              providerProfile: { providerId } as ProviderProfile,
+            }),
+          });
+          await expect(deliverInit(h, REAL_ID)).resolves.toBeUndefined();
+          expect(h.metadataStore.updateProvider).toHaveBeenCalledWith(
+            REAL_ID,
+            providerId,
+          );
+          expect(resolved).toHaveBeenCalledWith(TAB_ID, REAL_ID);
+          expect(h.logger.error).toHaveBeenCalledWith(
+            expect.stringContaining(
+              'Failed to update resumed session provider',
+            ),
+            failure,
+          );
+        },
+      );
 
       describe('readReboundSource', () => {
         type ReboundSourceReader = {
@@ -7099,18 +7381,22 @@ describe('SdkAgentAdapter account selection on live and relaunched runs (B15)', 
     const sessionId = 'sess-1' as SessionId;
     const endSessionIfTokenMatches = jest.fn();
     const executeQuery = jest.fn();
-    const lifecycle = Object.assign(Object.create(SessionLifecycleManager.prototype), {
-      logger: h.logger,
-      _registry: { find: () => ({ realSessionId: sessionId }) },
-      _control: { endSessionIfTokenMatches },
-      _queryExecutor: { executeQuery },
-    }) as SessionLifecycleManager;
+    const lifecycle = Object.assign(
+      Object.create(SessionLifecycleManager.prototype),
+      {
+        logger: h.logger,
+        _registry: { find: () => ({ realSessionId: sessionId }) },
+        _control: { endSessionIfTokenMatches },
+        _queryExecutor: { executeQuery },
+      },
+    ) as SessionLifecycleManager;
     h.sessionLifecycle.executeSlashCommandQuery.mockImplementation(
       lifecycle.executeSlashCommandQuery.bind(lifecycle),
     );
     const message = 'Work is still running: task-a. Nothing was closed.';
     let workStarted = false;
-    const readQueryReplacementBlocker = () => workStarted ? message : undefined;
+    const readQueryReplacementBlocker = () =>
+      workStarted ? message : undefined;
     expect(readQueryReplacementBlocker()).toBeUndefined();
     h.metadataStore.get.mockImplementationOnce(async () => {
       await Promise.resolve();
@@ -7118,9 +7404,11 @@ describe('SdkAgentAdapter account selection on live and relaunched runs (B15)', 
       return null;
     });
 
-    await expect(h.adapter.executeSlashCommand(sessionId, '/session-handoff', {
-      readQueryReplacementBlocker,
-    })).rejects.toThrow(message);
+    await expect(
+      h.adapter.executeSlashCommand(sessionId, '/session-handoff', {
+        readQueryReplacementBlocker,
+      }),
+    ).rejects.toThrow(message);
 
     expect(endSessionIfTokenMatches).not.toHaveBeenCalled();
     expect(executeQuery).not.toHaveBeenCalled();
@@ -7132,18 +7420,27 @@ describe('SdkAgentAdapter account selection on live and relaunched runs (B15)', 
     await h.adapter.initialize();
     const endSessionIfTokenMatches = jest.fn();
     const executeQuery = jest.fn();
-    const lifecycle = Object.assign(Object.create(SessionLifecycleManager.prototype), {
-      logger: h.logger,
-      _registry: { find: () => ({ realSessionId: 'sess-1', rootSessionState: 'running' }) },
-      _control: { endSessionIfTokenMatches },
-      _queryExecutor: { executeQuery },
-    }) as SessionLifecycleManager;
+    const lifecycle = Object.assign(
+      Object.create(SessionLifecycleManager.prototype),
+      {
+        logger: h.logger,
+        _registry: {
+          find: () => ({
+            realSessionId: 'sess-1',
+            rootSessionState: 'running',
+          }),
+        },
+        _control: { endSessionIfTokenMatches },
+        _queryExecutor: { executeQuery },
+      },
+    ) as SessionLifecycleManager;
     h.sessionLifecycle.executeSlashCommandQuery.mockImplementation(
       lifecycle.executeSlashCommandQuery.bind(lifecycle),
     );
 
-    await expect(h.adapter.executeSlashCommand('sess-1' as SessionId, '/compact', {}))
-      .rejects.toThrow('The session is busy');
+    await expect(
+      h.adapter.executeSlashCommand('sess-1' as SessionId, '/compact', {}),
+    ).rejects.toThrow('The session is busy');
     expect(endSessionIfTokenMatches).not.toHaveBeenCalled();
     expect(executeQuery).not.toHaveBeenCalled();
   });
@@ -7186,4 +7483,33 @@ describe('SdkAgentAdapter account selection on live and relaunched runs (B15)', 
       expect(options.sessionConfig).toBe(sessionConfig);
     },
   );
+});
+
+describe('SdkAgentAdapter peer notice capabilities', () => {
+  it('reports batchesPeerNotices, isTurnQueued, and peerNoticeKey from the live record', () => {
+    const h = makeAdapter();
+    const tabId = 'tab-peer' as SessionId;
+    const realId = '11111111-1111-4111-8111-111111111111' as SessionId;
+    const hook = () => 'rendered';
+
+    expect(h.adapter.batchesPeerNotices(tabId)).toBe(false);
+    expect(h.adapter.isTurnQueued(tabId, hook)).toBe(false);
+    expect(h.adapter.peerNoticeKey(tabId)).toBe(tabId);
+
+    const record = {
+      tabId,
+      realSessionId: realId,
+      messageQueue: [{ renderAtDelivery: hook }],
+    } as unknown as ReturnType<SessionLifecycleManager['find']>;
+    h.sessionLifecycle.find.mockImplementation((id) =>
+      id === tabId || id === realId ? record : undefined,
+    );
+
+    expect(h.adapter.batchesPeerNotices(tabId)).toBe(true);
+    expect(h.adapter.batchesPeerNotices(realId)).toBe(true);
+    expect(h.adapter.isTurnQueued(tabId, hook)).toBe(true);
+    expect(h.adapter.isTurnQueued(tabId, () => 'other')).toBe(false);
+    expect(h.adapter.peerNoticeKey(tabId)).toBe(realId);
+    expect(h.adapter.peerNoticeKey(realId)).toBe(realId);
+  });
 });

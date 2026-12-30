@@ -2,7 +2,7 @@
  * Visual check for the knowledge ingestion surfaces (TASK_2026_2577).
  *
  * Captures, in both themes:
- *   1. the Knowledge library pane of the Memory tab (bases, sources, counts),
+ *   1. the Knowledge library pane of the Knowledge tab (bases, sources, counts),
  *   2. its review step, where documents are kept or excluded,
  *   3. the Setup Hub base selector before the base is on (the U8 disclosure),
  *   4. the same selector after it is on, with the decision-state control,
@@ -518,12 +518,13 @@ for (const theme of ['dark', 'light'] as const) {
       `knowledge-used-strip-${theme}`,
     );
 
-    // 2. The Knowledge library pane of the Memory tab.
-    await ui.openTab('memory');
+    // 2. The Knowledge library pane of the Knowledge tab.
+    await ui.openTab('knowledge');
     await setTheme(page, theme);
     await page
-      .locator('[data-testid="thoth-section-memory"]')
-      .getByRole('tab', { name: 'Knowledge library', exact: true })
+      .locator(
+        '[data-testid="thoth-section-knowledge"] [data-tab-id="library"]',
+      )
       .click();
     const pane = page.locator('[data-testid="knowledge-library-pane"]');
     await expect(pane).toBeVisible();
@@ -536,7 +537,9 @@ for (const theme of ['dark', 'light'] as const) {
     await capture(page, pane, `knowledge-library-${theme}`);
 
     // 3. The review step of the source that is waiting for a verdict.
-    await page.locator(`[data-testid="knowledge-review-${SOURCE_REVIEW}"]`).click();
+    await page
+      .locator(`[data-testid="knowledge-review-${SOURCE_REVIEW}"]`)
+      .click();
     const review = page.locator('[data-testid="knowledge-review-section"]');
     await expect(review).toBeVisible();
     await expect(review).toContainText('docs/pricing.md');
@@ -557,6 +560,5 @@ for (const theme of ['dark', 'light'] as const) {
     await page.locator('[data-testid="knowledge-turn-on"]').click();
     await expect(page.locator('[data-testid="knowledge-on"]')).toBeVisible();
     await capture(page, selector, `knowledge-selector-on-${theme}`);
-
   });
 }

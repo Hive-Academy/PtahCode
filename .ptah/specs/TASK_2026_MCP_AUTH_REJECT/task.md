@@ -13,7 +13,6 @@ description: "Fix MCP authentication failures for running sessions when session 
 
 # TASK_2026_MCP_AUTH_REJECT — Ptah MCP rejects a running session
 
-status: in-review
 type: BUGFIX (investigation first, read-only until the root cause is known)
 
 ## Symptom

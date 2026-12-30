@@ -256,6 +256,9 @@ describe('CorpusListComponent', () => {
   });
 
   it('clears the strip without breaking the corpus list when suggestCorpora rejects', async () => {
+    const warn = jest
+      .spyOn(console, 'warn')
+      .mockImplementation(() => undefined);
     rpcMock.suggestCorpora.mockRejectedValue(new Error('suggest gone'));
     rpcMock.listCorpora.mockResolvedValue({
       corpora: [
@@ -284,6 +287,12 @@ describe('CorpusListComponent', () => {
     // … and the failure did not raise the error banner nor the strip.
     expect(text).not.toContain('suggest gone');
     expect(text).not.toContain('Suggested boards');
+    // The failure is logged, so it is not lost.
+    expect(warn).toHaveBeenCalledWith(
+      '[corpus-list] suggestCorpora failed',
+      expect.any(Error),
+    );
+    warn.mockRestore();
   });
 
   it('onCreateSuggestion routes through runBuild (corpus:build)', async () => {
@@ -325,5 +334,312 @@ describe('CorpusListComponent', () => {
     fixture.detectChanges();
 
     expect(rpcMock.buildCorpus).toHaveBeenCalledWith(suggestion.filter);
+  });
+
+  it('emits corporaStateChange on load, build, prime, delete, and failure', async () => {
+    const events: Array<{ count: number | null; error: boolean }> = [];
+    const board = (name: string) => ({
+      id: `c-${name}`,
+      name,
+      count: 3,
+      builtAt: 1700000000000,
+      rebuiltAt: null,
+      workspaceRoot: '/ws',
+    });
+    rpcMock.listCorpora.mockResolvedValueOnce({ corpora: [board('alpha')] });
+    rpcMock.buildCorpus.mockResolvedValue({ corpus: board('beta') });
+    rpcMock.primeCorpus.mockResolvedValue({ sessionId: VALID_SESSION_ID });
+    rpcMock.deleteCorpus.mockResolvedValue({ deleted: true });
+
+    const fixture = TestBed.createComponent(CorpusListComponent);
+    fixture.componentInstance.corporaStateChange.subscribe((e) =>
+      events.push(e),
+    );
+    fixture.detectChanges();
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+
+    expect(events).toEqual([{ count: 1, error: false }]);
+
+    // Build
+    rpcMock.listCorpora.mockResolvedValueOnce({
+      corpora: [board('alpha'), board('beta')],
+    });
+    fixture.componentInstance['onSubmitBuild']({
+      name: 'beta',
+      concepts: ['beta'],
+      limit: 50,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events).toEqual([
+      { count: 1, error: false },
+      { count: 2, error: false },
+    ]);
+
+    // Prime
+    rpcMock.listCorpora.mockResolvedValueOnce({
+      corpora: [board('alpha'), board('beta')],
+    });
+    fixture.componentInstance['onPrimeInNewChat'](board('alpha'));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events).toEqual([
+      { count: 1, error: false },
+      { count: 2, error: false },
+      { count: 2, error: false },
+    ]);
+
+    // Delete
+    const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      rpcMock.listCorpora.mockResolvedValueOnce({ corpora: [board('beta')] });
+      fixture.componentInstance['onDelete'](board('alpha'));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(events.at(-1)).toEqual({ count: 1, error: false });
+    } finally {
+      confirmSpy.mockRestore();
+    }
+
+    // Failed reload
+    rpcMock.listCorpora.mockRejectedValueOnce(new Error('boom'));
+    fixture.componentInstance['onRefresh']();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events.at(-1)).toEqual({ count: null, error: true });
+  });
+
+  it('drops stale workspace A list/suggest success and rejection after switching to workspace B', async () => {
+    const wsInfo = TestBed.inject(AppStateManager).workspaceInfo as ReturnType<
+      typeof signal<{ name: string; path: string; type: string } | null>
+    >;
+    wsInfo.set({ name: 'a', path: '/ws-a', type: 'workspace' });
+
+    let resolveA!: (v: unknown) => void;
+    let rejectA!: (err: unknown) => void;
+    let resolveSuggestA!: (v: unknown) => void;
+    let resolveB!: (v: unknown) => void;
+
+    rpcMock.listCorpora
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveA = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveB = resolve;
+          }),
+      );
+    rpcMock.suggestCorpora.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSuggestA = resolve;
+        }),
+    );
+
+    const events: Array<{ count: number | null; error: boolean }> = [];
+    const fixture = TestBed.createComponent(CorpusListComponent);
+    fixture.componentInstance.corporaStateChange.subscribe((e) =>
+      events.push(e),
+    );
+    fixture.detectChanges();
+
+    // Switch to workspace B while A's listCorpora is still pending.
+    wsInfo.set({ name: 'b', path: '/ws-b', type: 'workspace' });
+    fixture.detectChanges();
+
+    // Resolve B first with 1 board.
+    resolveB({
+      corpora: [
+        {
+          id: 'b-1',
+          name: 'b-board',
+          count: 5,
+          builtAt: 1700000000000,
+          rebuiltAt: null,
+          workspaceRoot: '/ws-b',
+        },
+      ],
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+
+    expect(events).toEqual([{ count: 1, error: false }]);
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain(
+      'b-board',
+    );
+
+    // Late resolution from workspace A must NOT overwrite B's rows or emit A's count.
+    resolveA({
+      corpora: [
+        {
+          id: 'a-1',
+          name: 'a-board',
+          count: 9,
+          builtAt: 1700000000000,
+          rebuiltAt: null,
+          workspaceRoot: '/ws-a',
+        },
+      ],
+    });
+    resolveSuggestA?.({ suggestions: [] });
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+
+    expect(events).toEqual([{ count: 1, error: false }]);
+    const textAfterLateSuccess =
+      (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(textAfterLateSuccess).toContain('b-board');
+    expect(textAfterLateSuccess).not.toContain('a-board');
+
+    // Now test late rejection from workspace B when switching to C.
+    let resolveC!: (v: unknown) => void;
+    rpcMock.listCorpora
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectA = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveC = resolve;
+          }),
+      );
+
+    fixture.componentInstance['onRefresh']();
+    wsInfo.set({ name: 'c', path: '/ws-c', type: 'workspace' });
+    fixture.detectChanges();
+
+    // B's request rejects while C is still loading: must not set error or clear C's loading!
+    rejectA(new Error('stale A failed'));
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+    expect(fixture.componentInstance['loading']()).toBe(true);
+    expect(fixture.componentInstance['error']()).toBeNull();
+
+    resolveC({ corpora: [] });
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+    expect(events.at(-1)).toEqual({ count: 0, error: false });
+  });
+
+  describe('overlapping row actions', () => {
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+    const board = (name: string) => ({
+      id: `c-${name}`,
+      name,
+      count: 3,
+      builtAt: 1700000000000,
+      rebuiltAt: null,
+      workspaceRoot: '/ws',
+    });
+
+    function deferred() {
+      let resolve!: (v: unknown) => void;
+      let reject!: (err: unknown) => void;
+      const promise = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    async function startPrimeThenRebuild() {
+      const prime = deferred();
+      const rebuild = deferred();
+      rpcMock.listCorpora.mockResolvedValue({
+        corpora: [board('alpha'), board('beta')],
+      });
+      rpcMock.primeCorpus.mockReturnValue(prime.promise);
+      rpcMock.rebuildCorpus.mockReturnValue(rebuild.promise);
+      const fixture = TestBed.createComponent(CorpusListComponent);
+      fixture.detectChanges();
+      await flush();
+      fixture.detectChanges();
+      const root = fixture.nativeElement as HTMLElement;
+      const button = (label: string) =>
+        root.querySelector(`[aria-label="${label}"]`) as HTMLButtonElement;
+      button('Prime corpus alpha in a new chat').click();
+      button('Rebuild corpus beta').click();
+      fixture.detectChanges();
+      const settle = async () => {
+        await flush();
+        fixture.detectChanges();
+      };
+      return { fixture, root, button, prime, rebuild, settle };
+    }
+
+    it('opens the primed session of one row while another row rebuilds', async () => {
+      const { button, prime, rebuild, settle } = await startPrimeThenRebuild();
+      expect(button('Delete corpus alpha').disabled).toBe(true);
+      expect(button('Delete corpus beta').disabled).toBe(true);
+
+      prime.resolve({ sessionId: VALID_SESSION_ID });
+      await settle();
+
+      expect(navigatorMock.switchSession).toHaveBeenCalledWith(
+        VALID_SESSION_ID,
+      );
+      expect(button('Delete corpus alpha').disabled).toBe(false);
+      expect(button('Delete corpus beta').disabled).toBe(true);
+
+      rebuild.resolve({ added: 1, removed: 0 });
+      await settle();
+      expect(button('Delete corpus beta').disabled).toBe(false);
+    });
+
+    it('keeps the prime error of one row when another row then succeeds', async () => {
+      const { root, prime, rebuild, settle } = await startPrimeThenRebuild();
+
+      prime.reject(new Error('prime failed'));
+      await settle();
+      expect(root.textContent).toContain('prime failed');
+
+      rebuild.resolve({ added: 1, removed: 0 });
+      await settle();
+      expect(root.textContent).toContain('prime failed');
+      expect(root.textContent).toContain('added 1, removed 0');
+    });
+
+    it('drops both answers after a workspace change', async () => {
+      const { fixture, root, prime, rebuild, settle } =
+        await startPrimeThenRebuild();
+      const wsInfo = TestBed.inject(AppStateManager)
+        .workspaceInfo as unknown as ReturnType<
+        typeof signal<{ name: string; path: string; type: string } | null>
+      >;
+      const original = wsInfo();
+      wsInfo.set({ name: 'b', path: '/ws-b', type: 'workspace' });
+      fixture.detectChanges();
+      // Returning to the first workspace does not make the old answers current.
+      wsInfo.set(original);
+      fixture.detectChanges();
+
+      prime.resolve({ sessionId: VALID_SESSION_ID });
+      rebuild.reject(new Error('rebuild failed'));
+      await settle();
+
+      expect(navigatorMock.switchSession).not.toHaveBeenCalled();
+      expect(root.textContent).not.toContain('rebuild failed');
+    });
+
+    it('drops the prime answer after destruction', async () => {
+      const { fixture, prime } = await startPrimeThenRebuild();
+      fixture.destroy();
+      prime.resolve({ sessionId: VALID_SESSION_ID });
+      await flush();
+      expect(navigatorMock.switchSession).not.toHaveBeenCalled();
+    });
   });
 });

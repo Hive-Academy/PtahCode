@@ -596,5 +596,40 @@ describe.each([true, false])(
         'Show all 12 lines',
       );
     });
+
+    it('redacts typed desktop text and single-char keys with no secret in props or DOM', () => {
+      const sentinel = 'SENTINEL-hunter2-xyz';
+
+      const typeHost = render({
+        toolName: 'mcp__ptah__ptah_desktop_type_text',
+        toolInput: { text: sentinel, __raw: `{"text":"${sentinel}"}` },
+      });
+      expect(typeHost.textContent).not.toContain(sentinel);
+      expect(typeHost.textContent).toContain('[redacted]');
+      expect(JSON.stringify(fixture.componentInstance.node())).not.toContain(
+        sentinel,
+      );
+
+      const keysHost = render({
+        toolName: 'ptah_desktop_press_keys',
+        toolInput: { keys: ['Control', 'a', 'Enter'] },
+      });
+      expect(keysHost.textContent).toContain('[redacted]');
+      expect(keysHost.textContent).not.toContain('Control');
+      expect(keysHost.textContent).not.toContain('Enter');
+
+      const namedKeysHost = render({
+        toolName: 'ptah_desktop_press_keys',
+        toolInput: { keys: ['Control', 'Enter'] },
+      });
+      expect(namedKeysHost.textContent).toContain('Control');
+      expect(namedKeysHost.textContent).toContain('Enter');
+
+      const bashHost = render({
+        toolName: 'Bash',
+        toolInput: { command: 'echo safe' },
+      });
+      expect(bashHost.textContent).toContain('echo safe');
+    });
   },
 );

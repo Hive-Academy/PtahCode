@@ -552,6 +552,7 @@ export class CommandDiscoveryService {
   private async getAllMarkdownFiles(dir: string): Promise<string[]> {
     const files: string[] = [];
     const sentryService = this.sentryService;
+    const logger = this.logger;
 
     const scan = async (currentDir: string): Promise<void> => {
       try {
@@ -576,10 +577,16 @@ export class CommandDiscoveryService {
           }
         }
       } catch (error) {
-        sentryService.captureException(
-          error instanceof Error ? error : new Error(String(error)),
-          { errorSource: 'CommandDiscoveryService.getAllMarkdownFiles' },
-        );
+        // degradation-audit: optional-capability - a missing directory (for
+        // example no ~/.claude/commands) is the normal state and holds no
+        // commands, so it is not logged; any other failure is logged below.
+        if (isEnoent(error)) return;
+        const scanError =
+          error instanceof Error ? error : new Error(String(error));
+        logger.warn('[CommandDiscovery] Markdown scan failed', scanError);
+        sentryService.captureException(scanError, {
+          errorSource: 'CommandDiscoveryService.getAllMarkdownFiles',
+        });
       }
     };
 

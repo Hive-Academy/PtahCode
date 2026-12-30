@@ -24,3 +24,9 @@ Full original scope: `../TASK_2026_570_fd05/` and `../TASK_2026_310/`.
 ## Retired sources (2026-10-30)
 
 This task cites `TASK_2026_310`. That folder was retired from `.ptah/specs`. Read it in git history: `git show ff531866f:.ptah/specs/<folder>/<file>`.
+
+## Cancelled (2026-12-29)
+
+Rated low value; it has no issue. Parent epic TASK_2026_638_7a8e is cancelled. The file splits keep public behavior and address size limits without a shown runtime or delivery problem.
+
+Issue and task sync (goal G7). It can be opened again when there is new evidence.

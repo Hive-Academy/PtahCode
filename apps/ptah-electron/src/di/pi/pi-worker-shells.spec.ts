@@ -11,7 +11,15 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { BashOperations } from '@earendil-works/pi-coding-agent';
 import {
+  assertSignalablePid,
+  parsePidText,
+  signalPid,
+  signalProcessGroup,
+} from '../safe-pid';
+import { waitForPidFile as waitForSharedPidFile } from './pi-test-pids';
+import {
   ownedBashOperations,
+  guardedKill,
   stopWorkerShells,
   stopWorkerShellsAsync,
   WorkerShellSurvivorError,
@@ -42,7 +50,7 @@ function detachedLocalBash(): BashOperations {
         const onAbort = () => {
           if (child.pid) {
             try {
-              process.kill(-child.pid, 'SIGKILL');
+              signalProcessGroup(child.pid, 'SIGKILL');
             } catch {
               // degradation-audit: cleanup — test child already exited.
             }
@@ -67,6 +75,8 @@ function detachedLocalBash(): BashOperations {
 }
 
 const isAlive = (pid: number) => {
+  // A probe with pid 0 would succeed and hide a bad pid.
+  assertSignalablePid(pid);
   try {
     process.kill(pid, 0);
     return true;
@@ -75,17 +85,8 @@ const isAlive = (pid: number) => {
   }
 };
 
-async function waitForPidFile(file: string): Promise<number> {
-  const deadline = Date.now() + 5_000;
-  while (Date.now() < deadline) {
-    if (existsSync(file)) {
-      const pid = Number(readFileSync(file, 'utf8').trim());
-      if (Number.isSafeInteger(pid) && pid > 1) return pid;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  throw new Error('Timed out waiting for pid file ' + file);
-}
+const waitForPidFile = (file: string) =>
+  waitForSharedPidFile(file, { attempts: 250, intervalMs: 20 });
 
 async function waitUntilExited(pid: number): Promise<boolean> {
   const deadline = Date.now() + 2_000;
@@ -211,7 +212,7 @@ setTimeout(() => {}, 30000);
       for (const pid of [job1Pid, job2Pid]) {
         if (pid !== undefined) {
           try {
-            process.kill(pid, 'SIGKILL');
+            signalPid(pid, 'SIGKILL');
           } catch {
             // degradation-audit: cleanup — test process already exited.
           }
@@ -327,7 +328,7 @@ setTimeout(() => {}, 30000);
       for (const pid of [termJobPid, stubbornJobPid, setsidDaemonPid]) {
         if (pid !== undefined) {
           try {
-            process.kill(pid, 'SIGKILL');
+            signalPid(pid, 'SIGKILL');
           } catch {
             // degradation-audit: cleanup — test process already exited.
           }
@@ -365,7 +366,7 @@ setTimeout(() => {}, 30000);
     } finally {
       if (isAlive(pid)) {
         try {
-          process.kill(-pid, 'SIGKILL');
+          signalProcessGroup(pid, 'SIGKILL');
         } catch {
           // degradation-audit: cleanup — test process already exited.
         }
@@ -374,7 +375,72 @@ setTimeout(() => {}, 30000);
   },
 );
 
+describe('guardedKill', () => {
+  let kill: jest.SpyInstance;
+  beforeEach(() => {
+    kill = jest.spyOn(process, 'kill').mockImplementation(() => true);
+  });
+  afterEach(() => {
+    kill.mockRestore();
+  });
+
+  it.each([
+    0,
+    -0,
+    1,
+    -1,
+    -2.5,
+    1.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    process.pid,
+    -process.pid,
+  ])('refuses target %s before it reaches process.kill', (target) => {
+    expect(() => guardedKill(target, 0)).toThrow('Refusing to signal pid');
+    expect(() => guardedKill(target, 'SIGKILL')).toThrow(
+      'Refusing to signal pid',
+    );
+    expect(kill).not.toHaveBeenCalled();
+  });
+
+  it('signals a pid and a process group', () => {
+    guardedKill(4242, 'SIGSTOP');
+    guardedKill(-4242, 'SIGKILL');
+    expect(kill.mock.calls).toEqual([
+      [4242, 'SIGSTOP'],
+      [-4242, 'SIGKILL'],
+    ]);
+  });
+});
+
 describe('stopWorkerShells injected safety and platform fixtures', () => {
+  it.each([0, 1])(
+    'never signals a process group %s that ps reports for a worker child',
+    (group) => {
+      const signals: Array<{ target: number; signal: NodeJS.Signals | 0 }> = [];
+      stopWorkerShells(150, {
+        platform: 'linux',
+        hostPid: 100,
+        listProcesses: () =>
+          [
+            '    1     0     1     1 /sbin/init',
+            '  100     1   100   100 /usr/bin/electron',
+            '  150   100   150   150 /usr/bin/worker',
+            `  300   150 ${group}     ${group} /bin/sleep 300`,
+          ].join('\n'),
+        readProcStartTime: () => '42',
+        readProcEnviron: () => '',
+        kill: (target, signal) => {
+          signals.push({ target, signal });
+        },
+      });
+      expect(signals.length).toBeGreaterThan(0);
+      for (const { target } of signals) {
+        expect(target).toBeGreaterThan(1);
+      }
+    },
+  );
+
   it('guards PID reuse on Linux by resuming instead of killing when starttime mismatches', () => {
     const signals: Array<{ target: number; signal: NodeJS.Signals | 0 }> = [];
     let statCalls = 0;
@@ -832,9 +898,9 @@ setTimeout(() => {}, 30000);
         await waitForPidFile(readyFile);
         await stopWorkerShellsAsync(owner, { ledgerPath, graceMs: 300 });
         lateChildPid = existsSync(latePidFile)
-          ? Number(readFileSync(latePidFile, 'utf8').trim())
+          ? parsePidText(readFileSync(latePidFile, 'utf8'))
           : undefined;
-        if (lateChildPid !== undefined && Number.isSafeInteger(lateChildPid)) {
+        if (lateChildPid !== undefined) {
           expect(await waitUntilExited(lateChildPid)).toBe(true);
           lateChildPid = undefined;
         } else {
@@ -843,7 +909,7 @@ setTimeout(() => {}, 30000);
       } finally {
         if (lateChildPid !== undefined) {
           try {
-            process.kill(lateChildPid, 'SIGKILL');
+            signalPid(lateChildPid, 'SIGKILL');
           } catch {
             // degradation-audit: cleanup — test child already exited.
           }

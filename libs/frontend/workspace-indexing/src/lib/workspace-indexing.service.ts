@@ -98,7 +98,10 @@ const REFUSAL_MESSAGES: Readonly<
     tone: 'error',
     text: 'The code indexer is not ready yet. Open a workspace folder and try again.',
   },
-  'no-workspace': { tone: 'error', text: 'Open a workspace folder to index it.' },
+  'no-workspace': {
+    tone: 'error',
+    text: 'Open a workspace folder to index it.',
+  },
   'setup-failed': {
     tone: 'error',
     text: 'Could not start indexing. See the logs.',
@@ -123,6 +126,10 @@ const INDEXING_FAILED_MESSAGE: IndexingActionMessage = {
 const PAUSE_FAILED_MESSAGE: IndexingActionMessage = {
   tone: 'error',
   text: 'Could not pause indexing. See the logs.',
+};
+const DISMISS_FAILED_MESSAGE: IndexingActionMessage = {
+  tone: 'error',
+  text: 'Could not dismiss the notice. See the logs.',
 };
 const CANCEL_FAILED_MESSAGE: IndexingActionMessage = {
   tone: 'error',
@@ -150,6 +157,11 @@ export class WorkspaceIndexingService implements MessageHandler {
    * fallback drops the stale `running` view only while its value is current.
    */
   private statusGeneration = 0;
+  /**
+   * Bumped when a status read is sent and when the workspace closes. Only the
+   * read that still holds the current value writes its answer.
+   */
+  private statusRequest = 0;
   /**
    * Bumped by every user action (start, resume, pause, cancel). A failed-push
    * fallback writes its sentence only when no newer action owns the message.
@@ -338,7 +350,11 @@ export class WorkspaceIndexingService implements MessageHandler {
   private async refreshAfterFailure(workspaceRoot: string): Promise<void> {
     const statusGeneration = this.statusGeneration;
     const actionGeneration = this.actionGeneration;
-    if (await this.tryLoadStatus(workspaceRoot)) return;
+    const read = this.tryLoadStatus(workspaceRoot);
+    const request = this.statusRequest;
+    if (await read) return;
+    // A newer status read is in charge of the view.
+    if (request !== this.statusRequest) return;
     // A newer snapshot or workspace change replaced the stale view: keep it.
     if (statusGeneration !== this.statusGeneration) return;
     this._status.update((status) =>
@@ -410,6 +426,7 @@ export class WorkspaceIndexingService implements MessageHandler {
     this._hasWorkspace.set(hasWorkspace);
     this.statusGeneration++;
     if (!hasWorkspace) {
+      this.statusRequest++;
       this._status.set(null);
       this._progress.set(null);
       this._actionMessage.set(null);
@@ -418,17 +435,25 @@ export class WorkspaceIndexingService implements MessageHandler {
 
   /**
    * Fetch the current backend status for `workspaceRoot`. Resolves `true`
-   * when the status was read, `false` when the RPC returned a failure (the
-   * last status stays). A transport failure still rejects.
+   * when the status was read, `false` when the RPC returned a failure or a
+   * newer read replaced this one (the last status stays). A transport failure
+   * still rejects.
    */
   async loadStatus(workspaceRoot: string): Promise<boolean> {
+    const request = ++this.statusRequest;
     this._hasWorkspace.set(true);
+    // Progress pushes carry no root, so the last one belongs to the previous
+    // workspace: the persisted status of the new root decides the view.
+    if (this.activeRoot === null || !this.isActiveRoot(workspaceRoot)) {
+      this._progress.set(null);
+    }
     this.activeRoot = workspaceRoot;
     const result = await this.rpc.call('indexing:getStatus', { workspaceRoot });
     if (!result.isSuccess()) {
       console.warn('[workspace-indexing] getStatus failed', result.error);
       return false;
     }
+    if (request !== this.statusRequest) return false;
     this.statusGeneration++;
     this._status.set(result.data.status);
     return true;
@@ -528,8 +553,12 @@ export class WorkspaceIndexingService implements MessageHandler {
             START_FAILED_MESSAGE,
         );
       }
-      const refreshed = await this.tryLoadStatus(workspaceRoot);
+      const read = this.tryLoadStatus(workspaceRoot);
+      const request = this.statusRequest;
+      const refreshed = await read;
       if (data.accepted === false) return;
+      // Superseded by a newer status read: not a failed read.
+      if (request !== this.statusRequest) return;
       if (!refreshed) {
         this._actionMessage.set(STATUS_AFTER_START_FAILED_MESSAGE);
       } else if (
@@ -560,9 +589,26 @@ export class WorkspaceIndexingService implements MessageHandler {
     }
   }
 
+  /**
+   * Dismisses the out-of-date notice. Host-only: a remote client is refused.
+   * A refusal or a transport failure becomes `actionMessage`. Never rejects.
+   */
   async dismissStale(workspaceRoot: string): Promise<void> {
-    await this.rpc.call('indexing:dismissStale', { workspaceRoot });
-    await this.loadStatus(workspaceRoot);
+    this.actionGeneration++;
+    this._actionMessage.set(null);
+    try {
+      const result = await this.rpc.call('indexing:dismissStale', {
+        workspaceRoot,
+      });
+      if (!result.isSuccess()) {
+        this._actionMessage.set(DISMISS_FAILED_MESSAGE);
+        return;
+      }
+      await this.loadStatus(workspaceRoot);
+    } catch (error: unknown) {
+      console.warn('[workspace-indexing] dismissStale failed', error);
+      this._actionMessage.set(DISMISS_FAILED_MESSAGE);
+    }
   }
 
   async acknowledgeDisclosure(workspaceRoot: string): Promise<void> {

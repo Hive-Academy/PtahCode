@@ -645,6 +645,10 @@ export interface TabState {
 
   /** Per-tab override, persisted only for Command Center sessions. */
   commandCenterHandsOn?: boolean;
+  /** Per-tab "Delegate first" switch for ordinary main-chat tabs (default off). */
+  delegateFirst?: boolean;
+  /** True when the backend identifies this tab's session as a child/agent session. */
+  isChildSession?: boolean;
   /** Runtime feedback from the last provider to report role enforcement. */
   commandCenterRoleUnenforced?: boolean;
   /** The live query still uses the previous Hands-on setting. */

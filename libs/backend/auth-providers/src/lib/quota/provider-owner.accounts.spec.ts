@@ -25,8 +25,9 @@ function route(dir: string, runId = 'run'): ClaudeAccountNamedRoute {
   } as ClaudeAccountNamedRoute;
 }
 
-function harness() {
+function harness(identity: string | null = null) {
   const readAccountForRoute = jest.fn();
+  const accountIdentity = jest.fn(async () => identity);
   const resolver = new ProviderOwnerResolver(
     {} as Logger,
     {} as IAuthSecretsService,
@@ -36,8 +37,9 @@ function harness() {
     > as SessionQuotaProbe,
     {} as ICodexAccountUsageService,
     {} as CodexHomeResolver,
+    { accountIdentity } as never,
   );
-  return { resolver, readAccountForRoute };
+  return { resolver, readAccountForRoute, accountIdentity };
 }
 
 describe('Claude account owners', () => {
@@ -53,6 +55,32 @@ describe('Claude account owners', () => {
 
   it.each(['', 'a'.repeat(63), 'g'.repeat(64), 'A'.repeat(64)])('rejects malformed identity reference %j', (ref) => {
     expect(claudeOwnerKeyFromIdentityReference(ref)).toBeNull();
+  });
+
+  it('names a Claude CLI lane owner from the identity its login exposes', async () => {
+    const email = 'user@example.invalid';
+    const organization = 'fixture-org';
+    const { resolver, accountIdentity } = harness(
+      claudeIdentityReference(email, organization),
+    );
+
+    const owner = await resolver.resolveClaudeCliOwner();
+
+    // The same owner a lane's own accountInfo() read produces.
+    expect(owner.key).toBe(claudeAccountOwnerKey({ email, organization }));
+    expect(owner.identityKind).toBe('account');
+    expect(accountIdentity).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(owner)).not.toMatch(/example|fixture/);
+  });
+
+  it('keeps an unread Claude CLI login an unknown owner keyed by its store', async () => {
+    const { resolver } = harness(null);
+
+    const owner = await resolver.resolveClaudeCliOwner();
+
+    expect(owner.providerId).toBe('anthropic');
+    expect(owner.identityKind).toBe('unknown');
+    expect(owner.label).toBe('Claude identity unavailable');
   });
 
   it('uses trimmed email and organization, independent of the configuration directory', async () => {

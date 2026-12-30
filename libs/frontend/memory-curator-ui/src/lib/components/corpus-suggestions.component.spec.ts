@@ -109,10 +109,25 @@ describe('CorpusSuggestionsComponent', () => {
     expect(dismissed).toEqual([conceptSuggestion]);
   });
 
-  it('disables the Create button when busyName matches the suggestion', () => {
+  it('keeps Create disabled while its board builds and another action runs', () => {
     const fixture = makeFixture();
     fixture.componentRef.setInput('suggestions', [conceptSuggestion]);
-    fixture.componentRef.setInput('busyName', 'auth');
+    fixture.componentRef.setInput('busyNames', new Set(['auth', 'other']));
+    fixture.detectChanges();
+
+    const createBtn = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('button'),
+    ).find((b) =>
+      (b.textContent ?? '').trim().includes('Create'),
+    ) as HTMLButtonElement;
+
+    expect(createBtn.disabled).toBe(true);
+  });
+
+  it('disables the Create button when busyNames holds the suggestion', () => {
+    const fixture = makeFixture();
+    fixture.componentRef.setInput('suggestions', [conceptSuggestion]);
+    fixture.componentRef.setInput('busyNames', new Set(['auth']));
     fixture.detectChanges();
 
     const createBtn = Array.from(

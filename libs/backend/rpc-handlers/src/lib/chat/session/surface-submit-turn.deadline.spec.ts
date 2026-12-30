@@ -71,6 +71,8 @@ function setup(options?: SurfaceSubmitTurnOptions) {
       isStreaming: jest.fn((id: string) => id === TAB),
     } as unknown as ChatStreamBroadcaster,
     options,
+    undefined,
+    { assertNotBotOwned: jest.fn(async () => undefined) },
   );
   const stall = () => {
     const gate = deferred();

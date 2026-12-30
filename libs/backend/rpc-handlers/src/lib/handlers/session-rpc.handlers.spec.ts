@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 /**
@@ -309,6 +317,8 @@ interface MetadataFixture {
   cliSessions?: CliSessionReference[];
   workingDirectory?: string;
   accountBinding?: ProviderAccountBinding;
+  botId?: string;
+  sessionKind?: 'ordinary' | 'bot';
 }
 
 function makeMetadata(
@@ -491,6 +501,9 @@ function makeHarness(
     (opts.providerSessionRelease ?? null) as never,
     opts.taskLinkResolver ?? null,
     opts.childTabCloser ?? null,
+    undefined,
+    undefined,
+    { assertNotBotOwned: jest.fn().mockResolvedValue(undefined) },
   );
 
   return {
@@ -823,6 +836,49 @@ describe('SessionRpcHandlers', () => {
       expect(lastPage.total).toBe(5);
       expect(lastPage.hasMore).toBe(false);
       expect(lastPage.sessions).toHaveLength(1);
+    });
+
+    it('leaves bot sessions out of the list, the total and the pages', async () => {
+      const h = makeHarness();
+      h.metadataStore.getForWorkspace.mockResolvedValue([
+        makeMetadata({ sessionId: uuidForRow(0), name: 'Ordinary 0' }),
+        makeMetadata({
+          sessionId: uuidForRow(1),
+          name: 'Bot by kind',
+          sessionKind: 'bot',
+        }),
+        makeMetadata({
+          sessionId: uuidForRow(2),
+          name: 'Bot by id',
+          botId: 'bot-1',
+        }),
+        makeMetadata({
+          sessionId: uuidForRow(3),
+          name: 'Ordinary 3',
+          sessionKind: 'ordinary',
+        }),
+        makeMetadata({ sessionId: uuidForRow(4), name: 'Ordinary 4' }),
+      ]);
+      h.handlers.register();
+
+      const page1 = await call<{
+        sessions: Array<{ id: string }>;
+        total: number;
+        hasMore: boolean;
+      }>(h, 'session:list', { workspacePath: WORKSPACE, limit: 2, offset: 0 });
+      const page2 = await call<{
+        sessions: Array<{ id: string }>;
+        total: number;
+        hasMore: boolean;
+      }>(h, 'session:list', { workspacePath: WORKSPACE, limit: 2, offset: 2 });
+
+      expect(page1.total).toBe(3);
+      expect(page1.hasMore).toBe(true);
+      expect(page2.total).toBe(3);
+      expect(page2.hasMore).toBe(false);
+      expect(
+        [...page1.sessions, ...page2.sessions].map((s) => s.id).sort(),
+      ).toEqual([uuidForRow(0), uuidForRow(3), uuidForRow(4)].sort());
     });
 
     it('reports only the bound profile id as accountProfileId', async () => {
@@ -2388,14 +2444,19 @@ describe('SessionRpcHandlers', () => {
     });
 
     it('removes the carry-over copy after the metadata; a failure never fails the delete', async () => {
-      const folder = realpathSync(mkdtempSync(path.join(tmpdir(), 'ptah-delete-copy-')));
+      const folder = realpathSync(
+        mkdtempSync(path.join(tmpdir(), 'ptah-delete-copy-')),
+      );
       try {
         const directory = path.join(folder, '.ptah', 'carry-over');
         const copy = path.join(directory, `${VALID_SESSION_ID}.md`);
         const h = makeHarness();
         h.workspace.getWorkspaceFolders.mockReturnValue([folder]);
         // The folder is named by the metadata, which is gone after the delete.
-        let row: unknown = makeMetadata({ sessionId: VALID_SESSION_ID, workspaceId: folder });
+        let row: unknown = makeMetadata({
+          sessionId: VALID_SESSION_ID,
+          workspaceId: folder,
+        });
         const stored = row;
         h.metadataStore.get.mockImplementation(async () => row as never);
         h.metadataStore.delete.mockImplementation(async () => {
@@ -2427,7 +2488,9 @@ describe('SessionRpcHandlers', () => {
     });
 
     it('removes the carry-over copy of a worktree that is not open, but not through a link', async () => {
-      const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'ptah-delete-copy-')));
+      const root = realpathSync(
+        mkdtempSync(path.join(tmpdir(), 'ptah-delete-copy-')),
+      );
       try {
         const worktree = path.join(root, 'worktree');
         const directory = path.join(worktree, '.ptah', 'carry-over');
@@ -2443,7 +2506,8 @@ describe('SessionRpcHandlers', () => {
           }) as never,
         );
         h.handlers.register();
-        const remove = () => call(h, 'session:delete', { sessionId: VALID_SESSION_ID });
+        const remove = () =>
+          call(h, 'session:delete', { sessionId: VALID_SESSION_ID });
         await expect(remove()).resolves.toMatchObject({ success: true });
         expect(existsSync(path.join(directory, name))).toBe(false);
 

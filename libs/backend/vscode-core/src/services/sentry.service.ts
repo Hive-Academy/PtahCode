@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { injectable, inject } from 'tsyringe';
 import type { Logger } from '../logging/logger';
 import { TOKENS } from '../di/tokens';
@@ -18,129 +19,73 @@ export interface SentryErrorContext {
   extra?: Record<string, unknown>;
 }
 
+/**
+ * Local, inert error-context service. Errors stay in the local log: the
+ * callers log them through the injected `Logger`, so nothing here logs,
+ * stores, schedules or sends anything. This class only keeps the
+ * `TOKENS.SENTRY_SERVICE` injection point stable until a later cleanup
+ * renames or removes it.
+ */
 @injectable()
 export class SentryService {
-  private initialized = false;
-
-  constructor(@inject(TOKENS.LOGGER) private readonly logger: Logger) {}
-
-  initialize(options: SentryInitOptions): void {
-    if (process.env['NODE_ENV'] === 'test') return;
-    if (!options.dsn) return;
-    if (this.initialized) return;
-
-    const Sentry = require('@sentry/node') as typeof import('@sentry/node');
-    const tracesSampleRate = this.resolveTracesSampleRate(options);
-    Sentry.init({
-      dsn: options.dsn,
-      environment: options.environment,
-      release: `ptah-extension@${options.release}`,
-      tracesSampleRate,
-      initialScope: {
-        tags: {
-          platform: options.platform,
-          extensionVersion: options.extensionVersion,
-        },
-      },
-    });
-    this.initialized = true;
-    this.logger.info('[Sentry] Initialized', {
-      environment: options.environment,
-      tracesSampleRate,
-    });
+  constructor(@inject(TOKENS.LOGGER) _logger: Logger) {
+    // The logger stays injected so the constructor signature, and every DI
+    // registration and spec that builds this class, keep working unchanged.
   }
 
-  private resolveTracesSampleRate(options: SentryInitOptions): number {
-    if (
-      typeof options.tracesSampleRate === 'number' &&
-      Number.isFinite(options.tracesSampleRate)
-    ) {
-      return options.tracesSampleRate;
-    }
-    const envValue = parseFloat(process.env['SENTRY_TRACES_SAMPLE_RATE'] ?? '');
-    if (Number.isFinite(envValue)) {
-      return envValue;
-    }
-    return options.environment === 'development' ? 1.0 : 0.1;
+  /** Does nothing; {@link isInitialized} stays `false`. */
+  initialize(_options: SentryInitOptions): void {
+    return;
   }
 
+  /** Runs `fn` and returns its result unchanged. */
   startSpan<T>(
-    name: string,
-    attributes: Record<string, string | number | boolean>,
+    _name: string,
+    _attributes: Record<string, string | number | boolean>,
     fn: () => T,
   ): T {
-    if (!this.initialized || process.env['NODE_ENV'] === 'test') {
-      return fn();
-    }
-    const Sentry = require('@sentry/node') as typeof import('@sentry/node');
-    const op =
-      typeof attributes['op'] === 'string' ? attributes['op'] : 'function';
-    return Sentry.startSpan({ name, op, attributes }, fn);
+    return fn();
   }
 
-  captureException(error: Error, context?: SentryErrorContext): void {
-    if (!this.initialized) return;
-
-    const Sentry = require('@sentry/node') as typeof import('@sentry/node');
-    Sentry.withScope((scope) => {
-      if (context) {
-        scope.setTag('errorSource', context.errorSource);
-        if (context.workspaceHash) {
-          scope.setTag('workspaceHash', context.workspaceHash);
-        }
-        if (context.activeProvider) {
-          scope.setTag('activeProvider', context.activeProvider);
-        }
-        if (context.extra) {
-          scope.setExtras(context.extra);
-        }
-      }
-      Sentry.captureException(error);
-    });
+  /** Does nothing. Callers log the error themselves. */
+  captureException(_error: Error, _context?: SentryErrorContext): void {
+    return;
   }
 
+  /** Does nothing. */
   captureMessage(
-    message: string,
-    level: 'info' | 'warning' | 'error' = 'info',
+    _message: string,
+    _level: 'info' | 'warning' | 'error' = 'info',
   ): void {
-    if (!this.initialized) return;
-
-    const Sentry = require('@sentry/node') as typeof import('@sentry/node');
-    Sentry.captureMessage(message, level);
+    return;
   }
 
+  /** Does nothing. */
   addBreadcrumb(
-    category: string,
-    message: string,
-    data?: Record<string, unknown>,
+    _category: string,
+    _message: string,
+    _data?: Record<string, unknown>,
   ): void {
-    if (!this.initialized) return;
-
-    const Sentry = require('@sentry/node') as typeof import('@sentry/node');
-    Sentry.addBreadcrumb({ category, message, data });
+    return;
   }
 
-  async flush(timeoutMs = 2000): Promise<void> {
-    if (!this.initialized) return;
-
-    const Sentry = require('@sentry/node') as typeof import('@sentry/node');
-    await Sentry.flush(timeoutMs);
+  /** Resolves immediately. */
+  async flush(_timeoutMs = 2000): Promise<void> {
+    return;
   }
 
-  async shutdown(timeoutMs = 2000): Promise<void> {
-    if (!this.initialized) return;
-
-    const Sentry = require('@sentry/node') as typeof import('@sentry/node');
-    await Sentry.close(timeoutMs);
-    this.initialized = false;
+  /** Resolves immediately. */
+  async shutdown(_timeoutMs = 2000): Promise<void> {
+    return;
   }
 
+  /** Always `false`: this class has nothing to initialize. */
   isInitialized(): boolean {
-    return this.initialized;
+    return false;
   }
 
+  /** Short, stable, non-reversible tag for a workspace path. */
   static hashWorkspacePath(workspacePath: string): string {
-    const { createHash } = require('crypto') as typeof import('crypto');
     return createHash('sha1').update(workspacePath).digest('hex').slice(0, 8);
   }
 }

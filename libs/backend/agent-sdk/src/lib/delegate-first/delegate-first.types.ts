@@ -1,4 +1,5 @@
 import type {
+  DelegateFirstMode,
   LaneCompletionVerdict,
   LaneFailureClass,
 } from '@ptah-extension/shared';
@@ -10,7 +11,7 @@ export const DELEGATE_FIRST_CHILD_SETTING =
   'agentOrchestration.delegateFirst.childSessions';
 
 export type DelegateFirstKind = 'child' | 'chat';
-export type DelegateFirstMode = 'delegate-first' | 'hands-on';
+export type { DelegateFirstMode };
 
 export interface SessionRef {
   readonly tabId?: string;

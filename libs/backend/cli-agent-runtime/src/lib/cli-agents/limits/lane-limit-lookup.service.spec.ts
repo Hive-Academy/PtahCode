@@ -14,11 +14,13 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ProviderOwnerResolver,
   cliStoreOwnerKey,
 } from '@ptah-extension/auth-providers';
+import type { ClaudeAccountNamedRoute } from '@ptah-extension/auth-providers-tokens';
 import * as laneSpawn from '../cli-adapters/provider-session/lane-acp-spawn';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -92,7 +94,9 @@ function createHarness(
           ? OPENCODE
           : cli === 'antigravity'
             ? ANTIGRAVITY
-            : undefined,
+            : cli === 'claude'
+              ? CLAUDE_RUN
+              : undefined,
     ),
     ownerForPtahCliKey: jest.fn(async () => OLLAMA),
     lastLaneOwner: jest.fn(() => undefined),
@@ -113,6 +117,39 @@ function createHarness(
 }
 
 describe('list-only CLI fallback and no-source CLIs', () => {
+  it('marks a Claude CLI lane at limit from the ledger, without a live session read', async () => {
+    const h = createHarness(async () => {
+      throw new Error('a Claude lane without a session must not be read');
+    });
+    const reset = Date.now() + 60_000;
+    h.ledger.snapshotFor.mockImplementation((key: string) =>
+      key === CLAUDE_RUN.key
+        ? {
+            owner: CLAUDE_RUN,
+            windows: [],
+            ownerEvidence: [
+              {
+                observedAt: Date.now(),
+                source: 'error-derived',
+                resetsAt: reset,
+              },
+            ],
+          }
+        : undefined,
+    );
+
+    const [limit] = await h.service.lookup([{ cli: 'claude' }]);
+
+    expect(h.rules.resolveOwnerForLane).toHaveBeenCalledWith(
+      'claude',
+      undefined,
+    );
+    expect(limit.lookup).toBe('ok');
+    expect(limit.owner).toEqual(CLAUDE_RUN);
+    expect(limit.state.state).toBe('at-limit');
+    expect(h.snapshots.getOwnerSnapshot).not.toHaveBeenCalled();
+  });
+
   it('returns spend owners without probing or reading plan windows for either API representation', async () => {
     const h = createHarness(async (target) => snapshot(target.ownerRef));
     const api = owner('codex-api', 'unknown', 'abcd');
@@ -1064,6 +1101,7 @@ describe('Antigravity pre-launch lookup with real owner resolvers', () => {
       {} as Dependencies[2],
       {} as Dependencies[3],
       {} as Dependencies[4],
+      {} as Dependencies[5],
     );
     const rules = new LaneOwnerResolver(logger, providerOwners);
     const storeKey = cliStoreOwnerKey('antigravity', profile);
@@ -1111,5 +1149,243 @@ describe('Antigravity pre-launch lookup with real owner resolvers', () => {
       env.mockRestore();
       rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Claude effective account selection', () => {
+  function harness(profileId: string | null = null) {
+    const h = createHarness(async (target) => snapshot(target.ownerRef));
+    h.ledger.snapshotFor.mockReturnValue({
+      owner: CLAUDE_RUN,
+      windows: [],
+      ownerEvidence: [{ observedAt: Date.now(), source: 'error-derived' }],
+    });
+    const selections = {
+      readStoredSelection: jest.fn(async () => ({ profileId })),
+    };
+    const service = new LaneLimitLookupService(
+      createMockLogger() as unknown as Logger,
+      h.rules,
+      h.snapshots,
+      h.ledger,
+      selections,
+      { workspaceRoot: () => '.' },
+    );
+    return { ...h, service, selections };
+  }
+
+  it('does not block an explicit named selection on ambient exhaustion', async () => {
+    const h = harness();
+    const [ambient] = await h.service.lookup([{ cli: 'claude' }]);
+    expect(ambient.state.state).toBe('at-limit');
+    h.rules.resolveOwnerForLane.mockClear();
+    h.selections.readStoredSelection.mockClear();
+    const [named] = await h.service.lookup([
+      {
+        cli: 'claude',
+        accountSelection: { kind: 'named', profileId: 'profile-a' },
+      },
+    ]);
+    expect(named.lookup).toBe('no-owner');
+    expect(named.namedAccount).toBe(true);
+    expect(named.state.state).not.toBe('at-limit');
+    expect(h.rules.resolveOwnerForLane).not.toHaveBeenCalled();
+    expect(h.selections.readStoredSelection).not.toHaveBeenCalled();
+  });
+
+  it('uses the stored named selection when a review or tool spawn omits it', async () => {
+    const h = harness('profile-a');
+    const [result] = await h.service.lookup([{ cli: 'claude' }]);
+    expect(result.lookup).toBe('no-owner');
+    expect(result.namedAccount).toBe(true);
+    expect(h.selections.readStoredSelection).toHaveBeenCalledWith('.', 'lane');
+    expect(h.rules.resolveOwnerForLane).not.toHaveBeenCalled();
+  });
+
+  it('does not borrow ambient ownership when stored selection is unreadable', async () => {
+    const h = harness();
+    h.selections.readStoredSelection.mockRejectedValue(
+      new Error('unavailable'),
+    );
+    const [result] = await h.service.lookup([{ cli: 'claude' }]);
+    expect(result.lookup).toBe('no-owner');
+    // Unreadable storage cannot tell a named account from an ambient one.
+    expect(result.namedAccount).toBeUndefined();
+    expect(h.rules.resolveOwnerForLane).not.toHaveBeenCalled();
+  });
+
+  it('lets explicit ambient selection override a stored named profile', async () => {
+    const h = harness('profile-a');
+    const [result] = await h.service.lookup([
+      {
+        cli: 'claude',
+        accountSelection: { kind: 'ambient' },
+      },
+    ]);
+    expect(result.state.state).toBe('at-limit');
+    expect(h.selections.readStoredSelection).not.toHaveBeenCalled();
+  });
+
+  it.each(['binding', 'corrupt', 'route'] as const)(
+    'never borrows the ambient owner for a Claude row with a %s',
+    async (kind) => {
+      const h = harness();
+      const fingerprint = 'a'.repeat(64);
+      const route = {
+        routeFingerprint: fingerprint,
+      } as ClaudeAccountNamedRoute;
+      const row = {
+        cli: 'claude' as const,
+        ...(kind === 'binding' && {
+          accountBindingId: 'run12345',
+          accountBinding: {
+            version: 1,
+            provider: 'claude',
+            profileId: 'account123',
+            runId: 'run12345',
+            routeRevision: 0,
+            authEpoch: 0,
+            routeFingerprint: fingerprint,
+            identity: { kind: 'known', ownerKey: 'b'.repeat(64) },
+          },
+        }),
+        ...(kind === 'corrupt' && { accountBinding: {} }),
+        ...(kind === 'route' && { claudeRoute: route }),
+      };
+      const [missing] = await h.service.lookup([row]);
+      expect(missing.lookup).toBe('no-owner');
+      expect(h.rules.resolveOwnerForLane).not.toHaveBeenCalled();
+      if (kind === 'corrupt') {
+        expect(h.rules.lastLaneOwner).not.toHaveBeenCalled();
+      } else {
+        const namedOwner = owner('anthropic', 'account', 'bbbb');
+        h.rules.lastLaneOwner.mockReturnValue(namedOwner);
+        const [known] = await h.service.lookup([row]);
+        expect(known.owner).toEqual(namedOwner);
+        expect(h.rules.lastLaneOwner).toHaveBeenLastCalledWith({
+          cli: 'claude',
+          accountRouteFingerprint: fingerprint,
+        });
+      }
+    },
+  );
+
+  it('uses the main checkout stored selection when a worktree has revision -1', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'ptah-lookup-worktree-'));
+    const worktree = join(root, '.claude-worktrees', 'lane');
+    const gitDir = join(root, '.git', 'worktrees', 'lane');
+    mkdirSync(gitDir, { recursive: true });
+    mkdirSync(worktree, { recursive: true });
+    writeFileSync(join(worktree, '.git'), `gitdir: ${gitDir}\n`);
+    writeFileSync(join(gitDir, 'commondir'), '../..\n');
+    writeFileSync(join(gitDir, 'gitdir'), `${join(worktree, '.git')}\n`);
+    try {
+      const h = createHarness(async (target) => snapshot(target.ownerRef));
+      h.ledger.snapshotFor.mockReturnValue({
+        owner: CLAUDE_RUN,
+        windows: [],
+        ownerEvidence: [{ observedAt: Date.now(), source: 'error-derived' }],
+      });
+      const readStoredSelection = jest
+        .fn()
+        .mockResolvedValueOnce({ profileId: null, revision: -1 })
+        .mockResolvedValueOnce({ profileId: 'main-profile', revision: 0 });
+      const service = new LaneLimitLookupService(
+        createMockLogger() as unknown as Logger,
+        h.rules,
+        h.snapshots,
+        h.ledger,
+        { readStoredSelection },
+        { workspaceRoot: () => worktree },
+      );
+
+      const [result] = await service.lookup([{ cli: 'claude' }]);
+
+      expect(result.lookup).toBe('no-owner');
+      expect(readStoredSelection.mock.calls).toEqual([
+        [worktree, 'lane'],
+        [root, 'lane'],
+      ]);
+      expect(h.rules.resolveOwnerForLane).not.toHaveBeenCalled();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not gate a resumed named lane on ambient exhaustion', async () => {
+    const h = harness();
+    h.ledger.snapshotFor.mockImplementation((key) =>
+      key === CLAUDE_RUN.key
+        ? {
+            owner: CLAUDE_RUN,
+            windows: [],
+            ownerEvidence: [
+              { observedAt: Date.now(), source: 'error-derived' },
+            ],
+          }
+        : undefined,
+    );
+    const fingerprint = 'a'.repeat(64);
+    const binding = {
+      version: 1,
+      provider: 'claude',
+      profileId: 'profile-a',
+      runId: 'run12345',
+      routeRevision: 0,
+      authEpoch: 0,
+      routeFingerprint: fingerprint,
+      identity: { kind: 'known', ownerKey: 'b'.repeat(64) },
+    };
+    const [withoutOwner] = await h.service.lookup([
+      {
+        cli: 'claude',
+        resumeState: 'known',
+        accountBindingId: 'run12345',
+        accountBinding: binding,
+      },
+    ]);
+    expect(withoutOwner.lookup).toBe('no-owner');
+    expect(withoutOwner.state.state).not.toBe('at-limit');
+    expect(h.rules.resolveOwnerForLane).not.toHaveBeenCalled();
+    expect(h.selections.readStoredSelection).not.toHaveBeenCalled();
+
+    const namedOwner = owner('anthropic', 'account', 'bbbb');
+    const [withOwner] = await h.service.lookup([
+      {
+        cli: 'claude',
+        resumeState: 'known',
+        quotaOwner: namedOwner,
+        accountBindingId: 'run12345',
+        accountBinding: binding,
+      },
+    ]);
+    expect(withOwner.owner).toEqual(namedOwner);
+    expect(withOwner.state.state).not.toBe('at-limit');
+    expect(h.rules.resolveOwnerForLane).not.toHaveBeenCalled();
+  });
+
+  it('gates a resumed ambient lane on ambient even when a named profile is stored', async () => {
+    const h = harness('profile-a');
+    const [result] = await h.service.lookup([
+      { cli: 'claude', resumeState: 'known' },
+    ]);
+    expect(result.owner).toEqual(CLAUDE_RUN);
+    expect(result.state.state).toBe('at-limit');
+    expect(h.selections.readStoredSelection).not.toHaveBeenCalled();
+    expect(h.rules.resolveOwnerForLane).toHaveBeenCalledWith(
+      'claude',
+      undefined,
+    );
+  });
+
+  it('fails open with no owner for an unknown resumed session', async () => {
+    const h = harness();
+    const [result] = await h.service.lookup([
+      { cli: 'claude', resumeState: 'unknown' },
+    ]);
+    expect(result.lookup).toBe('no-owner');
+    expect(result.state.state).not.toBe('at-limit');
+    expect(h.selections.readStoredSelection).not.toHaveBeenCalled();
+    expect(h.rules.resolveOwnerForLane).not.toHaveBeenCalled();
   });
 });

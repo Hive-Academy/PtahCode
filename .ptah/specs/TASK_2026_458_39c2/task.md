@@ -3,14 +3,16 @@ id: TASK_2026_458_39c2
 status: backlog
 type: BUGFIX
 title: >-
-  Let the cli-engine worker host degrade instead of crash when memory registration fails early
+  Let the cli-engine worker host degrade instead of crash when memory
+  registration fails early
 description: >-
-  The cli-engine boot (run by the worker-host bundle) stubs the memory-contracts tokens but not
-  MEMORY_SEARCH or MEMORY_STORE. If memory-curator registration throws first, resolving the
-  lib-owned MemRpcHandlers fails outside any try/catch and the boot crashes.
+  The cli-engine boot (run by the worker-host bundle) stubs the memory-contracts
+  tokens but not MEMORY_SEARCH or MEMORY_STORE. If memory-curator registration
+  throws first, resolving the lib-owned MemRpcHandlers fails outside any
+  try/catch and the boot crashes.
 depends_on: []
 created: 2026-09-16T01:35:00.000Z
-updated: 2026-11-07T00:00:00.000Z
+updated: '2026-12-29T13:20:35.759Z'
 parent: TASK_2026_635_5ea5
 labels:
   - P1

@@ -1,14 +1,15 @@
 ---
 id: TASK_2026_638_7a8e
-status: in_progress
+status: cancelled
 type: REFACTORING
-title: "Memory code health: hygiene, boundary decision and file-size limits"
+title: 'Memory code health: hygiene, boundary decision and file-size limits'
 depends_on: []
-created: "2026-10-12T19:39:39.990Z"
-updated: "2026-11-07T00:00:00.000Z"
+created: '2026-10-12T19:39:39.990Z'
+updated: '2026-12-29T13:15:11.871Z'
 description: >-
-  Epic. Dead code and hidden spec type errors in memory-curator, quarantine test gaps, the
-  memory-curator to agent-sdk import decision, and the split of three oversized files.
+  Epic. Dead code and hidden spec type errors in memory-curator, quarantine test
+  gaps, the memory-curator to agent-sdk import decision, and the split of three
+  oversized files.
 estimate: L
 labels:
   - epic

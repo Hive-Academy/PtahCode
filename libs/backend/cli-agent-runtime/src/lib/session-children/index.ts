@@ -97,6 +97,7 @@ export { safeErrorKind } from './safe-error-kind';
 export {
   SessionChildRegistry,
   SESSION_CHILD_ENDED_HISTORY_SIZE,
+  hasUndeliveredWakingCompletion,
 } from './session-child.registry';
 export type {
   SessionChildHeldCompletion,

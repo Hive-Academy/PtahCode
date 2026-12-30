@@ -251,6 +251,70 @@ describe('cronTools', () => {
       expectNoNamespaceCall(cron);
     });
 
+    it('refuses ptah_cron_runs with negative offset', async () => {
+      const { cron, api, logger } = createHarness();
+
+      const output = await toolNamed(CRON_RUNS_TOOL_NAME).handler(
+        { id: 'job-1', offset: -1 },
+        api,
+        logger,
+      );
+
+      expect(JSON.parse(output)).toMatchObject({ status: 'refused' });
+      expectNoNamespaceCall(cron);
+    });
+
+    it('reads the full trace of the second-newest run via limit: 1 and offset: 1', async () => {
+      const { cron, api, logger } = createHarness();
+      const secondRun = {
+        status: 'ok',
+        runs: [
+          {
+            id: 'run-second',
+            status: 'failed',
+            scheduledFor: '2026-12-08T09:00:00.000Z',
+            startedAt: '2026-12-08T09:00:01.000Z',
+            endedAt: '2026-12-08T09:00:12.000Z',
+            resultSummary: 'stopped',
+            errorMessage: 'refused',
+            sessionId: 'sdk-session-2',
+            terminalSubtype: 'success',
+            numTurns: 2,
+            stopReason: 'end_turn',
+            toolTrace: [
+              { tool: 'Read', toolUseId: 'tu-1', result: 'ok' },
+              {
+                tool: 'Bash',
+                toolUseId: 'tu-2',
+                result: 'denied',
+                isError: true,
+              },
+            ],
+          },
+        ],
+      };
+      cron.runs.mockResolvedValue(secondRun);
+
+      const output = await toolNamed(CRON_RUNS_TOOL_NAME).handler(
+        { id: 'job-1', limit: 1, offset: 1 },
+        api,
+        logger,
+      );
+
+      expect(cron.runs).toHaveBeenCalledWith({
+        id: 'job-1',
+        limit: 1,
+        offset: 1,
+      });
+      expect(JSON.parse(output)).toEqual(secondRun);
+      expect(toolNamed(CRON_RUNS_TOOL_NAME).definition.description).toContain(
+        'toolTraceTruncated',
+      );
+      expect(toolNamed(CRON_RUNS_TOOL_NAME).definition.description).toContain(
+        'offset',
+      );
+    });
+
     it('accepts undefined args for ptah_cron_list', async () => {
       const { cron, api, logger } = createHarness();
       cron.list.mockResolvedValue({ jobs: [] });

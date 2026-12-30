@@ -1,13 +1,13 @@
 ---
 id: TASK_2026_275
-status: backlog
+status: cancelled
 type: refactoring
-title: >-
-  Extract an injectable store from external-marketplaces.component.ts
-updated: 2026-11-07T00:00:00.000Z
+title: Extract an injectable store from external-marketplaces.component.ts
+updated: '2026-12-29T13:14:48.447Z'
 description: >-
-  `external-marketplaces.component.ts` (1055 lines) runs five state machines in one class.
-  Move its RPC orchestration into an injectable store so each concern can be tested alone.
+  `external-marketplaces.component.ts` (1055 lines) runs five state machines in
+  one class. Move its RPC orchestration into an injectable store so each concern
+  can be tested alone.
 ---
 
 # Split the external-marketplace surface

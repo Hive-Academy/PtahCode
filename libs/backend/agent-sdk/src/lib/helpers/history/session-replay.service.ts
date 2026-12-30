@@ -32,6 +32,7 @@ import {
   calculateMessageCost,
   isAgentDispatchTool,
   laneEnvelopePeerLabel,
+  parseJoinedLaneNotices,
   parseLaneEnvelope,
 } from '@ptah-extension/shared';
 import { formatLocalCommandOutput } from '@ptah-extension/shared/mcp-apps-contracts';
@@ -482,7 +483,9 @@ export class SessionReplayService {
           !typedByHuman &&
           !msg.isSidechain &&
           !msg.parent_tool_use_id
-            ? parseLaneEnvelope(content)
+            ? (parseLaneEnvelope(content) ??
+              parseJoinedLaneNotices(content)?.[0] ??
+              null)
             : null;
 
         events.push(

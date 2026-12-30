@@ -18,9 +18,24 @@ import {
   SqliteConnectionService,
 } from '@ptah-extension/persistence-sqlite';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
-import { RunId, type JobId } from '@ptah-extension/shared';
-import { readOutputJson, missingOutputsSchema } from './output-schema';
+import {
+  RunId,
+  type CronToolTraceEntry,
+  type JobId,
+} from '@ptah-extension/shared';
+import {
+  readOutputJson,
+  missingOutputsSchema,
+  toolTraceSchema,
+} from './output-schema';
 import type { JobRun, JobRunStatus } from './types';
+
+/**
+ * Total JSON characters of `toolTrace` kept across a multi-row `RunStore.list`
+ * response. Keeps `cron:runs` and `ptah_cron_runs` bounded; pass `limit: 1` or
+ * call `get(runId)` for an unbounded single-run trace.
+ */
+export const LIST_TRACE_CHAR_BUDGET = 8_000;
 
 interface JobRunRow {
   id: string;
@@ -30,6 +45,7 @@ interface JobRunRow {
   stop_reason: string | null;
   cancel_source: JobRun['cancelSource'];
   missing_outputs: string | null;
+  tool_trace: string | null;
   scheduled_for: number;
   started_at: number | null;
   ended_at: number | null;
@@ -81,6 +97,11 @@ export interface IRunStore {
     numTurns: number | null,
     stopReason: string | null,
   ): void;
+  /**
+   * Stores the bounded tool trace of the run (JSON, see `ToolTrace`). Written
+   * once when the run's stream ends, including when it ends early.
+   */
+  setToolTrace(id: RunId, trace: string | null): void;
   list(jobId: JobId, opts?: { limit?: number; offset?: number }): JobRun[];
   get(id: RunId): JobRun | null;
   /** Returns the most-recent run for a job (any status) or null. */
@@ -126,6 +147,7 @@ export class RunStore implements IRunStore {
       stopReason: null,
       cancelSource: null,
       missingOutputs: null,
+      toolTrace: null,
       sessionId: null,
     };
   }
@@ -212,6 +234,12 @@ export class RunStore implements IRunStore {
       .run(sessionId, id);
   }
 
+  setToolTrace(id: RunId, trace: string | null): void {
+    this.sqlite.db
+      .prepare('UPDATE job_runs SET tool_trace = ? WHERE id = ?')
+      .run(trace, id);
+  }
+
   list(jobId: JobId, opts?: { limit?: number; offset?: number }): JobRun[] {
     const limit = opts?.limit ?? 50;
     const offset = opts?.offset ?? 0;
@@ -223,7 +251,36 @@ export class RunStore implements IRunStore {
          LIMIT ? OFFSET ?`,
       )
       .all(jobId, limit, offset) as JobRunRow[];
-    return rows.map((row) => mapRunRow(row, this.logger));
+    if (limit === 1) {
+      return rows.map((row) => mapRunRow(row, this.logger));
+    }
+    let remainingTraceChars = LIST_TRACE_CHAR_BUDGET;
+    return rows.map((row) => {
+      if (!row.tool_trace) {
+        return mapRunRow(row, this.logger, false);
+      }
+      if (remainingTraceChars <= 0) {
+        return {
+          ...mapRunRow(row, this.logger, false),
+          toolTraceTruncated: true,
+        };
+      }
+      if (row.tool_trace.length <= remainingTraceChars) {
+        remainingTraceChars -= row.tool_trace.length;
+        return mapRunRow(row, this.logger, true);
+      }
+      const run = mapRunRow(row, this.logger, true);
+      const bounded = boundTraceToBudget(run.toolTrace, remainingTraceChars);
+      remainingTraceChars = 0;
+      const truncated = Boolean(
+        run.toolTrace && run.toolTrace.length > (bounded?.length ?? 0),
+      );
+      return {
+        ...run,
+        toolTrace: bounded,
+        ...(truncated ? { toolTraceTruncated: true } : {}),
+      };
+    });
   }
 
   get(id: RunId): JobRun | null {
@@ -244,7 +301,28 @@ export class RunStore implements IRunStore {
   }
 }
 
-function mapRunRow(row: JobRunRow, logger: Logger): JobRun {
+function boundTraceToBudget(
+  trace: CronToolTraceEntry[] | null | undefined,
+  budget: number,
+): CronToolTraceEntry[] | null {
+  if (!trace || trace.length === 0 || budget <= 0) return null;
+  let start = trace.length;
+  let total = 2; // "[]"
+  for (let i = trace.length - 1; i >= 0; i -= 1) {
+    const entryLen =
+      JSON.stringify(trace[i]).length + (start < trace.length ? 1 : 0);
+    if (total + entryLen > budget) break;
+    total += entryLen;
+    start = i;
+  }
+  return start < trace.length ? trace.slice(start) : null;
+}
+
+function mapRunRow(
+  row: JobRunRow,
+  logger: Logger,
+  includeToolTrace = true,
+): JobRun {
   return {
     // `id` is always minted by `tryClaim` via `ulid()`, so it is validated.
     // `job_id` is NOT: system jobs are upserted with deterministic handles
@@ -272,6 +350,13 @@ function mapRunRow(row: JobRunRow, logger: Logger): JobRun {
           column: 'missing_outputs',
         }),
     ),
+    toolTrace: includeToolTrace
+      ? readOutputJson(row.tool_trace, toolTraceSchema, () =>
+          logger.warn('[cron-scheduler] invalid stored output JSON', {
+            column: 'tool_trace',
+          }),
+        )
+      : null,
     sessionId: row.session_id ?? null,
   };
 }

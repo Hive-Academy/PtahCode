@@ -1,9 +1,31 @@
-import { ChangeDetectionStrategy, Component, input } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  input,
+  linkedSignal,
+} from '@angular/core';
+import type { MemoryGraphEdgeKind } from '@ptah-extension/shared';
+import { DEFAULT_EDGE_COLORS } from './graph-palette';
 import type { GraphViewOptions } from './model/graph.types';
 
 export interface GraphLegendColor {
   readonly label: string;
   readonly color: string;
+}
+
+const MAX_HIGH_CARDINALITY_ENTRIES = 8;
+
+const COLOR_BY_LABELS: Readonly<Record<GraphViewOptions['colorBy'], string>> = {
+  kind: 'Kind',
+  tier: 'Tier',
+  session: 'Session',
+  cluster: 'Cluster',
+};
+
+function formatLegendLabel(value: string): string {
+  if (!value) return value;
+  return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
 @Component({
@@ -13,29 +35,109 @@ export interface GraphLegendColor {
   template: `
     <div
       data-testid="memory-graph-legend"
-      class="rounded-box border border-base-300 bg-base-100/90 p-2 text-xs text-base-content"
-      aria-label="Graph legend"
+      class="flex max-h-40 flex-wrap items-center gap-x-3 gap-y-1 overflow-y-auto rounded-lg border border-surface-border bg-surface-2 px-2.5 py-1.5 text-sm text-base-content shadow-sm"
+      [attr.aria-label]="'Graph legend, colored by ' + colorByLabel()"
     >
-      <strong>Color by {{ colorBy() }}</strong>
-      <div class="flex flex-wrap gap-2">
-        @for (item of colors(); track item.label) {
+      <span class="font-semibold">{{ colorByLabel() }}:</span>
+      @for (item of visibleColors(); track item.key) {
+        <span class="inline-flex items-center gap-1.5">
           <span
-            ><span
-              class="inline-block size-2 rounded-full"
-              [style.background-color]="item.color"
-              aria-hidden="true"
-            ></span>
-            {{ item.label }}</span
-          >
-        }
-      </div>
-      <div>Similar meaning — solid</div>
-      <div>Same subject – dashed</div>
-      <div>Same session · dotted</div>
+            class="inline-block size-2.5 shrink-0 rounded-full"
+            [style.background-color]="item.color"
+            aria-hidden="true"
+          ></span>
+          {{ item.label }}
+        </span>
+      }
+      @if (canCollapseOrExpand()) {
+        <button
+          type="button"
+          data-testid="memory-graph-legend-toggle"
+          class="inline-flex items-center rounded px-1.5 py-0.5 text-sm font-medium text-accent underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ptah-focus"
+          [attr.aria-expanded]="expanded()"
+          (click)="toggleExpanded()"
+        >
+          {{
+            expanded() ? 'Show less' : hiddenCount().toLocaleString() + ' more'
+          }}
+        </button>
+      }
+      <span class="inline-flex items-center gap-1.5 text-base-content-muted">
+        <span
+          class="inline-block size-3.5 shrink-0 rounded-full border border-current"
+          aria-hidden="true"
+        ></span>
+        Core tier (larger)
+      </span>
+      <span class="inline-flex items-center gap-1.5 text-base-content-muted">
+        <span
+          class="inline-block w-4 border-t-2 border-solid"
+          [style.border-color]="edgeColors().semantic"
+          aria-hidden="true"
+        ></span>
+        Similar meaning
+      </span>
+      <span class="inline-flex items-center gap-1.5 text-base-content-muted">
+        <span
+          class="inline-block w-4 border-t-2 border-solid"
+          [style.border-color]="edgeColors().subject"
+          aria-hidden="true"
+        ></span>
+        Same subject
+      </span>
+      <span class="inline-flex items-center gap-1.5 text-base-content-muted">
+        <span
+          class="inline-block w-4 border-t-2 border-solid"
+          [style.border-color]="edgeColors().session"
+          aria-hidden="true"
+        ></span>
+        Same session
+      </span>
     </div>
   `,
 })
 export class GraphLegendComponent {
-  readonly colorBy = input.required<GraphViewOptions['colorBy']>();
-  readonly colors = input.required<readonly GraphLegendColor[]>();
+  public readonly colorBy = input.required<GraphViewOptions['colorBy']>();
+  public readonly colors = input.required<readonly GraphLegendColor[]>();
+  public readonly edgeColors =
+    input<Readonly<Record<MemoryGraphEdgeKind, string>>>(DEFAULT_EDGE_COLORS);
+
+  protected readonly expanded = linkedSignal({
+    source: () => this.colorBy(),
+    computation: () => false,
+  });
+
+  protected readonly colorByLabel = computed(
+    () => COLOR_BY_LABELS[this.colorBy()],
+  );
+  protected readonly isHighCardinality = computed(
+    () => this.colorBy() === 'session' || this.colorBy() === 'cluster',
+  );
+  /** Session IDs and subjects are user data: only kind and tier are capitalized. */
+  protected readonly formattedColors = computed(() =>
+    this.colors().map((item) => ({
+      key: item.label,
+      color: item.color,
+      label: this.isHighCardinality()
+        ? item.label
+        : formatLegendLabel(item.label),
+    })),
+  );
+  protected readonly canCollapseOrExpand = computed(
+    () =>
+      this.isHighCardinality() &&
+      this.formattedColors().length > MAX_HIGH_CARDINALITY_ENTRIES,
+  );
+  protected readonly hiddenCount = computed(() =>
+    Math.max(0, this.formattedColors().length - MAX_HIGH_CARDINALITY_ENTRIES),
+  );
+  protected readonly visibleColors = computed(() => {
+    const items = this.formattedColors();
+    if (!this.canCollapseOrExpand() || this.expanded()) return items;
+    return items.slice(0, MAX_HIGH_CARDINALITY_ENTRIES);
+  });
+
+  protected toggleExpanded(): void {
+    this.expanded.update((open) => !open);
+  }
 }

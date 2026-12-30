@@ -59,6 +59,7 @@ interface FakeScheduler {
   list: jest.Mock;
   create: jest.Mock;
   update: jest.Mock;
+  nextFireFor: jest.Mock;
 }
 
 interface Suite {
@@ -74,6 +75,7 @@ function buildSuite(): Suite {
     list: jest.fn().mockReturnValue([]),
     create: jest.fn((input) => makeJob(input)),
     update: jest.fn((_id, patch) => makeJob(patch)),
+    nextFireFor: jest.fn((job: ScheduledJob) => job.nextRunAt),
   };
 
   // The real CronJobService sits between the handlers and the fake
