@@ -5,6 +5,7 @@ import { installCloseInitiatorLogger } from '../services/diagnostics/close-initi
 import {
   DEFAULT_SHUTDOWN_DELAY_MS,
   installSystemShutdownQuit,
+  MAX_SHUTDOWN_DELAY_MS,
   readShutdownDelayMs,
   SHUTDOWN_HEADROOM_MS,
   SHUTDOWN_FLUSH_BUDGET_MS,
@@ -244,6 +245,23 @@ describe('readShutdownDelayMs', () => {
   it('converts the logind value from microseconds', async () => {
     answer(null, 't 30000000\n');
     await expect(readShutdownDelayMs()).resolves.toBe(30_000);
+  });
+
+  it('caps `InhibitDelayMaxSec=infinity` below the timer maximum', async () => {
+    answer(null, 't 18446744073709551615\n');
+    await expect(readShutdownDelayMs()).resolves.toBe(MAX_SHUTDOWN_DELAY_MS);
+    expect(MAX_SHUTDOWN_DELAY_MS).toBeLessThan(2 ** 31);
+  });
+
+  it('uses the logind default when the spawn throws', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation();
+    jest.mocked(execFile).mockImplementation(() => {
+      throw new Error('spawn EPERM');
+    });
+    await expect(readShutdownDelayMs()).resolves.toBe(
+      DEFAULT_SHUTDOWN_DELAY_MS,
+    );
+    warn.mockRestore();
   });
 
   it.each([

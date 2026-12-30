@@ -4,6 +4,11 @@ import type { PowerMonitor } from 'electron';
 /** The logind default for `InhibitDelayMaxSec`. */
 export const DEFAULT_SHUTDOWN_DELAY_MS = 5000;
 /**
+ * Longer than any normal quit. `InhibitDelayMaxSec=infinity` would otherwise
+ * exceed the largest `setTimeout` delay, which then fires after 1 ms.
+ */
+export const MAX_SHUTDOWN_DELAY_MS = 60_000;
+/**
  * The normal quit may run until this long before logind stops waiting. Late,
  * because the last flush saves only what the quit has staged by then.
  */
@@ -33,22 +38,35 @@ export interface SystemShutdownQuitDeps {
  */
 export function readShutdownDelayMs(): Promise<number> {
   return new Promise((resolve) => {
-    execFile(
-      'busctl',
-      [
-        '--system',
-        'get-property',
-        'org.freedesktop.login1',
-        '/org/freedesktop/login1',
-        'org.freedesktop.login1.Manager',
-        'InhibitDelayMaxUSec',
-      ],
-      { timeout: DELAY_READ_TIMEOUT_MS },
-      (error, stdout) => {
-        const micros = error ? null : /^t (\d+)\s*$/.exec(stdout);
-        resolve(micros ? Number(micros[1]) / 1000 : DEFAULT_SHUTDOWN_DELAY_MS);
-      },
-    );
+    try {
+      execFile(
+        'busctl',
+        [
+          '--system',
+          'get-property',
+          'org.freedesktop.login1',
+          '/org/freedesktop/login1',
+          'org.freedesktop.login1.Manager',
+          'InhibitDelayMaxUSec',
+        ],
+        { timeout: DELAY_READ_TIMEOUT_MS },
+        (error, stdout) => {
+          const micros = error ? null : /^t (\d+)\s*$/.exec(stdout);
+          resolve(
+            micros
+              ? Math.min(Number(micros[1]) / 1000, MAX_SHUTDOWN_DELAY_MS)
+              : DEFAULT_SHUTDOWN_DELAY_MS,
+          );
+        },
+      );
+    } catch (error: unknown) {
+      // `spawn` can throw at once. A rejection here would remove the deadline.
+      console.warn(
+        '[Ptah Electron] Could not read the system shutdown delay:',
+        error instanceof Error ? error.message : String(error),
+      );
+      resolve(DEFAULT_SHUTDOWN_DELAY_MS);
+    }
   });
 }
 
