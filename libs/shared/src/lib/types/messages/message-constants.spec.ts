@@ -9,12 +9,13 @@ it.each([
   expect(isDesktopOnlyMessageType(type)).toBe(true);
 });
 
-it.each([BOTS_CONVERSATION_CHANGED_EVENT, 'bots:future'])(
-  'keeps the bot conversation push %s out of remote pushes and replay',
-  (type) => {
-    expect(isDesktopOnlyMessageType(type)).toBe(true);
-  },
-);
+it.each([
+  BOTS_CONVERSATION_CHANGED_EVENT,
+  MESSAGE_TYPES.BOT_DRAFT_CHANGED,
+  'bots:future',
+])('keeps the bot push %s out of remote pushes and replay', (type) => {
+  expect(isDesktopOnlyMessageType(type)).toBe(true);
+});
 
 it('does not classify ordinary push messages as desktop-only', () => {
   expect(isDesktopOnlyMessageType(MESSAGE_TYPES.BATCH)).toBe(false);
