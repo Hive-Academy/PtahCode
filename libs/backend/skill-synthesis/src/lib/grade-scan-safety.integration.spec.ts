@@ -696,16 +696,19 @@ Example body for ${TASK_ID}.
     });
   });
 
-  it('still reconciles a cancelled task that never merged', async () => {
+  it('defers the verdict of a cancelled task that never merged', async () => {
     await writeCarrier('cancelled');
     mockReaddirFailures.set(dir, 'EACCES');
 
-    // DECIDED BEHAVIOR: without a merge the verdict does not depend on the
-    // reviews at all, so an unreadable review set cannot make it wrong.
+    // DECIDED BEHAVIOR: reconciliation happens once, so a cancelled task without
+    // a merge waits for merge evidence. An unreadable review set changes nothing.
     const result = await harvester().harvestTask(root, TASK_ID);
 
-    expect(reconciledVerdicts()).toEqual([false]);
-    expect(result).toMatchObject({ outcome: 'harvested' });
+    expect(reconciledVerdicts()).toEqual([]);
+    expect(result).toMatchObject({
+      outcome: 'harvested',
+      reasons: expect.objectContaining({ 'cancelled-awaiting-merge': 1 }),
+    });
   });
 
   it('blocks the chain when a HIGHER round was not read', async () => {
