@@ -44,7 +44,7 @@ import {
   LucideAngularModule,
   X,
 } from 'lucide-angular';
-import { ClaudeRpcService } from '@ptah-extension/core';
+import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import {
   SESSION_PRIORITIES,
   SESSION_TASK_LINK_ROLES,
@@ -66,7 +66,16 @@ import {
 } from '../../atoms/session-organization-chips/session-organization-labels';
 import { wrapTabWithin } from '../../../utils/focus-wrap.utils';
 
-import { PtahButtonDirective, PtahIconButtonDirective, PtahInputDirective, PtahRichSelectComponent, PtahFieldComponent, PtahSelectDirective, PtahToggleDirective, type PtahSelectOption } from '@ptah-extension/ui';
+import {
+  PtahButtonDirective,
+  PtahIconButtonDirective,
+  PtahInputDirective,
+  PtahRichSelectComponent,
+  PtahFieldComponent,
+  PtahSelectDirective,
+  PtahToggleDirective,
+  type PtahSelectOption,
+} from '@ptah-extension/ui';
 /** Longest PR URL the host accepts (`SessionAddPrLinkParams`). */
 const MAX_PR_URL_LENGTH = 2048;
 
@@ -102,7 +111,16 @@ let nextId = 0;
 @Component({
   selector: 'ptah-session-organization-editor',
   standalone: true,
-  imports: [LucideAngularModule, PtahButtonDirective, PtahIconButtonDirective, PtahInputDirective, PtahRichSelectComponent, PtahFieldComponent, PtahSelectDirective, PtahToggleDirective],
+  imports: [
+    LucideAngularModule,
+    PtahButtonDirective,
+    PtahIconButtonDirective,
+    PtahInputDirective,
+    PtahRichSelectComponent,
+    PtahFieldComponent,
+    PtahSelectDirective,
+    PtahToggleDirective,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [':host { display: contents; }'],
   template: `
@@ -125,7 +143,8 @@ let nextId = 0;
             <button
               #closeButton
               type="button"
-              ptahIconButton label="Close dialog"
+              ptahIconButton
+              label="Close dialog"
               (click)="close()"
               data-testid="session-org-close"
             >
@@ -177,7 +196,8 @@ let nextId = 0;
               >
                 <input
                   type="checkbox"
-                  ptahToggle size="sm"
+                  ptahToggle
+                  size="sm"
                   [checked]="org.pinned"
                   [disabled]="busy()"
                   (change)="onPinned($event)"
@@ -215,7 +235,9 @@ let nextId = 0;
                         }
                         <button
                           type="button"
-                          ptahButton variant="ghost" size="xs"
+                          ptahButton
+                          variant="ghost"
+                          size="xs"
                           [disabled]="busy()"
                           [attr.aria-label]="'Unlink task ' + task.taskId"
                           (click)="unlinkTask(task.taskId)"
@@ -240,7 +262,10 @@ let nextId = 0;
                   <input
                     [id]="taskInputId"
                     type="text"
-                    ptahInput size="sm" tone="mono" class="flex-1 min-w-0 text-xs"
+                    ptahInput
+                    size="sm"
+                    tone="mono"
+                    class="flex-1 min-w-0 text-xs"
                     placeholder="TASK_2026_..."
                     [value]="taskDraft()"
                     (input)="taskDraft.set(inputValue($event))"
@@ -250,7 +275,8 @@ let nextId = 0;
                   <label class="sr-only" [attr.for]="roleId">Link role</label>
                   <select
                     [id]="roleId"
-                    ptahSelect size="sm"
+                    ptahSelect
+                    size="sm"
                     [disabled]="busy()"
                     (change)="onRole($event)"
                     data-testid="session-org-task-role"
@@ -319,7 +345,9 @@ let nextId = 0;
                         }
                         <button
                           type="button"
-                          ptahButton variant="ghost" size="xs"
+                          ptahButton
+                          variant="ghost"
+                          size="xs"
                           [disabled]="busy()"
                           [attr.aria-label]="'Remove ' + prLabel(pr)"
                           (click)="removePr(pr.url)"
@@ -346,7 +374,9 @@ let nextId = 0;
                   <input
                     [id]="prInputId"
                     type="url"
-                    ptahInput size="sm" class="flex-1 min-w-0 text-xs"
+                    ptahInput
+                    size="sm"
+                    class="flex-1 min-w-0 text-xs"
                     placeholder="https://github.com/owner/repo/pull/1"
                     [value]="prDraft()"
                     (input)="prDraft.set(inputValue($event))"
@@ -392,7 +422,8 @@ let nextId = 0;
                       >
                       <select
                         [id]="targetId"
-                        ptahSelect size="sm"
+                        ptahSelect
+                        size="sm"
                         (change)="onTarget($event)"
                         data-testid="session-org-editor-target"
                       >
@@ -422,7 +453,8 @@ let nextId = 0;
                     }
                     <button
                       type="button"
-                      ptahButton variant="ghost"
+                      ptahButton
+                      variant="ghost"
                       (click)="copyPath(path)"
                       data-testid="session-org-copy-path"
                     >
@@ -462,6 +494,7 @@ let nextId = 0;
 })
 export class SessionOrganizationEditorComponent {
   private readonly rpc = inject(ClaudeRpcService);
+  private readonly vscode = inject(VSCodeService);
   private readonly injector = inject(Injector);
 
   /** The session being edited; `null` keeps the dialog closed. */
@@ -478,8 +511,16 @@ export class SessionOrganizationEditorComponent {
   protected readonly priorities = SESSION_PRIORITIES;
   protected readonly statuses = SESSION_WORKFLOW_STATUSES;
   protected readonly roles = SESSION_TASK_LINK_ROLES;
-  protected readonly priorityOptions: readonly PtahSelectOption<SessionPriority>[] = SESSION_PRIORITIES.map((value) => ({ value, label: SESSION_PRIORITY_LABELS[value] }));
-  protected readonly statusOptions: readonly PtahSelectOption<SessionWorkflowStatus>[] = SESSION_WORKFLOW_STATUSES.map((value) => ({ value, label: SESSION_STATUS_LABELS[value] }));
+  protected readonly priorityOptions: readonly PtahSelectOption<SessionPriority>[] =
+    SESSION_PRIORITIES.map((value) => ({
+      value,
+      label: SESSION_PRIORITY_LABELS[value],
+    }));
+  protected readonly statusOptions: readonly PtahSelectOption<SessionWorkflowStatus>[] =
+    SESSION_WORKFLOW_STATUSES.map((value) => ({
+      value,
+      label: SESSION_STATUS_LABELS[value],
+    }));
 
   private readonly idSuffix = nextId++;
   protected readonly titleId = `session-org-title-${this.idSuffix}`;
@@ -721,6 +762,7 @@ export class SessionOrganizationEditorComponent {
   }
 
   private async detectTargets(): Promise<void> {
+    if (!this.vscode.isAvailableRemotely('editor:openWorkspace')) return;
     const result = await this.rpc.call('editor:detectTargets', {});
     if (this.destroyed) return;
     if (result.isSuccess() && result.data.success) {

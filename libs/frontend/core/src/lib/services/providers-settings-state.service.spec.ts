@@ -11,6 +11,7 @@ import type {
   BackgroundEligibilityResult,
   ConfigGetScopesResult,
   RpcMethodName,
+  RpcMethodParams,
   ScopedSettingEntry,
   SetupPairState,
 } from '@ptah-extension/shared';
@@ -1426,6 +1427,42 @@ describe('ProvidersSettingsStateService', () => {
     ).toBe(false);
     expect(JSON.stringify(service.commit())).not.toContain('private-key');
   });
+  it('prefills custom entry tiers on edit, preserving explicit main-agent overrides', async () => {
+    const stored = {
+      id: 'fixture-gateway',
+      name: 'Fixture gateway',
+      baseUrl: 'https://saved.test/v1',
+      lane: 'anthropic',
+      authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
+      keyPrefix: '',
+      helpUrl: '',
+      defaultTiers: {
+        sonnet: 'saved-everyday',
+        opus: 'saved-complex',
+        haiku: 'saved-fast',
+      },
+    };
+    handlers.set('provider:listCustomEntries', async () =>
+      success({ entries: [stored] }),
+    );
+    handlers.set('provider:getModelTiers', async () =>
+      success({ sonnet: null, opus: 'explicit-complex', haiku: null }),
+    );
+    await service.refreshConnections();
+    await service.refreshConnectionSetup(stored.id);
+    expect(service.connectionSetup().data).toEqual({
+      providerId: stored.id,
+      baseUrl: stored.baseUrl,
+      customName: stored.name,
+      customProtocol: stored.lane,
+      tiers: {
+        sonnet: 'saved-everyday',
+        opus: 'explicit-complex',
+        haiku: 'saved-fast',
+      },
+    });
+  });
+
   it('reads existing connection endpoint and models without returning credentials', async () => {
     await service.open();
     handlers.set('llm:getProviderBaseUrl', async () =>
@@ -1995,7 +2032,7 @@ describe('ProvidersSettingsStateService', () => {
     ).toBe(false);
   });
 
-  it('creates custom metadata separately from its credential without activating', async () => {
+  it('creates custom metadata and its credential in one write without activating', async () => {
     const reviewed = await verifiedConnection();
     await service.verifyDraft({
       probeId: 'draft-check',
@@ -2003,7 +2040,9 @@ describe('ProvidersSettingsStateService', () => {
       authMode: 'custom',
     });
     handlers.set('provider:addCustomEntry', async (params) =>
-      success({ entry: params }),
+      success({
+        entry: (params as RpcMethodParams<'provider:addCustomEntry'>).entry,
+      }),
     );
     call.mockClear();
     await service.connectProvider(
@@ -2022,7 +2061,16 @@ describe('ProvidersSettingsStateService', () => {
     expect(metadata).toMatchObject({
       entry: { id: 'my-endpoint', lane: 'openai', name: 'My endpoint' },
     });
-    expect(JSON.stringify(metadata)).not.toContain('private-key');
+    expect(metadata).toHaveProperty('apiKey', 'private-key');
+    expect(
+      JSON.stringify((metadata as { entry: unknown }).entry),
+    ).not.toContain('private-key');
+    expect(
+      call.mock.calls.some(
+        ([method]) =>
+          method === 'auth:setApiKey' || method === 'auth:saveSettings',
+      ),
+    ).toBe(false);
     expect(service.commit().status).toBe('saved');
   });
 

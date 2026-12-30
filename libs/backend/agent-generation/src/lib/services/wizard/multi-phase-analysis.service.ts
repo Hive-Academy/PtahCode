@@ -781,11 +781,14 @@ export class MultiPhaseAnalysisService {
         );
         let priorPhaseSha256: string | null = null;
         if (i > 0) {
-          priorPhaseSha256 = await hashFileOrNull(
-            this.fs,
-            join(slugDir, PHASE_CONFIGS[i - 1].file),
-            manifest.workspaceFingerprint.algorithm === 'sha256-v2',
-          );
+          const priorFile = PHASE_CONFIGS[i - 1].file;
+          if (await this.storageService.phaseFileExists(slugDir, priorFile)) {
+            priorPhaseSha256 = await hashFileOrNull(
+              this.fs,
+              join(slugDir, priorFile),
+              manifest.workspaceFingerprint.algorithm === 'sha256-v2',
+            );
+          }
         }
         const input = checkpoint.input(promptSha256, priorPhaseSha256);
 
@@ -801,6 +804,10 @@ export class MultiPhaseAnalysisService {
           break;
         }
 
+        await this.storageService.removeLinkedPhaseFile(
+          slugDir,
+          phaseConfig.file,
+        );
         await checkpoint.markRunning(phaseId, input);
         this.broadcastPhaseProgress(
           phaseId as AnalysisPhase,

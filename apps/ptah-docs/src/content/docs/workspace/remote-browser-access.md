@@ -75,14 +75,19 @@ You can do both from a paired device after confirming the action.
 
 ## Limits
 
-A remote browser can use only the features that are safe for the host:
+A paired device can do the daily chat work of the desktop app. It can use Git, save files in the editor, rewind a session, and update the code index.
+
+These limits apply:
 
 - You can change approval settings and access for external MCP callers, including **Full Auto** and **Always allow**, with confirmation where required. See [Autopilot](/chat/autopilot/) for the approval modes.
 - Adding a device stays on the desktop: pairing, pairing codes and links, and the manual address.
 - No display of a saved API key. You can replace or remove a key.
 - No new address for a provider with a saved key, unless you enter the API key again in the same save.
 - No sign-in to a provider account with a browser or a CLI. Do the sign-in on the computer.
-- No feature that the current release keeps on the desktop only.
+- No open, save or rewind of a file that can hold secrets, such as `.env`, or of a file outside the open folders. A new worktree cannot be in a folder that can hold secrets, such as `.ssh`.
+- These file rules apply to the requests of the device. They do not limit an agent that you start from the device: the approval mode controls the agent.
+- No external editor, separate **Git** window, or separate **Display** window. A file link opens in the app as text. The **Display** tab of the Command Center shows tables, charts and files.
+- Some settings and tools stay on the desktop. The app hides them, or says that they are not available.
 
 ## Troubleshooting
 

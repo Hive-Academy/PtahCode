@@ -211,7 +211,7 @@ export const PURGE_JUNK_FAILED_MESSAGE =
           [hasWorkspace]="hasWorkspace()"
           [busy]="indexingBusy()"
           [actionMessage]="indexingActionMessage()"
-          [canDismissStale]="!isRemoteClient"
+          [canDismissStale]="canDismissStale"
           [showStateBanner]="
             !(hasRow1Alert() && indexingActionMessage() !== null)
           "
@@ -336,7 +336,9 @@ export class MemoryCuratorTabComponent implements OnInit {
     );
   });
   protected readonly indexingActionMessage = this.indexingService.actionMessage;
-  protected readonly isRemoteClient = this.vscodeService.isRemoteClient;
+  protected readonly canDismissStale = this.vscodeService.isAvailableRemotely(
+    'indexing:dismissStale',
+  );
 
   protected readonly indexingProgressPercent = computed<number | null>(() => {
     const ui = this.indexingUiState();

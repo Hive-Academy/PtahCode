@@ -16,7 +16,12 @@ const desktop: RpcSource = { kind: 'desktop' };
 function check(
   source: RpcSource,
   keys: Record<string, string>,
-  input: { providerId?: string; apiKey?: string; agents?: unknown } = {},
+  input: {
+    providerId?: string;
+    apiKey?: string;
+    agents?: unknown;
+    reset?: boolean;
+  } = {},
 ) {
   return runWithRpcSource(source, () =>
     checkRemoteAddressChange({
@@ -24,6 +29,7 @@ function check(
       apiKey: input.apiKey,
       secrets: { getProviderKey: async (id) => keys[id] },
       config: { get: <T>() => input.agents as T },
+      reset: input.reset,
     }),
   );
 }
@@ -53,6 +59,13 @@ describe('checkRemoteAddressChange', () => {
         },
       ),
     ).rejects.toThrow(AGENT_KEY_USES_ADDRESS));
+  it('needs a key for a new address of a key provider, but not for a reset without a saved key', async () => {
+    await expect(check(remote, {})).rejects.toThrow(NEW_ADDRESS_NEEDS_KEY);
+    await expect(check(remote, {}, { reset: true })).resolves.toBe(true);
+    await expect(
+      check(remote, { openrouter: 'saved' }, { reset: true }),
+    ).rejects.toThrow(NEW_ADDRESS_NEEDS_KEY);
+  });
   it('needs no key for a local provider without a saved key', async () => {
     await expect(check(remote, {}, { providerId: 'ollama' })).resolves.toBe(
       true,

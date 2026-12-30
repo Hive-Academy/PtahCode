@@ -163,6 +163,7 @@ describe('ElectronShellComponent Space tabs', () => {
           useValue: {
             isElectron: options.isElectron ?? true,
             isRemoteClient: options.isRemoteClient ?? false,
+            isAvailableRemotely: () => true,
             getPtahIconUri: () => 'icon.png',
             config: () => ({ platform: 'linux' }),
           },

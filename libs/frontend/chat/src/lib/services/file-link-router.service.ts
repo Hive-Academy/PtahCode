@@ -16,6 +16,7 @@ import {
   DisplayDockState,
   type DisplayFileKind,
 } from './display-dock/display-dock.state';
+import { ChangeSetActionsService } from './change-set/change-set-actions.service';
 import { DisplayWindowSync } from './display-window/display-window-sync.service';
 
 /**
@@ -27,13 +28,20 @@ import { DisplayWindowSync } from './display-window/display-window-sync.service'
  * surface to fall back to (issue #1524).
  */
 export function displayKindForPath(path: string): DisplayFileKind {
-  const extension = /\.([^.\\/]+)$/.exec(path.split(/[?#]/, 1)[0])?.[1]?.toLowerCase();
+  const extension = /\.([^.\\/]+)$/
+    .exec(path.split(/[?#]/, 1)[0])?.[1]
+    ?.toLowerCase();
   if (extension === 'md' || extension === 'markdown') return 'markdown-file';
   if (extension === 'pdf') return 'pdf-file';
-  if (extension && ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(extension)) return 'image-file';
+  if (
+    extension &&
+    ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(extension)
+  )
+    return 'image-file';
   if (extension === 'html' || extension === 'htm') return 'html-file';
   if (extension && ['mp4', 'webm'].includes(extension)) return 'video-file';
-  if (extension && ['mp3', 'wav', 'ogg'].includes(extension)) return 'audio-file';
+  if (extension && ['mp3', 'wav', 'ogg'].includes(extension))
+    return 'audio-file';
   return 'text-file';
 }
 
@@ -99,6 +107,9 @@ interface LinkContext {
  * link is never a change, so it is always routed to the display dock, never
  * to git-ui (issue #1524) — {@link displayKindForPath} always returns a
  * kind, so there is no "no kind matched" case left to fall back from.
+ *
+ * A remote client is the exception: the Display window belongs to the desktop,
+ * so a link opens in the read-only file view of the review surface.
  */
 @Injectable({ providedIn: 'root' })
 export class FileLinkRouterService
@@ -153,23 +164,44 @@ export class FileLinkRouterService
       ? {
           ...resolved,
           workspaceRoot,
-          documentPath: request.requireRegisteredTaskRoot ? undefined : resolved.documentPath,
+          documentPath: request.requireRegisteredTaskRoot
+            ? undefined
+            : resolved.documentPath,
         }
       : resolved;
+    if (!this.vscode.isAvailableRemotely('displayWindow:open')) {
+      await this.injector.get(ChangeSetActionsService).openLinkedFile(
+        {
+          path: request.path,
+          line: request.line,
+          column: request.column,
+          workspaceRoot: context.workspaceRoot,
+          documentPath: context.documentPath,
+        },
+        request.origin instanceof HTMLElement ? request.origin : null,
+      );
+      return;
+    }
     if (this.vscode.isElectron) {
       const activeTabId = context.tabId ?? this.tabManager.activeTabId();
-      const registered = activeTabId ? this.displayDocks.get(activeTabId) : undefined;
-      const [tabId, displayDock] = activeTabId && registered
-        ? [activeTabId, registered]
-        : [STANDALONE_FILE_DOCK_TAB_ID, this.standaloneDock()];
+      const registered = activeTabId
+        ? this.displayDocks.get(activeTabId)
+        : undefined;
+      const [tabId, displayDock] =
+        activeTabId && registered
+          ? [activeTabId, registered]
+          : [STANDALONE_FILE_DOCK_TAB_ID, this.standaloneDock()];
       displayDock.openFile(tabId, {
         kind: displayKindForPath(request.path),
         path: request.path,
         workspaceRoot: context.workspaceRoot,
         documentPath: context.documentPath,
-        title: request.path.replace(/\\/g, '/').split('/').pop() ?? request.path,
+        title:
+          request.path.replace(/\\/g, '/').split('/').pop() ?? request.path,
         ...(request.line ? { line: request.line } : {}),
-        ...(request.requireRegisteredTaskRoot && { requireRegisteredTaskRoot: true }),
+        ...(request.requireRegisteredTaskRoot && {
+          requireRegisteredTaskRoot: true,
+        }),
       });
       return;
     }
@@ -210,7 +242,9 @@ export class FileLinkRouterService
       line: request.line,
       column: request.column,
       workspaceRoot: context.workspaceRoot,
-      ...(request.requireRegisteredTaskRoot && { requireRegisteredTaskRoot: true }),
+      ...(request.requireRegisteredTaskRoot && {
+        requireRegisteredTaskRoot: true,
+      }),
     });
     // L-8: success is asserted, never assumed. A transport envelope whose
     // `data` is undefined (handler unregistered, response-shape drift) used to

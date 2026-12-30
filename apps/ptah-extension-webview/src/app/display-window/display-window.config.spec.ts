@@ -16,7 +16,11 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { signal, type Provider, type EnvironmentProviders } from '@angular/core';
+import {
+  signal,
+  type Provider,
+  type EnvironmentProviders,
+} from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
   ClaudeRpcService,
@@ -25,11 +29,17 @@ import {
   MessageRouterService,
   VSCodeService,
 } from '@ptah-extension/core';
-import { DisplayWindowStateHandler, DisplayWindowSync } from '@ptah-extension/chat';
+import {
+  DisplayWindowStateHandler,
+  DisplayWindowSync,
+} from '@ptah-extension/chat';
 import { DisplayPanelComponent } from '@ptah-extension/chat-ui/display-panel';
 import { DISPLAY_WINDOW_PUSH_TYPES } from '@ptah-extension/shared';
 
-import { displayWindowConfig, mountDisplayWindowHost } from './display-window.config';
+import {
+  displayWindowConfig,
+  mountDisplayWindowHost,
+} from './display-window.config';
 
 function makeVscodeStub() {
   return {
@@ -37,6 +47,7 @@ function makeVscodeStub() {
     isConnected: signal(false).asReadonly(),
     isElectron: true,
     getState: jest.fn().mockReturnValue(null),
+    isAvailableRemotely: () => true,
     setState: jest.fn(),
     postMessage: jest.fn(),
     handleMessage: jest.fn(),
@@ -61,8 +72,14 @@ function providesToken(token: unknown): boolean {
   return flatProviders().some(
     (p) =>
       p === token ||
-      (typeof p === 'object' && p !== null && 'provide' in p && (p as { provide: unknown }).provide === token) ||
-      (typeof p === 'object' && p !== null && 'useExisting' in p && (p as { useExisting: unknown }).useExisting === token),
+      (typeof p === 'object' &&
+        p !== null &&
+        'provide' in p &&
+        (p as { provide: unknown }).provide === token) ||
+      (typeof p === 'object' &&
+        p !== null &&
+        'useExisting' in p &&
+        (p as { useExisting: unknown }).useExisting === token),
   );
 }
 
@@ -77,13 +94,17 @@ describe('main.ts boots the Display window from a lazy chunk', () => {
   });
 
   it('imports the child config dynamically only', () => {
-    expect(main).toContain("import('./app/display-window/display-window.config')");
+    expect(main).toContain(
+      "import('./app/display-window/display-window.config')",
+    );
     expect(main).not.toMatch(/^import[^;]*display-window\.config/m);
   });
 
   it('keeps the main app bootstrap on the other branch', () => {
     expect(main).toContain('bootstrapApplication(App, appConfig)');
-    expect(main).toContain('bootstrapApplication(DisplayWindowComponent, displayWindowConfig)');
+    expect(main).toContain(
+      'bootstrapApplication(DisplayWindowComponent, displayWindowConfig)',
+    );
   });
 });
 
@@ -91,9 +112,15 @@ describe('displayWindowConfig', () => {
   it('registers the RPC client and the snapshot handler as message handlers', () => {
     const handlers = flatProviders().filter(
       (p): p is { provide: unknown; useExisting: unknown; multi: boolean } =>
-        typeof p === 'object' && p !== null && 'provide' in p && (p as { provide: unknown }).provide === MESSAGE_HANDLERS,
+        typeof p === 'object' &&
+        p !== null &&
+        'provide' in p &&
+        (p as { provide: unknown }).provide === MESSAGE_HANDLERS,
     );
-    expect(handlers.map((h) => h.useExisting)).toEqual([ClaudeRpcService, DisplayWindowStateHandler]);
+    expect(handlers.map((h) => h.useExisting)).toEqual([
+      ClaudeRpcService,
+      DisplayWindowStateHandler,
+    ]);
     expect(handlers.every((h) => h.multi)).toBe(true);
   });
 
@@ -124,16 +151,23 @@ describe('the child config delivers a raw displayWindow:state push', () => {
   });
 
   it('holds the root snapshot handler instance the component injects', () => {
-    expect(TestBed.inject(MESSAGE_HANDLERS)).toContain(TestBed.inject(DisplayWindowStateHandler));
+    expect(TestBed.inject(MESSAGE_HANDLERS)).toContain(
+      TestBed.inject(DisplayWindowStateHandler),
+    );
   });
 
   it('routes the push to DisplayWindowStateHandler', async () => {
     const handler = TestBed.inject(DisplayWindowStateHandler);
-    const spy = jest.spyOn(handler, 'handleMessage').mockImplementation(() => undefined);
+    const spy = jest
+      .spyOn(handler, 'handleMessage')
+      .mockImplementation(() => undefined);
 
     window.dispatchEvent(
       new MessageEvent('message', {
-        data: { type: DISPLAY_WINDOW_PUSH_TYPES.state, payload: { state: null } },
+        data: {
+          type: DISPLAY_WINDOW_PUSH_TYPES.state,
+          payload: { state: null },
+        },
       }),
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -174,7 +208,11 @@ describe('the child config renders a markdown file in the Display panel', () => 
           { provide: VSCodeService, useValue: makeVscodeStub() },
           {
             provide: ClaudeRpcService,
-            useValue: { call, handleMessage: jest.fn(), handledMessageTypes: [] },
+            useValue: {
+              call,
+              handleMessage: jest.fn(),
+              handledMessageTypes: [],
+            },
           },
         ],
       });
@@ -200,7 +238,9 @@ describe('the child config renders a markdown file in the Display panel', () => 
       );
       expect(errors).toEqual([]);
       expect(
-        (fixture.nativeElement as HTMLElement).querySelector('ptah-markdown-block'),
+        (fixture.nativeElement as HTMLElement).querySelector(
+          'ptah-markdown-block',
+        ),
       ).not.toBeNull();
     } finally {
       consoleError.mockRestore();
@@ -218,7 +258,9 @@ describe('mountDisplayWindowHost', () => {
     mountDisplayWindowHost(document);
     expect(document.querySelector('ptah-root')).toBeNull();
     expect(document.body.children).toHaveLength(1);
-    expect(document.body.firstElementChild?.tagName.toLowerCase()).toBe('ptah-display-window');
+    expect(document.body.firstElementChild?.tagName.toLowerCase()).toBe(
+      'ptah-display-window',
+    );
   });
 
   it('appends the host when <ptah-root> is missing', () => {

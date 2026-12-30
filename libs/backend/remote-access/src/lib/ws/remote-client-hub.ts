@@ -1,3 +1,4 @@
+import { redactGitWriteResult } from '../policy/remote-redactions';
 import { isDesktopOnlyMessageType } from '@ptah-extension/shared';
 import type { Clock, RemotePushSink } from '../ports';
 import type { RemoteLog } from '../log';
@@ -10,7 +11,9 @@ import {
   type ClientDevice,
 } from './remote-client';
 
-function filteredPush(message: unknown): { type: string } | null {
+function filteredPush(
+  message: unknown,
+): { type: string; [key: string]: unknown } | null {
   if (!message || typeof message !== 'object' || !('type' in message))
     return null;
   const { type } = message;
@@ -20,6 +23,15 @@ function filteredPush(message: unknown): { type: string } | null {
     isDesktopOnlyMessageType(type)
   )
     return null;
+  // A chunk can split a credential anywhere, so its text cannot be masked. The
+  // device shows the masked output that comes with the result instead.
+  if (type === 'git:operationOutput') return null;
+  if (type === 'git:worktreeChanged') {
+    const payload = 'payload' in message ? message.payload : undefined;
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+      return null;
+    return { ...message, type, payload: redactGitWriteResult(payload) };
+  }
   if (type !== 'batch') return message as { type: string };
   const payload = 'payload' in message ? message.payload : null;
   if (

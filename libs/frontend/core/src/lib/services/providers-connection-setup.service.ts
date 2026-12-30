@@ -455,37 +455,42 @@ export class ProvidersConnectionSetupService {
       haiku: draft.tiers.fast,
     };
     if (custom) {
-      const parsed = CustomProviderEntryInputSchema.safeParse({
+      const exists = hooks
+        .connections()
+        .data?.some((entry) => entry.id === draft.providerId && entry.custom);
+      const fields = {
         id: draft.providerId,
         name: draft.customName,
-        baseUrl: draft.baseUrl,
+        // The wizard sends no address for a saved connection that keeps its own.
+        ...(draft.baseUrl === null ? {} : { baseUrl: draft.baseUrl }),
         lane: draft.customProtocol,
         defaultTiers: mappings,
-      });
-      if (!parsed.success) {
+      };
+      const changes = CustomProviderEntryChangesSchema.safeParse(fields);
+      const entry = CustomProviderEntryInputSchema.safeParse(fields);
+      if (!(exists ? changes : entry).success) {
         this.commits.block(
           ['Custom connection'],
           'Use a lower-case connection ID with dashes, an HTTP(S) endpoint and explicit models for all three tiers.',
         );
         return true;
       }
-      const exists = hooks
-        .connections()
-        .data?.some((entry) => entry.id === draft.providerId && entry.custom);
+      // One write: a second one could put this key on an address saved in between.
+      const apiKey = draft.credential?.value.trim();
       operations.push({
         fields: ['Custom connection'],
         stage: 'setup',
         write: async () => {
-          if (exists)
+          if (exists && changes.success)
             await this.require('provider:updateCustomEntry', {
               id: draft.providerId,
-              changes: parsed.data,
-              ...this.keyForAddress(draft.credential?.value),
+              changes: changes.data,
+              ...(apiKey ? { apiKey } : {}),
             });
-          else
+          else if (!exists && entry.success)
             await this.require('provider:addCustomEntry', {
-              entry: parsed.data,
-              ...this.keyForAddress(draft.credential?.value),
+              entry: entry.data,
+              ...(apiKey ? { apiKey } : {}),
             });
           return true;
         },
@@ -532,7 +537,13 @@ export class ProvidersConnectionSetupService {
         },
       });
     }
-    if (draft.providerId !== 'anthropic' && draft.credential?.value.trim()) {
+    if (
+      draft.providerId !== 'anthropic' &&
+      !custom &&
+      !(draft.baseUrl && this.vscode.isRemoteClient) &&
+      draft.credential?.value.trim()
+    ) {
+      // From a device, a new address carries the key itself (see keyForAddress).
       // llm:setApiKey ALSO selects the main route. auth:setApiKey only stores the provider key.
       operations.push({
         fields: ['Connection credential'],

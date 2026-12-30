@@ -1811,6 +1811,14 @@ describe('GitInfoService.getGitInfo() — -z status parsing, origPath (N3)', () 
 describe('GitInfoService.discardChanges() — -z classification (RC4)', () => {
   const WS = '/fake/workspace';
 
+  /** Every call that names a path must take it literally; the rest is compared without the flag. */
+  const plain = (calls: string[][]) =>
+    calls.map((args) => {
+      if (!args.includes('--')) return args;
+      expect(args[0]).toBe('--literal-pathspecs');
+      return args.slice(1);
+    });
+
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -1835,7 +1843,7 @@ describe('GitInfoService.discardChanges() — -z classification (RC4)', () => {
     const result = await service.discardChanges(WS, ['new name.txt']);
 
     expect(result).toEqual({ success: true });
-    expect(calls).toEqual([
+    expect(plain(calls)).toEqual([
       [
         'status',
         '--porcelain=v2',
@@ -1879,7 +1887,7 @@ describe('GitInfoService.discardChanges() — -z classification (RC4)', () => {
     ]);
 
     expect(result).toEqual({ success: true });
-    expect(calls.slice(1)).toEqual([
+    expect(plain(calls).slice(1)).toEqual([
       ['checkout', '--', ' spaced '],
       ['clean', '-f', '--', 'new file.txt '],
     ]);
@@ -1899,7 +1907,7 @@ describe('GitInfoService.discardChanges() — -z classification (RC4)', () => {
       code: 'GIT_ERROR',
       error: 'Could not read file status; nothing was discarded.',
     });
-    expect(calls).toHaveLength(1);
+    expect(plain(calls)).toHaveLength(1);
   });
 
   it.each([
@@ -1929,7 +1937,7 @@ describe('GitInfoService.discardChanges() — -z classification (RC4)', () => {
 
       expect(result).toEqual({ success: false, code, error });
       // Both status reads, and no checkout/restore/clean after them.
-      expect(calls.map((args) => args[0])).toEqual(['status', 'status']);
+      expect(plain(calls).map((args) => args[0])).toEqual(['status', 'status']);
     },
   );
 
@@ -1950,7 +1958,7 @@ describe('GitInfoService.discardChanges() — -z classification (RC4)', () => {
       });
 
       expect(result).toEqual({ success: true });
-      expect(calls).toEqual([
+      expect(plain(calls)).toEqual([
         [
           'status',
           '--porcelain=v2',
@@ -1986,7 +1994,7 @@ describe('GitInfoService.discardChanges() — -z classification (RC4)', () => {
       );
 
       expect(result).toEqual({ success: true });
-      expect(calls.slice(1)).toEqual([
+      expect(plain(calls).slice(1)).toEqual([
         ['checkout', '--', 'edit.txt'],
         ['clean', '-f', '--', 'new.txt'],
       ]);
@@ -2010,11 +2018,11 @@ describe('GitInfoService.discardChanges() — -z classification (RC4)', () => {
     });
 
     expect(result).toEqual({ success: true });
-    const statusCalls = calls.filter((args) => args[0] === 'status');
-    const checkoutCalls = calls.filter((args) => args[0] === 'checkout');
+    const statusCalls = plain(calls).filter((args) => args[0] === 'status');
+    const checkoutCalls = plain(calls).filter((args) => args[0] === 'checkout');
     expect(statusCalls.length).toBeGreaterThan(1);
     expect(checkoutCalls.length).toBeGreaterThan(1);
-    for (const args of calls) {
+    for (const args of plain(calls)) {
       expect(args.join(' ').length).toBeLessThan(9000);
     }
     expect(checkoutCalls.flatMap((args) => args.slice(2))).toEqual(paths);

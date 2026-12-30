@@ -14,6 +14,7 @@ import {
 import * as handlers from '@ptah-extension/rpc-handlers';
 import { IMPLEMENTATION_PLAN_FILE } from '@ptah-extension/shared';
 import { RpcHandler, TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import { chatWorkFixtures } from './remote-response-secrets.chat-work.fixtures';
 
 type Method = RemoteReachableMethod;
 type Driven = {
@@ -57,7 +58,9 @@ const settings: Record<string, unknown> = {
   authMethod: 'thirdParty',
   anthropicProviderId: providerId,
   'llm.defaultProvider': providerId,
-  'provider.openrouter.baseUrl': 'https://example.invalid/v1',
+  'provider.openrouter.baseUrl':
+    'https://user:password-sentinel@example.invalid/v1',
+  'provider.z-ai.baseUrl': 'https://example.invalid/v1?token=query-sentinel',
   'webSearch.providers': ['tavily'],
   'webSearch.maxResults': 7,
   'canvas.maxRunningSessions': 15,
@@ -263,6 +266,7 @@ function drive(
     allow,
   };
 }
+export type DriveFixture = typeof drive;
 
 function llm(h: SweepHarness) {
   h.register(
@@ -1875,6 +1879,7 @@ function sessionHandlers(h: SweepHarness) {
 
 export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> =
   {
+    ...chatWorkFixtures(drive),
     'auth:getEffectiveRoute': drive(auth, {
       providers: [{ id: 'gemini-api', nativeApiKeyStatus: saved }],
     }),
@@ -1925,7 +1930,7 @@ export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> =
     'llm:getDefaultProvider': drive(llm, { provider: providerId }),
     'llm:getProviderBaseUrl': drive(
       llm,
-      { baseUrl: settings['provider.openrouter.baseUrl'] },
+      { baseUrl: 'https://example.invalid/v1' },
       { provider: providerId },
     ),
     'llm:listProviderModels': drive(

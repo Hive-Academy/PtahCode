@@ -1,3 +1,7 @@
+import {
+  redactGitText,
+  redactGitWriteResult,
+} from '../policy/remote-redactions';
 import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import {
   PermissionClosureRequestSchema,
@@ -136,6 +140,13 @@ export async function dispatchRemoteRpc(
       success: false,
       error: 'Request failed',
       correlationId: hostId,
+    };
+  }
+  if (gate.redact === redactGitWriteResult && !response.success) {
+    response = {
+      ...response,
+      error: response.error && redactGitText(response.error),
+      data: undefined,
     };
   }
   if (gate.redact) {

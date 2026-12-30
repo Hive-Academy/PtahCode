@@ -1,3 +1,4 @@
+import { withProviderWriteLock } from '../../remote-access';
 import { RpcUserError } from '@ptah-extension/vscode-core';
 import type {
   IAuthSecretsService,
@@ -77,7 +78,10 @@ export class ConnectionSettingsMethods {
             'INVALID_PARAMS',
           );
         }
-        const result = await this.deps.connectionChecker.check(providerId, kind);
+        const result = await this.deps.connectionChecker.check(
+          providerId,
+          kind,
+        );
         if (kind === 'provider-session') this.deps.invalidateAuthStatusCache();
         return result;
       },
@@ -152,15 +156,24 @@ export class ConnectionSettingsMethods {
       connectionChecks,
     } = this.deps;
     // Resolve once before changing any settings, including for blank-as-delete.
-    const targetProviderId = validated.providerApiKey === undefined
-      ? undefined
-      : validated.anthropicProviderId ??
-        scopeResolver.read<string>('anthropicProviderId', true) ??
-        DEFAULT_PROVIDER_ID;
-    if (isNativeApiProviderId(targetProviderId) || isNativeApiKeySlot(targetProviderId)) {
-      throw new RpcUserError('This connection does not take a key here', 'INVALID_PARAMS');
+    const targetProviderId =
+      validated.providerApiKey === undefined
+        ? undefined
+        : (validated.anthropicProviderId ??
+          scopeResolver.read<string>('anthropicProviderId', true) ??
+          DEFAULT_PROVIDER_ID);
+    if (
+      isNativeApiProviderId(targetProviderId) ||
+      isNativeApiKeySlot(targetProviderId)
+    ) {
+      throw new RpcUserError(
+        'This connection does not take a key here',
+        'INVALID_PARAMS',
+      );
     }
-    const previousMethod = normalizeAuthMethod(scopeResolver.read<string>('authMethod', true));
+    const previousMethod = normalizeAuthMethod(
+      scopeResolver.read<string>('authMethod', true),
+    );
     await scopeResolver.write(
       'authMethod',
       validated.authMethod,
@@ -182,17 +195,20 @@ export class ConnectionSettingsMethods {
       }
       connectionChecks.clear(ANTHROPIC_DIRECT_PROVIDER_ID);
     }
-    if (validated.providerApiKey !== undefined && targetProviderId !== undefined) {
-      if (validated.providerApiKey.trim()) {
-        await authSecretsService.setProviderKey(
-          targetProviderId,
-          validated.providerApiKey,
-        );
-      } else {
-        await authSecretsService.deleteProviderKey(targetProviderId);
-      }
-      connectionChecks.clear(targetProviderId);
-      providerModels.clearCache(targetProviderId);
+    if (
+      validated.providerApiKey !== undefined &&
+      targetProviderId !== undefined
+    ) {
+      const key = validated.providerApiKey;
+      await withProviderWriteLock(targetProviderId, async () => {
+        if (key.trim()) {
+          await authSecretsService.setProviderKey(targetProviderId, key);
+        } else {
+          await authSecretsService.deleteProviderKey(targetProviderId);
+        }
+        connectionChecks.clear(targetProviderId);
+        providerModels.clearCache(targetProviderId);
+      });
     }
     if (validated.anthropicProviderId !== undefined) {
       await scopeResolver.write(

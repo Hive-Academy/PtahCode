@@ -43,13 +43,20 @@ import {
   isCanonicalRepoRelativePath,
   isRemoteCaller,
   isRemoteRestrictedPath,
+  isRemoteRestrictedRoot,
   checkRemoteReadable,
   checkRemoteRoot,
   checkRemoteOpenedFile,
   resolveRemoteRegisteredRoots,
   REMOTE_FILE_REFUSAL_MESSAGE,
+  REMOTE_FOLDER_REFUSAL_MESSAGE,
 } from '../remote-access/remote-file-access-policy';
-import { GitFileRefusedError, TOKENS } from '@ptah-extension/vscode-core';
+import {
+  GitFileRefusedError,
+  type DiffFileReadOptions,
+  resolveWorktreePath,
+  TOKENS,
+} from '@ptah-extension/vscode-core';
 import type {
   GitInfoService,
   Logger,
@@ -399,11 +406,15 @@ export class GitRpcHandlers {
    *
    * Falls back to the synchronous path when no `operationId` is supplied so
    * legacy callers continue to work.
+   *
+   * A worktree becomes a readable root, so a remote caller cannot create one
+   * in a restricted folder.
    */
   private registerAddWorktree(): void {
     this.rpcHandler.registerMethod<GitAddWorktreeParams, GitAddWorktreeResult>(
       'git:addWorktree',
       async (params) => {
+        const remote = isRemoteCaller();
         const wsRoot = await this.roots.resolve(
           params?.workspaceRoot,
           'git:addWorktree',
@@ -416,16 +427,24 @@ export class GitRpcHandlers {
           return { success: false, error: 'branch is required' };
         }
 
+        let targetPath = params.path;
+        if (remote) {
+          const checked = await this.checkRemoteWorktreePath(wsRoot, params);
+          if ('error' in checked)
+            return { success: false, error: checked.error };
+          targetPath = checked.path;
+        }
+
         this.logger.info('[GitRpc] Adding worktree', {
           branch: params.branch,
-          path: params.path,
+          path: targetPath,
           createBranch: params.createBranch,
           operationId: params.operationId,
         } as unknown as Error);
 
         const work = this.gitInfo.addWorktree(wsRoot, {
           branch: params.branch,
-          path: params.path,
+          path: targetPath,
           createBranch: params.createBranch,
         });
 
@@ -463,6 +482,30 @@ export class GitRpcHandlers {
   }
 
   /**
+   * The folder a remote `git:addWorktree` may create. The checked spelling is
+   * the one git gets, so `..` cannot mean another folder there.
+   */
+  private async checkRemoteWorktreePath(
+    root: string,
+    params: GitAddWorktreeParams,
+  ): Promise<{ path: string } | { error: string }> {
+    let target: string;
+    try {
+      target = path.resolve(
+        resolveWorktreePath(root, params.branch, params.path),
+      );
+    } catch (error: unknown) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+    return (await isRemoteRestrictedRoot(
+      target,
+      this.workspace.getWorkspaceFolders(),
+    ))
+      ? { error: REMOTE_FOLDER_REFUSAL_MESSAGE }
+      : { path: target };
+  }
+
+  /**
    * git:removeWorktree - Removes an existing git worktree.
    *
    * Async-pending semantics mirror git:addWorktree above.
@@ -472,6 +515,7 @@ export class GitRpcHandlers {
       GitRemoveWorktreeParams,
       GitRemoveWorktreeResult
     >('git:removeWorktree', async (params) => {
+      const remote = isRemoteCaller();
       const wsRoot = await this.roots.resolve(
         params?.workspaceRoot,
         'git:removeWorktree',
@@ -484,6 +528,19 @@ export class GitRpcHandlers {
         return { success: false, error: 'path is required' };
       }
 
+      const targetPath = remote
+        ? path.resolve(wsRoot, params.path)
+        : params.path;
+      if (
+        remote &&
+        (await isRemoteRestrictedRoot(
+          targetPath,
+          this.workspace.getWorkspaceFolders(),
+        ))
+      ) {
+        return { success: false, error: REMOTE_FOLDER_REFUSAL_MESSAGE };
+      }
+
       this.logger.info('[GitRpc] Removing worktree', {
         worktreePath: params.path,
         force: params.force,
@@ -491,12 +548,11 @@ export class GitRpcHandlers {
       } as unknown as Error);
 
       const work = this.gitInfo
-        .removeWorktree(wsRoot, params.path, params.force)
+        .removeWorktree(wsRoot, targetPath, params.force)
         .then((result) => {
           if (result.success) {
-            const cleanup = this.organization?.clearRemovedWorktree?.(
-              params.path,
-            );
+            const cleanup =
+              this.organization?.clearRemovedWorktree?.(targetPath);
             if (cleanup && 'error' in cleanup)
               this.logger.warn(
                 '[GitRpc] Worktree removed but session link cleanup failed',
@@ -511,7 +567,7 @@ export class GitRpcHandlers {
       }
 
       const operationId = params.operationId;
-      const removedPath = params.path;
+      const removedPath = targetPath;
       void work
         .then((result) =>
           this.broadcastWorktreeChange({
@@ -556,6 +612,29 @@ export class GitRpcHandlers {
       });
   }
 
+  private remoteWritePolicy(
+    root: string,
+  ): [] | [(paths: readonly string[]) => Promise<void>] {
+    if (!isRemoteCaller()) return [];
+    const folders = this.workspace.getWorkspaceFolders();
+    return [
+      async (paths) => {
+        if (!(await checkRemoteReadable(root, paths, undefined, folders)).ok) {
+          throw new Error(REMOTE_FILE_REFUSAL_MESSAGE);
+        }
+        for (const file of paths) {
+          try {
+            if ((await fs.lstat(path.resolve(root, file))).isDirectory()) {
+              throw new Error(REMOTE_FILE_REFUSAL_MESSAGE);
+            }
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          }
+        }
+      },
+    ];
+  }
+
   /**
    * git:stage - Stage files in the git index.
    */
@@ -576,7 +655,11 @@ export class GitRpcHandlers {
           return { success: false, error: 'paths must be a non-empty array' };
         }
 
-        return this.gitInfo.stageFiles(wsRoot, params.paths);
+        return this.gitInfo.stageFiles(
+          wsRoot,
+          params.paths,
+          ...this.remoteWritePolicy(wsRoot),
+        );
       },
     );
   }
@@ -601,7 +684,11 @@ export class GitRpcHandlers {
           return { success: false, error: 'paths must be a non-empty array' };
         }
 
-        return this.gitInfo.unstageFiles(wsRoot, params.paths);
+        return this.gitInfo.unstageFiles(
+          wsRoot,
+          params.paths,
+          ...this.remoteWritePolicy(wsRoot),
+        );
       },
     );
   }
@@ -640,6 +727,9 @@ export class GitRpcHandlers {
 
         return this.gitInfo.discardChanges(wsRoot, params.paths, {
           worktreeOnly,
+          ...(isRemoteCaller()
+            ? { authorizePaths: this.remoteWritePolicy(wsRoot)[0] }
+            : {}),
         });
       },
     );
@@ -843,31 +933,12 @@ export class GitRpcHandlers {
             this.fileSystem,
           ] as const;
           const result = remote
-            ? await this.gitInfo.diffFile(...args, {
-                literalPathspecs: true,
-                // Detected rename and copy sources are relative to the
-                // repository top level.
-                acceptPath: (value) =>
-                  isCanonicalRepoRelativePath(value) &&
-                  !isRemoteRestrictedPath(value) &&
-                  repositoryRoots !== null &&
-                  checkRemoteOpenedFile(
-                    path.join(repositoryRoots.realTopLevel, value),
-                    repositoryRoots.realTopLevel,
-                    repositoryRoots.realRegistered,
-                  ),
-                readWorktreeFile: async (absolutePath, root) => {
-                  try {
-                    return await this.readRemoteWorktreeFile(
-                      absolutePath,
-                      root,
-                    );
-                  } catch (error: unknown) {
-                    readFailure = { error };
-                    throw error;
-                  }
-                },
-              })
+            ? await this.gitInfo.diffFile(
+                ...args,
+                this.remoteDiffOptions(repositoryRoots, (error) => {
+                  readFailure = { error };
+                }),
+              )
             : await this.gitInfo.diffFile(...args);
           if (readFailure) throw readFailure.error;
           if (
@@ -901,6 +972,38 @@ export class GitRpcHandlers {
         }
       },
     );
+  }
+
+  /**
+   * How a paired device reads a diff. The hunk write uses the same options,
+   * so it works on exactly the file and the patch that the preview showed.
+   */
+  private remoteDiffOptions(
+    roots: Awaited<ReturnType<GitRpcHandlers['remoteRepositoryRoots']>>,
+    onReadFailure?: (error: unknown) => void,
+  ): DiffFileReadOptions {
+    return {
+      literalPathspecs: true,
+      // Detected rename and copy sources are relative to the repository top
+      // level.
+      acceptPath: (value) =>
+        isCanonicalRepoRelativePath(value) &&
+        !isRemoteRestrictedPath(value) &&
+        roots !== null &&
+        checkRemoteOpenedFile(
+          path.join(roots.realTopLevel, value),
+          roots.realTopLevel,
+          roots.realRegistered,
+        ),
+      readWorktreeFile: async (absolutePath, root) => {
+        try {
+          return await this.readRemoteWorktreeFile(absolutePath, root);
+        } catch (error: unknown) {
+          onReadFailure?.(error);
+          throw error;
+        }
+      },
+    };
   }
 
   /**
@@ -1113,7 +1216,7 @@ export class GitRpcHandlers {
         }
 
         try {
-          return await this.gitInfo.applyHunks(
+          const args = [
             wsRoot,
             {
               path: params.path,
@@ -1124,6 +1227,12 @@ export class GitRpcHandlers {
               snapshotToken: params.snapshotToken,
             },
             this.fileSystem,
+          ] as const;
+          if (!isRemoteCaller()) return await this.gitInfo.applyHunks(...args);
+          return await this.gitInfo.applyHunks(
+            ...args,
+            this.remoteWritePolicy(wsRoot)[0],
+            this.remoteDiffOptions(await this.remoteRepositoryRoots(wsRoot)),
           );
         } catch (error: unknown) {
           // `applyHunks` maps its own failures; reaching here means something

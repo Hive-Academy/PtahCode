@@ -14,6 +14,8 @@
 
 import {
   checkRemoteAddressChange,
+  currentRpcSource,
+  withProviderWriteLock,
   customEntryAddressChanged,
 } from '../remote-access';
 import { injectable, inject } from 'tsyringe';
@@ -44,6 +46,7 @@ import {
 } from '../services/plan-limits-snapshot.service';
 import {
   SETTINGS_TOKENS,
+  CustomProviderStoreError,
   CustomProviderStore,
 } from '@ptah-extension/settings-core';
 import { ConnectionCheckRecorder } from '../utils/connection-check-recorder';
@@ -107,6 +110,8 @@ import {
   getProviderSessionProfile,
   PROVIDER_SESSION_PROVIDER_IDS,
   isNativeApiProviderId,
+  isBuiltInProviderId,
+  CUSTOM_PROVIDER_ID_PATTERN,
 } from '@ptah-extension/shared';
 import type {
   BackgroundEligibilityResult,
@@ -992,19 +997,35 @@ export class ProviderRpcHandlers {
       ProviderAddCustomEntryResult
     >('provider:addCustomEntry', async (params) => {
       const validated = ProviderAddCustomEntrySchema.parse(params);
-      await this.checkAddress(validated.entry.id, validated.apiKey);
-      try {
-        const entry = await this.customProviders.add(validated.entry);
-        await this.storeProviderKey(entry.id, validated.apiKey);
-        this.logger.info('RPC: provider:addCustomEntry completed', {
-          providerId: entry.id,
-          lane: entry.lane,
-          hasApiKey: !!validated.apiKey,
-        });
-        return { entry };
-      } catch (error: unknown) {
-        throw this.describeCustomEntryFailure('addCustomEntry', error);
-      }
+      return withProviderWriteLock(validated.entry.id, async () => {
+        if (isBuiltInProviderId(validated.entry.id)) {
+          throw new CustomProviderStoreError(
+            `Provider id '${validated.entry.id}' is reserved by a built-in provider. Pick a different id.`,
+          );
+        }
+        if (this.customProviders.get(validated.entry.id)) {
+          throw new CustomProviderStoreError(
+            `A custom provider with id '${validated.entry.id}' already exists.`,
+          );
+        }
+        await this.checkAddress(validated.entry.id, validated.apiKey);
+        try {
+          await this.clearCustomProviderOverride(validated.entry.id);
+          await this.authSecretsService.deleteProviderKey(validated.entry.id);
+          const entry = await this.customProviders.add(validated.entry);
+          await this.storeProviderKey(entry.id, validated.apiKey);
+          this.logger.info('RPC: provider:addCustomEntry completed', {
+            providerId: entry.id,
+            lane: entry.lane,
+            hasApiKey: !!validated.apiKey,
+          });
+          return { entry };
+        } catch (error: unknown) {
+          throw this.describeCustomEntryFailure('addCustomEntry', error);
+        } finally {
+          this.connectionChecks.clear(validated.entry.id);
+        }
+      });
     });
   }
 
@@ -1021,32 +1042,37 @@ export class ProviderRpcHandlers {
       ProviderUpdateCustomEntryResult
     >('provider:updateCustomEntry', async (params) => {
       const validated = ProviderUpdateCustomEntrySchema.parse(params);
-      const current = this.customProviders.get(validated.id);
-      const dropSavedKey =
-        !!current &&
-        customEntryAddressChanged(current, validated.changes) &&
-        (await this.checkAddress(validated.id, validated.apiKey));
-      try {
-        // First, so that a failed save never leaves it with the new address.
-        if (dropSavedKey)
-          await this.authSecretsService.deleteProviderKey(validated.id);
-        const entry = await this.customProviders.update(
-          validated.id,
-          validated.changes,
-        );
-        await this.storeProviderKey(entry.id, validated.apiKey);
-        this.logger.info('RPC: provider:updateCustomEntry completed', {
-          providerId: entry.id,
-          changedKeys: Object.keys(validated.changes),
-          hasApiKey: !!validated.apiKey,
-        });
-        return { entry };
-      } catch (error: unknown) {
-        throw this.describeCustomEntryFailure('updateCustomEntry', error);
-      } finally {
-        // Also after a partial write: the old result may no longer apply.
-        this.clearStaleCheck(validated);
-      }
+      return withProviderWriteLock(validated.id, async () => {
+        const current = this.customProviders.get(validated.id);
+        const addressChanged =
+          !!current && customEntryAddressChanged(current, validated.changes);
+        const dropSavedKey =
+          addressChanged &&
+          (await this.checkAddress(validated.id, validated.apiKey));
+        try {
+          // First, so that a failed save never leaves it with the new address.
+          if (dropSavedKey)
+            await this.authSecretsService.deleteProviderKey(validated.id);
+          if (addressChanged)
+            await this.clearCustomProviderOverride(validated.id);
+          const entry = await this.customProviders.update(
+            validated.id,
+            validated.changes,
+          );
+          await this.storeProviderKey(entry.id, validated.apiKey);
+          this.logger.info('RPC: provider:updateCustomEntry completed', {
+            providerId: entry.id,
+            changedKeys: Object.keys(validated.changes),
+            hasApiKey: !!validated.apiKey,
+          });
+          return { entry };
+        } catch (error: unknown) {
+          throw this.describeCustomEntryFailure('updateCustomEntry', error);
+        } finally {
+          // Also after a partial write: the old result may no longer apply.
+          this.clearStaleCheck(validated);
+        }
+      });
     });
   }
 
@@ -1068,26 +1094,38 @@ export class ProviderRpcHandlers {
       ProviderRemoveCustomEntryResult
     >('provider:removeCustomEntry', async (params) => {
       const validated = ProviderRemoveCustomEntrySchema.parse(params);
-      if (this.resolveProviderId() === validated.id) {
-        throw new RpcUserError(
-          'This connection runs the main agent. Switch the main agent to another connection before removing it.',
-          'CONNECTION_IN_USE',
-        );
-      }
-      try {
-        const removed = await this.customProviders.remove(validated.id);
-        await this.authSecretsService.deleteProviderKey(validated.id);
-        this.logger.info('RPC: provider:removeCustomEntry completed', {
-          providerId: validated.id,
-          removed,
-        });
-        return { removed };
-      } catch (error: unknown) {
-        throw this.describeCustomEntryFailure('removeCustomEntry', error);
-      } finally {
-        this.connectionChecks.clear(validated.id);
-      }
+      return withProviderWriteLock(validated.id, async () => {
+        if (this.resolveProviderId() === validated.id) {
+          throw new RpcUserError(
+            'This connection runs the main agent. Switch the main agent to another connection before removing it.',
+            'CONNECTION_IN_USE',
+          );
+        }
+        try {
+          const removed = await this.customProviders.remove(validated.id);
+          if (
+            CUSTOM_PROVIDER_ID_PATTERN.test(validated.id) &&
+            !isBuiltInProviderId(validated.id)
+          ) {
+            await this.authSecretsService.deleteProviderKey(validated.id);
+            await this.clearCustomProviderOverride(validated.id);
+          }
+          this.logger.info('RPC: provider:removeCustomEntry completed', {
+            providerId: validated.id,
+            removed,
+          });
+          return { removed };
+        } catch (error: unknown) {
+          throw this.describeCustomEntryFailure('removeCustomEntry', error);
+        } finally {
+          this.connectionChecks.clear(validated.id);
+        }
+      });
     });
+  }
+
+  private async clearCustomProviderOverride(id: string): Promise<void> {
+    await this.configManager.set(`provider.${id}.baseUrl`, '');
   }
 
   /**
@@ -1158,14 +1196,19 @@ export class ProviderRpcHandlers {
    * Turn a store failure into an error the user can act on.
    *
    * `CustomProviderStoreError` messages are ours and are written for humans, so
-   * they pass through. Anything else is logged in full and reported as a
+   * they pass through. Remote storage failures use fixed diagnostic text and a
    * generic failure rather than leaking an internal message to the client.
    */
   private describeCustomEntryFailure(method: string, error: unknown): Error {
     if (error instanceof Error && error.name === 'CustomProviderStoreError') {
       return error;
     }
-    const wrapped = error instanceof Error ? error : new Error(String(error));
+    const wrapped =
+      currentRpcSource().kind === 'remote'
+        ? new Error('Could not save the provider setting.')
+        : error instanceof Error
+          ? error
+          : new Error(String(error));
     this.logger.error(`RPC: provider:${method} failed`, wrapped);
     this.sentryService.captureException(wrapped, {
       errorSource: `ProviderRpcHandlers.${method}`,

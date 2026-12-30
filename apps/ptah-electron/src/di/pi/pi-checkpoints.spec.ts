@@ -37,6 +37,24 @@ describe('Pi checkpoints', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  it('binds execution to the approved preview even when an omitted file becomes edited again', () => {
+    changed(a);
+    changed(b);
+    fs.writeFileSync(b, 'old');
+    const preview = rewindPiCheckpoints(path, root, new Set(['user']), true);
+    expect(preview.filesChanged).toEqual([a]);
+    fs.writeFileSync(b, 'new');
+    const result = rewindPiCheckpoints(
+      path,
+      root,
+      new Set(['user']),
+      false,
+      preview.filesChanged,
+    );
+    expect(result.filesChanged).toEqual([a]);
+    expect(fs.readFileSync(b, 'utf8')).toBe('new');
+  });
+
   it('checks read-only files before restoring any file', () => {
     changed(a);
     changed(b);

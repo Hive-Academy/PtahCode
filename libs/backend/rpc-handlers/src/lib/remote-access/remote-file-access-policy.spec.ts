@@ -11,6 +11,7 @@ import {
   isCanonicalRepoRelativePath,
   isRemoteCaller,
   isRemoteRestrictedPath,
+  isRemoteRestrictedRoot,
 } from './remote-file-access-policy';
 
 describe('remote file access policy', () => {
@@ -388,6 +389,61 @@ describe('remote root policy', () => {
     } finally {
       await fs.rm(base, { recursive: true, force: true });
     }
+  });
+});
+
+describe('a new root for a remote caller', () => {
+  let base: string;
+  let open: string;
+  beforeEach(async () => {
+    base = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'ptah-remote-new-root-')),
+    );
+    open = path.join(base, 'project');
+    await fs.mkdir(open);
+    await fs.mkdir(path.join(base, '.ssh'));
+    await fs.symlink(path.join(base, '.ssh'), path.join(open, 'link'));
+    await fs.symlink(path.join(base, 'gone'), path.join(open, 'dangling'));
+  });
+  afterEach(() => fs.rm(base, { recursive: true, force: true }));
+
+  it.each([
+    '.ssh',
+    '.ssh/new',
+    '.ssh.bak',
+    '.aws/new/deeper',
+    '.config',
+    '.config-old',
+    '.config/gh',
+    '.codex',
+    'AppData/Roaming/Microsoft',
+    'project/.git/x',
+    'project/.ptah',
+    'project/link',
+    'project/link/new',
+    'project/dangling',
+  ])('refuses %s', async (folder) => {
+    expect(await isRemoteRestrictedRoot(path.join(base, folder), [open])).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    'other',
+    'other/new/deeper',
+    'config',
+    '.config/app',
+    'project',
+    'project/.claude-worktrees/feat-x',
+  ])('allows %s', async (folder) => {
+    expect(await isRemoteRestrictedRoot(path.join(base, folder), [open])).toBe(
+      false,
+    );
+  });
+
+  it('allows a folder that is open already', async () => {
+    const ssh = path.join(base, '.ssh');
+    expect(await isRemoteRestrictedRoot(ssh, [ssh])).toBe(false);
   });
 });
 

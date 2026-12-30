@@ -80,6 +80,7 @@ function makeVscodeStub() {
     config: config.asReadonly(),
     isConnected: signal(false).asReadonly(),
     getState: jest.fn().mockReturnValue(null),
+    isAvailableRemotely: () => true,
     setState: jest.fn(),
     postMessage: jest.fn(),
     messages$: { pipe: jest.fn() },

@@ -15,7 +15,7 @@ const running: CliInstallState = {
   lines: [{ stream: 'stdout', text: 'Downloading' }],
 };
 
-function setup(isElectron = true, canInstall = true) {
+function setup(isElectron = true, canInstall = true, canSignIn = true) {
   const rpc = createMockRpcService();
   const connected = signal(true);
   rpc.call.mockResolvedValue(rpcSuccess({ state: null }));
@@ -27,7 +27,8 @@ function setup(isElectron = true, canInstall = true) {
         provide: VSCodeService,
         useValue: {
           isElectron,
-          isAvailableRemotely: () => canInstall,
+          isAvailableRemotely: (method: string) =>
+            method === 'agent:openCliSignIn' ? canSignIn : canInstall,
           isConnected: signal(true),
         },
       },
@@ -54,6 +55,22 @@ describe('CliSetupService', () => {
     jest.useRealTimers();
   });
 
+  it('keeps installation but never calls a host-only sign-in method', async () => {
+    const { service, rpc } = setup(true, true, false);
+    TestBed.flushEffects();
+    await Promise.resolve();
+    expect(service.available).toBe(true);
+    expect(service.signInAvailable).toBe(false);
+    rpc.call.mockClear();
+    await service.openSignIn('claude-cli');
+    expect(rpc.call).not.toHaveBeenCalled();
+    await service.install('claude-cli');
+    expect(rpc.call).toHaveBeenCalledWith(
+      'agent:installCli',
+      { providerId: 'claude-cli' },
+      { timeout: 15000 },
+    );
+  });
   it('starts an install with only the provider id and keeps the reply snapshot', async () => {
     const { rpc, service } = await setupAvailable();
     rpc.call.mockResolvedValue(rpcSuccess({ ok: true, state: running }));

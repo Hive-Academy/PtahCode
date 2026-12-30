@@ -112,6 +112,7 @@ describe('ElectronShellComponent Apps tab', () => {
           // The shell renders only on the Electron host (batches.md B16 note).
           useValue: {
             isElectron: true,
+            isAvailableRemotely: () => true,
             getPtahIconUri: () => 'icon.png',
             config: () => ({ platform: 'win32' }),
           },

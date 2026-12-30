@@ -350,4 +350,51 @@ describe('StackSkillStore download-count ordering', () => {
       store.residualCandidates().map((entry) => entry.candidate.skill.skillId),
     ).toEqual(['res-high', 'res-mid', 'res-low']);
   });
+
+  it('aligns previewScriptCount with pooledSelectionKeys in judged mode when stale keys are selected', () => {
+    const angular = makeCandidate(makeSkill('angular', 1000));
+    const judge: SkillJudgeResult = {
+      method: 'decision',
+      counts: { decision: 1, normal: 0, notJudged: 0 },
+      items: [
+        {
+          itemId: 'item-angular',
+          item: makeItem('Angular'),
+          registry: 'matched',
+          candidateIds: [angular.candidateId],
+          candidateAssessments: [],
+          outcomes: [
+            {
+              verdict: 'install',
+              candidateId: angular.candidateId,
+              reason: 'Best match',
+              stage: 'decision',
+            },
+          ],
+          judgedBy: 'decision',
+        },
+      ],
+      candidates: [angular],
+      proposals: [],
+      stages: [],
+    };
+
+    store.applyRecommendationResult(makeRecommendResult(judge));
+    store.setSelectedIds(new Set(['owner/repo/angular', 'owner/repo/stale']));
+
+    expect(store.pooledSelectionKeys()).toEqual(['owner/repo/angular']);
+    expect(store.unpooledSelectionKeys()).toEqual(['owner/repo/stale']);
+
+    store.setPreview([
+      {
+        skillName: 'owner/repo/angular',
+        files: ['run.sh'],
+        scriptFiles: ['run.sh'],
+        hasScripts: true,
+        contentHash: 'hash-angular',
+      },
+    ]);
+
+    expect(store.previewScriptCount()).toBe(1);
+  });
 });

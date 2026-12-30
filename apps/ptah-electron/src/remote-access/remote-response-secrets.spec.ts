@@ -117,6 +117,8 @@ beforeEach(() => {
         isDirectory: () => false,
         isSymbolicLink: () => false,
         nlink: 1,
+        dev: 1,
+        ino: 2,
       }) as sync.Stats,
   );
   jest.spyOn(fs, 'readdir').mockResolvedValue([]);
@@ -193,10 +195,24 @@ async function sweep(h: SweepHarness) {
     };
     jest.spyOn(fs, 'stat').mockResolvedValue(stat as sync.BigIntStats);
     jest.spyOn(fs, 'open').mockResolvedValue({
-      stat: async () => stat,
+      stat: async (options?: { bigint?: boolean }) =>
+        options?.bigint
+          ? stat
+          : {
+              ...stat,
+              dev: 1,
+              ino: 2,
+              nlink: 1,
+              size: bytes.length,
+              mode: 0o644,
+            },
       close: async () => undefined,
       read: async (buffer: Buffer) => ({ bytesRead: bytes.copy(buffer) }),
+      chmod: async () => undefined,
+      writeFile: async () => undefined,
+      sync: async () => undefined,
     } as unknown as fs.FileHandle);
+    jest.spyOn(fs, 'rename').mockResolvedValue(undefined);
   }
   if (h.method.startsWith('tasks:hygiene')) {
     // A remote caller gets only text of a regular file that is on disk.

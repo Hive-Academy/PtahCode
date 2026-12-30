@@ -1,4 +1,9 @@
-import { computed, signal, type Signal, type WritableSignal } from '@angular/core';
+import {
+  computed,
+  signal,
+  type Signal,
+  type WritableSignal,
+} from '@angular/core';
 import type {
   RpcMethodName,
   RpcMethodParams,
@@ -71,7 +76,10 @@ export function effortFreshSectionView<T>(
   return computed<ProvidersSettingsSection<T>>(() => {
     const state = scoped();
     if (state.status === 'unloaded') return state;
-    if (effortChanges.pending() || readRevision() !== effortChanges.revision()) {
+    if (
+      effortChanges.pending() ||
+      readRevision() !== effortChanges.revision()
+    ) {
       return { status: 'loading', data: null, error: null };
     }
     return state.status === 'ready' ? state : { ...state, data: null };
@@ -125,7 +133,11 @@ export async function readSection<T>(
   } catch (error: unknown) {
     void error;
     if (generation === store.generation && scopeKey === workspace.scopeKey())
-      store.value.set({ status: 'error', data: retainOnError ? previous : null, error: SECTION_LOAD_ERROR });
+      store.value.set({
+        status: 'error',
+        data: retainOnError ? previous : null,
+        error: SECTION_LOAD_ERROR,
+      });
   } finally {
     store.visibleInFlight--;
   }
@@ -139,12 +151,14 @@ const KEY_HINT = /^•{4} \S{4}$/u;
  * key sent by mistake) is dropped, so the view can never show more of a key than the hint allows.
  */
 export function hostKeyHint(value: unknown): { readonly keyHint?: string } {
-  return typeof value === 'string' && KEY_HINT.test(value) ? { keyHint: value } : {};
+  return typeof value === 'string' && KEY_HINT.test(value)
+    ? { keyHint: value }
+    : {};
 }
 
 /**
- * Calls an RPC and returns its data. A failed call throws a fixed message, so host error text
- * (which can carry a credential) never reaches a caller.
+ * Calls an RPC and returns its data. Only a typed remote refusal keeps its safe
+ * message; other failures use fixed text because host errors may carry credentials.
  */
 export async function requireRpcData<T extends RpcMethodName>(
   rpc: RpcCaller,
@@ -152,7 +166,23 @@ export async function requireRpcData<T extends RpcMethodName>(
   params: RpcMethodParams<T>,
   timeout?: number,
 ): Promise<RpcMethodResult<T>> {
-  const result = await rpc.call(method, params, timeout ? { timeout } : undefined);
-  if (!result.isSuccess()) throw new Error('Settings request failed');
+  const result = await rpc.call(
+    method,
+    params,
+    timeout ? { timeout } : undefined,
+  );
+  if (!result.isSuccess()) {
+    if (result.errorCode === 'REMOTE_FORBIDDEN') {
+      throw new RemoteSettingsRefused(
+        result.error ?? 'Change this setting on the desktop.',
+      );
+    }
+    throw new Error('Settings request failed');
+  }
   return result.data;
+}
+
+/** Only the host's typed, safe refusal may be displayed verbatim. */
+export class RemoteSettingsRefused extends Error {
+  readonly code = 'REMOTE_FORBIDDEN' as const;
 }

@@ -15,7 +15,10 @@ import { ClaudeRpcService, type RpcResult } from './claude-rpc.service';
 import { connectionDisplayName } from '@ptah-extension/shared';
 import { EffortStateService } from './effort-state.service';
 import { ModelStateService } from './model-state.service';
-import { requireRpcData } from './providers-settings-sections';
+import {
+  requireRpcData,
+  RemoteSettingsRefused,
+} from './providers-settings-sections';
 import type {
   ProvidersEditContext,
   ProvidersSettingsCommit,
@@ -48,19 +51,25 @@ function sameSetting(stored: unknown, requested: unknown): boolean {
 
 export interface BackgroundSaveRejection {
   readonly code: RpcUserErrorCode;
+  readonly message?: string;
   readonly cause?: BackgroundAdmissionCause;
   readonly blockingCell?: BackgroundRoleCell;
 }
 
 export interface ProvidersCommitState extends ProvidersSettingsCommit {
-  readonly rejections?: readonly (BackgroundSaveRejection & { readonly fields: readonly string[] })[];
+  readonly rejections?: readonly (BackgroundSaveRejection & {
+    readonly fields: readonly string[];
+  })[];
 }
 
 interface ProvidersCommitOperation extends SaveOperation {
   readonly requiresSavedField?: string;
 }
 
-function backgroundSaveRejection(code: RpcUserErrorCode, result: RpcResult<unknown>): BackgroundSaveRejection {
+function backgroundSaveRejection(
+  code: RpcUserErrorCode,
+  result: RpcResult<unknown>,
+): BackgroundSaveRejection {
   const { cause, blockingCell } = result;
   return {
     code,
@@ -85,7 +94,13 @@ const EMPTY_COMMIT: ProvidersCommitState = {
 };
 
 function sameSetupPair(a: ModelPair | null, b: ModelPair | null): boolean {
-  return a === b || (a !== null && b !== null && a.provider === b.provider && a.model === b.model);
+  return (
+    a === b ||
+    (a !== null &&
+      b !== null &&
+      a.provider === b.provider &&
+      a.model === b.model)
+  );
 }
 
 function sameSetupState(a: SetupPairState, b: SetupPairState): boolean {
@@ -96,10 +111,15 @@ function sameSetupState(a: SetupPairState, b: SetupPairState): boolean {
       return b.kind === 'unset' && sameSetupPair(a.effective, b.effective);
     case 'invalid':
     case 'unavailable':
-      return b.kind === a.kind && a.source === b.source && a.provider === b.provider &&
-        a.model === b.model && a.cause === b.cause &&
+      return (
+        b.kind === a.kind &&
+        a.source === b.source &&
+        a.provider === b.provider &&
+        a.model === b.model &&
+        a.cause === b.cause &&
         (a.cause !== 'cooling-down' ||
-          (b.cause === 'cooling-down' && a.retryAfterMs === b.retryAfterMs));
+          (b.cause === 'cooling-down' && a.retryAfterMs === b.retryAfterMs))
+      );
   }
 }
 
@@ -138,8 +158,12 @@ export class ProvidersCommitService {
   private readonly injector = inject(Injector);
   private readonly commitState = signal<ProvidersCommitState>(EMPTY_COMMIT);
   readonly commit = this.commitState.asReadonly();
-  private readonly setupReceiptState = signal<WizardSetSetupModelResult | null>(null);
-  private readonly setupUndoState = signal<ProvidersSetupUndoEntry | null>(null);
+  private readonly setupReceiptState = signal<WizardSetSetupModelResult | null>(
+    null,
+  );
+  private readonly setupUndoState = signal<ProvidersSetupUndoEntry | null>(
+    null,
+  );
   private readonly setupCommitState = signal<ProvidersSetupCommitState>({
     status: 'idle',
     message: null,
@@ -150,20 +174,27 @@ export class ProvidersCommitService {
   readonly setupReceipt = this.setupReceiptState.asReadonly();
   readonly setupUndoEntry = this.setupUndoState.asReadonly();
   readonly setupCommit = computed<ProvidersSetupCommitState>(() =>
-    this.setupWrites() > 0 ? { status: 'saving', message: null } : this.setupCommitState(),
+    this.setupWrites() > 0
+      ? { status: 'saving', message: null }
+      : this.setupCommitState(),
   );
 
   get setupCommitSeq(): number {
     return this.latestSetupCommitSeq;
   }
 
-  syncSetupBaseline(state: SetupPairState, undoBaseline: ModelPair | null): void {
+  syncSetupBaseline(
+    state: SetupPairState,
+    undoBaseline: ModelPair | null,
+  ): void {
     const receipt = this.setupReceipt();
     if (
       this.setupWrites() > 0 ||
       !receipt ||
-      (sameSetupPair(receipt.committed, undoBaseline) && sameSetupState(receipt.state, state))
-    ) return;
+      (sameSetupPair(receipt.committed, undoBaseline) &&
+        sameSetupState(receipt.state, state))
+    )
+      return;
 
     // The next save takes its prior pair from the loaded row after an external change.
     this.setupReceiptState.set(null);
@@ -222,18 +253,26 @@ export class ProvidersCommitService {
     let result: RpcResult<RpcMethodResult<'wizard:set-setup-model'>>;
     this.setupWrites.update((count) => count + 1);
     try {
-      result = await this.rpc.call(
-        'wizard:set-setup-model',
-        { provider: pair?.provider ?? '', model: pair?.model ?? '' },
-      );
+      result = await this.rpc.call('wizard:set-setup-model', {
+        provider: pair?.provider ?? '',
+        model: pair?.model ?? '',
+      });
     } catch {
       return reportFailure(failed);
     } finally {
       this.setupWrites.update((count) => count - 1);
     }
     if (!result.isSuccess()) {
+      if (result.errorCode === 'REMOTE_FORBIDDEN')
+        throw new RemoteSettingsRefused(
+          result.error ?? 'Change this setting on the desktop.',
+        );
       const code = result.errorCode;
-      if (code !== 'SETUP_MODEL_INVALID' && code !== 'AUTH_REQUIRED' && code !== 'MODEL_NOT_AVAILABLE') {
+      if (
+        code !== 'SETUP_MODEL_INVALID' &&
+        code !== 'AUTH_REQUIRED' &&
+        code !== 'MODEL_NOT_AVAILABLE'
+      ) {
         return reportFailure(failed);
       }
       return reportFailure({
@@ -249,7 +288,9 @@ export class ProvidersCommitService {
     this.latestSetupCommitSeq = commitSeq;
     this.setupReceiptState.set(receipt);
     this.setupUndoState.set(
-      undo ? null : { targetPair: priorPair, committedReceipt: committed, commitSeq },
+      undo
+        ? null
+        : { targetPair: priorPair, committedReceipt: committed, commitSeq },
     );
     applyReceipt(receipt);
 
@@ -257,7 +298,8 @@ export class ProvidersCommitService {
       this.setupCommitState.set(failed);
       return false;
     }
-    const effectivePair = receipt.state.kind === 'set' ? receipt.state.pair : null;
+    const effectivePair =
+      receipt.state.kind === 'set' ? receipt.state.pair : null;
     this.setupCommitState.set({
       status: 'saved',
       message: effectivePair
@@ -331,9 +373,11 @@ export class ProvidersCommitService {
       if (value !== undefined)
         operations.push({
           fields: [`memory.${field}`],
-          requiresSavedField: field === 'curatorModel' && patch.memory?.curatorProvider !== undefined
-            ? 'memory.curatorProvider'
-            : undefined,
+          requiresSavedField:
+            field === 'curatorModel' &&
+            patch.memory?.curatorProvider !== undefined
+              ? 'memory.curatorProvider'
+              : undefined,
           write: async () => {
             const params = { triggers: { [field]: value } };
             if (field === 'curatorProvider') {
@@ -358,13 +402,15 @@ export class ProvidersCommitService {
       const key = PROVIDERS_ENHANCEMENT_KEYS[field];
       operations.push({
         fields: [key],
-        requiresSavedField: field === 'model' && patch.enhancement?.provider !== undefined
-          ? PROVIDERS_ENHANCEMENT_KEYS.provider
-          : undefined,
+        requiresSavedField:
+          field === 'model' && patch.enhancement?.provider !== undefined
+            ? PROVIDERS_ENHANCEMENT_KEYS.provider
+            : undefined,
         write: async () =>
           (field === 'provider'
             ? await this.requireBackgroundSave('settings:set', { key, value })
-            : await this.require('settings:set', { key, value })).success,
+            : await this.require('settings:set', { key, value })
+          ).success,
         readBack: async () => {
           const stored = await this.require('settings:get', { key });
           return stored.success && stored.value === value;
@@ -390,7 +436,8 @@ export class ProvidersCommitService {
           write: async () =>
             (field === 'provider'
               ? await this.requireBackgroundSave('settings:set', { key, value })
-              : await this.require('settings:set', { key, value })).success,
+              : await this.require('settings:set', { key, value })
+            ).success,
           readBack: async () => {
             const stored = await this.require('settings:get', { key });
             return stored.success && stored.value === value;
@@ -461,9 +508,8 @@ export class ProvidersCommitService {
         write: async () => {
           switch (command.action) {
             case 'create':
-              return (
-                await this.require('ptahCli:create', command.params)
-              ).success;
+              return (await this.require('ptahCli:create', command.params))
+                .success;
             case 'update':
               return (await this.require('ptahCli:update', command.params))
                 .success;
@@ -583,7 +629,9 @@ export class ProvidersCommitService {
       unsaved: string[] = [],
       unconfirmed: string[] = [],
       conflicted: string[] = [];
-    const rejections: NonNullable<ProvidersCommitState['rejections']>[number][] = [];
+    const rejections: NonNullable<
+      ProvidersCommitState['rejections']
+    >[number][] = [];
     let setupFailed = false,
       anyFailed = false;
     for (const operation of operations) {
@@ -592,7 +640,8 @@ export class ProvidersCommitService {
           ? anyFailed
           : operation.stage !== undefined && setupFailed;
       const prerequisite = operation.requiresSavedField;
-      const prerequisiteFailed = prerequisite !== undefined && !saved.includes(prerequisite);
+      const prerequisiteFailed =
+        prerequisite !== undefined && !saved.includes(prerequisite);
       const result =
         skipped || prerequisiteFailed || !this.contextMatches(context, hooks)
           ? 'unsaved'
@@ -636,6 +685,7 @@ export class ProvidersCommitService {
       ...(rejections.length ? { rejections } : {}),
       message:
         [
+          ...rejections.map((rejection) => rejection.message ?? ''),
           conflicted.length
             ? `Changed elsewhere since setup opened, not overwritten: ${conflicted.join(', ')}. Reopen setup to review the current value.`
             : '',
@@ -665,7 +715,9 @@ export class ProvidersCommitService {
     } catch (error: unknown) {
       // degradation-audit: reported - 'unconfirmed' makes the caller revert the
       // control and show a fixed alert (D15). RPC errors may contain credentials,
-      // so neither their message nor the object enters UI state.
+      // so only the typed safe remote refusal enters UI state.
+      if (error instanceof RemoteSettingsRefused)
+        return { code: error.code, message: error.message };
       if (error instanceof BackgroundWriteRefused) return error.rejection;
       void error;
       return 'unconfirmed';
@@ -687,12 +739,15 @@ export class ProvidersCommitService {
     }
   }
 
-  private async requireBackgroundSave<T extends 'memory:setTriggers' | 'settings:set'>(
-    method: T,
-    params: RpcMethodParams<T>,
-  ): Promise<RpcMethodResult<T>> {
+  private async requireBackgroundSave<
+    T extends 'memory:setTriggers' | 'settings:set',
+  >(method: T, params: RpcMethodParams<T>): Promise<RpcMethodResult<T>> {
     const result = await this.rpc.call(method, params);
     if (result.isSuccess()) return result.data;
+    if (result.errorCode === 'REMOTE_FORBIDDEN')
+      throw new RemoteSettingsRefused(
+        result.error ?? 'Change this setting on the desktop.',
+      );
     const code = result.errorCode;
     if (code === 'AUTH_REQUIRED' || code === 'MODEL_NOT_AVAILABLE') {
       throw new BackgroundWriteRefused(backgroundSaveRejection(code, result));

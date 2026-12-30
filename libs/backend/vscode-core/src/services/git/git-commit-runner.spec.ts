@@ -2,6 +2,10 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
+  HOOK_OUTPUT_TAIL_BYTES,
+  HOOK_OUTPUT_TRUNCATED_NOTE,
+} from '@ptah-extension/shared';
+import {
   GitCommitKillGuard,
   GitCommitRunner,
   GitOutputTail,
@@ -205,6 +209,37 @@ describe('GitCommitRunner', () => {
       code: 'GIT_ERROR',
       exitCode: 1,
       error: 'nothing to commit',
+    });
+  });
+
+  it('returns HOOK_FAILED for a shortened output when the hook removed itself', async () => {
+    const ws = tempDir('runner-gone-');
+    const long = `token="${'.'.repeat(HOOK_OUTPUT_TAIL_BYTES)}\ncanary"\n`;
+    const runner = new GitCommitRunner({
+      exec: jest.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' })),
+      writeLock: {
+        run: jest.fn(),
+        execWrite: jest.fn(
+          async (_args: string[], _cwd: string, options?: ExecGitOptions) => {
+            options?.onOutput?.('stderr', long);
+            return {
+              code: 'COMPLETED' as const,
+              exitCode: 1,
+              stdout: '',
+              stderr: 'canary"\n',
+            };
+          },
+        ),
+      } as unknown as GitRepoWriteLock,
+      logger: makeLogger(),
+    });
+
+    const result = await runner.run(ws, 'feat: something');
+
+    expect(result).toMatchObject({
+      code: 'HOOK_FAILED',
+      hookOutput: expect.stringContaining(HOOK_OUTPUT_TRUNCATED_NOTE),
+      error: expect.not.stringContaining('canary'),
     });
   });
 });

@@ -77,12 +77,14 @@ interface Suite {
   secrets: MockAuthSecretsService;
   logger: ReturnType<typeof createMockLogger>;
   recorder: ConnectionCheckRecorder;
+  configManager: { get: jest.Mock; getWithDefault: jest.Mock; set: jest.Mock };
 }
 
 function buildSuite(activeProviderId = 'anthropic'): Suite {
   const logger = createMockLogger();
   const configManager = {
     get: jest.fn(),
+    set: jest.fn(async () => undefined),
     getWithDefault: jest.fn((key: string, fallback: unknown) =>
       key === 'anthropicProviderId' ? activeProviderId : fallback,
     ),
@@ -144,7 +146,7 @@ function buildSuite(activeProviderId = 'anthropic'): Suite {
   );
   handlers.register();
 
-  return { rpc, store, secrets, logger, recorder };
+  return { rpc, store, secrets, logger, recorder, configManager };
 }
 
 function getHandler(
@@ -225,6 +227,7 @@ describe('provider:listCustomEntries', () => {
 describe('provider:addCustomEntry', () => {
   it('rejects params that fail the zod envelope', async () => {
     const { rpc, store } = buildSuite();
+    store.get.mockReturnValue(undefined);
     const handler = getHandler(rpc, 'provider:addCustomEntry');
 
     await expect(handler({})).rejects.toThrow();
@@ -238,6 +241,7 @@ describe('provider:addCustomEntry', () => {
 
   it('persists the entry and stores the key in SecretStorage', async () => {
     const { rpc, store, secrets } = buildSuite();
+    store.get.mockReturnValue(undefined);
 
     const result = await getHandler(
       rpc,
@@ -266,6 +270,7 @@ describe('provider:addCustomEntry', () => {
 
   it('NEVER hands the api key to the settings store', async () => {
     const { rpc, store } = buildSuite();
+    store.get.mockReturnValue(undefined);
 
     await getHandler(
       rpc,
@@ -288,6 +293,7 @@ describe('provider:addCustomEntry', () => {
 
   it('strips an apiKey smuggled inside the entry object', async () => {
     const { rpc, store } = buildSuite();
+    store.get.mockReturnValue(undefined);
 
     await getHandler(
       rpc,
@@ -308,7 +314,8 @@ describe('provider:addCustomEntry', () => {
   });
 
   it('does not touch SecretStorage when no key is supplied', async () => {
-    const { rpc, secrets } = buildSuite();
+    const { rpc, secrets, store } = buildSuite();
+    store.get.mockReturnValue(undefined);
 
     await getHandler(
       rpc,
@@ -327,6 +334,7 @@ describe('provider:addCustomEntry', () => {
 
   it('passes a store error through with its actionable message', async () => {
     const { rpc, store } = buildSuite();
+    store.get.mockReturnValue(undefined);
     const storeError = new Error(
       "Provider id 'z-ai' is reserved by a built-in provider.",
     );
@@ -350,6 +358,7 @@ describe('provider:addCustomEntry', () => {
 
   it('does NOT leak an unexpected internal error message to the caller', async () => {
     const { rpc, store } = buildSuite();
+    store.get.mockReturnValue(undefined);
     store.add.mockRejectedValueOnce(
       new Error('EACCES /home/u/.ptah/settings.json'),
     );
@@ -405,6 +414,28 @@ describe('provider:updateCustomEntry', () => {
     expect(secrets.__dumpProviderKeys().get('my-gateway')).toBe('sk-rotated');
   });
 
+  it('clears an old override before publishing an address and replacement key', async () => {
+    const { rpc, store, secrets, configManager } = buildSuite();
+    await getHandler(
+      rpc,
+      'provider:updateCustomEntry',
+    )({
+      id: 'my-gateway',
+      changes: { baseUrl: 'https://new.test/v1' },
+      apiKey: 'invented-new-key',
+    });
+    expect(configManager.set).toHaveBeenCalledWith(
+      'provider.my-gateway.baseUrl',
+      '',
+    );
+    expect(configManager.set.mock.invocationCallOrder[0]).toBeLessThan(
+      store.update.mock.invocationCallOrder[0],
+    );
+    expect(store.update.mock.invocationCallOrder[0]).toBeLessThan(
+      secrets.setProviderKey.mock.invocationCallOrder[0],
+    );
+  });
+
   it('leaves the stored key alone when apiKey is omitted', async () => {
     const { rpc, secrets } = buildSuite();
     await secrets.setProviderKey('my-gateway', 'sk-existing');
@@ -453,7 +484,7 @@ describe('provider:removeCustomEntry', () => {
   });
 
   it('still deletes the secret when the entry was already gone', async () => {
-    const { rpc, store, secrets } = buildSuite();
+    const { rpc, store, secrets, configManager } = buildSuite();
     store.remove.mockResolvedValueOnce(false);
     await secrets.setProviderKey('ghost', 'sk-orphan');
 
@@ -465,7 +496,72 @@ describe('provider:removeCustomEntry', () => {
     });
 
     expect(result).toEqual({ removed: false });
+    expect(configManager.set).toHaveBeenCalledWith(
+      'provider.ghost.baseUrl',
+      '',
+    );
     expect(secrets.__dumpProviderKeys().has('ghost')).toBe(false);
+  });
+
+  it('does not delete a reserved connector slot when no custom entry exists', async () => {
+    const { rpc, store, secrets } = buildSuite();
+    store.remove.mockResolvedValueOnce(false);
+    await secrets.setProviderKey('cursor', 'cursor-key');
+
+    const result = await getHandler(
+      rpc,
+      'provider:removeCustomEntry',
+    )({
+      id: 'cursor',
+    });
+
+    expect(result).toEqual({ removed: false });
+    expect(secrets.__dumpProviderKeys().has('cursor')).toBe(true);
+  });
+
+  it('clears the old address override when an entry is added or removed', async () => {
+    const { rpc, configManager } = buildSuite();
+    await getHandler(rpc, 'provider:removeCustomEntry')({ id: 'my-gateway' });
+    expect(configManager.set).toHaveBeenCalledWith(
+      'provider.my-gateway.baseUrl',
+      '',
+    );
+    configManager.set.mockClear();
+    await getHandler(
+      rpc,
+      'provider:addCustomEntry',
+    )({
+      entry: {
+        id: 'new-gateway',
+        name: 'New',
+        baseUrl: 'https://new.example.test',
+        lane: 'openai',
+      },
+    });
+    expect(configManager.set).toHaveBeenCalledWith(
+      'provider.new-gateway.baseUrl',
+      '',
+    );
+  });
+
+  it('refuses to add an entry on the Cursor key slot and keeps that key', async () => {
+    const { rpc, store, secrets } = buildSuite();
+    await secrets.setProviderKey('cursor', 'cursor-key');
+    await expect(
+      getHandler(
+        rpc,
+        'provider:addCustomEntry',
+      )({
+        entry: {
+          id: 'cursor',
+          name: 'Cursor',
+          baseUrl: 'https://new.example.test',
+          lane: 'openai',
+        },
+      }),
+    ).rejects.toThrow('reserved');
+    expect(store.add).not.toHaveBeenCalled();
+    expect(secrets.__dumpProviderKeys().get('cursor')).toBe('cursor-key');
   });
 
   it('refuses to remove the main agent current connection with CONNECTION_IN_USE and changes nothing (final review M-5)', async () => {
@@ -780,6 +876,52 @@ describe('custom entry address from a paired device', () => {
     expect(s.secrets.setProviderKey).toHaveBeenCalledWith(id, 'new-key');
   });
 
+  it('serializes custom saves until key storage finishes', async () => {
+    const s = buildSuite();
+    let release!: () => void;
+    let entered!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const storeKey = s.secrets.setProviderKey.getMockImplementation();
+    if (!storeKey) throw new Error('Missing mock key store');
+    s.secrets.setProviderKey
+      .mockImplementationOnce(async (providerId, key) => {
+        entered();
+        await pending;
+        await storeKey(providerId, key);
+      })
+      .mockRejectedValueOnce(new Error('store failed'));
+    const update = getHandler(s.rpc, 'provider:updateCustomEntry');
+    const first = asDevice(() =>
+      update({
+        id,
+        changes: { baseUrl: 'https://first.test/v1' },
+        apiKey: 'first-key',
+      }),
+    );
+    await firstEntered;
+    const second = asDevice(() =>
+      update({
+        id,
+        changes: { baseUrl: 'https://second.test/v1' },
+        apiKey: 'second-key',
+      }),
+    );
+    // Attach the rejection assertion before releasing the pending write.
+    const secondResult = expect(second).rejects.toThrow();
+    await Promise.resolve();
+    expect(s.store.update).toHaveBeenCalledTimes(1);
+    release();
+    await first;
+    await secondResult;
+    expect(s.store.update).toHaveBeenCalledTimes(2);
+    expect(await s.secrets.getProviderKey(id)).toBeUndefined();
+  });
+
   it('needs no key for a change that keeps the address', async () => {
     const s = buildSuite();
     await asDevice(() =>
@@ -792,5 +934,78 @@ describe('custom entry address from a paired device', () => {
       }),
     );
     expect(s.store.update).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('custom entry recreation', () => {
+  const device = <T>(work: () => Promise<T>) =>
+    runWithRpcSource({ kind: 'remote', deviceId: 'd', clientId: 'c' }, work);
+  it('removes an orphan before publishing even when replacement storage fails', async () => {
+    const s = buildSuite();
+    await s.secrets.setProviderKey(VALID_ENTRY.id, 'orphan-key');
+    s.secrets.deleteProviderKey.mockRejectedValueOnce(
+      new Error('deletion failed'),
+    );
+    await expect(
+      getHandler(s.rpc, 'provider:removeCustomEntry')({ id: VALID_ENTRY.id }),
+    ).rejects.toThrow();
+    s.store.get.mockReturnValue(undefined);
+    s.secrets.setProviderKey.mockRejectedValueOnce(
+      new Error('replacement failed'),
+    );
+    await expect(
+      device(() =>
+        getHandler(
+          s.rpc,
+          'provider:addCustomEntry',
+        )({
+          entry: { ...VALID_ENTRY, baseUrl: 'https://new.test/v1' },
+          apiKey: 'replacement',
+        }),
+      ),
+    ).rejects.toThrow();
+    expect(await s.secrets.getProviderKey(VALID_ENTRY.id)).toBeUndefined();
+    expect(
+      s.secrets.deleteProviderKey.mock.invocationCallOrder[1],
+    ).toBeLessThan(s.store.add.mock.invocationCallOrder[0]);
+  });
+  it('does not publish when orphan deletion fails', async () => {
+    const s = buildSuite();
+    s.store.get.mockReturnValue(undefined);
+    s.secrets.deleteProviderKey.mockRejectedValueOnce(
+      new Error('deletion failed'),
+    );
+    await expect(
+      device(() =>
+        getHandler(
+          s.rpc,
+          'provider:addCustomEntry',
+        )({ entry: VALID_ENTRY, apiKey: 'replacement' }),
+      ),
+    ).rejects.toThrow();
+    expect(s.store.add).not.toHaveBeenCalled();
+  });
+
+  it('rejects a built-in id before deleting its key', async () => {
+    const s = buildSuite();
+    await expect(
+      getHandler(
+        s.rpc,
+        'provider:addCustomEntry',
+      )({ entry: { ...VALID_ENTRY, id: 'openrouter' }, apiKey: 'replacement' }),
+    ).rejects.toThrow('reserved');
+    expect(s.secrets.deleteProviderKey).not.toHaveBeenCalled();
+  });
+  it('rejects a duplicate before deleting its live key', async () => {
+    const s = buildSuite();
+    await expect(
+      device(() =>
+        getHandler(
+          s.rpc,
+          'provider:addCustomEntry',
+        )({ entry: VALID_ENTRY, apiKey: 'replacement' }),
+      ),
+    ).rejects.toThrow('already exists');
+    expect(s.secrets.deleteProviderKey).not.toHaveBeenCalled();
   });
 });

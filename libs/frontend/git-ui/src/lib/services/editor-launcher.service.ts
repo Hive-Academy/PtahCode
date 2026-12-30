@@ -90,7 +90,13 @@ export class EditorLauncherService {
     });
   }
 
+  /** False on a remote client: an editor of the host cannot open there. */
+  get available(): boolean {
+    return this.vscode.isAvailableRemotely('editor:openFile');
+  }
+
   detect(): Promise<void> {
+    if (!this.available) return Promise.resolve();
     if (this.detection) return this.detection;
     this._loading.set(true);
     this.detection = rpcCall<{ targets: EditorTarget[] }>(

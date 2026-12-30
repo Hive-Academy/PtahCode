@@ -1,3 +1,5 @@
+import { VSCodeService } from '@ptah-extension/core';
+import { DesktopOnlyNoticeComponent } from '../shared/desktop-only-notice.component';
 import { NgTemplateOutlet } from '@angular/common';
 import {
   afterRenderEffect,
@@ -8,6 +10,7 @@ import {
   Component,
   computed,
   input,
+  inject,
   output,
   type OutputEmitterRef,
 } from '@angular/core';
@@ -123,6 +126,7 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
   standalone: true,
   imports: [
     NgTemplateOutlet,
+    DesktopOnlyNoticeComponent,
     LucideAngularModule,
     SurfaceCardComponent,
     ProviderMarkComponent,
@@ -361,17 +365,21 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
               Retry
             </button>
           } @else if (inlineAction(); as action) {
-            <button
-              type="button"
-              ptahButton
-              variant="ghost"
-              [class]="inlineActionClass"
-              [attr.aria-label]="action.ariaLabel"
-              (click)="action.emit.emit()"
-              [attr.data-testid]="action.testId"
-            >
-              {{ action.label }}
-            </button>
+            @if (action.testId === 'btn-sign-in' && !canSignIn()) {
+              <ptah-desktop-only-notice text="Sign in on the desktop app." />
+            } @else {
+              <button
+                type="button"
+                ptahButton
+                variant="ghost"
+                [class]="inlineActionClass"
+                [attr.aria-label]="action.ariaLabel"
+                (click)="action.emit.emit()"
+                [attr.data-testid]="action.testId"
+              >
+                {{ action.label }}
+              </button>
+            }
           }
           @if (hasScope() && !siblingKeyHint()) {
             <ng-container [ngTemplateOutlet]="scopeRow" />
@@ -457,6 +465,14 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
   `,
 })
 export class ProviderConnectionCardComponent {
+  private readonly vscode = inject(VSCodeService);
+  protected readonly canSignIn = computed(() =>
+    this.vscode.isAvailableRemotely(
+      this.providerId() === 'openai-codex'
+        ? 'auth:codexLogin'
+        : 'agent:openCliSignIn',
+    ),
+  );
   private readonly usage = viewChild<ElementRef<HTMLElement>>('usage');
   protected readonly usageOverflows = signal(false);
 

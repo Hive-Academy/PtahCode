@@ -2,7 +2,10 @@ import {
   RemoteCallerRefusal,
   type IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
-import { NON_AUTH_PROVIDER_KEY_SLOT_PREFIXES } from '@ptah-extension/platform-core';
+import {
+  DestinationWriteLock,
+  NON_AUTH_PROVIDER_KEY_SLOT_PREFIXES,
+} from '@ptah-extension/platform-core';
 import {
   getAnthropicProvider,
   OLLAMA_AUTH_TOKEN_PLACEHOLDER,
@@ -23,6 +26,8 @@ interface AddressChange {
   readonly apiKey: string | undefined;
   readonly secrets: Pick<IAuthSecretsService, 'getProviderKey'>;
   readonly config: { get<T>(key: string): T | undefined };
+  /** The address goes back to the one that ships with the provider. */
+  readonly reset?: boolean;
 }
 
 /** The key goes to both addresses, so a change of either one counts. */
@@ -48,7 +53,7 @@ export function assertRemoteAddressProvider(providerId: string): void {
 /**
  * Refuses a new provider address from a paired device when a saved key could
  * go to it. The device must send a new key in the same save. A local provider
- * that has no saved key needs none. Returns true when the caller must drop the
+ * that has no saved key needs none, and neither does a reset without one. Returns true when the caller must drop the
  * saved key before it writes the address; false for a desktop caller.
  */
 export async function checkRemoteAddressChange({
@@ -56,6 +61,7 @@ export async function checkRemoteAddressChange({
   apiKey,
   secrets,
   config,
+  reset,
 }: AddressChange): Promise<boolean> {
   if (currentRpcSource().kind !== 'remote') return false;
   const agents = config.get<unknown>('ptahCliAgents');
@@ -73,9 +79,19 @@ export async function checkRemoteAddressChange({
   }
   if (apiKey?.trim()) return true;
   if (
-    getAnthropicProvider(providerId)?.authType === 'none' &&
+    (reset || getAnthropicProvider(providerId)?.authType === 'none') &&
     !(await secrets.getProviderKey(providerId))?.trim()
   )
     return true;
   throw new RemoteCallerRefusal(NEW_ADDRESS_NEEDS_KEY);
+}
+
+// One queue for every handler that writes a provider's address or key.
+const providerWrites = new DestinationWriteLock();
+
+export function withProviderWriteLock<T>(
+  providerId: string,
+  write: () => Promise<T>,
+): Promise<T> {
+  return providerWrites.run(providerId, write);
 }

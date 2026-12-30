@@ -1,5 +1,8 @@
 import {
   CustomProviderEntrySchema,
+  HOOK_OUTPUT_TAIL_BYTES,
+  HOOK_OUTPUT_TRUNCATED_NOTE,
+  redactSecrets,
   type AgentGetQueuedMessageBodyResult,
   type AuthGetApiKeyStatusResult,
   type AuthGetAuthStatusResponse,
@@ -328,4 +331,94 @@ export function redactQueuedMessageBody(data: unknown): unknown {
       ...(images !== undefined ? { images } : {}),
     },
   } satisfies AgentGetQueuedMessageBodyResult;
+}
+
+const providerBaseUrls = plain.pipe(
+  z.object({
+    baseUrl: z
+      .string()
+      .nullable()
+      .transform((url) => (url === null ? null : redactUrl(url))),
+    defaultBaseUrl: z
+      .string()
+      .nullable()
+      .transform((url) => (url === null ? null : redactUrl(url))),
+  }),
+);
+
+export function redactProviderBaseUrls(data: unknown): unknown {
+  return project(providerBaseUrls, data);
+}
+
+const providerStatus = plain.pipe(
+  z.object({
+    defaultProvider: z.string(),
+    providers: z.array(
+      plain.pipe(
+        z.object({
+          name: z.string(),
+          displayName: z.string(),
+          hasApiKey: z.boolean(),
+          isDefault: z.boolean(),
+          authType: z.enum(['apiKey', 'oauth', 'cli', 'none']),
+          requiresProxy: z.boolean(),
+          isLocal: z.boolean(),
+          baseUrl: z
+            .string()
+            .nullable()
+            .transform((url) => (url === null ? null : redactUrl(url))),
+          baseUrlOverridden: z.boolean(),
+        }),
+      ),
+    ),
+  }),
+);
+
+export function redactProviderStatus(data: unknown): unknown {
+  return project(providerStatus, data);
+}
+
+/** Masks credentials in a Git text; a URL loses its user part completely. */
+export function redactGitText(text: string): string {
+  return redactSecrets(text).replaceAll('[REDACTED]@', '');
+}
+
+/** Shown on a device in place of a hook output that the host shortened. */
+export const HOOK_OUTPUT_WITHHELD_NOTE = `[The output is longer than ${HOOK_OUTPUT_TAIL_BYTES / 1024} KiB, so it is not shown on a paired device.]\n`;
+
+/**
+ * The host keeps only the end of a long hook output, below a note line. That
+ * end can start inside a credential of any length, quoted over many lines,
+ * where the mask cannot see it. No cut makes the rest safe, so a device gets a
+ * note only.
+ */
+function redactHookOutput(text: string): string {
+  return text.startsWith(HOOK_OUTPUT_TRUNCATED_NOTE)
+    ? HOOK_OUTPUT_WITHHELD_NOTE
+    : redactGitText(text);
+}
+
+/**
+ * The result of a Git write with credentials masked in every text that Git or
+ * a hook can write. The rest of the text stays, so that a device shows why a
+ * commit or a push failed.
+ */
+export function redactGitWriteResult(data: unknown): unknown {
+  if (!data || typeof data !== 'object' || Array.isArray(data))
+    throw new Error('Unexpected Git response shape');
+  const result: Record<string, unknown> = { ...data };
+  for (const key of [
+    'error',
+    'message',
+    'stdout',
+    'stderr',
+    'hookOutput',
+    'subject',
+  ]) {
+    const text = result[key];
+    if (typeof text !== 'string') continue;
+    result[key] =
+      key === 'hookOutput' ? redactHookOutput(text) : redactGitText(text);
+  }
+  return result;
 }

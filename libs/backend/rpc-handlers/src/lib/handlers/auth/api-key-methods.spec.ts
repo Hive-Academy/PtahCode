@@ -22,9 +22,7 @@ import {
   setCustomProviderEntries,
 } from '@ptah-extension/agent-sdk';
 import { NativeApiKeyAccess } from '@ptah-extension/auth-providers';
-import type {
-  ProviderModelsService,
-} from '@ptah-extension/auth-providers';
+import type { ProviderModelsService } from '@ptah-extension/auth-providers';
 import {
   createMockLogger,
   type MockLogger,
@@ -35,6 +33,7 @@ import type {
   AuthDeleteStoredKeyResult,
 } from '@ptah-extension/shared';
 
+import { withProviderWriteLock } from '../../remote-access';
 import { ConnectionCheckRecorder } from '../../utils/connection-check-recorder';
 import { ApiKeyMethods, CODEX_API_KEY_PROVIDER_ID } from './api-key-methods';
 import { ConnectionSettingsMethods } from './connection-settings-methods';
@@ -72,7 +71,9 @@ function makeHarness(
   /** AuthManager's ambient-capture invalidation, narrowed (#1715). */
   const ambientCredentials = { forgetAmbientCredential: jest.fn() };
 
-  const nativeKeys = new NativeApiKeyAccess(authSecrets as unknown as IAuthSecretsService);
+  const nativeKeys = new NativeApiKeyAccess(
+    authSecrets as unknown as IAuthSecretsService,
+  );
   // Detect any accidental return to the legacy home and login ports.
   const probe = jest.fn();
   const update = jest.fn();
@@ -89,8 +90,12 @@ function makeHarness(
     sentryService: sentry as unknown as SentryService,
     configManager: createMockConfigManager() as unknown as ConfigManager,
     authSecretsService: authSecrets as unknown as IAuthSecretsService,
-    sdkAdapter: {} as unknown as SdkAgentAdapter,
-    scopeResolver: { read: () => 'gemini-api', write } as unknown as WorkspaceScopeResolver,
+    sdkAdapter: { reset: jest.fn() } as unknown as SdkAgentAdapter,
+    scopeResolver: {
+      read: () => 'gemini-api',
+      write,
+      clearMoreSpecific: jest.fn(),
+    } as unknown as WorkspaceScopeResolver,
     providerModels: providerModels as unknown as ProviderModelsService,
     nativeApiKeyAccess: nativeKeys,
     connectionChecks,
@@ -108,7 +113,9 @@ function makeHarness(
   methods.registerGetApiKeyStatus();
 
   return {
-    probe, update, fence,
+    probe,
+    update,
+    fence,
     nativeKeys,
     connectionChecks,
     sentry,
@@ -149,7 +156,9 @@ describe('Gemini key RPCs', () => {
   function expectPrivate(h: Harness, result: unknown) {
     expect(JSON.stringify(result)).not.toContain(sentinel);
     for (const level of ['debug', 'info', 'warn', 'error'] as const) {
-      expect(JSON.stringify(h.logger[level].mock.calls)).not.toContain(sentinel);
+      expect(JSON.stringify(h.logger[level].mock.calls)).not.toContain(
+        sentinel,
+      );
     }
     expect(h.sentry.captureException).not.toHaveBeenCalled();
     expect(h.codexLogin.loginWithApiKey).not.toHaveBeenCalled();
@@ -165,22 +174,34 @@ describe('Gemini key RPCs', () => {
       deleteStoredKey(h, 'antigravity'),
     ]);
     expect(results).toEqual([{ success: true }, { success: true }]);
-    expect(h.authSecrets.setProviderKey).toHaveBeenCalledWith('antigravity', sentinel);
+    expect(h.authSecrets.setProviderKey).toHaveBeenCalledWith(
+      'antigravity',
+      sentinel,
+    );
     expect(h.authSecrets.deleteProviderKey).toHaveBeenCalledWith('antigravity');
     expect(h.nativeKeys.revision('gemini-api')).toBe(2);
-    expect(await h.nativeKeys.status('gemini-api')).toEqual({ status: 'missing' });
+    expect(await h.nativeKeys.status('gemini-api')).toEqual({
+      status: 'missing',
+    });
     expect(clear.mock.calls).toEqual([['gemini-api'], ['gemini-api']]);
     expect(h.providerModels.clearCache.mock.calls).toEqual(clear.mock.calls);
     expect(h.invalidateAuthStatusCache).toHaveBeenCalledTimes(2);
     expectPrivate(h, results);
   });
 
-  it.each([['antigravity', '   '], ['gemini-api', sentinel], ['unknown-id', sentinel]])(
+  it.each([
+    ['antigravity', '   '],
+    ['gemini-api', sentinel],
+    ['unknown-id', sentinel],
+  ])(
     'rejects invalid %s input without touching storage',
     async (provider, value) => {
       const h = makeHarness();
       const result = await setApiKey(h, provider, value);
-      expect(result).toEqual({ success: false, error: 'Invalid API key parameters.' });
+      expect(result).toEqual({
+        success: false,
+        error: 'Invalid API key parameters.',
+      });
       expect(h.authSecrets.setProviderKey).not.toHaveBeenCalled();
       expect(h.authSecrets.deleteProviderKey).not.toHaveBeenCalled();
       expectPrivate(h, result);
@@ -192,10 +213,15 @@ describe('Gemini key RPCs', () => {
     if (failure === 'refused') {
       jest.spyOn(h.nativeKeys, 'save').mockResolvedValueOnce(false);
     } else {
-      jest.spyOn(h.nativeKeys, 'save').mockRejectedValueOnce(new Error(sentinel));
+      jest
+        .spyOn(h.nativeKeys, 'save')
+        .mockRejectedValueOnce(new Error(sentinel));
     }
     const result = await setApiKey(h, 'antigravity', sentinel);
-    expect(result).toEqual({ success: false, error: 'Could not save the API key.' });
+    expect(result).toEqual({
+      success: false,
+      error: 'Could not save the API key.',
+    });
     expect(h.nativeKeys.revision('gemini-api')).toBe(0);
     expect(h.invalidateAuthStatusCache).not.toHaveBeenCalled();
     expectPrivate(h, result);
@@ -203,9 +229,14 @@ describe('Gemini key RPCs', () => {
 
   it('re-reads the physical slot after uncertain deletion', async () => {
     const h = makeHarness({ providerKeysSeed: { antigravity: sentinel } });
-    (h.authSecrets.deleteProviderKey as jest.Mock).mockRejectedValueOnce(new Error(sentinel));
+    (h.authSecrets.deleteProviderKey as jest.Mock).mockRejectedValueOnce(
+      new Error(sentinel),
+    );
     const result = await deleteStoredKey(h, 'antigravity');
-    expect(result).toEqual({ success: false, error: 'Could not delete the stored key.' });
+    expect(result).toEqual({
+      success: false,
+      error: 'Could not delete the stored key.',
+    });
     expect(h.authSecrets.getProviderKey).toHaveBeenCalledWith('antigravity');
     expect(h.nativeKeys.revision('gemini-api')).toBe(0);
     expectPrivate(h, result);
@@ -221,7 +252,9 @@ describe('Gemini key RPCs', () => {
         correlationId: 'settings',
       });
       expect(result.success).toBe(false);
-      expect(JSON.stringify(result)).toContain('This connection does not take a key here');
+      expect(JSON.stringify(result)).toContain(
+        'This connection does not take a key here',
+      );
       expect(h.write).not.toHaveBeenCalled();
       expect(h.authSecrets.setProviderKey).not.toHaveBeenCalled();
       expect(h.authSecrets.deleteProviderKey).not.toHaveBeenCalled();
@@ -233,23 +266,36 @@ describe('Gemini key RPCs', () => {
   it('returns only a masked physical key row for Gemini', async () => {
     const h = makeHarness({ providerKeysSeed: { antigravity: sentinel } });
     const result = await h.rpcHandler.handleMessage({
-      method: 'auth:getApiKeyStatus', params: {}, correlationId: 'status',
+      method: 'auth:getApiKeyStatus',
+      params: {},
+      correlationId: 'status',
     });
     const { providers } = result.data as { providers: { provider: string }[] };
-    expect(providers.filter(({ provider }) =>
-      ['antigravity', 'gemini-api', 'antigravity-cli'].includes(provider),
-    )).toEqual([expect.objectContaining({
-      provider: 'antigravity', hasApiKey: true, keyHint: '•••• only',
-    })]);
+    expect(
+      providers.filter(({ provider }) =>
+        ['antigravity', 'gemini-api', 'antigravity-cli'].includes(provider),
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        provider: 'antigravity',
+        hasApiKey: true,
+        keyHint: '•••• only',
+      }),
+    ]);
     expectPrivate(h, result);
   });
 
   it('keeps registered custom provider ids writable', async () => {
     const h = makeHarness();
     const id = 'custom-sentinel';
-    setCustomProviderEntries([CustomProviderEntrySchema.parse({
-      id, name: 'Custom', baseUrl: 'http://localhost:8000', lane: 'openai',
-    })]);
+    setCustomProviderEntries([
+      CustomProviderEntrySchema.parse({
+        id,
+        name: 'Custom',
+        baseUrl: 'http://localhost:8000',
+        lane: 'openai',
+      }),
+    ]);
     try {
       const result = await setApiKey(h, id, sentinel);
       expect(result).toEqual({ success: true });
@@ -266,16 +312,34 @@ const save = 'auth:setApiKey';
 const remove = 'auth:deleteStoredKey';
 const activate = 'auth:activateSavedCodexKey';
 const consent = 'auth:setCodexActiveAccountConsent';
-const store = { provider: 'codex', apiKey: '  ' + sentinel + ' ', expectedKeyRevision: 0 };
+const store = {
+  provider: 'codex',
+  apiKey: '  ' + sentinel + ' ',
+  expectedKeyRevision: 0,
+};
 const del = { providerId: 'codex', expectedKeyRevision: 1 };
 const seeded = { providerKeysSeed: { codex: sentinel } };
 
-async function invoke(h: Harness, method: string, params: Record<string, unknown>) {
-  const response = await h.rpcHandler.handleMessage({ method, params, correlationId: 'test' });
+async function invoke(
+  h: Harness,
+  method: string,
+  params: Record<string, unknown>,
+) {
+  const response = await h.rpcHandler.handleMessage({
+    method,
+    params,
+    correlationId: 'test',
+  });
   expect(response.success).toBe(true);
-  expect(JSON.stringify([response, h.providerModels.clearCache.mock.calls,
-    ...(['debug', 'info', 'warn', 'error'] as const).map(level => h.logger[level].mock.calls),
-  ])).not.toContain(sentinel);
+  expect(
+    JSON.stringify([
+      response,
+      h.providerModels.clearCache.mock.calls,
+      ...(['debug', 'info', 'warn', 'error'] as const).map(
+        (level) => h.logger[level].mock.calls,
+      ),
+    ]),
+  ).not.toContain(sentinel);
   expect(h.sentry.captureException).not.toHaveBeenCalled();
   expect(h.write).not.toHaveBeenCalled();
   expect(h.probe).not.toHaveBeenCalled();
@@ -291,7 +355,10 @@ describe('Codex API key commands', () => {
     const h = makeHarness();
     const clear = jest.spyOn(h.connectionChecks, 'clear');
     expect(await invoke(h, save, store)).toEqual({ success: true });
-    expect(h.authSecrets.setProviderKey).toHaveBeenCalledWith(CODEX_API_KEY_PROVIDER_ID, sentinel);
+    expect(h.authSecrets.setProviderKey).toHaveBeenCalledWith(
+      CODEX_API_KEY_PROVIDER_ID,
+      sentinel,
+    );
     expect(h.nativeKeys.revision('codex-api')).toBe(1);
     expect(await invoke(h, remove, del)).toEqual({ success: true });
     expect(h.authSecrets.deleteProviderKey).toHaveBeenCalledWith('codex');
@@ -313,12 +380,20 @@ describe('Codex API key commands', () => {
 
   it('rejects stale and concurrent writers without touching the slot again', async () => {
     const h = makeHarness();
-    const results = await Promise.all([invoke(h, save, store), invoke(h, save, store)]);
+    const results = await Promise.all([
+      invoke(h, save, store),
+      invoke(h, save, store),
+    ]);
     expect(results).toContainEqual({ success: true });
-    const stale = expect.objectContaining({ success: false, reason: 'stale-revision' });
+    const stale = expect.objectContaining({
+      success: false,
+      reason: 'stale-revision',
+    });
     expect(results).toContainEqual(stale);
     expect(await invoke(h, save, store)).toEqual(stale);
-    expect(await invoke(h, remove, { ...del, expectedKeyRevision: 0 })).toEqual(stale);
+    expect(await invoke(h, remove, { ...del, expectedKeyRevision: 0 })).toEqual(
+      stale,
+    );
     expect(h.authSecrets.setProviderKey).toHaveBeenCalledTimes(1);
     expect(h.authSecrets.deleteProviderKey).not.toHaveBeenCalled();
     expect(h.invalidateAuthStatusCache).toHaveBeenCalledTimes(1);
@@ -328,12 +403,21 @@ describe('Codex API key commands', () => {
     const h = makeHarness(seeded);
     const invalid = { success: false, error: 'Invalid API key parameters.' };
     expect(await invoke(h, save, { ...store, apiKey: ' ' })).toEqual(invalid);
-    expect(await invoke(h, save, {
-      provider: 'codex', apiKey: sentinel, expectedRevision: 0, intent: 'store-only',
-    })).toEqual(invalid);
-    expect(await invoke(h, remove, {
-      providerId: 'codex', expectedRevision: 0, confirmation: 'D',
-    })).toEqual(invalid);
+    expect(
+      await invoke(h, save, {
+        provider: 'codex',
+        apiKey: sentinel,
+        expectedRevision: 0,
+        intent: 'store-only',
+      }),
+    ).toEqual(invalid);
+    expect(
+      await invoke(h, remove, {
+        providerId: 'codex',
+        expectedRevision: 0,
+        confirmation: 'D',
+      }),
+    ).toEqual(invalid);
     expect(h.authSecrets.setProviderKey).not.toHaveBeenCalled();
     expect(h.authSecrets.deleteProviderKey).not.toHaveBeenCalled();
     expect(h.invalidateAuthStatusCache).not.toHaveBeenCalled();
@@ -349,8 +433,11 @@ describe('Codex API key commands', () => {
         { apiKey: sentinel },
       ]) {
         expect(await invoke(h, method, params)).toMatchObject({
-          success: false, reason: 'unavailable', storage: 'unchanged',
-          activation: 'unchanged', logout: 'unchanged',
+          success: false,
+          reason: 'unavailable',
+          storage: 'unchanged',
+          activation: 'unchanged',
+          logout: 'unchanged',
         });
       }
     }
@@ -368,19 +455,79 @@ describe('Codex API key commands', () => {
     h.authSecrets.deleteProviderKey.mockRejectedValueOnce(failure);
     const refused = { success: false, reason: 'storage-failed' };
     expect(await invoke(h, save, store)).toMatchObject(refused);
-    expect(await invoke(h, remove, { ...del, expectedKeyRevision: 0 })).toMatchObject(refused);
+    expect(
+      await invoke(h, remove, { ...del, expectedKeyRevision: 0 }),
+    ).toMatchObject(refused);
   });
 
-  it.each(['antigravity', 'openrouter'])('preserves %s with and without unrelated consent', async provider => {
-    for (const extra of [{}, { expectedRevision: 0, confirmation: 'B', intent: 'other' }]) {
+  it.each(['antigravity', 'openrouter'])(
+    'preserves %s with and without unrelated consent',
+    async (provider) => {
+      for (const extra of [
+        {},
+        { expectedRevision: 0, confirmation: 'B', intent: 'other' },
+      ]) {
+        const h = makeHarness();
+        expect(
+          await invoke(h, save, { provider, apiKey: sentinel, ...extra }),
+        ).toEqual({ success: true });
+        expect(
+          await invoke(h, remove, { providerId: provider, ...extra }),
+        ).toEqual({ success: true });
+        expect(h.authSecrets.setProviderKey).toHaveBeenCalledTimes(1);
+        expect(h.authSecrets.deleteProviderKey).toHaveBeenCalledTimes(1);
+        expect(h.probe).not.toHaveBeenCalled();
+        expect(h.codexLogin.loginWithApiKey).not.toHaveBeenCalled();
+        expect(h.codexLogin.logout).not.toHaveBeenCalled();
+      }
+    },
+  );
+});
+
+describe('provider key writers share the address write queue', () => {
+  it.each([
+    ['auth:setApiKey', { provider: 'openrouter', apiKey: 'replacement' }],
+    ['auth:deleteStoredKey', { providerId: 'openrouter' }],
+    [
+      'auth:saveSettings',
+      {
+        authMethod: 'thirdParty',
+        anthropicProviderId: 'openrouter',
+        providerApiKey: 'replacement',
+      },
+    ],
+  ])(
+    'waits for an outstanding address save before %s',
+    async (method, params) => {
       const h = makeHarness();
-      expect(await invoke(h, save, { provider, apiKey: sentinel, ...extra })).toEqual({ success: true });
-      expect(await invoke(h, remove, { providerId: provider, ...extra })).toEqual({ success: true });
-      expect(h.authSecrets.setProviderKey).toHaveBeenCalledTimes(1);
-      expect(h.authSecrets.deleteProviderKey).toHaveBeenCalledTimes(1);
-      expect(h.probe).not.toHaveBeenCalled();
-      expect(h.codexLogin.loginWithApiKey).not.toHaveBeenCalled();
-      expect(h.codexLogin.logout).not.toHaveBeenCalled();
-    }
-  });
+      let release!: () => void;
+      let entered!: () => void;
+      const started = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const pending = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const addressWrite = withProviderWriteLock('openrouter', async () => {
+        entered();
+        await pending;
+      });
+      await started;
+      const keyWrite = h.rpcHandler.handleMessage({
+        method,
+        params,
+        correlationId: method,
+      });
+      for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+      expect(h.authSecrets.setProviderKey).not.toHaveBeenCalled();
+      expect(h.authSecrets.deleteProviderKey).not.toHaveBeenCalled();
+      release();
+      await addressWrite;
+      expect(await keyWrite).toMatchObject({ success: true });
+      expect(
+        h.authSecrets.setProviderKey.mock.calls.length +
+          h.authSecrets.deleteProviderKey.mock.calls.length,
+      ).toBe(1);
+    },
+  );
 });

@@ -114,4 +114,14 @@ describe('ConnectionCheckRecorder', () => {
       expect(recorder.get('requesty')).toBeUndefined();
     });
   });
+
+  it('tells listeners which connection was cleared', () => {
+    const recorder = new ConnectionCheckRecorder();
+    const listener = jest.fn();
+    recorder.onClear(listener);
+    recorder.begin('z-ai');
+    expect(listener).not.toHaveBeenCalled();
+    recorder.clear('z-ai');
+    expect(listener.mock.calls).toEqual([['z-ai']]);
+  });
 });

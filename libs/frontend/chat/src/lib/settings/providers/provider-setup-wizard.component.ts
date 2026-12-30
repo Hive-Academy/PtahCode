@@ -28,6 +28,7 @@ import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
  * batch report), and the commit goes out through `commitRequested`.
  */
 
+import { DesktopOnlyNoticeComponent } from '../shared/desktop-only-notice.component';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -53,6 +54,7 @@ import {
 } from 'lucide-angular';
 import {
   CliSetupService,
+  VSCodeService,
   LoggingService,
   injectWallClock,
 } from '@ptah-extension/core';
@@ -78,6 +80,7 @@ import type {
 import {
   getAllAnthropicProviders,
   getAnthropicProvider,
+  isBuiltInProviderId,
   isCliSetupProviderId,
   validateProviderBaseUrl,
 } from '@ptah-extension/shared';
@@ -361,6 +364,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
   selector: 'ptah-provider-setup-wizard',
   standalone: true,
   imports: [
+    DesktopOnlyNoticeComponent,
     PiSettingsComponent,
     LucideAngularModule,
     NativeDrawerComponent,
@@ -704,19 +708,25 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                             </span>
                           </label>
                           @if (option.signIn && !option.connected) {
-                            <button
-                              type="button"
-                              ptahButton
-                              variant="ghost"
-                              size="xs"
-                              class="m-[var(--ptah-gap-controls)] shrink-0"
-                              [attr.aria-label]="'Sign in to ' + option.name"
-                              [disabled]="saving()"
-                              (click)="requestWizardClose(option.id)"
-                              data-testid="wizard-provider-sign-in"
-                            >
-                              Sign in
-                            </button>
+                            @if (!canSignIn(option.id)) {
+                              <ptah-desktop-only-notice
+                                text="Sign in on the desktop app."
+                              />
+                            } @else {
+                              <button
+                                type="button"
+                                ptahButton
+                                variant="ghost"
+                                size="xs"
+                                class="m-[var(--ptah-gap-controls)] shrink-0"
+                                [attr.aria-label]="'Sign in to ' + option.name"
+                                [disabled]="saving()"
+                                (click)="requestWizardClose(option.id)"
+                                data-testid="wizard-provider-sign-in"
+                              >
+                                Sign in
+                              </button>
+                            }
                           }
                         </div>
                       }
@@ -1040,6 +1050,10 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                             >
                               Cancel sign-in
                             </button>
+                          } @else if (!canSignIn(selectionId())) {
+                            <ptah-desktop-only-notice
+                              text="Sign in on the desktop app."
+                            />
                           } @else {
                             <button
                               type="button"
@@ -1192,6 +1206,10 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                             >
                               Signed in
                             </p>
+                          } @else if (!canSignIn(selectionId())) {
+                            <ptah-desktop-only-notice
+                              text="Sign in on the desktop app."
+                            />
                           } @else {
                             <p
                               class="text-sm text-base-content"
@@ -2193,6 +2211,12 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   private readonly _scopeTouched = signal(false);
 
   private readonly logger = inject(LoggingService);
+  private readonly vscode = inject(VSCodeService);
+  protected canSignIn(providerId: string): boolean {
+    return this.vscode.isAvailableRemotely(
+      providerId === 'openai-codex' ? 'auth:codexLogin' : 'agent:openCliSignIn',
+    );
+  }
   private readonly hostElement =
     viewChild.required<ElementRef<HTMLElement>>('wizardHost');
 
@@ -2695,7 +2719,10 @@ export class ProviderSetupWizardComponent implements OnDestroy {
         : `${this.displayName()} connected.`,
   );
 
+  private readonly _committedKey = signal(false);
   protected readonly credentialReviewLabel = computed<string>(() => {
+    if (this.commitState() === 'saved' && this._committedKey())
+      return 'Key saved';
     switch (this.authMode()) {
       case 'apiKey':
         if (this._apiKeyDraft().trim().length > 0)
@@ -2856,6 +2883,8 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     // Clear the in-memory secret once the host confirmed the commit.
     effect(() => {
       if (this.commitState() === 'saved') {
+        if (this._apiKeyDraft().trim() || this.usesStoredKey())
+          this._committedKey.set(true);
         this._apiKeyDraft.set('');
         this._showApiKey.set(false);
         this._replacingKey.set(false);
@@ -3258,15 +3287,22 @@ export class ProviderSetupWizardComponent implements OnDestroy {
 
   protected verifyProviderId(): string {
     const selection = this._selection();
-    if (selection?.kind === 'custom')
-      return (
+    if (selection?.kind === 'custom') {
+      const generated =
         this._customId() ||
         this._customName()
           .trim()
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-|-$/g, '')
-      );
+          .replace(/^-|-$/g, '');
+      if (this._customId()) return generated;
+      const taken = (id: string) =>
+        isBuiltInProviderId(id) || this.connectedProviderIds().has(id);
+      if (!taken(generated)) return generated;
+      let suffix = 2;
+      while (taken(`${generated}-${suffix}`)) suffix++;
+      return `${generated}-${suffix}`;
+    }
     return this.selectionId();
   }
 
@@ -3339,7 +3375,11 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       customProtocol: isCustom ? this._customProtocol() : null,
       credential: key.length > 0 ? { kind: 'apiKey', value: key } : null,
       existingKeyReused: this.usesStoredKey(),
-      baseUrl: needsBaseUrl ? this._baseUrlDraft().trim() : null,
+      baseUrl:
+        needsBaseUrl &&
+        (this._baseUrlTouched() || this._loadedBaseUrl() === null)
+          ? this._baseUrlDraft().trim()
+          : null,
       verified:
         result !== null && result.outcome === 'verified'
           ? {
@@ -3415,6 +3455,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   // ------------------------------------------------------------------ helpers
 
   private resetDraft(): void {
+    this._committedKey.set(false);
     this._probeStartedAt.set(null);
     this._credentialModeSwitch.set(false);
     this._step.set('provider');

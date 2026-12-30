@@ -228,6 +228,25 @@ describe('GitInfoService operation abort / continue (real git)', () => {
       expectNoIndexLock(repo);
     });
 
+    it('masks a value over two lines before it picks the reason of a hook', async () => {
+      const repo = makeDivergedRepo();
+      stopOnConflict(repo, 'merge');
+      resolve(repo);
+      const hook = path.join(gitPath(repo, 'hooks'), 'pre-commit');
+      fs.mkdirSync(path.dirname(hook), { recursive: true });
+      const lines = `printf 'token="first\\nerror: canary"\\n' >&2`;
+      fs.writeFileSync(hook, `#!/bin/sh\n${lines}\nexit 1\n`, { mode: 0o755 });
+
+      const result = await service.continueOperation(repo);
+
+      expect(result).toEqual({
+        status: 'failed',
+        kind: 'merge',
+        code: 'GIT_ERROR',
+        error: 'Could not continue the merge: token="[REDACTED]"',
+      });
+    });
+
     it('aborts a conflicted merge back to the branch tip', async () => {
       const repo = makeDivergedRepo();
       const mainTip = head(repo);

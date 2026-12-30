@@ -40,6 +40,7 @@ jest.mock('node:fs/promises', () => {
 import * as fs from 'node:fs/promises';
 import { FILE_VIEW_MAX_BYTES } from '@ptah-extension/shared';
 
+import { runWithRpcSource } from '../remote-access/rpc-caller-context';
 import { FileEditRpcHandlers } from './file-edit-rpc.handlers';
 import { FileLinkRootPolicy } from './file-link-root-policy';
 
@@ -113,6 +114,65 @@ describe('FileEditRpcHandlers — file:saveContent', () => {
     const entries = await fs.readdir(workspace, { recursive: true });
     return entries.filter((entry) => String(entry).endsWith('.ptah-save'));
   }
+
+  const remote = {
+    kind: 'remote',
+    deviceId: 'device',
+    clientId: 'client',
+  } as const;
+
+  it.each(['read', 'temp'] as const)(
+    'refuses a remote parent change after %s',
+    async (phase) => {
+      const { absolute, sha256 } = await seed('src/a.ts', 'old');
+      mockOnOpen = (_handle, file) => {
+        if (
+          (phase === 'read' && file === absolute) ||
+          (phase === 'temp' && file.endsWith('.ptah-save'))
+        ) {
+          mockRealpathOverrides.set(path.dirname(absolute), outside);
+        }
+      };
+      expect(
+        await runWithRpcSource(remote, () =>
+          save({ path: absolute, content: 'new', expectedSha256: sha256 }),
+        ),
+      ).toMatchObject({ success: false, reason: 'not-available-remotely' });
+      expect(await fs.readFile(absolute, 'utf8')).toBe('old');
+    },
+  );
+
+  it('refuses a remote opened file that gained a hard link', async () => {
+    const { absolute, sha256 } = await seed('a.ts', 'old');
+    mockOnOpen = (_handle, file) => {
+      if (file === absolute)
+        fsSync.linkSync(absolute, path.join(outside, 'linked'));
+    };
+    expect(
+      await runWithRpcSource(remote, () =>
+        save({ path: absolute, content: 'new', expectedSha256: sha256 }),
+      ),
+    ).toMatchObject({ success: false, reason: 'not-available-remotely' });
+    expect(await fs.readFile(absolute, 'utf8')).toBe('old');
+  });
+
+  it('refuses an opened inode different from the checked inode', async () => {
+    const { absolute, sha256 } = await seed('a.ts', 'old');
+    mockOnOpen = (handle, file) => {
+      if (file !== absolute) return;
+      const typed = handle as fs.FileHandle;
+      const stat = typed.stat.bind(typed);
+      typed.stat = (async () => {
+        const actual = await stat();
+        return Object.assign(actual, { ino: Number(actual.ino) + 1 });
+      }) as typeof typed.stat;
+    };
+    expect(
+      await runWithRpcSource(remote, () =>
+        save({ path: absolute, content: 'new', expectedSha256: sha256 }),
+      ),
+    ).toMatchObject({ success: false, reason: 'not-available-remotely' });
+  });
 
   beforeEach(async () => {
     jest.clearAllMocks();

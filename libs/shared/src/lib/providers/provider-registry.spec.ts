@@ -486,6 +486,26 @@ describe('native connections', () => {
   });
 });
 
+describe('the cursor key slot', () => {
+  it('is reserved, so a stored entry with that id never resolves', () => {
+    expect(isBuiltInProviderId('cursor')).toBe(true);
+    const { accepted, rejected } = setCustomProviderEntries([
+      {
+        id: 'cursor',
+        name: 'Mine',
+        baseUrl: 'https://gateway.test/v1',
+        lane: 'openai',
+        authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
+        keyPrefix: '',
+        helpUrl: '',
+      },
+    ]);
+    expect(accepted).toEqual([]);
+    expect(rejected).toHaveLength(1);
+    expect(getAnthropicProvider('cursor')).toBeUndefined();
+  });
+});
+
 describe('subscription-billed providers', () => {
   it('distinguishes flat-fee connections from usage billing', () => {
     expect(isSubscriptionCoveredProvider('antigravity-cli')).toBe(true);

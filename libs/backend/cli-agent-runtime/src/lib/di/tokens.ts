@@ -121,6 +121,11 @@ export const CLI_AGENT_RUNTIME_TOKENS = {
   /** Running-output journal (Component 16): checkpoints over state storage. */
   AGENT_OUTPUT_JOURNAL: Symbol.for('AgentOutputJournal'),
   LANE_INSTRUCTION_FILE_STORE: Symbol.for('LaneInstructionFileStore'),
+  /**
+   * Milliseconds between a lane's end and its `agent:exited` event. Hosts bind
+   * `GRACEFUL_EXIT_DELAY_MS`, which is also the default. Specs use less.
+   */
+  LANE_EXIT_GRACE_MS: Symbol.for('LaneExitGraceMs'),
 
   // Plan limits (TASK_2026_596). See `cli-agents/limits/`.
   /** Names the quota owner a lane runs on (`LaneOwnerResolver`). */
