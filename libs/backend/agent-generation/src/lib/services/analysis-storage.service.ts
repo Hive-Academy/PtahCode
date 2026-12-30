@@ -352,7 +352,7 @@ export class AnalysisStorageService {
     } catch (error: unknown) {
       const code = (error as NodeJS.ErrnoException | undefined)?.code;
       if (code === 'ENOENT') return { state: 'missing' };
-      // degradation-audit: reported - readers handle the file as absent,
+      // Reported in the log: readers handle the file as absent,
       // writers fail, and the freshness check reports the run as stale.
       this.logger.warn(`${SERVICE_TAG} File could not be inspected`, {
         dir,
