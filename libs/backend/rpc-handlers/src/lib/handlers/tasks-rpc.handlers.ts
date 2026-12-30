@@ -6,6 +6,13 @@ import {
   REMOTE_FILE_REFUSAL_MESSAGE,
 } from '../remote-access/remote-file-access-policy';
 import { remoteTaskFolderDocumentsReadable } from '../remote-access/remote-task-documents';
+import { checkRemoteReadableFiles } from '../remote-access/remote-readable-files';
+import {
+  hideRestrictedExclusions,
+  hideRestrictedTaskRows,
+  isUnlinkedOrAbsent,
+  taskCarrierCandidate,
+} from '../remote-access/remote-task-rows';
 /**
  * Tasks RPC Handlers — the `tasks:` namespace (TASK_2026_157).
  *
@@ -57,6 +64,7 @@ import {
   normalizeWorkspaceRoot,
   pathIdentity,
   type ITaskFolderVisibility,
+  type IndexListResult,
   type TaskIndexService,
   type TaskDigestService,
   type TaskIndexChangeEvent,
@@ -79,7 +87,9 @@ import {
   MAX_SAVED_TASK_VIEWS,
   TASK_PR_SKIP_REASONS,
   TASK_STATUSES,
+  filterTasks,
   labelKey,
+  mergeStatusTypeFacets,
   type RpcMethodName,
   type SavedTaskView,
   type TaskSpecSummary,
@@ -235,6 +245,9 @@ function toWireAction(action: DoctorAction): TasksDoctorAction {
       return assertNever(action);
   }
 }
+
+/** The generated registry, relative to the workspace root. */
+const REGISTRY_FILE = '.ptah/specs/registry.md';
 
 /** Compile-time exhaustiveness guard. */
 function assertNever(value: never): never {
@@ -435,12 +448,16 @@ export class TasksRpcHandlers {
     this.rpcHandler.registerMethod<TasksRowsParams, TasksRowsResult>(
       'tasks:rows',
       async (params) => {
+        const remote = isRemoteCaller();
         const parsed = this.parse(TasksRowsParamsSchema, params);
         const root = this.resolveRoot(parsed.workspaceRoot);
+        if (remote) await this.requireRemoteRoot(root);
         const wanted = [...new Set(parsed.folderNames)];
         try {
           await this.index.ensureStarted(root);
-          const { tasks } = await this.index.list(root);
+          const { tasks } = remote
+            ? await this.listRemote(root)
+            : await this.index.list(root);
           const requested = new Set(wanted);
           const rows = tasks.filter((task) => requested.has(task.folderName));
           const found = new Set(rows.map((task) => task.folderName));
@@ -691,8 +708,10 @@ export class TasksRpcHandlers {
     this.rpcHandler.registerMethod<TasksAdoptParams, TasksAdoptResult>(
       'tasks:adopt',
       async (params) => {
+        const remote = isRemoteCaller();
         const parsed = this.parse(TasksAdoptParamsSchema, params);
         const root = this.resolveRoot(parsed.workspaceRoot);
+        if (remote) await this.requireRemoteCarrier(root, parsed.folderName);
         try {
           await this.index.ensureStarted(root);
           const result = await this.writer.adoptFolder(
@@ -735,6 +754,7 @@ export class TasksRpcHandlers {
       const remote = isRemoteCaller();
       const parsed = this.parse(TasksDoctorPlanParamsSchema, params);
       const root = this.resolveRoot(parsed.workspaceRoot);
+      if (remote) await this.requireRemoteRoot(root);
       try {
         const result = remote
           ? await this.doctor.plan(root, {
@@ -818,10 +838,23 @@ export class TasksRpcHandlers {
     this.rpcHandler.registerMethod<TasksListParams, TasksListResult>(
       'tasks:list',
       async (params) => {
+        const remote = isRemoteCaller();
         const parsed = this.parse(TasksListParamsSchema, params);
         const root = this.resolveRoot(parsed.workspaceRoot);
+        if (remote) await this.requireRemoteRoot(root);
         try {
           await this.index.ensureStarted(root);
+          if (remote) {
+            // The filter runs on the rows this caller can see, so it cannot
+            // tell anything about a hidden field.
+            const listed = await this.listRemote(root);
+            const { filter, status, type } = parsed;
+            const spec = mergeStatusTypeFacets(filter, status, type);
+            return {
+              ...listed,
+              tasks: spec === null ? [] : filterTasks(listed.tasks, spec),
+            };
+          }
           return await this.index.list(root, {
             status: parsed.status,
             type: parsed.type,
@@ -1010,11 +1043,14 @@ export class TasksRpcHandlers {
     this.rpcHandler.registerMethod<TasksSweepParams, TasksSweepResult>(
       'tasks:sweepFinished',
       async (params) => {
+        const remote = isRemoteCaller();
         const parsed = this.parse(TasksSweepParamsSchema, params);
         const root = this.resolveRoot(parsed.workspaceRoot);
         try {
           await this.index.ensureStarted(root);
-          const { tasks } = await this.index.list(root);
+          const { tasks } = remote
+            ? await this.listRemote(root)
+            : await this.index.list(root);
           const result = await this.sweep.sweep(
             root,
             tasks,
@@ -1076,11 +1112,13 @@ export class TasksRpcHandlers {
       TasksUpdateStatusParams,
       TasksUpdateStatusResult
     >('tasks:updateStatus', async (params) => {
+      const remote = isRemoteCaller();
       const parsed = this.parse(TasksUpdateStatusParamsSchema, params);
       const admission = await this.resolveRegisteredTaskRoot(
         parsed.workspaceRoot,
       );
       const { root } = admission;
+      if (remote) await this.requireRemoteCarrier(root, parsed.taskId);
       try {
         if (admission.scope === 'sibling') {
           return await this.updateSiblingStatus(
@@ -1285,11 +1323,13 @@ export class TasksRpcHandlers {
       TasksUpdateMetadataParams,
       TasksUpdateMetadataResult
     >('tasks:updateMetadata', async (params) => {
+      const remote = isRemoteCaller();
       const parsed = this.parse(TasksUpdateMetadataParamsSchema, params);
       const admission = await this.resolveRegisteredTaskRoot(
         parsed.workspaceRoot,
       );
       const { root } = admission;
+      if (remote) await this.requireRemoteCarrier(root, parsed.taskId);
       try {
         if (admission.scope === 'sibling') {
           const result = await this.writer.updateMetadata(
@@ -1454,6 +1494,7 @@ export class TasksRpcHandlers {
     remote: boolean,
   ): Promise<TasksBulkResultItem> {
     try {
+      if (remote) await this.requireRemoteCarrier(root, taskId);
       const result = await this.writer.updateMetadata(
         root,
         taskId,
@@ -1632,6 +1673,7 @@ export class TasksRpcHandlers {
     remote: boolean,
   ): Promise<TasksBulkResultItem> {
     try {
+      if (remote) await this.requireRemoteCarrier(root, taskId);
       // degradation-audit: optional-capability - a failed detail probe leaves classification to the writer.
       const detail = await (
         remote
@@ -1811,8 +1853,16 @@ export class TasksRpcHandlers {
       TasksGenerateRegistryParams,
       TasksGenerateRegistryResult
     >('tasks:generateRegistry', async (params) => {
+      const remote = isRemoteCaller();
       const parsed = this.parse(TasksGenerateRegistryParamsSchema, params);
       const root = this.resolveRoot(parsed.workspaceRoot);
+      if (remote) {
+        await this.requireRemoteRoot(root);
+        // The policy refuses to read the registry, linked or not, so the write
+        // needs its own check: it must not reach another file.
+        if (!(await isUnlinkedOrAbsent(root, REGISTRY_FILE)))
+          throw new RpcUserError(REMOTE_FILE_REFUSAL_MESSAGE, 'INVALID_PARAMS');
+      }
       try {
         const result = await this.registry.generate(root);
         return {
@@ -1835,12 +1885,15 @@ export class TasksRpcHandlers {
     this.rpcHandler.registerMethod<TasksBoardParams, TasksBoardResult>(
       'tasks:board',
       async (params) => {
+        const remote = isRemoteCaller();
         const parsed = this.parse(TasksBoardParamsSchema, params);
         const root = this.resolveRoot(parsed.workspaceRoot);
+        if (remote) await this.requireRemoteRoot(root);
         try {
           await this.index.ensureStarted(root);
-          const { tasks, excluded, excludedCount, specsDirExists } =
-            await this.index.list(root);
+          const { tasks, excluded, excludedCount, specsDirExists } = remote
+            ? await this.listRemote(root)
+            : await this.index.list(root);
           // Sibling rows are read from disk here and only returned: they never
           // enter the index, so nothing that walks the index sees them (0f.6).
           const view = await this.readSiblings(root, tasks, excluded);
@@ -1852,7 +1905,13 @@ export class TasksRpcHandlers {
             excluded,
             excludedCount,
             specsDirExists,
-            siblings: view.siblings,
+            siblings: remote
+              ? await hideRestrictedTaskRows(
+                  root,
+                  view.siblings,
+                  this.workspace.getWorkspaceFolders(),
+                )
+              : view.siblings,
           };
         } catch (error: unknown) {
           throw this.sanitize(error, 'tasks:board', 'Failed to load board.');
@@ -2081,7 +2140,35 @@ export class TasksRpcHandlers {
     );
   }
 
-  /** Refuse a remote per-task read below a restricted folder. */
+  /** The index of `root` as a remote caller may see it. */
+  private async listRemote(root: string): Promise<IndexListResult> {
+    const listed = await this.index.list(root);
+    const folders = this.workspace.getWorkspaceFolders();
+    return {
+      ...listed,
+      tasks: await hideRestrictedTaskRows(root, listed.tasks, folders),
+      excluded: await hideRestrictedExclusions(root, listed.excluded, folders),
+    };
+  }
+
+  /**
+   * Refuse a remote write to a `task.md` that the caller may not read. The
+   * response carries the parsed row, and the write goes to the linked file. A
+   * link to a file that does not exist is refused; an absent `task.md` is not.
+   */
+  private async requireRemoteCarrier(
+    root: string,
+    taskId: string,
+  ): Promise<void> {
+    const [readable] = await checkRemoteReadableFiles(
+      [taskCarrierCandidate(root, taskId)],
+      this.workspace.getWorkspaceFolders(),
+    );
+    if (!readable)
+      throw new RpcUserError(REMOTE_FILE_REFUSAL_MESSAGE, 'INVALID_PARAMS');
+  }
+
+  /** Refuse a remote task read below a restricted folder. */
   private async requireRemoteRoot(root: string): Promise<void> {
     if (!(await checkRemoteRoot(root, this.workspace.getWorkspaceFolders())))
       throw new RpcUserError(REMOTE_FILE_REFUSAL_MESSAGE, 'INVALID_PARAMS');

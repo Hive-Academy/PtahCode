@@ -141,7 +141,9 @@
                   @if (group.hint; as hint) {
                     <p
                       class="px-3 pt-1.5 text-xs text-base-content-muted"
-                      [attr.data-testid]="'tasks-doctor-group-hint-' + group.key"
+                      [attr.data-testid]="
+                        'tasks-doctor-group-hint-' + group.key
+                      "
                     >
                       {{ hint }}
                     </p>
@@ -212,9 +214,10 @@
                                 />
                                 merged (git)
                               </span>
-                              <span class="shrink-0 font-mono text-base-content">{{
-                                row.evidence.shortSha
-                              }}</span>
+                              <span
+                                class="shrink-0 font-mono text-base-content"
+                                >{{ row.evidence.shortSha }}</span
+                              >
                               <span class="shrink-0 num tabular-nums">{{
                                 row.evidence.date
                               }}</span>
@@ -267,7 +270,11 @@
                           [id]="'task-doctor-changes-' + group.key + '-' + i"
                           data-testid="tasks-doctor-row-changes"
                         >
-                          @for (change of previewChanges().get(row.id) ?? row.changes; track $index) {
+                          @for (
+                            change of previewChanges().get(row.id) ??
+                              row.changes;
+                            track $index
+                          ) {
                             <span>{{ change }}</span>
                           }
                         </p>
@@ -554,6 +561,14 @@
                       class="mb-2 whitespace-pre-wrap break-words font-mono text-[11px]"
                       >{{ file.patch }}</pre>
                   }
+                }
+                @if (diff.someFilesHidden) {
+                  <p
+                    class="text-xs text-base-content-muted"
+                    data-testid="tasks-doctor-diff-hidden"
+                  >
+                    Some files are not available from this device.
+                  </p>
                 }
                 @if (diff.truncated) {
                   <p class="text-xs text-base-content-muted">

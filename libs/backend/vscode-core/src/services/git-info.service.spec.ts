@@ -72,7 +72,15 @@ import 'reflect-metadata';
 import { mkdirSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { mkdtemp, realpath, rm, rmdir, writeFile } from 'fs/promises';
+import {
+  mkdtemp,
+  realpath,
+  rm,
+  rmdir,
+  symlink,
+  unlink,
+  writeFile,
+} from 'fs/promises';
 
 // ---------------------------------------------------------------------------
 // Mock cross-spawn so we control stdout/stderr/exitCode per test.
@@ -106,6 +114,7 @@ jest.mock('os', () => ({
 }));
 
 import {
+  GitFileRefusedError,
   GitInfoService,
   chunkPathsByLength,
   isMutatingGitCommand,
@@ -3704,11 +3713,19 @@ describe('GitInfoService — commit streaming and staged patch (TASK_2026_576 Ba
   });
 });
 
+/** What git answers before the patch of a checked worktree read. */
+const CHECKED_DIFF_SETUP = [
+  { stdout: '/fake/.git\n\n\n/fake/.git/index\n', exitCode: 0 },
+  { stdout: '', exitCode: 1 },
+  { stdout: '', exitCode: 0 },
+];
+
 describe('GitInfoService optional worktree reader', () => {
   beforeEach(() => jest.clearAllMocks());
   it('uses verified bytes without reading the file provider', async () => {
     queueSpawn([
       { stdout: 'example-index', exitCode: 0 },
+      ...CHECKED_DIFF_SETUP,
       { stdout: '', exitCode: 0 },
     ]);
     const service = new GitInfoService(makeLogger() as never);
@@ -3766,6 +3783,90 @@ describe('GitInfoService optional worktree reader', () => {
     expect(result.patch).toBeNull();
     expect(calls).toHaveLength(1);
   });
+  it('refuses a verified read when the reader observed a symbolic link', async () => {
+    queueSpawn([
+      { stdout: 'blob', exitCode: 0 },
+      { stdout: 'notes.md\0', exitCode: 0 },
+      { stdout: 'blob', exitCode: 0 },
+      { stdout: 'notes.md\0', exitCode: 0 },
+      { stdout: '', exitCode: 0 },
+      { stdout: '', exitCode: 0 },
+      { stdout: 'example-index', exitCode: 0 },
+    ]);
+    const service = new GitInfoService(makeLogger() as never);
+    await expect(
+      service.diffFile(
+        '/fake/workspace',
+        { path: 'notes.md', comparison: 'worktree' },
+        makeFileReader({}),
+        {
+          literalPathspecs: true,
+          readWorktreeFile: async () => ({
+            bytes: Buffer.from('example-verified'),
+            kind: 'link',
+          }),
+        },
+      ),
+    ).rejects.toThrow(GitFileRefusedError);
+  });
+  (process.platform === 'win32' ? it.skip : it)(
+    'refuses a verified read when a regular file is swapped for a symbolic link before the check',
+    async () => {
+      const workspace = await realpath(
+        await mkdtemp(path.join(os.tmpdir(), 'git-info-link-swap-')),
+      );
+      try {
+        const notesPath = path.join(workspace, 'notes.md');
+        const secretPath = path.join(workspace, 'secret.txt');
+        await writeFile(notesPath, 'example-notes');
+        await writeFile(secretPath, 'example-secret');
+        queueSpawn([
+          { stdout: 'blob', exitCode: 0 },
+          { stdout: 'notes.md\0', exitCode: 0 },
+          { stdout: 'blob', exitCode: 0 },
+          { stdout: 'notes.md\0', exitCode: 0 },
+          { stdout: '', exitCode: 0 },
+          { stdout: '', exitCode: 0 },
+          { stdout: 'example-index', exitCode: 0 },
+          {
+            stdout: `${workspace}/.git\n\n\n${workspace}/.git/index\n`,
+            exitCode: 0,
+          },
+          { stdout: '', exitCode: 1 },
+          { stdout: '', exitCode: 0 },
+        ]);
+        const service = new GitInfoService(makeLogger() as never);
+        await expect(
+          service.diffFile(
+            workspace,
+            { path: 'notes.md', comparison: 'worktree' },
+            makeFileReader({}),
+            {
+              literalPathspecs: true,
+              readWorktreeFile: async (target) => {
+                await unlink(target);
+                await symlink(secretPath, target);
+                return {
+                  bytes: Buffer.from('example-notes'),
+                  kind: 'file',
+                };
+              },
+            },
+          ),
+        ).rejects.toThrow(GitFileRefusedError);
+        const diffCalls = mockSpawn.mock.calls.filter(([, args]) =>
+          (args as string[]).includes('diff'),
+        );
+        expect(
+          diffCalls.every(([, args]) =>
+            (args as string[]).includes('--name-status'),
+          ),
+        ).toBe(true);
+      } finally {
+        await rm(workspace, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe('GitInfoService literal diff paths', () => {
@@ -3806,6 +3907,7 @@ describe('GitInfoService literal diff paths', () => {
                 { stdout: '', exitCode: 0 },
                 { stdout: '', exitCode: 128 },
                 { stdout: '', exitCode: 1 },
+                ...CHECKED_DIFF_SETUP,
                 { stdout: '', exitCode: 0 },
               ];
         queueSpawn(callsForComparison);
@@ -3859,6 +3961,41 @@ describe('GitInfoService literal diff paths', () => {
       expect(mockSpawn).not.toHaveBeenCalled();
     },
   );
+  it.each([
+    ['a failed index listing', [{ stdout: '', exitCode: 128 }], false],
+    [
+      'a failed name listing',
+      [
+        { stdout: 'notes.txt\0', exitCode: 0 },
+        { stdout: 'blob', exitCode: 0 },
+        { stdout: 'notes.txt\0', exitCode: 0 },
+        { stdout: '', exitCode: 128 },
+      ],
+      false,
+    ],
+    [
+      'a refused rename source',
+      [
+        { stdout: 'notes.txt\0', exitCode: 0 },
+        { stdout: 'blob', exitCode: 0 },
+        { stdout: 'notes.txt\0', exitCode: 0 },
+        { stdout: 'R100\0.env\0notes.txt\0', exitCode: 0 },
+      ],
+      true,
+    ],
+  ])('tells a refusal from a git failure: %s', async (_, rest, refusal) => {
+    queueSpawn([{ stdout: 'blob', exitCode: 0 }, ...rest]);
+    const error = await new GitInfoService(makeLogger() as never)
+      .diffFile(
+        '/fake/workspace',
+        { path: 'notes.txt', comparison: 'worktree' },
+        makeFileReader({}),
+        options,
+      )
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(error instanceof GitFileRefusedError).toBe(refusal);
+  });
   it('checks staged rename sources on both staged and worktree comparisons', async () => {
     queueSpawn([
       { stdout: 'blob', exitCode: 0 },
@@ -3962,6 +4099,7 @@ describe('GitInfoService literal diff paths', () => {
       { stdout: '', exitCode: 0 },
       { stdout: '', exitCode: 0 },
       { stdout: 'example-index', exitCode: 0 },
+      ...CHECKED_DIFF_SETUP,
       { stdout: patch, exitCode: 0 },
     ]);
     const service = new GitInfoService(makeLogger() as never);
@@ -3985,6 +4123,7 @@ describe('GitInfoService literal diff paths', () => {
         { stdout: '', exitCode: 0 },
         { stdout: '', exitCode: 0 },
         { stdout: 'example-index', exitCode: 0 },
+        ...CHECKED_DIFF_SETUP,
         {
           stdout: `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-old\n+new\n`,
           exitCode: 0,
@@ -4025,11 +4164,8 @@ describe('GitInfoService literal diff paths', () => {
         ],
       ]);
       const patchArgs = mockSpawn.mock.calls.at(-1)?.[1] as string[];
-      expect(patchArgs.slice(0, 3)).toEqual([
-        '-c',
-        'core.quotePath=false',
-        'diff',
-      ]);
+      expect(patchArgs.slice(0, 2)).toEqual(['-c', 'core.quotePath=false']);
+      expect(patchArgs).toContain('diff');
     },
   );
   it.each<readonly [string, string]>([
@@ -4057,6 +4193,7 @@ describe('GitInfoService literal diff paths', () => {
         { stdout: '', exitCode: 0 },
         { stdout: '', exitCode: 0 },
         { stdout: 'example-index', exitCode: 0 },
+        ...CHECKED_DIFF_SETUP,
         { stdout: patchText, exitCode: 0 },
       ]);
       const service = new GitInfoService(makeLogger() as never);
@@ -4108,6 +4245,7 @@ describe('GitInfoService literal diff paths', () => {
       { stdout: '', exitCode: 0 },
       { stdout: '', exitCode: 0 },
       { stdout: 'example-index', exitCode: 0 },
+      ...CHECKED_DIFF_SETUP,
       {
         stdout: 'diff --git a/notes.md b/notes.md\ndeleted file mode 100644',
         exitCode: 0,

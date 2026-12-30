@@ -52,6 +52,14 @@ function makeHarness(root: string = ROOT) {
   } as unknown as Logger;
   const hygiene = {
     plan: jest.fn(),
+    // Every requested row is in the plan and names no successor.
+    successorsFor: jest.fn(
+      (
+        _planId: string,
+        rowIds: readonly string[],
+      ): Map<string, string[]> | null =>
+        new Map(rowIds.map((rowId) => [rowId, []])),
+    ),
     apply: jest.fn(),
     undo: jest.fn(),
     diff: jest.fn(),
@@ -71,6 +79,27 @@ function makeHarness(root: string = ROOT) {
     return fn(params);
   };
   return { call, hygiene, broadcastMessage, logger, methods };
+}
+
+const tempRoots: string[] = [];
+afterEach(async () => {
+  for (const root of tempRoots.splice(0))
+    await fs.rm(root, { recursive: true, force: true });
+});
+
+/** A workspace on disk that holds these ordinary files. */
+async function makeRoot(...files: string[]): Promise<string> {
+  const root = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'hygiene-root-')),
+  );
+  tempRoots.push(root);
+  for (const file of files) await writeText(path.join(root, file), 'text');
+  return root;
+}
+
+async function writeText(file: string, text: string): Promise<void> {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, text);
 }
 
 describe('TasksHygieneRpcHandlers', () => {
@@ -327,11 +356,15 @@ describe('TasksHygieneRpcHandlers', () => {
 });
 
 it('returns remote content copies while preserving the hygiene service result', async () => {
-  const { call, hygiene } = makeHarness();
+  const { call, hygiene } = makeHarness(await makeRoot('.env', 'notes.md'));
   const value = {
     files: [
       { path: '.env', patch: 'example-token-value' },
-      { path: 'notes.md', patch: 'example text' },
+      {
+        path: 'notes.md',
+        patch:
+          'diff --git a/notes.md b/notes.md\n--- a/notes.md\n+++ b/notes.md\n@@ -0,0 +1 @@\n+example text\n',
+      },
     ],
     truncated: false,
   };
@@ -346,8 +379,9 @@ it('returns remote content copies while preserving the hygiene service result', 
   const after = await runWithRpcSource({ kind: 'desktop' }, invoke);
   expect(remote).toEqual({
     ok: true,
-    files: [{ path: '.env', patch: '', contentHidden: true }, value.files[1]],
+    files: [value.files[1]],
     truncated: false,
+    someFilesHidden: true,
   });
   expect(before).toEqual(after);
   expect(value.files[0].patch).toBe('example-token-value');
@@ -355,16 +389,18 @@ it('returns remote content copies while preserving the hygiene service result', 
 });
 
 it('hides the remote patch of a section whose rename source is a listed path', async () => {
-  const { call, hygiene } = makeHarness();
+  const { call, hygiene } = makeHarness(
+    await makeRoot('notes.md', 'docs/readme.md'),
+  );
   const renamed = {
     path: 'notes.md',
     patch:
-      'diff --git a/.env b/notes.md\nrename from .env\nrename to notes.md\n+example text',
+      'diff --git a/.env b/notes.md\nrename from .env\nrename to notes.md\n@@ -1 +1 @@\n+example text',
   };
   const plain = {
     path: 'docs/readme.md',
     patch:
-      'diff --git a/docs/readme.md b/docs/readme.md\n--- a/docs/readme.md\n+++ b/docs/readme.md\n+example text',
+      'diff --git a/docs/readme.md b/docs/readme.md\n--- a/docs/readme.md\n+++ b/docs/readme.md\n@@ -0,0 +1 @@\n+example text',
   };
   hygiene.diff.mockResolvedValue({
     ok: true,
@@ -376,8 +412,9 @@ it('hides the remote patch of a section whose rename source is a listed path', a
   );
   expect(remote).toEqual({
     ok: true,
-    files: [{ path: 'notes.md', patch: '', contentHidden: true }, plain],
+    files: [plain],
     truncated: false,
+    someFilesHidden: true,
   });
   const desktop = await runWithRpcSource({ kind: 'desktop' }, () =>
     call('tasks:hygieneDiff', { batchId: '20261206-101112' }),
@@ -386,6 +423,96 @@ it('hides the remote patch of a section whose rename source is a listed path', a
     ok: true,
     files: [renamed, plain],
     truncated: false,
+  });
+});
+
+describe('remote tasks:hygieneDiff section names', () => {
+  async function remoteFile(file: { path: string; patch: string }) {
+    const { call, hygiene } = makeHarness(
+      await makeRoot('notes.md', 'my b/notes.md'),
+    );
+    hygiene.diff.mockResolvedValue({
+      ok: true,
+      value: { files: [file], truncated: false },
+    });
+    const invoke = () =>
+      call('tasks:hygieneDiff', { batchId: '20261206-101112' });
+    const desktop = await runWithRpcSource({ kind: 'desktop' }, invoke);
+    expect(desktop).toMatchObject({ files: [file] });
+    return runWithRpcSource(
+      { kind: 'remote', deviceId: 'device-a', clientId: 'client-a' },
+      invoke,
+    );
+  }
+  const hidden = {
+    ok: true,
+    files: [],
+    truncated: false,
+    someFilesHidden: true,
+  };
+  const shown = (file: object) => ({
+    ok: true,
+    files: [file],
+    truncated: false,
+  });
+  const renamed = (from: string) => ({
+    path: 'notes.md',
+    patch: `diff --git "a/x" b/notes.md\nsimilarity index 90%\nrename from ${from}\nrename to notes.md\nindex 1111111..2222222 100644\n--- ${from.replace('"', '"a/')}\n+++ b/notes.md\n@@ -1 +1 @@\n-old\n+example text\n`,
+  });
+
+  it.each([
+    ['non-ASCII bytes', '".env.caf\\303\\251"'],
+    ['a tab', '".env.a\\tb"'],
+    ['a quote', '".env.say \\"hi\\""'],
+    ['a backslash', '".ssh/a\\\\b"'],
+    ['a backslash in a restricted name', '".env.a\\\\b"'],
+  ])(
+    'hides a section whose quoted source is a restricted file: %s',
+    async (_, from) => {
+      expect(await remoteFile(renamed(from))).toEqual(hidden);
+    },
+  );
+
+  it('keeps a section whose quoted source is an ordinary file', async () => {
+    const file = renamed('"docs/caf\\303\\251 \\"1\\".md"');
+    expect(await remoteFile(file)).toEqual(shown(file));
+  });
+
+  it.each([
+    ['no header', '+example text\n'],
+    ['an open quote', renamed('"docs/readme.md').patch],
+    ['an unknown escape', renamed('"docs/\\q.md"').patch],
+    [
+      'a missing rename target',
+      'diff --git a/a.md b/notes.md\nrename from a.md\n@@ -1 +1 @@\n+example text\n',
+    ],
+    [
+      'an unknown header line',
+      'diff --git a/notes.md b/notes.md\nexample header\n@@ -1 +1 @@\n+example text\n',
+    ],
+    [
+      'two different names without a rename',
+      'diff --git a/a.md b/notes.md\nindex 1..2 100644\n@@ -1 +1 @@\n+example text\n',
+    ],
+    [
+      'a second section',
+      'diff --git a/notes.md b/notes.md\nold mode 100644\nnew mode 100755\ndiff --git a/.env b/.env\n@@ -1 +1 @@\n+example text\n',
+    ],
+  ])('hides a section with %s', async (_, patch) => {
+    expect(await remoteFile({ path: 'notes.md', patch })).toEqual(hidden);
+  });
+
+  it.each([
+    ['deleted line', '--- a/.env'],
+    ['added line', '+++ b/.env'],
+    ['line after a carriage return', '+text\rrename from .env'],
+    ['line after a line separator', '+text\u2028--- a/.env'],
+  ])('does not read a name from the body: %s', async (_, line) => {
+    const file = {
+      path: 'my b/notes.md',
+      patch: `diff --git a/my b/notes.md b/my b/notes.md\nindex 1111111..2222222 100644\n--- a/my b/notes.md\t\n+++ b/my b/notes.md\t\n@@ -1 +1 @@\n${line}\n`,
+    };
+    expect(await remoteFile(file)).toEqual(shown(file));
   });
 });
 
@@ -412,7 +539,7 @@ const policyLinkTest = supportsPolicyFileLinks() ? it : it.skip;
 
 describe('remote tasks:hygienePlan response copies', () => {
   policyLinkTest(
-    'hides linked carrier proposedText remotely across desktop -> remote -> desktop on one service result',
+    'leaves out a row with a linked carrier remotely across desktop -> remote -> desktop on one service result',
     async () => {
       const root = await fs.realpath(
         await fs.mkdtemp(path.join(os.tmpdir(), 'hygiene-plan-policy-')),
@@ -431,6 +558,10 @@ describe('remote tasks:hygienePlan response copies', () => {
         await fs.writeFile(
           path.join(plainTaskDir, 'task.md'),
           '---\nstatus: backlog\n---\n',
+        );
+        await writeText(
+          path.join(root, '.ptah/specs/TASK_2026_003/task.md'),
+          '---\nstatus: in_progress\n---\n',
         );
 
         const { call, hygiene } = makeHarness(root);
@@ -490,7 +621,10 @@ describe('remote tasks:hygienePlan response copies', () => {
           base: 'main',
           baseSha: 'a'.repeat(40),
           historyCommitsScanned: 0,
-          rows: [linkedRow, plainRow, retiredRow],
+          plannedCloseOutRuns: 0,
+          queueCap: 10,
+          closeOutHookEnabled: false,
+          rows: [retiredRow, plainRow, linkedRow],
           blockedCount: 0,
           warnings: [],
         };
@@ -508,21 +642,10 @@ describe('remote tasks:hygienePlan response copies', () => {
           ok: true,
           plan: {
             ...plan,
-            rows: [
-              {
-                ...linkedRow,
-                title: linkedRow.taskId,
-                changes: [],
-                proposedText: '',
-                contentHidden: true,
-              },
-              plainRow,
-              retiredRow,
-            ],
+            rows: [retiredRow, plainRow],
           },
         });
         expect(remote.plan).not.toBe(plan);
-        expect(remote.plan.rows[0]).not.toBe(linkedRow);
         expect(linkedRow.proposedText).toBe('example-token-value');
         expect(linkedRow.title).toBe('Linked carrier');
         expect(linkedRow.changes).toEqual(['status: missing -> backlog']);
@@ -535,7 +658,7 @@ describe('remote tasks:hygienePlan response copies', () => {
   );
 
   policyLinkTest(
-    'replaces inferred adopt row titles with taskId remotely when folder markdown documents are restricted across desktop -> remote -> desktop',
+    'leaves out adopt rows remotely when folder markdown documents are restricted across desktop -> remote -> desktop',
     async () => {
       const root = await fs.realpath(
         await fs.mkdtemp(path.join(os.tmpdir(), 'hygiene-adopt-policy-')),
@@ -596,6 +719,9 @@ describe('remote tasks:hygienePlan response copies', () => {
           base: 'main',
           baseSha: 'a'.repeat(40),
           historyCommitsScanned: 0,
+          plannedCloseOutRuns: 0,
+          queueCap: 10,
+          closeOutHookEnabled: false,
           rows: [linkedAdoptRow, credentialAdoptRow, plainAdoptRow],
           blockedCount: 0,
           warnings: [],
@@ -614,19 +740,7 @@ describe('remote tasks:hygienePlan response copies', () => {
           ok: true,
           plan: {
             ...plan,
-            rows: [
-              {
-                ...linkedAdoptRow,
-                title: 'TASK_2026_010',
-                changes: ['+ task.md'],
-              },
-              {
-                ...credentialAdoptRow,
-                title: 'TASK_2026_011',
-                changes: ['+ task.md'],
-              },
-              plainAdoptRow,
-            ],
+            rows: [plainAdoptRow],
           },
         });
         expect(linkedAdoptRow.title).toBe('Example secret heading');
@@ -681,7 +795,7 @@ describe('remote tasks:hygienePlan response copies', () => {
   );
 
   policyLinkTest(
-    'sanitizes content-derived changes, declaredStatus, and supersededByTitle with real doctor and batch services across desktop -> remote -> desktop',
+    'leaves out rows with text of a restricted file with real doctor and batch services across desktop -> remote -> desktop',
     async () => {
       const root = await fs.realpath(
         await fs.mkdtemp(path.join(os.tmpdir(), 'hygiene-doctor-policy-')),
@@ -890,35 +1004,7 @@ describe('remote tasks:hygienePlan response copies', () => {
           '+ title: Example frontmatter heading',
         );
 
-        const remoteMissingTitle = remote.plan.rows.find(
-          (r) => r.taskId === 'TASK_2026_004',
-        );
-        expect(remoteMissingTitle).toEqual({
-          ...beforeMissingTitle,
-          title: 'TASK_2026_004',
-          evidence: {
-            kind: 'carrier-defects',
-            defects:
-              beforeMissingTitle?.evidence.kind === 'carrier-defects'
-                ? beforeMissingTitle.evidence.defects
-                : [],
-            declaredStatus: null,
-          },
-          changes: [],
-          proposedText: '',
-          contentHidden: true,
-        });
-
-        const remoteSuperseded = remote.plan.rows.find(
-          (r) => r.taskId === 'TASK_2026_002',
-        );
-        expect(remoteSuperseded?.evidence).toEqual({
-          kind: 'superseded',
-          supersededBy: 'TASK_2026_003',
-          supersededByTitle: 'TASK_2026_003',
-          relation: 'duplicates',
-        });
-
+        expect(remote.plan.rows).toEqual([]);
         const remoteSerialized = JSON.stringify(remote);
         expect(remoteSerialized).not.toContain('Example secret heading');
         expect(remoteSerialized).not.toContain('Example frontmatter heading');
@@ -930,4 +1016,301 @@ describe('remote tasks:hygienePlan response copies', () => {
       }
     },
   );
+});
+
+describe('remote access to a task.md with a second name', () => {
+  const remoteSource = {
+    kind: 'remote',
+    deviceId: 'device-a',
+    clientId: 'client-a',
+  } as const;
+  const HIDDEN = 'TASK_2026_021';
+  const PLAIN = 'TASK_2026_022';
+  let root: string;
+  const spec = (id: string, file = 'task.md') => `.ptah/specs/${id}/${file}`;
+  const patchOf = (name: string, created = false) => ({
+    path: name,
+    patch: `diff --git a/${name} b/${name}\n${created ? 'new file mode 100644\n' : ''}index 1111111..2222222 100644\n--- ${created ? '/dev/null' : `a/${name}`}\n+++ b/${name}\n@@ -1 +1 @@\n+example text\n`,
+  });
+  const reply = (files: object[], hidden: boolean) => ({
+    ok: true,
+    files,
+    truncated: false,
+    ...(hidden ? { someFilesHidden: true } : {}),
+  });
+
+  beforeEach(async () => {
+    root = await makeRoot(spec(HIDDEN), spec(PLAIN));
+    await fs.link(
+      path.join(root, spec(HIDDEN)),
+      path.join(root, 'second-name'),
+    );
+  });
+
+  async function remoteDiff(files: { path: string; patch: string }[]) {
+    const { call, hygiene } = makeHarness(root);
+    hygiene.diff.mockResolvedValue({
+      ok: true,
+      value: { files, truncated: false },
+    });
+    const invoke = () =>
+      call('tasks:hygieneDiff', { batchId: '20261206-101112' });
+    expect(await runWithRpcSource({ kind: 'desktop' }, invoke)).toEqual(
+      reply(files, false),
+    );
+    return runWithRpcSource(remoteSource, invoke);
+  }
+
+  it('hides the patch and the name of the file, and keeps its neighbour', async () => {
+    const plain = patchOf(spec(PLAIN));
+    const result = await remoteDiff([patchOf(spec(HIDDEN)), plain]);
+    expect(result).toEqual(reply([plain], true));
+    expect(await remoteDiff([plain])).toEqual(reply([plain], false));
+  });
+
+  it('answers the same for one and for more hidden files', async () => {
+    const plain = patchOf(spec(PLAIN));
+    const hidden = patchOf(spec(HIDDEN));
+    expect(await remoteDiff([hidden, plain, hidden])).toEqual(
+      await remoteDiff([plain, hidden]),
+    );
+  });
+
+  it('hides a changed file that is absent or not a regular file', async () => {
+    await fs.mkdir(path.join(root, 'folder'));
+    const result = await remoteDiff([patchOf('absent.md'), patchOf('folder')]);
+    expect(result).toEqual(reply([], true));
+  });
+
+  it.each([false, true])(
+    'refuses a remote diff of a workspace root in a listed folder (link=%s)',
+    async (linked) => {
+      const listed = path.join(root, '.ssh/project');
+      await writeText(path.join(listed, 'notes.txt'), 'text');
+      const child = linked ? path.join(root, 'alias') : listed;
+      if (linked) await fs.symlink(listed, child, 'junction');
+      const { call, hygiene } = makeHarness(root);
+      const files = [patchOf('notes.txt')];
+      hygiene.diff.mockResolvedValue({
+        ok: true,
+        value: { files, truncated: false },
+      });
+      const invoke = () =>
+        call('tasks:hygieneDiff', {
+          workspaceRoot: child,
+          batchId: '20261206-101112',
+        });
+      expect(await runWithRpcSource({ kind: 'desktop' }, invoke)).toMatchObject(
+        { files },
+      );
+      hygiene.diff.mockClear();
+      await expect(runWithRpcSource(remoteSource, invoke)).rejects.toThrow(
+        new RpcUserError(REMOTE_FILE_REFUSAL_MESSAGE, 'INVALID_PARAMS'),
+      );
+      expect(hygiene.diff).not.toHaveBeenCalled();
+    },
+  );
+
+  it('checks the folder documents of a task.md that the batch creates', async () => {
+    await writeText(path.join(root, spec('TASK_2026_023', 'context.md')), 'a');
+    const linked = path.join(root, spec('TASK_2026_024', 'context.md'));
+    await writeText(linked, 'a');
+    await fs.link(linked, path.join(root, 'other-name'));
+    const allowed = patchOf(spec('TASK_2026_023'), true);
+    const result = await remoteDiff([
+      allowed,
+      patchOf(spec('TASK_2026_024'), true),
+      patchOf(spec('TASK_2026_025'), true),
+    ]);
+    expect(result).toEqual(reply([allowed], true));
+  });
+
+  const row = (kind: string, taskId: string, rest: object) => ({
+    id: `${kind}:${taskId}`,
+    kind,
+    taskId,
+    title: `Title ${taskId}`,
+    proposedText: null,
+    becomesTerminal: true,
+    defaultSelected: false,
+    ageDays: 9,
+    ...rest,
+  });
+  async function remotePlan(rows: object[]) {
+    const { call, hygiene } = makeHarness(root);
+    const plan = {
+      planId: 'plan-1',
+      rows,
+      plannedCloseOutRuns: 1,
+      queueCap: 10,
+      closeOutHookEnabled: true,
+    };
+    hygiene.plan.mockResolvedValue({ ok: true, value: plan });
+    const result = (await runWithRpcSource(remoteSource, () =>
+      call('tasks:hygienePlan', {}),
+    )) as { plan: { rows: unknown[]; plannedCloseOutRuns: number } };
+    return result.plan;
+  }
+  const merged = {
+    kind: 'merged',
+    strength: 'strong',
+    shortSha: 'abcdef1',
+    date: '2026-12-01',
+    subject: 'feat: merged',
+    prNumber: 42,
+  };
+
+  const superseded = (supersededBy: string) => ({
+    evidence: {
+      kind: 'superseded',
+      supersededBy,
+      supersededByTitle: `Title ${supersededBy}`,
+      relation: 'duplicates',
+    },
+    changes: [`+ superseded_by: ${supersededBy}`, '+ archive tag'],
+  });
+
+  it('leaves out hidden rows and rows with a hidden successor', async () => {
+    const NEXT = 'TASK_2026_026';
+    await writeText(path.join(root, spec(NEXT)), 'text');
+    const visible = [
+      row('merged', PLAIN, { evidence: merged, defaultSelected: true }),
+      row('superseded', NEXT, superseded(PLAIN)),
+    ];
+    const plan = await remotePlan([
+      row('repair', HIDDEN, {
+        evidence: {
+          kind: 'carrier-defects',
+          defects: [],
+          declaredStatus: null,
+        },
+        defaultSelected: true,
+      }),
+      visible[0],
+      row('adopt', HIDDEN, {
+        evidence: {
+          kind: 'adoption',
+          inferredStatus: 'backlog',
+          inferredFrom: [],
+        },
+        defaultSelected: true,
+      }),
+      row('superseded', PLAIN, superseded(HIDDEN)),
+      visible[1],
+      row('merged', PLAIN, { evidence: merged, supersededBy: HIDDEN }),
+      row('superseded', PLAIN, superseded('TASK_2026_099')),
+    ]);
+    expect(plan.rows).toEqual(visible);
+    expect(JSON.stringify(plan)).not.toContain(HIDDEN);
+    expect(plan.plannedCloseOutRuns).toBe(0);
+  });
+
+  describe('remote tasks:hygieneApply', () => {
+    const harness = () => {
+      const h = makeHarness(root);
+      h.hygiene.apply.mockResolvedValue({ ok: true, value: {} });
+      const apply = (...rowIds: string[]) =>
+        runWithRpcSource(remoteSource, () =>
+          h.call('tasks:hygieneApply', { planId: 'p', rowIds }),
+        );
+      return { ...h, apply };
+    };
+
+    it('applies a visible row', async () => {
+      const { apply, hygiene } = harness();
+      await expect(apply(`repair:${PLAIN}`)).resolves.toMatchObject({
+        ok: true,
+      });
+      expect(hygiene.successorsFor).toHaveBeenCalledWith('p', [
+        `repair:${PLAIN}`,
+      ]);
+    });
+
+    it.each([
+      ['hidden', `repair:${HIDDEN}`],
+      ['hidden folder', `adopt:${HIDDEN}`],
+      ['unknown', 'repair:TASK_2026_099'],
+      ['invalid', 'adopt:../../../../some/dir'],
+      ['invalid Windows', 'adopt:..\\..\\some'],
+      ['incomplete', 'repair'],
+    ])('refuses a %s row with the same message', async (kind, rowId) => {
+      const { apply, hygiene } = harness();
+      if (kind === 'unknown') hygiene.successorsFor.mockReturnValue(new Map());
+      await expect(apply(`repair:${PLAIN}`, rowId)).rejects.toThrow(
+        new RpcUserError(REMOTE_FILE_REFUSAL_MESSAGE, 'INVALID_PARAMS'),
+      );
+      expect(hygiene.apply).not.toHaveBeenCalled();
+    });
+
+    it('does not look at the disk for an invalid row id', async () => {
+      const { apply, hygiene } = harness();
+      const disk = jest.requireActual<typeof fs>('node:fs/promises');
+      const calls = (['readdir', 'lstat', 'stat', 'realpath'] as const).map(
+        (name) => jest.spyOn(disk, name),
+      );
+      try {
+        await expect(apply('adopt:../../../../some/dir')).rejects.toThrow(
+          REMOTE_FILE_REFUSAL_MESSAGE,
+        );
+        for (const call of calls) expect(call).not.toHaveBeenCalled();
+      } finally {
+        for (const call of calls) call.mockRestore();
+      }
+      expect(hygiene.successorsFor).not.toHaveBeenCalled();
+    });
+
+    it('refuses a row whose successor is hidden', async () => {
+      const { apply, hygiene } = harness();
+      hygiene.successorsFor.mockReturnValue(
+        new Map([[`superseded:${PLAIN}`, [PLAIN, HIDDEN]]]),
+      );
+      await expect(apply(`superseded:${PLAIN}`)).rejects.toThrow(
+        REMOTE_FILE_REFUSAL_MESSAGE,
+      );
+      expect(hygiene.apply).not.toHaveBeenCalled();
+    });
+
+    it('lets the service answer for a plan that expired', async () => {
+      const { apply, hygiene } = harness();
+      const error = { code: 'PLAN_NOT_FOUND', message: 'expired' };
+      hygiene.successorsFor.mockReturnValue(null);
+      hygiene.apply.mockResolvedValue({ ok: false, error });
+      await expect(apply(`repair:${PLAIN}`)).resolves.toEqual({
+        ok: false,
+        error,
+      });
+    });
+  });
+
+  it('hides a section that adds a link to a hidden successor', async () => {
+    const linked = (successor: string, sign = '+') => {
+      const file = patchOf(spec(PLAIN));
+      return {
+        ...file,
+        patch: `${file.patch}${sign}superseded_by: ${successor}\n`,
+      };
+    };
+    const visible = [linked(PLAIN), linked(HIDDEN, '-'), linked(`"${PLAIN}"`)];
+    const result = await remoteDiff([
+      ...visible,
+      linked(HIDDEN),
+      linked(`'${HIDDEN}'`),
+      linked('TASK_2026_099'),
+      linked('../../elsewhere'),
+    ]);
+    expect(result).toEqual(reply(visible, true));
+  });
+
+  it('refuses a remote restore of a hidden, unknown or invalid task', async () => {
+    const { call, hygiene } = makeHarness(root);
+    hygiene.restore.mockResolvedValue({ ok: true, value: { taskId: PLAIN } });
+    const restore = (taskId: string) =>
+      runWithRpcSource(remoteSource, () =>
+        call('tasks:hygieneRestore', { taskId }),
+      );
+    for (const id of [HIDDEN, 'TASK_2026_099', '../specs/' + PLAIN])
+      await expect(restore(id)).rejects.toThrow(REMOTE_FILE_REFUSAL_MESSAGE);
+    expect(hygiene.restore).not.toHaveBeenCalled();
+    await expect(restore(PLAIN)).resolves.toMatchObject({ ok: true });
+  });
 });

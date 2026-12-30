@@ -75,8 +75,6 @@ export interface DoctorBatchRow {
   defaultSelected: boolean;
   /** Exact carrier text written (repair/adopt); null for retirement rows. */
   proposedText: string | null;
-  /** The proposed carrier text is unavailable for this caller. */
-  contentHidden?: true;
   /** Days since the carrier's `updated`/`created`, 0 when unknown. */
   ageDays: number;
 }
@@ -250,8 +248,10 @@ export type TasksHygieneUndoResult =
 export type TasksHygieneDiffResult =
   | {
       ok: true;
-      files: Array<{ path: string; patch: string; contentHidden?: true }>;
+      files: Array<{ path: string; patch: string }>;
       truncated: boolean;
+      /** Files of the commit are left out because this caller may not read them. */
+      someFilesHidden?: true;
     }
   | TasksHygieneFailure;
 export interface TasksHygieneRestoreSuccess {

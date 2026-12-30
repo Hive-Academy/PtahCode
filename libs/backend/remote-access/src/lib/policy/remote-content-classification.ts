@@ -3,6 +3,7 @@ import type { RemoteReachableMethod } from './remote-capability-registry';
 export type RemoteContentClass =
   | 'file-content'
   | 'file-content-list'
+  | 'file-metadata'
   | 'names-only'
   | 'task-documents'
   | 'agent-run'
@@ -28,10 +29,19 @@ export const REMOTE_CONTENT_CLASSIFICATION = {
   'tasks:hygieneDiff': 'file-content-list',
   'tasks:hygienePlan': 'file-content-list',
 
+  // Fields parsed from files, each hidden or refused by the path check.
+  'autocomplete:agents': 'file-metadata',
+  'autocomplete:commands': 'file-metadata',
+  'tasks:board': 'file-metadata',
+  'tasks:gitReconcileReport': 'file-metadata',
+  'tasks:list': 'file-metadata',
+  'tasks:rows': 'file-metadata',
+  'tasks:sweepFinished': 'file-metadata',
+  'tasks:updateMetadata': 'file-metadata',
+  'tasks:updateStatus': 'file-metadata',
+
   // Names, paths, refs, and metadata without file bodies.
   'artifacts:list': 'names-only',
-  'autocomplete:agents': 'names-only',
-  'autocomplete:commands': 'names-only',
   'context:getAllFiles': 'names-only',
   'context:getFileSuggestions': 'names-only',
   'git:branches': 'names-only',
@@ -57,16 +67,10 @@ export const REMOTE_CONTENT_CLASSIFICATION = {
 
   // Task specifications and workflow documents.
   'tasks:adopt': 'task-documents',
-  'tasks:board': 'task-documents',
   'tasks:create': 'task-documents',
   'tasks:doctorPlan': 'task-documents',
   'tasks:get': 'task-documents',
   'tasks:getDigest': 'task-documents',
-  'tasks:gitReconcileReport': 'task-documents',
-  'tasks:list': 'task-documents',
-  'tasks:rows': 'task-documents',
-  'tasks:updateMetadata': 'task-documents',
-  'tasks:updateStatus': 'task-documents',
 
   // Agent turns and model-backed generation runs.
   'agent:resumeCliSession': 'agent-run',
@@ -379,7 +383,6 @@ export const REMOTE_CONTENT_CLASSIFICATION = {
   'tasks:prScanStatus': 'none',
   'tasks:reindex': 'none',
   'tasks:saveViews': 'none',
-  'tasks:sweepFinished': 'none',
   'update:check-now': 'none',
   'update:get-state': 'none',
   'update:mark-downloaded': 'none',

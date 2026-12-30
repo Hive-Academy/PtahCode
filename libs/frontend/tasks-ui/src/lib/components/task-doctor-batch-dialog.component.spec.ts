@@ -513,6 +513,28 @@ describe('TaskDoctorBatchDialogComponent', () => {
     expect(q(fixture, 'tasks-doctor-undo')).toBeNull();
   });
 
+  it.each([undefined, true] as const)(
+    'says in one line that files of the diff are hidden (someFilesHidden=%s)',
+    (someFilesHidden) => {
+      const fixture = render(
+        state({
+          phase: 'applied',
+          result,
+          diff: {
+            ok: true,
+            files: [{ path: 'a/task.md', patch: '+x' }],
+            truncated: false,
+            someFilesHidden,
+          },
+        }),
+      );
+      expect(q(fixture, 'tasks-doctor-diff')?.textContent).toContain('+x');
+      expect(q(fixture, 'tasks-doctor-diff-hidden')?.textContent?.trim()).toBe(
+        someFilesHidden && 'Some files are not available from this device.',
+      );
+    },
+  );
+
   it('after undo: a diff that lands late is not shown', () => {
     const fixture = render(
       state({

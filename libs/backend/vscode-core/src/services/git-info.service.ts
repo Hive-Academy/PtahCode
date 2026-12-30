@@ -105,6 +105,11 @@ import {
   type GitConflictStagesResult,
 } from './git/git-operation-actions';
 import { classifyBlobBytes } from './git/git-blob-classifier';
+import { parseGitQuotedPath, parsePatchPathToken } from './git/git-patch-paths';
+import {
+  diffVerifiedWorktree,
+  type VerifiedWorktreeFile,
+} from './git/git-verified-worktree';
 import { thrownOutcome, writeOutcome } from './git/git-mutation-outcome';
 import { assertSafeRef, assertSafeRevision } from './git/git-ref-guard';
 import {
@@ -114,59 +119,6 @@ import {
 } from './git/git-change-set-numstat.reader';
 
 const literalDiffContext = new AsyncLocalStorage<boolean>();
-
-function parseGitQuotedPath(
-  input: string,
-): { value: string; nextIndex: number } | null {
-  if (!input.startsWith('"')) return null;
-  const bytes: number[] = [];
-  let i = 1;
-  while (i < input.length) {
-    const ch = input[i];
-    if (ch === '"') {
-      return {
-        value: Buffer.from(bytes).toString('utf8'),
-        nextIndex: i + 1,
-      };
-    }
-    if (ch === '\\') {
-      i++;
-      if (i >= input.length) return null;
-      const esc = input[i];
-      const simpleEscapes: Record<string, number> = {
-        a: 0x07,
-        b: 0x08,
-        t: 0x09,
-        n: 0x0a,
-        v: 0x0b,
-        f: 0x0c,
-        r: 0x0d,
-        '"': 0x22,
-        '\\': 0x5c,
-      };
-      if (esc in simpleEscapes) {
-        bytes.push(simpleEscapes[esc]);
-        i++;
-      } else if (/^[0-7]{3}/.test(input.slice(i, i + 3))) {
-        const octal = parseInt(input.slice(i, i + 3), 8);
-        if (octal > 0xff) return null;
-        bytes.push(octal);
-        i += 3;
-      } else {
-        return null;
-      }
-      continue;
-    }
-    const codePoint = input.codePointAt(i);
-    if (codePoint === undefined) return null;
-    const char = String.fromCodePoint(codePoint);
-    for (const byte of Buffer.from(char, 'utf8')) {
-      bytes.push(byte);
-    }
-    i += char.length;
-  }
-  return null;
-}
 
 /**
  * The two names of a `diff --git` line. Without quotes the line has no unique
@@ -224,17 +176,6 @@ function parseDiffGitHeader(
     rightPath = rightRest.slice(2);
   }
   return [leftPath, rightPath];
-}
-
-function parsePatchPathToken(token: string): string | null {
-  if (!token) return null;
-  if (token.startsWith('"')) {
-    const parsed = parseGitQuotedPath(token);
-    if (!parsed || parsed.nextIndex !== token.length) return null;
-    return parsed.value;
-  }
-  if (/["\\]/.test(token)) return null;
-  return token;
 }
 
 /** Working-tree status: NUL-terminated, verbatim paths, no C-quoting. */
@@ -695,6 +636,24 @@ export interface DiffFileRequest {
   originalPath?: string;
 }
 
+/** A remote diff refused by the file policy, as opposed to a failed read. */
+export class GitFileRefusedError extends Error {
+  constructor() {
+    super('File is not available.');
+    this.name = 'GitFileRefusedError';
+  }
+}
+
+/** Verified worktree read result, optionally carrying the entry kind seen. */
+export type VerifiedWorktreeRead =
+  | Buffer
+  | null
+  | { outcome: 'too-large'; byteLength: number }
+  | {
+      readonly bytes: Buffer | null;
+      readonly kind?: VerifiedWorktreeFile['kind'];
+    };
+
 /** Optional identity-bound reader for worktree diffs. */
 export interface DiffFileReadOptions {
   literalPathspecs?: boolean;
@@ -702,7 +661,22 @@ export interface DiffFileReadOptions {
   readWorktreeFile: (
     absolutePath: string,
     root: string,
-  ) => Promise<Buffer | null | { outcome: 'too-large'; byteLength: number }>;
+  ) => Promise<VerifiedWorktreeRead>;
+}
+
+interface UnpackedVerifiedRead {
+  readonly bytes: Buffer | null | { outcome: 'too-large'; byteLength: number };
+  readonly kind?: VerifiedWorktreeFile['kind'];
+}
+
+function unpackVerifiedRead(
+  read: VerifiedWorktreeRead | undefined,
+): UnpackedVerifiedRead | undefined {
+  if (read === undefined) return undefined;
+  if (read === null || Buffer.isBuffer(read) || 'outcome' in read) {
+    return { bytes: read };
+  }
+  return { bytes: read.bytes, kind: read.kind };
 }
 
 /** Options for {@link GitInfoService.commit}. */
@@ -2054,7 +2028,7 @@ export class GitInfoService {
     const comparison = request.comparison;
     if (options?.literalPathspecs) {
       const refuse = () => {
-        throw new Error('File is not available.');
+        throw new GitFileRefusedError();
       };
       const isCanonical = (value: string) => {
         if (!value) return false;
@@ -2099,8 +2073,9 @@ export class GitInfoService {
               ['ls-files', '-z', '--', value],
               workspacePath,
             );
+            if (entries.exitCode !== 0)
+              throw new Error('Git could not list the index entries.');
             if (
-              entries.exitCode !== 0 ||
               entries.stdout
                 .split('\0')
                 .some((entry) =>
@@ -2127,7 +2102,8 @@ export class GitInfoService {
           ],
           workspacePath,
         );
-        if (names.exitCode !== 0) refuse();
+        if (names.exitCode !== 0)
+          throw new Error('Git could not list the changed names.');
         const fields = names.stdout.split('\0');
         for (let i = 0; i < fields.length && fields[i];) {
           const status = fields[i++];
@@ -2144,11 +2120,23 @@ export class GitInfoService {
       }
     }
     // Reader refusals propagate before any git content is computed.
-    const verifiedBytes =
+    const verifiedRead =
       comparison === 'worktree' && options
-        ? await options.readWorktreeFile(
-            path.join(workspacePath, modifiedPath),
-            workspacePath,
+        ? unpackVerifiedRead(
+            await options.readWorktreeFile(
+              path.join(workspacePath, modifiedPath),
+              workspacePath,
+            ),
+          )
+        : undefined;
+    // The patch of a rename also covers the file at the old name.
+    const verifiedOriginalRead =
+      verifiedRead !== undefined && options && originalPath !== modifiedPath
+        ? unpackVerifiedRead(
+            await options.readWorktreeFile(
+              path.join(workspacePath, originalPath),
+              workspacePath,
+            ),
           )
         : undefined;
 
@@ -2186,17 +2174,17 @@ export class GitInfoService {
             : { kind: 'index' };
 
         modified =
-          verifiedBytes === undefined
+          verifiedRead === undefined
             ? await this.readWorktreeBlob(
                 workspacePath,
                 modifiedPath,
                 fileReader,
               )
-            : verifiedBytes === null
+            : verifiedRead.bytes === null
               ? { outcome: 'absent' }
-              : Buffer.isBuffer(verifiedBytes)
-                ? classifyBlobBytes(verifiedBytes)
-                : verifiedBytes;
+              : Buffer.isBuffer(verifiedRead.bytes)
+                ? classifyBlobBytes(verifiedRead.bytes)
+                : verifiedRead.bytes;
         modifiedRef =
           modified.outcome === 'absent'
             ? { kind: 'absent' }
@@ -2207,6 +2195,29 @@ export class GitInfoService {
       // were current at the *end* of this read rather than the start of it.
       // A side that is too large or a Git LFS pointer has no patch: its text
       // is not shipped, so there are no hunks to show or apply.
+      // A checked read also gives the bytes for the patch: git must not open the
+      // file again by its name, which can point to another file by now.
+      const verifiedFiles =
+        verifiedRead === undefined
+          ? undefined
+          : [
+              ...(originalPath === modifiedPath || !verifiedOriginalRead
+                ? []
+                : [
+                    {
+                      path: originalPath,
+                      bytes: verifiedOriginalRead.bytes,
+                      ...(verifiedOriginalRead.kind
+                        ? { kind: verifiedOriginalRead.kind }
+                        : {}),
+                    },
+                  ]),
+              {
+                path: modifiedPath,
+                bytes: verifiedRead.bytes,
+                ...(verifiedRead.kind ? { kind: verifiedRead.kind } : {}),
+              },
+            ];
       const patch =
         isUnpatchable(original) || isUnpatchable(modified)
           ? null
@@ -2215,6 +2226,7 @@ export class GitInfoService {
               comparison,
               modifiedPath,
               originalPath,
+              verifiedFiles,
             );
 
       if (options?.literalPathspecs && patch) {
@@ -2223,13 +2235,13 @@ export class GitInfoService {
           let names: string[] = [];
           if (line.startsWith('diff --git ')) {
             const parsed = parseDiffGitHeader(line, allowed);
-            if (!parsed) throw new Error('File is not available.');
+            if (!parsed) throw new GitFileRefusedError();
             names = parsed;
           } else if (/^(rename|copy) (from|to) /.test(line)) {
             const parsed = parsePatchPathToken(
               line.replace(/^(rename|copy) (from|to) /, ''),
             );
-            if (parsed === null) throw new Error('File is not available.');
+            if (parsed === null) throw new GitFileRefusedError();
             names = [parsed];
           }
           if (
@@ -2238,7 +2250,7 @@ export class GitInfoService {
                 !allowed.has(value) || options.acceptPath?.(value) === false,
             )
           )
-            throw new Error('File is not available.');
+            throw new GitFileRefusedError();
         }
       }
       return {
@@ -2317,31 +2329,63 @@ export class GitInfoService {
    * "fabricated whole-file addition" hazard A3 exists to prevent, except
    * arriving through the patch rather than through a failed read. Verified
    * against git 2.54.0.
+   *
+   * With `verifiedFiles`, git compares the index with those bytes and never
+   * opens the worktree files.
    */
   private async readPatch(
     workspacePath: string,
     comparison: GitDiffComparison,
     modifiedPath: string,
     originalPath: string,
+    verifiedFiles?: readonly {
+      path: string;
+      bytes: UnpackedVerifiedRead['bytes'];
+      kind?: VerifiedWorktreeFile['kind'];
+    }[],
   ): Promise<string | null> {
     const pathspec =
       originalPath === modifiedPath
         ? [modifiedPath]
         : [originalPath, modifiedPath];
 
-    const args = [
-      ...(literalDiffContext.getStore() ? ['-c', 'core.quotePath=false'] : []),
-      'diff',
-      ...(comparison === 'staged' ? ['--cached'] : []),
-      ...DIFF_FLAGS,
-      '--',
-      ...pathspec,
-    ];
+    const config = literalDiffContext.getStore()
+      ? ['-c', 'core.quotePath=false']
+      : [];
+    const files: VerifiedWorktreeFile[] = [];
+    for (const { path: name, bytes, kind } of verifiedFiles ?? []) {
+      if (bytes !== null && !Buffer.isBuffer(bytes)) return null;
+      files.push(kind ? { path: name, bytes, kind } : { path: name, bytes });
+    }
 
-    const { stdout, stderr, exitCode } = await this.execGit(
-      args,
-      workspacePath,
-    );
+    let result: ExecGitResult;
+    try {
+      result = verifiedFiles
+        ? await diffVerifiedWorktree(
+            (...call) => this.execGit(...call),
+            workspacePath,
+            files,
+            { config, flags: DIFF_FLAGS },
+            this.logger,
+          )
+        : await this.execGit(
+            [
+              ...config,
+              'diff',
+              ...(comparison === 'staged' ? ['--cached'] : []),
+              ...DIFF_FLAGS,
+              '--',
+              ...pathspec,
+            ],
+            workspacePath,
+          );
+    } catch (error: unknown) {
+      if (error instanceof Error && error.message.includes('symbolic link')) {
+        throw new GitFileRefusedError();
+      }
+      throw error;
+    }
+    const { stdout, stderr, exitCode } = result;
 
     if (exitCode !== 0) {
       this.logger.error('[GitInfoService] readPatch failed', {

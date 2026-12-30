@@ -334,7 +334,11 @@ async function setup() {
     logger as never,
     rpc,
     {
-      discover: jest.fn(async () => ({ styles: [styleEntry], invalid: [] })),
+      discover: jest.fn(async () => ({
+        styles: [styleEntry],
+        invalid: [],
+        active: { name: null, tier: null, missing: false },
+      })),
       resolveWorkspaceRoot: () => workspaceRoot,
     } as never,
     { stat: jest.fn(async () => ({ ok: false })) } as never,
@@ -522,8 +526,9 @@ describe('ElectronRemoteGateway remote file access policy', () => {
     const remoteEnvelope = await h.runRemote('tasks:hygieneDiff', params);
     expect(remoteEnvelope.data).toEqual({
       ok: true,
-      files: [{ path: '.env', patch: '', contentHidden: true }],
+      files: [],
       truncated: false,
+      someFilesHidden: true,
     });
     expect(JSON.stringify(remoteEnvelope)).not.toContain(EXAMPLE_VALUE);
 
@@ -791,22 +796,14 @@ describe('ElectronRemoteGateway remote file access policy', () => {
     });
   });
 
-  it('hides tasks:hygienePlan proposedText remotely when the carrier links to a listed file while desktop returns full text', async () => {
+  it('leaves out a tasks:hygienePlan row remotely when the carrier links to a listed file while desktop returns full text', async () => {
     const params = { workspaceRoot: h.workspaceRoot };
     const remoteEnvelope = await h.runRemote('tasks:hygienePlan', params);
     expect(remoteEnvelope.data).toMatchObject({
       ok: true,
       plan: {
         planId: 'plan-1',
-        rows: [
-          expect.objectContaining({
-            id: 'repair:TASK_2026_002',
-            taskId: 'TASK_2026_002',
-            title: 'TASK_2026_002',
-            proposedText: '',
-            contentHidden: true,
-          }),
-        ],
+        rows: [],
       },
     });
     expect(JSON.stringify(remoteEnvelope)).not.toContain(EXAMPLE_VALUE);

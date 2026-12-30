@@ -104,7 +104,14 @@ export type {
 } from './services/sentry.service';
 export { NoopTracer } from './services/noop-tracer';
 export { NullSessionAttachmentGuard } from './services/null-session-attachment-guard';
-export { GitInfoService } from './services/git-info.service';
+export {
+  GitFileRefusedError,
+  GitInfoService,
+} from './services/git-info.service';
+export {
+  readPatchSectionPaths,
+  splitPatchSections,
+} from './services/git/git-patch-paths';
 export {
   knownWorktreeOwner,
   isWorktreeBeingRemoved,
