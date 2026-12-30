@@ -1229,6 +1229,55 @@ describe('BotChatCommandRouter — queued item ids', () => {
     });
   });
 
+  it('withdraws and promotes a queued send with attachments by its chat message id', async () => {
+    const { router, service } = queuedSetup();
+    service.message.mockResolvedValueOnce({
+      run: run({
+        id: QUEUED_RUN_ID,
+        state: 'queued',
+        prompt: 'later',
+        clientMessageId: CLIENT_MSG_ID,
+      }),
+      conversation: conversation(),
+    });
+    await expect(
+      routeAny(router, 'chat:continue', BOT_IDS, {
+        ...ROUTED['chat:continue'],
+        files: ['/workspace/project/a.ts'],
+        images: [{ data: 'aGVsbG8=', mediaType: 'image/png' }],
+      }),
+    ).resolves.toMatchObject({
+      kind: 'handled',
+      result: { queueState: 'queued', queuedMessageId: QUEUED_RUN_ID },
+    });
+    expect(service.message).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientMessageId: CLIENT_MSG_ID,
+        files: ['/workspace/project/a.ts'],
+        images: [{ data: 'aGVsbG8=', mediaType: 'image/png' }],
+      }),
+      'ui',
+      'tab',
+    );
+    for (const method of [
+      'chat:queued-steer',
+      'chat:queued-withdraw',
+    ] as const) {
+      await routeAny(router, method, BOT_IDS, {
+        ...ROUTED[method],
+        clientMessageId: CLIENT_MSG_ID,
+      });
+    }
+    expect(service.promoteToSteer).toHaveBeenCalledWith({
+      ...TARGET,
+      runId: QUEUED_RUN_ID,
+    });
+    expect(service.withdraw).toHaveBeenCalledWith({
+      ...TARGET,
+      runId: QUEUED_RUN_ID,
+    });
+  });
+
   it('promotes by the original client message id of the chat queue', async () => {
     const { router, service } = queuedSetup();
     await expect(
