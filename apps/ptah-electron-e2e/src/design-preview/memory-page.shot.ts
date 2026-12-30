@@ -1919,11 +1919,17 @@ test('captures the Memory page and measures the graph', async ({
     });
     await step(`clusters ${theme}`, async () => {
       await setFilters(true);
-      const mode = page.locator('[data-testid="memory-graph-mode"]');
-      await mode.getByRole('radio').nth(1).click();
+      const groupBy = async (name: string): Promise<void> => {
+        await page
+          .getByTestId('memory-graph-group-by')
+          .getByRole('combobox')
+          .click();
+        await page.getByRole('option', { name, exact: true }).click();
+      };
+      await groupBy('Subject');
       await page.waitForTimeout(2_000);
       images.push(await shot(page, `clusters-1920x1080-${theme}`));
-      await mode.getByRole('radio').nth(0).click();
+      await groupBy('None');
       await page.waitForTimeout(1_000);
       await setFilters(false);
     });

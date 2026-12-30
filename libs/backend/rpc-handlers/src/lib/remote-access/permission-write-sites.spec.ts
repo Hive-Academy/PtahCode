@@ -757,6 +757,15 @@ const reviewed: Record<string, Review> = {
     { count: 1, nonRpcCaller: 'ChatSessionService.withActivationGate' },
   'chat/session/chat-session.service.ts › ChatSessionService.autoResumeIfInactive › update:dynamic':
     { count: 1, nonRpcCaller: 'ChatSessionService.autoResumeIfInactive' },
+  // Marks a child session that continues on another provider.
+  'chat/session/chat-session.service.ts › ChatSessionService.startSession.beforeDispatch › set:dynamic':
+    {
+      count: 1,
+      nonRpcCaller: 'ChatSessionService.startSession.beforeDispatch',
+    },
+  // Keeps the level of a chat whose slash relaunch failed until its next start.
+  'chat/session/chat-session.service.ts › ChatSessionService.slashStartLevel.settle › set:dynamic':
+    { count: 1, nonRpcCaller: 'ChatSessionService.slashStartLevel.settle' },
   // Keeps the level of a restarted query until its resume succeeds.
   'chat/session/chat-session.service.ts › ChatSessionService.autoResumeIfInactive › set:dynamic':
     { count: 1, nonRpcCaller: 'ChatSessionService.autoResumeIfInactive' },

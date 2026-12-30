@@ -62,6 +62,7 @@ import { createBootReadinessBroadcaster } from './activation/boot-readiness-broa
 import { wireRuntimePreWindow } from './activation/wire-runtime';
 import { registerPostWindow } from './activation/post-window';
 import { handleWillQuit } from './activation/shutdown';
+import { installSystemShutdownQuit } from './activation/system-shutdown';
 import { installCloseInitiatorLogger } from './services/diagnostics/close-initiator-logger';
 import { installMainProcessErrorGuardFrom } from './activation/main-process-error-guard';
 import {
@@ -197,6 +198,15 @@ if (!gotLock) {
       mainWindowDestroyed: mainWindow?.isDestroyed() ?? true,
     }),
   );
+  // After the logger, so a system shutdown is recorded before the quit it causes.
+  installSystemShutdownQuit({
+    powerMonitor,
+    platform: process.platform,
+    isQuitting: () => quitSequenceStarted,
+    quit: () => app.quit(),
+    flushSessionMetadataStores: () => flushSessionMetadataStores(),
+    exit: () => app.exit(0),
+  });
   let motionBootFailed = false;
   const pendingMotionErrors: Error[] = [];
   const reportMotionError = (error: Error): void => {

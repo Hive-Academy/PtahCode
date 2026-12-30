@@ -142,6 +142,8 @@ export { SCOPED_SETTING_KEYS } from './lib/types/rpc/rpc-auth.types';
 
 export type {
   ApiLaneSpend,
+  AppliedModelRate,
+  LaneModelRate,
   LaneSpend,
   LaneSpendPeriod,
   PlanLaneUsage,

@@ -2,8 +2,6 @@ import type { MemoryGraphNodeWire } from '@ptah-extension/shared';
 import { readGraphPalette } from '../graph-palette';
 import type { GraphPalette } from './graph.types';
 import {
-  clusterKeyOf,
-  clusterLabelOf,
   colorOf,
   edgeDash,
   edgeOpacity,
@@ -50,34 +48,16 @@ it.each([
 ] as const)('color %s', (by, expected) =>
   expect(colorOf(node, by, palette)).toBe(expected),
 );
-it('derives cluster color from the active clusterBy grouping key', () => {
-  const clusterPalette: GraphPalette = {
+it('colors by the group slot, and by the neutral color without a group', () => {
+  const groupPalette: GraphPalette = {
     ...palette,
     cluster: ['#111111', '#222222', '#333333', '#444444'],
   };
-  const n1 = {
-    ...node,
-    subject: 'Alpha',
-    sessionId: 's1',
-    kind: 'fact',
-  } as MemoryGraphNodeWire;
-  const n2 = {
-    ...node,
-    subject: 'Beta',
-    sessionId: 's1',
-    kind: 'event',
-  } as MemoryGraphNodeWire;
-  expect(clusterKeyOf(n1, 'session')).toBe('s1');
-  expect(clusterLabelOf(n1, 'session')).toBe('s1');
-  expect(colorOf(n1, 'cluster', clusterPalette, 'session')).toBe(
-    colorOf(n2, 'cluster', clusterPalette, 'session'),
-  );
-  expect(clusterLabelOf({ ...node, sessionId: null }, 'session')).toBe(
-    'No session',
-  );
-  expect(colorOf(n1, 'cluster', clusterPalette, 'kind')).not.toBe(
-    colorOf(n2, 'cluster', clusterPalette, 'kind'),
-  );
+  expect(colorOf(node, 'cluster', groupPalette, 0)).toBe('#111111');
+  expect(colorOf(node, 'cluster', groupPalette, 2)).toBe('#333333');
+  expect(colorOf(node, 'cluster', groupPalette, 5)).toBe('#222222');
+  expect(colorOf(node, 'cluster', groupPalette, null)).toBe(palette.fallback);
+  expect(colorOf(node, 'cluster', groupPalette)).toBe(palette.fallback);
 });
 it.each([
   ['uniform', 6],
@@ -112,6 +92,7 @@ it.each([
   ['semantic', 'solid'],
   ['subject', 'dashed'],
   ['session', 'dotted'],
+  ['mixed', 'dashed'],
 ] as const)('dash %s', (kind, expected) =>
   expect(edgeDash(kind)).toBe(expected),
 );
@@ -145,6 +126,7 @@ it('keeps all palette swatches and edge colors >= 3:1 against dark and light gra
       semantic: '',
       subject: '',
       session: '',
+      mixed: '',
     };
     const floor = paletteForTheme.edgeFloor ?? 0;
     for (const bg of backgrounds) {
@@ -156,6 +138,7 @@ it('keeps all palette swatches and edge colors >= 3:1 against dark and light gra
       );
       expect(contrastRatio(edges.subject, bg, floor)).toBeGreaterThanOrEqual(3);
       expect(contrastRatio(edges.session, bg, floor)).toBeGreaterThanOrEqual(3);
+      expect(contrastRatio(edges.mixed, bg, floor)).toBeGreaterThanOrEqual(3);
     }
   };
   try {
