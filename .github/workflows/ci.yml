@@ -30,11 +30,17 @@ on:
       - '.do/**'
 
 # PR runs: a new push cancels the older run for the same PR.
-# main runs: one group per commit. GitHub keeps only one pending run per
-# group, so a shared group would silently drop a queued run of an earlier merge.
-# A run on main is never cancelled.
+# main runs: one shared group that never cancels a running run. GitHub keeps
+# the running run and only the newest pending one, so a burst of merges runs
+# twice, not once per merge. No change goes untested: nx-set-shas takes the
+# last successful main run as the base, so the next main run whose jobs
+# execute covers every commit whose own run was dropped. A broken commit is
+# then reported one run later. Do not re-run an older main run: it would
+# replace the newest pending one.
+# A chore(release) push skips every job, so it gets its own group. In the
+# shared group it would replace a pending run and test nothing.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event.pull_request.number || (contains(github.event.head_commit.message, 'chore(release)') && format('{0}-release', github.ref)) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
