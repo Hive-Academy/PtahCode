@@ -52,4 +52,8 @@ Not run: a real power-off with a packaged build.
 
 ## Review
 
-Implementer family: Claude. Reviewer: Codex, `review.md`.
+Implementer family: Claude. Reviewer: Codex. `review.md` and `review-2.md` asked for changes to the
+deadline; both are fixed. `review-3.md` approves `5b5d28519c`.
+
+Follow-ups from the review, not done here: assert that the limit is read once and before the signal;
+refresh the limit if it changes while the app runs.

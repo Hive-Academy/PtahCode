@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2701_6ed9
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Quit Ptah cleanly when Linux shuts down
 depends_on: []
