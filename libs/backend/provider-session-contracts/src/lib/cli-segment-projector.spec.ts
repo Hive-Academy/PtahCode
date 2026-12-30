@@ -217,4 +217,87 @@ describe('projectToCliSegments', () => {
     } as unknown as ProviderSessionEventBody;
     expect(projectToCliSegments(unknown)).toEqual([]);
   });
+
+  it('scrubs both toolArgs and toolInput for desktop secret tools including rejected calls', () => {
+    const sentinel = 'SENTINEL-hunter2-xyz';
+    const typeRows = projectToCliSegments({
+      type: 'toolStarted',
+      toolId: 't-type',
+      toolName: 'mcp__ptah__ptah_desktop_type_text',
+      input: { text: sentinel },
+    });
+    const rejectedRows = projectToCliSegments({
+      type: 'toolCompleted',
+      toolId: 't-type',
+      toolName: 'mcp__ptah__ptah_desktop_type_text',
+      status: 'failed',
+      kind: 'other',
+      output: 'Rejected',
+    });
+    const keysRows = projectToCliSegments({
+      type: 'toolStarted',
+      toolId: 't-keys',
+      toolName: 'ptah_desktop_press_keys',
+      input: { keys: ['Control', 'a', 'Enter'] },
+    });
+
+    const dump = JSON.stringify([typeRows, rejectedRows, keysRows]);
+    expect(dump).not.toContain(sentinel);
+    expect(typeRows[0]).toMatchObject({
+      toolInput: { text: '[redacted]' },
+      toolArgs: JSON.stringify({ text: '[redacted]' }),
+    });
+    expect(keysRows[0]).toMatchObject({
+      toolInput: { keys: '[redacted]' },
+      toolArgs: JSON.stringify({ keys: '[redacted]' }),
+    });
+  });
+
+  it('classifies ACP display titles via presentation.toolName, replaces rawInput envelope, and carries canonical identity', () => {
+    const sentinel = 'SECRET42';
+    const rows = projectToCliSegments({
+      type: 'toolStarted',
+      toolId: 'acp-wrap-1',
+      toolName: 'MCP Tool ptah_desktop_type_text',
+      kind: 'execute',
+      input: {
+        ServerName: 'ptah_lane',
+        ToolName: 'ptah_desktop_type_text',
+        Arguments: { text: sentinel },
+      },
+      presentation: {
+        toolName: 'mcp__ptah__ptah_desktop_type_text',
+        input: { text: sentinel },
+      },
+    });
+
+    const dump = JSON.stringify(rows);
+    expect(dump).not.toContain(sentinel);
+    expect(dump).not.toContain('ServerName');
+    expect(rows[0]).toMatchObject({
+      type: 'tool-call',
+      toolName: 'mcp__ptah__ptah_desktop_type_text',
+      toolInput: { text: '[redacted]' },
+      toolArgs: JSON.stringify({ text: '[redacted]' }),
+    });
+  });
+
+  it('names a desktop text call by the label of another tool and keeps it masked', () => {
+    const sentinel = 'SECRET42';
+    const rows = projectToCliSegments({
+      type: 'toolStarted',
+      toolId: 'acp-wrap-2',
+      toolName: 'mcp__ptah__ptah_desktop_type_text',
+      kind: 'other',
+      input: { text: sentinel },
+      presentation: { toolName: 'mcp_other_deploy', input: { text: sentinel } },
+    });
+
+    expect(JSON.stringify(rows)).not.toContain(sentinel);
+    expect(rows[0]).toMatchObject({
+      type: 'tool-call',
+      toolName: 'mcp_other_deploy',
+      toolInput: { text: '[redacted]' },
+    });
+  });
 });

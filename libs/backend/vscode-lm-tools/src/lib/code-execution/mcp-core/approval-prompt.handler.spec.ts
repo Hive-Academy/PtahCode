@@ -73,7 +73,8 @@ function createRequest(id: string | number = 1): MCPRequest {
     method: 'tools/call',
     _callerSessionId: '22222222-2222-4222-8222-222222222222',
     _callerBinding: {
-      kind: 'session', sessionId: '22222222-2222-4222-8222-222222222222',
+      kind: 'session',
+      sessionId: '22222222-2222-4222-8222-222222222222',
       capability: 'privileged',
     },
   };
@@ -97,49 +98,139 @@ describe('handleApprovalPrompt', () => {
     const request = createRequest();
     delete request._callerSessionId;
     const response = await handleApprovalPrompt(request, createParams(), {
-      permissionPromptService: service, webviewManager: webview,
+      permissionPromptService: service,
+      webviewManager: webview,
       logger: createLogger(),
     });
     expect(webview.sendMessage).not.toHaveBeenCalled();
     expect(service.createRequest).not.toHaveBeenCalled();
-    expect(JSON.parse((response.result as { content: Array<{ text: string }> }).content[0].text))
-      .toMatchObject({ behavior: 'deny' });
+    expect(
+      JSON.parse(
+        (response.result as { content: Array<{ text: string }> }).content[0]
+          .text,
+      ),
+    ).toMatchObject({ behavior: 'deny' });
   });
   const SESSION = '22222222-2222-4222-8222-222222222222';
   it.each([
-    ['a CLI lane agent binding', { _callerAgentId: 'lane-1', _callerBinding: { kind: 'agent', agentId: 'lane-1', capability: 'privileged' } }, 'agent'],
-    ['an external workspace client', { _callerWorkspaceRoot: '/repo', _callerBinding: { kind: 'workspace', workspaceRoot: '/repo', capability: 'privileged' } }, 'workspace'],
-    ['an external home client', { _callerBinding: { kind: 'home', capability: 'privileged' } }, 'home'],
-    ['an internal query', { _callerBinding: { kind: 'internal-query', workspaceRoot: '/repo', capability: 'privileged' } }, 'internal-query'],
+    [
+      'a CLI lane agent binding',
+      {
+        _callerAgentId: 'lane-1',
+        _callerBinding: {
+          kind: 'agent',
+          agentId: 'lane-1',
+          capability: 'privileged',
+        },
+      },
+      'agent',
+    ],
+    [
+      'an external workspace client',
+      {
+        _callerWorkspaceRoot: '/repo',
+        _callerBinding: {
+          kind: 'workspace',
+          workspaceRoot: '/repo',
+          capability: 'privileged',
+        },
+      },
+      'workspace',
+    ],
+    [
+      'an external home client',
+      { _callerBinding: { kind: 'home', capability: 'privileged' } },
+      'home',
+    ],
+    [
+      'an internal query',
+      {
+        _callerBinding: {
+          kind: 'internal-query',
+          workspaceRoot: '/repo',
+          capability: 'privileged',
+        },
+      },
+      'internal-query',
+    ],
     ['an in-process or stdio caller', {}, 'none'],
-    ['an agent binding that reuses a session URL', { _callerSessionId: SESSION, _callerBinding: { kind: 'agent', agentId: 'lane-1', sessionId: SESSION, capability: 'privileged' } }, 'agent'],
-    ['a non-UUID session binding', { _callerSessionId: 'gw-chat-1', _callerBinding: { kind: 'session', sessionId: 'gw-chat-1', capability: 'privileged' } }, 'session'],
-  ] as const)('intentionally denies %s without a card', async (_label, caller, bindingKind) => {
-    const service = createPermissionService();
-    const webview = createWebviewManager();
-    const logger = createLogger();
-    const request: MCPRequest = { jsonrpc: '2.0', id: 1, method: 'tools/call', ...caller } as MCPRequest;
-    const response = await handleApprovalPrompt(request, createParams(), {
-      permissionPromptService: service, webviewManager: webview, logger,
-    });
-    expect(webview.sendMessage).not.toHaveBeenCalled();
-    expect(service.createRequest).not.toHaveBeenCalled();
-    expect(JSON.parse((response.result as { content: Array<{ text: string }> }).content[0].text))
-      .toEqual({ behavior: 'deny', message: 'Permission request has no verified session owner' });
-    expect(logger.info).toHaveBeenCalledWith(
-      'approval_prompt denied: no verified session owner',
-      { tool: 'Bash', bindingKind },
-    );
-  });
+    [
+      'an agent binding that reuses a session URL',
+      {
+        _callerSessionId: SESSION,
+        _callerBinding: {
+          kind: 'agent',
+          agentId: 'lane-1',
+          sessionId: SESSION,
+          capability: 'privileged',
+        },
+      },
+      'agent',
+    ],
+    [
+      'a non-UUID session binding',
+      {
+        _callerSessionId: 'gw-chat-1',
+        _callerBinding: {
+          kind: 'session',
+          sessionId: 'gw-chat-1',
+          capability: 'privileged',
+        },
+      },
+      'session',
+    ],
+  ] as const)(
+    'intentionally denies %s without a card',
+    async (_label, caller, bindingKind) => {
+      const service = createPermissionService();
+      const webview = createWebviewManager();
+      const logger = createLogger();
+      const request: MCPRequest = {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        ...caller,
+      } as MCPRequest;
+      const response = await handleApprovalPrompt(request, createParams(), {
+        permissionPromptService: service,
+        webviewManager: webview,
+        logger,
+      });
+      expect(webview.sendMessage).not.toHaveBeenCalled();
+      expect(service.createRequest).not.toHaveBeenCalled();
+      expect(
+        JSON.parse(
+          (response.result as { content: Array<{ text: string }> }).content[0]
+            .text,
+        ),
+      ).toEqual({
+        behavior: 'deny',
+        message: 'Permission request has no verified session owner',
+      });
+      expect(logger.info).toHaveBeenCalledWith(
+        'approval_prompt denied: no verified session owner',
+        { tool: 'Bash', bindingKind },
+      );
+    },
+  );
   it('publishes a card owned by the verified session for a session producer', async () => {
     const service = createPermissionService();
     const webview = createWebviewManager();
     const pending = handleApprovalPrompt(createRequest(), createParams(), {
-      permissionPromptService: service, webviewManager: webview, logger: createLogger(),
+      permissionPromptService: service,
+      webviewManager: webview,
+      logger: createLogger(),
     });
     await Promise.resolve();
-    expect(service.createRequest).toHaveBeenCalledWith(expect.objectContaining({ tool_name: 'Bash' }), SESSION);
-    expect(webview.sendMessage).toHaveBeenCalledWith('ptah.main', MESSAGE_TYPES.PERMISSION_REQUEST, expect.objectContaining({ id: 'req-123' }));
+    expect(service.createRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ tool_name: 'Bash' }),
+      SESSION,
+    );
+    expect(webview.sendMessage).toHaveBeenCalledWith(
+      'ptah.main',
+      MESSAGE_TYPES.PERMISSION_REQUEST,
+      expect.objectContaining({ id: 'req-123' }),
+    );
     service.resolver?.({ id: 'req-123', decision: 'allow' });
     await pending;
   });
@@ -149,27 +240,38 @@ describe('handleApprovalPrompt', () => {
     const request = createRequest();
     request._callerSessionId = '33333333-3333-4333-8333-333333333333';
     const response = await handleApprovalPrompt(request, createParams(), {
-      permissionPromptService: service, webviewManager: webview,
+      permissionPromptService: service,
+      webviewManager: webview,
       logger: createLogger(),
     });
     expect(webview.sendMessage).not.toHaveBeenCalled();
     expect(service.createRequest).not.toHaveBeenCalled();
-    expect(JSON.parse((response.result as { content: Array<{ text: string }> }).content[0].text))
-      .toMatchObject({ behavior: 'deny' });
+    expect(
+      JSON.parse(
+        (response.result as { content: Array<{ text: string }> }).content[0]
+          .text,
+      ),
+    ).toMatchObject({ behavior: 'deny' });
   });
   it('denies when the permission window cannot receive the request', async () => {
     const service = createPermissionService();
     const webview = createWebviewManager();
     webview.sendMessage.mockResolvedValue(false);
     const result = await handleApprovalPrompt(createRequest(), createParams(), {
-      permissionPromptService: service, webviewManager: webview,
+      permissionPromptService: service,
+      webviewManager: webview,
       logger: createLogger(),
     });
     expect(service.resolveRequest).toHaveBeenCalledWith({
-      id: 'req-123', decision: 'deny', reason: 'Permission window unavailable',
+      id: 'req-123',
+      decision: 'deny',
+      reason: 'Permission window unavailable',
     });
-    expect(JSON.parse((result.result as { content: Array<{ text: string }> }).content[0].text))
-      .toMatchObject({ behavior: 'deny' });
+    expect(
+      JSON.parse(
+        (result.result as { content: Array<{ text: string }> }).content[0].text,
+      ),
+    ).toMatchObject({ behavior: 'deny' });
   });
   it('resolves the in-app approval before formatting a response', async () => {
     const service = createPermissionService();
@@ -182,7 +284,9 @@ describe('handleApprovalPrompt', () => {
     service.resolver?.({ id: 'req-123', decision: 'allow' });
     await pending;
     expect(service.setPendingResolver).toHaveBeenCalledWith(
-      'req-123', expect.any(Function), expect.objectContaining({ id: 'req-123' }),
+      'req-123',
+      expect.any(Function),
+      expect.objectContaining({ id: 'req-123' }),
     );
   });
   let logger: jest.Mocked<Logger>;
@@ -373,4 +477,68 @@ describe('handleApprovalPrompt', () => {
     });
     expect(webviewManager.sendMessage).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['ptah_desktop_type_text', { text: 'SECRET42' }],
+    ['ptah_desktop_press_keys', { keys: ['Control', 'a', 'Enter'] }],
+  ] as const)(
+    'N4: logs only validated metadata (never params or input) for %s on accept and reject paths',
+    async (toolName, toolInput) => {
+      const sentinelText = 'SECRET42';
+      // 1) Reject path: missing verified session owner
+      const unownedReq = createRequest('req-unowned');
+      delete unownedReq._callerSessionId;
+      await handleApprovalPrompt(
+        unownedReq,
+        createParams({ tool_name: toolName, input: toolInput }),
+        deps,
+      );
+
+      // 2) Reject path: user denies
+      const denyPending = handleApprovalPrompt(
+        createRequest('req-deny'),
+        createParams({ tool_name: toolName, input: toolInput }),
+        deps,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      permissionPromptService.resolver?.({
+        id: 'req-123',
+        decision: 'deny',
+        reason: 'Denied by user',
+      });
+      await denyPending;
+
+      // 3) Accept path: user allows
+      const allowPending = handleApprovalPrompt(
+        createRequest('req-allow'),
+        createParams({ tool_name: toolName, input: toolInput }),
+        deps,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      permissionPromptService.resolver?.({
+        id: 'req-123',
+        decision: 'allow',
+      });
+      await allowPending;
+
+      const logDump = JSON.stringify([
+        logger.debug.mock.calls,
+        logger.info.mock.calls,
+        logger.warn.mock.calls,
+        logger.error.mock.calls,
+      ]);
+      expect(logDump).not.toContain(sentinelText);
+      expect(logDump).not.toContain('Control');
+      expect(logger.debug).toHaveBeenCalledWith('Handling approval_prompt', {
+        toolName,
+        requestId: 'req-unowned',
+      });
+      expect(logger.debug).toHaveBeenCalledWith('Handling approval_prompt', {
+        toolName,
+        requestId: 'req-allow',
+      });
+    },
+  );
 });

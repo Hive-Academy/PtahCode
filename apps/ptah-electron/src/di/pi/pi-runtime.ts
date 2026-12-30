@@ -8,6 +8,7 @@ import { parsePiCommand } from './pi-command';
 import type { PiHostOperation } from './pi-gate';
 import { acceptsImages, thinkingLevel, thinkingMode } from './pi-capabilities';
 import { RpcUserError } from '@ptah-extension/vscode-core';
+import { redactDesktopToolInput } from '@ptah-extension/shared';
 import { promptImages } from './pi-images';
 import { piBillingBasis } from './pi-billing';
 import type { PiHistoryBinding } from './pi-history';
@@ -158,6 +159,12 @@ export interface PiRuntimePorts {
     onChunk: (sanitizedText: string) => Promise<void>,
   ): Promise<PiTokenCounts | undefined>;
   compacted?(native: string): void;
+  /**
+   * How long a cancelled turn waits for the worker to acknowledge before the
+   * worker is stopped (default 2000 ms). A test on a slow runner can widen it;
+   * the product keeps the default.
+   */
+  cancelAckMs?: number;
   journal: PiJournalPort;
   /** Remove stored keys from tool output before the chat shows it. */
   redact?(text: string): string;
@@ -663,11 +670,13 @@ export class PiLiveSession implements ProviderSession {
         return;
       }
       if (msg.type === 'inference') requireState(!turn.pending);
-      if (msg.type === 'invoke')
+      if (msg.type === 'invoke') {
+        const redactedArgs = redactDesktopToolInput(msg.name, msg.args);
         this.event({
-          ...toolStarted(msg),
+          ...toolStarted({ ...msg, args: redactedArgs as typeof msg.args }),
           ...(msg.name === 'Agent' && { isTaskTool: true }),
         });
+      }
       if (
         msg.type === 'inference' &&
         Buffer.byteLength(JSON.stringify(msg.body)) > PI_INFERENCE_REQUEST_BYTES
@@ -704,7 +713,10 @@ export class PiLiveSession implements ProviderSession {
           },
         ),
         toolName: msg.type === 'invoke' ? msg.name : undefined,
-        toolInput: msg.type === 'invoke' ? msg.args : undefined,
+        toolInput:
+          msg.type === 'invoke'
+            ? redactDesktopToolInput(msg.name, msg.args)
+            : undefined,
       };
       turn.calls.set(msg.requestId, call);
       this.watchIdle(turn);
@@ -1097,16 +1109,27 @@ export class PiLiveSession implements ProviderSession {
     if (!call.toolName) return;
     const name = call.toolName;
     call.toolName = undefined;
-    const errorText =
-      details.errorText?.slice(0, 65536) ??
-      (outcome === 'failed' ? 'Tool execution failed' : undefined);
+    const desktopProbe: Record<string, unknown> = {};
+    const isDesktopSecret =
+      redactDesktopToolInput(name, desktopProbe) !== desktopProbe;
+    const safeOutput = isDesktopSecret ? '' : details.output.slice(0, 65536);
+    const errorText = isDesktopSecret
+      ? outcome === 'denied'
+        ? 'Permission denied'
+        : outcome === 'cancelled'
+          ? 'Approval cancelled'
+          : outcome === 'failed'
+            ? 'Tool execution failed'
+            : undefined
+      : (details.errorText?.slice(0, 65536) ??
+        (outcome === 'failed' ? 'Tool execution failed' : undefined));
     try {
       this.event({
         type: 'toolCompleted',
         toolId: id,
         toolName: name,
         status: outcome === 'denied' ? 'cancelled' : outcome,
-        output: details.output.slice(0, 65536),
+        output: safeOutput,
         exitCode: details.exitCode,
         errorText,
       });
@@ -1117,9 +1140,9 @@ export class PiLiveSession implements ProviderSession {
       h.toolCompleted(this.request.runId, {
         toolName: name,
         toolUseId: id,
-        toolInput: call.toolInput,
+        toolInput: redactDesktopToolInput(name, call.toolInput),
         outcome,
-        output: details.output,
+        output: isDesktopSecret ? '' : details.output,
         exitCode: details.exitCode,
         errorText,
       }),
@@ -1589,7 +1612,7 @@ export class PiLiveSession implements ProviderSession {
     clearTimeout(this.deadline);
     this.deadline = setTimeout(() => {
       if (this.turn === turn) this.stop('cancelled');
-    }, 2000);
+    }, this.ports.cancelAckMs ?? 2000);
     return this.send({ type: 'cancel', turnId });
   }
 }

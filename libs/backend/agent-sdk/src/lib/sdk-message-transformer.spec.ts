@@ -20,9 +20,7 @@ import 'reflect-metadata';
 
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SubagentRegistryService } from '@ptah-extension/vscode-core';
-import type {
-  BackgroundTasksSnapshotEvent,
-} from '@ptah-extension/shared';
+import type { BackgroundTasksSnapshotEvent } from '@ptah-extension/shared';
 import { findModelPricing } from '@ptah-extension/shared';
 import type { IModelResolver } from './auth-env.port';
 import type { SessionLifecycleManager } from './helpers/session-lifecycle-manager';
@@ -45,25 +43,102 @@ describe('interrupted turn stop cause', () => {
       makeSubagentRegistry() as never,
       makeModelResolver() as never,
       makeSessionLifecycle([]) as never,
-      new LiveUsageTracker(), turns, new CompactionBoundaryGenerationRegistry(),
-      new SubagentStopNotices(), undefined, events,
+      new LiveUsageTracker(),
+      turns,
+      new CompactionBoundaryGenerationRegistry(),
+      new SubagentStopNotices(),
+      undefined,
+      events,
     );
     turns.markGenerating('sess-1');
     events.recordStopCause(['sess-1'], 'user-stop');
-    const first = transformer.settleInterruptedTurn('sess-1' as never, 'prompt-1');
-    expect(first).toMatchObject({ stopCause: 'user-stop', terminalReason: 'aborted_streaming' });
+    const first = transformer.settleInterruptedTurn(
+      'sess-1' as never,
+      'prompt-1',
+    );
+    expect(first).toMatchObject({
+      stopCause: 'user-stop',
+      terminalReason: 'aborted_streaming',
+    });
     expect(events.takeStopCause('sess-1')).toBe('user-stop');
     turns.markGenerating('sess-1');
     events.recordStopCause(['sess-1'], 'runtime-cap');
     const [resultEvent] = transformer.transform(
-      { type: 'result', subtype: 'success', terminal_reason: 'aborted_tools' } as never,
+      {
+        type: 'result',
+        subtype: 'success',
+        terminal_reason: 'aborted_tools',
+      } as never,
       'sess-1' as never,
     );
-    expect(resultEvent).toMatchObject({ stopCause: 'runtime-cap', terminalReason: 'aborted_tools' });
+    expect(resultEvent).toMatchObject({
+      stopCause: 'runtime-cap',
+      terminalReason: 'aborted_tools',
+    });
     expect(events.takeStopCause('sess-1')).toBe('runtime-cap');
     turns.markGenerating('sess-1');
-    const second = transformer.settleInterruptedTurn('sess-1' as never, 'prompt-2');
+    const second = transformer.settleInterruptedTurn(
+      'sess-1' as never,
+      'prompt-2',
+    );
     expect(second).not.toHaveProperty('stopCause', 'user-stop');
+  });
+});
+
+describe('turn end origin', () => {
+  function makeTransformer(unattributed: boolean) {
+    const logger = makeLogger();
+    const turns = new SessionTurnStateRegistry();
+    const lifecycle = {
+      ...makeSessionLifecycle([]),
+      wasLastResultUnattributed: jest.fn(() => unattributed),
+    };
+    const transformer = new SdkMessageTransformer(
+      logger,
+      makeSubagentRegistry() as never,
+      makeModelResolver() as never,
+      lifecycle as never,
+      new LiveUsageTracker(),
+      turns,
+      new CompactionBoundaryGenerationRegistry(),
+      new SubagentStopNotices(),
+      undefined,
+      new SdkAdapterEvents(logger),
+    );
+    return { transformer, turns };
+  }
+
+  it('marks an interrupt retirement with the retired prompt id', () => {
+    const { transformer, turns } = makeTransformer(false);
+    turns.markGenerating('sess-1');
+    transformer.settleInterruptedTurn('sess-1' as never, 'prompt-a');
+    expect(turns.lastTurnEnd('sess-1')).toMatchObject({
+      clientMessageId: 'prompt-a',
+      unattributed: false,
+    });
+  });
+
+  it('marks the result end unattributed only when the lifecycle reports it', () => {
+    const result = {
+      type: 'result',
+      subtype: 'success',
+      terminal_reason: 'aborted_streaming',
+    } as never;
+    const ambiguous = makeTransformer(true);
+    ambiguous.turns.markGenerating('sess-1');
+    ambiguous.transformer.transform(result, 'sess-1' as never);
+    expect(ambiguous.turns.lastTurnEnd('sess-1')).toMatchObject({
+      clientMessageId: null,
+      unattributed: true,
+    });
+
+    const attributed = makeTransformer(false);
+    attributed.turns.markGenerating('sess-1');
+    attributed.transformer.transform(result, 'sess-1' as never);
+    expect(attributed.turns.lastTurnEnd('sess-1')).toMatchObject({
+      clientMessageId: null,
+      unattributed: false,
+    });
   });
 });
 
@@ -83,7 +158,10 @@ function makeLogger(): jest.Mocked<Logger> {
 function makeSubagentRegistry(): jest.Mocked<
   Pick<
     SubagentRegistryService,
-    'pruneSession' | 'markPendingBackground' | 'setTaskId' | 'reconcileBackground'
+    | 'pruneSession'
+    | 'markPendingBackground'
+    | 'setTaskId'
+    | 'reconcileBackground'
   >
 > {
   return {
@@ -355,14 +433,43 @@ describe('SdkMessageTransformer — task_started (Fix 1 + Fix 2)', () => {
   it('replaces visible work while retaining live ambient agents for reconciliation', () => {
     transformer = build();
     const message = snapshot();
-    expect(transformer.transform(message)).toContainEqual(expect.objectContaining({
-      eventType: 'turn_state', phase: 'awaiting-background',
-      backgroundTasks: [{ id: 'bash-task', type: 'local_bash', status: 'running', description: 'Compile' }],
-    }));
-    expect(transformer.transform({ ...message, tasks: [{
-      task_id: 'watch', task_type: 'local_agent', description: 'Watch', ambient: true,
-    }] })).toContainEqual(expect.objectContaining({ eventType: 'turn_state', phase: 'idle', backgroundTasks: [] }));
-    expect(registry.reconcileBackground).toHaveBeenLastCalledWith('session-1', new Set(['watch']));
+    expect(transformer.transform(message)).toContainEqual(
+      expect.objectContaining({
+        eventType: 'turn_state',
+        phase: 'awaiting-background',
+        backgroundTasks: [
+          {
+            id: 'bash-task',
+            type: 'local_bash',
+            status: 'running',
+            description: 'Compile',
+          },
+        ],
+      }),
+    );
+    expect(
+      transformer.transform({
+        ...message,
+        tasks: [
+          {
+            task_id: 'watch',
+            task_type: 'local_agent',
+            description: 'Watch',
+            ambient: true,
+          },
+        ],
+      }),
+    ).toContainEqual(
+      expect.objectContaining({
+        eventType: 'turn_state',
+        phase: 'idle',
+        backgroundTasks: [],
+      }),
+    );
+    expect(registry.reconcileBackground).toHaveBeenLastCalledWith(
+      'session-1',
+      new Set(['watch']),
+    );
     transformer.transform({ ...message, session_id: '' });
     expect(registry.reconcileBackground).toHaveBeenCalledTimes(2);
   });
@@ -370,8 +477,14 @@ describe('SdkMessageTransformer — task_started (Fix 1 + Fix 2)', () => {
   it('routes through the payload session when the stream owner is blank', () => {
     transformer = build();
     const events = transformer.transform(snapshot(), '  ' as never);
-    expect(events.map((event) => event.sessionId)).toEqual(['session-1', 'session-1']);
-    expect(registry.reconcileBackground).toHaveBeenCalledWith('session-1', new Set());
+    expect(events.map((event) => event.sessionId)).toEqual([
+      'session-1',
+      'session-1',
+    ]);
+    expect(registry.reconcileBackground).toHaveBeenCalledWith(
+      'session-1',
+      new Set(),
+    );
   });
 
   function taskStarted() {
@@ -1432,10 +1545,7 @@ describe('SdkMessageTransformer — task_notification after compact_boundary', (
       shellTaskStarted('task-shared', 'toolu_shell_a') as never,
       SESSION as never,
     );
-    transformer.transform(
-      makeCompactBoundary({}) as never,
-      SESSION as never,
-    );
+    transformer.transform(makeCompactBoundary({}) as never, SESSION as never);
     transformer.transform(
       {
         ...(makeTaskStarted({

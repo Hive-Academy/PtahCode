@@ -52,8 +52,10 @@ import {
 import {
   TabManagerService,
   isValidSessionStatsSnapshot,
-  commandCenterPersonaFor,
+  chatDelegateFirstModeFor,
   commandCenterSessionRoleFor,
+  knownDelegateFirstProviderFor,
+  sessionPersonaFor,
   contextFillStats,
   type LiveModelStatsPayload,
 } from '@ptah-extension/chat-state';
@@ -1387,8 +1389,13 @@ export class SessionLoaderService {
       const resumeTab = activate
         ? this.tabManager.findTabByIdAcrossWorkspaces(resolvedTabId)?.tab
         : undefined;
-      const systemPrompt = resumeTab && commandCenterPersonaFor(resumeTab);
+      // The resumed tab is bound to the session, so its own provider decides.
+      const delegateFirstProvider = knownDelegateFirstProviderFor(resumeTab);
+      const systemPrompt =
+        resumeTab && sessionPersonaFor(resumeTab, delegateFirstProvider);
       const sessionRole = resumeTab && commandCenterSessionRoleFor(resumeTab);
+      const delegateFirst =
+        resumeTab && chatDelegateFirstModeFor(resumeTab, delegateFirstProvider);
       // A resumed New Project wizard tab keeps its questions on the page.
       const questionCards = questionCardsFor(
         resumeTab,
@@ -1403,6 +1410,7 @@ export class SessionLoaderService {
           ...(activate ? { activate: true } : {}),
           ...(systemPrompt ? { systemPrompt } : {}),
           ...(sessionRole ? { sessionRole } : {}),
+          ...(delegateFirst ? { delegateFirst } : {}),
           ...(questionCards ? { questionCards } : {}),
           workspacePath,
           historyPage: this.historyPaging.tailRequest(),
@@ -1429,6 +1437,21 @@ export class SessionLoaderService {
           resolvedTabId,
           !enforced,
         );
+      }
+      if (resumeResult.success && resumeResult.data?.cancelled !== true) {
+        if (resumeResult.data?.isChildSession === true) {
+          this.tabManager.setChildSession(resolvedTabId, true);
+        } else if (
+          (resumeResult.data?.delegateFirst === 'delegate-first' ||
+            resumeResult.data?.delegateFirst === 'hands-on') &&
+          this.tabManager.findTabByIdAcrossWorkspaces(resolvedTabId)?.tab
+            .delegateFirst === undefined
+        ) {
+          this.tabManager.setDelegateFirst(
+            resolvedTabId,
+            resumeResult.data.delegateFirst === 'delegate-first',
+          );
+        }
       }
       if (resumeResult.data?.errorCode === 'SESSION_FOLDER_UNAVAILABLE') {
         this.unavailableSessionUntil.delete(sessionId);

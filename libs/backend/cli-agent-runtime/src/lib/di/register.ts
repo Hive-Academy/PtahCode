@@ -58,6 +58,8 @@ import {
 } from '../cli-agents/external-delivery';
 import { ParentEnvelopeStoreService } from '../cli-agents/parent-delivery/parent-envelope-store.service';
 import { ParentDeliveryDrainerService } from '../cli-agents/parent-delivery/parent-delivery-drainer.service';
+import { ParentNoticeGate } from '../cli-agents/parent-delivery/parent-notice-gate';
+import { ChildNoticeLedger } from '../cli-agents/child-notice-ledger';
 import { LaneResumeGate } from '../cli-agents/lane-resume-gate';
 import { AgentReportRouter } from '../cli-agents/agent-report-router.service';
 import { AgentReportCoalescer } from '../cli-agents/agent-report-coalescer';
@@ -67,6 +69,7 @@ import { PlanLimitOwnerDiscoveryService } from '../cli-agents/limits/plan-limit-
 import { SessionChildRegistry } from '../session-children/session-child.registry';
 import { ChildWorktreeProvisioner } from '../session-children/child-worktree.provisioner';
 import { SessionSpawnerService } from '../session-children/session-spawner.service';
+import type { ISessionSpawner } from '../session-children/session-spawner.port';
 import { SessionHandoffService } from '../session-children/session-handoff.service';
 import { SessionHandoffAckStore } from '../session-children/session-handoff-ack.store';
 import { SessionHandoffChainStore } from '../session-children/session-handoff-chain.store';
@@ -119,7 +122,10 @@ import { classifyProviderAccountBinding } from '@ptah-extension/shared/schemas';
 import type { LaneAccountBindingPort } from '../cli-agents/cli-adapters/cli-adapter.interface';
 import { LaneAccountResumeError } from '../cli-agents/lane-resume-gate';
 
-type ClaudeSessionLookupSource = Pick<ProviderAccountService, 'lookupBySdkSession'>;
+type ClaudeSessionLookupSource = Pick<
+  ProviderAccountService,
+  'lookupBySdkSession'
+>;
 
 /**
  * Read-only lane binding authority over the host's provider account service
@@ -147,12 +153,16 @@ export function createClaudeLaneReadOnlyBindings(
         if (found.status === 'absent') return { status: 'absent' };
         if (found.status === 'bound') {
           const parsed = classifyProviderAccountBinding(found.binding);
-          return parsed.status === 'bound' && parsed.binding.provider === 'claude'
+          return parsed.status === 'bound' &&
+            parsed.binding.provider === 'claude'
             ? { status: 'bound', binding: parsed.binding }
             : { status: 'invalid-bound' };
         }
         return {
-          status: found.status === 'invalid-bound' ? 'invalid-bound' : 'unavailable-storage',
+          status:
+            found.status === 'invalid-bound'
+              ? 'invalid-bound'
+              : 'unavailable-storage',
         };
       } catch {
         // degradation-audit: optional-capability - an unresolvable or failing account store is a typed storage refusal, never ambient absence
@@ -213,113 +223,122 @@ export function registerCliAgentRuntimeServices(
           : null,
       );
       return new ClaudeCliAdapter(c.resolve<Logger>(TOKENS.LOGGER), {
-          loader: c.resolve<SdkModuleLoader>(SDK_TOKENS.SDK_MODULE_LOADER),
-          assembly: c.resolve<PtahCliSpawnOptions>(
-            CLI_AGENT_RUNTIME_TOKENS.SDK_PTAH_CLI_SPAWN_OPTIONS,
-          ),
-          runner: c.resolve(ClaudeSdkLaneRunner),
-          unattended: c.isRegistered(SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY, true)
-            ? () => {
-                const settings = c.isRegistered(PLATFORM_TOKENS.WORKSPACE_PROVIDER, true)
-                  ? readSessionChildSettings(c.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER))
-                  : undefined;
-                return {
-                  registry: c.resolve<UnattendedSessionPolicyRegistry>(
-                    SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
-                  ),
-                  bashAllowlist: settings?.bashAllowlist ?? DEFAULT_SESSION_CHILD_BASH_ALLOWLIST,
-                  permissionDenyWindowMs: settings?.permissionDenyWindowMs ??
-                    SESSION_CHILD_PERMISSION_DENY_WINDOW_MS.fallback,
-                };
-              }
-            : undefined,
-          permissionHandler: c.resolve<SdkPermissionHandler>(
-            SDK_TOKENS.SDK_PERMISSION_HANDLER,
-          ),
-          processSpawner: c.resolve<ISdkProcessSpawner>(
-            SDK_TOKENS.SDK_PROCESS_SPAWNER,
-          ),
-          models: {
-            getNativeClaudeModels: () =>
-              c
-                .resolve<SdkModelService>(SDK_TOKENS.SDK_MODEL_SERVICE)
-                .getNativeClaudeModels(),
-          },
-          defaults: () => ({
-            chatEffort: c
-              .resolve<ReasoningSettings>(SETTINGS_TOKENS.REASONING_SETTINGS)
-              .effort.get(),
-          }),
-          admission: () =>
-            c.isRegistered(
-              AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ACCOUNT_ADMISSION,
-              true,
-            )
-              ? c.resolve<ProviderAccountAdmissionPort>(
-                  AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ACCOUNT_ADMISSION,
-                )
-              : null,
-          // The certified persistence port (with `checkLaunchBoundary`) is
-          // bound only by a certifying host. Where it is absent or null,
-          // named admission refuses before any route or SDK load, and
-          // resumes fall back to the read-only bindings (ambient continues,
-          // bound refuses `unavailable-storage`).
-          accountPersistence: () =>
-            c.isRegistered(CLAUDE_LANE_ACCOUNT_PERSISTENCE, true)
-              ? c.resolve<ClaudeLaneAccountPersistence | null>(
-                  CLAUDE_LANE_ACCOUNT_PERSISTENCE,
-                )
-              : null,
-          accountBindings: () => readOnlyBindings,
-          policy: (cwd) =>
-            resolveSessionCapabilityPolicy(
-              c.resolve<ICapabilityResolver>(
-                SDK_TOKENS.SDK_CAPABILITY_RESOLVER,
-              ),
-              cwd,
-              logger,
-            ),
-          syncHarness: async (policy) => {
-            if (
-              policy.status !== 'verified' ||
-              !c.isRegistered(SDK_TOKENS.SDK_HARNESS_POLICY_SYNC, true)
-            )
-              return;
-            try {
-              const result = await c
-                .resolve<HarnessPolicySync>(SDK_TOKENS.SDK_HARNESS_POLICY_SYNC)
-                .apply(policy.physicalRoot, policy.harnessFingerprint);
-              if (!result.acknowledged)
-                logger.warn(
-                  '[ClaudeCliAdapter] Harness policy not acknowledged',
-                );
-            } catch {
-              logger.warn(
-                '[ClaudeCliAdapter] Harness policy sync unavailable; capability restrictions remain active',
-              );
-            }
-          },
-          planLimits: () =>
-            new PtahCliLanePlanLimits({
-              logger,
-              ptahCliId: 'claude',
-              providerId: 'claude-cli',
-              ledger: c.isRegistered(
-                AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER,
+        loader: c.resolve<SdkModuleLoader>(SDK_TOKENS.SDK_MODULE_LOADER),
+        assembly: c.resolve<PtahCliSpawnOptions>(
+          CLI_AGENT_RUNTIME_TOKENS.SDK_PTAH_CLI_SPAWN_OPTIONS,
+        ),
+        runner: c.resolve(ClaudeSdkLaneRunner),
+        unattended: c.isRegistered(
+          SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+          true,
+        )
+          ? () => {
+              const settings = c.isRegistered(
+                PLATFORM_TOKENS.WORKSPACE_PROVIDER,
                 true,
               )
-                ? c.resolve<LanePlanLimitWriter>(
-                    AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER,
+                ? readSessionChildSettings(
+                    c.resolve<IWorkspaceProvider>(
+                      PLATFORM_TOKENS.WORKSPACE_PROVIDER,
+                    ),
                   )
-                : null,
-              owners: c.resolve<LaneOwnerResolver>(
-                CLI_AGENT_RUNTIME_TOKENS.LANE_OWNER_RESOLVER,
-              ),
-              recordOwner: (id, owner) =>
-                c
-                  .resolve<AgentProcessManager>(TOKENS.AGENT_PROCESS_MANAGER)
-                  .recordQuotaOwner(id, owner),
-            }),
+                : undefined;
+              return {
+                registry: c.resolve<UnattendedSessionPolicyRegistry>(
+                  SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+                ),
+                bashAllowlist:
+                  settings?.bashAllowlist ??
+                  DEFAULT_SESSION_CHILD_BASH_ALLOWLIST,
+                permissionDenyWindowMs:
+                  settings?.permissionDenyWindowMs ??
+                  SESSION_CHILD_PERMISSION_DENY_WINDOW_MS.fallback,
+              };
+            }
+          : undefined,
+        permissionHandler: c.resolve<SdkPermissionHandler>(
+          SDK_TOKENS.SDK_PERMISSION_HANDLER,
+        ),
+        processSpawner: c.resolve<ISdkProcessSpawner>(
+          SDK_TOKENS.SDK_PROCESS_SPAWNER,
+        ),
+        models: {
+          getNativeClaudeModels: () =>
+            c
+              .resolve<SdkModelService>(SDK_TOKENS.SDK_MODEL_SERVICE)
+              .getNativeClaudeModels(),
+        },
+        defaults: () => ({
+          chatEffort: c
+            .resolve<ReasoningSettings>(SETTINGS_TOKENS.REASONING_SETTINGS)
+            .effort.get(),
+        }),
+        admission: () =>
+          c.isRegistered(
+            AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ACCOUNT_ADMISSION,
+            true,
+          )
+            ? c.resolve<ProviderAccountAdmissionPort>(
+                AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ACCOUNT_ADMISSION,
+              )
+            : null,
+        // The certified persistence port (with `checkLaunchBoundary`) is
+        // bound only by a certifying host. Where it is absent or null,
+        // named admission refuses before any route or SDK load, and
+        // resumes fall back to the read-only bindings (ambient continues,
+        // bound refuses `unavailable-storage`).
+        accountPersistence: () =>
+          c.isRegistered(CLAUDE_LANE_ACCOUNT_PERSISTENCE, true)
+            ? c.resolve<ClaudeLaneAccountPersistence | null>(
+                CLAUDE_LANE_ACCOUNT_PERSISTENCE,
+              )
+            : null,
+        accountBindings: () => readOnlyBindings,
+        policy: (cwd) =>
+          resolveSessionCapabilityPolicy(
+            c.resolve<ICapabilityResolver>(SDK_TOKENS.SDK_CAPABILITY_RESOLVER),
+            cwd,
+            logger,
+          ),
+        syncHarness: async (policy) => {
+          if (
+            policy.status !== 'verified' ||
+            !c.isRegistered(SDK_TOKENS.SDK_HARNESS_POLICY_SYNC, true)
+          )
+            return;
+          try {
+            const result = await c
+              .resolve<HarnessPolicySync>(SDK_TOKENS.SDK_HARNESS_POLICY_SYNC)
+              .apply(policy.physicalRoot, policy.harnessFingerprint);
+            if (!result.acknowledged)
+              logger.warn('[ClaudeCliAdapter] Harness policy not acknowledged');
+          } catch {
+            logger.warn(
+              '[ClaudeCliAdapter] Harness policy sync unavailable; capability restrictions remain active',
+            );
+          }
+        },
+        planLimits: () =>
+          new PtahCliLanePlanLimits({
+            logger,
+            ptahCliId: 'claude',
+            providerId: 'claude-cli',
+            ledger: c.isRegistered(
+              AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER,
+              true,
+            )
+              ? c.resolve<LanePlanLimitWriter>(
+                  AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER,
+                )
+              : null,
+            owners: c.resolve<LaneOwnerResolver>(
+              CLI_AGENT_RUNTIME_TOKENS.LANE_OWNER_RESOLVER,
+            ),
+            recordOwner: (id, owner) =>
+              c
+                .resolve<AgentProcessManager>(TOKENS.AGENT_PROCESS_MANAGER)
+                .recordQuotaOwner(id, owner),
+          }),
       });
     }),
   });
@@ -349,11 +368,17 @@ export function registerCliAgentRuntimeServices(
   container.registerSingleton(AgentSpawnEnvironment);
   container.registerSingleton(AgentOutputBuffer);
   // The default limits apply. Tests construct the outbox with small limits.
-  container.register<ExternalOutboxOptions>(EXTERNAL_OUTBOX_OPTIONS, { useValue: {} });
+  container.register<ExternalOutboxOptions>(EXTERNAL_OUTBOX_OPTIONS, {
+    useValue: {},
+  });
   container.registerSingleton(ExternalCompletionOutbox);
   container.registerSingleton(ExternalCompletionRecorder);
-  container.register(CLI_AGENT_RUNTIME_TOKENS.EXTERNAL_COMPLETION_OUTBOX, { useToken: ExternalCompletionOutbox });
-  container.register(CLI_AGENT_RUNTIME_TOKENS.EXTERNAL_COMPLETION_RECORDER, { useToken: ExternalCompletionRecorder });
+  container.register(CLI_AGENT_RUNTIME_TOKENS.EXTERNAL_COMPLETION_OUTBOX, {
+    useToken: ExternalCompletionOutbox,
+  });
+  container.register(CLI_AGENT_RUNTIME_TOKENS.EXTERNAL_COMPLETION_RECORDER, {
+    useToken: ExternalCompletionRecorder,
+  });
   // Registered by class, not by token: the only consumer is the process
   // manager in this same lib, which injects it directly. Its optional
   // `TOKENS.AGENT_ADAPTER` injection is safe because all three hosts call
@@ -363,8 +388,41 @@ export function registerCliAgentRuntimeServices(
   // `libs/backend/cli-engine/src/lib/container.ts:629`), so nothing can
   // construct the notifier while the adapter is still absent (TASK_2026_515).
   container.registerSingleton(ParentEnvelopeStoreService);
+  container.register(ParentNoticeGate, {
+    useFactory: instanceCachingFactory((c) => {
+      const gate = new ParentNoticeGate(
+        c.isRegistered(TOKENS.LOGGER, true)
+          ? c.resolve<Logger>(TOKENS.LOGGER)
+          : null,
+      );
+      gate.setCarrySource({
+        takeQuietCarried: (parentSessionId) => {
+          if (!c.isRegistered(CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER, true)) {
+            return [];
+          }
+          return (
+            c
+              .resolve<ISessionSpawner>(
+                CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER,
+              )
+              .takeQuietCarried?.(parentSessionId) ?? []
+          );
+        },
+        restoreQuietCarried: (parentSessionId, items) => {
+          if (!c.isRegistered(CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER, true)) {
+            return;
+          }
+          c.resolve<ISessionSpawner>(
+            CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER,
+          ).restoreQuietCarried?.(parentSessionId, items);
+        },
+      });
+      return gate;
+    }),
+  });
   container.registerSingleton(ParentDeliveryDrainerService);
   container.registerSingleton(AgentReportCoalescer);
+  container.registerSingleton(ChildNoticeLedger);
   // Before the router and manager: the router injects the journal optionally.
   registerAgentMessageJournal(container);
   registerAgentOutputJournal(container);
@@ -384,7 +442,10 @@ export function registerCliAgentRuntimeServices(
           c.resolve(ParentDeliveryDrainerService),
           // Lazy: `wireAgentEventListeners` registers the checkpoint after this.
           () =>
-            c.isRegistered(CLI_AGENT_RUNTIME_TOKENS.LANE_TERMINAL_CHECKPOINT, true)
+            c.isRegistered(
+              CLI_AGENT_RUNTIME_TOKENS.LANE_TERMINAL_CHECKPOINT,
+              true,
+            )
               ? c.resolve<LaneTerminalCheckpoint>(
                   CLI_AGENT_RUNTIME_TOKENS.LANE_TERMINAL_CHECKPOINT,
                 )
@@ -392,7 +453,10 @@ export function registerCliAgentRuntimeServices(
           c.resolve(AgentReportCoalescer),
           // Forward delivery after a kept handoff. Registered below; the
           // factory runs on first resolve, after registration completes.
-          c.isRegistered(CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_ACK_STORE, true)
+          c.isRegistered(
+            CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_ACK_STORE,
+            true,
+          )
             ? c.resolve<SessionHandoffAckStore>(
                 CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_ACK_STORE,
               )
@@ -403,8 +467,13 @@ export function registerCliAgentRuntimeServices(
                   SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE,
                 )
               : null,
+          c.resolve(ParentNoticeGate),
+          c.resolve(ChildNoticeLedger),
         ),
     ),
+  });
+  container.register(CLI_AGENT_RUNTIME_TOKENS.LANE_COMPLETION_NOTIFIER, {
+    useToken: LaneCompletionNotifier,
   });
   // A cached factory, not a class: the gate's constructor takes the output
   // channel plus spec-only seams the container cannot resolve by type. The
@@ -436,8 +505,11 @@ export function registerCliAgentRuntimeServices(
     { lifecycle: Lifecycle.Singleton },
   );
   container.register(CLI_AGENT_RUNTIME_TOKENS.LANE_INSTRUCTION_FILE_STORE, {
-    useFactory: instanceCachingFactory((c) =>
-      new LaneInstructionFileStore(c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)),
+    useFactory: instanceCachingFactory(
+      (c) =>
+        new LaneInstructionFileStore(
+          c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER),
+        ),
     ),
   });
   container.registerSingleton(
@@ -481,7 +553,9 @@ export function registerCliAgentRuntimeServices(
   });
   container.registerSingleton(SessionHandoffService);
   container.registerSingleton(SessionHandoffAckStore);
-  container.register(CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_ACK_STORE, { useToken: SessionHandoffAckStore });
+  container.register(CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_ACK_STORE, {
+    useToken: SessionHandoffAckStore,
+  });
   container.register(CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF, {
     useToken: SessionHandoffService,
   });

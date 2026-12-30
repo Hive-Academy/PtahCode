@@ -1,15 +1,17 @@
 ---
 id: TASK_2026_637_e30b
-status: in_progress
+status: cancelled
 type: FEATURE
 title: >-
-  Thoth UI epic: Overview tab, quarantine list and restore, retention fault notice, locale
+  Thoth UI epic: Overview tab, quarantine list and restore, retention fault
+  notice, locale
 depends_on: []
-created: "2026-10-12T19:39:38.235Z"
-updated: "2026-11-07T00:00:00.000Z"
+created: '2026-10-12T19:39:38.235Z'
+updated: '2026-12-29T13:15:10.775Z'
 description: >-
-  Epic for the Electron Thoth memory UI (tabs memory, skills, cron, gateway). Children: 587
-  Overview, 572 quarantine list and restore, 517 retention fault notice, 641 locale, 457, 266.
+  Epic for the Electron Thoth memory UI (tabs memory, skills, cron, gateway).
+  Children: 587 Overview, 572 quarantine list and restore, 517 retention fault
+  notice, 641 locale, 457, 266.
 estimate: XL
 labels:
   - epic

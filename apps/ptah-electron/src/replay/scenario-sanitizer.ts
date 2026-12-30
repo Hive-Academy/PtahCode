@@ -235,6 +235,7 @@ export const DEFAULT_ALLOWED_RPC_METHODS: ReadonlySet<string> = new Set<string>(
     'harness:get-proposal',
     'harness:health',
     'harness:get-skill-selection',
+    'harness:skill-drafts-list',
     'memory:list',
     'memory:search',
     'memory:get',
@@ -447,6 +448,7 @@ const FILE_CONTENT_RPC_METHODS = new Set([
   'git:reviewFile',
   'git:stashShow',
   'git:reviewChanges',
+  'harness:skill-drafts-list',
 ]);
 
 const DIFF_FIELD_NAMES = new Set(['diff', 'patch', 'rawDiff', 'unifiedDiff']);
@@ -816,6 +818,26 @@ function extractFilePathFromObject(
     }
   }
   return undefined;
+}
+
+/**
+ * Replaces each draft's `workspaceName` in a sanitized
+ * `harness:skill-drafts-list` response, in place. It is the folder name of a
+ * real workspace and is not a path, so the path scrubbing leaves it alone.
+ */
+function replaceSkillDraftWorkspaceNames(list: unknown): void {
+  const drafts = (list as { drafts?: unknown } | null)?.drafts;
+  if (!Array.isArray(drafts)) return;
+  for (const draft of drafts) {
+    if (
+      draft !== null &&
+      typeof draft === 'object' &&
+      typeof (draft as { workspaceName?: unknown }).workspaceName === 'string'
+    ) {
+      (draft as { workspaceName: string }).workspaceName =
+        SYNTHETIC_WORKSPACE_NAME;
+    }
+  }
 }
 
 function toStringSet(
@@ -1645,7 +1667,11 @@ export function sanitizeScenario(
   // Sanitize RPC map
   const sanitizedRpc: Record<string, unknown> = {};
   for (const [method, data] of Object.entries(rawRpc)) {
-    if (method === 'auth:codexLogin' || method === 'auth:codexLoginCancel' || !allowedRpc.has(method)) {
+    if (
+      method === 'auth:codexLogin' ||
+      method === 'auth:codexLoginCancel' ||
+      !allowedRpc.has(method)
+    ) {
       if (strict) {
         throw new Error(
           `Disallowed or unknown RPC method in scenario: ${method}`,
@@ -1667,6 +1693,9 @@ export function sanitizeScenario(
       activeFolder: SYNTHETIC_WORKSPACE_ROOT,
       name: SYNTHETIC_WORKSPACE_NAME,
     };
+  }
+  if ('harness:skill-drafts-list' in sanitizedRpc) {
+    replaceSkillDraftWorkspaceNames(sanitizedRpc['harness:skill-drafts-list']);
   }
   if ('attention:getSnapshot' in sanitizedRpc) {
     const snap = sanitizedRpc['attention:getSnapshot'];
@@ -1706,7 +1735,11 @@ export function sanitizeScenario(
     Array<{ readonly match: Record<string, unknown>; readonly data: unknown }>
   > = {};
   for (const [method, casesValue] of Object.entries(rawRpcCases)) {
-    if (method === 'auth:codexLogin' || method === 'auth:codexLoginCancel' || !allowedRpc.has(method)) {
+    if (
+      method === 'auth:codexLogin' ||
+      method === 'auth:codexLoginCancel' ||
+      !allowedRpc.has(method)
+    ) {
       if (strict) {
         throw new Error(
           `Disallowed or unknown RPC method in rpcCases: ${method}`,
@@ -1730,16 +1763,22 @@ export function sanitizeScenario(
             : {};
         const matchFile = extractFilePathFromObject(rawMatch);
         const allowFile = isFileAllowed(matchFile);
+        const match = sanitizeValue(
+          rawMatch,
+          `$.rpcCases.${method}[${idx}].match`,
+          { rpcMethod: method, allowFileContent: allowFile },
+        ) as Record<string, unknown>;
+        const data = sanitizeValue(
+          entry.data ?? null,
+          `$.rpcCases.${method}[${idx}].data`,
+          { rpcMethod: method, allowFileContent: allowFile },
+        );
+        if (method === 'harness:skill-drafts-list') {
+          replaceSkillDraftWorkspaceNames(data);
+        }
         return {
-          match: sanitizeValue(rawMatch, `$.rpcCases.${method}[${idx}].match`, {
-            rpcMethod: method,
-            allowFileContent: allowFile,
-          }) as Record<string, unknown>,
-          data: sanitizeValue(
-            entry.data ?? null,
-            `$.rpcCases.${method}[${idx}].data`,
-            { rpcMethod: method, allowFileContent: allowFile },
-          ),
+          match,
+          data,
         };
       });
     if (sanitizedCases.length > 0) {
@@ -1759,7 +1798,11 @@ export function sanitizeScenario(
     { readonly error: string; readonly errorCode?: string }
   > = {};
   for (const [method, errValue] of Object.entries(rawRpcErrors)) {
-    if (method === 'auth:codexLogin' || method === 'auth:codexLoginCancel' || !allowedRpc.has(method)) {
+    if (
+      method === 'auth:codexLogin' ||
+      method === 'auth:codexLoginCancel' ||
+      !allowedRpc.has(method)
+    ) {
       if (strict) {
         throw new Error(
           `Disallowed or unknown RPC method in rpcErrors: ${method}`,

@@ -11,6 +11,7 @@ import {
   stopWorkerShellsAsync,
   WorkerShellSurvivorError,
 } from './pi-worker-shells';
+import { isSignalablePid } from '../safe-pid';
 import { randomUUID } from 'node:crypto';
 import type {
   ProviderSessionEvent,
@@ -308,8 +309,7 @@ export function piProcessFactory(
           child.kill();
           return;
         }
-        if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid)
-          return;
+        if (!isSignalablePid(pid)) return;
         if (!killOptions?.keepBackground) {
           try {
             stopWorkerShells(pid, { ledgerPath });

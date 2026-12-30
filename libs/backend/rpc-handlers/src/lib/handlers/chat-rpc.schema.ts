@@ -31,6 +31,7 @@ import { z } from 'zod';
 import {
   CARRY_OVER_VISIBLE_TURNS_LIMITS,
   CHAT_ABORT_SOURCES,
+  CHAT_TURN_ATTACHMENT_LIMITS,
   CLIENT_MESSAGE_ID_PATTERN,
 } from '@ptah-extension/shared';
 import {
@@ -71,6 +72,10 @@ const uuidString = (label: string) =>
       message: `${label} must be a UUID v4`,
     });
 
+const DelegateFirstModeSchema = z
+  .enum(['delegate-first', 'hands-on'])
+  .optional();
+
 /**
  * `chat:start` params — `tabId` is required (REQUIRED for new conversations
  * per `ChatStartParams` docs); surface mode and MCP tool profile are optional.
@@ -89,6 +94,7 @@ export const ChatStartParamsSchema = z
     sessionRole: z.literal('command-center').optional(),
     questionCards: z.enum(['page', 'cards']).optional(),
     ptahUiFence: z.boolean().optional(),
+    delegateFirst: DelegateFirstModeSchema,
     accountSelection: ProviderAccountSelectionSchema.optional(),
     clientMessageId: z.string().regex(CLIENT_MESSAGE_ID_PATTERN).optional(),
   })
@@ -104,7 +110,10 @@ const QueuedPayloadSchema = z.object({
     .string({ error: 'prompt must be a string' })
     .min(1)
     .max(1024 * 1024),
-  files: z.array(z.string().min(1).max(4096)).max(64).optional(),
+  files: z
+    .array(z.string().min(1).max(CHAT_TURN_ATTACHMENT_LIMITS.maxFilePathLength))
+    .max(CHAT_TURN_ATTACHMENT_LIMITS.maxFiles)
+    .optional(),
   images: z
     .array(
       z
@@ -112,12 +121,15 @@ const QueuedPayloadSchema = z.object({
           data: z
             .string()
             .min(1)
-            .max(20 * 1024 * 1024),
-          mediaType: z.string().min(1).max(128),
+            .max(CHAT_TURN_ATTACHMENT_LIMITS.maxImageDataLength),
+          mediaType: z
+            .string()
+            .min(1)
+            .max(CHAT_TURN_ATTACHMENT_LIMITS.maxMediaTypeLength),
         })
         .strict(),
     )
-    .max(16)
+    .max(CHAT_TURN_ATTACHMENT_LIMITS.maxImages)
     .optional(),
 });
 
@@ -134,11 +146,14 @@ export const ChatContinueParamsSchema = z
     sessionRole: z.literal('command-center').optional(),
     questionCards: z.enum(['page', 'cards']).optional(),
     ptahUiFence: z.boolean().optional(),
+    delegateFirst: DelegateFirstModeSchema,
     accountSelection: ProviderAccountSelectionSchema.optional(),
     /** Backend-owned follow-up (TASK_2026_884). */
     queueIntent: z.literal('next-turn').optional(),
     /** Idle-only admission of a normal send; refused with TURN_IN_FLIGHT. */
     admission: z.literal('require-idle').optional(),
+    /** The composer voice stage produced the prompt (bot run channel). */
+    voice: z.literal(true).optional(),
   })
   .passthrough()
   .superRefine((value, ctx) => {
@@ -215,6 +230,7 @@ export const ChatResumeParamsSchema = z
     tabId: uuidString('tabId'),
     sessionId: uuidString('sessionId'),
     ptahUiFence: z.boolean().optional(),
+    delegateFirst: DelegateFirstModeSchema,
     sessionRole: z.literal('command-center').optional(),
     questionCards: z.enum(['page', 'cards']).optional(),
     historyBlockOwners: z.literal(true).optional(),
@@ -300,7 +316,9 @@ export const ChatCarryOverParamsSchema = z
         z
           .object({
             role: z.enum(['user', 'assistant']),
-            text: z.string().max(CARRY_OVER_VISIBLE_TURNS_LIMITS.maxCharsPerTurn),
+            text: z
+              .string()
+              .max(CARRY_OVER_VISIBLE_TURNS_LIMITS.maxCharsPerTurn),
           })
           .strict(),
       )

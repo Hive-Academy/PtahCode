@@ -30,6 +30,10 @@ function setup(delegateFirst?: Pick<DelegateFirstService, 'inherit'>) {
     authorizeSessionAccess: jest.fn().mockResolvedValue({}),
     chatSession: { gateSessionAccount: jest.fn().mockResolvedValue(undefined) },
     sdkAdapter: { forkSession },
+    // An ordinary session: the required ownership guard admits it.
+    botOwnershipGuard: {
+      assertNotBotOwned: jest.fn().mockResolvedValue(undefined),
+    },
     sentryService: { captureException: jest.fn() },
     logger: createMockLogger(),
     delegateFirst,

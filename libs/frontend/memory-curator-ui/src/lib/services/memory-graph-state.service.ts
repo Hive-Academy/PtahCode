@@ -69,6 +69,9 @@ export class MemoryGraphStateService {
   private readonly _selectedIds = signal<readonly string[]>([]);
   private readonly _searchQuery = signal('');
   private readonly _view = signal<GraphViewOptions>(DEFAULT_GRAPH_VIEW);
+  private readonly _filtersOpenByWorkspace = signal<
+    Readonly<Record<string, boolean>>
+  >({});
   private requestSeq = 0;
   private lastWorkspacePath = this.appState.workspaceInfo()?.path ?? null;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -94,17 +97,36 @@ export class MemoryGraphStateService {
   public readonly selectedIds = this._selectedIds.asReadonly();
   public readonly searchQuery = this._searchQuery.asReadonly();
   public readonly view = this._view.asReadonly();
+  public readonly filtersOpen = computed<boolean | null>(() => {
+    const key = this.appState.workspaceInfo()?.path ?? '__none__';
+    const overrides = this._filtersOpenByWorkspace();
+    return key in overrides ? overrides[key] : null;
+  });
   public readonly nodes = computed(() => this._result()?.nodes ?? []);
-  public readonly edges = computed(() => {
-    const filters = this._filters();
-    return (this._result()?.edges ?? []).filter(
+  /**
+   * Edges between visible nodes that pass the similarity threshold,
+   * independent of the edge-kind toggles.
+   */
+  public readonly thresholdedEdges = computed(() => {
+    const result = this._result();
+    if (!result) return [];
+    const nodeIds = new Set(result.nodes.map((node) => node.id));
+    const minSimilarity = this._filters().minSimilarity;
+    return result.edges.filter(
       (edge) =>
-        filters.edgeKinds.includes(edge.kind) &&
-        (edge.kind !== 'semantic' || edge.weight >= filters.minSimilarity),
+        nodeIds.has(edge.source) &&
+        nodeIds.has(edge.target) &&
+        (edge.kind !== 'semantic' || edge.weight >= minSimilarity),
+    );
+  });
+  public readonly edges = computed(() => {
+    const edgeKinds = this._filters().edgeKinds;
+    return this.thresholdedEdges().filter((edge) =>
+      edgeKinds.includes(edge.kind),
     );
   });
   public readonly edgeCounts = computed(() => {
-    const edges = this._result()?.edges ?? [];
+    const edges = this.thresholdedEdges();
     return {
       semantic: edges.filter((edge) => edge.kind === 'semantic').length,
       subject: edges.filter((edge) => edge.kind === 'subject').length,
@@ -129,19 +151,28 @@ export class MemoryGraphStateService {
     graphSearch(this.nodes(), this._searchQuery()),
   );
   public readonly sessions = this._sessions.asReadonly();
+  public readonly activeFilterCount = computed(() => {
+    const f = this._filters();
+    let count = 0;
+    if (f.tiers.length > 0) count++;
+    if (f.kinds.length > 0) count++;
+    if (f.pinnedOnly) count++;
+    if (f.scope !== DEFAULT_GRAPH_FILTERS.scope) count++;
+    if (f.sessionId !== null) count++;
+    if (f.createdFrom !== null || f.createdTo !== null) count++;
+    if (
+      f.edgeKinds.length !== ALL_EDGES.length ||
+      !ALL_EDGES.every((kind) => f.edgeKinds.includes(kind))
+    ) {
+      count++;
+    }
+    if (f.minSimilarity !== DEFAULT_GRAPH_FILTERS.minSimilarity) count++;
+    return count;
+  });
   public readonly isDefaultFilters = computed(() => {
     const f = this._filters();
     return (
-      f.tiers.length === 0 &&
-      f.kinds.length === 0 &&
-      !f.pinnedOnly &&
-      f.scope === 'workspace' &&
-      f.sessionId === null &&
-      f.createdFrom === null &&
-      f.createdTo === null &&
-      f.edgeKinds.length === ALL_EDGES.length &&
-      ALL_EDGES.every((kind) => f.edgeKinds.includes(kind)) &&
-      f.minSimilarity === DEFAULT_GRAPH_FILTERS.minSimilarity &&
+      this.activeFilterCount() === 0 &&
       f.maxNodes === DEFAULT_GRAPH_FILTERS.maxNodes
     );
   });
@@ -271,10 +302,17 @@ export class MemoryGraphStateService {
       this.scheduleRefresh();
   }
   public resetFilters(): void {
-    this.patchFilters(DEFAULT_GRAPH_FILTERS);
+    this.patchFilters({ ...DEFAULT_GRAPH_FILTERS, createdPreset: undefined });
   }
   public patchView(patch: Partial<GraphViewOptions>): void {
     this._view.update((view) => ({ ...view, ...patch }));
+  }
+  public setFiltersOpen(open: boolean): void {
+    const key = this.appState.workspaceInfo()?.path ?? '__none__';
+    this._filtersOpenByWorkspace.update((overrides) => ({
+      ...overrides,
+      [key]: open,
+    }));
   }
   public setSearchQuery(query: string): void {
     this._searchQuery.set(query);
@@ -293,6 +331,7 @@ export class MemoryGraphStateService {
     );
   }
   public async showUpToMax(): Promise<void> {
+    if (this._filters().maxNodes >= MEMORY_GRAPH_LIMITS.maxNodes.max) return;
     this._filters.update((filters) => ({
       ...filters,
       maxNodes: MEMORY_GRAPH_LIMITS.maxNodes.max,

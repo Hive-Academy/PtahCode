@@ -98,14 +98,28 @@ it('redacts successful data and drops data from failed replies', async () => {
   const envelope = { type: 'rpc:response', data };
   gateway.dispatchRpc
     .mockResolvedValueOnce(Object.freeze({ ...envelope, success: true }))
-    .mockResolvedValueOnce({ ...envelope, success: false, error: 'Unavailable' });
+    .mockResolvedValueOnce({
+      ...envelope,
+      success: false,
+      error: 'Unavailable',
+    });
   await run(call());
   await run(call());
   expect(redact).toHaveBeenCalledTimes(1);
   expect(redact).toHaveBeenCalledWith(data);
   expect(ws.send.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
-    { type: 'rpc:response', correlationId: id, success: true, data: { visible: true } },
-    { type: 'rpc:response', correlationId: id, success: false, error: 'Unavailable' },
+    {
+      type: 'rpc:response',
+      correlationId: id,
+      success: true,
+      data: { visible: true },
+    },
+    {
+      type: 'rpc:response',
+      correlationId: id,
+      success: false,
+      error: 'Unavailable',
+    },
   ]);
 });
 
@@ -138,7 +152,11 @@ it.each(['response', 'payload'])(
   async (field) => {
     const { gateway, run, lines, client } = setup();
     const type = M.SDK_PERMISSION_RESPONSE;
-    const answer = Object.freeze({ id, decision: 'always_allow', reason: 'private' });
+    const answer = Object.freeze({
+      id,
+      decision: 'always_allow',
+      reason: 'private',
+    });
     const frame = Object.freeze({ type, [field]: answer });
     await run(frame);
     expect(gateway.dispatchFireAndForget).toHaveBeenCalledTimes(1);
@@ -149,13 +167,31 @@ it.each(['response', 'payload'])(
     );
     expect(frame[field]).toBe(answer);
     expect(answer.decision).toBe('always_allow');
-    expect(lines.filter((line) => line.includes('prompt-answer-downgraded'))).toEqual([
+    expect(
+      lines.filter((line) => line.includes('prompt-answer-downgraded')),
+    ).toEqual([
       `[remote-access] prompt-answer-downgraded type=${type} promptId=cid#abcdefab`,
     ]);
     expect(lines.join('')).not.toContain('private');
     expect(lines.join('')).not.toContain(id);
   },
 );
+
+it('forwards a permission answer with the remote client source, never as the desktop', async () => {
+  // The host maps any non-desktop source to a remote answer, which a bot
+  // run's prompt refuses; the frame cannot pick its own source.
+  const { gateway, run, client } = setup();
+  const type = M.SDK_PERMISSION_RESPONSE;
+  await run({ type, response: { id, decision: 'allow' }, source: 'desktop' });
+  expect(gateway.dispatchFireAndForget).toHaveBeenCalledTimes(1);
+  const [, , source] = gateway.dispatchFireAndForget.mock.calls[0];
+  expect(source).toEqual(client.source);
+  expect(source).toEqual({
+    kind: 'remote',
+    deviceId: 'dev',
+    clientId: expect.any(String),
+  });
+});
 
 it('uses host ids and restores the client id only on the reply', async () => {
   const { ws, gateway, run } = setup();
@@ -220,4 +256,88 @@ it.each([
   expect(lines.join('')).toContain('cid#');
   expect(lines.join('')).not.toContain('1234-4567');
   expect(lines.join('')).not.toContain('prompt-answer-downgraded');
+});
+
+describe('wake probe dispatch (remote:ping)', () => {
+  it('replies only with { type: remote:pong, id } via client.send without touching activity or heartbeat', async () => {
+    const { ws, store, gateway, client } = setup();
+    const hub = { activity: jest.fn() };
+    const sendSpy = jest.spyOn(client, 'send');
+    client.pingSentAt = 123;
+
+    await dispatchRemoteRpc(
+      { type: 'remote:ping', id: 7 },
+      client,
+      hub,
+      gateway,
+    );
+
+    expect(sendSpy).toHaveBeenCalledWith({ type: 'remote:pong', id: 7 });
+    expect(ws.send).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(ws.send.mock.calls[0][0])).toEqual({
+      type: 'remote:pong',
+      id: 7,
+    });
+    expect(hub.activity).not.toHaveBeenCalled();
+    expect(store.touch).not.toHaveBeenCalled();
+    expect(gateway.dispatchRpc).not.toHaveBeenCalled();
+    expect(gateway.dispatchFireAndForget).not.toHaveBeenCalled();
+    expect(client.pingSentAt).toBe(123);
+    expect(ws.close).not.toHaveBeenCalled();
+  });
+
+  it('ignores malformed probes without closing and without consuming the rate-limit slot', async () => {
+    const { run, ws } = setup();
+    for (const bad of [
+      { type: 'remote:ping' },
+      { type: 'remote:ping', id: 0 },
+      { type: 'remote:ping', id: -2 },
+      { type: 'remote:ping', id: 1.5 },
+      { type: 'remote:ping', id: Number.MAX_SAFE_INTEGER + 1 },
+      { type: 'remote:ping', id: '1' },
+      { type: 'remote:ping', id: 1, extra: 'no' },
+    ]) {
+      await run(bad);
+    }
+    expect(ws.send).not.toHaveBeenCalled();
+    expect(ws.close).not.toHaveBeenCalled();
+
+    await run({ type: 'remote:ping', id: 1 });
+    expect(ws.send).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(ws.send.mock.calls[0][0])).toEqual({
+      type: 'remote:pong',
+      id: 1,
+    });
+  });
+
+  it('rate-limits excess probes to at most one pong per second per client without closing', async () => {
+    const { run, ws, client } = setup();
+    client.authenticate({
+      deviceId: 'dev',
+      lastSeenAt: 0,
+      absoluteExpiresAt: 10_000,
+    });
+    await run({ type: 'remote:ping', id: 1 });
+    await run({ type: 'remote:ping', id: 2 });
+    jest.advanceTimersByTime(999);
+    await run({ type: 'remote:ping', id: 3 });
+    expect(ws.send).toHaveBeenCalledTimes(1);
+    expect(ws.close).not.toHaveBeenCalled();
+
+    jest.advanceTimersByTime(1);
+    await run({ type: 'remote:ping', id: 4 });
+    expect(ws.send).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(ws.send.mock.calls[1][0])).toEqual({
+      type: 'remote:pong',
+      id: 4,
+    });
+  });
+
+  it('refuses pong when client is not deliverable or has expired', async () => {
+    const { run, ws } = setup();
+    jest.setSystemTime(1000);
+    await run({ type: 'remote:ping', id: 1 });
+    expect(ws.send).not.toHaveBeenCalled();
+    expect(ws.close).toHaveBeenCalledWith(4401, 'expired');
+  });
 });

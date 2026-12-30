@@ -268,6 +268,9 @@ function fixture(
   const finished = jest
     .spyOn(statuses, 'finished')
     .mockResolvedValue(undefined);
+  const skippedStatus = jest
+    .spyOn(statuses, 'skipped')
+    .mockResolvedValue(undefined);
   const laneSelection = Object.create(
     ReviewLaneSelectionService.prototype,
   ) as ReviewLaneSelectionService;
@@ -334,6 +337,7 @@ function fixture(
     github,
     scan,
     statuses,
+    skippedStatus,
   };
 }
 
@@ -1588,7 +1592,6 @@ describe('ReviewOrchestratorService', () => {
       { generation: claim.generation },
     );
   });
-
   it('marks a run partial and does not count a salvaged deadline lens as completed', async () => {
     const f = fixture(true);
     f.triageRun.mockResolvedValue({
@@ -1786,6 +1789,32 @@ describe('ReviewOrchestratorService', () => {
         verifierSalvaged: true,
         published: true,
       }),
+    );
+  });
+  it('skips the lens stages for a docs-only diff and reports the skip', async () => {
+    const f = fixture(true);
+    f.contextRun.mockResolvedValue({
+      ...contextValue,
+      skipped: 'docs-only',
+      coverage: [
+        'diff-complete',
+        'excluded:workflow-artifacts (2 files)',
+        'skipped:docs-only',
+      ],
+    });
+    await f.coordinator.drain('worker', Date.now() + 10_000);
+    expect(f.triageRun).not.toHaveBeenCalled();
+    expect(f.lensRun).not.toHaveBeenCalled();
+    expect(f.verificationRun).not.toHaveBeenCalled();
+    expect(f.publicationRun).not.toHaveBeenCalled();
+    expect(f.skippedStatus).toHaveBeenCalledWith(claim, 'docs-only');
+    expect(f.releaseSource).toHaveBeenCalled();
+    expect(f.finished).not.toHaveBeenCalled();
+    expect(f.release).toHaveBeenCalledWith(
+      claim.attemptId,
+      claim.lease.owner,
+      'succeeded',
+      { generation: claim.generation },
     );
   });
   it.each([

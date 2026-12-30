@@ -33,7 +33,13 @@
  * quarantines stuck ones in bounded, yielding batches (TASK_2026_440).
  */
 import { inject, injectable } from 'tsyringe';
-import { blankToUndefined } from '@ptah-extension/shared';
+import {
+  blankToUndefined,
+  DESKTOP_REDACTED_TEXT,
+  isDesktopControlToolName,
+  isDesktopSecretTool,
+  redactDesktopToolInput,
+} from '@ptah-extension/shared';
 import { RepeatedWarningLimiter, TOKENS } from '@ptah-extension/vscode-core';
 import {
   MEMORY_CONTRACT_TOKENS,
@@ -57,6 +63,7 @@ import {
   type QueueScope,
   type SqlFragment,
 } from './memory-partition';
+import { observationHoldsAttachment } from './attachment-exclusion';
 
 export type ObservationKind =
   | 'tool-use'
@@ -337,8 +344,14 @@ function rowToObservation(row: ObservationRow): ObservationQueueRow {
     promptNumber: row.prompt_number,
     kind: row.kind,
     toolName: row.tool_name,
-    toolInputJson: row.tool_input_json,
-    toolResponseText: row.tool_response_text,
+    toolInputJson:
+      redactObservationToolInputJson(row.tool_name, row.tool_input_json) ??
+      null,
+    toolResponseText:
+      redactObservationToolResponseText(
+        row.tool_name,
+        row.tool_response_text,
+      ) ?? null,
     assistantMessage: row.assistant_message,
     userPrompt: row.user_prompt,
     filePath: row.file_path,
@@ -347,13 +360,51 @@ function rowToObservation(row: ObservationRow): ObservationQueueRow {
   };
 }
 
+function redactObservationToolResponseText(
+  toolName: string | null | undefined,
+  toolResponseText: string | null | undefined,
+): string | null | undefined {
+  if (!toolResponseText || !toolName) return toolResponseText;
+  if (!isDesktopControlToolName(toolName)) return toolResponseText;
+  return DESKTOP_REDACTED_TEXT;
+}
+
+function redactObservationToolInputJson(
+  toolName: string | null | undefined,
+  toolInputJson: string | null | undefined,
+): string | null | undefined {
+  if (!toolInputJson || !toolName) return toolInputJson;
+  if (!isDesktopSecretTool(toolName)) {
+    return toolInputJson;
+  }
+  try {
+    const parsed: unknown = JSON.parse(toolInputJson);
+    if (
+      parsed !== null &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed)
+    ) {
+      return JSON.stringify(redactDesktopToolInput(toolName, parsed));
+    }
+  } catch {
+    // Fail closed for malformed/truncated JSON on desktop secret tools.
+  }
+  return JSON.stringify({ redacted: DESKTOP_REDACTED_TEXT });
+}
+
 function rowToDraft(row: ObservationDraftDbRow): ObservationDraftRow {
   return {
     id: row.id,
     kind: row.kind,
     toolName: row.tool_name,
-    toolInputJson: row.tool_input_json,
-    toolResponseText: row.tool_response_text,
+    toolInputJson:
+      redactObservationToolInputJson(row.tool_name, row.tool_input_json) ??
+      null,
+    toolResponseText:
+      redactObservationToolResponseText(
+        row.tool_name,
+        row.tool_response_text,
+      ) ?? null,
     assistantMessage: row.assistant_message,
     userPrompt: row.user_prompt,
     filePath: row.file_path,
@@ -485,6 +536,18 @@ export class ObservationQueueStore {
       return;
     }
 
+    if (scope.kind === 'bot' && observationHoldsAttachment(row)) {
+      // Bot observation fails closed on attached files by exclusion
+      // (TASK_2026_2696 A6): the raw row is checked for `<file path="` before
+      // the 16 KiB cut below can remove its closing tag, and a row that holds
+      // it is never stored. Ordinary rows are unchanged.
+      this.logger.warn(
+        '[memory-curator] observation-queue enqueue skipped — bot row holds an attached file',
+        { kind: row.kind },
+      );
+      return;
+    }
+
     if (this.pending.length >= MAX_PENDING_ROWS) {
       // Only reachable while the connection is down — a successful flush always
       // empties the buffer. Drop the observation rather than grow without bound.
@@ -505,11 +568,11 @@ export class ObservationQueueStore {
         kind: row.kind,
         tool_name: row.toolName ?? null,
         tool_input_json: truncateUtf8(
-          row.toolInputJson,
+          redactObservationToolInputJson(row.toolName, row.toolInputJson),
           OBSERVATION_TOOL_INPUT_MAX_BYTES,
         ),
         tool_response_text: truncateUtf8(
-          row.toolResponseText,
+          redactObservationToolResponseText(row.toolName, row.toolResponseText),
           OBSERVATION_TOOL_RESPONSE_MAX_BYTES,
         ),
         assistant_message: truncateUtf8(
@@ -832,7 +895,12 @@ export class ObservationQueueStore {
       ...pred.params,
       clamped,
     ) as ObservationRow[];
-    return rows.map(rowToObservation);
+    const observations = rows.map(rowToObservation);
+    // A bot row stored before the enqueue exclusion may hold an attached
+    // file (TASK_2026_2696 A6): a bot scope never reads it back.
+    return scope.kind === 'bot'
+      ? observations.filter((row) => !observationHoldsAttachment(row))
+      : observations;
   }
 
   /**

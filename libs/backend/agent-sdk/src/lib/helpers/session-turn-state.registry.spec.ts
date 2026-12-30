@@ -184,6 +184,32 @@ describe('SessionTurnStateRegistry', () => {
       const secondFailureId = registry.openTurn(SESSION); // turn B opens pre-chunk
       expect(secondFailureId).toBeGreaterThan(firstFailureId);
     });
+
+    it('keeps openTurn ids strictly increasing across clear(), eviction, and rekey()', () => {
+      const first = registry.openTurn(SESSION);
+      registry.settleTurn(SESSION, null);
+      registry.clear(SESSION);
+      const afterClear = registry.openTurn(SESSION);
+      expect(afterClear).toBeGreaterThan(first);
+      registry.settleTurn(SESSION, null);
+
+      for (let i = 0; i < TURN_RECORD_MAP_LIMIT + 1; i++) {
+        registry.markGenerating(`evict-${i}`);
+      }
+      const afterEvict = registry.openTurn(SESSION);
+      expect(afterEvict).toBeGreaterThan(afterClear);
+      registry.settleTurn(SESSION, null);
+      registry.clear(SESSION);
+
+      const placeholderFirst = registry.openTurn(TAB);
+      registry.settleTurn(TAB, null);
+      registry.clear(TAB);
+      registry.rekey(TAB, SESSION);
+      const afterRekey = registry.openTurn(SESSION);
+      expect(afterRekey).toBeGreaterThan(
+        Math.max(afterEvict, placeholderFirst),
+      );
+    });
   });
 
   describe('settleTurn', () => {
@@ -504,6 +530,88 @@ describe('SessionTurnStateRegistry', () => {
         lastAssistantMessage: null,
       });
       expect(registry.settleTurn(SESSION).lastAssistantMessage).toBeNull();
+    });
+  });
+
+  describe('turnEndSequence', () => {
+    // The sequence is read through `lastTurnEnd`; 0 when no end is known.
+    const turnEndSequence = (id: string): number =>
+      registry.lastTurnEnd(id)?.sequence ?? 0;
+
+    it('advances only on a real turn end, not on a snapshot re-commit', () => {
+      expect(turnEndSequence(SESSION)).toBe(0);
+      registry.markGenerating(SESSION);
+      registry.settleTurn(SESSION, 'completed');
+      const afterSettle = turnEndSequence(SESSION);
+      expect(afterSettle).toBeGreaterThan(0);
+
+      const recommit = registry.applySnapshot(SESSION, [], {
+        levelSignal: true,
+      });
+      expect(recommit?.phase).toBe('idle');
+      registry.applySnapshot(SESSION, [task('t1')], { levelSignal: true });
+      registry.applySnapshot(SESSION, []);
+      expect(turnEndSequence(SESSION)).toBe(afterSettle);
+
+      registry.forceIdle(SESSION);
+      expect(turnEndSequence(SESSION)).toBeGreaterThan(afterSettle);
+    });
+
+    it('survives clear and moves to the real id on rekey', () => {
+      registry.markGenerating(TAB);
+      registry.settleTurn(TAB);
+      const sequence = turnEndSequence(TAB);
+      registry.clear(TAB);
+      expect(turnEndSequence(TAB)).toBe(sequence);
+
+      registry.rekey(TAB, SESSION);
+      expect(turnEndSequence(TAB)).toBe(0);
+      expect(turnEndSequence(SESSION)).toBe(sequence);
+    });
+  });
+
+  describe('lastTurnEnd', () => {
+    const turnEndSequence = (id: string): number =>
+      registry.lastTurnEnd(id)?.sequence ?? 0;
+    it('records what the caller knew about the turn each real end closed', () => {
+      expect(registry.lastTurnEnd(SESSION)).toBeUndefined();
+      registry.markGenerating(SESSION);
+      registry.settleTurn(SESSION, 'aborted_streaming', {
+        clientMessageId: 'prompt-a',
+      });
+      const retirement = registry.lastTurnEnd(SESSION);
+      expect(retirement).toEqual({
+        sequence: turnEndSequence(SESSION),
+        clientMessageId: 'prompt-a',
+        unattributed: false,
+      });
+
+      registry.settleTurn(SESSION, 'aborted_streaming', { unattributed: true });
+      expect(registry.lastTurnEnd(SESSION)).toMatchObject({
+        clientMessageId: null,
+        unattributed: true,
+      });
+
+      // A snapshot re-commit keeps the last mark; forced idle writes a plain one.
+      registry.applySnapshot(SESSION, [], { levelSignal: true });
+      expect(registry.lastTurnEnd(SESSION)?.unattributed).toBe(true);
+      registry.forceIdle(SESSION);
+      expect(registry.lastTurnEnd(SESSION)).toEqual({
+        sequence: turnEndSequence(SESSION),
+        clientMessageId: null,
+        unattributed: false,
+      });
+      expect(turnEndSequence(SESSION)).toBeGreaterThan(
+        retirement?.sequence ?? 0,
+      );
+    });
+
+    it('moves the newer mark to the real id on rekey', () => {
+      registry.settleTurn(SESSION, 'completed');
+      registry.settleTurn(TAB, 'aborted_streaming', { clientMessageId: 'p' });
+      registry.rekey(TAB, SESSION);
+      expect(registry.lastTurnEnd(TAB)).toBeUndefined();
+      expect(registry.lastTurnEnd(SESSION)?.clientMessageId).toBe('p');
     });
   });
 

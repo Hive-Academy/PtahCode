@@ -61,6 +61,7 @@ import {
 } from './installed-skill-rows';
 import { InstalledLibraryStaleNoticeComponent } from './installed-library-stale-notice.component';
 import { PluginConfigHomeNoticeComponent } from './plugin-config-home-notice.component';
+import { SkillDraftsReviewComponent } from './skill-drafts-review.component';
 import { SkillsSectionHeaderComponent } from './skills-section-header.component';
 
 /** The slices this page renders, in display order. */
@@ -135,6 +136,7 @@ const ROW_LINK_SELECTOR = '[data-testid="installed-skill-open"]';
     SkillsSectionHeaderComponent,
     PluginConfigHomeNoticeComponent,
     InstalledLibraryStaleNoticeComponent,
+    SkillDraftsReviewComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
@@ -166,6 +168,8 @@ const ROW_LINK_SELECTOR = '[data-testid="installed-skill-open"]';
           />
           <ptah-installed-library-stale-notice />
         }
+
+        <ptah-skill-drafts-review />
 
         <div class="relative w-full max-w-sm">
           <lucide-angular
@@ -379,7 +383,9 @@ const ROW_LINK_SELECTOR = '[data-testid="installed-skill-open"]';
                             'Shadowed by a Library copy: ' +
                             row.shadowedAgents.join(', ')
                           "
-                          ><span class="ptah-badge-text">{{ shadowedText(row) }}</span></span
+                          ><span class="ptah-badge-text">{{
+                            shadowedText(row)
+                          }}</span></span
                         >
                       }
                       @if (row.scope; as scope) {
@@ -390,7 +396,9 @@ const ROW_LINK_SELECTOR = '[data-testid="installed-skill-open"]';
                           size="sm"
                           class="shrink-0"
                           data-testid="installed-skill-scope"
-                          ><span class="ptah-badge-text">{{ scopeLabel(scope) }}</span></span
+                          ><span class="ptah-badge-text">{{
+                            scopeLabel(scope)
+                          }}</span></span
                         >
                         @if (scope === 'workspace') {
                           <button

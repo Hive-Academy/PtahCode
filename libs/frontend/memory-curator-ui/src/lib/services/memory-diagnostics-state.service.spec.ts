@@ -172,6 +172,112 @@ describe('MemoryDiagnosticsStateService', () => {
     expect(service.loading()).toBe(false);
   });
 
+  it('refresh() treats a snapshot without its required parts as a failed read', async () => {
+    await service.refresh();
+    diagnosticsMock.mockResolvedValue({});
+
+    await service.refresh();
+
+    expect(service.error()).toBe(DIAGNOSTICS_LOAD_FAILED_MESSAGE);
+    expect(service.lastRun()).toEqual({ at: 1000, stats: { promoted: 3 } });
+    expect(service.recentEvents().length).toBe(2);
+    expect(service.dbHealth()).toEqual(baseDbHealth);
+    expect(service.loading()).toBe(false);
+  });
+
+  describe('load error and request order', () => {
+    it('keeps a failed trigger save out of loadError', async () => {
+      await service.refresh();
+      setTriggersMock.mockRejectedValue(new Error('nope'));
+
+      await service.setTriggers({ idleMs: 1 });
+
+      expect(service.error()).not.toBeNull();
+      expect(service.loadError()).toBeNull();
+    });
+
+    it('keeps a missing session for Run curator now out of loadError', async () => {
+      await service.refresh();
+      activeTabSignal.set({ claudeSessionId: null });
+
+      await service.runNow();
+
+      expect(service.error()).toBe('No active session to curate.');
+      expect(service.loadError()).toBeNull();
+    });
+
+    it('sets loadError for a failed load and clears it after a good one', async () => {
+      diagnosticsMock.mockRejectedValueOnce(new Error('boom'));
+      await service.refresh();
+      expect(service.loadError()).toBe(DIAGNOSTICS_LOAD_FAILED_MESSAGE);
+      expect(service.error()).toBe(DIAGNOSTICS_LOAD_FAILED_MESSAGE);
+
+      await service.refresh();
+      expect(service.loadError()).toBeNull();
+      expect(service.error()).toBeNull();
+    });
+
+    it('drops the reply of an older refresh, including its loading state', async () => {
+      let resolveOld: (value: unknown) => void = () => undefined;
+      diagnosticsMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveOld = resolve;
+        }),
+      );
+      const oldRefresh = service.refresh();
+
+      workspaceSignal.set({ path: '/ws-b' });
+      diagnosticsMock.mockResolvedValueOnce({
+        ...snapshot,
+        lastRunAt: 2000,
+        lastRunStats: { promoted: 9 },
+      });
+      await service.refresh();
+      expect(service.lastRun()).toEqual({ at: 2000, stats: { promoted: 9 } });
+
+      resolveOld(snapshot);
+      await oldRefresh;
+
+      expect(service.lastRun()).toEqual({ at: 2000, stats: { promoted: 9 } });
+      expect(service.loading()).toBe(false);
+    });
+
+    it('keeps loading while only a superseded refresh has answered', async () => {
+      let resolveNew: (value: unknown) => void = () => undefined;
+      await service.refresh();
+      const first = service.refresh();
+      diagnosticsMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveNew = resolve;
+        }),
+      );
+      const second = service.refresh();
+      await first;
+      expect(service.loading()).toBe(true);
+
+      resolveNew(snapshot);
+      await second;
+      expect(service.loading()).toBe(false);
+    });
+
+    it('ignores the late failure of an older refresh', async () => {
+      let rejectOld: (reason: unknown) => void = () => undefined;
+      diagnosticsMock.mockReturnValueOnce(
+        new Promise((_resolve, reject) => {
+          rejectOld = reject;
+        }),
+      );
+      const oldRefresh = service.refresh();
+      await service.refresh();
+
+      rejectOld(new Error('late'));
+      await oldRefresh;
+
+      expect(service.loadError()).toBeNull();
+      expect(service.error()).toBeNull();
+    });
+  });
+
   it('runNow() passes the real claudeSessionId from TabManager and refreshes signals', async () => {
     await service.runNow();
 
@@ -329,7 +435,13 @@ describe('MemoryDiagnosticsStateService', () => {
         success: true,
         startedAt: 0,
         completedAt: 9,
-        stats: { outcome: 'stalled', extracted: 0, merged: 0, created: 0, skipped: 0 },
+        stats: {
+          outcome: 'stalled',
+          extracted: 0,
+          merged: 0,
+          created: 0,
+          skipped: 0,
+        },
         outcome: 'stalled',
         reason: 'provider-cooling-down',
         error: 'rate-limited sentence',

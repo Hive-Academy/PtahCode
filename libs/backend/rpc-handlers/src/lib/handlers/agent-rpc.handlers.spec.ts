@@ -104,6 +104,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { runWithRpcSource } from '../remote-access/rpc-caller-context';
 import { AgentRpcHandlers } from './agent-rpc.handlers';
 
 // The real Ptah CLI resumer that the runtime registers behind AGENT_LANE_RESUME.
@@ -156,6 +157,8 @@ interface HarnessOptions {
   readonly sdkPending?: AgentPermissionRequest[];
   /** Registers an SDK permission handler whose `handleResponse` is this mock. */
   readonly handleResponse?: jest.Mock;
+  /** The SDK handler's `isHostOnlyPrompt`, set with `handleResponse`. */
+  readonly isHostOnlyPrompt?: jest.Mock;
   /** A Copilot adapter with this permission bridge. */
   readonly laneOwner?: {
     agentId: string;
@@ -334,6 +337,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
                 ? {
                     getPendingCliAgentPermissions: () => options.sdkPending,
                     handleResponse: options.handleResponse,
+                    isHostOnlyPrompt: options.isHostOnlyPrompt,
                   }
                 : undefined,
       ),
@@ -1766,13 +1770,78 @@ describe('AgentRpcHandlers — agent:permissionResponse (D22, S1/S2)', () => {
       },
     );
     expect(result.success).toBe(true);
-    expect(handleResponse).toHaveBeenCalledWith('req-1', {
-      id: 'req-1',
-      decision: 'always_allow',
-      reason: undefined,
-      modifiedInput: { command: 'ls' },
-    });
+    // Outside a dispatch the caller is internal, which is never the host.
+    expect(handleResponse).toHaveBeenCalledWith(
+      'req-1',
+      {
+        id: 'req-1',
+        decision: 'always_allow',
+        reason: undefined,
+        modifiedInput: { command: 'ls' },
+      },
+      'remote',
+    );
   });
+
+  it.each([
+    ['desktop', { kind: 'desktop' } as const, 'host'],
+    [
+      'remote',
+      { kind: 'remote', deviceId: 'phone', clientId: 'socket' } as const,
+      'remote',
+    ],
+  ])(
+    'marks a %s answer to an ordinary prompt with its source',
+    async (_label, source, expected) => {
+      const handleResponse = jest.fn().mockReturnValue(true);
+      const isHostOnlyPrompt = jest.fn().mockReturnValue(false);
+      const h = makeHarness({ handleResponse, isHostOnlyPrompt });
+      const result = await runWithRpcSource(source, () =>
+        call<{ success: boolean }>(h, 'agent:permissionResponse', {
+          requestId: 'req-2',
+          decision: 'allow',
+        }),
+      );
+      expect(result.success).toBe(true);
+      expect(isHostOnlyPrompt).toHaveBeenCalledWith('req-2');
+      expect(handleResponse).toHaveBeenCalledWith(
+        'req-2',
+        expect.objectContaining({ id: 'req-2', decision: 'allow' }),
+        expected,
+      );
+    },
+  );
+
+  it.each([
+    ['a desktop', { kind: 'desktop' } as const],
+    [
+      'a remote',
+      { kind: 'remote', deviceId: 'phone', clientId: 'socket' } as const,
+    ],
+  ])(
+    'refuses %s answer to a host-only (bot) prompt before the handler',
+    async (_label, source) => {
+      const handleResponse = jest.fn().mockReturnValue(true);
+      const isHostOnlyPrompt = jest.fn().mockReturnValue(true);
+      const h = makeHarness({ handleResponse, isHostOnlyPrompt });
+      const result = await runWithRpcSource(source, () =>
+        call<{ success: boolean; error?: string }>(
+          h,
+          'agent:permissionResponse',
+          { requestId: 'bot-req', decision: 'allow' },
+        ),
+      );
+      expect(result).toEqual({
+        success: false,
+        error: 'This prompt can be answered only in the desktop app.',
+      });
+      expect(handleResponse).not.toHaveBeenCalled();
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        'RPC: agent:permissionResponse refused for a host-only prompt',
+        expect.objectContaining({ source: source.kind }),
+      );
+    },
+  );
 
   it.each([
     ['an unknown decision', { requestId: 'r', decision: 'maybe' }],

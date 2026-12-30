@@ -736,8 +736,12 @@ const TOOL_DRIVERS: Readonly<Record<string, ToolDriver>> = {
     mock: (api, marker) => {
       api.harness = {
         createSkill: async () => ({
-          ok: true,
-          path: `${marker}-${filler(280000, 'p')}`,
+          status: 'pending-review',
+          draftId: 'd-1',
+          skillId: 'n',
+          scope: 'workspace',
+          destination: 'this workspace',
+          message: `${marker}-${filler(280000, 'p')}`,
         }),
       };
     },
@@ -1499,7 +1503,14 @@ const BELOW_OUTLINE_CAP_DRIVERS: Readonly<Record<string, ToolDriver>> = {
     args: { name: 'n', description: 'd', content: 'c' },
     mock: (api, marker) => {
       api.harness = {
-        createSkill: async () => ({ ok: true, path: proseParagraph(marker) }),
+        createSkill: async () => ({
+          status: 'pending-review',
+          draftId: 'd-1',
+          skillId: 'n',
+          scope: 'workspace',
+          destination: 'this workspace',
+          message: proseParagraph(marker),
+        }),
       };
     },
   },
@@ -2750,7 +2761,9 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       ptah_cron_toggle: 212,
       ptah_cron_delete: 218,
       ptah_cron_run_now: 235,
-      ptah_cron_runs: 169,
+      // Issue #1687: names terminal subtype, turns, stop reason, toolTrace,
+      // toolTraceTruncated and limit: 1 + offset. Measured 316 chars; ceil(len * 1.1) + 10.
+      ptah_cron_runs: 358,
       ptah_cron_next_fire: 218,
       ptah_route_decide: 1_000,
       ptah_outcome_report: 1_000,

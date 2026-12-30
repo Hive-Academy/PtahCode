@@ -16,7 +16,11 @@ import {
   isSafeRemoteId,
   isRemoteFireAndForget,
 } from '../policy/remote-rpc-gate';
-import { RpcCallFrameSchema } from './frames';
+import {
+  RemotePingFrameSchema,
+  RpcCallFrameSchema,
+  type RemotePongFrame,
+} from './frames';
 import type { RemoteClient } from './remote-client';
 import type { RemoteClientHub } from './remote-client-hub';
 
@@ -57,12 +61,20 @@ export async function dispatchRemoteRpc(
   )
     return client.close(REMOTE_CLOSE.PROTOCOL, 'protocol');
   const { type } = frame;
+  if (type === 'remote:ping') {
+    const parsed = RemotePingFrameSchema.safeParse(frame);
+    if (!parsed.success) return client.logDrop(type);
+    if (!client.allowWakePing()) return client.logDrop(type);
+    client.send<RemotePongFrame>({ type: 'remote:pong', id: parsed.data.id });
+    return;
+  }
   if (type !== 'rpc:call') {
     if (!isRemoteFireAndForget(type))
       return client.logDrop(knownTypes.has(type) ? type : 'unknown');
     const message: Record<string, unknown> = frame;
     const field =
-      type === MESSAGE_TYPES.SDK_PERMISSION_RESPONSE && message['response'] != null
+      type === MESSAGE_TYPES.SDK_PERMISSION_RESPONSE &&
+      message['response'] != null
         ? 'response'
         : 'payload';
     const id = promptId(type, message[field]);

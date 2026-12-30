@@ -62,6 +62,7 @@ import {
   handleMCPRequest,
   type ProtocolHandlerDependencies,
 } from './protocol-dispatcher';
+import { PermissionPromptService } from '../../permission/permission-prompt.service';
 import {
   MCP_CALLER_FORBIDDEN_CODE,
   MCP_TOOL_DENIED_MESSAGE,
@@ -1037,11 +1038,12 @@ describe('harness tools', () => {
 
   it('forwards the scope to createSkill and rejects an unknown one', async () => {
     const createSkill = jest.fn(async () => ({
+      status: 'pending-review',
+      draftId: 'draft-1',
       skillId: 'house-style',
-      skillPath:
-        '/ws/.ptah/plugins/ptah-harness-house-style/skills/house-style/SKILL.md',
       scope: 'workspace',
-      pluginId: 'ptah-harness-house-style',
+      destination: 'this workspace',
+      message: 'Skill draft saved.',
     }));
     const deps = harnessDeps({ createSkill });
 
@@ -1072,6 +1074,25 @@ describe('harness tools', () => {
     );
     expect(isError).toBe(true);
     expect(createSkill).toHaveBeenCalledTimes(1);
+
+    await callTool(
+      'ptah_harness_create_skill',
+      {
+        name: 'Safe Skill',
+        description: 'd',
+        content: 'c',
+        proposedBy: { kind: 'user', sessionId: 'spoofed' },
+        sessionId: 'spoofed',
+      },
+      deps,
+    );
+    expect(createSkill).toHaveBeenLastCalledWith(
+      'Safe Skill',
+      'd',
+      'c',
+      undefined,
+      undefined,
+    );
   });
 
   it('forwards the scope to installMcpServer', async () => {
@@ -3739,6 +3760,103 @@ describe('protocol-handlers › approval_prompt auto-allow', () => {
     expect(parsed.behavior).toBe('allow');
     expect(parsed.updatedInput).toEqual({ cmd: 'ls' });
   });
+
+  it.each([
+    ['ptah_desktop_type_text', { text: 'SECRET42' }],
+    ['ptah_desktop_press_keys', { keys: ['Control', 'a', 'Enter'] }],
+  ] as const)(
+    'N4: dispatcher + PermissionPromptService log only validated metadata for %s on accept and reject paths',
+    async (toolName, toolInput) => {
+      const mockLogger = createMockLogger();
+      const logger = asLogger(mockLogger);
+      const service = new PermissionPromptService(
+        logger,
+        createMockStateStorage(),
+      );
+      const sent: Array<{ type: string; payload: unknown }> = [];
+      const webviewManager = Object.assign(
+        Object.create(null) as NonNullable<
+          ProtocolHandlerDependencies['webviewManager']
+        >,
+        {
+          sendMessage: jest.fn(
+            async (_view: string, type: string, payload: unknown) => {
+              sent.push({ type, payload });
+              return true;
+            },
+          ),
+        },
+      );
+      const deps = buildDeps({
+        logger,
+        permissionPromptService: service,
+        webviewManager,
+      });
+
+      // Reject path: unverified owner
+      await handleMCPRequest(
+        makeRequest({
+          id: 'disp-reject-unowned',
+          method: 'tools/call',
+          params: {
+            name: 'approval_prompt',
+            arguments: {
+              tool_name: toolName,
+              input: toolInput,
+              tool_use_id: 'tu-n4-1',
+            },
+          },
+        }),
+        deps,
+      );
+
+      // Accept path: verified session + user allow
+      const sessionId = '22222222-2222-4222-8222-222222222222';
+      const acceptPending = handleMCPRequest(
+        makeRequest({
+          id: 'disp-accept',
+          method: 'tools/call',
+          _callerSessionId: sessionId,
+          _callerBinding: {
+            kind: 'session',
+            sessionId,
+            capability: 'privileged',
+          },
+          params: {
+            name: 'approval_prompt',
+            arguments: {
+              tool_name: toolName,
+              input: toolInput,
+              tool_use_id: 'tu-n4-2',
+            },
+          },
+        }),
+        deps,
+      );
+      for (let i = 0; i < 10 && sent.length === 0; i++) await Promise.resolve();
+      const card = sent[0]?.payload as { id: string };
+      expect(card?.id).toBeTruthy();
+      service.resolveRequest({ id: card.id, decision: 'allow' });
+      await acceptPending;
+
+      const logDump = JSON.stringify([
+        mockLogger.debug.mock.calls,
+        mockLogger.info.mock.calls,
+        mockLogger.warn.mock.calls,
+        mockLogger.error.mock.calls,
+      ]);
+      expect(logDump).not.toContain('SECRET42');
+      expect(logDump).not.toContain('Control');
+      expect(mockLogger.debug).toHaveBeenCalledWith(
+        'Handling approval_prompt',
+        { toolName, requestId: 'disp-reject-unowned' },
+      );
+      expect(mockLogger.debug).toHaveBeenCalledWith(
+        'Handling approval_prompt',
+        { toolName, requestId: 'disp-accept' },
+      );
+    },
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -4457,6 +4575,41 @@ describe('protocol-handlers › ptah_agent_report', () => {
       summary: 'b',
     });
     expect(agentToolResult(res).text).toMatch(/Report Delivered/);
+  });
+
+  it('passes final through for a child session when provided', async () => {
+    const report = jest
+      .fn()
+      .mockResolvedValue({
+        pending: true,
+        delivered: false,
+        reason: 'held-for-completion',
+      });
+    const res = await handleMCPRequest(
+      makeRequest({
+        id: 'ar-session-final',
+        method: 'tools/call',
+        params: {
+          name: 'ptah_agent_report',
+          arguments: { message: 'all done', summary: 'done', final: true },
+        },
+        _callerSessionId: 'tab-abc',
+        _callerWorkspaceRoot: 'D:\\ws-A',
+      }),
+      buildDeps({
+        ptahAPI: buildPtahAPIStub({
+          agent: { report } as unknown as PtahAPI['agent'],
+        }),
+      }),
+    );
+
+    expect(report).toHaveBeenCalledWith({
+      childSessionId: 'tab-abc',
+      message: 'all done',
+      summary: 'done',
+      final: true,
+    });
+    expect(agentToolResult(res).text).toMatch(/Report Pending/);
   });
 
   it('renders the router refusal for a session that is not a linked child', async () => {

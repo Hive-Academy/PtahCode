@@ -15,7 +15,11 @@ import type {
   ClaudeAccountNamedRoute,
   ClaudeCertifiedLaunchContext,
 } from '@ptah-extension/auth-providers-tokens';
-import type { AuthEnv, CliAdapterManifest, EffectiveCapabilitySet } from '@ptah-extension/shared';
+import type {
+  AuthEnv,
+  CliAdapterManifest,
+  EffectiveCapabilitySet,
+} from '@ptah-extension/shared';
 import { PTAH_CLI_PERMISSION_CAPABILITIES } from '@ptah-extension/shared';
 import {
   assertCertifiedLaunch,
@@ -96,8 +100,9 @@ function laneInput(
   assembly: PtahSpawnAssembly,
   authEnv: AuthEnv = {},
 ): ClaudeSdkLaneOptionsInput {
-  const callback: ReturnType<SdkPermissionHandler['createCallback']> =
-    async () => ({ behavior: 'deny', message: 'fixture' });
+  const callback: ReturnType<
+    SdkPermissionHandler['createCallback']
+  > = async () => ({ behavior: 'deny', message: 'fixture' });
   return {
     assembly,
     authEnv,
@@ -318,12 +323,7 @@ describe('buildClaudeSdkLaneOptions — account-synced skills (TASK_2026_853 Pha
   it('unverified policy: no synced key, skills isolated', () => {
     const options = buildClaudeSdkLaneOptions(
       laneInput(
-        assemblyFor(
-          unverifiedCapabilityPolicy(CWD, 'fixture'),
-          [],
-          [],
-          SYNCED,
-        ),
+        assemblyFor(unverifiedCapabilityPolicy(CWD, 'fixture'), [], [], SYNCED),
       ),
     );
     expect(options.skills).toEqual([]);
@@ -397,15 +397,20 @@ describe('buildClaudeSdkLaneOptions — MCP bearer stays off argv (TASK_2026_239
     const input = laneInput(withPtah());
     input.accountRoute = NAMED_ROUTE;
     input.launch = certifiedAt('2.1.310');
-    expect(() => buildClaudeSdkLaneOptions(input)).toThrow(McpServersDeliveryRefusal);
+    expect(() => buildClaudeSdkLaneOptions(input)).toThrow(
+      McpServersDeliveryRefusal,
+    );
   });
 });
 
 describe('Claude lane permission level binding', () => {
   it.each(['ask', 'yolo', 'plan'] as const)(
-    'uses effective auto-edit under global %s', (globalLevel) => {
-      const createCallback = jest.fn((..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
-        async () => ({ behavior: 'allow' as const }));
+    'uses effective auto-edit under global %s',
+    (globalLevel) => {
+      const createCallback = jest.fn(
+        (..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
+          async () => ({ behavior: 'allow' as const }),
+      );
       const options = resolveClaudeLanePermissionOptions(
         { getPermissionLevel: () => globalLevel, createCallback },
         laneInput(assemblyFor(verifiedPolicy())).logger,
@@ -421,9 +426,14 @@ describe('Claude lane permission level binding', () => {
   );
 
   it('a limited auto-edit lane gets default, a plain auto-edit lane keeps acceptEdits', () => {
-    const createCallback = jest.fn((..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
-      async () => ({ behavior: 'allow' as const }));
-    const registerUnattended = jest.fn(() => ({ routingId: 'claude:own-key', denyWindowMs: 0 }));
+    const createCallback = jest.fn(
+      (..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
+        async () => ({ behavior: 'allow' as const }),
+    );
+    const registerUnattended = jest.fn(() => ({
+      routingId: 'claude:own-key',
+      denyWindowMs: 0,
+    }));
     const resolve = (limited: boolean) =>
       resolveClaudeLanePermissionOptions(
         { getPermissionLevel: () => 'ask', createCallback },
@@ -441,9 +451,14 @@ describe('Claude lane permission level binding', () => {
 
   it('freezes the level read at start for a limited lane with no lane level', () => {
     let globalLevel: 'ask' | 'yolo' = 'ask';
-    const createCallback = jest.fn((..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
-      async () => ({ behavior: 'allow' as const }));
-    const registerUnattended = jest.fn(() => ({ routingId: 'claude:own-key', denyWindowMs: 0 }));
+    const createCallback = jest.fn(
+      (..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
+        async () => ({ behavior: 'allow' as const }),
+    );
+    const registerUnattended = jest.fn(() => ({
+      routingId: 'claude:own-key',
+      denyWindowMs: 0,
+    }));
     resolveClaudeLanePermissionOptions(
       { getPermissionLevel: () => globalLevel, createCallback },
       laneInput(assemblyFor(verifiedPolicy())).logger,
@@ -461,8 +476,10 @@ describe('Claude lane permission level binding', () => {
   });
 
   it('passes no level resolver for a non-limited lane with no lane level', () => {
-    const createCallback = jest.fn((..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
-      async () => ({ behavior: 'allow' as const }));
+    const createCallback = jest.fn(
+      (..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
+        async () => ({ behavior: 'allow' as const }),
+    );
     resolveClaudeLanePermissionOptions(
       { getPermissionLevel: () => 'ask', createCallback },
       laneInput(assemblyFor(verifiedPolicy())).logger,
@@ -473,29 +490,53 @@ describe('Claude lane permission level binding', () => {
 
   it('uses the unique policy hint for an invalid session without a monitor warning', () => {
     const input = laneInput(assemblyFor(verifiedPolicy()));
-    const createCallback = jest.fn(() => async () => ({ behavior: 'allow' as const }));
+    const createCallback = jest.fn(() => async () => ({
+      behavior: 'allow' as const,
+    }));
     buildClaudeSdkLaneOptions({
       ...input,
-      permissionHandler: { getPermissionLevel: () => 'auto-edit', createCallback },
+      permissionHandler: {
+        getPermissionLevel: () => 'auto-edit',
+        createCallback,
+      },
       parentSessionId: 'invalid',
       resumeSessionId: ' ',
-      registerUnattended: () => ({ routingId: 'claude:unique', denyWindowMs: 60_000 }),
+      registerUnattended: () => ({
+        routingId: 'claude:unique',
+        denyWindowMs: 60_000,
+      }),
     });
     expect(createCallback).toHaveBeenCalledWith(
-      undefined, input.cliAgentResolver, undefined, undefined, 'claude:unique',
+      undefined,
+      input.cliAgentResolver,
+      undefined,
+      undefined,
+      'claude:unique',
+      undefined,
+      undefined,
+      false,
     );
     expect(input.logger.info).toHaveBeenCalledWith(
-      expect.stringContaining('prompt for up to 60000 ms, then deny without approval (deny earlier if delivery fails)'),
-      expect.objectContaining({ routingHint: 'claude:unique', denyWindowMs: 60_000 }),
+      expect.stringContaining(
+        'prompt for up to 60000 ms, then deny without approval (deny earlier if delivery fails)',
+      ),
+      expect.objectContaining({
+        routingHint: 'claude:unique',
+        denyWindowMs: 60_000,
+      }),
     );
     expect(input.logger.warn).not.toHaveBeenCalledWith(
-      expect.stringContaining('monitor panel'), expect.anything(),
+      expect.stringContaining('monitor panel'),
+      expect.anything(),
     );
   });
 
   it('registers the certified SDK cwd even when the requested cwd differs', () => {
     const launch = certifiedLaunch();
-    const registerUnattended = jest.fn(() => ({ routingId: 'claude:named', denyWindowMs: 60_000 }));
+    const registerUnattended = jest.fn(() => ({
+      routingId: 'claude:named',
+      denyWindowMs: 60_000,
+    }));
     const options = buildClaudeSdkLaneOptions({
       ...laneInput(assemblyFor(verifiedPolicy())),
       accountRoute: NAMED_ROUTE,
@@ -509,8 +550,10 @@ describe('Claude lane permission level binding', () => {
   });
 
   it('keeps global behavior when no lane policy is supplied', () => {
-    const createCallback = jest.fn((..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
-      async () => ({ behavior: 'allow' as const }));
+    const createCallback = jest.fn(
+      (..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
+        async () => ({ behavior: 'allow' as const }),
+    );
     const options = resolveClaudeLanePermissionOptions(
       { getPermissionLevel: () => 'yolo', createCallback },
       laneInput(assemblyFor(verifiedPolicy())).logger,
@@ -532,9 +575,14 @@ describe('limited child lane: own policy under its own key', () => {
     extra: Partial<ClaudeSdkLaneOptionsInput> = {},
   ) {
     const input = laneInput(assemblyFor(verifiedPolicy()));
-    const createCallback = jest.fn((..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
-      async () => ({ behavior: 'allow' as const }));
-    const registerUnattended = jest.fn((_cwd: string) => ({ routingId: 'claude:own-key', denyWindowMs: 0 }));
+    const createCallback = jest.fn(
+      (..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
+        async () => ({ behavior: 'allow' as const }),
+    );
+    const registerUnattended = jest.fn((_cwd: string) => ({
+      routingId: 'claude:own-key',
+      denyWindowMs: 0,
+    }));
     const options = buildClaudeSdkLaneOptions({
       ...input,
       permissionHandler: { getPermissionLevel: () => 'yolo', createCallback },
@@ -550,7 +598,9 @@ describe('limited child lane: own policy under its own key', () => {
   it.each(['ask', 'auto-edit', 'plan'] as const)(
     '%s: a spawn with a real parent session id registers and uses its own key',
     (level) => {
-      const { options, createCallback, registerUnattended } = build(level, { parentSessionId: REAL_SESSION_ID });
+      const { options, createCallback, registerUnattended } = build(level, {
+        parentSessionId: REAL_SESSION_ID,
+      });
       expect(registerUnattended).toHaveBeenCalledTimes(1);
       expect(createCallback.mock.calls[0]?.[0]).toBe(REAL_SESSION_ID);
       expect(createCallback.mock.calls[0]?.[4]).toBe('claude:own-key');
@@ -562,36 +612,59 @@ describe('limited child lane: own policy under its own key', () => {
   it.each(['ask', 'auto-edit', 'plan'] as const)(
     '%s: a resume with a real session id registers and uses its own key',
     (level) => {
-      const { createCallback, registerUnattended } = build(level, { resumeSessionId: REAL_SESSION_ID });
+      const { createCallback, registerUnattended } = build(level, {
+        resumeSessionId: REAL_SESSION_ID,
+      });
       expect(registerUnattended).toHaveBeenCalledTimes(1);
       expect(createCallback.mock.calls[0]?.[4]).toBe('claude:own-key');
     },
   );
 
   it('a localhost provider keeps no user tier for a limited lane', () => {
-    const input = laneInput(assemblyFor(verifiedPolicy()), { ANTHROPIC_BASE_URL: 'http://127.0.0.1:4000' } as AuthEnv);
-    const { options } = build('ask', { parentSessionId: REAL_SESSION_ID }, { authEnv: input.authEnv });
+    const input = laneInput(assemblyFor(verifiedPolicy()), {
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:4000',
+    } as AuthEnv);
+    const { options } = build(
+      'ask',
+      { parentSessionId: REAL_SESSION_ID },
+      { authEnv: input.authEnv },
+    );
     expect(options.settingSources).toEqual([]);
   });
 
   it('refuses to start when no policy can be registered', () => {
-    expect(() => build('ask', { parentSessionId: REAL_SESSION_ID }, { registerUnattended: undefined })).toThrow(
-      /own permission policy/,
-    );
+    expect(() =>
+      build(
+        'ask',
+        { parentSessionId: REAL_SESSION_ID },
+        { registerUnattended: undefined },
+      ),
+    ).toThrow(/own permission policy/);
   });
 
   it('refuses a lane at yolo and a named account route', () => {
-    expect(() => build('ask', {}, { lanePermissionLevel: 'yolo' })).toThrow(/own permission policy/);
+    expect(() => build('ask', {}, { lanePermissionLevel: 'yolo' })).toThrow(
+      /own permission policy/,
+    );
     expect(() =>
-      build('ask', {}, { accountRoute: NAMED_ROUTE, launch: certifiedLaunch() }),
+      build(
+        'ask',
+        {},
+        { accountRoute: NAMED_ROUTE, launch: certifiedLaunch() },
+      ),
     ).toThrow(/named account route/);
   });
 
   it('a lane without a limit keeps its present routing and setting sources', () => {
     const input = laneInput(assemblyFor(verifiedPolicy()));
-    const createCallback = jest.fn((..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
-      async () => ({ behavior: 'allow' as const }));
-    const registerUnattended = jest.fn((_cwd: string) => ({ routingId: 'claude:own-key', denyWindowMs: 0 }));
+    const createCallback = jest.fn(
+      (..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
+        async () => ({ behavior: 'allow' as const }),
+    );
+    const registerUnattended = jest.fn((_cwd: string) => ({
+      routingId: 'claude:own-key',
+      denyWindowMs: 0,
+    }));
     const options = buildClaudeSdkLaneOptions({
       ...input,
       permissionHandler: { getPermissionLevel: () => 'ask', createCallback },
@@ -607,7 +680,12 @@ describe('limited child lane: own policy under its own key', () => {
 
 const supported = { state: 'supported' as const };
 const laneManifest: CliAdapterManifest = {
-  messaging: { steer: supported, interrupt: supported, continuation: supported, resume: supported },
+  messaging: {
+    steer: supported,
+    interrupt: supported,
+    continuation: supported,
+    resume: supported,
+  },
   roleChannel: 'task-prompt',
   ...PTAH_CLI_PERMISSION_CAPABILITIES,
   limitReader: { state: 'no-reliable-source' },
@@ -624,15 +702,29 @@ describe('Claude lane approval routing and policy translation', () => {
     [resume, '  ', resume],
     [undefined, owner, owner],
     [undefined, undefined, undefined],
-  ])('routes prompts for resume %s and parent %s to %s', (resumeSessionId, parentSessionId, expected) => {
-    const input = laneInput(assemblyFor(verifiedPolicy()));
-    const options = buildClaudeSdkLaneOptions({ ...input, resumeSessionId, parentSessionId });
-    expect(input.permissionHandler.createCallback).toHaveBeenCalledWith(
-      expected, undefined, undefined, undefined, expected ?? input.routingId,
-    );
-    expect(options.resume).toBe(resumeSessionId);
-    expect(options.permissionMode).toBe('default');
-  });
+  ])(
+    'routes prompts for resume %s and parent %s to %s',
+    (resumeSessionId, parentSessionId, expected) => {
+      const input = laneInput(assemblyFor(verifiedPolicy()));
+      const options = buildClaudeSdkLaneOptions({
+        ...input,
+        resumeSessionId,
+        parentSessionId,
+      });
+      expect(input.permissionHandler.createCallback).toHaveBeenCalledWith(
+        expected,
+        undefined,
+        undefined,
+        undefined,
+        expected ?? input.routingId,
+        undefined,
+        undefined,
+        false,
+      );
+      expect(options.resume).toBe(resumeSessionId);
+      expect(options.permissionMode).toBe('default');
+    },
+  );
 
   it('skips the callback for a yolo lane with a routable owner', () => {
     const input = laneInput(assemblyFor(verifiedPolicy()));
@@ -648,9 +740,18 @@ describe('Claude lane approval routing and policy translation', () => {
   });
 
   it('applies the parent plan cap through translation to SDK mode and callback level', () => {
-    const resolved = resolveCliLanePolicy({ cli: 'ptah-cli', manifest: laneManifest,
-      request: { permission: 'auto-edit' }, saved: {}, parentLevel: 'plan' });
-    const translated = translateLaneSpawnPolicy('ptah-cli', laneManifest, resolved);
+    const resolved = resolveCliLanePolicy({
+      cli: 'ptah-cli',
+      manifest: laneManifest,
+      request: { permission: 'auto-edit' },
+      saved: {},
+      parentLevel: 'plan',
+    });
+    const translated = translateLaneSpawnPolicy(
+      'ptah-cli',
+      laneManifest,
+      resolved,
+    );
     const input = laneInput(assemblyFor(verifiedPolicy()));
     input.permissionHandler.getPermissionLevel = jest.fn(() => 'yolo');
     input.lanePermissionLevel = translated.requested.permission;
@@ -659,9 +760,17 @@ describe('Claude lane approval routing and policy translation', () => {
     expect(options.permissionMode).toBe('plan');
     expect(options.allowDangerouslySkipPermissions).not.toBe(true);
     expect(input.permissionHandler.createCallback).toHaveBeenCalledWith(
-      undefined, undefined, undefined, expect.any(Function), 'ptah-cli:fixture',
+      undefined,
+      undefined,
+      undefined,
+      expect.any(Function),
+      'ptah-cli:fixture',
+      undefined,
+      undefined,
+      false,
     );
-    const resolver = jest.mocked(input.permissionHandler.createCallback).mock.calls[0]?.[3];
+    const resolver = jest.mocked(input.permissionHandler.createCallback).mock
+      .calls[0]?.[3];
     expect(resolver?.()).toBe('plan');
   });
 
@@ -671,21 +780,46 @@ describe('Claude lane approval routing and policy translation', () => {
     const options = buildClaudeSdkLaneOptions(input);
     expect(options.permissionMode).toBe('acceptEdits');
     expect(input.permissionHandler.createCallback).toHaveBeenCalledWith(
-      undefined, undefined, undefined, undefined, 'ptah-cli:fixture',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'ptah-cli:fixture',
+      undefined,
+      undefined,
+      false,
     );
   });
 
+  it('marks lane callbacks as non-bot (isBotSession=false) so a policy store outage does not deny lane calls', () => {
+    const input = laneInput(assemblyFor(verifiedPolicy()));
+    buildClaudeSdkLaneOptions(input);
+    expect(
+      jest.mocked(input.permissionHandler.createCallback).mock.calls[0]?.[7],
+    ).toBe(false);
+  });
+
   it.each(['plan', 'ask', 'auto-edit'] as const)(
-    'keeps translated %s lane below global yolo', (permission) => {
-      const resolved = resolveCliLanePolicy({ cli: 'ptah-cli', manifest: laneManifest,
-        request: { permission }, saved: {} });
-      const translated = translateLaneSpawnPolicy('ptah-cli', laneManifest, resolved);
+    'keeps translated %s lane below global yolo',
+    (permission) => {
+      const resolved = resolveCliLanePolicy({
+        cli: 'ptah-cli',
+        manifest: laneManifest,
+        request: { permission },
+        saved: {},
+      });
+      const translated = translateLaneSpawnPolicy(
+        'ptah-cli',
+        laneManifest,
+        resolved,
+      );
       const input = laneInput(assemblyFor(verifiedPolicy()));
       input.permissionHandler.getPermissionLevel = jest.fn(() => 'yolo');
       input.lanePermissionLevel = translated.requested.permission;
       const options = buildClaudeSdkLaneOptions(input);
       expect('permissionMode' in translated).toBe(true);
-      const expectedMode = 'permissionMode' in translated ? translated.permissionMode : undefined;
+      const expectedMode =
+        'permissionMode' in translated ? translated.permissionMode : undefined;
       expect(options.permissionMode).toBe(expectedMode);
       expect(options.permissionMode).not.toBe('bypassPermissions');
       expect(options.allowDangerouslySkipPermissions).not.toBe(true);
@@ -709,8 +843,15 @@ describe('buildClaudeSdkLaneOptions — lane tool gate (TASK_2026_2297 P4)', () 
       for (const hook of matcher.hooks) {
         results.push(
           await hook(
-            { hook_event_name: 'PreToolUse', tool_name: toolName, tool_input: {},
-              tool_use_id: 't', session_id: 's', transcript_path: '/t', cwd: CWD } as never,
+            {
+              hook_event_name: 'PreToolUse',
+              tool_name: toolName,
+              tool_input: {},
+              tool_use_id: 't',
+              session_id: 's',
+              transcript_path: '/t',
+              cwd: CWD,
+            } as never,
             't',
             { signal: new AbortController().signal },
           ),
@@ -722,12 +863,16 @@ describe('buildClaudeSdkLaneOptions — lane tool gate (TASK_2026_2297 P4)', () 
   const deniedByPtah = expect.objectContaining({
     hookSpecificOutput: expect.objectContaining({
       permissionDecision: 'deny',
-      permissionDecisionReason: expect.stringMatching(/^Ptah budget monitor paused new work tools/),
+      permissionDecisionReason: expect.stringMatching(
+        /^Ptah budget monitor paused new work tools/,
+      ),
     }),
   });
 
   it('adds no hook without a gate', () => {
-    const options = buildClaudeSdkLaneOptions(laneInput(assemblyFor(verifiedPolicy())));
+    const options = buildClaudeSdkLaneOptions(
+      laneInput(assemblyFor(verifiedPolicy())),
+    );
     expect(options.hooks?.PreToolUse).toBeUndefined();
   });
 
@@ -738,7 +883,9 @@ describe('buildClaudeSdkLaneOptions — lane tool gate (TASK_2026_2297 P4)', () 
     await expect(preToolUse(options, 'Bash')).resolves.toEqual([deniedByPtah]);
     await expect(preToolUse(options, 'Read')).resolves.toEqual([{}]);
     await expect(
-      options.canUseTool?.('Bash', {}, { signal: new AbortController().signal } as never),
+      options.canUseTool?.('Bash', {}, {
+        signal: new AbortController().signal,
+      } as never),
     ).resolves.toMatchObject({ behavior: 'deny', interrupt: false });
   });
 

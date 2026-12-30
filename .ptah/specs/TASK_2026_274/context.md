@@ -37,3 +37,9 @@ a layering violation.
 `toolchain-probe` treats an unparseable version as `satisfiesMin: false` even
 when `installed` is true — scaffolding against an unknown SDK is worse than
 asking. That is a deliberate choice, not an accident of the implementation.
+
+## Cancelled (2026-12-29)
+
+Issue #2111 closed as not planned. The two probes now have different lifecycle needs, and sharing their small capture routine fixes no reported failure.
+
+Issue and task sync (goal G7). It can be opened again when there is new evidence.

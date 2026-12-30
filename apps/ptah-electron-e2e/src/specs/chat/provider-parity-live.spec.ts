@@ -10,9 +10,19 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { _electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
+import {
+  _electron,
+  expect,
+  test,
+  type ElectronApplication,
+  type Locator,
+  type Page,
+} from '@playwright/test';
 import { z } from 'zod';
-import { resolveElectronEntry, waitForPtahRenderer } from '../../support/electron-launcher';
+import {
+  resolveElectronEntry,
+  waitForPtahRenderer,
+} from '../../support/electron-launcher';
 import { visibleNewSessionTrigger } from '../../support/new-session-trigger';
 import { RpcBridge } from '../../support/rpc-bridge';
 import { UiDriver } from '../../support/ui-driver';
@@ -20,30 +30,71 @@ import { UiDriver } from '../../support/ui-driver';
 test.skip(process.env['PTAH_E2E_LIVE'] !== '1', 'live paid Ptah Dev probe');
 
 const fixture = process.env['PTAH_E2E_PARITY_FIXTURE']?.trim() ?? '';
-const evidenceFile = path.resolve(__dirname, '../../../../..', '.ptah/tmp/provider-parity-live/results.json');
+const evidenceFile = path.resolve(
+  __dirname,
+  '../../../../..',
+  '.ptah/tmp/provider-parity-live/results.json',
+);
 const skillRelativePath = 'skills/parity-fixture-proof/SKILL.md';
-const authRequired = /not signed in|not logged in|sign.?in required|auth(?:entication)?[ -]required|(?:sign in|log in) to continue|run `?[^\s]+`? (?:login|auth login)/i;
-const responseSchema = z.object({ success: z.boolean(), data: z.unknown().optional(), error: z.string().optional() });
-const modelsSchema = z.object({ models: z.array(z.object({ id: z.string(), name: z.string(), providerModelId: z.string().nullish() })) });
-const selectionSchema = z.object({ success: z.boolean(), error: z.string().optional() });
+const authRequired =
+  /not signed in|not logged in|sign.?in required|auth(?:entication)?[ -]required|(?:sign in|log in) to continue|run `?[^\s]+`? (?:login|auth login)/i;
+const responseSchema = z.object({
+  success: z.boolean(),
+  data: z.unknown().optional(),
+  error: z.string().optional(),
+});
+const modelsSchema = z.object({
+  models: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      providerModelId: z.string().nullish(),
+    }),
+  ),
+});
+const selectionSchema = z.object({
+  success: z.boolean(),
+  error: z.string().optional(),
+});
 const authStatusSchema = z.object({
-  providerSessionStatus: z.record(z.string(), z.object({ authenticated: z.boolean() })).optional(),
+  providerSessionStatus: z
+    .record(z.string(), z.object({ authenticated: z.boolean() }))
+    .optional(),
 });
 const commandsSchema = z.object({
   success: z.boolean(),
   commands: z.array(z.object({ name: z.string() })),
 });
 const providerCases = [
-  { name: 'Codex', id: 'openai-codex', model: 'gpt-6-luna', modelPattern: /luna/i },
-  { name: 'Claude', id: 'claude-cli', model: 'claude-haiku-5-5', modelPattern: /haiku/i },
-  { name: 'Antigravity', id: 'antigravity-cli', model: 'gemini-4-hydrogen-low', modelPattern: /hydrogen.*low/i },
+  {
+    name: 'Codex',
+    id: 'openai-codex',
+    model: 'gpt-6-luna',
+    modelPattern: /luna/i,
+  },
+  {
+    name: 'Claude',
+    id: 'claude-cli',
+    model: 'claude-haiku-5-5',
+    modelPattern: /haiku/i,
+  },
+  {
+    name: 'Antigravity',
+    id: 'antigravity-cli',
+    model: 'gemini-4-hydrogen-low',
+    modelPattern: /hydrogen.*low/i,
+  },
 ] as const;
 
 test.beforeAll(() => {
-  if (!path.isAbsolute(fixture) ||
-      !fs.existsSync(path.join(fixture, 'AGENTS.md')) ||
-      !fs.existsSync(path.join(fixture, '.ptah/live-parity-fixture/evidence.md'))) {
-    throw new Error('Set PTAH_E2E_PARITY_FIXTURE to the absolute preserved parity fixture workspace.');
+  if (
+    !path.isAbsolute(fixture) ||
+    !fs.existsSync(path.join(fixture, 'AGENTS.md')) ||
+    !fs.existsSync(path.join(fixture, '.ptah/live-parity-fixture/evidence.md'))
+  ) {
+    throw new Error(
+      'Set PTAH_E2E_PARITY_FIXTURE to the absolute preserved parity fixture workspace.',
+    );
   }
 });
 
@@ -76,10 +127,19 @@ interface LaunchTelemetry {
   codexCredentialUnavailable: boolean;
 }
 
-async function observePermissionDelivery(page: Page): Promise<() => Promise<PermissionDelivery>> {
+async function observePermissionDelivery(
+  page: Page,
+): Promise<() => Promise<PermissionDelivery>> {
   await page.evaluate(() => {
-    const probe = { received: 0, withTabId: false, withSessionId: false, fixtureTool: false };
-    (window as Window & { __ptahPermissionProbe?: typeof probe }).__ptahPermissionProbe = probe;
+    const probe = {
+      received: 0,
+      withTabId: false,
+      withSessionId: false,
+      fixtureTool: false,
+    };
+    (
+      window as Window & { __ptahPermissionProbe?: typeof probe }
+    ).__ptahPermissionProbe = probe;
     window.addEventListener('message', (event: MessageEvent<unknown>) => {
       const message = event.data;
       if (!message || typeof message !== 'object') return;
@@ -88,16 +148,28 @@ async function observePermissionDelivery(page: Page): Promise<() => Promise<Perm
       const payload = envelope['payload'];
       if (!payload || typeof payload !== 'object') return;
       const request = payload as Record<string, unknown>;
-      if (typeof request['toolName'] !== 'string' || !request['toolName'].includes('parity')) return;
+      if (
+        typeof request['toolName'] !== 'string' ||
+        !request['toolName'].includes('parity')
+      )
+        return;
       probe.received += 1;
       probe.withTabId ||= typeof request['tabId'] === 'string';
       probe.withSessionId ||= typeof request['sessionId'] === 'string';
       probe.fixtureTool = true;
     });
   });
-  return () => page.evaluate(() =>
-    (window as Window & { __ptahPermissionProbe?: PermissionDelivery }).__ptahPermissionProbe
-      ?? { received: 0, withTabId: false, withSessionId: false, fixtureTool: false });
+  return () =>
+    page.evaluate(
+      () =>
+        (window as Window & { __ptahPermissionProbe?: PermissionDelivery })
+          .__ptahPermissionProbe ?? {
+          received: 0,
+          withTabId: false,
+          withSessionId: false,
+          fixtureTool: false,
+        },
+    );
 }
 
 function approveVisibleRequests(page: Page): () => Promise<number> {
@@ -105,41 +177,82 @@ function approveVisibleRequests(page: Page): () => Promise<number> {
   let granted = 0;
   const task = (async () => {
     while (active) {
-      const allow = page.locator('[aria-label="Permission actions"] button:visible').filter({ hasText: /^Allow$/ }).first();
-      const direct = page.locator('button[aria-label="Allow this request once"]:visible').first();
+      const allow = page
+        .locator('[aria-label="Permission actions"] button:visible')
+        .filter({ hasText: /^Allow$/ })
+        .first();
+      const direct = page
+        .locator('button[aria-label="Allow this request once"]:visible')
+        .first();
       for (const button of [allow, direct]) {
         if (!active) break;
         if (await button.isVisible().catch(() => false)) {
-          if (await button.click({ timeout: 1_000 }).then(() => true).catch(() => false)) granted += 1;
+          if (
+            await button
+              .click({ timeout: 1_000 })
+              .then(() => true)
+              .catch(() => false)
+          )
+            granted += 1;
           break;
         }
       }
       await page.waitForTimeout(300).catch(() => undefined);
     }
   })();
-  return async () => { active = false; await task; return granted; };
+  return async () => {
+    active = false;
+    await task;
+    return granted;
+  };
 }
 
 function saveEvidence(row: ProbeEvidence): void {
   fs.mkdirSync(path.dirname(evidenceFile), { recursive: true });
   const previous = fs.existsSync(evidenceFile)
-    ? z.array(z.object({ provider: z.string() }).passthrough()).parse(JSON.parse(fs.readFileSync(evidenceFile, 'utf8')))
+    ? z
+        .array(z.object({ provider: z.string() }).passthrough())
+        .parse(JSON.parse(fs.readFileSync(evidenceFile, 'utf8')))
     : [];
-  fs.writeFileSync(evidenceFile, JSON.stringify([...previous.filter((item) => item.provider !== row.provider), row], null, 2));
+  fs.writeFileSync(
+    evidenceFile,
+    JSON.stringify(
+      [...previous.filter((item) => item.provider !== row.provider), row],
+      null,
+      2,
+    ),
+  );
 }
 
-async function rpc(bridge: RpcBridge, method: string, params: Record<string, unknown>): Promise<unknown> {
-  const response = responseSchema.parse(await bridge.sendRpc('rpc', {
-    type: 'rpc:call', payload: { method, params },
-  }, 30_000));
-  if (!response.success) throw new Error(`${method}: ${response.error ?? 'RPC failed'}`);
+async function rpc(
+  bridge: RpcBridge,
+  method: string,
+  params: Record<string, unknown>,
+): Promise<unknown> {
+  const response = responseSchema.parse(
+    await bridge.sendRpc(
+      'rpc',
+      {
+        type: 'rpc:call',
+        payload: { method, params },
+      },
+      30_000,
+    ),
+  );
+  if (!response.success)
+    throw new Error(`${method}: ${response.error ?? 'RPC failed'}`);
   return response.data;
 }
 
 async function launchIsolatedDev(
   provider: string,
   options: { homeDir?: string; copyIntent?: boolean } = {},
-): Promise<{ app: ElectronApplication; page: Page; temp: string; telemetry: LaunchTelemetry }> {
+): Promise<{
+  app: ElectronApplication;
+  page: Page;
+  temp: string;
+  telemetry: LaunchTelemetry;
+}> {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-provider-parity-'));
   let app: ElectronApplication | undefined;
   let isolatedIntent: string | undefined;
@@ -156,17 +269,25 @@ async function launchIsolatedDev(
       fs.chmodSync(isolatedIntent, 0o600);
     }
     if (provider === 'Grok' && fs.existsSync(path.join(realHome, '.grok'))) {
-      fs.symlinkSync(path.join(realHome, '.grok'), path.join(home, '.grok'), 'dir');
+      fs.symlinkSync(
+        path.join(realHome, '.grok'),
+        path.join(home, '.grok'),
+        'dir',
+      );
     }
     const env: Record<string, string> = {
-      ...process.env as Record<string, string>,
+      ...(process.env as Record<string, string>),
       NODE_ENV: 'development',
       XDG_CONFIG_HOME: path.join(temp, 'xdg'),
       HOME: home,
       USERPROFILE: home,
       CODEX_HOME: process.env['CODEX_HOME'] ?? path.join(realHome, '.codex'),
-      CLAUDE_CONFIG_DIR: process.env['CLAUDE_CONFIG_DIR'] ?? path.join(realHome, '.claude'),
-      GROK_HOME: provider === 'Grok' ? path.join(realHome, '.grok') : path.join(home, '.grok'),
+      CLAUDE_CONFIG_DIR:
+        process.env['CLAUDE_CONFIG_DIR'] ?? path.join(realHome, '.claude'),
+      GROK_HOME:
+        provider === 'Grok'
+          ? path.join(realHome, '.grok')
+          : path.join(home, '.grok'),
       PTAH_DB_PATH: path.join(temp, 'state.sqlite'),
     };
     delete env['ELECTRON_RUN_AS_NODE'];
@@ -174,24 +295,41 @@ async function launchIsolatedDev(
     delete env['ANTHROPIC_AUTH_TOKEN'];
     delete env['ANTHROPIC_BASE_URL'];
     app = await _electron.launch({
-      args: [resolveElectronEntry(), fixture, `--user-data-dir=${path.join(temp, 'user-data')}`],
+      args: [
+        resolveElectronEntry(),
+        fixture,
+        `--user-data-dir=${path.join(temp, 'user-data')}`,
+      ],
       env,
       timeout: 120_000,
     });
     // Retain only boolean startup/attachment evidence; never persist raw logs.
     const telemetry: LaunchTelemetry = {
-      mcpStarted: false, mcpUnavailable: false, chatMcpNotReady: false,
-      codexAttached: false, codexCredentialUnavailable: false,
+      mcpStarted: false,
+      mcpUnavailable: false,
+      chatMcpNotReady: false,
+      codexAttached: false,
+      codexCredentialUnavailable: false,
     };
     for (const stream of [app.process().stdout, app.process().stderr]) {
       let tail = '';
       stream?.on('data', (chunk: Buffer | string) => {
         tail = (tail + String(chunk)).slice(-2_048);
-        telemetry.mcpStarted ||= tail.includes('CodeExecutionMCP server started');
-        telemetry.mcpUnavailable ||= tail.includes('No fallback port left - the MCP server did not start');
-        telemetry.chatMcpNotReady ||= tail.includes('chat:start - Ptah MCP server not ready');
-        telemetry.codexAttached ||= tail.includes('Ptah MCP is attached to Codex chat');
-        telemetry.codexCredentialUnavailable ||= tail.includes('Ptah MCP credential is unavailable');
+        telemetry.mcpStarted ||= tail.includes(
+          'CodeExecutionMCP server started',
+        );
+        telemetry.mcpUnavailable ||= tail.includes(
+          'No fallback port left - the MCP server did not start',
+        );
+        telemetry.chatMcpNotReady ||= tail.includes(
+          'chat:start - Ptah MCP server not ready',
+        );
+        telemetry.codexAttached ||= tail.includes(
+          'Ptah MCP is attached to Codex chat',
+        );
+        telemetry.codexCredentialUnavailable ||= tail.includes(
+          'Ptah MCP credential is unavailable',
+        );
       });
       stream?.resume();
     }
@@ -211,38 +349,64 @@ test('@live Ptah Dev Claude main spawns a Grok connector and guidance probe', as
   test.skip(process.env['PTAH_E2E_GROK'] !== '1', 'run after main chat smoke');
   test.setTimeout(900_000);
   let launched: Awaited<ReturnType<typeof launchIsolatedDev>> | undefined;
-  const deliverable = path.join(fixture, '.ptah/live-parity-fixture/followup-newbuild-grok.md');
-  const priorMtime = fs.existsSync(deliverable) ? fs.statSync(deliverable).mtimeMs : 0;
+  const deliverable = path.join(
+    fixture,
+    '.ptah/live-parity-fixture/followup-newbuild-grok.md',
+  );
+  const priorMtime = fs.existsSync(deliverable)
+    ? fs.statSync(deliverable).mtimeMs
+    : 0;
   try {
     launched = await launchIsolatedDev('Grok');
     const { app, page } = launched;
     const bridge = new RpcBridge(app);
     await refreshExistingSkill(bridge);
-    const selection = selectionSchema.parse(await rpc(bridge, 'auth:saveSettings', {
-      authMethod: 'claudeCli', applyTo: 'workspace',
-    }));
+    const selection = selectionSchema.parse(
+      await rpc(bridge, 'auth:saveSettings', {
+        authMethod: 'claudeCli',
+        applyTo: 'workspace',
+      }),
+    );
     expect(selection.success, 'Claude main provider selected').toBe(true);
-    const listed = modelsSchema.parse(await rpc(bridge, 'config:models-list', { workspacePath: fixture }));
+    const listed = modelsSchema.parse(
+      await rpc(bridge, 'config:models-list', { workspacePath: fixture }),
+    );
     const haiku = listed.models.find((model) =>
-      [model.id, model.name, model.providerModelId ?? ''].some((value) => /haiku/i.test(value)));
+      [model.id, model.name, model.providerModelId ?? ''].some((value) =>
+        /haiku/i.test(value),
+      ),
+    );
     expect(haiku, 'Claude Haiku is offered').toBeDefined();
-    if (!haiku) throw new Error('Claude Haiku is absent from the model catalog');
-    await rpc(bridge, 'config:model-switch', { model: haiku.id, applyTo: 'workspace' });
-    await rpc(bridge, 'config:autopilot-toggle', { enabled: true, permissionLevel: 'yolo', sessionId: null });
+    if (!haiku)
+      throw new Error('Claude Haiku is absent from the model catalog');
+    await rpc(bridge, 'config:model-switch', {
+      model: haiku.id,
+      applyTo: 'workspace',
+    });
+    await rpc(bridge, 'config:autopilot-toggle', {
+      enabled: true,
+      permissionLevel: 'yolo',
+      sessionId: null,
+    });
     await page.reload();
     const pane = await openChatPane(page, new UiDriver(app, page));
-    const modelButton = pane.locator('button[aria-label="Select model"]:visible').first();
+    const modelButton = pane
+      .locator('button[aria-label="Select model"]:visible')
+      .first();
     await modelButton.click();
-    const option = page.locator('ptah-native-option:visible').filter({ hasText: /haiku/i }).first();
+    const option = page
+      .locator('ptah-native-option:visible')
+      .filter({ hasText: /haiku/i })
+      .first();
     await expect(option).toBeVisible();
     await option.click();
     await expect(modelButton).toContainText(/haiku/i);
     const task = [
       'Read-only provider parity probe. Complete these four steps directly:',
-       '1. Call the installed parity_echo MCP connector using its listed input schema; if absent, say absent.',
+      '1. Call the installed parity_echo MCP connector using its listed input schema; if absent, say absent.',
       '2. Call the built-in Ptah ptah_task_list tool; if absent, say absent.',
-       '3. Read AGENTS.md and report its project-guidance marker and whether an assigned role was supplied.',
-       `4. Write the tool names, outcomes, and guidance marker to ${deliverable}.`,
+      '3. Read AGENTS.md and report its project-guidance marker and whether an assigned role was supplied.',
+      `4. Write the tool names, outcomes, and guidance marker to ${deliverable}.`,
       'Do not explore other code or change other files. Finish after writing the report.',
     ].join(' ');
     const prompt = [
@@ -251,18 +415,44 @@ test('@live Ptah Dev Claude main spawns a Grok connector and guidance probe', as
       task,
       'Return the lane agent ID and do not infer its results.',
     ].join(' ');
-    await pane.locator('ptah-chat-input textarea[role="combobox"]').fill(prompt);
+    await pane
+      .locator('ptah-chat-input textarea[role="combobox"]')
+      .fill(prompt);
     await pane.getByTestId('chat-send-btn').click();
-    await expect.poll(async () => {
-      const names = await pane.locator('ptah-tool-call-item:has([data-testid="tool-ptah-chip"]) [data-testid="tool-name"]').allTextContents();
-      return names.some((name) => /agent spawn/i.test(name));
-    }, { timeout: 180_000, intervals: [1_000, 3_000] }).toBe(true);
-    await expect.poll(() => fs.existsSync(deliverable) ? fs.statSync(deliverable).mtimeMs > priorMtime : false, {
-      timeout: 600_000, intervals: [3_000, 5_000],
-    }).toBe(true);
+    await expect
+      .poll(
+        async () => {
+          const names = await pane
+            .locator(
+              'ptah-tool-call-item:has([data-testid="tool-ptah-chip"]) [data-testid="tool-name"]',
+            )
+            .allTextContents();
+          return names.some((name) => /agent spawn/i.test(name));
+        },
+        { timeout: 180_000, intervals: [1_000, 3_000] },
+      )
+      .toBe(true);
+    await expect
+      .poll(
+        () =>
+          fs.existsSync(deliverable)
+            ? fs.statSync(deliverable).mtimeMs > priorMtime
+            : false,
+        {
+          timeout: 600_000,
+          intervals: [3_000, 5_000],
+        },
+      )
+      .toBe(true);
     const report = fs.readFileSync(deliverable, 'utf8');
-    expect(report.includes('quartz-bridge-824'), 'Grok recorded the connector reply').toBe(true);
-    expect(report.includes('copper-orchard-619'), 'Grok received project guidance').toBe(true);
+    expect(
+      report.includes('quartz-bridge-824'),
+      'Grok recorded the connector reply',
+    ).toBe(true);
+    expect(
+      report.includes('copper-orchard-619'),
+      'Grok received project guidance',
+    ).toBe(true);
   } finally {
     await launched?.app.close();
     if (launched) fs.rmSync(launched.temp, { recursive: true, force: true });
@@ -274,26 +464,46 @@ for (const lane of [
   { name: 'Claude', cli: 'claude', model: 'claude-haiku-5-5' },
 ] as const) {
   test(`@live Ptah Dev ${lane.name} CLI lane receives workspace tools and guidance`, async () => {
-    test.skip(process.env['PTAH_E2E_CLI_LANES'] !== '1', 'opt-in paid CLI lane probe');
+    test.skip(
+      process.env['PTAH_E2E_CLI_LANES'] !== '1',
+      'opt-in paid CLI lane probe',
+    );
     test.setTimeout(900_000);
-    const deliverable = path.join(fixture, `.ptah/live-parity-fixture/followup-final-${lane.cli}.md`);
-    const priorMtime = fs.existsSync(deliverable) ? fs.statSync(deliverable).mtimeMs : 0;
+    const deliverable = path.join(
+      fixture,
+      `.ptah/live-parity-fixture/followup-final-${lane.cli}.md`,
+    );
+    const priorMtime = fs.existsSync(deliverable)
+      ? fs.statSync(deliverable).mtimeMs
+      : 0;
     let launched: Awaited<ReturnType<typeof launchIsolatedDev>> | undefined;
     try {
       launched = await launchIsolatedDev(`${lane.name} lane`);
       const { app, page } = launched;
       const bridge = new RpcBridge(app);
       await refreshExistingSkill(bridge);
-      const selection = selectionSchema.parse(await rpc(bridge, 'auth:saveSettings', {
-        authMethod: 'claudeCli', applyTo: 'workspace',
-      }));
+      const selection = selectionSchema.parse(
+        await rpc(bridge, 'auth:saveSettings', {
+          authMethod: 'claudeCli',
+          applyTo: 'workspace',
+        }),
+      );
       expect(selection.success).toBe(true);
-      await rpc(bridge, 'config:autopilot-toggle', { enabled: true, permissionLevel: 'yolo', sessionId: null });
+      await rpc(bridge, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'yolo',
+        sessionId: null,
+      });
       await page.reload();
       const pane = await openChatPane(page, new UiDriver(app, page));
-      const modelButton = pane.locator('button[aria-label="Select model"]:visible').first();
+      const modelButton = pane
+        .locator('button[aria-label="Select model"]:visible')
+        .first();
       await modelButton.click();
-      const haiku = page.locator('ptah-native-option:visible').filter({ hasText: /haiku/i }).first();
+      const haiku = page
+        .locator('ptah-native-option:visible')
+        .filter({ hasText: /haiku/i })
+        .first();
       await expect(haiku).toBeVisible();
       await haiku.click();
       await expect(modelButton).toContainText(/haiku/i);
@@ -312,15 +522,35 @@ for (const lane of [
         `Pass this task verbatim: ${task}`,
         'Return the lane ID and do not infer its outcome.',
       ].join(' ');
-      await pane.locator('ptah-chat-input textarea[role="combobox"]').fill(prompt);
+      await pane
+        .locator('ptah-chat-input textarea[role="combobox"]')
+        .fill(prompt);
       await pane.getByTestId('chat-send-btn').click();
-      await expect.poll(async () => {
-        const names = await pane.locator('ptah-tool-call-item:has([data-testid="tool-ptah-chip"]) [data-testid="tool-name"]').allTextContents();
-        return names.some((name) => /agent spawn/i.test(name));
-      }, { timeout: 180_000, intervals: [1_000, 3_000] }).toBe(true);
-      await expect.poll(() => fs.existsSync(deliverable) ? fs.statSync(deliverable).mtimeMs > priorMtime : false, {
-        timeout: 600_000, intervals: [3_000, 5_000],
-      }).toBe(true);
+      await expect
+        .poll(
+          async () => {
+            const names = await pane
+              .locator(
+                'ptah-tool-call-item:has([data-testid="tool-ptah-chip"]) [data-testid="tool-name"]',
+              )
+              .allTextContents();
+            return names.some((name) => /agent spawn/i.test(name));
+          },
+          { timeout: 180_000, intervals: [1_000, 3_000] },
+        )
+        .toBe(true);
+      await expect
+        .poll(
+          () =>
+            fs.existsSync(deliverable)
+              ? fs.statSync(deliverable).mtimeMs > priorMtime
+              : false,
+          {
+            timeout: 600_000,
+            intervals: [3_000, 5_000],
+          },
+        )
+        .toBe(true);
       const report = fs.readFileSync(deliverable, 'utf8');
       expect(report).toContain('quartz-bridge-824');
       expect(report).toContain('copper-orchard-619');
@@ -334,10 +564,16 @@ for (const lane of [
 }
 
 test('@live Ptah Dev Codex CLI resolves a native skill on its first turn', async () => {
-  test.skip(process.env['PTAH_E2E_NATIVE_SKILL'] !== '1', 'opt-in paid native CLI skill probe');
+  test.skip(
+    process.env['PTAH_E2E_NATIVE_SKILL'] !== '1',
+    'opt-in paid native CLI skill probe',
+  );
   test.setTimeout(480_000);
   let launched: Awaited<ReturnType<typeof launchIsolatedDev>> | undefined;
-  const nativeProofFile = path.join(fixture, `.ptah/live-parity-fixture/followup-native-codex-proof-${Date.now()}.txt`);
+  const nativeProofFile = path.join(
+    fixture,
+    `.ptah/live-parity-fixture/followup-native-codex-proof-${Date.now()}.txt`,
+  );
   const evidence = {
     parentModelVerified: false,
     spawnCalled: false,
@@ -348,16 +584,28 @@ test('@live Ptah Dev Codex CLI resolves a native skill on its first turn', async
     const { app, page } = launched;
     const bridge = new RpcBridge(app);
     await refreshExistingSkill(bridge);
-    const selection = selectionSchema.parse(await rpc(bridge, 'auth:saveSettings', {
-      authMethod: 'claudeCli', applyTo: 'workspace',
-    }));
+    const selection = selectionSchema.parse(
+      await rpc(bridge, 'auth:saveSettings', {
+        authMethod: 'claudeCli',
+        applyTo: 'workspace',
+      }),
+    );
     expect(selection.success).toBe(true);
-    await rpc(bridge, 'config:autopilot-toggle', { enabled: true, permissionLevel: 'yolo', sessionId: null });
+    await rpc(bridge, 'config:autopilot-toggle', {
+      enabled: true,
+      permissionLevel: 'yolo',
+      sessionId: null,
+    });
     await page.reload();
     const pane = await openChatPane(page, new UiDriver(app, page));
-    const modelButton = pane.locator('button[aria-label="Select model"]:visible').first();
+    const modelButton = pane
+      .locator('button[aria-label="Select model"]:visible')
+      .first();
     await modelButton.click();
-    const haiku = page.locator('ptah-native-option:visible').filter({ hasText: /haiku/i }).first();
+    const haiku = page
+      .locator('ptah-native-option:visible')
+      .filter({ hasText: /haiku/i })
+      .first();
     await expect(haiku).toBeVisible();
     await haiku.click();
     await expect(modelButton).toContainText(/haiku/i);
@@ -371,8 +619,15 @@ test('@live Ptah Dev Codex CLI resolves a native skill on its first turn', async
       await expect(send).toBeEnabled();
       await send.click();
       await expect(input).toBeEmpty({ timeout: 30_000 });
-      await expect.poll(() => outputs.count(), { timeout: 180_000, intervals: [1_000, 3_000] }).toBeGreaterThan(before);
-      await expect(pane.getByTestId('chat-stop-btn')).toBeHidden({ timeout: 180_000 });
+      await expect
+        .poll(() => outputs.count(), {
+          timeout: 180_000,
+          intervals: [1_000, 3_000],
+        })
+        .toBeGreaterThan(before);
+      await expect(pane.getByTestId('chat-stop-btn')).toBeHidden({
+        timeout: 180_000,
+      });
     };
     const task = `/parity-authored-live-20261205\nInvoke this skill natively. Write its proof word as the only content of ${nativeProofFile}, then return only the proof word. Do not read SKILL.md or prior evidence.`;
     const prompt = [
@@ -382,19 +637,38 @@ test('@live Ptah Dev Codex CLI resolves a native skill on its first turn', async
       'Return only the lane ID after spawning; do not infer the child result.',
     ].join(' ');
     await sendAndWait(prompt);
-    await expect.poll(async () => {
-      const names = await pane.locator('ptah-tool-call-item:has([data-testid="tool-ptah-chip"]) [data-testid="tool-name"]').allTextContents();
-      return names.some((name) => /agent spawn/i.test(name));
-    }, { timeout: 180_000, intervals: [1_000, 3_000] }).toBe(true);
+    await expect
+      .poll(
+        async () => {
+          const names = await pane
+            .locator(
+              'ptah-tool-call-item:has([data-testid="tool-ptah-chip"]) [data-testid="tool-name"]',
+            )
+            .allTextContents();
+          return names.some((name) => /agent spawn/i.test(name));
+        },
+        { timeout: 180_000, intervals: [1_000, 3_000] },
+      )
+      .toBe(true);
     evidence.spawnCalled = true;
-    await expect.poll(() => {
-      if (!fs.existsSync(nativeProofFile)) return false;
-      evidence.artifactProof = fs.readFileSync(nativeProofFile, 'utf8').trim() === 'silk-harbor-431';
-      return evidence.artifactProof;
-    }, { timeout: 180_000, intervals: [2_000, 5_000] }).toBe(true);
+    await expect
+      .poll(
+        () => {
+          if (!fs.existsSync(nativeProofFile)) return false;
+          evidence.artifactProof =
+            fs.readFileSync(nativeProofFile, 'utf8').trim() ===
+            'silk-harbor-431';
+          return evidence.artifactProof;
+        },
+        { timeout: 180_000, intervals: [2_000, 5_000] },
+      )
+      .toBe(true);
   } finally {
     fs.mkdirSync(path.dirname(evidenceFile), { recursive: true });
-    fs.writeFileSync(path.join(path.dirname(evidenceFile), 'codex-native-skill.json'), JSON.stringify(evidence, null, 2));
+    fs.writeFileSync(
+      path.join(path.dirname(evidenceFile), 'codex-native-skill.json'),
+      JSON.stringify(evidence, null, 2),
+    );
     await launched?.app.close();
     if (launched) fs.rmSync(launched.temp, { recursive: true, force: true });
   }
@@ -403,34 +677,64 @@ test('@live Ptah Dev Codex CLI resolves a native skill on its first turn', async
 async function openChatPane(page: Page, ui: UiDriver): Promise<Locator> {
   await ui.goto('chat');
   const cards = page.locator('[ptah-canvas-rail-card][data-tab-id]');
-  const before = await cards.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-tab-id')));
+  const before = await cards.evaluateAll((nodes) =>
+    nodes.map((node) => node.getAttribute('data-tab-id')),
+  );
   await (await visibleNewSessionTrigger(page)).click();
   await page.getByRole('button', { name: 'Create', exact: true }).click();
-  await expect.poll(() => cards.count(), { timeout: 60_000 }).toBeGreaterThan(before.length);
-  const ids = await cards.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-tab-id')));
+  await expect
+    .poll(() => cards.count(), { timeout: 60_000 })
+    .toBeGreaterThan(before.length);
+  const ids = await cards.evaluateAll((nodes) =>
+    nodes.map((node) => node.getAttribute('data-tab-id')),
+  );
   const id = ids.find((value) => value && !before.includes(value));
   if (!id) throw new Error('New chat tab was not created');
   await page.locator(`[ptah-canvas-rail-card][data-tab-id="${id}"]`).click();
-  const pane = page.locator('ptah-canvas-rail-board:visible [data-testid="rail-pane-container"] > [data-pane-side]:visible').first();
-  await expect(pane.locator('ptah-chat-input textarea[role="combobox"]')).toBeVisible();
+  const pane = page
+    .locator(
+      'ptah-canvas-rail-board:visible [data-testid="rail-pane-container"] > [data-pane-side]:visible',
+    )
+    .first();
+  await expect(
+    pane.locator('ptah-chat-input textarea[role="combobox"]'),
+  ).toBeVisible();
   return pane;
 }
 
 async function refreshExistingSkill(bridge: RpcBridge): Promise<void> {
-  const source = path.join(fixture, '.ptah/plugins/ptah-harness-parity-fixture-proof', skillRelativePath);
+  const source = path.join(
+    fixture,
+    '.ptah/plugins/ptah-harness-parity-fixture-proof',
+    skillRelativePath,
+  );
   const original = fs.readFileSync(source);
-  const projections = ['.claude', '.agents'].map((target) => path.join(fixture, target, skillRelativePath));
+  const projections = ['.claude', '.agents'].map((target) =>
+    path.join(fixture, target, skillRelativePath),
+  );
   if (projections.some((target) => !fs.existsSync(target))) {
     await rpc(bridge, 'harness:set-skill-selection', { mode: 'all' });
     await rpc(bridge, 'harness:reconcile', {});
   }
-  expect(fs.readFileSync(source).equals(original), 'existing authored source stays intact').toBe(true);
+  expect(
+    fs.readFileSync(source).equals(original),
+    'existing authored source stays intact',
+  ).toBe(true);
   for (const target of ['.claude', '.agents']) {
     const projected = path.join(fixture, target, skillRelativePath);
-    expect(fs.existsSync(projected), `${target} native skill projection exists`).toBe(true);
+    expect(
+      fs.existsSync(projected),
+      `${target} native skill projection exists`,
+    ).toBe(true);
     const projectedContent = fs.readFileSync(projected, 'utf8');
-    expect(projectedContent, `${target} projection keeps the skill name`).toMatch(/name:\s*["']?parity-fixture-proof["']?/);
-    expect(projectedContent, `${target} projection keeps the skill marker`).toContain('violet-finch-372');
+    expect(
+      projectedContent,
+      `${target} projection keeps the skill name`,
+    ).toMatch(/name:\s*["']?parity-fixture-proof["']?/);
+    expect(
+      projectedContent,
+      `${target} projection keeps the skill marker`,
+    ).toContain('violet-finch-372');
   }
 }
 
@@ -455,17 +759,23 @@ for (const entry of providerCases) {
       const bridge = new RpcBridge(app);
       await refreshExistingSkill(bridge);
       if (entry.name === 'Antigravity') {
-        const auth = authStatusSchema.parse(await rpc(bridge, 'auth:getAuthStatus', {}));
-        if (auth.providerSessionStatus?.['antigravity']?.authenticated === false) {
+        const auth = authStatusSchema.parse(
+          await rpc(bridge, 'auth:getAuthStatus', {}),
+        );
+        if (
+          auth.providerSessionStatus?.['antigravity']?.authenticated === false
+        ) {
           evidence.status = 'blocked-auth';
           test.skip(true, 'Antigravity CLI requires sign-in');
         }
       }
-      const selected = selectionSchema.parse(await rpc(bridge, 'auth:saveSettings', {
-        authMethod: entry.name === 'Claude' ? 'claudeCli' : 'thirdParty',
-        ...(entry.name === 'Claude' ? {} : { anthropicProviderId: entry.id }),
-        applyTo: 'workspace',
-      }));
+      const selected = selectionSchema.parse(
+        await rpc(bridge, 'auth:saveSettings', {
+          authMethod: entry.name === 'Claude' ? 'claudeCli' : 'thirdParty',
+          ...(entry.name === 'Claude' ? {} : { anthropicProviderId: entry.id }),
+          applyTo: 'workspace',
+        }),
+      );
       if (!selected.success) {
         const reason = selected.error ?? 'provider selection failed';
         if (authRequired.test(reason)) {
@@ -476,71 +786,150 @@ for (const entry of providerCases) {
       }
       let model: z.infer<typeof modelsSchema>['models'][number] | undefined;
       try {
-        await expect.poll(async () => {
-          const listed = modelsSchema.parse(await rpc(bridge, 'config:models-list', { workspacePath: fixture }));
-          model = listed.models.find((candidate) =>
-            [candidate.id, candidate.name, candidate.providerModelId ?? ''].some((value) => entry.modelPattern.test(value)));
-          return model !== undefined;
-        }, { timeout: 90_000, intervals: [1_000, 3_000] }).toBe(true);
+        await expect
+          .poll(
+            async () => {
+              const listed = modelsSchema.parse(
+                await rpc(bridge, 'config:models-list', {
+                  workspacePath: fixture,
+                }),
+              );
+              model = listed.models.find((candidate) =>
+                [
+                  candidate.id,
+                  candidate.name,
+                  candidate.providerModelId ?? '',
+                ].some((value) => entry.modelPattern.test(value)),
+              );
+              return model !== undefined;
+            },
+            { timeout: 90_000, intervals: [1_000, 3_000] },
+          )
+          .toBe(true);
       } catch {
         evidence.status = 'blocked-model';
-        test.skip(true, `${entry.name} requested model is absent from the Dev catalog`);
+        test.skip(
+          true,
+          `${entry.name} requested model is absent from the Dev catalog`,
+        );
       }
-      if (!model) throw new Error(`${entry.name} requested model is absent from the catalog`);
-      await rpc(bridge, 'config:autopilot-toggle', { enabled: true, permissionLevel: 'yolo', sessionId: null });
+      if (!model)
+        throw new Error(
+          `${entry.name} requested model is absent from the catalog`,
+        );
+      await rpc(bridge, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'yolo',
+        sessionId: null,
+      });
       await page.reload();
       const pane = await openChatPane(page, new UiDriver(app, page));
-      const modelButton = pane.locator('button[aria-label="Select model"]:visible').first();
+      const modelButton = pane
+        .locator('button[aria-label="Select model"]:visible')
+        .first();
       await modelButton.click();
-      const option = page.locator('ptah-native-option:visible').filter({ hasText: entry.modelPattern }).first();
-      await expect(option, `${entry.name} model is offered in the composer`).toBeVisible();
+      const option = page
+        .locator('ptah-native-option:visible')
+        .filter({ hasText: entry.modelPattern })
+        .first();
+      await expect(
+        option,
+        `${entry.name} model is offered in the composer`,
+      ).toBeVisible();
       await option.click();
       await expect(modelButton).toContainText(entry.modelPattern);
-      evidence.composerModel = (await modelButton.textContent())?.replace(/\s+/g, ' ').trim();
+      evidence.composerModel = (await modelButton.textContent())
+        ?.replace(/\s+/g, ' ')
+        .trim();
       const permissionDelivery = await observePermissionDelivery(page);
 
       const prompt = [
         'Use the Ptah ptah_grep tool to search this workspace for PTAH_LANE_POLICY.',
-        'Call the installed workspace parity_echo MCP tool with text main-' + entry.name.toLowerCase() + '.',
-        'Read this project\'s AGENTS.md and report its project-guidance marker.',
+        'Call the installed workspace parity_echo MCP tool with text main-' +
+          entry.name.toLowerCase() +
+          '.',
+        "Read this project's AGENTS.md and report its project-guidance marker.",
         'If parity-fixture-proof is available in your native skill catalog, invoke it and report its proof marker.',
         'Keep the answer short. Do not guess a marker or claim a tool was called unless you called it.',
       ].join(' ');
       const before = await pane.getByTestId('chat-tool-output').count();
-      await pane.locator('ptah-chat-input textarea[role="combobox"]').fill(prompt);
+      await pane
+        .locator('ptah-chat-input textarea[role="combobox"]')
+        .fill(prompt);
       await pane.getByTestId('chat-send-btn').click();
       const stopApprovals = approveVisibleRequests(page);
       try {
-        await expect.poll(async () => {
-          if (await pane.getByTestId('chat-tool-output').count() > before) return 'assistant';
-          if (authRequired.test(await pane.innerText())) return 'auth';
-          return 'waiting';
-        }, { timeout: 180_000, intervals: [1_000, 3_000] }).not.toBe('waiting');
+        await expect
+          .poll(
+            async () => {
+              if ((await pane.getByTestId('chat-tool-output').count()) > before)
+                return 'assistant';
+              if (authRequired.test(await pane.innerText())) return 'auth';
+              return 'waiting';
+            },
+            { timeout: 180_000, intervals: [1_000, 3_000] },
+          )
+          .not.toBe('waiting');
         const visibleText = await pane.innerText();
-        if (authRequired.test(visibleText) && await pane.getByTestId('chat-tool-output').count() === before) {
+        if (
+          authRequired.test(visibleText) &&
+          (await pane.getByTestId('chat-tool-output').count()) === before
+        ) {
           evidence.status = 'blocked-auth';
           test.skip(true, `${entry.name} requires sign-in`);
         }
-        await expect(pane.getByTestId('chat-stop-btn')).toBeHidden({ timeout: 180_000 });
+        await expect(pane.getByTestId('chat-stop-btn')).toBeHidden({
+          timeout: 180_000,
+        });
       } finally {
         evidence.approvalsGranted = await stopApprovals();
         evidence.permissionDelivery = await permissionDelivery();
       }
-      const answer = await pane.getByTestId('chat-tool-output').last().innerText();
-      const ptahNames = await pane.locator('ptah-tool-call-item:has([data-testid="tool-ptah-chip"]) [data-testid="tool-name"]').allTextContents();
-      const allNames = await pane.locator('ptah-tool-call-item [data-testid="tool-name"]').allTextContents();
-      evidence.toolNames = [...new Set(allNames.map((name) => name.replace(/\s+/g, ' ').trim()))];
-      evidence.ptahToolCalled = ptahNames.some((name) => /grep|task list/i.test(name));
-      evidence.parityEchoCalled = allNames.some((name) => /parity.*echo/i.test(name));
+      const answer = await pane
+        .getByTestId('chat-tool-output')
+        .last()
+        .innerText();
+      const ptahNames = await pane
+        .locator(
+          'ptah-tool-call-item:has([data-testid="tool-ptah-chip"]) [data-testid="tool-name"]',
+        )
+        .allTextContents();
+      const allNames = await pane
+        .locator('ptah-tool-call-item [data-testid="tool-name"]')
+        .allTextContents();
+      evidence.toolNames = [
+        ...new Set(allNames.map((name) => name.replace(/\s+/g, ' ').trim())),
+      ];
+      evidence.ptahToolCalled = ptahNames.some((name) =>
+        /grep|task list/i.test(name),
+      );
+      evidence.parityEchoCalled = allNames.some((name) =>
+        /parity.*echo/i.test(name),
+      );
       evidence.echoMarkerSeen = answer.includes('quartz-bridge-824');
       evidence.guidanceMarkerSeen = answer.includes('copper-orchard-619');
       evidence.nativeSkillMarkerSeen = answer.includes('violet-finch-372');
-      expect(evidence.ptahToolCalled, `${entry.name} made a real Ptah tool call`).toBe(true);
-      expect(evidence.parityEchoCalled, `${entry.name} called the installed connector`).toBe(true);
-      expect(evidence.echoMarkerSeen, `${entry.name} reported the connector's reply`).toBe(true);
-      expect(evidence.guidanceMarkerSeen, `${entry.name} received project guidance`).toBe(true);
+      expect(
+        evidence.ptahToolCalled,
+        `${entry.name} made a real Ptah tool call`,
+      ).toBe(true);
+      expect(
+        evidence.parityEchoCalled,
+        `${entry.name} called the installed connector`,
+      ).toBe(true);
+      expect(
+        evidence.echoMarkerSeen,
+        `${entry.name} reported the connector's reply`,
+      ).toBe(true);
+      expect(
+        evidence.guidanceMarkerSeen,
+        `${entry.name} received project guidance`,
+      ).toBe(true);
       if (entry.name !== 'Antigravity') {
-        expect(evidence.nativeSkillMarkerSeen, `${entry.name} invoked the projected native skill`).toBe(true);
+        expect(
+          evidence.nativeSkillMarkerSeen,
+          `${entry.name} invoked the projected native skill`,
+        ).toBe(true);
       }
       evidence.status = 'passed';
     } finally {
@@ -559,10 +948,17 @@ test('@live Ptah Dev command picker uses the active provider catalog', async () 
     const bridge = new RpcBridge(launched.app);
     await refreshExistingSkill(bridge);
     const query = 'parity-fixture-proof';
-    const namesFor = async (providerId: string, includeWorkspaceRoot = true) => {
-      const result = commandsSchema.parse(await rpc(bridge, 'autocomplete:commands', {
-        query, ...(includeWorkspaceRoot && { workspaceRoot: fixture }), providerId,
-      }));
+    const namesFor = async (
+      providerId: string,
+      includeWorkspaceRoot = true,
+    ) => {
+      const result = commandsSchema.parse(
+        await rpc(bridge, 'autocomplete:commands', {
+          query,
+          ...(includeWorkspaceRoot && { workspaceRoot: fixture }),
+          providerId,
+        }),
+      );
       expect(result.success).toBe(true);
       return result.commands.map((command) => command.name);
     };
@@ -571,34 +967,67 @@ test('@live Ptah Dev command picker uses the active provider catalog', async () 
       claude: await namesFor('claude-cli'),
       antigravity: await namesFor('antigravity-cli'),
     };
-    const selected = selectionSchema.parse(await rpc(bridge, 'auth:saveSettings', {
-      authMethod: 'thirdParty', anthropicProviderId: 'openai-codex', applyTo: 'workspace',
-    }));
+    const selected = selectionSchema.parse(
+      await rpc(bridge, 'auth:saveSettings', {
+        authMethod: 'thirdParty',
+        anthropicProviderId: 'openai-codex',
+        applyTo: 'workspace',
+      }),
+    );
     expect(selected.success).toBe(true);
     await launched.page.reload();
-    const pane = await openChatPane(launched.page, new UiDriver(launched.app, launched.page));
-    const modelButton = pane.locator('button[aria-label="Select model"]:visible').first();
+    const pane = await openChatPane(
+      launched.page,
+      new UiDriver(launched.app, launched.page),
+    );
+    const modelButton = pane
+      .locator('button[aria-label="Select model"]:visible')
+      .first();
     await modelButton.click();
-    const luna = launched.page.locator('ptah-native-option:visible').filter({ hasText: /luna/i }).first();
+    const luna = launched.page
+      .locator('ptah-native-option:visible')
+      .filter({ hasText: /luna/i })
+      .first();
     await expect(luna).toBeVisible();
     await luna.click();
     await expect(modelButton).toContainText(/luna/i);
-    await pane.locator('ptah-chat-input textarea[role="combobox"]').fill('Reply ready in one word.');
+    await pane
+      .locator('ptah-chat-input textarea[role="combobox"]')
+      .fill('Reply ready in one word.');
     await pane.getByTestId('chat-send-btn').click();
-    await expect(pane.getByTestId('chat-stop-btn')).toBeHidden({ timeout: 180_000 });
+    await expect(pane.getByTestId('chat-stop-btn')).toBeHidden({
+      timeout: 180_000,
+    });
     const codexAfterOpen = await namesFor('openai-codex');
     const codexAfterOpenWithoutRoot = await namesFor('openai-codex', false);
     fs.mkdirSync(path.dirname(evidenceFile), { recursive: true });
-    fs.writeFileSync(path.join(path.dirname(evidenceFile), 'command-picker.json'), JSON.stringify({
-      sourceExists: fs.existsSync(path.join(fixture, '.ptah/plugins/ptah-harness-parity-fixture-proof', skillRelativePath)),
-      projectionExists: ['.claude', '.agents'].map((dir) => fs.existsSync(path.join(fixture, dir, skillRelativePath))),
-      catalogs: { ...catalogs, codexAfterOpen, codexAfterOpenWithoutRoot },
-    }, null, 2));
+    fs.writeFileSync(
+      path.join(path.dirname(evidenceFile), 'command-picker.json'),
+      JSON.stringify(
+        {
+          sourceExists: fs.existsSync(
+            path.join(
+              fixture,
+              '.ptah/plugins/ptah-harness-parity-fixture-proof',
+              skillRelativePath,
+            ),
+          ),
+          projectionExists: ['.claude', '.agents'].map((dir) =>
+            fs.existsSync(path.join(fixture, dir, skillRelativePath)),
+          ),
+          catalogs: { ...catalogs, codexAfterOpen, codexAfterOpenWithoutRoot },
+        },
+        null,
+        2,
+      ),
+    );
     expect(catalogs.codexBeforeOpen).toEqual([]);
     expect(codexAfterOpen.some((name) => name.includes(query))).toBe(true);
     expect(codexAfterOpenWithoutRoot).toEqual(codexAfterOpen);
     expect(catalogs.claude.some((name) => name.includes(query))).toBe(true);
-    expect(catalogs.antigravity.some((name) => name.includes(query))).toBe(false);
+    expect(catalogs.antigravity.some((name) => name.includes(query))).toBe(
+      false,
+    );
   } finally {
     await launched?.app.close();
     if (launched) fs.rmSync(launched.temp, { recursive: true, force: true });
@@ -606,12 +1035,24 @@ test('@live Ptah Dev command picker uses the active provider catalog', async () 
 });
 
 test('@live Ptah Dev authored skill reaches native Codex and active command catalog', async () => {
-  test.skip(process.env['PTAH_E2E_AUTHOR_SKILL'] !== '1', 'opt-in authored-skill paid probe');
+  test.skip(
+    process.env['PTAH_E2E_AUTHOR_SKILL'] !== '1',
+    'opt-in authored-skill paid probe',
+  );
   test.setTimeout(600_000);
   const skillName = 'parity-authored-review-20261205';
   const proof = 'silver-meadow-617';
-  const source = path.join(fixture, '.ptah/plugins', `ptah-harness-${skillName}`, 'skills', skillName, 'SKILL.md');
-  const projections = ['.claude', '.agents'].map((dir) => path.join(fixture, dir, 'skills', skillName, 'SKILL.md'));
+  const source = path.join(
+    fixture,
+    '.ptah/plugins',
+    `ptah-harness-${skillName}`,
+    'skills',
+    skillName,
+    'SKILL.md',
+  );
+  const projections = ['.claude', '.agents'].map((dir) =>
+    path.join(fixture, dir, 'skills', skillName, 'SKILL.md'),
+  );
   let launched: Awaited<ReturnType<typeof launchIsolatedDev>> | undefined;
   let createdThroughPtahTool = false;
   let nativeInvocationPassed = false;
@@ -619,23 +1060,40 @@ test('@live Ptah Dev authored skill reaches native Codex and active command cata
     launched = await launchIsolatedDev('Claude');
     const { app, page } = launched;
     const bridge = new RpcBridge(app);
-    const selected = selectionSchema.parse(await rpc(bridge, 'auth:saveSettings', {
-      authMethod: 'claudeCli', applyTo: 'workspace',
-    }));
+    const selected = selectionSchema.parse(
+      await rpc(bridge, 'auth:saveSettings', {
+        authMethod: 'claudeCli',
+        applyTo: 'workspace',
+      }),
+    );
     expect(selected.success).toBe(true);
-    await rpc(bridge, 'config:autopilot-toggle', { enabled: true, permissionLevel: 'yolo', sessionId: null });
+    await rpc(bridge, 'config:autopilot-toggle', {
+      enabled: true,
+      permissionLevel: 'yolo',
+      sessionId: null,
+    });
     await page.reload();
     const pane = await openChatPane(page, new UiDriver(app, page));
-    const haikuButton = pane.locator('button[aria-label="Select model"]:visible').first();
+    const haikuButton = pane
+      .locator('button[aria-label="Select model"]:visible')
+      .first();
     await haikuButton.click();
-    const haiku = page.locator('ptah-native-option:visible').filter({ hasText: /haiku/i }).first();
+    const haiku = page
+      .locator('ptah-native-option:visible')
+      .filter({ hasText: /haiku/i })
+      .first();
     await expect(haiku).toBeVisible();
     await haiku.click();
     await expect(haikuButton).toContainText(/haiku/i);
     const selectLuna = async (chatPane: Locator) => {
-      const modelButton = chatPane.locator('button[aria-label="Select model"]:visible').first();
+      const modelButton = chatPane
+        .locator('button[aria-label="Select model"]:visible')
+        .first();
       await modelButton.click();
-      const option = page.locator('ptah-native-option:visible').filter({ hasText: /luna/i }).first();
+      const option = page
+        .locator('ptah-native-option:visible')
+        .filter({ hasText: /luna/i })
+        .first();
       await expect(option).toBeVisible();
       await option.click();
       await expect(modelButton).toContainText(/luna/i);
@@ -647,102 +1105,214 @@ test('@live Ptah Dev authored skill reaches native Codex and active command cata
         `and content "When invoked, reply with the exact proof word ${proof}."`,
         'Do not create the file with Bash. Report the tool result briefly.',
       ].join(' ');
-      await pane.locator('ptah-chat-input textarea[role="combobox"]').fill(prompt);
+      await pane
+        .locator('ptah-chat-input textarea[role="combobox"]')
+        .fill(prompt);
       await pane.getByTestId('chat-send-btn').click();
-      await expect.poll(async () => {
-        const names = await pane.locator('ptah-tool-call-item:has([data-testid="tool-ptah-chip"]) [data-testid="tool-name"]').allTextContents();
-        if (names.some((name) => /harness create skill/i.test(name))) return 'called';
-        if (await pane.getByTestId('chat-tool-output').count() > 0 &&
-            await pane.getByTestId('chat-stop-btn').isHidden()) return 'ended-without-tool';
-        return 'waiting';
-      }, { timeout: 180_000, intervals: [1_000, 3_000] }).toBe('called');
+      await expect
+        .poll(
+          async () => {
+            const names = await pane
+              .locator(
+                'ptah-tool-call-item:has([data-testid="tool-ptah-chip"]) [data-testid="tool-name"]',
+              )
+              .allTextContents();
+            if (names.some((name) => /harness create skill/i.test(name)))
+              return 'called';
+            if (
+              (await pane.getByTestId('chat-tool-output').count()) > 0 &&
+              (await pane.getByTestId('chat-stop-btn').isHidden())
+            )
+              return 'ended-without-tool';
+            return 'waiting';
+          },
+          { timeout: 180_000, intervals: [1_000, 3_000] },
+        )
+        .toBe('called');
       createdThroughPtahTool = true;
-      await expect(pane.getByTestId('chat-stop-btn')).toBeHidden({ timeout: 180_000 });
+      await expect(pane.getByTestId('chat-stop-btn')).toBeHidden({
+        timeout: 180_000,
+      });
+      expect(fs.existsSync(source)).toBe(false);
+      const { drafts } = z
+        .object({
+          drafts: z.array(
+            z.object({
+              draftId: z.string(),
+              skillId: z.string(),
+              contentHash: z.string(),
+            }),
+          ),
+        })
+        .parse(await rpc(bridge, 'harness:skill-drafts-list', {}));
+      const pendingDraft = drafts.find((draft) => draft.skillId === skillName);
+      expect(pendingDraft).toBeDefined();
+      if (!pendingDraft) {
+        throw new Error(`Expected pending draft for ${skillName}`);
+      }
+      await rpc(bridge, 'harness:skill-draft-accept', {
+        draftId: pendingDraft.draftId,
+        contentHash: pendingDraft.contentHash,
+      });
     }
-    await expect.poll(() => fs.existsSync(source) && projections.every((target) => fs.existsSync(target)), {
-      timeout: 60_000, intervals: [500, 2_000],
-    }).toBe(true);
-    for (const target of projections) expect(fs.readFileSync(target, 'utf8')).toContain(proof);
+    await expect
+      .poll(
+        () =>
+          fs.existsSync(source) &&
+          projections.every((target) => fs.existsSync(target)),
+        {
+          timeout: 60_000,
+          intervals: [500, 2_000],
+        },
+      )
+      .toBe(true);
+    for (const target of projections)
+      expect(fs.readFileSync(target, 'utf8')).toContain(proof);
 
-    const claudeCommands = commandsSchema.parse(await rpc(bridge, 'autocomplete:commands', {
-      query: skillName, workspaceRoot: fixture, providerId: 'claude-cli',
-    }));
-    const antigravityCommands = commandsSchema.parse(await rpc(bridge, 'autocomplete:commands', {
-      query: skillName, workspaceRoot: fixture, providerId: 'antigravity-cli',
-    }));
-    expect(claudeCommands.commands.some((command) => command.name.includes(skillName))).toBe(true);
-    expect(antigravityCommands.commands.some((command) => command.name.includes(skillName))).toBe(false);
+    const claudeCommands = commandsSchema.parse(
+      await rpc(bridge, 'autocomplete:commands', {
+        query: skillName,
+        workspaceRoot: fixture,
+        providerId: 'claude-cli',
+      }),
+    );
+    const antigravityCommands = commandsSchema.parse(
+      await rpc(bridge, 'autocomplete:commands', {
+        query: skillName,
+        workspaceRoot: fixture,
+        providerId: 'antigravity-cli',
+      }),
+    );
+    expect(
+      claudeCommands.commands.some((command) =>
+        command.name.includes(skillName),
+      ),
+    ).toBe(true);
+    expect(
+      antigravityCommands.commands.some((command) =>
+        command.name.includes(skillName),
+      ),
+    ).toBe(false);
 
     // A fresh chat cannot rely on the authoring turn's prompt containing the proof.
-    const codexSelection = selectionSchema.parse(await rpc(bridge, 'auth:saveSettings', {
-      authMethod: 'thirdParty', anthropicProviderId: 'openai-codex', applyTo: 'workspace',
-    }));
+    const codexSelection = selectionSchema.parse(
+      await rpc(bridge, 'auth:saveSettings', {
+        authMethod: 'thirdParty',
+        anthropicProviderId: 'openai-codex',
+        applyTo: 'workspace',
+      }),
+    );
     expect(codexSelection.success).toBe(true);
     await page.reload();
     const freshPane = await openChatPane(page, new UiDriver(app, page));
     await selectLuna(freshPane);
-    await freshPane.locator('ptah-chat-input textarea[role="combobox"]').fill(
-      `Invoke the ${skillName} skill from your native Codex skill catalog. Follow its instructions and reply only with its proof word. Do not search the workspace for the skill.`,
-    );
+    await freshPane
+      .locator('ptah-chat-input textarea[role="combobox"]')
+      .fill(
+        `Invoke the ${skillName} skill from your native Codex skill catalog. Follow its instructions and reply only with its proof word. Do not search the workspace for the skill.`,
+      );
     await freshPane.getByTestId('chat-send-btn').click();
-    await expect(freshPane.getByTestId('chat-stop-btn')).toBeHidden({ timeout: 180_000 });
-    const answer = await freshPane.getByTestId('chat-tool-output').last().innerText();
+    await expect(freshPane.getByTestId('chat-stop-btn')).toBeHidden({
+      timeout: 180_000,
+    });
+    const answer = await freshPane
+      .getByTestId('chat-tool-output')
+      .last()
+      .innerText();
     expect(answer).toContain(proof);
-    const codexCommands = commandsSchema.parse(await rpc(bridge, 'autocomplete:commands', {
-      query: skillName, workspaceRoot: fixture, providerId: 'openai-codex',
-    }));
-    expect(codexCommands.commands.some((command) => command.name.includes(skillName))).toBe(true);
+    const codexCommands = commandsSchema.parse(
+      await rpc(bridge, 'autocomplete:commands', {
+        query: skillName,
+        workspaceRoot: fixture,
+        providerId: 'openai-codex',
+      }),
+    );
+    expect(
+      codexCommands.commands.some((command) =>
+        command.name.includes(skillName),
+      ),
+    ).toBe(true);
     nativeInvocationPassed = true;
   } finally {
     fs.mkdirSync(path.dirname(evidenceFile), { recursive: true });
-    fs.writeFileSync(path.join(path.dirname(evidenceFile), 'authored-skill.json'), JSON.stringify({
-      createdThroughPtahTool,
-      sourceExists: fs.existsSync(source),
-      projectionExists: projections.map((target) => fs.existsSync(target)),
-      nativeInvocationPassed,
-      telemetry: launched?.telemetry,
-    }, null, 2));
+    fs.writeFileSync(
+      path.join(path.dirname(evidenceFile), 'authored-skill.json'),
+      JSON.stringify(
+        {
+          createdThroughPtahTool,
+          sourceExists: fs.existsSync(source),
+          projectionExists: projections.map((target) => fs.existsSync(target)),
+          nativeInvocationPassed,
+          telemetry: launched?.telemetry,
+        },
+        null,
+        2,
+      ),
+    );
     await launched?.app.close();
     if (launched) fs.rmSync(launched.temp, { recursive: true, force: true });
   }
 });
 
 test('@live Ptah Dev UI skill authoring reports native projection', async () => {
-  test.skip(process.env['PTAH_E2E_UI_SKILL'] !== '1', 'opt-in UI authoring probe');
+  test.skip(
+    process.env['PTAH_E2E_UI_SKILL'] !== '1',
+    'opt-in UI authoring probe',
+  );
   test.setTimeout(120_000);
   const skillName = `parity-ui-authoring-${Date.now().toString(36)}`;
   const marker = 'willow-cove-284';
-  const uiHome = path.join(fixture, '.ptah/live-parity-fixture/ui-authoring-home');
+  const uiHome = path.join(
+    fixture,
+    '.ptah/live-parity-fixture/ui-authoring-home',
+  );
   const relative = `skills/${skillName}/SKILL.md`;
   let source: string | undefined;
-  const projections = ['.claude', '.agents'].map((target) => path.join(fixture, target, relative));
+  const projections = ['.claude', '.agents'].map((target) =>
+    path.join(fixture, target, relative),
+  );
   let launched: Awaited<ReturnType<typeof launchIsolatedDev>> | undefined;
   let rpcSucceeded = false;
   try {
-    launched = await launchIsolatedDev('UI authoring', { homeDir: uiHome, copyIntent: false });
+    launched = await launchIsolatedDev('UI authoring', {
+      homeDir: uiHome,
+      copyIntent: false,
+    });
     const bridge = new RpcBridge(launched.app);
     await rpc(bridge, 'harness:set-skill-selection', { mode: 'all' });
-    const result = z.object({ skillId: z.string(), skillPath: z.string() }).parse(
-      await rpc(bridge, 'harness:create-skill', {
-        name: skillName,
-        description: 'Live UI skill projection proof',
-        content: `When invoked, reply with the exact proof word ${marker}.`,
-      }),
-    );
+    const result = z
+      .object({ skillId: z.string(), skillPath: z.string() })
+      .parse(
+        await rpc(bridge, 'harness:create-skill', {
+          name: skillName,
+          description: 'Live UI skill projection proof',
+          content: `When invoked, reply with the exact proof word ${marker}.`,
+        }),
+      );
     rpcSucceeded = true;
     expect(result.skillId).toBe(skillName);
     expect(result.skillPath).toContain(`ptah-harness-${skillName}`);
     source = result.skillPath;
     expect(fs.readFileSync(source, 'utf8')).toContain(marker);
-    for (const projected of projections) expect(fs.readFileSync(projected, 'utf8')).toContain(marker);
+    for (const projected of projections)
+      expect(fs.readFileSync(projected, 'utf8')).toContain(marker);
   } finally {
     fs.mkdirSync(path.dirname(evidenceFile), { recursive: true });
-    fs.writeFileSync(path.join(path.dirname(evidenceFile), 'ui-authored-skill.json'), JSON.stringify({
-      skillName,
-      rpcSucceeded,
-      sourceExists: source !== undefined && fs.existsSync(source),
-      projectionExists: projections.map((projected) => fs.existsSync(projected)),
-    }, null, 2));
+    fs.writeFileSync(
+      path.join(path.dirname(evidenceFile), 'ui-authored-skill.json'),
+      JSON.stringify(
+        {
+          skillName,
+          rpcSucceeded,
+          sourceExists: source !== undefined && fs.existsSync(source),
+          projectionExists: projections.map((projected) =>
+            fs.existsSync(projected),
+          ),
+        },
+        null,
+        2,
+      ),
+    );
     await launched?.app.close();
     if (launched) fs.rmSync(launched.temp, { recursive: true, force: true });
   }

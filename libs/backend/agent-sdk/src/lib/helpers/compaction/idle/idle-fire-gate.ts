@@ -18,6 +18,7 @@ export interface FireGateLookups {
     readonly minTokens: number;
     readonly effectiveSdkWindow: number | null;
   };
+  readonly isBotSession?: boolean;
   coordinatorState(sessionId: string): CoordinatorState | undefined;
   coordinatorClaim(sessionId: string): unknown;
   turnPhase(sessionId: string): string | undefined;
@@ -38,6 +39,7 @@ export function evaluateFireGate(
   attempt: Extract<IdleAttempt, { readonly kind: 'pending' }>,
   lookups: FireGateLookups,
 ): IdleSkipReason | null {
+  if (lookups.isBotSession) return 'not-actable';
   if (!lookups.settings.idleCompactionEnabled) return 'disabled';
   if (!lookups.settings.autoCompactEnabled) return 'auto-compact-off';
   if (state.lastTurn?.request?.ttl !== '1h') return 'not-1h';
@@ -47,19 +49,26 @@ export function evaluateFireGate(
   )
     return 'lapsed';
   if (state.reading?.turnId !== attempt.turnId) return 'no-reading';
-  if (lookups.settings.effectiveSdkWindow !== null &&
-      lookups.settings.minTokens >= lookups.settings.effectiveSdkWindow)
+  if (
+    lookups.settings.effectiveSdkWindow !== null &&
+    lookups.settings.minTokens >= lookups.settings.effectiveSdkWindow
+  )
     return 'min-at-sdk-window';
   if (state.reading.totalTokens < lookups.settings.minTokens)
     return 'below-min-tokens';
   const postBoundaryBaseline = state.postBoundaryBaseline;
   if (state.compactBoundaryObserved && postBoundaryBaseline == null)
     return 'post-boundary-baseline-unknown';
-  if (lookups.settings.effectiveSdkWindow !== null &&
-      state.reading.totalTokens >= lookups.settings.effectiveSdkWindow)
+  if (
+    lookups.settings.effectiveSdkWindow !== null &&
+    state.reading.totalTokens >= lookups.settings.effectiveSdkWindow
+  )
     return 'at-sdk-window';
   if (state.compactBoundaryObserved && postBoundaryBaseline != null) {
-    if (state.reading.totalTokens < postBoundaryBaseline + IDLE_POST_BOUNDARY_GROWTH_TOKENS)
+    if (
+      state.reading.totalTokens <
+      postBoundaryBaseline + IDLE_POST_BOUNDARY_GROWTH_TOKENS
+    )
       return 'below-post-boundary-growth';
   }
   if (state.activitySinceTurnEnd) return 'activity-since-arm';

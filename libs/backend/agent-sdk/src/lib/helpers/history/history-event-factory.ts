@@ -24,7 +24,13 @@ import type {
   AgentStartEvent,
   MessageCompleteEvent,
 } from '@ptah-extension/shared';
-import { isTaskToolInput, isAgentDispatchTool } from '@ptah-extension/shared';
+import {
+  DESKTOP_REDACTED_TEXT,
+  isTaskToolInput,
+  isAgentDispatchTool,
+  isDesktopControlToolName,
+  redactDesktopToolInput,
+} from '@ptah-extension/shared';
 import type { ContentBlock } from './history.types';
 
 /**
@@ -205,7 +211,7 @@ export class HistoryEventFactory {
       messageId,
       toolCallId,
       toolName,
-      toolInput,
+      toolInput: redactDesktopToolInput(toolName, toolInput),
       isTaskTool: isAgentDispatchTool(toolName),
       timestamp,
       source: 'history',
@@ -413,7 +419,7 @@ export class HistoryEventFactory {
       parentToolUseId,
       toolCallId,
       toolName,
-      toolInput,
+      toolInput: redactDesktopToolInput(toolName, toolInput),
       isTaskTool: isAgentDispatchTool(toolName),
       timestamp,
       source: 'history',
@@ -532,9 +538,13 @@ export class HistoryEventFactory {
    * Each tool block is bounded so a single huge result can't dominate the
    * transcript.
    */
-  extractContentForCuration(content: unknown): string {
+  extractContentForCuration(
+    content: unknown,
+    toolNamesById?: ReadonlyMap<string, string>,
+  ): string {
     if (typeof content === 'string') return content;
     if (!Array.isArray(content)) return '';
+    const localToolNames = new Map<string, string>();
     const parts: string[] = [];
     for (const block of content as ContentBlock[]) {
       switch (block.type) {
@@ -543,16 +553,26 @@ export class HistoryEventFactory {
           break;
         case 'tool_use': {
           const name = block.name || 'tool';
+          if (typeof block.id === 'string' && block.id.length > 0) {
+            localToolNames.set(block.id, name);
+          }
+          const redactedInput = redactDesktopToolInput(name, block.input);
           parts.push(
-            `[tool_use ${name}] ${truncateBlock(safeJsonStringify(block.input), 1000)}`,
+            `[tool_use ${name}] ${truncateBlock(safeJsonStringify(redactedInput), 1000)}`,
           );
           break;
         }
         case 'tool_result': {
           const label = block.is_error ? 'tool_result error' : 'tool_result';
-          parts.push(
-            `[${label}] ${truncateBlock(flattenToolResultContent(block.content), 2500)}`,
-          );
+          const toolName =
+            typeof block.tool_use_id === 'string'
+              ? (localToolNames.get(block.tool_use_id) ??
+                toolNamesById?.get(block.tool_use_id))
+              : undefined;
+          const text = isDesktopControlToolName(toolName)
+            ? DESKTOP_REDACTED_TEXT
+            : truncateBlock(flattenToolResultContent(block.content), 2500);
+          parts.push(`[${label}] ${text}`);
           break;
         }
         default:

@@ -939,6 +939,43 @@ describe('DelegateFirstService', () => {
       const h2 = createHarness({ storage, childSetting: false });
       expect(h2.service.isActive({ sessionId: 'forked-chat' })).toBe(true);
     });
+
+    it('supports begin with override and setMode toggling for chat sessions with persistence', () => {
+      const storage = createMemoryStorage();
+      const h1 = createHarness({ storage });
+
+      h1.service.begin('tab-chat', 'chat', 'delegate-first');
+      expect(h1.service.isActive({ tabId: 'tab-chat' })).toBe(true);
+
+      h1.emitResolved({ tabId: 'tab-chat', realSessionId: 'sdk-chat' });
+      expect(h1.service.isActive({ sessionId: 'sdk-chat' })).toBe(true);
+
+      // Toggle off mid-session and back on
+      h1.service.setMode(
+        { tabId: 'tab-chat', sessionId: 'sdk-chat' },
+        'hands-on',
+      );
+      expect(h1.service.isActive({ sessionId: 'sdk-chat' })).toBe(false);
+
+      h1.service.setMode({ sessionId: 'sdk-chat' }, 'delegate-first');
+      expect(h1.service.isActive({ sessionId: 'sdk-chat' })).toBe(true);
+
+      // Survives restart via persisted override
+      const h2 = createHarness({ storage });
+      expect(h2.service.isActive({ sessionId: 'sdk-chat' })).toBe(true);
+
+      // Unknown session is ignored without kindIfMissing, created when kindIfMissing is provided
+      h2.service.setMode({ sessionId: 'unknown-chat' }, 'delegate-first');
+      expect(h2.service.isActive({ sessionId: 'unknown-chat' })).toBe(false);
+
+      h2.service.setMode(
+        { tabId: 'tab-2', sessionId: 'unknown-chat' },
+        'delegate-first',
+        'chat',
+      );
+      expect(h2.service.isActive({ sessionId: 'unknown-chat' })).toBe(true);
+      expect(h2.service.isActive({ tabId: 'tab-2' })).toBe(true);
+    });
   });
 
   describe('gate transitions, 2026-12-23 case, notices, and availability', () => {
@@ -1243,6 +1280,56 @@ describe('DelegateFirstService', () => {
         });
       }).not.toThrow();
       expect(service.isActive({ sessionId: 'sdk-x' })).toBe(false);
+    });
+
+    it('reports kind and effective mode via sessionState for chat, child, and restored sessions', () => {
+      const storage = createMemoryStorage({
+        [DELEGATE_FIRST_STORAGE_KEY]: {
+          version: 1,
+          sessions: {
+            'persisted-df': {
+              kind: 'chat',
+              override: 'delegate-first',
+              at: Date.now(),
+            },
+            'persisted-ho': {
+              kind: 'chat',
+              override: 'hands-on',
+              at: Date.now(),
+            },
+          },
+        },
+      });
+      const { service, workspace } = createHarness({
+        storage,
+        childSetting: true,
+      });
+
+      expect(service.sessionState({ sessionId: 'unknown' })).toBeUndefined();
+      expect(service.sessionState({ sessionId: 'persisted-df' })).toEqual({
+        kind: 'chat',
+        mode: 'delegate-first',
+      });
+      expect(service.sessionState({ sessionId: 'persisted-ho' })).toEqual({
+        kind: 'chat',
+        mode: 'hands-on',
+      });
+
+      service.begin('untouched-tab', 'chat');
+      expect(service.sessionState({ tabId: 'untouched-tab' })).toEqual({
+        kind: 'chat',
+      });
+
+      service.begin('child-tab', 'child');
+      expect(service.sessionState({ tabId: 'child-tab' })).toEqual({
+        kind: 'child',
+        mode: 'delegate-first',
+      });
+
+      workspace.childSetting = false;
+      expect(service.sessionState({ tabId: 'child-tab' })).toEqual({
+        kind: 'child',
+      });
     });
   });
 });

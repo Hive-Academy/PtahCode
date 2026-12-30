@@ -172,7 +172,9 @@ function createTabStore(initial: TabState) {
   };
 }
 
-function liveTranscript(): ExecutionChatMessage[] {
+function liveTranscript(
+  peerTurns: readonly TurnSpec[] = PEER_TURNS,
+): ExecutionChatMessage[] {
   const store = createTabStore({
     id: TAB_ID,
     title: 'Session',
@@ -222,7 +224,7 @@ function liveTranscript(): ExecutionChatMessage[] {
     ],
   });
   const service = TestBed.inject(StreamingHandlerService);
-  [PROMPT, ...PEER_TURNS].forEach((turn, i) => {
+  [PROMPT, ...peerTurns].forEach((turn, i) => {
     for (const event of liveTurnEvents(turn, 1_000 + i * 10)) {
       service.processStreamEvent(event, TAB_ID);
     }
@@ -264,16 +266,31 @@ describe('transcript turns — live inbound peer turns', () => {
 
   it('renders a budget monitor handoff user turn as a lane report row', () => {
     const user = createExecutionChatMessage({
-      id: uuid(8), role: 'user', sessionId: SESSION_ID,
-      rawContent: '<agent-report agent-id="agent-8" agent="Subagent handoff · frontend-developer" cli="ptah-budget-monitor">Continue the task.</agent-report>',
+      id: uuid(8),
+      role: 'user',
+      sessionId: SESSION_ID,
+      rawContent:
+        '<agent-report agent-id="agent-8" agent="Subagent handoff · frontend-developer" cli="ptah-budget-monitor">Continue the task.</agent-report>',
     });
-    const preceding = { ...user, id: uuid(7), inboundPeer: { label: 'Worker' },
-      rawContent: user.rawContent!.replace('ptah-budget-monitor', 'subagent') };
-    const slots = groupLaneEvents([preceding, { ...user, inboundPeer: { label: 'Ptah budget monitor' } }], new Set());
-    expect(slots.get(preceding.id)).toMatchObject({ kind: 'row', row: { cli: 'subagent' } });
+    const preceding = {
+      ...user,
+      id: uuid(7),
+      inboundPeer: { label: 'Worker' },
+      rawContent: user.rawContent!.replace('ptah-budget-monitor', 'subagent'),
+    };
+    const slots = groupLaneEvents(
+      [preceding, { ...user, inboundPeer: { label: 'Ptah budget monitor' } }],
+      new Set(),
+    );
+    expect(slots.get(preceding.id)).toMatchObject({
+      kind: 'row',
+      row: { cli: 'subagent' },
+    });
     expect(slots.get(user.id)).toMatchObject({
-      kind: 'row', row: {
-        agent: 'Subagent handoff · frontend-developer', cli: 'Ptah budget monitor',
+      kind: 'row',
+      row: {
+        agent: 'Subagent handoff · frontend-developer',
+        cli: 'Ptah budget monitor',
         events: [{ kind: 'report', body: 'Continue the task.' }],
       },
     });
@@ -287,5 +304,23 @@ describe('transcript turns — live inbound peer turns', () => {
       expect(slots.has(`${peer.replyId}-start`)).toBe(false);
     }
     expect(slots.has(PROMPT.userId)).toBe(false);
+  });
+
+  it('maps one live joined notice turn to one lane event per part', () => {
+    const [a, b] = PEER_TURNS;
+    const joined: TurnSpec = {
+      ...a,
+      userText: `Notices while you were busy (2):\n\n--- Notice 1 of 2: ${a.peerLabel} ---\n${a.userText}\n\n--- Notice 2 of 2: ${b.peerLabel} ---\n${b.userText}`,
+    };
+    const slot = groupLaneEvents(liveTranscript([joined]), new Set()).get(
+      joined.userId,
+    );
+    expect(slot).toMatchObject({
+      kind: 'joined',
+      rows: [
+        { agentId: 'lane-a', events: [{ body: 'Body 0' }] },
+        { agentId: 'lane-b', events: [{ body: 'Body 1' }] },
+      ],
+    });
   });
 });

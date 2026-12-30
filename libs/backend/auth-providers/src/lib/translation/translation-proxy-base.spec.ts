@@ -1160,6 +1160,7 @@ describe('TranslationProxyBase — quota owner key at the response boundary (TAS
           close: jest.fn(async () => undefined),
         },
         { path: '/codex-home' } as never,
+        { accountIdentity: async () => null } as never,
       );
       const expected = await resolver.ownerForProviderKey('fake-provider');
 
@@ -3117,8 +3118,7 @@ describe('TranslationProxyBase — Chat Completions stream termination', () => {
         ): void;
       }
     ).handleStreamingResponse(upstream, client, 'm', 'req-stream');
-    const events = () =>
-      writes.map((w) => /^event: (\S+)/.exec(w)?.[1] ?? '?');
+    const events = () => writes.map((w) => /^event: (\S+)/.exec(w)?.[1] ?? '?');
     return { upstream, client, events };
   }
 
@@ -3129,7 +3129,11 @@ describe('TranslationProxyBase — Chat Completions stream termination', () => {
           index: 0,
           delta: {
             tool_calls: [
-              { index: 0, id: 'call_1', function: { name: 'read', arguments: args } },
+              {
+                index: 0,
+                id: 'call_1',
+                function: { name: 'read', arguments: args },
+              },
             ],
           },
         },
@@ -3190,7 +3194,11 @@ describe('TranslationProxyBase — hardened Chat Completions stream over HTTP', 
           index: 0,
           delta: {
             tool_calls: [
-              { index: 0, id: 'call_1', function: { name: 'read', arguments: args } },
+              {
+                index: 0,
+                id: 'call_1',
+                function: { name: 'read', arguments: args },
+              },
             ],
           },
         },
@@ -3236,7 +3244,10 @@ describe('TranslationProxyBase — hardened Chat Completions stream over HTTP', 
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(terminalEvents(result.body)).toEqual(['message_delta', 'message_stop']);
+    expect(terminalEvents(result.body)).toEqual([
+      'message_delta',
+      'message_stop',
+    ]);
     expect(result.body).not.toContain('"tool_use"');
   });
 
@@ -3245,7 +3256,10 @@ describe('TranslationProxyBase — hardened Chat Completions stream over HTTP', 
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(terminalEvents(result.body)).toEqual(['message_delta', 'message_stop']);
+    expect(terminalEvents(result.body)).toEqual([
+      'message_delta',
+      'message_stop',
+    ]);
   });
 
   it.each([

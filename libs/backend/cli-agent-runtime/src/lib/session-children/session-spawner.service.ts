@@ -145,7 +145,10 @@ import {
 import { CLI_AGENT_RUNTIME_TOKENS, PI_CHILD_ERRORS } from '../di/tokens';
 import type { AgentProcessManager } from '../cli-agents/agent-process-manager.service';
 import { AgentSpawnEnvironment } from '../cli-agents/agent-spawn-environment.service';
-import { LaneCompletionNotifier } from '../cli-agents/lane-completion-notifier.service';
+import {
+  escapeAttribute,
+  LaneCompletionNotifier,
+} from '../cli-agents/lane-completion-notifier.service';
 import { resolveChildSettings } from './child-setting-resolution';
 import { childSettingSources } from './session-spawner.port';
 import type {
@@ -160,8 +163,11 @@ import {
   type ChildWorktree,
 } from './child-worktree.provisioner';
 import {
+  hasUndeliveredQuietNote,
+  hasUndeliveredWakingCompletion,
   SessionChildRegistry,
   type SessionChildAttachRefusal,
+  type SessionChildHeldCompletion,
   type SessionChildRecord,
   type SessionChildReservation,
 } from './session-child.registry';
@@ -239,6 +245,8 @@ import type {
   SessionChildSuccessionRequest,
   SessionChildSuccessionResult,
   SessionSpawnRefusalCode,
+  SessionChildLastCompletion,
+  SessionChildQuietNote,
 } from './session-spawner.port';
 
 const LOG_PREFIX = '[SessionSpawner]';
@@ -530,6 +538,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   >();
   private readonly admissions = new Map<string, StartAdmission>();
   private readonly startupRecords = new Map<string, SessionChildRecord>();
+  private readonly clearedQuietTargets = new Map<string, SessionChildRecord>();
   private readonly startupRows = new Map<string, SessionChildStartupRow>();
   private readonly startupListeners = new Set<
     (update: SessionChildStartupUpdate) => void
@@ -552,6 +561,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   private readonly memoryAdmission: SessionMemoryAdmission;
   private readonly slotAdmission: SessionSlotAdmission;
   private disposed = false;
+  private shutdownFlush: Promise<void> | null = null;
   private readonly watchdogRecovery = new HandoffWatchdogRecovery({
     log: (message) => this.log(message),
   });
@@ -576,7 +586,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     @inject(SDK_TOKENS.SDK_SESSION_END_CALLBACK_REGISTRY)
     sessionEnd: SessionEndCallbackRegistry,
     @inject(SDK_TOKENS.SDK_PERMISSION_HANDLER)
-    permissions: SdkPermissionHandler,
+    private readonly permissions: SdkPermissionHandler,
     @inject(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER)
     private readonly lifecycle: SessionLifecycleManager,
     @inject(SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY)
@@ -3017,8 +3027,9 @@ export class SessionSpawnerService implements ISessionSpawner {
         });
         continue;
       }
-      // An undelivered completion goes to the parent first (review M1).
-      if (child.heldCompletion) {
+      // An undelivered completion goes to the parent first (review M1). A quiet
+      // note does not wait: `clearEndedChild` keeps it for the next collection.
+      if (hasUndeliveredWakingCompletion(child)) {
         skipped.push({
           childSessionId: child.childSessionId,
           reason: 'held-completion',
@@ -3033,20 +3044,41 @@ export class SessionSpawnerService implements ISessionSpawner {
       (a, b) => (startOrder.get(a) ?? 0) - (startOrder.get(b) ?? 0),
     );
     const cleared: string[] = [];
-    let clearedStartup = false;
     for (const childSessionId of orderedToClear) {
-      const durable = this.startupRecords.has(childSessionId);
-      if (this.registry.removeEnded(childSessionId)) {
-        cleared.push(childSessionId);
-        clearedStartup ||= durable;
-      }
+      if (this.clearEndedChild(childSessionId)) cleared.push(childSessionId);
     }
-    if (clearedStartup)
-      this.startStore?.saveAfterClear([...this.startupRecords.values()]);
     this.log(
       `cleared ${cleared.length} finished child session(s) for ${caller} (skipped ${skipped.length})`,
     );
     return { ok: true, cleared, skipped };
+  }
+
+  /**
+   * Remove an ended child. A child with an undelivered quiet note counts as
+   * cleared too, but its record stays until the parent collected the note.
+   */
+  private clearEndedChild(childSessionId: string): boolean {
+    const child = this.registry.get(childSessionId);
+    if (child?.terminalStatus && hasUndeliveredQuietNote(child)) {
+      this.registry.update(childSessionId, { clearWhenCollected: true });
+      return true;
+    }
+    if (child?.clearWhenCollected) {
+      if (this.clearedQuietTargets.size >= 64) {
+        const oldest = this.clearedQuietTargets.keys().next().value;
+        if (oldest !== undefined) this.clearedQuietTargets.delete(oldest);
+      }
+      this.clearedQuietTargets.set(childSessionId, {
+        ...child,
+        quietCarry: undefined,
+        heldCompletion: undefined,
+      });
+    }
+    const durable = this.startupRecords.has(childSessionId);
+    const removed = this.registry.removeEnded(childSessionId);
+    if (removed && durable)
+      this.startStore?.saveAfterClear([...this.startupRecords.values()]);
+    return removed;
   }
 
   async clearFinishedAndCloseTabs(
@@ -3182,14 +3214,8 @@ export class SessionSpawnerService implements ISessionSpawner {
         this.releaseResources(childSessionId);
         this.releaseBudget(childSessionId);
       },
-      removeEndedChild: (childSessionId) => {
-        const durable = this.startupRecords.has(childSessionId);
-        const removed = this.registry.removeEnded(childSessionId);
-        if (removed && durable) {
-          this.startStore?.saveAfterClear([...this.startupRecords.values()]);
-        }
-        return removed;
-      },
+      removeEndedChild: (childSessionId) =>
+        this.clearEndedChild(childSessionId),
       closeTabs: (targets) => this.closeClearedTabs(targets),
       watchTurnEnd: (childSessionId, sdkSessionId, onQuiet) => {
         const record = this.findRoot(childSessionId, sdkSessionId ?? undefined);
@@ -3259,7 +3285,11 @@ export class SessionSpawnerService implements ISessionSpawner {
     const envelopes: SessionChildCompletionEnvelope[] = [];
     for (const child of this.registry.childrenOf(this.ownerIds(caller))) {
       const held = child.heldCompletion;
-      if (!held) continue;
+      if (!held && !child.quietCarry) {
+        if (child.clearWhenCollected)
+          this.clearEndedChild(child.childSessionId);
+        continue;
+      }
       // A held envelope is built once, at signal time. The child may have
       // stopped since then; read that from the live record now, at hand-off
       // time, the same way `deliverSettle`'s `endState` closure does.
@@ -3270,24 +3300,119 @@ export class SessionSpawnerService implements ISessionSpawner {
               reason: child.endReason ?? 'unknown',
             }
           : undefined;
-      envelopes.push(
-        stopped ? markEnvelopeStale(held.envelope, stopped) : held.envelope,
-      );
+      const kept = held?.envelope ?? quietNoteEnvelope(child);
+      let envelope = stopped ? markEnvelopeStale(kept, stopped) : kept;
+      if (child.quietCarry) {
+        const existingNote = extractQuietCarriedText(envelope.text);
+        const combinedNote = existingNote
+          ? combineQuietCarriedTexts(existingNote, child.quietCarry)
+          : child.quietCarry;
+        envelope = replaceQuietCarriedText(envelope, combinedNote);
+      }
+      envelopes.push(envelope);
+      this.clearedQuietTargets.delete(child.childSessionId);
       this.registry.update(child.childSessionId, {
         heldCompletion: undefined,
-        lastCompletion: {
-          turn: held.envelope.turn,
-          verdict: held.envelope.verdict,
-          delivered: true,
-          ...(held.envelope.cause ? { cause: held.envelope.cause } : {}),
-        },
+        quietCarry: undefined,
+        ...(held
+          ? { lastCompletion: afterHandOver(child.lastCompletion, held) }
+          : {}),
       });
       this.log(
-        `held completion of ${child.childSessionId} (turn ${held.envelope.turn}) handed to ${caller}` +
+        `held completion of ${child.childSessionId} (turn ${envelope.turn}) handed to ${caller}` +
           (stopped ? ' (marked stale: child already stopped)' : ''),
       );
+      if (child.clearWhenCollected) this.clearEndedChild(child.childSessionId);
     }
     return envelopes;
+  }
+
+  takeQuietCarried(parentSessionId: string): readonly SessionChildQuietNote[] {
+    const caller = SessionId.safeParse(parentSessionId?.trim());
+    if (!caller) return [];
+    const carried: SessionChildQuietNote[] = [];
+    for (const child of this.registry.childrenOf(this.ownerIds(caller))) {
+      const held = child.heldCompletion?.quiet
+        ? child.heldCompletion
+        : undefined;
+      const text = undeliveredQuietText(child);
+      if (!held && !text) continue;
+      if (text) {
+        carried.push({
+          childSessionId: child.childSessionId,
+          childLabel: child.label,
+          text,
+        });
+      }
+      this.clearedQuietTargets.delete(child.childSessionId);
+      this.registry.update(child.childSessionId, {
+        quietCarry: undefined,
+        ...(held
+          ? {
+              heldCompletion: undefined,
+              lastCompletion: afterHandOver(child.lastCompletion, held),
+            }
+          : {}),
+      });
+      this.log(
+        `quiet carried completion of ${child.childSessionId} handed to ${caller}`,
+      );
+    }
+    return carried;
+  }
+
+  restoreQuietCarried(
+    parentSessionId: string,
+    items: readonly SessionChildQuietNote[],
+  ): void {
+    const caller = SessionId.safeParse(parentSessionId?.trim());
+    if (!caller || items.length === 0) return;
+    const callerIds = this.ownerIds(caller);
+    const callerIdSet = new Set(callerIds);
+    const children = this.registry.childrenOf(callerIds);
+    for (const item of items) {
+      const text = item.text.trim();
+      if (!text) continue;
+      const target = children.find(
+        (child) => child.childSessionId === item.childSessionId,
+      );
+      if (target) {
+        this.clearedQuietTargets.delete(target.childSessionId);
+        this.restorePriorQuietState(target.childSessionId, undefined, text);
+        this.log(
+          `quiet carried completion of ${target.childSessionId} restored for ${caller}`,
+        );
+        continue;
+      }
+      const cleared = this.clearedQuietTargets.get(item.childSessionId);
+      const ownedCleared =
+        cleared &&
+        (callerIdSet.has(cleared.parentSessionId) ||
+          (!!cleared.parentSdkSessionId &&
+            callerIdSet.has(cleared.parentSdkSessionId)));
+      if (ownedCleared && !this.registry.get(item.childSessionId)) {
+        this.clearedQuietTargets.delete(item.childSessionId);
+        const reservation = this.registry.reserveSlot(0);
+        if (reservation) {
+          this.registry.add(
+            { ...cleared, quietCarry: text, clearWhenCollected: true },
+            reservation,
+          );
+          this.log(
+            `quiet carried completion of ${cleared.childSessionId} restored for ${caller}`,
+          );
+          continue;
+        }
+      }
+      this.log(
+        `quiet note of ${item.childSessionId} not restored: ${caller} no longer owns that child`,
+      );
+    }
+  }
+
+  /** Await any durable held-report flush started during `dispose()`. */
+  async flushPendingNotices(): Promise<void> {
+    await (this.shutdownFlush ?? Promise.resolve());
   }
 
   /**
@@ -3297,6 +3422,11 @@ export class SessionSpawnerService implements ISessionSpawner {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.shutdownFlush = (this.notifier.dispose?.() ?? Promise.resolve()).catch(
+      (error: unknown) => {
+        this.log(`held report flush failed: ${errorMessage(error)}`);
+      },
+    );
     this.sessionCloser?.dispose();
     if (this.retirementTimer) clearTimeout(this.retirementTimer);
     for (const controller of this.recoveryControllers) controller.abort();
@@ -4092,6 +4222,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     if (!runtime) return;
     if (event.phase === 'requested') {
       runtime.pendingRequestId = event.requestId;
+      this.clearedQuietTargets.delete(child.childSessionId);
       this.registry.update(child.childSessionId, {
         pendingPermission: {
           toolName: event.toolName,
@@ -4278,15 +4409,33 @@ export class SessionSpawnerService implements ISessionSpawner {
     source: SettleSource,
     correction: boolean,
   ): Promise<void> {
-    const lastRecap = recap && stripSpokenBlock(recap).trim();
-    const child = lastRecap
-      ? this.registry.update(childSessionId, { lastRecap })
+    const turnRecap = (recap && stripSpokenBlock(recap).trim()) || undefined;
+    const settleIso = new Date(timestampMs).toISOString();
+    const child = turnRecap
+      ? this.registry.update(childSessionId, {
+          lastRecap: turnRecap,
+          lastRecapAt: settleIso,
+        })
       : this.registry.get(childSessionId);
     if (!child) return;
     this.deliveriesByChild.set(
       childSessionId,
       (this.deliveriesByChild.get(childSessionId) ?? 0) + 1,
     );
+    const pendingInput =
+      Boolean(child.pendingPermission) || this.hasPendingQuestion(child);
+    const hasNotice = Boolean(child.paused && child.notice);
+    const priorQuietHeld = child.heldCompletion?.quiet
+      ? child.heldCompletion
+      : undefined;
+    const priorQuietCarry = child.quietCarry;
+    const carriedQuietNote = undeliveredQuietText(child);
+    if (priorQuietHeld || priorQuietCarry !== undefined) {
+      this.registry.update(childSessionId, {
+        ...(priorQuietHeld ? { heldCompletion: undefined } : {}),
+        ...(priorQuietCarry !== undefined ? { quietCarry: undefined } : {}),
+      });
+    }
     try {
       let delivery: SessionChildCompletionDelivery;
       try {
@@ -4331,6 +4480,14 @@ export class SessionSpawnerService implements ISessionSpawner {
             startedAt: child.startedAt,
             reportsDelivered: child.reportsDelivered,
             ...(child.lastRecap ? { lastRecap: child.lastRecap } : {}),
+            ...(child.lastRecapAt ? { lastRecapAt: child.lastRecapAt } : {}),
+            ...(turnRecap ? { turnRecap } : {}),
+            ...(carriedQuietNote ? { carriedQuietNote } : {}),
+            ...(child.lastParentMessageAt
+              ? { lastParentMessageAt: child.lastParentMessageAt }
+              : {}),
+            ...(pendingInput ? { pendingInput: true } : {}),
+            ...(hasNotice ? { hasNotice: true } : {}),
             ...(child.phaseKind ? { phaseKind: child.phaseKind } : {}),
             ...(child.phaseDisallowedTools
               ? { phaseDisallowedTools: child.phaseDisallowedTools }
@@ -4340,7 +4497,7 @@ export class SessionSpawnerService implements ISessionSpawner {
           {
             turn,
             status,
-            completedAt: new Date(timestampMs).toISOString(),
+            completedAt: settleIso,
             ...(cause ? { cause } : {}),
             latestCause: () => {
               const settled = this.runtimes
@@ -4354,6 +4511,11 @@ export class SessionSpawnerService implements ISessionSpawner {
       } catch (error: unknown) {
         // degradation-audit: reported - the notifier result-shapes its own
         // failures; a throw here is logged and the turn stays counted.
+        this.restorePriorQuietState(
+          childSessionId,
+          priorQuietHeld,
+          priorQuietCarry,
+        );
         this.log(
           `completion of ${childSessionId} turn ${turn} failed: ${errorMessage(error)}`,
         );
@@ -4372,7 +4534,15 @@ export class SessionSpawnerService implements ISessionSpawner {
           },
         };
       }
-      this.recordDelivery(childSessionId, turn, delivery, source, status);
+      this.recordDelivery(
+        childSessionId,
+        turn,
+        delivery,
+        source,
+        status,
+        priorQuietHeld,
+        priorQuietCarry,
+      );
     } finally {
       const remaining = (this.deliveriesByChild.get(childSessionId) ?? 1) - 1;
       if (remaining) this.deliveriesByChild.set(childSessionId, remaining);
@@ -4412,6 +4582,69 @@ export class SessionSpawnerService implements ISessionSpawner {
     this.log(`${childSessionId} turn ${turn} cause corrected to ${cause}`);
   }
 
+  private restorePriorQuietState(
+    childSessionId: string,
+    priorQuietHeld: SessionChildHeldCompletion | undefined,
+    priorQuietCarry: string | undefined,
+  ): void {
+    const current = this.registry.get(childSessionId);
+    if (!current) return;
+    if (
+      priorQuietHeld &&
+      !current.heldCompletion &&
+      priorQuietCarry === undefined
+    ) {
+      this.registry.update(childSessionId, { heldCompletion: priorQuietHeld });
+      return;
+    }
+    const fromHeld = priorQuietHeld
+      ? extractQuietCarriedText(priorQuietHeld.envelope.text)
+      : undefined;
+    const priorText =
+      fromHeld && priorQuietCarry
+        ? combineQuietCarriedTexts(fromHeld, priorQuietCarry)
+        : (priorQuietCarry ?? fromHeld);
+    if (!priorText) return;
+    if (!current.heldCompletion && priorQuietHeld) {
+      this.registry.update(childSessionId, {
+        heldCompletion: {
+          ...priorQuietHeld,
+          envelope: replaceQuietCarriedText(priorQuietHeld.envelope, priorText),
+        },
+      });
+      return;
+    }
+    if (current.heldCompletion?.quiet) {
+      const existingText = extractQuietCarriedText(
+        current.heldCompletion.envelope.text,
+      );
+      const merged = existingText
+        ? combineQuietCarriedTexts(priorText, existingText)
+        : priorText;
+      this.registry.update(childSessionId, {
+        heldCompletion: {
+          ...current.heldCompletion,
+          envelope: replaceQuietCarriedText(
+            current.heldCompletion.envelope,
+            merged,
+          ),
+        },
+      });
+      return;
+    }
+    if (current.heldCompletion && !current.heldCompletion.quiet) {
+      const merged = current.quietCarry
+        ? combineQuietCarriedTexts(priorText, current.quietCarry)
+        : priorText;
+      this.registry.update(childSessionId, { quietCarry: merged });
+      return;
+    }
+    const merged = current.quietCarry
+      ? combineQuietCarriedTexts(priorText, current.quietCarry)
+      : priorText;
+    this.registry.update(childSessionId, { quietCarry: merged });
+  }
+
   /**
    * Store the outcome of one delivery. A hook-sourced write landing after the
    * turn's `result` took precedence (TASK_2026_2378 D10) is skipped when it
@@ -4423,7 +4656,11 @@ export class SessionSpawnerService implements ISessionSpawner {
     delivery: SessionChildCompletionDelivery,
     source: SettleSource,
     status: SessionChildSettle['status'],
+    priorQuietHeld?: SessionChildHeldCompletion,
+    priorQuietCarry?: string,
   ): void {
+    const isQuietDelivery =
+      delivery.delivered && 'quiet' in delivery && Boolean(delivery.quiet);
     // Monotonic ownership (TASK_2026_2378 D11, review-codex-3.md finding 3):
     // a delivery for a turn OLDER than the turn already recorded on
     // `lastCompletion` is stale — it lost the race to a newer turn's own
@@ -4434,6 +4671,13 @@ export class SessionSpawnerService implements ISessionSpawner {
     const lastWrittenTurn =
       this.registry.get(childSessionId)?.lastCompletion?.turn;
     if (lastWrittenTurn !== undefined && lastWrittenTurn > turn) {
+      if (!delivery.delivered || isQuietDelivery) {
+        this.restorePriorQuietState(
+          childSessionId,
+          priorQuietHeld,
+          priorQuietCarry,
+        );
+      }
       this.log(
         `${childSessionId} turn ${turn} delivery stale (already at turn ${lastWrittenTurn}); dropping`,
       );
@@ -4445,7 +4689,16 @@ export class SessionSpawnerService implements ISessionSpawner {
       settled?.turn === turn &&
       settled.finalizedBy === 'result'
     ) {
-      if (settled.status !== status) return;
+      if (settled.status !== status) {
+        if (!delivery.delivered || isQuietDelivery) {
+          this.restorePriorQuietState(
+            childSessionId,
+            priorQuietHeld,
+            priorQuietCarry,
+          );
+        }
+        return;
+      }
       if (
         settled.cause &&
         'envelope' in delivery &&
@@ -4465,9 +4718,92 @@ export class SessionSpawnerService implements ISessionSpawner {
         };
       }
     }
+    if (delivery.delivered && 'quiet' in delivery && delivery.quiet) {
+      const currentRecord = this.registry.get(childSessionId);
+      const currentHeld = currentRecord?.heldCompletion;
+      const priorText = combineOptionalQuietTexts(
+        priorQuietHeld
+          ? extractQuietCarriedText(priorQuietHeld.envelope.text)
+          : undefined,
+        priorQuietCarry,
+      );
+      const newerText = extractQuietCarriedText(delivery.envelope.text);
+      let nextHeld: SessionChildHeldCompletion | undefined;
+      let nextQuietCarry: string | undefined;
+      if (currentHeld && !currentHeld.quiet) {
+        nextHeld = currentHeld;
+        nextQuietCarry = combineOptionalQuietTexts(
+          combineOptionalQuietTexts(priorText, currentRecord?.quietCarry),
+          newerText,
+        );
+      } else {
+        const currentQuietHeld = currentHeld?.quiet ? currentHeld : undefined;
+        const arrivedText = combineOptionalQuietTexts(
+          currentQuietHeld
+            ? extractQuietCarriedText(currentQuietHeld.envelope.text)
+            : undefined,
+          currentRecord?.quietCarry,
+        );
+        const olderText = combineOptionalQuietTexts(priorText, arrivedText);
+        if (olderText && newerText) {
+          nextHeld = {
+            heldSince: new Date().toISOString(),
+            envelope: replaceQuietCarriedText(
+              delivery.envelope,
+              combineQuietCarriedTexts(olderText, newerText),
+            ),
+            quiet: true as const,
+          };
+        } else if (newerText) {
+          nextHeld = {
+            heldSince: new Date().toISOString(),
+            envelope: delivery.envelope,
+            quiet: true as const,
+          };
+        } else if (olderText) {
+          const quietBase = currentQuietHeld ?? priorQuietHeld;
+          nextHeld = quietBase
+            ? {
+                ...quietBase,
+                envelope: replaceQuietCarriedText(
+                  quietBase.envelope,
+                  olderText,
+                ),
+              }
+            : {
+                heldSince: new Date().toISOString(),
+                envelope: replaceQuietCarriedText(delivery.envelope, olderText),
+                quiet: true as const,
+              };
+        }
+      }
+      this.registry.update(childSessionId, {
+        heldCompletion: nextHeld,
+        quietCarry: nextQuietCarry,
+        lastCompletion: {
+          turn,
+          verdict: delivery.envelope.verdict,
+          delivered: true,
+          quiet: true,
+          ...(delivery.envelope.cause
+            ? { cause: delivery.envelope.cause }
+            : {}),
+        },
+      });
+      this.log(
+        `${childSessionId} turn ${turn} settled (${delivery.envelope.verdict}); quiet (no parent turn started)`,
+      );
+      return;
+    }
+    // The notes known at the start of this delivery travelled inside its
+    // envelope. A note that is stored now arrived meanwhile and stays.
+    const arrivedNote = undeliveredQuietText(
+      this.registry.get(childSessionId) ?? {},
+    );
     if (delivery.delivered) {
       this.registry.update(childSessionId, {
         heldCompletion: undefined,
+        quietCarry: arrivedNote,
         lastCompletion: {
           turn,
           verdict: delivery.envelope.verdict,
@@ -4482,7 +4818,14 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
       return;
     }
-    if (delivery.reason === 'already-signalled') return;
+    if (delivery.reason === 'already-signalled') {
+      this.restorePriorQuietState(
+        childSessionId,
+        priorQuietHeld,
+        priorQuietCarry,
+      );
+      return;
+    }
     const refusal = delivery.detail
       ? `${delivery.reason}: ${delivery.detail}`
       : delivery.reason;
@@ -4492,6 +4835,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         heldSince: new Date().toISOString(),
         envelope: delivery.envelope,
       },
+      quietCarry: arrivedNote,
       lastCompletion: {
         turn,
         verdict: delivery.envelope.verdict,
@@ -4508,6 +4852,27 @@ export class SessionSpawnerService implements ISessionSpawner {
   /* ------------------------------------------------------------------------
    * Helpers
    * ---------------------------------------------------------------------- */
+
+  private hasPendingQuestion(child: SessionChildRecord): boolean {
+    try {
+      const list = this.permissions.listPendingQuestions?.bind(
+        this.permissions,
+      );
+      if (!list) return false;
+      if (list(child.childSessionId).length > 0) return true;
+      if (child.sdkSessionId && list(child.sdkSessionId).length > 0) {
+        return true;
+      }
+      return false;
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn; defaults to false so completion settle is not blocked.
+      this.logger?.warn(`${LOG_PREFIX} failed to query pending questions`, {
+        childSessionId: child.childSessionId,
+        error: errorMessage(error),
+      });
+      return false;
+    }
+  }
 
   /** A pending start (status `starting`) of this caller with this id. */
   private ownedPending(
@@ -4613,6 +4978,14 @@ export class SessionSpawnerService implements ISessionSpawner {
       case 'failed':
         return this.hasRunningLane(child) ? 'waiting' : 'idle';
       default:
+        // Between turns the broadcaster clears the turn-state record when the
+        // turn's stream exits, so a child that already settled a turn has no
+        // phase left to read. It is idle and ready for another turn, not
+        // starting again. A child with no settled turn is still in its
+        // first-turn window: the presentation layer labels it
+        // "starting (first turn not started)".
+        if (child.turnsSettled > 0)
+          return this.hasRunningLane(child) ? 'waiting' : 'idle';
         return 'starting';
     }
   }
@@ -4695,6 +5068,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       ) ||
       !record?.terminalStatus ||
       record.heldCompletion ||
+      record.quietCarry ||
       this.admissions.has(childSessionId) ||
       this.runtimes.has(childSessionId) ||
       this.retiring.has(childSessionId)
@@ -4992,6 +5366,9 @@ export class SessionSpawnerService implements ISessionSpawner {
     mode: SessionChildSendRequest['mode'],
     effect: Extract<SessionChildSendResult, { delivered: true }>['effect'],
   ): SessionChildSendResult {
+    this.registry.update(child.childSessionId, {
+      lastParentMessageAt: new Date().toISOString(),
+    });
     this.log(`message to ${child.childSessionId} (${mode}): ${effect}`);
     return { delivered: true, effect };
   }
@@ -5004,6 +5381,8 @@ export class SessionSpawnerService implements ISessionSpawner {
     delete snapshot['paused'];
     delete snapshot['endCause'];
     delete snapshot['heldCompletion'];
+    delete snapshot['quietCarry'];
+    delete snapshot['clearWhenCollected'];
     delete snapshot['sdkSessionIdInferred'];
     delete snapshot['phaseKind'];
     delete snapshot['phaseDisallowedTools'];
@@ -5037,6 +5416,7 @@ export class SessionSpawnerService implements ISessionSpawner {
               turn: held.envelope.turn,
               verdict: held.envelope.verdict,
               heldSince: held.heldSince,
+              ...(held.quiet ? { quiet: true } : {}),
             },
           }
         : {}),
@@ -6296,7 +6676,10 @@ function rollbackStepOutcome(step: SessionChildRollbackStep): string {
 
 /** The closed refusal a failed send is reported to the parent as. */
 function sendFailure(error: unknown): SessionChildSendResult {
-  if (error instanceof SessionAdmissionRefusedError) {
+  if (
+    error instanceof SessionAdmissionRefusedError &&
+    error.reason !== 'bot-run-required'
+  ) {
     return {
       delivered: false,
       reason: error.reason,
@@ -6310,5 +6693,135 @@ function sendFailure(error: unknown): SessionChildSendResult {
     delivered: false,
     reason: 'delivery-failed',
     detail: errorMessage(error),
+  };
+}
+
+const QUIET_CARRIED_PREFIX = '\nNot new, written after the report: ';
+const QUIET_CARRIED_CLOSING = '\n</agent-lane-completed>';
+
+export function extractQuietCarriedText(
+  envelopeText: string,
+): string | undefined {
+  const start = envelopeText.lastIndexOf(QUIET_CARRIED_PREFIX);
+  if (start !== -1 && envelopeText.endsWith(QUIET_CARRIED_CLOSING)) {
+    const extracted = envelopeText
+      .slice(
+        start + QUIET_CARRIED_PREFIX.length,
+        envelopeText.length - QUIET_CARRIED_CLOSING.length,
+      )
+      .trim();
+    if (extracted.length > 0) return extracted;
+  }
+  return undefined;
+}
+
+/** The quiet text of `child` that the parent did not get yet, oldest first. */
+function undeliveredQuietText(
+  child: Pick<SessionChildRecord, 'heldCompletion' | 'quietCarry'>,
+): string | undefined {
+  const held = child.heldCompletion?.quiet
+    ? extractQuietCarriedText(child.heldCompletion.envelope.text)
+    : undefined;
+  const carry = child.quietCarry?.trim() || undefined;
+  return held && carry
+    ? combineQuietCarriedTexts(held, carry)
+    : (carry ?? held);
+}
+
+/** The last completion after `held` was handed over; it never goes back to an older turn. */
+function afterHandOver(
+  last: SessionChildLastCompletion | undefined,
+  held: SessionChildHeldCompletion,
+): SessionChildLastCompletion {
+  if (last && last.turn > held.envelope.turn) return last;
+  return {
+    turn: held.envelope.turn,
+    verdict: held.envelope.verdict,
+    delivered: true,
+    ...(held.quiet ? { quiet: true } : {}),
+    ...(held.envelope.cause ? { cause: held.envelope.cause } : {}),
+  };
+}
+
+/** An envelope for a quiet note whose own completion envelope is gone. */
+function quietNoteEnvelope(
+  child: SessionChildRecord,
+): SessionChildCompletionEnvelope {
+  const turn = child.lastCompletion?.turn ?? child.turnsSettled;
+  const verdict = child.lastCompletion?.verdict ?? 'unverified';
+  const attrs = [
+    `agent-id="${escapeAttribute(child.childSessionId)}"`,
+    `agent="${escapeAttribute(child.label)}"`,
+    'cli="ptah-session"',
+    'status="completed"',
+    `verdict="${verdict}"`,
+    `turn="${turn}"`,
+  ].join(' ');
+  return {
+    childSessionId: child.childSessionId,
+    turn,
+    verdict,
+    text:
+      `<agent-lane-completed ${attrs}>\n` +
+      `Child session ${child.label} settled earlier (turn ${turn}); its note did not reach you then.` +
+      QUIET_CARRIED_CLOSING,
+  };
+}
+
+function combineQuietCarriedTexts(older: string, newer: string): string {
+  if (older === newer) return newer;
+  const olderLines = older.split('\n').map((line) => line.trim());
+  if (olderLines[olderLines.length - 1] === newer) return older;
+  return `${older}\n${newer}`;
+}
+
+function combineOptionalQuietTexts(
+  older: string | undefined,
+  newer: string | undefined,
+): string | undefined {
+  return older && newer
+    ? combineQuietCarriedTexts(older, newer)
+    : (newer ?? older);
+}
+
+function replaceQuietCarriedText(
+  envelope: SessionChildCompletionEnvelope,
+  carriedText: string,
+): SessionChildCompletionEnvelope {
+  const trimmed = carriedText.trim();
+  if (!trimmed) {
+    return envelope;
+  }
+  const existingStart = envelope.text.lastIndexOf(QUIET_CARRIED_PREFIX);
+  const appendLine = (raw: string): string => {
+    const cleaned =
+      existingStart !== -1 && raw.endsWith(QUIET_CARRIED_CLOSING)
+        ? raw.slice(0, raw.lastIndexOf(QUIET_CARRIED_PREFIX)) +
+          QUIET_CARRIED_CLOSING
+        : existingStart !== -1
+          ? raw.slice(0, raw.lastIndexOf(QUIET_CARRIED_PREFIX))
+          : raw;
+    if (cleaned.endsWith(QUIET_CARRIED_CLOSING)) {
+      const closing = '</agent-lane-completed>';
+      return (
+        cleaned.slice(0, -closing.length) +
+        `\nNot new, written after the report: ${trimmed}\n` +
+        closing
+      );
+    }
+    return `${cleaned}\nNot new, written after the report: ${trimmed}`;
+  };
+  const text = appendLine(envelope.text);
+  return {
+    ...envelope,
+    text,
+    ...(envelope.completion
+      ? {
+          completion: {
+            ...envelope.completion,
+            parentSignal: appendLine(envelope.completion.parentSignal),
+          },
+        }
+      : {}),
   };
 }

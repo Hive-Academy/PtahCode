@@ -973,7 +973,7 @@ describe('memory ownership host parity', () => {
         botId,
         retention,
       ) {
-        purged.push(real.call(this, botId, retention).memoryRemoved);
+        purged.push(real.call(this, botId, retention).memoryRemoved ?? 0);
         throw new Error('injected failure after the memory purge');
       });
     const results: Array<Record<string, unknown>> = [];
