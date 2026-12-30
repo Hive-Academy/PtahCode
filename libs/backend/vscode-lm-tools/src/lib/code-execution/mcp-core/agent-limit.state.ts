@@ -11,6 +11,7 @@ import {
   formatToolUtc,
   formatUsed,
   usedPercent,
+  type ProviderAccountSelection,
   type ClassifiedWindow,
   type CliDetectionResult,
   type LaneLimitState,
@@ -21,15 +22,23 @@ import {
   type PlanLimitCooldown,
   type PlanLimitStatusReason,
   type PlanWindowBlockingState,
+  type QuotaOwnerRef,
 } from '@ptah-extension/shared';
 import type { AgentLimitWithEvidence } from '../agent-limit-evidence.types';
+import type { ResumeLaneRecord } from '../types';
 
 /**
  * A lane's limit lookup, with the local evidence `ptah.agent.limits` attaches
  * when a caller opts in. The spawn gate never opts in, so it never sees one.
  */
 export type AgentLimit = AgentLimitWithEvidence;
-export type AgentLimitTarget = Pick<CliDetectionResult, 'cli' | 'ptahCliId'>;
+export type AgentLimitTarget = Pick<CliDetectionResult, 'cli' | 'ptahCliId'> & {
+  readonly accountSelection?: ProviderAccountSelection;
+  readonly quotaOwner?: QuotaOwnerRef;
+  readonly accountBinding?: unknown;
+  readonly accountBindingId?: unknown;
+  readonly resumeState?: 'known' | 'unknown';
+};
 
 /** Stable lane key: two Ptah CLI agents differ by `ptahCliId`. */
 export function targetRowKey(target: AgentLimitTarget): string {
@@ -46,16 +55,88 @@ export function findAgentLimit(
 
 /**
  * The lane a spawn request names. A Ptah CLI id wins over `cli`, as it does in
- * `agent.spawn`; `undefined` when the CLI is auto-detected.
+ * `agent.spawn`; `undefined` when the CLI is auto-detected. On a Claude resume,
+ * forwards the session record's owner or account binding and marks unknown
+ * sessions so the lookup fails open without reading the stored workspace row.
  */
-export function spawnRequestTarget(request: {
-  readonly cli?: CliDetectionResult['cli'];
-  readonly ptahCliId?: string;
-}): AgentLimitTarget | undefined {
+export function spawnRequestTarget(
+  request: {
+    readonly cli?: CliDetectionResult['cli'];
+    readonly ptahCliId?: string;
+    readonly accountSelection?: ProviderAccountSelection;
+    readonly resume_session_id?: string;
+    readonly resumeSessionId?: string;
+  },
+  resumeRecord?: ResumeLaneRecord | null,
+): AgentLimitTarget | undefined {
   if (request.ptahCliId) {
     return { cli: 'ptah-cli', ptahCliId: request.ptahCliId };
   }
-  return request.cli ? { cli: request.cli } : undefined;
+  if (!request.cli) return undefined;
+  if (request.cli !== 'claude') {
+    return { cli: request.cli };
+  }
+  const isResume = Boolean(
+    request.resume_session_id ?? request.resumeSessionId,
+  );
+  if (!isResume) {
+    return {
+      cli: 'claude',
+      ...(request.accountSelection && {
+        accountSelection: request.accountSelection,
+      }),
+    };
+  }
+  if (!resumeRecord || resumeRecord.cli !== 'claude') {
+    return {
+      cli: 'claude',
+      resumeState: 'unknown',
+      ...(request.accountSelection && {
+        accountSelection: request.accountSelection,
+      }),
+    };
+  }
+  const hasBinding =
+    'accountBinding' in resumeRecord &&
+    resumeRecord.accountBinding !== undefined;
+  const hasBindingId =
+    'accountBindingId' in resumeRecord &&
+    resumeRecord.accountBindingId !== undefined;
+  // Only a bound lane keeps the account it ran on. An unbound lane resumes on
+  // the login that is current now, so its recorded owner would be stale.
+  const keepRecordedOwner = resumeRecord.quotaOwner !== undefined && hasBinding;
+  return {
+    cli: 'claude',
+    resumeState: 'known',
+    ...(keepRecordedOwner && { quotaOwner: resumeRecord.quotaOwner }),
+    ...(hasBinding && { accountBinding: resumeRecord.accountBinding }),
+    ...(hasBindingId && { accountBindingId: resumeRecord.accountBindingId }),
+    ...(request.accountSelection && {
+      accountSelection: request.accountSelection,
+    }),
+  };
+}
+
+/**
+ * Resolve the limit target for a spawn request, reading the session's resume
+ * record when gating a Claude resume. A missing or throwing reader fails open
+ * as an unknown resume.
+ */
+export async function resolveSpawnLimitTarget(
+  request: Parameters<typeof spawnRequestTarget>[0],
+  readResumeRecord?: (cliSessionId: string) => Promise<ResumeLaneRecord | null>,
+): Promise<AgentLimitTarget | undefined> {
+  const resumeId = request.resume_session_id ?? request.resumeSessionId;
+  if (!resumeId || request.ptahCliId || request.cli !== 'claude') {
+    return spawnRequestTarget(request);
+  }
+  let record: ResumeLaneRecord | null | undefined;
+  try {
+    record = await readResumeRecord?.(resumeId);
+  } catch {
+    record = undefined;
+  }
+  return spawnRequestTarget(request, record);
 }
 
 /** Design §2.2 reason labels for a window that blocks confirmed room. */
@@ -66,7 +147,6 @@ const WINDOW_STATE_REASON: Readonly<Record<PlanWindowBlockingState, string>> = {
   aged: 'aged value',
   'not-confirmed': 'last reset unknown',
 };
-
 
 export function reasonText(reason: LaneStateReason): string {
   switch (reason.kind) {
@@ -117,7 +197,9 @@ export function resetPhrase(resetsAt: number | undefined, now: number): string {
 }
 
 /** Active, non-estimated owner-level evidence that put the lane at its limit. */
-export function ownerLimitEvidence(limit: AgentLimit): OwnerLimitEvidence | undefined {
+export function ownerLimitEvidence(
+  limit: AgentLimit,
+): OwnerLimitEvidence | undefined {
   for (const reason of limit.state.reasons) {
     if (reason.kind === 'owner-limit') return reason.evidence;
   }
@@ -217,7 +299,8 @@ function evidenceVerdict(
   if (!evidence || 'unavailable' in evidence) return undefined;
   const verdict =
     'poolKey' in limit.state
-      ? (evidence.pools?.[(limit.state as LanePoolState).poolKey] ?? evidence.lane)
+      ? (evidence.pools?.[(limit.state as LanePoolState).poolKey] ??
+        evidence.lane)
       : evidence.lane;
   // Re-read at `now`: a known reset may have passed since the evidence was
   // derived (PR #1680 review).
@@ -304,7 +387,8 @@ export function laneHealthBlock(
   if (!evidence || 'unavailable' in evidence) return undefined;
   const health = deriveLaneHealth({ outcomes: evidence.recentOutcomes, now });
   if (health.state !== 'unhealthy') return undefined;
-  const cause = health.cause === undefined ? 'failures' : HEALTH_CAUSE_WORDS[health.cause];
+  const cause =
+    health.cause === undefined ? 'failures' : HEALTH_CAUSE_WORDS[health.cause];
   return {
     kind: 'health',
     ...(health.until === undefined ? {} : { resetsAt: health.until }),
@@ -374,7 +458,10 @@ export function unknownCause(limit: AgentLimit): string {
       : 'reader failed';
   }
   // A signed-out CLI reports no usage source, but the lane still needs its sign-in cause.
-  if (snapshot?.status === 'no-usage-source' && snapshot.statusReason === 'cli-not-signed-in')
+  if (
+    snapshot?.status === 'no-usage-source' &&
+    snapshot.statusReason === 'cli-not-signed-in'
+  )
     return UNAVAILABLE_REASON_CAUSE['cli-not-signed-in'] ?? 'sign in required';
   const statusCause = snapshot && UNKNOWN_STATUS_CAUSE[snapshot.status];
   if (statusCause) return statusCause;

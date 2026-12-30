@@ -107,6 +107,7 @@ describe('TaskDetailHeaderComponent', () => {
     const { at } = render(makeDetail());
     const start = at('task-detail-start');
     expect(start?.hasAttribute('disabled')).toBe(false);
+    expect(start?.getAttribute('aria-disabled')).toBeNull();
     expect(
       start?.getAttribute('aria-label') ?? start?.textContent?.trim(),
     ).toBe('Start in chat');
@@ -466,10 +467,18 @@ describe('TaskDetailHeaderComponent', () => {
     const reason = at('task-detail-start-disabled-reason');
 
     expect(startBtn).not.toBeNull();
-    expect(startBtn?.disabled).toBe(true);
+    // aria-disabled, not the native attribute: the button keeps its place in
+    // the Tab order so the reason it describes is announced.
+    expect(startBtn?.disabled).toBe(false);
+    expect(startBtn?.getAttribute('aria-disabled')).toBe('true');
+    startBtn?.focus();
+    expect(document.activeElement).toBe(startBtn);
     expect(startBtn?.getAttribute('title')).toBe(
       'Open worktree "feature/x" to start the task.',
     );
+    // A long unbreakable branch name wraps inside the column, not past it.
+    expect(reason?.className).toContain('[overflow-wrap:anywhere]');
+    expect(reason?.className).toContain('min-w-0');
     expect(reason?.textContent?.trim()).toBe(
       'Open worktree "feature/x" to start the task.',
     );

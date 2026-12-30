@@ -47,6 +47,7 @@ const unconditional = new Set([
   'setPermissionLevel',
   'setSessionPermissionLevel',
   'applyExternalCallerAccess',
+  'applyExplicitRestartLevel',
 ]);
 
 function unwrap(node: ts.Expression): ts.Expression {
@@ -367,6 +368,10 @@ const safeReceivers: Record<string, string[]> = {
     ['this.skillInstallRuns.set = new Map'],
   'handlers/skills-synthesis-rpc.handlers.ts › SkillsSynthesisRpcHandlers.registerSetAgentModel.skillSynthesis:setAgentModel':
     ['settings.update = this.requireAgentModelSettings()'],
+  'chat/session/chat-session.service.ts › ChatSessionService.startHandoffSession':
+    ['this.pendingChildHandoffs.set = new Map'],
+  'chat/session/chat-session.service.ts › ChatSessionService.applyExplicitRestartLevel':
+    ['this.restartLevels.set'],
 };
 
 // These private members are called from RPC callbacks. Pin the unrelated
@@ -526,7 +531,7 @@ const reviewed: Record<string, Review> = {
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.registerModelSet.config:model-set.apply › set:autopilot.enabled':
     { count: 1, owner: 'config:model-set' },
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › setPermission':
-    { count: 2, owner: 'config:autopilot-toggle' },
+    { count: 3, owner: 'config:autopilot-toggle' },
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › set:autopilot.enabled':
     { count: 4, owner: 'config:autopilot-toggle' },
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › set:autopilot.permissionLevel':
@@ -534,6 +539,8 @@ const reviewed: Record<string, Review> = {
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › setSessionPermissionLevel':
     { count: 1, owner: 'config:autopilot-toggle' },
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › setPermissionLevel':
+    { count: 1, owner: 'config:autopilot-toggle' },
+  'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › applyExplicitRestartLevel':
     { count: 1, owner: 'config:autopilot-toggle' },
   'handlers/memory-rpc.handlers.ts › MemoryRpcHandlers.register.memory:setTriggers › setConfiguration:dynamic':
     {
@@ -641,6 +648,8 @@ const reviewed: Record<string, Review> = {
     { count: 4, nonRpcCaller: 'ChatFollowUpQueueService.rejectAdmission' },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.bind › set:dynamic':
     { count: 4, nonRpcCaller: 'ChatFollowUpQueueService.bind' },
+  'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.runWhenClaimed › set:dynamic':
+    { count: 2, nonRpcCaller: 'ChatFollowUpQueueService.runWhenClaimed' },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.onStateChange › set:dynamic':
     { count: 4, nonRpcCaller: 'ChatFollowUpQueueService.onStateChange' },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.adoptTab › set:dynamic':
@@ -733,10 +742,29 @@ const reviewed: Record<string, Review> = {
     { count: 1, nonRpcCaller: 'ChatSessionService.withRecoveryWatch' },
   'chat/session/chat-session.service.ts › ChatSessionService.beginUserIntent › set:dynamic':
     { count: 1, nonRpcCaller: 'ChatSessionService.beginUserIntent' },
+  'chat/session/chat-session.service.ts › ChatSessionService.startHandoffSession › set:dynamic':
+    {
+      count: 1,
+      reviewedSafe:
+        'pendingChildHandoffs is a Map of pending child-handoff markers keyed by tabId; it records no permission or level.',
+    },
   'chat/session/chat-session.service.ts › ChatSessionService.withActivationGate › set:dynamic':
     { count: 1, nonRpcCaller: 'ChatSessionService.withActivationGate' },
   'chat/session/chat-session.service.ts › ChatSessionService.autoResumeIfInactive › update:dynamic':
     { count: 1, nonRpcCaller: 'ChatSessionService.autoResumeIfInactive' },
+  // Keeps the level of a restarted query until its resume succeeds.
+  'chat/session/chat-session.service.ts › ChatSessionService.autoResumeIfInactive › set:dynamic':
+    { count: 1, nonRpcCaller: 'ChatSessionService.autoResumeIfInactive' },
+  // Keeps the level of an ended query, a floor for its automatic resume.
+  'chat/session/chat-session.service.ts › ChatSessionService.subscribeToSessionEnd › set:dynamic':
+    { count: 1, nonRpcCaller: 'ChatSessionService.subscribeToSessionEnd' },
+  // Stores the user's explicit level for a pending restart; guarded at config:autopilot-toggle.
+  'chat/session/chat-session.service.ts › ChatSessionService.applyExplicitRestartLevel › set:dynamic':
+    {
+      count: 1,
+      reviewedSafe:
+        "restartLevels is an in-memory Map storing the user's explicit level for a pending restart and is guarded at the config:autopilot-toggle RPC caller.",
+    },
   'chat/session/history-block-owners.ts › selectDeliveredBlockOwners › set:dynamic':
     { count: 2, nonRpcCaller: 'selectDeliveredBlockOwners' },
   'chat/session/session-driver-lock-coordinator.ts › SessionDriverLockCoordinator.constructor › set:dynamic':

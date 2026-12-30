@@ -299,6 +299,82 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
     expect(h.closeTabs).not.toHaveBeenCalled();
   });
 
+  describe('with only a quiet completion to hand over', () => {
+    const quietHeld = (childSessionId: string) => ({
+      heldSince: '2026-01-01T00:00:00.000Z',
+      quiet: true as const,
+      envelope: {
+        childSessionId,
+        turn: 2,
+        verdict: 'delivered' as const,
+        text:
+          '<agent-lane-completed agent-id="c" agent="a" cli="ptah-session">\nsettled\n' +
+          'Not new, written after the report: Late note\n</agent-lane-completed>',
+      },
+    });
+
+    it('closes at the first call and hands the note over exactly once', async () => {
+      const h = await setup();
+      const { childSessionId } = await h.startChild({ branch: 'feat/quiet' });
+      h.registry.update(childSessionId, {
+        heldCompletion: quietHeld(childSessionId),
+      });
+
+      expect(
+        await h.spawner.close({ callerSessionId: PARENT, childSessionId }),
+      ).toMatchObject({ ok: true, cleared: true, tab: { outcome: 'closed' } });
+
+      const handed = h.spawner.takeHeldCompletions(PARENT);
+      expect(handed).toHaveLength(1);
+      expect(handed[0].text).toContain('Late note');
+      expect(h.registry.get(childSessionId)).toBeUndefined();
+      expect(h.spawner.takeHeldCompletions(PARENT)).toEqual([]);
+      expect(h.spawner.takeQuietCarried(PARENT)).toEqual([]);
+    });
+
+    it('keeps the note when the close is refused', async () => {
+      const h = await setup();
+      const { childSessionId } = await h.startChild({ branch: 'feat/quiet' });
+      h.registry.update(childSessionId, { quietCarry: 'Late note' });
+      h.closeTabs.mockResolvedValueOnce([
+        { tabId: childSessionId, outcome: 'skipped', reason: 'unsent-input' },
+      ]);
+
+      expect(
+        await h.spawner.close({ callerSessionId: PARENT, childSessionId }),
+      ).toMatchObject({ ok: false, reason: 'unsent-input' });
+      expect(h.spawner.takeHeldCompletions(PARENT)[0].text).toContain(
+        'Late note',
+      );
+      expect(h.registry.get(childSessionId)).toBeDefined();
+    });
+
+    it('keeps the note for the next notice after a close without a tool reply, also when that notice fails', async () => {
+      const h = await setup();
+      const { childSessionId } = await h.startChild({
+        taskId: 'TASK_2026_584',
+        branch: 'feat/quiet',
+      });
+      h.registry.update(childSessionId, { quietCarry: 'Late note' });
+      const mainRoot = h.registry.get(childSessionId)?.workspaceRoot ?? '';
+
+      expect(
+        await h.spawner.closeForTask({
+          taskId: 'TASK_2026_584',
+          branch: '',
+          mainRoot,
+        }),
+      ).toMatchObject({ closed: [childSessionId], skipped: [] });
+
+      const taken = h.spawner.takeQuietCarried(PARENT);
+      expect(taken).toMatchObject([{ childSessionId, text: 'Late note' }]);
+      h.spawner.restoreQuietCarried(PARENT, taken);
+      expect(h.spawner.takeQuietCarried(PARENT)).toEqual(taken);
+      expect(h.spawner.takeHeldCompletions(PARENT)).toEqual([]);
+      expect(h.registry.get(childSessionId)).toBeUndefined();
+    });
+  });
+
   it('keeps a finished child registered when its tab has unsent input', async () => {
     const h = await setup();
     const child = await h.startChild({ branch: 'feat/finished-unsent' });

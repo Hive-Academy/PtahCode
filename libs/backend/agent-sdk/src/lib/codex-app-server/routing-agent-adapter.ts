@@ -196,6 +196,34 @@ export class RoutingAgentAdapter implements IAgentAdapter {
     }
   }
 
+  batchesPeerNotices(sessionId: SessionId): boolean {
+    try {
+      return this.adapter(sessionId).batchesPeerNotices?.(sessionId) ?? false;
+    } catch {
+      // degradation-audit: optional-capability - a stored runtime that this
+      // host cannot serve does not batch peer notices.
+      return false;
+    }
+  }
+
+  isTurnQueued(sessionId: SessionId, hook: () => string | undefined): boolean {
+    try {
+      return this.adapter(sessionId).isTurnQueued?.(sessionId, hook) ?? false;
+    } catch {
+      // degradation-audit: optional-capability - a stored runtime that this
+      // host cannot serve has no live queued turn.
+      return false;
+    }
+  }
+
+  peerNoticeKey(sessionId: SessionId): string {
+    try {
+      return this.adapter(sessionId).peerNoticeKey?.(sessionId) ?? sessionId;
+    } catch {
+      return sessionId;
+    }
+  }
+
   sendMessageToSession(
     ...args: Parameters<IAgentAdapter['sendMessageToSession']>
   ): ReturnType<IAgentAdapter['sendMessageToSession']> {

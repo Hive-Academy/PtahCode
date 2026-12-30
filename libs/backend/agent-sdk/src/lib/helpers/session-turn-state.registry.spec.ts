@@ -184,6 +184,32 @@ describe('SessionTurnStateRegistry', () => {
       const secondFailureId = registry.openTurn(SESSION); // turn B opens pre-chunk
       expect(secondFailureId).toBeGreaterThan(firstFailureId);
     });
+
+    it('keeps openTurn ids strictly increasing across clear(), eviction, and rekey()', () => {
+      const first = registry.openTurn(SESSION);
+      registry.settleTurn(SESSION, null);
+      registry.clear(SESSION);
+      const afterClear = registry.openTurn(SESSION);
+      expect(afterClear).toBeGreaterThan(first);
+      registry.settleTurn(SESSION, null);
+
+      for (let i = 0; i < TURN_RECORD_MAP_LIMIT + 1; i++) {
+        registry.markGenerating(`evict-${i}`);
+      }
+      const afterEvict = registry.openTurn(SESSION);
+      expect(afterEvict).toBeGreaterThan(afterClear);
+      registry.settleTurn(SESSION, null);
+      registry.clear(SESSION);
+
+      const placeholderFirst = registry.openTurn(TAB);
+      registry.settleTurn(TAB, null);
+      registry.clear(TAB);
+      registry.rekey(TAB, SESSION);
+      const afterRekey = registry.openTurn(SESSION);
+      expect(afterRekey).toBeGreaterThan(
+        Math.max(afterEvict, placeholderFirst),
+      );
+    });
   });
 
   describe('settleTurn', () => {

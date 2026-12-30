@@ -1019,6 +1019,41 @@ describe('handleSessionToolCall', () => {
       'model default (default); effort default (default)',
     );
   });
+  it('shows quiet lastCompletion delivery without altering normal delivered text', async () => {
+    const session = fakeSession({
+      status: jest.fn().mockResolvedValue({
+        ok: true,
+        children: [
+          {
+            ...CHILD,
+            childSessionId: 'c-quiet',
+            lastCompletion: {
+              turn: 2,
+              verdict: 'delivered',
+              delivered: true,
+              quiet: true,
+            },
+          },
+          {
+            ...CHILD,
+            childSessionId: 'c-normal',
+            lastCompletion: {
+              turn: 1,
+              verdict: 'delivered',
+              delivered: true,
+            },
+          },
+        ],
+      }),
+    });
+    const reply = await call('ptah_session_status', {}, session);
+    expect(reply.text).toContain(
+      'last completion: turn 2, delivered, delivered quietly (no parent turn started)',
+    );
+    expect(reply.text).toContain(
+      'last completion: turn 1, delivered, delivered\n',
+    );
+  });
   it('stop states that tab, transcript, worktree and branch remain', async () => {
     const reply = await call(
       'ptah_session_stop',
@@ -1386,6 +1421,34 @@ describe('handleSessionToolCall', () => {
   });
 
   describe('held completions', () => {
+    it('names an uncollected quiet note as such in the status', async () => {
+      const heldCompletion = {
+        turn: 2,
+        verdict: 'delivered' as const,
+        heldSince: '2026-10-01T12:00:00.000Z',
+      };
+      const statusOf = async (child: SessionChildSnapshot) =>
+        (
+          await call(
+            'ptah_session_status',
+            {},
+            fakeSession({
+              status: jest
+                .fn()
+                .mockResolvedValue({ ok: true, children: [child] }),
+            }),
+          )
+        ).text;
+      expect(await statusOf({ ...CHILD, heldCompletion })).toContain(
+        '  held completion: turn 2',
+      );
+      expect(
+        await statusOf({
+          ...CHILD,
+          heldCompletion: { ...heldCompletion, quiet: true },
+        }),
+      ).toContain('  quiet completion note: turn 2');
+    });
     it('appends the held block to every tool, once', async () => {
       const args: Record<SessionToolName, unknown> = {
         ptah_session_start: { task: 't', branch: 'b' },

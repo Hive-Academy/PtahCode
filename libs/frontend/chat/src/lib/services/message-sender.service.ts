@@ -51,8 +51,11 @@ import {
   TabManagerService,
   TabSessionBinding,
   CommandCenterSendLockService,
+  chatDelegateFirstModeFor,
   commandCenterPersonaFor,
   commandCenterSessionRoleFor,
+  knownDelegateFirstProviderFor,
+  sessionPersonaFor,
   type QueuedFollowUpRef,
   resolveTabModel,
   resolveTabEffort,
@@ -662,6 +665,16 @@ export class MessageSenderService {
     return true;
   }
 
+  /** The tab's known provider, resolved the same way as the composer's Delegate first switch. */
+  private delegateFirstProviderOf(
+    tab: TabState | null | undefined,
+  ): string | null {
+    return knownDelegateFirstProviderFor(tab, {
+      selectedPtahCliAgentId: this.ptahCliState?.selectedAgentId?.(),
+      activeProviderId: this.authState?.activeProviderId?.(),
+    });
+  }
+
   /**
    * The model the next turn of `tab` uses. The tab rule is shared with the
    * model dropdown (`resolveTabModel`), so the dropdown shows what is sent.
@@ -900,6 +913,7 @@ export class MessageSenderService {
     const effort = options?.effort;
     let activeTabId = options?.tabId ?? this.tabManager.activeTabId();
     let consumedPreamble: string | null = null;
+    let revertUnboundProvider: (() => void) | undefined;
     if (activeTabId && this.isStartPending(activeTabId))
       return { success: false, error: 'Chat is still starting' };
     try {
@@ -947,7 +961,34 @@ export class MessageSenderService {
         activeTab?.titleOrigin !== 'default' && currentName
           ? currentName
           : deriveSessionTitle(content) || currentName || 'New Chat';
+      const ptahCliId = this.ptahCliState.selectedAgentId() ?? undefined;
       this.tabManager.applyNewConversationStreaming(activeTabId);
+      // Delegate first follows the provider this start runs on.
+      let delegateFirstProvider = this.delegateFirstProviderOf(activeTab);
+      // A tab without a bound session takes the provider of THIS start, even
+      // when it still carries one from a detached or failed earlier start
+      // (e.g. a missing Codex session file followed by a Claude send).
+      if (!activeTab?.claudeSessionId) {
+        const previousProviderId = activeTab?.providerId;
+        const startProviderId = ptahCliId
+          ? 'ptah-cli'
+          : this.backgroundWorkspaceOf(activeTabId) === null
+            ? (this.authState.activeProviderId?.() ?? undefined)
+            : undefined;
+        delegateFirstProvider = startProviderId ?? null;
+        const boundTabId = activeTabId;
+        if (startProviderId !== previousProviderId) {
+          this.tabManager.setTabProvider?.(boundTabId, startProviderId);
+          revertUnboundProvider = () => {
+            if (
+              !this.tabManager.findTabByIdAcrossWorkspaces(boundTabId)?.tab
+                .claudeSessionId
+            ) {
+              this.tabManager.setTabProvider?.(boundTabId, previousProviderId);
+            }
+          };
+        }
+      }
       this.tabManager.markTabStreaming(activeTabId);
       this.sessionManager.setSessionId(sessionId); // Default to 'draft' state
       this.sessionManager.setStatus('streaming'); // Start streaming status so UI shows content
@@ -971,13 +1012,14 @@ export class MessageSenderService {
         ...(activeTab?.messages ?? []),
         userMessage,
       ]);
-      const ptahCliId = this.ptahCliState.selectedAgentId() ?? undefined;
       const effectiveModel = this.modelForTab(activeTab);
       const effectiveEffort = this.resolveEffort(effort, activeTab);
       const sessionRole = activeTab && commandCenterSessionRoleFor(activeTab);
       const systemPrompt = activeTab
-        ? commandCenterPersonaFor(activeTab)
+        ? sessionPersonaFor(activeTab, delegateFirstProvider)
         : undefined;
+      const delegateFirst =
+        activeTab && chatDelegateFirstModeFor(activeTab, delegateFirstProvider);
       const abortSignal = this.wireAbortDispatch(activeTabId);
       const folderKey = this.folderUnavailable.key(activeTabId);
       const narration = this.narration.stamp(
@@ -989,6 +1031,7 @@ export class MessageSenderService {
         'chat:start',
         {
           ...(sessionRole ? { sessionRole } : {}),
+          ...(delegateFirst ? { delegateFirst } : {}),
           ...this.questionCardsField(activeTab),
           ...this.promptFields(
             content,
@@ -1032,6 +1075,7 @@ export class MessageSenderService {
       }
 
       if (result.data?.cancelled === true) {
+        revertUnboundProvider?.();
         if (consumedPreamble) {
           this.tabManager.setFirstMessagePreamble(
             activeTabId,
@@ -1049,6 +1093,7 @@ export class MessageSenderService {
       }
       const authFailed = this.handleAuthRequired(result);
       if (!result.success || authFailed || result.data?.success === false) {
+        revertUnboundProvider?.();
         if (consumedPreamble) {
           this.tabManager.setFirstMessagePreamble(
             activeTabId,
@@ -1101,6 +1146,9 @@ export class MessageSenderService {
           error: this.sendFailureMessage(result, 'Failed to start chat'),
         };
       }
+      if (result.data?.settled === true) {
+        revertUnboundProvider?.();
+      }
       this.delivery.markAccepted(userMessage.id);
       this.folderUnavailable.clear(activeTabId, folderKey);
       return { success: true };
@@ -1109,6 +1157,7 @@ export class MessageSenderService {
       console.error('[MessageSender] Failed to start new conversation:', error);
 
       if (activeTabId) {
+        revertUnboundProvider?.();
         if (consumedPreamble) {
           this.tabManager.setFirstMessagePreamble(
             activeTabId,
@@ -1203,8 +1252,11 @@ export class MessageSenderService {
     const folderKey = this.folderUnavailable.key(tabId);
     const effectiveModel = this.modelForTab(tab);
     const effectiveEffort = this.resolveEffort(options?.effort, tab);
-    const systemPrompt = tab && commandCenterPersonaFor(tab);
+    const delegateFirstProvider = this.delegateFirstProviderOf(tab);
+    const systemPrompt = tab && sessionPersonaFor(tab, delegateFirstProvider);
     const sessionRole = tab && commandCenterSessionRoleFor(tab);
+    const delegateFirst =
+      tab && chatDelegateFirstModeFor(tab, delegateFirstProvider);
     const images = options?.images;
     const narration = this.narration.stampQueued(
       clientMessageId,
@@ -1214,6 +1266,7 @@ export class MessageSenderService {
     );
     const result = await this.claudeRpcService.call('chat:continue', {
       ...(sessionRole ? { sessionRole } : {}),
+      ...(delegateFirst ? { delegateFirst } : {}),
       ...this.questionCardsField(tab),
       ...this.promptFields(content, narration.apply(content), tab, options),
       sessionId,
@@ -1512,9 +1565,12 @@ export class MessageSenderService {
       const effectiveModel = this.modelForTab(activeTab);
       const effectiveEffort = this.resolveEffort(effort, activeTab);
       const sessionRole = activeTab && commandCenterSessionRoleFor(activeTab);
+      const delegateFirstProvider = this.delegateFirstProviderOf(activeTab);
       const systemPrompt = activeTab
-        ? commandCenterPersonaFor(activeTab)
+        ? sessionPersonaFor(activeTab, delegateFirstProvider)
         : undefined;
+      const delegateFirst =
+        activeTab && chatDelegateFirstModeFor(activeTab, delegateFirstProvider);
       const narration = this.narration.stamp(
         activeTabId,
         content,
@@ -1524,6 +1580,7 @@ export class MessageSenderService {
         'chat:continue',
         {
           ...(sessionRole ? { sessionRole } : {}),
+          ...(delegateFirst ? { delegateFirst } : {}),
           ...this.questionCardsField(activeTab),
           ...this.promptFields(
             content,

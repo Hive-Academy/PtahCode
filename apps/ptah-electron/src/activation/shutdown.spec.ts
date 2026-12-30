@@ -1356,3 +1356,84 @@ describe('GitHub setup quit', () => {
     }
   });
 });
+
+describe('will-quit — session spawner notice flush', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it('awaits sessionSpawner.flushPendingNotices before SQLite closes on deferred shutdown', async () => {
+    const order: string[] = [];
+    let finishFlush!: () => void;
+    const refs = minimalRefs(order);
+    refs.sessionSpawner = {
+      dispose: () => {
+        order.push('spawner dispose');
+      },
+      flushPendingNotices: () =>
+        new Promise<void>((resolve) => {
+          order.push('spawner flush start');
+          finishFlush = () => {
+            order.push('spawner flush end');
+            resolve();
+          };
+        }),
+    };
+    const deps = quitDeps(refs);
+
+    expect(requiresDeferredDisposal(refs)).toBe(true);
+    expect(handleWillQuit(deps)).toBe(false);
+    await flushMicrotasks();
+    expect(order).toEqual(['spawner dispose', 'spawner flush start']);
+    expect(deps.quit).not.toHaveBeenCalled();
+
+    finishFlush();
+    await flushMicrotasks();
+    expect(order).toEqual([
+      'spawner dispose',
+      'spawner flush start',
+      'spawner flush end',
+      'sqliteConnection',
+      'diagnostics',
+    ]);
+    expect(deps.quit).toHaveBeenCalledTimes(1);
+  });
+
+  it('continues past a hung sessionSpawner.flushPendingNotices once sessionSpawnerNoticeFlushBudgetMs expires', async () => {
+    const order: string[] = [];
+    const refs = minimalRefs(order);
+    refs.sessionSpawner = {
+      dispose: () => {
+        order.push('spawner dispose');
+      },
+      flushPendingNotices: () => new Promise<void>(() => undefined),
+    };
+    const deps = {
+      ...quitDeps(refs),
+      sessionSpawnerNoticeFlushBudgetMs: 150,
+    };
+
+    expect(handleWillQuit(deps)).toBe(false);
+    await flushMicrotasks();
+    expect(order).toEqual(['spawner dispose']);
+    expect(deps.quit).not.toHaveBeenCalled();
+
+    jest.advanceTimersByTime(150);
+    await flushMicrotasks();
+    expect(console.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Session spawner notice flush exceeded 150 ms'),
+    );
+    expect(order).toEqual([
+      'spawner dispose',
+      'sqliteConnection',
+      'diagnostics',
+    ]);
+    expect(deps.quit).toHaveBeenCalledTimes(1);
+  });
+});
