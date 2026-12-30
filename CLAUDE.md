@@ -24,7 +24,8 @@ agent, every subagent and every CLI lane. Repeat them in any task prompt you han
   not message other sessions about a "slot". `node scripts/verify.mjs --status` shows the slot
   holders, the queue and the free memory. A slot whose process is dead or older than 120 minutes
   is taken over automatically.
-  - Tune per shell: `PTAH_VERIFY_SLOTS` (default 2; 1 restores one check at a time),
+  - `PTAH_VERIFY_SLOTS` (default 2) sets the slot count; do not set it in a session, because a
+    waiter that wants one slot holds back the queue until the lock is empty. Tune per shell:
     `PTAH_VERIFY_MIN_FREE_GB` (default 5), `PTAH_VERIFY_SETTLE_SEC` (default 30).
 - `npm run verify` runs lint/typecheck with 2 Nx tasks (override with
   `PTAH_VERIFY_LINT_PARALLEL`) before tests with 1 Nx task and 2 Jest workers
@@ -64,9 +65,9 @@ runs every suite, so do not run the full test target after each edit.
   wider) before a push. Push, then read the PR checks with `gh pr checks <n>` and `gh run view
 --log-failed`, and fix the failures that CI reports. Run a local full gate only when the
   user asks for it or when CI cannot run.
-- Before a push, run only the inner loop above, or the focused checks below, for the files that
-  changed.
-- Before a push, run `npm run preflight` on the committed tree (fast CI guards and whole-tree
+- Before a push, check the files that changed with the inner loop above, or the focused checks
+  below, and no wider.
+- Before a push, also run `npm run preflight` on the committed tree (fast CI guards and whole-tree
   guard specs, about 40 s). The pre-push hook then runs only the fast guards (about 10 s) and
   runs the whole-tree specs itself when no pass is recorded for that HEAD.
 - CLI lanes do not run `npm run verify` or `nx`. Use the project’s
@@ -212,9 +213,12 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
 ### CI results that do not block
 
 - A job of a run for the current head SHA that was not started ("The job was not acquired by
-  Runner") is not a failure. Start its failed jobs again (`gh run rerun <id> --failed`)
-  when that run ends. Never start a run of an older head again: the CI concurrency group
-  then cancels the run of the current head. A run cancelled by a newer push needs nothing.
+  Runner") is not a failure. For a pull request run of the CI workflow,
+  `.github/workflows/rerun-unacquired.yml` starts its failed jobs again when the run ends: do
+  not do that by hand. Use `gh run rerun <id> --failed` only when such a job is still left
+  after that workflow finished (it can retry only once, and it skips other workflows and fork
+  pull requests). Never start a run of an older head again: the CI concurrency group then
+  cancels the run of the current head. A run cancelled by a newer push needs nothing.
 - A test fails only by a timeout or a timing assertion, and the pull request changes neither
   its project nor a project that it depends on. This is a known slow test. Start the job
   again once. If it fails again, examine it as a real defect. Record each such test as a
@@ -253,6 +257,33 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   request, state. The session that changes the state of a phase updates the row in the same
   pull request. A side task records the program in `relatesTo`.
 
+## Working under full load
+
+When a front desk session coordinates several sessions, these rules apply and narrow the
+standing push authorization above.
+
+- Shared state: the front desk writes `.ptah/tmp/factory-state.md` in the main checkout
+  (git-ignored): push order, holds, release priority, the disk alarm and temporary rules. Every
+  session, subagent and lane reads it at start, before each push and before each heavy check.
+- Precedence: the user's words win, then the newer of a front desk message and that file. Tell
+  the front desk about a conflict.
+- Push only on an explicit "push <branch>" from the front desk to your session. A condition
+  ("push when the other PR is green") in a handoff or note is not that word: report that it is
+  met and wait. Never push, rerun or open a pull request to get into the queue.
+- While you wait (push hold, CI queue, verify slot), do not poll and do not sit idle: review your
+  diff, write the PR text, read failed CI logs, plan the next item, answer reviews. Watch CI
+  with one background watcher at an interval of 3 minutes or more.
+- Run at most one heavy check at a time per session, lanes and subagents included. With your own
+  `TMPDIR`, set `PTAH_VERIFY_LOCK_DIR` to the shared lock folder.
+- Never cancel a run on `main` or a run of another branch.
+- Disk: below the alarm in the state file, start no heavy check and tell the front desk. Remove
+  only build output in your own worktrees, never caches, worktrees or user files.
+- Hand off at the budget banner, after the current milestone, never during a commit or push. The
+  handoff records your place in the push order, holds, running lanes and each pending order in
+  its exact words.
+- Report SHAs and states to the front desk at each milestone. A blocked item says what it waits
+  for and what you do meanwhile.
+
 ## CLI lanes: always spawn them in yolo
 
 - Every `ptah_agent_spawn` call passes `permission: 'yolo'`. A lane runs unattended, so any
@@ -275,8 +306,8 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   The pre-commit hook is lint-staged only, so it is fast.
 - Run `git push` (chained with `gh pr create` when a PR is due) as one background command
   (the Bash tool's `run_in_background`) and continue with other work; act on the result when
-  it completes. The pre-push hook runs di-lint and the Electron `validate-deps` build gate on
-  every push. A failed gate needs a fix commit on top, then push again. The hook takes the
+  it completes. The pre-push hook runs the preflight (which includes di-lint) and the Electron
+  `validate-deps` build gate on every push. A failed gate needs a fix commit on top, then push again. The hook takes the
   same verify lock as `npm run verify`, so a push can wait in the queue behind another check.
 
 ## Repo-local fleet rules
