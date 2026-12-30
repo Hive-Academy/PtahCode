@@ -45,6 +45,7 @@ import type {
   SessionRuntimeControls,
   ChatContinueParams,
   ChatContinueResult,
+  PermissionLevel,
   ProviderAccountSelection,
 } from '@ptah-extension/shared';
 import {
@@ -284,6 +285,7 @@ export class ChatSlashCommandRouterService {
         readHandoffBlocker?: () => string | undefined;
         derivedSystemPrompt?: string;
         isChildSession?: boolean;
+        resolvePermissionLevel?: () => PermissionLevel | undefined;
       },
     preparationProviderId?: string,
   ): Promise<(ChatContinueResult & { startedQuery?: true }) | null> {
@@ -642,6 +644,9 @@ export class ChatSlashCommandRouterService {
             enhancedPromptsContent,
             tabId,
             ...(knownSessionChild ? { knownSessionChild: true } : {}),
+            ...(params.resolvePermissionLevel
+              ? { resolvePermissionLevel: params.resolvePermissionLevel }
+              : {}),
             ...(interceptResult.commandName === 'session-handoff' &&
             params.readHandoffBlocker
               ? { readQueryReplacementBlocker: params.readHandoffBlocker }

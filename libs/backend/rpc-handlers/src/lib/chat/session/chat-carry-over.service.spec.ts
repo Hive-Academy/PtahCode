@@ -321,6 +321,20 @@ function deferred<T>() {
 }
 
 describe('ChatCarryOverService', () => {
+  it('hands the Delegate first switch of the tab to the new chat', async () => {
+    const h = makeHarness({ active: 'openrouter' });
+    await expect(
+      h.service.carryOver({
+        ...carryParams(),
+        delegateFirst: 'delegate-first',
+      }),
+    ).resolves.toMatchObject({ success: true });
+    expect(h.startSession.mock.calls[0]).toEqual([
+      expect.objectContaining({ delegateFirst: 'delegate-first' }),
+      expect.objectContaining({ sourceSessionId: SESSION_ID }),
+    ]);
+  });
+
   it.each([
     ['anthropic', 'claude-cli'],
     ['claude-cli', 'anthropic'],
@@ -751,6 +765,7 @@ describe('ChatCarryOverService', () => {
       expect(h.prepare).toHaveBeenCalledTimes(1);
       expect(h.startSession).toHaveBeenCalledWith(expect.anything(), {
         expectedProviderId: 'lm-studio',
+        sourceSessionId: SESSION_ID,
         onAdmitted: expect.any(Function),
       });
     });
@@ -805,6 +820,7 @@ describe('ChatCarryOverService', () => {
       expect(startParams.prompt.startsWith(CARRY_OVER_INSTRUCTION)).toBe(true);
       expect(launch).toEqual({
         expectedProviderId: 'openai-codex',
+        sourceSessionId: SESSION_ID,
         onAdmitted: expect.any(Function),
       });
 
@@ -839,6 +855,7 @@ describe('ChatCarryOverService', () => {
         ).resolves.toMatchObject({ success: true });
         expect(h.startSession).toHaveBeenCalledWith(expect.anything(), {
           expectedProviderId: 'openai-codex',
+          sourceSessionId: SESSION_ID,
           onAdmitted: expect.any(Function),
         });
         expect(
@@ -1093,6 +1110,7 @@ describe('ChatCarryOverService', () => {
       expect(startParams.prompt.startsWith(CARRY_OVER_INSTRUCTION)).toBe(true);
       expect(launch).toEqual({
         expectedProviderId: 'anthropic',
+        sourceSessionId: SESSION_ID,
         onAdmitted: expect.any(Function),
       });
       expect(h.logger.info).toHaveBeenCalledWith('[carry-over] started', {
