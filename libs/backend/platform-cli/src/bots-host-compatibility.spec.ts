@@ -150,10 +150,11 @@ describe('bots shared host compatibility', () => {
       );
       expect(runRepository).toBeInstanceOf(SqliteBotRunRepository);
       expect(Object.values(BOTS_TOKENS)).toHaveLength(7);
+      // 19 includes bots:open, which opens a bot conversation in a chat tab.
       expect(
         Object.keys(BotsRpcSchemas).length +
           Object.keys(BotsConversationRpcSchemas).length,
-      ).toBe(18);
+      ).toBe(19);
       const sessionHost: BotSessionHostPort = {
         resolve: async () => ({
           ok: true,

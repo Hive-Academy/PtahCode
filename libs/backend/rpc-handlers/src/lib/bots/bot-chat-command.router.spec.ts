@@ -705,7 +705,10 @@ function realRouter(
     ownership: guard,
     logger: createMockLogger(),
     resolveConversation: () => service as unknown as BotChatConversationPort,
-    resolveHistory: () => ({ readForResume: jest.fn() }) as never,
+    resolveHistory: () =>
+      ({
+        readForResume: jest.fn(async () => ({ events: [], stats: null })),
+      }) as never,
     newId: () => CLIENT_MSG_ID,
   });
   return { router, service };
@@ -1064,5 +1067,235 @@ describe('BotChatCommandRouter — review fixes', () => {
         clientMessageId: QUEUED_RUN_ID,
       }),
     ).resolves.toEqual({ kind: 'handled', result: { items: [] } });
+  });
+});
+
+describe('BotChatCommandRouter — link state', () => {
+  /** The stale tab's link after a rollover moved the conversation on. */
+  function staleStore(state: StoredBotSessionLink['state']) {
+    const stale: StoredBotSessionLink = {
+      id: LINK_ID,
+      conversationId: CONVERSATION_ID,
+      ordinal: 1,
+      tabId: BOT_TAB,
+      sessionId: BOT_SESSION,
+      state,
+      predecessorId: null,
+      successorId: null,
+      handoffSummary: null,
+      failure: null,
+      createdAt: 1,
+      endedAt: null,
+    };
+    return linkStore({
+      findLinkBySession: (id: string) =>
+        id === BOT_TAB || id === BOT_SESSION ? stale : null,
+    });
+  }
+
+  const DRIVING = [
+    'chat:continue',
+    'chat:abort',
+    'chat:queued-steer',
+    'chat:queued-withdraw',
+    'chat:resume',
+    'chat:queued-list',
+  ] as const;
+
+  describe.each(['superseded', 'failed', 'candidate'] as const)(
+    'a %s link',
+    (state) => {
+      it.each(DRIVING)('refuses %s from its tab', async (method) => {
+        const { router, service } = realRouter(staleStore(state));
+        await expect(
+          routeAny(router, method, BOT_IDS, ROUTED[method]),
+        ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+        for (const fn of Object.values(service)) {
+          expect(fn).not.toHaveBeenCalled();
+        }
+      });
+
+      it.each(['tab-close', 'tab-reset'] as const)(
+        'releases the tab on a %s abort and leaves the bot alone',
+        async (source) => {
+          const { router, service } = realRouter(staleStore(state));
+          await expect(
+            routeAny(router, 'chat:abort', BOT_IDS, {
+              ...ROUTED['chat:abort'],
+              source,
+            }),
+          ).resolves.toEqual({ kind: 'handled', result: { success: true } });
+          for (const fn of Object.values(service)) {
+            expect(fn).not.toHaveBeenCalled();
+          }
+        },
+      );
+
+      it.each(['stop-button', 'carry-over', undefined] as const)(
+        'still refuses a %s abort',
+        async (source) => {
+          const { router, service } = realRouter(staleStore(state));
+          await expect(
+            routeAny(router, 'chat:abort', BOT_IDS, {
+              ...ROUTED['chat:abort'],
+              source,
+            }),
+          ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+          expect(service.stop).not.toHaveBeenCalled();
+        },
+      );
+
+      it('still refuses a remote or conflicting tab release', async () => {
+        const remote = realRouter(staleStore(state));
+        await expect(
+          routeAny(
+            remote.router,
+            'chat:abort',
+            BOT_IDS,
+            { ...ROUTED['chat:abort'], source: 'tab-close' },
+            REMOTE,
+          ),
+        ).rejects.toMatchObject({ errorCode: 'REMOTE_FORBIDDEN' });
+        const conflicting = setup(
+          botInspection({ linkKind: 'unknown', conflicting: true }),
+        );
+        await expect(
+          routeAny(conflicting.router, 'chat:abort', BOT_IDS, {
+            ...ROUTED['chat:abort'],
+            source: 'tab-close',
+          }),
+        ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+        expect(remote.service.stop).not.toHaveBeenCalled();
+        expect(conflicting.service.stop).not.toHaveBeenCalled();
+      });
+
+      it('stays bot owned for chat:start', async () => {
+        const { router } = realRouter(staleStore(state));
+        await expect(
+          routeAny(
+            router,
+            'chat:start',
+            { tabId: BOT_TAB },
+            { tabId: BOT_TAB },
+          ),
+        ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+      });
+    },
+  );
+
+  it.each(DRIVING)('routes %s on an active link', async (method) => {
+    const { router } = realRouter(staleStore('active'));
+    await expect(
+      routeAny(router, method, BOT_IDS, ROUTED[method]),
+    ).resolves.toMatchObject({ kind: 'handled' });
+  });
+});
+
+describe('BotChatCommandRouter — queued item ids', () => {
+  const OTHER_RUN_ID = 'cccccccc-1111-4222-8333-444444444444';
+  const OTHER_CLIENT_ID = '44444444-5555-4666-8777-888888888888';
+
+  function queuedSetup() {
+    const fixture = setup();
+    fixture.service.status.mockResolvedValue({
+      conversation: conversation({
+        queued: [
+          run({
+            id: QUEUED_RUN_ID,
+            state: 'queued',
+            prompt: 'later',
+            clientMessageId: CLIENT_MSG_ID,
+          }),
+        ],
+      }),
+    });
+    return fixture;
+  }
+
+  const TARGET = { botId: BOT_ID, workspaceRoot: WORKSPACE };
+
+  it('withdraws by the original client message id of the chat queue', async () => {
+    const { router, service } = queuedSetup();
+    await expect(
+      routeAny(router, 'chat:queued-withdraw', BOT_IDS, {
+        ...ROUTED['chat:queued-withdraw'],
+        clientMessageId: CLIENT_MSG_ID,
+      }),
+    ).resolves.toEqual({ kind: 'handled', result: { withdrawn: true } });
+    expect(service.status).toHaveBeenCalledWith(TARGET);
+    expect(service.withdraw).toHaveBeenCalledWith({
+      ...TARGET,
+      runId: QUEUED_RUN_ID,
+    });
+  });
+
+  it('promotes by the original client message id of the chat queue', async () => {
+    const { router, service } = queuedSetup();
+    await expect(
+      routeAny(router, 'chat:queued-steer', BOT_IDS, {
+        ...ROUTED['chat:queued-steer'],
+        clientMessageId: CLIENT_MSG_ID,
+      }),
+    ).resolves.toEqual({ kind: 'handled', result: { ok: true } });
+    expect(service.status).toHaveBeenCalledWith(TARGET);
+    expect(service.promoteToSteer).toHaveBeenCalledWith({
+      ...TARGET,
+      runId: QUEUED_RUN_ID,
+    });
+  });
+
+  it.each(['chat:queued-steer', 'chat:queued-withdraw'] as const)(
+    '%s still accepts the run id that chat:queued-list names',
+    async (method) => {
+      const { router, service } = queuedSetup();
+      await expect(
+        routeAny(router, method, BOT_IDS, {
+          ...ROUTED[method],
+          clientMessageId: QUEUED_RUN_ID,
+        }),
+      ).resolves.toMatchObject({ kind: 'handled' });
+      const call =
+        method === 'chat:queued-steer'
+          ? service.promoteToSteer
+          : service.withdraw;
+      expect(call).toHaveBeenCalledWith({ ...TARGET, runId: QUEUED_RUN_ID });
+    },
+  );
+
+  it.each([
+    ['a run of another conversation', OTHER_RUN_ID],
+    ['a client message id of another conversation', OTHER_CLIENT_ID],
+    ['an id that is not queued', RUN_ID],
+  ])('answers not queued for %s', async (_label, id) => {
+    const { router, service } = queuedSetup();
+    await expect(
+      routeAny(router, 'chat:queued-steer', BOT_IDS, {
+        ...ROUTED['chat:queued-steer'],
+        clientMessageId: id,
+      }),
+    ).resolves.toEqual({
+      kind: 'handled',
+      result: { ok: false, code: 'NOT_QUEUED' },
+    });
+    await expect(
+      routeAny(router, 'chat:queued-withdraw', BOT_IDS, {
+        ...ROUTED['chat:queued-withdraw'],
+        clientMessageId: id,
+      }),
+    ).resolves.toEqual({ kind: 'handled', result: { withdrawn: false } });
+    expect(service.promoteToSteer).not.toHaveBeenCalled();
+    expect(service.withdraw).not.toHaveBeenCalled();
+  });
+
+  it('answers not queued when the conversation has no snapshot', async () => {
+    const { router, service } = setup();
+    service.status.mockResolvedValue({ conversation: null } as never);
+    await expect(
+      routeAny(router, 'chat:queued-withdraw', BOT_IDS, {
+        ...ROUTED['chat:queued-withdraw'],
+        clientMessageId: QUEUED_RUN_ID,
+      }),
+    ).resolves.toEqual({ kind: 'handled', result: { withdrawn: false } });
+    expect(service.withdraw).not.toHaveBeenCalled();
   });
 });

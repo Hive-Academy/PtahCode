@@ -26,11 +26,15 @@ import {
   MemoryRpcService,
   MemoryStateService,
 } from '@ptah-extension/memory-curator-ui';
-import { MemoryDiagnosticsRpcService } from '@ptah-extension/memory-curator-ui/services';
+import {
+  KnowledgeRpcService,
+  MemoryDiagnosticsRpcService,
+} from '@ptah-extension/memory-curator-ui/services';
 import {
   SkillSynthesisRpcService,
   SkillSynthesisStateService,
 } from '@ptah-extension/skill-synthesis-ui';
+import { ThothStatusService } from '@ptah-extension/dashboard';
 import { CronRpcService } from '@ptah-extension/cron-scheduler-ui';
 import { GatewayRpcService } from '@ptah-extension/messaging-gateway-ui';
 
@@ -38,6 +42,7 @@ import {
   ThothShellComponent,
   type ThothActiveTabId,
 } from './thoth-shell.component';
+import { ThothViewMemoryService } from '../thoth-view-memory.service';
 import { THOTH_ROUTES } from '../thoth.routes';
 
 /**
@@ -121,6 +126,10 @@ const memoryStateStub = {
   loading: () => false,
   error: () => null,
   filteredEntries: () => [],
+  total: () => 0,
+  hasMore: () => false,
+  loadingMore: () => false,
+  loadMore: () => Promise.resolve(),
   totalsByTier: () => ({
     core: 0,
     recall: 0,
@@ -191,9 +200,28 @@ function electronShellProviders(
     { provide: AppStateManager, useValue: appState },
     {
       provide: VSCodeService,
-      useValue: { config: signal({ isElectron: true }) },
+      useValue: { config: signal({ isElectron: true }), isRemoteClient: false },
     },
     { provide: MemoryStateService, useValue: memoryStateStub },
+    {
+      provide: MemoryRpcService,
+      useValue: {
+        stats: jest.fn(async () => ({
+          core: 0,
+          recall: 0,
+          archival: 0,
+          codeIndex: 0,
+          lastCuratedAt: null,
+        })),
+        listCorpora: jest.fn(async () => ({ corpora: [] })),
+      },
+    },
+    {
+      provide: KnowledgeRpcService,
+      useValue: {
+        listBases: jest.fn(async () => ({ bases: [] })),
+      },
+    },
     { provide: SkillSynthesisStateService, useValue: skillStateStub },
     { provide: MODEL_REFRESH_CONTROL, useValue: modelRefreshStub },
     {
@@ -241,27 +269,41 @@ describe('ThothShellComponent', () => {
     );
     const cases = [
       ...source.matchAll(
-        /@case \('(memory|skills|cron|gateway)'\) \{\s*<div([^>]*)>/g,
+        /@case \('(memory|knowledge|skills|cron|gateway)'\) \{\s*<div([^>]*)>/g,
       ),
     ];
     expect(cases.map((match) => match[1])).toEqual([
       'memory',
+      'knowledge',
       'skills',
       'cron',
       'gateway',
     ]);
     for (const match of cases) {
-      expect(match[2]).toContain(
-        'class="ptah-motion-panel px-3 py-6 sm:px-4 lg:py-8"',
-      );
+      if (match[1] === 'memory') {
+        expect(match[2]).toContain(
+          'ptah-motion-panel flex min-h-[34rem] flex-1 flex-col p-[var(--ptah-space-3)]',
+        );
+      } else if (match[1] === 'knowledge') {
+        expect(match[2]).toContain(
+          'ptah-motion-panel flex min-h-0 flex-1 flex-col p-[var(--ptah-space-3)]',
+        );
+      } else {
+        expect(match[2]).toContain(
+          'ptah-motion-panel px-3 py-6 sm:px-4 lg:py-8',
+        );
+      }
       expect(match[2]).toContain(
         "[animate.enter]=\"hasSwitchedTabs() ? 'ptah-motion-enter' : ''\"",
       );
       expect(match[2]).toContain('animate.leave="ptah-motion-leave"');
     }
+
+    expect(source).toContain('class="min-w-0 flex-1 overflow-y-auto"');
+    expect(source).not.toContain('[class.overflow-hidden]="isFullHeightTab()"');
   });
 
-  it('renders four tabs by default with Memory active', () => {
+  it('renders five tabs by default with Knowledge directly under Memory and Memory active', () => {
     const fixture = TestBed.createComponent(ThothShellComponent);
     fixture.detectChanges();
 
@@ -271,11 +313,17 @@ describe('ThothShellComponent', () => {
     const tabs = tablist.querySelectorAll(
       ':scope > [role="tab"]',
     ) as NodeListOf<HTMLButtonElement>;
-    expect(tabs.length).toBe(4);
+    expect(tabs.length).toBe(5);
     const labelOf = (t: HTMLElement) =>
       t.querySelector('[data-testid="thoth-tab-label"]')?.textContent?.trim();
     const labels = Array.from(tabs).map(labelOf);
-    expect(labels).toEqual(['Memory', 'Skills', 'Schedules', 'Messaging']);
+    expect(labels).toEqual([
+      'Memory',
+      'Knowledge',
+      'Skills',
+      'Schedules',
+      'Messaging',
+    ]);
 
     const active = Array.from(tabs).find(
       (t) => t.getAttribute('aria-selected') === 'true',
@@ -397,20 +445,32 @@ describe('ThothShellComponent', () => {
         );
         expect(panels).toHaveLength(1);
         const panel = panels[0];
-        expect(panel.classList.contains('px-3')).toBe(true);
-        expect(panel.classList.contains('py-6')).toBe(true);
-        expect(
-          panel?.querySelector(
-            `ptah-${
-              {
-                memory: 'memory-curator',
-                skills: 'skill-synthesis',
-                cron: 'cron-scheduler',
-                gateway: 'messaging-gateway',
-              }[tab]
-            }-tab`,
-          ),
-        ).not.toBeNull();
+        const section = harness.routeNativeElement?.querySelector<HTMLElement>(
+          '[data-testid="thoth-section-panel"]',
+        );
+        if (tab === 'memory') {
+          expect(panel.classList.contains('flex')).toBe(true);
+          expect(panel.classList.contains('min-h-[34rem]')).toBe(true);
+          expect(section?.classList.contains('overflow-hidden')).toBe(false);
+          expect(section?.classList.contains('overflow-y-auto')).toBe(true);
+        } else if (tab === 'knowledge') {
+          expect(panel.classList.contains('flex')).toBe(true);
+          expect(panel.classList.contains('min-h-0')).toBe(true);
+          expect(section?.classList.contains('overflow-hidden')).toBe(false);
+          expect(section?.classList.contains('overflow-y-auto')).toBe(true);
+        } else {
+          expect(panel.classList.contains('px-3')).toBe(true);
+          expect(panel.classList.contains('py-6')).toBe(true);
+          expect(section?.classList.contains('overflow-y-auto')).toBe(true);
+        }
+        const expectedSelector: Record<ThothActiveTabId, string> = {
+          memory: 'ptah-memory-curator-tab',
+          knowledge: 'ptah-knowledge-page',
+          skills: 'ptah-skill-synthesis-tab',
+          cron: 'ptah-cron-scheduler-tab',
+          gateway: 'ptah-messaging-gateway-tab',
+        };
+        expect(panel?.querySelector(expectedSelector[tab])).not.toBeNull();
       };
 
       expect(stage().classList.contains('ptah-motion-stage')).toBe(true);
@@ -420,6 +480,7 @@ describe('ThothShellComponent', () => {
       expectPanel('memory');
 
       for (const [tab, direction] of [
+        ['knowledge', 'forward'],
         ['cron', 'forward'],
         ['skills', 'back'],
         ['gateway', 'forward'],
@@ -557,6 +618,427 @@ describe('ThothShellComponent', () => {
         'replace: /thoth/cron',
       ]);
     });
+
+    it('replaces URL on view change and remembers last view per tab across tab switches', async () => {
+      await harness.navigateByUrl('/thoth/memory/graph', ThothShellComponent);
+      const location = TestBed.inject(Location) as SpyLocation;
+      const changesBefore = location.urlChanges.length;
+
+      const timelineTab =
+        harness.routeNativeElement?.querySelector<HTMLButtonElement>(
+          'ptah-memory-curator-tab [data-tab-id="timeline"]',
+        );
+      expect(timelineTab).not.toBeNull();
+      const settledView = nextNavigationEnd();
+      timelineTab?.click();
+      await settledView;
+      harness.detectChanges();
+
+      expect(router.url).toBe('/thoth/memory/timeline');
+      expect(location.urlChanges.slice(changesBefore)).toEqual([
+        'replace: /thoth/memory/timeline',
+      ]);
+
+      const toSkills = nextNavigationEnd();
+      tabButton('skills').click();
+      await toSkills;
+      harness.detectChanges();
+      expect(router.url).toBe('/thoth/skills');
+
+      const backToMemory = nextNavigationEnd();
+      tabButton('memory').click();
+      await backToMemory;
+      harness.detectChanges();
+      expect(router.url).toBe('/thoth/memory/timeline');
+    });
+
+    it('writes view memory only on NavigationEnd (cancelled view change writes nothing)', async () => {
+      await harness.navigateByUrl('/thoth/memory/graph', ThothShellComponent);
+      const viewMemory = TestBed.inject(ThothViewMemoryService);
+      expect(viewMemory.viewsFor(null)).toEqual({ memory: 'graph' });
+
+      // Start switching to timeline, then immediately supersede with skills
+      // before the first navigation settles.
+      const timelineTab =
+        harness.routeNativeElement?.querySelector<HTMLButtonElement>(
+          'ptah-memory-curator-tab [data-tab-id="timeline"]',
+        );
+      expect(timelineTab).not.toBeNull();
+      const settled = nextNavigationEnd();
+      timelineTab?.click();
+      tabButton('skills').click();
+      expect((await settled).urlAfterRedirects).toBe('/thoth/skills');
+
+      expect(viewMemory.viewsFor(null).memory).toBe('graph');
+    });
+
+    it.each([{ remount: false }, { remount: true }])(
+      'does not record a pending view change under a workspace that became active meanwhile (remount: $remount)',
+      async ({ remount }) => {
+        const wsInfo = appState.workspaceInfo as unknown as ReturnType<
+          typeof signal<{ name: string; path: string; type: string } | null>
+        >;
+        wsInfo.set({ name: 'a', path: '/ws-a', type: 'workspace' });
+        const viewMemory = TestBed.inject(ThothViewMemoryService);
+        await harness.navigateByUrl('/thoth/memory/graph', ThothShellComponent);
+        viewMemory.record('/ws-b', 'memory', 'list');
+
+        const settled = nextNavigationEnd();
+        harness.routeNativeElement
+          ?.querySelector<HTMLButtonElement>(
+            'ptah-memory-curator-tab [data-tab-id="timeline"]',
+          )
+          ?.click();
+        expect(router.currentNavigation()).not.toBeNull();
+        wsInfo.set({ name: 'b', path: '/ws-b', type: 'workspace' });
+        if (remount)
+          TestBed.inject(SurfaceRouterService).remountActiveSurface();
+        expect((await settled).urlAfterRedirects).toBe(
+          '/thoth/memory/timeline',
+        );
+
+        expect(viewMemory.viewsFor('/ws-b').memory).toBe('list');
+        expect(viewMemory.viewsFor('/ws-a').memory).toBe('graph');
+
+        // The next view change in the new workspace is recorded again.
+        const next = nextNavigationEnd();
+        void router.navigateByUrl('/thoth/memory/graph');
+        await next;
+        expect(viewMemory.viewsFor('/ws-b').memory).toBe('graph');
+      },
+    );
+
+    it('partitions view memory by workspace and replaces URL on same-tab Memory remount', async () => {
+      const wsInfo = appState.workspaceInfo as unknown as ReturnType<
+        typeof signal<{ name: string; path: string; type: string } | null>
+      >;
+      wsInfo.set({ name: 'a', path: '/ws-a', type: 'workspace' });
+      const viewMemory = TestBed.inject(ThothViewMemoryService);
+      viewMemory.record('/ws-b', 'memory', 'timeline');
+
+      await harness.navigateByUrl('/thoth/memory/list', ThothShellComponent);
+      expect(viewMemory.viewsFor('/ws-a').memory).toBe('list');
+      expect(viewMemory.viewsFor('/ws-b').memory).toBe('timeline');
+
+      // Switch to workspace B (also on 'memory' tab): must NOT import A's 'list'.
+      wsInfo.set({ name: 'b', path: '/ws-b', type: 'workspace' });
+      const location = TestBed.inject(Location) as SpyLocation;
+      const changesBefore = location.urlChanges.length;
+      const settled = nextNavigationEnd();
+
+      TestBed.inject(SurfaceRouterService).remountActiveSurface();
+      const remounted = outletShell();
+      expect(remounted['memoryView']()).toBe('timeline');
+
+      await settled;
+      expect(router.url).toBe('/thoth/memory/timeline');
+      expect(location.urlChanges.slice(changesBefore)).toEqual([
+        'replace: /thoth/memory/timeline',
+      ]);
+      expect(viewMemory.viewsFor('/ws-a').memory).toBe('list');
+      expect(viewMemory.viewsFor('/ws-b').memory).toBe('timeline');
+
+      // Switch to a fresh workspace C on 'memory' (no stored view): replaces /thoth/memory/timeline -> /thoth/memory (graph).
+      wsInfo.set({ name: 'c', path: '/ws-c', type: 'workspace' });
+      const settledC = nextNavigationEnd();
+      TestBed.inject(SurfaceRouterService).remountActiveSurface();
+      const remountedC = outletShell();
+      expect(remountedC['memoryView']()).toBe('graph');
+
+      await settledC;
+      expect(router.url).toBe('/thoth/memory');
+      expect(viewMemory.viewsFor('/ws-c')).toEqual({});
+    });
+
+    it('restores both tab and view on remount when incoming workspace remembers another tab', async () => {
+      const wsInfo = appState.workspaceInfo as unknown as ReturnType<
+        typeof signal<{ name: string; path: string; type: string } | null>
+      >;
+      wsInfo.set({ name: 'a', path: '/ws-a', type: 'workspace' });
+      const viewMemory = TestBed.inject(ThothViewMemoryService);
+      viewMemory.record('/ws-b', 'knowledge', 'library');
+
+      await harness.navigateByUrl('/thoth/memory/list', ThothShellComponent);
+
+      wsInfo.set({ name: 'b', path: '/ws-b', type: 'workspace' });
+      activeTabSignal.set('knowledge');
+      const settled = nextNavigationEnd();
+
+      TestBed.inject(SurfaceRouterService).remountActiveSurface();
+      const remounted = outletShell();
+      expect(remounted.activeTab()).toBe('knowledge');
+      expect(remounted['knowledgeView']()).toBe('library');
+
+      await settled;
+      expect(router.url).toBe('/thoth/knowledge/library');
+    });
+
+    it('updates the sidebar Knowledge boards tile when KnowledgePage emits boardsStateChange', async () => {
+      const shell = await harness.navigateByUrl(
+        '/thoth/knowledge/boards',
+        ThothShellComponent,
+      );
+      harness.detectChanges();
+
+      const knowledgeDe = harness.fixture.debugElement.query(
+        (de) => de.name === 'ptah-knowledge-page',
+      );
+      expect(knowledgeDe).not.toBeNull();
+
+      knowledgeDe.triggerEventHandler('boardsStateChange', {
+        count: 7,
+        error: false,
+      });
+      harness.detectChanges();
+
+      const knowledgeCard = harness.routeNativeElement?.querySelector(
+        '[data-pillar="knowledge"] [data-testid="dashboard-status-card-value"]',
+      );
+      expect(knowledgeCard?.textContent?.trim()).toBe('7');
+
+      knowledgeDe.triggerEventHandler('boardsStateChange', {
+        count: null,
+        error: true,
+      });
+      harness.detectChanges();
+
+      expect(shell['pillars']().knowledge.available).toBe(false);
+      expect(shell['pillars']().knowledge.desc).toBe('Unavailable');
+
+      // A late result that names another workspace does not change the tile.
+      knowledgeDe.triggerEventHandler('boardsStateChange', {
+        count: 9,
+        error: false,
+        workspaceRoot: '/another-workspace',
+      });
+      harness.detectChanges();
+      expect(shell['pillars']().knowledge.available).toBe(false);
+    });
+
+    it('restores legacy remembered Memory views on remount and respects explicit Graph', async () => {
+      const wsInfo = appState.workspaceInfo as unknown as ReturnType<
+        typeof signal<{ name: string; path: string; type: string } | null>
+      >;
+      const viewMemory = TestBed.inject(ThothViewMemoryService);
+      viewMemory.record('/ws-boards', 'memory', 'boards');
+      viewMemory.record('/ws-library', 'memory', 'library');
+
+      await harness.navigateByUrl('/thoth/memory/graph', ThothShellComponent);
+
+      wsInfo.set({ name: 'boards', path: '/ws-boards', type: 'workspace' });
+      const settledBoards = nextNavigationEnd();
+      TestBed.inject(SurfaceRouterService).remountActiveSurface();
+      const remountedBoards = outletShell();
+      expect(remountedBoards.activeTab()).toBe('knowledge');
+      expect(remountedBoards['knowledgeView']()).toBe('boards');
+      await settledBoards;
+      expect(router.url).toBe('/thoth/knowledge/boards');
+
+      wsInfo.set({ name: 'library', path: '/ws-library', type: 'workspace' });
+      activeTabSignal.set('memory');
+      const settledLibrary = nextNavigationEnd();
+      TestBed.inject(SurfaceRouterService).remountActiveSurface();
+      const remountedLibrary = outletShell();
+      expect(remountedLibrary.activeTab()).toBe('knowledge');
+      expect(remountedLibrary['knowledgeView']()).toBe('library');
+      await settledLibrary;
+      expect(router.url).toBe('/thoth/knowledge/library');
+    });
+
+    it('keeps settled panel and rolls back tab focus when view navigation is canceled', async () => {
+      const shell = await harness.navigateByUrl(
+        '/thoth/memory/graph',
+        ThothShellComponent,
+      );
+      harness.detectChanges();
+
+      const surfaceRouter = TestBed.inject(SurfaceRouterService);
+      const navSpy = jest
+        .spyOn(surfaceRouter, 'navigateToSurface')
+        .mockResolvedValueOnce('cancelled');
+
+      const graphTab =
+        harness.routeNativeElement?.querySelector<HTMLButtonElement>(
+          'ptah-memory-curator-tab [data-tab-id="graph"]',
+        );
+      const timelineTab =
+        harness.routeNativeElement?.querySelector<HTMLButtonElement>(
+          'ptah-memory-curator-tab [data-tab-id="timeline"]',
+        );
+      expect(graphTab).not.toBeNull();
+      expect(timelineTab).not.toBeNull();
+
+      timelineTab?.focus();
+      timelineTab?.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      harness.detectChanges();
+
+      expect(navSpy).toHaveBeenCalledWith('thoth', ['memory', 'timeline'], {
+        replaceUrl: true,
+      });
+      expect(router.url).toBe('/thoth/memory/graph');
+      expect(shell['memoryView']()).toBe('graph');
+      expect(
+        harness.routeNativeElement?.querySelector('ptah-timeline-view'),
+      ).toBeNull();
+      expect(graphTab?.getAttribute('aria-selected')).toBe('true');
+      expect(timelineTab?.getAttribute('aria-selected')).toBe('false');
+      expect(document.activeElement).toBe(graphTab);
+
+      // Keyboard navigation in routed mode also leaves selection and focus on Graph when canceled.
+      navSpy.mockResolvedValueOnce('cancelled');
+      graphTab?.focus();
+      graphTab?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      harness.detectChanges();
+
+      expect(router.url).toBe('/thoth/memory/graph');
+      expect(shell['memoryView']()).toBe('graph');
+      expect(document.activeElement).toBe(graphTab);
+    });
+
+    it('gives phone Thoth tabs a 44 px touch height and takes the space back from the title row', async () => {
+      await harness.navigateByUrl('/thoth/memory', ThothShellComponent);
+      harness.detectChanges();
+      const root = harness.routeNativeElement as HTMLElement;
+      const buttons = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          '[data-testid="dashboard-status-card"]',
+        ),
+      );
+      expect(buttons.length).toBeGreaterThan(0);
+      for (const button of buttons) {
+        expect(button.classList).toContain('max-sm:h-11');
+        expect(button.classList).not.toContain('max-sm:h-9');
+      }
+      // 48 px row leaves room for the focus ring around the 44 px buttons.
+      expect(
+        root.querySelector('[role="tablist"][aria-label="Thoth feature tabs"]')
+          ?.classList,
+      ).toContain('max-sm:h-12');
+      const titleRow = root.querySelector<HTMLElement>(
+        '[data-testid="thoth-shell-title-row"]',
+      );
+      expect(titleRow?.classList).toContain('max-sm:h-8');
+      expect(titleRow?.classList).not.toContain('max-sm:h-10');
+    });
+
+    it('migrates a legacy Memory Library restore once so clicking Memory opens Memory (including bare URL, remote fallback, and explicit Graph)', async () => {
+      const viewMemory = TestBed.inject(ThothViewMemoryService);
+      viewMemory.record(null, 'memory', 'library');
+      activeTabSignal.set('memory');
+
+      // 1. Bare /thoth restore lands on /thoth/knowledge/library and clears obsolete memory entry.
+      await harness.navigateByUrl('/thoth', ThothShellComponent);
+      expect(router.url).toBe('/thoth/knowledge/library');
+      expect(viewMemory.viewsFor(null)).toEqual({ knowledge: 'library' });
+
+      // Clicking Memory now opens /thoth/memory (Graph) instead of bouncing back to Knowledge.
+      const toMemory = nextNavigationEnd();
+      tabButton('memory').click();
+      await toMemory;
+      expect(router.url).toBe('/thoth/memory');
+
+      // 2. Direct bare /thoth/memory URL with legacy memory:library also migrates once.
+      // Leave /thoth/memory first: the router ignores a same-URL navigation.
+      await harness.navigateByUrl('/thoth/skills', ThothShellComponent);
+      viewMemory.record(null, 'memory', 'library');
+      await harness.navigateByUrl('/thoth/memory', ThothShellComponent);
+      expect(router.url).toBe('/thoth/knowledge/library');
+      expect(viewMemory.viewsFor(null).memory).toBeUndefined();
+
+      const toMemoryAgain = nextNavigationEnd();
+      tabButton('memory').click();
+      await toMemoryAgain;
+      expect(router.url).toBe('/thoth/memory');
+
+      // 3. Remote fallback: legacy memory:library settles on /thoth/knowledge/boards and clears memory:library.
+      const vscode = TestBed.inject(VSCodeService) as {
+        isRemoteClient: boolean;
+      };
+      vscode.isRemoteClient = true;
+      await harness.navigateByUrl('/thoth/skills', ThothShellComponent);
+      viewMemory.record(null, 'memory', 'library');
+      await harness.navigateByUrl('/thoth/memory', ThothShellComponent);
+      expect(router.url).toBe('/thoth/knowledge/boards');
+      expect(viewMemory.viewsFor(null).memory).toBeUndefined();
+
+      const toMemoryRemote = nextNavigationEnd();
+      tabButton('memory').click();
+      await toMemoryRemote;
+      expect(router.url).toBe('/thoth/memory');
+
+      // 4. Explicit /thoth/memory/graph wins over legacy remembered memory:library.
+      vscode.isRemoteClient = false;
+      viewMemory.record(null, 'memory', 'library');
+      const explicitShell = await harness.navigateByUrl(
+        '/thoth/memory/graph',
+        ThothShellComponent,
+      );
+      expect(router.url).toBe('/thoth/memory/graph');
+      expect(explicitShell['memoryView']()).toBe('graph');
+      expect(viewMemory.viewsFor(null).memory).toBe('graph');
+    });
+  });
+
+  it('uses the body text token on desktop subtitle and Paused badge in a paused desktop fixture', async () => {
+    TestBed.resetTestingModule();
+    activeTabSignal = signal<ThothActiveTabId>('memory');
+    const appState = makeAppStateStub(activeTabSignal);
+
+    TestBed.configureTestingModule({
+      imports: [ThothShellComponent],
+      providers: [
+        ...electronShellProviders(errorHandler, appState),
+        ...provideSurfaceRouterTesting(),
+        {
+          provide: MemoryDiagnosticsRpcService,
+          useValue: memoryDiagnosticsRpcStub(false),
+        },
+        {
+          provide: ClaudeRpcService,
+          useValue: {
+            call: jest.fn(async () => ({
+              isSuccess: () => true,
+              data: { success: true, value: true },
+            })),
+          },
+        },
+      ],
+    });
+
+    const fixture = TestBed.createComponent(ThothShellComponent);
+    fixture.detectChanges();
+
+    await TestBed.inject(ThothStatusService).refresh();
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    const subtitle = root.querySelector<HTMLElement>(
+      '[data-testid="thoth-shell-subtitle"]',
+    );
+    expect(subtitle).not.toBeNull();
+    expect(subtitle?.classList).toContain(
+      'text-[length:var(--ptah-text-body-size)]',
+    );
+    expect(subtitle?.classList).toContain(
+      'leading-[var(--ptah-text-body-leading)]',
+    );
+    expect(subtitle?.classList).not.toContain('text-[11px]');
+
+    const pausedBadge = root.querySelector<HTMLElement>(
+      '[data-testid="thoth-tab-paused"]',
+    );
+    expect(pausedBadge).not.toBeNull();
+    expect(pausedBadge?.classList).toContain(
+      '!text-[length:var(--ptah-text-body-size)]',
+    );
+    expect(pausedBadge?.classList).toContain(
+      '!leading-[var(--ptah-text-body-leading)]',
+    );
+    expect(pausedBadge?.classList).not.toContain('text-xs');
   });
 
   it('shows desktop-only placeholder for gateway tab when not on Electron', () => {
@@ -740,7 +1222,10 @@ describe('ThothShellComponent', () => {
           },
           {
             provide: VSCodeService,
-            useValue: { config: signal({ isElectron: true }) },
+            useValue: {
+              config: signal({ isElectron: true }),
+              isRemoteClient: false,
+            },
           },
           { provide: MemoryStateService, useValue: memoryStateStub },
           { provide: SkillSynthesisStateService, useValue: skillStateStub },
@@ -755,6 +1240,13 @@ describe('ThothShellComponent', () => {
                 codeIndex: 0,
                 lastCuratedAt: null,
               })),
+              listCorpora: jest.fn(async () => ({ corpora: [] })),
+            },
+          },
+          {
+            provide: KnowledgeRpcService,
+            useValue: {
+              listBases: jest.fn(async () => ({ bases: [] })),
             },
           },
           {
@@ -792,10 +1284,10 @@ describe('ThothShellComponent', () => {
       // Telemetry changes while the user sits on Memory.
       telemetryByRoot['/ws-a'] = false;
 
-      const tabs = el.querySelectorAll<HTMLButtonElement>(
-        '[role="tablist"][aria-label="Thoth feature tabs"] > [role="tab"]',
+      const cronTab = el.querySelector<HTMLButtonElement>(
+        '[role="tablist"][aria-label="Thoth feature tabs"] > [role="tab"][data-pillar="cron"]',
       );
-      tabs[2].click(); // Schedules
+      cronTab?.click(); // Schedules
       fixture.detectChanges();
       await flushAsync();
       fixture.detectChanges();
@@ -855,9 +1347,15 @@ describe('ThothShellComponent', () => {
         fixture.detectChanges();
 
         expect(pausedBadge(el, 'memory')?.textContent?.trim()).toBe('Paused');
-        // Readable size (visual review round 1): sm badge with 12 px text.
+        // Body text token (--ptah-text-body-size) on Paused badge and desktop subtitle.
         expect(pausedBadge(el, 'memory')?.getAttribute('data-size')).toBe('sm');
-        expect(pausedBadge(el, 'memory')?.classList).toContain('text-xs');
+        expect(pausedBadge(el, 'memory')?.classList).toContain(
+          '!text-[length:var(--ptah-text-body-size)]',
+        );
+        expect(pausedBadge(el, 'memory')?.classList).toContain(
+          '!leading-[var(--ptah-text-body-leading)]',
+        );
+        expect(pausedBadge(el, 'memory')?.classList).not.toContain('text-xs');
         expect(pausedBadge(el, 'skills')).toBeNull();
         // The tab's accessible name carries the state too.
         expect(
@@ -908,6 +1406,58 @@ describe('ThothShellComponent', () => {
         await flushAsync();
         expect(getSettings.mock.calls).toHaveLength(calls);
       });
+    });
+
+    it('renders sidebar tile unit and description at text-sm (>= 14 px) without text-[11px]', async () => {
+      const fixture = TestBed.createComponent(ThothShellComponent);
+      const el = fixture.nativeElement as HTMLElement;
+      fixture.detectChanges();
+      await flushAsync();
+      fixture.detectChanges();
+
+      const tiles = el.querySelectorAll(
+        '[data-testid="dashboard-status-card"]',
+      );
+      expect(tiles.length).toBe(5);
+      for (const tile of Array.from(tiles)) {
+        const tiny = tile.querySelectorAll('.text-\\[11px\\]');
+        expect(tiny).toHaveLength(0);
+        const unitOrDesc = tile.querySelectorAll('.text-sm');
+        expect(unitOrDesc.length).toBeGreaterThanOrEqual(2);
+      }
+    });
+
+    it('renders every sidebar tile value with high-contrast text-base-content and hides the horizontal nav scrollbar while keeping fade', async () => {
+      const fixture = TestBed.createComponent(ThothShellComponent);
+      const el = fixture.nativeElement as HTMLElement;
+      fixture.detectChanges();
+      await flushAsync();
+      fixture.detectChanges();
+
+      const nav = el.querySelector(
+        'aside[data-testid="thoth-section-nav"] nav[role="tablist"]',
+      ) as HTMLElement;
+      expect(nav).not.toBeNull();
+      expect(nav.classList).toContain('overflow-x-auto');
+      expect(nav.classList).toContain(
+        '[mask-image:linear-gradient(90deg,#000_88%,transparent)]',
+      );
+      expect(nav.classList).toContain('[scrollbar-width:none]');
+      expect(nav.classList).toContain('[&::-webkit-scrollbar]:hidden');
+
+      const values = Array.from(
+        el.querySelectorAll<HTMLElement>(
+          '[data-testid="dashboard-status-card-value"]',
+        ),
+      );
+      expect(values.length).toBeGreaterThan(0);
+      for (const valueEl of values) {
+        expect(valueEl.classList).toContain('text-base-content');
+        expect(valueEl.classList).not.toContain('text-primary');
+        expect(valueEl.classList).not.toContain('text-secondary');
+        expect(valueEl.classList).not.toContain('text-info');
+        expect(valueEl.classList).not.toContain('text-accent');
+      }
     });
   });
 });

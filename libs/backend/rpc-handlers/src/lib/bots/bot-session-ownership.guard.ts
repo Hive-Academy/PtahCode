@@ -67,8 +67,9 @@ type CandidateEvidence = {
 /**
  * How a bot-owned id is tied to its conversation. `direct`: an active link of
  * a direct bot conversation. `delegation`: a link of a delegated run (G26;
- * no store writes it yet). `unknown`: bot evidence without a link (a bot
- * child session, or a marker whose link is gone).
+ * no store writes it yet). `unknown`: bot evidence without an active link (a
+ * bot child session, a marker whose link is gone, or a superseded, failed or
+ * candidate link). The id stays bot owned; only `direct` may be driven.
  */
 export type BotLinkKind = 'direct' | 'delegation' | 'unknown';
 
@@ -355,7 +356,14 @@ export class BotSessionOwnershipGuard {
       ...(linkIds.size === 1
         ? { linkId: firstLink.id, linkTabId: firstLink.tabId }
         : {}),
-      linkKind: inspected.links.length > 0 ? 'direct' : 'unknown',
+      // Any link proves ownership, but only an active one may be driven: a
+      // superseded, failed or candidate link (a stale tab after a rollover)
+      // reports `unknown`, which the router refuses.
+      linkKind:
+        inspected.links.length > 0 &&
+        inspected.links.every((link) => link.state === 'active')
+          ? 'direct'
+          : 'unknown',
       lookupFailed,
       conflicting:
         botIds.size > 1 ||

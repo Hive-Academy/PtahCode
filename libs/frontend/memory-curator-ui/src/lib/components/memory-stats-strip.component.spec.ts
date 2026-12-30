@@ -3,46 +3,40 @@ import { TestBed } from '@angular/core/testing';
 import { MemoryStatsStripComponent } from './memory-stats-strip.component';
 
 describe('MemoryStatsStripComponent', () => {
-  it('renders five instrument segments with the existing test ids and values', () => {
+  it('renders four inline segments (Core, Recall, Archival, Last curated) with thousands separators and no Code index segment', () => {
     TestBed.configureTestingModule({ imports: [MemoryStatsStripComponent] });
     const fixture = TestBed.createComponent(MemoryStatsStripComponent);
     fixture.componentRef.setInput('counts', {
-      core: 1,
-      recall: 2,
-      archival: 3,
-      codeIndex: 4,
+      core: 212,
+      recall: 2486,
+      archival: 100,
     });
+    fixture.componentRef.setInput('lastCuratedLabel', '2h ago');
     fixture.detectChanges();
 
-    const band = fixture.nativeElement.querySelector(
-      'ptah-instrument-band',
+    const dl = fixture.nativeElement.querySelector(
+      '[data-testid="memory-stats-strip"]',
     ) as HTMLElement;
-    expect(band.querySelector('nav')?.getAttribute('aria-label')).toBe(
-      'Memory tier statistics',
-    );
-    expect(band.querySelectorAll('li')).toHaveLength(5);
+    expect(dl.getAttribute('aria-label')).toBe('Memory tier statistics');
+    expect(dl.querySelectorAll('dt')).toHaveLength(4);
+    expect(
+      dl.querySelector('[data-testid="memory-stat-code-index"]'),
+    ).toBeNull();
+
     for (const [id, label, value] of [
-      ['memory-stat-core', 'Core', '1'],
-      ['memory-stat-recall-tile', 'Recall', '2'],
-      ['memory-stat-archival', 'Archival', '3'],
-      ['memory-stat-code-index', 'Code index', '4'],
-      ['memory-stat-last-curated', 'Last curated', 'never'],
+      ['memory-stat-core', 'Core', '212'],
+      ['memory-stat-recall-tile', 'Recall', '2,486'],
+      ['memory-stat-archival', 'Archival', '100'],
+      ['memory-stat-last-curated', 'Last curated', '2h ago'],
     ]) {
-      const segment = band.querySelector(`[data-testid="${id}"]`);
+      const segment = dl.querySelector(`[data-testid="${id}"]`);
       expect(segment?.textContent).toContain(label);
       expect(segment?.textContent).toContain(value);
     }
     expect(
-      band
+      dl
         .querySelector('[data-testid="memory-stat-recall"]')
         ?.textContent?.trim(),
-    ).toBe('2');
-    expect(
-      band
-        .querySelector('[data-testid="memory-stat-code-index"]')
-        ?.getAttribute('title'),
-    ).toBe(
-      'Indexed code symbols (functions, classes, methods) — shown separately from curated memory',
-    );
+    ).toBe('2,486');
   });
 });

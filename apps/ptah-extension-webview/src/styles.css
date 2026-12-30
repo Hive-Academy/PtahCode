@@ -3528,6 +3528,13 @@ END OF ANUBIS DESIGN SYSTEM
   z-index: 40;
 }
 
+/* Memory graph full screen (TASK_2026_2645_4836): lift the enclosing surface and the Electron
+   body above the side rails in every theme, as the dialog rule above does for glass. */
+[data-glass-surface]:has(.graph-pane.is-fullscreen),
+.electron-shell-root > .electron-shell-body:has(> [data-glass-surface] .graph-pane.is-fullscreen) {
+  z-index: var(--ptah-z-overlay, 1000);
+}
+
 :root[data-glass='on'] .border-base-300 { border-color: var(--glass-line); }
 
 :root[data-glass='on'] .divider { color: oklch(var(--bcm, var(--bc))); font-size: 0.75rem; }

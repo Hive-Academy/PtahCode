@@ -76,20 +76,88 @@ describe('MemoryGraphStateService', () => {
     expect(service.error()).not.toContain('secret');
   });
   it.each([
-    ['hide semantic', { edgeKinds: ['subject'] as const }, ['subject']],
-    ['raise threshold', { minSimilarity: 0.75 }, ['subject']],
-    ['restore both', { minSimilarity: 0.5 }, ['semantic', 'subject']],
-    ['hide all', { edgeKinds: [] as const }, []],
-  ])('%s without RPC', async (_name, patch, kinds) => {
+    [
+      'hide semantic',
+      { edgeKinds: ['subject'] as const },
+      ['subject'],
+      { semantic: 0, subject: 1, session: 0 },
+    ],
+    [
+      'raise threshold',
+      { minSimilarity: 0.75 },
+      ['subject'],
+      { semantic: 0, subject: 1, session: 0 },
+    ],
+    [
+      'restore both',
+      { minSimilarity: 0.5 },
+      ['semantic', 'subject'],
+      { semantic: 1, subject: 1, session: 0 },
+    ],
+    [
+      'hide all',
+      { edgeKinds: [] as const },
+      [],
+      { semantic: 0, subject: 1, session: 0 },
+    ],
+  ])('%s without RPC', async (_name, patch, kinds, expectedCounts) => {
     await service.refresh();
     service.patchFilters(patch);
     expect(service.edges().map((edge) => edge.kind)).toEqual(kinds);
+    expect(service.edgeCounts()).toEqual(expectedCounts);
+    expect(graph).toHaveBeenCalledTimes(1);
+  });
+  it('keeps disabled non-zero kind count after threshold while dropping visible total', async () => {
+    graph.mockResolvedValueOnce({
+      ...result,
+      edges: [
+        { source: 'a', target: 'b', kind: 'semantic', weight: 0.8 },
+        { source: 'a', target: 'b', kind: 'subject', weight: 1 },
+        { source: 'a', target: 'b', kind: 'session', weight: 1 },
+      ],
+    });
+    await service.refresh();
+    service.patchFilters({
+      minSimilarity: 0.75,
+      edgeKinds: ['semantic', 'subject'],
+    });
     expect(service.edgeCounts()).toEqual({
       semantic: 1,
       subject: 1,
-      session: 0,
+      session: 1,
     });
-    expect(graph).toHaveBeenCalledTimes(1);
+    expect(service.edges()).toHaveLength(2);
+  });
+  it('counts active non-default filters and session panel open state', () => {
+    expect(service.activeFilterCount()).toBe(0);
+    service.patchFilters({
+      pinnedOnly: true,
+      minSimilarity: 0.8,
+      sessionId: 's1',
+    });
+    expect(service.activeFilterCount()).toBe(3);
+    service.resetFilters();
+    expect(service.activeFilterCount()).toBe(0);
+    expect(service.filtersOpen()).toBeNull();
+    service.setFiltersOpen(true);
+    expect(service.filtersOpen()).toBe(true);
+  });
+  it('resetFilters() forgets the Created preset together with its range', () => {
+    service.patchFilters({
+      createdFrom: 1,
+      createdTo: 2,
+      createdPreset: 'custom',
+    });
+    service.resetFilters();
+    expect(service.filters().createdPreset).toBeUndefined();
+    expect(service.filters().createdFrom).toBeNull();
+  });
+
+  it('skips duplicate RPC in showUpToMax when already at max', async () => {
+    await service.refresh();
+    await service.showUpToMax();
+    await service.showUpToMax();
+    expect(graph).toHaveBeenCalledTimes(2);
   });
   it('keeps the session choices after a session filter is applied', async () => {
     const inSession = (id: string, sessionId: string) => ({
@@ -269,5 +337,22 @@ describe('MemoryGraphStateService', () => {
     expect(service.isDefaultFilters()).toBe(false);
     service.resetFilters();
     expect(service.isDefaultFilters()).toBe(true);
+  });
+  it('keys filtersOpen overrides by workspace path and defaults missing entries to null', () => {
+    expect(service.filtersOpen()).toBeNull();
+    service.setFiltersOpen(true);
+    expect(service.filtersOpen()).toBe(true);
+
+    workspaceInfo.set({ path: '/other' });
+    expect(service.filtersOpen()).toBeNull();
+
+    service.setFiltersOpen(false);
+    expect(service.filtersOpen()).toBe(false);
+
+    workspaceInfo.set({ path: '/ws' });
+    expect(service.filtersOpen()).toBe(true);
+
+    workspaceInfo.set(null);
+    expect(service.filtersOpen()).toBeNull();
   });
 });
