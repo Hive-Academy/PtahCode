@@ -41,6 +41,9 @@
     checkingStatus: 'Checking the code',
     expired: 'Session expired. Pair this device again.',
     revoked: 'Signed out from the desktop.',
+    signedOutHere: 'You signed out this device',
+    signedOutHereHint:
+      'All devices were signed out. Pair again from Ptah on your computer to keep using Ptah.',
     restarted: 'Ptah on your computer was restarted. Pair this device again.',
     notPaired: 'This device is not paired.',
     authTimeout:
@@ -190,6 +193,8 @@
       showBanner('warn', 'status', COPY.expired);
     } else if (known === 'revoked') {
       showBanner('warn', 'status', COPY.revoked);
+    } else if (reason === 'signed-out-here') {
+      showBanner('info', 'status', COPY.signedOutHere, COPY.signedOutHereHint);
     } else if (reason === RESTARTED_REASON) {
       showBanner('info', 'status', COPY.restarted);
     } else if (known === 'auth-timeout') {

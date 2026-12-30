@@ -316,13 +316,13 @@ describe('globals (R-P1-10, R-P1-13)', () => {
 
 describe('remote capabilities from auth:ok', () => {
   const snapshot = {
-    v: 1,
+    v: 2,
     unavailable: [
       { method: 'openFile', reason: 'browser-fallback', fallback: 'upload' },
       { method: 'restart', reason: 'host-only' },
     ],
-    permissionCeiling: 'auto-edit',
-    alwaysAllow: false,
+    permissionCeiling: 'yolo',
+    alwaysAllow: true,
   };
 
   function remoteCapabilities(): unknown {
@@ -348,8 +348,19 @@ describe('remote capabilities from auth:ok', () => {
     load();
     authOk(lastSocket(), snapshot);
     const capabilities = remoteCapabilities() as {
-      unavailable: readonly unknown[];
+      permissionCeiling: string;
+      unavailable: Array<{ method: string }>;
     };
+    expect(() => {
+      capabilities.permissionCeiling = 'auto-edit';
+    }).toThrow(TypeError);
+    expect(() => {
+      capabilities.unavailable.push({ method: 'other' });
+    }).toThrow(TypeError);
+    expect(() => {
+      capabilities.unavailable[0].method = 'other';
+    }).toThrow(TypeError);
+    expect(capabilities).toStrictEqual(snapshot);
     expect(Object.isFrozen(capabilities)).toBe(true);
     expect(Object.isFrozen(capabilities.unavailable)).toBe(true);
     expect(
@@ -362,7 +373,20 @@ describe('remote capabilities from auth:ok', () => {
     ['null', null],
     ['wrong type', 'invalid'],
     ['array', []],
-    ['wrong version', { ...snapshot, v: 2 }],
+    [
+      'old snapshot',
+      { ...snapshot, v: 1, permissionCeiling: 'auto-edit', alwaysAllow: false },
+    ],
+    ['future version', { ...snapshot, v: 3 }],
+    ['string version', { ...snapshot, v: '2' }],
+    ...['v', 'permissionCeiling', 'alwaysAllow', 'unavailable'].map(
+      (field): [string, unknown] => [
+        `missing ${field}`,
+        Object.fromEntries(
+          Object.entries(snapshot).filter(([key]) => key !== field),
+        ),
+      ],
+    ),
     ['non-array unavailable', { ...snapshot, unavailable: {} }],
     ['null entry', { ...snapshot, unavailable: [null] }],
     [
@@ -370,8 +394,10 @@ describe('remote capabilities from auth:ok', () => {
       { ...snapshot, unavailable: [...snapshot.unavailable, {}] },
     ],
     ['non-string method', { ...snapshot, unavailable: [{ method: 1 }] }],
-    ['wrong ceiling', { ...snapshot, permissionCeiling: 'full' }],
-    ['alwaysAllow true', { ...snapshot, alwaysAllow: true }],
+    ['old ceiling', { ...snapshot, permissionCeiling: 'auto-edit' }],
+    ['wrong ceiling type', { ...snapshot, permissionCeiling: true }],
+    ['alwaysAllow false', { ...snapshot, alwaysAllow: false }],
+    ['alwaysAllow string', { ...snapshot, alwaysAllow: 'true' }],
     ['alwaysAllow zero', { ...snapshot, alwaysAllow: 0 }],
   ])('uses the exact incomplete fallback for %s', (_, capabilities) => {
     load();
@@ -556,6 +582,148 @@ describe('RPC transport', () => {
       error: 'Message too large for a remote connection. Send fewer images.',
     });
     expect(overlayOpen()).toBe(false);
+  });
+});
+
+describe('ending access from this device', () => {
+  function sendEndAccess(method: string, extra = {}): void {
+    (
+      window as unknown as { vscode: { postMessage(message: unknown): void } }
+    ).vscode.postMessage({
+      type: 'rpc:call',
+      payload: { method, correlationId: 'end-access', params: {}, ...extra },
+    });
+  }
+
+  function expectStopped(env: Env): void {
+    expect(jest.getTimerCount()).toBe(0);
+    jest.advanceTimersByTime(15 * 60_000);
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('focus'));
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(env.fetch).not.toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(0);
+  }
+
+  it('self sign-out deletes the token and leaves without a revoked overlay or reconnect', () => {
+    const env = load();
+    authOk();
+    sendEndAccess('remoteAccess:signOutAllDevices');
+    expect(JSON.parse(lastSocket().sent.at(-1) ?? '{}').payload.method).toBe(
+      'remoteAccess:signOutAllDevices',
+    );
+    lastSocket().serverClose(4401, 'revoked');
+    expect(env.location.replace).toHaveBeenCalledWith(
+      '/pair?reason=signed-out-here',
+    );
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
+    expect(overlayTitle()).not.toBe('Signed out from the desktop');
+    expect(env.messages).toContainEqual({
+      type: 'rpc:response',
+      correlationId: 'end-access',
+      success: false,
+      error: 'Remote connection lost',
+    });
+    expectStopped(env);
+  });
+
+  it('self disable stops until Retry and consumes the intent once', () => {
+    const env = load();
+    authOk();
+    sendEndAccess('remoteAccess:disable');
+    lastSocket().serverClose(4410, 'disabled');
+    expect(overlayTitle()).toBe('Remote access is now off');
+    expect(overlay()?.textContent).toContain(
+      'You turned it off from this device. Turn it on again in Ptah on your computer, then retry.',
+    );
+    expect(visibleAction()?.textContent).toBe('Retry');
+    expect(jest.getTimerCount()).toBe(0);
+    visibleAction()?.click();
+    expect(FakeSocket.instances).toHaveLength(2);
+    authOk();
+    lastSocket().serverClose(4410, 'disabled');
+    expect(overlayTitle()).toBe('Remote access is off on the desktop');
+    expect(env.location.replace).not.toHaveBeenCalled();
+  });
+
+  it('self disable never schedules a reconnect, including on wake', () => {
+    const env = load();
+    authOk();
+    sendEndAccess('remoteAccess:disable');
+    lastSocket().serverClose(4410, 'disabled');
+    expectStopped(env);
+  });
+
+  it('desktop sign-out without intent keeps the revoked overlay', () => {
+    const env = load();
+    authOk();
+    lastSocket().serverClose(4401, 'revoked');
+    expect(overlayTitle()).toBe('Signed out from the desktop');
+    expect(env.location.replace).toHaveBeenCalledWith('/pair?reason=revoked');
+  });
+
+  it.each([
+    [
+      'remoteAccess:signOutAllDevices',
+      4401,
+      'revoked',
+      'Signed out from the desktop',
+    ],
+    [
+      'remoteAccess:disable',
+      4410,
+      'disabled',
+      'Remote access is off on the desktop',
+    ],
+  ])('expires %s intent after 30 seconds', (method, code, reason, title) => {
+    load();
+    authOk();
+    sendEndAccess(method as string);
+    jest.advanceTimersByTime(30_001);
+    lastSocket().serverClose(code as number, reason as string);
+    expect(overlayTitle()).toBe(title);
+  });
+
+  it.each(['serialization', 'send', 'not-ready', 'response'])(
+    'clears intent after a failed %s',
+    (failure) => {
+      const env = load();
+      authOk();
+      const socket = lastSocket();
+      if (failure === 'send')
+        jest.spyOn(socket, 'send').mockImplementation(() => {
+          throw new Error('send failed');
+        });
+      if (failure === 'not-ready') socket.readyState = 0;
+      const circular: Record<string, unknown> = {};
+      circular['self'] = circular;
+      sendEndAccess(
+        'remoteAccess:signOutAllDevices',
+        failure === 'serialization' ? { params: circular } : {},
+      );
+      if (failure === 'response')
+        socket.receive({
+          type: 'rpc:response',
+          correlationId: 'end-access',
+          success: false,
+          error: 'Method not found',
+        });
+      socket.serverClose(4401, 'revoked');
+      expect(env.location.replace).toHaveBeenCalledWith('/pair?reason=revoked');
+    },
+  );
+
+  it('does not mistake host quit for self disable', () => {
+    load();
+    authOk();
+    sendEndAccess('remoteAccess:disable');
+    lastSocket().serverClose(4410, 'quit');
+    expect(overlayTitle()).not.toBe('Remote access is now off');
+    jest.advanceTimersByTime(2000);
+    expect(FakeSocket.instances).toHaveLength(2);
+    authOk();
+    lastSocket().serverClose(4410, 'disabled');
+    expect(overlayTitle()).toBe('Remote access is off on the desktop');
   });
 });
 

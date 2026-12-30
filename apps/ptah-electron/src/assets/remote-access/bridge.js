@@ -102,6 +102,7 @@
   const WAKE_WINDOW_MIN_GAP_MS = 15000;
   const SESSION_TIMEOUT_MS = 10000;
   const TOO_BIG_RELOAD_DELAY_MS = 2000;
+  const ACCESS_END_INTENT_TTL_MS = 30000;
   const CONNECTION_LOST = 'Remote connection lost';
   const MESSAGE_TOO_LARGE =
     'Message too large for a remote connection. Send fewer images.';
@@ -144,6 +145,11 @@
     disabled: {
       title: 'Remote access is off on the desktop',
       body: 'Turn it on again in Ptah on your computer, then retry.',
+      action: 'retry',
+    },
+    'disabled-here': {
+      title: 'Remote access is now off',
+      body: 'You turned it off from this device. Turn it on again in Ptah on your computer, then retry.',
       action: 'retry',
     },
     'too-many-tabs': {
@@ -324,7 +330,10 @@
     } catch {
       return;
     }
-    if (typeof serialized !== 'string') return;
+    if (typeof serialized !== 'string') {
+      if (correlationId) failCall(correlationId, CONNECTION_LOST);
+      return;
+    }
     const token = readToken();
     // The state key never holds the token (R-P1-13).
     if (token && serialized.indexOf(token) !== -1) return;
@@ -513,6 +522,7 @@
   let lastRttMs = null;
   let lastWakeAt = -Infinity;
   let fastReconnectCooldownUntil = -Infinity;
+  let accessEndIntent = null;
   const pendingCalls = new Set();
   const pushQueue = [];
 
@@ -533,6 +543,7 @@
   }
 
   function goToPair(reason) {
+    accessEndIntent = null;
     clearDeferredWake();
     stopped = true;
     stoppedByOutage = false;
@@ -592,6 +603,9 @@
   }
 
   function failCall(correlationId, error) {
+    if (accessEndIntent && accessEndIntent.correlationId === correlationId) {
+      accessEndIntent = null;
+    }
     pendingCalls.delete(correlationId);
     dispatchToRenderer({
       type: FRAME_TYPES.rpcResponse,
@@ -622,6 +636,17 @@
 
   function postMessage(message) {
     const correlationId = rpcCorrelationId(message);
+    if (
+      correlationId &&
+      (message.payload.method === 'remoteAccess:signOutAllDevices' ||
+        message.payload.method === 'remoteAccess:disable')
+    ) {
+      accessEndIntent = {
+        method: message.payload.method,
+        correlationId: correlationId,
+        at: Date.now(),
+      };
+    }
     let serialized;
     try {
       serialized = JSON.stringify(message);
@@ -629,7 +654,10 @@
       if (correlationId) failCall(correlationId, CONNECTION_LOST);
       return;
     }
-    if (typeof serialized !== 'string') return;
+    if (typeof serialized !== 'string') {
+      if (correlationId) failCall(correlationId, CONNECTION_LOST);
+      return;
+    }
     if (byteLength(serialized) > MAX_PAYLOAD_BYTES) {
       // Fail the call locally so the host never closes the socket with 1009.
       if (correlationId) failCall(correlationId, MESSAGE_TOO_LARGE);
@@ -695,6 +723,12 @@
       frame.type === FRAME_TYPES.rpcResponse &&
       typeof frame.correlationId === 'string'
     ) {
+      if (
+        accessEndIntent &&
+        accessEndIntent.correlationId === frame.correlationId
+      ) {
+        accessEndIntent = null;
+      }
       pendingCalls.delete(frame.correlationId);
       dispatchToRenderer(frame);
       return;
@@ -707,9 +741,9 @@
       capabilities !== null &&
       typeof capabilities === 'object' &&
       !Array.isArray(capabilities) &&
-      capabilities.v === 1 &&
-      capabilities.permissionCeiling === 'auto-edit' &&
-      capabilities.alwaysAllow === false &&
+      capabilities.v === 2 &&
+      capabilities.permissionCeiling === 'yolo' &&
+      capabilities.alwaysAllow === true &&
       Array.isArray(capabilities.unavailable) &&
       capabilities.unavailable.every(function (entry) {
         return (
@@ -868,7 +902,7 @@
    * A 4401 close or a session 401 for `attemptedToken`. When another tab paired in the
    * meantime, the stored token differs: keep it and connect again with it (SEC-08).
    */
-  function onUnauthorized(reason, attemptedToken) {
+  function onUnauthorized(reason, attemptedToken, signedOutHere) {
     const current = readToken();
     if (current && current !== attemptedToken) {
       retryNow();
@@ -882,6 +916,11 @@
       return;
     }
     if (current === attemptedToken) deleteToken();
+    if (exact === 'revoked' && signedOutHere) {
+      clearHostQuit();
+      goToPair('signed-out-here');
+      return;
+    }
     if (exact === 'revoked' && isLoopbackOrigin() && hostQuitSeen()) {
       // The desktop app restarted: it signs out the device paired on this computer. Say so
       // calmly, not as a security event.
@@ -900,6 +939,13 @@
   }
 
   function onClose(code, reason, token, wasAuthed) {
+    const intent = accessEndIntent;
+    accessEndIntent = null;
+    const freshIntent =
+      intent &&
+      Date.now() - intent.at >= 0 &&
+      Date.now() - intent.at < ACCESS_END_INTENT_TTL_MS;
+
     authed = false;
     supportsPing = false;
     clearProbeState();
@@ -909,7 +955,11 @@
     if (wasAuthed) failedUpgradesWithSession = 0;
     switch (code) {
       case REMOTE_CLOSE.UNAUTHORIZED:
-        onUnauthorized(reason, token);
+        onUnauthorized(
+          reason,
+          token,
+          freshIntent && intent.method === 'remoteAccess:signOutAllDevices',
+        );
         return;
       case REMOTE_CLOSE.PROTOCOL:
         if (
@@ -946,7 +996,13 @@
           scheduleReconnect();
           return;
         }
-        stop('disabled');
+        stop(
+          reason === 'disabled' &&
+            freshIntent &&
+            intent.method === 'remoteAccess:disable'
+            ? 'disabled-here'
+            : 'disabled',
+        );
         return;
       case REMOTE_CLOSE.TOO_MANY:
         stop('too-many-tabs');
@@ -974,9 +1030,11 @@
   }
 
   function stop(stateId) {
+    accessEndIntent = null;
     clearDeferredWake();
     if (
       stateId === 'disabled' ||
+      stateId === 'disabled-here' ||
       stateId === 'too-many-tabs' ||
       stateId === 'opened-elsewhere'
     ) {
