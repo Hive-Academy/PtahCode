@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import {
   MIGRATIONS,
   SqliteBotRepository,
+  SqliteBotRunRepository,
   type SqliteDatabase,
 } from '@ptah-extension/persistence-sqlite';
 import {
@@ -16,6 +17,7 @@ import {
   BotApplicationService,
   type BotRetentionParticipant,
 } from './bot-application.service';
+import { BotRunRetentionParticipant } from './bot-run-retention';
 
 const scope: BotScope = { kind: 'workspace', workspaceRoot: 'C:\\Project' };
 const root = 'C:\\Project';
@@ -517,6 +519,213 @@ describe('bot retention with real SQLite snapshots', () => {
       ).toEqual(bot);
     } finally {
       if (original) Object.defineProperty(process, 'platform', original);
+    }
+  });
+});
+
+describe('bot run history retention with real SQLite 0105_bot_runs', () => {
+  function openWithRuns() {
+    const raw = new DatabaseSync(':memory:');
+    raw.exec('PRAGMA foreign_keys = ON');
+    for (const version of [84, 105, 108]) {
+      const migration = MIGRATIONS.find((entry) => entry.version === version);
+      if (!migration?.sql) throw new Error(`Migration ${version} missing`);
+      raw.exec(migration.sql);
+    }
+    const db: SqliteDatabase = {
+      exec: (text) => raw.exec(text),
+      prepare: (text) => {
+        const stmt = raw.prepare(text);
+        return {
+          run: (...params: unknown[]) => {
+            const result = stmt.run(...params.map(parameter));
+            return {
+              changes: Number(result.changes),
+              lastInsertRowid: result.lastInsertRowid,
+            };
+          },
+          get: (...params: unknown[]) => stmt.get(...params.map(parameter)),
+          all: (...params: unknown[]) => stmt.all(...params.map(parameter)),
+          iterate: function* (...params: unknown[]) {
+            yield* stmt.iterate(...params.map(parameter));
+          },
+        };
+      },
+      pragma: (text) => raw.exec(`PRAGMA ${text}`),
+      close: () => raw.close(),
+      get open() {
+        return raw.isOpen;
+      },
+      get inTransaction() {
+        return raw.isTransaction;
+      },
+      transaction: (fn) => fn,
+    };
+    const botRepo = new SqliteBotRepository({ db }, { debug: jest.fn() });
+    botRepo.configure({ now: () => 4000 });
+    const runRepo = new SqliteBotRunRepository({ db }, { debug: jest.fn() });
+    runRepo.configure({ now: () => 4000 });
+    return { raw, botRepo, runRepo };
+  }
+
+  function seedCompletedRuns(
+    runRepo: SqliteBotRunRepository,
+    botId: string,
+    count: number,
+    revision = 1,
+    botName = 'RetentionBot',
+  ) {
+    const conv = runRepo.openConversation({
+      botId,
+      workspaceRoot: root,
+    }).conversation;
+    for (let i = 0; i < count; i++) {
+      const enqueued = runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: `Message ${i}`,
+      });
+      if (enqueued.status !== 'enqueued') throw new Error('Expected enqueued');
+      const run = enqueued.run;
+      const claimed = runRepo.claimNext({
+        conversationId: conv.id,
+        expectedRevision: revision,
+        botRevision: revision,
+        botName,
+        config: {
+          schemaVersion: 1,
+          runtime: 'claude-sdk',
+          providerId: 'claude-cli',
+          model: 'claude-sonnet-4-6',
+          skills: [],
+          memoryScope: { kind: 'private' },
+          policy: {
+            mode: 'ask',
+            initialLevel: 'ask',
+            allow: [],
+            deny: [],
+            hostDeny: [],
+          },
+        },
+        hostPid: 100,
+        hostStartedAt: 1000,
+        ...(i === 0 ? { initialTabId: `tab-${botId}` } : {}),
+      });
+      if (claimed.status !== 'claimed') throw new Error('Expected claimed');
+      runRepo.settleRun({ runId: run.id, state: 'completed' });
+    }
+    return conv;
+  }
+
+  it.each([
+    { memory: 'keep', history: 'keep' },
+    { memory: 'keep', history: 'purge' },
+    { memory: 'purge', history: 'keep' },
+    { memory: 'purge', history: 'purge' },
+  ] as const)(
+    'applies %j across memory and run history in one transaction',
+    async (retention) => {
+      const { raw, botRepo, runRepo } = openWithRuns();
+      try {
+        const bot = threeRevisions(botRepo, { ...definition(), enabled: true });
+        const other = { ...definition(), enabled: true };
+        botRepo.save(other, null);
+        seedCompletedRuns(runRepo, bot.id, 2, 3, bot.name);
+        seedCompletedRuns(runRepo, other.id, 1, 1, other.name);
+        const mem = memoryOwner(raw);
+        seedMemory(raw, bot.id, 2);
+        seedMemory(raw, other.id, 1);
+        const history = new BotRunRetentionParticipant(runRepo);
+        const service = application(botRepo, [mem.participant, history]);
+
+        const result = await service.delete(
+          { id: bot.id, expectedRevision: 3, retention },
+          root,
+        );
+        expect(result.removed.memory).toBe(
+          retention.memory === 'purge' ? 2 : 0,
+        );
+        expect(result.removed.history).toBe(
+          retention.history === 'purge' ? 5 : 0,
+        );
+        expect(runRepo.countRuns(bot.id).total).toBe(
+          retention.history === 'purge' ? 0 : 2,
+        );
+        expect(runRepo.countRuns(other.id).total).toBe(1);
+      } finally {
+        raw.close();
+      }
+    },
+  );
+
+  it('refuses delete when an active run exists or is claimed after inspect inside the transaction', async () => {
+    const { raw, botRepo, runRepo } = openWithRuns();
+    try {
+      const bot = threeRevisions(botRepo, { ...definition(), enabled: true });
+      const conv = seedCompletedRuns(runRepo, bot.id, 1, 3, bot.name);
+      const enqueuedQueued = runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'Claimed late',
+      });
+      if (enqueuedQueued.status !== 'enqueued') {
+        throw new Error('Expected enqueued');
+      }
+      const queued = enqueuedQueued.run;
+      const mem = memoryOwner(raw);
+      const history = new BotRunRetentionParticipant(runRepo);
+      seedMemory(raw, bot.id, 1);
+      const service = application(botRepo, [mem.participant, history]);
+
+      // Simulate a concurrent run getting claimed after inspect() finishes
+      // and right before the delete transaction begins.
+      const originalDelete = botRepo.delete.bind(botRepo);
+      jest
+        .spyOn(botRepo, 'delete')
+        .mockImplementationOnce((id, s, rev, ret, hooks) => {
+          runRepo.claimNext({
+            conversationId: conv.id,
+            expectedRevision: 3,
+            botRevision: 3,
+            botName: bot.name,
+            config: {
+              schemaVersion: 1,
+              runtime: 'claude-sdk',
+              providerId: 'claude-cli',
+              model: 'claude-sonnet-4-6',
+              skills: [],
+              memoryScope: { kind: 'private' },
+              policy: {
+                mode: 'ask',
+                initialLevel: 'ask',
+                allow: [],
+                deny: [],
+                hostDeny: [],
+              },
+            },
+            hostPid: 100,
+            hostStartedAt: 1000,
+            expectedRunId: queued.id,
+          });
+          return originalDelete(id, s, rev, ret, hooks);
+        });
+
+      await expect(
+        service.delete(
+          {
+            id: bot.id,
+            expectedRevision: 3,
+            retention: { memory: 'purge', history: 'purge' },
+          },
+          root,
+        ),
+      ).rejects.toMatchObject({ code: 'BOT_ACTIVE_WORK' });
+      expect(botRepo.get(bot.id, scope)?.definition).toEqual(bot);
+      expect(runRepo.countRuns(bot.id).active).toBe(1);
+    } finally {
+      raw.close();
     }
   });
 });

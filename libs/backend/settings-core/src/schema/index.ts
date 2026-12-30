@@ -10,7 +10,10 @@ import {
   providerSelectedModelDef,
   providerReasoningEffortDef,
 } from './provider-schema';
-import { OUTPUT_STYLE_SELECTED_NAME_DEF } from './output-style-schema';
+import {
+  OUTPUT_STYLE_SELECTED_NAME_DEF,
+  OUTPUT_STYLE_VISUAL_REPORTS_DEF,
+} from './output-style-schema';
 
 /**
  * Master registry of all application setting definitions.
@@ -32,4 +35,5 @@ export const SETTINGS_SCHEMA: readonly any[] = Object.freeze([
   GATEWAY_DISCORD_TOKEN_DEF,
   GATEWAY_SLACK_TOKEN_DEF,
   OUTPUT_STYLE_SELECTED_NAME_DEF,
+  OUTPUT_STYLE_VISUAL_REPORTS_DEF,
 ]);

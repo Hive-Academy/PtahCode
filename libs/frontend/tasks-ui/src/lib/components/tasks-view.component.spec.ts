@@ -2076,7 +2076,8 @@ describe('TasksViewComponent', () => {
       );
 
       expect(store.selectedTaskIsSibling()).toBe(true);
-      expect(startBtn?.disabled).toBe(true);
+      expect(startBtn?.disabled).toBe(false);
+      expect(startBtn?.getAttribute('aria-disabled')).toBe('true');
       expect(startBtn?.getAttribute('title')).toBe(
         'Open worktree "feature/x" to start the task.',
       );

@@ -102,6 +102,8 @@ export function providerSessionUsageContribution(
         knownCostMicroUsd,
         costAuthority,
         costBasis,
+        // The rate this turn was priced with, kept with the row (issue #1782).
+        rate: turnPrice.appliedRate ?? null,
       },
     ],
     totalCostMicroUsd: knownCostMicroUsd,

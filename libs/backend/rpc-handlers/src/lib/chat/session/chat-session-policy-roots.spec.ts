@@ -203,7 +203,10 @@ function makeHarness(
         .fn()
         .mockResolvedValue(undefined),
     } as never,
-    { resolveSessionFields: jest.fn().mockResolvedValue({}) } as never,
+    {
+      resolveSessionFields: jest.fn().mockResolvedValue({}),
+      resolveVisualReports: () => ({ enabled: false, selectedStyleName: null }),
+    } as never,
     new SessionMcpStatusRegistry(),
     { register: jest.fn().mockReturnValue(() => undefined) } as never,
     { register: jest.fn().mockReturnValue(() => undefined) } as never,
@@ -268,7 +271,11 @@ describe('readSessionPolicyRoots', () => {
       const linkedFolder = join(root, 'app-link');
       mkdirSync(physicalFolder, { recursive: true });
       mkdirSync(join(worktree, '.git'));
-      symlinkSync(physicalFolder, linkedFolder, process.platform === 'win32' ? 'junction' : 'dir');
+      symlinkSync(
+        physicalFolder,
+        linkedFolder,
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
 
       const h = makeHarness({
         folders: [root],

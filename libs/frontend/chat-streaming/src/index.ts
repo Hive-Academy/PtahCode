@@ -32,6 +32,10 @@ export {
 } from './lib/history-message-builder.service';
 export { EventDeduplicationService } from './lib/event-deduplication.service';
 export { BatchedUpdateService } from './lib/batched-update.service';
+export {
+  QUEUED_STREAMING_STATE,
+  type QueuedStreamingState,
+} from './lib/queued-streaming-state';
 export { PermissionHandlerService } from './lib/permission-handler.service';
 export {
   StreamingAccumulatorCore,

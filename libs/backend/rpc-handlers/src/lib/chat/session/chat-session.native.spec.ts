@@ -182,6 +182,10 @@ function harness() {
       codeExecutionMcp: { getPort: () => undefined },
       outputStyleActivation: {
         resolveSessionFields: async () => ({ outputStyleBody: 'style' }),
+        resolveVisualReports: () => ({
+          enabled: false,
+          selectedStyleName: null,
+        }),
       },
       streamBroadcaster: { streamEventsToWebview: jest.fn() },
     },
@@ -242,7 +246,13 @@ describe('chat native session preparation', () => {
         slashCommandInterceptor: {
           intercept: () => ({ action: 'passthrough' }),
         },
-        outputStyleActivation: { resolveSessionFields: async () => ({}) },
+        outputStyleActivation: {
+          resolveSessionFields: async () => ({}),
+          resolveVisualReports: () => ({
+            enabled: false,
+            selectedStyleName: null,
+          }),
+        },
       });
 
       const { Logger } = jest.createMockFromModule<
@@ -394,6 +404,10 @@ describe('chat native session preparation', () => {
             resolveSessionFields: jest
               .fn()
               .mockResolvedValue({ outputStyleName: 'Explanatory' }),
+            resolveVisualReports: () => ({
+              enabled: false,
+              selectedStyleName: null,
+            }),
           },
         });
       }

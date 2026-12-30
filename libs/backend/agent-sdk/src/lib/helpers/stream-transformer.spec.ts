@@ -37,6 +37,7 @@ import {
   OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
   registerModelContextWindows,
   registerProviderPricing,
+  resetPricingMapForTesting,
 } from '@ptah-extension/shared';
 import {
   SessionStatsOwnerService,
@@ -48,6 +49,7 @@ import {
   classifyUsageCostSource,
   resolveCapacityRoute,
 } from './session-lifecycle/session-query-executor.service';
+import type { SessionUsageSink } from '../session-stats/session-usage-sink';
 import type { SdkMessageTransformer } from '../sdk-message-transformer';
 import type { IModelResolver } from '../auth-env.port';
 import type {
@@ -57,7 +59,10 @@ import type {
 import type { IPricingProvider } from '../pricing.port';
 import type { IMcpGateway } from '@ptah-extension/platform-core';
 import type { SessionPlanLimitCallbackRegistry } from './plan-limits/session-plan-limit-callback-registry';
-import type { SDKBackgroundTasksChangedMessage, SDKMessage } from '../types/sdk-types/claude-sdk.types';
+import type {
+  SDKBackgroundTasksChangedMessage,
+  SDKMessage,
+} from '../types/sdk-types/claude-sdk.types';
 
 import {
   StreamTransformer,
@@ -65,7 +70,10 @@ import {
   ResultModelUsage,
   type StreamTransformConfig,
 } from './stream-transformer';
-import { NoActivityWatchdog, ProviderTurnEndError } from './no-activity-watchdog';
+import {
+  NoActivityWatchdog,
+  ProviderTurnEndError,
+} from './no-activity-watchdog';
 
 interface FakeWatchdog {
   start: jest.Mock;
@@ -76,7 +84,13 @@ interface FakeWatchdog {
 }
 
 function makeFakeWatchdog(): FakeWatchdog {
-  return { start: jest.fn(), observe: jest.fn(), endTurn: jest.fn(), stop: jest.fn(), noteOutwardEvent: jest.fn() };
+  return {
+    start: jest.fn(),
+    observe: jest.fn(),
+    endTurn: jest.fn(),
+    stop: jest.fn(),
+    noteOutwardEvent: jest.fn(),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -99,7 +113,14 @@ function makeLogger(): jest.Mocked<Logger> {
  * the "per-stream isolation" block at the bottom.
  */
 function makeMessageTransformer(): jest.Mocked<
-  Pick<SdkMessageTransformer, 'transform' | 'createIsolated' | 'settleInterruptedTurn' | 'retirePromptOnly' | 'clearBackgroundTaskSession'>
+  Pick<
+    SdkMessageTransformer,
+    | 'transform'
+    | 'createIsolated'
+    | 'settleInterruptedTurn'
+    | 'retirePromptOnly'
+    | 'clearBackgroundTaskSession'
+  >
 > {
   const mock = {
     transform: jest.fn().mockReturnValue([]),
@@ -108,7 +129,14 @@ function makeMessageTransformer(): jest.Mocked<
     retirePromptOnly: jest.fn(),
     clearBackgroundTaskSession: jest.fn(),
   } as unknown as jest.Mocked<
-    Pick<SdkMessageTransformer, 'transform' | 'createIsolated' | 'settleInterruptedTurn' | 'retirePromptOnly' | 'clearBackgroundTaskSession'>
+    Pick<
+      SdkMessageTransformer,
+      | 'transform'
+      | 'createIsolated'
+      | 'settleInterruptedTurn'
+      | 'retirePromptOnly'
+      | 'clearBackgroundTaskSession'
+    >
   >;
   mock.createIsolated.mockReturnValue(mock as unknown as SdkMessageTransformer);
   return mock;
@@ -182,10 +210,11 @@ interface Harness {
 function makeHarness(
   authEnv: AuthEnv = makeAuthEnv(),
   mcpGateway?: Pick<IMcpGateway, 'status'>,
+  usageSink?: SessionUsageSink,
+  modelResolver = makeModelResolver(),
 ): Harness {
   const logger = makeLogger();
   const messageTransformer = makeMessageTransformer();
-  const modelResolver = makeModelResolver();
   const pricingProvider = makePricingProvider();
   const mcpEvents: SessionMcpStatusEvent[] = [];
   const mcpStatus = {
@@ -193,7 +222,7 @@ function makeHarness(
       mcpEvents.push(event);
     },
   } as unknown as SessionMcpStatusCallbackRegistry;
-  const statsOwner = new SessionStatsOwnerService();
+  const statsOwner = new SessionStatsOwnerService(usageSink);
   const real = new StreamTransformer(
     logger,
     messageTransformer as unknown as SdkMessageTransformer,
@@ -456,6 +485,10 @@ async function drain(iter: AsyncIterable<unknown>): Promise<void> {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+function iteratorOf<T>(stream: AsyncIterable<T>): AsyncIterator<T> {
+  return stream[Symbol.asyncIterator]();
+}
 
 describe('StreamTransformer — discovered context windows on proxies (TASK_2026_414)', () => {
   it('publishes unknown capacity for a proxy with only a generic SDK window', async () => {
@@ -1589,7 +1622,12 @@ describe('StreamTransformer — task_* forwarding (workflow watch gate)', () => 
       session_id: 'sess-1',
       tasks: [
         { task_id: 'bash-1', task_type: 'local_bash', description: 'Compile' },
-        { task_id: 'watcher-1', task_type: 'monitor', description: 'Watcher', ambient: true },
+        {
+          task_id: 'watcher-1',
+          task_type: 'monitor',
+          description: 'Watcher',
+          ambient: true,
+        },
       ],
     };
     const snapshot: FlatStreamEventUnion = {
@@ -1598,7 +1636,14 @@ describe('StreamTransformer — task_* forwarding (workflow watch gate)', () => 
       timestamp: 1,
       sessionId: 'sess-1',
       messageId: 'background-tasks-sess-1',
-      tasks: [{ taskId: 'bash-1', taskType: 'local_bash', description: 'Compile', status: 'running' }],
+      tasks: [
+        {
+          taskId: 'bash-1',
+          taskType: 'local_bash',
+          description: 'Compile',
+          status: 'running',
+        },
+      ],
     };
     messageTransformer.transform.mockReturnValue([snapshot]);
 
@@ -1610,13 +1655,19 @@ describe('StreamTransformer — task_* forwarding (workflow watch gate)', () => 
       sessionId: 'sess-1' as SessionId,
       initialModel: MODEL,
       onResultStats: jest.fn(),
-    })) events.push(event);
+    }))
+      events.push(event);
 
-    expect(watchdog.observe).toHaveBeenCalledWith(message, { deferResult: true });
+    expect(watchdog.observe).toHaveBeenCalledWith(message, {
+      deferResult: true,
+    });
     expect(watchdog.observe.mock.invocationCallOrder[0]).toBeLessThan(
       messageTransformer.transform.mock.invocationCallOrder[0],
     );
-    expect(messageTransformer.transform).toHaveBeenCalledWith(message, 'sess-1');
+    expect(messageTransformer.transform).toHaveBeenCalledWith(
+      message,
+      'sess-1',
+    );
     expect(events).toEqual([
       snapshot,
       expect.objectContaining({
@@ -1625,7 +1676,9 @@ describe('StreamTransformer — task_* forwarding (workflow watch gate)', () => 
         tasks: [],
       }),
     ]);
-    expect(messageTransformer.clearBackgroundTaskSession).toHaveBeenCalledWith('sess-1');
+    expect(messageTransformer.clearBackgroundTaskSession).toHaveBeenCalledWith(
+      'sess-1',
+    );
   });
 
   function taskSystemMessage(subtype: string): SDKMessage {
@@ -2019,13 +2072,15 @@ describe('StreamTransformer — onTurnEnd (TASK_2026_294)', () => {
       yield root;
     }
 
-    await drain(transformer.transform({
-      sdkQuery: messages(),
-      sessionId: 'sess-1' as SessionId,
-      initialModel: MODEL,
-      onResultStats: jest.fn(),
-      onTurnEnd,
-    }));
+    await drain(
+      transformer.transform({
+        sdkQuery: messages(),
+        sessionId: 'sess-1' as SessionId,
+        initialModel: MODEL,
+        onResultStats: jest.fn(),
+        onTurnEnd,
+      }),
+    );
     expect(onTurnEnd).toHaveBeenCalledTimes(1);
   });
 
@@ -2100,113 +2155,182 @@ describe('StreamTransformer - result turn_state ordering (TASK_2026_360)', () =>
   it.each([
     ['Q', 'Q'],
     [null, undefined],
-  ])('case 17/18: captures P before delayed pricing and releases after terminal delivery, next id %s', async (nextId, expectedNextId) => {
-    const { transformer, messageTransformer, pricingProvider } = makeHarness();
-    const calls: string[] = [];
-    let resolvePricing: ((value: null) => void) | undefined;
-    pricingProvider.getPricing.mockImplementationOnce(() => new Promise<null>((resolve) => { resolvePricing = resolve; }));
-    let current: string | null = 'P';
-    const takeAtResult = jest.fn(() => {
-      calls.push('take');
-      const value = current;
-      current = null;
-      return value;
-    });
-    const onTurnEnd = jest.fn(() => {
-      calls.push('release');
-      if (current === null && calls.filter((call) => call === 'release').length === 1) current = nextId;
-    });
-    messageTransformer.transform.mockImplementation((msg: SDKMessage) =>
-      msg.type === 'result' ? [{ eventType: 'turn_state', phase: 'idle' } as never] : [],
-    );
-    const unknownModel = 'unlisted-lane-order-test-model';
-    const iterator = transformer.transform({
-      sdkQuery: asAsyncIterable([
-        resultMessage(unknownModel, { inputTokens: 2, outputTokens: 1 }),
-        resultMessage(unknownModel, { inputTokens: 2, outputTokens: 1 }),
-      ]),
-      sessionId: 'sess-1' as SessionId,
-      initialModel: unknownModel,
-      usageCostSource: 'unreported',
-      onTurnEnd,
-      turnIdentity: { takeAtResult, takeInterruptRetirement: () => null },
-    })[Symbol.asyncIterator]();
-    const first = iterator.next();
-    for (let attempt = 0; attempt < 10 && !resolvePricing; attempt++) await Promise.resolve();
-    expect(resolvePricing).toBeDefined();
-    expect(calls).toEqual(['take']);
-    expect(current).toBeNull();
-    resolvePricing?.(null);
-    const firstEvent = await first;
-    expect(firstEvent.value).toMatchObject({ eventType: 'turn_state', consumedClientMessageId: 'P' });
-    expect(calls).toEqual(['take']);
-    const secondEvent = await iterator.next();
-    expect(calls.slice(0, 3)).toEqual(['take', 'release', 'take']);
-    expect(secondEvent.value).toMatchObject({ eventType: 'turn_state' });
-    expect((secondEvent.value as { consumedClientMessageId?: string }).consumedClientMessageId).toBe(expectedNextId);
-    await iterator.return?.();
-  });
+  ])(
+    'case 17/18: captures P before delayed pricing and releases after terminal delivery, next id %s',
+    async (nextId, expectedNextId) => {
+      const { transformer, messageTransformer, pricingProvider } =
+        makeHarness();
+      const calls: string[] = [];
+      let resolvePricing: ((value: null) => void) | undefined;
+      pricingProvider.getPricing.mockImplementationOnce(
+        () =>
+          new Promise<null>((resolve) => {
+            resolvePricing = resolve;
+          }),
+      );
+      let current: string | null = 'P';
+      const takeAtResult = jest.fn(() => {
+        calls.push('take');
+        const value = current;
+        current = null;
+        return value;
+      });
+      const onTurnEnd = jest.fn(() => {
+        calls.push('release');
+        if (
+          current === null &&
+          calls.filter((call) => call === 'release').length === 1
+        )
+          current = nextId;
+      });
+      messageTransformer.transform.mockImplementation((msg: SDKMessage) =>
+        msg.type === 'result'
+          ? [{ eventType: 'turn_state', phase: 'idle' } as never]
+          : [],
+      );
+      const unknownModel = 'unlisted-lane-order-test-model';
+      const iterator = iteratorOf(
+        transformer.transform({
+          sdkQuery: asAsyncIterable([
+            resultMessage(unknownModel, { inputTokens: 2, outputTokens: 1 }),
+            resultMessage(unknownModel, { inputTokens: 2, outputTokens: 1 }),
+          ]),
+          sessionId: 'sess-1' as SessionId,
+          initialModel: unknownModel,
+          usageCostSource: 'unreported',
+          onTurnEnd,
+          turnIdentity: { takeAtResult, takeInterruptRetirement: () => null },
+        }),
+      );
+      const first = iterator.next();
+      for (let attempt = 0; attempt < 10 && !resolvePricing; attempt++)
+        await Promise.resolve();
+      expect(resolvePricing).toBeDefined();
+      expect(calls).toEqual(['take']);
+      expect(current).toBeNull();
+      resolvePricing?.(null);
+      const firstEvent = await first;
+      expect(firstEvent.value).toMatchObject({
+        eventType: 'turn_state',
+        consumedClientMessageId: 'P',
+      });
+      expect(calls).toEqual(['take']);
+      const secondEvent = await iterator.next();
+      expect(calls.slice(0, 3)).toEqual(['take', 'release', 'take']);
+      expect(secondEvent.value).toMatchObject({ eventType: 'turn_state' });
+      expect(
+        (secondEvent.value as { consumedClientMessageId?: string })
+          .consumedClientMessageId,
+      ).toBe(expectedNextId);
+      await iterator.return?.();
+    },
+  );
 
   it.each(['matched', 'suppressed', 'missing'] as const)(
-  'case 15: acknowledges a consumed turn with %s echo display', async (echoDisplay) => {
-    const { transformer, messageTransformer } = makeHarness();
-    messageTransformer.transform.mockImplementation((msg: SDKMessage) =>
-      msg.type === 'result' ? [{ eventType: 'turn_state' } as never]
-        : echoDisplay === 'matched' ? [{ eventType: 'message_start' } as never] : [],
-    );
-    const replay = {
-      type: 'user', isReplay: true, uuid: 'P-echo', session_id: 'sess-1',
-      message: { role: 'user', content: 'P' },
-    } as unknown as SDKMessage;
-    const events: FlatStreamEventUnion[] = [];
-    for await (const event of transformer.transform({
-      sdkQuery: asAsyncIterable([
-        ...(echoDisplay === 'missing' ? [] : [replay]),
-        resultMessage(MODEL, { inputTokens: 1, outputTokens: 1 }),
-      ]),
-      sessionId: 'sess-1' as SessionId, initialModel: MODEL,
-      turnIdentity: { takeAtResult: () => 'P', takeInterruptRetirement: () => null },
-    })) events.push(event);
-    expect(events.filter((event) => event.eventType === 'turn_state')).toEqual([
-      expect.objectContaining({ consumedClientMessageId: 'P' }),
-    ]);
-    expect(events.filter((event) => event.eventType === 'message_start')).toHaveLength(echoDisplay === 'matched' ? 1 : 0);
-  });
+    'case 15: acknowledges a consumed turn with %s echo display',
+    async (echoDisplay) => {
+      const { transformer, messageTransformer } = makeHarness();
+      messageTransformer.transform.mockImplementation((msg: SDKMessage) =>
+        msg.type === 'result'
+          ? [{ eventType: 'turn_state' } as never]
+          : echoDisplay === 'matched'
+            ? [{ eventType: 'message_start' } as never]
+            : [],
+      );
+      const replay = {
+        type: 'user',
+        isReplay: true,
+        uuid: 'P-echo',
+        session_id: 'sess-1',
+        message: { role: 'user', content: 'P' },
+      } as unknown as SDKMessage;
+      const events: FlatStreamEventUnion[] = [];
+      for await (const event of transformer.transform({
+        sdkQuery: asAsyncIterable([
+          ...(echoDisplay === 'missing' ? [] : [replay]),
+          resultMessage(MODEL, { inputTokens: 1, outputTokens: 1 }),
+        ]),
+        sessionId: 'sess-1' as SessionId,
+        initialModel: MODEL,
+        turnIdentity: {
+          takeAtResult: () => 'P',
+          takeInterruptRetirement: () => null,
+        },
+      }))
+        events.push(event);
+      expect(
+        events.filter((event) => event.eventType === 'turn_state'),
+      ).toEqual([expect.objectContaining({ consumedClientMessageId: 'P' })]);
+      expect(
+        events.filter((event) => event.eventType === 'message_start'),
+      ).toHaveLength(echoDisplay === 'matched' ? 1 : 0);
+    },
+  );
 
   it('case 15: a turn without a client id leaves turn_state unlabelled', async () => {
     const { transformer, messageTransformer } = makeHarness();
-    messageTransformer.transform.mockReturnValue([{ eventType: 'turn_state' } as never]);
+    messageTransformer.transform.mockReturnValue([
+      { eventType: 'turn_state' } as never,
+    ]);
     const events: FlatStreamEventUnion[] = [];
     for await (const event of transformer.transform({
-      sdkQuery: asAsyncIterable([resultMessage(MODEL, { inputTokens: 1, outputTokens: 1 })]),
-      sessionId: 'sess-1' as SessionId, initialModel: MODEL,
-      turnIdentity: { takeAtResult: () => null, takeInterruptRetirement: () => null },
-    })) events.push(event);
+      sdkQuery: asAsyncIterable([
+        resultMessage(MODEL, { inputTokens: 1, outputTokens: 1 }),
+      ]),
+      sessionId: 'sess-1' as SessionId,
+      initialModel: MODEL,
+      turnIdentity: {
+        takeAtResult: () => null,
+        takeInterruptRetirement: () => null,
+      },
+    }))
+      events.push(event);
     expect(events[0]).not.toHaveProperty('consumedClientMessageId');
   });
 
   it('case 19: emits pending retirement after normal stream end with no result', async () => {
     const { transformer, messageTransformer } = makeHarness();
     let pending = 'P';
-    messageTransformer.settleInterruptedTurn.mockImplementation((_sessionId, id) =>
-      ({ eventType: 'turn_state', terminalReason: 'aborted_streaming', consumedClientMessageId: id }) as never,
+    messageTransformer.settleInterruptedTurn.mockImplementation(
+      (_sessionId, id) =>
+        ({
+          eventType: 'turn_state',
+          terminalReason: 'aborted_streaming',
+          consumedClientMessageId: id,
+        }) as never,
     );
     const events: FlatStreamEventUnion[] = [];
     for await (const event of transformer.transform({
       sdkQuery: asAsyncIterable([]),
-      sessionId: 'sess-1' as SessionId, initialModel: MODEL,
+      sessionId: 'sess-1' as SessionId,
+      initialModel: MODEL,
       turnIdentity: {
         takeAtResult: () => null,
-        takeInterruptRetirement: () => { const id = pending; pending = ''; return id || null; },
+        takeInterruptRetirement: () => {
+          const id = pending;
+          pending = '';
+          return id || null;
+        },
       },
-    })) events.push(event);
-    expect(events).toEqual([expect.objectContaining({ consumedClientMessageId: 'P', terminalReason: 'aborted_streaming' })]);
+    }))
+      events.push(event);
+    expect(events).toEqual([
+      expect.objectContaining({
+        consumedClientMessageId: 'P',
+        terminalReason: 'aborted_streaming',
+      }),
+    ]);
   });
 
   it('retires an interrupted prompt once while the SDK stream stays parked', async () => {
     const { transformer, messageTransformer } = makeHarness();
-    messageTransformer.settleInterruptedTurn.mockImplementation((_sessionId, id) =>
-      ({ eventType: 'turn_state', terminalReason: 'aborted_streaming', consumedClientMessageId: id }) as never,
+    messageTransformer.settleInterruptedTurn.mockImplementation(
+      (_sessionId, id) =>
+        ({
+          eventType: 'turn_state',
+          terminalReason: 'aborted_streaming',
+          consumedClientMessageId: id,
+        }) as never,
     );
     let pending: string | null = null;
     let wake: (() => void) | undefined;
@@ -2216,33 +2340,53 @@ describe('StreamTransformer - result turn_state ordering (TASK_2026_360)', () =>
         return: async () => ({ done: true, value: undefined }),
       }),
     };
-    const iterator = transformer.transform({
-      sdkQuery,
-      sessionId: 'sess-1' as SessionId, initialModel: MODEL,
-      turnIdentity: {
-        takeAtResult: () => null,
-        takeInterruptRetirement: () => { const id = pending; pending = null; return id; },
-        subscribeRetirement: (callback) => { wake = callback; return () => { wake = undefined; }; },
-      },
-    })[Symbol.asyncIterator]();
+    const iterator = iteratorOf(
+      transformer.transform({
+        sdkQuery,
+        sessionId: 'sess-1' as SessionId,
+        initialModel: MODEL,
+        turnIdentity: {
+          takeAtResult: () => null,
+          takeInterruptRetirement: () => {
+            const id = pending;
+            pending = null;
+            return id;
+          },
+          subscribeRetirement: (callback) => {
+            wake = callback;
+            return () => {
+              wake = undefined;
+            };
+          },
+        },
+      }),
+    );
     const first = iterator.next();
     await Promise.resolve();
     pending = 'P';
     wake?.();
-    expect((await first).value).toMatchObject({ eventType: 'turn_state', consumedClientMessageId: 'P' });
+    expect((await first).value).toMatchObject({
+      eventType: 'turn_state',
+      consumedClientMessageId: 'P',
+    });
     expect(messageTransformer.settleInterruptedTurn).toHaveBeenCalledTimes(1);
     await iterator.return?.();
   });
 
   it('completes stream cleanup when closed after retirement with an SDK read pending', async () => {
     const { transformer, messageTransformer } = makeHarness();
-    messageTransformer.settleInterruptedTurn.mockImplementation((_sessionId, id) =>
-      ({ eventType: 'turn_state', consumedClientMessageId: id }) as never,
+    messageTransformer.settleInterruptedTurn.mockImplementation(
+      (_sessionId, id) =>
+        ({ eventType: 'turn_state', consumedClientMessageId: id }) as never,
     );
     let releaseRead!: () => void;
-    const blockedRead = new Promise<void>((resolve) => { releaseRead = resolve; });
+    const blockedRead = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
     let resolveSourceClosed!: () => void;
-    const sourceClosed = new Promise<void>((resolve) => { resolveSourceClosed = resolve; });
+    const sourceClosed = new Promise<void>((resolve) => {
+      resolveSourceClosed = resolve;
+    });
     async function* sdkMessages(): AsyncGenerator<SDKMessage> {
       try {
         await blockedRead;
@@ -2254,27 +2398,44 @@ describe('StreamTransformer - result turn_state ordering (TASK_2026_360)', () =>
     let wake: (() => void) | undefined;
     let retirement: string | null = 'P';
     const onStreamEnd = jest.fn();
-    const iterator = transformer.transform({
-      sdkQuery: sdkMessages(),
-      sessionId: 'sess-1' as SessionId, initialModel: MODEL,
-      onStreamEnd,
-      turnIdentity: {
-        takeAtResult: () => null,
-        takeInterruptRetirement: () => { const id = retirement; retirement = null; return id; },
-        subscribeRetirement: (callback) => { wake = callback; return () => { wake = undefined; }; },
-      },
-    })[Symbol.asyncIterator]();
+    const iterator = iteratorOf(
+      transformer.transform({
+        sdkQuery: sdkMessages(),
+        sessionId: 'sess-1' as SessionId,
+        initialModel: MODEL,
+        onStreamEnd,
+        turnIdentity: {
+          takeAtResult: () => null,
+          takeInterruptRetirement: () => {
+            const id = retirement;
+            retirement = null;
+            return id;
+          },
+          subscribeRetirement: (callback) => {
+            wake = callback;
+            return () => {
+              wake = undefined;
+            };
+          },
+        },
+      }),
+    );
     const first = iterator.next();
     await Promise.resolve();
     wake?.();
-    expect((await first).value).toMatchObject({ eventType: 'turn_state', consumedClientMessageId: 'P' });
+    expect((await first).value).toMatchObject({
+      eventType: 'turn_state',
+      consumedClientMessageId: 'P',
+    });
 
     const closing = iterator.return?.();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const outcome = await Promise.race([
         closing?.then(() => 'closed' as const),
-        new Promise<'timed-out'>((resolve) => { timer = setTimeout(() => resolve('timed-out'), 100); }),
+        new Promise<'timed-out'>((resolve) => {
+          timer = setTimeout(() => resolve('timed-out'), 100);
+        }),
       ]);
       expect(outcome).toBe('closed');
       expect(onStreamEnd).toHaveBeenCalledTimes(1);
@@ -2289,20 +2450,36 @@ describe('StreamTransformer - result turn_state ordering (TASK_2026_360)', () =>
   it('emits displacement as identity-only retirement without settling the turn', async () => {
     const { transformer, messageTransformer } = makeHarness();
     let pending: string | null = 'P';
-    messageTransformer.retirePromptOnly.mockImplementation((_sessionId, id) =>
-      ({ eventType: 'turn_state', retirementOnly: true, consumedClientMessageId: id }) as never,
+    messageTransformer.retirePromptOnly.mockImplementation(
+      (_sessionId, id) =>
+        ({
+          eventType: 'turn_state',
+          retirementOnly: true,
+          consumedClientMessageId: id,
+        }) as never,
     );
     const events: FlatStreamEventUnion[] = [];
     for await (const event of transformer.transform({
       sdkQuery: asAsyncIterable([]),
-      sessionId: 'sess-1' as SessionId, initialModel: MODEL,
+      sessionId: 'sess-1' as SessionId,
+      initialModel: MODEL,
       turnIdentity: {
         takeAtResult: () => null,
         takeInterruptRetirement: () => null,
-        takeDisplacedRetirement: () => { const id = pending; pending = null; return id; },
+        takeDisplacedRetirement: () => {
+          const id = pending;
+          pending = null;
+          return id;
+        },
       },
-    })) events.push(event);
-    expect(events).toEqual([expect.objectContaining({ retirementOnly: true, consumedClientMessageId: 'P' })]);
+    }))
+      events.push(event);
+    expect(events).toEqual([
+      expect.objectContaining({
+        retirementOnly: true,
+        consumedClientMessageId: 'P',
+      }),
+    ]);
     expect(messageTransformer.settleInterruptedTurn).not.toHaveBeenCalled();
   });
 
@@ -2314,16 +2491,20 @@ describe('StreamTransformer - result turn_state ordering (TASK_2026_360)', () =>
     watchdog.beginTurn();
     let resultCount = 0;
     let late = false;
-    messageTransformer.transform.mockReturnValue([{ eventType: 'turn_state' } as never]);
+    messageTransformer.transform.mockReturnValue([
+      { eventType: 'turn_state' } as never,
+    ]);
     const pResult = resultMessage(MODEL, { inputTokens: 1, outputTokens: 1 });
     const qResult = resultMessage(MODEL, { inputTokens: 1, outputTokens: 1 });
-    if (pResult.type !== 'result' || qResult.type !== 'result') throw new Error('Missing result');
+    if (pResult.type !== 'result' || qResult.type !== 'result')
+      throw new Error('Missing result');
     pResult.terminal_reason = 'aborted_streaming';
     qResult.terminal_reason = 'completed';
     const events: FlatStreamEventUnion[] = [];
     for await (const event of transformer.transform({
       sdkQuery: asAsyncIterable([pResult, qResult]),
-      sessionId: 'sess-1' as SessionId, initialModel: MODEL,
+      sessionId: 'sess-1' as SessionId,
+      initialModel: MODEL,
       activityWatchdog: watchdog,
       onTurnEnd,
       onResultStats,
@@ -2337,27 +2518,53 @@ describe('StreamTransformer - result turn_state ordering (TASK_2026_360)', () =>
         wasLastResultInterruptedLate: () => late,
         takeInterruptRetirement: () => null,
       },
-    })) events.push(event);
+    }))
+      events.push(event);
     expect(onTurnEnd).toHaveBeenCalledTimes(1);
     expect(onResultStats).toHaveBeenCalledTimes(2);
     expect(watchdog.isTurnOpen).toBe(false);
-    expect(events).toEqual([expect.objectContaining({ consumedClientMessageId: 'Q' })]);
+    expect(events).toEqual([
+      expect.objectContaining({ consumedClientMessageId: 'Q' }),
+    ]);
   });
 
-  it.each(['empty', 'throw'] as const)('settles a consumed result when transform is %s', async (failure) => {
-    const { transformer, messageTransformer } = makeHarness();
-    messageTransformer.settleInterruptedTurn.mockImplementation((_sessionId, id) =>
-      ({ eventType: 'turn_state', terminalReason: 'aborted_streaming', consumedClientMessageId: id }) as never,
-    );
-    if (failure === 'throw') messageTransformer.transform.mockImplementation(() => { throw new Error('transform failed'); });
-    const events: FlatStreamEventUnion[] = [];
-    for await (const event of transformer.transform({
-      sdkQuery: asAsyncIterable([resultMessage(MODEL, { inputTokens: 1, outputTokens: 1 })]),
-      sessionId: 'sess-1' as SessionId, initialModel: MODEL,
-      turnIdentity: { takeAtResult: () => 'P', takeInterruptRetirement: () => null },
-    })) events.push(event);
-    expect(events).toEqual([expect.objectContaining({ eventType: 'turn_state', consumedClientMessageId: 'P' })]);
-  });
+  it.each(['empty', 'throw'] as const)(
+    'settles a consumed result when transform is %s',
+    async (failure) => {
+      const { transformer, messageTransformer } = makeHarness();
+      messageTransformer.settleInterruptedTurn.mockImplementation(
+        (_sessionId, id) =>
+          ({
+            eventType: 'turn_state',
+            terminalReason: 'aborted_streaming',
+            consumedClientMessageId: id,
+          }) as never,
+      );
+      if (failure === 'throw')
+        messageTransformer.transform.mockImplementation(() => {
+          throw new Error('transform failed');
+        });
+      const events: FlatStreamEventUnion[] = [];
+      for await (const event of transformer.transform({
+        sdkQuery: asAsyncIterable([
+          resultMessage(MODEL, { inputTokens: 1, outputTokens: 1 }),
+        ]),
+        sessionId: 'sess-1' as SessionId,
+        initialModel: MODEL,
+        turnIdentity: {
+          takeAtResult: () => 'P',
+          takeInterruptRetirement: () => null,
+        },
+      }))
+        events.push(event);
+      expect(events).toEqual([
+        expect.objectContaining({
+          eventType: 'turn_state',
+          consumedClientMessageId: 'P',
+        }),
+      ]);
+    },
+  );
 
   it('stamps a consumed id on only the first terminal event of a result', async () => {
     const { transformer, messageTransformer } = makeHarness();
@@ -2367,23 +2574,39 @@ describe('StreamTransformer - result turn_state ordering (TASK_2026_360)', () =>
     ]);
     const events: FlatStreamEventUnion[] = [];
     for await (const event of transformer.transform({
-      sdkQuery: asAsyncIterable([resultMessage(MODEL, { inputTokens: 1, outputTokens: 1 })]),
-      sessionId: 'sess-1' as SessionId, initialModel: MODEL,
-      turnIdentity: { takeAtResult: () => 'P', takeInterruptRetirement: () => null },
-    })) events.push(event);
-    expect(events.filter((event) => 'consumedClientMessageId' in event)).toHaveLength(1);
+      sdkQuery: asAsyncIterable([
+        resultMessage(MODEL, { inputTokens: 1, outputTokens: 1 }),
+      ]),
+      sessionId: 'sess-1' as SessionId,
+      initialModel: MODEL,
+      turnIdentity: {
+        takeAtResult: () => 'P',
+        takeInterruptRetirement: () => null,
+      },
+    }))
+      events.push(event);
+    expect(
+      events.filter((event) => 'consumedClientMessageId' in event),
+    ).toHaveLength(1);
   });
 
   it('cases 19/20: retires an interrupt before Q, and leaves a late result without an id', async () => {
     const { transformer, messageTransformer } = makeHarness();
     let pending = 'P';
     let resultCount = 0;
-    messageTransformer.settleInterruptedTurn.mockImplementation((_sessionId, id) =>
-      ({ eventType: 'turn_state', terminalReason: 'aborted_streaming', consumedClientMessageId: id }) as never,
+    messageTransformer.settleInterruptedTurn.mockImplementation(
+      (_sessionId, id) =>
+        ({
+          eventType: 'turn_state',
+          terminalReason: 'aborted_streaming',
+          consumedClientMessageId: id,
+        }) as never,
     );
-    messageTransformer.transform.mockImplementation((msg: SDKMessage) =>
-      [{ eventType: msg.type === 'result' ? 'turn_state' : 'message_start' } as never],
-    );
+    messageTransformer.transform.mockImplementation((msg: SDKMessage) => [
+      {
+        eventType: msg.type === 'result' ? 'turn_state' : 'message_start',
+      } as never,
+    ]);
     const events: FlatStreamEventUnion[] = [];
     for await (const event of transformer.transform({
       sdkQuery: asAsyncIterable([
@@ -2391,13 +2614,23 @@ describe('StreamTransformer - result turn_state ordering (TASK_2026_360)', () =>
         resultMessage(MODEL, { inputTokens: 1, outputTokens: 1 }),
         resultMessage(MODEL, { inputTokens: 1, outputTokens: 1 }),
       ]),
-      sessionId: 'sess-1' as SessionId, initialModel: MODEL,
+      sessionId: 'sess-1' as SessionId,
+      initialModel: MODEL,
       turnIdentity: {
-        takeInterruptRetirement: () => { const id = pending; pending = ''; return id || null; },
-        takeAtResult: () => ++resultCount === 1 ? null : 'Q',
+        takeInterruptRetirement: () => {
+          const id = pending;
+          pending = '';
+          return id || null;
+        },
+        takeAtResult: () => (++resultCount === 1 ? null : 'Q'),
       },
-    })) events.push(event);
-    expect(events[0]).toMatchObject({ eventType: 'turn_state', terminalReason: 'aborted_streaming', consumedClientMessageId: 'P' });
+    }))
+      events.push(event);
+    expect(events[0]).toMatchObject({
+      eventType: 'turn_state',
+      terminalReason: 'aborted_streaming',
+      consumedClientMessageId: 'P',
+    });
     expect(events[1]).toMatchObject({ eventType: 'message_start' });
     expect(events[2]).not.toHaveProperty('consumedClientMessageId');
     expect(events[3]).toMatchObject({ consumedClientMessageId: 'Q' });
@@ -2450,19 +2683,27 @@ describe('StreamTransformer - result turn_state ordering (TASK_2026_360)', () =>
     const heldFollowUps = ['follow-up'];
     const releasedFollowUps: string[] = [];
     messageTransformer.transform.mockImplementation((msg: SDKMessage) =>
-      msg.type === 'result' ? [{ eventType: 'turn_state', phase: 'idle' } as never] : [],
+      msg.type === 'result'
+        ? [{ eventType: 'turn_state', phase: 'idle' } as never]
+        : [],
     );
-    const iterator = transformer.transform({
-      sdkQuery: asAsyncIterable([resultMessage(MODEL, { inputTokens: 1, outputTokens: 1 })]),
-      sessionId: 'sess-1' as SessionId,
-      initialModel: MODEL,
-      onResultStats: jest.fn(),
-      onTurnEnd: () => {
-        const next = heldFollowUps.shift();
-        if (next) releasedFollowUps.push(next);
-      },
-    })[Symbol.asyncIterator]();
-    expect((await iterator.next()).value).toMatchObject({ eventType: 'turn_state' });
+    const iterator = iteratorOf(
+      transformer.transform({
+        sdkQuery: asAsyncIterable([
+          resultMessage(MODEL, { inputTokens: 1, outputTokens: 1 }),
+        ]),
+        sessionId: 'sess-1' as SessionId,
+        initialModel: MODEL,
+        onResultStats: jest.fn(),
+        onTurnEnd: () => {
+          const next = heldFollowUps.shift();
+          if (next) releasedFollowUps.push(next);
+        },
+      }),
+    );
+    expect((await iterator.next()).value).toMatchObject({
+      eventType: 'turn_state',
+    });
     expect(heldFollowUps).toEqual(['follow-up']);
     await iterator.return?.();
     expect(releasedFollowUps).toEqual(['follow-up']);
@@ -2825,6 +3066,102 @@ describe('StreamTransformer — per-stream isolation (TASK_2026_370)', () => {
  * from the route per result, and every accepted result publishes the owner's
  * lifetime snapshot on the SAME payload whose footer fields stay unchanged.
  */
+describe('StreamTransformer — applied rate source', () => {
+  const RUNTIME_MODEL = 'vendor/zz-runtime-1889';
+  const CATALOG_ONLY_MODEL = 'vendor/zz-catalog-only-1889';
+  const BUNDLED_MODEL = 'claude-sonnet-4-6';
+  const RUNTIME_RATE: ModelPricing = {
+    inputCostPerToken: 1e-6,
+    outputCostPerToken: 2e-6,
+  };
+
+  beforeEach(() => {
+    resetPricingMapForTesting();
+    registerProviderPricing({ [RUNTIME_MODEL]: RUNTIME_RATE });
+  });
+  afterEach(() => resetPricingMapForTesting());
+
+  /** Run one result; answer the stored rate source of each raw model id. */
+  async function storedSources(
+    models: readonly string[],
+    aliases: Record<string, string> = {},
+    getPricing: IPricingProvider['getPricing'] = async () => null,
+  ): Promise<Record<string, string | undefined>> {
+    const sources: Record<string, string | undefined> = {};
+    const modelResolver = makeModelResolver();
+    modelResolver.resolveForCost.mockImplementation((model: string) => {
+      const modelId = aliases[model] ?? model;
+      return {
+        modelId,
+        pricing: findModelPricing(modelId),
+        subscriptionCovered: false,
+      };
+    });
+    const harness = makeHarness(
+      makeAuthEnv({ ANTHROPIC_BASE_URL: 'https://openrouter.ai/api/v1' }),
+      undefined,
+      {
+        recordUsage: (event) => {
+          for (const row of event.models)
+            sources[row.modelId ?? 'unattributed'] = row.rate?.source;
+        },
+      },
+      modelResolver,
+    );
+    harness.pricingProvider.getPricing.mockImplementation(getPricing);
+    harness.statsOwner.startNew('sess-1');
+    await drain(
+      harness.transformer.transform({
+        sdkQuery: asAsyncIterable([
+          resultMessageMulti({
+            totalCostUsd: 0,
+            modelUsage: Object.fromEntries(
+              models.map((model) => [
+                model,
+                { inputTokens: 1000, outputTokens: 500, costUSD: 0 },
+              ]),
+            ),
+          }),
+        ]),
+        sessionId: 'sess-1' as SessionId,
+        initialModel: models[0],
+        onResultStats: jest.fn(),
+      }),
+    );
+    return sources;
+  }
+
+  it('labels an alias by the entry that priced the resolved model', async () => {
+    const aliased = 'claude-opus-4-7';
+    await expect(
+      storedSources([aliased], { [aliased]: RUNTIME_MODEL }),
+    ).resolves.toEqual({ [aliased]: 'openrouter' });
+    await expect(
+      storedSources([RUNTIME_MODEL], { [RUNTIME_MODEL]: BUNDLED_MODEL }),
+    ).resolves.toEqual({ [RUNTIME_MODEL]: 'bundled' });
+  });
+
+  it('labels a dated, prefixed, mixed-case id by its runtime entry', async () => {
+    registerProviderPricing({ [BUNDLED_MODEL]: RUNTIME_RATE });
+    const spelled = 'anthropic/Claude-Sonnet-4-6-20251101';
+    await expect(storedSources([spelled])).resolves.toEqual({
+      [spelled]: 'openrouter',
+    });
+  });
+
+  it('keeps the source of the entry used when a catalog fetch replaces it mid-result', async () => {
+    await expect(
+      storedSources([CATALOG_ONLY_MODEL, BUNDLED_MODEL], {}, async () => {
+        registerProviderPricing({ [BUNDLED_MODEL]: RUNTIME_RATE });
+        return RUNTIME_RATE;
+      }),
+    ).resolves.toEqual({
+      [CATALOG_ONLY_MODEL]: 'openrouter',
+      [BUNDLED_MODEL]: 'bundled',
+    });
+  });
+});
+
 describe('StreamTransformer — session stats authority (TASK_2026_533)', () => {
   const SESSION = 'sess-1' as SessionId;
   const FOUR_CLASS_MODEL = 'zz-four-class-533';
@@ -3827,14 +4164,20 @@ describe('StreamTransformer — onMessage / onStreamEnd (TASK_2026_614 D.11)', (
     watchdog.recordFailure(failure);
     const takeAtResult = jest.fn();
     const onTurnEnd = jest.fn();
-    await expect(drain(transformer.transform({
-      sdkQuery: asAsyncIterable([resultMessage(MODEL, { inputTokens: 0, outputTokens: 0 })]),
-      sessionId: 'sess-1' as SessionId,
-      initialModel: MODEL,
-      activityWatchdog: watchdog,
-      turnIdentity: { takeAtResult, takeInterruptRetirement: () => null },
-      onTurnEnd,
-    }))).rejects.toBe(failure);
+    await expect(
+      drain(
+        transformer.transform({
+          sdkQuery: asAsyncIterable([
+            resultMessage(MODEL, { inputTokens: 0, outputTokens: 0 }),
+          ]),
+          sessionId: 'sess-1' as SessionId,
+          initialModel: MODEL,
+          activityWatchdog: watchdog,
+          turnIdentity: { takeAtResult, takeInterruptRetirement: () => null },
+          onTurnEnd,
+        }),
+      ),
+    ).rejects.toBe(failure);
     expect(takeAtResult).not.toHaveBeenCalled();
     expect(onTurnEnd).not.toHaveBeenCalled();
     expect(watchdog.zeroOutwardEvents).toBe(true);
@@ -3849,18 +4192,26 @@ describe('StreamTransformer — onMessage / onStreamEnd (TASK_2026_614 D.11)', (
       const watchdog = new NoActivityWatchdog(180_000, jest.fn());
       watchdog.recordFailure(failure);
       const sdkQuery: AsyncIterable<SDKMessage> = {
-        [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(original) }),
+        [Symbol.asyncIterator]: () => ({
+          next: () => Promise.reject(original),
+        }),
       };
       const streamConfig = {
         sessionId: 'sess-1' as SessionId,
         initialModel: MODEL,
         activityWatchdog: watchdog,
       };
-      await expect(drain(transformer.transform({ ...streamConfig, sdkQuery }))).rejects.toBe(failure);
-      await expect(drain(transformer.transform({
-        ...streamConfig,
-        sdkQuery: asAsyncIterable([]),
-      }))).rejects.toBe(failure);
+      await expect(
+        drain(transformer.transform({ ...streamConfig, sdkQuery })),
+      ).rejects.toBe(failure);
+      await expect(
+        drain(
+          transformer.transform({
+            ...streamConfig,
+            sdkQuery: asAsyncIterable([]),
+          }),
+        ),
+      ).rejects.toBe(failure);
       expect(watchdog.zeroOutwardEvents).toBe(true);
     },
   );
@@ -3872,12 +4223,16 @@ describe('StreamTransformer — onMessage / onStreamEnd (TASK_2026_614 D.11)', (
     const sdkQuery: AsyncIterable<SDKMessage> = {
       [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(original) }),
     };
-    await expect(drain(transformer.transform({
-      sdkQuery,
-      sessionId: 'sess-1' as SessionId,
-      initialModel: MODEL,
-      activityWatchdog: watchdog as unknown as NoActivityWatchdog,
-    }))).rejects.toBe(original);
+    await expect(
+      drain(
+        transformer.transform({
+          sdkQuery,
+          sessionId: 'sess-1' as SessionId,
+          initialModel: MODEL,
+          activityWatchdog: watchdog as unknown as NoActivityWatchdog,
+        }),
+      ),
+    ).rejects.toBe(original);
   });
 
   const compactingStatus = (): SDKMessage =>
@@ -3965,40 +4320,53 @@ describe('StreamTransformer — onMessage / onStreamEnd (TASK_2026_614 D.11)', (
 
   it('waits for a child stop callback before consuming the next SDK message', async () => {
     const { transformer, logger } = makeHarness();
-    const messages: SDKMessage[] = [
-      compactingStatus(),
-      compactBoundary(),
-    ];
+    const messages: SDKMessage[] = [compactingStatus(), compactBoundary()];
     let release: () => void = () => undefined;
-    const hold = new Promise<void>((resolve) => { release = resolve; });
-    const onMessage = jest.fn((message: SDKMessage) => message === messages[0] ? hold : undefined);
-    const pending = drain(transformer.transform({
-      sdkQuery: asAsyncIterable(messages),
-      sessionId: 'sess-1' as SessionId,
-      initialModel: MODEL,
-      onMessage,
-    }));
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const onMessage = jest.fn((message: SDKMessage) =>
+      message === messages[0] ? hold : undefined,
+    );
+    const pending = drain(
+      transformer.transform({
+        sdkQuery: asAsyncIterable(messages),
+        sessionId: 'sess-1' as SessionId,
+        initialModel: MODEL,
+        onMessage,
+      }),
+    );
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(onMessage).toHaveBeenCalledTimes(1);
     release();
     await pending;
     expect(onMessage).toHaveBeenCalledTimes(2);
-    expect(logger.warn.mock.calls.some(([message]) => String(message).includes('wait timed out'))).toBe(false);
+    expect(
+      logger.warn.mock.calls.some(([message]) =>
+        String(message).includes('wait timed out'),
+      ),
+    ).toBe(false);
   });
 
   it('continues after a hung monitor wait and logs the Agent tool id once', async () => {
     jest.useFakeTimers();
     try {
       const { transformer, logger } = makeHarness();
-      const first = { ...compactingStatus(), parent_tool_use_id: 'toolu_task_1' } as SDKMessage;
+      const first = {
+        ...compactingStatus(),
+        parent_tool_use_id: 'toolu_task_1',
+      } as SDKMessage;
       const onMessage = jest.fn((message: SDKMessage) =>
-        message === first ? new Promise<void>(() => undefined) : undefined);
-      const pending = drain(transformer.transform({
-        sdkQuery: asAsyncIterable([first, compactBoundary()]),
-        sessionId: 'sess-1' as SessionId,
-        initialModel: MODEL,
-        onMessage,
-      }));
+        message === first ? new Promise<void>(() => undefined) : undefined,
+      );
+      const pending = drain(
+        transformer.transform({
+          sdkQuery: asAsyncIterable([first, compactBoundary()]),
+          sessionId: 'sess-1' as SessionId,
+          initialModel: MODEL,
+          onMessage,
+        }),
+      );
       await jest.advanceTimersByTimeAsync(STREAM_MONITOR_WAIT_MS - 1);
       expect(onMessage).toHaveBeenCalledTimes(1);
       await jest.advanceTimersByTimeAsync(1);
@@ -4006,9 +4374,18 @@ describe('StreamTransformer — onMessage / onStreamEnd (TASK_2026_614 D.11)', (
       expect(onMessage).toHaveBeenCalledTimes(2);
       expect(logger.warn).toHaveBeenCalledWith(
         '[StreamTransformer] onMessage wait timed out; the stream continues',
-        { sessionId: 'sess-1', messageType: first.type, toolUseId: 'toolu_task_1', waitedMs: STREAM_MONITOR_WAIT_MS },
+        {
+          sessionId: 'sess-1',
+          messageType: first.type,
+          toolUseId: 'toolu_task_1',
+          waitedMs: STREAM_MONITOR_WAIT_MS,
+        },
       );
-      expect(logger.warn.mock.calls.filter(([message]) => String(message).includes('wait timed out'))).toHaveLength(1);
+      expect(
+        logger.warn.mock.calls.filter(([message]) =>
+          String(message).includes('wait timed out'),
+        ),
+      ).toHaveLength(1);
     } finally {
       jest.useRealTimers();
     }
@@ -4019,13 +4396,17 @@ describe('StreamTransformer — onMessage / onStreamEnd (TASK_2026_614 D.11)', (
     try {
       const { transformer, logger } = makeHarness();
       let rejectMonitor: (error: Error) => void = () => undefined;
-      const work = new Promise<void>((_resolve, reject) => { rejectMonitor = reject; });
-      const pending = drain(transformer.transform({
-        sdkQuery: asAsyncIterable([compactingStatus()]),
-        sessionId: 'sess-1' as SessionId,
-        initialModel: MODEL,
-        onMessage: () => work,
-      }));
+      const work = new Promise<void>((_resolve, reject) => {
+        rejectMonitor = reject;
+      });
+      const pending = drain(
+        transformer.transform({
+          sdkQuery: asAsyncIterable([compactingStatus()]),
+          sessionId: 'sess-1' as SessionId,
+          initialModel: MODEL,
+          onMessage: () => work,
+        }),
+      );
       await jest.advanceTimersByTimeAsync(STREAM_MONITOR_WAIT_MS);
       await pending;
       rejectMonitor(new TypeError('late monitor failure'));

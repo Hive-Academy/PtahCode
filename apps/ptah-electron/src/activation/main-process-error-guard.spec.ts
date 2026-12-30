@@ -12,25 +12,30 @@ jest.mock('./boot-trace', () => ({
   reportBootFailure: jest.fn(),
 }));
 
+beforeEach(() => {
+  jest.mocked(reportBootFailure).mockClear();
+});
+
 describe('installMainProcessErrorGuardFrom', () => {
   it('installs the guard from a container with Logger', () => {
     const events = new EventEmitter();
     const logger = { error: jest.fn() };
-    const sentry = { captureException: jest.fn() };
+    const resolved: symbol[] = [];
     const container: GuardServiceSource = {
       isRegistered: () => true,
       resolve<T>(token: symbol): T {
-        return (token === TOKENS.LOGGER ? logger : sentry) as T;
+        resolved.push(token);
+        if (token !== TOKENS.LOGGER) throw new Error('unexpected token');
+        return logger as T;
       },
     };
     const dispose = installMainProcessErrorGuardFrom(container, events);
     events.emit('uncaughtException', new Error('late'));
     expect(logger.error).toHaveBeenCalledTimes(1);
-    expect(sentry.captureException).toHaveBeenCalledWith(expect.any(Error), {
-      errorSource: 'electron-main-uncaughtException',
-    });
+    expect(resolved).toEqual([TOKENS.LOGGER]);
     dispose?.();
     expect(events.listenerCount('uncaughtException')).toBe(0);
+    expect(events.listenerCount('unhandledRejection')).toBe(0);
   });
 
   it('reports and returns null without a container', () => {
@@ -39,7 +44,7 @@ describe('installMainProcessErrorGuardFrom', () => {
     expect(events.listenerCount('uncaughtException')).toBe(0);
   });
 
-  it('installs logging without a registered Sentry service', () => {
+  it('installs logging when only Logger is registered', () => {
     const events = new EventEmitter();
     const logger = { error: jest.fn() };
     const container: GuardServiceSource = {
@@ -88,25 +93,27 @@ describe('installMainProcessErrorGuardFrom', () => {
 });
 
 describe('installMainProcessErrorGuard', () => {
-  it('logs a rejection without capturing it again', () => {
+  it('logs a rejection once', () => {
     const events = new EventEmitter();
     const logger = { error: jest.fn() };
-    const sentry = { captureException: jest.fn() };
-    const dispose = installMainProcessErrorGuard(logger, sentry, events);
+    const dispose = installMainProcessErrorGuard(logger, events);
     events.emit('unhandledRejection', 'late rejection');
+    expect(logger.error).toHaveBeenCalledTimes(1);
     expect(logger.error).toHaveBeenCalledWith(
       '[Ptah Electron] unhandledRejection after boot',
       expect.any(Error),
     );
-    expect(sentry.captureException).not.toHaveBeenCalled();
+    expect(logger.error.mock.calls[0]?.[1]).toEqual(
+      new Error('late rejection'),
+    );
+    expect(reportBootFailure).not.toHaveBeenCalled();
     dispose();
   });
 
-  it('logs and reports post-boot exceptions without exiting, then disposes', () => {
+  it('logs each post-boot event once without exiting, then disposes', () => {
     const events = new EventEmitter();
     const logger = { error: jest.fn() };
-    const sentry = { captureException: jest.fn() };
-    const dispose = installMainProcessErrorGuard(logger, sentry, events);
+    const dispose = installMainProcessErrorGuard(logger, events);
     const destroyed = new TypeError('Object has been destroyed');
     events.emit('uncaughtException', destroyed);
     events.emit('unhandledRejection', 'late rejection');
@@ -117,35 +124,42 @@ describe('installMainProcessErrorGuard', () => {
     );
     expect(logger.error.mock.calls[1]?.[1]).toBeInstanceOf(Error);
     expect(logger.error).toHaveBeenCalledTimes(2);
-    expect(sentry.captureException).toHaveBeenCalledTimes(1);
-    expect(sentry.captureException).toHaveBeenCalledWith(destroyed, {
-      errorSource: 'electron-main-uncaughtException',
-    });
+    expect(reportBootFailure).not.toHaveBeenCalled();
     dispose();
     expect(events.listenerCount('uncaughtException')).toBe(0);
     expect(events.listenerCount('unhandledRejection')).toBe(0);
+    events.emit('unhandledRejection', 'after dispose');
+    expect(logger.error).toHaveBeenCalledTimes(2);
   });
 
-  it('reports Sentry capture failure without throwing from the guard', () => {
-    jest.mocked(reportBootFailure).mockClear();
+  it('falls back to stderr without throwing when the logger fails', () => {
     const events = new EventEmitter();
-    const captureError = new Error('capture failed');
+    const logError = new Error('log write failed');
     const dispose = installMainProcessErrorGuard(
-      { error: jest.fn() },
       {
-        captureException: jest.fn(() => {
-          throw captureError;
+        error: jest.fn(() => {
+          throw logError;
         }),
       },
       events,
     );
-    expect(() =>
-      events.emit('uncaughtException', new Error('late')),
-    ).not.toThrow();
-    expect(reportBootFailure).toHaveBeenCalledWith(
-      'Post-boot Sentry capture failed',
-      captureError,
+    const late = new Error('late');
+    expect(() => events.emit('uncaughtException', late)).not.toThrow();
+    expect(reportBootFailure).toHaveBeenCalledTimes(2);
+    expect(reportBootFailure).toHaveBeenNthCalledWith(
+      1,
+      'Post-boot error logging failed',
+      logError,
     );
+    expect(reportBootFailure).toHaveBeenNthCalledWith(
+      2,
+      'uncaughtException',
+      late,
+    );
+    expect(() =>
+      events.emit('unhandledRejection', 'late rejection'),
+    ).not.toThrow();
+    expect(reportBootFailure).toHaveBeenCalledTimes(4);
     dispose();
   });
 });

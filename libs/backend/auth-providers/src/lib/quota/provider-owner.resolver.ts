@@ -38,6 +38,7 @@ import {
 } from '@ptah-extension/vscode-core';
 import type { ClaudeAccountRoute } from '@ptah-extension/auth-providers-tokens';
 import {
+  resolveClaudeConfigDir,
   SDK_TOKENS,
   sharedAmbientEnvSeed,
   type SessionQuotaProbe,
@@ -48,6 +49,7 @@ import type {
   QuotaOwnerRef,
 } from '@ptah-extension/shared';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
+import { ClaudeAmbientLoginStatusReader } from '../accounts/claude-ambient-login-status';
 import {
   hasOpenCodeGoCredentialSync,
   openCodeDataDir,
@@ -297,6 +299,11 @@ function canonicalPath(path: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
+/** The Claude login directory the ambient CLI reads: `CLAUDE_CONFIG_DIR`, else `~/.claude`. */
+function claudeLoginStore(): string {
+  return canonicalPath(resolveClaudeConfigDir([process.env]));
+}
+
 /**
  * True for a value Ptah stores or sends in place of a real key while a local
  * proxy or daemon owns authentication. It identifies nobody.
@@ -373,6 +380,11 @@ export class ProviderOwnerResolver {
     private readonly codexAccountUsage: ICodexAccountUsageService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_RESOLVER)
     private readonly codexHome: CodexHomeResolver,
+    @inject(ClaudeAmbientLoginStatusReader)
+    private readonly ambientClaude: Pick<
+      ClaudeAmbientLoginStatusReader,
+      'accountIdentity'
+    >,
   ) {}
 
   /**
@@ -483,6 +495,31 @@ export class ProviderOwnerResolver {
       );
     }
     return quotaOwnerRefFromKey(key);
+  }
+
+  /**
+   * Reads the Claude CLI login identity (bounded and cached by its reader) and
+   * names the owner of that account. The identity is the same email and
+   * organization digest `ownerForClaudeAccount` hashes from a lane's
+   * `accountInfo()`, so a lane's recorded owner and this lookup agree. A
+   * failed or email-less read stays an unknown owner keyed by the login store,
+   * never shared with another one.
+   */
+  async resolveClaudeCliOwner(): Promise<QuotaOwnerRef> {
+    const identity = await this.ambientClaude.accountIdentity();
+    const key = identity
+      ? claudeOwnerKeyFromIdentityReference(identity)
+      : null;
+    if (key) return quotaOwnerRefFromKey(key);
+    return this.mark(
+      {
+        ...quotaOwnerRefFromKey(
+          unknownOwnerKey(CLAUDE_PROVIDER_ID, `claude-cli:${claudeLoginStore()}`),
+        ),
+        label: 'Claude identity unavailable',
+      },
+      { unknownReason: 'unresolved-route' },
+    );
   }
 
   /**

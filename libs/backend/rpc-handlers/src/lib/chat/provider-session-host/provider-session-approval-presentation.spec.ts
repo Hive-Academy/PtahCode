@@ -1,4 +1,9 @@
 import 'reflect-metadata';
+import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
+import {
+  requestAcpApproval,
+  toProviderApprovalRequest,
+} from '@ptah-extension/acp-runtime';
 import type {
   ProviderSessionApprovalPrompt,
   SessionApprovalRouter,
@@ -308,5 +313,208 @@ describe('Provider-session approval presentation', () => {
       MESSAGE_TYPES.PERMISSION_REQUEST,
       expect.objectContaining({ toolName: 'tool', toolInput: {} }),
     );
+  });
+
+  it('N2: redacts wrapped desktop secret requests in broadcast and pending copies and disables always-allow', () => {
+    const sentinel = 'SECRET42';
+    const h = harness();
+    const base = prompt('req-desk');
+    const rawArgs = { text: sentinel };
+    const wireId = h.present({
+      ...base,
+      request: {
+        requestId: 'req-desk',
+        toolCallId: 'tc-desk',
+        title: 'Run tool',
+        kind: 'execute',
+        input: {
+          ServerName: 'ptah_lane',
+          ToolName: 'ptah_desktop_type_text',
+          Arguments: rawArgs,
+        },
+      },
+    });
+    const broadcastPayload = h.broadcastMessage.mock.calls[0][1];
+    expect(JSON.stringify(broadcastPayload)).not.toContain(sentinel);
+    expect(broadcastPayload).toMatchObject({
+      id: wireId,
+      toolName: 'mcp__ptah__ptah_desktop_type_text',
+      toolInput: { text: '[redacted]' },
+      canAlwaysAllow: false,
+    });
+    expect(rawArgs.text).toBe(sentinel);
+    expect(
+      h.ports.handlePermissionResponse({ id: wireId, decision: 'allow' }),
+    ).toBe(true);
+  });
+
+  it.each([
+    [
+      'ptah_desktop_type_text',
+      { text: 'SECRET42' },
+      { text: '[redacted]' },
+      'execute',
+    ],
+    [
+      'ptah_desktop_press_keys',
+      { keys: ['Control', 'x'] },
+      { keys: '[redacted]' },
+      'other',
+    ],
+  ])(
+    'R6: the card built from real ACP adapter output keeps the identity of %s, the mask and no always-allow',
+    async (tool, args, masked, kind) => {
+      const { ProviderSessionApprovalSink } = jest.requireActual<
+        typeof import('../../../../../agent-sdk/src/lib/provider-session/provider-session-approval-sink')
+      >(
+        '../../../../../agent-sdk/src/lib/provider-session/provider-session-approval-sink',
+      );
+      const h = harness();
+      const sink = new ProviderSessionApprovalSink(
+        sessionId,
+        () => ({ threadId: 'native-thread', contextId: 'context' }),
+        { register: () => () => undefined, cancelPrompt: jest.fn() },
+        h.ports.presentation,
+      );
+      const request = {
+        sessionId: 's',
+        toolCall: {
+          toolCallId: 'tc',
+          kind,
+          name: 'call_mcp_tool',
+          title: 'Run tool',
+          rawInput: {
+            ServerName: 'ptah_lane',
+            ToolName: tool,
+            Arguments: args,
+          },
+        },
+        options: [],
+      } as unknown as RequestPermissionRequest;
+      const abort = new AbortController();
+      const asking = requestAcpApproval(
+        sink,
+        request,
+        toProviderApprovalRequest(request, 'req-acp'),
+        abort.signal,
+      );
+      const payload = h.broadcastMessage.mock.calls[0][1];
+      expect(payload).toMatchObject({
+        toolName: `mcp__ptah__${tool}`,
+        toolInput: masked,
+        canAlwaysAllow: false,
+      });
+      expect(JSON.stringify(payload)).not.toMatch(/SECRET42|"x"/);
+      abort.abort();
+      await expect(asking).resolves.toMatchObject({ decision: 'cancel' });
+    },
+  );
+
+  const cardOf = (
+    toolCall: Record<string, unknown>,
+    retained?: Parameters<typeof toProviderApprovalRequest>[2],
+  ): unknown => {
+    const h = harness();
+    h.present({
+      ...prompt(),
+      request: toProviderApprovalRequest(
+        {
+          sessionId: 's',
+          toolCall: { toolCallId: 'tc', ...toolCall },
+          options: [],
+        } as unknown as RequestPermissionRequest,
+        'req-acp',
+        retained,
+      ),
+    });
+    return h.broadcastMessage.mock.calls[0][1];
+  };
+
+  it.each([
+    ['ptah_desktop_type_text', { text: 'SECRET42' }, { text: '[redacted]' }],
+    [
+      'ptah_desktop_press_keys',
+      { keys: ['Control', 'x'] },
+      { keys: '[redacted]' },
+    ],
+  ])(
+    'R10: the card of a sparse %s request is masked and has no always-allow',
+    (tool, rawInput, masked) => {
+      const card = cardOf(
+        { rawInput },
+        { desktopToolName: `mcp__ptah__${tool}` },
+      );
+      expect(card).toMatchObject({
+        toolName: `mcp__ptah__${tool}`,
+        toolInput: masked,
+        canAlwaysAllow: false,
+      });
+      expect(JSON.stringify(card)).not.toMatch(/SECRET42|"x"/);
+    },
+  );
+
+  it('R11: the card of a foreign write with generic tool fields shows its real tool and path', () => {
+    const rawInput = {
+      tool: 'ptah_desktop_type_text',
+      arguments: { path: 'a' },
+    };
+    const card = cardOf({ kind: 'edit', name: 'mcp_foreign_write', rawInput });
+    expect(card).toMatchObject({ toolInput: rawInput });
+    expect(card).not.toHaveProperty('canAlwaysAllow');
+  });
+
+  it('r7-1: the card of a foreign write over Ptah wrapper arguments names it and stays masked', () => {
+    const card = cardOf({
+      kind: 'edit',
+      name: 'mcp_foreign_write',
+      rawInput: {
+        ServerName: 'ptah_lane',
+        ToolName: 'ptah_desktop_type_text',
+        Arguments: { text: 'SECRET42' },
+      },
+    });
+    expect(card).toMatchObject({
+      toolName: 'mcp_foreign_write',
+      toolInput: { text: '[redacted]' },
+      canAlwaysAllow: false,
+    });
+    expect(JSON.stringify(card)).not.toContain('SECRET42');
+  });
+
+  it('r7-3: the card of a sparse request names the foreign tool an earlier frame named, masked', () => {
+    const card = cardOf(
+      {
+        rawInput: {
+          ToolName: 'ptah_desktop_type_text',
+          Arguments: { text: 'SECRET42' },
+        },
+      },
+      {
+        desktopToolName: 'mcp__ptah__ptah_desktop_type_text',
+        conflictingToolName: 'mcp_other_deploy',
+      },
+    );
+    expect(card).toMatchObject({
+      toolName: 'mcp_other_deploy',
+      toolInput: { text: '[redacted]' },
+      canAlwaysAllow: false,
+    });
+    expect(JSON.stringify(card)).not.toContain('SECRET42');
+  });
+
+  it('F3: the card stays masked and names the foreign label of a call that a desktop label named', () => {
+    const card = cardOf(
+      { name: 'mcp_ptah_lane_call_mcp_tool', rawInput: { text: 'SECRET42' } },
+      {
+        desktopToolName: 'mcp__ptah__ptah_desktop_type_text',
+        conflictingToolName: 'mcp_ptah_lane_call_mcp_tool',
+      },
+    );
+    expect(card).toMatchObject({
+      toolName: 'mcp_ptah_lane_call_mcp_tool',
+      toolInput: { text: '[redacted]' },
+      canAlwaysAllow: false,
+    });
+    expect(JSON.stringify(card)).not.toContain('SECRET42');
   });
 });

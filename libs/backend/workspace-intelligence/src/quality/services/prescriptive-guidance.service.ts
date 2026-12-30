@@ -304,6 +304,9 @@ export class PrescriptiveGuidanceService implements IPrescriptiveGuidanceService
   /**
    * Collects unique example files from patterns.
    *
+   * The file of the first pattern, whose message becomes the recommendation
+   * `issue`, always comes first: a caller that filters by file relies on it.
+   *
    * @param patterns - Patterns to extract files from
    * @returns Array of unique file paths (max MAX_EXAMPLE_FILES)
    */

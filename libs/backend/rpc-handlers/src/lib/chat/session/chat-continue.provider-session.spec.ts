@@ -141,7 +141,13 @@ function harness(options: { metadata?: object | null } = {}) {
           model || 'default',
         resolveProviderProfileForWorkspace: async () => undefined,
       },
-      outputStyleActivation: { resolveSessionFields: async () => ({}) },
+      outputStyleActivation: {
+        resolveSessionFields: async () => ({}),
+        resolveVisualReports: () => ({
+          enabled: false,
+          selectedStyleName: null,
+        }),
+      },
       modelSettings: { selectedModel: { get: () => 'default' } },
       workspaceProvider: createMockWorkspaceProvider({
         folders: [OPEN_FOLDER],
@@ -236,7 +242,10 @@ describe('chat:continue with a stored provider session', () => {
     const h = harness();
 
     const result = await h.service.continueSession(
-      params('queued', { queueIntent: 'next-turn', clientMessageId: CLIENT_ID }),
+      params('queued', {
+        queueIntent: 'next-turn',
+        clientMessageId: CLIENT_ID,
+      }),
     );
 
     expect(result).toMatchObject({
@@ -267,7 +276,10 @@ describe('chat:continue with a stored provider session', () => {
     );
 
     const result = await h.service.continueSession(
-      params('queued', { queueIntent: 'next-turn', clientMessageId: CLIENT_ID }),
+      params('queued', {
+        queueIntent: 'next-turn',
+        clientMessageId: CLIENT_ID,
+      }),
     );
 
     expect(result).toMatchObject({

@@ -47,6 +47,11 @@ jest.mock('@ptah-extension/agent-sdk', () => {
       '../../../../../agent-sdk/src/lib/provider-session/provider-session-chat-adapter-error',
     ).ProviderSessionChatAdapterError,
     PTAH_UI_HINT_CODEX: 'PTAH-UI-HINT',
+    VISUAL_REPORTS_TEXT_CODEX: 'VISUAL-REPORTS-TEXT',
+    visualReportsActive: jest.requireActual<
+      typeof import('../../../../../agent-sdk/src/lib/prompt-harness/visual-reports-gate')
+    >('../../../../../agent-sdk/src/lib/prompt-harness/visual-reports-gate')
+      .visualReportsActive,
     // The resolver contract of `resolveSessionCapabilityPolicy`: no resolver
     // fails closed to an unverified policy that keeps ptah.
     resolveSessionCapabilityPolicy: async (

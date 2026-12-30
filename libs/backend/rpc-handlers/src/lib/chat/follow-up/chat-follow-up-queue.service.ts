@@ -21,6 +21,10 @@
  * Bindings exist only while an item is held: a terminal state, a confirmed
  * withdraw or steer, an admission that was not held, or a failed send removes
  * it. No timer or observer per item.
+ *
+ * A held item can carry one action to run when a turn claims it as its own
+ * turn (`delivered`). It lives exactly as long as the binding: every other
+ * exit drops it unrun.
  */
 
 import { inject, injectable } from 'tsyringe';
@@ -66,19 +70,33 @@ const MAX_TAB_BINDINGS = 256;
 export class ChatFollowUpQueueService {
   /** sessionId → (clientMessageId → tabId) for items still held. */
   private readonly bindings = new Map<string, Map<string, string>>();
-  private readonly states = new Map<string, Map<string, QueuedFollowUpStateChange['state']>>();
+  /** sessionId → (clientMessageId → action) for held items, run once at claim. */
+  private readonly claimActions = new Map<string, Map<string, () => void>>();
+  private readonly states = new Map<
+    string,
+    Map<string, QueuedFollowUpStateChange['state']>
+  >();
   private readonly receiptOwners = new Map<string, Map<string, string>>();
   private readonly receiptContent = new Map<string, Map<string, string>>();
-  private readonly rejections = new Map<string, Map<string, RpcUserErrorCode | undefined>>();
+  private readonly rejections = new Map<
+    string,
+    Map<string, RpcUserErrorCode | undefined>
+  >();
   private readonly terminalAt = new Map<string, Map<string, number>>();
   private readonly abandoned = new Map<string, Set<string>>();
   private readonly committed = new Map<string, Set<string>>();
-  private readonly admissions = new Map<string, Map<string, { tabId: string; count: number }>>();
+  private readonly admissions = new Map<
+    string,
+    Map<string, { tabId: string; count: number }>
+  >();
   private readonly stopGenerations = new Map<string, number>();
   private readonly stopAt = new Map<string, number>();
   private readonly submissions = new Map<string, Set<Promise<void>>>();
   /** sessionId → tab that reopened the live session, with the registration it adopted. */
-  private readonly adopted = new Map<string, { tabId: string; record: object }>();
+  private readonly adopted = new Map<
+    string,
+    { tabId: string; record: object }
+  >();
   /**
    * tabId → the session the host last bound that tab to. A queued follow-up
    * is addressed to a session, not to its stream owner: any tab still bound to
@@ -107,9 +125,15 @@ export class ChatFollowUpQueueService {
     @inject(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, { isOptional: true })
     private readonly registrations: SessionRegistrations | null = null,
     @inject(CHAT_TOKENS.CODEX_SESSION_OWNER, { isOptional: true })
-    private readonly codexOwner: ((sessionId: string) => string | undefined) | null = null,
-    @inject(SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY, { isOptional: true })
-    sessionIdResolved: Pick<SessionIdResolvedCallbackRegistry, 'register'> | null = null,
+    private readonly codexOwner:
+      ((sessionId: string) => string | undefined) | null = null,
+    @inject(SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY, {
+      isOptional: true,
+    })
+    sessionIdResolved: Pick<
+      SessionIdResolvedCallbackRegistry,
+      'register'
+    > | null = null,
     @inject(UserLaneSubmissionRecorder, { isOptional: true })
     private readonly userLaneSubmissions?: Pick<
       UserLaneSubmissionRecorder,
@@ -148,6 +172,7 @@ export class ChatFollowUpQueueService {
     this.tabSessions.clear();
     this.providerReplays.clear();
     this.bindings.clear();
+    this.claimActions.clear();
     this.states.clear();
     this.receiptOwners.clear();
     this.receiptContent.clear();
@@ -163,7 +188,8 @@ export class ChatFollowUpQueueService {
   }
 
   trackSubmission(sessionId: string, submission: Promise<void>): void {
-    const submissions = this.submissions.get(sessionId) ?? new Set<Promise<void>>();
+    const submissions =
+      this.submissions.get(sessionId) ?? new Set<Promise<void>>();
     submissions.add(submission);
     this.submissions.set(sessionId, submissions);
     const remove = () => {
@@ -193,8 +219,12 @@ export class ChatFollowUpQueueService {
 
   private pruneStopGenerations(): void {
     for (const [sessionId, at] of this.stopAt) {
-      if ((this.now() - at >= RECEIPT_RETENTION_MS || this.stopAt.size > MAX_TERMINAL_RECEIPTS) &&
-          !this.admissions.get(sessionId)?.size && !this.submissions.get(sessionId)?.size) {
+      if (
+        (this.now() - at >= RECEIPT_RETENTION_MS ||
+          this.stopAt.size > MAX_TERMINAL_RECEIPTS) &&
+        !this.admissions.get(sessionId)?.size &&
+        !this.submissions.get(sessionId)?.size
+      ) {
         this.stopAt.delete(sessionId);
         this.stopGenerations.delete(sessionId);
       }
@@ -204,6 +234,7 @@ export class ChatFollowUpQueueService {
   /** Remove all session-local receipt state when the owner retires it. */
   retireSession(sessionId: string): void {
     this.bindings.delete(sessionId);
+    this.claimActions.delete(sessionId);
     this.states.delete(sessionId);
     this.receiptOwners.delete(sessionId);
     this.receiptContent.delete(sessionId);
@@ -230,20 +261,34 @@ export class ChatFollowUpQueueService {
     this.terminalAt.get(sessionId)?.delete(id);
     this.abandoned.get(sessionId)?.delete(id);
     this.bindings.get(sessionId)?.delete(id);
+    this.dropClaimAction(sessionId, id);
     this.committed.get(sessionId)?.delete(id);
-    for (const map of [this.states, this.receiptOwners, this.receiptContent, this.rejections, this.terminalAt, this.bindings]) {
+    for (const map of [
+      this.states,
+      this.receiptOwners,
+      this.receiptContent,
+      this.rejections,
+      this.terminalAt,
+      this.bindings,
+    ]) {
       if (map.get(sessionId)?.size === 0) map.delete(sessionId);
     }
-    if (this.abandoned.get(sessionId)?.size === 0) this.abandoned.delete(sessionId);
-    if (this.committed.get(sessionId)?.size === 0) this.committed.delete(sessionId);
+    if (this.abandoned.get(sessionId)?.size === 0)
+      this.abandoned.delete(sessionId);
+    if (this.committed.get(sessionId)?.size === 0)
+      this.committed.delete(sessionId);
   }
 
   private pruneReceipts(sessionId: string): void {
     const times = this.terminalAt.get(sessionId);
     if (!times) return;
     for (const [id, at] of times) {
-      if (this.now() - at >= RECEIPT_RETENTION_MS || times.size > MAX_TERMINAL_RECEIPTS) {
-        if (!this.admissions.get(sessionId)?.size) this.evictReceipt(sessionId, id);
+      if (
+        this.now() - at >= RECEIPT_RETENTION_MS ||
+        times.size > MAX_TERMINAL_RECEIPTS
+      ) {
+        if (!this.admissions.get(sessionId)?.size)
+          this.evictReceipt(sessionId, id);
       }
     }
   }
@@ -252,11 +297,14 @@ export class ChatFollowUpQueueService {
     const times = this.terminalAt.get(sessionId) ?? new Map<string, number>();
     if (!times.has(id)) times.set(id, this.now());
     this.terminalAt.set(sessionId, times);
-    for (const recordedSession of this.terminalAt.keys()) this.pruneReceipts(recordedSession);
+    for (const recordedSession of this.terminalAt.keys())
+      this.pruneReceipts(recordedSession);
   }
 
   /** Overridable clock for retention tests. */
-  protected now(): number { return Date.now(); }
+  protected now(): number {
+    return Date.now();
+  }
 
   abandonPending(sessionId: string, tabId: string, id: string): void {
     if (this.receipt(sessionId, tabId, id) !== 'pending') return;
@@ -280,8 +328,12 @@ export class ChatFollowUpQueueService {
   /** Number of retained session receipt maps, for retention diagnostics. */
   receiptSessionCount(): number {
     return new Set([
-      ...this.states.keys(), ...this.receiptOwners.keys(), ...this.rejections.keys(),
-      ...this.terminalAt.keys(), ...this.abandoned.keys(), ...this.bindings.keys(),
+      ...this.states.keys(),
+      ...this.receiptOwners.keys(),
+      ...this.rejections.keys(),
+      ...this.terminalAt.keys(),
+      ...this.abandoned.keys(),
+      ...this.bindings.keys(),
       ...this.committed.keys(),
     ]).size;
   }
@@ -418,34 +470,69 @@ export class ChatFollowUpQueueService {
     return this.ownerTab(sessionId);
   }
 
-  acceptedRetry(sessionId: string, tabId: string, clientMessageId: string, content: string): FollowUpAcceptance | undefined {
+  acceptedRetry(
+    sessionId: string,
+    tabId: string,
+    clientMessageId: string,
+    content: string,
+  ): FollowUpAcceptance | undefined {
     const receipt = this.receipt(sessionId, tabId, clientMessageId);
-    if (receipt === 'delivered' || receipt === 'steered' || receipt === 'queued') {
-      if (this.receiptContent.get(sessionId)?.get(clientMessageId) !== content) {
-        throw new RpcUserError('Follow-up ID has different content.', 'FOLLOW_UP_ID_CONFLICT');
+    if (
+      receipt === 'delivered' ||
+      receipt === 'steered' ||
+      receipt === 'queued'
+    ) {
+      if (
+        this.receiptContent.get(sessionId)?.get(clientMessageId) !== content
+      ) {
+        throw new RpcUserError(
+          'Follow-up ID has different content.',
+          'FOLLOW_UP_ID_CONFLICT',
+        );
       }
       return receipt === 'queued' ? 'queued' : 'admitted';
     }
     return undefined;
   }
 
-  beginAdmission(sessionId: string, tabId: string, clientMessageId: string, content?: string): void {
-    const admissions = this.admissions.get(sessionId) ?? new Map<string, { tabId: string; count: number }>();
-    const previousOwner = admissions.get(clientMessageId)?.tabId ??
+  beginAdmission(
+    sessionId: string,
+    tabId: string,
+    clientMessageId: string,
+    content?: string,
+  ): void {
+    const admissions =
+      this.admissions.get(sessionId) ??
+      new Map<string, { tabId: string; count: number }>();
+    const previousOwner =
+      admissions.get(clientMessageId)?.tabId ??
       this.receiptOwners.get(sessionId)?.get(clientMessageId);
     if (previousOwner !== undefined && previousOwner !== tabId) {
       throw new RpcUserError(NOT_THIS_TAB_MESSAGE, 'FOLLOW_UP_ID_CONFLICT');
     }
-    const previousContent = this.receiptContent.get(sessionId)?.get(clientMessageId);
-    if (content !== undefined && previousContent !== undefined && previousContent !== content) {
-      throw new RpcUserError('Follow-up ID has different content.', 'FOLLOW_UP_ID_CONFLICT');
+    const previousContent = this.receiptContent
+      .get(sessionId)
+      ?.get(clientMessageId);
+    if (
+      content !== undefined &&
+      previousContent !== undefined &&
+      previousContent !== content
+    ) {
+      throw new RpcUserError(
+        'Follow-up ID has different content.',
+        'FOLLOW_UP_ID_CONFLICT',
+      );
     }
     if (content !== undefined) {
-      const contents = this.receiptContent.get(sessionId) ?? new Map<string, string>();
+      const contents =
+        this.receiptContent.get(sessionId) ?? new Map<string, string>();
       contents.set(clientMessageId, content);
       this.receiptContent.set(sessionId, contents);
     }
-    admissions.set(clientMessageId, { tabId, count: (admissions.get(clientMessageId)?.count ?? 0) + 1 });
+    admissions.set(clientMessageId, {
+      tabId,
+      count: (admissions.get(clientMessageId)?.count ?? 0) + 1,
+    });
     this.admissions.set(sessionId, admissions);
   }
 
@@ -453,18 +540,29 @@ export class ChatFollowUpQueueService {
     const admissions = this.admissions.get(sessionId);
     const admission = admissions?.get(clientMessageId);
     if (!admission) return;
-    if (admission.count > 1) admissions?.set(clientMessageId, { ...admission, count: admission.count - 1 });
+    if (admission.count > 1)
+      admissions?.set(clientMessageId, {
+        ...admission,
+        count: admission.count - 1,
+      });
     else admissions?.delete(clientMessageId);
     if (admissions?.size === 0) this.admissions.delete(sessionId);
     this.pruneReceipts(sessionId);
   }
 
   /** A native resume already started the turn; keep its receipt after admission ends. */
-  acceptResumed(sessionId: string, tabId: string, clientMessageId: string): void {
+  acceptResumed(
+    sessionId: string,
+    tabId: string,
+    clientMessageId: string,
+  ): void {
     this.committed.get(sessionId)?.delete(clientMessageId);
-    if (this.committed.get(sessionId)?.size === 0) this.committed.delete(sessionId);
+    if (this.committed.get(sessionId)?.size === 0)
+      this.committed.delete(sessionId);
     this.bind(sessionId, tabId, clientMessageId);
-    const states = this.states.get(sessionId) ?? new Map<string, QueuedFollowUpStateChange['state']>();
+    const states =
+      this.states.get(sessionId) ??
+      new Map<string, QueuedFollowUpStateChange['state']>();
     if (!states.has(clientMessageId)) states.set(clientMessageId, 'delivered');
     this.states.set(sessionId, states);
     const state = states.get(clientMessageId);
@@ -476,39 +574,68 @@ export class ChatFollowUpQueueService {
     this.markTerminal(sessionId, clientMessageId);
   }
 
-  rejectAdmission(sessionId: string, tabId: string, clientMessageId: string, errorCode?: RpcUserErrorCode): void {
+  rejectAdmission(
+    sessionId: string,
+    tabId: string,
+    clientMessageId: string,
+    errorCode?: RpcUserErrorCode,
+  ): void {
     this.committed.get(sessionId)?.delete(clientMessageId);
-    if (this.committed.get(sessionId)?.size === 0) this.committed.delete(sessionId);
+    if (this.committed.get(sessionId)?.size === 0)
+      this.committed.delete(sessionId);
     const receipt = this.receipt(sessionId, tabId, clientMessageId);
-    if (receipt === 'delivered' || receipt === 'steered' || receipt === 'queued') return;
-    const owners = this.receiptOwners.get(sessionId) ?? new Map<string, string>();
+    if (
+      receipt === 'delivered' ||
+      receipt === 'steered' ||
+      receipt === 'queued'
+    )
+      return;
+    const owners =
+      this.receiptOwners.get(sessionId) ?? new Map<string, string>();
     owners.set(clientMessageId, tabId);
     this.receiptOwners.set(sessionId, owners);
-    const rejected = this.rejections.get(sessionId) ?? new Map<string, RpcUserErrorCode | undefined>();
-    if (!rejected.has(clientMessageId)) rejected.set(clientMessageId, errorCode);
+    const rejected =
+      this.rejections.get(sessionId) ??
+      new Map<string, RpcUserErrorCode | undefined>();
+    if (!rejected.has(clientMessageId))
+      rejected.set(clientMessageId, errorCode);
     this.rejections.set(sessionId, rejected);
     this.markTerminal(sessionId, clientMessageId);
   }
 
-  receiptErrorCode(sessionId: string, tabId: string, clientMessageId: string): RpcUserErrorCode | undefined {
+  receiptErrorCode(
+    sessionId: string,
+    tabId: string,
+    clientMessageId: string,
+  ): RpcUserErrorCode | undefined {
     return this.receipt(sessionId, tabId, clientMessageId) === 'rejected'
-      ? this.rejections.get(sessionId)?.get(clientMessageId) : undefined;
+      ? this.rejections.get(sessionId)?.get(clientMessageId)
+      : undefined;
   }
 
-  receipt(sessionId: string, tabId: string, clientMessageId: string): 'queued' | 'delivered' | 'steered' | 'pending' | 'rejected' | undefined {
+  receipt(
+    sessionId: string,
+    tabId: string,
+    clientMessageId: string,
+  ): 'queued' | 'delivered' | 'steered' | 'pending' | 'rejected' | undefined {
     this.pruneReceipts(sessionId);
-    const owner = this.receiptOwners.get(sessionId)?.get(clientMessageId) ??
+    const owner =
+      this.receiptOwners.get(sessionId)?.get(clientMessageId) ??
       this.admissions.get(sessionId)?.get(clientMessageId)?.tabId;
     if (owner !== tabId) return undefined;
     const state = this.states.get(sessionId)?.get(clientMessageId);
-    if (state === 'queued' || state === 'delivered' || state === 'steered') return state;
+    if (state === 'queued' || state === 'delivered' || state === 'steered')
+      return state;
     if (this.rejections.get(sessionId)?.has(clientMessageId)) return 'rejected';
-    return this.admissions.get(sessionId)?.has(clientMessageId) ? 'pending' : undefined;
+    return this.admissions.get(sessionId)?.has(clientMessageId)
+      ? 'pending'
+      : undefined;
   }
 
   /** Record the queuing tab BEFORE the adapter sees the item. */
   bind(sessionId: string, tabId: string, clientMessageId: string): void {
-    const owners = this.receiptOwners.get(sessionId) ?? new Map<string, string>();
+    const owners =
+      this.receiptOwners.get(sessionId) ?? new Map<string, string>();
     const previousOwner = owners.get(clientMessageId);
     if (previousOwner !== undefined && previousOwner !== tabId) {
       throw new RpcUserError(NOT_THIS_TAB_MESSAGE, 'FOLLOW_UP_ID_CONFLICT');
@@ -530,7 +657,12 @@ export class ChatFollowUpQueueService {
    */
   unbind(sessionId: string, clientMessageId: string, claimed?: boolean): void {
     if (claimed !== undefined)
-      this.userLaneSubmissions?.settleFollowUp(sessionId, clientMessageId, claimed);
+      this.userLaneSubmissions?.settleFollowUp(
+        sessionId,
+        clientMessageId,
+        claimed,
+      );
+    this.dropClaimAction(sessionId, clientMessageId);
     const items = this.bindings.get(sessionId);
     if (!items) return;
     items.delete(clientMessageId);
@@ -542,7 +674,10 @@ export class ChatFollowUpQueueService {
    * holds the item, otherwise `admitted` (it started a turn, or the adapter has
    * no queue). An admitted item keeps no binding.
    */
-  settleAccepted(sessionId: string, clientMessageId: string): FollowUpAcceptance {
+  settleAccepted(
+    sessionId: string,
+    clientMessageId: string,
+  ): FollowUpAcceptance {
     const held = this.heldItems(sessionId).some(
       (item) => item.clientMessageId === clientMessageId,
     );
@@ -550,8 +685,53 @@ export class ChatFollowUpQueueService {
     const state = this.states.get(sessionId)?.get(clientMessageId);
     this.unbind(sessionId, clientMessageId);
     if (state !== 'delivered' && state !== 'steered')
-      throw new RpcUserError('Follow-up has no queued entry or delivered turn.', 'FOLLOW_UP_ID_CONFLICT');
+      throw new RpcUserError(
+        'Follow-up has no queued entry or delivered turn.',
+        'FOLLOW_UP_ID_CONFLICT',
+      );
     return 'admitted';
+  }
+
+  /**
+   * Run `action` once when a turn claims this held item as its own turn
+   * (`delivered`). A withdraw, a steer into the running turn, a failure or
+   * the session's end drops it unrun. An item that is no longer held keeps
+   * nothing: the caller reads `settleAccepted` first and acts at once on
+   * `admitted`.
+   */
+  runWhenClaimed(
+    sessionId: string,
+    clientMessageId: string,
+    action: () => void,
+  ): void {
+    if (this.boundTab(sessionId, clientMessageId) === undefined) return;
+    const actions =
+      this.claimActions.get(sessionId) ?? new Map<string, () => void>();
+    actions.set(clientMessageId, action);
+    this.claimActions.set(sessionId, actions);
+  }
+
+  private dropClaimAction(sessionId: string, clientMessageId: string): void {
+    const actions = this.claimActions.get(sessionId);
+    if (!actions) return;
+    actions.delete(clientMessageId);
+    if (actions.size === 0) this.claimActions.delete(sessionId);
+  }
+
+  private runClaimAction(sessionId: string, clientMessageId: string): void {
+    const action = this.claimActions.get(sessionId)?.get(clientMessageId);
+    this.dropClaimAction(sessionId, clientMessageId);
+    if (!action) return;
+    try {
+      action();
+    } catch (error: unknown) {
+      // degradation-audit: reported - the adapter emits this inside its turn loop; a failed claim action must not break the turn or the state push.
+      this.logger.warn(
+        '[RPC] queued follow-up claim action failed',
+        error instanceof Error ? error : new Error(String(error)),
+        { sessionId },
+      );
+    }
   }
 
   /** `chat:queued-list`: this tab's held items, FIFO. */
@@ -596,7 +776,8 @@ export class ChatFollowUpQueueService {
       sessionId as SessionId,
       clientMessageId,
     );
-    if (result.ok && !result.mode) this.unbind(sessionId, clientMessageId, false);
+    if (result.ok && !result.mode)
+      this.unbind(sessionId, clientMessageId, false);
     return result;
   }
 
@@ -605,11 +786,14 @@ export class ChatFollowUpQueueService {
    * caller interrupts. Returns only the confirmed withdrawals; an item a turn
    * claimed meanwhile (withdraw answered false) is not in it.
    */
-  async withdrawAllForStop(sessionId: string): Promise<(QueuedFollowUpSnapshot & { readonly tabId: string })[]> {
+  async withdrawAllForStop(
+    sessionId: string,
+  ): Promise<(QueuedFollowUpSnapshot & { readonly tabId: string })[]> {
     await Promise.allSettled([...(this.submissions.get(sessionId) ?? [])]);
     const adapter = this.sdkAdapter;
     if (!adapter.withdrawQueuedFollowUp) return [];
-    const withdrawn: (QueuedFollowUpSnapshot & { readonly tabId: string })[] = [];
+    const withdrawn: (QueuedFollowUpSnapshot & { readonly tabId: string })[] =
+      [];
     for (const item of this.heldItems(sessionId)) {
       const tabId = this.boundTab(sessionId, item.clientMessageId);
       if (tabId === undefined) continue;
@@ -635,16 +819,23 @@ export class ChatFollowUpQueueService {
 
   private onStateChange(change: QueuedFollowUpStateChange): void {
     const sessionId = change.sessionId as string;
-    const states = this.states.get(sessionId) ?? new Map<string, QueuedFollowUpStateChange['state']>();
+    const states =
+      this.states.get(sessionId) ??
+      new Map<string, QueuedFollowUpStateChange['state']>();
     states.set(change.clientMessageId, change.state);
     this.states.set(sessionId, states);
-    const tabId = this.receiptOwners.get(sessionId)?.get(change.clientMessageId) ??
+    const tabId =
+      this.receiptOwners.get(sessionId)?.get(change.clientMessageId) ??
       this.boundTab(sessionId, change.clientMessageId);
     if (tabId !== undefined) {
-      const owners = this.receiptOwners.get(sessionId) ?? new Map<string, string>();
-      if (!owners.has(change.clientMessageId)) owners.set(change.clientMessageId, tabId);
+      const owners =
+        this.receiptOwners.get(sessionId) ?? new Map<string, string>();
+      if (!owners.has(change.clientMessageId))
+        owners.set(change.clientMessageId, tabId);
       this.receiptOwners.set(sessionId, owners);
     }
+    if (change.state === 'delivered')
+      this.runClaimAction(sessionId, change.clientMessageId);
     if (change.state !== 'queued') {
       this.unbind(
         sessionId,
@@ -669,7 +860,9 @@ export class ChatFollowUpQueueService {
       tabId: pushTabId,
       clientMessageId: change.clientMessageId,
       state: change.state,
-      ...(change.state === 'failed' && change.reason === 'Session ended' ? { errorCode: 'SESSION_ENDED' as const } : {}),
+      ...(change.state === 'failed' && change.reason === 'Session ended'
+        ? { errorCode: 'SESSION_ENDED' as const }
+        : {}),
       ...(change.reason !== undefined ? { reason: change.reason } : {}),
     };
     this.webviewManager
@@ -685,10 +878,15 @@ export class ChatFollowUpQueueService {
   }
 
   private heldItems(sessionId: string): QueuedFollowUpSnapshot[] {
-    return [...(this.sdkAdapter.listQueuedFollowUps?.(sessionId as SessionId) ?? [])];
+    return [
+      ...(this.sdkAdapter.listQueuedFollowUps?.(sessionId as SessionId) ?? []),
+    ];
   }
 
-  private boundTab(sessionId: string, clientMessageId: string): string | undefined {
+  private boundTab(
+    sessionId: string,
+    clientMessageId: string,
+  ): string | undefined {
     return this.bindings.get(sessionId)?.get(clientMessageId);
   }
 
@@ -720,9 +918,13 @@ export class ChatFollowUpQueueService {
     this.noteTabSession(sessionId, tabId);
     if (previous === undefined || previous === tabId) return;
     // Items the earlier tab queued stay visible and addressable in this tab.
-    for (const owners of [this.bindings.get(sessionId), this.receiptOwners.get(sessionId)]) {
+    for (const owners of [
+      this.bindings.get(sessionId),
+      this.receiptOwners.get(sessionId),
+    ]) {
       if (!owners) continue;
-      for (const [id, owner] of owners) if (owner === previous) owners.set(id, tabId);
+      for (const [id, owner] of owners)
+        if (owner === previous) owners.set(id, tabId);
     }
     this.logger.info('[RPC] follow-up queue adopted by reopened tab', {
       sessionId,

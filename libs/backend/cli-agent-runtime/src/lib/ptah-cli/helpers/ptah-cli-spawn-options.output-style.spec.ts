@@ -24,6 +24,10 @@ import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { AuthEnv } from '@ptah-extension/shared';
 import type { OutputStyleSessionActivationService } from '@ptah-extension/output-styles';
+import {
+  VISUAL_REPORTS_TEXT,
+  VISUAL_REPORTS_TEXT_CODEX,
+} from '@ptah-extension/agent-sdk';
 // The service imports `AGENT_GENERATION_TOKENS` from `agent-generation`, whose
 // barrel reaches `workspace-intelligence`'s tree-sitter loader and its
 // `import.meta.url` — which this Jest transform cannot parse. Only the DI token
@@ -46,10 +50,15 @@ function buildService(
 ): {
   service: PtahCliSpawnOptions;
   resolveSessionFields: jest.Mock;
+  resolveVisualReports: jest.Mock;
   getMcpPort: jest.Mock;
   issue: jest.Mock;
 } {
   const resolveSessionFields = jest.fn().mockResolvedValue(fields);
+  // The switch is ON in every case: a lane must still never read or carry it.
+  const resolveVisualReports = jest
+    .fn()
+    .mockReturnValue({ enabled: true, selectedStyleName: null });
   const getMcpPort = jest.fn(() => mcpPort);
   const issue = jest.fn().mockReturnValue('a'.repeat(43));
   const activation =
@@ -57,6 +66,7 @@ function buildService(
       ? undefined
       : ({
           resolveSessionFields,
+          resolveVisualReports,
         } as unknown as OutputStyleSessionActivationService);
 
   const service = new PtahCliSpawnOptions(
@@ -76,7 +86,13 @@ function buildService(
     },
   );
 
-  return { service, resolveSessionFields, getMcpPort, issue };
+  return {
+    service,
+    resolveSessionFields,
+    resolveVisualReports,
+    getMcpPort,
+    issue,
+  };
 }
 
 describe('PtahCliSpawnOptions — output style', () => {
@@ -91,6 +107,21 @@ describe('PtahCliSpawnOptions — output style', () => {
       workspaceRoot: '/repo',
       userSettingSourceIncluded: true,
     });
+  });
+
+  it('never adds the visual reports switch text, even with the switch on', async () => {
+    const { service, resolveVisualReports } = buildService({
+      outputStyleBody: 'Answer tersely.',
+    });
+
+    const assembly = await service.assembleSpawnOptions(AUTH_ENV, '/repo');
+
+    expect(assembly.systemPromptContent).not.toContain(VISUAL_REPORTS_TEXT);
+    expect(assembly.systemPromptContent).not.toContain(
+      VISUAL_REPORTS_TEXT_CODEX,
+    );
+    expect(assembly.systemPromptContent).not.toContain('# Visual reports');
+    expect(resolveVisualReports).not.toHaveBeenCalled();
   });
 
   it('returns the active style name on the assembly', async () => {
@@ -128,7 +159,13 @@ describe('PtahCliSpawnOptions — output style', () => {
 
   it('suppresses MCP attachment for an isolated spawn with a running server', async () => {
     const { service, getMcpPort, issue } = buildService({}, 51821);
-    const assembly = await service.assembleSpawnOptions(AUTH_ENV, '/repo', undefined, { attachMcp: false }, 'lane-1');
+    const assembly = await service.assembleSpawnOptions(
+      AUTH_ENV,
+      '/repo',
+      undefined,
+      { attachMcp: false },
+      'lane-1',
+    );
     expect(getMcpPort).not.toHaveBeenCalled();
     expect(issue).not.toHaveBeenCalled();
     expect(assembly.mcpServers).toEqual({});

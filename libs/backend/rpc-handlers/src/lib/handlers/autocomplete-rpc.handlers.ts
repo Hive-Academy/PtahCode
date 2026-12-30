@@ -5,6 +5,9 @@
  * Uses AgentDiscoveryService and CommandDiscoveryService for discovery.
  */
 
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { injectable, inject } from 'tsyringe';
 import {
   Logger,
@@ -35,6 +38,8 @@ import {
   type AntigravitySlashTemplateRef,
   type ProviderAvailableCommand,
 } from '@ptah-extension/provider-session-contracts';
+import { isRemoteCaller } from '../remote-access/remote-file-access-policy';
+import { checkRemoteReadableFiles } from '../remote-access/remote-readable-files';
 import { isAuthorizedRealWorkspace } from '../utils/workspace-authorization';
 import {
   parseAutocompleteAgentsParams,
@@ -62,13 +67,39 @@ export interface AntigravityCommandLookup {
   }): Promise<readonly AntigravitySlashTemplateRef[]>;
 }
 
+/** The part of a discovery entry that decides what a remote caller gets. */
+interface DiscoveredEntry {
+  readonly name: string;
+  readonly description?: string;
+  readonly scope?: string;
+  readonly source?: string;
+  /** Absent or empty for a built-in entry. */
+  readonly filePath?: string;
+}
+
+/** Discovery entries can carry the file body, which no picker shows. */
+interface DiscoveredAgents {
+  readonly agents?: readonly (DiscoveredEntry & {
+    readonly prompt?: string;
+  })[];
+}
+
+interface DiscoveredCommands {
+  readonly commands?: readonly (DiscoveredEntry & {
+    readonly template?: string;
+  })[];
+}
+
+/** The discovery services' own default page size. */
+const DEFAULT_MAX_RESULTS = 20;
+
 interface AgentDiscoveryService {
   searchAgents(request: {
     query: string;
     maxResults?: number;
     /** Explicit workspace; omitted → process-global active folder. */
     workspaceRoot?: string;
-  }): Promise<unknown>;
+  }): Promise<DiscoveredAgents>;
 }
 
 interface CommandDiscoveryService {
@@ -77,7 +108,36 @@ interface CommandDiscoveryService {
     maxResults?: number;
     /** Explicit workspace; omitted → process-global active folder. */
     workspaceRoot?: string;
-  }): Promise<unknown>;
+  }): Promise<DiscoveredCommands>;
+}
+
+/** The entry name that the path gives: a skill is named after its folder. */
+function nameFromPath(filePath: string): string {
+  return path.basename(filePath) === 'SKILL.md'
+    ? path.basename(path.dirname(filePath))
+    : path.basename(filePath, '.md');
+}
+
+async function realFolder(folder: string): Promise<string | undefined> {
+  try {
+    return await fs.realpath(folder);
+  } catch {
+    // degradation-audit: reported - the caller hides the descriptions.
+    return undefined;
+  }
+}
+
+async function isSameFile(
+  file: AntigravitySlashTemplateRef['file'],
+): Promise<boolean> {
+  if (!file) return false;
+  try {
+    const { dev, ino } = await fs.lstat(file.realPath);
+    return dev === file.dev && ino === file.ino;
+  } catch {
+    // degradation-audit: reported - the caller hides the description.
+    return false;
+  }
 }
 
 /**
@@ -130,6 +190,7 @@ export class AutocompleteRpcHandlers {
     this.rpcHandler.registerMethod<AutocompleteAgentsParams, unknown>(
       'autocomplete:agents',
       async (params) => {
+        const remote = isRemoteCaller();
         // Validate BEFORE the try: a malformed payload is a caller fault, not
         // a discovery failure, so it must not be wrapped as one or reported to
         // Sentry as a backend error.
@@ -148,12 +209,28 @@ export class AutocompleteRpcHandlers {
             maxResults,
             workspaceRoot,
           });
-          const result = await this.agentDiscovery.searchAgents({
+          if (remote) {
+            const root =
+              workspaceRoot ?? this.workspaceProvider?.getWorkspaceRoot();
+            const result = await this.agentDiscovery.searchAgents({
+              query: '',
+              maxResults: Number.MAX_SAFE_INTEGER,
+              workspaceRoot: root,
+            });
+            if (!result.agents) return result;
+            return {
+              ...result,
+              agents: await this.searchRemoteEntries(
+                result.agents.map(({ prompt: _prompt, ...agent }) => agent),
+                { directory: 'agents', root, query, maxResults },
+              ),
+            };
+          }
+          return await this.agentDiscovery.searchAgents({
             query: query || '',
             maxResults,
             workspaceRoot,
           });
-          return result;
         } catch (error) {
           this.logger.error(
             'RPC: autocomplete:agents failed',
@@ -180,6 +257,7 @@ export class AutocompleteRpcHandlers {
     this.rpcHandler.registerMethod<AutocompleteCommandsParams, unknown>(
       'autocomplete:commands',
       async (params) => {
+        const remote = isRemoteCaller();
         // Validate BEFORE the try — see registerAgents.
         const parsed = parseAutocompleteCommandsParams(params);
         if (!parsed) {
@@ -204,6 +282,7 @@ export class AutocompleteRpcHandlers {
               workspaceRoot,
               query,
               maxResults,
+              remote,
             });
           }
           const runtime =
@@ -234,12 +313,30 @@ export class AutocompleteRpcHandlers {
           if (runtime !== 'claude-sdk') {
             return { success: true, commands: [] };
           }
-          const result = await this.commandDiscovery.searchCommands({
+          if (remote) {
+            const root =
+              workspaceRoot ?? this.workspaceProvider?.getWorkspaceRoot();
+            const result = await this.commandDiscovery.searchCommands({
+              query: '',
+              maxResults: Number.MAX_SAFE_INTEGER,
+              workspaceRoot: root,
+            });
+            if (!result.commands) return result;
+            return {
+              ...result,
+              commands: await this.searchRemoteEntries(
+                result.commands.map(
+                  ({ template: _template, ...command }) => command,
+                ),
+                { directory: 'commands', root, query, maxResults },
+              ),
+            };
+          }
+          return await this.commandDiscovery.searchCommands({
             query: query || '',
             maxResults,
             workspaceRoot,
           });
-          return result;
         } catch (error) {
           if (error instanceof RpcUserError) {
             throw error;
@@ -262,12 +359,109 @@ export class AutocompleteRpcHandlers {
     );
   }
 
+  /**
+   * Discovery entries for a remote caller. An entry from a file that the remote
+   * file access policy refuses keeps only what the path tells. The query and
+   * the limit apply after that, so a query cannot match hidden text.
+   */
+  private async searchRemoteEntries(
+    entries: readonly DiscoveredEntry[],
+    options: {
+      readonly directory: 'agents' | 'commands';
+      readonly root: string | undefined;
+      readonly query: string | undefined;
+      readonly maxResults: number | undefined;
+    },
+  ): Promise<DiscoveredEntry[]> {
+    const userDirectory = path.join(os.homedir(), '.claude', options.directory);
+    const readable = await this.checkOwnedFiles(
+      entries.map(({ filePath, scope }) => ({
+        file: filePath,
+        root: scope === 'user' ? userDirectory : options.root,
+      })),
+    );
+    // The entries are shared with the discovery cache: copy, never edit.
+    const visible = entries.map((entry, index) =>
+      !entry.filePath || readable[index]
+        ? entry
+        : {
+            name: nameFromPath(entry.filePath),
+            description: '',
+            scope: entry.scope,
+            ...(entry.source ? { source: entry.source } : {}),
+            filePath: entry.filePath,
+          },
+    );
+    const query = options.query?.trim() ? options.query.toLowerCase() : '';
+    return visible
+      .filter(
+        ({ name, description }) =>
+          name.toLowerCase().includes(query) ||
+          description?.toLowerCase().includes(query),
+      )
+      .slice(0, options.maxResults ?? DEFAULT_MAX_RESULTS);
+  }
+
+  /**
+   * Template references for a remote caller. The check uses the file that
+   * discovery read, wherever it is in the commands folder. A template without
+   * that file loses its description.
+   */
+  private async hideRestrictedTemplates(
+    templates: readonly AntigravitySlashTemplateRef[],
+    workspaceRoot: string,
+  ): Promise<AntigravitySlashTemplateRef[]> {
+    // The file paths are real paths, so the owning folders must be as well.
+    const [userRoot, projectRoot] = await Promise.all([
+      realFolder(path.join(os.homedir(), '.claude', 'commands')),
+      realFolder(workspaceRoot),
+    ]);
+    const readable = await this.checkOwnedFiles(
+      templates.map(({ scope, file }) => ({
+        root: scope === 'user' ? userRoot : projectRoot,
+        file: file?.realPath,
+      })),
+    );
+    // The check is of the file that is there now. The description is of the file
+    // that the scan read, so both must be the same file.
+    const unchanged = await Promise.all(
+      templates.map(({ file }) => isSameFile(file)),
+    );
+    return templates.map((template, index) =>
+      readable[index] && unchanged[index]
+        ? template
+        : { ...template, description: '' },
+    );
+  }
+
+  /** The policy result per file; a file without a path or an owner is refused. */
+  private async checkOwnedFiles(
+    files: readonly {
+      readonly root: string | undefined;
+      readonly file: string | undefined;
+    }[],
+  ): Promise<boolean[]> {
+    const known = files.flatMap(({ root, file }, index) =>
+      root && file ? [{ root, file, index }] : [],
+    );
+    const checked = await checkRemoteReadableFiles(
+      known,
+      this.workspaceProvider?.getWorkspaceFolders?.() ?? [],
+    );
+    const readable = new Array<boolean>(files.length).fill(false);
+    known.forEach(({ index }, position) => {
+      readable[index] = checked[position];
+    });
+    return readable;
+  }
+
   private async listAntigravityCommands(input: {
     readonly providerId: string;
     readonly sessionId?: string;
     readonly workspaceRoot?: string;
     readonly query?: string;
     readonly maxResults?: number;
+    readonly remote: boolean;
   }): Promise<{ success: true; commands: AutocompleteCommandInfo[] }> {
     if (!this.antigravityLookup) {
       return { success: true, commands: [] };
@@ -300,11 +494,14 @@ export class AutocompleteRpcHandlers {
       providerId: input.providerId,
       workspaceRoot: effectiveRoot,
     });
-    const templateRefs = await this.antigravityLookup.listTemplates({
+    const listedTemplates = await this.antigravityLookup.listTemplates({
       sessionId: input.sessionId,
       providerId: input.providerId,
       workspaceRoot: effectiveRoot,
     });
+    const templateRefs = input.remote
+      ? await this.hideRestrictedTemplates(listedTemplates, effectiveRoot)
+      : listedTemplates;
     const templatesByFolded = new Map<string, AntigravitySlashTemplateRef>();
     for (const tpl of templateRefs) {
       if (!templatesByFolded.has(tpl.folded)) {

@@ -102,3 +102,15 @@ export const BROWSER_STORAGE_KEYS = {
   state: 'ptah.remote.webviewState.v1',
 } as const;
 export const REMOTE_PANEL_ID = 'ptah.panel.remote';
+
+export const REMOTE_PING = {
+  feature: 'ping',
+  hostRateLimitMs: 1_000,
+  wakeBurstMs: 250,
+  minIntervalMs: 1_250,
+  timeoutMinMs: 4_000,
+  timeoutInitialMs: 5_000,
+  timeoutMaxMs: 8_000,
+  timeoutMultiplier: 3,
+  stormCooldownMs: 30_000,
+} as const;

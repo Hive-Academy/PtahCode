@@ -1,0 +1,263 @@
+<section
+  #pane
+  tabindex="-1"
+  class="graph-pane outline-none"
+  [class.is-fullscreen]="fullscreen()"
+  data-testid="memory-graph-view"
+  aria-label="Memory graph"
+  [attr.role]="fullscreen() ? 'dialog' : null"
+  [attr.aria-modal]="fullscreen() ? 'true' : null"
+  (keydown)="onPaneKeydown($event)"
+>
+  <ptah-memory-graph-toolbar
+    #toolbar
+    [searchQuery]="state.searchQuery()"
+    [matchCount]="state.matchIds().size"
+    [activeFilterCount]="activeFilterCount()"
+    [filtersOpen]="filtersOpen()"
+    [filterPanelId]="filterPanelId"
+    [rangeLabel]="rangeLabel()"
+    [shownCount]="state.nodes().length"
+    [totalMatching]="state.totalMatching()"
+    [linkCount]="state.edges().length"
+    [capped]="state.capped()"
+    [canShowMax]="canShowMax()"
+    [summaryOpen]="summaryOpen()"
+    [fullscreen]="fullscreen()"
+    [narrow]="isNarrow()"
+    [phone]="isPhone()"
+    (filtersToggle)="toggleFilters()"
+    (searchQueryChange)="onSearchQuery($event)"
+    (matchPrev)="stepMatch(-1)"
+    (matchNext)="stepMatch(1)"
+    (clearRange)="clearCreatedRange()"
+    (showMax)="state.showUpToMax()"
+    (summaryToggle)="toggleSummary()"
+    (fullscreenToggle)="toggleFullscreen()"
+  />
+  @if (
+    !state.semanticAvailable() ||
+    state.error() ||
+    rendererError() ||
+    actionError()
+  ) {
+    <div
+      class="flex flex-none flex-col gap-1 border-b border-surface-border bg-surface-2 px-3 py-1.5 text-sm"
+    >
+      @if (!state.semanticAvailable()) {
+        <div
+          data-testid="memory-graph-vec-off"
+          role="alert"
+          class="flex flex-wrap items-center gap-2"
+        >
+          <span>Semantic links are unavailable.</span>
+          <button
+            ptahButton
+            type="button"
+            size="xs"
+            variant="outline"
+            class="text-sm"
+            (click)="openHealth.emit()"
+          >
+            Open Health
+          </button>
+        </div>
+      }
+      @if (state.error()) {
+        <div
+          data-testid="memory-graph-error"
+          role="alert"
+          class="flex flex-wrap items-center gap-2"
+        >
+          <span>{{ state.error() }}</span>
+          <button
+            ptahButton
+            type="button"
+            size="xs"
+            variant="outline"
+            class="text-sm"
+            (click)="state.refresh()"
+          >
+            Retry
+          </button>
+        </div>
+      }
+      @if (rendererError()) {
+        <div data-testid="memory-graph-renderer-error" role="alert">
+          {{ rendererError() }}
+        </div>
+      }
+      @if (actionError()) {
+        <div data-testid="memory-graph-action-error" role="alert">
+          {{ actionError() }}
+        </div>
+      }
+    </div>
+  }
+  <div class="graph-grid">
+    @if (filtersOpen()) {
+      @if (filterPanelMode() === 'sheet') {
+        <div
+          class="graph-scrim"
+          aria-hidden="true"
+          (click)="closeFilters(true)"
+        ></div>
+      }
+      <div
+        #filterRailWrap
+        class="graph-rail"
+        [class.is-overlay]="filterPanelMode() === 'overlay'"
+        [class.is-sheet]="filterPanelMode() === 'sheet'"
+      >
+        <ptah-memory-graph-filter-rail
+          #filterRail
+          [panelId]="filterPanelId"
+          [panelMode]="filterPanelMode()"
+          [timestamps]="timestamps()"
+          [edgeColors]="edgeColors()"
+          (relayout)="canvas()?.relayout()"
+          (closed)="closeFilters(true)"
+        />
+      </div>
+    }
+    <div class="graph-main">
+      <div class="graph-canvas">
+        @if (state.loading() && !state.result()) {
+          <div
+            data-testid="memory-graph-loading"
+            role="status"
+            class="p-6 text-sm"
+          >
+            Loading memory graph
+          </div>
+        } @else if (state.result() && state.nodes().length === 0) {
+          @if (state.isDefaultFilters()) {
+            <div data-testid="memory-graph-empty" class="space-y-2 p-6 text-sm">
+              <h3 class="text-base font-semibold">No memories yet</h3>
+              <p class="text-base-content-muted">
+                Thoth captures facts and decisions as you chat. Keep working and
+                they will appear here as a graph.
+              </p>
+            </div>
+          } @else {
+            <div
+              data-testid="memory-graph-filtered-empty"
+              class="space-y-2 p-6 text-sm"
+            >
+              <p>No memories match these filters.</p>
+              <button
+                ptahButton
+                type="button"
+                size="sm"
+                variant="outline"
+                class="text-sm"
+                (click)="state.resetFilters()"
+              >
+                Reset filters
+              </button>
+            </div>
+          }
+        } @else if (state.result()) {
+          <ptah-memory-graph-canvas
+            #graphCanvas
+            [model]="model()"
+            [selectedIds]="state.selectedIds()"
+            [highlightIds]="highlightIds()"
+            [focusDistances]="focusDistances()"
+            [markerIds]="markerIds()"
+            [openGroupId]="state.openGroupId()"
+            [groups]="state.groupAssignment()?.groups ?? []"
+            [groupPalette]="palette().cluster"
+            [frozen]="state.view().frozen"
+            [showLabels]="state.view().showLabels"
+            [edges]="state.edges()"
+            [showMinimap]="showMinimap() && !inspectorOpen()"
+            [showLegend]="!isPhone()"
+            [inspectorOpen]="inspectorOpen() && !isPhone()"
+            [colorBy]="state.view().colorBy"
+            [edgeColors]="edgeColors()"
+            (nodeSelect)="onCanvasNodeSelect($event)"
+            (nodeEnter)="onCanvasNodeEnter($event)"
+            (selectionClear)="onCanvasSelectionClear()"
+            (groupClose)="state.openGroup(null)"
+            (rendererError)="rendererError.set($event)"
+          />
+        }
+        @if (summaryOpen()) {
+          <div class="graph-summary">
+            <ptah-memory-graph-summary
+              #summaryPanel
+              [nodes]="state.nodes()"
+              [edges]="state.edges()"
+              [totalMatching]="state.totalMatching()"
+              [capped]="state.capped()"
+              [grouping]="state.view().groupBy !== 'none'"
+              [groupAssignment]="state.groupAssignment()"
+              [groupsPending]="state.groupsPending()"
+              [groupsFailed]="state.groupsFailed()"
+              [openGroupId]="state.openGroupId()"
+              [collapse]="state.view().collapse"
+              [groupPalette]="palette().cluster"
+              [markerCounts]="state.markers().counts"
+              [activeMarkers]="state.activeMarkers()"
+              [semanticAvailable]="state.semanticAvailable()"
+              (openGroup)="state.openGroup($event)"
+              (markerToggle)="state.toggleMarker($event)"
+              [canShowMax]="isPhone() && canShowMax()"
+              (showMax)="state.showUpToMax()"
+              (selectNode)="openFromSummary($event)"
+              (closed)="closeSummary(true)"
+            />
+          </div>
+        }
+        @if (inspectorOpen()) {
+          @if (isPhone()) {
+            <div
+              class="graph-scrim"
+              aria-hidden="true"
+              (click)="closeInspector(true)"
+            ></div>
+          }
+          <div
+            #inspectorWrap
+            class="graph-inspector"
+            [class.is-sheet]="isPhone()"
+          >
+            <ptah-memory-inspector
+              #inspector
+              [nodes]="state.selectedNodes()"
+              [connected]="connected()"
+              [detail]="detail()"
+              [detailLoading]="detailLoading()"
+              [busy]="busy()"
+              [sheet]="isPhone()"
+              [restoreLinkFocus]="restoreLinkFocus()"
+              [markers]="inspectorMarkers()"
+              [groupName]="inspectorGroupName()"
+              [focusSteps]="state.focusSteps()"
+              (focusStepsChange)="state.setFocusSteps($event)"
+              (pin)="runAction('pin', [$event])"
+              (unpin)="runAction('unpin', [$event])"
+              (forget)="runAction('forget', [$event])"
+              (followLink)="selectFromInspector($event)"
+              (closed)="closeInspector(true)"
+            />
+          </div>
+        }
+      </div>
+      @if (state.selectedNodes().length >= 2) {
+        <div class="flex-none p-2">
+          <ptah-memory-graph-selection-bar
+            [count]="state.selectedNodes().length"
+            [ids]="selectedNodeIds()"
+            [busy]="busy()"
+            (pinAll)="runAction('pin', selectedNodeIds())"
+            (unpinAll)="runAction('unpin', selectedNodeIds())"
+            (forgetAll)="runAction('forget', selectedNodeIds())"
+            (clear)="closeInspector(true)"
+          />
+        </div>
+      }
+    </div>
+  </div>
+</section>

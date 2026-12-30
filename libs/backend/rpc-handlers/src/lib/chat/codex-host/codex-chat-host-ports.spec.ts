@@ -12,6 +12,7 @@ import {
 } from '@ptah-extension/platform-core';
 import {
   PTAH_UI_HINT_CODEX,
+  VISUAL_REPORTS_TEXT_CODEX,
   UNROUTABLE_PERMISSION_TIMEOUT_MS,
   buildSystemAbortPermissionMessage,
   type PermissionPromptLifecycleEvent,
@@ -45,12 +46,21 @@ import { CodexChatOptionError } from './codex-chat-profile-options';
 import { ChatRuntimeProfileService } from '../session/chat-runtime-profile.service';
 import { createChatRuntimeAdmission } from '../session/chat-runtime-admission';
 
-jest.mock('../../../../../codex-runtime/src/lib/select-codex-executable', () => ({
-  ...jest.requireActual('../../../../../codex-runtime/src/lib/select-codex-executable'),
-  assertCodexApiExecutableSupported: jest.fn(async () => undefined),
-}));
+jest.mock(
+  '../../../../../codex-runtime/src/lib/select-codex-executable',
+  () => ({
+    ...jest.requireActual(
+      '../../../../../codex-runtime/src/lib/select-codex-executable',
+    ),
+    assertCodexApiExecutableSupported: jest.fn(async () => undefined),
+  }),
+);
 jest.mock('@ptah-extension/cli-agent-runtime', () => ({
-  readCodexUserMcpServerNames: jest.fn(async () => ({ complete: true, names: [], warnings: [] })),
+  readCodexUserMcpServerNames: jest.fn(async () => ({
+    complete: true,
+    names: [],
+    warnings: [],
+  })),
 }));
 
 jest.mock('@ptah-extension/agent-sdk', () => {
@@ -60,8 +70,9 @@ jest.mock('@ptah-extension/agent-sdk', () => {
   return {
     CodexChatAdapterError: jest.requireActual<
       typeof import('../../../../../agent-sdk/src/lib/codex-app-server/codex-chat-adapter-error')
-    >('../../../../../agent-sdk/src/lib/codex-app-server/codex-chat-adapter-error')
-      .CodexChatAdapterError,
+    >(
+      '../../../../../agent-sdk/src/lib/codex-app-server/codex-chat-adapter-error',
+    ).CodexChatAdapterError,
     presentCodexApproval: jest.requireActual<
       typeof import('../../../../../agent-sdk/src/lib/codex-app-server/codex-tool-presentation')
     >(
@@ -71,6 +82,14 @@ jest.mock('@ptah-extension/agent-sdk', () => {
       typeof import('../../../../../agent-sdk/src/lib/prompt-harness/ptah-ui-hint')
     >('../../../../../agent-sdk/src/lib/prompt-harness/ptah-ui-hint')
       .PTAH_UI_HINT_CODEX,
+    VISUAL_REPORTS_TEXT_CODEX: jest.requireActual<
+      typeof import('../../../../../agent-sdk/src/lib/prompt-harness/visual-reports-text')
+    >('../../../../../agent-sdk/src/lib/prompt-harness/visual-reports-text')
+      .VISUAL_REPORTS_TEXT_CODEX,
+    visualReportsActive: jest.requireActual<
+      typeof import('../../../../../agent-sdk/src/lib/prompt-harness/visual-reports-gate')
+    >('../../../../../agent-sdk/src/lib/prompt-harness/visual-reports-gate')
+      .visualReportsActive,
     SDK_TOKENS: { RUNTIME_HOST_CAPABILITIES: Symbol.for('caps') },
     PTAH_MCP_PORT: 51820,
     UNROUTABLE_PERMISSION_TIMEOUT_MS:
@@ -147,7 +166,9 @@ describe('Codex chat host ports', () => {
       .mockReturnValue('ask');
     const drained: FlatStreamEventUnion[] = [];
     const mcpCredentials = {
-      issue: jest.fn<string, Parameters<IMcpCallerCredentials['issue']>>(() => mcpToken),
+      issue: jest.fn<string, Parameters<IMcpCallerCredentials['issue']>>(
+        () => mcpToken,
+      ),
       revokeSubject: jest.fn(),
     };
     const streamEventsToWebview = jest.fn(
@@ -155,20 +176,30 @@ describe('Codex chat host ports', () => {
         for await (const event of stream) drained.push(event);
       },
     );
-    const admit = jest.fn<Promise<boolean>, [string, string]>().mockResolvedValue(true);
+    const admit = jest
+      .fn<Promise<boolean>, [string, string]>()
+      .mockResolvedValue(true);
     const forHome = jest.fn();
     const { NativeApiKeyAccess } = jest.requireActual<
       typeof import('../../../../../auth-providers/src/lib/auth/native-api-key-access')
     >('../../../../../auth-providers/src/lib/auth/native-api-key-access');
-    const getProviderKey = jest.fn<Promise<string | undefined>, [string]>().mockResolvedValue(sentinel);
+    const getProviderKey = jest
+      .fn<Promise<string | undefined>, [string]>()
+      .mockResolvedValue(sentinel);
     const deps: CodexChatHostPortsDeps = {
       nativeKeys: new NativeApiKeyAccess({
-        getProviderKey, setProviderKey: jest.fn(), deleteProviderKey: jest.fn(),
+        getProviderKey,
+        setProviderKey: jest.fn(),
+        deleteProviderKey: jest.fn(),
       }),
       selectionSnapshot: {
         selectForOpen: async () => ({
-          selected: { path: realpathSync(process.execPath), version: '0.177.3',
-            source: 'installed', reason: 'Using installed Codex 0.177.3.' },
+          selected: {
+            path: realpathSync(process.execPath),
+            version: '0.177.3',
+            source: 'installed',
+            reason: 'Using installed Codex 0.177.3.',
+          },
         }),
       },
       billingAuth: { admit, forHome },
@@ -247,17 +278,25 @@ describe('Codex chat host ports', () => {
     const h = harness();
     const usageRefForHome = jest.fn().mockResolvedValue('ambient:test');
     h.deps.usageRefForHome = usageRefForHome;
-    expect(await h.ports.profile(config())).toMatchObject({ usageRef: 'ambient:test' });
+    expect(await h.ports.profile(config())).toMatchObject({
+      usageRef: 'ambient:test',
+    });
     expect(usageRefForHome).toHaveBeenCalledWith(workspace);
     h.deps.usageRefFor = () => 'admitted';
-    expect(await h.ports.profile(config())).toMatchObject({ usageRef: 'admitted' });
+    expect(await h.ports.profile(config())).toMatchObject({
+      usageRef: 'admitted',
+    });
     expect(usageRefForHome).toHaveBeenCalledTimes(1);
   });
 
   it('fails the open when the home usage reference cannot be resolved', async () => {
     const h = harness();
-    h.deps.usageRefForHome = async () => { throw new Error('usage-ref-unavailable'); };
-    await expect(h.ports.profile(config())).rejects.toThrow('usage-ref-unavailable');
+    h.deps.usageRefForHome = async () => {
+      throw new Error('usage-ref-unavailable');
+    };
+    await expect(h.ports.profile(config())).rejects.toThrow(
+      'usage-ref-unavailable',
+    );
   });
 
   const noTab = () => ({
@@ -269,7 +308,11 @@ describe('Codex chat host ports', () => {
   // Exercise the actual serialized runtime and inspect outgoing JSON-RPC frames.
   function chatRuntime(h: ReturnType<typeof harness>) {
     const frames: { method: string; id?: number }[] = [];
-    const server = { account: 'chatgpt' as string | null, turnStatus: 'completed', modelProvider: 'openai' };
+    const server = {
+      account: 'chatgpt' as string | null,
+      turnStatus: 'completed',
+      modelProvider: 'openai',
+    };
     const stdout = new PassThrough();
     const events = new EventEmitter();
     const stdin = new Writable({
@@ -280,23 +323,45 @@ describe('Codex chat host ports', () => {
         if (frame.id === undefined) return;
         const results: Record<string, unknown> = {
           initialize: {
-            codexHome: realpathSync(workspace), platformFamily: 'unix',
-            platformOs: 'linux', userAgent: 'test',
+            codexHome: realpathSync(workspace),
+            platformFamily: 'unix',
+            platformOs: 'linux',
+            userAgent: 'test',
           },
-          'account/read': { account: server.account && { type: server.account } },
+          'account/read': {
+            account: server.account && { type: server.account },
+          },
           'model/list': { data: [] },
-          'turn/start': { turn: { id: 'first', status: server.turnStatus, items: [] } },
+          'turn/start': {
+            turn: { id: 'first', status: server.turnStatus, items: [] },
+          },
         };
         const result = results[frame.method] ?? {
           thread: {
-            id, cliVersion: '0.165.0', createdAt: 1, updatedAt: 1, cwd: workspace,
-            ephemeral: false, modelProvider: server.modelProvider, preview: '', projectId: null,
-            sessionId: id, source: 'appServer', status: { type: 'idle' }, turns: [],
+            id,
+            cliVersion: '0.165.0',
+            createdAt: 1,
+            updatedAt: 1,
+            cwd: workspace,
+            ephemeral: false,
+            modelProvider: server.modelProvider,
+            preview: '',
+            projectId: null,
+            sessionId: id,
+            source: 'appServer',
+            status: { type: 'idle' },
+            turns: [],
           },
-          approvalPolicy: 'on-request', approvalsReviewer: 'user', cwd: workspace,
-          model: 'gpt-5', modelProvider: server.modelProvider, sandbox: { type: 'readOnly' },
+          approvalPolicy: 'on-request',
+          approvalsReviewer: 'user',
+          cwd: workspace,
+          model: 'gpt-5',
+          modelProvider: server.modelProvider,
+          sandbox: { type: 'readOnly' },
         };
-        queueMicrotask(() => stdout.write(JSON.stringify({ id: frame.id, result }) + '\n'));
+        queueMicrotask(() =>
+          stdout.write(JSON.stringify({ id: frame.id, result }) + '\n'),
+        );
       },
       final(done) {
         done();
@@ -304,19 +369,38 @@ describe('Codex chat host ports', () => {
       },
     });
     const child = Object.assign(events, {
-      stdin, stdout, stderr: new PassThrough(), pid: 42, whenSpawned: Promise.resolve(42),
-      exitCode: null, signalCode: null, killed: false, kill: () => events.emit('close', 1, null),
+      stdin,
+      stdout,
+      stderr: new PassThrough(),
+      pid: 42,
+      whenSpawned: Promise.resolve(42),
+      exitCode: null,
+      signalCode: null,
+      killed: false,
+      kill: () => events.emit('close', 1, null),
     });
     const spawnProcess = jest.fn(() => child);
-    const store = { persist: jest.fn().mockResolvedValue(undefined), markInactive: jest.fn(), read: jest.fn() };
+    const store = {
+      persist: jest.fn().mockResolvedValue(undefined),
+      markInactive: jest.fn(),
+      read: jest.fn(),
+    };
     const runtime = new CodexRuntime({
-      spawner: { spawnProcess }, store, logger: h.logger,
+      spawner: { spawnProcess },
+      store,
+      logger: h.logger,
       selectionSnapshot: {
         selectForOpen: async () => ({
-          selected: { path: realpathSync(process.execPath), version: '0.165.0',
-            source: 'installed', reason: 'Using installed Codex 0.165.0.' },
+          selected: {
+            path: realpathSync(process.execPath),
+            version: '0.165.0',
+            source: 'installed',
+            reason: 'Using installed Codex 0.165.0.',
+          },
         }),
-        current: jest.fn(), markUnsupported: jest.fn(), activateFallback: jest.fn(),
+        current: jest.fn(),
+        markUnsupported: jest.fn(),
+        activateFallback: jest.fn(),
       },
       sink: { request: async () => 'decline' },
       clock: {
@@ -327,57 +411,80 @@ describe('Codex chat host ports', () => {
         },
       },
     });
-    const methods = () => frames.map(frame => frame.method);
+    const methods = () => frames.map((frame) => frame.method);
     return { runtime, server, methods, frames, spawnProcess, store };
   }
 
-  it.each([
-    ['openai-codex', 'chatgpt', 'apiKey'],
-  ] as const)('rechecks %s before each turn and closes on displacement', async (provider, account, other) => {
-    const h = harness(provider);
-    const { profile } = await h.ports.profile(config());
-    const { runtime, server, methods, store } = chatRuntime(h);
-    server.account = account;
-    try {
-      const context = await runtime.open(profile);
-      await context.startTurn({ text: 'allowed' });
-      server.account = other;
-      await expect(context.startTurn({ text: 'blocked' })).rejects.toThrow('Codex account unavailable');
+  it.each([['openai-codex', 'chatgpt', 'apiKey']] as const)(
+    'rechecks %s before each turn and closes on displacement',
+    async (provider, account, other) => {
+      const h = harness(provider);
+      const { profile } = await h.ports.profile(config());
+      const { runtime, server, methods, store } = chatRuntime(h);
       server.account = account;
-      await expect(context.startTurn({ text: 'stale' })).rejects.toThrow();
-      expect(methods().filter(method => method === 'turn/start')).toHaveLength(1);
-      expect(methods().filter(method => method === 'account/read')).toHaveLength(3);
-      expect(h.admit.mock.calls).toEqual(Array(2).fill([profile.normalizedHome, provider]));
-      expect(h.forHome).not.toHaveBeenCalled();
-      expect(store.persist).toHaveBeenCalledTimes(1);
-    } finally {
-      await runtime.close();
-    }
-  });
+      try {
+        const context = await runtime.open(profile);
+        await context.startTurn({ text: 'allowed' });
+        server.account = other;
+        await expect(context.startTurn({ text: 'blocked' })).rejects.toThrow(
+          'Codex account unavailable',
+        );
+        server.account = account;
+        await expect(context.startTurn({ text: 'stale' })).rejects.toThrow();
+        expect(
+          methods().filter((method) => method === 'turn/start'),
+        ).toHaveLength(1);
+        expect(
+          methods().filter((method) => method === 'account/read'),
+        ).toHaveLength(3);
+        expect(h.admit.mock.calls).toEqual(
+          Array(2).fill([profile.normalizedHome, provider]),
+        );
+        expect(h.forHome).not.toHaveBeenCalled();
+        expect(store.persist).toHaveBeenCalledTimes(1);
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
 
-  it.each([true, false])('refuses reserved ptah or incomplete discovery only on API chat (complete %s)', async complete => {
-    const discovery = { complete, names: complete ? ['ptah'] : [], warnings: [] };
-    const read = jest.mocked(readCodexUserMcpServerNames).mockResolvedValueOnce(discovery);
-    read.mockClear();
-    const subscription = harness();
-    await expect(subscription.ports.profile(config())).resolves.toBeDefined();
-    expect(read).not.toHaveBeenCalled();
-    const api = harness('codex-api');
-    await expect(api.ports.profile({ ...config(), mcpServerRunning: true }))
-      .rejects.toThrow('Codex chat MCP isolation: unavailable');
-    expect(api.mcpCredentials.revokeSubject).toHaveBeenCalledTimes(1);
-    expect(api.getProviderKey).not.toHaveBeenCalled();
-  });
+  it.each([true, false])(
+    'refuses reserved ptah or incomplete discovery only on API chat (complete %s)',
+    async (complete) => {
+      const discovery = {
+        complete,
+        names: complete ? ['ptah'] : [],
+        warnings: [],
+      };
+      const read = jest
+        .mocked(readCodexUserMcpServerNames)
+        .mockResolvedValueOnce(discovery);
+      read.mockClear();
+      const subscription = harness();
+      await expect(subscription.ports.profile(config())).resolves.toBeDefined();
+      expect(read).not.toHaveBeenCalled();
+      const api = harness('codex-api');
+      await expect(
+        api.ports.profile({ ...config(), mcpServerRunning: true }),
+      ).rejects.toThrow('Codex chat MCP isolation: unavailable');
+      expect(api.mcpCredentials.revokeSubject).toHaveBeenCalledTimes(1);
+      expect(api.getProviderKey).not.toHaveBeenCalled();
+    },
+  );
 
   it('refuses an inherited server shadowed by an HTTP override before API key access', async () => {
     const h = harness('codex-api');
     const discovery = { complete: true, names: ['notion'], warnings: [] };
     jest.mocked(readCodexUserMcpServerNames).mockResolvedValueOnce(discovery);
-    await expect(h.ports.profile({
-      ...config(),
-      mcpServerRunning: true,
-      mcpServersOverride: { notion: { type: 'http', url: 'https://example.org/mcp' } },
-    })).rejects.toThrow('Codex chat MCP isolation: unavailable');
+    await expect(
+      h.ports.profile({
+        ...config(),
+        mcpServerRunning: true,
+        mcpServersOverride: {
+          notion: { type: 'http', url: 'https://example.org/mcp' },
+        },
+      }),
+    ).rejects.toThrow('Codex chat MCP isolation: unavailable');
     expect(h.getProviderKey).not.toHaveBeenCalled();
     expect(h.mcpCredentials.revokeSubject).toHaveBeenCalledTimes(1);
   });
@@ -392,43 +499,79 @@ describe('Codex chat host ports', () => {
       const h = harness(provider);
       const api = provider === 'codex-api';
       if (api) {
-        const discovery = { complete: true, names: ['user-child'], warnings: [] };
-        jest.mocked(readCodexUserMcpServerNames).mockResolvedValueOnce(discovery);
+        const discovery = {
+          complete: true,
+          names: ['user-child'],
+          warnings: [],
+        };
+        jest
+          .mocked(readCodexUserMcpServerNames)
+          .mockResolvedValueOnce(discovery);
       }
       const owners = {
-        ownerForCodexHome: jest.fn(), ownerForCodexApiHome: jest.fn(),
+        ownerForCodexHome: jest.fn(),
+        ownerForCodexApiHome: jest.fn(),
         codexApiSpendOwnerKey: jest.fn(() => 'spend-key'),
       };
       const ports = createCodexChatHostPorts({ ...h.deps, codexOwner: owners });
-      const prepared = await ports.profile({ ...config(), consumer, mcpServerRunning: true });
+      const prepared = await ports.profile({
+        ...config(),
+        consumer,
+        mcpServerRunning: true,
+      });
       const { profile, secrets, apiLaunch } = prepared;
       expect(profile.consumer).toBe(consumer);
       const { runtime, server, frames, methods } = chatRuntime(h);
       server.modelProvider = api ? 'ptah-api' : 'openai';
       try {
-        const context = await runtime.open(profile, undefined, secrets, apiLaunch?.selection,
-          apiLaunch && { apiCredential: apiLaunch.apiCredential });
-        await expect(ports.resolveBilling?.(context, profile.normalizedHome)).resolves.toMatchObject(
-          api ? { billingMode: 'api-key', ownerKey: 'spend-key' } : { billingMode: 'subscription' },
+        const context = await runtime.open(
+          profile,
+          undefined,
+          secrets,
+          apiLaunch?.selection,
+          apiLaunch && { apiCredential: apiLaunch.apiCredential },
         );
-        const frame = frames.find(f => f.method === 'thread/start');
+        await expect(
+          ports.resolveBilling?.(context, profile.normalizedHome),
+        ).resolves.toMatchObject(
+          api
+            ? { billingMode: 'api-key', ownerKey: 'spend-key' }
+            : { billingMode: 'subscription' },
+        );
+        const frame = frames.find((f) => f.method === 'thread/start');
         const ptah = expect.objectContaining({ url: expect.any(String) });
         if (api) {
           expect(profile.disabledUserMcpServers).toEqual(['user-child']);
-          expect(frame).toMatchObject({ params: { config: {
-            mcp_servers: { 'user-child': { enabled: false }, ptah },
-          } } });
-          expect(frame).toMatchObject({ params: { modelProvider: 'ptah-api' } });
+          expect(frame).toMatchObject({
+            params: {
+              config: {
+                mcp_servers: { 'user-child': { enabled: false }, ptah },
+              },
+            },
+          });
+          expect(frame).toMatchObject({
+            params: { modelProvider: 'ptah-api' },
+          });
           expect(methods()).not.toContain('account/read');
           expect(h.admit).not.toHaveBeenCalled();
-          expect(owners.codexApiSpendOwnerKey).toHaveBeenCalledWith(profile.normalizedHome);
+          expect(owners.codexApiSpendOwnerKey).toHaveBeenCalledWith(
+            profile.normalizedHome,
+          );
         } else {
           expect(profile.disabledUserMcpServers).toBeUndefined();
-          expect(frame).toMatchObject({ params: { config: { 'mcp_servers.ptah': ptah } } });
+          expect(frame).toMatchObject({
+            params: { config: { 'mcp_servers.ptah': ptah } },
+          });
           expect(frame).not.toHaveProperty('params.config.mcp_servers');
           expect(h.getProviderKey).not.toHaveBeenCalled();
         }
-        expect(JSON.stringify([frames, profile, jest.mocked(h.logger.error).mock.calls])).not.toContain(sentinel);
+        expect(
+          JSON.stringify([
+            frames,
+            profile,
+            jest.mocked(h.logger.error).mock.calls,
+          ]),
+        ).not.toContain(sentinel);
       } finally {
         await runtime.close();
         prepared.releasePtahCredential?.();
@@ -436,21 +579,33 @@ describe('Codex chat host ports', () => {
     },
   );
 
-  it.each(['missing', 'unreadable'])('refuses a %s key without consulting the home', async state => {
-    const h = harness('codex-api');
-    if (state === 'missing') h.getProviderKey.mockResolvedValue(undefined);
-    else h.getProviderKey.mockRejectedValue(new Error(sentinel));
-    await expect(h.ports.profile(config())).rejects.toThrow('Codex chat billing: unavailable');
-    expect(h.admit).not.toHaveBeenCalled();
-    expect(h.forHome).not.toHaveBeenCalled();
-    expect(JSON.stringify(jest.mocked(h.logger.error).mock.calls)).not.toContain(sentinel);
-  });
+  it.each(['missing', 'unreadable'])(
+    'refuses a %s key without consulting the home',
+    async (state) => {
+      const h = harness('codex-api');
+      if (state === 'missing') h.getProviderKey.mockResolvedValue(undefined);
+      else h.getProviderKey.mockRejectedValue(new Error(sentinel));
+      await expect(h.ports.profile(config())).rejects.toThrow(
+        'Codex chat billing: unavailable',
+      );
+      expect(h.admit).not.toHaveBeenCalled();
+      expect(h.forHome).not.toHaveBeenCalled();
+      expect(
+        JSON.stringify(jest.mocked(h.logger.error).mock.calls),
+      ).not.toContain(sentinel);
+    },
+  );
 
   it('refuses subscription identity on API restore before reading the key', async () => {
     const h = harness('codex-api');
     h.readResumeIdentity.mockResolvedValue({
-      contextId: 'context', threadId: id, processGeneration: 1, normalizedHome: workspace,
-      workspaceId: workspace, profileFingerprint: 'fixture', providerId: 'openai-codex',
+      contextId: 'context',
+      threadId: id,
+      processGeneration: 1,
+      normalizedHome: workspace,
+      workspaceId: workspace,
+      profileFingerprint: 'fixture',
+      providerId: 'openai-codex',
     });
     await expect(h.ports.profile(config(), id)).rejects.toThrow(
       'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.',
@@ -458,52 +613,79 @@ describe('Codex chat host ports', () => {
     expect(h.getProviderKey).not.toHaveBeenCalled();
   });
 
-  it.each(['chat', 'gateway'] as const)('resumes an env-key %s thread with a fresh credential', async consumer => {
-    const h = harness('codex-api');
-    const request = { ...config(), consumer, mcpServerRunning: true };
-    const initial = await h.ports.profile(request);
-    initial.releasePtahCredential?.();
-    const { normalizedHome, contextId, providerId, profileFingerprint } = initial.profile;
-    h.readResumeIdentity.mockResolvedValue({
-      threadId: id, processGeneration: 1, normalizedHome, contextId, providerId,
-      profileFingerprint, workspaceId: workspace, apiTransport: 'env-key',
-    });
-    const discovery = { complete: true, names: ['new-child'], warnings: [] };
-    jest.mocked(readCodexUserMcpServerNames).mockResolvedValueOnce(discovery);
-    const { profile, resume, apiLaunch, secrets, releasePtahCredential } = await h.ports.profile(request, id);
-    expect(profile.consumer).toBe(consumer);
-    expect(apiLaunch?.apiCredential).not.toBe(initial.apiLaunch?.apiCredential);
-    const { runtime, server, methods, frames } = chatRuntime(h);
-    server.modelProvider = 'ptah-api';
-    try {
-      const context = await runtime.open(profile, resume, secrets, apiLaunch?.selection,
-        { apiCredential: apiLaunch?.apiCredential });
-      await context.startTurn({ text: 'continued' });
-      expect(frames.find(f => f.method === 'thread/resume')).toMatchObject({ params: { config: {
-        mcp_servers: {
-          'new-child': { enabled: false },
-          ptah: expect.objectContaining({ url: expect.any(String) }),
-        },
-      } } });
-      expect(methods()).not.toContain('thread/start');
-      expect(methods()).not.toContain('account/read');
-      expect(JSON.stringify(frames)).not.toContain(sentinel);
-    } finally {
-      await runtime.close();
-      releasePtahCredential?.();
-    }
-  });
+  it.each(['chat', 'gateway'] as const)(
+    'resumes an env-key %s thread with a fresh credential',
+    async (consumer) => {
+      const h = harness('codex-api');
+      const request = { ...config(), consumer, mcpServerRunning: true };
+      const initial = await h.ports.profile(request);
+      initial.releasePtahCredential?.();
+      const { normalizedHome, contextId, providerId, profileFingerprint } =
+        initial.profile;
+      h.readResumeIdentity.mockResolvedValue({
+        threadId: id,
+        processGeneration: 1,
+        normalizedHome,
+        contextId,
+        providerId,
+        profileFingerprint,
+        workspaceId: workspace,
+        apiTransport: 'env-key',
+      });
+      const discovery = { complete: true, names: ['new-child'], warnings: [] };
+      jest.mocked(readCodexUserMcpServerNames).mockResolvedValueOnce(discovery);
+      const { profile, resume, apiLaunch, secrets, releasePtahCredential } =
+        await h.ports.profile(request, id);
+      expect(profile.consumer).toBe(consumer);
+      expect(apiLaunch?.apiCredential).not.toBe(
+        initial.apiLaunch?.apiCredential,
+      );
+      const { runtime, server, methods, frames } = chatRuntime(h);
+      server.modelProvider = 'ptah-api';
+      try {
+        const context = await runtime.open(
+          profile,
+          resume,
+          secrets,
+          apiLaunch?.selection,
+          { apiCredential: apiLaunch?.apiCredential },
+        );
+        await context.startTurn({ text: 'continued' });
+        expect(frames.find((f) => f.method === 'thread/resume')).toMatchObject({
+          params: {
+            config: {
+              mcp_servers: {
+                'new-child': { enabled: false },
+                ptah: expect.objectContaining({ url: expect.any(String) }),
+              },
+            },
+          },
+        });
+        expect(methods()).not.toContain('thread/start');
+        expect(methods()).not.toContain('account/read');
+        expect(JSON.stringify(frames)).not.toContain(sentinel);
+      } finally {
+        await runtime.close();
+        releasePtahCredential?.();
+      }
+    },
+  );
 
   it.each(['turn/start', 'turn/steer', 'thread/compact/start'])(
     'blocks %s if the host withdraws API admission while the child still reports API billing',
-    async method => {
+    async (method) => {
       const h = harness('codex-api');
       const { profile, apiLaunch } = await h.ports.profile(config());
       const { runtime, server, methods, frames } = chatRuntime(h);
       server.modelProvider = 'ptah-api';
       try {
-        const context = await runtime.open(profile, undefined, undefined, apiLaunch?.selection,
-          { apiCredential: apiLaunch?.apiCredential });
+        const context = await runtime.open(
+          profile,
+          undefined,
+          undefined,
+          apiLaunch?.selection,
+          { apiCredential: apiLaunch?.apiCredential },
+        );
         if (method === 'turn/steer') {
           server.turnStatus = 'inProgress';
           await context.startTurn({ text: 'allowed' });
@@ -511,13 +693,16 @@ describe('Codex chat host ports', () => {
         h.getProviderKey.mockRejectedValue(new Error(sentinel));
         const submit = () => {
           if (method === 'thread/compact/start') return context.compact();
-          if (method === 'turn/steer') return context.steer({ text: 'blocked' });
+          if (method === 'turn/steer')
+            return context.steer({ text: 'blocked' });
           return context.startTurn({ text: 'blocked' });
         };
         await expect(submit()).rejects.toThrow('codexApiKeyUnavailable');
         expect(methods()).not.toContain(method);
         expect(methods()).not.toContain('account/read');
-        expect(JSON.stringify([frames, jest.mocked(h.logger.error).mock.calls])).not.toContain(sentinel);
+        expect(
+          JSON.stringify([frames, jest.mocked(h.logger.error).mock.calls]),
+        ).not.toContain(sentinel);
         expect(h.admit).not.toHaveBeenCalled();
         expect(h.forHome).not.toHaveBeenCalled();
       } finally {
@@ -532,7 +717,9 @@ describe('Codex chat host ports', () => {
     const { runtime, server, methods } = chatRuntime(h);
     server.account = null;
     try {
-      await expect(runtime.open(profile)).rejects.toThrow('Codex context could not be opened');
+      await expect(runtime.open(profile)).rejects.toThrow(
+        'Codex context could not be opened',
+      );
       expect(methods()).not.toContain('thread/start');
       expect(h.admit).not.toHaveBeenCalled();
       expect(h.forHome).not.toHaveBeenCalled();
@@ -541,24 +728,33 @@ describe('Codex chat host ports', () => {
     }
   });
 
-  it.each([false, true])('blocks refused thread dispatch (resume %s)', async resume => {
-    const h = harness();
-    if (resume) await resumable(h);
-    const prepared = await h.ports.profile(config(), resume ? id : undefined);
-    const { runtime, methods } = chatRuntime(h);
-    h.admit.mockResolvedValue(false);
-    try {
-      await expect(runtime.open(prepared.profile, prepared.resume)).rejects.toMatchObject({
-        message: 'Codex context could not be opened',
-        cause: { message: 'Codex account unavailable for the selected connection.' },
-      });
-      expect(h.admit.mock.calls).toEqual([[prepared.profile.normalizedHome, 'openai-codex']]);
-      expect(methods()).not.toContain('thread/start');
-      expect(methods()).not.toContain('thread/resume');
-    } finally {
-      await runtime.close();
-    }
-  });
+  it.each([false, true])(
+    'blocks refused thread dispatch (resume %s)',
+    async (resume) => {
+      const h = harness();
+      if (resume) await resumable(h);
+      const prepared = await h.ports.profile(config(), resume ? id : undefined);
+      const { runtime, methods } = chatRuntime(h);
+      h.admit.mockResolvedValue(false);
+      try {
+        await expect(
+          runtime.open(prepared.profile, prepared.resume),
+        ).rejects.toMatchObject({
+          message: 'Codex context could not be opened',
+          cause: {
+            message: 'Codex account unavailable for the selected connection.',
+          },
+        });
+        expect(h.admit.mock.calls).toEqual([
+          [prepared.profile.normalizedHome, 'openai-codex'],
+        ]);
+        expect(methods()).not.toContain('thread/start');
+        expect(methods()).not.toContain('thread/resume');
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
 
   it('refuses a resumed turn after a host switch and keeps admission errors private', async () => {
     const h = harness();
@@ -569,18 +765,28 @@ describe('Codex chat host ports', () => {
     try {
       const context = await runtime.open(prepared.profile, prepared.resume);
       expect(methods()).toContain('thread/resume');
-      expect(frames.find(f => f.method === 'thread/resume')).not.toHaveProperty('params.config.mcp_servers');
+      expect(
+        frames.find((f) => f.method === 'thread/resume'),
+      ).not.toHaveProperty('params.config.mcp_servers');
       h.admit.mockRejectedValueOnce(new Error(sentinel));
       await expect(context.startTurn({ text: 'blocked' })).rejects.toThrow(
         /^Codex account unavailable for the selected connection\.$/,
       );
-      expect(h.admit.mock.calls).toEqual(Array(2).fill([prepared.profile.normalizedHome, 'openai-codex']));
+      expect(h.admit.mock.calls).toEqual(
+        Array(2).fill([prepared.profile.normalizedHome, 'openai-codex']),
+      );
       expect(methods()).not.toContain('turn/start');
-      expect(JSON.stringify([
-        frames, spawnProcess.mock.calls, store.persist.mock.calls, prepared,
-        ...[h.logger.debug, h.logger.info, h.logger.warn, h.logger.error]
-          .map(log => jest.mocked(log).mock.calls),
-      ])).not.toContain(sentinel);
+      expect(
+        JSON.stringify([
+          frames,
+          spawnProcess.mock.calls,
+          store.persist.mock.calls,
+          prepared,
+          ...[h.logger.debug, h.logger.info, h.logger.warn, h.logger.error].map(
+            (log) => jest.mocked(log).mock.calls,
+          ),
+        ]),
+      ).not.toContain(sentinel);
     } finally {
       await runtime.close();
     }
@@ -797,6 +1003,52 @@ describe('Codex chat host ports', () => {
       });
     },
   );
+  describe('visual reports switch (TASK_2026_2652)', () => {
+    const userChat = {
+      ptahUiFence: true,
+      answerAudience: 'user' as const,
+      visualReports: { enabled: true, selectedStyleName: null },
+    };
+    it('appends the Codex switch text right after the hint for a user chat', async () => {
+      const { profile } = await harness().ports.profile({
+        ...config(),
+        ...userChat,
+      });
+      expect(profile.developerPrompt).toBe(
+        `${PTAH_UI_HINT_CODEX}\n\n${VISUAL_REPORTS_TEXT_CODEX}`,
+      );
+      expect(profile.developerPrompt).not.toContain('ptah-surface-authoring');
+    });
+    it.each([
+      ['answerAudience absent', { ...userChat, answerAudience: undefined }],
+      [
+        'answerAudience agent',
+        { ...userChat, answerAudience: 'agent' as const },
+      ],
+      [
+        'the switch off',
+        {
+          ...userChat,
+          visualReports: { enabled: false, selectedStyleName: null },
+        },
+      ],
+      ['no switch snapshot', { ...userChat, visualReports: undefined }],
+      ['no ptah-ui fence', { ...userChat, ptahUiFence: false }],
+      [
+        'the "Visual Reports" style selected',
+        {
+          ...userChat,
+          visualReports: { enabled: true, selectedStyleName: 'Visual Reports' },
+        },
+      ],
+    ])('adds no switch text with %s', async (_label, patch) => {
+      const { profile } = await harness().ports.profile({
+        ...config(),
+        ...patch,
+      });
+      expect(profile.developerPrompt ?? '').not.toContain('# Visual reports');
+    });
+  });
   it.each([false, undefined] as const)(
     'omits the UI hint when the fence is %s',
     async (ptahUiFence) => {
@@ -911,8 +1163,16 @@ describe('Codex chat host ports', () => {
   });
   it('releases only the credential minted for each opening on a shared tab', async () => {
     const h = harness();
-    const first = await h.ports.profile({ ...config(), tabId: chatTab, mcpServerRunning: true });
-    const second = await h.ports.profile({ ...config(), tabId: chatTab, mcpServerRunning: true });
+    const first = await h.ports.profile({
+      ...config(),
+      tabId: chatTab,
+      mcpServerRunning: true,
+    });
+    const second = await h.ports.profile({
+      ...config(),
+      tabId: chatTab,
+      mcpServerRunning: true,
+    });
     const firstSubject = h.mcpCredentials.issue.mock.calls[0]?.[1];
     const secondSubject = h.mcpCredentials.issue.mock.calls[1]?.[1];
     expect(firstSubject).toMatch(/^codex-chat:[0-9a-f-]{36}$/);
@@ -923,7 +1183,9 @@ describe('Codex chat host ports', () => {
     first.releasePtahCredential?.();
     expect(h.mcpCredentials.revokeSubject).toHaveBeenCalledTimes(1);
     expect(h.mcpCredentials.revokeSubject).toHaveBeenCalledWith(firstSubject);
-    expect(h.mcpCredentials.revokeSubject).not.toHaveBeenCalledWith(secondSubject);
+    expect(h.mcpCredentials.revokeSubject).not.toHaveBeenCalledWith(
+      secondSubject,
+    );
     second.releasePtahCredential?.();
     expect(h.mcpCredentials.revokeSubject).toHaveBeenCalledWith(secondSubject);
   });
@@ -932,9 +1194,13 @@ describe('Codex chat host ports', () => {
     h.deps.readSavedPermissionLevel = () => {
       throw new Error('permission lookup failed');
     };
-    await expect(h.ports.profile({
-      ...config(), tabId: chatTab, mcpServerRunning: true,
-    })).rejects.toThrow('permission lookup failed');
+    await expect(
+      h.ports.profile({
+        ...config(),
+        tabId: chatTab,
+        mcpServerRunning: true,
+      }),
+    ).rejects.toThrow('permission lookup failed');
     const subject = h.mcpCredentials.issue.mock.calls[0]?.[1];
     expect(subject).toMatch(/^codex-chat:[0-9a-f-]{36}$/);
     expect(h.mcpCredentials.revokeSubject).toHaveBeenCalledTimes(1);
@@ -942,21 +1208,24 @@ describe('Codex chat host ports', () => {
   });
   it('waits on the authenticated tab catalog for an attached main chat', async () => {
     const h = harness();
-    const waitForSessionCatalog = jest.fn<Promise<McpSessionEvidence | undefined>, []>(
-      async () => ({
-        port: 51820,
-        sessionId: chatTab,
-        workspaceRoot: workspace,
-        toolProfile: 'coding',
-        credentialSubject: h.mcpCredentials.issue.mock.calls[0]?.[1],
-        catalogServedAt: Date.now(),
-        catalogRequestedAt: 1,
-        lastObservedAt: Date.now(),
-      }),
-    );
+    const waitForSessionCatalog = jest.fn<
+      Promise<McpSessionEvidence | undefined>,
+      []
+    >(async () => ({
+      port: 51820,
+      sessionId: chatTab,
+      workspaceRoot: workspace,
+      toolProfile: 'coding',
+      credentialSubject: h.mcpCredentials.issue.mock.calls[0]?.[1],
+      catalogServedAt: Date.now(),
+      catalogRequestedAt: 1,
+      lastObservedAt: Date.now(),
+    }));
     h.deps.catalogProbe = { waitForSessionCatalog };
     const prepared = await h.ports.profile({
-      ...config(), tabId: chatTab, mcpServerRunning: true,
+      ...config(),
+      tabId: chatTab,
+      mcpServerRunning: true,
     });
     const abort = new AbortController();
     expect(await prepared.awaitPtahCatalog?.(abort.signal)).toBe(true);
@@ -1007,9 +1276,12 @@ describe('Codex chat host ports', () => {
     },
   );
   it('refuses a normal main chat when the local Ptah MCP server is down', async () => {
-    await expect(harness().ports.profile({
-      ...config(), mcpServerRunning: false,
-    })).rejects.toMatchObject({ code: 'ptah-mcp-unavailable' });
+    await expect(
+      harness().ports.profile({
+        ...config(),
+        mcpServerRunning: false,
+      }),
+    ).rejects.toMatchObject({ code: 'ptah-mcp-unavailable' });
   });
   async function resumable(h: ReturnType<typeof harness>) {
     const { profile } = await h.ports.profile(config());
@@ -1024,48 +1296,65 @@ describe('Codex chat host ports', () => {
     });
     return profile;
   }
-  it.each(['open', 'resume'] as const)('routes a one-call connector prompt after %s', async (mode) => {
-    const h = harness();
-    if (mode === 'resume') await resumable(h);
-    await h.ports.profile(
-      { ...(mode === 'resume' ? noTab() : { ...config(), tabId: chatTab }), mcpServerRunning: true },
-      mode === 'resume' ? id : undefined,
-    );
-    const approval = h.mcpCredentials.issue.mock.calls[0]?.[0].gatewayApproval;
-    if (approval?.mode !== 'per-call-callback') {
-      throw new Error('Missing connector approval callback');
-    }
-    const { prompt } = approval;
+  it.each(['open', 'resume'] as const)(
+    'routes a one-call connector prompt after %s',
+    async (mode) => {
+      const h = harness();
+      if (mode === 'resume') await resumable(h);
+      await h.ports.profile(
+        {
+          ...(mode === 'resume' ? noTab() : { ...config(), tabId: chatTab }),
+          mcpServerRunning: true,
+        },
+        mode === 'resume' ? id : undefined,
+      );
+      const approval =
+        h.mcpCredentials.issue.mock.calls[0]?.[0].gatewayApproval;
+      if (approval?.mode !== 'per-call-callback') {
+        throw new Error('Missing connector approval callback');
+      }
+      const { prompt } = approval;
 
-    const args = { query: 'benign' };
-    const ask = () => prompt('sample__lookup', args);
-    const answer = async (
-      decision: 'allow' | 'deny',
-      modifiedInput?: Record<string, unknown>,
-    ) => {
-      await Promise.resolve();
-      const payload = parsePermissionRequest(h.broadcastMessage.mock.lastCall?.[1]);
-      if (!payload) throw new Error('Missing connector permission request');
-      expect(payload).toMatchObject({
-        toolName: 'sample__lookup',
-        toolInput: args,
-        canAlwaysAllow: false,
-        ...(mode === 'resume' ? { sessionId: id } : { tabId: chatTab }),
-      });
-      if (mode === 'resume') expect(payload.tabId).toBeUndefined();
-      expect(h.ports.handlePermissionResponse({ id: payload.id, decision, modifiedInput })).toBe(true);
-      expect(h.ports.handlePermissionResponse({ id: payload.id, decision })).toBe(false);
-    };
-    const approved = ask();
-    await answer('allow');
-    await expect(approved).resolves.toBe(true);
-    const refused = ask();
-    await answer('deny');
-    await expect(refused).resolves.toBe(false);
-    const modified = ask();
-    await answer('allow', { query: 'changed' });
-    await expect(modified).resolves.toBe(false);
-  });
+      const args = { query: 'benign' };
+      const ask = () => prompt('sample__lookup', args);
+      const answer = async (
+        decision: 'allow' | 'deny',
+        modifiedInput?: Record<string, unknown>,
+      ) => {
+        await Promise.resolve();
+        const payload = parsePermissionRequest(
+          h.broadcastMessage.mock.lastCall?.[1],
+        );
+        if (!payload) throw new Error('Missing connector permission request');
+        expect(payload).toMatchObject({
+          toolName: 'sample__lookup',
+          toolInput: args,
+          canAlwaysAllow: false,
+          ...(mode === 'resume' ? { sessionId: id } : { tabId: chatTab }),
+        });
+        if (mode === 'resume') expect(payload.tabId).toBeUndefined();
+        expect(
+          h.ports.handlePermissionResponse({
+            id: payload.id,
+            decision,
+            modifiedInput,
+          }),
+        ).toBe(true);
+        expect(
+          h.ports.handlePermissionResponse({ id: payload.id, decision }),
+        ).toBe(false);
+      };
+      const approved = ask();
+      await answer('allow');
+      await expect(approved).resolves.toBe(true);
+      const refused = ask();
+      await answer('deny');
+      await expect(refused).resolves.toBe(false);
+      const modified = ask();
+      await answer('allow', { query: 'changed' });
+      await expect(modified).resolves.toBe(false);
+    },
+  );
 
   it('withholds the gateway attestation for an unroutable session', async () => {
     const h = harness();
@@ -1080,7 +1369,11 @@ describe('Codex chat host ports', () => {
 
   it('settles connector approval when the request is cancelled or prompt delivery fails', async () => {
     const h = harness();
-    await h.ports.profile({ ...config(), tabId: chatTab, mcpServerRunning: true });
+    await h.ports.profile({
+      ...config(),
+      tabId: chatTab,
+      mcpServerRunning: true,
+    });
     const approval = h.mcpCredentials.issue.mock.calls[0]?.[0].gatewayApproval;
     if (approval?.mode !== 'per-call-callback') {
       throw new Error('Missing connector approval callback');
@@ -1090,18 +1383,26 @@ describe('Codex chat host ports', () => {
     const controller = new AbortController();
     const pending = prompt('sample__lookup', {}, controller.signal);
     await Promise.resolve();
-    const payload = parsePermissionRequest(h.broadcastMessage.mock.lastCall?.[1]);
+    const payload = parsePermissionRequest(
+      h.broadcastMessage.mock.lastCall?.[1],
+    );
     if (!payload) throw new Error('Missing connector permission request');
     controller.abort();
     await expect(pending).resolves.toBe(false);
-    expect(h.ports.handlePermissionResponse({ id: payload.id, decision: 'allow' })).toBe(false);
+    expect(
+      h.ports.handlePermissionResponse({ id: payload.id, decision: 'allow' }),
+    ).toBe(false);
 
     h.broadcastMessage.mockRejectedValueOnce(new Error('No renderer'));
     await expect(prompt('sample__lookup', {})).resolves.toBe('unavailable');
   });
   it('times out connector approval, resolves attention, and ignores a late answer', async () => {
     const h = harness();
-    await h.ports.profile({ ...config(), tabId: chatTab, mcpServerRunning: true });
+    await h.ports.profile({
+      ...config(),
+      tabId: chatTab,
+      mcpServerRunning: true,
+    });
     const approval = h.mcpCredentials.issue.mock.calls[0]?.[0].gatewayApproval;
     if (approval?.mode !== 'per-call-callback') {
       throw new Error('Missing connector approval callback');
@@ -1111,13 +1412,16 @@ describe('Codex chat host ports', () => {
     try {
       const pending = approval.prompt('sample__lookup', {});
       await Promise.resolve();
-      const payload = parsePermissionRequest(h.broadcastMessage.mock.lastCall?.[1]);
+      const payload = parsePermissionRequest(
+        h.broadcastMessage.mock.lastCall?.[1],
+      );
       if (!payload) throw new Error('Missing connector permission request');
 
       jest.advanceTimersByTime(UNROUTABLE_PERMISSION_TIMEOUT_MS);
       await expect(pending).resolves.toBe('timed-out');
-      expect(h.ports.handlePermissionResponse({ id: payload.id, decision: 'allow' }))
-        .toBe(false);
+      expect(
+        h.ports.handlePermissionResponse({ id: payload.id, decision: 'allow' }),
+      ).toBe(false);
       expect(h.resolveAttention).toHaveBeenCalledWith(
         attentionRequestKey('permission', payload.id),
         payload.timestamp,
@@ -1451,7 +1755,9 @@ describe('Codex chat host ports', () => {
           headerReferences: {},
         },
       ]);
-      expect(profile.developerPrompt ?? '').not.toContain('Ptah workspace tools:');
+      expect(profile.developerPrompt ?? '').not.toContain(
+        'Ptah workspace tools:',
+      );
     });
 
     it('fails main chat when the host Ptah credential cannot be issued', async () => {
@@ -1459,10 +1765,12 @@ describe('Codex chat host ports', () => {
       h.mcpCredentials.issue.mockImplementation(() => {
         throw new Error('credential unavailable');
       });
-      await expect(h.ports.profile({
-        ...config(),
-        mcpServerRunning: true,
-      })).rejects.toMatchObject({ code: 'ptah-mcp-unavailable' });
+      await expect(
+        h.ports.profile({
+          ...config(),
+          mcpServerRunning: true,
+        }),
+      ).rejects.toMatchObject({ code: 'ptah-mcp-unavailable' });
       expect(h.logger.warn).toHaveBeenCalledWith(
         'Ptah MCP credential is unavailable for Codex chat.',
         { code: 'codex-ptah-mcp-credential-unavailable' },
@@ -2023,7 +2331,8 @@ describe('Codex chat host ports', () => {
     // forced purely to keep exercising that fallback branch's mechanics
     // (timeout, dismiss, cancel, reentrant publish); it is not a reachable
     // production scenario.
-    const unroutableSessionId = 'legacy-non-uuid-session' as unknown as SessionId;
+    const unroutableSessionId =
+      'legacy-non-uuid-session' as unknown as SessionId;
     const now = 1_700_000_000_000;
     const choices = [
       'deny',
@@ -2114,7 +2423,11 @@ describe('Codex chat host ports', () => {
         jest.advanceTimersByTime(1);
         expect(h.respond).toHaveBeenCalledTimes(1);
         expect(h.respond).toHaveBeenCalledWith(
-          { sessionId: unroutableSessionId, threadId: unroutableSessionId, requestId: '5' },
+          {
+            sessionId: unroutableSessionId,
+            threadId: unroutableSessionId,
+            requestId: '5',
+          },
           expect.objectContaining({
             kind: 'codex',
             response: expect.objectContaining({
@@ -2193,7 +2506,10 @@ describe('Codex chat host ports', () => {
         ).toBe(true);
         expect(h.broadcastMessage).toHaveBeenCalledWith(
           MESSAGE_TYPES.PERMISSION_AUTO_RESOLVED,
-          expect.objectContaining({ id: payload.id, sessionId: unroutableSessionId }),
+          expect.objectContaining({
+            id: payload.id,
+            sessionId: unroutableSessionId,
+          }),
         );
         expect(
           h.broadcastMessage.mock.calls.filter(
@@ -2324,7 +2640,11 @@ describe('Codex chat host ports', () => {
       expect(sequence).toEqual(['requested', 'native', 'resolved']);
       expect(h.respond).toHaveBeenCalledTimes(1);
       expect(h.respond).toHaveBeenCalledWith(
-        { sessionId: unroutableSessionId, threadId: unroutableSessionId, requestId: '5' },
+        {
+          sessionId: unroutableSessionId,
+          threadId: unroutableSessionId,
+          requestId: '5',
+        },
         expect.objectContaining({
           kind: 'codex',
           response: expect.objectContaining({
@@ -2426,7 +2746,11 @@ describe('Codex chat host ports', () => {
       );
       jest.advanceTimersByTime(60_000);
       expect(h.respond).toHaveBeenCalledWith(
-        { sessionId: unroutableSessionId, threadId: unroutableSessionId, requestId: '5' },
+        {
+          sessionId: unroutableSessionId,
+          threadId: unroutableSessionId,
+          requestId: '5',
+        },
         expect.objectContaining({
           kind: 'codex',
           response: expect.objectContaining({

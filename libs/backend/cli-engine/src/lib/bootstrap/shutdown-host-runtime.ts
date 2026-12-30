@@ -1,7 +1,7 @@
 /**
  * Host-runtime teardown — end the OS-level resources a `ptah` process owns.
  *
- * Five subsystems hold resources or pending writes the operating system will
+ * Six subsystems hold resources or pending writes the operating system will
  * not reclaim for us, or reclaims only late, when the event loop is abandoned:
  *
  *   1. `AgentProcessManager` — spawned CLI agent subprocesses. They are
@@ -21,6 +21,9 @@
  *   5. {@link PLAN_USAGE_DISPOSER_TOKEN} — limit reads that routing
  *      started. They outlive their caller on purpose and can own a provider
  *      CLI subprocess, so nothing else ends them. Bounded at 2 s.
+ *   6. {@link LANE_COMPLETION_NOTIFIER_TOKEN} — final reports held in memory for
+ *      their completion. They are saved to the durable parent inbox. Bounded
+ *      at 2 s.
  *
  * **Agents first, then proxies.** An agent subprocess speaks to its provider
  * *through* the proxy; ending the proxy first strands a live child on a dead
@@ -28,6 +31,8 @@
  * being killed anyway. This is the same order `apps/ptah-electron` uses on
  * `will-quit`. The outcome drain follows them, and the watcher, independent of
  * all three, goes last. The limit reads depend on none of them and end first.
+ * The held reports are saved before the agents end, so nothing is sent into a
+ * session that is about to end.
  *
  * Each step is guarded by `isRegistered` and wrapped in its own `try/catch`, so
  * a failure in one cannot stop the other and a bootstrap that never registered
@@ -180,7 +185,9 @@ export async function shutdownWorkspaceWatcher(
 const PLAN_USAGE_DISPOSER_TOKEN = Symbol.for('CliPlanUsageDisposer');
 
 /** Let {@link shutdownPlanUsage} find the plan usage service once something uses it. */
-export function trackPlanUsageForShutdown(container: DependencyContainer): void {
+export function trackPlanUsageForShutdown(
+  container: DependencyContainer,
+): void {
   container.afterResolution(
     AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE,
     (_token, service) => {
@@ -190,26 +197,60 @@ export function trackPlanUsageForShutdown(container: DependencyContainer): void 
   );
 }
 
-/** The Electron host gives this step the same budget. */
+/** The Electron host gives these steps the same budgets. */
 const PLAN_USAGE_DISPOSE_BUDGET_MS = 2000;
+const HELD_REPORT_FLUSH_BUDGET_MS = 2000;
+
+/**
+ * `CLI_AGENT_RUNTIME_TOKENS.LANE_COMPLETION_NOTIFIER`, resolved by `Symbol.for`
+ * for the same reason as {@link AGENT_PROCESS_MANAGER_TOKEN}.
+ */
+const LANE_COMPLETION_NOTIFIER_TOKEN = Symbol.for('LaneCompletionNotifier');
 
 /** Cancel pending limit reads and their provider subprocesses. Never throws. */
 export async function shutdownPlanUsage(
   container: ContainerLike | undefined,
 ): Promise<void> {
   if (!container) return;
+  await disposeWithin(
+    container,
+    PLAN_USAGE_DISPOSER_TOKEN,
+    'plan usage',
+    PLAN_USAGE_DISPOSE_BUDGET_MS,
+  );
+}
+
+/** Save final reports that still wait for their completion. Never throws. */
+export async function shutdownHeldReports(
+  container: ContainerLike | undefined,
+): Promise<void> {
+  if (!container) return;
+  await disposeWithin(
+    container,
+    LANE_COMPLETION_NOTIFIER_TOKEN,
+    'held reports',
+    HELD_REPORT_FLUSH_BUDGET_MS,
+  );
+}
+
+async function disposeWithin(
+  container: ContainerLike,
+  token: symbol,
+  label: string,
+  budgetMs: number,
+): Promise<void> {
   let budget: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
-    disposeSubsystem(container, PLAN_USAGE_DISPOSER_TOKEN, 'plan usage', 'dispose'),
+    disposeSubsystem(container, token, label, 'dispose'),
     new Promise<void>((resolve) => {
-      budget = setTimeout(resolve, PLAN_USAGE_DISPOSE_BUDGET_MS);
+      budget = setTimeout(resolve, budgetMs);
     }),
   ]);
   clearTimeout(budget);
 }
 
 /**
- * The whole host-runtime teardown: limit reads, backfill, agent subprocesses, proxies,
+ * The whole host-runtime teardown: limit reads, backfill, held reports, agent subprocesses, proxies,
  * lane outcome and usage drains, then the workspace watcher.
  *
  * Never throws, and never short-circuits — if the agent half rejects, its
@@ -220,22 +261,36 @@ export async function shutdownHostRuntime(
   container: ContainerLike | undefined,
 ): Promise<void> {
   if (container) {
-    await disposeSubsystem(container, RepositoryIdentityBackfillService, 'repository identity backfill', 'stop');
+    await disposeSubsystem(
+      container,
+      RepositoryIdentityBackfillService,
+      'repository identity backfill',
+      'stop',
+    );
   }
   await shutdownPlanUsage(container);
+  await shutdownHeldReports(container);
   await shutdownAgentProcesses(container);
   await shutdownPtahCliProxies(container);
   await shutdownLaneOutcomes(container);
   if (container) {
     try {
-      if (typeof container.isRegistered === 'function' && container.isRegistered(PLATFORM_TOKENS.SESSION_USAGE_SINK)) {
-        const sink = container.resolve<{ flush: () => Promise<void> }>(PLATFORM_TOKENS.SESSION_USAGE_SINK);
+      if (
+        typeof container.isRegistered === 'function' &&
+        container.isRegistered(PLATFORM_TOKENS.SESSION_USAGE_SINK)
+      ) {
+        const sink = container.resolve<{ flush: () => Promise<void> }>(
+          PLATFORM_TOKENS.SESSION_USAGE_SINK,
+        );
         let deadline: ReturnType<typeof setTimeout> | undefined;
         try {
           await Promise.race([
             sink.flush(),
             new Promise<never>((_, reject) => {
-              deadline = setTimeout(() => reject(new Error('session usage drain timed out')), 2000);
+              deadline = setTimeout(
+                () => reject(new Error('session usage drain timed out')),
+                2000,
+              );
             }),
           ]);
         } finally {
@@ -243,7 +298,9 @@ export async function shutdownHostRuntime(
         }
       }
     } catch (error: unknown) {
-      process.stderr.write(`[ptah] session usage drain failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      process.stderr.write(
+        `[ptah] session usage drain failed: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
     }
   }
   await shutdownWorkspaceWatcher(container);

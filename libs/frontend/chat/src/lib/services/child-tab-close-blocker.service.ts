@@ -15,7 +15,10 @@ export class ChildTabCloseBlocker {
   blockerOf(tabId: string): ChildTabCloseSkipReason | null {
     if (this.messageDispatch.hasPendingPermissionForTab(tabId))
       return 'permission-prompt';
-    const draft = this.drafts.get(tabId);
+    // The unsent message lives in the composer draft, and a close deletes it.
+    // Read what the composer shows now: its save effect has not run yet when a
+    // close arrives in the same frame as the last keystroke.
+    const draft = this.drafts.draftForClose(tabId);
     if (draft && (draft.text || draft.files.length || draft.images.length))
       return 'unsent-input';
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;

@@ -23,6 +23,12 @@ type UserMessageContentBlock =
     }
   | ToolResultBlock;
 
+/** A text attachment's block; `referenced` marks a path reference. */
+interface TextFileBlock {
+  block: UserMessageContentBlock;
+  referenced: boolean;
+}
+
 /**
  * Service to process file attachments (images and text)
  * Converts them into SDK-compatible ContentBlocks
@@ -97,13 +103,10 @@ export class AttachmentProcessorService {
           const imageBlock = await this.processImage(file, stats.size);
           if (imageBlock) blocks.push(imageBlock);
         } else {
-          const isLargeFile =
-            stats.size >= this.SMALL_FILE_THRESHOLD ||
-            stats.size > this.MAX_TEXT_FILE_SIZE;
-          const textBlock = await this.processTextFile(file, stats.size);
-          if (textBlock) {
-            blocks.push(textBlock);
-            if (isLargeFile) {
+          const textFile = await this.processTextFile(file, stats.size);
+          if (textFile) {
+            blocks.push(textFile.block);
+            if (textFile.referenced) {
               referencedFilePaths.push(file);
             }
           }
@@ -190,14 +193,14 @@ export class AttachmentProcessorService {
   private async processTextFile(
     filePath: string,
     size: number,
-  ): Promise<UserMessageContentBlock | null> {
+  ): Promise<TextFileBlock | null> {
     if (size > this.MAX_TEXT_FILE_SIZE) {
       this.logger.info(
         `[AttachmentProcessor] Large file (>${
           this.MAX_TEXT_FILE_SIZE / 1024
         }KB), using path reference: ${filePath}`,
       );
-      return this.processFileReference(filePath, size);
+      return this.referenceTextFile(filePath, size);
     }
 
     if (size >= this.SMALL_FILE_THRESHOLD) {
@@ -206,10 +209,20 @@ export class AttachmentProcessorService {
           this.SMALL_FILE_THRESHOLD / 1024
         }KB, using path reference: ${filePath}`,
       );
-      return this.processFileReference(filePath, size);
+      return this.referenceTextFile(filePath, size);
     }
     try {
       const buffer = await fs.readFile(filePath);
+      // The file can grow between `stat` and this read: the embed limit
+      // applies to the bytes actually read.
+      if (buffer.length >= this.SMALL_FILE_THRESHOLD) {
+        this.logger.debug(
+          `[AttachmentProcessor] File grew to >= ${
+            this.SMALL_FILE_THRESHOLD / 1024
+          }KB while read, using path reference: ${filePath}`,
+        );
+        return this.referenceTextFile(filePath, buffer.length);
+      }
       if (buffer.includes(0)) {
         this.logger.warn(
           `[AttachmentProcessor] Skipping binary file (null bytes detected): ${filePath}`,
@@ -218,17 +231,21 @@ export class AttachmentProcessorService {
       }
 
       const content = buffer.toString('utf-8');
+      // `size` is the UTF-8 length of the embedded text, not of the file:
+      // invalid bytes decode to U+FFFD (3 bytes) and the file can change after
+      // `stat`. Memory curation finds the end of the block by this count.
+      const embeddedSize = Buffer.byteLength(content, 'utf8');
 
       this.logger.debug(
-        `[AttachmentProcessor] Small file (${(size / 1024).toFixed(
+        `[AttachmentProcessor] Small file (${(embeddedSize / 1024).toFixed(
           1,
         )}KB), embedding content: ${filePath}`,
       );
-      const xmlContent = `<file path="${filePath}" size="${size}" embedded="true">\n${content}\n</file>`;
+      const xmlContent = `<file path="${filePath}" size="${embeddedSize}" embedded="true">\n${content}\n</file>`;
 
       return {
-        type: 'text',
-        text: xmlContent,
+        block: { type: 'text', text: xmlContent },
+        referenced: false,
       };
     } catch (error) {
       this.logger.error(
@@ -237,6 +254,13 @@ export class AttachmentProcessorService {
       );
       return null;
     }
+  }
+
+  private referenceTextFile(filePath: string, size: number): TextFileBlock {
+    return {
+      block: this.processFileReference(filePath, size),
+      referenced: true,
+    };
   }
 
   /**

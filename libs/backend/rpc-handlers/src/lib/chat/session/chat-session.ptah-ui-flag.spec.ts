@@ -67,6 +67,11 @@ interface Harness {
 function makeHarness(
   enhancedPromptsContent?: string,
   metadata: { isChildSession: boolean } | null = null,
+  outputStyleActivation: object = {
+    resolveSessionFields: jest.fn().mockResolvedValue({}),
+    // The "Visual reports" switch is ON: only a main chat may carry it.
+    resolveVisualReports: () => ({ enabled: true, selectedStyleName: null }),
+  },
 ): Harness {
   const stream = { [Symbol.asyncIterator]: jest.fn() };
   const startChatSession = jest.fn().mockResolvedValue(stream);
@@ -119,7 +124,9 @@ function makeHarness(
     } as never,
     {
       isMcpServerRunning: jest.fn().mockReturnValue(false),
-      resolveEnhancedPromptsContent: jest.fn().mockResolvedValue(enhancedPromptsContent),
+      resolveEnhancedPromptsContent: jest
+        .fn()
+        .mockResolvedValue(enhancedPromptsContent),
     } as never,
     {
       handleStart: jest.fn().mockResolvedValue({ result: { success: false } }),
@@ -152,7 +159,7 @@ function makeHarness(
         .fn()
         .mockResolvedValue(undefined),
     } as never,
-    { resolveSessionFields: jest.fn().mockResolvedValue({}) } as never,
+    outputStyleActivation as never,
     new SessionMcpStatusRegistry(),
     { register: jest.fn().mockReturnValue(() => undefined) } as never,
     { register: jest.fn().mockReturnValue(() => undefined) } as never,
@@ -206,44 +213,65 @@ describe('ChatSessionService ptahUiFence forwarding', () => {
     { guidance: 'Project guidance', surfaceMode: true, preset: undefined },
     { guidance: undefined, surfaceMode: false, preset: undefined },
     { guidance: '  ', surfaceMode: false, preset: undefined },
-    { guidance: 'Project guidance', surfaceMode: false, mcpToolProfile: 'apps' as const, preset: undefined },
-  ])('marks full prompts only for new main chat with guidance (%j)', async ({
-    guidance, surfaceMode, mcpToolProfile, preset,
-  }) => {
-    const h = makeHarness(guidance);
-    await h.service.startSession({
-      tabId: TAB_ID,
-      prompt: 'hi',
-      workspacePath: WORKSPACE,
-      surfaceMode,
-      mcpToolProfile,
-    });
-    expect(h.startChatSession).toHaveBeenCalledTimes(1);
-    expect(h.startChatSession.mock.calls[0][0].preset).toBe(preset);
-  });
+    {
+      guidance: 'Project guidance',
+      surfaceMode: false,
+      mcpToolProfile: 'apps' as const,
+      preset: undefined,
+    },
+  ])(
+    'marks full prompts only for new main chat with guidance (%j)',
+    async ({ guidance, surfaceMode, mcpToolProfile, preset }) => {
+      const h = makeHarness(guidance);
+      await h.service.startSession({
+        tabId: TAB_ID,
+        prompt: 'hi',
+        workspacePath: WORKSPACE,
+        surfaceMode,
+        mcpToolProfile,
+      });
+      expect(h.startChatSession).toHaveBeenCalledTimes(1);
+      expect(h.startChatSession.mock.calls[0][0].preset).toBe(preset);
+    },
+  );
 
   it.each([
     { guidance: 'Project guidance', preset: 'enhanced' },
     { guidance: undefined, preset: undefined },
     { guidance: '  ', preset: undefined },
-  ])('restores the same preset on continued and activated main chats (%j)', async ({ guidance, preset }) => {
-    const continueHarness = makeHarness(guidance);
-    const session = { sessionId: SESSION_ID, tabId: TAB_ID, workspacePath: WORKSPACE };
-    await continueHarness.service.continueSession({ ...session, prompt: 'continue' });
-    expect(continueHarness.resumeSession.mock.calls[0][1].preset).toBe(preset);
+  ])(
+    'restores the same preset on continued and activated main chats (%j)',
+    async ({ guidance, preset }) => {
+      const continueHarness = makeHarness(guidance);
+      const session = {
+        sessionId: SESSION_ID,
+        tabId: TAB_ID,
+        workspacePath: WORKSPACE,
+      };
+      await continueHarness.service.continueSession({
+        ...session,
+        prompt: 'continue',
+      });
+      expect(continueHarness.resumeSession.mock.calls[0][1].preset).toBe(
+        preset,
+      );
 
-    const resumeHarness = makeHarness(guidance);
-    await resumeHarness.service.resumeSession({ ...session, activate: true });
-    expect(resumeHarness.resumeSession.mock.calls[0][1].preset).toBe(preset);
-  });
+      const resumeHarness = makeHarness(guidance);
+      await resumeHarness.service.resumeSession({ ...session, activate: true });
+      expect(resumeHarness.resumeSession.mock.calls[0][1].preset).toBe(preset);
+    },
+  );
 
   it.each([{ surfaceMode: true }, { mcpToolProfile: 'apps' as const }])(
     'keeps special-surface continuations on the preset route (%j)',
     async (surface) => {
       const h = makeHarness('Project guidance');
       await h.service.continueSession({
-        sessionId: SESSION_ID, tabId: TAB_ID, workspacePath: WORKSPACE,
-        prompt: 'continue', ...surface,
+        sessionId: SESSION_ID,
+        tabId: TAB_ID,
+        workspacePath: WORKSPACE,
+        prompt: 'continue',
+        ...surface,
       });
       expect(h.resumeSession.mock.calls[0][1]).not.toHaveProperty('preset');
     },
@@ -253,16 +281,198 @@ describe('ChatSessionService ptahUiFence forwarding', () => {
     'keeps a persisted child on the preset route with an empty registry on %s',
     async (operation) => {
       const h = makeHarness('Project guidance', { isChildSession: true });
-      const session = { sessionId: SESSION_ID, tabId: TAB_ID, workspacePath: WORKSPACE };
+      const session = {
+        sessionId: SESSION_ID,
+        tabId: TAB_ID,
+        workspacePath: WORKSPACE,
+      };
       if (operation === 'continue') {
         await h.service.continueSession({ ...session, prompt: 'continue' });
       } else {
         await h.service.resumeSession({ ...session, activate: true });
       }
-      expect(h.resumeSession.mock.calls[0][1]).toMatchObject({ knownSessionChild: true });
+      expect(h.resumeSession.mock.calls[0][1]).toMatchObject({
+        knownSessionChild: true,
+      });
       expect(h.resumeSession.mock.calls[0][1]).not.toHaveProperty('preset');
     },
   );
+
+  describe('answer audience on resume (TASK_2026_2652)', () => {
+    const session = {
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+    };
+    const resume = async (
+      h: ReturnType<typeof makeHarness>,
+      operation: 'continue' | 'resume',
+      extra: Partial<ChatContinueParams> = {},
+    ) => {
+      if (operation === 'continue') {
+        await h.service.continueSession({
+          ...session,
+          prompt: 'continue',
+          ...extra,
+        });
+      } else {
+        await h.service.resumeSession({ ...session, activate: true, ...extra });
+      }
+      return h.resumeSession.mock.calls[0][1] as Record<string, unknown>;
+    };
+
+    it.each(['continue', 'resume'] as const)(
+      'marks a main chat %s as answering the user',
+      async (operation) => {
+        const config = await resume(makeHarness(), operation);
+        expect(config).toMatchObject({
+          answerAudience: 'user',
+          visualReports: { enabled: true, selectedStyleName: null },
+        });
+      },
+    );
+
+    it.each(['continue', 'resume'] as const)(
+      'keeps a known child resumed from its tab as agent on %s',
+      async (operation) => {
+        const h = makeHarness(undefined, { isChildSession: true });
+        const config = await resume(h, operation);
+        expect(config).toMatchObject({ knownSessionChild: true });
+        expect(config).not.toHaveProperty('answerAudience');
+        expect(config).not.toHaveProperty('visualReports');
+      },
+    );
+
+    it.each([{ surfaceMode: true }, { mcpToolProfile: 'apps' as const }])(
+      'keeps a special-surface continuation as agent (%j)',
+      async (surface) => {
+        const config = await resume(makeHarness(), 'continue', surface);
+        expect(config).not.toHaveProperty('answerAudience');
+        expect(config).not.toHaveProperty('visualReports');
+      },
+    );
+  });
+
+  describe('one style selection read for the style and the gate (TASK_2026_2652)', () => {
+    type FieldsOptions = {
+      selectedStyleName?: string | null;
+      selectionWorkspacePath?: string;
+    };
+    /**
+     * A scope-aware fake of the activation service. `read` stands for the
+     * persisted selection; `resolveSessionFields` reads it only when the caller
+     * passes no `selectedStyleName`, then waits for a discovery step.
+     */
+    function activation(
+      read: (path?: string) => string | null,
+      duringDiscovery: () => void = () => undefined,
+    ) {
+      return {
+        resolveSessionFields: jest.fn(async (options: FieldsOptions) => {
+          const selected =
+            options.selectedStyleName === undefined
+              ? read(options.selectionWorkspacePath)
+              : options.selectedStyleName;
+          await Promise.resolve();
+          duringDiscovery();
+          return selected ? { outputStyleName: selected } : {};
+        }),
+        resolveVisualReports: jest.fn((path?: string) => ({
+          enabled: true,
+          selectedStyleName: read(path),
+        })),
+      };
+    }
+    const session = {
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+    };
+    async function run(
+      h: Harness,
+      operation: 'start' | 'continue' | 'resume',
+    ): Promise<Record<string, unknown>> {
+      if (operation === 'start') {
+        await h.service.startSession({
+          tabId: TAB_ID,
+          prompt: 'start',
+          workspacePath: WORKSPACE,
+        });
+        return h.startChatSession.mock.calls[0][0];
+      }
+      if (operation === 'continue') {
+        await h.service.continueSession({ ...session, prompt: 'continue' });
+      } else {
+        await h.service.resumeSession({ ...session, activate: true });
+      }
+      return h.resumeSession.mock.calls[0][1];
+    }
+
+    it.each(['start', 'continue', 'resume'] as const)(
+      'feeds the gate the applied selection when the active and session workspaces differ (%s)',
+      async (operation) => {
+        // Two open folders: the active one selects "Visual Reports", the
+        // session's own folder selects "Concise".
+        const fake = activation((path) =>
+          path === undefined ? 'Visual Reports' : 'Concise',
+        );
+        const config = await run(makeHarness(undefined, null, fake), operation);
+        expect(config['outputStyleName']).toBe('Visual Reports');
+        expect(config['visualReports']).toEqual({
+          enabled: true,
+          selectedStyleName: 'Visual Reports',
+        });
+        expect(fake.resolveVisualReports).toHaveBeenCalledTimes(1);
+        expect(fake.resolveVisualReports).toHaveBeenCalledWith();
+      },
+    );
+
+    it.each(['start', 'continue', 'resume'] as const)(
+      'keeps the first read when the selection changes during discovery (%s)',
+      async (operation) => {
+        let selected = 'Visual Reports';
+        const fake = activation(
+          () => selected,
+          () => {
+            selected = 'Concise';
+          },
+        );
+        const config = await run(makeHarness(undefined, null, fake), operation);
+        expect(config['outputStyleName']).toBe('Visual Reports');
+        expect(config['visualReports']).toEqual({
+          enabled: true,
+          selectedStyleName: 'Visual Reports',
+        });
+      },
+    );
+
+    it('passes null through as "no style selected"', async () => {
+      const fake = activation(() => null);
+      const config = await run(makeHarness(undefined, null, fake), 'start');
+      expect(fake.resolveSessionFields).toHaveBeenCalledWith({
+        workspaceRoot: WORKSPACE,
+        selectedStyleName: null,
+      });
+      expect(config).not.toHaveProperty('outputStyleName');
+    });
+
+    it('reads the style as before for a non-main chat', async () => {
+      const fake = activation(() => 'Concise');
+      const h = makeHarness(undefined, null, fake);
+      await h.service.continueSession({
+        ...session,
+        prompt: 'continue',
+        surfaceMode: true,
+      });
+      expect(fake.resolveSessionFields).toHaveBeenCalledWith({
+        workspaceRoot: WORKSPACE,
+      });
+      expect(fake.resolveVisualReports).not.toHaveBeenCalled();
+      expect(h.resumeSession.mock.calls[0][1]).toMatchObject({
+        outputStyleName: 'Concise',
+      });
+    });
+  });
 
   it.each([true, false, undefined])(
     'forwards %p unchanged on chat:start',

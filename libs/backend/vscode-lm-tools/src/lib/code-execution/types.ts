@@ -13,6 +13,7 @@ import type {
   AgentMessageOutcome,
   CliDetectionResult,
   PhaseKind,
+  QuotaOwnerRef,
 } from '@ptah-extension/shared';
 import type {
   AgentLimitsOptions,
@@ -340,6 +341,9 @@ export interface ResumeLaneRecord {
   readonly cli: NonNullable<SpawnAgentRequest['cli']>;
   readonly model?: string;
   readonly ptahCliId?: string;
+  readonly quotaOwner?: QuotaOwnerRef;
+  readonly accountBinding?: unknown;
+  readonly accountBindingId?: unknown;
   readonly routeFacts: import('@ptah-extension/shared').RouteSpawnFacts | null;
 }
 

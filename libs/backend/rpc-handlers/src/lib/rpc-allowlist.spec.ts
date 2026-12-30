@@ -324,3 +324,36 @@ describe('provider account methods (TASK_2026_712 Batch 35)', () => {
     }
   });
 });
+
+describe('bot conversation methods (TASK_2026_2642_0d0c B6)', () => {
+  const botConversationMethods = [
+    'bots:start',
+    'bots:open',
+    'bots:message',
+    'bots:stop',
+    'bots:status',
+    'bots:rollover',
+    'bots:runs',
+  ] as const;
+
+  it.each(botConversationMethods)(
+    '%s is in the shared RPC registry',
+    (method) => {
+      expect(RPC_METHOD_NAMES).toContain(method);
+    },
+  );
+
+  it.each(botConversationMethods)(
+    '%s is claimed exclusively by the bots manifest entry',
+    (method) => {
+      const owners = RPC_HANDLER_MANIFEST.filter((entry) =>
+        (entry.methods as readonly string[]).includes(method),
+      ).map((entry) => entry.key);
+      expect(owners).toEqual(['bots']);
+    },
+  );
+
+  it('is accepted by the `bots:` runtime prefix', () => {
+    expect(ALLOWED_METHOD_PREFIXES).toContain('bots:');
+  });
+});

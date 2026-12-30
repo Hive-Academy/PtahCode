@@ -215,6 +215,7 @@ import type {
 } from './rpc/rpc-lane-plan-limits.types';
 import type { ProviderAccountRpcMethodRegistry } from './rpc/rpc-provider-accounts.types';
 import type { BotsRpcMethods } from './rpc-bots.types';
+import type { BotsConversationRpcMethods } from './rpc-bots-conversation.types';
 import type { GithubSetupRpcMethodRegistry } from './rpc/rpc-github-setup.types';
 import type { SpaceRpcMethodRegistry } from './rpc/rpc-space.types';
 import type { MachinesRpcMethodRegistry } from './rpc/rpc-machines.types';
@@ -611,6 +612,13 @@ import type {
 } from './mcp-directory.types';
 
 import type {
+  McpImportScanParams,
+  McpImportScanResult,
+  McpImportServersParams,
+  McpImportServersResult,
+} from './mcp-import.types';
+
+import type {
   GitInfoParams,
   GitInfoResult,
   GitReviewChangesParams,
@@ -805,6 +813,12 @@ import type {
   HarnessSearchSkillsResponse,
   HarnessCreateSkillParams,
   HarnessCreateSkillResponse,
+  HarnessSkillDraftListParams,
+  HarnessSkillDraftListResponse,
+  HarnessSkillDraftAcceptParams,
+  HarnessSkillDraftAcceptResponse,
+  HarnessSkillDraftDiscardParams,
+  HarnessSkillDraftDiscardResponse,
   HarnessDiscoverMcpParams,
   HarnessDiscoverMcpResponse,
   HarnessGeneratePromptParams,
@@ -1013,6 +1027,8 @@ import type {
   OutputStyleDeleteResult,
   OutputStyleDiagnoseParams,
   OutputStyleDiagnoseResult,
+  OutputStyleSetVisualReportsParams,
+  OutputStyleSetVisualReportsResult,
 } from './rpc/rpc-output-style.types';
 import type {
   PeerSessionListParams,
@@ -1250,6 +1266,7 @@ export interface RpcMethodRegistry
     GithubSetupRpcMethodRegistry,
     SpaceRpcMethodRegistry,
     BotsRpcMethods,
+    BotsConversationRpcMethods,
     ReviewRpcMethodRegistry,
     ReviewP2RpcMethodRegistry,
     KnowledgeRpcMethodRegistry,
@@ -2345,6 +2362,23 @@ export interface RpcMethodRegistry
     params: McpDirectoryGetOAuthRedirectUriParams;
     result: McpDirectoryGetOAuthRedirectUriResult;
   };
+  /**
+   * Read the MCP config files of the user's CLIs (issue #1503). Read only: no
+   * native config is written, and the result masks every secret value.
+   */
+  'mcpDirectory:scanImportSources': {
+    params: McpImportScanParams;
+    result: McpImportScanResult;
+  };
+  /**
+   * Import the ticked servers as Ptah intents (issue #1503). Nothing starts: a
+   * stdio command, and a remote server with a stored credential, wait for the
+   * user's approval in the Installed tab.
+   */
+  'mcpDirectory:importCliServers': {
+    params: McpImportServersParams;
+    result: McpImportServersResult;
+  };
   /** Every MCP server, skill and plugin row for the active workspace. */
   'capabilities:getState': {
     params: CapabilitiesGetStateParams;
@@ -2628,6 +2662,18 @@ export interface RpcMethodRegistry
   'harness:create-skill': {
     params: HarnessCreateSkillParams;
     result: HarnessCreateSkillResponse;
+  };
+  'harness:skill-drafts-list': {
+    params: HarnessSkillDraftListParams;
+    result: HarnessSkillDraftListResponse;
+  };
+  'harness:skill-draft-accept': {
+    params: HarnessSkillDraftAcceptParams;
+    result: HarnessSkillDraftAcceptResponse;
+  };
+  'harness:skill-draft-discard': {
+    params: HarnessSkillDraftDiscardParams;
+    result: HarnessSkillDraftDiscardResponse;
   };
   'harness:discover-mcp': {
     params: HarnessDiscoverMcpParams;
@@ -3248,6 +3294,10 @@ export interface RpcMethodRegistry
     params: OutputStyleDiagnoseParams;
     result: OutputStyleDiagnoseResult;
   };
+  'outputStyle:setVisualReports': {
+    params: OutputStyleSetVisualReportsParams;
+    result: OutputStyleSetVisualReportsResult;
+  };
   'peerSession:list': {
     params: PeerSessionListParams;
     result: PeerSessionListResult;
@@ -3786,6 +3836,25 @@ export type CronJobCreatorDto =
 export type JobRunStatusDto =
   'pending' | 'running' | 'succeeded' | 'failed' | 'skipped';
 
+/**
+ * One tool call of a scheduled run, kept in `job_runs.tool_trace` (issue
+ * #1687). The run keeps only the last N calls, with their input and result
+ * redacted and length-capped, so a run that stopped early can still be
+ * investigated from `ptah_cron_runs` after its SDK session is gone.
+ */
+export interface CronToolTraceEntry {
+  /** Tool name, e.g. `Bash` or `mcp__ptah__ptah_cron_runs`. */
+  tool: string;
+  /** SDK id linking the call to its result and to any refusal. */
+  toolUseId?: string;
+  /** Redacted JSON of the call input, capped. */
+  input?: string;
+  /** Redacted text of the tool result, capped. */
+  result?: string;
+  /** The tool result was an error (a refused call lands here). */
+  isError?: boolean;
+}
+
 export interface JobRunDto {
   terminalSubtype?: string | null;
   numTurns?: number | null;
@@ -3802,6 +3871,14 @@ export interface JobRunDto {
   errorMessage: string | null;
   /** SDK session id of the headless run, or null (handler jobs, old rows). */
   sessionId: string | null;
+  /**
+   * Last tool calls of the run, newest last (bounded). Null when the run made
+   * none, the row predates the column, or the list budget omitted it (see
+   * `toolTraceTruncated`).
+   */
+  toolTrace?: CronToolTraceEntry[] | null;
+  /** True when the multi-run list budget omitted or shortened `toolTrace`. */
+  toolTraceTruncated?: boolean;
 }
 
 export interface CronListParams {
@@ -4007,6 +4084,14 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'bots:preview-import': true,
   'bots:upload-avatar': true,
   'bots:get-avatar': true,
+  'bots:start': true,
+  'bots:message': true,
+  'bots:stop': true,
+  'bots:status': true,
+  'bots:rollover': true,
+  'bots:runs': true,
+  'bots:transcript': true,
+  'bots:open': true,
 
   'artifacts:list': true,
   'artifacts:openLink': true,
@@ -4262,6 +4347,8 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'mcpDirectory:disconnectOAuth': true,
   'mcpDirectory:listOAuthConnected': true,
   'mcpDirectory:getOAuthRedirectUri': true,
+  'mcpDirectory:scanImportSources': true,
+  'mcpDirectory:importCliServers': true,
   'capabilities:getState': true,
   'capabilities:getEffective': true,
   'capabilities:setEnabled': true,
@@ -4337,6 +4424,9 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'harness:suggest-config': true,
   'harness:search-skills': true,
   'harness:create-skill': true,
+  'harness:skill-drafts-list': true,
+  'harness:skill-draft-accept': true,
+  'harness:skill-draft-discard': true,
   'harness:discover-mcp': true,
   'harness:generate-prompt': true,
   'harness:generate-claude-md': true,
@@ -4557,6 +4647,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'outputStyle:save': true,
   'outputStyle:delete': true,
   'outputStyle:diagnose': true,
+  'outputStyle:setVisualReports': true,
 
   'peerSession:list': true,
   'peerSession:send': true,

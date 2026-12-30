@@ -46,7 +46,10 @@ import {
   RpcUserError,
   TOKENS,
 } from '@ptah-extension/vscode-core';
-import type { SentryService } from '@ptah-extension/vscode-core';
+import type {
+  IAuthSecretsService,
+  SentryService,
+} from '@ptah-extension/vscode-core';
 import { SDK_TOKENS, PluginLoaderService } from '@ptah-extension/agent-sdk';
 import {
   HARNESS_SYNC_TOKENS,
@@ -57,12 +60,17 @@ import {
   type IHarnessCliDetector,
 } from '@ptah-extension/harness-sync';
 import {
+  McpImportSecretStore,
   McpInstallService,
   refreshBoundMcpGateway,
 } from '@ptah-extension/cli-agent-runtime';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
-import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
+import type {
+  ISecretStorage,
+  IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
 import { CommandDiscoveryService } from '@ptah-extension/workspace-intelligence';
+import { createMcpImportSecretSlots } from './mcp-import-secret-slots';
 import {
   ExternalPluginInstallerService,
   ExternalPluginStateStore,
@@ -168,6 +176,23 @@ function resolveExternalPluginMcpService(
       // for #1506. A registry import gets its own approval in #1503.
       provenance: 'user',
       onIntentsChanged: () => refreshBoundMcpGateway(container),
+      // A plugin uninstall drops a record by server name, and that record can
+      // be an imported one whose stored values must go with it (#1503).
+      ...(container.isRegistered(TOKENS.AUTH_SECRETS_SERVICE) &&
+      container.isRegistered(PLATFORM_TOKENS.SECRET_STORAGE)
+        ? {
+            secrets: new McpImportSecretStore(
+              createMcpImportSecretSlots(
+                container.resolve<IAuthSecretsService>(
+                  TOKENS.AUTH_SECRETS_SERVICE,
+                ),
+                container.resolve<ISecretStorage>(
+                  PLATFORM_TOKENS.SECRET_STORAGE,
+                ),
+              ),
+            ),
+          }
+        : {}),
     }),
     detector,
   );
@@ -994,7 +1019,8 @@ export class PluginRpcHandlers {
     libraryPass: LibraryPassStatus;
   }> {
     const configRoot = this.configRoot(harnessRoot);
-    const config = await this.pluginLoader.getWorkspacePluginConfigForWrite(configRoot);
+    const config =
+      await this.pluginLoader.getWorkspacePluginConfigForWrite(configRoot);
     const enabledPluginIds = [
       ...new Set([...config.enabledPluginIds, pluginId]),
     ];
@@ -1043,7 +1069,8 @@ export class PluginRpcHandlers {
   private async deactivateExternalPlugin(pluginId: string): Promise<void> {
     const harnessRoot = this.harnessRoot();
     const configRoot = this.configRoot(harnessRoot);
-    const config = await this.pluginLoader.getWorkspacePluginConfigForWrite(configRoot);
+    const config =
+      await this.pluginLoader.getWorkspacePluginConfigForWrite(configRoot);
 
     await this.pluginLoader.saveWorkspacePluginConfig(
       {

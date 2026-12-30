@@ -50,7 +50,8 @@ describe('CliStateStorage — CLI-specific behaviour', () => {
     async (source) => {
       const value = { nested: { count: 1 } };
       await provider.update('kept', value);
-      if (source === 'load') provider = new CliStateStorage(storage, 'state.json');
+      if (source === 'load')
+        provider = new CliStateStorage(storage, 'state.json');
       const live = provider.get<typeof value>('kept');
       expect(live).toBeDefined();
       if (!live) throw new Error('missing stored value');
@@ -58,20 +59,27 @@ describe('CliStateStorage — CLI-specific behaviour', () => {
       live.nested.count = 99;
       for (let attempt = 0; attempt < 2; attempt++) {
         jest.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('disk'));
-        await expect(provider.update('kept', { nested: { count: 2 } })).rejects.toThrow('disk');
+        await expect(
+          provider.update('kept', { nested: { count: 2 } }),
+        ).rejects.toThrow('disk');
         const restored = provider.get<typeof value>('kept');
         expect(restored).toEqual({ nested: { count: 1 } });
         if (!restored) throw new Error('missing rollback value');
         if (attempt === 0) restored.nested.count = 88;
       }
       await provider.update('other', true);
-      expect(new CliStateStorage(storage, 'state.json').get('kept')).toEqual({ nested: { count: 1 } });
+      expect(new CliStateStorage(storage, 'state.json').get('kept')).toEqual({
+        nested: { count: 1 },
+      });
     },
   );
 
   it('restores disk baseline after consecutive failures before an unrelated commit', async () => {
     await provider.update('key', 0);
-    jest.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('disk')).mockRejectedValueOnce(new Error('disk'));
+    jest
+      .spyOn(fs, 'rename')
+      .mockRejectedValueOnce(new Error('disk'))
+      .mockRejectedValueOnce(new Error('disk'));
     const first = expect(provider.update('key', 1)).rejects.toThrow('disk');
     const second = expect(provider.update('key', 2)).rejects.toThrow('disk');
     await Promise.all([first, second]);
@@ -83,7 +91,10 @@ describe('CliStateStorage — CLI-specific behaviour', () => {
   it('accounts for other pending keys included in a successful full snapshot', async () => {
     await provider.update('key', 0);
     const rename = fs.rename.bind(fs);
-    jest.spyOn(fs, 'rename').mockImplementationOnce(rename).mockRejectedValueOnce(new Error('disk'));
+    jest
+      .spyOn(fs, 'rename')
+      .mockImplementationOnce(rename)
+      .mockRejectedValueOnce(new Error('disk'));
     const first = provider.update('other', true);
     const second = expect(provider.update('key', 2)).rejects.toThrow('disk');
     await Promise.all([first, second]);
@@ -124,7 +135,9 @@ describe('CliStateStorage — CLI-specific behaviour', () => {
     expect(provider.get('new-key')).toBe(1);
     await expect(write).rejects.toBe(failure);
     expect(provider.get('new-key')).toBeUndefined();
-    expect(new CliStateStorage(storage, 'state.json').get('new-key')).toBeUndefined();
+    expect(
+      new CliStateStorage(storage, 'state.json').get('new-key'),
+    ).toBeUndefined();
   });
 
   it('rolls back failed updates and deletions before a later write', async () => {
@@ -173,8 +186,7 @@ describe('CliStateStorage — CLI-specific behaviour', () => {
 
     const raw = await fs.readFile(path.join(storage, 'state.json'), 'utf-8');
     expect(() => JSON.parse(raw)).not.toThrow();
-  }, // Explicit timeout, matching the precedent in
-  // `platform-core/src/file-settings-manager.cross-process.spec.ts`.
+  }, // `platform-core/src/file-settings-manager.cross-process.spec.ts`. // Explicit timeout, matching the precedent in
   //
   // `CliStateStorage.update` SERIALIZES through a promise chain, so twenty
   // parallel calls become sixty sequential real-disk syscalls (mkdir +
@@ -196,9 +208,10 @@ describe('CliStateStorage — CLI-specific behaviour', () => {
     ).not.toThrow();
     const p = new CliStateStorage(storage, 'does-not-exist.json');
     expect(p.keys()).toEqual([]);
+    expect(p.loadFailed).toBe(false);
   });
 
-  it('loadSync recovers from a corrupted file by starting empty', async () => {
+  it('loadSync recovers from a corrupted file by starting empty and setting loadFailed', async () => {
     await fs.writeFile(
       path.join(storage, 'corrupt.json'),
       '{ not: valid: json',
@@ -206,6 +219,16 @@ describe('CliStateStorage — CLI-specific behaviour', () => {
     );
     const p = new CliStateStorage(storage, 'corrupt.json');
     expect(p.keys()).toEqual([]);
+    expect(p.get('anything')).toBeUndefined();
+    expect(p.loadFailed).toBe(true);
+  });
+
+  it('sets loadFailed when reading the state file fails with a non-ENOENT error', async () => {
+    await fs.mkdir(path.join(storage, 'dir-not-file.json'));
+    const p = new CliStateStorage(storage, 'dir-not-file.json');
+    expect(p.keys()).toEqual([]);
+    expect(p.get('anything')).toBeUndefined();
+    expect(p.loadFailed).toBe(true);
   });
 
   it('uses atomic rename (no leftover .tmp after a successful write)', async () => {

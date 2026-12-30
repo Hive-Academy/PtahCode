@@ -187,6 +187,35 @@ describe('BatchedUpdateService', () => {
     expect(service.queuedState('tab-1')).toBeUndefined();
   });
 
+  it('bumps queuedRevision only for an update that is held back', () => {
+    const state = makeEmptyStreamingState();
+    const before = service.queuedRevision();
+    service.scheduleUpdate('tab-1', state);
+    expect(service.queuedRevision()).toBe(before);
+    runRaf();
+
+    // Another tab is the visible one, so tab-1 is held back.
+    (tabManager as { visibleTabIds: unknown }).visibleTabIds = signal(
+      new Set(['other']),
+    ).asReadonly();
+    const held = makeEmptyStreamingState();
+    service.scheduleUpdate('tab-1', held);
+    expect(service.queuedRevision()).toBe(before + 1);
+    expect(service.queuedState('tab-1')).toBe(held);
+  });
+
+  it('bumps queuedRevision when a queued update moves to the held-back queue', () => {
+    service.scheduleUpdate('tab-1', makeEmptyStreamingState());
+    const before = service.queuedRevision();
+    // The tab stops being the visible one before the frame runs.
+    (tabManager as { visibleTabIds: unknown }).visibleTabIds = signal(
+      new Set(['other']),
+    ).asReadonly();
+    runRaf();
+    expect(service.queuedRevision()).toBe(before + 1);
+    expect(service.queuedState('tab-1')).toBeDefined();
+  });
+
   describe('stale-entry guard', () => {
     function publishedState(state: StreamingState | null): void {
       tabManager.findTabByIdAcrossWorkspaces.mockReturnValue({

@@ -67,4 +67,51 @@ describe('describeClaudeRoute', () => {
     expect(result.credential).toBe('auth-token');
     expect(result.endpoint).toBe('third-party');
   });
+
+  it('reads lowercase names on Windows, where the child env keeps the shell spelling', () => {
+    const result = describeClaudeRoute(
+      {
+        ...subscription,
+        env: {
+          anthropic_base_url: 'https://gateway.example/v1',
+          anthropic_auth_token: 'fixture',
+        },
+      },
+      'win32',
+    );
+
+    expect(result.credential).toBe('auth-token');
+    expect(result.endpoint).toBe('third-party');
+  });
+
+  it('keeps the API-key precedence on Windows for lowercase names', () => {
+    const result = describeClaudeRoute(
+      {
+        ...subscription,
+        env: {
+          anthropic_api_key: 'fixture-key',
+          anthropic_auth_token: 'fixture-token',
+        },
+      },
+      'win32',
+    );
+
+    expect(result.credential).toBe('api-key');
+  });
+
+  it('does not fold names off Windows, where a lowercase name is a different variable', () => {
+    const result = describeClaudeRoute(
+      {
+        ...subscription,
+        env: {
+          anthropic_base_url: 'https://gateway.example/v1',
+          anthropic_auth_token: 'fixture',
+        },
+      },
+      'linux',
+    );
+
+    expect(result.credential).toBe('none');
+    expect(result.endpoint).toBe('first-party');
+  });
 });

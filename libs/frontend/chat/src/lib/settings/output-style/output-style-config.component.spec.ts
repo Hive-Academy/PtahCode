@@ -85,6 +85,10 @@ describe('OutputStyleConfigComponent', () => {
   let activate: jest.Mock;
   let dismissError: jest.Mock;
   let copyToProjectTier: jest.Mock;
+  let setVisualReports: jest.Mock;
+  let visualReportsEnabled: WritableSignal<boolean>;
+  let visualReportsBlocked: WritableSignal<boolean>;
+  let visualReportsReady: WritableSignal<boolean>;
 
   beforeEach(async () => {
     parityWarning = signal<string | null>(null);
@@ -94,6 +98,10 @@ describe('OutputStyleConfigComponent', () => {
     activate = jest.fn().mockResolvedValue(true);
     dismissError = jest.fn();
     copyToProjectTier = jest.fn().mockResolvedValue(null);
+    setVisualReports = jest.fn().mockResolvedValue(true);
+    visualReportsEnabled = signal(true);
+    visualReportsBlocked = signal(false);
+    visualReportsReady = signal(true);
     const active = signal<ActiveOutputStyleState | null>({
       name: null,
       tier: null,
@@ -125,6 +133,10 @@ describe('OutputStyleConfigComponent', () => {
             copyToProjectTier,
             dismissError,
             dismissParityOutcome: jest.fn(),
+            visualReportsEnabled,
+            visualReportsBlocked,
+            visualReportsReady,
+            setVisualReports,
           },
         },
         {
@@ -397,6 +409,72 @@ describe('OutputStyleConfigComponent', () => {
       expect(document.activeElement?.getAttribute('data-testid')).toBe(
         'output-style-new-button',
       );
+    });
+  });
+
+  describe('Visual reports switch', () => {
+    const root = (): HTMLElement => fixture.nativeElement as HTMLElement;
+    const box = (): HTMLInputElement | null =>
+      root().querySelector<HTMLInputElement>(
+        '[data-testid="output-style-visual-reports-toggle"]',
+      );
+
+    it('sits inside the form section, directly above the style list', () => {
+      const row = root().querySelector(
+        'ptah-output-style-visual-reports-toggle',
+      );
+      expect(row?.closest('ptah-form-section')).not.toBeNull();
+      expect(row?.nextElementSibling?.tagName.toLowerCase()).toBe(
+        'ptah-output-style-list',
+      );
+    });
+
+    it('shows the stored value, and off while the Visual Reports style is selected', () => {
+      expect(box()?.checked).toBe(true);
+      visualReportsBlocked.set(true);
+      fixture.detectChanges();
+      expect(box()?.checked).toBe(false);
+      expect(box()?.disabled).toBe(true);
+      visualReportsBlocked.set(false);
+      fixture.detectChanges();
+      expect(box()?.checked).toBe(true);
+    });
+
+    it('a click writes the requested value through the store', () => {
+      box()?.click();
+      expect(setVisualReports).toHaveBeenCalledWith(false);
+    });
+
+    it('is disabled until the store is ready, and a click then writes nothing', () => {
+      visualReportsReady.set(false);
+      fixture.detectChanges();
+
+      expect(box()?.disabled).toBe(true);
+      expect(
+        root().querySelector(
+          '[data-testid="output-style-visual-reports-blocked"]',
+        ),
+      ).toBeNull();
+      box()?.click();
+      box()?.dispatchEvent(new Event('change'));
+      expect(setVisualReports).not.toHaveBeenCalled();
+
+      visualReportsReady.set(true);
+      fixture.detectChanges();
+      expect(box()?.disabled).toBe(false);
+    });
+
+    it('shows the inline error only for a failed switch write', () => {
+      const error = () =>
+        root().querySelector(
+          '[data-testid="output-style-visual-reports-error"]',
+        );
+      component.store.failedOperation.set('activate');
+      fixture.detectChanges();
+      expect(error()).toBeNull();
+      component.store.failedOperation.set('visualReports');
+      fixture.detectChanges();
+      expect(error()?.getAttribute('role')).toBe('alert');
     });
   });
 });

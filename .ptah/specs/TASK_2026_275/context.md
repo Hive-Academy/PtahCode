@@ -35,3 +35,9 @@ no second call.
 over-injection threshold. It grew by 2 in TASK_2026_270. Nothing to do yet — but
 the NEXT namespace added to that handler should trigger a split rather than a
 ninth param.
+
+## Cancelled (2026-12-29)
+
+Issue #2112 closed as not planned. A separate store would make isolated tests easier, but no current marketplace failure or blocked change needs it.
+
+Issue and task sync (goal G7). It can be opened again when there is new evidence.
