@@ -368,17 +368,38 @@ export async function collectBotCatalogDiagnostics(
     ];
   }
   const diagnostics: BotDraftToolDiagnostic[] = [];
+  for (const diagnostic of catalog.diagnostics ?? []) {
+    if (diagnostics.length >= 98) break;
+    const field = BotDraftFieldNameSchema.safeParse(
+      diagnostic.field?.split('.')[0],
+    );
+    const mapped: BotDraftToolDiagnostic = {
+      code: diagnostic.code,
+      message: diagnostic.message.slice(0, 300),
+      severity: diagnostic.severity,
+      ...(field.success ? { field: field.data } : {}),
+    };
+    if (!diagnostics.some((existing) => isDeepStrictEqual(existing, mapped))) {
+      diagnostics.push(mapped);
+    }
+  }
+  const hasDiagnostic = (code: string): boolean =>
+    diagnostics.some((diagnostic) => diagnostic.code === code);
   if (catalog.status !== 'available') {
-    diagnostics.push({
-      code: 'CATALOG_UNAVAILABLE',
-      message: 'Bot catalog is unavailable.',
-      severity,
-    });
+    if (!hasDiagnostic('CATALOG_UNAVAILABLE'))
+      diagnostics.push({
+        code: 'CATALOG_UNAVAILABLE',
+        message: 'Bot catalog is unavailable.',
+        severity,
+      });
     if (catalog.status === 'unavailable') return diagnostics;
   }
   for (const skillId of uniqueSkillIds) {
     if (diagnostics.length >= 98) break;
-    if (!catalog.skillIds.includes(skillId)) {
+    if (
+      !catalog.skillIds.includes(skillId) &&
+      !catalog.diagnostics?.some(({ code }) => code === 'SKILL_UNRESOLVED')
+    ) {
       diagnostics.push({
         code: 'SKILL_UNRESOLVED',
         message: `Skill ${skillId} is not installed.`.slice(0, 300),
@@ -387,7 +408,10 @@ export async function collectBotCatalogDiagnostics(
       });
     }
   }
-  if (!catalog.runtimeAvailable(runtime)) {
+  if (
+    !catalog.runtimeAvailable(runtime) &&
+    !hasDiagnostic('RUNTIME_UNRESOLVED')
+  ) {
     diagnostics.push({
       code: 'RUNTIME_UNRESOLVED',
       message: 'Selected runtime is unavailable.',

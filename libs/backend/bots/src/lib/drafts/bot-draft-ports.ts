@@ -1,4 +1,5 @@
 import type {
+  BotDiagnostic,
   BotDraftOperation,
   BotDraftSessionKind,
   BotDraftStatus,
@@ -125,6 +126,7 @@ export interface BotDraftBotsPort {
     status: 'available' | 'partial' | 'unavailable';
     skillIds: readonly string[];
     toolIds: readonly string[];
+    diagnostics?: readonly BotDiagnostic[];
     runtimeAvailable(runtime: BotRuntime): boolean;
   }>;
   create(input: {
