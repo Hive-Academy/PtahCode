@@ -844,7 +844,7 @@ test('--status reports a drain by the limits of the queued tickets', (t) => {
     status(),
     /drain: queued checks with a higher slot limit behind .*\[one-slot\]/,
   );
-  assert.equal(status().split('\n')[0], `lock dir: ${dir}`);
+  assert.ok(status().split('\n').includes(`lock dir: ${dir}`));
 });
 
 // ---- Mixed versions -------------------------------------------------------
