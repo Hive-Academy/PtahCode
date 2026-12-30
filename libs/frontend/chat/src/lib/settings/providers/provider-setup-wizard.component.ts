@@ -394,6 +394,10 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
         margin-inline-start: auto;
       }
 
+      .wizard-provider-notice {
+        padding: var(--ptah-gap-controls);
+      }
+
       @media (max-width: 639.98px) {
         .wizard-provider-with-notice {
           flex-wrap: wrap;
@@ -402,7 +406,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
 
         .wizard-provider-notice {
           flex-basis: 100%;
-          padding: 0 var(--ptah-gap-controls) var(--ptah-gap-controls);
+          padding-block-start: 0;
         }
       }
     `,
