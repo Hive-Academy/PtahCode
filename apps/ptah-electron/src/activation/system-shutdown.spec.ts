@@ -8,7 +8,6 @@ import {
   MAX_SHUTDOWN_DELAY_MS,
   readShutdownDelayMs,
   SHUTDOWN_HEADROOM_MS,
-  SHUTDOWN_FLUSH_BUDGET_MS,
 } from './system-shutdown';
 
 jest.mock('node:child_process', () => ({
@@ -195,12 +194,26 @@ describe('installSystemShutdownQuit', () => {
       });
       install();
       monitor.systemShutdown();
-      await jest.advanceTimersByTimeAsync(
-        5000 - SHUTDOWN_HEADROOM_MS + SHUTDOWN_FLUSH_BUDGET_MS - 1,
-      );
+      await jest.advanceTimersByTimeAsync(5000 - SHUTDOWN_HEADROOM_MS / 2 - 1);
       expect(exit).not.toHaveBeenCalled();
 
       await jest.advanceTimersByTimeAsync(1);
+      expect(exit).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['a very short limit', 400, 0],
+      ['a short limit that is read late', 750, 400],
+    ])('exits before the limit with a hung flush: %s', async (_n, ms, late) => {
+      const { monitor, exit, install } = setup({
+        flush: () => new Promise<void>(() => undefined),
+        readDelayMs: () =>
+          new Promise((resolve) => setTimeout(() => resolve(ms), late)),
+      });
+      install();
+      monitor.systemShutdown();
+
+      await jest.advanceTimersByTimeAsync(ms - 1);
       expect(exit).toHaveBeenCalledTimes(1);
     });
 

@@ -10,11 +10,10 @@ export const DEFAULT_SHUTDOWN_DELAY_MS = 5000;
 export const MAX_SHUTDOWN_DELAY_MS = 60_000;
 /**
  * The normal quit may run until this long before logind stops waiting. Late,
- * because the last flush saves only what the quit has staged by then.
+ * because the last flush saves only what the quit has staged by then. The flush
+ * may use half of it; the rest is for the exit.
  */
 export const SHUTDOWN_HEADROOM_MS = 500;
-/** Part of the headroom that the last flush may use; the rest is for the exit. */
-export const SHUTDOWN_FLUSH_BUDGET_MS = 250;
 const DELAY_READ_TIMEOUT_MS = 500;
 
 export interface SystemShutdownQuitDeps {
@@ -122,8 +121,10 @@ async function exitBeforeDelayEnds(
 ): Promise<void> {
   const startedAt = performance.now();
   const limitMs = await delayMs;
-  const elapsedMs = performance.now() - startedAt;
-  await wait(Math.max(0, limitMs - SHUTDOWN_HEADROOM_MS - elapsedMs));
+  const remainingMs = Math.max(0, limitMs - (performance.now() - startedAt));
+  // Less than the usual headroom when the limit is very short.
+  const headroomMs = Math.min(SHUTDOWN_HEADROOM_MS, remainingMs / 2);
+  await wait(remainingMs - headroomMs);
 
   console.warn(
     '[Ptah Electron] The quit overran the system shutdown delay; exiting now.',
@@ -131,7 +132,7 @@ async function exitBeforeDelayEnds(
   try {
     await Promise.race([
       deps.flushSessionMetadataStores(),
-      wait(SHUTDOWN_FLUSH_BUDGET_MS),
+      wait(headroomMs / 2),
     ]);
   } catch (error: unknown) {
     console.warn(
