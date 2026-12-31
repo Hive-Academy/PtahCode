@@ -48,6 +48,7 @@ const sourceEntry = (
   kind: 'markdown-folder',
   title: 'Handbook',
   rootPath: '/tmp/fixture/handbook',
+  imported: false,
   sourceUrl: null,
   capturedDate: '2026-01-02',
   revision: null,

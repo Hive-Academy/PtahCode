@@ -39,6 +39,7 @@ const source = (id: string, baseId = 'b1') => ({
   kind: 'markdown-folder' as const,
   title: `Source ${id}`,
   rootPath: '/tmp/fixture/docs',
+  imported: false,
   sourceUrl: null,
   capturedDate: '2026-01-02',
   revision: null,

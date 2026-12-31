@@ -125,7 +125,7 @@ export interface KnowledgeSourceEntry {
   /** Absolute path on the user's machine. Never leaves the host. */
   readonly rootPath: string;
   /** It came from a knowledge base file: no folder, so it cannot be prepared. */
-  readonly imported?: boolean;
+  readonly imported: boolean;
   readonly sourceUrl: string | null;
   /** The date the user states the material was captured, `YYYY-MM-DD`. */
   readonly capturedDate: string;
