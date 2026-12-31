@@ -603,6 +603,41 @@ describe('AutopilotStateService', () => {
     }
     let host: Host;
 
+    /** Answers a test holds back: the next read of a key waits for one. */
+    let held: Map<string, Promise<unknown>[]>;
+
+    /**
+     * Hold the next read of the saved default (`'default'`) or of a session.
+     * The returned function answers it with a fixed host state.
+     */
+    function holdNext(
+      key: string,
+      answers: { enabled: boolean; level: PermissionLevel; live?: string },
+    ): () => void {
+      let release = (): void => undefined;
+      const answer = new Promise((resolve) => {
+        release = () =>
+          resolve(
+            rpcSuccess({
+              enabled: answers.enabled,
+              permissionLevel: answers.level,
+              ...(answers.live === undefined
+                ? {}
+                : { sessionPermissionLevel: answers.live }),
+            }),
+          );
+      });
+      held.set(key, [...(held.get(key) ?? []), answer]);
+      return release;
+    }
+
+    /** The params of each `config:autopilot-get` call so far. */
+    function reads(): unknown[] {
+      return rpc.call.mock.calls
+        .filter(([method]) => method === 'config:autopilot-get')
+        .map(([, params]) => params);
+    }
+
     /** A host that answers `config:autopilot-get` and `-toggle` from `host`. */
     function serveHost(): void {
       const answer = async (
@@ -610,6 +645,8 @@ describe('AutopilotStateService', () => {
         params?: { sessionId?: string | null },
       ) => {
         if (method === 'config:autopilot-toggle') return rpcSuccess({});
+        const queued = held.get(params?.sessionId ?? 'default')?.shift();
+        if (queued) return queued;
         const live = params?.sessionId
           ? (host.sessions.get(params.sessionId) ?? null)
           : undefined;
@@ -638,6 +675,7 @@ describe('AutopilotStateService', () => {
 
     beforeEach(() => {
       host = { enabled: false, permissionLevel: 'ask', sessions: new Map() };
+      held = new Map();
     });
 
     it('handles the push and the reconnect message', async () => {
@@ -688,15 +726,20 @@ describe('AutopilotStateService', () => {
       expect(service.stateFor(sessionId).enabled).toBe(false);
     });
 
-    it('reads the session that the push names, even when unknown', async () => {
+    it('reads the default and the session that the push names', async () => {
       const { service, settle } = await ready();
       const sessionId = SessionId.create();
       host.sessions.set(sessionId, 'auto-edit');
+      const before = reads().length;
       service.handleMessage({
         type: MESSAGE_TYPES.AUTOPILOT_CHANGED,
         payload: { sessionId },
       });
       await settle();
+      expect(reads().slice(before)).toEqual(
+        expect.arrayContaining([{}, { sessionId }]),
+      );
+      expect(reads().length - before).toBe(2);
       expect(service.stateFor(sessionId).permissionLevel).toBe('auto-edit');
     });
 
@@ -709,33 +752,70 @@ describe('AutopilotStateService', () => {
       host.enabled = true;
       host.permissionLevel = 'yolo';
       host.sessions.set(sessionId, 'yolo');
+      const before = reads().length;
       service.handleMessage({ type: MESSAGE_TYPES.REMOTE_RECONNECTED });
       await settle();
+      expect(reads().slice(before)).toEqual(
+        expect.arrayContaining([{}, { sessionId }]),
+      );
       expect(service.statusText()).toBe(PERMISSION_LEVEL_NAMES.yolo);
       expect(service.stateFor(sessionId).permissionLevel).toBe('yolo');
     });
+
+    it.each([
+      ['not live', false],
+      ['failed', true],
+    ])(
+      'reads a tab again after a reconnect when its first read was %s',
+      async (_name, fails) => {
+        const { service, settle } = await ready();
+        const tabA = SessionId.create();
+        const tabB = SessionId.create();
+        host.sessions.set(tabB, 'ask');
+        if (fails) rpc.call.mockResolvedValueOnce(rpcError('offline'));
+        await service.refreshSession(tabA);
+        await service.refreshSession(tabB);
+        expect(service.stateFor(tabA).enabled).toBe(false);
+
+        // While the page was offline tab A started at Full Auto, then the
+        // default went back to Manual.
+        host.sessions.set(tabA, 'yolo');
+        const before = reads().length;
+        service.handleMessage({ type: MESSAGE_TYPES.REMOTE_RECONNECTED });
+        await settle();
+        expect(reads().slice(before)).toEqual(
+          expect.arrayContaining([
+            {},
+            { sessionId: tabA },
+            { sessionId: tabB },
+          ]),
+        );
+        expect(service.stateFor(tabA).permissionLevel).toBe('yolo');
+        expect(service.stateFor(null).enabled).toBe(false);
+      },
+    );
 
     it('keeps the shown level when the read fails', async () => {
       const { service, settle } = await ready();
       host.enabled = true;
       host.permissionLevel = 'yolo';
       rpc.call.mockResolvedValue(rpcError('offline'));
+      const before = reads().length;
       service.handleMessage({ type: MESSAGE_TYPES.AUTOPILOT_CHANGED });
       await settle();
+      expect(reads().slice(before)).toEqual([{}]);
       expect(service.statusText()).toBe('Manual');
     });
 
     it('does not let a late read undo a newer toggle', async () => {
       const { service, settle } = await ready({ enabled: true });
-      let finishRead = (): void => undefined;
-      rpc.call.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            finishRead = () =>
-              resolve(rpcSuccess({ enabled: false, permissionLevel: 'ask' }));
-          }),
-      );
+      const finishRead = holdNext('default', {
+        enabled: false,
+        level: 'ask',
+      });
+      const before = reads().length;
       service.handleMessage({ type: MESSAGE_TYPES.AUTOPILOT_CHANGED });
+      expect(reads().slice(before)).toEqual([{}]);
 
       host.enabled = true;
       host.permissionLevel = 'yolo';
@@ -745,6 +825,97 @@ describe('AutopilotStateService', () => {
       finishRead();
       await settle();
       expect(service.statusText()).toBe(PERMISSION_LEVEL_NAMES.yolo);
+    });
+
+    it('does not let an older answer undo a newer one for the default', async () => {
+      const { service, settle } = await ready();
+      const olderAnswer = holdNext('default', { enabled: false, level: 'ask' });
+      const newerAnswer = holdNext('default', { enabled: true, level: 'yolo' });
+      service.handleMessage({ type: MESSAGE_TYPES.AUTOPILOT_CHANGED });
+      service.handleMessage({ type: MESSAGE_TYPES.AUTOPILOT_CHANGED });
+
+      newerAnswer();
+      await settle();
+      expect(service.statusText()).toBe(PERMISSION_LEVEL_NAMES.yolo);
+      olderAnswer();
+      await settle();
+      expect(service.statusText()).toBe(PERMISSION_LEVEL_NAMES.yolo);
+    });
+
+    it('does not let an older answer undo a newer one for a session', async () => {
+      const { service, settle } = await ready();
+      const sessionId = SessionId.create();
+      const olderAnswer = holdNext(sessionId, {
+        enabled: false,
+        level: 'ask',
+        live: 'ask',
+      });
+      const newerAnswer = holdNext(sessionId, {
+        enabled: false,
+        level: 'ask',
+        live: 'yolo',
+      });
+      const first = service.refreshSession(sessionId);
+      const second = service.refreshSession(sessionId);
+
+      newerAnswer();
+      await second;
+      expect(service.stateFor(sessionId).permissionLevel).toBe('yolo');
+      olderAnswer();
+      await first;
+      await settle();
+      expect(service.stateFor(sessionId).permissionLevel).toBe('yolo');
+    });
+
+    it('reads the host again after a failed toggle displaced a read of the default', async () => {
+      const { service, settle } = await ready();
+      const lateRead = holdNext('default', { enabled: false, level: 'ask' });
+      service.handleMessage({ type: MESSAGE_TYPES.AUTOPILOT_CHANGED });
+
+      // Another client moved the host to Full Auto; the toggle of this page
+      // is refused and the host sends no push for it.
+      host.enabled = true;
+      host.permissionLevel = 'yolo';
+      rpc.call.mockResolvedValueOnce(rpcError('refused'));
+      const before = reads().length;
+      await service.toggleAutopilot();
+      await settle();
+      expect(reads().slice(before)).toEqual([{}]);
+      expect(service.statusText()).toBe(PERMISSION_LEVEL_NAMES.yolo);
+
+      lateRead();
+      await settle();
+      expect(service.statusText()).toBe(PERMISSION_LEVEL_NAMES.yolo);
+    });
+
+    it('reads the host again after a failed toggle displaced a read of its session', async () => {
+      const { service, settle } = await ready();
+      const sessionId = SessionId.create();
+      host.sessions.set(sessionId, 'ask');
+      await service.refreshSession(sessionId);
+      const lateRead = holdNext(sessionId, {
+        enabled: false,
+        level: 'ask',
+        live: 'ask',
+      });
+      service.handleMessage({
+        type: MESSAGE_TYPES.AUTOPILOT_CHANGED,
+        payload: { sessionId },
+      });
+
+      host.sessions.set(sessionId, 'yolo');
+      rpc.call.mockResolvedValueOnce(rpcError('refused'));
+      const before = reads().length;
+      await service.toggleAutopilot(sessionId);
+      await settle();
+      expect(reads().slice(before)).toEqual(
+        expect.arrayContaining([{ sessionId }, {}]),
+      );
+      expect(service.stateFor(sessionId).permissionLevel).toBe('yolo');
+
+      lateRead();
+      await settle();
+      expect(service.stateFor(sessionId).permissionLevel).toBe('yolo');
     });
 
     it('waits for an own toggle, then reads the host once', async () => {
