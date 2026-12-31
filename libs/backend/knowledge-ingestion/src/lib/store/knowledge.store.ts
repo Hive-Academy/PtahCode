@@ -134,6 +134,14 @@ export class KnowledgeStore {
     ).map(toBase);
   }
 
+  renameBase(baseId: string, name: string): void {
+    this.db
+      .prepare(
+        `UPDATE knowledge_base SET name = ?, updated_at = ? WHERE id = ?`,
+      )
+      .run(name, this.now(), baseId);
+  }
+
   /** Binds a base to an embedding namespace of the KNOWLEDGE registry. */
   setBaseNamespace(baseId: string, namespaceId: number): void {
     this.db

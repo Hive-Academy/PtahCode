@@ -56,6 +56,12 @@ const IMPORTED_STAGES = [
  */
 const IMPORTED_ORIGIN: KnowledgeOrigin = 'third-party';
 
+/**
+ * Part of the name until the import ends. If the app exits before that, no code
+ * runs to remove the half-written base, so its name has to say what it is.
+ */
+const UNFINISHED_SUFFIX = ' (import not finished)';
+
 /** Documents prepared before the main process gets a turn. */
 const DOCUMENTS_PER_TURN = 20;
 
@@ -332,9 +338,9 @@ export async function importKnowledgeExport(
 ): Promise<KnowledgeImportResult> {
   const { store } = deps;
   const redact = new ExchangeRedactor();
-  const { name, renamed } = availableName(store, redact.text(file.base.name));
+  const wantedName = redact.text(file.base.name);
   const baseId = store.createBase({
-    name,
+    name: availableName(store, wantedName + UNFINISHED_SUFFIX).name,
     description: redact.prose(file.base.description) ?? undefined,
   }).id;
   try {
@@ -342,6 +348,9 @@ export async function importKnowledgeExport(
     for (const [index, source] of file.base.sources.entries()) {
       await importer.source(source, index + 1);
     }
+    const droppedLinkCount = importer.concepts(file.base.concepts);
+    const { name, renamed } = availableName(store, wantedName);
+    store.renameBase(baseId, name);
     return {
       baseId,
       sourceCount: file.base.sources.length,
@@ -349,7 +358,7 @@ export async function importKnowledgeExport(
         (total, source) => total + source.documents.length,
         0,
       ),
-      droppedLinkCount: importer.concepts(file.base.concepts),
+      droppedLinkCount,
       renamed,
     };
   } catch (error) {

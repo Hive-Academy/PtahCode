@@ -224,3 +224,5 @@ been visually checked in this run.
   local sources as well. Only imported sources are refused: above 50 000 passages per document, above
   1 MiB plus 16 times the document size of headings, paths and anchors, or above 512 MiB for the
   whole import. The check runs while the sections are made, and a refused import leaves no row.
+- The new base has ` (import not finished)` in its name until the import ends. If the app exits
+  before that, the half-written base keeps this name, and the user can delete it.

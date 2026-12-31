@@ -1073,6 +1073,36 @@ maybe('the knowledge exchange file', () => {
       });
     });
 
+    it('names a base as unfinished until its import ends', async () => {
+      const file = exportFile((await seed()).baseId);
+      const { store } = receiver;
+      const names = () => store.listBases().map((base) => base.name);
+      // The app exits here: `prepare` never settles and nothing cleans up.
+      let entered = false;
+      void importKnowledgeExport(
+        {
+          store,
+          pipeline: {
+            prepare: () => {
+              entered = true;
+              return new Promise(() => undefined);
+            },
+          },
+        },
+        file,
+      );
+      while (!entered) await new Promise((resolve) => setImmediate(resolve));
+      expect(names()).toEqual(['Widget handbook (import not finished)']);
+
+      // What it left behind does not stop or rename the next import.
+      const result = await importKnowledgeExport(receiver, file);
+      expect(result.renamed).toBe(false);
+      expect(names()).toEqual([
+        'Widget handbook',
+        'Widget handbook (import not finished)',
+      ]);
+    });
+
     it('removes the half-built base when a later source fails', async () => {
       const file = forge(exportFile((await seed()).baseId), ({ sources }) => {
         sources.push({ ...sources[0], ref: 's2' });
