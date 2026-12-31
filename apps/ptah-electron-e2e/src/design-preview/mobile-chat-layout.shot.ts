@@ -17,27 +17,28 @@
  * PTAH_SHOT_PREFIX (default "after") names the file prefix for before/after.
  */
 import { mkdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import type { Page } from '@playwright/test';
+import { join } from 'node:path';
 import { test, expect } from '../support/fixtures';
-import { visibleNewSessionTrigger } from '../support/new-session-trigger';
-import type { ElectronView, UiDriver } from '../support/ui-driver';
+import type { ElectronView } from '../support/ui-driver';
+import {
+  NARROW,
+  OUT,
+  PREFIX,
+  TINY,
+  WIDE,
+  freshSession,
+  openDemoSession,
+  png,
+  seedAgents,
+  setTheme,
+  settled,
+} from './mobile-chat-layout.fixtures';
 
-const ROOT = resolve(__dirname, '../../../..');
-const OUT = resolve(
-  ROOT,
-  process.env['PTAH_SHOT_DIR'] ?? '.ptah/tmp/mobile-shots',
-);
-const PREFIX = process.env['PTAH_SHOT_PREFIX'] ?? 'after';
-const png = { type: 'png', scale: 'css', animations: 'disabled' } as const;
-const NARROW = { width: 390, height: 844 } as const;
 const SMALL = { width: 360, height: 740 } as const;
 const PHONES = [
   { width: 390, height: 844 },
   { width: 360, height: 780 },
 ] as const;
-const TINY = { width: 320, height: 640 } as const;
-const WIDE = { width: 1440, height: 900 } as const;
 const AUDIT_VIEWS: readonly ElectronView[] = [
   'dashboard',
   'settings',
@@ -46,143 +47,6 @@ const AUDIT_VIEWS: readonly ElectronView[] = [
   'thoth',
   'review-runs',
 ];
-
-async function settled(page: Page): Promise<void> {
-  await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
-  await page.evaluate(async () => {
-    await document.fonts.ready;
-    await new Promise<void>((done) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => done())),
-    );
-  });
-}
-
-async function setTheme(page: Page, theme: 'dark' | 'light'): Promise<void> {
-  if ((await page.locator('html').getAttribute('data-theme-mode')) !== theme) {
-    await page.mouse.move(2, 2);
-    await expect(page.locator('ptah-tooltip-panel')).toHaveCount(0, {
-      timeout: 5_000,
-    });
-    // The compact top bar has no theme toggle; the wide layout does.
-    await page.getByRole('button', { name: 'Change theme' }).click();
-    await page
-      .getByRole('tab', {
-        name: theme === 'dark' ? 'Dark' : 'Light',
-        exact: true,
-      })
-      .click();
-    await expect(page.locator('html'))
-      .toHaveAttribute('data-theme-mode', theme, { timeout: 3_000 })
-      .catch(async () => {
-        await page
-          .getByRole('tabpanel', {
-            name: theme === 'dark' ? 'Dark' : 'Light',
-            exact: true,
-          })
-          .getByRole('button')
-          .first()
-          .click();
-      });
-    await page.keyboard.press('Escape');
-  }
-  await expect(page.locator('html')).toHaveAttribute('data-theme-mode', theme);
-}
-
-type Size = { width: number; height: number };
-type Resize = (size: Size) => Promise<void>;
-
-/**
- * Mocks the demo workspace, opens one session on the Orchestra Canvas at the
- * wide size, and returns the viewport resizer the tests use from there on.
- */
-async function openDemoSession(ui: UiDriver, page: Page): Promise<Resize> {
-  const cdp = await page.context().newCDPSession(page);
-  const resize: Resize = async (size) => {
-    await cdp.send('Emulation.setDeviceMetricsOverride', {
-      ...size,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
-    await expect
-      .poll(() => page.evaluate(() => window.innerWidth))
-      .toBe(size.width);
-    await settled(page);
-  };
-  await ui.mockRpc({
-    'workspace:getInfo': {
-      folders: ['C:\\demo-workspace'],
-      root: 'C:\\demo-workspace',
-      activeFolder: 'C:\\demo-workspace',
-      name: 'demo-workspace',
-    },
-  });
-  await ui.prepare();
-  await resize(WIDE);
-  await ui.goto('canvas');
-  await page.locator('[data-testid="canvas-hero-new-session"]').click();
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
-  return resize;
-}
-
-/**
- * Gives the active session 24 background agents (the first `finished` of them
- * done), so the dock has something to fold. Returns the active tab id. The
- * roster only lists agents of the tab's own session, so the tab gets one.
- */
-async function seedAgents(page: Page, finished = 0): Promise<string> {
-  const tabId = await page.evaluate((finishedCount) => {
-    const { ng } = window as unknown as {
-      ng?: { getComponent(element: Element): unknown };
-    };
-    if (!ng)
-      throw new Error('Use copy-renderer-dev for Angular component access');
-    for (const host of Array.from(
-      document.querySelectorAll('ptah-canvas-lane-tabs'),
-    )) {
-      const lane = ng.getComponent(host) as {
-        roster?: {
-          tabManager?: {
-            activeTabId(): string | null;
-            attachSession(tabId: string, sessionId: string): void;
-          };
-          background?: {
-            onStarted(event: object): void;
-            onCompleted(event: object): void;
-          };
-        };
-      };
-      const store = lane?.roster?.background;
-      const tabs = lane?.roster?.tabManager;
-      const id = tabs?.activeTabId();
-      if (!store || !tabs || !id) continue;
-      const sessionId = crypto.randomUUID();
-      tabs.attachSession(id, sessionId);
-      const now = Date.now();
-      for (let index = 0; index < 24; index++) {
-        const base = {
-          toolCallId: `${sessionId}-tc-${index}`,
-          agentId: `agent${index}-${sessionId.slice(0, 4)}`,
-          agentType: index % 2 ? 'Explore' : 'software-architect',
-          teammateName: `agent-${index}`,
-          sessionId,
-          timestamp: now - (30 - index) * 1000,
-        };
-        store.onStarted({ ...base, eventType: 'background_agent_started' });
-        if (index < finishedCount) {
-          store.onCompleted({
-            ...base,
-            eventType: 'background_agent_completed',
-            timestamp: now - (20 - index) * 1000,
-          });
-        }
-      }
-      return id;
-    }
-    return null;
-  }, finished);
-  if (!tabId) throw new Error('No lane tabs to seed');
-  return tabId;
-}
 
 test('captures the compact chat layout at narrow and wide widths', async ({
   ui,
@@ -604,26 +468,6 @@ test('records the dock line, MCP mark and tray after send', async ({
       .locator('[data-rail-card]'),
   ).toHaveCount(1);
 
-  /** A new session with 24 agents and one failed MCP server. Wide layout only. */
-  const freshSession = async (): Promise<void> => {
-    await resize(WIDE);
-    await (await visibleNewSessionTrigger(page)).click();
-    await page.getByRole('button', { name: 'Create', exact: true }).click();
-    await settled(page);
-    const tabId = await seedAgents(page);
-    await ui.pushEvent({
-      type: 'session:mcpStatus',
-      payload: {
-        sessionId: tabId,
-        servers: [
-          { name: 'docs', status: 'connected' },
-          { name: 'broken', status: 'failed' },
-        ],
-        notices: [],
-      },
-    });
-  };
-
   const metrics: Record<string, unknown> = {};
   const views = [
     { width: 500, height: 900 },
@@ -634,7 +478,7 @@ test('records the dock line, MCP mark and tray after send', async ({
     await resize(WIDE);
     await setTheme(page, theme);
     for (const size of views) {
-      await freshSession();
+      await freshSession(ui, page, resize);
       await resize(size);
       const sheet = page.locator('[data-compact-sheet]');
       if ((await sheet.count()) > 0) {
