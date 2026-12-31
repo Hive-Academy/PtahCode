@@ -459,7 +459,15 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       status = this.credentials
         ? await this.credentials.check(home)
         : await this.readAccountStatus(home, binary);
-    } catch {
+    } catch (error: unknown) {
+      // A host gate refusal is no verdict on the credentials: say so, and do
+      // not log them as unusable.
+      if (isCodexSpawnRefusal(error)) {
+        this.logger.debug(
+          '[CodexAppServerLaneAdapter] Credential check refused by the host spawn gate',
+        );
+        return false;
+      }
       // degradation-audit: reported - the unreadable status is logged below.
       status = 'unreadable';
     }
@@ -490,6 +498,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         ? 'fresh'
         : 'unreadable';
     if (result.status === 'signed-out') return 'missing';
+    // The host gate refused the probe: a grant, not an unreadable account.
+    if (result.status === 'unavailable' && result.refusal) throw result.refusal;
     return 'unreadable';
   }
 

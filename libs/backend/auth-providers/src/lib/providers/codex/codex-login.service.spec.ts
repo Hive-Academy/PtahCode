@@ -107,11 +107,13 @@ describe('CodexLoginService', () => {
 
   it('never spawns while the host spawn gate refuses', async () => {
     const release = bindCodexSpawnGate(() => {
-      throw new Error('refused');
+      throw new Error('desktop grant active');
     });
     try {
       const state = await login.start({}, (next) => states.push(next));
       expect(state.status).toBe('failed');
+      // The refusal keeps its own text, not the generic start failure.
+      expect(state.error).toBe('desktop grant active');
       expect(requests).toHaveLength(0);
     } finally {
       release();

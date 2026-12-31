@@ -14,7 +14,10 @@ import type {
   CodexLoginMode,
   CodexLoginState,
 } from '@ptah-extension/shared';
-import { assertCodexSpawnAllowed } from '@ptah-extension/codex-runtime';
+import {
+  assertCodexSpawnAllowed,
+  isCodexSpawnRefusal,
+} from '@ptah-extension/codex-runtime';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
   httpsUrlCandidates,
@@ -248,6 +251,9 @@ export class CodexLoginService implements ICodexLoginService {
       return attempt.state;
     } catch (error: unknown) {
       if (attempt.settled) return attempt.state;
+      // A host gate refusal says why: it is not a failure to start the CLI.
+      if (isCodexSpawnRefusal(error) && error instanceof Error)
+        return this.fail(attempt, 'spawn-failed', undefined, error.message);
       this.deps.logger.warn(
         `[CodexLogin] Start failed (${error instanceof Error ? error.name : 'unknown'})`,
       );
@@ -460,12 +466,13 @@ export class CodexLoginService implements ICodexLoginService {
     attempt: Attempt,
     code: CodexLoginErrorCode,
     exitCode?: number | null,
+    message?: string,
   ): CodexLoginState {
     return this.settle(attempt, {
       ...attempt.state,
       status: 'failed',
       errorCode: code,
-      error: ERROR_COPY[code],
+      error: message ?? ERROR_COPY[code],
       ...(exitCode !== undefined ? { exitCode } : {}),
     });
   }

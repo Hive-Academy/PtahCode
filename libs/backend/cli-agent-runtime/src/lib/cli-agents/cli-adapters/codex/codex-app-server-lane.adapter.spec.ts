@@ -2947,6 +2947,25 @@ describe('CodexAppServerLaneAdapter', () => {
     });
   });
 
+  it('does not report credentials as unusable when the host gate refuses the check', async () => {
+    const h = harness();
+    const release = bindCodexSpawnGate(() => {
+      throw new Error('desktop grant active');
+    });
+    try {
+      jest.mocked(h.credentials.check).mockImplementation(async () => {
+        assertCodexSpawnAllowed();
+        return 'fresh';
+      });
+      await expect(h.adapter.ensureTokensFresh()).resolves.toBe(false);
+      expect(h.logger.warn).not.toHaveBeenCalledWith(expect.any(String), {
+        status: 'unreadable',
+      });
+    } finally {
+      release();
+    }
+  });
+
   it('starts a new bundled thread and moves its writer when a fresh first turn lacks a method', async () => {
     const h = harness((context, attempt) => {
       if (attempt === 1)

@@ -1018,13 +1018,15 @@ describe('CodexAccountUsageService', () => {
         throw new Error('refused');
       });
       const h = harness();
+      // The CLI is fine; the gate stopped the read. It is not a missing CLI.
       await expect(h.service.getAccountUsage()).resolves.toMatchObject({
-        status: 'cli-unavailable',
+        status: 'service-unavailable',
       });
       expect(h.requests).toHaveLength(0);
       release();
       release = bindCodexSpawnGate(() => undefined);
-      await h.service.getAccountUsage({ refresh: true });
+      // No refused miss is cached: a plain read after the grant spawns.
+      await h.service.getAccountUsage();
       expect(h.requests).toHaveLength(1);
     });
 

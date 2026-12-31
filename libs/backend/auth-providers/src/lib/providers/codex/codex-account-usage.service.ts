@@ -12,6 +12,7 @@ import {
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import {
   assertCodexSpawnAllowed,
+  isCodexSpawnRefusal,
   CODEX_INITIALIZE_TIMEOUT_MS,
   codexAccountIdentityDigest,
   codexSignedInDigest,
@@ -577,6 +578,17 @@ export class CodexAccountUsageService implements ICodexAccountUsageService {
       return result;
     } catch (error: unknown) {
       if (signal?.aborted) throw callerAbortError();
+      if (isCodexSpawnRefusal(error)) {
+        // The host gate stopped the spawn: the CLI is fine and nothing was
+        // read. Report no usage now, and keep no miss, so the first read
+        // after the grant ends spawns again instead of serving this one.
+        this.logger.debug('[CodexAccountUsage] App Server read refused', {
+          refused: true,
+        });
+        return this.cached
+          ? { ...this.cached, status: 'stale', staleSince: Date.now() }
+          : { status: 'service-unavailable', providerId: 'openai-codex' };
+      }
       const cause =
         error instanceof CodexReadStageError ? error.underlyingError : error;
       const status =
@@ -613,7 +625,9 @@ export class CodexAccountUsageService implements ICodexAccountUsageService {
     let child: SpawnedProcessHandle;
     try {
       child = await this.spawn(['app-server']);
-    } catch {
+    } catch (error: unknown) {
+      // A gate refusal keeps its own identity; performRead tells it apart.
+      if (isCodexSpawnRefusal(error)) throw error;
       throw new AppServerError('cli');
     }
     const rpc = this.createRpcClient(child, signal);
