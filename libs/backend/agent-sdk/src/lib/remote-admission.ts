@@ -24,6 +24,7 @@ import {
   type ProcessHost,
   type ProcessOwnership,
 } from './helpers/session-lifecycle/process-ownership';
+import { AUTO_EDIT_TOOLS } from './permission/permission-tool-classifier';
 import {
   IdSchema,
   type Admission,
@@ -70,7 +71,6 @@ const ASSIGN_TIMEOUT_MS = 15_000;
 const WAKE_GRACE_MS = 5_000;
 /** Above one drain and one setter wait, in seconds. */
 const HOOK_TIMEOUT_SEC = 60;
-const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit'];
 
 async function bounded<T>(
   work: Promise<T>,
@@ -578,7 +578,7 @@ class RemoteWork implements EngineHandle {
       hooks: {
         PreToolUse: [
           {
-            matcher: EDIT_TOOLS.join('|'),
+            matcher: AUTO_EDIT_TOOLS.join('|'),
             timeout: HOOK_TIMEOUT_SEC,
             hooks: [(input, _id, { signal }) => this.holdEdit(input, signal)],
           },
