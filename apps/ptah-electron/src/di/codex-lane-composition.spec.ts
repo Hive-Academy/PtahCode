@@ -34,6 +34,7 @@ import {
 import {
   CODEX_RUNTIME_TOKENS,
   CodexAccountProbe,
+  type CodexAccountProbeResult,
   CodexRuntime,
   CodexSelectionSnapshot,
   assertCodexSpawnAllowed,
@@ -655,17 +656,20 @@ describe('Electron Codex lanes', () => {
     const refusal = new Error('desktop grant active');
     // The probe starts an App Server process, so the host gate refuses it and
     // the probe reports that refusal on its result.
-    const probe = jest.fn(async () => {
+    const probe = jest.fn(async (): Promise<CodexAccountProbeResult> => {
       try {
         assertCodexSpawnAllowed();
       } catch (error: unknown) {
         return {
-          status: 'unavailable' as const,
-          stage: 'start' as const,
-          refusal: error,
-        };
+          status: 'unavailable',
+          stage: 'start',
+          refusal: error instanceof Error ? error : refusal,
+        } as CodexAccountProbeResult;
       }
-      return { status: 'signed-in' as const, account: { type: 'chatgpt' } };
+      return {
+        status: 'signed-in',
+        account: { type: 'chatgpt' },
+      } as CodexAccountProbeResult;
     });
     scope.registerInstance(
       CODEX_RUNTIME_TOKENS.SelectionSnapshot,

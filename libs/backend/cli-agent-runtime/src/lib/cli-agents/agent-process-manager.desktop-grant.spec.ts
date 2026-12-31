@@ -365,6 +365,8 @@ describe('AgentProcessManager desktop grant check at launch', () => {
         {
           info: Record<string, unknown>;
           sdkHandle?: object;
+          sdkAbortController?: AbortController;
+          subprocessReleased?: boolean;
           pendingMessages: Array<Record<string, unknown>>;
         }
       >;
@@ -450,6 +452,8 @@ describe('AgentProcessManager desktop grant check at launch', () => {
         {
           info: Record<string, unknown>;
           sdkHandle?: object;
+          sdkAbortController?: AbortController;
+          subprocessReleased?: boolean;
           pendingMessages: Array<Record<string, unknown>>;
         }
       >;
