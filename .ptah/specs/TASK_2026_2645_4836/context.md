@@ -173,11 +173,14 @@ groups. Result: check passes; use it in PR 2, loaded lazily with the Sigma chunk
   no blocker). Fixed in one round: a late restore re-read replaced the pending read of a new
   scope (the list stayed on "loading"); the re-read now reads the loaded range from offset zero in
   requests of at most 500 rows, reconciles ticks once, and restarts from zero when the total
-  shrinks or a page repeats rows; a purge re-reads in place and only when it deleted rows; focus
+  changes or a page repeats any row or brings none (a third review round fixed the partial
+  repeat, focus after Restore selected, a stale load failure, and Load more during a re-read); a purge re-reads in place and only when it deleted rows; focus
   goes to the nearest remaining row and is not touched after the panel is gone; the clicked
   buttons stay focusable while busy; the restore call has a 30 s limit; messages separate rows
   that failed from rows that changed. Not changed: the full workspace path is only in a tooltip,
-  and a row checkbox label does not name the kind or date (minor, a later pass).
+  and a row checkbox label does not name the kind or date (minor, a later pass). Known limit: a
+  restore that ends after a scope switch re-reads the new scope once, silently; a purge that ends
+  while a load runs does the same. No message names the old restore.
 - Visual check (Electron, `memory-quarantine.shot.ts`, invented data): dark and light at 1920x1080
   and 390x844, list with Load more, ticked, restored and empty states. The shot asserts the
   restore call (one workspace, the ticked ids), that the restored rows leave the list, that Tab

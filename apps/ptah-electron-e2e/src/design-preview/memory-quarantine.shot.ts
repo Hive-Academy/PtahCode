@@ -209,6 +209,13 @@ test('captures the quarantine list on the Memory Health tab', async ({
     await expect(
       panel.locator('[data-testid="memory-quarantine-shown"]'),
     ).toHaveText('Showing 50 of 58');
+    // The bulk button became disabled with the ticks gone: focus must be on
+    // the Restore button of the nearest remaining row, not lost to the page.
+    await expect(
+      page.locator(
+        `[data-row-id="${theme}-q-2"] [data-testid="memory-quarantine-restore"]`,
+      ),
+    ).toBeFocused();
     await expect(
       page.locator('[data-testid="memory-quarantine-restore-selected"]'),
     ).toContainText('(0)');

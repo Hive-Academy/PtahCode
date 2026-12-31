@@ -66,7 +66,11 @@ function folderName(path: string | null): string {
             ptahButton
             variant="ghost"
             size="md"
-            [busy]="state.status() === 'loading' || state.restoring()"
+            [busy]="
+              state.status() === 'loading' ||
+              state.restoring() ||
+              state.rereading()
+            "
             (click)="state.load()"
             data-testid="memory-quarantine-reload"
           >
@@ -207,7 +211,9 @@ function folderName(path: string | null): string {
               ptahButton
               variant="ghost"
               size="md"
-              [busy]="state.loadingMore() || state.restoring()"
+              [busy]="
+                state.loadingMore() || state.restoring() || state.rereading()
+              "
               (click)="state.loadMore()"
               data-testid="memory-quarantine-more"
             >
@@ -293,7 +299,15 @@ export class MemoryQuarantinePanelComponent {
     afterNextRender(
       () => {
         const active = this.document.activeElement;
-        if (active && active !== this.document.body) return;
+        // A button that became disabled keeps focus until the browser updates
+        // the page, then loses it: count it as lost.
+        if (
+          active &&
+          active !== this.document.body &&
+          !active.matches(':disabled')
+        ) {
+          return;
+        }
         const rows = new Map<string, HTMLElement>();
         this.host.nativeElement
           .querySelectorAll<HTMLElement>('[data-row-id]')

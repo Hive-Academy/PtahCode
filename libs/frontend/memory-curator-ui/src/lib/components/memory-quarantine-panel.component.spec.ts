@@ -197,4 +197,33 @@ describe('MemoryQuarantinePanelComponent', () => {
     finish({ restored: 1 });
     await expect(done).resolves.toBeUndefined();
   });
+
+  it('moves focus to the nearest row after Restore selected, when its button becomes disabled', async () => {
+    const root = await setup([row('a'), row('b'), row('c')]);
+    const bulk = root.querySelector(
+      '[data-testid="memory-quarantine-restore-selected"]',
+    ) as HTMLButtonElement;
+    const boxes = root.querySelectorAll<HTMLInputElement>(
+      '[data-testid="memory-quarantine-row"] input[type="checkbox"]',
+    );
+    boxes[0].click();
+    lastFixture.detectChanges();
+    bulk.focus();
+    expect(document.activeElement).toBe(bulk);
+    restoreQuarantined.mockResolvedValue({ restored: 1 });
+    listQuarantined.mockResolvedValue({
+      items: [row('b'), row('c')],
+      total: 2,
+    });
+    bulk.click();
+    await settle();
+    // No tick is left: the button is disabled and jsdom keeps focus on it, a
+    // browser drops it. Either way focus must land on the nearest row.
+    expect(bulk.disabled).toBe(true);
+    expect(
+      (document.activeElement as HTMLElement)
+        .closest('[data-row-id]')
+        ?.getAttribute('data-row-id'),
+    ).toBe('b');
+  });
 });

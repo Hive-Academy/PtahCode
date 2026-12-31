@@ -73,6 +73,9 @@ export class MemoryQuarantineStateService {
   private readonly _restoring = signal(false);
   private readonly _notice = signal<string | null>(null);
   private readonly _exhausted = signal(false);
+  private readonly _rereading = signal(false);
+  /** A read of the new context is pending while a change ended: re-read once after it. */
+  private rereadAfterLoad = false;
   /**
    * Bumped by every read that owns the list (a new context, or an in-place
    * re-read). An answer that carries an older number is dropped.
@@ -91,6 +94,8 @@ export class MemoryQuarantineStateService {
   public readonly selected = this._selected.asReadonly();
   public readonly restoring = this._restoring.asReadonly();
   public readonly notice = this._notice.asReadonly();
+  /** True while an in-place re-read runs; Load more and Reload wait for it. */
+  public readonly rereading = this._rereading.asReadonly();
 
   public readonly selectedCount = computed(() => this._selected().size);
   public readonly hasMore = computed(
@@ -108,12 +113,18 @@ export class MemoryQuarantineStateService {
    * another scope never stay on screen under the new request.
    */
   public async load(): Promise<boolean> {
+    return (await this.runLoad()) !== 'failed';
+  }
+
+  /** 'stale': a newer read replaced this one, and its result counts. */
+  private async runLoad(): Promise<'ok' | 'failed' | 'stale'> {
     const request = this.buildRequest(0);
     const seq = ++this.listSeq;
     this.contextEpoch++;
     this.fetched = 0;
     this._exhausted.set(false);
     this._loadingMore.set(false);
+    this._rereading.set(false);
     this._items.set([]);
     this._total.set(0);
     this._selected.set(new Set());
@@ -122,26 +133,32 @@ export class MemoryQuarantineStateService {
     if (request === null) {
       this._status.set('error');
       this._error.set(QUARANTINE_MESSAGES.noWorkspace);
-      return false;
+      return 'failed';
     }
     this._status.set('loading');
     try {
       const page = await this.rpc.listQuarantined(request);
-      if (seq !== this.listSeq) return true;
+      if (seq !== this.listSeq) return 'stale';
       this._items.set(page.items);
       this._total.set(page.total);
       this.fetched = page.items.length;
       this._exhausted.set(page.items.length < request.limit);
       this._status.set('ready');
-      return true;
+      if (this.rereadAfterLoad) {
+        // A restore or a purge ended while this read was pending: its answer
+        // may predate the change. One silent re-read settles it.
+        this.rereadAfterLoad = false;
+        void this.refreshInPlace();
+      }
+      return 'ok';
     } catch (err: unknown) {
       // degradation-audit: reported - shown to the user through _error; a
       // stale response's error is dropped.
-      if (seq !== this.listSeq) return false;
+      if (seq !== this.listSeq) return 'stale';
       console.warn('[memory-quarantine] list failed', err);
       this._status.set('error');
       this._error.set(QUARANTINE_MESSAGES.loadFailed);
-      return false;
+      return 'failed';
     }
   }
 
@@ -149,16 +166,22 @@ export class MemoryQuarantineStateService {
    * Re-read the rows that are loaded, in place: rows, ticks and messages stay
    * on screen while the read runs and when it fails. The range is read from
    * offset zero in requests of at most 500 rows, so the offsets are fresh
-   * whatever changed since the last page. 'stale' means a newer read owns the
-   * list; its result is the one that counts.
+   * whatever changed since the last page. 'stale' means that another read owns
+   * the list and reports for itself: a newer read replaced this one, a load is
+   * pending (this re-read then runs once after it), or the list was not ready
+   * and a fresh load ran, which shows its own failure.
    */
   public async refreshInPlace(minRows = 0): Promise<'ok' | 'failed' | 'stale'> {
-    if (this._status() === 'loading') return 'stale';
+    if (this._status() === 'loading') {
+      this.rereadAfterLoad = true;
+      return 'stale';
+    }
     if (this._status() !== 'ready') {
-      return (await this.load()) ? 'ok' : 'failed';
+      return (await this.runLoad()) === 'ok' ? 'ok' : 'stale';
     }
     const seq = ++this.listSeq;
     this._loadingMore.set(false);
+    this._rereading.set(true);
     const target = Math.max(
       this._items().length,
       QUARANTINE_PAGE_SIZE,
@@ -176,6 +199,9 @@ export class MemoryQuarantineStateService {
       this._selected.update(
         (current) => new Set([...current].filter((id) => listed.has(id))),
       );
+      // A read that works clears the load failure of an earlier read, but not
+      // the result of a restore.
+      this.clearLoadError();
       return 'ok';
     } catch (err: unknown) {
       // degradation-audit: reported - the caller shows the failure; a stale
@@ -183,12 +209,16 @@ export class MemoryQuarantineStateService {
       if (seq !== this.listSeq) return 'stale';
       console.warn('[memory-quarantine] re-read failed', err);
       return 'failed';
+    } finally {
+      if (seq === this.listSeq) this._rereading.set(false);
     }
   }
 
   /**
    * Re-read after a change from outside the list (for example a purge), and
-   * show a failed read. A running restore re-reads when it ends.
+   * show a failed read. A running restore re-reads when it ends (in place for
+   * the same context, silently after the newer load for a changed one), and a
+   * pending load is followed by one re-read.
    */
   public async reread(): Promise<void> {
     if (this._restoring()) return;
@@ -198,7 +228,12 @@ export class MemoryQuarantineStateService {
 
   /** Append the next page. */
   public async loadMore(): Promise<void> {
-    if (this._status() !== 'ready' || this._loadingMore() || !this.hasMore()) {
+    if (
+      this._status() !== 'ready' ||
+      this._loadingMore() ||
+      this._rereading() ||
+      !this.hasMore()
+    ) {
       return;
     }
     const request = this.buildRequest(this.fetched);
@@ -210,9 +245,14 @@ export class MemoryQuarantineStateService {
       if (seq !== this.listSeq) return;
       const known = new Set(this._items().map((item) => item.id));
       const fresh = page.items.filter((item) => !known.has(item.id));
-      if (page.total < this._total() || fresh.length === 0) {
-        // The total shrank, or the page repeats rows: the offsets no longer
-        // line up with the list. Read the loaded range again from the start.
+      if (
+        page.total !== this._total() ||
+        fresh.length < page.items.length ||
+        fresh.length === 0
+      ) {
+        // The total changed, or the page repeats rows or brings none: the
+        // offsets no longer line up with the list. Read the loaded range again
+        // from the start.
         const outcome = await this.refreshInPlace(
           this._items().length + QUARANTINE_PAGE_SIZE,
         );
@@ -225,7 +265,7 @@ export class MemoryQuarantineStateService {
       this._total.set(page.total);
       this.fetched += page.items.length;
       this._exhausted.set(page.items.length < request.limit);
-      this._error.set(null);
+      this.clearLoadError();
     } catch (err: unknown) {
       // degradation-audit: reported - shown to the user through _error.
       if (seq !== this.listSeq) return;
@@ -337,7 +377,12 @@ export class MemoryQuarantineStateService {
       }
       // When the scope or workspace changed meanwhile, the newer read owns the
       // list: do not re-read for the old context and stay silent about it.
-      if (epoch === this.contextEpoch) {
+      if (epoch !== this.contextEpoch) {
+        // The newer read owns the list and shows no message about this restore.
+        // Its answer may predate the restore, so the list is read once more
+        // (after that read, when it is still pending).
+        if (restored > 0 || failed > 0) void this.refreshInPlace();
+      } else {
         const outcome = await this.refreshInPlace();
         if (epoch === this.contextEpoch) {
           const unchanged = rows.length - restored - failed;
@@ -363,6 +408,10 @@ export class MemoryQuarantineStateService {
       void Promise.allSettled([this.memory.refresh(), this.memory.loadStats()]);
     }
     return restored > 0;
+  }
+
+  private clearLoadError(): void {
+    if (this._error() === QUARANTINE_MESSAGES.loadFailed) this._error.set(null);
   }
 
   private buildRequest(

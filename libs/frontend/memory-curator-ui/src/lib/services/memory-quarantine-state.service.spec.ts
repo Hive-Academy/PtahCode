@@ -119,12 +119,11 @@ describe('MemoryQuarantineStateService', () => {
     return Array.from({ length: count }, (_, i) => row(`r${from + i}`, '/ws'));
   }
 
-  it('appends the next page without duplicates and pages by the rows the host sent', async () => {
+  it('appends the next page at the offset of the rows already read', async () => {
     const size = QUARANTINE_PAGE_SIZE;
-    // A new quarantine shifted the rows: page 2 repeats the last two rows of page 1.
     listQuarantined.mockResolvedValueOnce({ items: rows(0, size), total: 300 });
     listQuarantined.mockResolvedValueOnce({
-      items: rows(size - 2, size),
+      items: rows(size, size),
       total: 300,
     });
     listQuarantined.mockResolvedValueOnce({
@@ -134,11 +133,29 @@ describe('MemoryQuarantineStateService', () => {
     await service.load();
     expect(service.hasMore()).toBe(true);
     await service.loadMore();
-    expect(listQuarantined.mock.calls[1][0].offset).toBe(size);
-    expect(service.items()).toHaveLength(2 * size - 2);
-    // The next offset counts the rows the host sent (2 * size), not the rows kept.
     await service.loadMore();
-    expect(listQuarantined.mock.calls[2][0].offset).toBe(2 * size);
+    expect(listQuarantined.mock.calls.map((c) => c[0].offset)).toEqual([
+      0,
+      size,
+      2 * size,
+    ]);
+    expect(service.items()).toHaveLength(3 * size);
+  });
+
+  it('re-reads from the start when a page repeats only some rows', async () => {
+    // One memory was quarantined after page 1: every later offset moved by
+    // one, so page 2 repeats the last row of page 1 and the total grew.
+    listQuarantined.mockResolvedValueOnce({ items: rows(0, 50), total: 60 });
+    listQuarantined.mockResolvedValueOnce({ items: rows(49, 11), total: 61 });
+    listQuarantined.mockResolvedValueOnce({ items: rows(0, 61), total: 61 });
+    await service.load();
+    await service.loadMore();
+    expect(listQuarantined.mock.calls[2][0]).toMatchObject({
+      offset: 0,
+      limit: 100,
+    });
+    expect(service.items()).toHaveLength(61);
+    expect(service.hasMore()).toBe(false);
   });
 
   it('re-reads from the start when a page repeats rows, and keeps Load more', async () => {
@@ -168,7 +185,6 @@ describe('MemoryQuarantineStateService', () => {
       items: rows(0, size),
       total: size + 1,
     });
-    service.toggle('r49');
     await service.load();
     service.toggle('r49');
     // Another client restored two of the loaded rows: the next page is empty.
@@ -426,10 +442,171 @@ describe('MemoryQuarantineStateService', () => {
     expect(service.status()).toBe('loading');
     expect(service.notice()).toBeNull();
     expect(service.error()).toBeNull();
-    // The new read still lands.
+    // The new read still lands, and one silent re-read follows it, because
+    // its answer may predate the restore.
+    listQuarantined.mockResolvedValue({
+      items: [row('z', '/other')],
+      total: 1,
+    });
     resolveNew({ items: [row('z', '/other')], total: 1 });
     await switched;
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(service.status()).toBe('ready');
+    expect(service.items().map((i) => i.id)).toEqual(['z']);
+    expect(listQuarantined).toHaveBeenCalledTimes(1);
+    expect(listQuarantined.mock.calls[0][0]).toMatchObject({ offset: 0 });
+    expect(service.notice()).toBeNull();
+    expect(service.error()).toBeNull();
+  });
+
+  it('re-reads silently when an old restore ends after the new read has settled', async () => {
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('a', '/ws')],
+      total: 1,
+    });
+    let finishRestore: (v: unknown) => void = () => undefined;
+    restoreQuarantined.mockImplementationOnce(
+      () => new Promise((resolve) => (finishRestore = resolve)),
+    );
+    await service.load();
+    const restoring = service.restoreOne('a');
+    scope.set('all');
+    // The new scope lists a row that the old restore is about to restore.
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('a', '/ws'), row('z', '/ws')],
+      total: 2,
+    });
+    await service.load();
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('z', '/ws')],
+      total: 1,
+    });
+    finishRestore({ restored: 1 });
+    await restoring;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(service.items().map((i) => i.id)).toEqual(['z']);
+    expect(service.notice()).toBeNull();
+    expect(service.error()).toBeNull();
+  });
+
+  it('re-reads once after a pending load when a purge ends meanwhile', async () => {
+    let resolveLoad: (v: unknown) => void = () => undefined;
+    listQuarantined.mockImplementationOnce(
+      () => new Promise((resolve) => (resolveLoad = resolve)),
+    );
+    const loading = service.load();
+    await service.reread();
+    expect(listQuarantined).toHaveBeenCalledTimes(1);
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('b', '/ws')],
+      total: 1,
+    });
+    resolveLoad({ items: [row('a', '/ws'), row('b', '/ws')], total: 2 });
+    await loading;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(listQuarantined).toHaveBeenCalledTimes(2);
+    expect(service.items().map((i) => i.id)).toEqual(['b']);
+  });
+
+  it('clears an earlier load failure after a re-read that works, and keeps a restore failure', async () => {
+    const size = QUARANTINE_PAGE_SIZE;
+    listQuarantined.mockResolvedValueOnce({ items: rows(0, size), total: 80 });
+    await service.load();
+    listQuarantined.mockRejectedValueOnce(new Error('raw'));
+    await service.loadMore();
+    expect(service.error()).toBe(QUARANTINE_MESSAGES.loadFailed);
+    // Another client restored a row: the next try goes through the re-read.
+    listQuarantined.mockResolvedValueOnce({ items: [], total: 79 });
+    listQuarantined.mockResolvedValueOnce({
+      items: rows(1, size + 10),
+      total: 79,
+    });
+    await service.loadMore();
+    expect(service.error()).toBeNull();
+  });
+
+  it('does not start Load more while a re-read runs', async () => {
+    listQuarantined.mockResolvedValueOnce({
+      items: rows(0, QUARANTINE_PAGE_SIZE),
+      total: 200,
+    });
+    await service.load();
+    let resolveRead: (v: unknown) => void = () => undefined;
+    listQuarantined.mockImplementationOnce(
+      () => new Promise((resolve) => (resolveRead = resolve)),
+    );
+    const reading = service.reread();
+    expect(service.rereading()).toBe(true);
+    listQuarantined.mockClear();
+    await service.loadMore();
+    expect(listQuarantined).not.toHaveBeenCalled();
+    resolveRead({ items: rows(0, QUARANTINE_PAGE_SIZE), total: 200 });
+    await reading;
+    expect(service.rereading()).toBe(false);
+  });
+
+  it('leaves a failed load to its own message, also when a newer load replaced it', async () => {
+    // A failed first load leaves the list in the error state.
+    listQuarantined.mockRejectedValueOnce(new Error('raw'));
+    await service.load();
+    expect(service.status()).toBe('error');
+    // A purge ends: reread() loads again, and that read fails late, after the
+    // user switched scope and a newer load started.
+    let failOld: (e: unknown) => void = () => undefined;
+    listQuarantined.mockImplementationOnce(
+      () => new Promise((_, reject) => (failOld = reject)),
+    );
+    const purged = service.reread();
+    scope.set('all');
+    let resolveNew: (v: unknown) => void = () => undefined;
+    listQuarantined.mockImplementationOnce(
+      () => new Promise((resolve) => (resolveNew = resolve)),
+    );
+    const switched = service.load();
+    failOld(new Error('late'));
+    await purged;
+    resolveNew({ items: [row('z', '/ws')], total: 1 });
+    await switched;
+    expect(service.error()).toBeNull();
+    expect(service.items().map((i) => i.id)).toEqual(['z']);
+  });
+
+  it('keeps the no-workspace message when a purge re-reads', async () => {
+    workspace.set(null);
+    await service.load();
+    await service.reread();
+    expect(service.error()).toBe(QUARANTINE_MESSAGES.noWorkspace);
+  });
+
+  it('drops a range read when the scope switched between two of its requests', async () => {
+    const all = rows(0, 620);
+    listQuarantined.mockImplementation(
+      async (req: { offset: number; limit: number }) => ({
+        items: all.slice(req.offset, req.offset + req.limit),
+        total: all.length,
+      }),
+    );
+    await service.load();
+    for (let i = 0; i < 11; i++) await service.loadMore();
+    let releaseSecond: (v: unknown) => void = () => undefined;
+    listQuarantined.mockReset();
+    listQuarantined.mockResolvedValueOnce({
+      items: all.slice(0, 500),
+      total: 620,
+    });
+    listQuarantined.mockImplementationOnce(
+      () => new Promise((resolve) => (releaseSecond = resolve)),
+    );
+    const reading = service.reread();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    scope.set('all');
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('z', '/other')],
+      total: 1,
+    });
+    await service.load();
+    releaseSecond({ items: all.slice(500, 600), total: 620 });
+    await reading;
     expect(service.items().map((i) => i.id)).toEqual(['z']);
   });
 
