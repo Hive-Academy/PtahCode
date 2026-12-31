@@ -746,6 +746,15 @@ export class KnowledgeStateService implements MessageHandler {
     this._reviewState.set('loading');
     try {
       const review = await this.rpc.getReview(sourceId);
+      // The read can end after the user chose another base. With a base
+      // selected, only a source of its list may show a review.
+      if (
+        this._selectedBaseId() !== null &&
+        !this._sources().some((source) => source.id === sourceId)
+      ) {
+        if (this._reviewSourceId() === sourceId) this.closeReview();
+        return;
+      }
       this._reviewDocuments.set(review.documents);
       this._reviewSyncState.set(review.syncState);
       this._reviewRejectedCount.set(review.rejectedCount);

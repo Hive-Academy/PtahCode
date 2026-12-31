@@ -441,6 +441,7 @@ describe('KnowledgeStateService', () => {
       await settle();
 
       expect(rpc.getReview).toHaveBeenCalledWith('s1');
+      expect(service.reviewSourceId()).toBe('s1');
     });
 
     it('does not open a review under a base chosen while it was read', async () => {
@@ -471,6 +472,41 @@ describe('KnowledgeStateService', () => {
       expect(service.selectedBaseId()).toBe('b2');
       expect(rpc.getReview).not.toHaveBeenCalled();
       expect(service.reviewSourceId()).toBeNull();
+    });
+
+    it('drops a review that is read after another base was chosen', async () => {
+      rpc.listBases.mockResolvedValue({ bases: [base('b1'), base('b2')] });
+      rpc.listSources.mockImplementation((baseId: string) =>
+        Promise.resolve({
+          sources: [source(baseId === 'b1' ? 's1' : 's2', baseId)],
+        }),
+      );
+      await service.refreshBases();
+      let releaseReview: () => void = () => undefined;
+      rpc.getReview.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            releaseReview = () =>
+              resolve({
+                sourceId: 's1',
+                syncState: 'review',
+                documents: [reviewDoc('d1')],
+                rejectedCount: 0,
+                flaggedCount: 0,
+                pendingChunkCount: 0,
+              });
+          }),
+      );
+
+      const opening = service.openReview('s1');
+      await service.selectBase('b2');
+      releaseReview();
+      await opening;
+
+      expect(service.selectedBaseId()).toBe('b2');
+      expect(service.reviewSourceId()).toBeNull();
+      expect(service.reviewState()).not.toBe('ready');
+      expect(service.reviewDocuments()).toEqual([]);
     });
   });
 
