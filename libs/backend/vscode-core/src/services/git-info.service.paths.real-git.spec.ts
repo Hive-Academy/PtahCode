@@ -310,12 +310,82 @@ describe('GitInfoService paths (real git)', () => {
     );
   });
 
-  it('unstages both sides when only the rename destination is selected', async () => {
-    const repo = repoWithModified('old.txt');
-    git(repo, 'mv', 'old.txt', 'new.txt');
-    const result = await service.unstageFiles(repo, ['new.txt'], denyProtected);
-    expect(result.success).toBe(true);
-    expect(git(repo, 'diff', '--cached', '--name-only')).toBe('');
+  it.each([
+    ['true', 'new.txt'],
+    ['true', 'old.txt'],
+    ['false', 'new.txt'],
+    ['false', 'old.txt'],
+    ['copies', 'new.txt'],
+    ['copies', 'old.txt'],
+  ])(
+    'unstages both sides of a rename with status.renames=%s when only %s is selected',
+    async (renames, selected) => {
+      const repo = repoWithModified('old.txt');
+      git(repo, 'config', 'status.renames', renames);
+      git(repo, 'mv', 'old.txt', 'new.txt');
+      const result = await service.unstageFiles(
+        repo,
+        [selected],
+        denyProtected,
+      );
+      expect(result.success).toBe(true);
+      expect(git(repo, 'diff', '--cached', '--name-only')).toBe('');
+    },
+  );
+
+  it.each([
+    ['a.txt', 'D\told.txt\nA\tb.txt\n'],
+    ['b.txt', 'A\ta.txt\n'],
+  ])(
+    'keeps the pairs that Git reports for a copy next to a rename: %s',
+    async (selected, stagedAfter) => {
+      const repo = repoWithModified('old.txt');
+      git(repo, 'commit', '-qam', 'settled');
+      git(repo, 'config', 'status.renames', 'copies');
+      git(repo, 'mv', 'old.txt', 'b.txt');
+      fs.copyFileSync(path.join(repo, 'b.txt'), path.join(repo, 'a.txt'));
+      git(repo, 'add', '.');
+      expect(git(repo, 'status', '--porcelain')).toBe(
+        'C  old.txt -> a.txt\nR  old.txt -> b.txt\n',
+      );
+      const result = await service.unstageFiles(
+        repo,
+        [selected],
+        denyProtected,
+      );
+      expect(result.success).toBe(true);
+      const staged = git(
+        repo,
+        'diff',
+        '--cached',
+        '--name-status',
+        '--no-renames',
+      );
+      expect(staged.split('\n').sort()).toEqual(stagedAfter.split('\n').sort());
+    },
+  );
+
+  it('refuses to unstage a protected rename that a copy hides', async () => {
+    const repo = makeRepo();
+    const lines = Array.from({ length: 40 }, (_, i) => `line ${i}\n`).join('');
+    fs.writeFileSync(path.join(repo, 'template.txt'), lines);
+    fs.writeFileSync(path.join(repo, '.env'), `${lines}extra\n`);
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'init');
+    git(repo, 'config', 'status.renames', 'copies');
+    git(repo, 'mv', '.env', 'safe.txt');
+    fs.writeFileSync(path.join(repo, 'safe.txt'), lines);
+    fs.appendFileSync(path.join(repo, 'template.txt'), 'changed\n');
+    git(repo, 'add', '.');
+    const before = git(repo, 'status', '--porcelain');
+    expect(before).toContain('C  template.txt -> safe.txt');
+    const result = await service.unstageFiles(
+      repo,
+      ['safe.txt'],
+      denyProtected,
+    );
+    expect(result.success).toBe(false);
+    expect(git(repo, 'status', '--porcelain')).toBe(before);
   });
 
   it.each([

@@ -1454,22 +1454,23 @@ export class GitInfoService {
       selected.add(file.path);
       if (file.origPath && side === 'index') selected.add(file.origPath);
     }
-    const all = await this.execGit(
-      [...STATUS_Z, '--untracked-files=no'],
-      workspacePath,
-    );
-    if (all.exitCode !== 0) throw new Error('Cannot determine affected files.');
-    for (const file of parseStatusV2Z(all.stdout).files) {
-      if (
-        file.origPath &&
-        (checked.has(file.path) || checked.has(file.origPath))
-      ) {
+    const { shown, forced } = await this.readRenamePairs(workspacePath);
+    for (const file of [...shown, ...forced]) {
+      if (checked.has(file.path) || checked.has(file.origPath)) {
         checked.add(file.path);
         checked.add(file.origPath);
-        // Only a rename is one change of two paths. With
-        // `status.renames=copies` a copy also names its source, whose own
-        // staged change the caller did not select.
-        if (side === 'index' && file.staged && file.status === 'R') {
+      }
+    }
+    if (side === 'index') {
+      // Only a rename is one change of two paths. The source of a copy can
+      // have its own staged change, which the caller did not select.
+      const requested = new Set(selected);
+      for (const file of shown.length > 0 ? shown : forced) {
+        if (
+          file.staged &&
+          file.status === 'R' &&
+          (requested.has(file.path) || requested.has(file.origPath))
+        ) {
           selected.add(file.path);
           selected.add(file.origPath);
         }
@@ -1483,6 +1484,28 @@ export class GitInfoService {
     );
     await authorize([...checked].map(fromFolder), [...gitlinks]);
     return [...selected].map(fromFolder);
+  }
+
+  /**
+   * The rename and copy pairs of the whole status: `shown` as the user's
+   * `status.renames` reports them, and `forced` with rename detection on. The
+   * user's setting can hide the source of a rename, because it is off or
+   * because a copy of another file wins, so the policy must see both lists.
+   */
+  private async readRenamePairs(workspacePath: string) {
+    const read = async (...extra: string[]) => {
+      const all = await this.execGit(
+        [...STATUS_Z, ...extra, '--untracked-files=no'],
+        workspacePath,
+      );
+      if (all.exitCode !== 0) {
+        throw new Error('Cannot determine affected files.');
+      }
+      return parseStatusV2Z(all.stdout).files.flatMap((file) =>
+        file.origPath ? [{ ...file, origPath: file.origPath }] : [],
+      );
+    };
+    return { shown: await read(), forced: await read('--renames') };
   }
 
   /**
