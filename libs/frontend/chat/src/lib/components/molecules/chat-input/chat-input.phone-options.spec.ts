@@ -28,6 +28,7 @@ import {
 import { rpcSuccess } from '@ptah-extension/core/testing';
 import {
   CommandCenterSendLockService,
+  SessionMcpStatusRegistry,
   TabManagerService,
 } from '@ptah-extension/chat-state';
 import { ChatInputComponent } from './chat-input.component';
@@ -292,5 +293,44 @@ describe('ChatInputComponent phone options tray', () => {
     optionsToggle()!.click();
     fixture.detectChanges();
     expect(peer.isOpen()).toBe(false);
+  });
+  describe('MCP attention mark', () => {
+    const mark = (): HTMLElement | null =>
+      root().querySelector('[data-testid="composer-options-attention"]');
+
+    function recordServers(status: string): void {
+      TestBed.inject(SessionMcpStatusRegistry).record('tab-1', {
+        servers: [{ name: 'docs', status }] as never,
+        notices: [],
+      });
+    }
+
+    it('marks the closed options button and names the problem when a server needs action', async () => {
+      recordServers('failed');
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(mark()).not.toBeNull();
+      expect(optionsToggle()?.getAttribute('aria-label')).toBe(
+        'More options, MCP needs attention',
+      );
+    });
+
+    it('shows no mark when every server is connected', async () => {
+      recordServers('connected');
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(mark()).toBeNull();
+      expect(optionsToggle()?.getAttribute('aria-label')).toBe('More options');
+    });
+
+    it('drops the mark once the tray is open and shows the chip', async () => {
+      recordServers('failed');
+      fixture.detectChanges();
+      await fixture.whenStable();
+      optionsToggle()!.click();
+      fixture.detectChanges();
+      expect(mark()).toBeNull();
+      expect(optionsToggle()?.getAttribute('aria-label')).toBe('More options');
+    });
   });
 });

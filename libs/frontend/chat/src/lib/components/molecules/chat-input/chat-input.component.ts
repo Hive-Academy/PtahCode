@@ -40,6 +40,7 @@ import { isTabBusyGenerating } from '../../../services/chat-store/tab-busy';
 import { ComposerRestoreService } from '../../../services/composer-restore.service';
 import {
   CommandCenterSendLockService,
+  SessionMcpStatusRegistry,
   TabManagerService,
   delegateFirstProviderSupported,
   knownDelegateFirstProviderFor,
@@ -113,6 +114,7 @@ import { AtTriggerDirective } from '../../../directives/at-trigger.directive';
 import { SlashTriggerDirective } from '../../../directives/slash-trigger.directive';
 import { EffortSelectorComponent } from './effort-selector.component';
 import { McpStatusChipComponent } from '../mcp-status-chip.component';
+import { McpServerStatusService } from '../mcp-server-status.service';
 import { PeerSessionSendComponent } from '../peer-session-send';
 import { ComposerAttachMenuComponent } from '../composer-controls/composer-attach-menu.component';
 import {
@@ -497,8 +499,12 @@ function folderName(root: string): string {
                   <button
                     type="button"
                     ptahIconButton
-                    class="ptah-composer-options-toggle flex-shrink-0 !min-h-10 !min-w-10"
-                    label="More options"
+                    class="ptah-composer-options-toggle relative flex-shrink-0 !min-h-10 !min-w-10"
+                    [label]="
+                      mcpNeedsAttention() && !optionsOpen()
+                        ? 'More options, MCP needs attention'
+                        : 'More options'
+                    "
                     selectedAs="none"
                     [selected]="optionsOpen()"
                     [attr.aria-expanded]="optionsOpen()"
@@ -510,6 +516,13 @@ function folderName(root: string): string {
                       class="w-4 h-4"
                       aria-hidden="true"
                     />
+                    @if (mcpNeedsAttention() && !optionsOpen()) {
+                      <span
+                        class="absolute right-1.5 top-1.5 size-2 rounded-full bg-warning"
+                        aria-hidden="true"
+                        data-testid="composer-options-attention"
+                      ></span>
+                    }
                   </button>
                 }
                 <div
@@ -1552,6 +1565,20 @@ export class ChatInputComponent implements OnInit, OnDestroy {
 
   /** The phone options tray is open. */
   protected readonly optionsOpen = signal(false);
+
+  private readonly mcpRegistry = inject(SessionMcpStatusRegistry);
+  private readonly mcpStatus = inject(McpServerStatusService);
+
+  /**
+   * An MCP server needs action, or a notice shows. The MCP chip sits in the
+   * options tray on a phone, so the options button carries this mark while
+   * the tray is closed. Same rule as the chip.
+   */
+  protected readonly mcpNeedsAttention = computed(() =>
+    this.mcpStatus.needsAttention(
+      this.mcpRegistry.statusFor(this.tabSessionId(), this.mcpTabId())(),
+    ),
+  );
 
   /**
    * Open or close the phone options tray. A peer dialog is part of the tray,
