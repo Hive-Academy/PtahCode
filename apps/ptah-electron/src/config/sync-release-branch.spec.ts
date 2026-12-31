@@ -340,12 +340,15 @@ cat "${dir}/resp-$I"
     expect(run([[{ ...SYNC, base: 'main' }]]).output).toContain('proceed=true');
   });
 
-  it('stops with an error, after retries, when no pull request is found', () => {
-    const result = run([[]], 'push', '3');
+  it('asks five times, then stops with an error, when no pull request is ever found', () => {
+    expect(lookup.env?.['LOOKUP_ATTEMPTS']).toBe('5');
+    const result = run([[]], 'push', lookup.env?.['LOOKUP_ATTEMPTS']);
     expect(result.status).not.toBe(0);
-    expect(result.calls).toBe(3);
-    expect(result.out).toContain('Start Publish Electron by hand');
-    expect(result.output).not.toContain('proceed=true');
+    expect(result.calls).toBe(5);
+    expect(result.out).toContain(
+      'Nothing was published. Start Publish Electron by hand if this push is a release.',
+    );
+    expect(result.output).not.toContain('proceed');
   });
 
   it('stops with an error when several pull requests match', () => {
@@ -368,9 +371,27 @@ cat "${dir}/resp-$I"
   });
 
   it('retries a short moment: a later answer is used', () => {
-    const result = run([[], [SYNC]]);
+    const later = run([[], [SYNC]], 'push', '5');
+    expect(later.status).toBe(0);
+    expect(later.output).toContain('proceed=false');
+    expect(later.calls).toBe(2);
+    // Empty at first, then an ordinary release pull request: publishing goes on.
+    const main = run([[], [], [{ head: 'main' }]], 'push', '5');
+    expect(main.status).toBe(0);
+    expect(main.output).toContain('proceed=true');
+    expect(main.calls).toBe(3);
+  });
+
+  it('goes on at once for an ordinary release pull request, with one call', () => {
+    const result = run([[{ head: 'main' }]], 'push', '5');
+    expect(result.output).toContain('proceed=true');
+    expect(result.calls).toBe(1);
+  });
+
+  it('retries after an API error, then uses the answer', () => {
+    const result = run(['error', [{ head: 'main' }]], 'push', '5');
     expect(result.status).toBe(0);
-    expect(result.output).toContain('proceed=false');
+    expect(result.output).toContain('proceed=true');
     expect(result.calls).toBe(2);
   });
 
