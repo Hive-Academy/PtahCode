@@ -1,6 +1,7 @@
 import { inject, Injectable } from '@angular/core';
 import {
   TabManagerService,
+  validCommandCenterOrigin,
   VoiceOwnerService,
 } from '@ptah-extension/chat-state';
 
@@ -115,7 +116,7 @@ export class VoiceNarrationService {
     const has = (id: string | undefined) =>
       id !== undefined && !!tab?.messages.some((message) => message.id === id);
     const record = this.instructionOf(tabId, has);
-    if (!this.owner.isActive(tabId)) {
+    if (!this.owner.isActive(tabId) && !this.awaitsRebind(tabId)) {
       if (!record) return null;
       if (!has(record.stopMessageId)) return 'stop';
       this.instructed.delete(tabId);
@@ -128,6 +129,20 @@ export class VoiceNarrationService {
     return record && !record.stopMessageId && has(record.messageId)
       ? 'reminder'
       : 'full';
+  }
+
+  /**
+   * True for the first turn of a new Command Center. Its voice was claimed
+   * before the tab existed, and the claim gets the tab id only after this send.
+   */
+  private awaitsRebind(tabId: string): boolean {
+    const owner = this.owner.owner();
+    if (owner?.surface !== 'command-center' || owner.tabId !== '') return false;
+    const tab = this.tabOf(tabId);
+    return (
+      !tab?.claudeSessionId &&
+      validCommandCenterOrigin(tab?.commandCenterOrigin)
+    );
   }
 
   /** Forgets the instruction when `/clear` or a loaded session replaced its session. */

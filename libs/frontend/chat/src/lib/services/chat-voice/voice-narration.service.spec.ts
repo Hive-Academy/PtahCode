@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import {
   TabManagerService,
   VoiceOwnerService,
+  type VoiceSurface,
 } from '@ptah-extension/chat-state';
 import {
   CHAT_SPOKEN_FORMAT,
@@ -81,6 +82,94 @@ describe('VoiceNarrationService', () => {
       );
     },
   );
+
+  describe('while the Command Center claim has no tab yet', () => {
+    const origin = { workspaceId: '/ws', createdAt: 1, version: 1 };
+
+    async function setup(tab: object, surface: VoiceSurface, muted = false) {
+      TestBed.configureTestingModule({
+        providers: [
+          {
+            provide: TabManagerService,
+            useValue: { findTabByIdAcrossWorkspaces: () => ({ tab }) },
+          },
+        ],
+      });
+      const voice = TestBed.inject(VoiceOwnerService);
+      const claim = await voice.claim(surface, '', {
+        toggleMute: jest.fn(),
+        release: jest.fn(),
+      });
+      if (!claim.ok) throw new Error('Voice claim failed');
+      voice.publishPresence(claim.token, {
+        state: 'thinking',
+        micOpen: false,
+        muted,
+      });
+      return {
+        voice,
+        token: claim.token,
+        narration: TestBed.inject(VoiceNarrationService),
+      };
+    }
+
+    it('sends the full format with the first turn and a reminder after the rebind', async () => {
+      const tab = {
+        id: 'new-center',
+        claudeSessionId: null as string | null,
+        commandCenterOrigin: origin,
+        messages: [] as { id: string }[],
+      };
+      const { voice, token, narration } = await setup(tab, 'command-center');
+
+      const first = narration.stamp(tab.id, 'Check the tests', undefined);
+      expect(first.apply('Check the tests')).toBe(
+        'Check the tests' + block(CHAT_SPOKEN_FORMAT.full),
+      );
+
+      first.accepted('first');
+      tab.messages.push({ id: 'first' });
+      voice.rebind(token, tab.id);
+      tab.claudeSessionId = 'session-1';
+      const next = narration.stamp(tab.id, 'What failed?', undefined);
+      expect(next.apply('What failed?')).toBe(
+        'What failed?' + block(CHAT_SPOKEN_FORMAT.reminder),
+      );
+    });
+
+    it.each([
+      ['a chat tab', { claudeSessionId: null }, 'command-center', false],
+      [
+        'a Command Center that already has a session',
+        { claudeSessionId: 'old', commandCenterOrigin: origin },
+        'command-center',
+        false,
+      ],
+      [
+        'muted voice',
+        { claudeSessionId: null, commandCenterOrigin: origin },
+        'command-center',
+        true,
+      ],
+      [
+        'a claim of the chat surface',
+        { claudeSessionId: null, commandCenterOrigin: origin },
+        'chat',
+        false,
+      ],
+    ] as const)(
+      'leaves the prompt alone for %s',
+      async (_name, tab, surface, muted) => {
+        const { narration } = await setup(
+          { id: 'other', messages: [], ...tab },
+          surface,
+          muted,
+        );
+        const stamp = narration.stamp('other', 'Hello', undefined);
+        expect(stamp.apply('Hello')).toBe('Hello');
+      },
+    );
+  });
 });
 
 describe('withoutNarration', () => {
