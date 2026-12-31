@@ -24,7 +24,7 @@ import {
   isRunningAgentWord,
   type AgentKind,
 } from '@ptah-extension/chat-ui';
-import { LayoutBreakpointService, injectWallClock } from '@ptah-extension/core';
+import { PhoneWidthService, injectWallClock } from '@ptah-extension/core';
 import { FloatingUIService, PtahButtonDirective } from '@ptah-extension/ui';
 import { Activity, CircleCheckBig, LucideAngularModule } from 'lucide-angular';
 import { AgentDockCardComponent } from './agent-dock-card.component';
@@ -331,7 +331,8 @@ export class CanvasLaneTabsComponent {
   private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
-  private readonly phoneLayout = inject(LayoutBreakpointService).isCompact;
+  /** Viewport below 480 px: the same line as the top bar and the composer. */
+  private readonly phoneViewport = inject(PhoneWidthService).isPhone;
   private readonly dock = viewChild.required<ElementRef<HTMLElement>>('dock');
 
   readonly tabId = input<string | null>(null);
@@ -414,7 +415,7 @@ export class CanvasLaneTabsComponent {
       : undefined;
     // A phone dock narrower than 480 px keeps the agent in view and folds the
     // rest into one "+N" menu, with no group markers.
-    const narrow = !this.rail() && isNarrowDock(width, this.phoneLayout());
+    const narrow = !this.rail() && isNarrowDock(width, this.phoneViewport());
     let { visible, hidden } = planDockOverflow(
       this.agents(),
       selected,
