@@ -58,7 +58,7 @@ import { CanvasFocusHeaderComponent } from './canvas-focus-header.component';
             #detailsTrigger
             type="button"
             data-details-trigger
-            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded text-sm text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded text-sm text-base-content max-[479.98px]:min-h-9 max-[479.98px]:min-w-9 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             [class.px-3]="splitDisplayed()"
             [attr.title]="splitDisplayed() ? null : 'Session details'"
             (click)="toggleDetailsRequested.emit(detailsTrigger)"
@@ -103,7 +103,7 @@ import { CanvasFocusHeaderComponent } from './canvas-focus-header.component';
           [class]="
             splitDisplayed()
               ? 'block'
-              : 'block compact:[&>[role=tablist]]:pr-12'
+              : 'block compact:[&>[role=tablist]]:pr-12 max-[479.98px]:[&>[role=tablist]]:pr-10'
           "
           [class.pr-10]="splitDisplayed() && !voice()"
           [class.pr-20]="splitDisplayed() && voice()"
