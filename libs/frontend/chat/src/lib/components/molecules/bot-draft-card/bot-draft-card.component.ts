@@ -809,7 +809,11 @@ export class BotDraftCardComponent {
       result.errorCode === 'REVISION_CONFLICT' ||
       result.errorCode === 'NOT_FOUND'
     ) {
-      await this.client.get(d.draftId);
+      try {
+        await this.client.get(d.draftId);
+      } catch {
+        // degradation-audit: reported - the refusal is shown below.
+      }
     }
     this.submitting.set(false);
     if (this.destroyRef.destroyed || this.draftId() !== d.draftId) return;

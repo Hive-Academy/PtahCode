@@ -1537,6 +1537,7 @@ describe('BotDraftCardComponent', () => {
     ],
     ['NOT_FOUND', { revision: 1, removed: true }, 'You deleted', false],
     ['REVISION_CONFLICT', null, 'Turn on failed.', true],
+    ['REVISION_CONFLICT', 'throws', 'Turn on failed.', true],
   ] as const)(
     'reloads the card when turning on fails with %s (%j)',
     async (code, change, expected, canRetry) => {
@@ -1550,16 +1551,19 @@ describe('BotDraftCardComponent', () => {
       rpcMock.call.mockResolvedValueOnce(
         new RpcResult(false, undefined, 'Host refused.', code),
       );
-      rpcMock.call.mockResolvedValueOnce(
-        change
-          ? new RpcResult(true, {
-              draft: {
-                ...created,
-                result: { botId: BOT_ID, enabled: false, ...change },
-              },
-            })
-          : new RpcResult(false, undefined, 'Offline'),
-      );
+      if (change === 'throws')
+        rpcMock.call.mockRejectedValueOnce(new Error('Bridge closed'));
+      else
+        rpcMock.call.mockResolvedValueOnce(
+          change
+            ? new RpcResult(true, {
+                draft: {
+                  ...created,
+                  result: { botId: BOT_ID, enabled: false, ...change },
+                },
+              })
+            : new RpcResult(false, undefined, 'Offline'),
+        );
       buttonByText(fixture, 'Turn on and talk').click();
       await flushMicrotasks();
       fixture.detectChanges();
@@ -1570,6 +1574,8 @@ describe('BotDraftCardComponent', () => {
       expect(text).toContain(expected);
       expect(text?.includes('Host refused.')).toBe(canRetry);
       expect(text?.includes('Turn on and talk')).toBe(canRetry);
+      if (canRetry)
+        expect(buttonByText(fixture, 'Turn on and talk').disabled).toBe(false);
       expect(talk).not.toHaveBeenCalled();
     },
   );
