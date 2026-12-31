@@ -1027,6 +1027,33 @@ describe('CodexAccountUsageService', () => {
       await h.service.getAccountUsage({ refresh: true });
       expect(h.requests).toHaveLength(1);
     });
+
+    it('never spawns when the grant starts during the selection of the binary', async () => {
+      let refusing = false;
+      release = bindCodexSpawnGate(() => {
+        if (refusing) throw new Error('refused');
+      });
+      const h = harness();
+      const selected = {
+        path: '/installed/codex',
+        version: '0.166.0',
+        source: 'installed' as const,
+        reason: 'Supported installed Codex',
+      };
+      h.service.setSelectionSnapshot({
+        selectForOpen: async () => {
+          refusing = true;
+          return { selected };
+        },
+        current: () => selected,
+        markUnsupported: jest.fn(),
+        activateFallback: async () => {
+          throw new Error('Unexpected fallback');
+        },
+      });
+      await h.service.getAccountUsage();
+      expect(h.requests).toHaveLength(0);
+    });
   });
 
   it('reports an unavailable packaged CLI without exposing the spawn failure', async () => {

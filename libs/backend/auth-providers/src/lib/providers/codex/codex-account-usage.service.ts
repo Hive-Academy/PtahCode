@@ -735,6 +735,9 @@ export class CodexAccountUsageService implements ICodexAccountUsageService {
       selected?.path ??
       (this.selectionSnapshot ? undefined : resolveCodexNativeBinaryPath());
     if (binary === undefined) throw new AppServerError('cli');
+    // The selection awaited: a grant can start in that gap, so check again with
+    // no await before the spawn.
+    assertCodexSpawnAllowed();
     const child = this.spawner.spawnProcess({
       command: binary,
       args: [...args],
