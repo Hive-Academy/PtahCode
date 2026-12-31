@@ -11,11 +11,32 @@
  * Scenarios, each in both themes: (a) the tab opened from "Talk to bot",
  * (b) the `/` menu, (c) the Bots page editor with "Past runs" open, (d) the tab
  * of a bot that was disabled afterwards.
+ *
+ * Further scenarios, each in both themes: (e) the rollover banner states (the
+ * "Rolling over" phase, a failed rollover, the advice to start a new session),
+ * (f) the tab of a bot archived afterwards, (g) the tab of a bot deleted
+ * afterwards, (h) the phone width (390 px): the Bots page row with "Talk to
+ * bot", the tab, a crowded banner and the `/` menu.
+ *
+ * A rollover needs a provider call, so (e) and (h) push whole conversation
+ * snapshots through the same `bots:conversation-changed` channel that the
+ * host uses; the tab then shows them as it shows a real push. The snapshot is
+ * the one the real backend returned for `bots:open`, changed only in the field
+ * under review (checked against the shared schema before it is sent).
  */
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { Locator } from '@playwright/test';
-import { BotsWriteResultSchema } from '@ptah-extension/shared';
+import type { Locator, Page } from '@playwright/test';
+import {
+  BotConversationSchema,
+  BotsOpenResultSchema,
+  BotsWriteResultSchema,
+  type BotConversation,
+} from '@ptah-extension/shared';
+import { z } from 'zod';
+import type { RpcBridge } from '../support/rpc-bridge';
+import type { UiDriver } from '../support/ui-driver';
 import {
   applyTheme as theme,
   botsRpc as rpc,
@@ -237,6 +258,579 @@ for (const appearance of ['ptah-glass', 'ptah-glass-light'] as const) {
     } finally {
       evidence['softErrors'] = testInfo.errors.map((error) => error.message);
       writeFileSync(evidencePath, JSON.stringify(evidence, null, 2) + '\n');
+      await cdp
+        .send('Emulation.clearDeviceMetricsOverride')
+        .catch(() => undefined);
+      await cdp.detach().catch(() => undefined);
+    }
+  });
+}
+
+const rpcReply = z.object({ success: z.literal(true), data: z.unknown() });
+
+/** Reads the conversation snapshot of a bot through the real `bots:open`. */
+async function openConversation(
+  rpcBridge: RpcBridge,
+  botId: string,
+  workspaceRoot: string,
+): Promise<BotConversation> {
+  const reply = rpcReply.parse(
+    await rpcBridge.sendRpc('rpc', {
+      type: 'rpc:call',
+      payload: { method: 'bots:open', params: { botId, workspaceRoot } },
+    }),
+  );
+  return BotsOpenResultSchema.parse(reply.data).conversation;
+}
+
+/** Pushes a snapshot like the host does after a conversation change. */
+async function pushConversation(
+  ui: UiDriver,
+  conversation: BotConversation,
+): Promise<void> {
+  await ui.pushEvent({
+    type: 'bots:conversation-changed',
+    payload: { conversation: BotConversationSchema.parse(conversation) },
+  });
+}
+
+interface Contrast {
+  readonly fg: string;
+  readonly bg: string;
+  readonly ratio: number;
+  readonly fontSize: string;
+}
+
+/**
+ * Approximate WCAG contrast of the text of `selector` (or its placeholder):
+ * colours are read through a canvas, alpha layers and element opacity are
+ * blended over the ancestors' backgrounds. Gradients and backdrop blur are not
+ * modelled, so a ratio near a limit needs a look at the screenshot.
+ */
+async function contrastOf(
+  page: Page,
+  selector: string,
+  pseudo?: '::placeholder',
+): Promise<Contrast | null> {
+  const target = page.locator(selector).first();
+  if (!(await target.count())) return null;
+  return target.evaluate((el: Element, pseudoElement: string | null) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) throw new Error('No canvas context');
+    const rgba = (css: string): [number, number, number, number] => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = '#000';
+      ctx.fillStyle = css;
+      ctx.fillRect(0, 0, 1, 1);
+      const d = ctx.getImageData(0, 0, 1, 1).data;
+      return [d[0], d[1], d[2], d[3] / 255];
+    };
+    const over = (
+      top: [number, number, number, number],
+      base: [number, number, number],
+    ): [number, number, number] => [
+      top[0] * top[3] + base[0] * (1 - top[3]),
+      top[1] * top[3] + base[1] * (1 - top[3]),
+      top[2] * top[3] + base[2] * (1 - top[3]),
+    ];
+    const chain: Element[] = [];
+    for (let n: Element | null = el; n; n = n.parentElement) chain.push(n);
+    let opacity = 1;
+    for (const n of chain) opacity *= Number(getComputedStyle(n).opacity);
+    let bg: [number, number, number] = [255, 255, 255];
+    for (const n of [...chain].reverse()) {
+      const layer = rgba(getComputedStyle(n).backgroundColor);
+      if (layer[3] > 0) bg = over(layer, bg);
+    }
+    const style = getComputedStyle(el, pseudoElement);
+    const fgRaw = rgba(style.color);
+    fgRaw[3] *= opacity;
+    const fg = over(fgRaw, bg);
+    const lum = (c: [number, number, number]): number => {
+      const [r, g, b] = c.map((v) => {
+        const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const hi = Math.max(lum(fg), lum(bg));
+    const lo = Math.min(lum(fg), lum(bg));
+    const hex = (c: [number, number, number]): string =>
+      '#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+    return {
+      fg: hex(fg),
+      bg: hex(bg),
+      ratio: Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100,
+      fontSize: style.fontSize,
+    };
+  }, pseudo ?? null);
+}
+
+/** What overflows or is clipped inside `selector` at the current width. */
+async function clippingIn(page: Page, selector: string): Promise<unknown> {
+  return page.evaluate((root) => {
+    const scope = document.querySelector(root);
+    if (!scope) return null;
+    const width = window.innerWidth;
+    const outside: string[] = [];
+    const clipped: string[] = [];
+    for (const el of Array.from(scope.querySelectorAll('*'))) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      const label =
+        el.getAttribute('data-test') ??
+        `${el.tagName.toLowerCase()}:${(el.textContent ?? '').trim().slice(0, 24)}`;
+      if (rect.right > width + 0.5 || rect.left < -0.5) outside.push(label);
+      if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0) {
+        const overflow = getComputedStyle(el).overflowX;
+        if (overflow !== 'visible') clipped.push(label);
+      }
+    }
+    const box = scope.getBoundingClientRect();
+    return {
+      innerWidth: width,
+      box: { x: box.x, width: box.width },
+      outside,
+      clipped,
+    };
+  }, selector);
+}
+
+/** A shot session of one test: naming, evidence, creating bots, navigation. */
+function review(name: string, label: string, page: Page, rpcBridge: RpcBridge) {
+  mkdirSync(OUT, { recursive: true });
+  mkdirSync(EVIDENCE_OUT, { recursive: true });
+  const evidencePath = join(EVIDENCE_OUT, `bot-tab-${name}-${label}.json`);
+  const evidence: Record<string, unknown> = {};
+  const surface = page.locator('ptah-bots-page');
+  const banner = page.locator('[data-test="bot-tab-banner"]');
+  const state = page.locator('[data-test="bot-tab-state"]');
+  const composer = page.locator('textarea[role="combobox"]').first();
+
+  const flush = (): void =>
+    writeFileSync(evidencePath, JSON.stringify(evidence, null, 2) + '\n');
+  const shoot = async (shot: string): Promise<void> => {
+    for (const close of await page
+      .getByRole('button', { name: /^(close|dismiss)/i })
+      .all()) {
+      if (await close.isVisible()) await close.click().catch(() => undefined);
+    }
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise<void>((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => done())),
+      );
+    });
+    await page.mouse.move(2, 2);
+    evidence[`${shot}-overflow`] = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth,
+    );
+    evidence[`${shot}-clipping`] = await clippingIn(
+      page,
+      '[data-test="bot-tab-banner"]',
+    );
+    await page.screenshot({
+      path: join(OUT, `bot-tab-${shot}-${label}.png`),
+      animations: 'disabled',
+    });
+    flush();
+  };
+  const create = async (botName: string, instructions: string) => {
+    const created = BotsWriteResultSchema.parse(
+      await rpc(rpcBridge, 'bots:create', {
+        schemaVersion: 2,
+        definition: {
+          name: botName,
+          description: 'Invented bot for the design review.',
+          instructions,
+          skills: [],
+          runtime: { kind: 'default' },
+          memoryScope: { kind: 'private' },
+          toolRequirements: { allow: [], deny: [] },
+          triggers: [],
+          approvalRules: { mode: 'ask' },
+        },
+      }),
+    );
+    let { record } = created;
+    if (!record.enabled) {
+      record = BotsWriteResultSchema.parse(
+        await rpc(rpcBridge, 'bots:set-enabled', {
+          id: record.id,
+          expectedRevision: record.revision,
+          enabled: true,
+        }),
+      ).record;
+    }
+    return record;
+  };
+  const showBots = async (): Promise<void> => {
+    const tab = page.getByRole('tab', { name: 'Bots', exact: true });
+    if (await tab.isVisible()) {
+      await tab.click();
+    } else {
+      // The phone layout replaces the tab strip with the navigation drawer.
+      await page.locator('[data-testid="compact-nav-menu-button"]').click();
+      await page.locator('[data-testid="nav-surface-bots"]').click();
+    }
+    await expect(surface).toBeVisible();
+  };
+  const talkButton = (botName: string): Locator =>
+    surface.getByRole('button', {
+      name: `Talk to bot - ${botName}`,
+      exact: true,
+    });
+  const talkFromRow = async (botName: string): Promise<void> => {
+    await showBots();
+    await expect(talkButton(botName)).toBeVisible();
+    await talkButton(botName).click();
+    await expect(banner).toBeVisible();
+    await expect(page.locator('[data-test="bot-tab-name"]')).toHaveText(
+      botName,
+    );
+  };
+  /** A focus ring shows only after the keyboard was used, so press a key first. */
+  const focusWithKeyboard = async (target: Locator): Promise<void> => {
+    await page.keyboard.press('Shift');
+    await target.focus();
+    await expect(target).toBeFocused();
+  };
+  return {
+    evidence,
+    flush,
+    shoot,
+    create,
+    showBots,
+    talkButton,
+    talkFromRow,
+    focusWithKeyboard,
+    surface,
+    banner,
+    state,
+    composer,
+  };
+}
+
+const THEMES = [
+  ['ptah-glass', 'dark'],
+  ['ptah-glass-light', 'light'],
+] as const;
+
+for (const [appearance, label] of THEMES) {
+  // (e) rollover banner states, (f) archived bot, (g) deleted bot.
+  test(`Bot tab states design review ${label}`, async ({
+    ui,
+    mainWindow: page,
+    rpcBridge,
+    botsWorkspace,
+  }, testInfo) => {
+    test.setTimeout(280_000);
+    const r = review('states', label, page, rpcBridge);
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      await ui.getObservedCalls('workspace:getInfo');
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 1280,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await expect
+        .poll(() => page.evaluate(() => window.innerWidth))
+        .toBe(1280);
+      await theme(page, appearance);
+
+      const bot = await r.create(
+        ACTIVE,
+        'Write clear release notes from completed work. Ask before publishing.',
+      );
+      await r.talkFromRow(ACTIVE);
+      const conversation = await openConversation(
+        rpcBridge,
+        bot.id,
+        botsWorkspace,
+      );
+      r.evidence['conversationPhase'] = conversation.phase;
+      const newSession = page.locator('[data-test="bot-tab-new-session"]');
+
+      // (e1) The "Rolling over" phase, as the host pushes it during a rollover.
+      await pushConversation(ui, { ...conversation, phase: 'rolling-over' });
+      await expect(r.state).toContainText('Rolling over');
+      await r.shoot('e1-rolling-over');
+      r.evidence['e1-banner'] = await r.banner.innerText();
+      r.evidence['e1-newSessionDisabled'] = await newSession.isDisabled();
+      r.evidence['e1-newSessionTitle'] = await newSession.getAttribute('title');
+      r.evidence['e1-contrast-state'] = await contrastOf(
+        page,
+        '[data-test="bot-tab-state"] span',
+      );
+      r.evidence['e1-contrast-newSession'] = await contrastOf(
+        page,
+        '[data-test="bot-tab-new-session"]',
+      );
+
+      // (e2) A rollover that failed: the host keeps the reason in the snapshot.
+      await pushConversation(ui, {
+        ...conversation,
+        phase: 'idle',
+        lastRolloverFailure:
+          'The summary of this session could not be written.',
+      });
+      const failure = page.locator('[data-test="bot-tab-rollover-failure"]');
+      await expect(failure).toBeVisible();
+      await r.shoot('e2-rollover-failed');
+      r.evidence['e2-failure'] = await failure.innerText();
+      r.evidence['e2-contrast-failure'] = await contrastOf(
+        page,
+        '[data-test="bot-tab-rollover-failure"]',
+      );
+
+      // (e3) The advice to start a new session once the token limit is near.
+      await pushConversation(ui, {
+        ...conversation,
+        phase: 'idle',
+        rolloverPrompt: { usedTokens: 182_340, limitTokens: 200_000 },
+      });
+      const advice = page.locator('[data-test="bot-tab-rollover-advice"]');
+      await expect(advice).toBeVisible();
+      await r.shoot('e3-rollover-advice');
+      r.evidence['e3-advice'] = await advice.innerText();
+      r.evidence['e3-startDisabled'] = await page
+        .locator('[data-test="bot-tab-rollover-start"]')
+        .isDisabled();
+      r.evidence['e3-contrast-advice'] = await contrastOf(
+        page,
+        '[data-test="bot-tab-rollover-advice"] p',
+      );
+      r.evidence['e3-contrast-start'] = await contrastOf(
+        page,
+        '[data-test="bot-tab-rollover-start"]',
+      );
+
+      // Focus rings on the banner actions and the composer.
+      await r.focusWithKeyboard(page.locator('[data-test="bot-tab-edit"]'));
+      await r.shoot('e4-focus-edit-bot');
+      await r.focusWithKeyboard(r.composer);
+      await r.shoot('e5-focus-composer');
+      await pushConversation(ui, conversation);
+      await expect(advice).toHaveCount(0);
+
+      // (f) A bot archived while its tab is open.
+      const archived = BotsWriteResultSchema.parse(
+        await rpc(rpcBridge, 'bots:archive', {
+          id: bot.id,
+          expectedRevision: bot.revision,
+        }),
+      ).record;
+      r.evidence['archivedRecord'] = {
+        id: archived.id,
+        revision: archived.revision,
+      };
+      await expect(r.state).toContainText('Archived', { timeout: 20_000 });
+      await r.shoot('f-archived');
+      r.evidence['f-banner'] = await r.banner.innerText();
+      r.evidence['f-composer'] = await r.composer.evaluate(
+        (el: HTMLTextAreaElement) => ({
+          readOnly: el.readOnly,
+          disabled: el.disabled,
+          placeholder: el.placeholder,
+          ariaLabel: el.getAttribute('aria-label'),
+          ariaDescribedBy: el.getAttribute('aria-describedby'),
+        }),
+      );
+      r.evidence['f-contrast-state'] = await contrastOf(
+        page,
+        '[data-test="bot-tab-state"] span',
+      );
+      r.evidence['f-contrast-placeholder'] = await contrastOf(
+        page,
+        'textarea[role="combobox"]',
+        '::placeholder',
+      );
+      await r.focusWithKeyboard(r.composer);
+      await r.shoot('f-focus-composer');
+
+      // (g) A bot deleted while its tab is open.
+      const doomed = await r.create(
+        'Retired helper',
+        'Answer questions about a retired process. Invented for the review.',
+      );
+      await page.getByRole('tab', { name: 'Chat', exact: true }).click();
+      await r.talkFromRow('Retired helper');
+      await r.shoot('g-before-delete');
+      await rpc(rpcBridge, 'bots:delete', {
+        id: doomed.id,
+        expectedRevision: doomed.revision,
+        retention: { memory: 'keep', history: 'keep' },
+      });
+      await expect(r.state).toContainText('Deleted', { timeout: 20_000 });
+      await r.shoot('g-deleted');
+      r.evidence['g-banner'] = await r.banner.innerText();
+      r.evidence['g-composer'] = await r.composer.evaluate(
+        (el: HTMLTextAreaElement) => ({
+          readOnly: el.readOnly,
+          disabled: el.disabled,
+          placeholder: el.placeholder,
+        }),
+      );
+      r.evidence['g-contrast-placeholder'] = await contrastOf(
+        page,
+        'textarea[role="combobox"]',
+        '::placeholder',
+      );
+    } finally {
+      r.evidence['softErrors'] = testInfo.errors.map((error) => error.message);
+      r.flush();
+      await cdp
+        .send('Emulation.clearDeviceMetricsOverride')
+        .catch(() => undefined);
+      await cdp.detach().catch(() => undefined);
+    }
+  });
+
+  // (h) The phone width.
+  test(`Bot tab phone design review ${label}`, async ({
+    ui,
+    mainWindow: page,
+    rpcBridge,
+    botsWorkspace,
+  }, testInfo) => {
+    test.setTimeout(280_000);
+    const r = review('phone', label, page, rpcBridge);
+    const LONG = 'Release notes writer for the quarterly platform changelog';
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      await ui.getObservedCalls('workspace:getInfo');
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 1280,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await expect
+        .poll(() => page.evaluate(() => window.innerWidth))
+        .toBe(1280);
+      await theme(page, appearance);
+      const bot = await r.create(
+        LONG,
+        'Write clear release notes from completed work. Ask before publishing.',
+      );
+
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(390);
+
+      // (h1) The Bots page row with its "Talk to bot" button.
+      await r.showBots();
+      await expect(r.talkButton(LONG)).toBeVisible();
+      await r.shoot('h1-bots-row');
+      r.evidence['h1-talkBox'] = await r.talkButton(LONG).boundingBox();
+      r.evidence['h1-clipping'] = await clippingIn(page, 'ptah-bots-page');
+
+      // (h2) The tab: banner and composer.
+      await r.talkButton(LONG).click();
+      await expect(r.banner).toBeVisible();
+      await r.shoot('h2-tab');
+      r.evidence['h2-banner'] = await r.banner.innerText();
+      r.evidence['h2-boxes'] = {
+        banner: await r.banner.boundingBox(),
+        edit: await page.locator('[data-test="bot-tab-edit"]').boundingBox(),
+        newSession: await page
+          .locator('[data-test="bot-tab-new-session"]')
+          .boundingBox(),
+        composer: await r.composer.boundingBox(),
+      };
+
+      // (h3) A crowded banner: working, queued run, config, advice, failure.
+      const conversation = await openConversation(
+        rpcBridge,
+        bot.id,
+        botsWorkspace,
+      );
+      const now = Date.now();
+      const run = (state: 'running' | 'queued', sequence: number) => ({
+        id: randomUUID(),
+        sequence,
+        kind: 'message' as const,
+        source: 'ui' as const,
+        channel: 'tab' as const,
+        state,
+        prompt: 'Summarise the changes of this week.',
+        botName: conversation.botName,
+        revision: conversation.currentRevision,
+        config: {
+          schemaVersion: 1 as const,
+          runtime: 'claude-sdk' as const,
+          providerId: 'anthropic',
+          model: 'claude-sonnet-4-5-20250929',
+          skills: [],
+          memoryScope: { kind: 'private' as const },
+          policy: {
+            mode: 'ask' as const,
+            initialLevel: 'ask' as const,
+            allow: [],
+            deny: [],
+            hostDeny: [],
+          },
+        },
+        steersRunId: null,
+        sessionId: null,
+        error: null,
+        queuedAt: now,
+        startedAt: state === 'running' ? now : null,
+        endedAt: null,
+      });
+      await pushConversation(ui, {
+        ...conversation,
+        phase: 'working',
+        activeRun: run('running', 1),
+        queued: [run('queued', 2)],
+        rolloverPrompt: { usedTokens: 182_340, limitTokens: 200_000 },
+        lastRolloverFailure:
+          'The summary of this session could not be written.',
+      });
+      await expect(r.state).toContainText('Working');
+      await expect(
+        page.locator('[data-test="bot-tab-rollover-failure"]'),
+      ).toBeVisible();
+      await r.shoot('h3-crowded-banner');
+      r.evidence['h3-banner'] = await r.banner.innerText();
+      r.evidence['h3-bannerBox'] = await r.banner.boundingBox();
+      await pushConversation(ui, conversation);
+
+      // (h4) The `/` menu in the narrow composer.
+      await r.composer.click();
+      await r.composer.pressSequentially('/');
+      await expect
+        .soft(page.getByRole('option').filter({ hasText: 'rollover' }))
+        .toBeVisible({ timeout: 10_000 });
+      await r.shoot('h4-slash');
+      r.evidence['h4-slashOptions'] = await page
+        .locator('[role="option"]')
+        .allInnerTexts();
+      r.evidence['h4-slashBox'] = await page
+        .locator('[role="listbox"]')
+        .first()
+        .boundingBox()
+        .catch(() => null);
+      await page.keyboard.press('Escape');
+      await r.composer.fill('');
+
+      // (h5) Focus rings at the phone width.
+      await r.focusWithKeyboard(page.locator('[data-test="bot-tab-edit"]'));
+      await r.shoot('h5-focus-edit-bot');
+      await r.focusWithKeyboard(r.composer);
+      await r.shoot('h6-focus-composer');
+    } finally {
+      r.evidence['softErrors'] = testInfo.errors.map((error) => error.message);
+      r.flush();
       await cdp
         .send('Emulation.clearDeviceMetricsOverride')
         .catch(() => undefined);
