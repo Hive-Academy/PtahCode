@@ -49,6 +49,7 @@ const CI_ONLY = [
   'npm run test:scripts',
   'node --test scripts/jest-cache.test.mjs',
   'node --test scripts/verify-disk.test.mjs',
+  'node --test scripts/open-work-check.test.mjs',
   'node --test scripts/perf/clean-stale-nx.test.mjs',
   'node --test scripts/seo/check-site.test.mjs',
   'node --test tools/ci/rerun-unacquired.test.mjs',

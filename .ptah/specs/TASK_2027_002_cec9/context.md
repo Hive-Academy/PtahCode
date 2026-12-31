@@ -1,0 +1,170 @@
+# No work without an owner
+
+## Problem
+
+Work stops and nobody knows. On one day in a busy workspace:
+
+- Two approved goals had no session after a release and two handoffs. One branch held 16 uncommitted files and no commit for two days; another held 2 commits and was more than 650 commits behind `main`. They were found only because the user asked.
+- A goal list kept by agents named owner sessions that had ended days ago. Newer goals existed only as prose below its table.
+- 132 worktrees and branches held unmerged commits or uncommitted files. A content check showed only 9 of them were real unowned work; the rest were merged under another name, replaced by a `-2` branch, or scratch copies. Nobody could tell which without the check.
+- 18 task carriers on `main` said `in_progress`; 15 had no live worktree and no change for days.
+- Orders sent to a child session just before its handoff had to be sent again.
+
+## Root causes
+
+| # | Cause | Where |
+|---|---|---|
+| R1 | Ownership is typed prose (goal lists, state notes), never recomputed from the source. It goes stale the moment a session ends. | process |
+| R2 | The child-session registry lives in memory. On a clean host shutdown, live children are marked `stopped (host-shutdown)` in memory only, with no completion and no successor; a crash marks nothing. Only a few ended children are kept. A release restart ends every child in silence. | `session-children/session-spawner.service.ts` (`dispose`), `session-child-succession.ts` (stop-type ends start no successor) |
+| R3 | A parent notice follows the handoff acknowledgements to a successor, but it is dropped with a log line when that target is not active, the child record is gone, or the send fails. A stored report does not wake a parent that is not live. | `session-spawner.service.ts` (`sendParentNotice`) |
+| R4 | A handoff is complete when the handoff file exists. Nothing checks that each open item has a receiver. Coordinator-to-coordinator handoffs carry their lists as prose. | `session-handoff.service.ts` |
+| R5 | Held messages are claimed from an in-memory adapter after the successor accepts its prompt. A message that arrives between claim and settle has no path, and nothing is durable over a restart. | `session-held-message-transfer.ts` |
+| R6 | Rework creates a new branch; the old one stays with no "replaced by" record. Noise hides the real orphans. | process |
+| R7 | Task status is typed. Close-out runs only for merged PRs; nothing detects a stale `in_progress` task. | `task-end-hook` close-out and reconcile scan |
+| R8 | "Wait until X" items (a push order, "after the release") have no trigger. When X happens, nobody is watching. | process |
+
+## What the product already has (reuse, do not rebuild)
+
+- `session_organization` SQLite store: per session `worktreePath`, `branch`, `status`, `parentSessionId`, task links and PR links. Durable.
+- Task carriers (`task.md`: status, assignee, claim, updated) and the SQLite task index.
+- PR reconciler in `task-end-hook`: watches PRs of tasks that have a session link and a branch (open, merged, closed or unknown; no head, no checks), from startup, with a delay from 5 up to 60 minutes.
+- Host-run lease: heartbeat every 30 s per host run (not per lane or session).
+- Handoff adoption: lanes and children already move to the successor tab (`adoptWork`); the gap is durability and open items, not the re-point.
+- Durable parent envelope store for reports and completions.
+- `HostAttentionCoordinator` for native notifications (a "Task failed" scope exists and is unused).
+- Cron scheduler with named handler jobs.
+- Verify lock status (slot holders and queue, with process and task names).
+
+## Design
+
+### a) One record per open piece of work
+
+An open item is a branch (or a detached worktree) that holds commits not on `main` or uncommitted files, plus every `in_progress` task.
+
+Computed every time from the source, never typed:
+
+| Fact | Source |
+|---|---|
+| commits ahead and behind, last commit time | git |
+| uncommitted files, newest file change | git status, file times |
+| content already on main | per-file patch test and line share (as in the checker) |
+| PR state, head, checks | PR reconciler cache, `gh` |
+| owner session and whether it works on the item | a durable child row (P1) + the session active in the adapter + a turn or lane of that session in that worktree. `session_organization.status` is a typed label and is not used as liveness |
+| PR head, state, checks, merge time | one repository-wide PR query with its own stored cache and age (P2); old data gives `unknown` |
+| waiting proof | CI on the PR head, verify-lock entry of the worktree (with the lock's own stale check), running lane, stored user question, provider limit with reset time |
+
+Identity: each item has its own id. Branch, head commit, worktree git folder and task id are aliases; matching goes worktree folder, then branch, then head ancestry. A rename or a `-2` rework keeps the item.
+
+Typed, and only these: `nextStep` (one line), `actor` (`session`, `coordinator` or `user`), `replacedBy`, and a park with a reason and a condition. Each field stores its writer, time and head commit; when the head changed, `nextStep` shows as old. `dueAt` is set by the host from the item kind, with a hard maximum; one extension without a change is allowed, then the coordinator must confirm. `actor = user` must create a stored user question. They live in one new table in the existing session-organization store, keyed by the item id.
+
+Item kinds: a branch or detached worktree with work; the main checkout (uncommitted files, local commits not on origin); an `in_progress` or `in_review` task (carriers read from every worktree and unmerged branch, merged by id); an approved goal that has a task but no branch yet (label `approved`, any status that is not final). Stashes are counted.
+
+States, in this order: `done` (branch head is part of a merged PR head, or every changed file is equal on main; line share alone is only "likely merged"), `replaced` (`replacedBy` names a live or done item that covers every changed file; cycles refused), `parked` (until its condition: PR merged, release tag exists, task done, or a date; always with a last date), `waiting` (a proof from the table above, each with its own maximum, and a total of 6 h that only real progress resets), `active` (the owner works on it and a change came before `dueAt`), `needs-owner` (everything else), `unknown` (a source failed; listed, never hidden).
+
+### b) No owner, no silence
+
+An item becomes `needs-owner` when its owner ends, fails, is interrupted (host stop or crash), hands off without a proved successor, or shows no change by `dueAt`.
+
+Who is told. Each repository has one coordinator role with a lease and an epoch (the front desk, or the user's main session). Order: the live parent; else the live coordinator role; else the user. With two possible targets, the user. Assigning an item is a compare-and-set on the item, so two coordinators cannot both take it.
+
+- Notice 1 goes to that coordinator, 10 minutes after the change (a change that reverts in that time sends nothing). The notice is kept on the item, not only in a session inbox, so deleting a session cannot remove it. Stored is not delivered: the item stays `needs-owner` until a live session accepts it.
+- The main user channel is durable: a permanent count in the app and the list, with "seen" and "acted" recorded. The OS notification is an extra, with its own setting that is on by default; it goes out when no coordinator is live, or the coordinator did not resolve the item in 30 minutes. When the user returns, one summary is shown.
+- Notices group by cause and show at most 5 items (uncommitted work and the oldest first), then a count. They repeat with growing force until the item is resolved, not until it is touched. "Ask to drop" is an open user question, not a resolution.
+
+False alarms are avoided by proofs, not by silence: CI running on the current head (at most 3 h; queued with no runner at most 30 min), an entry of the worktree in the verify lock that the lock itself does not judge stale (at most 2 h), a running lane, a provider limit (until its reset plus 30 min), and a stored user question (reminded once a day; after a restart that lost it, the item says "question lost, ask again"). `waitingSince` is stored on the item, with a 6 h total.
+
+Restart and several hosts: nothing depends on memory. P1 writes a durable child row at start (state, host run id) and the end cause at each end; at startup a "running" row whose host run is dead means "interrupted". The scan runs at startup and every 5 minutes, under one scan lease per repository (git common folder), so two windows or two hosts do not both notify. No notice goes out until session restore is ready and two scans agree. A unique key on item, state and epoch makes one transition give one notice. The scan stores "last good scan" and the number of items read; a scan older than 15 minutes while the app runs is itself an alarm, and the script reads that time too.
+
+### c) A handoff is complete only when every item has a receiver
+
+The receiver check never refuses a handoff: a session at its budget limit must still be able to hand off. Before the handoff completes, the host lists the items owned by the predecessor and by its children. Each item goes to the successor by default (owner and parent links re-point, as `adoptWork` does for lanes today). An item that the handoff file names as unowned, or that the host cannot confirm, is marked "unowned: not confirmed" and sends notice 1. When any handoff is refused for another reason, the host still writes the item list.
+
+Proof of takeover: for a top-level session, the acknowledgement record in state `closePending` or `closeCompleted`; for a child, whose successor is told not to acknowledge, the first settled turn of the successor. No proof within 10 minutes turns the items `needs-owner`. Between two coordinators the same rule applies, and the coordinator role moves with a new epoch. A handoff file newer than the last proved takeover is itself an open item.
+
+Orders become records: id, item, target head commit, sender, state (stored, delivered, accepted, done, cancelled), expiry. They are stored before they are sent, go to the owner of the current epoch, and repeat until accepted. An order for a session with no item keeps a session address. This closes the claim-to-settle gap of R5 and the "send it again" problem.
+
+### d) Where the user sees it
+
+The Tasks board fits best: the user already looks there for work, and an item usually has a task. Branches with work and no task show as cards in the same lane (and the scan offers to create the task). The session list gets only a count badge on the coordinator row. Sketch, for approval before any UI work:
+
+```
+Tasks  [Backlog] [In progress] [In review] [Needs an owner 3] [Done]
+
+Needs an owner                                    since    next actor
+  fix/example-a               16 files, no commit     2 d   coordinator
+    owner ended (app restarted)      [Assign] [Park until...] [Ask to drop]
+  fix/example-b               2 commits, 654 behind   2 d   user
+    conflicts with a user decision   [Assign] [Park until...] [Ask to drop]
+  Task: workflow speed-up     in_progress, no worktree  3 d   coordinator
+Waits for you (2)
+  Phone check               "open the chat on the phone"
+```
+
+## Options
+
+| | A. Repo script + rules | B. Host feature for all users | C. Both, in steps (recommended) |
+|---|---|---|---|
+| Cost | S: one script, specs, two rules | L: 5 PRs, one migration | S now, then B's phases |
+| Users | this repository only | every Ptah user | both |
+| Found by | someone running it (start of a coordinator, before a handoff, hourly cron prompt) | the host, at start and every 5 min | the script at once, the host later |
+| Notices | none; a list on demand | coordinator, then user | list now, notices later |
+
+Tested against the five problems above:
+
+| Problem | A | B | C |
+|---|---|---|---|
+| Goals with no session after a restart and handoffs | yes, as soon as someone runs it | yes, within 5 min of the restart | yes |
+| Stale owner names in the goal list | partly: shows real owners, but the prose stays | yes, if goals become tasks (migration) | yes |
+| 132 items, 9 real orphans | yes (content proof) | yes | yes |
+| Stale `in_progress` tasks | yes | yes | yes |
+| Orders lost around a handoff | no | yes (orders stored against the item) | yes, in phase 4 |
+
+What none of them catches: work that lives only in chat or prose with no branch and no task (rule: a follow-up becomes a task when it is written down; goals become tasks in P0); a live session that keeps changing files without progress (the due time limits the damage, it does not detect it).
+
+Phase 0 output on the workspace of the problem day: 32 items with no owner and real work, 29 likely merged, 11 likely replaced, 14 with only task files, 15 stale tasks, in about 15 s. A manual per-file check of the same day found 9 real orphans and a few items that need a decision among those 32: closed PRs, work replaced by a different design, scratch worktrees. The script cannot know those without the typed `replacedBy` and park fields of P2.
+
+## Plan (one PR each)
+
+| Phase | Scope | Acceptance (provable) |
+|---|---|---|
+| P0 | Read-only checker `npm run open-work` + specs (this PR), started by a scheduled job and at each coordinator start and handoff, not by memory. Goals become tasks with an `approved` label | exits 0 in under 30 s with a clear list; a missing base or a failed worktree or branch list exits non-zero; an item that git cannot read is `unknown` and listed; a failed `gh` prints "unknown"; no absolute path by default; `--public` prints counts only |
+| P1 | Durable child rows (start, end cause, host run id) and durable orders; `sendParentNotice` stores instead of dropping | spec: a killed host with a live child gives "interrupted" after restart and one notice; an order sent during a handoff reaches the successor; zero drops |
+| P2 + P3 (one release) | Open-work service: item ids and aliases, computed states, waiting proofs with totals, repository PR query with cache age, coordinator role with lease and epoch, scan lease, last-good-scan health; notices with delay, grouping and durable user channel; MCP tool and RPC limited to the caller's repository | specs per state and per waiting proof; stale PR data gives `unknown`; two hosts give one notice; restart gives the same states and no notice before restore is ready; no OS notice holds a branch name |
+| P4 | Handoff item list and takeover proof (child: first settled turn; top level: ack state); never refuses | a budget-limit handoff with an unowned item completes and sends one notice; no proof in 10 min gives `needs-owner` |
+| P5 | Tasks board lane "Needs an owner" and session badge | only after the sketch is approved; visual check in both themes |
+
+Migration: one SQLite migration (item table with aliases and typed fields) in P2. One-time conversion of the goal list into tasks (a program task with a phase table) in P0. The first scan of an existing workspace sends one summary, not one notice per item. The open follow-up-queue cases of TASK_2026_2490_307f stay a separate task: they concern the chat queue, not owners.
+
+## Critique and answers
+
+One independent review (a fresh lane that did not write the design) looked for ways work would still get lost. All 25 points were checked in the code; 24 are taken into the design above, one is taken in part.
+
+| # | Point (severity) | Answer |
+|---|---|---|
+| 1 | Checker reads a git failure as "fine" (high) | Fixed in P0: base check, list failures exit non-zero, `unknown` state per item, specs |
+| 2 | Goals are not items (high) | Goals become tasks with an `approved` label in P0; "approved, not started" is an item kind |
+| 3 | 10-minute ack gives an alarm on every child handoff (high) | Child takeover proof is the successor's first settled turn; the ack only for top-level sessions |
+| 4 | Receiver check can block the handoff that saves the work (high) | The check never refuses; unconfirmed items are marked and notified |
+| 5 | After a restart, who owned what is unknown (high) | Durable child row at start and end cause at each end; dead host run = interrupted; tested with a kill (P1) |
+| 6 | A stored notice does not reach a coordinator that is not live (high) | Stored is not delivered; the notice lives on the item; no live coordinator goes to the user |
+| 7 | The user notice is easily never shown (high) | Durable count and list are the main channel; OS notice is extra, own setting on by default; seen and acted recorded |
+| 8 | No exact rule for the coordinator (high) | One coordinator role per repository with lease and epoch; fixed order; two targets go to the user; assign is compare-and-set |
+| 9 | Branch name is not a safe identity (high) | Item id with aliases; marks bound to the head commit |
+| 10 | "Owner alive" does not show work on this item (high) | Liveness = session active plus a turn or lane in that worktree; only a change renews; P0 drops the process signal after 7 idle days |
+| 11 | Waiting proofs can lie or never end (high) | `waitingSince` with a 6 h total; lock's own stale check; queued CI with no runner 30 min |
+| 12 | An open user question can hide work (high) | Question stored on the item, daily reminder, "question lost" after restart |
+| 13 | The reconciler has no PR cache, head or checks (high) | Claim corrected; P2 adds one repository PR query with cache age; old data is `unknown` |
+| 14 | Done and replaced are too easy (medium) | Done = head inside the merged PR head or all files equal (P0 uses ancestry now); line share is only "likely merged"; `replacedBy` must cover every file, no cycles |
+| 15 | Main checkout, ignored files and stashes are invisible (medium) | P0 scans the main checkout and local commits not on origin and counts stashes; a handoff file newer than the last takeover is an item (P4). Ignored scratch files stay out of scope (taken in part) |
+| 16 | Loose owner sign and PR limit (medium) | P0: process sign only while changes come (7 d), PR limit 3000 with a "cut" warning |
+| 17 | Task state read from one checkout (medium) | P2 reads carriers from every worktree and branch and flags in_review with no open PR and blocked with no live blocker; P0 keeps main only and says so |
+| 18 | Orders can go to the wrong receiver or run twice (medium) | Order records with id, target head, states, expiry, store before send (P1) |
+| 19 | "Wait until X" has no answer (medium) | A park holds a condition from a small list plus a last date |
+| 20 | Restart and several hosts give wrong or double alarms (medium) | No notice before restore is ready and two scans agree; one scan lease per repository; unique transition key |
+| 21 | Notice noise and silence (medium) | 10-minute delay, grouped, top 5 with a count, repeat until resolved; "ask to drop" is a question |
+| 22 | Typed fields become stale prose (medium) | Writer, time and head per field; host sets `dueAt`; `actor = user` creates a question |
+| 23 | A dead watcher looks like "no open work" (medium) | Last good scan stored and shown; an old scan is an alarm |
+| 24 | Phase order leaves the loss open too long (medium) | P0 runs from a scheduled job; P1 brings durable child rows and orders; P2 and P3 ship together |
+| 25 | The list can leak private names (low) | `--public` counts-only mode in P0; notices carry ids and counts; MCP tool limited to the caller's repository |
+
+Claims the review found wrong are corrected above: the reconciler has no PR cache; the host-run lease is per host run; `session_organization.status` is a label; adoption of children already exists; notices follow acknowledgements and drop only in named cases; a crash marks nothing; TASK_2026_2490_307f is about the chat queue.
