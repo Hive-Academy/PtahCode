@@ -515,6 +515,24 @@ describe('KnowledgeLibraryPaneComponent', () => {
     );
   });
 
+  it('does not ask or delete when an importing source is deleted', () => {
+    state.selectedBaseId.set('b1');
+    state.sources.set([
+      sourceEntry({ syncState: 'running', imported: true, importing: true }),
+    ]);
+    const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(true);
+    render();
+    const pane = fixture.componentInstance as unknown as {
+      onDeleteSource(source: KnowledgeSourceEntry): void;
+    };
+
+    pane.onDeleteSource(state.sources()[0]);
+
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(state.deleteSource).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
+
   it('keeps Delete for a source that no import is running', () => {
     state.selectedBaseId.set('b1');
     state.sources.set([sourceEntry({ imported: true })]);

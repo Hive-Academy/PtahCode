@@ -644,6 +644,8 @@ export class KnowledgeLibraryPaneComponent implements OnInit, OnDestroy {
    * row derived from it. It cannot be undone, so it is confirmed first.
    */
   protected onDeleteSource(source: KnowledgeSourceEntry): void {
+    // The host refuses it until the import ends, and the button is disabled.
+    if (source.importing) return;
     const confirmed = window.confirm(
       `Delete "${source.title}" and everything Ptah derived from it? The folder on disk is untouched. This cannot be undone.`,
     );
