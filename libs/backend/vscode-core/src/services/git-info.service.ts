@@ -3804,8 +3804,10 @@ export class GitInfoService {
   /**
    * Tracked files of the whole repository whose staged or worktree content
    * differs from HEAD, relative to the open folder. Renames count as both
-   * files. Changes inside a submodule are not listed: an authorized switch
-   * does not enter submodules. A staged submodule commit is listed.
+   * files. Edits inside a submodule are not listed: an authorized switch does
+   * not enter submodules. Another submodule commit or a replaced submodule is
+   * listed. Git hides edits of an assume-unchanged file but a switch can
+   * discard them, so each such file is listed. Skip-worktree edits survive.
    */
   private async locallyChangedPaths(
     workspacePath: string,
@@ -3813,10 +3815,7 @@ export class GitInfoService {
     const files = new Set<string>();
     const gitlinks = new Set<string>();
     const fromFolder = await this.folderRelativePaths(workspacePath);
-    for (const side of [
-      ['--ignore-submodules=all'],
-      ['--cached', '--ignore-submodules=dirty'],
-    ]) {
+    for (const side of [[], ['--cached']]) {
       const result = await this.execGit(
         [
           'diff',
@@ -3826,6 +3825,7 @@ export class GitInfoService {
           '--no-renames',
           '--no-relative',
           '--no-ext-diff',
+          '--ignore-submodules=dirty',
           'HEAD',
           '--',
         ],
@@ -3841,6 +3841,15 @@ export class GitInfoService {
         if (/^:(160000 |\d+ 160000 )/.test(fields[at])) gitlinks.add(file);
       }
     }
+    const index = await this.execGit(
+      ['ls-files', '-v', '-z', '--full-name', '--', ':/'],
+      workspacePath,
+    );
+    if (index.exitCode !== 0)
+      throw new Error('Cannot determine affected files.');
+    // A lowercase tag marks an assume-unchanged file.
+    for (const entry of index.stdout.split('\0'))
+      if (/^[a-z] /.test(entry)) files.add(fromFolder(entry.slice(2)));
     return { files: [...files], gitlinks: [...gitlinks] };
   }
 

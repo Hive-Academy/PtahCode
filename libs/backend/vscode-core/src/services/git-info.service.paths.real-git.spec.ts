@@ -126,7 +126,7 @@ describe('GitInfoService paths (real git)', () => {
     },
   );
 
-  it.each(['worktree', 'index', 'rename'] as const)(
+  it.each(['worktree', 'index', 'rename', 'hidden'] as const)(
     'a forced switch asks for each locally changed file first (%s)',
     async (change) => {
       const repo = makeRepo();
@@ -145,6 +145,8 @@ describe('GitInfoService paths (real git)', () => {
         git(repo, 'add', 'protected');
         fs.writeFileSync(path.join(repo, 'protected'), 'base');
       }
+      if (change === 'hidden')
+        git(repo, 'update-index', '--assume-unchanged', 'protected');
       const before = git(repo, 'status', '--porcelain');
       const refuse = jest.fn(async () => {
         throw new Error('refused');
@@ -212,6 +214,17 @@ describe('GitInfoService paths (real git)', () => {
       authorizeDiscard: authorize,
     });
     expect(authorize).toHaveBeenLastCalledWith(['sub'], ['sub']);
+
+    git(repo, 'submodule', '--quiet', 'deinit', '-f', 'sub');
+    fs.rmdirSync(sub);
+    fs.writeFileSync(sub, 'local file in place of the submodule');
+    const refused = await service.checkout(repo, 'other', false, true, {
+      authorizeDiscard: async (files) => {
+        throw new Error(files.join());
+      },
+    });
+    expect(refused).toMatchObject({ success: false, error: 'sub' });
+    expect(fs.statSync(sub).isFile()).toBe(true);
   });
 
   it.each(['stageFiles', 'unstageFiles'] as const)(
