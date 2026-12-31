@@ -26,6 +26,7 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { v4 as uuidv4 } from 'uuid';
 import {
   ClaudeRpcService,
   RpcResult,
@@ -307,6 +308,39 @@ type DirectContinueFlight = {
   cancelled?: DirectContinueCancelReason;
 };
 
+/**
+ * One message of a bot tab, from its first attempt to a definitive reply. The
+ * host stores one run per `id`, so every attempt has to carry the same one.
+ */
+interface BotSubmission {
+  readonly id: string;
+  readonly fingerprint: string;
+  /** Another send of the same text during an attempt is a second message. */
+  inFlight: boolean;
+}
+
+function botSubmissionFingerprint(
+  content: string,
+  options: SendMessageOptions | undefined,
+): string {
+  return JSON.stringify([content, options?.files ?? [], options?.images ?? []]);
+}
+
+/** Refusal codes the host can also answer after it stored the run. */
+const BOT_RUN_MAY_EXIST_CODES: ReadonlySet<string> = new Set([
+  'SEND_TIMEOUT',
+  'PERSISTENCE_UNAVAILABLE',
+  'BOT_REVISION_CONFLICT',
+]);
+
+/** A timeout or a lost connection has neither data nor a code. */
+function isDefinitiveBotReply(result: RpcResult<ChatContinueResult>): boolean {
+  if (result.success && result.data?.success !== false) return true;
+  const code = result.data?.errorCode ?? result.errorCode;
+  if (code) return !BOT_RUN_MAY_EXIST_CODES.has(code);
+  return result.data !== undefined;
+}
+
 @Injectable({ providedIn: 'root' })
 export class FollowUpQueueBridgeSlot {
   current: FollowUpQueueBridge | null = null;
@@ -407,6 +441,9 @@ export class MessageSenderService {
   /** Tabs currently between `beginStop` and `endStop` so new direct continues start cancelled. */
   private readonly stoppingContinueTabs = new Set<string>();
 
+  /** Per bot tab, its last direct message until the host answers definitively. */
+  private readonly botSubmissions = new Map<string, BotSubmission>();
+
   /** Grace-window expiry timers for timed-out starts, by tab. */
   private readonly startGraceTimers = new Map<
     string,
@@ -421,6 +458,7 @@ export class MessageSenderService {
       this.pendingInitialStarts.delete(event.tabId);
       this.inFlightDirectContinues.delete(event.tabId);
       this.stoppingContinueTabs.delete(event.tabId);
+      this.botSubmissions.delete(event.tabId);
       this.folderUnavailable.clear(event.tabId);
     });
     if (unsubscribe) destroyRef.onDestroy(unsubscribe);
@@ -441,6 +479,7 @@ export class MessageSenderService {
       this.pendingInitialStarts.clear();
       this.inFlightDirectContinues.clear();
       this.stoppingContinueTabs.clear();
+      this.botSubmissions.clear();
       this.startAbandonedListeners.clear();
     });
   }
@@ -545,6 +584,57 @@ export class MessageSenderService {
     this.bumpPendingStarts();
   }
 
+  /** The message of the tab whose last attempt ended without an answer. */
+  private unconfirmedBotSubmission(
+    tabId: string,
+    content: string,
+    options: SendMessageOptions | undefined,
+  ): BotSubmission | undefined {
+    const earlier = this.botSubmissions.get(tabId);
+    return earlier &&
+      !earlier.inFlight &&
+      earlier.fingerprint === botSubmissionFingerprint(content, options)
+      ? earlier
+      : undefined;
+  }
+
+  private beginBotSubmission(
+    tabId: string,
+    content: string,
+    options: SendMessageOptions | undefined,
+  ): BotSubmission {
+    const submission = this.unconfirmedBotSubmission(
+      tabId,
+      content,
+      options,
+    ) ?? {
+      id: uuidv4(),
+      fingerprint: botSubmissionFingerprint(content, options),
+      inFlight: false,
+    };
+    this.botSubmissions.set(tabId, submission);
+    return submission;
+  }
+
+  /** Await one attempt; keep its id for a retry unless the reply is definitive. */
+  private async trackBotSubmission(
+    tabId: string,
+    submission: BotSubmission,
+    attempt: Promise<RpcResult<ChatContinueResult>>,
+  ): Promise<RpcResult<ChatContinueResult>> {
+    submission.inFlight = true;
+    let definitive = false;
+    try {
+      const result = await attempt;
+      definitive = isDefinitiveBotReply(result);
+      return result;
+    } finally {
+      submission.inFlight = false;
+      if (definitive && this.botSubmissions.get(tabId) === submission)
+        this.botSubmissions.delete(tabId);
+    }
+  }
+
   private isInitialStartPending(tabId: string): boolean {
     const state = this.pendingInitialStarts.get(tabId);
     return !!state && (state.inFlight || state.awaitingBind);
@@ -606,6 +696,8 @@ export class MessageSenderService {
 
   beginStopForTab(tabId: string): void {
     this.stoppingContinueTabs.add(tabId);
+    // Stop ends the message on the host too: the same text is then a new one.
+    this.botSubmissions.delete(tabId);
     this.cancelInFlightContinues(tabId, 'stop');
   }
 
@@ -1726,14 +1818,19 @@ export class MessageSenderService {
       content,
       options?.origin,
     );
-    const result = await this.claudeRpcService.call('chat:continue', {
+    // The turn of an unanswered direct send can already stream here, so its
+    // retry comes through the queue. The host must still see the same message.
+    const botRetry = tab?.bot
+      ? this.unconfirmedBotSubmission(tabId, content, options)
+      : undefined;
+    const attempt = this.claudeRpcService.call('chat:continue', {
       ...(sessionRole ? { sessionRole } : {}),
       ...(delegateFirst ? { delegateFirst } : {}),
       ...this.questionCardsField(chatTab),
       ...this.promptFields(content, narration.apply(content), tab, options),
       sessionId,
       tabId,
-      clientMessageId,
+      clientMessageId: botRetry?.id ?? clientMessageId,
       queueIntent: 'next-turn',
       ...(options?.voice ? { voice: true as const } : {}),
       name: tab?.name,
@@ -1744,6 +1841,9 @@ export class MessageSenderService {
       ...(images && images.length > 0 ? { images } : {}),
       ...(effectiveEffort ? { effort: effectiveEffort } : {}),
     });
+    const result = await (botRetry
+      ? this.trackBotSubmission(tabId, botRetry, attempt)
+      : attempt);
     this.recordContinueRole(tabId, result, content);
     this.bindBotSession(tabId, result.data?.sessionId);
     if (result.success && result.data?.success)
@@ -2131,7 +2231,10 @@ export class MessageSenderService {
         content,
         options?.origin,
       );
-      const result = await this.claudeRpcService.call(
+      const submission = bot
+        ? this.beginBotSubmission(activeTabId, content, options)
+        : undefined;
+      const attempt = this.claudeRpcService.call(
         'chat:continue',
         {
           ...(sessionRole ? { sessionRole } : {}),
@@ -2146,7 +2249,7 @@ export class MessageSenderService {
           ...(options?.voice ? { voice: true as const } : {}),
           sessionId,
           tabId: activeTabId, // For event routing
-          clientMessageId: userMessage.id,
+          clientMessageId: submission?.id ?? userMessage.id,
           name: activeTab?.name, // Send session name (support late naming)
           ...(systemPrompt ? { systemPrompt } : {}),
           ...(resolvedWorkspacePath
@@ -2169,6 +2272,9 @@ export class MessageSenderService {
           ...(isBotRollover ? { timeout: BOT_ROLLOVER_RPC_TIMEOUT_MS } : {}),
         },
       );
+      const result = await (submission
+        ? this.trackBotSubmission(activeTabId, submission, attempt)
+        : attempt);
       this.recordContinueRole(activeTabId, result, content);
       // After a rollover the session in the reply belongs to the next bot tab.
       if (bot && !isBotRollover)

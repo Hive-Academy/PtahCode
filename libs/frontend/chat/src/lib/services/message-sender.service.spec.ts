@@ -5059,6 +5059,139 @@ describe('MessageSenderService', () => {
       },
     );
 
+    describe('message id of a retried send', () => {
+      const UUID =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+      const IMAGE = { data: 'aGk=', mediaType: 'image/png' as const };
+      const timeout = () => rpcError('RPC timeout: chat:continue');
+      const sentIds = (): string[] =>
+        rpcCall.mock.calls
+          .filter(([method]) => method === 'chat:continue')
+          .map(([, params]) => params.clientMessageId);
+      const send = (text: string, extra = {}) =>
+        service.send(text, { tabId: TAB, idleOnly: true, ...extra });
+
+      beforeEach(() => openBot(SESSION));
+
+      it.each([
+        ['times out', () => Promise.resolve(timeout())],
+        ['throws', () => Promise.reject(new Error('lost'))],
+        [
+          'is a storage failure that can follow the stored run',
+          () =>
+            Promise.resolve({
+              ...rpcError('raw'),
+              errorCode: 'PERSISTENCE_UNAVAILABLE',
+            }),
+        ],
+      ])('keeps one UUID while the reply %s', async (_l, reply) => {
+        rpcCall.mockImplementation(reply);
+        const attachments = { files: ['a.md'], images: [IMAGE] };
+
+        await send('run it', attachments);
+        await send('run it', { files: ['a.md'], images: [{ ...IMAGE }] });
+        await send('run it', attachments);
+
+        const [first, ...retries] = sentIds();
+        expect(first).toMatch(UUID);
+        expect(retries).toEqual([first, first]);
+        const bubbles = tabsSignal()[0].messages.map((m) => m.id);
+        expect(new Set(bubbles).size).toBe(3);
+      });
+
+      it.each([
+        ['text', 'run it again', { files: ['a.md'], images: [IMAGE] }],
+        ['files', 'run it', { files: ['b.md'], images: [IMAGE] }],
+        [
+          'images',
+          'run it',
+          { files: ['a.md'], images: [{ ...IMAGE, data: 'aG8=' }] },
+        ],
+      ])('uses a new id after changed %s', async (_l, text, attachments) => {
+        rpcCall.mockResolvedValue(timeout());
+
+        await send('run it', { files: ['a.md'], images: [IMAGE] });
+        await send(text, attachments);
+        await send('run it', { files: ['a.md'], images: [IMAGE] });
+
+        expect(new Set(sentIds()).size).toBe(3);
+      });
+
+      it.each([
+        ['success', () => rpcSuccess({ success: true })],
+        [
+          'a refusal in the reply',
+          () =>
+            rpcSuccess({ success: false, errorCode: 'SESSION_ENDED' as const }),
+        ],
+        [
+          'a coded refusal',
+          () => ({ ...rpcError('raw'), errorCode: 'BOT_DISABLED' }),
+        ],
+      ])('uses a new id after %s', async (_l, reply) => {
+        rpcCall.mockResolvedValueOnce(timeout()).mockResolvedValue(reply());
+
+        await send('run it');
+        await send('run it');
+        tabsSignal.update(([tab]) => [{ ...tab, status: 'loaded' }]);
+        streamingTabIds.clear();
+        await send('run it');
+
+        const [first, retry, next] = sentIds();
+        expect(retry).toBe(first);
+        expect(next).toMatch(UUID);
+        expect(next).not.toBe(first);
+      });
+
+      it('uses a new id after Stop', async () => {
+        rpcCall.mockResolvedValue(timeout());
+
+        await send('run it');
+        service.beginStopForTab(TAB);
+        service.endStopForTab(TAB);
+        await send('run it');
+
+        const [first, next] = sentIds();
+        expect(next).not.toBe(first);
+      });
+
+      it('keeps the id when the retry goes through the queue, for that message only', async () => {
+        rpcCall
+          .mockResolvedValueOnce(timeout())
+          .mockResolvedValue(
+            rpcSuccess({ success: true, queueState: 'admitted' }),
+          );
+        const queue = (content: string) =>
+          service.submitQueuedFollowUp({
+            content,
+            sessionId: SESSION as SessionId,
+            tabId: TAB,
+            clientMessageId: RUN,
+          });
+
+        await send('run it');
+        await queue('other');
+        await queue('run it');
+        await queue('run it');
+
+        const [first] = sentIds();
+        expect(sentIds()).toEqual([first, RUN, first, RUN]);
+      });
+
+      it('keeps the bubble id as the message id of an ordinary chat', async () => {
+        tabsSignal.set([makeTab({ id: TAB, claudeSessionId: SESSION })]);
+        rpcCall.mockImplementation(async (method: string) =>
+          method === 'session:validate'
+            ? rpcSuccess({ exists: true })
+            : rpcSuccess({ success: true }),
+        );
+
+        await send('hello');
+
+        expect(sentIds()).toEqual([tabsSignal()[0].messages[0].id]);
+      });
+    });
+
     it('sends a queued follow-up with the same key, the voice flag and no chat settings', async () => {
       openBot();
       rpcCall.mockResolvedValue(
