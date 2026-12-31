@@ -31,6 +31,7 @@ import {
   type BotListToolResult,
   type BotProposeToolResult,
   type BotRecord,
+  isBotDraftMcpTool,
 } from '@ptah-extension/shared';
 import { BotDraftAcceptCoordinator } from './bot-draft-accept';
 import { BOT_DRAFT_ERROR_MESSAGES, BotDraftError } from './bot-draft-errors';
@@ -57,6 +58,7 @@ import {
   parseProposedDraft,
   parseStoredAcceptResult,
   requireViewerDraftRow,
+  savedToolGrants,
   runDraftRepo,
   toBotToolSummary,
 } from './bot-draft-mapping';
@@ -146,6 +148,11 @@ export class BotDraftService {
       bot.runtime,
       'warning',
       bot.toolRequirements,
+      // A saved MCP tool is not a grant to check again. A tool that this host
+      // does not offer is still reported.
+      bot.toolRequirements.allow.filter(
+        (id) => isBotDraftMcpTool(id) && !this.deps.bots.isHostDeniedTool(id),
+      ),
     );
     const mapped = fromBotRecordToDraftInput(bot);
     return {
@@ -282,7 +289,7 @@ export class BotDraftService {
       rationale: cleanedRationale,
       hints,
       suggested: computeSuggested(cleaned, current),
-      savedAllow: target.toolRequirements.allow,
+      savedAllow: savedToolGrants(target, cleaned),
       clientKey: args.clientKey,
       now,
     });
@@ -370,7 +377,7 @@ export class BotDraftService {
           row.workspaceRoot,
           row.targetBotId,
           'error',
-          targetBot?.toolRequirements.allow ?? [],
+          savedToolGrants(targetBot, proposed),
         )),
       );
       if (

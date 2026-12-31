@@ -25,6 +25,7 @@ import {
   runDraftRepo,
   toBotEditable,
   verifyAcceptCatalog,
+  savedToolGrants,
 } from './bot-draft-mapping';
 import type {
   BotDraftBotsPort,
@@ -234,7 +235,7 @@ export class BotDraftAcceptCoordinator {
         this.deps.bots,
         targetScope,
         definition,
-        targetBot?.toolRequirements.allow ?? [],
+        savedToolGrants(targetBot, definition),
         targetBot?.runtime,
       ),
     );

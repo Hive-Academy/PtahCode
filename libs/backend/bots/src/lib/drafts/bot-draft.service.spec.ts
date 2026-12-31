@@ -1170,6 +1170,79 @@ describe('BotDraftService', () => {
           },
         }),
       ).toEqual([expect.stringContaining('mcp__example__new')]);
+      expect(
+        (await service.getForAgent({ id: botId }, caller)).diagnostics,
+      ).toEqual([
+        expect.objectContaining({ message: 'Tool gone_tool is unavailable.' }),
+      ]);
+    });
+
+    it('treats a tool whose deny is removed as a new grant', async () => {
+      const { service, bots, caller, viewer } = createHarness();
+      const botId = makeUuid(52);
+      const tool = 'mcp__example__deploy';
+      bots.bots.set(
+        botId,
+        makeBotRecord(botId, {
+          revision: 2,
+          toolRequirements: { allow: [tool], deny: [tool] },
+        }),
+      );
+      const propose = (changes: Record<string, unknown>) =>
+        service.proposeUpdate(
+          { botId, expectedRevision: 2, changes, rationale: 'Clearer text' },
+          caller,
+        );
+      const warning = expect.objectContaining({
+        message: `Ptah cannot check the tool ${tool}. Check the name before you allow it.`,
+      });
+      const kept = await propose({ description: 'A new description' });
+      expect(kept.diagnostics).not.toContainEqual(warning);
+      const lifted = await propose({
+        toolRequirements: { allow: [tool], deny: [] },
+      });
+      expect(lifted.diagnostics).toContainEqual(warning);
+      const view = await service.view(lifted.draftId, viewer);
+      expect(view.diagnostics).toContainEqual(warning);
+    });
+
+    it('refuses an unavailable tool whose deny is removed', async () => {
+      const { service, bots, caller, viewer } = createHarness();
+      const botId = makeUuid(52);
+      const tool = 'gone_tool';
+      bots.bots.set(
+        botId,
+        makeBotRecord(botId, {
+          revision: 2,
+          toolRequirements: { allow: [tool], deny: [tool] },
+        }),
+      );
+      const draft = await service.proposeUpdate(
+        {
+          botId,
+          expectedRevision: 2,
+          changes: { toolRequirements: { allow: [tool], deny: [] } },
+          rationale: 'Lift the deny',
+        },
+        caller,
+      );
+      const view = await service.view(draft.draftId, viewer);
+      const error = await expectDraftError(
+        service.accept(
+          {
+            operation: 'update',
+            draftId: view.draftId,
+            draftRevision: view.draftRevision,
+            proposedHash: view.proposedHash,
+            instructionsShown: true,
+            definition: view.proposed,
+            confirmations: { toolWidening: true },
+          },
+          viewer,
+        ),
+        'INVALID_PARAMS',
+      );
+      expect(error.message).toBe('Tool gone_tool is unavailable.');
     });
 
     it('does not block an update on a saved allowed tool that the catalog no longer lists', async () => {

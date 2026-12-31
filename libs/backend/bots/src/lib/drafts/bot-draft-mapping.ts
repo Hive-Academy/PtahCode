@@ -184,6 +184,21 @@ export function mapUpdateConfirmations(
 }
 
 /** Maps a validated draft input and bound workspace root into a BotEditable. */
+/**
+ * The tools that the saved bot already allows. A tool whose deny the
+ * definition removes is left out: it takes effect now, so it is a new grant.
+ */
+export function savedToolGrants(
+  targetBot: Pick<BotRecord, 'toolRequirements'> | null | undefined,
+  definition: Pick<BotDraftInput, 'toolRequirements'>,
+): readonly string[] {
+  if (!targetBot) return [];
+  const { allow, deny } = targetBot.toolRequirements;
+  return allow.filter(
+    (id) => !deny.includes(id) || definition.toolRequirements.deny.includes(id),
+  );
+}
+
 export function toBotEditable(
   draft: BotDraftInput,
   boundWorkspaceRoot: string | null,
