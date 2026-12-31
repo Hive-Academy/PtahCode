@@ -444,6 +444,28 @@ describe('KnowledgeStateService', () => {
       expect(service.reviewSourceId()).toBe('s1');
     });
 
+    it('opens the review of a source that is missing from the list', async () => {
+      rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+      rpc.listSources.mockRejectedValue(new Error('offline'));
+      await service.refreshBases();
+      expect(service.selectedBaseId()).toBe('b1');
+      rpc.getReview.mockResolvedValue({
+        sourceId: 's1',
+        syncState: 'review',
+        documents: [reviewDoc('d1')],
+        rejectedCount: 0,
+        flaggedCount: 0,
+        pendingChunkCount: 0,
+      });
+
+      reviewReached();
+      await settle();
+
+      expect(rpc.getReview).toHaveBeenCalledWith('s1');
+      expect(service.reviewSourceId()).toBe('s1');
+      expect(service.reviewState()).toBe('ready');
+    });
+
     it('does not open a review under a base chosen while it was read', async () => {
       rpc.listBases.mockResolvedValue({ bases: [base('b1'), base('b2')] });
       let releaseFirst: () => void = () => undefined;
@@ -498,7 +520,7 @@ describe('KnowledgeStateService', () => {
           }),
       );
 
-      const opening = service.openReview('s1');
+      const opening = service.openReview('s1', 'b1');
       await service.selectBase('b2');
       releaseReview();
       await opening;

@@ -339,7 +339,7 @@ export class KnowledgeStateService implements MessageHandler {
     // for the first base must not open under the second.
     const selected = this._selectedBaseId();
     if (selected !== null && selected !== baseId) return;
-    await this.openReview(sourceId);
+    await this.openReview(sourceId, baseId);
   }
 
   /**
@@ -741,17 +741,19 @@ export class KnowledgeStateService implements MessageHandler {
   // Review and commit
   // -------------------------------------------------------------------------
 
-  public async openReview(sourceId: string): Promise<void> {
+  /**
+   * `baseId` is the base the caller started for. When it is given, a result
+   * that arrives after another base was selected is dropped.
+   */
+  public async openReview(sourceId: string, baseId?: string): Promise<void> {
     this._reviewSourceId.set(sourceId);
     this._reviewState.set('loading');
     try {
       const review = await this.rpc.getReview(sourceId);
-      // The read can end after the user chose another base. With a base
-      // selected, only a source of its list may show a review.
-      if (
-        this._selectedBaseId() !== null &&
-        !this._sources().some((source) => source.id === sourceId)
-      ) {
+      // The read can end after the user chose another base. A review of the
+      // first base must not show under the second.
+      const selected = this._selectedBaseId();
+      if (baseId !== undefined && selected !== null && selected !== baseId) {
         if (this._reviewSourceId() === sourceId) this.closeReview();
         return;
       }
