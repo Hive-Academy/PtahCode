@@ -1192,6 +1192,15 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     const field = this.textareaRef()?.nativeElement;
     if (!session || !field || event.defaultPrevented) return;
     if (!this.voiceInView()) return;
+    // A Space without Ctrl/Cmd types a space, whatever the target: only the full
+    // shortcut is a voice key here. The shared key map takes the text field for
+    // the page background, so it must never see this key. A focused orb holds
+    // with Space by itself.
+    if (
+      (event.key === ' ' || event.code === 'Space') &&
+      !(event.ctrlKey || event.metaKey)
+    )
+      return;
     // An open suggestion list owns these keys, also while it still loads.
     if (
       event.target === field &&

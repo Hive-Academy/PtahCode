@@ -964,6 +964,63 @@ describe('ChatInputComponent live voice', () => {
       expect(session().store.captureOpen()).toBe(false);
     });
 
+    describe('typing in the text field', () => {
+      // The fixture is attached to the document, so the key bubbles up as in the app.
+      const key = (
+        target: EventTarget,
+        init: KeyboardEventInit,
+      ): KeyboardEvent => {
+        const event = new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        });
+        target.dispatchEvent(event);
+        return event;
+      };
+      const bareSpace: KeyboardEventInit = { key: ' ', code: 'Space' };
+
+      for (const mode of ['tap', 'ptt', 'hands-free'] as const) {
+        it(`keeps the space of "two words" in ${mode} mode`, async () => {
+          micMode.set(mode);
+          configure();
+          await create();
+          await toggle();
+          const before = devices.start.mock.calls.length;
+          const state = session().store.micState();
+          field().focus();
+          for (const init of [
+            bareSpace,
+            { ...bareSpace, repeat: true },
+            { ...bareSpace, shiftKey: true },
+          ]) {
+            expect(key(field(), init).defaultPrevented).toBe(false);
+            expect(key(document.body, init).defaultPrevented).toBe(false);
+          }
+          await settle();
+          expect(devices.start.mock.calls.length).toBe(before);
+          expect(session().store.micState()).toBe(state);
+          expect(chat.sendOrQueueMessage).not.toHaveBeenCalled();
+        });
+      }
+
+      it('still holds push-to-talk with the full shortcut from the field', async () => {
+        await on('ptt');
+        field().focus();
+        const held = key(field(), {
+          ...bareSpace,
+          ctrlKey: true,
+          shiftKey: true,
+        });
+        await settle();
+        expect(held.defaultPrevented).toBe(true);
+        expect(session().store.micState()).toBe('ptt-held');
+        space('keyup');
+        await settle();
+        expect(session().store.captureOpen()).toBe(false);
+      });
+    });
+
     it('leaves a bare Space to the text field in push-to-talk', async () => {
       await on('ptt');
       const event = space('keydown', { ctrlKey: false, shiftKey: false });
