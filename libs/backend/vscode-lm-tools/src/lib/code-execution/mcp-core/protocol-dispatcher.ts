@@ -272,6 +272,7 @@ import {
   reportSpawnFailure,
   type NoteSpawnFailure,
 } from './spawn-failure-cause';
+import { validateWorkspaceGlob } from './glob-pattern-validation';
 import { handleGrep } from './nav/grep';
 import { GREP_TOOL_NAME } from './nav/grep.limits';
 import { handleReadSymbol } from './nav/read-symbol';
@@ -1590,6 +1591,15 @@ async function handleIndividualTool(
             `Error: "limit" must be an integer from 1 to ${SEARCH_FILES_MAX_LIMIT} (omit it for the default ${SEARCH_FILES_DEFAULT_LIMIT}).`,
           );
         }
+        // Reads stay inside the workspace folders. The pattern decides the
+        // walk base, so it must be a relative glob with no `..` segment, the
+        // same rule as the `list` op of `ptah_inspect`. The rule concerns the
+        // pattern alone: a relative walk base lies at the same depth under any
+        // root, so the check needs no workspace root of its own.
+        const validatedPattern = validateWorkspaceGlob(pattern, '.');
+        if (validatedPattern.error !== undefined) {
+          return toolErrorResponse(request, `Error: ${validatedPattern.error}`);
+        }
         // One file past the limit tells a capped result apart from one that
         // matched exactly `limit` files.
         let files: readonly string[];
@@ -1602,6 +1612,13 @@ async function handleIndividualTool(
             request._abortSignal,
           );
         } else {
+          // The walk base is the caller-declared root when the caller
+          // declares one, so that root is held to the rule of the navigation
+          // tools: an open folder of the host or a directory inside one.
+          const searchCallerRoot = await resolveNavCallerRoot(deps);
+          if ('error' in searchCallerRoot) {
+            return toolErrorResponse(request, searchCallerRoot.error);
+          }
           files = await ptahAPI.search.findFiles(pattern, limit + 1);
         }
         return await createToolSuccessResponse(
@@ -3697,9 +3714,13 @@ async function handleIndividualTool(
         if (!query || typeof query !== 'string' || !query.trim()) {
           return missingStringArgResponse(request, 'query');
         }
+        // Only a privileged caller searches every workspace; a read-only or
+        // lane-report caller always searches the active workspace.
+        const searchAllWorkspaces =
+          globalScope === true && requestCapability(request) === 'privileged';
         const result = await ptahAPI.memory.search(
           query.trim(),
-          globalScope === true
+          searchAllWorkspaces
             ? { maxResults }
             : { workspace: true, maxResults },
         );

@@ -2162,6 +2162,24 @@ describe('protocol-handlers › tools/call individual tool routing', () => {
     });
 
     it.each([
+      ['a POSIX absolute pattern', '/opt/data/**'],
+      ['a Windows absolute pattern', 'D:/data/**'],
+      ['a parent segment', '../**/*.ts'],
+      ['a parent segment in a brace list', '{..,src}/**/*.ts'],
+    ])(
+      'lists no file outside the workspace for %s',
+      async (_label, pattern) => {
+        const findFiles = jest.fn().mockResolvedValue([]);
+
+        const { text, isError } = await searchFiles({ pattern }, findFiles);
+
+        expect(isError).toBe(true);
+        expect(text).toContain('pattern must');
+        expect(findFiles).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
       ['an empty string', ''],
       ['whitespace only', '   \t'],
       ['a number', 42],
@@ -11878,6 +11896,41 @@ describe('protocol-handlers › navigation tools bind workspaceRoot to a known r
     }
   });
 
+  // The declared root is also the walk base of `ptah_search_files`, so the
+  // same rule applies there.
+  it('refuses a declared caller root for ptah_search_files too', async () => {
+    const findFiles = jest.fn(async () => [`${outside}/notes.txt`]);
+    for (const declared of ['/', outside]) {
+      const res = await handleMCPRequest(
+        makeRequest({
+          id: 'search-files-root-caller',
+          method: 'tools/call',
+          params: {
+            name: 'ptah_search_files',
+            arguments: { pattern: '**/*' },
+          },
+          _callerWorkspaceRoot: declared,
+        }),
+        buildDeps({
+          workspaceProvider: knownFolders(root),
+          ptahAPI: buildPtahAPIStub({
+            workspace: { getInfo: async () => ({ path: declared }) },
+            search: { findFiles },
+          }),
+        }),
+      );
+      const result = res.result as {
+        content: Array<{ text: string }>;
+        isError?: boolean;
+      };
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain(
+        'not an open folder of this host',
+      );
+      expect(findFiles).not.toHaveBeenCalled();
+    }
+  });
+
   it('holds a caller with a declared root inside an open folder to that root', async () => {
     const sub = path.join(root, 'sub');
     const own = await grepAsCaller(sub);
@@ -14264,5 +14317,48 @@ describe('bot draft tools (ptah_bot_*)', () => {
         .text,
     ).toBe('Bot draft request failed.');
     expect(mockLogger.warn).toHaveBeenCalled();
+  });
+});
+
+describe('protocol-handlers › memory search scope', () => {
+  async function searchAs(
+    capability: 'read-only' | 'lane-report' | 'privileged' | undefined,
+    args: Record<string, unknown>,
+  ): Promise<jest.Mock> {
+    const search = jest.fn().mockResolvedValue({ hits: [] });
+    await handleMCPRequest(
+      makeRequest({
+        id: 'memory-scope',
+        method: 'tools/call',
+        ...(capability ? { _callerCapability: capability } : {}),
+        params: { name: 'ptah_memory_search', arguments: args },
+      }),
+      buildDeps({ ptahAPI: buildPtahAPIStub({ memory: { search } }) }),
+    );
+    return search;
+  }
+
+  it('searches every workspace for a privileged caller that asks for it', async () => {
+    const search = await searchAs('privileged', { query: 'q', global: true });
+    expect(search).toHaveBeenCalledWith('q', { maxResults: undefined });
+  });
+
+  it.each(['read-only', 'lane-report'] as const)(
+    'keeps a %s caller in the active workspace when it asks for every workspace',
+    async (capability) => {
+      const search = await searchAs(capability, { query: 'q', global: true });
+      expect(search).toHaveBeenCalledWith('q', {
+        workspace: true,
+        maxResults: undefined,
+      });
+    },
+  );
+
+  it('searches the active workspace by default', async () => {
+    const search = await searchAs('read-only', { query: 'q', maxResults: 3 });
+    expect(search).toHaveBeenCalledWith('q', {
+      workspace: true,
+      maxResults: 3,
+    });
   });
 });

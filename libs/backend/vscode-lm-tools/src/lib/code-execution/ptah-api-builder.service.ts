@@ -754,6 +754,9 @@ export class PtahAPIBuilder {
       contextEnrichment: this.contextEnrichment,
       dependencyGraph: this.dependencyGraph,
       workspaceProvider: sessionAwareWorkspaceProvider,
+      // Containment boundary of `enrichFile`: the host's own roots, so a root
+      // the caller declared in its MCP URL never widens it.
+      getHostWorkspaceRoots: () => this.getHostWorkspaceRoots(),
       fileSystemProvider: this.fileSystemProvider,
       logger: this.logger,
     };
@@ -763,6 +766,8 @@ export class PtahAPIBuilder {
       astAnalysis: this.astAnalysis,
       fileSystemProvider: this.fileSystemProvider,
       workspaceProvider: sessionAwareWorkspaceProvider,
+      // As in `analysisDeps`: the containment boundary of every AST read.
+      getHostWorkspaceRoots: () => this.getHostWorkspaceRoots(),
     };
     const getWorkspaceRootLazy = () => this.getWorkspaceRoot();
     const orchestrationDeps = {

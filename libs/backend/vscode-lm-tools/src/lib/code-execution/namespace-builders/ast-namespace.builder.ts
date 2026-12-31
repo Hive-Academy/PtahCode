@@ -49,6 +49,10 @@ import {
   AstExportInfo,
 } from '../types';
 import { mergeImportRows } from './merge-import-rows';
+import {
+  resolveContainedReadPath,
+  type HostWorkspaceRootsFn,
+} from './workspace-read-guard';
 
 /**
  * Dependencies required for AST namespace
@@ -58,6 +62,11 @@ export interface AstNamespaceDependencies {
   astAnalysis: AstAnalysisService;
   fileSystemProvider: IFileSystemProvider;
   workspaceProvider: IWorkspaceProvider;
+  /**
+   * Roots the host itself recorded, for the containment check of every read.
+   * Optional: without it the check uses the provider's open folders.
+   */
+  getHostWorkspaceRoots?: HostWorkspaceRootsFn;
 }
 
 /**
@@ -66,12 +75,7 @@ export interface AstNamespaceDependencies {
 export function buildAstNamespace(
   deps: AstNamespaceDependencies,
 ): AstNamespace {
-  const {
-    treeSitterParser,
-    astAnalysis,
-    fileSystemProvider,
-    workspaceProvider,
-  } = deps;
+  const { treeSitterParser, astAnalysis } = deps;
 
   return {
     analyze: async (
@@ -80,8 +84,7 @@ export function buildAstNamespace(
     ): Promise<AstCodeInsights> => {
       const { content, language, absolutePath } = await readFileForAst(
         filePath,
-        fileSystemProvider,
-        workspaceProvider,
+        deps,
         workspaceRoot,
       );
 
@@ -124,8 +127,7 @@ export function buildAstNamespace(
     parse: async (filePath: string, maxDepth = 10): Promise<AstParseResult> => {
       const { content, language, absolutePath } = await readFileForAst(
         filePath,
-        fileSystemProvider,
-        workspaceProvider,
+        deps,
       );
 
       const result = await treeSitterParser.parse(content, language);
@@ -161,8 +163,7 @@ export function buildAstNamespace(
     queryFunctions: async (filePath: string): Promise<AstFunctionsResult> => {
       const { content, language, absolutePath } = await readFileForAst(
         filePath,
-        fileSystemProvider,
-        workspaceProvider,
+        deps,
       );
 
       const { quality, matches } = await queryWithQuality(
@@ -184,8 +185,7 @@ export function buildAstNamespace(
     queryClasses: async (filePath: string): Promise<AstClassesResult> => {
       const { content, language, absolutePath } = await readFileForAst(
         filePath,
-        fileSystemProvider,
-        workspaceProvider,
+        deps,
       );
 
       const { quality, matches } = await queryWithQuality(
@@ -207,8 +207,7 @@ export function buildAstNamespace(
     queryImports: async (filePath: string): Promise<AstImportsResult> => {
       const { content, language, absolutePath } = await readFileForAst(
         filePath,
-        fileSystemProvider,
-        workspaceProvider,
+        deps,
       );
 
       const { quality, matches } = await queryWithQuality(
@@ -228,11 +227,7 @@ export function buildAstNamespace(
     },
 
     queryExports: async (filePath: string): Promise<AstExportInfo[]> => {
-      const { content, language } = await readFileForAst(
-        filePath,
-        fileSystemProvider,
-        workspaceProvider,
-      );
+      const { content, language } = await readFileForAst(filePath, deps);
 
       if (!hasCapability(language, 'publicSymbols')) {
         throw new Error(
@@ -374,19 +369,15 @@ function fileCoverage(
  */
 async function readFileForAst(
   filePath: string,
-  fileSystemProvider: IFileSystemProvider,
-  workspaceProvider: IWorkspaceProvider,
+  deps: AstNamespaceDependencies,
   workspaceRoot?: string,
 ): Promise<{
   content: string;
   language: SupportedLanguage;
   absolutePath: string;
 }> {
-  const absolutePath = resolveFilePath(
-    filePath,
-    workspaceProvider,
-    workspaceRoot,
-  );
+  const { fileSystemProvider } = deps;
+  const absolutePath = await resolveFilePath(filePath, deps, workspaceRoot);
 
   const stat = await fileSystemProvider.stat(absolutePath);
   if (stat.type === FileType.Directory) {
@@ -414,34 +405,30 @@ async function readFileForAst(
 }
 
 /**
- * Resolve file path to absolute path.
+ * Resolve a file path to the absolute path to read.
  *
- * Absolute filePaths (POSIX root, Windows drive, or UNC) are returned verbatim.
  * A relative filePath is joined against `explicitRoot` when the caller supplied
  * one, otherwise against the active workspace root. The explicit root lets a
  * caller disambiguate when multiple workspaces are open, where the process-
  * global active folder can point at a different workspace than intended.
+ * Reads stay inside the workspace folders: the resolved path must lie inside
+ * a root the host recorded (`resolveContainedReadPath`), whatever the
+ * explicit root says.
+ *
+ * @throws when no workspace is open or the path resolves outside every
+ * allowed root; the file is not read in either case.
  */
-function resolveFilePath(
+async function resolveFilePath(
   filePath: string,
-  workspaceProvider: IWorkspaceProvider,
+  deps: AstNamespaceDependencies,
   explicitRoot?: string,
-): string {
-  if (
-    filePath.startsWith('/') ||
-    /^[A-Za-z]:/.test(filePath) ||
-    filePath.startsWith('\\\\')
-  ) {
-    return filePath;
-  }
-
-  const workspaceRoot =
-    explicitRoot?.trim() || workspaceProvider.getWorkspaceRoot();
-  if (!workspaceRoot) {
-    throw new Error('No workspace folder open');
-  }
-
-  return path.join(workspaceRoot, filePath);
+): Promise<string> {
+  return resolveContainedReadPath(filePath, deps.workspaceProvider, {
+    ...(explicitRoot === undefined ? {} : { explicitRoot }),
+    ...(deps.getHostWorkspaceRoots === undefined
+      ? {}
+      : { getHostWorkspaceRoots: deps.getHostWorkspaceRoots }),
+  });
 }
 
 /**
