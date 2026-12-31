@@ -18,6 +18,7 @@ import { deriveLiveModelStats } from './session-live-stats.util';
  */
 
 import {
+  DestroyRef,
   Injectable,
   signal,
   inject,
@@ -283,6 +284,8 @@ interface InFlightLoad {
   readonly reason: 'compaction' | 'resync' | 'load';
   readonly settled: Promise<void>;
   readonly resolve: () => void;
+  /** Set by a targeted load: gives up the tab, because the user closed it. */
+  readonly abandon?: { readonly tabId: TabId; readonly run: () => void };
 }
 
 function historyEventIndex(key: string, count: number): number | null {
@@ -596,6 +599,10 @@ export class SessionLoaderService {
   });
 
   constructor() {
+    const stopListening = this.tabManager.onTabClosed?.(({ tabId }) =>
+      this.abandonLoadsOfClosedTab(tabId),
+    );
+    if (stopListening) inject(DestroyRef).onDestroy(stopListening);
     effect(() => {
       const sessionId = this.tabManager.pendingSessionLoad();
       if (sessionId) {
@@ -1190,7 +1197,9 @@ export class SessionLoaderService {
       : null;
     const isResync = opts?.reason === 'resync' && targetTabId !== undefined;
     let switchGeneration = this.switchGeneration;
+    let tabClosed = false;
     const isCurrentSwitch = () =>
+      !tabClosed &&
       (targetTabId !== undefined ||
         this.switchGeneration === switchGeneration) &&
       (replayClaim === null || this.historyReplayer.isCurrent(replayClaim));
@@ -1276,6 +1285,17 @@ export class SessionLoaderService {
         reason: opts?.reason ?? 'load',
         settled,
         resolve: resolveSettled,
+        ...(targetTabId
+          ? {
+              abandon: {
+                tabId: targetTabId,
+                run: () => {
+                  tabClosed = true;
+                  this.releaseClosedTabClaim(replayClaim, sessionId);
+                },
+              },
+            }
+          : {}),
       };
       this._inFlightSessions.set(loadKey, inFlight);
       if (targetedTab && (isResync || opts?.reason === 'compaction')) {
@@ -1829,6 +1849,35 @@ export class SessionLoaderService {
           shellMs: bounded(shellMs),
         });
       }
+    }
+  }
+
+  /**
+   * A bot tab opens again with the same tab and session ids, so an id check
+   * cannot tell the new tab from the closed one. Without this, the load of the
+   * closed tab blocks the load of the new tab as a duplicate and then writes
+   * its own late result into it.
+   */
+  private abandonLoadsOfClosedTab(tabId: string): void {
+    for (const [key, load] of this._inFlightSessions) {
+      if (load.abandon?.tabId !== tabId) continue;
+      this._inFlightSessions.delete(key);
+      load.abandon.run();
+    }
+  }
+
+  /** Ends the replay of a closed tab and the `resuming` status it had set. */
+  private releaseClosedTabClaim(
+    claim: ReplayClaim | null,
+    sessionId: SessionId,
+  ): void {
+    if (!claim) return;
+    this.historyReplayer.release(claim);
+    if (
+      this.sessionManager.sessionId() === sessionId &&
+      this.sessionManager.status() === 'resuming'
+    ) {
+      this.sessionManager.setStatus('loaded');
     }
   }
 

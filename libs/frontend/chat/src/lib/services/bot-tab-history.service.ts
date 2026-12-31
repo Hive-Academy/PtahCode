@@ -25,8 +25,11 @@ import { SessionLoaderService } from './chat-store/session-loader.service';
 export class BotTabHistoryService {
   private readonly tabManager = inject(TabManagerService);
   private readonly injector = inject(Injector);
-  /** Loads started on this page, as `tabId|sessionId`. */
-  private readonly requested = new Set<string>();
+  /**
+   * Loads started on this page, by `tabId|sessionId`. The value identifies one
+   * load, because a tab that opens again has the same key.
+   */
+  private readonly requested = new Map<string, symbol>();
   /**
    * Failed loads, by tab. The marker in `requested` stays until the user
    * leaves the tab: a failure makes the tab loadable again at once, and
@@ -78,7 +81,7 @@ export class BotTabHistoryService {
   /** A bot tab opens again with the same ids and no messages, so it loads again. */
   private forgetTab(tabId: string): void {
     this.failed.delete(tabId);
-    for (const key of this.requested) {
+    for (const key of this.requested.keys()) {
       if (key.startsWith(`${tabId}|`)) this.requested.delete(key);
     }
   }
@@ -97,13 +100,17 @@ export class BotTabHistoryService {
     const targetTabId = TabId.safeParse(tabId);
     const sessionId = SessionId.safeParse(session);
     if (!targetTabId || !sessionId) return;
-    this.requested.add(key);
+    const request = Symbol(key);
+    this.requested.set(key, request);
     try {
       // Resolved here, so bootstrap does not build the loader.
       await this.injector
         .get(SessionLoaderService)
         .switchSession(sessionId, { targetTabId });
     } catch (error: unknown) {
+      // The tab closed after this load started; a new tab with the same ids
+      // must not get its failure.
+      if (this.requested.get(key) !== request) return;
       // degradation-audit: optional-capability - the bot tab keeps working and
       // the next activation of the tab tries again.
       this.failed.set(tabId, key);
