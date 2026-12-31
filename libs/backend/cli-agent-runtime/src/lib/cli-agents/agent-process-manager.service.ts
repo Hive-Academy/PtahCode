@@ -4201,7 +4201,8 @@ export class AgentProcessManager {
    *   cannot take are refused `unsupported` (this repeats the coordinator
    *   check for queued messages whose capability changed);
    * - a model / effort that differs from the record is applied through
-   *   `applyTurnSettings`; a provider refusal is `turn-options-refused`.
+   *   `applyTurnSettings`; a provider refusal is `turn-options-refused`,
+   *   except a desktop-grant refusal, which is rethrown unchanged.
    * On success the record carries the applied settings (the next
    * `agent:spawned` publishes them). Returns the content for `continue`.
    * `beforeInterrupt`: called while the turn still runs, ahead of an
@@ -4290,7 +4291,8 @@ export class AgentProcessManager {
           ...(effort !== undefined ? { reasoningEffort: effort } : {}),
         });
       } catch (error: unknown) {
-        // A grant refusal keeps its code, so the router holds the message.
+        // A grant refusal keeps its code, so the router puts a queued message
+        // back (a direct send is queued with the refusal text).
         if (isDesktopGrantRefusal(error)) throw error;
         const reason =
           error instanceof LaneTurnSettingRefusal

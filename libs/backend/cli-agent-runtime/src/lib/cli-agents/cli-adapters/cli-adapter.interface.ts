@@ -389,7 +389,8 @@ export interface SdkHandle extends LaneAccountBindingFields {
   readonly supportsSteer?: () => boolean;
   /**
    * Apply model / reasoning effort for the next turn. Rejects with a
-   * {@link LaneTurnSettingRefusal} when the provider refuses a value.
+   * {@link LaneTurnSettingRefusal} when the provider refuses a value; a
+   * desktop-grant refusal keeps its own code and is not wrapped.
    */
   readonly applyTurnSettings?: (
     settings: LaneTurnSettings,
