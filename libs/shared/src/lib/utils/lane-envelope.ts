@@ -64,6 +64,8 @@ function parseDeliverableChecks(value: string | undefined): readonly LaneDeliver
     }
     return facts;
   } catch {
+    // degradation-audit: optional-capability - an attribute that is not JSON is
+    // no fact; the card then has no deliverable checks and is never superseded.
     return undefined;
   }
 }
