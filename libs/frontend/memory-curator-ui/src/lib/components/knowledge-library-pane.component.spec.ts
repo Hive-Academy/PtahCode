@@ -87,6 +87,13 @@ const heldMemory = (
   kind: 'preference',
   subject: 'Commit style',
   content: 'Use short subjects.\n  Wrap the body.',
+  request: null,
+  investigated: null,
+  learned: null,
+  completed: null,
+  nextSteps: null,
+  concepts: [],
+  files: [],
   passages: ['Use short subjects.', 'Wrap the body.'],
   ...overrides,
 });
@@ -831,6 +838,75 @@ describe('KnowledgeLibraryPaneComponent', () => {
         ),
       ).toEqual(['Use short subjects.', 'Wrap the body.']);
       expect(query('knowledge-imported-memories-truncated')).toBeNull();
+    });
+
+    it('shows every other stored field under its label, before the passages', () => {
+      hold([
+        heldMemory({
+          request: 'Asked text',
+          investigated: 'Investigated text',
+          learned: 'Learned line\n  <img src=x>',
+          completed: 'Completed text',
+          nextSteps: 'Next text',
+          concepts: ['billing', 'seats, plans'],
+          files: ['src/a.ts', 'src/b.ts'],
+        }),
+      ]);
+      const host = render();
+
+      const fields = Array.from(
+        host.querySelectorAll('[data-testid^="knowledge-memory-field-"]'),
+      );
+      expect(
+        fields.map((field) => [
+          field.getAttribute('data-testid'),
+          field.querySelector('dt')?.textContent?.trim(),
+          Array.from(field.querySelectorAll('dd'), (dd) => dd.textContent),
+        ]),
+      ).toEqual([
+        ['knowledge-memory-field-request-m1', 'Request', ['Asked text']],
+        [
+          'knowledge-memory-field-investigated-m1',
+          'Investigated',
+          ['Investigated text'],
+        ],
+        [
+          'knowledge-memory-field-learned-m1',
+          'Learned',
+          ['Learned line\n  <img src=x>'],
+        ],
+        [
+          'knowledge-memory-field-completed-m1',
+          'Completed',
+          ['Completed text'],
+        ],
+        ['knowledge-memory-field-nextSteps-m1', 'Next steps', ['Next text']],
+        [
+          'knowledge-memory-field-concepts-m1',
+          'Concepts',
+          ['billing', 'seats, plans'],
+        ],
+        ['knowledge-memory-field-files-m1', 'Files', ['src/a.ts', 'src/b.ts']],
+      ]);
+      expect(host.querySelector('img')).toBeNull();
+      const order = Array.from(
+        host.querySelectorAll('details [data-testid]'),
+        (element) => element.getAttribute('data-testid'),
+      );
+      expect(order[0]).toBe('knowledge-memory-content-m1');
+      expect(order.at(-1)).toBe('knowledge-memory-passages-m1');
+    });
+
+    it('shows nothing for an empty field', () => {
+      hold([heldMemory({ request: '', learned: 'Learned text', files: [''] })]);
+      const host = render();
+
+      expect(
+        Array.from(
+          host.querySelectorAll('[data-testid^="knowledge-memory-field-"]'),
+          (field) => field.getAttribute('data-testid'),
+        ),
+      ).toEqual(['knowledge-memory-field-learned-m1']);
     });
 
     it('shows imported markup as text', () => {

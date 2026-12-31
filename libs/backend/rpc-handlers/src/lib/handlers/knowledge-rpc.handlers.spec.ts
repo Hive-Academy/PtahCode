@@ -27,7 +27,9 @@ import {
 } from '@ptah-extension/knowledge-ingestion';
 import {
   MEMORY_IMPORT_QUARANTINE_REASON,
+  MemoryExportSectionSchema,
   MemoryStore,
+  type MemoryExportItem,
 } from '@ptah-extension/memory-curator';
 import {
   MIGRATIONS,
@@ -1413,11 +1415,78 @@ describe('KnowledgeRpcHandlers', () => {
               kind: 'preference',
               subject: 'long',
               content: long,
+              request: null,
+              investigated: null,
+              learned: null,
+              completed: null,
+              nextSteps: null,
+              concepts: [],
+              files: ['src/a.ts'],
               passages: ['first passage', 'second passage'],
             },
           ],
           total: 1,
         });
+      });
+
+      const FULL_ITEM: MemoryExportItem = {
+        ref: 'm1',
+        tier: 'recall',
+        kind: 'event',
+        type: 'decision',
+        subject: 'seeded subject',
+        content: 'Seeded content.',
+        chunks: [
+          { ord: 0, text: 'Seeded passage one.' },
+          { ord: 1, text: 'Seeded passage two.' },
+        ],
+        salience: 0.5,
+        decayRate: 0.1,
+        request: 'Seeded request.',
+        investigated: 'Seeded investigated.',
+        learned: 'Seeded learned.',
+        completed: 'Seeded completed.',
+        nextSteps: 'Seeded next steps.',
+        concepts: ['seeded concept'],
+        files: ['src/seeded.ts'],
+      };
+
+      async function reviewOf(item: MemoryExportItem) {
+        chooseFile(
+          buildKnowledgeExport(store, seedStoredBase(), {
+            memoriesSection: { scope: 'workspace', items: [item] },
+          }).json,
+        );
+        expect(await importInto()).toMatchObject({ memoriesImported: 1 });
+        const { items } = await listImported();
+        expect(items).toHaveLength(1);
+        return items[0];
+      }
+
+      it('shows every field of the file format in the review', async () => {
+        // Not text to review: the id and numbers, and `type`, a fixed enum.
+        // `chunks` is shown as `passages`. Any other new field must be shown.
+        const notShown = ['ref', 'type', 'chunks', 'salience', 'decayRate'];
+        const schemaKeys = Object.keys(
+          MemoryExportSectionSchema.shape.items.element.shape,
+        );
+        expect(Object.keys(FULL_ITEM).sort()).toEqual([...schemaKeys].sort());
+
+        const review = await reviewOf(FULL_ITEM);
+
+        const seeded = new Map<string, unknown>(Object.entries(FULL_ITEM));
+        const shown = schemaKeys.filter((key) => !notShown.includes(key));
+        expect(review).toMatchObject(
+          Object.fromEntries(shown.map((key) => [key, seeded.get(key)])),
+        );
+        expect(review.passages).toEqual(
+          FULL_ITEM.chunks.map((chunk) => chunk.text),
+        );
+      });
+
+      it('shows a summary field that the content does not mention', async () => {
+        const review = await reviewOf({ ...FULL_ITEM, learned: 'HIDDEN' });
+        expect(review.learned).toBe('HIDDEN');
       });
 
       it('lists nothing on a host without memories', async () => {

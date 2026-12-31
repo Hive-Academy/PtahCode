@@ -538,8 +538,9 @@ export interface KnowledgeImportBaseResult {
 
 /**
  * `knowledge:listImportedMemories`. The memories an import is holding for
- * review, with the FULL text the user is asked to accept, not an excerpt:
- * what is searched later is the content and its passages, so both are shown.
+ * review, with the FULL text the user is asked to accept, not an excerpt.
+ * Every text field the import stored is here: the content and its passages are
+ * searched later, and the summary fields, concepts and files reach the model.
  * Accepting uses `memory:restoreQuarantined` with the same root, discarding `memory:forget`.
  */
 export interface KnowledgeListImportedMemoriesParams {
@@ -556,6 +557,13 @@ export interface KnowledgeImportedMemoryWire {
   readonly kind: 'fact' | 'preference' | 'event' | 'entity';
   readonly subject: string | null;
   readonly content: string;
+  readonly request: string | null;
+  readonly investigated: string | null;
+  readonly learned: string | null;
+  readonly completed: string | null;
+  readonly nextSteps: string | null;
+  readonly concepts: readonly string[];
+  readonly files: readonly string[];
   /** The passages that would be searched, in order. */
   readonly passages: readonly string[];
 }

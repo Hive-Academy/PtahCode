@@ -14,6 +14,41 @@ import type { KnowledgeImportedMemoryWire } from '@ptah-extension/shared';
 import { KnowledgeStateService } from '../services/knowledge-state.service';
 import { memoriesLabel } from './knowledge-labels';
 
+interface MemoryField {
+  readonly name: string;
+  readonly label: string;
+  readonly values: readonly string[];
+}
+
+/** The stored text besides the content and passages; blank fields are left out. */
+function memoryFields(
+  memory: KnowledgeImportedMemoryWire,
+): readonly MemoryField[] {
+  const fields: readonly MemoryField[] = [
+    { name: 'request', label: 'Request', values: [memory.request ?? ''] },
+    {
+      name: 'investigated',
+      label: 'Investigated',
+      values: [memory.investigated ?? ''],
+    },
+    { name: 'learned', label: 'Learned', values: [memory.learned ?? ''] },
+    { name: 'completed', label: 'Completed', values: [memory.completed ?? ''] },
+    {
+      name: 'nextSteps',
+      label: 'Next steps',
+      values: [memory.nextSteps ?? ''],
+    },
+    { name: 'concepts', label: 'Concepts', values: memory.concepts },
+    { name: 'files', label: 'Files', values: memory.files },
+  ];
+  return fields
+    .map((field) => ({
+      ...field,
+      values: field.values.filter((value) => value.trim() !== ''),
+    }))
+    .filter((field) => field.values.length > 0);
+}
+
 /**
  * The memories an import left held for review, with their full text, because
  * accepting one is what makes it active.
@@ -124,6 +159,31 @@ import { memoriesLabel } from './knowledge-labels';
                   [attr.data-testid]="'knowledge-memory-content-' + memory.id"
                   [textContent]="memory.content"
                 ></p>
+                @let fields = memoryFields(memory);
+                @if (fields.length > 0) {
+                  <dl class="space-y-2">
+                    @for (field of fields; track field.name) {
+                      <div
+                        [attr.data-testid]="
+                          'knowledge-memory-field-' +
+                          field.name +
+                          '-' +
+                          memory.id
+                        "
+                      >
+                        <dt class="text-xs text-base-content-muted">
+                          {{ field.label }}
+                        </dt>
+                        @for (value of field.values; track $index) {
+                          <dd
+                            class="whitespace-pre-wrap break-words"
+                            [textContent]="value"
+                          ></dd>
+                        }
+                      </div>
+                    }
+                  </dl>
+                }
                 @if (memory.passages.length > 0) {
                   <p class="text-xs text-base-content-muted">
                     Passages used in search
@@ -181,6 +241,7 @@ import { memoriesLabel } from './knowledge-labels';
 export class KnowledgeImportedMemoriesPanelComponent {
   protected readonly state = inject(KnowledgeStateService);
   protected readonly memoriesLabel = memoriesLabel;
+  protected readonly memoryFields = memoryFields;
 
   /** One review action at a time, and nothing to act on in an empty list. */
   protected readonly memoryActionsBlocked = computed(

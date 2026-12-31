@@ -72,6 +72,13 @@ const memory = (id: string) => ({
   kind: 'preference' as const,
   subject: `Subject ${id}`,
   content: `Content ${id}`,
+  request: null,
+  investigated: null,
+  learned: null,
+  completed: null,
+  nextSteps: null,
+  concepts: [],
+  files: [],
   passages: [`Content ${id}`],
 });
 

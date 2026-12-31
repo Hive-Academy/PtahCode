@@ -306,6 +306,13 @@ export class KnowledgeExchangeRpc {
           kind: memory.kind,
           subject: memory.subject,
           content: memory.content,
+          request: memory.request,
+          investigated: memory.investigated,
+          learned: memory.learned,
+          completed: memory.completed,
+          nextSteps: memory.nextSteps,
+          concepts: memory.concepts,
+          files: memory.files,
           passages: memoryStore.getChunks(row.id).map((chunk) => chunk.text),
         },
       ];
