@@ -36,6 +36,8 @@ import {
   CodexAccountProbe,
   CodexRuntime,
   CodexSelectionSnapshot,
+  assertCodexSpawnAllowed,
+  bindCodexSpawnGate,
   normalizeCodexHomeKey,
   normalizeCodexWorkspaceKey,
   type CodexContext,
@@ -638,6 +640,78 @@ describe('Electron Codex lanes', () => {
         await scope.dispose();
       }
     });
+  });
+
+  it('keeps the spawn gate refusal of the account probe instead of reporting the account unreadable', async () => {
+    const scope = container.createChildContainer();
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'codex-refusal-')));
+    const log = jest.fn();
+    const laneLogger = {
+      debug: log,
+      info: log,
+      warn: log,
+      error: log,
+    } as unknown as Logger;
+    const refusal = new Error('desktop grant active');
+    // The probe starts an App Server process, so the host gate refuses it and
+    // the probe reports that refusal on its result.
+    const probe = jest.fn(async () => {
+      try {
+        assertCodexSpawnAllowed();
+      } catch (error: unknown) {
+        return {
+          status: 'unavailable' as const,
+          stage: 'start' as const,
+          refusal: error,
+        };
+      }
+      return { status: 'signed-in' as const, account: { type: 'chatgpt' } };
+    });
+    scope.registerInstance(
+      CODEX_RUNTIME_TOKENS.SelectionSnapshot,
+      snapshot('0.177.3'),
+    );
+    scope.registerInstance(
+      AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH,
+      new CodexHomeAuthService(() => ({
+        probe,
+        clearCache: jest.fn(),
+        watch: () => ({ dispose: jest.fn() }),
+      })),
+    );
+    scope.registerInstance(SDK_TOKENS.SDK_SESSION_METADATA_STORE, {});
+    scope.registerInstance(SDK_TOKENS.SDK_PROCESS_SPAWNER, {});
+    scope.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+      getConfiguration: (_section: string, _key: string, fallback: unknown) =>
+        fallback,
+    });
+    scope.register(CodexAccountProbe, {
+      useValue: { probe } as unknown as CodexAccountProbe,
+    });
+    const release = bindCodexSpawnGate(() => {
+      throw refusal;
+    });
+    try {
+      registerElectronCodexLaneFactory(scope, laneLogger, {
+        env: { CODEX_HOME: home },
+        platform: { platform: 'linux', arch: 'x64' },
+        isPackaged: true,
+        resourcesPath: '/fixture',
+        appPath: '/fixture',
+      });
+      const factory = scope.resolve<CodexAdapterFactory>(
+        CLI_AGENT_RUNTIME_TOKENS.CODEX_ADAPTER_FACTORY,
+      );
+      const { credentials } = factory.create() as unknown as {
+        credentials: { check(home?: string): Promise<string> };
+      };
+      // A refusal is no verdict on the account: the callback throws it.
+      await expect(credentials.check(home)).rejects.toBe(refusal);
+      expect(probe).toHaveBeenCalled();
+    } finally {
+      release();
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it('admits only the requested chat connection before forwarding the original profile', async () => {
