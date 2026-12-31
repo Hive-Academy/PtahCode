@@ -184,6 +184,9 @@ export class KnowledgeExchangeState {
         memoryCount: result.memoryCount,
       });
     } catch (error: unknown) {
+      // degradation-audit: reported - the error reaches the user through the
+      // `error` state below; the bare `return` only drops the failure of an
+      // export the user has already moved on from.
       if (movedOn()) return;
       this.deps.error.set(
         messageOf(error, 'The knowledge base was not exported.'),

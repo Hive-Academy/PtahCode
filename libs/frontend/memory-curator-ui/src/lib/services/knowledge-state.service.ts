@@ -375,6 +375,9 @@ export class KnowledgeStateService implements MessageHandler {
       try {
         sources = (await this.rpc.listSources(baseId)).sources;
       } catch {
+        // degradation-audit: reported - a source that cannot be looked up is
+        // treated as not importing, and the review read that follows reports
+        // its own failure to the user.
         return false;
       }
     }
@@ -802,8 +805,10 @@ export class KnowledgeStateService implements MessageHandler {
       }
       this.reviewReadError = null;
     } catch (error: unknown) {
-      // A failure the user has left behind is not shown: the review was closed
-      // or opened again, or it is for a base that is not selected.
+      // degradation-audit: reported - a failure of the current review is shown
+      // through `_error` below; the bare `return`s only drop a failure the user
+      // has left behind (the review was closed or opened again, or it is for
+      // a base that is not selected).
       if (seq !== this.reviewSeq) return;
       const selected = this._selectedBaseId();
       if (baseId !== undefined && selected !== null && selected !== baseId) {
