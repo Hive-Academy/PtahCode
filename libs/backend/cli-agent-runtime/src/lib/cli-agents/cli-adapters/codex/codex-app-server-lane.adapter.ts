@@ -3,6 +3,7 @@ import {
   assertCodexApiExecutableSupported,
   buildCodexExecutionProfile,
   codexQuotaExhausted,
+  isCodexSpawnRefusal,
   resolveCodexHome,
   CodexPreTurnConfigRejectedError,
   CodexUnsupportedMethodError,
@@ -935,8 +936,11 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       if (launched) return;
       checkSpawn();
     };
+    // The host gate runs before the spawner that calls `beforeSpawn`, so its
+    // refusal never passes through `checkSpawn`; it is a refusal all the same.
     const isLaunchRefusal = (error: unknown): boolean =>
-      launchRefusal !== undefined && error === launchRefusal;
+      (launchRefusal !== undefined && error === launchRefusal) ||
+      isCodexSpawnRefusal(error);
     const openContext = async (
       identity: CodexThreadIdentity | undefined,
       fallbackMethod?: string,

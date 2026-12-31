@@ -4,6 +4,8 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   assertCodexApiExecutableSupported,
+  assertCodexSpawnAllowed,
+  bindCodexSpawnGate,
   buildCodexExecutionProfile,
   CodexPreTurnConfigRejectedError,
   CodexUnsupportedMethodError,
@@ -774,6 +776,33 @@ describe('explicit Codex provider binding', () => {
       expect(h.context.close).not.toHaveBeenCalled();
     },
   );
+
+  describe('refusal of the host spawn gate', () => {
+    const hostRefusal = () =>
+      Object.assign(new Error('desktop grant active'), {
+        errorCode: 'DESKTOP_GRANT_ACTIVE',
+      });
+
+    it.each(['openai-codex', 'codex-api'] as const)(
+      'keeps the refusal of a %s lane open that the gate stops before beforeSpawn',
+      async (provider) => {
+        const { h, adapter } = setup(provider);
+        const refusal = hostRefusal();
+        const release = bindCodexSpawnGate(() => {
+          throw refusal;
+        });
+        h.runtime.open = jest.fn(async () => {
+          assertCodexSpawnAllowed();
+          throw new Error('Codex context could not be opened');
+        });
+        try {
+          await expect(adapter.runSdk(options())).rejects.toBe(refusal);
+        } finally {
+          release();
+        }
+      },
+    );
+  });
 
   it.each(['openai-codex', 'codex-api'] as const)(
     'checks the grant again right before the %s App Server spawns and keeps the refusal',
