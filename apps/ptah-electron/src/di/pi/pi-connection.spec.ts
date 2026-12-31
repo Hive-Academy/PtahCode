@@ -44,8 +44,8 @@ const entry = {
 };
 const selection = 'provider.ptah-pi.selection';
 const entries = 'provider.custom.entries';
-const key = 'fake-local-only-123456789';
-const direct = 'fake-direct-only-987654321';
+const key = 'fake-local-only-abcxyz';
+const direct = 'fake-direct-only-zyxcba';
 const localSlot = 'ptah.auth.provider.studio';
 const directSlot = 'ptah.auth.anthropicApiKey';
 const input = { runId: 'one', workspacePath: '/fixture' };
