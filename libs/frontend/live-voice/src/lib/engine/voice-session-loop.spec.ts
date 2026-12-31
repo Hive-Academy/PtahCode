@@ -5515,7 +5515,81 @@ describe('VoiceSessionLoop', () => {
         });
         await flush();
         await flush();
-        expect(synthesizedTexts(h)).toEqual(['The deployment succeeded.']);
+        // What the stream held back is spoken; the visible paragraph is not.
+        expect(synthesizedTexts(h)).toEqual([
+          'The deployment succeeded.',
+          'All checks passed.',
+          'More details follow.',
+        ]);
+      });
+
+      it('speaks the rest of the unclosed block that the stream still held back', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        const token = armUserTurn(h);
+        h.loop.speakStreamChunk('m1:0', 'The build passed.', false, token);
+        await flush();
+        await flush();
+        h.loop.onTurnBoundary(
+          `${WRITTEN}\n\n<!-- spoken: The build passed. Two tests need a look`,
+          token,
+          true,
+          { blocks: [], heardAny: true },
+        );
+        await flush();
+        await flush();
+        expect(synthesizedTexts(h)).toEqual([
+          'The build passed.',
+          'Two tests need a look',
+        ]);
+      });
+
+      it('reads the visible text when the speech of the block failed', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        const token = armUserTurn(h);
+        // Empty audio: the synthesis of this sentence fails.
+        h.rpc.call.mockImplementationOnce(async () => ({
+          success: true,
+          data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+        }));
+        h.loop.speakStreamChunk(
+          'm1:0',
+          'The deployment succeeded.',
+          false,
+          token,
+        );
+        await flush();
+        await flush();
+        h.loop.onTurnBoundary(UNCLOSED, token, true, {
+          blocks: [],
+          heardAny: true,
+        });
+        await flush();
+        await flush();
+        expect(synthesizedTexts(h)).toContain(WRITTEN);
+      });
+
+      it('reads the visible text when the speech of the block was cut before it played', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        const token = armUserTurn(h);
+        h.loop.speakStreamChunk(
+          'm1:0',
+          'The deployment succeeded.',
+          false,
+          token,
+        );
+        await flush();
+        h.loop.silenceSpeech();
+        await flush();
+        h.loop.onTurnBoundary(UNCLOSED, token, true, {
+          blocks: [],
+          heardAny: true,
+        });
+        await flush();
+        await flush();
+        expect(synthesizedTexts(h)).toContain(WRITTEN);
       });
 
       it('still reads the visible text when the chunk never reached playback', async () => {

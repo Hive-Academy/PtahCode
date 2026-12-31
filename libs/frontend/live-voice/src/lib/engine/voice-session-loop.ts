@@ -148,6 +148,19 @@ interface StreamBlockEntry {
 
 const collapse = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
+/** What follows `prefix` in `text`, ignoring spacing; null when `text` does not start with it. */
+function textAfter(text: string, prefix: string): string | null {
+  const bare = (value: string): string => value.replace(/\s+/g, '');
+  if (!bare(text).startsWith(bare(prefix))) return null;
+  let left = bare(prefix).length;
+  let at = 0;
+  while (left > 0 && at < text.length) {
+    if (!/\s/.test(text[at])) left--;
+    at++;
+  }
+  return text.slice(at).trim();
+}
+
 /** The speech group key of an opening block: a new user send, Stop, Skip and barge-in cut it on their own. */
 const OPENING_KEY = 'reply:opening';
 const isReplyKey = (key: string): boolean =>
@@ -1606,17 +1619,19 @@ export class VoiceSessionLoop {
       const heardAny = remainder?.heardAny ?? false;
       const remaining =
         blocks.length === 0 ? [] : heardAny ? blocks : blocks.slice(-1);
-      // A block that never closed was played as it streamed. Its sentences
-      // are not in `authored`, so the visible paragraph must not read it again.
-      const spokeUnclosed =
-        authored.length === 0 && this.playedFromUnclosedBlock(assistantText);
+      // A block that never closed was played as it streamed, up to its last
+      // finished sentence. What the stream still held back is spoken now, and
+      // the visible paragraph is read only when the block did not play.
+      const unclosed =
+        authored.length === 0 ? this.heardUnclosedBlock(assistantText) : null;
       const finished =
-        (authored.length > 0 && remaining.length === 0) || spokeUnclosed;
+        (authored.length > 0 && remaining.length === 0) ||
+        (unclosed !== null && !unclosed.rest);
       const spokenText =
         authored.length > 0
           ? remaining.join(' ')
-          : spokeUnclosed
-            ? ''
+          : unclosed
+            ? unclosed.rest
             : toSpokenText(assistantText, 'reply');
       this.applyPendingBump();
       const group = this.replyGroupForTurn();
@@ -1651,19 +1666,37 @@ export class VoiceSessionLoop {
   }
 
   /**
-   * True when a streamed chunk that really reached playback came from a block
-   * of `text` that never closed. A finished opening block of an earlier message
-   * and a stopped turn's leftovers do not match it.
+   * The unclosed block of `text` whose streamed sentences really play or still
+   * wait for playback, with the part of it that no sentence covers yet. Null
+   * when none did: the speech failed or was cut, a finished opening block of an
+   * earlier message does not match, or the played text does not lead the block
+   * (the rest cannot be told safely, so the visible text is read, not lost).
    */
-  private playedFromUnclosedBlock(text: string): boolean {
-    const spoken = [...this.streamBlocks.values()]
-      .map((entry) => collapse(entry.spoke ?? ''))
-      .filter(Boolean);
-    if (spoken.length === 0) return false;
-    return authoredSpokenDirectives(text, { allowUnboundedTail: true })
+  private heardUnclosedBlock(text: string): { rest: string } | null {
+    const blocks = authoredSpokenDirectives(text, { allowUnboundedTail: true })
       .filter((match) => !match.complete)
       .map((match) => collapse(cleanSpokenChunk(match.content)))
-      .some((block) => spoken.some((chunk) => block.includes(chunk)));
+      .filter(Boolean);
+    for (const entry of this.streamBlocks.values()) {
+      const first = collapse(entry.spoke ?? '');
+      const block = first ? blocks.find((b) => b.includes(first)) : undefined;
+      const record = block ? this.replies.get(entry.group.attempt) : undefined;
+      if (!block || !record || entry.cut || record.sentences.length === 0)
+        continue;
+      const waiting = this.playback.hasAttempt(entry.group.attempt);
+      const alive = record.sentences.every(
+        (sentence) =>
+          sentence.played ||
+          (waiting && !this.failedSentenceIds.has(sentence.id)),
+      );
+      if (!alive) continue;
+      const rest = textAfter(
+        block,
+        record.sentences.map((sentence) => sentence.text).join(' '),
+      );
+      if (rest !== null) return { rest };
+    }
+    return null;
   }
 
   public abandonTurn(

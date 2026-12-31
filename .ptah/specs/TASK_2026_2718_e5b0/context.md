@@ -15,8 +15,10 @@ Changes on this branch:
   follows prose on its line. Both full formats and the reminder say so. A block that does
   follow prose is never read aloud (a quoted example must not be); the stage shows it as a
   caption so the result is not lost.
-- A block that never closes is read once in the common case (see the limits below). The loop records which streamed blocks reached
-  playback, and the visible text is not read again after one of them did.
+- A block that never closes is not read twice. The loop knows which streamed sentences of it
+  really play or still wait, speaks the part of the block that the stream held back, and reads
+  the visible text only when the block did not play (its speech failed or was cut) or when the
+  played text cannot be matched with the block.
 - `withoutNarration` also removes the instruction that sits before a Command Center status
   block.
 - A Command Center tab gets the voice instruction, including its first turn before the
