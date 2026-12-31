@@ -212,11 +212,15 @@ async function fixture({ scoped = false }: { scoped?: boolean } = {}) {
     host,
   };
   const engine = await buildRemoteEngine(deps);
-  const start = (over: Partial<Admission> = {}) => {
+  const start = (
+    over: Partial<Admission> = {},
+    onItem: (item: EngineItem) => void = () => undefined,
+  ) => {
     const input = admission(over);
     const items: EngineItem[] = [];
     const handle = engine.port.prepare(input, async (item) => {
       items.push(item);
+      onItem(item);
     });
     handle.ready.catch(() => undefined);
     const cards = () => items.filter(isCard);
@@ -463,6 +467,78 @@ describe('controls', () => {
     f.engine.denyOverflow(work.input, work.cards()[0]);
     await settle();
     expect(f.log).not.toHaveBeenCalled();
+  });
+
+  describe('a question that the host cannot hold', () => {
+    const question = (text: string) => ({
+      questions: [
+        {
+          question: text,
+          header: 'Pick',
+          multiSelect: false,
+          options: [
+            { label: 'A', description: 'a' },
+            { label: 'B', description: 'b' },
+          ],
+        },
+      ],
+    });
+    /** As the worker does: it refuses the card while it receives it. */
+    const refusing = async (over: Partial<Admission> = {}) => {
+      const f = await fixture();
+      const work: Turn = f.start(over, (item) => {
+        if (
+          isCard(item) &&
+          !item.outcome &&
+          JSON.stringify(item).includes('overflow?')
+        )
+          f.engine.denyOverflow(work.input, item);
+      });
+      await work.handle.ready;
+      return work;
+    };
+
+    it.each<[string, Partial<Admission>]>([
+      ['a client that can answer it', {}],
+      ['an old client', { profile: 1, settings: null }],
+    ])('is closed for %s', async (_client, over) => {
+      const work = await refusing(over);
+      const call = work.ask('AskUserQuestion', question('overflow?'));
+      await settle();
+      expect(work.cards()).toMatchObject([
+        { kind: 'question', outcome: null },
+        { kind: 'question', outcome: { kind: 'cancelled' } },
+      ]);
+      await expect(call).resolves.toMatchObject({ behavior: 'deny' });
+      await work.handle.stop();
+    });
+
+    it('leaves the other prompts of the turn open', async () => {
+      const work = await refusing();
+      const before = [
+        work.ask('Bash', { command: 'ls' }),
+        work.ask('AskUserQuestion', question('kept?')),
+      ];
+      await settle();
+      const [permission, kept] = work.cards();
+      void work.ask('AskUserQuestion', question('overflow?'));
+      await settle();
+      const after = work.ask('Bash', { command: 'pwd' });
+      await settle();
+      const later = work.cards().at(-1) as Card;
+      expect(later).toMatchObject({ kind: 'permission', outcome: null });
+
+      for (const { requestId } of [permission, later])
+        await work.handle.answer(requestId, { decision: 'allow' }, by());
+      await work.handle.answer(
+        kept.requestId,
+        { answers: { 'kept?': 'B' } },
+        by(),
+      );
+      for (const call of [...before, after])
+        await expect(call).resolves.toMatchObject({ behavior: 'allow' });
+      await work.handle.stop();
+    });
   });
 
   describe('the prompts of an ended turn', () => {

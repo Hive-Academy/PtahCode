@@ -14,7 +14,12 @@ import type {
   SdkPermissionHandler,
 } from '@ptah-extension/agent-sdk';
 import type { SessionId } from '@ptah-extension/shared';
-import type { Catalog, Picked, Scope } from '@ptah-extension/worker-protocol';
+import type {
+  Card,
+  Catalog,
+  Picked,
+  Scope,
+} from '@ptah-extension/worker-protocol';
 import type {
   EnginePort,
   WorkspaceRegistry,
@@ -132,16 +137,21 @@ export async function buildRemoteEngine(
   type Prompts = ReturnType<
     RemoteEngineDeps['permissions']['openRemotePrompts']
   >;
-  const open = new Map<string, Prompts>();
+  interface OpenTurn {
+    readonly prompts: Prompts;
+    /** Questions that the host refused while it received them. */
+    readonly refused: Set<Card['requestId']>;
+  }
+  const open = new Map<string, OpenTurn>();
   /** A late cleanup must not remove the prompts of a later turn on the tab. */
-  const release = (tabId: string, prompts: Prompts | undefined): void => {
-    if (open.get(tabId) === prompts) open.delete(tabId);
+  const release = (tabId: string, turn: OpenTurn | undefined): void => {
+    if (open.get(tabId) === turn) open.delete(tabId);
   };
 
   const admission = createRemoteAdmission({
     open: async (input, settings, binding, signal) => {
       const tab = input.tabId as string as SessionId;
-      const prompts = open.get(input.tabId);
+      const turn = open.get(input.tabId);
       await deps.chat.openWorkerTurn({
         tabId: input.tabId,
         sessionId: input.sessionId as string as SessionId | null,
@@ -161,7 +171,7 @@ export async function buildRemoteEngine(
             await deps.sdk.interruptSession(tab, 'user-stop');
           } finally {
             // A natural end never calls `cancel`, so this also ends the entry.
-            release(input.tabId, prompts);
+            release(input.tabId, turn);
             // A query that ended by itself has no teardown left to run this.
             deps.permissions.cleanupPendingPermissions(tab);
           }
@@ -174,14 +184,24 @@ export async function buildRemoteEngine(
       return legacySettings(input.ref.workspaceId);
     },
     prompts: (input, emit) => {
-      const prompts = deps.permissions.openRemotePrompts(input, emit);
-      open.set(input.tabId, prompts);
+      const refused: OpenTurn['refused'] = new Set();
+      const prompts = deps.permissions.openRemotePrompts(
+        input,
+        async (item) => {
+          await emit(item);
+          // A card that was not delivered ends alone, so the others stay open.
+          if ('requestId' in item && refused.delete(item.requestId))
+            throw new Error('The host refused this question');
+        },
+      );
+      const turn: OpenTurn = { prompts, refused };
+      open.set(input.tabId, turn);
       return {
         answer: (requestId, value, by) => prompts.answer(requestId, value, by),
         setQuestionWait: (ms) => prompts.setQuestionWait(ms),
         cancel: async (reason) => {
           await prompts.cancel(reason);
-          release(input.tabId, prompts);
+          release(input.tabId, turn);
         },
       };
     },
@@ -200,21 +220,22 @@ export async function buildRemoteEngine(
     legacySettings,
     denyOverflow: (input, card) => {
       const { workId } = input.ref;
-      const prompts = open.get(input.tabId);
-      if (!prompts) return;
+      const turn = open.get(input.tabId);
+      if (!turn) return;
+      if (card.kind === 'question') {
+        // A question takes no denial. The host calls this while it receives
+        // the card, so the delivery fails and only this question closes.
+        turn.refused.add(card.requestId);
+        return;
+      }
       const reason = 'Too many prompts wait before the session has an ID.';
       // degradation-audit: reported - `report` logs the error name to the worker log.
-      void prompts
+      void turn.prompts
         .answer(
           card.requestId,
           { decision: 'deny', reason },
           { operationId: workId, actorKey: workId, displayName: 'Worker' },
         )
-        .catch((error: unknown) => {
-          report(error);
-          // A question takes no denial. Nobody can answer it, so close it.
-          return prompts.cancel(reason);
-        })
         .catch(report);
     },
   };
