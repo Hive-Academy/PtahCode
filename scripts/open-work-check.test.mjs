@@ -9,6 +9,7 @@ import {
   branchStem,
   classify,
   collect,
+  doneElsewhere,
   formatAge,
   liveWorktrees,
   parseArgs,
@@ -19,6 +20,7 @@ import {
   refineByLines,
   render,
   replacementFor,
+  replacementInComment,
   taskIdOf,
   toJson,
 } from './open-work-check.mjs';
@@ -212,8 +214,80 @@ test('addedLineShare counts long added code lines found on the base', () => {
   const base = { 'src/a.ts': new Set(['export const alreadyOnMain = 1;']) };
   assert.deepEqual(
     addedLineShare(patch, (f) => base[f] ?? null),
-    { added: 2, present: 1 },
+    { added: 2, present: 1, newFiles: 0 },
   );
+  const onlyNew = '+++ b/src/new.ts\n+export const onlyInBranch = 3;';
+  assert.deepEqual(
+    addedLineShare(onlyNew, () => null),
+    { added: 1, present: 0, newFiles: 1 },
+  );
+});
+
+test('refineByLines keeps an item open when it adds files the base lacks', () => {
+  const item = { state: 'no-owner', reason: 'r' };
+  const r = refineByLines(
+    { ...item, lines: { added: 100, present: 95, newFiles: 2 } },
+    'main',
+  );
+  assert.equal(r.state, undefined);
+  assert.match(r.reason, /2 files that main does not have/);
+});
+
+test('doneElsewhere uses live branches, task states and closing comments', () => {
+  const item = {
+    state: 'no-owner',
+    reason: 'r',
+    tasks: ['T1', 'T2'],
+    lines: { added: 5, present: 1, newFiles: 0 },
+  };
+  const done = new Map([
+    ['T1', 'done'],
+    ['T2', 'done'],
+  ]);
+  assert.match(
+    doneElsewhere(item, new Map(), 'feat/live').reason,
+    /inside the live branch feat\/live/,
+  );
+  assert.equal(doneElsewhere(item, done, null).state, 'likely-replaced');
+  assert.deepEqual(
+    doneElsewhere(
+      item,
+      new Map([
+        ['T1', 'done'],
+        ['T2', 'in_progress'],
+      ]),
+      null,
+    ),
+    {},
+  );
+  assert.deepEqual(doneElsewhere({ ...item, tasks: [] }, done, null), {});
+  assert.deepEqual(
+    doneElsewhere(
+      { ...item, lines: { ...item.lines, newFiles: 1 } },
+      done,
+      null,
+    ),
+    {},
+  );
+  assert.match(
+    doneElsewhere(item, new Map(), null, 42).reason,
+    /names #42 as the replacement/,
+  );
+  assert.deepEqual(doneElsewhere({ ...item, state: 'owned' }, done, 'x'), {});
+});
+
+test('replacementInComment reads the replacing PR number', () => {
+  assert.equal(replacementInComment('Superseded by #1956'), 1956);
+  assert.equal(replacementInComment('Replaced by #2200.'), 2200);
+  assert.equal(replacementInComment('closed in favour of #12'), 12);
+  assert.equal(
+    replacementInComment(
+      'decided to remove the service from the app completely (#2200), so',
+    ),
+    2200,
+  );
+  assert.equal(replacementInComment('Thanks, closing.'), null);
+  assert.equal(replacementInComment(''), null);
 });
 
 test('refineByLines separates likely merged, task files only and real work', () => {

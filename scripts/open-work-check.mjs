@@ -22,6 +22,9 @@ const LIKELY_MERGED_SHARE = 0.9;
 // A process in a worktree counts as an owner only while something changes there.
 const OWNED_MAX_IDLE_DAYS = 7;
 const PR_LIMIT = 3000;
+// Closing comments of closed PRs are read only while the run is younger than this, so a slow
+// network cannot push the run past 30 s.
+const COMMENT_BUDGET_MS = 20_000;
 const GIT_ENV = {
   ...process.env,
   GIT_OPTIONAL_LOCKS: '0',
@@ -213,6 +216,7 @@ export function addedLineShare(patch, baseLines) {
   let file = null;
   let added = 0;
   let present = 0;
+  const newFiles = new Set();
   for (const line of patch.split('\n')) {
     if (line.startsWith('+++ ')) {
       file = line.startsWith('+++ b/') ? line.slice(6) : null;
@@ -222,9 +226,11 @@ export function addedLineShare(patch, baseLines) {
     const text = line.slice(1).trim();
     if (text.length < MIN_LINE) continue;
     added++;
-    if (baseLines(file)?.has(text)) present++;
+    const lines = baseLines(file);
+    if (lines === null) newFiles.add(file);
+    else if (lines.has(text)) present++;
   }
-  return { added, present };
+  return { added, present, newFiles: newFiles.size };
 }
 
 /** Name stem of a branch: drops a rework suffix such as -2, -v2, -pr, -pr1, -local or -main. */
@@ -275,14 +281,62 @@ export function refineByLines(item, base) {
       reason: `${item.reason}; only task or scratch files changed`,
     };
   const pct = added ? Math.round((100 * present) / added) : 0;
-  if (added > 0 && present / added >= LIKELY_MERGED_SHARE && untracked === 0)
+  const newFiles = item.lines.newFiles ?? 0;
+  if (
+    added > 0 &&
+    present / added >= LIKELY_MERGED_SHARE &&
+    untracked === 0 &&
+    newFiles === 0
+  )
     return {
       state: 'likely-merged',
       reason: `${pct}% of ${added} added lines are already on ${base}; ${item.reason}`,
     };
   return {
-    reason: `${item.reason}; ${pct}% of ${added} added lines on ${base}${untracked ? `, ${untracked} new untracked files` : ''}`,
+    reason: `${item.reason}; ${pct}% of ${added} added lines on ${base}${newFiles ? `, ${newFiles} files that ${base} does not have` : ''}${untracked ? `, ${untracked} new untracked files` : ''}`,
   };
+}
+
+/**
+ * Signs that the job of an unowned item is done elsewhere, computed from the source: every task
+ * the item touches is `done` on the base, or the item's head is inside a live branch that
+ * works on the same task.
+ */
+export function doneElsewhere(item, taskStatus, containedIn, replacedByPr) {
+  if (item.state !== 'no-owner') return {};
+  if (replacedByPr)
+    return {
+      state: 'likely-replaced',
+      reason: `its closed PR names #${replacedByPr} as the replacement, and #${replacedByPr} merged; ${item.reason}`,
+    };
+  if (containedIn)
+    return {
+      state: 'likely-replaced',
+      reason: `its head is inside the live branch ${containedIn}; ${item.reason}`,
+    };
+  // Files or lines that the base does not have keep the item open even when its tasks are done.
+  if ((item.lines?.newFiles ?? 0) > 0 || (item.untrackedCode ?? 0) > 0)
+    return {};
+  const ids = item.tasks.filter((t) => taskStatus.has(t));
+  if (
+    ids.length &&
+    ids.length === item.tasks.length &&
+    ids.every((t) => taskStatus.get(t) === 'done')
+  )
+    return {
+      state: 'likely-replaced',
+      reason: `its tasks are done on the base (${ids.slice(0, 3).join(', ')}); ${item.reason}`,
+    };
+  return {};
+}
+
+/** The PR number that a closing comment names as the replacement, or null. */
+export function replacementInComment(text) {
+  const m =
+    /(?:replaced|superseded) by #(\d+)|in favou?r of #(\d+)|(?:remov(?:e|ed)|retir(?:e|ed))[^.\n]{0,80}\(#(\d+)\)/i.exec(
+      text ?? '',
+    );
+  return m ? Number(m[1] ?? m[2] ?? m[3]) : null;
 }
 
 export function formatAge(days) {
@@ -332,6 +386,10 @@ export function render(report, opts) {
   if (report.prs === 'cut')
     lines.push(
       `PR list cut at ${PR_LIMIT} rows; branches of older PRs may show as open.`,
+    );
+  if (report.commentsSkipped)
+    lines.push(
+      `${report.commentsSkipped} closing comments were not read (time budget); those items may be replaced.`,
     );
   if (report.stashes)
     lines.push(`${report.stashes} stash entries exist; they are not checked.`);
@@ -767,13 +825,73 @@ export async function collect(opts, cwd = process.cwd()) {
     },
   );
   for (const i of items) Object.assign(i, replacementFor(i, items, prs));
+  const tasksOnBase = readTasks(root);
+  const taskStatus = new Map(tasksOnBase.map((t) => [t.id, t.status]));
+  let commentsSkipped = 0;
+  const liveItems = items.filter(
+    (i) => (i.state === 'owned' || i.state === 'recent') && i.branch,
+  );
+  await pool(
+    items.filter((i) => i.state === 'no-owner'),
+    async (i) => {
+      let containedIn = null;
+      for (const o of liveItems.filter(
+        (x) => x !== i && x.tasks.some((t) => i.tasks.includes(t)),
+      )) {
+        if (
+          (
+            await run(
+              'git',
+              ['merge-base', '--is-ancestor', i.ref, o.ref],
+              root,
+            )
+          ).ok
+        ) {
+          containedIn = o.branch;
+          break;
+        }
+      }
+      let replacedByPr = null;
+      if (
+        i.pr &&
+        i.pr !== 'unknown' &&
+        i.pr.state === 'CLOSED' &&
+        Date.now() - started > COMMENT_BUDGET_MS
+      )
+        commentsSkipped++;
+      else if (i.pr && i.pr !== 'unknown' && i.pr.state === 'CLOSED') {
+        const c = await run(
+          'gh',
+          [
+            'pr',
+            'view',
+            String(i.pr.number),
+            '--json',
+            'comments',
+            '--jq',
+            '.comments[-1].body // ""',
+          ],
+          root,
+          GH_TIMEOUT_MS,
+        );
+        const n = c.ok ? replacementInComment(c.out) : null;
+        if (
+          n &&
+          prs !== 'unknown' &&
+          prs.some((p) => p.number === n && p.state === 'MERGED')
+        )
+          replacedByPr = n;
+      }
+      Object.assign(i, doneElsewhere(i, taskStatus, containedIn, replacedByPr));
+    },
+  );
   items.sort((a, b) => (a.lastChangeMs || 0) - (b.lastChangeMs || 0));
   const activeTasks = new Set(
     items
       .filter((i) => i.state === 'owned' || i.state === 'recent')
       .flatMap((i) => i.tasks),
   );
-  const staleTasks = readTasks(root).filter(
+  const staleTasks = tasksOnBase.filter(
     (t) =>
       t.status === 'in_progress' &&
       !activeTasks.has(t.id) &&
@@ -784,6 +902,7 @@ export async function collect(opts, cwd = process.cwd()) {
     ms: Date.now() - started,
     prs: prs === 'unknown' ? 'unknown' : prs.length >= PR_LIMIT ? 'cut' : 'ok',
     stashes: stashOut.ok ? lines(stashOut.out).length : null,
+    commentsSkipped,
     live: live === null ? null : 'ok',
     items,
     staleTasks,
