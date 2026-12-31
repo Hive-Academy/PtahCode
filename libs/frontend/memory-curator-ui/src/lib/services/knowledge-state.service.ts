@@ -133,6 +133,11 @@ export class KnowledgeStateService implements MessageHandler {
    * tell two reads of the same source apart.
    */
   private reviewSeq = 0;
+  /**
+   * The message that a failed review read put in `_error`. A later good read
+   * removes it, and only it: any other message belongs to another action.
+   */
+  private reviewReadError: string | null = null;
 
   private sourceWatch: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -787,7 +792,15 @@ export class KnowledgeStateService implements MessageHandler {
       this._reviewFlaggedCount.set(review.flaggedCount);
       this._reviewPendingChunkCount.set(review.pendingChunkCount);
       this._reviewState.set('ready');
-      this._error.set(null);
+      // An old read error must not stay above a good review. A message of
+      // another action (a refused verdict, a failed store or export) stays.
+      if (
+        this.reviewReadError !== null &&
+        this._error() === this.reviewReadError
+      ) {
+        this._error.set(null);
+      }
+      this.reviewReadError = null;
     } catch (error: unknown) {
       // A failure the user has left behind is not shown: the review was closed
       // or opened again, or it is for a base that is not selected.
@@ -798,7 +811,9 @@ export class KnowledgeStateService implements MessageHandler {
         return;
       }
       this._reviewState.set('error');
-      this._error.set(messageOf(error, 'The review could not be read.'));
+      const message = messageOf(error, 'The review could not be read.');
+      this.reviewReadError = message;
+      this._error.set(message);
     }
   }
 

@@ -931,6 +931,53 @@ describe('KnowledgeStateService', () => {
       expect(service.error()).toBe('Source is locked');
     });
 
+    it('keeps the refusal of a verdict on s1 when the read of s2 ends after it', async () => {
+      await openReady('s1');
+      rpc.setReviewDecision.mockRejectedValue(new Error('Source is locked'));
+
+      const deciding = service.setDecision('doc-of-s1', 'exclude');
+      const opening = service.openReview('s2', 'b1');
+      await deciding;
+      expect(service.error()).toBe('Source is locked');
+      reads[reads.length - 1].succeed('doc-of-s2');
+      await opening;
+
+      expect(service.reviewState()).toBe('ready');
+      expect(shownDocuments()).toEqual(['doc-of-s2']);
+      expect(service.error()).toBe('Source is locked');
+    });
+
+    it('keeps the failure of storing s1 when the read of s2 ends after it', async () => {
+      await openReady('s1');
+      rpc.commitSource.mockRejectedValue(new Error('Storing failed'));
+
+      const storing = service.commitSource();
+      await storing;
+      const opening = service.openReview('s2', 'b1');
+      expect(service.error()).toBe('Storing failed');
+      reads[reads.length - 1].succeed('doc-of-s2');
+      await opening;
+
+      expect(service.reviewState()).toBe('ready');
+      expect(service.error()).toBe('Storing failed');
+    });
+
+    it('keeps the message of another action when a read that failed earlier is replaced', async () => {
+      const failing = service.openReview('s1', 'b1');
+      reads[0].fail('The read timed out');
+      await failing;
+      expect(service.error()).toBe('The read timed out');
+
+      // Another action replaces the message, then the next read succeeds.
+      rpc.deleteSource.mockRejectedValue(new Error('Delete failed'));
+      await service.deleteSource('s2');
+      expect(service.error()).toBe('Delete failed');
+      await openReady('s1');
+
+      expect(service.reviewState()).toBe('ready');
+      expect(service.error()).toBe('Delete failed');
+    });
+
     it('keeps the review of s2 open when storing s1 ends late', async () => {
       await openReady('s1');
       let stored: () => void = () => undefined;
