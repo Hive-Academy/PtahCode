@@ -965,6 +965,63 @@ describe('AutopilotStateService', () => {
       expect(service.stateFor(sessionId).permissionLevel).toBe('yolo');
     });
 
+    it('does not let a read from during a toggle undo it, for the default', async () => {
+      const { service, settle } = await ready();
+      const lateAnswer = holdNext('default', { enabled: false, level: 'ask' });
+      let finishToggle = (): void => undefined;
+      rpc.call.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishToggle = () => resolve(rpcSuccess({}));
+          }),
+      );
+      const toggle = service.setPermissionLevel('yolo');
+      // No caller reads the default while a toggle is pending today (a push
+      // waits); this keeps the rule for a caller that does.
+      const read = (
+        service as unknown as { refreshDefault(): Promise<void> }
+      ).refreshDefault();
+      finishToggle();
+      await toggle;
+      rpc.call.mockResolvedValue(rpcError('timeout'));
+      service.handleMessage({ type: MESSAGE_TYPES.AUTOPILOT_CHANGED });
+      await settle();
+
+      lateAnswer();
+      await read;
+      await settle();
+      expect(service.permissionLevel()).toBe('yolo');
+    });
+
+    it('does not let a read from during a toggle undo it, for a session', async () => {
+      const { service, settle } = await ready({ enabled: true });
+      const sessionId = SessionId.create();
+      const lateAnswer = holdNext(sessionId, {
+        enabled: true,
+        level: 'ask',
+        live: 'ask',
+      });
+      let finishToggle = (): void => undefined;
+      rpc.call.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishToggle = () => resolve(rpcSuccess({}));
+          }),
+      );
+      const toggle = service.setPermissionLevel('yolo', sessionId);
+      const read = service.refreshSession(sessionId);
+      finishToggle();
+      await toggle;
+      rpc.call.mockResolvedValue(rpcError('timeout'));
+      service.handleMessage({ type: MESSAGE_TYPES.AUTOPILOT_CHANGED });
+      await settle();
+
+      lateAnswer();
+      await read;
+      await settle();
+      expect(service.stateFor(sessionId).permissionLevel).toBe('yolo');
+    });
+
     it('waits for an own toggle, then reads the host once', async () => {
       const { service, settle } = await ready({ enabled: true });
       let finishToggle = (): void => undefined;

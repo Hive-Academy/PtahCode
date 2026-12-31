@@ -346,6 +346,10 @@ export class AutopilotStateService implements MessageHandler {
       }
     } finally {
       this._isPending.set(false);
+      // A read that started during the toggle may carry the level from before
+      // it. Only reads that start from here on can show the level after it.
+      this.cutOff(DEFAULT_SCOPE);
+      if (sessionId) this.cutOff(sessionId);
       if (this.defaultStale) void this.refreshDefault();
       this.defaultStale = false;
       for (const id of this.staleSessions) void this.refreshSession(id);
