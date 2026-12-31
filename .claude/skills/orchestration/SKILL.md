@@ -34,21 +34,11 @@ Keep agent-lanes §6 revision limits and independent review of your edits.
    | Partial | Known requirements, refactoring, 2-4 files | Plan > Implement > Verify                                |
    | Minimal | Simple fixes, single file, clear scope     | Implement > Verify                                       |
 
-   The host may already have run pre-flight routing. When a `Routing:` system reminder
-   is present, reuse its `taskType`, `depth`, and any matching current phase route
-   (`route: { routeId, phaseId }`) unless the user says otherwise; do not call stage
-   `pre-flight` again. When the reminder shows only labels, select the task pack and
-   establish its real planned phases first. Once planned phases exist, call
-   `ptah_route_decide` with those phases (`stage: 'gate-0.1'`) to route the plan.
-   For one-off ad hoc work, omit lane selectors and pass
-   phase context (`phase`/`taskKind` and optional `routingContext`) so the router auto-ranks;
-   supply `pinReason` for any intentional pin, including an explicit user request. Otherwise,
-   call `ptah_route_decide` once with `{stage:'pre-flight', request}` and use non-null
-   `taskType.value` and `depth.value` (falling back to the rules above only for null values
-   or when routing is unavailable in this host). An explicit user choice wins. Record the
-   choice and any user override in `decisions.md`, along with each answer's `source`,
-   `confidence`, `fallbackCause` and the decoded `modelProposal.value` with its threshold,
-   plus `reasons` and `usage`.
+   The host may already have run pre-flight routing. When a `Routing:` system reminder is present, reuse
+   its `taskType`, `depth` and phase route, and do not call stage `pre-flight` again. Otherwise route as
+   described in [lane-assignment.md § Pre-flight routing](references/lane-assignment.md#pre-flight-routing).
+   Once real planned phases exist, call `ptah_route_decide` with them. For one-off work,
+   omit lane selectors and pass phase context; supply `pinReason` for any intentional pin.
 
 3. **Announce** type, depth and the planned phase-kind sequence. Then proceed.
 
@@ -94,6 +84,11 @@ batch / fix) during `visual-review`.
   spawning, then load [fleet.md](references/fleet.md). One ID keeps ordinary continuation.
 - Anything else → **new task**: 1. Create the worktree from `main` (`ptah_git_worktree_add`). 2. Create the task folder inside it (`ptah_task_create { worktreePath }`), then write `context.md`. Never create task files in the main checkout.
   See [task tracking](references/task-tracking.md#new-task).
+  **Phase table.** When the plan has more than one pull request, the planning step writes a phase
+  table into `context.md` before any code, in the one form of
+  [task tracking](references/task-tracking.md#phase-table): header `| Phase | PR | State | Batches |`,
+  one row per pull request, first state `not started`. The `architecture` or `batch` phase keeps the
+  batch counts true.
   Use only `ptah_task_create` to create task folders. If it fails, report the failure and stop.
   Never run `mkdir` or hand-write `task.md`. `ptah_session_start` with `taskFolder` or `taskId`
   and `orchestration.setState` refuse missing or invalid `task.md`.
@@ -104,10 +99,15 @@ batch / fix) during `visual-review`.
   Columns: capability, where today (file:line), backing RPC/API, decision
   (keep/move/remove-proposed), new location, test that proves it. Record user approval for removals.
 - Status changes: `Edit` exactly the `status:` line of `task.md`. Never rewrite the carrier.
-- After the task PR opens, set `task.md` to `in_review`. After review and a confirmed merge,
-  the host sets it to `done` and starts journaled close-out in the background (task memory
-  curation, learning, linked child session close when `ptah.agentSessions.autoClearFinished` is
-  enabled, and cleanup evaluation). See [task tracking](references/task-tracking.md#taskmd--the-carrier).
+- Status belongs to the task, not to a pull request. A task with one pull request is set to
+  `in_review` when that PR opens. A task with a phase table stays `in_progress` until every row is
+  `merged`, `cancelled` or `dropped` (also while the last PR is open) and follows the procedure of
+  [task tracking](references/task-tracking.md#phase-table). A repository may check this: a changed
+  `task.md` that says `in_review` while a row is open, or a table not in that form, fails. After
+  review and a confirmed merge, the host sets `done` and starts journaled close-out in the
+  background (task memory curation, learning, linked child session close when
+  `ptah.agentSessions.autoClearFinished` is enabled, and cleanup evaluation). See
+  [task tracking](references/task-tracking.md#taskmd--the-carrier).
 - Close child sessions with `ptah_session_close` after the PR merges and close-out runs (not on
   initial PR delivery). `ptah_session_stop` ends the running child and keeps its finished
   record and tab. Resume from the tab to continue.
@@ -158,6 +158,7 @@ The gate shows who wrote it, who reviewed it, the verdict and any open items.
 **Shipping code** receives a separate independent code-logic review on the phase diff. Choose a
 capable different-family reviewer when available; record the specific reason and weaker-evidence
 label for any same-family or subagent fallback. Do not apply the document gate approval mode to code.
+Before the first push: two independent whole-diff reviews at the current HEAD, by two different reviewers. Fix confirmed defects, then re-review the fixes.
 
 **Approval mode for document Gates 1, 1.7 and 2** (set at Gate 0.1, recorded in `context.md`;
 [checkpoints.md § Approval mode](references/checkpoints.md#approval-mode)):
@@ -205,18 +206,7 @@ Templates, skip conditions and rejection handling: [checkpoints.md](references/c
   kept for the reviewed run, say so in the prompt and omit the fact; the host's review capture
   then refuses and counts the run as `no-target` instead of recording a guessed or self-reviewed
   one.
-- **Subagent outcomes**: if `ptah_outcome_report` is listed, call it once after each Agent run with
-  `{kind:'deliverables', target, paths, taskKind, taskId, routingSource}`. Take `target` from that
-  run's Agent result: the Ptah `ptah-run: runId=...` tag gives `{runId}`; otherwise use the
-  result's `agentId` as `{agentId}`. If neither exists, skip the report. Keep the `runId` with
-  each run, including concurrent and repeated runs, and report background runs when their
-  completion arrives. `taskKind` is one of `plan`, `implement`, `review`, `research`, `tests`,
-  `docs`; use the Gate 0.1 row's `taskKind` and `source` when present. `held` and `queued`
-  count as reported; do not repeat the call.
-- **Review verdicts**: if `ptah_outcome_report` is listed, call it after each review verdict
-  with `{kind:'review', target:{runId:<kept reviewed-run id>}, verdict}`. For a lane run
-  without a kept `runId`, use `target:{agentId:<lane agent id>}`. Verdict is `approved`,
-  `rejected` or `revise`. Skip either optional tool silently when it is not listed.
+- **Outcome reports**: call `ptah_outcome_report` after subagent runs and review verdicts, when it is listed. See [agent-catalog.md § Outcome reports](references/agent-catalog.md#outcome-reports).
 
 ## Never
 
@@ -265,16 +255,15 @@ Every tool call in any agent or lane resends its whole thread, so cost is reques
    break a lane config or lose data; otherwise it becomes a named later task. Minor is fixed in the
    same round when the fix is local (one file, no contract or public API change); otherwise it is
    recorded. After the round, one short re-review scoped to the fixes.
-5. **Final PR review.** Before the first push, run one independent code-logic review of the whole
-   task diff at the current HEAD (`git diff main...HEAD`). The reviewer's family differs from every
-   family that wrote code in that diff; when none is left, a same-family reviewer needs a specific
-   reason and a weaker-evidence label. It covers what phase reviews skip: fix-round commits, batches
-   that change only types, tests or docs, and the callers of each changed export outside the diff,
-   which the reviewer finds with `ptah_lsp_references` (`ptah_get_dependents` only widens the
-   candidate files). This review gets its own fix round under the severity rules of rule 4, inside
-   the revise cap of agent-lanes §6, which it does not reset. Re-review the fix commits, then push.
-   Defects still open after that round go to the user before any push. Skip this review only when
-   the run had one phase and no commit followed that phase review.
+5. **Final PR review.** Before the first push: two independent whole-diff reviews at the current HEAD
+   (`git diff main...HEAD`), by two different reviewers. Fix confirmed defects, then re-review the fixes.
+   At least one reviewer's family differs from every family that wrote code in that diff; otherwise the
+   same-family reviewer needs a specific reason and a weaker-evidence label. The reviews cover what phase
+   reviews skip: fix-round commits, batches that change only types, tests or docs, and the callers of each
+   changed export outside the diff (found with `ptah_lsp_references`; `ptah_get_dependents` only widens the
+   candidate files). Fixes follow rule 4's severity rules and the revise cap of agent-lanes §6, which the
+   review does not reset. Defects still open after that go to the user before any push. Both reviews run on
+   every task, also when the run had one phase.
 6. **Short updates.** Keep orchestrator messages brief; no status message per notification.
 
 ## References — load on demand, never all at once

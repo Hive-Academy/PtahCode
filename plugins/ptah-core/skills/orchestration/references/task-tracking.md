@@ -71,13 +71,44 @@ disappears from the board. A `>-` block survives colons, braces, quotes and apos
 **Changing status**: `Edit` exactly the `status:` line. Never rewrite the carrier with `Write`, and
 never track status in any other file.
 
-After the task PR opens, set `status: in_review`. A confirmed reviewed merge sets `status: done`
+After the task PR opens, set `status: in_review` when the task has one pull request. A task with
+a phase table follows [Phase table](#phase-table) instead.
+A confirmed reviewed merge sets `status: done`
 and starts host close-out in the background. The durable close-out journal records memory curation,
 learning, and cleanup outcomes for retry, and when `ptah.agentSessions.autoClearFinished` is
 enabled, close-out closes linked child sessions with `ptah_session_close` and reports closed and
 skipped sessions in the close-out run status. Close child sessions with `ptah_session_close` after
 the PR merges and close-out runs (`ptah_session_stop` ends the child and keeps its finished record and
 tab). A PR closed without merging leaves the status unchanged.
+
+## Phase table
+
+A task that plans more than one pull request keeps a phase table in its `context.md`, written at
+the planning step. It has one form, because the PR check reads only this form:
+
+```text
+| Phase | PR | State | Batches |
+|---|---|---|---|
+| PR 1 | #12 | merged | 3 |
+| PR 2 | - | not started | 5 |
+```
+
+Outer pipes, one row per line, four cells in every row, a blank line after the table, and not in a
+quote, a list or a code block. A row is closed when its State is `merged`, `cancelled` or
+`dropped`; any other state is open (use `not started`, `in progress` or `in review`). A header
+with a Phase and a PR column in another shape, a row with the wrong number of cells, a missing
+separator, and a code fence that is never closed all fail the check, so nothing passes silently.
+
+The task stays `in_progress` while any row is open, whatever the number of PRs. Until the task
+board and close-out know phases (they read a merged PR as the end of the task):
+
+1. The program task has no PR branch or session link of its own, so no merge closes it.
+2. Each PR is delivered by its own child task (`parent:` the program task), which is set to
+   `in_review` when its PR opens, as for any one-PR task.
+3. The session that merges a PR marks its row `merged` in the next change to the program task.
+4. After the last PR merges, a small docs PR marks the last row and sets the program task to
+   `in_review`. Its close-out ends the program task. Check the board before you rely on it.
+
 Manual entry/retry is `ptah_task_close_out { taskId, workspaceRoot }` (task must be done with a
 merged PR); inspect its run with `ptah_task_close_out_status { runId }`. Skill-trajectory harvest
 no longer runs on Stop: it is the close-out learning step, or call `skillSynthesis:harvestSpecs`

@@ -159,9 +159,11 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
 - Inspect the worktree status and the complete task diff before each commit. Stage only
   task files by explicit path. Preserve unrelated changes. Follow `.commitlintrc.json` and
   the repository commit conventions. Do not bypass hooks or signing.
-- Complete scoped verification and an independent review before the initial push. If a
-  check cannot run or a failure blocks delivery, report the exact blocker. Do not claim
-  success, suppress failures, or publish unfinished work as ready for review.
+- Complete scoped verification before the initial push. Before the first push: two independent
+  whole-diff reviews at the current HEAD, by two different reviewers. Fix confirmed defects, then
+  re-review the fixes. If a check cannot run or a failure blocks delivery, report the exact
+  blocker. Do not claim success, suppress failures, or publish unfinished work as ready for
+  review.
 - Open the pull request against `main`. Inspect every task commit, not only the latest.
   Keep the title under 70 characters. Include `## Summary` and `## Test plan`, with actual
   verification results and any checks that did not run. Reuse an existing task PR.
@@ -173,7 +175,20 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   CI results, and review state. If CI or reviews remain pending, explicitly report that
   state and keep the watch active while the session permits. Report failed, cancelled,
   timed-out, or unavailable checks and any blocker that needs the user's decision.
-- Once the task PR opens, agents set `task.md` to `in_review`. After review and merge, the host shows
+- Status belongs to the task, not to a pull request. A task with one pull request sets
+  `in_review` when that PR opens. A task with more than one pull request has a phase table in
+  its `context.md` from the planning step on, in this one form (the PR check reads only this
+  form; see `references/task-tracking.md` of the orchestration skill):
+  `| Phase | PR | State | Batches |`, a separator line, one row per line, no quote, list or
+  code block. A phase table means `in_progress` until every row is `merged`, `cancelled` or
+  `dropped`, whatever the number of PRs. A changed `task.md` that says `in_review` fails the PR
+  check while a row is open or a phase table is not in that form. The task board and close-out
+  read a merged PR as the end of the task, so until they know phases (a follow-up) use this
+  procedure: the program task has no PR branch or session link of its own; each PR is delivered
+  by its own child task (`parent:` the program task); the session that merges a PR marks its
+  row `merged` in the next change to the program task; after the last PR merges, a small docs
+  PR marks the last row and sets the program task to `in_review`, and its close-out ends the
+  program task. After review and merge, the host shows
   the task as `done` from the close-out store without rewriting the carrier, and starts close-out in the background: task memory curation, learning,
   and cleanup evaluation. Skill-trajectory harvest no longer runs on Stop. It runs as the
   close-out learning step, or explicitly through `skillSynthesis:harvestSpecs`.
@@ -195,8 +210,8 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   - The CI workflow ran for `<sha>`. If `paths-ignore` stops CI for a docs-only head, the
     other checks must pass, and the review must confirm that the diff changes only ignored
     paths.
-  - The independent review covered the change up to `<sha>`. A later commit needs a review
-    of its own diff.
+  - The two independent whole-diff reviews (by two different reviewers) covered the change up to
+    `<sha>`, and the fixes were re-reviewed. A later commit needs a re-review of its own diff.
   - The findings of the review bots (PtahCode Review, CodeRabbit) for `<sha>` are read. A
     review bot run that ended in failure does not block. A review bot run that is still
     running blocks for at most 30 minutes after CI for `<sha>` ends. This bot rule does not
@@ -253,9 +268,10 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   other sessions which one coordinates. Ask the user only if no session answers.
 - A child session reports to its parent at the end of each batch. If the report is not
   delivered, the child writes the same text to `status.md` in the task folder.
-- A program (epic) task keeps one table of its phases in its `context.md`: phase, task ID, pull
-  request, state. The session that changes the state of a phase updates the row in the same
-  pull request. A side task records the program in `relatesTo`.
+- A program (epic) task keeps the phase table of the status bullet in "Git: complete the task
+  through PR checks and review" in its `context.md`; put each phase's task ID in the Phase cell. The
+  session that merges a pull request marks its row `merged` in the next change to the program
+  task; the row of an open PR says `in review`. A side task records the program in `relatesTo`.
 
 ## Working under full load
 
