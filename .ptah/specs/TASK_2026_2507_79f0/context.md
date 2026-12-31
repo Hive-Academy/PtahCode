@@ -62,9 +62,14 @@ its visual check are in place.
 
 | Phase | PR | State | Batches |
 |---|---|---|---|
-| plan | none | done | none |
 | PR-A | #2204 | merged | none |
-| PR-B | `feat/desktop-control-redaction-4` | complete locally, not pushed; waits for the push word | none |
-| PR-C | none yet | open: start from `origin/main` after PR-B, cherry-pick `3309b663f3` (`desktopControl:getState` and `desktopControl:revoke` RPCs, host port) from branch `feat/desktop-control-state-rpc`, then add the renderer consent prompt and the visible Stop control; needs the Electron visual check in both themes | none |
-| PR-D | none yet | open: user handoff for `ptah_desktop_type_text`, cherry-pick `e34ec707e7` from branch `feat/desktop-control-state-rpc` after PR-C, with a fresh check against the PR-B hardening (handoff restore, timer failure, window text) | none |
-| final | each pull request | visual check and CI per pull request; PR-C needs the visual check | none |
+| PR-B | branch `feat/desktop-control-redaction-4` | open | none |
+| PR-C | none yet | open | `3309b663f3` on `feat/desktop-control-state-rpc`, then the renderer consent prompt and Stop control |
+| PR-D | none yet | open | `e34ec707e7` on `feat/desktop-control-state-rpc`, after PR-C |
+
+The plan is done and has no pull request. Each pull request runs its own checks and CI. PR-C
+starts from `origin/main` after PR-B is on main, cherry-picks `3309b663f3` (the
+`desktopControl:getState` and `desktopControl:revoke` RPCs and the host port), then adds the
+renderer consent prompt and the visible Stop control; it needs the Electron visual check in both
+themes. PR-D cherry-picks `e34ec707e7` (the user handoff for `ptah_desktop_type_text`) after PR-C,
+with a fresh check against the PR-B hardening (handoff restore, timer failure, window text).
