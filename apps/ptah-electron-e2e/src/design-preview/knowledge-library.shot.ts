@@ -7,6 +7,8 @@
  *   3. the Setup Hub base selector before the base is on (the U8 disclosure),
  *   4. the same selector after it is on, with the decision-state control,
  *   5. the "Knowledge used" strip of a settled chat turn, expanded (U9 limit 5).
+ *   6. the library pane with the base export and its memories checkbox,
+ *   7. the "Imported memories" panel, with one long memory open.
  *
  * Every fixture here is synthetic. No real document, repository or path of the
  * user's machine appears in this file (U10).
@@ -17,6 +19,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
+import type { KnowledgeListImportedMemoriesResult } from '@ptah-extension/shared';
 import { setTheme } from '../support/axe';
 import { test, expect } from '../support/fixtures';
 
@@ -33,6 +36,7 @@ const SECOND_BASE_ID = 'base-platform';
 const SOURCE_READY = 'src-handbook-docs';
 const SOURCE_REVIEW = 'src-billing-repo';
 const SOURCE_ERROR = 'src-archive-html';
+const LONG_MEMORY_ID = 'memory-invoice-run';
 
 const jpeg = {
   type: 'jpeg',
@@ -240,6 +244,28 @@ const KNOWLEDGE_MOCKS = {
     codeOnlyCount: 0,
     bothCount: 0,
   },
+  'knowledge:listImportedMemories': { items: [], total: 0 },
+  'knowledge:exportBase': {
+    saved: false,
+    failed: false,
+    fileName: null,
+    sourceCount: 0,
+    documentCount: 0,
+    memoryCount: 0,
+    byteSize: 0,
+  },
+  'knowledge:importBase': {
+    imported: false,
+    base: null,
+    sourceCount: 0,
+    documentCount: 0,
+    droppedLinkCount: 0,
+    renamed: false,
+    memoriesImported: 0,
+    memoryDuplicateCount: 0,
+  },
+  'memory:restoreQuarantined': { restored: 1 },
+  'memory:forget': { success: true },
   // The Memory tab around the pane.
   'memory:stats': {
     core: 3,
@@ -256,6 +282,50 @@ const KNOWLEDGE_MOCKS = {
     pipelineEnabled: true,
   },
 } as const;
+
+/** Memories an import holds for review: each tier once, one of them long. */
+const IMPORTED_MEMORIES: KnowledgeListImportedMemoriesResult = {
+  items: [
+    {
+      id: 'memory-plain-labels',
+      tier: 'core',
+      kind: 'preference',
+      subject: 'Button labels',
+      content: 'Button labels name the action, for example "Export base".',
+      passages: ['Button labels name the action, for example "Export base".'],
+    },
+    {
+      id: LONG_MEMORY_ID,
+      tier: 'recall',
+      kind: 'fact',
+      subject: 'How the invoice run works',
+      content: [
+        'The invoice run starts on the first day of each month and reads the seat count from the subscription row, not from the live member table.',
+        '',
+        '1. Close the open usage period of each subscription.',
+        '2. Write one draft invoice per subscription.',
+        '3. Compare the draft totals with the previous month and hold any invoice that changed by more than half.',
+        '4. Send the remaining invoices and store the receipt of each one.',
+        '',
+        'A held invoice stays in draft until dev reviews it. A second run in the same month skips each subscription that already has an invoice, so the run can be repeated after a failure.',
+      ].join('\n'),
+      passages: [
+        'The invoice run starts on the first day of each month and reads the seat count from the subscription row, not from the live member table.',
+        'Compare the draft totals with the previous month and hold any invoice that changed by more than half.',
+        'A second run in the same month skips each subscription that already has an invoice, so the run can be repeated after a failure.',
+      ],
+    },
+    {
+      id: 'memory-help-centre',
+      tier: 'archival',
+      kind: 'event',
+      subject: null,
+      content: 'The archived help centre was replaced by the product handbook.',
+      passages: [],
+    },
+  ],
+  total: 3,
+};
 
 /** One injected passage, as the host publishes it on `knowledge:injected`. */
 function passage(
@@ -560,5 +630,58 @@ for (const theme of ['dark', 'light'] as const) {
     await page.locator('[data-testid="knowledge-turn-on"]').click();
     await expect(page.locator('[data-testid="knowledge-on"]')).toBeVisible();
     await capture(page, selector, `knowledge-selector-on-${theme}`);
+  });
+
+  test(`captures the base export and the imported memories, ${theme}`, async ({
+    ui,
+    mainWindow: page,
+  }) => {
+    test.setTimeout(240_000);
+    mkdirSync(OUT, { recursive: true });
+
+    await ui.mockRpc({
+      ...KNOWLEDGE_MOCKS,
+      'knowledge:listImportedMemories': IMPORTED_MEMORIES,
+    });
+    await ui.prepare({
+      initialView: 'chat',
+      workspaceRoot: WORKSPACE,
+      workspaceName: 'ptah-e2e-ws',
+    });
+
+    await ui.openTab('knowledge');
+    await setTheme(page, theme);
+    await page
+      .locator(
+        '[data-testid="thoth-section-knowledge"] [data-tab-id="library"]',
+      )
+      .click();
+    const pane = page.locator('[data-testid="knowledge-library-pane"]');
+    await expect(pane).toBeVisible();
+
+    // 6. The export row: enabled by the stored source, with memories included.
+    await expect(
+      page.locator('[data-testid="knowledge-export-base"]'),
+    ).toBeEnabled();
+    const includeMemories = page.locator(
+      '[data-testid="knowledge-export-include-memories"]',
+    );
+    await includeMemories.check();
+    await expect(includeMemories).toBeChecked();
+    const imported = page.locator(
+      '[data-testid="knowledge-imported-memories"]',
+    );
+    await expect(
+      imported.locator('[data-testid^="knowledge-accept-memory-"]'),
+    ).toHaveCount(3);
+    await capture(page, pane, `knowledge-exchange-${theme}`);
+
+    // 7. The held memories, with the long one open: full text and passages.
+    const longMemory = imported.locator(
+      `[data-testid="knowledge-imported-memory-${LONG_MEMORY_ID}"]`,
+    );
+    await longMemory.locator('summary').click();
+    await expect(longMemory).toContainText('Passages used in search');
+    await capture(page, imported, `knowledge-imported-memories-${theme}`);
   });
 }

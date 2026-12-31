@@ -171,6 +171,26 @@ function mocks(): Record<string, unknown> {
     'corpus:suggest': { suggestions: [] },
     'knowledge:listBases': { bases: [] },
     'knowledge:listSources': { sources: [] },
+    'knowledge:listImportedMemories': { items: [], total: 0 },
+    'knowledge:exportBase': {
+      saved: false,
+      failed: false,
+      fileName: null,
+      sourceCount: 0,
+      documentCount: 0,
+      memoryCount: 0,
+      byteSize: 0,
+    },
+    'knowledge:importBase': {
+      imported: false,
+      base: null,
+      sourceCount: 0,
+      documentCount: 0,
+      droppedLinkCount: 0,
+      renamed: false,
+      memoriesImported: 0,
+      memoryDuplicateCount: 0,
+    },
   };
 }
 
