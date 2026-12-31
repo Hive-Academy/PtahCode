@@ -1347,6 +1347,43 @@ describe('ChatVoiceRegistry', () => {
       expect(devices.start).not.toHaveBeenCalled();
     });
 
+    describe.each(MODES)('a reply after the tab was left in %s', (mode) => {
+      it('is spoken when the message went out before the tab was left', async () => {
+        const { registry, session, visible, tabs, spoken } =
+          await listening(mode);
+        expect(await session.loop.finishDraft()).toBe('sent');
+        await flush();
+        visible.set(false);
+        await flush();
+        expect(session.store.captureOpen()).toBe(false);
+        expect(registry.activeFor('a')).toBe(session);
+        tabs.finishTurn('a', 'The reply.');
+        await flush();
+        expect(spoken()).toEqual(['The reply.']);
+      });
+
+      it('is spoken when the tab was left while the message went out', async () => {
+        const { registry, session, visible, tabs, spoken, entry } =
+          await listening(mode);
+        let accept: (sent: boolean) => void = () => undefined;
+        jest
+          .mocked(entry.send)
+          .mockReturnValueOnce(new Promise((resolve) => (accept = resolve)));
+        const sending = session.loop.finishDraft();
+        await flush();
+        visible.set(false);
+        await flush();
+        accept(true);
+        expect(await sending).toBe('sent');
+        await flush();
+        expect(session.store.captureOpen()).toBe(false);
+        expect(registry.activeFor('a')).toBe(session);
+        tabs.finishTurn('a', 'The reply.');
+        await flush();
+        expect(spoken()).toEqual(['The reply.']);
+      });
+    });
+
     it('keeps the mode and the draft locked while a hands-free send runs after the tab was left', async () => {
       const { registry, session, visible, entry, appState } =
         await listening('hands-free');

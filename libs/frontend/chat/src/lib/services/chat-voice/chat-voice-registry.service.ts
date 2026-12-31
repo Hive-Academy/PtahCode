@@ -204,9 +204,11 @@ export class ChatVoiceRegistry {
             if (deviceOpen) session.stopMicrophone();
             return;
           }
-          // Push-to-talk without an open microphone has nothing to wait for. Tap
+          // Push-to-talk whose microphone never opened has nothing to wait for.
+          // Once it opened, voice is active and the reply is still spoken. Tap
           // stays: its microphone can still be opening in the idle state.
-          if (mode === 'ptt') void this.end(session, 'user');
+          if (mode === 'ptt' && !session.store.voiceActive())
+            void this.end(session, 'user');
           return;
         }
         // Voice stays on in hands-free; a tap on the orb listens again.
