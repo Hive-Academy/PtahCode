@@ -290,9 +290,11 @@ function isPreTurnRefusal(error: unknown): boolean {
 
 /**
  * The queue-failure entry of a message dropped by a stop or a release. A
- * message that a grant held ends for good (`held_stopped`): nothing resends it
- * to a new process; the user can retry it. Any other message keeps the reason
- * of the teardown, which the reconciler may recover.
+ * message whose started turn a grant refused ends for good (`held_stopped`):
+ * nothing resends it to a new process; the user can retry it. Any other
+ * message keeps the reason of the teardown, which the reconciler may recover:
+ * a queued message that a grant refused in the pre-flight never started a
+ * turn, so it is treated like any other queued message.
  */
 function stoppedQueueFailure(
   messageId: string,

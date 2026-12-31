@@ -31,7 +31,7 @@ export type ReconcilerManager = Pick<
   AgentProcessManager,
   'events' | 'getMessageRoutableAgent' | 'getAgentMessageStatus'
 > &
-  Partial<Pick<AgentProcessManager, 'findAgentInfo'>>;
+  Partial<Pick<AgentProcessManager, 'findAgentInfo' | 'isTurnHeld'>>;
 export type ReconcilerEnvelopeStore = Pick<
   AgentMessageEnvelopeStore,
   'get' | 'list' | 'transition'
@@ -250,6 +250,10 @@ export class AgentMessageReconciler {
       (envelope.state !== 'dispatching' && envelope.state !== 'not-started')
     )
       return;
+    // A grant can hold the turn while this event waits in the lane queue: the
+    // message went back to `not-started` and its redelivery must not find it
+    // `started`. Checked with no await before the transition call.
+    if (this.deps.manager.isTurnHeld?.(info.agentId, envelope.id)) return;
     const laneId = AgentId.safeParse(info.agentId);
     await this.deps.store.transition(
       envelope.id,

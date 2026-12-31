@@ -159,6 +159,8 @@ export interface PendingAgentMessage {
    * again, so a cancel that won in between suppresses the send.
    */
   readonly heldWrite?: Promise<void>;
+  /** The started turn that `heldWrite` returned to `not-started`; a retry of a failed write names it again. */
+  readonly heldTurnSeq?: number;
   /** Settings and attachments of the turn this message starts. */
   readonly turn?: LaneTurnRequest;
   /**
@@ -766,6 +768,12 @@ export class AgentMessageRouter {
       this.lastDelivered.delete(agentId);
     const outcome = this.park(tracked, message, messageId, input);
     if (outcome.mode !== 'queue-next-turn') return outcome;
+    // The envelope goes back to `not-started` now, in call order, so a grant
+    // that ends and drains the queue first cannot find it still `dispatching`.
+    const last = tracked.pendingMessages.length - 1;
+    const queued = tracked.pendingMessages[last];
+    if (queued?.messageId === outcome.messageId)
+      tracked.pendingMessages[last] = this.heldEntry(queued);
     this.logger.info('[AgentMessageRouter] Message held by a desktop grant', {
       agentId,
       messageId: outcome.messageId,
@@ -1011,11 +1019,22 @@ export class AgentMessageRouter {
   ): Promise<JournalResult> {
     if (!this.journal || !entry.journaled || entry.dispatchReserved)
       return 'ok';
+    // The entry to queue again when the write fails. A failed `markHeld` write
+    // gets a new one, so the next flush retries it and the lane does not stay
+    // blocked behind a promise that already rejected.
+    let requeued = entry;
     try {
       // A grant-held entry: its envelope is back at `not-started` first, then
       // `dispatching` is written again. A cancel that won in between throws
       // `AgentMessageDispatchWithdrawnError` below, so nothing is sent.
-      if (entry.heldWrite) await entry.heldWrite;
+      if (entry.heldWrite) {
+        try {
+          await entry.heldWrite;
+        } catch (error: unknown) {
+          requeued = this.heldEntry(entry, entry.heldTurnSeq);
+          throw error;
+        }
+      }
       await this.journal.markDispatching(entry.messageId);
       return 'ok';
     } catch (error: unknown) {
@@ -1034,7 +1053,7 @@ export class AgentMessageRouter {
       if (
         this.terminal.get(`${agentId}:${entry.messageId}`)?.status !== 'failed'
       ) {
-        tracked.pendingMessages.unshift(entry);
+        tracked.pendingMessages.unshift(requeued);
         this.setTerminal(agentId, entry.messageId, {
           status: 'failed',
           reason: 'storage-unavailable',
@@ -1144,7 +1163,12 @@ export class AgentMessageRouter {
       // degradation-audit: reported - the next dispatch awaits this write and
       // refuses the entry with `storage-unavailable`.
     });
-    return { ...entry, dispatchReserved: false, heldWrite: write };
+    return {
+      ...entry,
+      dispatchReserved: false,
+      heldWrite: write,
+      heldTurnSeq: turnSeq,
+    };
   }
 
   /** Release per-agent routing state when the manager expires its record. */

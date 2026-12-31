@@ -149,6 +149,23 @@ describe('AgentMessageReconciler', () => {
     });
   });
 
+  it('does not mark a message started when a grant held its turn before the event was handled', async () => {
+    const h = harness();
+    const id = await parked(h);
+    await flushTakes(h, id);
+    // The router put the message back at `not-started` after the refusal.
+    await h.store.markHeld?.(id, 2);
+    h.manager.isTurnHeld = (_agentId: string, messageId: string) =>
+      messageId === id;
+    h.events.emit('agent:turn-started', {
+      ...h.tracked.info,
+      turnSeq: 2,
+      messageId: id,
+    });
+    await settleEvents();
+    expect(await h.store.get(id)).toMatchObject({ state: 'not-started' });
+  });
+
   it('keeps the body of a permanent continuation rejection and offers Retry and Cancel', async () => {
     const h = harness();
     const id = await parked(h, 'keep me');
