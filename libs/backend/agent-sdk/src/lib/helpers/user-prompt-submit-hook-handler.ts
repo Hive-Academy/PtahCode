@@ -18,6 +18,7 @@ import type {
   NextTurnReminder,
   NextTurnReminderQueue,
 } from './next-turn-reminder.queue';
+import { PTAH_UI_FEEDBACK_OWNER } from './ptah-ui-feedback-reminder';
 import { buildKnowledgePromptBlock } from './knowledge-injection-gate';
 import type { KnowledgePromptInjector } from './knowledge-prompt-injector';
 import {
@@ -137,6 +138,10 @@ export class UserPromptSubmitHookHandler {
                 resolvedSessionId,
                 resolveHookCwd(input.cwd, cwd) ?? undefined,
               );
+              // The feedback line is for sessions where the ptah-ui hint is on
+              // (Electron). Other hosts and sessions never show blocks: drop it.
+              if (!ptahUiHint && drained?.owner === PTAH_UI_FEEDBACK_OWNER)
+                drained = null;
               // Re-checked after the await: its producer may be off by now.
               const reminder = this.stillAllowed(drained);
               const surface = ptahUiHint

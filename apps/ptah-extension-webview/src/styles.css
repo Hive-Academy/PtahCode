@@ -1945,7 +1945,7 @@ Optimized for VS Code sidebar (200-600px)
 
 /* Gold-accented markers for ordered lists inside cards */
 .prose-list-card ol > li::marker {
-  color: oklch(var(--bc) / 0.7);
+  color: oklch(var(--bcm, var(--bc)));
   font-weight: 600;
 }
 

@@ -12,7 +12,8 @@ import type {
   SdkAdapterTurnEndedEvent,
 } from './sdk-adapter-events.service';
 
-const REMINDER_OWNER = 'ptah-ui-feedback';
+/** Owner tag of the feedback line in the next-turn reminder queue. */
+export const PTAH_UI_FEEDBACK_OWNER = 'ptah-ui-feedback';
 const MAX_REASON_LENGTH = 120;
 /** Any id outside the reserved `ptah.` prefix; the compiled surface is discarded. */
 const CHECK_SURFACE_ID = 'ptah-ui-feedback';
@@ -47,12 +48,12 @@ export class PtahUiFeedbackReminder {
     if (!this.queue) return;
     try {
       // An undrained line describes an older reply, not "your last reply".
-      this.queue.discard(event.sessionId, REMINDER_OWNER);
+      this.queue.discard(event.sessionId, PTAH_UI_FEEDBACK_OWNER);
       if (!event.lastAssistantMessage) return;
       const text = feedbackLine(event.lastAssistantMessage);
       // The queue holds one entry per session; another producer's entry stays.
       if (text === null || this.queue.has(event.sessionId)) return;
-      this.queue.put(event.sessionId, text, REMINDER_OWNER);
+      this.queue.put(event.sessionId, text, PTAH_UI_FEEDBACK_OWNER);
     } catch (error: unknown) {
       // degradation-audit: reported - optional feedback cannot break a turn; the reply text is not logged.
       this.logger.warn(

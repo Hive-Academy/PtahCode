@@ -78,9 +78,7 @@ export function parsePtahUi(body: string): PtahUiParseResult {
   const lines = splitLines(body);
   if (lines.length > MAX_LINES)
     return failure('too-many-lines', 'ptah-ui body exceeds 200 lines');
-  if (lines.some((line) => hasControlCharacter(line)))
-    return failure('syntax', 'control character in ptah-ui body');
-
+  // Before the control character check: tab-indented JSON gets this message.
   const firstContent = lines.findIndex((line) => line.trim() !== '');
   if (/^[{[]/.test(lines[firstContent]?.trimStart() ?? ''))
     return failureAt(
@@ -88,6 +86,9 @@ export function parsePtahUi(body: string): PtahUiParseResult {
       'ptah-ui is a line format, not JSON',
       firstContent + 1,
     );
+
+  if (lines.some((line) => hasControlCharacter(line)))
+    return failure('syntax', 'control character in ptah-ui body');
 
   const state: State = {
     lines,

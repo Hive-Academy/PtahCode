@@ -22,6 +22,8 @@ describe('parsePtahUi', () => {
     ['{}', 1],
     ['[]', 1],
     ['\n  {"title": "Checks"}', 2],
+    ['{\n\t"x": 1\n}', 1],
+    ['\n\t[1]', 2],
   ])('explains JSON input %j with its line', (body, line) => {
     expect(parse(body)).toMatchObject({
       ok: false,
