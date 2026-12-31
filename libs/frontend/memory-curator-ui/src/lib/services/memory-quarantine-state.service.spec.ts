@@ -489,6 +489,42 @@ describe('MemoryQuarantineStateService', () => {
     expect(service.error()).toBeNull();
   });
 
+  it('re-reads once when a purge ended during an old restore that restored nothing', async () => {
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('a', '/ws')],
+      total: 1,
+    });
+    let finishRestore: (v: unknown) => void = () => undefined;
+    restoreQuarantined.mockImplementationOnce(
+      () => new Promise((resolve) => (finishRestore = resolve)),
+    );
+    await service.load();
+    const restoring = service.restoreOne('a');
+    scope.set('all');
+    // The new scope settles with a row that the purge is about to delete.
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('d', '/ws'), row('z', '/ws')],
+      total: 2,
+    });
+    await service.load();
+    // The purge ends: reread() leaves the re-read to the running restore.
+    listQuarantined.mockClear();
+    await service.reread();
+    expect(listQuarantined).not.toHaveBeenCalled();
+    listQuarantined.mockResolvedValue({
+      items: [row('z', '/ws')],
+      total: 1,
+    });
+    // The old restore answers with nothing restored.
+    finishRestore({ restored: 0 });
+    await restoring;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(listQuarantined).toHaveBeenCalledTimes(1);
+    expect(service.items().map((i) => i.id)).toEqual(['z']);
+    expect(service.notice()).toBeNull();
+    expect(service.error()).toBeNull();
+  });
+
   it('re-reads once after a pending load when a purge ends meanwhile', async () => {
     let resolveLoad: (v: unknown) => void = () => undefined;
     listQuarantined.mockImplementationOnce(

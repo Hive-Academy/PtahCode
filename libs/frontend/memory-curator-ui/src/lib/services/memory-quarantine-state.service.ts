@@ -379,9 +379,11 @@ export class MemoryQuarantineStateService {
       // list: do not re-read for the old context and stay silent about it.
       if (epoch !== this.contextEpoch) {
         // The newer read owns the list and shows no message about this restore.
-        // Its answer may predate the restore, so the list is read once more
+        // A purge may have ended while this restore ran (reread() leaves it to
+        // the restore), and the newer read's answer may predate the restore or
+        // the purge, so the list is read once more whatever the count was
         // (after that read, when it is still pending).
-        if (restored > 0 || failed > 0) void this.refreshInPlace();
+        void this.refreshInPlace();
       } else {
         const outcome = await this.refreshInPlace();
         if (epoch === this.contextEpoch) {
