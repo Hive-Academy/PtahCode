@@ -78,6 +78,13 @@ describe('ChatVoiceStageComponent microphone modes', () => {
     expect(status).not.toContain('orb or Space');
   });
 
+  it('does not promise the bare Space key on the push-to-talk button either', () => {
+    show('tap', 'idle');
+    const label = option('ptt')?.getAttribute('aria-label') ?? '';
+    expect(label).toContain('+Shift+Space, release to send');
+    expect(label).not.toContain('or Space');
+  });
+
   it('offers Cancel in hands-free all the time it listens', () => {
     show('tap', 'narrating', 'words');
     expect(cancel()).toBeNull();

@@ -97,6 +97,8 @@ export class VoiceMicControlsComponent {
   public readonly mode = input.required<VoiceMicMode>();
   public readonly state = input.required<VoiceMicState>();
   public readonly hasDraft = input(false);
+  /** The key named in the push-to-talk hint; a host where a bare Space is not free passes its own. */
+  public readonly holdKey = input('Space');
 
   public readonly modeChange = output<VoiceMicMode>();
 
@@ -111,7 +113,7 @@ export class VoiceMicControlsComponent {
   protected optionLabel(option: MicModeOption): string {
     const suffix = this.modeLocked()
       ? 'Finish or cancel to change the mode'
-      : option.description;
+      : option.description.replace('or Space', `or ${this.holdKey()}`);
     return `${option.label}. ${suffix}`;
   }
 
