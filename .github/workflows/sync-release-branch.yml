@@ -63,14 +63,17 @@
 # Each release branch has a `push` trigger, so the merge itself can start work:
 #   * release/docs and release/landing: deploy-docs and deploy-landing deploy
 #     on every push. Merging the pull request is the deploy.
-#   * release/electron: publish-electron starts a real publish run on every
-#     push (default bump `patch`, Store submission `commit`), UNLESS the
-#     head commit message starts with `chore(release):`. The ruleset allows
-#     only the `merge` method, whose default title is `Merge pull request
-#     #N from ...`: that title starts a release. Type the title
-#     `chore(release): resync release/electron with main` in the merge dialog;
-#     the push run is then skipped, and the release is started by hand with
-#     the Publish Electron workflow (the way release 2.2.0 was started).
+#   * release/electron: publish-electron has a `push` trigger. Its `prepare`
+#     job skips a head commit message that starts with `chore(release):` or
+#     that contains `chore(release): resync release/` (the title of this
+#     pull request). The ruleset allows only the `merge` method, whose default
+#     message is `Merge pull request #N from ...` followed by the PR title as
+#     body, so the second condition is the one that matches: merging this
+#     pull request does not start a publish run, with the default merge
+#     message. If the merge title is edited, keep the text
+#     `chore(release): resync release/electron`, or the push starts a publish
+#     run (bump `patch`, Store `commit`). The release is started by hand with
+#     the Publish Electron workflow, the way release 2.2.0 was started.
 # The pull request body repeats this.
 #
 # STALE PULL REQUESTS
@@ -388,15 +391,14 @@ jobs:
           This workflow never merges. Review this pull request and merge it by
           hand, with the merge method (the only one the ruleset allows).
 
-          **Merging this pull request can start a deploy or a release:**
+          **What merging this pull request starts:**
           - release/docs and release/landing deploy on every push: merging is
             the deploy.
-          - release/electron starts a publish run on every push unless the
-            merge commit title starts with \`chore(release):\`. The default
-            title (\`Merge pull request #N ...\`) starts a release. For
-            electron, set the merge commit title to
-            \`chore(release): resync $BRANCH with main\`, then start the
-            Publish Electron workflow by hand.
+          - release/electron: the push does not start a publish run, because
+            the Publish Electron workflow skips a merge whose message contains
+            \`chore(release): resync release/\` (the title of this pull
+            request). Keep that text if you edit the merge title. Start the
+            Publish Electron workflow by hand after the merge.
 
           A newer run closes this pull request if it is superseded; do not merge
           an older sync pull request after a newer one exists.
@@ -419,7 +421,7 @@ jobs:
           {
             echo ":information_source: Pull request #$PR_NUMBER is open. This workflow never merges it and dispatches no pipeline."
             if [ "$TARGET" = "electron" ]; then
-              echo ":warning: Merging it pushes to release/electron and starts a publish run unless the merge commit title starts with \`chore(release):\`. Set that title in the merge dialog, then start Publish Electron by hand."
+              echo ":warning: Merging it pushes to release/electron. The push does not start a publish run while the merge message keeps the text \`chore(release): resync release/\` (the PR title). Start Publish Electron by hand afterwards."
             else
               echo ":warning: Merging it pushes to release/$TARGET, which deploys on every push. Merging is the deploy."
             fi

@@ -110,11 +110,16 @@ env:
 jobs:
   prepare:
     runs-on: ubuntu-latest
-    # Skip version-bump commits to prevent infinite loop
+    # Skip version-bump commits to prevent infinite loop. A merge commit of the
+    # Sync Release Branch pull request has the default title "Merge pull request
+    # #N from ..." and carries the PR title only as its body, so that case is
+    # matched by the PR title text too: merging a sync PR never starts a publish
+    # run by itself; Publish Electron is started by hand.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'schedule' ||
-      !startsWith(github.event.head_commit.message, 'chore(release):')
+      (!startsWith(github.event.head_commit.message, 'chore(release):') &&
+      !contains(github.event.head_commit.message, 'chore(release): resync release/'))
     outputs:
       version: ${{ steps.bump.outputs.new_version }}
       tag: ${{ steps.bump.outputs.tag }}

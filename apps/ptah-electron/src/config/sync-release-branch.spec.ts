@@ -99,23 +99,18 @@ describe('sync-release-branch workflow: what it may do', () => {
     });
   });
 
-  it('names the PR like a release commit and warns what merging starts', () => {
+  it('names the PR like a release commit and says what merging starts', () => {
     const open = step('pr');
     expect(open.run).toContain('SUBJECT="chore(release): resync');
-    expect(open.run).toContain(
-      'Merging this pull request can start a deploy or a release',
-    );
-    expect(open.run).toContain('chore(release): resync $BRANCH with main');
+    expect(open.run).toContain('What merging this pull request starts');
     const report = STEPS.find((s) => s.name === 'Report the open pull request');
-    expect(report?.run).toContain('starts a publish run');
+    expect(report?.run).toContain('does not start a publish run');
     expect(report?.run).toContain('deploys on every push');
   });
 
-  it('matches the push triggers that make that warning true', () => {
-    const publish = read('publish-electron.yml');
-    expect(publish).toMatch(/push:\s+branches:\s+- 'release\/electron'/);
-    expect(publish).toContain(
-      "!startsWith(github.event.head_commit.message, 'chore(release):')",
+  it('matches the push triggers that make that text true', () => {
+    expect(read('publish-electron.yml')).toMatch(
+      /push:\s+branches:\s+- 'release\/electron'/,
     );
     expect(read('deploy-docs.yml')).toMatch(
       /push:\s+branches:\s+- release\/docs/,
@@ -123,6 +118,61 @@ describe('sync-release-branch workflow: what it may do', () => {
     expect(read('deploy-landing.yml')).toMatch(
       /push:\s+branches:\s+- release\/landing/,
     );
+  });
+
+  describe('merging the sync PR does not start a publish run', () => {
+    // The `prepare` job of publish-electron.yml gates every other job. Evaluate
+    // its `if` for the commit messages GitHub writes for a push to
+    // release/electron (the repository default for a merge commit is
+    // "Merge pull request #N from <head>" with the PR title as body).
+    const prepareIf = (
+      parseYaml(read('publish-electron.yml')) as {
+        jobs: { prepare: { if: string } };
+      }
+    ).jobs.prepare.if;
+    const runsFor = (message: string, event = 'push'): boolean => {
+      const js = prepareIf
+        .replace(/\s+/g, ' ')
+        .replace(/(?<![=!])==/g, '===')
+        .replace(/github\.event\.head_commit\.message/g, 'message')
+        .replace(/github\.event_name/g, 'eventName');
+      const contains = (a: string, b: string) =>
+        a.toLowerCase().includes(b.toLowerCase());
+      const startsWith = (a: string, b: string) =>
+        a.toLowerCase().startsWith(b.toLowerCase());
+      return new Function(
+        'message',
+        'eventName',
+        'contains',
+        'startsWith',
+        `return (${js});`,
+      )(message, event, contains, startsWith) as boolean;
+    };
+    const subject =
+      'chore(release): resync release/electron with main @ 0123456789';
+
+    it('skips the default merge message of a sync PR', () => {
+      expect(
+        runsFor(
+          `Merge pull request #2300 from Hive-Academy/sync/release-electron-1-1\n\n${subject}`,
+        ),
+      ).toBe(false);
+    });
+
+    it('skips a hand-typed chore(release) title as before', () => {
+      expect(runsFor('chore(release): publish Electron v2.2.0 (#2242)')).toBe(
+        false,
+      );
+    });
+
+    it('still runs for another merge, and for a manual start', () => {
+      expect(
+        runsFor(
+          'Merge pull request #2080 from Hive-Academy/main\n\nrelease: publish Electron v2.1.5',
+        ),
+      ).toBe(true);
+      expect(runsFor(subject, 'workflow_dispatch')).toBe(true);
+    });
   });
 });
 
