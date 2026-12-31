@@ -1,7 +1,15 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { WebSocket } from 'ws';
+import type { RemoteEngineHost } from './engine-port';
 import type { CliBootstrapResult } from '@ptah-extension/cli-engine';
 import { bundleVersion, mainDatabaseState, serveCommand } from './serve';
 
@@ -584,6 +592,11 @@ it('blocks a second remoteEngine serve before opening the journal or calling eng
         ready4 = resolve;
       },
     );
+    const compose4 = jest.fn(async (host: RemoteEngineHost) => {
+      expect(host.registry.list()).toEqual([]);
+      expect(host.container.resolve).toEqual(expect.any(Function));
+      return makeEngine(jest.fn(async () => 'ended' as const));
+    });
     const serving4 = serveCommand({
       port: 0,
       maxActiveTurns: 4,
@@ -592,7 +605,8 @@ it('blocks a second remoteEngine serve before opening the journal or calling eng
       checks,
       bootstrap: mockServeBootstrap(),
       readiness: async () => ({ ready: true, checks: [] }),
-      remoteEngine: makeEngine(jest.fn(async () => 'ended' as const)),
+      // A composition is called once the worker's own services exist.
+      remoteEngine: compose4,
       shutdown: shutdown4.signal,
       onReady: ready4,
     });
@@ -603,6 +617,7 @@ it('blocks a second remoteEngine serve before opening the journal or calling eng
           throw new Error('Worker 4 stopped before listening');
         }),
       ]);
+      expect(compose4).toHaveBeenCalledTimes(1);
     } finally {
       shutdown4.abort();
       await serving4;

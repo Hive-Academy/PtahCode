@@ -96,3 +96,44 @@ export async function applyLiveTurnSettings(
   }
   await Promise.all(jobs);
 }
+
+/** Run one apply call with a deadline. A rejection and a timeout both reject. */
+async function requireOne(
+  what: 'model' | 'effort',
+  call: () => Promise<void>,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Applying the ${what} to the session timed out.`)),
+      LIVE_TURN_SETTINGS_TIMEOUT_MS,
+    );
+  });
+  try {
+    await Promise.race([Promise.resolve().then(call), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Apply the exact model and effort of a worker turn before its input is sent.
+ *
+ * A provider profile can replace both values at launch, so the turn's own
+ * values are applied again on the running query. Unlike
+ * {@link applyLiveTurnSettings}, any failure or timeout rejects: the caller
+ * must discard the query and send nothing. `null` means that the model has no
+ * effort tier, so there is nothing to apply.
+ */
+export async function requireTurnSettings(
+  adapter: Pick<IAgentAdapter, 'setSessionModel' | 'setSessionEffort'>,
+  sessionId: SessionId,
+  settings: { readonly model: string; readonly effort: EffortLevel | null },
+): Promise<void> {
+  const { model, effort } = settings;
+  await requireOne('model', () => adapter.setSessionModel(sessionId, model));
+  if (effort !== null)
+    await requireOne('effort', () =>
+      adapter.setSessionEffort(sessionId, effort),
+    );
+}

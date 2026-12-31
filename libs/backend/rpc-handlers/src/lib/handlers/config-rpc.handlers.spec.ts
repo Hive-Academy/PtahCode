@@ -3051,3 +3051,111 @@ describe('ConfigRpcHandlers', () => {
     });
   });
 });
+
+describe('worker turn catalog and defaults', () => {
+  const WORKSPACE = '/work/project';
+  const SUPPORTED = [
+    {
+      value: 'default',
+      resolvedModel: 'claude-opus-5-6',
+      displayName: 'Default',
+      description: '',
+      supportsEffort: true,
+      supportedEffortLevels: ['low', 'high', 'max'],
+    },
+    {
+      value: 'opus',
+      resolvedModel: 'claude-opus-5-6',
+      displayName: 'Opus',
+      description: '',
+      supportsEffort: true,
+      supportedEffortLevels: ['low', 'high', 'max'],
+    },
+    {
+      value: 'haiku',
+      resolvedModel: 'claude-haiku-4-5',
+      displayName: 'Haiku',
+      description: '',
+    },
+    { value: 'sonnet', displayName: 'Unnamed alias', description: '' },
+  ];
+  async function catalogHarness(
+    saved = 'default',
+    opts: Parameters<typeof makeHarness>[0] = {},
+  ): Promise<Harness> {
+    const h = makeHarness({
+      scopeResolver: await scopedResolver(WORKSPACE, {
+        authMethod: 'thirdParty',
+        anthropicProviderId: 'openrouter',
+        'provider.thirdParty.openrouter.selectedModel': saved,
+      }),
+      ...opts,
+    });
+    h.providerModels.resolveActiveProviderId.mockReturnValue('openrouter');
+    h.modelResolver.resolve.mockImplementation(resolveTierFromEnv);
+    h.sdkAdapter.getSupportedModels.mockResolvedValue(
+      SUPPORTED as Awaited<ReturnType<SdkAgentAdapter['getSupportedModels']>>,
+    );
+    return h;
+  }
+
+  it('lists each real model once, with its reported efforts', async () => {
+    const h = await catalogHarness();
+    const catalog = await h.handlers.workerTurnCatalog(WORKSPACE);
+    expect(catalog).toEqual({
+      defaultModel: 'claude-opus-5-6',
+      models: [
+        {
+          id: 'claude-opus-5-6',
+          label: 'Opus',
+          efforts: ['low', 'high', 'max'],
+          defaultEffort: 'high',
+        },
+        {
+          id: 'claude-haiku-4-5',
+          label: 'Haiku',
+          efforts: [],
+          defaultEffort: null,
+        },
+      ],
+    });
+  });
+
+  it('uses the saved effort where the model has it', async () => {
+    const first = await (
+      await catalogHarness('haiku', { reasoningEffort: 'max' })
+    ).handlers.workerTurnCatalog(WORKSPACE);
+    expect(first.defaultModel).toBe('claude-haiku-4-5');
+    expect(first.models.map((model) => model.defaultEffort)).toEqual([
+      'max',
+      null,
+    ]);
+  });
+
+  it('names no default when the saved model is not listed', async () => {
+    const h = await catalogHarness('retired-model');
+    const catalog = await h.handlers.workerTurnCatalog(WORKSPACE);
+    expect(catalog.defaultModel).toBeNull();
+  });
+
+  it('refuses a workspace whose provider is not the active one', async () => {
+    const h = await catalogHarness();
+    h.providerModels.resolveActiveProviderId.mockReturnValue('anthropic');
+    await expect(h.handlers.workerTurnCatalog(WORKSPACE)).rejects.toThrow(
+      'not active',
+    );
+    expect(h.sdkAdapter.getSupportedModels).not.toHaveBeenCalled();
+  });
+
+  it('reads the level again on each call, and gives Ask when autopilot is off', () => {
+    const h = makeHarness({
+      configSeed: {
+        'autopilot.enabled': true,
+        'autopilot.permissionLevel': 'yolo',
+      },
+    });
+    expect(h.handlers.effectivePermissionLevel()).toBe('yolo');
+    void h.configManager.set('autopilot.enabled', false);
+    expect(h.handlers.effectivePermissionLevel()).toBe('ask');
+  });
+});

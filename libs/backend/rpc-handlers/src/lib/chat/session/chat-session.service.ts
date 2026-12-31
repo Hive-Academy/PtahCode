@@ -88,6 +88,8 @@ import {
   type SdkPermissionHandler,
   SessionAdmissionRefusedError,
   narrowerChildLevel,
+  withRemoteQuery,
+  type RemoteQueryBinding,
 } from '@ptah-extension/agent-sdk';
 import {
   CODEX_RESUME_PROFILE_CHANGED_MESSAGE,
@@ -108,6 +110,7 @@ import {
 import { readHandoffWorkStatus } from '../../handlers/session-handoff-rpc.handlers';
 import type { ChatSessionDriverLock } from './session-driver-lock-coordinator.interface';
 import type {
+  AISessionConfig,
   IAgentAdapter,
   AgentSessionStartConfig,
   AgentSessionResumeConfig,
@@ -193,6 +196,7 @@ import {
 } from '@ptah-extension/output-styles';
 import {
   applyLiveTurnSettings,
+  requireTurnSettings,
   LIVE_TURN_SETTINGS_TIMEOUT_MS,
 } from './live-turn-settings';
 import {
@@ -371,8 +375,43 @@ export interface BotSessionContinueParams extends MainSessionAccountSelection {
 export type BotSessionLaunchResult =
   { readonly success: true } | BotSessionLaunchFailure;
 
+/** Input of {@link ChatSessionService.openWorkerTurn}. */
+export interface WorkerTurnOpenParams {
+  /** Unique for the work item, and the key of every later call. */
+  readonly tabId: string;
+  /** The session to continue, or null for a new one. */
+  readonly sessionId: SessionId | null;
+  readonly workspacePath: string;
+  /** The exact settings of the turn. Null effort: the model has no tier. */
+  readonly settings: {
+    readonly mode: PermissionLevel;
+    readonly model: string;
+    readonly effort: EffortLevel | null;
+  };
+  /** Gives the query its owned process, edit fence and stream observer. */
+  readonly binding: RemoteQueryBinding;
+  readonly signal: AbortSignal;
+}
+
+/**
+ * Longest wait for the previous query of a session to leave the registry. Its
+ * teardown gives the SDK five seconds to answer an interrupt.
+ */
+const WORKER_TURN_TEARDOWN_MS = 6000;
+const WORKER_TURN_TEARDOWN_POLL_MS = 25;
+
+/** The binding travels on a symbol key, so it survives later spreads. */
+function bindWorkerTurn<T extends AISessionConfig>(
+  config: T,
+  binding: RemoteQueryBinding,
+): T {
+  return { ...config, ...withRemoteQuery({}, binding) };
+}
+
 /** What {@link ChatSessionService.launchSdkSession} needs from its callers. */
 interface SdkSessionLaunch {
+  /** Set by a worker turn: the query belongs to its work item. */
+  readonly workerBinding?: RemoteQueryBinding;
   readonly userTypedSlash?: true;
   readonly botId?: string;
   readonly isCancelled?: () => boolean;
@@ -3461,6 +3500,162 @@ export class ChatSessionService {
     }
   }
 
+  /**
+   * Open the query of one worker turn, with no input. The turn runs at exactly
+   * the settings it carries: the saved permission level, a level kept by an
+   * earlier restart and the saved model are never read. Any difference, a stop
+   * or a failure discards the query and rejects, so the caller sends nothing.
+   *
+   * On success the query is registered under `tabId`. The caller sends the
+   * input, changes the level and ends the query through the SDK adapter.
+   */
+  async openWorkerTurn(params: WorkerTurnOpenParams): Promise<void> {
+    const { tabId, sessionId, workspacePath, settings, signal } = params;
+    const requireWanted = (): void => {
+      if (signal.aborted)
+        throw new RpcUserError('The work was stopped.', 'SESSION_ENDED');
+    };
+    requireWanted();
+    if (!isAuthorizedWorkspace(workspacePath, this.workspaceProvider))
+      throw new RpcUserError(
+        'Access denied: workspace path is not an open folder.',
+        'UNAUTHORIZED_WORKSPACE',
+      );
+    const unsafe = this.rejectIfUnsafeWorkspace(workspacePath, 'worker turn');
+    if (unsafe) throw new RpcUserError(unsafe.error, 'UNAUTHORIZED_WORKSPACE');
+    const preparationProviderId =
+      this.activeProvider?.resolveActiveAuthForPath(workspacePath).providerId;
+    if (
+      preparationProviderId &&
+      providerRuntimeFor(preparationProviderId) !== 'claude-sdk'
+    )
+      throw new RpcUserError(
+        'Remote chat requires the claude-sdk runtime.',
+        'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+      );
+
+    const drive = sessionId
+      ? await this.driverLock.beginDrive(sessionId, tabId)
+      : undefined;
+    let launching = false;
+    try {
+      if (sessionId) await this.requireFreeWorkerSession(params, sessionId);
+      const mcp =
+        this.sdkContext.isMcpServerRunning() &&
+        (await this.codeExecutionMcp.ensureRegisteredForSubagents()).registered;
+      requireWanted();
+      launching = true;
+      if (sessionId)
+        await this.resumeWorkerTurn(
+          params,
+          sessionId,
+          preparationProviderId,
+          mcp,
+        );
+      else
+        await this.launchSdkSession({
+          logLabel: 'worker turn',
+          expectedRuntime: 'claude-sdk',
+          preparationProviderId,
+          mainChat: true,
+          workerBinding: params.binding,
+          tabId,
+          workspaceId: workspacePath,
+          projectPath: workspacePath,
+          options: {
+            model: settings.model,
+            ...(settings.effort ? { effort: settings.effort } : {}),
+          },
+          mcpServerRunning: mcp,
+          mcpServersOverride: undefined,
+          permissionLevel: settings.mode,
+          surfaceMode: undefined,
+          accountSelection: await this.gateAccount({ workspacePath }),
+        });
+      requireWanted();
+      await requireTurnSettings(this.sdkAdapter, tabId as SessionId, settings);
+      const record = this.handoffLifecycle?.find(tabId);
+      if (
+        !record?.query ||
+        record.ending ||
+        record.currentModel !== settings.model ||
+        record.permissionLevel !== settings.mode
+      )
+        throw new Error(
+          'The session did not start with the settings of this turn.',
+        );
+      requireWanted();
+    } catch (error: unknown) {
+      try {
+        if (launching)
+          await this.sdkAdapter.interruptSession(
+            tabId as SessionId,
+            'internal-abort',
+          );
+      } finally {
+        if (sessionId) await this.driverLock.abandonDrive(sessionId, drive);
+      }
+      throw error;
+    } finally {
+      if (sessionId) await this.driverLock.settleDrive(sessionId, drive);
+    }
+  }
+
+  /**
+   * The query of the previous work item can still end when the next turn comes.
+   * Wait for that teardown, and refuse a session that another query runs.
+   */
+  private async requireFreeWorkerSession(
+    { tabId, signal }: WorkerTurnOpenParams,
+    sessionId: SessionId,
+  ): Promise<void> {
+    const deadline = Date.now() + WORKER_TURN_TEARDOWN_MS;
+    while (
+      this.handoffLifecycle?.find(sessionId)?.ending &&
+      Date.now() < deadline &&
+      !signal.aborted
+    )
+      await new Promise((resolve) =>
+        setTimeout(resolve, WORKER_TURN_TEARDOWN_POLL_MS),
+      );
+    if (
+      this.handoffLifecycle?.find(sessionId)?.ending ||
+      this.hasLiveSessionStream(sessionId, tabId)
+    )
+      throw new Error('This session already runs a turn.');
+  }
+
+  private async resumeWorkerTurn(
+    { tabId, workspacePath, settings, binding }: WorkerTurnOpenParams,
+    sessionId: SessionId,
+    preparationProviderId: string | undefined,
+    mcpRegistered: boolean,
+  ): Promise<void> {
+    const resumed = await this.autoResumeIfInactive(
+      sessionId,
+      tabId,
+      '',
+      {
+        sessionId,
+        tabId,
+        workspacePath,
+        preparationProviderId,
+        model: settings.model,
+        ...(settings.effort ? { effort: settings.effort } : {}),
+        permissionLevel: settings.mode,
+      },
+      mcpRegistered,
+      {
+        deliversFollowUp: false,
+        worker: { binding, mode: settings.mode },
+      },
+    );
+    if ('error' in resumed)
+      throw new Error(resumed.error.error ?? 'The session did not resume.');
+    if (!resumed.justResumed)
+      throw new Error('This session already runs a turn.');
+  }
+
   private async applyBotLiveTurnSettings(
     sessionId: SessionId,
     settings: { readonly model?: string; readonly effort?: EffortLevel },
@@ -4208,7 +4403,11 @@ export class ChatSessionService {
           case 'provider-session':
             return startChecked(nativeStartConfig);
           case 'claude-sdk':
-            return startChecked(startConfig);
+            return startChecked(
+              input.workerBinding
+                ? bindWorkerTurn(startConfig, input.workerBinding)
+                : startConfig,
+            );
         }
       };
       const startAdapter = async () => {
@@ -6654,6 +6853,10 @@ export class ChatSessionService {
       knownChildMetadata?: { readonly isChildSession?: boolean } | null;
       parentDeliveryCancelled?: () => boolean;
       botCancelled?: () => boolean;
+      /** A worker turn: this exact level and binding, and no kept level. */
+      worker?: Pick<WorkerTurnOpenParams, 'binding'> & {
+        readonly mode: PermissionLevel;
+      };
       beforeNativeDispatch?: () => void;
       spaceSnapshotAtDispatch?: () => void;
       onNativeAccepted?: () => void;
@@ -7024,6 +7227,12 @@ export class ChatSessionService {
           'BOT_RUNTIME_UNSUPPORTED',
         );
       }
+      if (options.worker && execution.runtime !== 'claude-sdk') {
+        throw new RpcUserError(
+          'Remote chat requires the claude-sdk runtime.',
+          'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+        );
+      }
       if (
         options.parentDeliveryCancelled &&
         execution.runtime !== 'claude-sdk'
@@ -7183,22 +7392,25 @@ export class ChatSessionService {
       try {
         if (execution.runtime !== 'claude-sdk')
           options.beforeNativeDispatch?.();
-        const permissionLevel = startLevel();
+        const permissionLevel = options.worker?.mode ?? startLevel();
         const endedBefore = this.recoveryLevels?.get(sessionId);
         const levelled: AgentSessionResumeConfig = {
           ...resumeConfig,
           ...(permissionLevel ? { permissionLevel } : {}),
         };
+        // A bot and a worker turn start at their own level. Every other resume
+        // reads the level again, because the user can change it meanwhile.
+        const resolved =
+          params.botId === undefined && !options.worker
+            ? { ...levelled, resolvePermissionLevel: cappedStartLevel }
+            : levelled;
         stream = await this.sdkAdapter.resumeSession(
           sessionId,
           execution.runtime !== 'claude-sdk'
             ? { ...levelled, pluginConfigAncestorRoots: undefined }
-            : {
-                ...levelled,
-                ...(params.botId === undefined
-                  ? { resolvePermissionLevel: cappedStartLevel }
-                  : {}),
-              },
+            : options.worker
+              ? bindWorkerTurn(resolved, options.worker.binding)
+              : resolved,
         );
         if (params.botId !== undefined) {
           const streamMeta = stream as typeof stream & {
