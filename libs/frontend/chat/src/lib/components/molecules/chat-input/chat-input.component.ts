@@ -57,6 +57,7 @@ import { ComposerTypeToExpandDirective } from './composer-type-to-expand.directi
 import {
   ComposerDraftStore,
   type ComposerDraft,
+  draftLeftAfterSend,
 } from '../../../services/composer-draft.store';
 import {
   AuthStateService,
@@ -1720,6 +1721,9 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       files: this._selectedFiles(),
       images,
     };
+    const revision = sendingTabId
+      ? this.draftStore.revisionOf(sendingTabId)
+      : 0;
     // A double click, or Enter then a click, re-submits the unchanged draft
     // while its send is pending. An edited or other-tab draft still sends.
     for (const pending of this.sendsInFlight) {
@@ -1754,29 +1758,11 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       }
       // A failed send also clears: the sender keeps the prompt as the user's
       // bubble, so a kept draft would duplicate it on retry.
-      // Clear only what still holds the submitted draft: the sending tab's
-      // stored draft, and the composer while it shows that tab unchanged.
-      if (
-        sendingTabId &&
-        this.isSubmittedDraft(this.draftStore.get(sendingTabId), submitted)
-      ) {
-        this.draftStore.clear(sendingTabId);
-      }
-      if (
-        this.draftTabId === sendingTabId &&
-        this.isSubmittedDraft(
-          {
-            text: this._currentMessage(),
-            files: this._selectedFiles(),
-            images: this._pastedImages(),
-          },
-          submitted,
-        )
-      ) {
-        this._currentMessage.set('');
-        this.attachments.clear();
-        this.composerInput.resetTriggers();
-      }
+      // Only what was sent goes, from the draft of the sending tab and from the
+      // composer while it shows that tab: a newer edit or attachment stays.
+      if (sendingTabId)
+        this.draftStore.settleSend(sendingTabId, submitted, revision);
+      if (this.draftTabId === sendingTabId) this.dropSentDraft(submitted);
       // The emptied `[value]` binding plus `field-sizing: content` shrink the
       // textarea back to its resting height — no manual height reset.
       return true;
@@ -1992,6 +1978,24 @@ ${current}`
       files: this._selectedFiles(),
       images: this._pastedImages(),
     };
+  }
+
+  /** The local fields follow the same rule as `ComposerDraftStore.settleSend`. */
+  private dropSentDraft(submitted: ComposerDraft): void {
+    const shown = {
+      text: this._currentMessage(),
+      files: this._selectedFiles(),
+      images: this._pastedImages(),
+    };
+    const left = draftLeftAfterSend(shown, submitted);
+    if (left === shown) return;
+    this._currentMessage.set('');
+    if (left) {
+      // Not `restore()`: that aborts an upload that still runs.
+      this._selectedFiles.set(left.files);
+      this._pastedImages.set(left.images);
+    } else this.attachments.clear();
+    this.composerInput.resetTriggers();
   }
 
   /** The same text and the same file and image lists (by reference). */

@@ -23,6 +23,26 @@ export interface ComposerDraft {
   images: ComposerDraftImage[];
 }
 
+/**
+ * What stays of `current` once `submitted` was accepted: `current` itself when
+ * its text is a newer edit, else only the attachments added since, without the
+ * sent text, or `null` when nothing is left. Attachments are compared by key,
+ * because an edit during the send can build new lists of the same files.
+ */
+export function draftLeftAfterSend(
+  current: ComposerDraft,
+  submitted: ComposerDraft,
+): ComposerDraft | null {
+  if (current.text.trim() !== submitted.text.trim()) return current;
+  const sentFiles = new Set(submitted.files.map((file) => file.path));
+  const sentImages = new Set(submitted.images.map((image) => image.id));
+  const files = current.files.filter((file) => !sentFiles.has(file.path));
+  const images = current.images.filter((image) => !sentImages.has(image.id));
+  return files.length > 0 || images.length > 0
+    ? { text: '', files, images }
+    : null;
+}
+
 @Injectable({ providedIn: 'root' })
 export class ComposerDraftStore {
   private readonly tabManager = inject(TabManagerService);
@@ -136,6 +156,22 @@ export class ComposerDraftStore {
   /** Changes with every save, so a caller can tell a newer edit from an old one. */
   revisionOf(tabId: string): number {
     return this.revisions.get(tabId) ?? 0;
+  }
+
+  /**
+   * `submitted` was accepted. `revision` is the one from the start of the send:
+   * without a later save the draft is the sent one, whatever it holds.
+   */
+  settleSend(tabId: string, submitted: ComposerDraft, revision: number): void {
+    const current = this.get(tabId);
+    if (!current) return this.forgetStored(tabId);
+    const left =
+      this.revisionOf(tabId) === revision
+        ? null
+        : draftLeftAfterSend(current, submitted);
+    if (left === current) return;
+    if (left) this.save(tabId, left);
+    else this.clear(tabId);
   }
 
   /**

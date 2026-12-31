@@ -84,6 +84,10 @@ describe('ComposerDraftStore', () => {
     store.beginSend('a');
     store.endSend('a');
     store.retireStored('a', 'text', store.revisionOf('a'));
+    store.settleSend('a', draft('other'), 0);
+    store.settleSend('a', draft('text'), 0);
+    expect(store.get('a')).toBeUndefined();
+    store.settleSend('a', draft('text'), 0);
     expect(jest.getTimerCount()).toBe(0);
     store.clear('a');
 
@@ -169,6 +173,80 @@ describe('ComposerDraftStore', () => {
       expect(stored('a')).toBeUndefined();
       expect(jest.getTimerCount()).toBe(0);
       expect(store.get('a')?.files).toBe(files);
+    });
+
+    describe('settles an accepted send', () => {
+      const file = (path: string) =>
+        ({ path }) as unknown as ComposerDraft['files'][number];
+      const image = (id: string) =>
+        ({ id, data: id }) as unknown as ComposerDraft['images'][number];
+      const submitted: ComposerDraft = {
+        text: 'sent',
+        files: [file('/ws/a.ts'), file('/ws/b.ts')],
+        images: [image('img-1')],
+      };
+
+      /** Runs a send with `edits` saved while it is in flight. */
+      function send(edits: ComposerDraft[]): ComposerDraftStore {
+        const store = create(true);
+        store.save('a', submitted);
+        jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+        const revision = store.revisionOf('a');
+        store.beginSend('a');
+        for (const edit of edits) store.save('a', edit);
+        store.settleSend('a', submitted, revision);
+        store.endSend('a');
+        return store;
+      }
+      const afterReload = () => {
+        window.dispatchEvent(new Event('pagehide'));
+        return create(true).restoreFor('a')?.text;
+      };
+
+      it.each<[string, ComposerDraft[]]>([
+        ['an unchanged draft', []],
+        [
+          'new lists of the same attachments, in any order',
+          [
+            {
+              text: 'sent ',
+              files: [file('/ws/b.ts'), file('/ws/a.ts')],
+              images: [image('img-1')],
+            },
+          ],
+        ],
+        ['a removed attachment', [{ ...submitted, files: [] }]],
+      ])('and clears %s', (_name, edits) => {
+        const store = send(edits);
+        expect(store.get('a')).toBeUndefined();
+        expect(stored('a')).toBeUndefined();
+        expect(afterReload()).toBeUndefined();
+      });
+
+      it('and keeps only the attachments added during the send', () => {
+        const store = send([
+          {
+            text: 'sent',
+            files: [...submitted.files, file('/ws/new.ts')],
+            images: [...submitted.images, image('img-2')],
+          },
+        ]);
+        expect(store.get('a')).toEqual({
+          text: '',
+          files: [file('/ws/new.ts')],
+          images: [image('img-2')],
+        });
+        expect(stored('a')).toBeUndefined();
+        expect(afterReload()).toBeUndefined();
+      });
+
+      it('and keeps a newer edit, which a reload restores', () => {
+        const edit = { ...submitted, text: 'sent, and more' };
+        const store = send([edit]);
+        expect(store.get('a')).toBe(edit);
+        expect(stored('a')).toBe('sent, and more');
+        expect(afterReload()).toBe('sent, and more');
+      });
     });
 
     describe('retires the stored copy of text that went out', () => {

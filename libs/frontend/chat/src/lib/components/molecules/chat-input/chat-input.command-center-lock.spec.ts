@@ -190,6 +190,8 @@ describe('ChatInputComponent Command Center lock', () => {
             clear: (id: string) => draft.delete(id),
             beginSend: () => undefined,
             endSend: () => undefined,
+            revisionOf: () => 0,
+            settleSend: (id: string) => draft.delete(id),
             registerLiveComposer: () => () => undefined,
           },
         },

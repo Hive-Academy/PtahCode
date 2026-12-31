@@ -731,6 +731,112 @@ describe('ChatInputComponent', () => {
     );
   });
 
+  describe('a draft that changes while its send is in flight', () => {
+    type Attachments = {
+      _selectedFiles: ReturnType<typeof signal<Array<{ path: string }>>>;
+      _pastedImages: ReturnType<typeof signal<Array<{ id: string }>>>;
+    };
+    const fields = () => component as unknown as Attachments;
+    const type = (value: string) =>
+      component.handleInput({ target: { value } } as unknown as Event);
+    const paths = () => component.selectedFiles().map((file) => file.path);
+
+    beforeEach(() => {
+      mockIsRemoteClient = true;
+      window.localStorage.setItem(
+        REMOTE_DEVICE_TOKEN_STORAGE_KEY,
+        'test-token',
+      );
+      createComponent({ sessionContextTabId: 'tile-A' });
+      tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
+    });
+    afterEach(() => {
+      mockIsRemoteClient = false;
+      window.localStorage.clear();
+    });
+
+    /** Sends `Sent` with one file and one image; `change` runs before the reply. */
+    async function send(change: () => void): Promise<void> {
+      type('Sent');
+      fields()._selectedFiles.set([{ path: '/ws/a.ts' }]);
+      fields()._pastedImages.set([{ id: 'img-1' }]);
+      TestBed.tick();
+      let accept: (value: SendOutcome) => void = () => undefined;
+      mockChatStore.sendOrQueueMessage.mockReturnValueOnce(
+        new Promise<SendOutcome>((resolve) => (accept = resolve)),
+      );
+      const sending = component.handleSend();
+      change();
+      TestBed.tick();
+      accept({ success: true });
+      await sending;
+      TestBed.tick();
+    }
+
+    /** The page goes away and a new one opens the same chat. */
+    function reload(): string {
+      window.dispatchEvent(new Event('pagehide'));
+      TestBed.resetTestingModule();
+      createComponent({ sessionContextTabId: 'tile-A' });
+      return component.currentMessage();
+    }
+
+    it.each<[string, () => void]>([
+      ['nothing', () => undefined],
+      [
+        'the lists, but not what is in them',
+        () => {
+          fields()._selectedFiles.set([{ path: '/ws/a.ts' }]);
+          fields()._pastedImages.set([{ id: 'img-1' }]);
+        },
+      ],
+    ])('is cleared when the change is %s', async (_name, change) => {
+      await send(change);
+      expect(component.currentMessage()).toBe('');
+      expect(paths()).toEqual([]);
+      expect(component.pastedImages()).toEqual([]);
+      expect(TestBed.inject(ComposerDraftStore).get('tile-A')).toBeUndefined();
+      expect(reload()).toBe('');
+    });
+
+    it('keeps an added file and image without the sent text', async () => {
+      await send(() => {
+        fields()._selectedFiles.update((all) => [...all, { path: '/ws/b.ts' }]);
+        fields()._pastedImages.update((all) => [...all, { id: 'img-2' }]);
+      });
+      expect(component.currentMessage()).toBe('');
+      expect(paths()).toEqual(['/ws/b.ts']);
+      expect(component.pastedImages().map((image) => image.id)).toEqual([
+        'img-2',
+      ]);
+      const left = TestBed.inject(ComposerDraftStore).get('tile-A');
+      expect(left?.text).toBe('');
+      expect(left?.files.map((file) => file.path)).toEqual(['/ws/b.ts']);
+      expect(new RemoteDraftStorage().read('tile-A')).toBeUndefined();
+      expect(reload()).toBe('');
+    });
+
+    it('does not abort an upload that still runs when the send ends', async () => {
+      const aborted = jest.spyOn(
+        component.attachments as unknown as { abortPendingPicks(): void },
+        'abortPendingPicks',
+      );
+      await send(() =>
+        fields()._selectedFiles.update((all) => [...all, { path: '/ws/b.ts' }]),
+      );
+      expect(paths()).toEqual(['/ws/b.ts']);
+      expect(aborted).not.toHaveBeenCalled();
+    });
+
+    it('keeps a newer text and restores it after a reload', async () => {
+      await send(() => type('Newer'));
+      expect(component.currentMessage()).toBe('Newer');
+      expect(paths()).toEqual(['/ws/a.ts']);
+      expect(new RemoteDraftStorage().read('tile-A')).toBe('Newer');
+      expect(reload()).toBe('Newer');
+    });
+  });
+
   it('dispatches an unchanged draft once when Send fires twice while it is pending', async () => {
     tabsSignal.set([{ id: 'tab-A', status: 'loaded' }]);
     activeTabIdSignal.set('tab-A');
