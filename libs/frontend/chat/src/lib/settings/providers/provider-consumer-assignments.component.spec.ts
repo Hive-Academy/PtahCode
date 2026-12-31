@@ -1,3 +1,4 @@
+import { VSCodeService } from '@ptah-extension/core';
 import {
   BACKGROUND_ROLE_CELLS,
   BACKGROUND_ROLE_MATRIX,
@@ -9,10 +10,16 @@ import {
 /** Enhancement consumer row, assignment, and timeout behavior. */
 
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
-import { SAVE_REFUSED_MESSAGE, SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
+import {
+  SAVE_REFUSED_MESSAGE,
+  SettingsSaveFeedbackService,
+} from '../feedback/settings-save-feedback.service';
 import { getDebugNode, signal } from '@angular/core';
 import { OverlayContainer } from '@angular/cdk/overlay';
-import { PROVIDER_MODELS_LOADER, PtahRichSelectComponent } from '@ptah-extension/ui';
+import {
+  PROVIDER_MODELS_LOADER,
+  PtahRichSelectComponent,
+} from '@ptah-extension/ui';
 import { rpcSuccess } from '@ptah-extension/core/testing';
 import {
   ClaudeRpcService,
@@ -57,19 +64,45 @@ import { isDisabledControl } from '../feedback/busy-disabled.testing';
 function makeEligibility(
   matrix: BackgroundRoleMatrix = BACKGROUND_ROLE_MATRIX,
 ): BackgroundEligibilityResult {
-  const facts: BackgroundEligibilityResult['facts'] = Object.fromEntries([
-    'z-ai', 'ollama', 'anthropic', 'claude-cli', 'openai-codex', 'kimi-cli',
-  ].map((id) => [id, {
-    connection: 'connected', auth: id === 'kimi-cli' ? 'checked-on-open' : 'authenticated', stale: false,
-  } satisfies NormalizedProviderFacts]));
+  const facts: BackgroundEligibilityResult['facts'] = Object.fromEntries(
+    [
+      'z-ai',
+      'ollama',
+      'anthropic',
+      'claude-cli',
+      'openai-codex',
+      'kimi-cli',
+    ].map((id) => [
+      id,
+      {
+        connection: 'connected',
+        auth: id === 'kimi-cli' ? 'checked-on-open' : 'authenticated',
+        stale: false,
+      } satisfies NormalizedProviderFacts,
+    ]),
+  );
   const withHost = (cell: keyof BackgroundEligibilityResult['cells']) =>
-    Object.fromEntries(Object.entries({
-      ...matrix[cell],
-      anthropic: matrix[cell]['claude-cli'],
-    }).flatMap(([id, entry]) => entry ? [[id, {
-      cell: entry,
-      host: { runner: 'present', availability: 'available' } as const,
-    }]] : []));
+    Object.fromEntries(
+      Object.entries({
+        ...matrix[cell],
+        anthropic: matrix[cell]['claude-cli'],
+      }).flatMap(([id, entry]) =>
+        entry
+          ? [
+              [
+                id,
+                {
+                  cell: entry,
+                  host: {
+                    runner: 'present',
+                    availability: 'available',
+                  } as const,
+                },
+              ],
+            ]
+          : [],
+      ),
+    );
   return {
     cells: {
       'setup-tools': withHost('setup-tools'),
@@ -81,33 +114,75 @@ function makeEligibility(
     },
     roleCells: BACKGROUND_ROLE_CELLS,
     facts,
-    inherited: { setup: null, 'memory-curator': null, enhancement: null, intern: null, 'voice-refiner': null },
+    inherited: {
+      setup: null,
+      'memory-curator': null,
+      enhancement: null,
+      intern: null,
+      'voice-refiner': null,
+    },
   };
 }
 
 class MockProvidersSettingsStateService {
-  readonly backgroundEligibility = signal<ProvidersBackgroundEligibilitySection>({
-    status: 'ready', data: makeEligibility(), error: null,
-  });
+  readonly backgroundEligibility =
+    signal<ProvidersBackgroundEligibilitySection>({
+      status: 'ready',
+      data: makeEligibility(),
+      error: null,
+    });
 
   readonly refreshBackgroundEligibility = jest.fn(async () => undefined);
 
   setProviderFacts(id: string, facts: NormalizedProviderFacts): void {
     this.backgroundEligibility.update((section) => {
       if (!section.data) throw new Error('Missing eligibility fixture');
-      return { ...section, data: { ...section.data, facts: { ...section.data.facts, [id]: facts } } };
+      return {
+        ...section,
+        data: {
+          ...section.data,
+          facts: { ...section.data.facts, [id]: facts },
+        },
+      };
     });
   }
 
-  readonly connections = signal<ProvidersSettingsSection<readonly ProvidersConnection[]>>({
+  readonly connections = signal<
+    ProvidersSettingsSection<readonly ProvidersConnection[]>
+  >({
     status: 'ready',
-    data: ([
-      { id: 'anthropic', name: 'Claude (API)', authMode: 'apiKey', hasKey: true },
-      { id: 'ollama', name: 'Ollama', authMode: 'local-native', hasKey: false },
-      { id: 'claude-cli', name: 'Claude (subscription)', authMode: 'cli', hasKey: false },
-      { id: 'openai-codex', name: 'Codex (subscription)', authMode: 'oauth', hasKey: false },
-      { id: 'z-ai', name: 'Kimi Code', authMode: 'oauth', hasKey: false },
-    ] satisfies Pick<ProvidersConnection, 'id' | 'name' | 'authMode' | 'hasKey'>[]).map((connection) => ({
+    data: (
+      [
+        {
+          id: 'anthropic',
+          name: 'Claude (API)',
+          authMode: 'apiKey',
+          hasKey: true,
+        },
+        {
+          id: 'ollama',
+          name: 'Ollama',
+          authMode: 'local-native',
+          hasKey: false,
+        },
+        {
+          id: 'claude-cli',
+          name: 'Claude (subscription)',
+          authMode: 'cli',
+          hasKey: false,
+        },
+        {
+          id: 'openai-codex',
+          name: 'Codex (subscription)',
+          authMode: 'oauth',
+          hasKey: false,
+        },
+        { id: 'z-ai', name: 'Kimi Code', authMode: 'oauth', hasKey: false },
+      ] satisfies Pick<
+        ProvidersConnection,
+        'id' | 'name' | 'authMode' | 'hasKey'
+      >[]
+    ).map((connection) => ({
       ...connection,
       configured: true,
       custom: false,
@@ -117,8 +192,13 @@ class MockProvidersSettingsStateService {
     })),
     error: null,
   });
-  readonly workspacePair = { provider: 'anthropic', model: 'claude-3-5-sonnet' };
-  readonly setupModel = signal<ProvidersSettingsSection<ProvidersSetupRowState>>({
+  readonly workspacePair = {
+    provider: 'anthropic',
+    model: 'claude-3-5-sonnet',
+  };
+  readonly setupModel = signal<
+    ProvidersSettingsSection<ProvidersSetupRowState>
+  >({
     status: 'ready',
     data: {
       state: { kind: 'unset', effective: this.workspacePair },
@@ -127,7 +207,10 @@ class MockProvidersSettingsStateService {
     },
     error: null,
   });
-  readonly setupCommit = signal<ProvidersSetupCommitState>({ status: 'idle', message: null });
+  readonly setupCommit = signal<ProvidersSetupCommitState>({
+    status: 'idle',
+    message: null,
+  });
   readonly setupUndoEntry = signal<ProvidersSetupUndoEntry | null>(null);
 
   publishSetup(committed: ModelPair | null, state?: SetupPairState): void {
@@ -136,9 +219,11 @@ class MockProvidersSettingsStateService {
       data: {
         committed,
         commitSeq: (this.setupModel().data?.commitSeq ?? 0) + 1,
-        state: state ?? (committed
-          ? { kind: 'set', pair: committed }
-          : { kind: 'unset', effective: this.workspacePair }),
+        state:
+          state ??
+          (committed
+            ? { kind: 'set', pair: committed }
+            : { kind: 'unset', effective: this.workspacePair }),
       },
       error: null,
     });
@@ -161,7 +246,9 @@ class MockProvidersSettingsStateService {
     });
     this.setupCommit.set({
       status: 'saved',
-      message: pair ? 'Setup model saved.' : 'Setup now uses the workspace model.',
+      message: pair
+        ? 'Setup model saved.'
+        : 'Setup now uses the workspace model.',
     });
     return true;
   });
@@ -216,9 +303,13 @@ class MockProvidersSettingsStateService {
     error: null,
   });
 
-  readonly enhancementStore = signal<ProvidersSettingsSection<{
-    provider: string; model: string; timeoutMs: number;
-  }>>({
+  readonly enhancementStore = signal<
+    ProvidersSettingsSection<{
+      provider: string;
+      model: string;
+      timeoutMs: number;
+    }>
+  >({
     status: 'ready',
     data: { provider: '', model: '', timeoutMs: 120000 },
     error: null,
@@ -321,9 +412,15 @@ class MockProvidersSettingsStateService {
   readonly refreshMemory = jest
     .fn<Promise<void>, []>()
     .mockResolvedValue(undefined);
-  readonly refreshEnhancement = jest.fn<Promise<void>, []>().mockResolvedValue(undefined);
-  readonly refreshIntern = jest.fn<Promise<void>, []>().mockResolvedValue(undefined);
-  readonly refreshVoiceRefiner = jest.fn<Promise<void>, []>().mockResolvedValue(undefined);
+  readonly refreshEnhancement = jest
+    .fn<Promise<void>, []>()
+    .mockResolvedValue(undefined);
+  readonly refreshIntern = jest
+    .fn<Promise<void>, []>()
+    .mockResolvedValue(undefined);
+  readonly refreshVoiceRefiner = jest
+    .fn<Promise<void>, []>()
+    .mockResolvedValue(undefined);
 
   readonly saveSettings = jest
     .fn<Promise<boolean>, [ProvidersSettingsPatch, ProvidersEditContext]>()
@@ -335,8 +432,12 @@ function query(
   testId: string,
 ): HTMLElement | null {
   const selector = `[data-testid="${testId}"]`;
-  return fixture.nativeElement.querySelector(selector)
-    ?? TestBed.inject(OverlayContainer).getContainerElement().querySelector(selector);
+  return (
+    fixture.nativeElement.querySelector(selector) ??
+    TestBed.inject(OverlayContainer)
+      .getContainerElement()
+      .querySelector(selector)
+  );
 }
 
 function button(
@@ -371,24 +472,31 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     button(fixture, `consumer-edit-${id}`)?.click();
     await settle();
   }
-  const pickerSelect = (id: BackgroundConsumerId, field: 'provider' | 'model') => {
+  const pickerSelect = (
+    id: BackgroundConsumerId,
+    field: 'provider' | 'model',
+  ) => {
     const select = query(fixture, `picker-${id}`)?.querySelector<HTMLElement>(
       `[data-testid="provider-model-picker-${field}"]`,
     );
     if (!select) throw new Error(`Missing ${id} ${field} picker`);
     return select;
   };
-  const providerSelect = (id: BackgroundConsumerId) => pickerSelect(id, 'provider');
+  const providerSelect = (id: BackgroundConsumerId) =>
+    pickerSelect(id, 'provider');
   const modelSelect = (id: BackgroundConsumerId) => pickerSelect(id, 'model');
   const selectControl = (select: HTMLElement) => {
     const node = getDebugNode(select);
     if (!node) throw new Error('Missing picker debug node');
-    return node.injector.get(PtahRichSelectComponent) as PtahRichSelectComponent<string>;
+    return node.injector.get(
+      PtahRichSelectComponent,
+    ) as PtahRichSelectComponent<string>;
   };
   const selectValue = (select: HTMLElement) => selectControl(select).value();
   const options = (select: HTMLElement) => selectControl(select).options();
   const trigger = (select: HTMLElement) => {
-    const combobox = select.querySelector<HTMLButtonElement>('[role="combobox"]');
+    const combobox =
+      select.querySelector<HTMLButtonElement>('[role="combobox"]');
     if (!combobox) throw new Error('Missing combobox');
     return combobox;
   };
@@ -412,17 +520,23 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     fixture.detectChanges();
     return input;
   }
-  async function choose(
-    select: HTMLElement,
-    value: string,
-  ): Promise<void> {
-    const label = options(select).find((option) => option.value === value)?.label;
+  async function choose(select: HTMLElement, value: string): Promise<void> {
+    const label = options(select).find(
+      (option) => option.value === value,
+    )?.label;
     const control = trigger(select);
     control.click();
     fixture.detectChanges();
-    const list = document.getElementById(control.getAttribute('aria-controls') ?? '');
-    const option = Array.from(list?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])
-      .find((entry) => entry.querySelector('.ptah-select__label')?.textContent?.trim() === label);
+    const list = document.getElementById(
+      control.getAttribute('aria-controls') ?? '',
+    );
+    const option = Array.from(
+      list?.querySelectorAll<HTMLElement>('[role="option"]') ?? [],
+    ).find(
+      (entry) =>
+        entry.querySelector('.ptah-select__label')?.textContent?.trim() ===
+        label,
+    );
     if (!option) throw new Error(`Missing option ${value}`);
     option.click();
     await flushSave();
@@ -479,38 +593,131 @@ describe('ProviderConsumerAssignmentsComponent', () => {
       data: [
         ...(section.data ?? []),
         ...['gemini-api', 'antigravity-cli', 'codex-api'].map((id) => ({
-          ...base, id, name: 'SENTINEL_CREDENTIAL',
+          ...base,
+          id,
+          name: 'SENTINEL_CREDENTIAL',
         })),
       ],
     }));
     for (const id of ['gemini-api', 'antigravity-cli']) {
-      mockState.setProviderFacts(id, { connection: 'connected', auth: 'authenticated', stale: false });
+      mockState.setProviderFacts(id, {
+        connection: 'connected',
+        auth: 'authenticated',
+        stale: false,
+      });
     }
   }
 
+  it('shows remote notices instead of blocked background-role editors and retries', () => {
+    fixture.destroy();
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+      .mockImplementation((method) => method !== 'settings:set');
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+      .mockReturnValue(true);
+    fixture = TestBed.createComponent(ProviderConsumerAssignmentsComponent);
+    fixture.detectChanges();
+    const root: HTMLElement = fixture.nativeElement;
+    expect(
+      root.querySelectorAll('[data-testid^="consumer-desktop-only-"]').length,
+    ).toBeGreaterThan(0);
+    expect(root.textContent).toContain('desktop app');
+    expect(
+      root.querySelector('[data-testid="consumer-edit-intern"]'),
+    ).toBeNull();
+    expect(
+      root.querySelector('[data-testid="consumer-retry-intern"]'),
+    ).toBeNull();
+    expect(mockState.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it.each(['ollama', 'custom'] as const)(
+    'keeps a configured remote %s decision row read-only without preference RPCs',
+    async (kind) => {
+      fixture.destroy();
+      jest
+        .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+        .mockReturnValue(true);
+      jest
+        .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+        .mockImplementation(
+          (method) => !['settings:set', 'agent:setConfig'].includes(method),
+        );
+      mockRpc.call.mockClear();
+      mockRpc.call.mockImplementation(async () =>
+        rpcSuccess({
+          decisionModel: {
+            ...UNSET_DECISION,
+            selection: {
+              kind,
+              model: 'configured-model',
+              baseUrl: 'http://localhost:11434',
+            },
+            state: 'ready',
+          },
+        }),
+      );
+      fixture = TestBed.createComponent(ProviderConsumerAssignmentsComponent);
+      fixture.detectChanges();
+      await settle();
+      const root: HTMLElement = fixture.nativeElement;
+      const trigger = root.querySelector<HTMLButtonElement>(
+        '[data-testid="consumer-edit-decision"]',
+      )!;
+      expect(trigger.disabled).toBe(true);
+      expect(trigger.getAttribute('aria-label')).not.toContain('Change');
+      trigger.click();
+      await settle();
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      expect(
+        root.querySelector('ptah-decision-model-timeout-field'),
+      ).toBeNull();
+      expect(
+        mockRpc.call.mock.calls.filter(([method]) => method === 'settings:get'),
+      ).toEqual([]);
+    },
+  );
+
   it('keeps an unavailable Gemini API assignment visible without logging or forwarding its metadata', async () => {
-    const logs = (['log', 'warn', 'error', 'info', 'debug'] as const).map((level) => jest.spyOn(console, level));
+    const logs = (['log', 'warn', 'error', 'info', 'debug'] as const).map(
+      (level) => jest.spyOn(console, level),
+    );
     try {
       addNativeConnections();
       mockState.memoryStore.set({
-        status: 'ready', error: null, data: { curatorProvider: 'gemini-api', curatorModel: 'saved' },
+        status: 'ready',
+        error: null,
+        data: { curatorProvider: 'gemini-api', curatorModel: 'saved' },
       });
-      mockState.setProviderFacts('gemini-api', { connection: 'connected', auth: 'signed-out', stale: false });
+      mockState.setProviderFacts('gemini-api', {
+        connection: 'connected',
+        auth: 'signed-out',
+        stale: false,
+      });
       const route = mockState.routeStore().data;
       if (!route) throw new Error('Missing route fixture');
       mockState.routeStore.set({
-        status: 'ready', error: null, data: { ...route, driverProviderId: 'antigravity-cli' },
+        status: 'ready',
+        error: null,
+        data: { ...route, driverProviderId: 'antigravity-cli' },
       });
       await openRow('memory-curator');
       expect(selectValue(providerSelect('memory-curator'))).toBe('gemini-api');
       expect(query(fixture, 'saved-provider-fallback')).toBeNull();
-      expect(query(fixture, 'readiness-message-memory-curator')?.textContent).toContain('Gemini API key is unavailable');
+      expect(
+        query(fixture, 'readiness-message-memory-curator')?.textContent,
+      ).toContain('Gemini API key is unavailable');
       expect(mockState.saveSettings).not.toHaveBeenCalled();
       expect(mockModelsLoader.listModels).not.toHaveBeenCalled();
-      expect(JSON.stringify([
-        fixture.nativeElement.textContent, TestBed.inject(OverlayContainer).getContainerElement().textContent,
-        mockRpc.call.mock.calls, logs.map((log) => log.mock.calls),
-      ])).not.toContain('SENTINEL_CREDENTIAL');
+      expect(
+        JSON.stringify([
+          fixture.nativeElement.textContent,
+          TestBed.inject(OverlayContainer).getContainerElement().textContent,
+          mockRpc.call.mock.calls,
+          logs.map((log) => log.mock.calls),
+        ]),
+      ).not.toContain('SENTINEL_CREDENTIAL');
     } finally {
       for (const log of logs) log.mockRestore();
     }
@@ -518,14 +725,21 @@ describe('ProviderConsumerAssignmentsComponent', () => {
 
   it('preserves the Gemini API id and tools-off disclosure when pinning Enhancement', async () => {
     addNativeConnections();
-    mockState.setProviderFacts('gemini-api', { connection: 'connected', auth: 'checked-on-open', stale: false });
+    mockState.setProviderFacts('gemini-api', {
+      connection: 'connected',
+      auth: 'checked-on-open',
+      stale: false,
+    });
     await openRow('enhancement');
-    const api = options(providerSelect('enhancement')).find(({ value }) => value === 'gemini-api');
+    const api = options(providerSelect('enhancement')).find(
+      ({ value }) => value === 'gemini-api',
+    );
     expect(api?.description).toContain('built-in tools');
     expect(api?.description).toContain('Gemini API key is checked');
     await choose(providerSelect('enhancement'), 'gemini-api');
     expect(mockState.saveSettings).toHaveBeenCalledWith(
-      { enhancement: { provider: 'gemini-api', model: 'inherit' } }, expect.any(Object),
+      { enhancement: { provider: 'gemini-api', model: 'inherit' } },
+      expect.any(Object),
     );
   });
 
@@ -534,24 +748,36 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     const previous = { provider: 'antigravity-cli', model: 'previous-model' };
     mockState.publishSetup(previous);
     mockModelsLoader.listModels.mockResolvedValue({
-      models: [{ id: 'gemini-test', name: 'Gemini test', supportsToolUse: true }],
+      models: [
+        { id: 'gemini-test', name: 'Gemini test', supportsToolUse: true },
+      ],
     });
     await openRow('setup');
     const choices = options(providerSelect('setup'));
-    expect(choices).toEqual(expect.arrayContaining([
-      expect.objectContaining({ value: 'antigravity-cli', label: 'Antigravity (subscription)' }),
-      expect.objectContaining({
-        value: 'gemini-api', label: 'Antigravity (API)', disabled: false,
-        description: expect.stringContaining('built-in tools'),
-      }),
-    ]));
+    expect(choices).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          value: 'antigravity-cli',
+          label: 'Antigravity (subscription)',
+        }),
+        expect.objectContaining({
+          value: 'gemini-api',
+          label: 'Antigravity (API)',
+          disabled: false,
+          description: expect.stringContaining('built-in tools'),
+        }),
+      ]),
+    );
     expect(JSON.stringify(choices)).not.toContain('SENTINEL_CREDENTIAL');
     await choose(providerSelect('setup'), 'gemini-api');
     expect(mockModelsLoader.listModels).toHaveBeenCalledWith('gemini-api');
     await choose(modelSelect('setup'), 'gemini-test');
     button(fixture, 'setup-save')?.click();
     await settle();
-    expect(mockState.commitSetupPair).toHaveBeenCalledWith({ provider: 'gemini-api', model: 'gemini-test' });
+    expect(mockState.commitSetupPair).toHaveBeenCalledWith({
+      provider: 'gemini-api',
+      model: 'gemini-test',
+    });
     button(fixture, 'setup-undo')?.click();
     await settle();
     expect(mockState.setupModel().data?.committed).toEqual(previous);
@@ -559,17 +785,25 @@ describe('ProviderConsumerAssignmentsComponent', () => {
 
   it('blocks a missing key without disabling CLI sign-in or leaking connection metadata', async () => {
     addNativeConnections();
-    mockState.setProviderFacts('gemini-api', { connection: 'connected', auth: 'signed-out', stale: false });
+    mockState.setProviderFacts('gemini-api', {
+      connection: 'connected',
+      auth: 'signed-out',
+      stale: false,
+    });
     await openRow('memory-curator');
     const choices = options(providerSelect('memory-curator'));
     expect(choices.find(({ value }) => value === 'gemini-api')).toMatchObject({
-      disabled: true, label: expect.stringContaining('Gemini API key is unavailable'),
+      disabled: true,
+      label: expect.stringContaining('Gemini API key is unavailable'),
     });
-    expect(choices.find(({ value }) => value === 'antigravity-cli')?.disabled).toBe(false);
+    expect(
+      choices.find(({ value }) => value === 'antigravity-cli')?.disabled,
+    ).toBe(false);
     expect(JSON.stringify(choices)).not.toContain('SENTINEL_CREDENTIAL');
     await choose(providerSelect('memory-curator'), 'antigravity-cli');
     expect(mockState.saveSettings).toHaveBeenCalledWith(
-      { memory: { curatorProvider: 'antigravity-cli', curatorModel: '' } }, expect.any(Object),
+      { memory: { curatorProvider: 'antigravity-cli', curatorModel: '' } },
+      expect.any(Object),
     );
   });
 
@@ -579,9 +813,19 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     const instance = modal.componentInstance;
     const ids = instance['providerOptions']().map(({ id }) => id);
     expect(ids).toContain('anthropic');
-    for (const providerId of ['antigravity-cli', 'gemini-api', 'openai-codex', 'codex-api']) {
+    for (const providerId of [
+      'antigravity-cli',
+      'gemini-api',
+      'openai-codex',
+      'codex-api',
+    ]) {
       expect(ids).not.toContain(providerId);
-      modal.componentRef.setInput('editing', { id: 'test', name: 'Test', providerId, providerName: providerId });
+      modal.componentRef.setInput('editing', {
+        id: 'test',
+        name: 'Test',
+        providerId,
+        providerName: providerId,
+      });
       instance['name'].set('Renamed');
       expect(instance['editingProviderUnavailable']()).toBe(true);
       expect(instance['keyHint']()).toContain('native runtime');
@@ -600,40 +844,72 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     await openRow('memory-curator');
     const select = providerSelect('memory-curator');
     expect(selectValue(select)).toBe('openrouter');
-    expect(options(select)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ value: 'anthropic', label: 'Claude (API)' }),
-      expect.objectContaining({ value: 'openrouter', label: 'OpenRouter' }),
-    ]));
-    expect(query(fixture, 'saved-readiness-memory-curator')?.textContent).toContain('disconnected');
+    expect(options(select)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ value: 'anthropic', label: 'Claude (API)' }),
+        expect.objectContaining({ value: 'openrouter', label: 'OpenRouter' }),
+      ]),
+    );
+    expect(
+      query(fixture, 'saved-readiness-memory-curator')?.textContent,
+    ).toContain('disconnected');
     expect(options(select).some(({ value }) => value === 'sakana')).toBe(false);
   });
 
   it('renders Setup first, followed by the other consumer rows and the decision model', async () => {
     await settle();
     const table = query(fixture, 'consumer-table');
-    expect(table?.firstElementChild?.getAttribute('data-testid')).toBe('consumer-row-setup');
+    expect(table?.firstElementChild?.getAttribute('data-testid')).toBe(
+      'consumer-row-setup',
+    );
     expect(query(fixture, 'consumer-row-memory-curator')).toBeTruthy();
     expect(query(fixture, 'consumer-row-enhancement')).toBeTruthy();
     expect(query(fixture, 'consumer-row-judge')).toBeNull();
     expect(query(fixture, 'enhancement-timeout-section')).toBeTruthy();
-    expect(fixture.nativeElement.querySelector('ptah-decision-model-row')).toBeTruthy();
+    expect(
+      fixture.nativeElement.querySelector('ptah-decision-model-row'),
+    ).toBeTruthy();
   });
 
   it('shows the local runtime of Intern and Voice refiner as static text only', async () => {
     await settle();
-    expect(query(fixture, 'consumer-runtime-adapter-intern')?.textContent?.trim()).toBe('Base model (no adapter yet)');
-    expect(query(fixture, 'consumer-runtime-device-intern')?.textContent?.trim()).toBe('GPU · exclusive (planned)');
-    expect(query(fixture, 'consumer-runtime-interlock-intern')?.textContent?.trim()).toBe('Block (planned)');
-    expect(query(fixture, 'consumer-runtime-device-voice-refiner')?.textContent?.trim()).toBe('CPU (planned)');
-    expect(query(fixture, 'consumer-runtime-interlock-voice-refiner')?.textContent?.trim()).toBe('Yield (planned)');
+    expect(
+      query(fixture, 'consumer-runtime-adapter-intern')?.textContent?.trim(),
+    ).toBe('Base model (no adapter yet)');
+    expect(
+      query(fixture, 'consumer-runtime-device-intern')?.textContent?.trim(),
+    ).toBe('GPU · exclusive (planned)');
+    expect(
+      query(fixture, 'consumer-runtime-interlock-intern')?.textContent?.trim(),
+    ).toBe('Block (planned)');
+    expect(
+      query(
+        fixture,
+        'consumer-runtime-device-voice-refiner',
+      )?.textContent?.trim(),
+    ).toBe('CPU (planned)');
+    expect(
+      query(
+        fixture,
+        'consumer-runtime-interlock-voice-refiner',
+      )?.textContent?.trim(),
+    ).toBe('Yield (planned)');
     const block = query(fixture, 'consumer-runtime-intern');
     expect(block?.querySelectorAll('button, input, select')).toHaveLength(0);
     expect(query(fixture, 'consumer-runtime-enhancement')).toBeNull();
   });
 
   it('retries the Intern and Voice refiner sections through their own reads', async () => {
-    mockState.internStore.set({ status: 'error', data: null, error: 'Could not load this section. Retry.' });
-    mockState.voiceRefinerStore.set({ status: 'error', data: null, error: 'Could not load this section. Retry.' });
+    mockState.internStore.set({
+      status: 'error',
+      data: null,
+      error: 'Could not load this section. Retry.',
+    });
+    mockState.voiceRefinerStore.set({
+      status: 'error',
+      data: null,
+      error: 'Could not load this section. Retry.',
+    });
     await settle();
     button(fixture, 'consumer-retry-intern')?.click();
     button(fixture, 'consumer-retry-voice-refiner')?.click();
@@ -654,15 +930,27 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(opened).toHaveBeenCalledTimes(1);
     expect(opened).toHaveBeenCalledWith('setup');
     expect(query(fixture, 'picker-setup')).not.toBeNull();
-    expect(query(fixture, 'consumer-row-setup')?.classList.contains('border-primary')).toBe(true);
-    expect(document.activeElement?.getAttribute('data-testid')).toBe('consumer-edit-setup');
+    expect(
+      query(fixture, 'consumer-row-setup')?.classList.contains(
+        'border-primary',
+      ),
+    ).toBe(true);
+    expect(document.activeElement?.getAttribute('data-testid')).toBe(
+      'consumer-edit-setup',
+    );
   });
 
   it('focuses the model picker in the attached Setup recovery panel', async () => {
     mockState.setupModel.set({
       status: 'ready',
       data: {
-        state: { kind: 'invalid', source: 'setup', cause: 'model-missing', provider: 'anthropic', model: null },
+        state: {
+          kind: 'invalid',
+          source: 'setup',
+          cause: 'model-missing',
+          provider: 'anthropic',
+          model: null,
+        },
         committed: { provider: 'anthropic', model: '' },
         commitSeq: 0,
       },
@@ -684,7 +972,10 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     mockState.setupModel.set({
       status: 'ready',
       data: {
-        state: { kind: 'unset', effective: { provider: 'anthropic', model: 'sonnet' } },
+        state: {
+          kind: 'unset',
+          effective: { provider: 'anthropic', model: 'sonnet' },
+        },
         committed: null,
         commitSeq: 0,
       },
@@ -692,12 +983,20 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     });
     const route = mockState.routeStore().data;
     if (!route) throw new Error('Missing initial route');
-    mockState.routeStore.set({ status: 'ready', data: { ...route, driverProviderId: 'openrouter' }, error: null });
+    mockState.routeStore.set({
+      status: 'ready',
+      data: { ...route, driverProviderId: 'openrouter' },
+      error: null,
+    });
     await openRow('setup');
 
     expect(selectValue(providerSelect('setup'))).toBe('');
-    expect(trigger(providerSelect('setup')).textContent).toContain('(inherited)');
-    expect(trigger(providerSelect('setup')).textContent).not.toContain('OpenRouter');
+    expect(trigger(providerSelect('setup')).textContent).toContain(
+      '(inherited)',
+    );
+    expect(trigger(providerSelect('setup')).textContent).not.toContain(
+      'OpenRouter',
+    );
     expect(mockModelsLoader.listModels.mock.calls).toEqual([['anthropic']]);
     expect(options(modelSelect('setup')).map(({ value }) => value)).toEqual(
       expect.arrayContaining(['claude-3-5-sonnet', 'claude-3-5-haiku']),
@@ -709,10 +1008,13 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(button(fixture, 'setup-save')?.disabled).toBe(false);
     button(fixture, 'setup-save')?.click();
     await flushSave();
-    expect(mockState.commitSetupPair).toHaveBeenCalledWith({ provider: '', model: 'claude-3-5-haiku' });
+    expect(mockState.commitSetupPair).toHaveBeenCalledWith({
+      provider: '',
+      model: 'claude-3-5-haiku',
+    });
   });
 
-  it("does not inherit or save a workspace provider Setup cannot run, and offers a supported one instead (#1544)", async () => {
+  it('does not inherit or save a workspace provider Setup cannot run, and offers a supported one instead (#1544)', async () => {
     // OpenCode is deferred by the shared decision.
     mockState.setupModel.set({
       status: 'ready',
@@ -734,8 +1036,12 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(query(fixture, 'setup-model-issue')?.textContent).toContain(
       'is not ready: planned for a later phase.',
     );
-    expect(trigger(providerSelect('setup')).textContent).not.toContain('OpenCode');
-    expect(mockModelsLoader.listModels).not.toHaveBeenCalledWith('opencode-cli');
+    expect(trigger(providerSelect('setup')).textContent).not.toContain(
+      'OpenCode',
+    );
+    expect(mockModelsLoader.listModels).not.toHaveBeenCalledWith(
+      'opencode-cli',
+    );
     expect(button(fixture, 'setup-save')?.disabled).toBe(true);
 
     // Picking a supported provider explicitly still saves normally.
@@ -744,15 +1050,21 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(button(fixture, 'setup-save')?.disabled).toBe(false);
     button(fixture, 'setup-save')?.click();
     await flushSave();
-    expect(mockState.commitSetupPair).toHaveBeenCalledWith({ provider: 'anthropic', model: 'claude-3-5-haiku' });
+    expect(mockState.commitSetupPair).toHaveBeenCalledWith({
+      provider: 'anthropic',
+      model: 'claude-3-5-haiku',
+    });
   });
 
   it('keeps provider and model choices local until Save, then shows the receipt and can Undo to Unset', async () => {
     const originalCalls = mockRpc.call.mock.calls.length;
     await openRow('setup');
     expect(button(fixture, 'setup-save')?.disabled).toBe(true);
-    expect(options(providerSelect('setup')).find((option) => option.value === 'openai-codex')?.disabled)
-      .toBe(false);
+    expect(
+      options(providerSelect('setup')).find(
+        (option) => option.value === 'openai-codex',
+      )?.disabled,
+    ).toBe(false);
     await choose(providerSelect('setup'), 'anthropic');
     expect(mockState.commitSetupPair).not.toHaveBeenCalled();
     expect(mockState.saveSettings).not.toHaveBeenCalled();
@@ -767,13 +1079,19 @@ describe('ProviderConsumerAssignmentsComponent', () => {
       provider: 'anthropic',
       model: 'claude-3-5-haiku',
     });
-    expect(query(fixture, 'consumer-summary-setup')?.textContent).toContain('Claude (API) / claude-3-5-haiku');
-    expect(query(fixture, 'setup-commit-feedback')?.getAttribute('role')).toBe('status');
+    expect(query(fixture, 'consumer-summary-setup')?.textContent).toContain(
+      'Claude (API) / claude-3-5-haiku',
+    );
+    expect(query(fixture, 'setup-commit-feedback')?.getAttribute('role')).toBe(
+      'status',
+    );
     button(fixture, 'setup-undo')?.click();
     await settle();
     expect(mockState.undoSetupPair).toHaveBeenCalledTimes(1);
     expect(mockState.commitSetupPair).toHaveBeenCalledTimes(1);
-    expect(query(fixture, 'consumer-summary-setup')?.textContent).toContain('Workspace model: Claude (API) / claude-3-5-sonnet');
+    expect(query(fixture, 'consumer-summary-setup')?.textContent).toContain(
+      'Workspace model: Claude (API) / claude-3-5-sonnet',
+    );
     await openRow('setup');
     expect(selectValue(providerSelect('setup'))).toBe('');
   });
@@ -781,7 +1099,11 @@ describe('ProviderConsumerAssignmentsComponent', () => {
   it('sends a previously saved but currently signed-out Setup pin to the backend on Undo', async () => {
     const previous = { provider: 'openai-codex', model: 'saved-model' };
     mockState.publishSetup(previous);
-    mockState.setProviderFacts('openai-codex', { connection: 'connected', auth: 'signed-out', stale: false });
+    mockState.setProviderFacts('openai-codex', {
+      connection: 'connected',
+      auth: 'signed-out',
+      stale: false,
+    });
     await openRow('setup');
     await choose(providerSelect('setup'), 'anthropic');
     await choose(modelSelect('setup'), 'claude-3-5-haiku');
@@ -799,7 +1121,9 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     await openRow('setup');
     mockState.setupCommit.set({ status: 'saving', message: null });
     await settle();
-    expect(button(fixture, 'consumer-edit-setup')?.getAttribute('aria-disabled')).toBe('true');
+    expect(
+      button(fixture, 'consumer-edit-setup')?.getAttribute('aria-disabled'),
+    ).toBe('true');
     button(fixture, 'consumer-close-setup')?.click();
     await settle();
     await openRow('setup');
@@ -812,7 +1136,10 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(opened).not.toHaveBeenCalled();
     expect(query(fixture, 'picker-setup')).toBeNull();
 
-    mockState.setupCommit.set({ status: 'saved', message: 'Setup model saved.' });
+    mockState.setupCommit.set({
+      status: 'saved',
+      message: 'Setup model saved.',
+    });
     await settle();
     expect(opened).toHaveBeenCalledTimes(1);
     expect(opened).toHaveBeenCalledWith('setup');
@@ -820,7 +1147,10 @@ describe('ProviderConsumerAssignmentsComponent', () => {
   });
 
   it('clears a committed pair through one core call and leaves the workspace pair as read-back', async () => {
-    mockState.publishSetup({ provider: 'anthropic', model: 'claude-3-5-haiku' });
+    mockState.publishSetup({
+      provider: 'anthropic',
+      model: 'claude-3-5-haiku',
+    });
     await settle();
     await openRow('setup');
     button(fixture, 'setup-clear')?.click();
@@ -828,29 +1158,50 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(mockState.commitSetupPair).toHaveBeenCalledTimes(1);
     expect(mockState.commitSetupPair).toHaveBeenCalledWith(null);
     expect(mockState.saveSettings).not.toHaveBeenCalled();
-    expect(query(fixture, 'consumer-tier-setup')?.textContent).toContain('Following workspace');
+    expect(query(fixture, 'consumer-tier-setup')?.textContent).toContain(
+      'Following workspace',
+    );
   });
 
   it('uses the workspace model through one core call for a stale override and attributes workspace alerts', async () => {
     const stale = { provider: 'anthropic', model: 'retired' };
-    mockState.publishSetup(stale, { ...stale, kind: 'invalid', source: 'setup', cause: 'model-stale' });
+    mockState.publishSetup(stale, {
+      ...stale,
+      kind: 'invalid',
+      source: 'setup',
+      cause: 'model-stale',
+    });
     await settle();
-    expect(query(fixture, 'consumer-summary-setup')?.textContent).toContain('Claude (API) / retired');
-    expect(query(fixture, 'setup-model-issue')?.textContent).toContain('Setup uses retired');
+    expect(query(fixture, 'consumer-summary-setup')?.textContent).toContain(
+      'Claude (API) / retired',
+    );
+    expect(query(fixture, 'setup-model-issue')?.textContent).toContain(
+      'Setup uses retired',
+    );
     button(fixture, 'setup-use-workspace')?.click();
     await settle();
     expect(mockState.commitSetupPair).toHaveBeenCalledTimes(1);
     expect(mockState.commitSetupPair).toHaveBeenCalledWith(null);
-    mockState.publishSetup(null, { ...stale, kind: 'invalid', source: 'workspace', cause: 'model-stale' });
+    mockState.publishSetup(null, {
+      ...stale,
+      kind: 'invalid',
+      source: 'workspace',
+      cause: 'model-stale',
+    });
     await settle();
-    expect(query(fixture, 'consumer-summary-setup')?.textContent).toContain('retired (model unavailable)');
-    expect(query(fixture, 'setup-model-issue')?.textContent).toContain('The workspace model uses retired');
+    expect(query(fixture, 'consumer-summary-setup')?.textContent).toContain(
+      'retired (model unavailable)',
+    );
+    expect(query(fixture, 'setup-model-issue')?.textContent).toContain(
+      'The workspace model uses retired',
+    );
     expect(button(fixture, 'setup-use-workspace')).toBeNull();
   });
 
   it('shows the strict Setup assignment in the cell and accessible name when the eligibility preview differs', async () => {
     mockState.publishSetup(null, {
-      kind: 'unset', effective: { provider: 'anthropic', model: 'workspace-sonnet' },
+      kind: 'unset',
+      effective: { provider: 'anthropic', model: 'workspace-sonnet' },
     });
     const eligibility = makeEligibility();
     mockState.backgroundEligibility.set({
@@ -860,15 +1211,24 @@ describe('ProviderConsumerAssignmentsComponent', () => {
         ...eligibility,
         inherited: {
           ...eligibility.inherited,
-          setup: { providerId: 'anthropic', model: 'preview-opus', modelSource: 'tier', rejectedModel: 'preview-retired' },
+          setup: {
+            providerId: 'anthropic',
+            model: 'preview-opus',
+            modelSource: 'tier',
+            rejectedModel: 'preview-retired',
+          },
         },
       },
     });
     await settle();
 
     const summary = 'Workspace model: Claude (API) / workspace-sonnet';
-    expect(query(fixture, 'consumer-summary-setup')?.textContent?.trim()).toBe(summary);
-    expect(button(fixture, 'consumer-edit-setup')?.getAttribute('aria-label')).toBe(`Setup: ${summary}. Reassign`);
+    expect(query(fixture, 'consumer-summary-setup')?.textContent?.trim()).toBe(
+      summary,
+    );
+    expect(
+      button(fixture, 'consumer-edit-setup')?.getAttribute('aria-label'),
+    ).toBe(`Setup: ${summary}. Reassign`);
   });
 
   it('shows the fallback and rejected model on an inherited enhancement route', async () => {
@@ -881,81 +1241,117 @@ describe('ProviderConsumerAssignmentsComponent', () => {
         inherited: {
           ...eligibility.inherited,
           enhancement: {
-            providerId: 'anthropic', model: 'sonnet', modelSource: 'tier',
+            providerId: 'anthropic',
+            model: 'sonnet',
+            modelSource: 'tier',
             rejectedModel: 'gpt-6.1-sol',
           },
         },
       },
     });
     await settle();
-    expect(query(fixture, 'consumer-summary-enhancement')?.textContent)
-      .toContain('sonnet (gpt-6.1-sol unavailable)');
+    expect(
+      query(fixture, 'consumer-summary-enhancement')?.textContent,
+    ).toContain('sonnet (gpt-6.1-sol unavailable)');
   });
 
   it('routes the sign-in recovery action without opening the Setup picker', async () => {
     const pair = { provider: 'openrouter', model: 'model-id' };
-    mockState.publishSetup(pair, { ...pair, kind: 'invalid', source: 'setup', cause: 'not-signed-in' });
+    mockState.publishSetup(pair, {
+      ...pair,
+      kind: 'invalid',
+      source: 'setup',
+      cause: 'not-signed-in',
+    });
     const requested = jest.fn();
     component.setupProviderRequested.subscribe(requested);
     await settle();
-    expect(query(fixture, 'setup-model-issue')?.textContent).toContain('OpenRouter is not signed in');
+    expect(query(fixture, 'setup-model-issue')?.textContent).toContain(
+      'OpenRouter is not signed in',
+    );
     button(fixture, 'readiness-setup-setup')?.click();
     await settle();
     expect(requested).toHaveBeenCalledWith('openrouter');
     expect(query(fixture, 'picker-setup')).toBeNull();
   });
 
-  it.each(['invalid', 'failed'] as const)('shows saving and %s feedback without changing the saved pair', async (status) => {
-    const message = status === 'invalid' ? 'Choose an available model.' : 'Could not save Setup model.';
-    let finish: () => void = () => undefined;
-    mockState.commitSetupPair.mockImplementationOnce(() => {
-      mockState.setupCommit.set({ status: 'saving', message: null });
-      return new Promise<boolean>((resolve) => {
-        finish = () => {
-          mockState.setupCommit.set({ status, message });
-          resolve(false);
-        };
+  it.each(['invalid', 'failed'] as const)(
+    'shows saving and %s feedback without changing the saved pair',
+    async (status) => {
+      const message =
+        status === 'invalid'
+          ? 'Choose an available model.'
+          : 'Could not save Setup model.';
+      let finish: () => void = () => undefined;
+      mockState.commitSetupPair.mockImplementationOnce(() => {
+        mockState.setupCommit.set({ status: 'saving', message: null });
+        return new Promise<boolean>((resolve) => {
+          finish = () => {
+            mockState.setupCommit.set({ status, message });
+            resolve(false);
+          };
+        });
       });
-    });
-    mockState.setupUndoEntry.set({
-      targetPair: { provider: 'anthropic', model: 'claude-3-5-sonnet' },
-      committedReceipt: null,
-      commitSeq: 1,
-    });
-    await openRow('setup');
-    await choose(providerSelect('setup'), 'anthropic');
-    await choose(modelSelect('setup'), 'claude-3-5-haiku');
-    button(fixture, 'setup-save')?.click();
-    fixture.detectChanges();
-    expect(query(fixture, 'setup-commit-feedback')?.textContent).toContain('Saving Setup model');
-    expect(button(fixture, 'setup-save')?.disabled).toBe(true);
-    finish();
-    await settle();
-    expect(query(fixture, 'setup-commit-feedback')?.getAttribute('role')).toBe('alert');
-    expect(query(fixture, 'setup-commit-feedback')?.textContent).toContain(message);
-    expect(query(fixture, 'consumer-tier-setup')?.textContent).toContain('Following workspace');
-    expect(selectValue(modelSelect('setup'))).toBe('claude-3-5-haiku');
-    button(fixture, 'consumer-close-setup')?.click();
-    await settle();
-    expect(query(fixture, 'setup-commit-feedback')).toBeNull();
-    expect(button(fixture, 'setup-undo')).toBeNull();
+      mockState.setupUndoEntry.set({
+        targetPair: { provider: 'anthropic', model: 'claude-3-5-sonnet' },
+        committedReceipt: null,
+        commitSeq: 1,
+      });
+      await openRow('setup');
+      await choose(providerSelect('setup'), 'anthropic');
+      await choose(modelSelect('setup'), 'claude-3-5-haiku');
+      button(fixture, 'setup-save')?.click();
+      fixture.detectChanges();
+      expect(query(fixture, 'setup-commit-feedback')?.textContent).toContain(
+        'Saving Setup model',
+      );
+      expect(button(fixture, 'setup-save')?.disabled).toBe(true);
+      finish();
+      await settle();
+      expect(
+        query(fixture, 'setup-commit-feedback')?.getAttribute('role'),
+      ).toBe('alert');
+      expect(query(fixture, 'setup-commit-feedback')?.textContent).toContain(
+        message,
+      );
+      expect(query(fixture, 'consumer-tier-setup')?.textContent).toContain(
+        'Following workspace',
+      );
+      expect(selectValue(modelSelect('setup'))).toBe('claude-3-5-haiku');
+      button(fixture, 'consumer-close-setup')?.click();
+      await settle();
+      expect(query(fixture, 'setup-commit-feedback')).toBeNull();
+      expect(button(fixture, 'setup-undo')).toBeNull();
 
-    mockState.setupCommit.set({ status, message });
-    await settle();
-    expect(query(fixture, 'setup-commit-feedback')?.getAttribute('role')).toBe('alert');
-    expect(button(fixture, 'setup-undo')).toBeNull();
-  });
+      mockState.setupCommit.set({ status, message });
+      await settle();
+      expect(
+        query(fixture, 'setup-commit-feedback')?.getAttribute('role'),
+      ).toBe('alert');
+      expect(button(fixture, 'setup-undo')).toBeNull();
+    },
+  );
 
   it('loads the enhancement provider and model from the new section', async () => {
     mockState.enhancementStore.set({
       status: 'ready',
-      data: { provider: 'anthropic', model: 'claude-3-5-sonnet', timeoutMs: 60000 },
+      data: {
+        provider: 'anthropic',
+        model: 'claude-3-5-sonnet',
+        timeoutMs: 60000,
+      },
       error: null,
     });
     await settle();
-    expect(query(fixture, 'consumer-summary-enhancement')?.textContent).toContain('Claude (API)');
-    expect(query(fixture, 'consumer-summary-enhancement')?.textContent).toContain('claude-3-5-sonnet');
-    expect(query(fixture, 'timeout-effective-display')?.textContent).toContain('60 seconds');
+    expect(
+      query(fixture, 'consumer-summary-enhancement')?.textContent,
+    ).toContain('Claude (API)');
+    expect(
+      query(fixture, 'consumer-summary-enhancement')?.textContent,
+    ).toContain('claude-3-5-sonnet');
+    expect(query(fixture, 'timeout-effective-display')?.textContent).toContain(
+      '60 seconds',
+    );
   });
 
   it('saves an enhancement provider choice with Undo', async () => {
@@ -967,11 +1363,16 @@ describe('ProviderConsumerAssignmentsComponent', () => {
       { enhancement: { provider: 'anthropic', model: 'inherit' } },
       expect.any(Object),
     );
-    expect(saved).toHaveBeenCalledWith({ id: 'enhancement', provider: 'anthropic', model: '' });
+    expect(saved).toHaveBeenCalledWith({
+      id: 'enhancement',
+      provider: 'anthropic',
+      model: '',
+    });
     expect(feedback.toast()?.canUndo).toBe(true);
     await feedback.undo();
     expect(mockState.saveSettings).toHaveBeenLastCalledWith(
-      { enhancement: { provider: '', model: 'inherit' } }, expect.any(Object),
+      { enhancement: { provider: '', model: 'inherit' } },
+      expect.any(Object),
     );
   });
 
@@ -1022,10 +1423,15 @@ describe('ProviderConsumerAssignmentsComponent', () => {
 
   it('saves the latest native provider pick during a post-save eligibility refresh', async () => {
     let finishProviderSave!: () => void;
-    const providerSave = new Promise<void>((resolve) => { finishProviderSave = resolve; });
+    const providerSave = new Promise<void>((resolve) => {
+      finishProviderSave = resolve;
+    });
     mockState.saveSettings.mockImplementationOnce(async (patch) => {
       await providerSave;
-      mockState.backgroundEligibility.update((section) => ({ ...section, status: 'loading' }));
+      mockState.backgroundEligibility.update((section) => ({
+        ...section,
+        status: 'loading',
+      }));
       return mockState.applySettings(patch);
     });
     await openRow('enhancement');
@@ -1042,41 +1448,78 @@ describe('ProviderConsumerAssignmentsComponent', () => {
 
   it('sends a previously saved but currently signed-out pin to the backend on Undo', async () => {
     mockState.memoryStore.set({
-      status: 'ready', data: { curatorProvider: 'openai-codex', curatorModel: 'saved-model' }, error: null,
+      status: 'ready',
+      data: { curatorProvider: 'openai-codex', curatorModel: 'saved-model' },
+      error: null,
     });
-    mockState.setProviderFacts('openai-codex', { connection: 'connected', auth: 'signed-out', stale: false });
+    mockState.setProviderFacts('openai-codex', {
+      connection: 'connected',
+      auth: 'signed-out',
+      stale: false,
+    });
     await openRow('memory-curator');
     await choose(providerSelect('memory-curator'), 'anthropic');
     expect(feedback.toast()?.canUndo).toBe(true);
     await feedback.undo();
 
     expect(mockState.saveSettings).toHaveBeenLastCalledWith(
-      { memory: { curatorProvider: 'openai-codex', curatorModel: 'saved-model' } },
+      {
+        memory: {
+          curatorProvider: 'openai-codex',
+          curatorModel: 'saved-model',
+        },
+      },
       expect.any(Object),
     );
     expect(mockState.memory().data?.curatorProvider).toBe('openai-codex');
   });
 
-  it.each(['loading', 'error'] as const)('saves an inherited Setup model when eligibility is %s without data', async (status) => {
-    mockState.backgroundEligibility.set({ status, data: null, error: null });
-    await openRow('setup');
-    await choose(modelSelect('setup'), 'claude-3-5-haiku');
-    expect(button(fixture, 'setup-save')?.disabled).toBe(false);
-    button(fixture, 'setup-save')?.click();
-    await flushSave();
-    expect(mockState.commitSetupPair).toHaveBeenCalledWith({ provider: '', model: 'claude-3-5-haiku' });
-  });
+  it.each(['loading', 'error'] as const)(
+    'saves an inherited Setup model when eligibility is %s without data',
+    async (status) => {
+      mockState.backgroundEligibility.set({ status, data: null, error: null });
+      await openRow('setup');
+      await choose(modelSelect('setup'), 'claude-3-5-haiku');
+      expect(button(fixture, 'setup-save')?.disabled).toBe(false);
+      button(fixture, 'setup-save')?.click();
+      await flushSave();
+      expect(mockState.commitSetupPair).toHaveBeenCalledWith({
+        provider: '',
+        model: 'claude-3-5-haiku',
+      });
+    },
+  );
 
   it.each([
-    ['memory-curator', { memory: { curatorProvider: 'anthropic', curatorModel: '' } }],
-    ['enhancement', { enhancement: { provider: 'anthropic', model: 'inherit' } }],
-  ] as const)('saves a Claude pin for %s after an eligibility read fails', async (role, patch) => {
-    mockState.backgroundEligibility.set({ status: 'error', data: null, error: 'Could not check availability.' });
-    await openRow(role);
-    expect(options(providerSelect(role)).find(({ value }) => value === 'openai-codex')?.disabled).toBe(true);
-    await choose(providerSelect(role), 'anthropic');
-    expect(mockState.saveSettings).toHaveBeenCalledWith(patch, expect.any(Object));
-  });
+    [
+      'memory-curator',
+      { memory: { curatorProvider: 'anthropic', curatorModel: '' } },
+    ],
+    [
+      'enhancement',
+      { enhancement: { provider: 'anthropic', model: 'inherit' } },
+    ],
+  ] as const)(
+    'saves a Claude pin for %s after an eligibility read fails',
+    async (role, patch) => {
+      mockState.backgroundEligibility.set({
+        status: 'error',
+        data: null,
+        error: 'Could not check availability.',
+      });
+      await openRow(role);
+      expect(
+        options(providerSelect(role)).find(
+          ({ value }) => value === 'openai-codex',
+        )?.disabled,
+      ).toBe(true);
+      await choose(providerSelect(role), 'anthropic');
+      expect(mockState.saveSettings).toHaveBeenCalledWith(
+        patch,
+        expect.any(Object),
+      );
+    },
+  );
 
   it('saves only the latest model picked while the provider save is in flight', async () => {
     let finishProviderSave: () => void = () => undefined;
@@ -1084,7 +1527,10 @@ describe('ProviderConsumerAssignmentsComponent', () => {
       finishProviderSave = () => resolve();
     });
     mockState.saveSettings.mockImplementationOnce(async (patch) => {
-      mockState.commitState.update((commit) => ({ ...commit, status: 'saving' }));
+      mockState.commitState.update((commit) => ({
+        ...commit,
+        status: 'saving',
+      }));
       await providerSave;
       return mockState.applySettings(patch);
     });
@@ -1123,7 +1569,10 @@ describe('ProviderConsumerAssignmentsComponent', () => {
       finishProviderSave = () => resolve();
     });
     mockState.saveSettings.mockImplementationOnce(async (patch) => {
-      mockState.commitState.update((commit) => ({ ...commit, status: 'saving' }));
+      mockState.commitState.update((commit) => ({
+        ...commit,
+        status: 'saving',
+      }));
       await providerSave;
       return mockState.applySettings(patch);
     });
@@ -1132,7 +1581,11 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     await choose(providerSelect('enhancement'), 'anthropic');
     await choose(providerSelect('enhancement'), 'ollama');
     expect(selectValue(providerSelect('enhancement'))).toBe('ollama');
-    mockState.setProviderFacts('ollama', { connection: 'connected', auth: 'signed-out', stale: false });
+    mockState.setProviderFacts('ollama', {
+      connection: 'connected',
+      auth: 'signed-out',
+      stale: false,
+    });
     await settle();
     expect(query(fixture, 'readiness-alert-enhancement')).toBeTruthy();
 
@@ -1146,7 +1599,11 @@ describe('ProviderConsumerAssignmentsComponent', () => {
   });
 
   it('retries an unloaded enhancement section', async () => {
-    mockState.enhancementStore.set({ status: 'unloaded', data: null, error: null });
+    mockState.enhancementStore.set({
+      status: 'unloaded',
+      data: null,
+      error: null,
+    });
     await settle();
     expect(query(fixture, 'consumer-notloaded-enhancement')).toBeTruthy();
     expect(query(fixture, 'timeout-effective-display')).toBeNull();
@@ -1166,11 +1623,17 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(label).not.toBeNull();
     expect(label?.htmlFor).toBe(control?.id);
     expect(control?.id).toBe('enhance-timeout-input');
-    expect(field?.querySelector('[data-ptah-field]')?.getAttribute('data-size')).toBe('sm');
+    expect(
+      field?.querySelector('[data-ptah-field]')?.getAttribute('data-size'),
+    ).toBe('sm');
 
-    const linkedLabels = fixture.nativeElement.querySelectorAll('label[for]') as NodeListOf<HTMLLabelElement>;
+    const linkedLabels = fixture.nativeElement.querySelectorAll(
+      'label[for]',
+    ) as NodeListOf<HTMLLabelElement>;
     for (const linkedLabel of linkedLabels) {
-      expect(fixture.nativeElement.querySelector(`#${linkedLabel.htmlFor}`)).not.toBeNull();
+      expect(
+        fixture.nativeElement.querySelector(`#${linkedLabel.htmlFor}`),
+      ).not.toBeNull();
     }
   });
 
@@ -1181,20 +1644,26 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     button(fixture, 'timeout-save-button')?.click();
     await flushSave();
     expect(mockState.saveSettings).toHaveBeenCalledWith(
-      { enhancement: { timeoutMs: 180000 } }, expect.any(Object),
+      { enhancement: { timeoutMs: 180000 } },
+      expect.any(Object),
     );
     expect(saved).toHaveBeenCalledWith(180);
     expect(feedback.toast()?.canUndo).toBe(true);
     await feedback.undo();
     expect(mockState.saveSettings).toHaveBeenLastCalledWith(
-      { enhancement: { timeoutMs: 120000 } }, expect.any(Object),
+      { enhancement: { timeoutMs: 120000 } },
+      expect.any(Object),
     );
   });
 
   it('validates the timeout against the registered settings bounds', () => {
     typeTimeout('10');
-    expect(query(fixture, 'timeout-validation-error')?.textContent).toContain('15 and 600');
-    expect(isDisabledControl(button(fixture, 'timeout-save-button'))).toBe(true);
+    expect(query(fixture, 'timeout-validation-error')?.textContent).toContain(
+      '15 and 600',
+    );
+    expect(isDisabledControl(button(fixture, 'timeout-save-button'))).toBe(
+      true,
+    );
   });
 
   it('keeps the saved timeout on a refused write', async () => {
@@ -1205,7 +1674,10 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(inputEl(fixture, 'timeout-input')?.value).toBe('120');
     // The refusal is the page toast's alone; nothing inline repeats it.
     expect(query(fixture, 'timeout-save-error')).toBeNull();
-    expect(feedback.toast()).toMatchObject({ tone: 'alert', message: SAVE_REFUSED_MESSAGE });
+    expect(feedback.toast()).toMatchObject({
+      tone: 'alert',
+      message: SAVE_REFUSED_MESSAGE,
+    });
   });
 
   it('does not report a failed assignment as saved', async () => {
@@ -1228,7 +1700,11 @@ describe('ProviderConsumerAssignmentsComponent', () => {
   });
 
   it('loads the active catalog for a saved curator override with a missing key', async () => {
-    mockState.setProviderFacts('openrouter', { connection: 'connected', auth: 'signed-out', stale: false });
+    mockState.setProviderFacts('openrouter', {
+      connection: 'connected',
+      auth: 'signed-out',
+      stale: false,
+    });
     const initial = mockState.routeStore().data;
     if (!initial) throw new Error('Missing initial route');
     mockState.memoryStore.set({
@@ -1259,12 +1735,19 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(mockState.memoryStore().data?.curatorProvider).toBe('openrouter');
     expect(query(fixture, 'provider-model-picker-error')).toBeNull();
     expect(query(fixture, 'readiness-alert-memory-curator')).toBeNull();
-    expect(query(fixture, 'saved-provider-fallback')?.textContent).toContain('saved OpenRouter override is unavailable');
-    expect(query(fixture, 'consumer-summary-memory-curator')?.textContent).toContain('Claude (subscription)');
+    expect(query(fixture, 'saved-provider-fallback')?.textContent).toContain(
+      'saved OpenRouter override is unavailable',
+    );
+    expect(
+      query(fixture, 'consumer-summary-memory-curator')?.textContent,
+    ).toContain('Claude (subscription)');
     expect(mockState.saveSettings).not.toHaveBeenCalled();
 
     await choose(providerSelect('memory-curator'), 'anthropic');
-    expect(mockModelsLoader.listModels.mock.calls).toEqual([['claude-cli'], ['anthropic']]);
+    expect(mockModelsLoader.listModels.mock.calls).toEqual([
+      ['claude-cli'],
+      ['anthropic'],
+    ]);
     expect(query(fixture, 'saved-provider-fallback')).toBeNull();
     expect(mockState.saveSettings).toHaveBeenCalledWith(
       { memory: { curatorProvider: 'anthropic', curatorModel: '' } },
@@ -1292,14 +1775,26 @@ describe('ProviderConsumerAssignmentsComponent', () => {
       error: null,
     });
     await openRow('memory-curator');
-    expect(query(fixture, 'consumer-editor-memory-curator')?.textContent).toContain('Resolving the active provider');
+    expect(
+      query(fixture, 'consumer-editor-memory-curator')?.textContent,
+    ).toContain('Resolving the active provider');
     expect(mockModelsLoader.listModels).not.toHaveBeenCalled();
 
-    mockState.routeStore.set({ status: 'ready', data: subscription, error: null });
+    mockState.routeStore.set({
+      status: 'ready',
+      data: subscription,
+      error: null,
+    });
     await settle();
-    expect(trigger(providerSelect('memory-curator')).textContent).toContain('Claude (subscription) (inherited)');
-    expect(trigger(modelSelect('memory-curator')).textContent).toContain('haiku tier');
-    expect(query(fixture, 'consumer-summary-memory-curator')?.textContent).toContain('Default (haiku tier)');
+    expect(trigger(providerSelect('memory-curator')).textContent).toContain(
+      'Claude (subscription) (inherited)',
+    );
+    expect(trigger(modelSelect('memory-curator')).textContent).toContain(
+      'haiku tier',
+    );
+    expect(
+      query(fixture, 'consumer-summary-memory-curator')?.textContent,
+    ).toContain('Default (haiku tier)');
     expect(mockModelsLoader.listModels.mock.calls).toEqual([['claude-cli']]);
     expect(query(fixture, 'provider-model-picker-error')).toBeNull();
     expect(mockState.saveSettings).not.toHaveBeenCalled();
@@ -1314,7 +1809,9 @@ describe('ProviderConsumerAssignmentsComponent', () => {
   it('clears the old editor on a workspace switch and loads the new route independently', async () => {
     let finishOldRequest!: (value: { models: []; error: string }) => void;
     mockModelsLoader.listModels.mockReturnValueOnce(
-      new Promise((resolve) => { finishOldRequest = resolve; }),
+      new Promise((resolve) => {
+        finishOldRequest = resolve;
+      }),
     );
     await openRow('memory-curator');
     expect(mockModelsLoader.listModels.mock.calls).toEqual([['anthropic']]);
@@ -1322,56 +1819,99 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     scope.switchTo('/another');
     const route = mockState.routeStore().data;
     if (!route) throw new Error('Missing initial route');
-    mockState.routeStore.set({ status: 'ready', data: { ...route, driverProviderId: 'z-ai' }, error: null });
+    mockState.routeStore.set({
+      status: 'ready',
+      data: { ...route, driverProviderId: 'z-ai' },
+      error: null,
+    });
     await settle();
     expect(query(fixture, 'picker-memory-curator')).toBeNull();
 
     await openRow('memory-curator');
     finishOldRequest({ models: [], error: 'old workspace error' });
     await settle();
-    expect(mockModelsLoader.listModels.mock.calls).toEqual([['anthropic'], ['z-ai']]);
+    expect(mockModelsLoader.listModels.mock.calls).toEqual([
+      ['anthropic'],
+      ['z-ai'],
+    ]);
     expect(query(fixture, 'provider-model-picker-error')).toBeNull();
   });
 
   it('shows mixed-role decision reasons and disclosures in the pickers', async () => {
     mockState.backgroundEligibility.set({
-      status: 'ready', data: makeEligibility(TEST_BACKGROUND_ADMISSION_AGREEMENT.mixedRoleMatrix), error: null,
+      status: 'ready',
+      data: makeEligibility(
+        TEST_BACKGROUND_ADMISSION_AGREEMENT.mixedRoleMatrix,
+      ),
+      error: null,
     });
     for (const role of ['setup', 'memory-curator'] as const) {
       await openRow(role);
       const providers = options(providerSelect(role));
-      expect(providers.find(({ value }) => value === 'kimi-cli')).toEqual(expect.objectContaining({
-        disabled: false,
-        description: expect.stringContaining('Sign-in is checked when the job starts.'),
-      }));
-      expect(providers.find(({ value }) => value === 'openai-codex')?.description).not.toContain('local history');
+      expect(providers.find(({ value }) => value === 'kimi-cli')).toEqual(
+        expect.objectContaining({
+          disabled: false,
+          description: expect.stringContaining(
+            'Sign-in is checked when the job starts.',
+          ),
+        }),
+      );
+      const codex = providers.find(({ value }) => value === 'openai-codex');
+      expect(codex).toBeDefined();
+      expect(codex?.description ?? '').not.toContain('local history');
     }
     await openRow('enhancement');
-    expect(options(providerSelect('enhancement')).find(({ value }) => value === 'kimi-cli')).toEqual(expect.objectContaining({
-      disabled: true, label: expect.stringContaining('unavailable for this role'),
-    }));
+    expect(
+      options(providerSelect('enhancement')).find(
+        ({ value }) => value === 'kimi-cli',
+      ),
+    ).toEqual(
+      expect.objectContaining({
+        disabled: true,
+        label: expect.stringContaining('unavailable for this role'),
+      }),
+    );
   });
 
   it('describes the native Setup tools-off behavior in the provider picker', async () => {
     await openRow('setup');
     const providers = options(providerSelect('setup'));
-    const codex = providers.find(({ value }) => value === 'openai-codex')?.description;
+    const codex = providers.find(
+      ({ value }) => value === 'openai-codex',
+    )?.description;
     expect(codex).toContain('Setup’s tools-off steps run with no tools.');
     expect(codex).not.toContain('local history');
-    expect(providers.find(({ value }) => value === 'kimi-cli')?.description).toContain('built-in tools');
+    expect(
+      providers.find(({ value }) => value === 'kimi-cli')?.description,
+    ).toContain('built-in tools');
   });
 
   it('keeps a saved Codex pin when availability cannot be checked', async () => {
     mockState.memoryStore.set({
-      status: 'ready', data: { curatorProvider: 'openai-codex', curatorModel: 'saved-model' }, error: null,
+      status: 'ready',
+      data: { curatorProvider: 'openai-codex', curatorModel: 'saved-model' },
+      error: null,
     });
-    mockState.backgroundEligibility.set({ status: 'error', data: null, error: 'Could not check availability.' });
+    mockState.backgroundEligibility.set({
+      status: 'error',
+      data: null,
+      error: 'Could not check availability.',
+    });
     await openRow('memory-curator');
     expect(selectValue(providerSelect('memory-curator'))).toBe('openai-codex');
-    expect(options(providerSelect('memory-curator')).find(({ value }) => value === 'openai-codex')).toEqual(expect.objectContaining({
-      disabled: true, label: expect.stringContaining('could not check availability'),
-    }));
-    expect(query(fixture, 'saved-readiness-memory-curator')?.textContent).toContain('could not check availability');
+    expect(
+      options(providerSelect('memory-curator')).find(
+        ({ value }) => value === 'openai-codex',
+      ),
+    ).toEqual(
+      expect.objectContaining({
+        disabled: true,
+        label: expect.stringContaining('could not check availability'),
+      }),
+    );
+    expect(
+      query(fixture, 'saved-readiness-memory-curator')?.textContent,
+    ).toContain('could not check availability');
     expect(mockModelsLoader.listModels).not.toHaveBeenCalled();
     expect(mockState.saveSettings).not.toHaveBeenCalled();
   });
@@ -1381,13 +1921,21 @@ describe('ProviderConsumerAssignmentsComponent', () => {
       mockState.commitState.update((commit) => ({
         ...commit,
         status: 'partial',
-        rejections: [{ fields: ['memory.curatorProvider'], code: 'AUTH_REQUIRED', cause: 'stale-credentials' }],
+        rejections: [
+          {
+            fields: ['memory.curatorProvider'],
+            code: 'AUTH_REQUIRED',
+            cause: 'stale-credentials',
+          },
+        ],
       }));
       return true;
     });
     await openRow('memory-curator');
     await choose(providerSelect('memory-curator'), 'openai-codex');
-    expect(query(fixture, 'assignment-rejection')?.textContent).toContain('credentials have expired');
+    expect(query(fixture, 'assignment-rejection')?.textContent).toContain(
+      'credentials have expired',
+    );
     expect(selectValue(providerSelect('memory-curator'))).toBe('');
     expect(mockState.memoryStore().data?.curatorProvider).toBe('');
   });
@@ -1397,8 +1945,13 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     mockState.publishSetup(previous);
     mockState.commitSetupPair.mockImplementationOnce(async () => {
       mockState.setupCommit.set({
-        status: 'invalid', message: 'Choose an available provider and model for Setup.',
-        rejection: { code: 'SETUP_MODEL_INVALID', cause: 'approved-exception', blockingCell: 'setup-tools-off' },
+        status: 'invalid',
+        message: 'Choose an available provider and model for Setup.',
+        rejection: {
+          code: 'SETUP_MODEL_INVALID',
+          cause: 'approved-exception',
+          blockingCell: 'setup-tools-off',
+        },
       });
       return false;
     });
@@ -1415,12 +1968,20 @@ describe('ProviderConsumerAssignmentsComponent', () => {
 
   it('checks saveable even when a stale saved pin remains visible', async () => {
     mockState.memoryStore.set({
-      status: 'ready', data: { curatorProvider: 'openai-codex', curatorModel: 'saved-model' }, error: null,
+      status: 'ready',
+      data: { curatorProvider: 'openai-codex', curatorModel: 'saved-model' },
+      error: null,
     });
-    mockState.setProviderFacts('openai-codex', { connection: 'connected', auth: 'authenticated', stale: true });
+    mockState.setProviderFacts('openai-codex', {
+      connection: 'connected',
+      auth: 'authenticated',
+      stale: true,
+    });
     await openRow('memory-curator');
     await choose(modelSelect('memory-curator'), 'claude-3-5-haiku');
-    expect(query(fixture, 'readiness-alert-memory-curator')?.textContent).toContain('credentials have expired');
+    expect(
+      query(fixture, 'readiness-alert-memory-curator')?.textContent,
+    ).toContain('credentials have expired');
     expect(mockState.saveSettings).not.toHaveBeenCalled();
   });
 });

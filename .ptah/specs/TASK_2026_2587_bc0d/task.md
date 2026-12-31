@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2587_bc0d
-status: in_review
+status: done
 type: BUGFIX
 title: Use explicit options for host Git calls
 depends_on: []

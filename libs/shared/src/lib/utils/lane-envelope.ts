@@ -14,10 +14,28 @@
  * sender and must never be used as an identity or to authorize anything.
  */
 
-import { LANE_STOP_REASONS, type LaneStopReason } from '../types/agent-process.types';
+import {
+  LANE_STOP_REASONS,
+  type LaneStopReason,
+} from '../types/agent-process.types';
 
 export const BUDGET_MONITOR_CLI = 'ptah-budget-monitor';
 export const BUDGET_MONITOR_LABEL = 'Ptah budget monitor';
+
+export const JOINED_NOTICE_HEADER_PREFIX = 'Notices while you were busy';
+
+export function joinedNoticeHeader(count: number): string {
+  return `${JOINED_NOTICE_HEADER_PREFIX} (${count}):`;
+}
+
+export function joinedNoticePartHeader(
+  index: number,
+  total: number,
+  label: string,
+): string {
+  const safeLabel = label.replace(/[\r\n]+/g, ' ').trim() || 'peer';
+  return `--- Notice ${index} of ${total}: ${safeLabel} ---`;
+}
 
 export type LaneEnvelopeKind = 'report' | 'completed';
 
@@ -134,7 +152,9 @@ export function parseLaneEnvelope(text: string): LaneEnvelope | null {
   if (!agentId || !agent || !cli) return null;
   const status = attributes.get('status');
   const verdict = attributes.get('verdict');
-  const stopReason = LANE_STOP_REASONS.find(reason => reason === attributes.get('stop-reason'));
+  const stopReason = LANE_STOP_REASONS.find(
+    (reason) => reason === attributes.get('stop-reason'),
+  );
   return {
     kind: TAG_KIND[match[1]],
     agentId,
@@ -160,4 +180,98 @@ export function laneEnvelopePeerLabel(envelope: LaneEnvelope): string {
   if (envelope.cli === BUDGET_MONITOR_CLI) return BUDGET_MONITOR_LABEL;
   const sender = envelope.cli === SESSION_CHILD_CLI ? 'session' : envelope.cli;
   return `${sender} · ${envelope.agent}`;
+}
+
+export const JOINED_CARRIED_SECTION_HEADER =
+  '--- Not new, written after the report ---';
+
+const JOINED_NOTICE_HEADER_PATTERN =
+  /^\s*Notices while you were busy \((\d+)\):[ \t]*(?:\r?\n|$)/;
+const JOINED_FIRST_PART_PATTERN =
+  /^\s*--- Notice 1 of (\d+): [^\r\n]+ ---[ \t]*\r?\n/;
+// A report body is verbatim, so a delimiter line alone proves nothing. It
+// frames the batch only between two complete envelopes: directly after a
+// closing tag and directly before the next opening tag.
+const JOINED_PART_BOUNDARY_PATTERN =
+  /<\/(?:agent-report|agent-lane-completed)>[ \t]*\r?\n[ \t]*\r?\n(--- Notice (\d+) of (\d+): [^\r\n]+ ---[ \t]*\r?\n)(?=<(?:agent-report|agent-lane-completed)\s)/g;
+const JOINED_CARRIED_BOUNDARY_PATTERN =
+  /<\/(?:agent-report|agent-lane-completed)>[ \t]*\r?\n[ \t]*\r?\n(?=--- Not new, written after the report ---[ \t]*(?:\r?\n|$))/g;
+const JOINED_PART_HEADER_LINE_PATTERN = /^--- Notice \d+ of \d+: /m;
+const JOINED_CARRIED_HEADER_LINE_PATTERN =
+  /^--- Not new, written after the report ---[ \t]*$/m;
+
+export interface JoinedLaneNoticeBatch {
+  readonly envelopes: readonly LaneEnvelope[];
+  /** The text below the carried-note header, verbatim and trimmed. */
+  readonly carried?: string;
+}
+
+/**
+ * Parse a joined peer-notice batch produced by `ParentNoticeGate`. Returns
+ * `null` unless the text starts with `Notices while you were busy (N):`,
+ * contains exactly `N` ordered `--- Notice i of N: <label> ---` parts with
+ * no preamble text before part 1, and every part parses via `parseLaneEnvelope`.
+ * A delimiter-like line inside a report body is body text. An optional trailing
+ * `--- Not new, written after the report ---` section is no envelope part; its
+ * text is returned as `carried`. Ambiguous text (a wrong part count, order or
+ * total, two carried sections, or a part header in the carried text) is `null`.
+ */
+export function parseJoinedLaneBatch(
+  text: string,
+): JoinedLaneNoticeBatch | null {
+  const headerMatch = JOINED_NOTICE_HEADER_PATTERN.exec(text);
+  if (!headerMatch) return null;
+  const count = Number(headerMatch[1]);
+  if (!Number.isInteger(count) || count < 1) return null;
+
+  const rest = text.slice(headerMatch[0].length);
+  const first = JOINED_FIRST_PART_PATTERN.exec(rest);
+  if (!first || Number(first[1]) !== count) return null;
+
+  // Count over the whole text: a body can forge a part or a carried section,
+  // and text cut off before the count would hide the real parts behind it.
+  const boundaries = [...rest.matchAll(JOINED_PART_BOUNDARY_PATTERN)];
+  if (boundaries.length !== count - 1) return null;
+  const carriedSections = [...rest.matchAll(JOINED_CARRIED_BOUNDARY_PATTERN)];
+
+  // Before the last part, a carried header is quoted body text.
+  const lastPartStart = boundaries.at(-1)?.index ?? 0;
+  const trailingCarried = carriedSections.filter(
+    ({ index }) => index > lastPartStart,
+  );
+  if (trailingCarried.length > 1) return null;
+  const carried = trailingCarried[0];
+  const partsEnd = carried ? carried.index + carried[0].length : rest.length;
+  const carriedText = rest
+    .slice(partsEnd)
+    .replace(JOINED_CARRIED_SECTION_HEADER, '')
+    .trim();
+  if (
+    JOINED_PART_HEADER_LINE_PATTERN.test(carriedText) ||
+    JOINED_CARRIED_HEADER_LINE_PATTERN.test(carriedText)
+  )
+    return null;
+
+  const envelopes: LaneEnvelope[] = [];
+  let start = first[0].length;
+  for (let i = 0; i < count; i++) {
+    const next = boundaries[i];
+    if (next && (Number(next[2]) !== i + 2 || Number(next[3]) !== count)) {
+      return null;
+    }
+    const nextStart = next ? next.index + next[0].length : partsEnd;
+    const end = next ? nextStart - next[1].length : partsEnd;
+    const envelope = parseLaneEnvelope(rest.slice(start, end));
+    if (!envelope) return null;
+    envelopes.push(envelope);
+    start = nextStart;
+  }
+  return { envelopes, ...(carriedText ? { carried: carriedText } : {}) };
+}
+
+/** The envelopes of a joined batch, without its carried-note text. */
+export function parseJoinedLaneNotices(
+  text: string,
+): readonly LaneEnvelope[] | null {
+  return parseJoinedLaneBatch(text)?.envelopes ?? null;
 }

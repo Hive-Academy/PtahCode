@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2503_4792
-status: in_review
+status: done
 type: FEATURE
 title: 'Phase D: delegate edits and add per-turn call ceiling'
 depends_on: []

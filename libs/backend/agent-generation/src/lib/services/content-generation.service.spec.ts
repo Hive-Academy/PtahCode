@@ -15,7 +15,9 @@ jest.mock('@ptah-extension/settings-core', () => ({
 }));
 
 jest.mock('@ptah-extension/agent-sdk', () => ({
-  ...jest.requireActual('../../../../agent-sdk/src/lib/background-run/background-run.errors'),
+  ...jest.requireActual(
+    '../../../../agent-sdk/src/lib/background-run/background-run.errors',
+  ),
   SDK_TOKENS: {
     SDK_INTERNAL_QUERY_SERVICE: Symbol.for('InternalQueryService'),
     SDK_PLUGIN_LOADER: Symbol.for('SdkPluginLoader'),
@@ -53,10 +55,6 @@ jest.mock('./subagent-tool-allowlist', () => {
   };
 });
 
-jest.mock('fs', () => ({
-  readFileSync: jest.fn().mockReturnValue('## Project Profile\n\nMock content'),
-}));
-
 import {
   ContentGenerationService,
   GenerationAbortedError,
@@ -75,9 +73,11 @@ import type {
   BackgroundRunTarget,
   ResolvedSetupSnapshot,
 } from '@ptah-extension/agent-sdk';
-import { readFileSync } from 'fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { createMockFileSystemProvider } from '@ptah-extension/platform-core/testing';
+import { PHASE_CONFIGS } from '../types/multi-phase.types';
 import { computeWorkspaceFingerprint } from './analysis-fingerprint';
 import { GENERATION_RUBRIC_RULES } from './generation-prompt-rules';
 
@@ -89,9 +89,6 @@ const discoverPluginSkillsMock = discoverPluginSkills as jest.MockedFunction<
 >;
 const formatSkillsForPromptMock = formatSkillsForPrompt as jest.MockedFunction<
   typeof formatSkillsForPrompt
->;
-const readFileSyncMock = readFileSync as jest.MockedFunction<
-  typeof readFileSync
 >;
 
 interface MockLogger {
@@ -154,7 +151,10 @@ describe('ContentGenerationService', () => {
   let mockInternalQueryService: { execute: jest.Mock };
   let mockWorkspaceLlm: { resolveForPath: jest.Mock };
   let mockFreshness: { getStatus: jest.Mock };
-  let mockAnalysisStorage: { resolveAuthorizedAnalysisDir: jest.Mock };
+  let mockAnalysisStorage: {
+    resolveAuthorizedAnalysisDir: jest.Mock;
+    readPhaseFile: jest.Mock;
+  };
 
   beforeEach(() => {
     mockLogger = {
@@ -191,6 +191,7 @@ describe('ContentGenerationService', () => {
       resolveAuthorizedAnalysisDir: jest.fn(
         (_root: string, dir: string) => dir,
       ),
+      readPhaseFile: jest.fn(async () => null),
     };
 
     SdkStreamProcessorMock.mockImplementation(
@@ -1157,7 +1158,11 @@ Default authored fallback
           mockLogger as never,
           mockInternalQueryService as never,
           mockWorkspaceLlm as never,
-          null, undefined, null, null, null,
+          null,
+          undefined,
+          null,
+          null,
+          null,
           { resolveWorkspaceTarget, assertTargetDispatchable } as never,
           { runResolved } as never,
         ),
@@ -1176,8 +1181,12 @@ Default authored fallback
         setupSnapshot: { ...snapshot, model: 'ignored-snapshot-model' },
         model: 'ignored-model',
       });
-      const [legacy, explicit] = mockInternalQueryService.execute.mock.calls.map(([config]) => config);
-      expect(explicit).toEqual({ ...legacy, abortController: expect.any(AbortController) });
+      const [legacy, explicit] =
+        mockInternalQueryService.execute.mock.calls.map(([config]) => config);
+      expect(explicit).toEqual({
+        ...legacy,
+        abortController: expect.any(AbortController),
+      });
       expect(explicit.auth).toBe(snapshot.auth);
       expect(explicit.model).toBe(snapshot.model);
       expect(background.resolveWorkspaceTarget).not.toHaveBeenCalled();
@@ -1191,18 +1200,35 @@ Default authored fallback
         mcpServerRunning: false,
         setupLaunch: { kind: 'sdk' as const, snapshot, target: sdkTarget },
       };
-      await background.service.generateContent(dynamicTemplate, mockContext, options);
+      await background.service.generateContent(
+        dynamicTemplate,
+        mockContext,
+        options,
+      );
       expect(mockInternalQueryService.execute).toHaveBeenCalledTimes(1);
 
-      background.assertTargetDispatchable.mockRejectedValueOnce(Object.assign(new Error('Cooldown'), {
-        name: 'ProviderQuotaError',
-        retryAfterMs: 2500,
-      }));
-      const result = await background.service.generateContent(dynamicTemplate, mockContext, options);
+      background.assertTargetDispatchable.mockRejectedValueOnce(
+        Object.assign(new Error('Cooldown'), {
+          name: 'ProviderQuotaError',
+          retryAfterMs: 2500,
+        }),
+      );
+      const result = await background.service.generateContent(
+        dynamicTemplate,
+        mockContext,
+        options,
+      );
 
       expect(result.error).toBeInstanceOf(BackgroundRunError);
-      expect(result.error).toMatchObject({ cause: 'quota', providerId: snapshot.providerId, retryAfterMs: 2500 });
-      expect(background.assertTargetDispatchable.mock.calls).toEqual([[sdkTarget], [sdkTarget]]);
+      expect(result.error).toMatchObject({
+        cause: 'quota',
+        providerId: snapshot.providerId,
+        retryAfterMs: 2500,
+      });
+      expect(background.assertTargetDispatchable.mock.calls).toEqual([
+        [sdkTarget],
+        [sdkTarget],
+      ]);
       expect(mockInternalQueryService.execute).toHaveBeenCalledTimes(1);
       expect(background.resolveWorkspaceTarget).not.toHaveBeenCalled();
       expect(mockWorkspaceLlm.resolveForPath).not.toHaveBeenCalled();
@@ -1211,12 +1237,16 @@ Default authored fallback
     it('uses a single workspace resolution and its SDK snapshot directly', async () => {
       const background = withBackground();
       background.resolveWorkspaceTarget.mockResolvedValue({
-        kind: 'ready-sdk', snapshot, target: sdkTarget,
+        kind: 'ready-sdk',
+        snapshot,
+        target: sdkTarget,
       });
       await background.service.generateContent(dynamicTemplate, mockContext);
       expect(background.resolveWorkspaceTarget).toHaveBeenCalledTimes(1);
       expect(background.resolveWorkspaceTarget).toHaveBeenCalledWith(
-        'setup', mockContext.rootPath, expect.any(AbortSignal),
+        'setup',
+        mockContext.rootPath,
+        expect.any(AbortSignal),
       );
       expect(mockWorkspaceLlm.resolveForPath).not.toHaveBeenCalled();
       expect(background.runResolved).not.toHaveBeenCalled();
@@ -1225,101 +1255,164 @@ Default authored fallback
       expect(config.auth).toBe(snapshot.auth);
     });
 
-    it.each(['launch', 'workspace'] as const)('dispatches the exact native %s target', async (source) => {
+    it.each(['launch', 'workspace'] as const)(
+      'dispatches the exact native %s target',
+      async (source) => {
+        const background = withBackground();
+        background.resolveWorkspaceTarget.mockResolvedValue({
+          kind: 'ready-native',
+          target: nativeTarget,
+        });
+        const onStreamEvent = jest.fn();
+        background.runResolved.mockImplementation(
+          async (request: BackgroundRunRequest) => {
+            request.onEvent?.({ type: 'text-delta', text: 'section draft' });
+            request.onEvent?.({ type: 'tool-start', name: 'read' });
+            request.onEvent?.({ type: 'tool-end', name: 'read' });
+            const json = { sections: { SECTION_A: 'Native generated value' } };
+            expect(request.decode?.(json)).toMatchObject({ ok: true });
+            expect(request.decode?.({ sections: { SECTION_A: null } })).toEqual(
+              { ok: false },
+            );
+            expect(
+              request.decode?.({ sections: { SECTION_A: '', extra: '' } }),
+            ).toEqual({ ok: false });
+            return { jobId: 'job-content', json };
+          },
+        );
+        const nativeTemplate = {
+          ...dynamicTemplate,
+          content: dynamicTemplate.content.replaceAll(
+            'LLM:SECTION_A',
+            'VAR:SECTION_A',
+          ),
+        };
+        const result = await background.service.generateContent(
+          nativeTemplate,
+          mockContext,
+          {
+            mcpServerRunning: false,
+            onStreamEvent,
+            ...(source === 'launch'
+              ? {
+                  setupLaunch: { kind: 'native', target: nativeTarget },
+                  setupSnapshot: snapshot,
+                  model: 'ignored-model',
+                }
+              : {}),
+          },
+        );
+        expect(result.value).toMatchObject({
+          jobId: 'job-content',
+          content: expect.stringContaining('Native generated value'),
+          tailoredSections: 1,
+        });
+        expect(background.resolveWorkspaceTarget).toHaveBeenCalledTimes(
+          source === 'launch' ? 0 : 1,
+        );
+        expect(background.runResolved).toHaveBeenCalledTimes(1);
+        const [request, target] = background.runResolved.mock.calls[0];
+        expect(target).toBe(nativeTarget);
+        expect(request).toMatchObject({
+          cwd: resolve(mockContext.rootPath),
+          role: 'setup',
+          maxCorrections: 0,
+          toolPolicy: 'default',
+          ptahMcp: 'optional',
+          systemPrompt: expect.stringContaining('untrusted workspace data'),
+        });
+        expect(
+          onStreamEvent.mock.calls.map(([event]) => event.flatEvent.eventType),
+        ).toEqual([
+          'message_start',
+          'text_delta',
+          'tool_start',
+          'tool_result',
+          'message_complete',
+        ]);
+        expect(mockInternalQueryService.execute).not.toHaveBeenCalled();
+        expect(mockWorkspaceLlm.resolveForPath).not.toHaveBeenCalled();
+      },
+    );
+
+    it('closes the native stream when the runner rejects', async () => {
       const background = withBackground();
-      background.resolveWorkspaceTarget.mockResolvedValue({ kind: 'ready-native', target: nativeTarget });
       const onStreamEvent = jest.fn();
-      background.runResolved.mockImplementation(async (request: BackgroundRunRequest) => {
-        request.onEvent?.({ type: 'text-delta', text: 'section draft' });
-        request.onEvent?.({ type: 'tool-start', name: 'read' });
-        request.onEvent?.({ type: 'tool-end', name: 'read' });
-        const json = { sections: { SECTION_A: 'Native generated value' } };
-        expect(request.decode?.(json)).toMatchObject({ ok: true });
-        expect(request.decode?.({ sections: { SECTION_A: null } })).toEqual({ ok: false });
-        expect(request.decode?.({ sections: { SECTION_A: '', extra: '' } })).toEqual({ ok: false });
-        return { jobId: 'job-content', json };
+      const failure = new BackgroundRunError('timeout', {
+        providerId: nativeTarget.providerId,
       });
-      const nativeTemplate = {
-        ...dynamicTemplate,
-        content: dynamicTemplate.content.replaceAll('LLM:SECTION_A', 'VAR:SECTION_A'),
-      };
-      const result = await background.service.generateContent(nativeTemplate, mockContext, {
-        mcpServerRunning: false,
-        onStreamEvent,
-        ...(source === 'launch' ? {
+      background.runResolved.mockRejectedValue(failure);
+
+      const result = await background.service.generateContent(
+        dynamicTemplate,
+        mockContext,
+        {
+          mcpServerRunning: false,
           setupLaunch: { kind: 'native', target: nativeTarget },
-          setupSnapshot: snapshot,
-          model: 'ignored-model',
-        } : {}),
-      });
-      expect(result.value).toMatchObject({
-        jobId: 'job-content',
-        content: expect.stringContaining('Native generated value'),
-        tailoredSections: 1,
-      });
-      expect(background.resolveWorkspaceTarget).toHaveBeenCalledTimes(source === 'launch' ? 0 : 1);
-      expect(background.runResolved).toHaveBeenCalledTimes(1);
-      const [request, target] = background.runResolved.mock.calls[0];
-      expect(target).toBe(nativeTarget);
-      expect(request).toMatchObject({
-        cwd: resolve(mockContext.rootPath),
-        role: 'setup',
-        maxCorrections: 0,
-        toolPolicy: 'default',
-        ptahMcp: 'optional',
-        systemPrompt: expect.stringContaining('untrusted workspace data'),
-      });
-      expect(onStreamEvent.mock.calls.map(([event]) => event.flatEvent.eventType)).toEqual([
-        'message_start', 'text_delta', 'tool_start', 'tool_result', 'message_complete',
-      ]);
-      expect(mockInternalQueryService.execute).not.toHaveBeenCalled();
-      expect(mockWorkspaceLlm.resolveForPath).not.toHaveBeenCalled();
+          onStreamEvent,
+        },
+      );
+
+      expect(result.error).toBe(failure);
+      expect(
+        onStreamEvent.mock.calls.map(([event]) => event.flatEvent.eventType),
+      ).toEqual(['message_start', 'message_complete']);
+      expect(onStreamEvent.mock.calls.at(-1)?.[0].content).toContain(
+        'generation failed',
+      );
     });
 
-  it('closes the native stream when the runner rejects', async () => {
-    const background = withBackground();
-    const onStreamEvent = jest.fn();
-    const failure = new BackgroundRunError('timeout', { providerId: nativeTarget.providerId });
-    background.runResolved.mockRejectedValue(failure);
-
-    const result = await background.service.generateContent(dynamicTemplate, mockContext, {
-      mcpServerRunning: false,
-      setupLaunch: { kind: 'native', target: nativeTarget },
-      onStreamEvent,
-    });
-
-    expect(result.error).toBe(failure);
-    expect(onStreamEvent.mock.calls.map(([event]) => event.flatEvent.eventType)).toEqual([
-      'message_start', 'message_complete',
-    ]);
-    expect(onStreamEvent.mock.calls.at(-1)?.[0].content).toContain('generation failed');
-  });
-
-  it('rejects invalid native JSON returned by the router with the job ID', async () => {
+    it('rejects invalid native JSON returned by the router with the job ID', async () => {
       const background = withBackground();
-    const onStreamEvent = jest.fn();
-      background.runResolved.mockResolvedValue({ jobId: 'bad-job', json: { sections: null } });
-      const result = await background.service.generateContent(dynamicTemplate, mockContext, {
-        mcpServerRunning: false,
-        setupLaunch: { kind: 'native', target: nativeTarget },
-      onStreamEvent,
+      const onStreamEvent = jest.fn();
+      background.runResolved.mockResolvedValue({
+        jobId: 'bad-job',
+        json: { sections: null },
       });
+      const result = await background.service.generateContent(
+        dynamicTemplate,
+        mockContext,
+        {
+          mcpServerRunning: false,
+          setupLaunch: { kind: 'native', target: nativeTarget },
+          onStreamEvent,
+        },
+      );
       expect(result.error).toBeInstanceOf(BackgroundRunError);
-      expect(result.error).toMatchObject({ cause: 'bad-output', jobId: 'bad-job', stage: 'turn' });
-    expect(onStreamEvent.mock.calls.map(([event]) => event.flatEvent.eventType)).toEqual([
-      'message_start', 'message_complete',
-    ]);
-    expect(onStreamEvent.mock.calls.at(-1)?.[0].content).toContain('generation failed');
+      expect(result.error).toMatchObject({
+        cause: 'bad-output',
+        jobId: 'bad-job',
+        stage: 'turn',
+      });
+      expect(
+        onStreamEvent.mock.calls.map(([event]) => event.flatEvent.eventType),
+      ).toEqual(['message_start', 'message_complete']);
+      expect(onStreamEvent.mock.calls.at(-1)?.[0].content).toContain(
+        'generation failed',
+      );
       expect(mockInternalQueryService.execute).not.toHaveBeenCalled();
     });
 
     it('keeps raw workspace resolution failures out of errors and logs', async () => {
       const background = withBackground();
-      background.resolveWorkspaceTarget.mockRejectedValue(new Error('private provider details'));
-      const result = await background.service.generateContent(dynamicTemplate, mockContext);
-      expect(result.error).toMatchObject({ cause: 'unreachable', stage: 'acquire' });
-      expect(JSON.stringify([result.error, mockLogger.warn.mock.calls, mockLogger.error.mock.calls]))
-        .not.toContain('private provider details');
+      background.resolveWorkspaceTarget.mockRejectedValue(
+        new Error('private provider details'),
+      );
+      const result = await background.service.generateContent(
+        dynamicTemplate,
+        mockContext,
+      );
+      expect(result.error).toMatchObject({
+        cause: 'unreachable',
+        stage: 'acquire',
+      });
+      expect(
+        JSON.stringify([
+          result.error,
+          mockLogger.warn.mock.calls,
+          mockLogger.error.mock.calls,
+        ]),
+      ).not.toContain('private provider details');
       expect(mockWorkspaceLlm.resolveForPath).not.toHaveBeenCalled();
     });
 
@@ -2191,10 +2284,6 @@ x
   });
 
   describe('readPhaseContextForRole + analysisDir branch (lines 353-357, 817-899)', () => {
-    beforeEach(() => {
-      readFileSyncMock.mockReset();
-    });
-
     it('keeps fresh phase context after the first generated agent creates .claude', async () => {
       const rootPath = resolve('/workspace/project');
       const analysisDir = join(rootPath, '.ptah', 'analysis', 'project');
@@ -2209,7 +2298,7 @@ x
             : 'stale',
         analysisDir,
       }));
-      readFileSyncMock.mockReturnValue('# Phase evidence');
+      mockAnalysisStorage.readPhaseFile.mockResolvedValue('# Phase evidence');
       const template = {
         ...baseTemplate,
         name: 'docs-writer',
@@ -2248,7 +2337,7 @@ x
           .prompt as string;
         expect(prompt).toContain('Project Type: Node');
         expect(prompt).not.toContain('## Project Profile');
-        expect(readFileSyncMock).not.toHaveBeenCalled();
+        expect(mockAnalysisStorage.readPhaseFile).not.toHaveBeenCalled();
       },
     );
 
@@ -2271,8 +2360,10 @@ x
     });
 
     it('should include only the Project Profile phase for a generic agent', async () => {
-      readFileSyncMock.mockImplementation(((p: unknown) => {
-        const file = String(p);
+      mockAnalysisStorage.readPhaseFile.mockImplementation((async (
+        _dir: string,
+        file: string,
+      ) => {
         if (file.includes('01-project-profile.md')) return '# Profile content';
         if (file.includes('02-architecture-assessment.md'))
           return '# Architecture content';
@@ -2310,8 +2401,10 @@ x
     });
 
     it('should include the Quality Audit phase for custom-agent template', async () => {
-      readFileSyncMock.mockImplementation(((p: unknown) => {
-        const file = String(p);
+      mockAnalysisStorage.readPhaseFile.mockImplementation((async (
+        _dir: string,
+        file: string,
+      ) => {
         if (file.includes('01-project-profile.md')) return '# Profile';
         if (file.includes('02-architecture-assessment.md'))
           return '# Architecture';
@@ -2348,8 +2441,10 @@ x
     });
 
     it('should include the Quality Audit phase (10K budget) for tester/qa templates', async () => {
-      readFileSyncMock.mockImplementation(((p: unknown) => {
-        const file = String(p);
+      mockAnalysisStorage.readPhaseFile.mockImplementation((async (
+        _dir: string,
+        file: string,
+      ) => {
         if (file.includes('01-project-profile.md')) return '# Profile';
         if (file.includes('03-quality-audit.md')) return '# QABlock';
         return '';
@@ -2381,8 +2476,10 @@ x
     });
 
     it('should include Architecture Assessment + Elevation Plan for architect templates', async () => {
-      readFileSyncMock.mockImplementation(((p: unknown) => {
-        const file = String(p);
+      mockAnalysisStorage.readPhaseFile.mockImplementation((async (
+        _dir: string,
+        file: string,
+      ) => {
         if (file.includes('01-project-profile.md')) return '# Profile';
         if (file.includes('02-architecture-assessment.md'))
           return '# ArchitectureBlock';
@@ -2421,8 +2518,10 @@ x
 
     it('should truncate phase content that exceeds its token budget', async () => {
       const massive = 'A'.repeat(9_000);
-      readFileSyncMock.mockImplementation(((p: unknown) => {
-        const file = String(p);
+      mockAnalysisStorage.readPhaseFile.mockImplementation((async (
+        _dir: string,
+        file: string,
+      ) => {
         if (file.includes('01-project-profile.md')) return massive;
         return '';
       }) as never);
@@ -2451,8 +2550,10 @@ x
     });
 
     it('should skip a phase whose content was not read (continue branch)', async () => {
-      readFileSyncMock.mockImplementation(((p: unknown) => {
-        const file = String(p);
+      mockAnalysisStorage.readPhaseFile.mockImplementation((async (
+        _dir: string,
+        file: string,
+      ) => {
         // Return empty string for profile — the `if (!content) continue` guard
         // should skip emitting a Project Profile section.
         if (file.includes('01-project-profile.md')) return '';
@@ -2487,8 +2588,10 @@ x
     });
 
     it('should cache phase files across calls with the same analysisDir', async () => {
-      readFileSyncMock.mockImplementation(((p: unknown) => {
-        const file = String(p);
+      mockAnalysisStorage.readPhaseFile.mockImplementation((async (
+        _dir: string,
+        file: string,
+      ) => {
         if (file.includes('01-project-profile.md')) return '# Profile';
         if (file.includes('02-architecture-assessment.md')) return '# Arch';
         if (file.includes('03-quality-audit.md')) return '# Quality';
@@ -2514,13 +2617,15 @@ x
       };
 
       await service.generateContent(template, ctx);
-      const firstCount = readFileSyncMock.mock.calls.length;
+      const firstCount = mockAnalysisStorage.readPhaseFile.mock.calls.length;
       expect(firstCount).toBe(4); // one per phase file
 
-      // Second call with the same analysisDir — readFileSync should NOT be
+      // Second call with the same analysisDir — the storage read should NOT be
       // invoked again because the per-dir cache satisfies the read.
       await service.generateContent(template, ctx);
-      expect(readFileSyncMock.mock.calls.length).toBe(firstCount);
+      expect(mockAnalysisStorage.readPhaseFile.mock.calls.length).toBe(
+        firstCount,
+      );
 
       // Third call with a DIFFERENT analysisDir → cache miss → re-reads.
       mockFreshness.getStatus.mockResolvedValue({
@@ -2531,18 +2636,22 @@ x
         ...ctx,
         analysisDir: '/tmp/analysis-different',
       });
-      expect(readFileSyncMock.mock.calls.length).toBe(firstCount + 4);
+      expect(mockAnalysisStorage.readPhaseFile.mock.calls.length).toBe(
+        firstCount + 4,
+      );
     });
 
-    it('should swallow readFileSync errors and fall back to formatAnalysisData', async () => {
-      readFileSyncMock.mockImplementation(() => {
-        throw new Error('ENOENT phase file');
-      });
+    it('uses gathered context when the storage service has no such phase file', async () => {
+      mockAnalysisStorage.readPhaseFile.mockImplementation(
+        async (_dir: string, file: string) =>
+          file === '04-elevation-plan.md' ? null : '# Phase text',
+      );
 
-      const ctx: AgentProjectContext = {
-        ...mockContext,
-        analysisDir: '/tmp/analysis-broken',
-      };
+      // The files exist on disk; only the storage service decides their use.
+      const analysisDir = mkdtempSync(join(tmpdir(), 'ptah-phases-'));
+      for (const { file } of PHASE_CONFIGS)
+        writeFileSync(join(analysisDir, file), '# Phase text');
+      const ctx: AgentProjectContext = { ...mockContext, analysisDir };
       mockFreshness.getStatus.mockResolvedValue({
         state: 'fresh',
         analysisDir: ctx.analysisDir,
@@ -2556,6 +2665,7 @@ x
       };
 
       const result = await service.generateContent(template, ctx);
+      rmSync(analysisDir, { recursive: true, force: true });
 
       expect(result.isOk()).toBe(true);
       const prompt = mockInternalQueryService.execute.mock.calls[0][0]
@@ -2563,6 +2673,7 @@ x
       // Fall-through path uses formatAnalysisData, which always emits these.
       expect(prompt).toContain('Project Type: Node');
       expect(prompt).toContain('Frameworks: Express');
+      expect(prompt).not.toContain('# Phase text');
     });
   });
 });

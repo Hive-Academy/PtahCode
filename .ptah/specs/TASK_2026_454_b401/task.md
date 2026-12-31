@@ -1,14 +1,17 @@
 ---
 id: TASK_2026_454_b401
-status: backlog
+status: cancelled
 type: REFACTORING
-title: Decide the memory-curator to agent-sdk dependency direction and fix the cycle comment
+title: >-
+  Decide the memory-curator to agent-sdk dependency direction and fix the cycle
+  comment
 description: >-
-  memory-curator imports agent-sdk in three files, but queue-slot-timeout.ts says such an
-  import would close a cycle. Decide the direction, then fix the code or the comment.
+  memory-curator imports agent-sdk in three files, but queue-slot-timeout.ts
+  says such an import would close a cycle. Decide the direction, then fix the
+  code or the comment.
 depends_on: []
 created: 2026-09-16T01:00:00.000Z
-updated: 2026-11-07T00:00:00.000Z
+updated: '2026-12-29T13:15:21.512Z'
 parent: TASK_2026_638_7a8e
 labels:
   - P3

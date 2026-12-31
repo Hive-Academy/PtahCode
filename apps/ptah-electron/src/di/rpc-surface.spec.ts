@@ -276,8 +276,8 @@ describe('Electron RPC surface', () => {
             { kind: 'remote', deviceId: 'device', clientId: 'client' },
             read,
           ),
-        ).rejects.toThrow('desktop window');
-        expect(settings).not.toHaveBeenCalled();
+        ).resolves.toEqual({ status: 'ready' });
+        expect(settings).toHaveBeenCalledTimes(1);
         await expect(
           runWithRpcSource({ kind: 'desktop' }, read),
         ).resolves.toEqual({ status: 'ready' });

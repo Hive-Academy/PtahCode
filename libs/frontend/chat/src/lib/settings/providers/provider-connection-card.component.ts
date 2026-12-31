@@ -1,3 +1,5 @@
+import { VSCodeService } from '@ptah-extension/core';
+import { DesktopOnlyNoticeComponent } from '../shared/desktop-only-notice.component';
 import { NgTemplateOutlet } from '@angular/common';
 import {
   afterRenderEffect,
@@ -8,6 +10,7 @@ import {
   Component,
   computed,
   input,
+  inject,
   output,
   type OutputEmitterRef,
 } from '@angular/core';
@@ -51,6 +54,13 @@ import {
   type SiblingKeyHint,
 } from './provider-connection-card.state';
 import { SiblingKeyHintComponent } from './sibling-key-hint.component';
+
+/** Actions that only read or check; every other one ends in setup, a key or a sign-in. */
+const CHECK_ACTIONS: ReadonlySet<ConnectionCardAction> = new Set([
+  'retry',
+  'check-again',
+  'check-connection',
+]);
 
 interface InlineAction {
   readonly label: string;
@@ -116,6 +126,7 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
   standalone: true,
   imports: [
     NgTemplateOutlet,
+    DesktopOnlyNoticeComponent,
     LucideAngularModule,
     SurfaceCardComponent,
     ProviderMarkComponent,
@@ -213,7 +224,9 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
         type="button"
         [class]="
           'absolute inset-0 z-0 w-full cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-base-content ' +
-          (isSubCard() ? 'rounded-[var(--ptah-card-radius-inset)]' : 'rounded-xl')
+          (isSubCard()
+            ? 'rounded-[var(--ptah-card-radius-inset)]'
+            : 'rounded-xl')
         "
         [attr.aria-label]="cardAriaLabel()"
         [attr.title]="triggerTitle()"
@@ -279,7 +292,8 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
                   <span aria-hidden="true">&#32;&#183;&#160;</span>
                 }
                 <span data-testid="used-by-count"
-                  >Used by {{ shownUsedByCount() }}</span
+                  >Used by {{ shownUsedByCount()
+                  }}{{ usagePartial() ? ' (partial)' : '' }}</span
                 >
                 @if (usedByLabels().length) {
                   <span
@@ -351,17 +365,21 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
               Retry
             </button>
           } @else if (inlineAction(); as action) {
-            <button
-              type="button"
-              ptahButton
-              variant="ghost"
-              [class]="inlineActionClass"
-              [attr.aria-label]="action.ariaLabel"
-              (click)="action.emit.emit()"
-              [attr.data-testid]="action.testId"
-            >
-              {{ action.label }}
-            </button>
+            @if (action.testId === 'btn-sign-in' && !canSignIn()) {
+              <ptah-desktop-only-notice text="Sign in on the desktop app." />
+            } @else {
+              <button
+                type="button"
+                ptahButton
+                variant="ghost"
+                [class]="inlineActionClass"
+                [attr.aria-label]="action.ariaLabel"
+                (click)="action.emit.emit()"
+                [attr.data-testid]="action.testId"
+              >
+                {{ action.label }}
+              </button>
+            }
           }
           @if (hasScope() && !siblingKeyHint()) {
             <ng-container [ngTemplateOutlet]="scopeRow" />
@@ -447,6 +465,14 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
   `,
 })
 export class ProviderConnectionCardComponent {
+  private readonly vscode = inject(VSCodeService);
+  protected readonly canSignIn = computed(() =>
+    this.vscode.isAvailableRemotely(
+      this.providerId() === 'openai-codex'
+        ? 'auth:codexLogin'
+        : 'agent:openCliSignIn',
+    ),
+  );
   private readonly usage = viewChild<ElementRef<HTMLElement>>('usage');
   protected readonly usageOverflows = signal(false);
 
@@ -532,6 +558,8 @@ export class ProviderConnectionCardComponent {
    * Consumer names to append to "Used by N" when the count is known.
    */
   readonly usedByLabels = input<readonly string[]>([]);
+  /** True when an unavailable remote source (Enhancement) is omitted from the count. */
+  readonly usagePartial = input<boolean>(false);
   /**
    * Claude CLI only (D41): signed-in named accounts + the existing login when connected. Display only;
    * hidden for `null` (loading, failed or not applicable) and `0`. Never carries a name or other detail.
@@ -546,6 +574,8 @@ export class ProviderConnectionCardComponent {
   readonly nativeState = input<NativeCardState | null>(null);
   /** D-14 hint of a CLI connection (`siblingKeyHint()`); `null` hides it. */
   readonly siblingKeyHint = input<SiblingKeyHint | null>(null);
+  /** False on a paired phone: setup, key and sign-in actions are left out, and the page says why. */
+  readonly canSetUp = input(true);
 
   // --- Actions ---
   /** The card itself was activated: open this connection's details (the drawer). */
@@ -727,7 +757,7 @@ export class ProviderConnectionCardComponent {
       this.cardTitle(),
       this.provenanceTitle(),
       this.usageOverflows() && count !== null && this.usedByLabels().length
-        ? `Used by ${count}: ${this.usedForText()}`
+        ? `Used by ${count}${this.usagePartial() ? ' (partial)' : ''}: ${this.usedForText()}`
         : null,
     ]
       .filter((part): part is string => part !== null)
@@ -750,7 +780,8 @@ export class ProviderConnectionCardComponent {
     return action ? this.describe(action) : null;
   });
 
-  private describe(action: ConnectionCardAction): InlineAction {
+  private describe(action: ConnectionCardAction): InlineAction | null {
+    if (!this.canSetUp() && !CHECK_ACTIONS.has(action)) return null;
     const name = this.displayName();
     switch (action) {
       case 'activate-key':

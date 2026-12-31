@@ -47,7 +47,6 @@
           "@earendil-works/pi-ai",
           "@earendil-works/pi-coding-agent",
           "@earendil-works/pi-mcp",
-          "@sentry/node",
           "deepagents",
           "@langchain/core",
           "@langchain/langgraph",
@@ -692,7 +691,8 @@
         {
           "dependentTasksOutputFiles": "**/*.mjs",
           "transitive": false
-        }
+        },
+        "{workspaceRoot}/CLAUDE.md"
       ],
       "dependsOn": [
         "build-main",
@@ -723,6 +723,7 @@
         "{workspaceRoot}/eslint.angular.config.mjs",
         "{workspaceRoot}/eslint.spec-change-detection.mjs",
         "{workspaceRoot}/tools/eslint-rules/**/*",
+        "rootPackageHash",
         {
           "externalDependencies": ["eslint"]
         }

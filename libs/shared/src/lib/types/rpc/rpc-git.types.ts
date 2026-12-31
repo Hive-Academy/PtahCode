@@ -130,11 +130,7 @@ export type GitInfoParams = GitWorkspaceScopedParams;
  *   live worktree of one (`GIT_ROOT_UNAVAILABLE`); set by the webview only.
  */
 export type GitStatusUnavailableReason =
-  | 'output-too-large'
-  | 'timeout'
-  | 'error'
-  | 'locked'
-  | 'root-unavailable';
+  'output-too-large' | 'timeout' | 'error' | 'locked' | 'root-unavailable';
 
 /** Response from git:info RPC method */
 export interface GitInfoResult {
@@ -421,6 +417,12 @@ export interface GitCommitParams extends GitWorkspaceScopedParams {
   operationId?: string;
 }
 
+/** The newest commit output that the host keeps for `hookOutput`. */
+export const HOOK_OUTPUT_TAIL_BYTES = 256 * 1024;
+
+/** First line of a `hookOutput` whose start was dropped. */
+export const HOOK_OUTPUT_TRUNCATED_NOTE = `[Earlier output truncated; the last ${HOOK_OUTPUT_TAIL_BYTES / 1024} KiB follows.]\n`;
+
 /** Which git output stream a `git:operationOutput` chunk came from. */
 export type GitOperationOutputStream = 'stdout' | 'stderr';
 
@@ -508,6 +510,8 @@ export interface GitShowFileParams extends GitWorkspaceScopedParams {
 
 /** Result from git:showFile RPC method */
 export interface GitShowFileResult {
+  /** User-facing read refusal, when content is unavailable. */
+  error?: string;
   /** File content from HEAD (empty string for new/untracked files) */
   content: string;
   /** Whether the file is binary */

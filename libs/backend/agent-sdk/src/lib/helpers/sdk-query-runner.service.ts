@@ -67,7 +67,7 @@ import {
   AUTH_PROVIDERS_TOKENS,
   type ProviderAccountAdmissionPort,
 } from '@ptah-extension/auth-providers-tokens';
-import { CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, SdkError } from '../errors';
+import { SdkError } from '../errors';
 import {
   assertNotProviderSession,
   assertSdkAuthProvider,
@@ -498,7 +498,7 @@ export class SdkQueryRunner {
     ) {
       assertNotProviderSession(input.dispatch.overrideProviderId.trim());
     }
-    this.verifyHealth(input.auth);
+    this.verifyHealth(input);
 
     const cliJsPath =
       this.runtimeState.getCliJsPath() ??
@@ -691,15 +691,17 @@ export class SdkQueryRunner {
     return this.runtimeState.hasInitialized();
   }
 
-  private verifyHealth(auth: OneShotRunInput['auth']): void {
+  private verifyHealth(input: OneShotRunInput): void {
     const health = this.runtimeState.getHealth();
-    // Adapter initialization records this failure for the active chat's auth.
-    // An explicit one-shot uses its own credentials and still checks SDK launch.
-    if (
-      auth &&
-      health.status === 'error' &&
-      health.errorMessage === CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE
-    ) {
+    // The adapter's verdict describes the MAIN chat selection. A one-shot that
+    // carries its own auth selection (a cron job's pinned provider, a Setup
+    // pair, a lane override) dispatches to that provider instead, so an error
+    // verdict on the main selection must not refuse it: the pin's own provider
+    // is validated by `resolveOneShotProviderEnv`/`assertSdkAuthProvider`,
+    // whose errors name it, and a broken SDK launch still fails on launch.
+    // `initializing` stays gated for every caller: no verdict means nothing has
+    // proven the SDK can launch in this process.
+    if (input.auth && health.status === 'error') {
       return;
     }
 

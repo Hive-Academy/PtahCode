@@ -247,3 +247,42 @@ describe('admitRemoteWorkspaceParams', () => {
     ).resolves.toMatchObject({ allow: false });
   });
 });
+
+describe('indexing write roots', () => {
+  it.each([
+    'indexing:start',
+    'indexing:resume',
+    'indexing:setPipelineEnabled',
+    'indexing:dismissStale',
+    'indexing:acknowledgeDisclosure',
+  ])(
+    '%s requires a registered root and preserves its spelling',
+    async (method) => {
+      const alias = join(base, 'alias');
+      symlinkSync(ws, alias, 'dir');
+      for (const workspaceRoot of [
+        join(ws, 'sub'),
+        join(ws, 'missing'),
+        '',
+        undefined,
+      ]) {
+        await expect(admit(method, { workspaceRoot })).resolves.toEqual({
+          allow: false,
+          reason: 'outside-workspace',
+        });
+      }
+      for (const workspaceRoot of [ws, alias]) {
+        await expect(admit(method, { workspaceRoot })).resolves.toEqual({
+          allow: true,
+          indexingRoot: ws,
+        });
+      }
+      await expect(
+        admit(method, { workspaceRoot: join(ws, 'sub') }, { kind: 'desktop' }),
+      ).resolves.toEqual({ allow: true });
+      await expect(
+        admit('indexing:getStatus', { workspaceRoot: join(ws, 'sub') }),
+      ).resolves.toEqual({ allow: true });
+    },
+  );
+});

@@ -13,9 +13,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   ArtifactStore,
+  ComposerAttachmentsService,
   DisplayDockState,
   PanelResizeService,
   ResizeHandleComponent,
+  type ChatFile,
+  type ComposerImage,
 } from '@ptah-extension/chat';
 import {
   MODEL_REFRESH_CONTROL,
@@ -319,9 +322,50 @@ describe('CommandCenterPageComponent', () => {
 
   it('releases the attachments provider registration when the page leaves', () => {
     const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    fixture.detectChanges();
     expect(controller.coordinator.setAttachmentsProvider).toHaveBeenCalledTimes(
       1,
     );
+    const provider = (
+      controller.coordinator.setAttachmentsProvider as jest.Mock
+    ).mock.calls[0][0] as {
+      snapshot: () => {
+        attachments?: {
+          files: readonly ChatFile[];
+          images: readonly ComposerImage[];
+        };
+      };
+      restoreAttachments: (
+        files: readonly ChatFile[],
+        images: readonly ComposerImage[],
+      ) => void;
+    };
+    const dockDebug = fixture.debugElement.query(
+      By.directive(CommandDockComponent),
+    );
+    const attachments = dockDebug.injector.get(ComposerAttachmentsService);
+    const file: ChatFile = {
+      path: '/repo/note.md',
+      name: 'note.md',
+      size: 8,
+      type: 'text',
+      isLarge: false,
+      tokenEstimate: 2,
+    };
+    const image: ComposerImage = {
+      id: 'img-page',
+      data: 'abc',
+      mediaType: 'image/png',
+      dataUrl: 'data:image/png;base64,abc',
+      name: 'page.png',
+    };
+    provider.restoreAttachments([file], [image]);
+    expect(attachments.files()).toEqual([file]);
+    expect(attachments.images()).toEqual([image]);
+    expect(provider.snapshot().attachments).toEqual({
+      files: [file],
+      images: [image],
+    });
     expect(releaseAttachmentsProvider).not.toHaveBeenCalled();
     fixture.destroy();
     expect(releaseAttachmentsProvider).toHaveBeenCalledTimes(1);
@@ -2369,6 +2413,7 @@ describe('CommandCenterPageComponent', () => {
       TestBed.overrideProvider(VSCodeService, {
         useValue: {
           isElectron: true,
+          isAvailableRemotely: () => true,
           config: () => ({}),
           getState: jest.fn().mockReturnValue(null),
           setState: jest.fn(),

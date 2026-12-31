@@ -13,7 +13,11 @@ jest.mock('@ptah-extension/workspace-intelligence', () => ({
   FileType: {},
 }));
 
-import type { ChatContinueParams, SessionId } from '@ptah-extension/shared';
+import {
+  CHAT_DELEGATE_FIRST_PERSONA,
+  type ChatContinueParams,
+  type SessionId,
+} from '@ptah-extension/shared';
 import { ChatSessionService } from './chat-session.service';
 import { ChatSlashCommandRouterService } from './chat-slash-command-router.service';
 
@@ -83,6 +87,8 @@ function harness(live: boolean, stored?: { questionCards?: string }) {
   ) as ChatSlashCommandRouterService;
   const service = Object.assign(Object.create(ChatSessionService.prototype), {
     driverLock: createFakeDriverLockCoordinator(),
+    activeLiveRestarts: new Set(),
+    pendingLevelCaps: new Set(),
     logger,
     ptahCli: {
       handleContinue: jest
@@ -110,7 +116,13 @@ function harness(live: boolean, stored?: { questionCards?: string }) {
     },
     sentryService: { captureException: jest.fn() },
   }) as ChatSessionService;
-  return { service, executeSlashCommand, resumeSession, interruptSession };
+  return {
+    service,
+    router,
+    executeSlashCommand,
+    resumeSession,
+    interruptSession,
+  };
 }
 
 function params(prompt: string, systemPrompt?: string): ChatContinueParams {
@@ -195,5 +207,63 @@ describe('slash command persona on chat:continue', () => {
     });
     expect(h.executeSlashCommand).not.toHaveBeenCalled();
     expect(h.resumeSession).not.toHaveBeenCalled();
+  });
+
+  it('forwards derived delegate-first persona on a follow-up slash command when neither systemPrompt nor delegateFirst is sent', async () => {
+    const h = harness(false);
+    Object.assign(h.service, {
+      delegateFirst: {
+        sessionState: jest.fn().mockReturnValue({
+          kind: 'chat',
+          mode: 'delegate-first',
+        }),
+      },
+    });
+    expect(await h.service.continueSession(params('/compact'))).toEqual({
+      success: true,
+      sessionId,
+    });
+    expect(h.executeSlashCommand).toHaveBeenCalledTimes(1);
+    expect(
+      h.executeSlashCommand.mock.calls[0][2].sessionConfig.systemPrompt,
+    ).toBe(CHAT_DELEGATE_FIRST_PERSONA);
+  });
+
+  it('marks knownSessionChild via isDelegateFirstChildSession and omits delegate-first persona on slash command restarts', async () => {
+    const h = harness(false);
+    Object.assign(h.service, {
+      delegateFirst: {
+        sessionState: jest.fn().mockReturnValue({
+          kind: 'child',
+        }),
+      },
+    });
+    expect(await h.service.continueSession(params('/compact'))).toEqual({
+      success: true,
+      sessionId,
+    });
+    expect(h.executeSlashCommand).toHaveBeenCalledTimes(1);
+    const callOptions = h.executeSlashCommand.mock.calls[0][2];
+    expect(callOptions.knownSessionChild).toBe(true);
+    expect(callOptions.continuationRedelivery).toBeUndefined();
+    expect(callOptions.sessionConfig).not.toHaveProperty('systemPrompt');
+  });
+
+  it('hands the live level of the chat to the relaunch', async () => {
+    const h = harness(true);
+    const record = { tabId, permissionLevel: 'ask' };
+    Object.assign(h.service, {
+      handoffLifecycle: { find: () => record },
+      globalPermissions: { getPermissionLevel: () => 'yolo' },
+    });
+    let level: string | undefined;
+    h.executeSlashCommand.mockImplementationOnce(
+      async (_id, _command, config) => {
+        level = config.resolvePermissionLevel?.();
+        return (async function* () {})();
+      },
+    );
+    await h.service.continueSession(params('/compact'));
+    expect(level).toBe('ask');
   });
 });

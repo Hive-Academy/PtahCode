@@ -1,3 +1,10 @@
+/** The closing fence must end its line, so text after the sample starts a new one. */
+const LINE_FORMAT_GUIDANCE = `ptah-ui is a line format, not JSON:
+\`\`\`ptah-ui
+title Checks
+list $tests
+\`\`\``;
+
 /**
  * Compact, on-demand pointer for Electron coding sessions. The skill carries
  * the normative grammar and examples. This prompt names the `display [id]`
@@ -9,12 +16,12 @@
  * source, and a load sentence makes the model search the filesystem.
  * {@link PTAH_UI_HINT_CODEX} still states the HTML publish rule inline.
  */
-const PTAH_UI_HINT_SHARED = `In Ptah Electron use \`\`\`ptah-ui for compact summaries, stats, changed files, tests or charts. \`\`\`ptah-ui display [id] opens the side panel. Reuse the id to update in place. Reference $diff $tests $usage $agents $limits. The host supplies values. Never type them. For reports, dashboards or visual views, publish one self-contained HTML page via ptah_artifact_publish and describe it in one sentence. Blocks alone never suffice for reports.`;
+const PTAH_UI_HINT_SHARED = `In Ptah Electron use \`\`\`ptah-ui for compact summaries, stats, changed files, tests or charts. \`\`\`ptah-ui display [id] opens the side panel. Reuse the id to update in place. Reference $diff $tests $usage $agents $limits. The host supplies values. Never type them. For reports, dashboards or visual views, publish one self-contained HTML page via ptah_artifact_publish and describe it in one sentence. Blocks alone never suffice for reports. Also publish a page for more than 3 sections, 20 rows, 6 phases or 3 options, or for images. ${LINE_FORMAT_GUIDANCE}`;
 
 const PTAH_UI_HINT_SKILL_SENTENCE =
-  'Before publishing load ptah-surface-authoring and any available design or data-visualization skill (frontend-design, dataviz).';
+  'Before the first block or page load ptah-surface-authoring and any available design skill (frontend-design, dataviz).';
 
-export const PTAH_UI_HINT = `${PTAH_UI_HINT_SHARED} ${PTAH_UI_HINT_SKILL_SENTENCE}`;
+export const PTAH_UI_HINT = `${PTAH_UI_HINT_SHARED}\n${PTAH_UI_HINT_SKILL_SENTENCE}`;
 
 /** Same sentences as {@link PTAH_UI_HINT}, without a skill-file lookup. */
 export const PTAH_UI_HINT_CODEX = PTAH_UI_HINT_SHARED;
@@ -53,23 +60,29 @@ const NOT_A_VISUAL_REPORT =
   /\b(?:bug|error|crash|incident|sentry)\s+report\b|\breport\s+(?:a|an|the|this)\s+(?:bug|error|issue|problem|crash)\b|\breport\s+on\s+(?:this\s+|the\s+|a\s+|an\s+)?(?:bug|error|issue|problem|crash)\b/i;
 
 const REQUEST_TOKENS = /\b[\w-]+(?:\.[\w-]+)*\b/gi;
-const VISUAL_NOUN = /^(?:charts?|graphs?|plots?|diagrams?|infographics?|dashboards?)$/i;
-const CODE_WORD = /^(?:components?|source|files?|function|class|variable|module|test|spec|bug|types?|props?|hook|[\w-]+\.(?:tsx?|jsx?|html|css|scss))$/i;
-const VISUAL_CODE_TOKEN = /\b(?:charts?|graphs?|plots?|diagrams?|infographics?|dashboards?)\.(?:[\w-]+\.)*(?:tsx?|jsx?|html|css|scss)\b/i;
+const VISUAL_NOUN =
+  /^(?:charts?|graphs?|plots?|diagrams?|infographics?|dashboards?)$/i;
+const CODE_WORD =
+  /^(?:components?|source|files?|function|class|variable|module|test|spec|bug|types?|props?|hook|[\w-]+\.(?:tsx?|jsx?|html|css|scss))$/i;
+const VISUAL_CODE_TOKEN =
+  /\b(?:charts?|graphs?|plots?|diagrams?|infographics?|dashboards?)\.(?:[\w-]+\.)*(?:tsx?|jsx?|html|css|scss)\b/i;
 const VISUAL_SUBJECT_LINK = /^(?:of|for|showing|about|on|with)$/i;
-const VISUAL_SUBJECT_REQUEST = /\b(?:charts?|graphs?|plots?|diagrams?|infographics?|dashboards?)\s+(?:of|for|showing|about|on|with)\b/i;
-const CODE_VERB = /^(?:(?:please|can you|could you|would you|will you|i want you to|i'd like you to)\s+)*(?:fix|refactor|rename|debug|test|lint|typecheck|implement|add\s+a\s+test|write\s+a\s+test|review\s+the\s+code)\b/i;
+const VISUAL_SUBJECT_REQUEST =
+  /\b(?:charts?|graphs?|plots?|diagrams?|infographics?|dashboards?)\s+(?:of|for|showing|about|on|with)\b/i;
+const CODE_VERB =
+  /^(?:(?:please|can you|could you|would you|will you|i want you to|i'd like you to)\s+)*(?:fix|refactor|rename|debug|test|lint|typecheck|implement|add\s+a\s+test|write\s+a\s+test|review\s+the\s+code)\b/i;
 
 function hasCodeVisualNoun(text: string): boolean {
   if (VISUAL_CODE_TOKEN.test(text)) return true;
-  const tokens = Array.from(text.matchAll(REQUEST_TOKENS), match => match[0]);
-  return tokens.some((token, index) =>
-    VISUAL_NOUN.test(token) && (
-      CODE_WORD.test(tokens[index + 1] ?? '') ||
-      (index + 2 < tokens.length &&
-        !VISUAL_SUBJECT_LINK.test(tokens[index + 1]) &&
-        CODE_WORD.test(tokens[index + 2]))
-    ));
+  const tokens = Array.from(text.matchAll(REQUEST_TOKENS), (match) => match[0]);
+  return tokens.some(
+    (token, index) =>
+      VISUAL_NOUN.test(token) &&
+      (CODE_WORD.test(tokens[index + 1] ?? '') ||
+        (index + 2 < tokens.length &&
+          !VISUAL_SUBJECT_LINK.test(tokens[index + 1]) &&
+          CODE_WORD.test(tokens[index + 2]))),
+  );
 }
 
 /**
@@ -106,7 +119,8 @@ function classifySurfaceRequest(text: string): SurfaceRequestKind {
   const value = text.trim();
   if (value.length === 0) return 'compact';
   if (CODE_VERB.test(value)) return 'compact';
-  const visual = (VISUAL_REQUEST.test(value) || VISUAL_SUBJECT_REQUEST.test(value)) &&
+  const visual =
+    (VISUAL_REQUEST.test(value) || VISUAL_SUBJECT_REQUEST.test(value)) &&
     !hasCodeVisualNoun(value);
   if (NOT_A_VISUAL_REPORT.test(value) && !visual) return 'compact';
   if (visual || REPORT_REQUEST.test(value)) return 'report';

@@ -18,13 +18,16 @@ import {
 } from '@angular/core';
 import { ClaudeRpcService, LoggingService } from '@ptah-extension/core';
 import { SessionId } from '@ptah-extension/shared';
-import type { SendMessageOptions, TabState } from '@ptah-extension/chat-types';
+import type { TabState } from '@ptah-extension/chat-types';
 import {
   ConfirmationDialogService,
   TabManagerService,
 } from '@ptah-extension/chat-state';
 import { MessageFinalizationService } from '@ptah-extension/chat-streaming';
-import { FollowUpQueueService } from './follow-up-queue.service';
+import {
+  abortWithFollowUps,
+  FollowUpQueueService,
+} from './follow-up-queue.service';
 import { SessionLoaderService } from './session-loader.service';
 import { KnowledgeInjectionStore } from '../knowledge-injection.store';
 
@@ -180,13 +183,14 @@ export class ConversationService {
       const { tabId, sessionId } = target;
       const turnKey = this.currentTurnKey(sessionId, tab);
 
-      // Taken before any await: once the turn ends, a held item would start
-      // its own turn.
-      const heldTexts = this.followUps.takeHeldForStop(tabId, sessionId);
-      this.followUps.beginStop(sessionId);
       if (turnKey !== null && turnKey === this._lastAbortedTurnKey()) {
-        this.followUps.restoreAfterStop(tabId, undefined, heldTexts);
-        this.followUps.endStop(sessionId);
+        const heldTexts = this.followUps.takeHeldForStop(tabId, sessionId);
+        try {
+          this.followUps.beginStop(sessionId);
+        } finally {
+          this.followUps.endStop(sessionId);
+          this.followUps.restoreAfterStop(tabId, undefined, heldTexts);
+        }
         this.idleAbortedTabLocally(target);
         return true;
       }
@@ -197,10 +201,13 @@ export class ConversationService {
         ReturnType<typeof this.claudeRpcService.call<'chat:abort'>>
       >;
       try {
-        result = await this.claudeRpcService.call('chat:abort', {
+        result = await abortWithFollowUps(
+          this.followUps,
+          this.claudeRpcService,
+          tabId,
           sessionId,
-          source: 'stop-button',
-        });
+          'stop-button',
+        );
       } catch (error: unknown) {
         // Transport failure: the request may never have reached the backend,
         // so no ordered turn_state will ever arrive for this session, and a
@@ -210,25 +217,11 @@ export class ConversationService {
           'chat:abort RPC failed',
           error,
         );
-        this.followUps.restoreAfterStop(
-          tabId,
-          this.followUps.endStop(sessionId),
-          heldTexts,
-        );
         this._lastAbortedTurnKey.set(null);
         this.idleAbortedTabLocally(target);
         return false;
       }
 
-      // Only items the backend confirmed it withdrew: an item a turn had
-      // already claimed is running and is not unsent.
-      const pushedWithdrawals = this.followUps.endStop(sessionId);
-      this.followUps.restoreAfterStop(
-        tabId,
-        result.data?.withdrawn ??
-          (!result.success ? pushedWithdrawals : undefined),
-        heldTexts,
-      );
       if (result.success) {
         this.messageFinalization.clearPendingPromptsForSession(
           tabId,

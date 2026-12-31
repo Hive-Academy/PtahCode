@@ -66,6 +66,7 @@ import type { ChatSdkContextService } from '../session/chat-sdk-context.service'
 
 const SESSION_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' as SessionId;
 const TAB_ID = 'tab-1';
+const OTHER_TAB = 'tab-2';
 /** The folder chat:start ran the Ptah CLI session in. */
 const START_FOLDER = '/projects/b';
 
@@ -683,6 +684,34 @@ describe('ChatStreamBroadcaster zero-event failures', () => {
       );
     },
   );
+
+  it('redacts a partial preference echo before logging or broadcasting a failed start', async () => {
+    const h = makeHarness();
+    const echo = '01234567890123456789';
+    await h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      failingStream('Invalid ' + echo),
+      SESSION_ID,
+      undefined,
+      'before ' + echo + ' after',
+    );
+    expect(broadcastsFor(h, 'chat:error')).toEqual([
+      expect.objectContaining({
+        error:
+          'The session could not start: The provider rejected the session instructions.',
+      }),
+    ]);
+    expect(
+      JSON.stringify(
+        [
+          h.logger.error.mock.calls,
+          h.logger.warn.mock.calls,
+          jest.mocked(h.sentryService.captureException).mock.calls,
+        ],
+        (_key, item) => (item instanceof Error ? item.message : item),
+      ),
+    ).not.toContain(echo);
+  });
 
   it('reports a failed start with the original error', async () => {
     const h = makeHarness();
@@ -1627,6 +1656,65 @@ describe('ChatStreamBroadcaster.noteTabClosed (#1577)', () => {
     expect(h.broadcaster.getStreamEnd(SESSION_ID)?.stopped).toBe(true);
   });
 
+  it('marks the matching end record stopped directly, with no active run left', async () => {
+    const h = makeHarness();
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+    }
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+    // The loop has exited, so only the end record remains: `stopped` can come
+    // from the end mutation alone, not from the active-run path.
+    expect(h.broadcaster.getStreamEnd(SESSION_ID)).toMatchObject({
+      tabId: TAB_ID,
+      stopped: false,
+    });
+
+    h.broadcaster.noteTabClosed(TAB_ID, SESSION_ID);
+
+    expect(h.broadcaster.getStreamEnd(SESSION_ID)?.stopped).toBe(true);
+  });
+
+  it('leaves the end record alone when the same session is reported closed on another tab', async () => {
+    const h = makeHarness();
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+    }
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+
+    // The end record is keyed by session; a close naming a different tab for
+    // that session must not stop it.
+    h.broadcaster.noteTabClosed(OTHER_TAB, SESSION_ID);
+
+    expect(h.broadcaster.getStreamEnd(SESSION_ID)?.stopped).toBe(false);
+  });
+
+  it('leaves a live run alone when the same session streams on a different tab', async () => {
+    const h = makeHarness();
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+      await gate;
+    }
+
+    const running = h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      stream(),
+      TAB_ID,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // The session is live on TAB_ID; the close names OTHER_TAB.
+    h.broadcaster.noteTabClosed(OTHER_TAB, SESSION_ID);
+
+    release?.();
+    await running;
+
+    expect(h.broadcaster.getStreamEnd(SESSION_ID)?.stopped).toBe(false);
+  });
+
   it("does not touch a different session's stream-end record once the tab has been reused", async () => {
     const h = makeHarness();
     // `makeEvent` hardcodes SESSION_ID in the payload, which would rekey
@@ -2420,4 +2508,113 @@ describe('ChatStreamBroadcaster — Antigravity tile cleanup & turn fencing (B4b
       expect(h.turnState.get(SESSION_ID)).toBeUndefined();
     },
   );
+
+  it('Major 1: skips attaching a stream whose createdSessionToken does not match getSessionToken and never ends replacement on exit', async () => {
+    const h = makeHarness();
+    let activeToken: string | null = 'tok-replacement';
+    h.sdkAdapter.getSessionToken.mockImplementation(() => activeToken);
+    h.sdkAdapter.endSessionIfTokenMatches.mockImplementation(
+      async (_id, token) => {
+        if (token !== activeToken) return false;
+        activeToken = null;
+        return true;
+      },
+    );
+
+    let releaseReplacement!: () => void;
+    const replacementGate = new Promise<void>((resolve) => {
+      releaseReplacement = resolve;
+    });
+    async function* replacementStream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield toTurnStateEvent(
+        SESSION_ID,
+        requireState(
+          h.turnState.markGenerating(SESSION_ID, { generatingTasks: [] }),
+        ),
+      );
+      await replacementGate;
+    }
+
+    const replacementLoop = h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      Object.assign(replacementStream(), {
+        createdSessionToken: 'tok-replacement',
+      }),
+      TAB_ID,
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(h.broadcaster.isStreaming(SESSION_ID)).toBe(true);
+
+    let releaseStale!: () => void;
+    const staleGate = new Promise<void>((resolve) => {
+      releaseStale = resolve;
+    });
+    async function* staleStream(): AsyncGenerator<FlatStreamEventUnion> {
+      await staleGate;
+      yield toTurnStateEvent(
+        SESSION_ID,
+        h.turnState.settleTurn(SESSION_ID, 'completed'),
+      );
+    }
+
+    const staleLoop = h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      Object.assign(staleStream(), { createdSessionToken: 'tok-stale' }),
+      TAB_ID,
+    );
+    releaseStale();
+    await staleLoop;
+
+    // Replacement remains active and untouched; endSessionIfTokenMatches was never called for tok-replacement.
+    expect(activeToken).toBe('tok-replacement');
+    expect(h.broadcaster.isStreaming(SESSION_ID)).toBe(true);
+    expect(h.sdkAdapter.endSessionIfTokenMatches).not.toHaveBeenCalled();
+
+    releaseReplacement();
+    await replacementLoop;
+    expect(activeToken).toBeNull();
+    expect(h.sdkAdapter.endSessionIfTokenMatches).toHaveBeenCalledWith(
+      SESSION_ID,
+      'tok-replacement',
+      'stream-exit',
+    );
+  });
+
+  it('Minor 1: ordinary stream without createdSessionToken performs one getSessionToken lookup and keeps unchanged attachment', async () => {
+    const h = makeHarness();
+    h.sdkAdapter.getSessionToken.mockReturnValue('tok-ordinary');
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    async function* ordinaryStream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield toTurnStateEvent(
+        SESSION_ID,
+        requireState(
+          h.turnState.markGenerating(SESSION_ID, { generatingTasks: [] }),
+        ),
+      );
+      await gate;
+    }
+
+    const loop = h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      ordinaryStream(),
+      TAB_ID,
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(h.broadcaster.isStreaming(SESSION_ID)).toBe(true);
+    expect(h.sdkAdapter.getSessionToken).toHaveBeenCalledTimes(1);
+    expect(h.sdkAdapter.endSessionIfTokenMatches).not.toHaveBeenCalled();
+
+    release();
+    await loop;
+    expect(h.sdkAdapter.endSessionIfTokenMatches).toHaveBeenCalledWith(
+      SESSION_ID,
+      'tok-ordinary',
+      'stream-exit',
+    );
+  });
 });

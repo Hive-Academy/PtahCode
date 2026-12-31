@@ -1,4 +1,5 @@
 import { VSCodeService } from '@ptah-extension/core';
+import { QueuedFollowUpStore } from '@ptah-extension/chat-state';
 import { TestBed } from '@angular/core/testing';
 import {
   LOCAL_PROVIDER_CONFIG_ANSWER,
@@ -9,51 +10,150 @@ describe('Command Center delegation and status integration', () => {
   afterEach(() => TestBed.resetTestingModule());
 
   it('uses identical Electron start params for voice and typed drafts', async () => {
-    const { fixture, tabs, rpc } = createHarness({ realSender: true });
+    const { fixture, tabs, tabService, rpc } = createHarness({
+      realSender: true,
+    });
     jest
       .spyOn(TestBed.inject(VSCodeService), 'isElectron', 'get')
       .mockReturnValue(true);
+    const followUpStore = TestBed.inject(QueuedFollowUpStore);
+    rpc.call.mockImplementation(async (method: string, params: unknown) => {
+      if (method === 'session:validate') {
+        return { success: true, data: { exists: true } };
+      }
+      if (method === 'workspace:getInfo') {
+        return {
+          success: true,
+          data: { activeFolder: '/repo', folders: ['/repo'] },
+        };
+      }
+      if (method === 'chat:continue') {
+        const payload = params as Record<string, unknown>;
+        return {
+          success: true,
+          data: {
+            success: true,
+            sessionId: payload['sessionId'],
+            enqueued: true,
+          },
+        };
+      }
+      return { success: true, data: null };
+    });
     const page = fixture.componentInstance.page;
     await page.open();
     tabs.update((items) =>
-      items.map((tab) => ({ ...tab, claudeSessionId: '', messages: [] })),
+      items.map((tab) => ({
+        ...tab,
+        claudeSessionId: undefined,
+        messages: [],
+      })),
     );
     page.coordinator.chooseCurrentTab();
-    for (const source of ['voice', 'text'] as const) {
-      expect(await page.submitDraft('Delegate the fix', source)).toBe('sent');
-    }
-    const starts = rpc.call.mock.calls.filter(
+    const rootTabId = page.store.markedTabId() ?? '';
+
+    // First draft starts the conversation; second draft while start is still
+    // unbound queues via FollowUpQueueService without a second chat:start.
+    expect(await page.submitDraft('Delegate the fix', 'voice')).toBe('sent');
+    expect(await page.submitDraft('Delegate the fix', 'text')).toBe('sent');
+
+    const startsAfterFirstTab = rpc.call.mock.calls.filter(
       ([method]) => method === 'chat:start',
     );
-    expect(starts).toHaveLength(2);
-    expect(starts[0][1]).toMatchObject({
+    expect(startsAfterFirstTab).toHaveLength(1);
+    expect(startsAfterFirstTab[0][1]).toMatchObject({
       sessionRole: 'command-center',
       ptahUiFence: true,
       prompt: 'Delegate the fix',
     });
-    const firstParams = starts[0][1] as Record<string, unknown>;
-    const secondParams = starts[1][1] as Record<string, unknown>;
+    const firstParams = startsAfterFirstTab[0][1] as Record<string, unknown>;
     expect(firstParams?.clientMessageId).toEqual(
       expect.stringMatching(/^msg_.+/),
     );
-    expect(secondParams?.clientMessageId).toEqual(
-      expect.stringMatching(/^msg_.+/),
+
+    const heldEntries = followUpStore.forTab(rootTabId);
+    expect(heldEntries).toHaveLength(1);
+    expect(heldEntries[0]?.phase).toBe('held');
+    expect(heldEntries[0]?.content).toBe('Delegate the fix');
+
+    // Once the first session binds, the queued second message delivers via
+    // chat:continue rather than a second chat:start.
+    const boundSessionId = '11111111-1111-4111-8111-111111111111';
+    tabs.update((items) =>
+      items.map((tab) =>
+        tab.id === rootTabId
+          ? { ...tab, claudeSessionId: boundSessionId }
+          : tab,
+      ),
     );
-    expect(secondParams?.clientMessageId).not.toBe(
-      firstParams?.clientMessageId,
+    TestBed.tick();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    TestBed.tick();
+
+    expect(followUpStore.forTab(rootTabId)).toEqual([]);
+    expect(
+      rpc.call.mock.calls.filter(([method]) => method === 'chat:start'),
+    ).toHaveLength(1);
+    const continues = rpc.call.mock.calls.filter(
+      ([method]) => method === 'chat:continue',
     );
-    expect(secondParams).toEqual({
-      ...firstParams,
-      clientMessageId: secondParams?.clientMessageId,
+    expect(continues).toHaveLength(1);
+    expect(continues[0][1]).toMatchObject({
+      sessionId: boundSessionId,
+      prompt: 'Delegate the fix',
+      queueIntent: 'next-turn',
     });
 
-    fixture.detectChanges();
-    const toggle = fixture.nativeElement.querySelector(
-      '[aria-label="Hands-on"]',
-    ) as HTMLButtonElement;
-    for (const enabled of [true, false]) {
-      toggle.click();
+    // A typed draft on a fresh unbound Command Center tab uses identical
+    // Electron start params to the voice draft, and Hands-on controls sessionRole.
+    let nextTabIndex = 0;
+    const openFreshTab = () => {
+      const id = `fresh-cc-tab-${++nextTabIndex}`;
+      tabService.createCommandCenterTab.mockReturnValueOnce(id);
+      tabs.update((items) => [
+        ...items,
+        {
+          id,
+          claudeSessionId: undefined,
+          messages: [],
+          hasLiveSession: false,
+          commandCenterOrigin: {
+            workspaceId: '/repo',
+            createdAt: 1,
+            version: 1,
+          },
+        },
+      ]);
+      page.coordinator.newCommandCenter();
       fixture.detectChanges();
+    };
+
+    openFreshTab();
+    expect(await page.submitDraft('Delegate the fix', 'text')).toBe('sent');
+    const textStartParams = rpc.call.mock.calls
+      .filter(([method]) => method === 'chat:start')
+      .at(-1)?.[1] as Record<string, unknown>;
+    expect(textStartParams?.clientMessageId).toEqual(
+      expect.stringMatching(/^msg_.+/),
+    );
+    expect(textStartParams?.clientMessageId).not.toBe(
+      firstParams?.clientMessageId,
+    );
+    expect(textStartParams).toEqual({
+      ...firstParams,
+      tabId: page.store.markedTabId(),
+      clientMessageId: textStartParams?.clientMessageId,
+    });
+
+    for (const enabled of [true, false]) {
+      openFreshTab();
+      const toggle = fixture.nativeElement.querySelector(
+        '[aria-label="Hands-on"]',
+      ) as HTMLButtonElement;
+      if (enabled) {
+        toggle.click();
+        fixture.detectChanges();
+      }
       expect(await page.submitDraft('Delegate the fix', 'text')).toBe('sent');
       const params = rpc.call.mock.calls
         .filter(([method]) => method === 'chat:start')
@@ -66,6 +166,7 @@ describe('Command Center delegation and status integration', () => {
         expect(params?.clientMessageId).not.toBe(firstParams?.clientMessageId);
         expect(params).toEqual({
           ...firstParams,
+          tabId: page.store.markedTabId(),
           clientMessageId: params?.clientMessageId,
         });
       }

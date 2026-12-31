@@ -71,6 +71,16 @@ import {
 import type { ProtocolHandlerDependencies } from '../mcp-core/protocol-dispatcher';
 import type { ArtifactNotification } from '../mcp-core/artifact-tool-handlers';
 import type { ProjectStateNotification } from '../mcp-core/project-state-tool-handlers';
+import {
+  BOT_DRAFT_SESSION_LOOKUP_TOKEN,
+  BOT_DRAFT_TOOLS_TOKEN,
+  BOT_SESSION_PROBE_TOKEN,
+  type BotDraftSessionLookup,
+} from '../mcp-core/bot-draft-tokens';
+import type {
+  BotDraftToolsPort,
+  BotSessionProbe,
+} from '../mcp-core/bot-draft-tool-handlers';
 import { killRunningChecks } from '../mcp-core/run-check.tool';
 import {
   TreeSitterCodeOutliner,
@@ -92,7 +102,7 @@ import {
 } from './http-server.handler';
 import { sweepRetiredPtahMcpEntries } from './retired-ptah-mcp-slots';
 import { McpNotificationHub } from './mcp-notification-hub';
-import { buildToolDefinitions } from '../mcp-core/effective-tool-list';
+import { hostToolNames } from '../mcp-core/gateway-tool-bridge';
 import { McpCallerTokenRegistry } from './mcp-caller-token-registry';
 import {
   parseExternalCallerAccess,
@@ -290,6 +300,12 @@ export class CodeExecutionMCP
     private readonly delegateFirst?: DelegateFirstService,
     @inject(SPACE_STATE_SERVICE, { isOptional: true })
     private readonly spaceState?: SpaceStateService,
+    @inject(BOT_DRAFT_TOOLS_TOKEN, { isOptional: true })
+    private readonly botDraftTools?: BotDraftToolsPort,
+    @inject(BOT_SESSION_PROBE_TOKEN, { isOptional: true })
+    private readonly botSessionProbe?: BotSessionProbe,
+    @inject(BOT_DRAFT_SESSION_LOOKUP_TOKEN, { isOptional: true })
+    private readonly botDraftSessionLookup?: BotDraftSessionLookup,
   ) {
     this.codeOutliner =
       treeSitterParser === undefined
@@ -353,9 +369,21 @@ export class CodeExecutionMCP
   private dispatchDependencies(
     transport: 'http' | 'native',
   ): ProtocolHandlerDependencies {
+    const botDraftSessionLookup = this.botDraftSessionLookup;
     return {
       ptahAPI: this.ptahAPI,
       spaceState: this.spaceState,
+      botDraftTools: this.botDraftTools,
+      botSessionProbe: this.botSessionProbe,
+      isChildCaller: botDraftSessionLookup
+        ? (sessionId) => botDraftSessionLookup.isChildCaller(sessionId)
+        : undefined,
+      getParentSessionId: botDraftSessionLookup
+        ? (sessionId) => botDraftSessionLookup.getParentSessionId(sessionId)
+        : undefined,
+      getSessionTitle: botDraftSessionLookup
+        ? (sessionId) => botDraftSessionLookup.getSessionTitle(sessionId)
+        : undefined,
       artifactStore: this.artifactStore,
       notifyArtifactPublished: this.notifyArtifactPublished,
       projectStateFileSystem: this.projectStateFileSystem,
@@ -378,6 +406,12 @@ export class CodeExecutionMCP
           'agentOrchestration.disabledMcpNamespaces',
           [],
         ) ?? [],
+      desktopControlEnabled:
+        this.workspaceProvider.getConfiguration<boolean>(
+          'ptah',
+          'desktopControl.enabled',
+          false,
+        ) === true,
       resolveOutcomeReport: () =>
         typeof this.apiBuilder.outcomeReportDependencies === 'function'
           ? this.apiBuilder.outcomeReportDependencies()
@@ -415,11 +449,7 @@ export class CodeExecutionMCP
 
     // Every name Ptah serves itself, so `isGatewayTool` treats only the rest
     // as third-party. The same superset the dispatcher's collision filter uses.
-    this.gateway?.registerHostToolNames(
-      buildToolDefinitions({ hasIDECapabilities: true }).map(
-        (tool) => tool.name,
-      ),
-    );
+    this.gateway?.registerHostToolNames([...hostToolNames()]);
 
     const result = await startHttpServer({
       port: configuredPort,

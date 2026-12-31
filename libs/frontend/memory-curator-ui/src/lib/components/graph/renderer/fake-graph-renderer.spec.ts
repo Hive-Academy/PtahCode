@@ -1,6 +1,12 @@
 import { FakeGraphRenderer } from './fake-graph-renderer';
 
-const emptyModel = { nodes: [], edges: [], clusters: [] };
+const emptyModel = {
+  nodes: [],
+  edges: [],
+  clusters: [],
+  groups: [],
+  layoutKey: 'none',
+};
 
 describe('FakeGraphRenderer', () => {
   it('records port calls', () => {
@@ -8,8 +14,20 @@ describe('FakeGraphRenderer', () => {
     renderer.setModel(emptyModel);
     renderer.setSelection(['a']);
     renderer.zoom(1);
-    expect(renderer.calls.map((call) => call.method)).toEqual(['setModel', 'setSelection', 'zoom']);
+    expect(renderer.calls.map((call) => call.method)).toEqual([
+      'setModel',
+      'setSelection',
+      'zoom',
+    ]);
     expect(renderer.calls[1].args).toEqual([['a']]);
+  });
+
+  it('emits viewportChange synchronously when setModel is called', () => {
+    const renderer = new FakeGraphRenderer();
+    const onViewportChange = jest.fn();
+    renderer.on('viewportChange', onViewportChange);
+    renderer.setModel(emptyModel);
+    expect(onViewportChange).toHaveBeenCalledTimes(1);
   });
 
   it('unsubscribes and clears listeners on destroy', () => {
@@ -24,6 +42,8 @@ describe('FakeGraphRenderer', () => {
     renderer.destroy();
     renderer.emit('nodeHover', { id: 'c' });
     expect(callback).toHaveBeenCalledTimes(1);
-    expect(renderer.calls.filter((call) => call.method === 'destroy')).toHaveLength(1);
+    expect(
+      renderer.calls.filter((call) => call.method === 'destroy'),
+    ).toHaveLength(1);
   });
 });

@@ -53,6 +53,17 @@ describe('McpPortConfigComponent', () => {
     });
   });
 
+  it('shows the safe reason for a remote save refusal', async () => {
+    await render(true, true);
+    const message = 'Change this setting on the desktop.';
+    responses['agent:setConfig'] = () =>
+      new RpcResult(false, undefined, message, 'REMOTE_FORBIDDEN');
+    component.portValue.set(52001);
+    await component.savePort();
+    await settle();
+    expect(feedback.toast()?.message).toContain(message);
+    expect(component.saveError()).toBe(message);
+  });
   afterEach(() => {
     feedback?.dismiss();
     fixture?.destroy();
@@ -66,7 +77,11 @@ describe('McpPortConfigComponent', () => {
     }
   }
 
-  async function render(): Promise<void> {
+  async function render(
+    isRemoteClient = false,
+    canWrite = !isRemoteClient,
+    fullAutoAvailable = !isRemoteClient,
+  ): Promise<void> {
     TestBed.configureTestingModule({
       imports: [McpPortConfigComponent],
       providers: [
@@ -78,7 +93,13 @@ describe('McpPortConfigComponent', () => {
         },
         {
           provide: VSCodeService,
-          useValue: { isElectron: false, config: signal({}) },
+          useValue: {
+            isRemoteClient,
+            fullAutoAvailable,
+            isAvailableRemotely: () => canWrite,
+            isElectron: false,
+            config: signal({}),
+          },
         },
         SettingsSaveFeedbackService,
       ],
@@ -158,8 +179,9 @@ describe('McpPortConfigComponent', () => {
           isDisabledControl(byTestId<HTMLButtonElement>('mcp-port-save-btn')),
         ).toBe(true);
         expect(
-          byTestId<HTMLElement>('mcp-external-caller-access')
-            .querySelector<HTMLButtonElement>('button')?.disabled,
+          byTestId<HTMLElement>(
+            'mcp-external-caller-access',
+          ).querySelector<HTMLButtonElement>('button')?.disabled,
         ).toBe(true);
         expect(
           isDisabledControl(
@@ -255,16 +277,23 @@ describe('McpPortConfigComponent', () => {
 
       const select = byTestId<HTMLElement>('mcp-external-caller-access');
       expect(select.textContent).toContain('Read-only (recommended)');
-      const info = element.querySelector('[aria-label="About external MCP caller access"]');
+      const info = element.querySelector(
+        '[aria-label="About external MCP caller access"]',
+      );
       expect(info).not.toBeNull();
       expect(info?.closest('ptah-field')).toBeNull();
       expect(element.textContent).toContain('External MCP callers');
       expect(element.textContent).toContain('Read-only (recommended)');
       component.callerInfoOpen.set(true);
       fixture.detectChanges();
-      expect(TestBed.inject(OverlayContainer).getContainerElement().textContent).toContain('execute_code');
+      expect(
+        TestBed.inject(OverlayContainer).getContainerElement().textContent,
+      ).toContain('execute_code');
 
-      fixture.debugElement.query(By.directive(PtahRichSelectComponent)).injector.get(PtahRichSelectComponent).choose({ value: 'full', label: 'Full access' });
+      fixture.debugElement
+        .query(By.directive(PtahRichSelectComponent))
+        .injector.get(PtahRichSelectComponent)
+        .choose({ value: 'full', label: 'Full access' });
       await settle();
 
       expect(call).toHaveBeenCalledWith('agent:setConfig', {
@@ -292,10 +321,11 @@ describe('McpPortConfigComponent', () => {
         responses['agent:setConfig'] = respond;
         await render();
 
-        const select = byTestId<HTMLElement>(
-          'mcp-external-caller-access',
-        );
-        fixture.debugElement.query(By.directive(PtahRichSelectComponent)).injector.get(PtahRichSelectComponent).choose({ value: 'full', label: 'Full access' });
+        const select = byTestId<HTMLElement>('mcp-external-caller-access');
+        fixture.debugElement
+          .query(By.directive(PtahRichSelectComponent))
+          .injector.get(PtahRichSelectComponent)
+          .choose({ value: 'full', label: 'Full access' });
         fixture.detectChanges();
         await settle();
 
@@ -357,14 +387,20 @@ describe('McpPortConfigComponent', () => {
     it('saves port explicitly with restart information in the field popover and supports Undo (R4)', async () => {
       await render();
 
-      expect(byTestId('mcp-port-hint').textContent?.trim()).toBe('Default 51820. Range 1024 to 65535.');
-      const info = element.querySelector<HTMLButtonElement>('button[aria-label="More about MCP port"]');
+      expect(byTestId('mcp-port-hint').textContent?.trim()).toBe(
+        'Default 51820. Range 1024 to 65535.',
+      );
+      const info = element.querySelector<HTMLButtonElement>(
+        'button[aria-label="More about MCP port"]',
+      );
       expect(info).not.toBeNull();
       info?.click();
       await settle();
-      expect(TestBed.inject(OverlayContainer).getContainerElement().querySelector('[role="dialog"]')?.textContent).toContain(
-        'Changes apply after the MCP server restarts.',
-      );
+      expect(
+        TestBed.inject(OverlayContainer)
+          .getContainerElement()
+          .querySelector('[role="dialog"]')?.textContent,
+      ).toContain('Changes apply after the MCP server restarts.');
       info?.click();
       await settle();
       // Restart information stays accessible before saving.
@@ -696,11 +732,102 @@ describe('McpPortConfigComponent', () => {
   it('reports the saved port and access and clears the overview on a load error', async () => {
     await render();
     const overview = TestBed.inject(AdvancedOverviewStore);
-    expect(overview.segments().find((segment) => segment.id === 'mcp-server')).toMatchObject({ value: 'Port 51820', meta: 'Read-only', tone: 'ok' });
+    expect(
+      overview.segments().find((segment) => segment.id === 'mcp-server'),
+    ).toMatchObject({ value: 'Port 51820', meta: 'Read-only', tone: 'ok' });
     responses['agent:getConfig'] = () => fail('unavailable');
     await component.loadConfig();
     await settle();
-    expect(overview.segments().find((segment) => segment.id === 'mcp-server')).toMatchObject({ value: 'Not loaded', tone: 'idle' });
+    expect(
+      overview.segments().find((segment) => segment.id === 'mcp-server'),
+    ).toMatchObject({ value: 'Not loaded', tone: 'idle' });
   });
 
+  const WRITE_CONTROLS = [
+    'mcp-port-input',
+    'mcp-port-save-btn',
+    'settings-toggle-mcp-namespace-git',
+    'settings-toggle-browser-allow-localhost',
+  ] as const;
+
+  it('a paired device changes the port, but not the external caller access', async () => {
+    await render(true, true);
+    expect(byTestId<HTMLInputElement>('mcp-port-input').disabled).toBe(false);
+    expect(
+      isDisabledControl(
+        byTestId('mcp-external-caller-access').querySelector('button'),
+      ),
+    ).toBe(true);
+    await component.onExternalCallerAccessChange('full');
+    expect(component.externalCallerAccess()).toBe('read-only');
+  });
+
+  it('lets a capable device change external caller access', async () => {
+    await render(true, true, true);
+    await component.onExternalCallerAccessChange('full');
+    await settle();
+    expect(call).toHaveBeenCalledWith('agent:setConfig', {
+      mcpExternalCallerAccess: 'full',
+    });
+  });
+
+  it('B9c: a remote client without write access reads every value, but no control writes', async () => {
+    responses['agent:getConfig'] = () =>
+      ok({
+        mcpPort: 52000,
+        disabledMcpNamespaces: ['git'],
+        browserAllowLocalhost: true,
+      });
+    await render(true);
+
+    expect(byTestId('mcp-desktop-only').textContent?.trim()).toBe(
+      'Change access for external MCP callers in the desktop app.',
+    );
+    expect(byTestId<HTMLInputElement>('mcp-port-input').value).toBe('52000');
+    expect(
+      byTestId<HTMLInputElement>('settings-toggle-browser-allow-localhost')
+        .checked,
+    ).toBe(true);
+    for (const id of WRITE_CONTROLS)
+      expect([id, isDisabledControl(byTestId(id))]).toEqual([id, true]);
+    expect(
+      isDisabledControl(
+        byTestId('mcp-external-caller-access').querySelector('button'),
+      ),
+    ).toBe(true);
+
+    component.onPortInput(52001);
+    await component.savePort();
+    await component.onExternalCallerAccessChange('full');
+    await component.toggleNamespace('git');
+    component.onAllowLocalhostToggle();
+    await component.confirmEnableLocalhost();
+    await settle();
+    expect(component.externalCallerAccess()).toBe('read-only');
+    expect(component.isNamespaceEnabled('git')).toBe(false);
+    expect(component.browserAllowLocalhost()).toBe(true);
+    expect(call.mock.calls.map(([method]) => method)).toEqual([
+      'agent:getConfig',
+    ]);
+    // The explanations stay reachable.
+    expect(
+      element.querySelector<HTMLButtonElement>(
+        '[aria-label="About localhost access"]',
+      )?.disabled,
+    ).toBe(false);
+  });
+
+  it('B9c: the desktop shows no notice and keeps the controls enabled', async () => {
+    await render();
+    component.onPortInput(52001);
+    fixture.detectChanges();
+    expect(element.querySelector('[data-desktop-only-notice]')).toBeNull();
+    for (const id of WRITE_CONTROLS)
+      expect([id, isDisabledControl(byTestId(id))]).toEqual([id, false]);
+    expect(
+      byTestId('settings-toggle-browser-allow-localhost').hasAttribute(
+        'aria-describedby',
+      ),
+    ).toBe(false);
+  });
 });

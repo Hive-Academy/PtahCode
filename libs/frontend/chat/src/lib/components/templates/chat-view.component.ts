@@ -81,7 +81,8 @@ import {
   TabSessionBinding,
   TabId,
   ConfirmationDialogService,
-  commandCenterPersonaFor,
+  knownDelegateFirstProviderFor,
+  sessionPersonaFor,
   commandCenterSessionRoleFor,
 } from '@ptah-extension/chat-state';
 import { questionBelongsToTab } from '../../services/question-visibility';
@@ -294,6 +295,7 @@ export class ChatViewComponent implements OnDestroy {
   private readonly sessionHistoryReplayer = inject(SessionHistoryReplayer);
   private readonly historyPaging = inject(HistoryPagingService);
   private readonly _claudeRpc = inject(ClaudeRpcService);
+  private readonly _isRemoteClient = inject(VSCodeService).isRemoteClient;
   private readonly _confirmDialog = inject(ConfirmationDialogService);
   private readonly _authState = inject(AuthStateService);
   protected readonly codexSignIn = inject(CodexSignInService);
@@ -2075,7 +2077,7 @@ export class ChatViewComponent implements OnDestroy {
     const anchorHint = this.buildAnchorHint(messageId);
     const rewindTab = this._tabManager.findTabBySessionId(sessionId);
     const systemPrompt = rewindTab
-      ? commandCenterPersonaFor(rewindTab)
+      ? sessionPersonaFor(rewindTab, knownDelegateFirstProviderFor(rewindTab))
       : undefined;
     const sessionRole = rewindTab
       ? commandCenterSessionRoleFor(rewindTab)
@@ -2188,12 +2190,12 @@ export class ChatViewComponent implements OnDestroy {
       );
       if (!commit.isSuccess()) {
         const errMsg = commit.error ?? 'unknown error';
-        if (pi || this.isHardRewindFailure(errMsg)) {
+        if (pi || this._isRemoteClient || this.isHardRewindFailure(errMsg)) {
           this.showActionError(`Rewind failed: ${errMsg}`);
           return;
         }
         rollbackSuffix = `file rollback skipped: ${errMsg}`;
-      } else if (pi && !commit.data.canRewind) {
+      } else if ((pi || this._isRemoteClient) && !commit.data.canRewind) {
         this.showActionError(
           `Rewind failed: ${commit.data.error ?? 'files changed'}`,
         );

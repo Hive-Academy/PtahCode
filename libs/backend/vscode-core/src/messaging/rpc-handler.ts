@@ -38,6 +38,7 @@ import type { SentryService } from '../services/sentry.service';
 import { readMsEnv, roundMs } from '../diagnostics/env-thresholds';
 import { hangBreadcrumbs } from '../diagnostics/hang-breadcrumbs';
 import {
+  FixedTextUserError,
   RpcUserError,
   type RpcMessage,
   type RpcResponse,
@@ -116,6 +117,20 @@ export const ALLOWED_METHOD_PREFIXES = [
 /** A `space:` call can carry an app key, so these calls are always redacted. */
 function isPrivateMethod(method: string): boolean {
   return method.startsWith(SPACE_PREFIX);
+}
+
+/** Only fixed messages may cross the redacted rewind boundary. */
+export class RemoteRewindRefusal extends RpcUserError {
+  constructor(reason: 'inactive' | 'conflict') {
+    super(
+      reason === 'inactive'
+        ? 'session-not-active: This rewind is not possible. Check the host for details.'
+        : 'Files changed since the agent edited them.',
+      reason === 'inactive'
+        ? 'PROVIDER_SESSION_UNAVAILABLE'
+        : 'PROVIDER_SESSION_RUNTIME_FAILED',
+    );
+  }
 }
 
 /** Keep the call site without forwarding the message, cause or custom fields. */
@@ -332,7 +347,11 @@ export class RpcHandler {
           success: false,
           error: isPrivate
             ? 'RPC refused'
-            : redacted
+            : redacted &&
+                !(
+                  error instanceof FixedTextUserError ||
+                  error instanceof RemoteRewindRefusal
+                )
               ? 'Remote RPC refused'
               : error.message,
           errorCode: error.errorCode,
@@ -358,7 +377,7 @@ export class RpcHandler {
         : original;
       this.logger.error(
         `RpcHandler: Method "${method}" failed`,
-        redacted ? { correlationId } : errorObj,
+        redacted ? { correlationId, errorName: errorObj.name } : errorObj,
       );
       this.reportToSentry(errorObj, {
         errorSource: 'rpc-handler',

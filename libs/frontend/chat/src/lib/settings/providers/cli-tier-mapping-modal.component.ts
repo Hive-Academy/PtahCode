@@ -16,6 +16,7 @@ import {
 import { Layers, LucideAngularModule, X } from 'lucide-angular';
 import {
   ProvidersSettingsStateService,
+  VSCodeService,
   type ProvidersEditContext,
 } from '@ptah-extension/core';
 import {
@@ -111,6 +112,7 @@ export class CliTierMappingModalComponent {
     supportsToolUse: null,
   };
   private readonly state = inject(ProvidersSettingsStateService);
+  private readonly vscode = inject(VSCodeService);
   private readonly feedback = inject(SettingsSaveFeedbackService);
   private readonly loader = inject(CliInstanceModelsLoader);
   private readonly injector = inject(Injector);
@@ -143,6 +145,7 @@ export class CliTierMappingModalComponent {
   protected readonly retryingMappings = signal(false);
   /** The mapping read failed, or finished without this instance (deleted meanwhile): waiting will not load it. */
   protected readonly mappingsFailed = computed(() => {
+    if (!this.vscode.isAvailableRemotely('settings:get')) return false;
     const status = this.state.cliModels().status;
     return (
       !this.retryingMappings() && (status === 'error' || status === 'ready')
@@ -257,6 +260,7 @@ export class CliTierMappingModalComponent {
   }
 
   protected async retryMappings(): Promise<void> {
+    if (!this.vscode.isAvailableRemotely('settings:get')) return;
     this.retryingMappings.set(true);
     try {
       await this.state.refreshCliModels();

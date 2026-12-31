@@ -29,6 +29,7 @@ import type { Logger } from '@ptah-extension/vscode-core';
 import type { PtahCliRegistry } from '@ptah-extension/cli-agent-runtime';
 import type { SdkAgentAdapter } from '@ptah-extension/agent-sdk';
 import type { CodeExecutionMCP } from '@ptah-extension/vscode-lm-tools';
+import { VOICE_AGENT_PREFERENCES_HEADING } from '@ptah-extension/shared';
 import type {
   ChatStartParams,
   ChatContinueParams,
@@ -179,9 +180,18 @@ describe('ChatPtahCliService', () => {
     const s = makeSuite(pins);
     s.agentAdapter.startChatSession.mockImplementationOnce(async () => {
       expect(pins.verify(TAB_UUID, 'codex')).toBe('named');
-      return { async *[Symbol.asyncIterator]() { /* empty stream */ } };
+      return {
+        async *[Symbol.asyncIterator]() {
+          /* empty stream */
+        },
+      };
     });
-    await s.service.handleStart({ tabId: TAB_UUID, workspacePath: '/tmp/ws', ptahCliId: AGENT_ID, prompt: 'use codex' });
+    await s.service.handleStart({
+      tabId: TAB_UUID,
+      workspacePath: '/tmp/ws',
+      ptahCliId: AGENT_ID,
+      prompt: 'use codex',
+    });
     s.service.setSdkSessionId(TAB_UUID, SESSION_UUID);
     expect(pins.verify(SESSION_UUID, 'codex')).toBe('named');
     expect(pins.verify(AGENT_ID, 'codex')).toBe('not-named');
@@ -189,11 +199,47 @@ describe('ChatPtahCliService', () => {
       expect(pins.verify(SESSION_UUID, 'antigravity')).toBe('named');
       throw new Error('rejected');
     });
-    await expect(s.service.handleContinue({
-      tabId: TAB_UUID, sessionId: SESSION_UUID as SessionId, prompt: 'use antigravity',
-    })).rejects.toThrow('rejected');
+    await expect(
+      s.service.handleContinue({
+        tabId: TAB_UUID,
+        sessionId: SESSION_UUID as SessionId,
+        prompt: 'use antigravity',
+      }),
+    ).rejects.toThrow('rejected');
     expect(pins.verify(SESSION_UUID, 'codex')).toBe('named');
   });
+  it('redacts the startup preferences on failed spawn, lease cleanup and live send', async () => {
+    const s = makeSuite();
+    const start = {
+      prompt: 'hi',
+      tabId: TAB_UUID,
+      workspacePath: '/tmp/ws',
+      ptahCliId: AGENT_ID,
+      options: {
+        systemPrompt:
+          'rules\n\n' + VOICE_AGENT_PREFERENCES_HEADING + '\nBe brief',
+      },
+    } as ChatStartParams;
+    const rejection = new Error('Invalid Be brief');
+    s.agentAdapter.startChatSession.mockRejectedValueOnce(rejection);
+    s.registry.releaseProfile.mockRejectedValueOnce(
+      new Error('release failed'),
+    );
+    const safe = 'The provider rejected the session instructions.';
+    await expect(s.service.handleStart(start)).rejects.toThrow(safe);
+    expect(JSON.stringify(s.logger.warn.mock.calls)).not.toContain('Be brief');
+    await s.service.handleStart(start);
+    s.service.setSdkSessionId(TAB_UUID, SESSION_UUID);
+    s.agentAdapter.sendMessageToSession.mockRejectedValueOnce(rejection);
+    await expect(
+      s.service.handleContinue({
+        prompt: 'more',
+        tabId: TAB_UUID,
+        sessionId: SESSION_UUID as SessionId,
+      } as ChatContinueParams),
+    ).rejects.toThrow(safe);
+  });
+
   describe('handleStart', () => {
     it('resolves profile via registry and forwards to SdkAgentAdapter.startChatSession', async () => {
       const s = makeSuite();
@@ -595,7 +641,10 @@ describe('ChatPtahCliService', () => {
         source: 'stop-button',
       } as ChatAbortParams);
 
-      expect(s.agentAdapter.endSession).toHaveBeenCalledWith(SESSION_UUID, 'user-stop');
+      expect(s.agentAdapter.endSession).toHaveBeenCalledWith(
+        SESSION_UUID,
+        'user-stop',
+      );
       expect(out).toEqual({ success: true });
       expect(s.service.hasSession(SESSION_UUID)).toBe(false);
       // The lease was taken under the tab id at start; abort arrives under

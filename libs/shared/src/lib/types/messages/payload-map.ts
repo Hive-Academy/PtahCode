@@ -269,6 +269,16 @@ export interface HarnessConfigProposedPayload {
   readonly revision?: import('../rpc/rpc-harness-proposal.types').HarnessProposalRevision;
 }
 
+/** Payload for MESSAGE_TYPES.HARNESS_SKILL_DRAFTS_CHANGED ('harness:skill-drafts-changed'). */
+export interface HarnessSkillDraftsChangedPayload {
+  readonly draftId: string;
+}
+
+/** Payload for MESSAGE_TYPES.BOT_DRAFT_CHANGED ('bots:draft-changed'). */
+export interface BotDraftChangedMessagePayload {
+  readonly draftId: string;
+}
+
 /**
  * Payload for MESSAGE_TYPES.DASHBOARD_SPEC_PROPOSED ('dashboard:spec-proposed').
  *
@@ -352,6 +362,16 @@ export interface SessionOrganizationChangedPayload {
   readonly workspaceRoot: string;
   readonly sessionIds: string[];
   readonly reason: 'user' | 'capture' | 'delete';
+}
+
+/**
+ * Payload for MESSAGE_TYPES.AUTOPILOT_CHANGED ('config:autopilotChanged').
+ *
+ * No level: the receiver re-reads `config:autopilot-get`. `sessionId` names
+ * the live session the toggle re-gated, when it re-gated one.
+ */
+export interface AutopilotChangedPayload {
+  readonly sessionId?: string;
 }
 
 /**
@@ -480,6 +500,7 @@ export interface MessagePayloadMap {
   'session:organizationChanged': SessionOrganizationChangedPayload;
   'agentSession:opened': AgentSessionOpenedPayload;
   'agentSession:startupChanged': AgentSessionStartupUpdate;
+  'config:autopilotChanged': AutopilotChangedPayload;
   'sessionHandoff:opened': SessionHandoffOpenedPayload;
   'sessionHandoff:closePredecessor': SessionHandoffClosePredecessorPayload;
   'sessionHandoff:linked': SessionHandoffLinkedPayload;
@@ -507,6 +528,8 @@ export interface MessagePayloadMap {
   'harness:open-workflow': HarnessOpenWorkflowPayload;
   'setup-generation:open': SetupGenerationOpenPayload;
   'harness:config-proposed': HarnessConfigProposedPayload;
+  'harness:skill-drafts-changed': HarnessSkillDraftsChangedPayload;
+  'bots:draft-changed': BotDraftChangedMessagePayload;
   'dashboard:spec-proposed': DashboardSpecProposedPayload;
   'space:teardown': {
     readonly host: string;

@@ -269,7 +269,10 @@ function makeHarness(resolve: jest.Mock): Harness {
       deleteProviderKey: jest.fn().mockResolvedValue(undefined),
     } as never,
     resolver,
-    { resolveSessionFields: jest.fn().mockResolvedValue({}) } as never,
+    {
+      resolveSessionFields: jest.fn().mockResolvedValue({}),
+      resolveVisualReports: () => ({ enabled: false, selectedStyleName: null }),
+    } as never,
     new SessionMcpStatusRegistry(),
     { register: jest.fn().mockReturnValue(() => undefined) } as never,
     { register: jest.fn().mockReturnValue(() => undefined) } as never,

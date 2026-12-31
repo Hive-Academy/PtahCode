@@ -6,6 +6,8 @@
  */
 
 import * as path from 'path';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { lstat } from 'node:fs/promises';
 import { readFile, realpath, stat as readStat } from 'fs/promises';
 import { createHash } from 'crypto';
 import type { IProcessSpawner } from '@ptah-extension/platform-core';
@@ -103,6 +105,11 @@ import {
   type GitConflictStagesResult,
 } from './git/git-operation-actions';
 import { classifyBlobBytes } from './git/git-blob-classifier';
+import { parseGitQuotedPath, parsePatchPathToken } from './git/git-patch-paths';
+import {
+  diffVerifiedWorktree,
+  type VerifiedWorktreeFile,
+} from './git/git-verified-worktree';
 import { thrownOutcome, writeOutcome } from './git/git-mutation-outcome';
 import { assertSafeRef, assertSafeRevision } from './git/git-ref-guard';
 import {
@@ -111,9 +118,114 @@ import {
   type ChangeSetLineCounts,
 } from './git/git-change-set-numstat.reader';
 
+const literalDiffContext = new AsyncLocalStorage<boolean>();
+
+/**
+ * The two names of a `diff --git` line. Without quotes the line has no unique
+ * split when a name contains ` b/`, so the names in `expected` are tried
+ * first. A rename or copy also prints each name on a line of its own.
+ */
+function parseDiffGitHeader(
+  line: string,
+  expected: ReadonlySet<string>,
+): [string, string] | null {
+  if (!line.startsWith('diff --git ')) return null;
+  const rest = line.slice('diff --git '.length);
+  let leftPath: string;
+  let rightRest: string;
+  if (rest.startsWith('"')) {
+    const left = parseGitQuotedPath(rest);
+    if (!left || !left.value.startsWith('a/') || rest[left.nextIndex] !== ' ') {
+      return null;
+    }
+    leftPath = left.value.slice(2);
+    rightRest = rest.slice(left.nextIndex + 1);
+  } else {
+    if (!rest.startsWith('a/')) return null;
+    const firstQuote = rest.indexOf('"');
+    if (firstQuote !== -1) {
+      if (firstQuote < 3 || rest[firstQuote - 1] !== ' ') return null;
+      const leftRaw = rest.slice(0, firstQuote - 1);
+      if (/["\\]/.test(leftRaw)) return null;
+      leftPath = leftRaw.slice(2);
+      rightRest = rest.slice(firstQuote);
+    } else {
+      for (const left of expected)
+        for (const right of expected)
+          if (rest === `a/${left} b/${right}`) return [left, right];
+      const match = /^a\/(.+) b\/(.+)$/.exec(rest);
+      if (!match || /["\\]/.test(match[1]) || /["\\]/.test(match[2])) {
+        return null;
+      }
+      return [match[1], match[2]];
+    }
+  }
+  let rightPath: string;
+  if (rightRest.startsWith('"')) {
+    const right = parseGitQuotedPath(rightRest);
+    if (
+      !right ||
+      right.nextIndex !== rightRest.length ||
+      !right.value.startsWith('b/')
+    ) {
+      return null;
+    }
+    rightPath = right.value.slice(2);
+  } else {
+    if (!rightRest.startsWith('b/') || /["\\]/.test(rightRest)) return null;
+    rightPath = rightRest.slice(2);
+  }
+  return [leftPath, rightPath];
+}
+
 /** Working-tree status: NUL-terminated, verbatim paths, no C-quoting. */
 const STATUS_Z = ['status', '--porcelain=v2', '-z'] as const;
 const STATUS_ARGS = [...STATUS_Z, '--branch', '--untracked-files=all'];
+
+/**
+ * Whether a pathspec can name this file. It cannot when the name is not valid
+ * UTF-8, because the decoded name is another one, or when the open folder has
+ * the old name of the file, because `.` and `..` name whole folders.
+ */
+function namesOneFile(file: string, fromFolder: string): boolean {
+  return !file.includes('\uFFFD') && !/(^|\/)\.{0,2}$/.test(fromFolder);
+}
+
+/** Whether a parent folder of `file` is one of `paths`. */
+function hasParentIn(file: string, paths: ReadonlySet<string>): boolean {
+  let end = file.lastIndexOf('/');
+  while (end > 0) {
+    if (paths.has(file.slice(0, end))) return true;
+    end = file.lastIndexOf('/', end - 1);
+  }
+  return false;
+}
+
+/**
+ * Whether an unstage of `selected` also changes an index entry outside of it.
+ * A file and a folder cannot have the same name in the index. The old name of
+ * a rename therefore also selects the files of a staged folder that took this
+ * name, and its return removes a staged file that took the name of a parent.
+ */
+function resetsOutside(
+  selected: ReadonlySet<string>,
+  changed: readonly GitFileStatus[],
+): boolean {
+  const others = changed.filter((file) => !selected.has(file.path));
+  const staged = new Set(
+    others
+      .filter((file) => !(file.staged && file.status === 'D'))
+      .map((file) => file.path),
+  );
+  return (
+    others.some((file) => hasParentIn(file.path, selected)) ||
+    changed.some(
+      ({ origPath }) =>
+        origPath && !selected.has(origPath) && hasParentIn(origPath, selected),
+    ) ||
+    [...selected].some((file) => hasParentIn(file, staged))
+  );
+}
 
 /**
  * After a status read for a root timed out, watcher-driven refreshes for
@@ -569,11 +681,61 @@ export interface DiffFileRequest {
   originalPath?: string;
 }
 
+/** A remote diff refused by the file policy, as opposed to a failed read. */
+export class GitFileRefusedError extends Error {
+  constructor() {
+    super('File is not available.');
+    this.name = 'GitFileRefusedError';
+  }
+}
+
+/** Verified worktree read result, optionally carrying the entry kind seen. */
+export type VerifiedWorktreeRead =
+  | Buffer
+  | null
+  | { outcome: 'too-large'; byteLength: number }
+  | {
+      readonly bytes: Buffer | null;
+      readonly kind?: VerifiedWorktreeFile['kind'];
+    };
+
+/** Optional identity-bound reader for worktree diffs. */
+export interface DiffFileReadOptions {
+  literalPathspecs?: boolean;
+  acceptPath?: (value: string) => boolean;
+  readWorktreeFile: (
+    absolutePath: string,
+    root: string,
+  ) => Promise<VerifiedWorktreeRead>;
+}
+
+interface UnpackedVerifiedRead {
+  readonly bytes: Buffer | null | { outcome: 'too-large'; byteLength: number };
+  readonly kind?: VerifiedWorktreeFile['kind'];
+}
+
+function unpackVerifiedRead(
+  read: VerifiedWorktreeRead | undefined,
+): UnpackedVerifiedRead | undefined {
+  if (read === undefined) return undefined;
+  if (read === null || Buffer.isBuffer(read) || 'outcome' in read) {
+    return { bytes: read };
+  }
+  return { bytes: read.bytes, kind: read.kind };
+}
+
 /** Options for {@link GitInfoService.commit}. */
 export interface GitCommitOptions extends GitCommitRunOptions {
   /** Registers the commit for {@link GitInfoService.cancelOperation}. */
   readonly operationId?: string;
 }
+
+/** Host policy, called inside the repository write lock on the complete file plan. */
+type AuthorizeGitPaths = (
+  paths: readonly string[],
+  /** The entries of `paths` that are gitlinks; supplied only for stage/unstage. */
+  gitlinks?: readonly string[],
+) => Promise<void>;
 
 /** Request shape for {@link GitInfoService.applyHunks}. */
 export interface ApplyHunksRequest extends DiffFileRequest {
@@ -977,7 +1139,9 @@ export class GitInfoService {
   }
 
   async getGitInfo(workspacePath: string): Promise<GitInfoResult> {
-    return this.infoCache.read(workspacePath, () => this.computeGitInfo(workspacePath));
+    return this.infoCache.read(workspacePath, () =>
+      this.computeGitInfo(workspacePath),
+    );
   }
 
   /**
@@ -1205,18 +1369,28 @@ export class GitInfoService {
   async stageFiles(
     workspacePath: string,
     paths: string[],
+    authorizePaths?: AuthorizeGitPaths,
   ): Promise<GitStageResult> {
     try {
       this.validatePaths(paths);
-      return await this.writeLock.run(workspacePath, async () =>
-        writeOutcome(
-          await this.writeLock.execWrite(
-            ['add', '--', ...paths],
-            workspacePath,
-          ),
+      return await this.writeLock.run(workspacePath, async () => {
+        const targets = authorizePaths
+          ? await this.authorizedPathspec(
+              workspacePath,
+              paths,
+              authorizePaths,
+              'worktree',
+            )
+          : paths;
+        if (!targets.length) return { success: true };
+        return this.writeInChunks(
+          workspacePath,
+          ['add'],
+          targets,
+          !!authorizePaths,
           'Failed to stage files',
-        ),
-      );
+        );
+      });
     } catch (error) {
       const outcome = thrownOutcome(error);
       this.logger.error('[GitInfoService] stageFiles failed', {
@@ -1235,18 +1409,28 @@ export class GitInfoService {
   async unstageFiles(
     workspacePath: string,
     paths: string[],
+    authorizePaths?: AuthorizeGitPaths,
   ): Promise<GitUnstageResult> {
     try {
       this.validatePaths(paths);
-      return await this.writeLock.run(workspacePath, async () =>
-        writeOutcome(
-          await this.writeLock.execWrite(
-            ['reset', 'HEAD', '--', ...paths],
-            workspacePath,
-          ),
+      return await this.writeLock.run(workspacePath, async () => {
+        const targets = authorizePaths
+          ? await this.authorizedPathspec(
+              workspacePath,
+              paths,
+              authorizePaths,
+              'index',
+            )
+          : paths;
+        if (!targets.length) return { success: true };
+        return this.writeInChunks(
+          workspacePath,
+          ['reset', 'HEAD'],
+          targets,
+          !!authorizePaths,
           'Failed to unstage files',
-        ),
-      );
+        );
+      });
     } catch (error) {
       const outcome = thrownOutcome(error);
       this.logger.error('[GitInfoService] unstageFiles failed', {
@@ -1256,6 +1440,212 @@ export class GitInfoService {
       } as unknown as Error);
       return outcome;
     }
+  }
+
+  /**
+   * Run `command -- paths`. An authorized write names each file, so its list
+   * can be longer than one command line allows; it runs in batches.
+   */
+  private async writeInChunks(
+    workspacePath: string,
+    command: string[],
+    paths: string[],
+    authorized: boolean,
+    fallback: string,
+  ): Promise<GitStageResult> {
+    const prefix = authorized ? ['--literal-pathspecs'] : [];
+    const batches = authorized ? chunkPathsByLength(paths) : [paths];
+    for (const batch of batches) {
+      const outcome = writeOutcome(
+        await this.writeLock.execWrite(
+          [...prefix, ...command, '--', ...batch],
+          workspacePath,
+        ),
+        fallback,
+      );
+      if (!outcome.success) return outcome;
+    }
+    return { success: true };
+  }
+
+  /**
+   * The files under `paths` that have a change on `side`, after the host
+   * policy accepted every changed file there and the other side of each
+   * rename. An unchanged file is not part of the write. `git add` fails on a
+   * path that is already gone from the index, for example a staged deletion
+   * or the source of a staged rename, so a stage gets the worktree side only.
+   */
+  private async authorizedPathspec(
+    workspacePath: string,
+    paths: string[],
+    authorize: AuthorizeGitPaths,
+    side: 'worktree' | 'index',
+  ): Promise<string[]> {
+    const status = await this.readDiscardStatus(workspacePath, paths);
+    if ('error' in status) throw new Error('Cannot determine affected files.');
+    const fromFolder = await this.folderRelativePaths(workspacePath);
+    const selected = new Set<string>();
+    const checked = new Set<string>();
+    const gitlinks = new Set<string>();
+    for (const file of status.files) {
+      if (file.submodule) {
+        gitlinks.add(fromFolder(file.path));
+        if (file.origPath) gitlinks.add(fromFolder(file.origPath));
+      }
+      checked.add(file.path);
+      if (file.origPath) checked.add(file.origPath);
+      const onSide = side === 'index' ? file.staged : !file.staged;
+      if (!onSide && file.status !== 'U') continue;
+      selected.add(file.path);
+      if (file.origPath && side === 'index') selected.add(file.origPath);
+    }
+    const { changed, shown, forced } =
+      await this.readRenamePairs(workspacePath);
+    if (side === 'index') {
+      // Only a rename is one change of two paths. The source of a copy can
+      // have its own staged change, which the caller did not select.
+      const requested = new Set(selected);
+      for (const file of shown.length > 0 ? shown : forced) {
+        if (
+          file.staged &&
+          file.status === 'R' &&
+          (requested.has(file.path) || requested.has(file.origPath))
+        ) {
+          selected.add(file.path);
+          selected.add(file.origPath);
+        }
+      }
+    }
+    if (
+      side === 'index' &&
+      (resetsOutside(selected, changed) ||
+        [...selected].some((file) => !namesOneFile(file, fromFolder(file))))
+    ) {
+      throw new Error('Cannot determine affected files.');
+    }
+    // Fixed before the loop: a pair must not pull in the pair of another file.
+    const affected = new Set([...checked, ...selected]);
+    for (const file of affected) checked.add(file);
+    for (const file of [...shown, ...forced]) {
+      if (affected.has(file.path) || affected.has(file.origPath)) {
+        checked.add(file.path);
+        checked.add(file.origPath);
+      }
+    }
+    await this.assertRequestedPathsKnown(
+      workspacePath,
+      paths,
+      [...checked].map(fromFolder),
+      authorize,
+    );
+    await authorize([...checked].map(fromFolder), [...gitlinks]);
+    return [...selected].map(fromFolder);
+  }
+
+  /**
+   * The rename and copy pairs of the whole status: `shown` as the user's
+   * `status.renames` reports them, and `forced` with rename detection on. The
+   * user's setting can hide the source of a rename, because it is off or
+   * because a copy of another file wins, so the policy must see both lists.
+   * `changed` holds every changed file.
+   */
+  private async readRenamePairs(workspacePath: string) {
+    const read = async (...extra: string[]) => {
+      const all = await this.execGit(
+        [...STATUS_Z, ...extra, '--untracked-files=no'],
+        workspacePath,
+      );
+      if (all.exitCode !== 0) {
+        throw new Error('Cannot determine affected files.');
+      }
+      return parseStatusV2Z(all.stdout).files;
+    };
+    const pairs = (files: GitFileStatus[]) =>
+      files.flatMap((file) =>
+        file.origPath ? [{ ...file, origPath: file.origPath }] : [],
+      );
+    const changed = await read();
+    return {
+      changed,
+      shown: pairs(changed),
+      forced: pairs(await read('--renames')),
+    };
+  }
+
+  /**
+   * Refuse a requested path that matches no changed and no tracked file. Only
+   * Git answers here, never the file system: a missing file, an ignored file, a
+   * target behind a link and a file that the policy refuses get one answer, so
+   * a caller cannot use this check to find out which files exist.
+   */
+  private async assertRequestedPathsKnown(
+    workspacePath: string,
+    requested: readonly string[],
+    statusPaths: readonly string[],
+    authorize: AuthorizeGitPaths,
+  ): Promise<void> {
+    for (const requestedPath of requested) {
+      const relative = path
+        .relative(workspacePath, path.resolve(workspacePath, requestedPath))
+        .split(path.sep)
+        .join('/');
+      if (
+        relative === '' ||
+        statusPaths.some(
+          (file) => file === relative || file.startsWith(relative + '/'),
+        )
+      )
+        continue;
+      const tracked = await this.execGit(
+        [
+          '--literal-pathspecs',
+          'ls-files',
+          '--stage',
+          '-z',
+          '--',
+          requestedPath,
+        ],
+        workspacePath,
+      );
+      const files: string[] = [];
+      const gitlinks: string[] = [];
+      for (const entry of tracked.stdout.split('\0')) {
+        const tab = entry.indexOf('\t');
+        if (tab < 0) continue;
+        files.push(entry.slice(tab + 1));
+        if (entry.startsWith('160000 ')) gitlinks.push(entry.slice(tab + 1));
+      }
+      let known = tracked.exitCode === 0 && files.length > 0;
+      if (known) {
+        try {
+          await authorize(files, gitlinks);
+        } catch {
+          known = false;
+        }
+      }
+      if (!known)
+        throw new Error('A requested path has no file that Git can change.');
+    }
+  }
+
+  /**
+   * Maps a porcelain path to a path relative to `workspacePath`. Porcelain
+   * paths are relative to the repository, also when status ran in a subfolder.
+   * The result is never absolute: Git resolves links in the repository root, so
+   * an absolute path would not match a folder that is opened through a link,
+   * and Git repeats a path in its error text.
+   */
+  private async folderRelativePaths(
+    workspacePath: string,
+  ): Promise<(file: string) => string> {
+    const result = await this.execGit(
+      ['rev-parse', '--show-prefix'],
+      workspacePath,
+    );
+    if (result.exitCode !== 0)
+      throw new Error('Cannot determine affected files.');
+    const prefix = result.stdout.replace(/\r?\n$/, '');
+    return (file) => path.posix.relative(prefix, file) || '.';
   }
 
   /**
@@ -1277,7 +1667,10 @@ export class GitInfoService {
   async discardChanges(
     workspacePath: string,
     paths: string[],
-    options: { worktreeOnly?: boolean } = {},
+    options: {
+      worktreeOnly?: boolean;
+      authorizePaths?: AuthorizeGitPaths;
+    } = {},
   ): Promise<GitDiscardResult> {
     try {
       this.validatePaths(paths);
@@ -1288,6 +1681,20 @@ export class GitInfoService {
           ? await this.classifyWorktreeOnly(workspacePath, paths)
           : await this.classifyForDiscard(workspacePath, paths);
         if ('error' in plan) return { success: false, ...plan };
+        if (options.authorizePaths) {
+          const fromFolder = await this.folderRelativePaths(workspacePath);
+          const authorizedPlan = {
+            trackedPaths: plan.trackedPaths.map(fromFolder),
+            renamePaths: plan.renamePaths.map(fromFolder),
+            untrackedPaths: plan.untrackedPaths.map(fromFolder),
+          };
+          await options.authorizePaths([
+            ...authorizedPlan.trackedPaths,
+            ...authorizedPlan.renamePaths,
+            ...authorizedPlan.untrackedPaths,
+          ]);
+          return this.runDiscard(workspacePath, authorizedPlan);
+        }
         return this.runDiscard(workspacePath, plan);
       });
     } catch (error) {
@@ -1325,7 +1732,7 @@ export class GitInfoService {
       for (const chunk of chunkPathsByLength(stepPaths)) {
         const outcome = writeOutcome(
           await this.writeLock.execWrite(
-            [...command, '--', ...chunk],
+            ['--literal-pathspecs', ...command, '--', ...chunk],
             workspacePath,
           ),
           fallback,
@@ -1352,7 +1759,8 @@ export class GitInfoService {
 
   /**
    * Pathspec-limited `status -z --untracked-files=all` over `paths`, one read
-   * per {@link chunkPathsByLength} batch, parsed and concatenated.
+   * per {@link chunkPathsByLength} batch, parsed and concatenated. The paths
+   * are literal: `page[id].ts` must not select `pagei.ts` too.
    */
   private async readDiscardStatus(
     workspacePath: string,
@@ -1361,7 +1769,13 @@ export class GitInfoService {
     const files: GitFileStatus[] = [];
     for (const chunk of chunkPathsByLength(paths)) {
       const status = await this.execGit(
-        [...STATUS_Z, '--untracked-files=all', '--', ...chunk],
+        [
+          '--literal-pathspecs',
+          ...STATUS_Z,
+          '--untracked-files=all',
+          '--',
+          ...chunk,
+        ],
         workspacePath,
       );
       if (status.exitCode !== 0) {
@@ -1894,6 +2308,18 @@ export class GitInfoService {
     workspacePath: string,
     request: DiffFileRequest,
     fileReader: WorktreeFileReader,
+    options?: DiffFileReadOptions,
+  ): Promise<GitDiffFileResult> {
+    return literalDiffContext.run(options?.literalPathspecs === true, () =>
+      this.diffFileWithOptions(workspacePath, request, fileReader, options),
+    );
+  }
+
+  private async diffFileWithOptions(
+    workspacePath: string,
+    request: DiffFileRequest,
+    fileReader: WorktreeFileReader,
+    options?: DiffFileReadOptions,
   ): Promise<GitDiffFileResult> {
     const modifiedPath = request.path;
     const originalPath = request.originalPath ?? request.path;
@@ -1902,6 +2328,119 @@ export class GitInfoService {
     this.validatePathSegment(originalPath);
 
     const comparison = request.comparison;
+    if (options?.literalPathspecs) {
+      const refuse = () => {
+        throw new GitFileRefusedError();
+      };
+      const isCanonical = (value: string) => {
+        if (!value) return false;
+        const normalized =
+          process.platform === 'win32' ? value.replace(/\\/g, '/') : value;
+        if (normalized.startsWith('/') || normalized.endsWith('/'))
+          return false;
+        return normalized
+          .split('/')
+          .every((s) => s.length > 0 && s !== '.' && s !== '..');
+      };
+      const paths = [modifiedPath, originalPath];
+      if (
+        paths.some(
+          (value) =>
+            !isCanonical(value) || options.acceptPath?.(value) === false,
+        )
+      )
+        refuse();
+      for (const value of paths) {
+        if (comparison === 'worktree') {
+          try {
+            if ((await lstat(path.join(workspacePath, value))).isDirectory())
+              refuse();
+          } catch (error) {
+            if (
+              !['ENOENT', 'ENOTDIR'].includes(
+                (error as NodeJS.ErrnoException).code ?? '',
+              )
+            )
+              throw error;
+          }
+        }
+        for (const rev of comparison === 'staged' ? ['HEAD', ''] : ['']) {
+          const type = await this.execGit(
+            ['cat-file', '-t', `${rev}:${value}`],
+            workspacePath,
+          );
+          if (type.exitCode === 0 && type.stdout.trim() === 'tree') refuse();
+          if (!rev) {
+            const entries = await this.execGit(
+              ['ls-files', '-z', '--', value],
+              workspacePath,
+            );
+            if (entries.exitCode !== 0)
+              throw new Error('Git could not list the index entries.');
+            if (
+              entries.stdout
+                .split('\0')
+                .some((entry) =>
+                  entry.startsWith(`${value.replace(/\/$/, '')}/`),
+                )
+            )
+              refuse();
+          }
+        }
+      }
+      const nameStatusRuns =
+        comparison === 'staged' ? [['--cached']] : [['--cached'], []];
+      for (const extraFlags of nameStatusRuns) {
+        const names = await this.execGit(
+          [
+            '-c',
+            'core.quotePath=false',
+            'diff',
+            ...extraFlags,
+            '--name-status',
+            '-z',
+            '-M',
+            '-C',
+          ],
+          workspacePath,
+        );
+        if (names.exitCode !== 0)
+          throw new Error('Git could not list the changed names.');
+        const fields = names.stdout.split('\0');
+        for (let i = 0; i < fields.length && fields[i];) {
+          const status = fields[i++];
+          const source = fields[i++];
+          if (/^[RC]/.test(status)) {
+            const destination = fields[i++];
+            if (
+              (destination === modifiedPath || destination === originalPath) &&
+              options.acceptPath?.(source) === false
+            )
+              refuse();
+          }
+        }
+      }
+    }
+    // Reader refusals propagate before any git content is computed.
+    const verifiedRead =
+      comparison === 'worktree' && options
+        ? unpackVerifiedRead(
+            await options.readWorktreeFile(
+              path.join(workspacePath, modifiedPath),
+              workspacePath,
+            ),
+          )
+        : undefined;
+    // The patch of a rename also covers the file at the old name.
+    const verifiedOriginalRead =
+      verifiedRead !== undefined && options && originalPath !== modifiedPath
+        ? unpackVerifiedRead(
+            await options.readWorktreeFile(
+              path.join(workspacePath, originalPath),
+              workspacePath,
+            ),
+          )
+        : undefined;
 
     try {
       let original: GitBlobRead;
@@ -1936,11 +2475,18 @@ export class GitInfoService {
             ? { kind: 'absent' }
             : { kind: 'index' };
 
-        modified = await this.readWorktreeBlob(
-          workspacePath,
-          modifiedPath,
-          fileReader,
-        );
+        modified =
+          verifiedRead === undefined
+            ? await this.readWorktreeBlob(
+                workspacePath,
+                modifiedPath,
+                fileReader,
+              )
+            : verifiedRead.bytes === null
+              ? { outcome: 'absent' }
+              : Buffer.isBuffer(verifiedRead.bytes)
+                ? classifyBlobBytes(verifiedRead.bytes)
+                : verifiedRead.bytes;
         modifiedRef =
           modified.outcome === 'absent'
             ? { kind: 'absent' }
@@ -1951,6 +2497,29 @@ export class GitInfoService {
       // were current at the *end* of this read rather than the start of it.
       // A side that is too large or a Git LFS pointer has no patch: its text
       // is not shipped, so there are no hunks to show or apply.
+      // A checked read also gives the bytes for the patch: git must not open the
+      // file again by its name, which can point to another file by now.
+      const verifiedFiles =
+        verifiedRead === undefined
+          ? undefined
+          : [
+              ...(originalPath === modifiedPath || !verifiedOriginalRead
+                ? []
+                : [
+                    {
+                      path: originalPath,
+                      bytes: verifiedOriginalRead.bytes,
+                      ...(verifiedOriginalRead.kind
+                        ? { kind: verifiedOriginalRead.kind }
+                        : {}),
+                    },
+                  ]),
+              {
+                path: modifiedPath,
+                bytes: verifiedRead.bytes,
+                ...(verifiedRead.kind ? { kind: verifiedRead.kind } : {}),
+              },
+            ];
       const patch =
         isUnpatchable(original) || isUnpatchable(modified)
           ? null
@@ -1959,8 +2528,33 @@ export class GitInfoService {
               comparison,
               modifiedPath,
               originalPath,
+              verifiedFiles,
             );
 
+      if (options?.literalPathspecs && patch) {
+        const allowed = new Set([modifiedPath, originalPath]);
+        for (const line of patch.split('\n')) {
+          let names: string[] = [];
+          if (line.startsWith('diff --git ')) {
+            const parsed = parseDiffGitHeader(line, allowed);
+            if (!parsed) throw new GitFileRefusedError();
+            names = parsed;
+          } else if (/^(rename|copy) (from|to) /.test(line)) {
+            const parsed = parsePatchPathToken(
+              line.replace(/^(rename|copy) (from|to) /, ''),
+            );
+            if (parsed === null) throw new GitFileRefusedError();
+            names = [parsed];
+          }
+          if (
+            names.some(
+              (value) =>
+                !allowed.has(value) || options.acceptPath?.(value) === false,
+            )
+          )
+            throw new GitFileRefusedError();
+        }
+      }
       return {
         path: modifiedPath,
         originalPath,
@@ -1983,6 +2577,7 @@ export class GitInfoService {
         }),
       };
     } catch (error: unknown) {
+      if (options?.literalPathspecs) throw error;
       const message = error instanceof Error ? error.message : String(error);
       this.logger.error('[GitInfoService] diffFile failed', {
         workspacePath,
@@ -2036,30 +2631,63 @@ export class GitInfoService {
    * "fabricated whole-file addition" hazard A3 exists to prevent, except
    * arriving through the patch rather than through a failed read. Verified
    * against git 2.54.0.
+   *
+   * With `verifiedFiles`, git compares the index with those bytes and never
+   * opens the worktree files.
    */
   private async readPatch(
     workspacePath: string,
     comparison: GitDiffComparison,
     modifiedPath: string,
     originalPath: string,
+    verifiedFiles?: readonly {
+      path: string;
+      bytes: UnpackedVerifiedRead['bytes'];
+      kind?: VerifiedWorktreeFile['kind'];
+    }[],
   ): Promise<string | null> {
     const pathspec =
       originalPath === modifiedPath
         ? [modifiedPath]
         : [originalPath, modifiedPath];
 
-    const args = [
-      'diff',
-      ...(comparison === 'staged' ? ['--cached'] : []),
-      ...DIFF_FLAGS,
-      '--',
-      ...pathspec,
-    ];
+    const config = literalDiffContext.getStore()
+      ? ['-c', 'core.quotePath=false']
+      : [];
+    const files: VerifiedWorktreeFile[] = [];
+    for (const { path: name, bytes, kind } of verifiedFiles ?? []) {
+      if (bytes !== null && !Buffer.isBuffer(bytes)) return null;
+      files.push(kind ? { path: name, bytes, kind } : { path: name, bytes });
+    }
 
-    const { stdout, stderr, exitCode } = await this.execGit(
-      args,
-      workspacePath,
-    );
+    let result: ExecGitResult;
+    try {
+      result = verifiedFiles
+        ? await diffVerifiedWorktree(
+            (...call) => this.execGit(...call),
+            workspacePath,
+            files,
+            { config, flags: DIFF_FLAGS },
+            this.logger,
+          )
+        : await this.execGit(
+            [
+              ...config,
+              'diff',
+              ...(comparison === 'staged' ? ['--cached'] : []),
+              ...DIFF_FLAGS,
+              '--',
+              ...pathspec,
+            ],
+            workspacePath,
+          );
+    } catch (error: unknown) {
+      if (error instanceof Error && error.message.includes('symbolic link')) {
+        throw new GitFileRefusedError();
+      }
+      throw error;
+    }
+    const { stdout, stderr, exitCode } = result;
 
     if (exitCode !== 0) {
       this.logger.error('[GitInfoService] readPatch failed', {
@@ -2170,12 +2798,20 @@ export class GitInfoService {
     workspacePath: string,
     request: ApplyHunksRequest,
     fileSystem: WorktreeFileAccess,
+    authorizePaths?: AuthorizeGitPaths,
+    diffOptions?: DiffFileReadOptions,
   ): Promise<GitApplyHunksResult> {
     try {
       // The whole ladder — snapshot, restore point, check, apply, verify,
       // rollback — is one lock scope; every step is awaited inside it.
       return await this.writeLock.run(workspacePath, () =>
-        this.applyHunksLocked(workspacePath, request, fileSystem),
+        this.applyHunksLocked(
+          workspacePath,
+          request,
+          fileSystem,
+          authorizePaths,
+          diffOptions,
+        ),
       );
     } catch (error: unknown) {
       this.logger.error('[GitInfoService] applyHunks could not take the lock', {
@@ -2193,6 +2829,8 @@ export class GitInfoService {
     workspacePath: string,
     request: ApplyHunksRequest,
     fileSystem: WorktreeFileAccess,
+    authorizePaths?: AuthorizeGitPaths,
+    diffOptions?: DiffFileReadOptions,
   ): Promise<GitApplyHunksResult> {
     const modifiedPath = request.path;
     const originalPath = request.originalPath ?? request.path;
@@ -2203,6 +2841,7 @@ export class GitInfoService {
       // read and applied under its pre-rename path as well.
       this.validatePathSegment(modifiedPath);
       this.validatePathSegment(originalPath);
+      await authorizePaths?.([modifiedPath, originalPath]);
 
       // [AC12] The matrix is enforced here, not only in the Zod schema: the
       // schema can prove `operation` is one of three strings, but only this
@@ -2237,6 +2876,8 @@ export class GitInfoService {
           originalPath: request.originalPath,
         },
         fileSystem,
+        // The options of the preview: the same names and the same token.
+        diffOptions,
       );
 
       if (before.snapshotToken !== request.snapshotToken) {
@@ -2493,7 +3134,11 @@ export class GitInfoService {
           originalPath: request.originalPath,
         },
         fileSystem,
-      );
+        diffOptions,
+      ).catch(() => {
+        this.logger.warn('[GitInfoService] Could not refresh diff after apply');
+        return undefined;
+      });
 
       // [R-1] Enough to reconstruct exactly what was applied, to which
       // snapshot, and what git said about it.
@@ -2506,7 +3151,7 @@ export class GitInfoService {
         hunkIndices: selection,
         hunkCount: before.hunks.length,
         snapshotToken: request.snapshotToken,
-        nextSnapshotToken: after.snapshotToken,
+        nextSnapshotToken: after?.snapshotToken,
         patchSha256: createHash('sha256').update(patch, 'utf8').digest('hex'),
         patchByteLength: Buffer.byteLength(patch, 'utf8'),
         exitCode: applied.exitCode,
@@ -2514,6 +3159,11 @@ export class GitInfoService {
         stderr: applied.stderr,
       });
 
+      if (!after)
+        return {
+          success: true,
+          message: 'Changes applied. Refresh the diff before continuing.',
+        };
       return { success: true, snapshotToken: after.snapshotToken };
     } catch (error: unknown) {
       if (error instanceof IndexLockedError) {
@@ -3078,6 +3728,8 @@ export class GitInfoService {
    *   (no `status --porcelain` pre-check). A refusal is reported as
    *   `{ dirty: true, conflictingPaths }` parsed from git's own list.
    * - `force`: `switch --discard-changes` (takes precedence over `stash`).
+   *   `options.authorizeDiscard` first gets each file with a local change,
+   *   and an error from it stops the switch.
    * - `options.stash`: `stash push --include-untracked`, then switch. On
    *   success the entry's SHA is returned as `stashRef`; if the switch fails
    *   the entry is popped back, and if that pop fails too both errors are
@@ -3095,7 +3747,9 @@ export class GitInfoService {
     branch: string,
     createNew?: boolean,
     force?: boolean,
-    options: Pick<GitCheckoutParams, 'stash' | 'track'> = {},
+    options: Pick<GitCheckoutParams, 'stash' | 'track'> & {
+      authorizeDiscard?: AuthorizeGitPaths;
+    } = {},
   ): Promise<GitCheckoutResult> {
     try {
       try {
@@ -3118,9 +3772,16 @@ export class GitInfoService {
           };
         }
         if (force) {
+          const mode = ['--discard-changes'];
+          if (options.authorizeDiscard) {
+            const local = await this.locallyChangedPaths(workspacePath);
+            await options.authorizeDiscard(local.files, local.gitlinks);
+            // `submodule.recurse` would also discard edits inside submodules.
+            mode.push('--no-recurse-submodules');
+          }
           return this.runSwitch(
             workspacePath,
-            ['switch', '--discard-changes', ...target],
+            ['switch', ...mode, ...target],
             true,
           );
         }
@@ -3138,6 +3799,58 @@ export class GitInfoService {
       } as unknown as Error);
       return outcome;
     }
+  }
+
+  /**
+   * Tracked files of the whole repository whose staged or worktree content
+   * differs from HEAD, relative to the open folder. Renames count as both
+   * files. Edits inside a submodule are not listed: an authorized switch does
+   * not enter submodules. Another submodule commit or a replaced submodule is
+   * listed. Git hides edits of an assume-unchanged file but a switch can
+   * discard them, so each such file is listed. Skip-worktree edits survive.
+   */
+  private async locallyChangedPaths(
+    workspacePath: string,
+  ): Promise<{ files: string[]; gitlinks: string[] }> {
+    const files = new Set<string>();
+    const gitlinks = new Set<string>();
+    const fromFolder = await this.folderRelativePaths(workspacePath);
+    for (const side of [[], ['--cached']]) {
+      const result = await this.execGit(
+        [
+          'diff',
+          ...side,
+          '--raw',
+          '-z',
+          '--no-renames',
+          '--no-relative',
+          '--no-ext-diff',
+          '--ignore-submodules=dirty',
+          'HEAD',
+          '--',
+        ],
+        workspacePath,
+      );
+      if (result.exitCode !== 0)
+        throw new Error('Cannot determine affected files.');
+      // Without renames each entry is `:<modes> <hashes> <status>`, then a path.
+      const fields = result.stdout.split('\0');
+      for (let at = 0; at + 1 < fields.length; at += 2) {
+        const file = fromFolder(fields[at + 1]);
+        files.add(file);
+        if (/^:(160000 |\d+ 160000 )/.test(fields[at])) gitlinks.add(file);
+      }
+    }
+    const index = await this.execGit(
+      ['ls-files', '-v', '-z', '--full-name', '--', ':/'],
+      workspacePath,
+    );
+    if (index.exitCode !== 0)
+      throw new Error('Cannot determine affected files.');
+    // A lowercase tag marks an assume-unchanged file.
+    for (const entry of index.stdout.split('\0'))
+      if (/^[a-z] /.test(entry)) files.add(fromFolder(entry.slice(2)));
+    return { files: [...files], gitlinks: [...gitlinks] };
   }
 
   /**
@@ -3789,6 +4502,11 @@ export class GitInfoService {
     cwd: string,
     options?: ExecGitOptions,
   ): Promise<ExecGitResult> {
+    if (literalDiffContext.getStore())
+      options = {
+        ...options,
+        env: { ...options?.env, GIT_LITERAL_PATHSPECS: '1' },
+      };
     const result = await execGit(args, cwd, this.withSpawner(options));
     if (isMutatingGitCommand(args)) this.invalidateReadCache(cwd);
     return result;
@@ -3799,6 +4517,11 @@ export class GitInfoService {
     cwd: string,
     options?: ExecGitOptions,
   ): Promise<ExecGitBufferResult> {
+    if (literalDiffContext.getStore())
+      options = {
+        ...options,
+        env: { ...options?.env, GIT_LITERAL_PATHSPECS: '1' },
+      };
     const result = await execGitBuffer(args, cwd, this.withSpawner(options));
     if (isMutatingGitCommand(args)) this.invalidateReadCache(cwd);
     return result;

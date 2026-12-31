@@ -543,14 +543,12 @@ describe('ReviewLaneGateway', () => {
       AgentProcessManager.prototype,
     ) as AgentProcessManager;
     const agentId = AgentId.create();
-    jest
-      .spyOn(manager, 'spawn')
-      .mockResolvedValue({
-        agentId,
-        cli: 'codex',
-        status: 'running',
-        startedAt: new Date().toISOString(),
-      });
+    jest.spyOn(manager, 'spawn').mockResolvedValue({
+      agentId,
+      cli: 'codex',
+      status: 'running',
+      startedAt: new Date().toISOString(),
+    });
     const controller = new AbortController();
     jest.spyOn(manager, 'findAgentInfo').mockImplementation(() => {
       controller.abort();
@@ -563,16 +561,14 @@ describe('ReviewLaneGateway', () => {
         startedAt: new Date().toISOString(),
       };
     });
-    jest
-      .spyOn(manager, 'stop')
-      .mockResolvedValue({
-        agentId,
-        cli: 'codex',
-        task: 'Review',
-        workingDirectory: '/attempt',
-        status: 'stopped',
-        startedAt: new Date().toISOString(),
-      });
+    jest.spyOn(manager, 'stop').mockResolvedValue({
+      agentId,
+      cli: 'codex',
+      task: 'Review',
+      workingDirectory: '/attempt',
+      status: 'stopped',
+      startedAt: new Date().toISOString(),
+    });
     const detection = Object.create(
       CliDetectionService.prototype,
     ) as CliDetectionService;
@@ -612,14 +608,12 @@ describe('ReviewLaneGateway', () => {
       AgentProcessManager.prototype,
     ) as AgentProcessManager;
     const agentId = AgentId.create();
-    jest
-      .spyOn(manager, 'spawn')
-      .mockResolvedValue({
-        agentId,
-        cli: 'codex',
-        status: 'running',
-        startedAt: new Date().toISOString(),
-      });
+    jest.spyOn(manager, 'spawn').mockResolvedValue({
+      agentId,
+      cli: 'codex',
+      status: 'running',
+      startedAt: new Date().toISOString(),
+    });
     const completed = {
       agentId,
       cli: 'codex' as const,
@@ -755,38 +749,32 @@ describe('ReviewLaneGateway', () => {
       AgentProcessManager.prototype,
     ) as AgentProcessManager;
     const agentId = AgentId.create();
-    jest
-      .spyOn(manager, 'spawn')
-      .mockResolvedValue({
-        agentId,
-        cli: 'codex',
-        status: 'running',
-        startedAt: new Date().toISOString(),
-      });
-    jest
-      .spyOn(manager, 'findAgentInfo')
-      .mockReturnValue({
-        agentId,
-        cli: 'codex',
-        task: 'Review',
-        workingDirectory: '/attempt/src',
-        status: 'failed',
-        startedAt: new Date().toISOString(),
-        exitCode: 7,
-        failureKind: 'quota',
-      });
-    jest
-      .spyOn(manager, 'stop')
-      .mockResolvedValue({
-        agentId,
-        cli: 'codex',
-        task: 'Review',
-        workingDirectory: '/attempt/src',
-        status: 'failed',
-        startedAt: new Date().toISOString(),
-        exitCode: 7,
-        failureKind: 'quota',
-      });
+    jest.spyOn(manager, 'spawn').mockResolvedValue({
+      agentId,
+      cli: 'codex',
+      status: 'running',
+      startedAt: new Date().toISOString(),
+    });
+    jest.spyOn(manager, 'findAgentInfo').mockReturnValue({
+      agentId,
+      cli: 'codex',
+      task: 'Review',
+      workingDirectory: '/attempt/src',
+      status: 'failed',
+      startedAt: new Date().toISOString(),
+      exitCode: 7,
+      failureKind: 'quota',
+    });
+    jest.spyOn(manager, 'stop').mockResolvedValue({
+      agentId,
+      cli: 'codex',
+      task: 'Review',
+      workingDirectory: '/attempt/src',
+      status: 'failed',
+      startedAt: new Date().toISOString(),
+      exitCode: 7,
+      failureKind: 'quota',
+    });
     const detection = Object.create(
       CliDetectionService.prototype,
     ) as CliDetectionService;
@@ -988,22 +976,20 @@ describe('ReviewLaneGateway models', () => {
     const limits = Object.create(
       LaneLimitLookupService.prototype,
     ) as LaneLimitLookupService;
-    jest
-      .spyOn(limits, 'lookup')
-      .mockImplementation(async (rows) =>
-        rows.map((row) => ({
-          row,
-          lookup: 'ok' as const,
-          state: {
-            state:
-              row.modelScope === 'claude-gpt'
-                ? ('at-limit' as const)
-                : ('confirmed-room' as const),
-            reasons: [],
-            windows: [],
-          },
-        })),
-      );
+    jest.spyOn(limits, 'lookup').mockImplementation(async (rows) =>
+      rows.map((row) => ({
+        row,
+        lookup: 'ok' as const,
+        state: {
+          state:
+            row.modelScope === 'claude-gpt'
+              ? ('at-limit' as const)
+              : ('confirmed-room' as const),
+          reasons: [],
+          windows: [],
+        },
+      })),
+    );
     const environment = Object.create(
       AgentSpawnEnvironment.prototype,
     ) as AgentSpawnEnvironment;
@@ -1243,6 +1229,7 @@ describe('ReviewLaneGateway lane usage', () => {
       statuses?: AgentStatus[];
       failed?: Partial<AgentProcessInfo>;
       usage?: () => Usage;
+      evidence?: AgentProcessInfo['sessionUsageEvidence'];
       limit?: 'confirmed-room' | 'at-limit';
       resolveUsageWorkspace?: (
         repo: typeof reviewRepo,
@@ -1267,15 +1254,12 @@ describe('ReviewLaneGateway lane usage', () => {
     });
     const statuses = options.statuses ?? ['completed'];
     let poll = 0;
-    jest
-      .spyOn(manager, 'findAgentInfo')
-      .mockImplementation(() =>
-        info(
-          agentId,
-          statuses[Math.min(poll++, statuses.length - 1)],
-          options.failed,
-        ),
-      );
+    jest.spyOn(manager, 'findAgentInfo').mockImplementation(() =>
+      info(agentId, statuses[Math.min(poll++, statuses.length - 1)], {
+        ...options.failed,
+        ...(options.evidence ? { sessionUsageEvidence: options.evidence } : {}),
+      }),
+    );
     const findAgentUsage = jest
       .spyOn(manager, 'findAgentUsage')
       .mockImplementation(options.usage ?? (() => undefined));
@@ -1363,6 +1347,48 @@ describe('ReviewLaneGateway lane usage', () => {
       usage: { ...unread, inputTokens: 10, partial: false },
     });
     expect(h.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to the session usage evidence as partial when no turn total arrived', async () => {
+    const h = setup({
+      usage: () => undefined,
+      evidence: {
+        processGeneration: 1,
+        usage: { inputTokens: 7, outputTokens: 3, model: 'gpt-model' },
+      },
+    });
+    await expect(h.run()).resolves.toEqual({
+      usage: {
+        ...unread,
+        inputTokens: 7,
+        outputTokens: 3,
+        model: 'gpt-model',
+        partial: true,
+      },
+    });
+  });
+
+  it('prefers the newest polled usage over session evidence that has no token counter', async () => {
+    let stopped = false;
+    const h = setup({
+      statuses: ['running', 'completed'],
+      usage: () => (stopped ? undefined : { inputTokens: 11 }),
+      evidence: {
+        processGeneration: 1,
+        usage: { model: 'gpt-model', contextTokens: 4000 },
+      },
+    });
+    h.stop.mockImplementation(async () => {
+      stopped = true;
+      return info(h.agentId, 'completed');
+    });
+    await expect(h.run()).resolves.toEqual({
+      usage: {
+        ...unread,
+        inputTokens: 11,
+        partial: false,
+      },
+    });
   });
 
   it.each([

@@ -12,12 +12,33 @@
  * The list owns the selection: "Clear the selection" asks it (`clearSelection`), so the parity prompt still applies.
  */
 
-import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, input, output, signal, viewChild } from '@angular/core';
-import { LucideAngularModule, AlertCircle, AlertTriangle, RotateCcw, Info } from 'lucide-angular';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  computed,
+  effect,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
+import {
+  LucideAngularModule,
+  AlertCircle,
+  AlertTriangle,
+  RotateCcw,
+  Info,
+} from 'lucide-angular';
 import type { OutputStyleEntry } from '@ptah-extension/shared';
 import type { OutputStyleFailedOperation } from './output-style.store';
 import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directive';
-import { PtahAlertComponent, PtahButtonDirective, NativePopoverComponent, PtahIconButtonDirective } from '@ptah-extension/ui';
+import {
+  PtahAlertComponent,
+  PtahButtonDirective,
+  NativePopoverComponent,
+  PtahIconButtonDirective,
+} from '@ptah-extension/ui';
 
 /** Moderate 4: the banner is the fixed sentence for the failed list read, never host text. */
 const LIST_READ_FAILED = 'Could not read the output styles.';
@@ -25,13 +46,22 @@ const LIST_READ_FAILED = 'Could not read the output styles.';
 @Component({
   selector: 'ptah-output-style-notices',
   standalone: true,
-  imports: [SettingsBusyDisabledDirective, LucideAngularModule, PtahAlertComponent, PtahButtonDirective, NativePopoverComponent, PtahIconButtonDirective],
+  imports: [
+    SettingsBusyDisabledDirective,
+    LucideAngularModule,
+    PtahAlertComponent,
+    PtahButtonDirective,
+    NativePopoverComponent,
+    PtahIconButtonDirective,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <!-- List read failure (a load state; write outcomes are toasts) -->
     @if (fixedErrorMessage(); as message) {
       <ptah-alert
-        tone="error" live="assertive" [compact]="true"
+        tone="error"
+        live="assertive"
+        [compact]="true"
         class="block mb-[var(--ptah-gap-field)]"
         data-testid="output-style-error"
       >
@@ -43,7 +73,9 @@ const LIST_READ_FAILED = 'Could not read the output styles.';
         <span class="flex-1">{{ message }}</span>
         <button
           type="button"
-          ptahButton variant="ghost" size="xs"
+          ptahButton
+          variant="ghost"
+          size="xs"
           (click)="dismissError.emit()"
         >
           Dismiss
@@ -54,7 +86,9 @@ const LIST_READ_FAILED = 'Could not read the output styles.';
     <!-- Missing-active banner (E5/N1) -->
     @if (activeMissing()) {
       <ptah-alert
-        tone="warning" live="polite" [compact]="true"
+        tone="warning"
+        live="polite"
+        [compact]="true"
         class="block mb-[var(--ptah-gap-field)]"
         data-testid="output-style-missing-banner"
       >
@@ -64,20 +98,47 @@ const LIST_READ_FAILED = 'Could not read the output styles.';
           aria-hidden="true"
         />
         <div class="flex-1">
-          <p class="text-xs">The selected style <code>{{ activeName() }}</code> is no longer available.</p>
-          <ptah-native-popover [isOpen]="helpOpen() === 'missing'" [keepInViewport]="true" (closed)="helpOpen.set(null)">
-            <button trigger type="button" ptahIconButton variant="ghost" size="xs" label="Why this style is unavailable" (click)="helpOpen.set('missing')">
-              <lucide-angular [img]="InfoIcon" class="w-3.5 h-3.5" aria-hidden="true" />
+          <p class="text-xs">
+            The selected style <code>{{ activeName() }}</code> is no longer
+            available.
+          </p>
+          <ptah-native-popover
+            [isOpen]="helpOpen() === 'missing'"
+            [keepInViewport]="true"
+            (closed)="helpOpen.set(null)"
+          >
+            <button
+              trigger
+              type="button"
+              ptahIconButton
+              variant="ghost"
+              size="xs"
+              label="Why this style is unavailable"
+              (click)="helpOpen.set('missing')"
+            >
+              <lucide-angular
+                [img]="InfoIcon"
+                class="w-3.5 h-3.5"
+                aria-hidden="true"
+              />
             </button>
-            <div content class="max-w-xs p-[var(--ptah-gap-field)] leading-relaxed"><p class="text-xs">
-            The selected style
-            <code class="text-base-content-muted">{{ activeName() }}</code>
-            {{ missingActiveExplanation() }}
-          </p></div>
+            <div
+              content
+              class="max-w-xs p-[var(--ptah-gap-field)] leading-relaxed"
+            >
+              <p class="text-xs">
+                The selected style
+                <code class="text-base-content-muted">{{ activeName() }}</code>
+                {{ missingActiveExplanation() }}
+              </p>
+            </div>
           </ptah-native-popover>
           <button
             type="button"
-            ptahButton variant="ghost" size="xs" class="mt-[var(--ptah-gap-label)]"
+            ptahButton
+            variant="ghost"
+            size="xs"
+            class="mt-[var(--ptah-gap-label)]"
             (click)="clearSelection.emit()"
             [busy]="saving()"
             data-testid="output-style-clear-selection"
@@ -96,51 +157,105 @@ const LIST_READ_FAILED = 'Could not read the output styles.';
     <!-- Collision banner (E4) -->
     @if (hasCollision()) {
       <ptah-alert
-        tone="warning" live="polite" [compact]="true"
+        tone="warning"
+        live="polite"
+        [compact]="true"
         class="block mb-[var(--ptah-gap-field)]"
         data-testid="output-style-collision-banner"
       >
-        <p class="text-xs">More than one file uses the name {{ collidingNames().join(', ') }}.</p>
-          <ptah-native-popover [isOpen]="helpOpen() === 'collision'" [keepInViewport]="true" (closed)="helpOpen.set(null)">
-            <button trigger type="button" ptahIconButton variant="ghost" size="xs" label="About style name collisions" (click)="helpOpen.set('collision')">
-              <lucide-angular [img]="InfoIcon" class="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-            <div content class="max-w-xs p-[var(--ptah-gap-field)] leading-relaxed"><p class="text-xs">
-          More than one file uses the name
-          {{ collidingNames().join(', ') }}. A style is selected by name, so the
-          higher-priority copy wins: a project file beats a user file, and any
-          file beats a built-in of the same name. Rename one of them to remove
-          the ambiguity.
-        </p></div>
-          </ptah-native-popover>
+        <p class="text-xs">
+          More than one file uses the name {{ collidingNames().join(', ') }}.
+        </p>
+        <ptah-native-popover
+          [isOpen]="helpOpen() === 'collision'"
+          [keepInViewport]="true"
+          (closed)="helpOpen.set(null)"
+        >
+          <button
+            trigger
+            type="button"
+            ptahIconButton
+            variant="ghost"
+            size="xs"
+            label="About style name collisions"
+            (click)="helpOpen.set('collision')"
+          >
+            <lucide-angular
+              [img]="InfoIcon"
+              class="w-3.5 h-3.5"
+              aria-hidden="true"
+            />
+          </button>
+          <div
+            content
+            class="max-w-xs p-[var(--ptah-gap-field)] leading-relaxed"
+          >
+            <p class="text-xs">
+              More than one file uses the name
+              {{ collidingNames().join(', ') }}. A style is selected by name, so
+              the higher-priority copy wins: a project file beats a user file,
+              and any file beats a built-in of the same name. Rename one of them
+              to remove the ambiguity.
+            </p>
+          </div>
+        </ptah-native-popover>
       </ptah-alert>
     }
 
     <!-- Fallback injection banner (Req 5.4) -->
     @if (usingFallback()) {
       <ptah-alert
-        tone="info" live="polite" [compact]="true"
+        tone="info"
+        live="polite"
+        [compact]="true"
         class="block mb-[var(--ptah-gap-field)]"
         data-testid="output-style-fallback-banner"
       >
-        <p class="text-xs">Ptah adds <code>{{ activeName() }}</code> to each new session directly.</p>
-          <ptah-native-popover [isOpen]="helpOpen() === 'fallback'" [keepInViewport]="true" (closed)="helpOpen.set(null)">
-            <button trigger type="button" ptahIconButton variant="ghost" size="xs" label="About provider style support" (click)="helpOpen.set('fallback')">
-              <lucide-angular [img]="InfoIcon" class="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-            <div content class="max-w-xs p-[var(--ptah-gap-field)] leading-relaxed"><p class="text-xs">
-          This provider does not read style files from your home folder, so Ptah
-          adds
-          <code class="text-base-content-muted">{{ activeName() }}</code>
-          to each new session directly instead. Copying it into this project
-          removes the need for that.
-        </p></div>
-          </ptah-native-popover>
-        @if (activeName(); as name) {
+        <p class="text-xs">
+          Ptah adds <code>{{ activeName() }}</code> to each new session
+          directly.
+        </p>
+        <ptah-native-popover
+          [isOpen]="helpOpen() === 'fallback'"
+          [keepInViewport]="true"
+          (closed)="helpOpen.set(null)"
+        >
+          <button
+            trigger
+            type="button"
+            ptahIconButton
+            variant="ghost"
+            size="xs"
+            label="About provider style support"
+            (click)="helpOpen.set('fallback')"
+          >
+            <lucide-angular
+              [img]="InfoIcon"
+              class="w-3.5 h-3.5"
+              aria-hidden="true"
+            />
+          </button>
+          <div
+            content
+            class="max-w-xs p-[var(--ptah-gap-field)] leading-relaxed"
+          >
+            <p class="text-xs">
+              This provider does not read style files from your home folder, so
+              Ptah adds
+              <code class="text-base-content-muted">{{ activeName() }}</code>
+              to each new session directly instead. Copying it into this project
+              removes the need for that.
+            </p>
+          </div>
+        </ptah-native-popover>
+        @if (copyableName(); as name) {
           <button
             #copyButton
             type="button"
-            ptahButton variant="ghost" size="xs" class="mt-[var(--ptah-gap-label)]"
+            ptahButton
+            variant="ghost"
+            size="xs"
+            class="mt-[var(--ptah-gap-label)]"
             (click)="requestCopy(name)"
             [busy]="saving()"
             data-testid="output-style-copy-to-project"
@@ -156,17 +271,30 @@ const LIST_READ_FAILED = 'Could not read the output styles.';
               data-testid="output-style-copy-confirm"
               (keydown.escape)="cancelCopy(copyButton, $event)"
             >
-              <span class="flex-1">This project already has a style with this name. Replace it with your copy?</span>
+              <span class="flex-1"
+                >This project already has a style with this name. Replace it
+                with your copy?</span
+              >
               <button
                 type="button"
-                ptahButton variant="outline" size="xs" class="border-error text-base-content"
+                ptahButton
+                variant="outline"
+                size="xs"
+                class="border-error text-base-content"
                 [ptahBusyDisabled]="saving()"
                 (click)="confirmCopy(name)"
                 data-testid="output-style-confirm-copy"
               >
                 Replace it
               </button>
-              <button #copyCancel type="button" ptahButton variant="ghost" size="xs" (click)="cancelCopy(copyButton)">
+              <button
+                #copyCancel
+                type="button"
+                ptahButton
+                variant="ghost"
+                size="xs"
+                (click)="cancelCopy(copyButton)"
+              >
                 Cancel
               </button>
             </div>
@@ -174,7 +302,6 @@ const LIST_READ_FAILED = 'Could not read the output styles.';
         }
       </ptah-alert>
     }
-
   `,
 })
 export class OutputStyleNoticesComponent {
@@ -194,7 +321,10 @@ export class OutputStyleNoticesComponent {
   readonly dismissError = output<void>();
   readonly clearSelection = output<void>();
   /** `overwrite` only after the user confirmed replacing a project style of the same name (item 16). */
-  readonly copyToProject = output<{ readonly name: string; readonly overwrite: boolean }>();
+  readonly copyToProject = output<{
+    readonly name: string;
+    readonly overwrite: boolean;
+  }>();
 
   readonly helpOpen = signal<'missing' | 'collision' | 'fallback' | null>(null);
   readonly InfoIcon = Info;
@@ -217,7 +347,20 @@ export class OutputStyleNoticesComponent {
       : 'is no longer available. Its file was either removed outside Ptah, or it is one of the files Ptah could not read, listed below — repairing that file brings the style back. Until then, new sessions run with the default behaviour.',
   );
 
-  private readonly copyCancel = viewChild<ElementRef<HTMLButtonElement>>('copyCancel');
+  /** The active style, unless its content is hidden from this device: there is then nothing to copy. */
+  readonly copyableName = computed<string | null>(() => {
+    const name = this.activeName();
+    const hidden = this.styles().some(
+      (style) =>
+        style.tier === 'user' &&
+        style.name === name &&
+        style.contentHidden === true,
+    );
+    return hidden ? null : name;
+  });
+
+  private readonly copyCancel =
+    viewChild<ElementRef<HTMLButtonElement>>('copyCancel');
 
   constructor() {
     // P8: an opened copy confirm takes focus on Cancel, so Esc reaches it.
@@ -226,7 +369,11 @@ export class OutputStyleNoticesComponent {
 
   /** Copy to this project: straight away, unless a project style of the same name would be replaced. */
   requestCopy(name: string): void {
-    if (this.styles().some((style) => style.tier === 'project' && style.name === name)) {
+    if (
+      this.styles().some(
+        (style) => style.tier === 'project' && style.name === name,
+      )
+    ) {
       this.confirmingCopy.set(true);
     } else {
       this.copyToProject.emit({ name, overwrite: false });

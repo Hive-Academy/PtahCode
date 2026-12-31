@@ -10,9 +10,11 @@
  * `PERSISTENCE_TOKENS.EMBEDDER` later — this function deliberately does NOT
  * touch that token.
  */
-import type { DependencyContainer } from 'tsyringe';
+import { instanceCachingFactory, type DependencyContainer } from 'tsyringe';
 import type { Logger } from '@ptah-extension/vscode-core';
+import { SqliteBotDraftRepository } from '../bots/sqlite-bot-draft-repository';
 import { SqliteBotRepository } from '../bots/sqlite-bot-repository';
+import { SqliteBotRunRepository } from '../bots/sqlite-bot-run-repository';
 import { PERSISTENCE_TOKENS } from './tokens';
 import { SqliteConnectionService } from '../sqlite-connection.service';
 import { SqliteBackupService } from '../backup.service';
@@ -43,6 +45,23 @@ export function registerPersistenceSqliteServices(
   container.registerSingleton(
     PERSISTENCE_TOKENS.BOT_REPOSITORY,
     SqliteBotRepository,
+  );
+  container.registerSingleton(
+    PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY,
+    SqliteBotRunRepository,
+  );
+  container.register<SqliteBotDraftRepository>(
+    PERSISTENCE_TOKENS.BOT_DRAFT_REPOSITORY,
+    {
+      useFactory: instanceCachingFactory(
+        (c) =>
+          new SqliteBotDraftRepository(
+            c.resolve<SqliteConnectionService>(
+              PERSISTENCE_TOKENS.SQLITE_CONNECTION,
+            ),
+          ),
+      ),
+    },
   );
   // The worker run loop, shared by the integrity check and the backup. A
   // singleton because it holds NO per-run state — every run's worker, timer and

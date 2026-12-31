@@ -34,7 +34,11 @@ const READ_ERROR = 'Could not load accounts. Retry.' as const;
 /** Fixed copy when the host's result sentence is not safe to show. */
 const FALLBACK_SUMMARY = 'This action did not complete. Refresh and try again.';
 /** Writes whose reply may carry an operation handle (and, for sign-in, a manual script). */
-const HANDLE_KINDS: ReadonlySet<string> = new Set(['sign-in', 'cancel-sign-in', 'sign-out']);
+const HANDLE_KINDS: ReadonlySet<string> = new Set([
+  'sign-in',
+  'cancel-sign-in',
+  'sign-out',
+]);
 
 /**
  * One provider's authoritative account state for the active workspace.
@@ -325,6 +329,11 @@ export class ProviderAccountsStateService implements MessageHandler {
     provider: ProviderAccountProvider,
     profileId: string,
   ): Promise<ProviderAccountActionOutcome> {
+    // Snapshots carry no handle, so a client that did not start this sign-in reads it first.
+    if (!this.slots[provider].operations()[profileId]) {
+      const read = await this.refreshAccountStatus(provider, profileId);
+      if (read.status !== 'read') return read;
+    }
     const operation = this.slots[provider].operations()[profileId];
     if (!operation || operation.kind !== 'sign-in') {
       return { status: 'unavailable' };
@@ -352,7 +361,8 @@ export class ProviderAccountsStateService implements MessageHandler {
       { provider, profileId },
       { timeout: ACCOUNT_RPC_TIMEOUT_MS },
     );
-    if (this.disposed || !response.isSuccess()) return { status: 'unavailable' };
+    if (this.disposed || !response.isSuccess())
+      return { status: 'unavailable' };
     if (!response.data.ok) {
       return { status: 'failed', result: safeResult(response.data.result) };
     }
@@ -571,8 +581,9 @@ export class ProviderAccountsStateService implements MessageHandler {
       return { status: 'unavailable' };
     }
     // 32 hex chars: inside the 8–64 opaque-ID bound. getRandomValues needs no secure context.
-    const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
-      b.toString(16).padStart(2, '0'),
+    const requestId = Array.from(
+      crypto.getRandomValues(new Uint8Array(16)),
+      (b) => b.toString(16).padStart(2, '0'),
     ).join('');
     this.actionsState.update((all) => ({
       ...all,
@@ -702,10 +713,15 @@ export class ProviderAccountsStateService implements MessageHandler {
     );
   }
 
-  private dropFallback(provider: ProviderAccountProvider, profileId: string): void {
+  private dropFallback(
+    provider: ProviderAccountProvider,
+    profileId: string,
+  ): void {
     this.slots[provider].fallbacks.update((current) => {
       if (!(profileId in current)) return current;
-      const next: Record<string, ProviderAccountSignInFallback> = { ...current };
+      const next: Record<string, ProviderAccountSignInFallback> = {
+        ...current,
+      };
       delete next[profileId];
       return next;
     });
@@ -767,7 +783,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function isScopeSelection(value: unknown, scope: ProviderAccountScope): boolean {
+function isScopeSelection(
+  value: unknown,
+  scope: ProviderAccountScope,
+): boolean {
   return (
     isRecord(value) &&
     value['scope'] === scope &&
@@ -782,7 +801,9 @@ function isSnapshot(value: unknown): value is ProviderAccountsSnapshot {
   if (!isRecord(value)) return false;
   const selections = value['selections'];
   return (
-    PROVIDER_ACCOUNT_PROVIDERS.some((provider) => provider === value['provider']) &&
+    PROVIDER_ACCOUNT_PROVIDERS.some(
+      (provider) => provider === value['provider'],
+    ) &&
     typeof value['workspaceRoot'] === 'string' &&
     typeof value['revision'] === 'number' &&
     Array.isArray(value['accounts']) &&

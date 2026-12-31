@@ -745,14 +745,17 @@ export class CommandCenterPageComponent {
   }
 
   public constructor() {
-    const releaseAttachmentsProvider =
-      this.page.coordinator.setAttachmentsProvider(
-        () =>
-          this.dock()?.attachmentsSnapshot() ?? {
-            options: {},
-            removeSent: () => undefined,
-          },
-      );
+    effect((onCleanup) => {
+      const dock = this.dock();
+      if (!dock) return;
+      const releaseAttachmentsProvider =
+        this.page.coordinator.setAttachmentsProvider({
+          snapshot: () => dock.attachmentsSnapshot(),
+          restoreAttachments: (files, images) =>
+            dock.restoreAttachments(files, images),
+        });
+      onCleanup(() => releaseAttachmentsProvider?.());
+    });
     // The saved endpoint and send-wait settings are followed by
     // CommandCenterVoiceService instead of here, since that service is
     // root-scoped and survives navigation away from this page while voice
@@ -780,7 +783,6 @@ export class CommandCenterPageComponent {
       });
     });
     this.destroyRef.onDestroy(() => {
-      releaseAttachmentsProvider?.();
       this.bandObserver?.disconnect();
       this.overlay()?.closeCard();
       if (this.talkSource !== null || this.page.store.micState() === 'ptt-held')

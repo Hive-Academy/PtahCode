@@ -36,7 +36,7 @@ it only on supported portals.
 | Phase | Task ID | Pull request | State |
 |---|---|---|---|
 | Epic (this carrier) | TASK_2026_2505_6fb7 | — | backlog |
-| P1 contracts and Electron host adapter | TASK_2026_2506_68e6 | — | backlog |
+| P1 contracts and Electron host adapter | TASK_2026_2506_68e6 | #2082 | in review |
 | P2 consent, ownership, stop and takeover | TASK_2026_2507_79f0 | — | backlog |
 | P3 Ubuntu GNOME Wayland portal backend | TASK_2026_2508_0b10 | — | backlog |
 | P4 Ubuntu test matrix | TASK_2026_2509_52b9 | — | backlog |

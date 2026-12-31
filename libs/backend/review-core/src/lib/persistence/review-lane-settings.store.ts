@@ -33,6 +33,7 @@ const ReviewLaneSettingsDocumentSchema = z
     version: z.literal(REVIEW_LANE_SETTINGS_VERSION),
     pool: ReviewLaneSettingsSchema.shape.pool,
     pins: ReviewLaneSettingsSchema.shape.pins,
+    windows: ReviewLaneSettingsSchema.shape.windows,
   })
   .strict();
 
@@ -61,7 +62,8 @@ export class ReviewLaneSettingsStore implements IReviewLaneSettingsStore {
       });
       return { settings: { pool: [], pins: {} }, corrupt: true };
     }
-    return { settings: { pool: parsed.data.pool, pins: parsed.data.pins }, corrupt: false };
+    return { settings: { pool: parsed.data.pool, pins: parsed.data.pins,
+      ...(parsed.data.windows ? { windows: parsed.data.windows } : {}) }, corrupt: false };
   }
 
   /** Validates before writing; a rejected value leaves the stored document unchanged. */
@@ -71,6 +73,7 @@ export class ReviewLaneSettingsStore implements IReviewLaneSettingsStore {
       version: REVIEW_LANE_SETTINGS_VERSION,
       pool: settings.pool,
       pins: settings.pins,
+      ...(settings.windows ? { windows: settings.windows } : {}),
     });
     return settings;
   }

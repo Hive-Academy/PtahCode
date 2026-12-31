@@ -160,6 +160,32 @@ describe('UserPromptSubmitHookHandler', () => {
       ).toEqual({ continue: true });
     });
 
+    it('injects the ptah-ui feedback line only when ptahUiHint is on', async () => {
+      const logger = makeLogger();
+      const feedback = {
+        text: 'A ptah-ui block in your last reply was not shown: x (line 1).',
+        owner: 'ptah-ui-feedback',
+      };
+      const make = () =>
+        new UserPromptSubmitHookHandler(
+          logger,
+          new UserPromptSubmitCallbackRegistry(logger),
+          undefined,
+          {
+            takeEntry: jest.fn().mockReturnValue(feedback),
+            allows: () => true,
+          },
+        );
+      const off = getHookCallback(make(), 'closure-sess', '/ws', false);
+      expect(await off(promptInput(), undefined, SIGNAL)).toEqual({
+        continue: true,
+      });
+      const on = getHookCallback(make(), 'closure-sess', '/ws', true);
+      expect(await on(promptInput(), undefined, SIGNAL)).toMatchObject({
+        hookSpecificOutput: { additionalContext: feedback.text },
+      });
+    });
+
     it('leaves an empty hook output unchanged and never drains subagent prompts', async () => {
       const logger = makeLogger();
       const take = jest

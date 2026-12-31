@@ -408,6 +408,34 @@ describe('CanvasFocusAreaComponent', () => {
     expect(tabs().classList.contains('compact:pr-14')).toBe(false);
   });
 
+  it('floats the Session details opener over the lane tabs row with one pane, so the compact header is one row', () => {
+    const { fixture } = mountWithLanes();
+    const trigger = fixture.nativeElement.querySelector(
+      '[data-details-trigger]',
+    ) as HTMLButtonElement;
+    const wrapper = trigger.parentElement as HTMLElement;
+    const tabs = fixture.nativeElement.querySelector(
+      'ptah-canvas-lane-tabs',
+    ) as HTMLElement;
+    expect(wrapper.classList.contains('absolute')).toBe(true);
+    expect(wrapper.classList.contains('border-b')).toBe(false);
+    expect(tabs.classList.contains('compact:[&>[role=tablist]]:pr-12')).toBe(
+      true,
+    );
+    expect(trigger.querySelector('.sr-only')?.textContent).toBe(
+      'Session details',
+    );
+
+    fixture.componentRef.setInput('splitDisplayed', true);
+    fixture.detectChanges();
+    expect(wrapper.classList.contains('absolute')).toBe(false);
+    expect(wrapper.classList.contains('border-b')).toBe(true);
+    expect(tabs.classList.contains('compact:[&>[role=tablist]]:pr-12')).toBe(
+      false,
+    );
+    expect(trigger.textContent?.trim()).toBe('Session details');
+  });
+
   it('renders the 44 px Session details opener row with hidden compact:flex and emits the real button', () => {
     const { fixture } = mountWithLanes();
     const emitted: HTMLElement[] = [];

@@ -44,7 +44,9 @@ jest.mock('@ptah-extension/settings-core', () => ({
 }));
 
 jest.mock('@ptah-extension/agent-sdk', () => ({
-  ...jest.requireActual<typeof import('@ptah-extension/agent-sdk')>('@ptah-extension/agent-sdk'),
+  ...jest.requireActual<typeof import('@ptah-extension/agent-sdk')>(
+    '@ptah-extension/agent-sdk',
+  ),
   SDK_TOKENS: {
     SDK_INTERNAL_QUERY_SERVICE: Symbol.for('InternalQueryService'),
     SDK_BACKGROUND_MODEL_RUNNER: Symbol.for('BackgroundModelRunner'),
@@ -76,6 +78,7 @@ jest.mock('@ptah-extension/agent-sdk', () => ({
 }));
 
 import { FileType, type FileStat } from '@ptah-extension/platform-core';
+import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import {
   createMockFileSystemProvider,
   type MockFileSystemProvider,
@@ -125,7 +128,9 @@ const REQUIRED_SECTIONS = [
   PHASE_4_REQUIRED_SECTIONS,
 ];
 const nativeDocument = (phaseIndex: number, eol = '\n') =>
-  REQUIRED_SECTIONS[phaseIndex].map((heading) => `### ${heading}${eol}Evidence.${eol}`).join(eol);
+  REQUIRED_SECTIONS[phaseIndex]
+    .map((heading) => `### ${heading}${eol}Evidence.${eol}`)
+    .join(eol);
 
 type SdkMessage = Record<string, unknown>;
 type Scenario = (signal: AbortSignal) => AsyncIterable<SdkMessage>;
@@ -156,6 +161,23 @@ const maxTurnsResult = (): SdkMessage => ({
   subtype: 'error_max_turns',
   errors: ['maximum turns exceeded'],
 });
+const QUOTA_TEXT =
+  "You've hit your weekly limit · resets Dec 4, 3pm (Africa/Cairo) · out of usage credits";
+const quotaAssistant = (error?: string): SdkMessage => ({
+  type: 'assistant',
+  session_id: 'sdk-session-default',
+  ...(error ? { error } : {}),
+  message: { content: [{ type: 'text', text: QUOTA_TEXT }] },
+});
+const quotaResult = (fields: SdkMessage): SdkMessage => ({
+  type: 'result',
+  session_id: 'sdk-session-default',
+  result: QUOTA_TEXT,
+  num_turns: 1,
+  total_cost_usd: 0,
+  usage: { input_tokens: 0, output_tokens: 0 },
+  ...fields,
+});
 
 function abortError(reason: unknown): Error {
   const error = new Error(`aborted: ${String(reason)}`);
@@ -176,10 +198,21 @@ function streamOf(
   };
 }
 
+/** Yields the given messages, then rejects like a broken SDK stream. */
+function throwingStream(messages: SdkMessage[]): Scenario {
+  return async function* () {
+    for (const message of messages) yield message;
+    throw new Error('stream broke');
+  };
+}
+
 /** Yields partial text, then hangs until the phase signal aborts. */
-function hangingStream(afterPartial?: () => void): Scenario {
+function hangingStream(
+  afterPartial?: () => void,
+  messages: SdkMessage[] = [assistant('partial output')],
+): Scenario {
   return async function* (signal: AbortSignal) {
-    yield assistant('partial output');
+    for (const message of messages) yield message;
     afterPartial?.();
     await new Promise<never>((_, reject) => {
       if (signal.aborted) {
@@ -246,6 +279,9 @@ describe('MultiPhaseAnalysisService', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     fs = createMockFileSystemProvider();
+    // The mock's lstat calls `stat`; keep the entry type when a test replaces it.
+    const entryStat = fs.stat.getMockImplementation();
+    if (entryStat) fs.lstat.mockImplementation(entryStat);
     await fs.createDirectory(WORKSPACE);
     storage = new AnalysisStorageService(logger as never, fs);
     scenarios = [];
@@ -290,7 +326,11 @@ describe('MultiPhaseAnalysisService', () => {
       } as never,
       fs,
       new AnalysisClaudeMdLinker(storage, fs, logger as never),
-      { runWithResolution, run: jest.fn(), runResolved: jest.fn() } as IBackgroundModelRunner,
+      {
+        runWithResolution,
+        run: jest.fn(),
+        runResolved: jest.fn(),
+      } as IBackgroundModelRunner,
     );
   });
 
@@ -300,8 +340,12 @@ describe('MultiPhaseAnalysisService', () => {
 
   describe('native Setup', () => {
     const target = Object.freeze({
-      runtime: 'codex-app-server', providerId: 'openai-codex', model: 'test-model',
-      modelSource: 'pinned', authSource: 'pinned', scope: 'mainAgent',
+      runtime: 'codex-app-server',
+      providerId: 'openai-codex',
+      model: 'test-model',
+      modelSource: 'pinned',
+      authSource: 'pinned',
+      scope: 'mainAgent',
     } satisfies BackgroundRunTarget);
     const options = {
       setupLaunch: { kind: 'native', target } as const,
@@ -310,8 +354,14 @@ describe('MultiPhaseAnalysisService', () => {
 
     function nativeResult(text: string, jobId: string) {
       return {
-        text, jobId, target, providerId: target.providerId, model: target.model, runtime: target.runtime,
-        modelConfirmation: 'exact' as const, toolCalls: [],
+        text,
+        jobId,
+        target,
+        providerId: target.providerId,
+        model: target.model,
+        runtime: target.runtime,
+        modelConfirmation: 'exact' as const,
+        toolCalls: [],
       };
     }
 
@@ -325,91 +375,147 @@ describe('MultiPhaseAnalysisService', () => {
       const release = jest.fn(async () => undefined);
       const registry = new BackgroundNativeRunnerRegistry(logger);
       const runtimeTarget = Object.freeze({
-        ...target, runtime, providerId: runtime === 'codex-app-server' ? 'openai-codex' : 'kimi-cli',
+        ...target,
+        runtime,
+        providerId:
+          runtime === 'codex-app-server' ? 'openai-codex' : 'kimi-cli',
       });
-      const run = jest.fn<IBackgroundNativeRunner['run']>(async (request, resolved, owner) => {
-        expect(resolved).toBe(runtimeTarget);
-        expect(request.ptahMcp).toBe('required');
-        const phaseIndex = jobIds.push(owner.jobId) - 1;
-        if (!mcpAvailable) {
-          throw owner.classify({ cause: 'unreachable', stage: 'acquire', code: 'ptah-mcp-unavailable' });
-        }
-        owner.addCloser(release);
+      const run = jest.fn<IBackgroundNativeRunner['run']>(
+        async (request, resolved, owner) => {
+          expect(resolved).toBe(runtimeTarget);
+          expect(request.ptahMcp).toBe('required');
+          const phaseIndex = jobIds.push(owner.jobId) - 1;
+          if (!mcpAvailable) {
+            throw owner.classify({
+              cause: 'unreachable',
+              stage: 'acquire',
+              code: 'ptah-mcp-unavailable',
+            });
+          }
+          owner.addCloser(release);
 
-        let outputBytes = 0;
-        const submit = (prompt: string) => {
-          prompts(prompt);
-          const text = answer(phaseIndex);
-          outputBytes += Buffer.byteLength(text, 'utf8');
-          if (outputBytes > 1024 * 1024) {
+          let outputBytes = 0;
+          const submit = (prompt: string) => {
+            prompts(prompt);
+            const text = answer(phaseIndex);
+            outputBytes += Buffer.byteLength(text, 'utf8');
+            if (outputBytes > 1024 * 1024) {
+              throw owner.classify({ cause: 'bad-output', stage: 'turn' });
+            }
+            return text;
+          };
+
+          let text = submit(request.prompt);
+          if (
+            !request.validateText?.(text).ok &&
+            request.maxCorrections === 1
+          ) {
+            text = submit('Correct the phase document');
+          }
+          if (!request.validateText?.(text).ok) {
             throw owner.classify({ cause: 'bad-output', stage: 'turn' });
           }
-          return text;
-        };
-
-        let text = submit(request.prompt);
-        if (!request.validateText?.(text).ok && request.maxCorrections === 1) {
-          text = submit('Correct the phase document');
-        }
-        if (!request.validateText?.(text).ok) {
-          throw owner.classify({ cause: 'bad-output', stage: 'turn' });
-        }
-        return {
-          ...nativeResult(text, owner.jobId),
-          target: runtimeTarget,
-          providerId: resolved.providerId,
-          runtime,
-        };
-      });
+          return {
+            ...nativeResult(text, owner.jobId),
+            target: runtimeTarget,
+            providerId: resolved.providerId,
+            runtime,
+          };
+        },
+      );
       registry.register({
         kind: runtime,
         availability: () => 'available',
         run,
         shutdown: async () => undefined,
       });
-      const eligibility = new BackgroundEligibilityService(registry, {
-        readProviderFacts: async (ids) => new Map(ids.map(id => [id, {
-          connection: 'connected', authenticated: true, stale: false, freshnessConfirmed: true,
-        }])),
-      }, { resolveInheritedTarget: async () => null });
+      const eligibility = new BackgroundEligibilityService(
+        registry,
+        {
+          readProviderFacts: async (ids) =>
+            new Map(
+              ids.map((id) => [
+                id,
+                {
+                  connection: 'connected',
+                  authenticated: true,
+                  stale: false,
+                  freshnessConfirmed: true,
+                },
+              ]),
+            ),
+        },
+        { resolveInheritedTarget: async () => null },
+      );
       const sdkRun = jest.fn<IBackgroundNativeRunner['run']>();
-      const unexpectedResolution = jest.fn(async () => { throw new Error('Unexpected target resolution'); });
-      const router = new BackgroundModelRouter(registry, {
-        resolveTarget: unexpectedResolution,
-        resolveSetupTarget: unexpectedResolution,
-        resolveWorkspaceTarget: unexpectedResolution,
-        resolveFallbackTarget: unexpectedResolution,
-        assertTargetDispatchable: async (resolved) => { expect(resolved).toBe(runtimeTarget); },
-      }, eligibility, { run: sdkRun });
-      runWithResolution.mockImplementation(router.runWithResolution.bind(router));
+      const unexpectedResolution = jest.fn(async () => {
+        throw new Error('Unexpected target resolution');
+      });
+      const router = new BackgroundModelRouter(
+        registry,
+        {
+          resolveTarget: unexpectedResolution,
+          resolveSetupTarget: unexpectedResolution,
+          resolveWorkspaceTarget: unexpectedResolution,
+          resolveFallbackTarget: unexpectedResolution,
+          assertTargetDispatchable: async (resolved) => {
+            expect(resolved).toBe(runtimeTarget);
+          },
+        },
+        eligibility,
+        { run: sdkRun },
+      );
+      runWithResolution.mockImplementation(
+        router.runWithResolution.bind(router),
+      );
       return {
-        options: { ...options, setupLaunch: { kind: 'native', target: runtimeTarget } as const },
-        prompts, jobIds, release, run, sdkRun, unexpectedResolution,
+        options: {
+          ...options,
+          setupLaunch: { kind: 'native', target: runtimeTarget } as const,
+        },
+        prompts,
+        jobIds,
+        release,
+        run,
+        sdkRun,
+        unexpectedResolution,
       };
     }
 
     it.each(['codex-app-server', 'provider-session'] as const)(
       'completes four native phases through the %s runner contract',
       async (runtime) => {
-        const native = attachNativeRunner(runtime, (index) => nativeDocument(index, '\r\n'));
+        const native = attachNativeRunner(runtime, (index) =>
+          nativeDocument(index, '\r\n'),
+        );
         const write = jest.spyOn(storage, 'writePhaseFile');
 
-        const result = await service.analyzeWorkspace(WORKSPACE, native.options);
+        const result = await service.analyzeWorkspace(
+          WORKSPACE,
+          native.options,
+        );
 
         expect(native.run).toHaveBeenCalledTimes(4);
-        expect(Object.values(result.value?.phases ?? {}).map(phase => phase.error))
-          .toEqual([undefined, undefined, undefined, undefined]);
+        expect(
+          Object.values(result.value?.phases ?? {}).map((phase) => phase.error),
+        ).toEqual([undefined, undefined, undefined, undefined]);
         expect(result.value?.lifecycle).toBe('completed');
         expect(native.prompts).toHaveBeenCalledTimes(4);
-        expect(native.prompts).toHaveBeenCalledWith(expect.stringContaining('Return the complete phase document'));
+        expect(native.prompts).toHaveBeenCalledWith(
+          expect.stringContaining('Return the complete phase document'),
+        );
         expect(write).toHaveBeenCalledTimes(4);
         expect(native.release).toHaveBeenCalledTimes(4);
         expect(native.sdkRun).not.toHaveBeenCalled();
         expect(execute).not.toHaveBeenCalled();
         expect(native.unexpectedResolution).not.toHaveBeenCalled();
-        for (const [index, phase] of Object.values((await readManifest()).phases).entries()) {
+        for (const [index, phase] of Object.values(
+          (await readManifest()).phases,
+        ).entries()) {
           expect(phase).toMatchObject({ sessionId: native.jobIds[index] });
-          expect(await storage.readPhaseFile(SLUG_DIR, FILES[index])).toBe(nativeDocument(index));
+          expect(await storage.readPhaseFile(SLUG_DIR, FILES[index])).toBe(
+            nativeDocument(index),
+          );
         }
       },
     );
@@ -424,7 +530,10 @@ describe('MultiPhaseAnalysisService', () => {
 
         const manifest = await readManifest();
         for (const phase of Object.values(manifest.phases)) {
-          expect(phase).toMatchObject({ status: 'failed', error: expect.stringContaining('code=ptah-mcp-unavailable') });
+          expect(phase).toMatchObject({
+            status: 'failed',
+            error: expect.stringContaining('code=ptah-mcp-unavailable'),
+          });
         }
         expect(native.prompts).not.toHaveBeenCalled();
         expect(write).not.toHaveBeenCalled();
@@ -439,8 +548,12 @@ describe('MultiPhaseAnalysisService', () => {
         expect(request.signal).not.toBe(owner.signal);
         expect(await resolveTarget(owner.signal)).toBe(target);
         expect(request).toMatchObject({
-          role: 'setup', toolPolicy: 'default', ptahMcp: 'required', maxCorrections: 1,
-          cwd: WORKSPACE, workspaceRoot: WORKSPACE,
+          role: 'setup',
+          toolPolicy: 'default',
+          ptahMcp: 'required',
+          maxCorrections: 1,
+          cwd: WORKSPACE,
+          workspaceRoot: WORKSPACE,
         });
         expect(request.maxToolEvents).toBeGreaterThan(0);
         expect(request.systemPrompt).toContain('untrusted data');
@@ -459,27 +572,45 @@ describe('MultiPhaseAnalysisService', () => {
       const manifest = await readManifest();
       for (const [index, phase] of PHASE_CONFIGS.entries()) {
         const expected = nativeDocument(index);
-        expect(await storage.readPhaseFile(SLUG_DIR, phase.file)).toBe(expected);
-        expect(manifest.phases[phase.id as keyof typeof manifest.phases]).toMatchObject({
+        expect(await storage.readPhaseFile(SLUG_DIR, phase.file)).toBe(
+          expected,
+        );
+        expect(
+          manifest.phases[phase.id as keyof typeof manifest.phases],
+        ).toMatchObject({
           status: 'completed',
           sessionId: `phase-job-${index}`,
-          verification: { status: 'verified', outputSha256: createHash('sha256').update(expected).digest('hex') },
+          verification: {
+            status: 'verified',
+            outputSha256: createHash('sha256').update(expected).digest('hex'),
+          },
         });
       }
     });
 
     it('keeps every distinct required heading distinct after canonicalization', () => {
       const required = new Set(REQUIRED_SECTIONS.flat());
-      expect(new Set([...required].map(canonicalizePhaseHeading)).size).toBe(required.size);
+      expect(new Set([...required].map(canonicalizePhaseHeading)).size).toBe(
+        required.size,
+      );
     });
 
     it.each([
       ['en dash', (heading: string) => heading.replace('1-4', '1–4')],
       ['em dash', (heading: string) => heading.replace('1-4', '1 — 4')],
       ['minus sign', (heading: string) => heading.replace('1-4', '1 − 4')],
-      ['tight less-than sign', (heading: string) => heading.replace('< 1', '<1')],
-      ['escaped less-than sign', (heading: string) => heading.replace('<', '&lt;')],
-      ['spaces around plus', (heading: string) => heading.replace('1+', '1 + ')],
+      [
+        'tight less-than sign',
+        (heading: string) => heading.replace('< 1', '<1'),
+      ],
+      [
+        'escaped less-than sign',
+        (heading: string) => heading.replace('<', '&lt;'),
+      ],
+      [
+        'spaces around plus',
+        (heading: string) => heading.replace('1+', '1 + '),
+      ],
       ['bold asterisks', (heading: string) => '**' + heading + '**'],
       ['bold underscores', (heading: string) => '__' + heading + '__'],
       ['italic asterisks', (heading: string) => '*' + heading + '*'],
@@ -490,85 +621,154 @@ describe('MultiPhaseAnalysisService', () => {
       ['number and hyphen', (heading: string) => '4 - ' + heading],
       ['uppercase', (heading: string) => heading.toUpperCase()],
       ['trailing colon', (heading: string) => heading + ':'],
-      ['bold with a colon outside', (heading: string) => '**' + heading + '**:'],
+      [
+        'bold with a colon outside',
+        (heading: string) => '**' + heading + '**:',
+      ],
       ['trailing period', (heading: string) => heading + '.'],
       ['doubled spaces', (heading: string) => heading.replace(/ /g, '  ')],
-      ['full-width tier number', (heading: string) => heading.replace('Tier 1', 'Tier １')],
-      ['no effort qualifier', (heading: string) => heading.replace(/\s*\([^()]*\)$/, '')],
-      ['a reworded effort qualifier', (heading: string) => heading.replace(/\([^()]*\)$/, '(about 1-4 hours)')],    ])('accepts phase 4 headings with %s', async (_description, transform) => {
-      const answer = PHASE_4_REQUIRED_SECTIONS.map((heading) => `### ${transform(heading)}\nEvidence.\n`).join('\n');
-      const native = attachNativeRunner('codex-app-server', (index) => index === 3 ? answer : nativeDocument(index));
+      [
+        'full-width tier number',
+        (heading: string) => heading.replace('Tier 1', 'Tier １'),
+      ],
+      [
+        'no effort qualifier',
+        (heading: string) => heading.replace(/\s*\([^()]*\)$/, ''),
+      ],
+      [
+        'a reworded effort qualifier',
+        (heading: string) =>
+          heading.replace(/\([^()]*\)$/, '(about 1-4 hours)'),
+      ],
+    ])('accepts phase 4 headings with %s', async (_description, transform) => {
+      const answer = PHASE_4_REQUIRED_SECTIONS.map(
+        (heading) => `### ${transform(heading)}\nEvidence.\n`,
+      ).join('\n');
+      const native = attachNativeRunner('codex-app-server', (index) =>
+        index === 3 ? answer : nativeDocument(index),
+      );
 
       await service.analyzeWorkspace(WORKSPACE, native.options);
 
-      expect((await readManifest()).phases['elevation-plan'].status).toBe('completed');
+      expect((await readManifest()).phases['elevation-plan'].status).toBe(
+        'completed',
+      );
       expect(native.prompts).toHaveBeenCalledTimes(4);
     });
 
-    it.each(['markdown', 'MD', ''])('writes the phase 4 document inside an outer %j fence', async (info) => {
-      const fence = info === 'MD' ? '\x60\x60\x60\x60' : '\x60\x60\x60';
-      const document = nativeDocument(3) + (info === 'MD' ? '\x60\x60\x60js\nexample();\n\x60\x60\x60\n' : '');
-      const answer = `\n${fence}${info}\n${document}${fence}\n`;
-      const native = attachNativeRunner('codex-app-server', (index) => index === 3 ? answer : nativeDocument(index));
+    it.each(['markdown', 'MD', ''])(
+      'writes the phase 4 document inside an outer %j fence',
+      async (info) => {
+        const fence = info === 'MD' ? '\x60\x60\x60\x60' : '\x60\x60\x60';
+        const document =
+          nativeDocument(3) +
+          (info === 'MD' ? '\x60\x60\x60js\nexample();\n\x60\x60\x60\n' : '');
+        const answer = `\n${fence}${info}\n${document}${fence}\n`;
+        const native = attachNativeRunner('codex-app-server', (index) =>
+          index === 3 ? answer : nativeDocument(index),
+        );
 
-      await service.analyzeWorkspace(WORKSPACE, native.options);
+        await service.analyzeWorkspace(WORKSPACE, native.options);
 
-      expect((await readManifest()).phases['elevation-plan'].status).toBe('completed');
-      expect(await storage.readPhaseFile(SLUG_DIR, FILES[3])).toBe(document);
-    });
+        expect((await readManifest()).phases['elevation-plan'].status).toBe(
+          'completed',
+        );
+        expect(await storage.readPhaseFile(SLUG_DIR, FILES[3])).toBe(document);
+      },
+    );
 
     it('writes a phase 1 document with an inner fenced block inside a three-backtick outer fence', async () => {
-      const document = nativeDocument(0) + '\x60\x60\x60stack-summary\nlanguage: ts\n\x60\x60\x60\n';
+      const document =
+        nativeDocument(0) +
+        '\x60\x60\x60stack-summary\nlanguage: ts\n\x60\x60\x60\n';
       const answer = '\x60\x60\x60markdown\n' + document + '\x60\x60\x60\n';
-      const native = attachNativeRunner('codex-app-server', (index) => index === 0 ? answer : nativeDocument(index));
+      const native = attachNativeRunner('codex-app-server', (index) =>
+        index === 0 ? answer : nativeDocument(index),
+      );
 
       await service.analyzeWorkspace(WORKSPACE, native.options);
 
-      expect((await readManifest()).phases[PHASE_CONFIGS[0].id].status).toBe('completed');
+      expect((await readManifest()).phases[PHASE_CONFIGS[0].id].status).toBe(
+        'completed',
+      );
       expect(await storage.readPhaseFile(SLUG_DIR, FILES[0])).toBe(document);
     });
 
     it('keeps fenced examples on both sides of the required phase headings', async () => {
-      const document = '```markdown\nFirst example\n```\n' + nativeDocument(3)
-        + '```markdown\nLast example\n```\n';
-      const native = attachNativeRunner('codex-app-server', (index) => index === 3 ? document : nativeDocument(index));
+      const document =
+        '```markdown\nFirst example\n```\n' +
+        nativeDocument(3) +
+        '```markdown\nLast example\n```\n';
+      const native = attachNativeRunner('codex-app-server', (index) =>
+        index === 3 ? document : nativeDocument(index),
+      );
 
       await service.analyzeWorkspace(WORKSPACE, native.options);
 
-      expect((await readManifest()).phases['elevation-plan'].status).toBe('completed');
+      expect((await readManifest()).phases['elevation-plan'].status).toBe(
+        'completed',
+      );
       expect(await storage.readPhaseFile(SLUG_DIR, FILES[3])).toBe(document);
     });
 
-    const missingTier = nativeDocument(3).replace(`### ${PHASE_4_REQUIRED_SECTIONS[1]}\nEvidence.\n`, '');
-    const fencedTier = '\x60\x60\x60markdown\n### ' + PHASE_4_REQUIRED_SECTIONS[1] + '\n\x60\x60\x60\n';
+    const missingTier = nativeDocument(3).replace(
+      `### ${PHASE_4_REQUIRED_SECTIONS[1]}\nEvidence.\n`,
+      '',
+    );
+    const fencedTier =
+      '\x60\x60\x60markdown\n### ' +
+      PHASE_4_REQUIRED_SECTIONS[1] +
+      '\n\x60\x60\x60\n';
 
     it.each([
       ['Done.', 'Done.', 'done-only'],
       ['empty', '   ', 'empty'],
       ['missing a tier', missingTier, 'missing-sections missing=2'],
-      ['a JSON fence', '\x60\x60\x60json\n' + nativeDocument(3) + '\x60\x60\x60', 'missing-sections missing=1,2,3,4,5'],
-      ['a tier only inside a code example', missingTier + fencedTier, 'missing-sections missing=2'],
-      ['a Markdown fence followed by prose', '\x60\x60\x60markdown\n' + nativeDocument(3) + '\x60\x60\x60\nAfter.', 'missing-sections missing=1,2,3,4,5'],
-    ])('records the diagnostic when phase 4 returns %s', async (_description, answer, diagnostic) => {
-      const write = jest.spyOn(storage, 'writePhaseFile');
-      const native = attachNativeRunner('codex-app-server', (index) => index === 3 ? answer : nativeDocument(index));
+      [
+        'a JSON fence',
+        '\x60\x60\x60json\n' + nativeDocument(3) + '\x60\x60\x60',
+        'missing-sections missing=1,2,3,4,5',
+      ],
+      [
+        'a tier only inside a code example',
+        missingTier + fencedTier,
+        'missing-sections missing=2',
+      ],
+      [
+        'a Markdown fence followed by prose',
+        '\x60\x60\x60markdown\n' + nativeDocument(3) + '\x60\x60\x60\nAfter.',
+        'missing-sections missing=1,2,3,4,5',
+      ],
+    ])(
+      'records the diagnostic when phase 4 returns %s',
+      async (_description, answer, diagnostic) => {
+        const write = jest.spyOn(storage, 'writePhaseFile');
+        const native = attachNativeRunner('codex-app-server', (index) =>
+          index === 3 ? answer : nativeDocument(index),
+        );
 
-      await service.analyzeWorkspace(WORKSPACE, native.options);
+        await service.analyzeWorkspace(WORKSPACE, native.options);
 
-      const manifest = await readManifest();
-      expect(manifest.phases['elevation-plan']).toMatchObject({
-        status: 'failed',
-        sessionId: native.jobIds[3],
-        error: `setup_phase_failed reason=bad-output provider=openai-codex jobId=${native.jobIds[3]} stage=turn check=${diagnostic}`,
-      });
-      expect(native.prompts).toHaveBeenCalledTimes(5);
-      expect(write).toHaveBeenCalledTimes(3);
-      expect(write).not.toHaveBeenCalledWith(SLUG_DIR, FILES[3], expect.anything());
-    });
+        const manifest = await readManifest();
+        expect(manifest.phases['elevation-plan']).toMatchObject({
+          status: 'failed',
+          sessionId: native.jobIds[3],
+          error: `setup_phase_failed reason=bad-output provider=openai-codex jobId=${native.jobIds[3]} stage=turn check=${diagnostic}`,
+        });
+        expect(native.prompts).toHaveBeenCalledTimes(5);
+        expect(write).toHaveBeenCalledTimes(3);
+        expect(write).not.toHaveBeenCalledWith(
+          SLUG_DIR,
+          FILES[3],
+          expect.anything(),
+        );
+      },
+    );
 
     it('records a terminal bad-output for oversized UTF-8 with one prompt per phase and no writes', async () => {
       const write = jest.spyOn(storage, 'writePhaseFile');
-      const oversizedDocument = (index: number) => nativeDocument(index) + '\u00e9'.repeat(524_288);
+      const oversizedDocument = (index: number) =>
+        nativeDocument(index) + '\u00e9'.repeat(524_288);
       const native = attachNativeRunner('codex-app-server', oversizedDocument);
 
       await service.analyzeWorkspace(WORKSPACE, native.options);
@@ -578,12 +778,21 @@ describe('MultiPhaseAnalysisService', () => {
       expect(write).not.toHaveBeenCalled();
       for (const [index, phase] of Object.values(manifest.phases).entries()) {
         const [request] = runWithResolution.mock.calls[index];
-        expect(request.validateText?.(nativeDocument(index))).toEqual({ ok: true });
-        expect(request.validateText?.(oversizedDocument(index))).toEqual({ ok: false, check: 'too-large' });
+        expect(request.validateText?.(nativeDocument(index))).toEqual({
+          ok: true,
+        });
+        expect(request.validateText?.(oversizedDocument(index))).toEqual({
+          ok: false,
+          check: 'too-large',
+        });
         const jobId = native.jobIds[index];
         const run = runWithResolution.mock.results[index].value;
         await expect(run).rejects.toBeInstanceOf(BackgroundRunError);
-        await expect(run).rejects.toMatchObject({ cause: 'bad-output', jobId, stage: 'turn' });
+        await expect(run).rejects.toMatchObject({
+          cause: 'bad-output',
+          jobId,
+          stage: 'turn',
+        });
         expect(phase).toMatchObject({
           status: 'failed',
           sessionId: jobId,
@@ -604,53 +813,63 @@ describe('MultiPhaseAnalysisService', () => {
       expect(write).not.toHaveBeenCalled();
       expect((await readManifest()).phases['elevation-plan']).toMatchObject({
         status: 'failed',
-        error: 'setup_phase_failed reason=bad-output provider=openai-codex jobId=oversized-job stage=turn check=too-large',
+        error:
+          'setup_phase_failed reason=bad-output provider=openai-codex jobId=oversized-job stage=turn check=too-large',
       });
     });
 
     it.each([
       [missingTier, ' check=missing-sections missing=2'],
       [nativeDocument(3), ''],
-    ])('uses the last validation outcome after a correction (case %#)', async (correction, diagnostic) => {
-      runWithResolution.mockImplementation(async (request, resolveTarget) => {
-        await resolveTarget(new AbortController().signal);
-        request.validateText?.('Done.');
-        request.validateText?.(correction);
-        throw new BackgroundRunError('bad-output', {
-          providerId: 'openai-codex',
-          stage: 'turn',
-          jobId: 'correction-job',
+    ])(
+      'uses the last validation outcome after a correction (case %#)',
+      async (correction, diagnostic) => {
+        runWithResolution.mockImplementation(async (request, resolveTarget) => {
+          await resolveTarget(new AbortController().signal);
+          request.validateText?.('Done.');
+          request.validateText?.(correction);
+          throw new BackgroundRunError('bad-output', {
+            providerId: 'openai-codex',
+            stage: 'turn',
+            jobId: 'correction-job',
+          });
         });
-      });
 
-      await service.analyzeWorkspace(WORKSPACE, options);
+        await service.analyzeWorkspace(WORKSPACE, options);
 
-      expect((await readManifest()).phases['elevation-plan']).toMatchObject({
-        status: 'failed',
-        error: `setup_phase_failed reason=bad-output provider=openai-codex jobId=correction-job stage=turn${diagnostic}`,
-      });
-    });
+        expect((await readManifest()).phases['elevation-plan']).toMatchObject({
+          status: 'failed',
+          error: `setup_phase_failed reason=bad-output provider=openai-codex jobId=correction-job stage=turn${diagnostic}`,
+        });
+      },
+    );
 
-    it.each([null, 'previous content'])('leaves concurrent phase output intact with initial state %s', async (previous) => {
-      const write = jest.spyOn(storage, 'writePhaseFile');
-      const destination = join(SLUG_DIR, FILES[0]);
-      if (previous !== null) await fs.writeFile(destination, previous);
-      runWithResolution.mockImplementation(async (_request, resolveTarget) => {
-        await resolveTarget(new AbortController().signal);
-        await fs.writeFile(destination, 'concurrent edit');
-        return nativeResult(nativeDocument(0), 'conflicting-job');
-      });
+    it.each([null, 'previous content'])(
+      'leaves concurrent phase output intact with initial state %s',
+      async (previous) => {
+        const write = jest.spyOn(storage, 'writePhaseFile');
+        const destination = join(SLUG_DIR, FILES[0]);
+        if (previous !== null) await fs.writeFile(destination, previous);
+        runWithResolution.mockImplementation(
+          async (_request, resolveTarget) => {
+            await resolveTarget(new AbortController().signal);
+            await fs.writeFile(destination, 'concurrent edit');
+            return nativeResult(nativeDocument(0), 'conflicting-job');
+          },
+        );
 
-      await service.analyzeWorkspace(WORKSPACE, options);
+        await service.analyzeWorkspace(WORKSPACE, options);
 
-      expect(await fs.readFile(destination)).toBe('concurrent edit');
-      expect(write).not.toHaveBeenCalled();
-      expect((await readManifest()).phases['project-profile']).toMatchObject({
-        status: 'failed',
-        sessionId: 'conflicting-job',
-        error: 'setup_phase_failed reason=output-conflict provider=openai-codex jobId=conflicting-job',
-      });
-    });
+        expect(await fs.readFile(destination)).toBe('concurrent edit');
+        expect(write).not.toHaveBeenCalled();
+        expect((await readManifest()).phases['project-profile']).toMatchObject({
+          status: 'failed',
+          sessionId: 'conflicting-job',
+          error:
+            'setup_phase_failed reason=output-conflict provider=openai-codex jobId=conflicting-job',
+        });
+      },
+    );
 
     it('writes no checkpoint after a job whose process exit was not confirmed', async () => {
       const writeManifest = jest.spyOn(storage, 'writeManifest');
@@ -659,7 +878,10 @@ describe('MultiPhaseAnalysisService', () => {
         await resolveTarget(new AbortController().signal);
         writesAtFailure = writeManifest.mock.calls.length;
         throw new BackgroundRunError('unreachable', {
-          providerId: 'openai-codex', jobId: 'unsettled-job', stage: 'turn', code: 'settlement-timeout',
+          providerId: 'openai-codex',
+          jobId: 'unsettled-job',
+          stage: 'turn',
+          code: 'settlement-timeout',
         });
       });
 
@@ -676,17 +898,21 @@ describe('MultiPhaseAnalysisService', () => {
       const lstat = fs.lstat as jest.Mock<(path: string) => Promise<FileStat>>;
       let swapped = false;
       const writePhaseFile = storage.writePhaseFile.bind(storage);
-      jest.spyOn(storage, 'writePhaseFile').mockImplementation(async (...args) => {
-        await writePhaseFile(...args);
-        // A job left a link in place of the folder; the next write is a manifest update.
-        swapped = true;
-        lstat.mockImplementation(async (path: string) => {
-          const stat = { ctime: 0, mtime: 0, size: 0 };
-          if (path === SLUG_DIR) return { ...stat, type: FileType.SymbolicLink };
-          if (SLUG_DIR.startsWith(path + sep)) return { ...stat, type: FileType.Directory };
-          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      jest
+        .spyOn(storage, 'writePhaseFile')
+        .mockImplementation(async (...args) => {
+          await writePhaseFile(...args);
+          // A job left a link in place of the folder; the next write is a manifest update.
+          swapped = true;
+          lstat.mockImplementation(async (path: string) => {
+            const stat = { ctime: 0, mtime: 0, size: 0 };
+            if (path === SLUG_DIR)
+              return { ...stat, type: FileType.SymbolicLink };
+            if (SLUG_DIR.startsWith(path + sep))
+              return { ...stat, type: FileType.Directory };
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+          });
         });
-      });
       runWithResolution.mockImplementation(async (_request, resolveTarget) => {
         await resolveTarget(new AbortController().signal);
         return nativeResult(nativeDocument(0), 'link-job');
@@ -767,11 +993,12 @@ describe('MultiPhaseAnalysisService', () => {
   });
 
   it('creates the phase file from the complete captured text when the agent did not write it', async () => {
+    const captured = nativeDocument(0);
     scenarios = [
       streamOf([
         assistant('First turn'),
-        assistant('Second turn'),
-        success('Second turn'),
+        assistant(captured),
+        success(captured),
       ]),
       ...FILES.slice(1).map((file) => agentWritesFile(file)),
     ];
@@ -782,16 +1009,17 @@ describe('MultiPhaseAnalysisService', () => {
 
     expect(result.value!.phases['project-profile'].status).toBe('completed');
     const file = await fs.readFile(join(SLUG_DIR, FILES[0]));
-    expect(file).toBe('First turn\n\nSecond turn');
+    expect(file).toBe(`First turn\n\n${captured}`);
     expect(file).not.toContain('UI-ONLY-DELTA');
   });
 
   it('records the SDK init identity rather than the synthetic UI phase identity', async () => {
+    const captured = nativeDocument(0);
     scenarios = [
       streamOf([
         { type: 'system', subtype: 'init', session_id: 'sdk-init-one' },
-        { ...assistant('profile'), session_id: 'sdk-init-one' },
-        { ...success('profile'), session_id: 'sdk-init-one' },
+        { ...assistant(captured), session_id: 'sdk-init-one' },
+        { ...success(captured), session_id: 'sdk-init-one' },
       ]),
       ...FILES.slice(1).map((file) => agentWritesFile(file)),
     ];
@@ -815,10 +1043,11 @@ describe('MultiPhaseAnalysisService', () => {
   });
 
   it('uses the first message identity when the stream has no init', async () => {
+    const captured = nativeDocument(0);
     scenarios = [
       streamOf([
-        { ...assistant('profile'), session_id: 'first-message-id' },
-        { ...success('profile'), session_id: 'later-message-id' },
+        { ...assistant(captured), session_id: 'first-message-id' },
+        { ...success(captured), session_id: 'later-message-id' },
       ]),
       ...FILES.slice(1).map((file) => agentWritesFile(file)),
     ];
@@ -910,6 +1139,358 @@ describe('MultiPhaseAnalysisService', () => {
     expect(await fs.readFile(join(SLUG_DIR, FILES[0]))).toBe('partial file');
   });
 
+  describe('provider failure envelopes', () => {
+    function finalPhaseLabel(): string | undefined {
+      const progress = broadcastMessage.mock.calls
+        .filter(([type]) => type === MESSAGE_TYPES.SETUP_WIZARD_SCAN_PROGRESS)
+        .map(([, payload]) => payload as { phaseLabel?: string });
+      return progress.at(-1)?.phaseLabel;
+    }
+
+    const cases: Array<[string, SdkMessage[]]> = [
+      [
+        'a success result carrying is_error and HTTP 429',
+        [
+          quotaAssistant('rate_limit'),
+          quotaResult({
+            subtype: 'success',
+            is_error: true,
+            api_error_status: 429,
+          }),
+        ],
+      ],
+      [
+        'a success result carrying HTTP 429',
+        [
+          quotaAssistant(),
+          quotaResult({
+            subtype: 'success',
+            is_error: false,
+            api_error_status: 429,
+          }),
+        ],
+      ],
+      [
+        'an error result carrying HTTP 429',
+        [
+          quotaAssistant(),
+          quotaResult({
+            subtype: 'error_during_execution',
+            errors: ['rate limited'],
+            api_error_status: 429,
+          }),
+        ],
+      ],
+      [
+        'a success result after an assistant rate-limit error',
+        [
+          quotaAssistant('rate_limit'),
+          quotaResult({ subtype: 'success', is_error: false }),
+        ],
+      ],
+      [
+        'a rejected rate_limit_event with a clean success result',
+        [
+          {
+            type: 'rate_limit_event',
+            session_id: 'sdk-session-default',
+            rate_limit_info: {
+              status: 'rejected',
+              rateLimitType: 'seven_day',
+              resetsAt: 1,
+            },
+          },
+          quotaAssistant(),
+          quotaResult({ subtype: 'success', is_error: false }),
+        ],
+      ],
+    ];
+
+    it.each(cases)(
+      'rejects %s and stops the run',
+      async (_description, messages) => {
+        scenarios = [streamOf(messages)];
+
+        const result = await service.analyzeWorkspace(WORKSPACE, {
+          mcpServerRunning: true,
+        });
+
+        const manifest = result.value!;
+        expect(manifest.lifecycle).toBe('failed');
+        expect(manifest.phases['project-profile']).toMatchObject({
+          status: 'failed',
+          verification: { status: 'failed' },
+        });
+        expect(manifest.phases['project-profile'].error).toBeTruthy();
+        for (const id of [
+          'architecture-assessment',
+          'quality-audit',
+          'elevation-plan',
+        ] as const) {
+          expect(manifest.phases[id].status).toBe('pending');
+        }
+        // One provider call, not one per downstream phase.
+        expect(execute).toHaveBeenCalledTimes(1);
+        // Failure text is never left as the phase deliverable.
+        expect(await fs.exists(join(SLUG_DIR, FILES[0]))).toBe(false);
+        // No index is written for a run that produced no analysis.
+        expect(await fs.exists(join(WORKSPACE, 'CLAUDE.md'))).toBe(false);
+        expect(finalPhaseLabel()).toBe(
+          'Analysis blocked: provider quota exhausted',
+        );
+      },
+    );
+
+    it('rejects limit text promoted from a clean success when no phase file was written', async () => {
+      scenarios = [
+        streamOf([
+          quotaAssistant(),
+          quotaResult({ subtype: 'success', is_error: false }),
+        ]),
+      ];
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+      });
+
+      const phase = result.value!.phases['project-profile'];
+      expect(phase.status).toBe('failed');
+      expect(phase.error).toContain('provider_limit_output');
+      expect(result.value!.lifecycle).toBe('failed');
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(await fs.exists(join(SLUG_DIR, FILES[0]))).toBe(false);
+      expect(await fs.exists(join(WORKSPACE, 'CLAUDE.md'))).toBe(false);
+    });
+
+    it('classifies a bare error result as quota when the latest retry was a 429', async () => {
+      scenarios = [
+        streamOf([
+          {
+            type: 'system',
+            subtype: 'api_retry',
+            session_id: 'sdk-session-default',
+            error: 'rate_limit',
+            error_status: 429,
+            retry_delay_ms: 1_000,
+            max_retries: 3,
+          },
+          quotaResult({
+            subtype: 'error_during_execution',
+            errors: ['rate limited'],
+          }),
+        ]),
+      ];
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+      });
+
+      expect(result.value!.phases['project-profile'].status).toBe('failed');
+      expect(result.value!.phases['project-profile'].error).toContain('quota');
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(finalPhaseLabel()).toBe(
+        'Analysis blocked: provider quota exhausted',
+      );
+    });
+
+    it('does not reuse a recovered 429 retry as quota evidence for a later error', async () => {
+      scenarios = [
+        streamOf([
+          {
+            type: 'system',
+            subtype: 'api_retry',
+            session_id: 'sdk-session-default',
+            error: 'rate_limit',
+            error_status: 429,
+            retry_delay_ms: 1_000,
+            max_retries: 3,
+          },
+          assistant('Recovered after the retry.'),
+          quotaResult({
+            subtype: 'error_during_execution',
+            errors: ['model exploded'],
+          }),
+        ]),
+        ...FILES.slice(1).map((file) => agentWritesFile(file)),
+      ];
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+      });
+
+      expect(result.value!.phases['project-profile'].status).toBe('failed');
+      // A generic provider error does not stop the remaining phases.
+      expect(execute).toHaveBeenCalledTimes(4);
+    });
+
+    it.each([
+      [{ status: 'rejected', isUsingOverage: true }],
+      [{ status: 'rejected', overageInUse: true }],
+      [{ status: 'rejected' }, { status: 'allowed' }],
+      [{ status: 'rejected' }, { status: 'allowed_warning' }],
+    ])('accepts the latest rate-limit state %j', async (...infos) => {
+      scenarios = [
+        streamOf(
+          [
+            assistant('Analyzing.'),
+            ...infos.map((info) => ({
+              type: 'rate_limit_event',
+              rate_limit_info: info,
+            })),
+            success(),
+          ],
+          () => storage.writePhaseFile(SLUG_DIR, FILES[0], nativeDocument(0)),
+        ),
+        ...FILES.slice(1).map((file) => agentWritesFile(file)),
+      ];
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+      });
+      expect(result.value!.lifecycle).toBe('completed');
+      expect(await storage.readPhaseFile(SLUG_DIR, FILES[0])).toBe(
+        nativeDocument(0),
+      );
+    });
+
+    it('clears a rejected event after a normal assistant message', async () => {
+      scenarios = [
+        streamOf([
+          { type: 'rate_limit_event', rate_limit_info: { status: 'rejected' } },
+          assistant(nativeDocument(0)),
+          success(),
+        ]),
+        ...FILES.slice(1).map((file) => agentWritesFile(file)),
+      ];
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+      });
+      expect(result.value!.lifecycle).toBe('completed');
+    });
+
+    it.each([
+      [assistant('rate limit service '.repeat(40)), success()],
+      [assistant('Next I check the rate limit service.'), success('Done.')],
+    ])(
+      'records invalid output without treating ordinary text as quota',
+      async (...messages) => {
+        scenarios = [
+          streamOf(messages),
+          ...FILES.slice(1).map((file) => agentWritesFile(file)),
+        ];
+        const result = await service.analyzeWorkspace(WORKSPACE, {
+          mcpServerRunning: true,
+        });
+        expect(result.value!.phases['project-profile'].error).toContain(
+          'analysis_invalid_output',
+        );
+        expect(result.value!.phases['elevation-plan'].status).toBe('completed');
+        expect(execute).toHaveBeenCalledTimes(4);
+      },
+    );
+
+    it('keeps the turn-limit error when ordinary text mentions rate limits', async () => {
+      scenarios = [
+        streamOf([
+          assistant('Next I check the rate limit service.'),
+          maxTurnsResult(),
+        ]),
+        ...FILES.slice(1).map((file) => agentWritesFile(file)),
+      ];
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+      });
+      expect(result.value!.phases['project-profile'].error).toContain(
+        'error_max_turns',
+      );
+      expect(execute).toHaveBeenCalledTimes(4);
+    });
+
+    it.each([
+      ['authentication_failed', 'auth'],
+      ['server_error', 'transport'],
+    ])(
+      'continues after %s and keeps a new partial document',
+      async (error, kind) => {
+        const partial =
+          '# Partial findings\nUseful analysis before the failure.';
+        scenarios = [
+          streamOf(
+            [
+              { ...assistant('Provider failed.'), error },
+              { ...success(), is_error: true },
+            ],
+            () => storage.writePhaseFile(SLUG_DIR, FILES[0], partial),
+          ),
+          ...FILES.slice(1).map((file) => agentWritesFile(file)),
+        ];
+        const result = await service.analyzeWorkspace(WORKSPACE, {
+          mcpServerRunning: true,
+        });
+        expect(result.value!.phases['project-profile']).toMatchObject({
+          status: 'failed',
+          error: expect.stringContaining(`kind=${kind}`),
+        });
+        expect(await storage.readPhaseFile(SLUG_DIR, FILES[0])).toBe(partial);
+        expect(result.value!.phases['elevation-plan'].status).toBe('completed');
+        expect(execute).toHaveBeenCalledTimes(4);
+      },
+    );
+
+    it.each([true, false])(
+      'retains the provider reset message (result text: %s)',
+      async (hasResultText) => {
+        scenarios = [
+          streamOf([
+            quotaAssistant('rate_limit'),
+            {
+              ...success(
+                hasResultText ? QUOTA_TEXT + 'x'.repeat(600) : undefined,
+              ),
+              is_error: true,
+            },
+          ]),
+        ];
+        const result = await service.analyzeWorkspace(WORKSPACE, {
+          mcpServerRunning: true,
+        });
+        const error = result.value!.phases['project-profile'].error;
+        expect(error).toContain(QUOTA_TEXT);
+        expect(error).not.toContain('x'.repeat(501));
+      },
+    );
+
+    it('accepts an ordinary valid analysis and indexes the four phase files', async () => {
+      scenarios = FILES.map((file, index) => {
+        const document = nativeDocument(index);
+        return streamOf(
+          [assistant('Analyzing this phase.'), success('Phase complete.')],
+          () => storage.writePhaseFile(SLUG_DIR, file, document),
+        );
+      });
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+      });
+
+      const manifest = result.value as MultiPhaseManifestV4;
+      expect(manifest.lifecycle).toBe('completed');
+      for (const [index, config] of PHASE_CONFIGS.entries()) {
+        expect(manifest.phases[config.id]).toMatchObject({
+          status: 'completed',
+          verification: { status: 'verified' },
+        });
+        expect(await storage.readPhaseFile(SLUG_DIR, config.file)).toBe(
+          nativeDocument(index),
+        );
+      }
+      const claudeMd = await fs.readFile(join(WORKSPACE, 'CLAUDE.md'));
+      for (const file of FILES) {
+        expect(claudeMd).toContain(`.ptah/analysis/demo/${file}`);
+      }
+      expect(finalPhaseLabel()).toBe('Analysis complete');
+    });
+  });
+
   it('fails a phase with analysis_timeout when the per-phase timer fires', async () => {
     jest.useFakeTimers();
     scenarios = [
@@ -935,6 +1516,45 @@ describe('MultiPhaseAnalysisService', () => {
     expect(result.value!.lifecycle).toBe('failed');
     expect(execute).toHaveBeenCalledTimes(4);
   });
+
+  it.each(['ordinary', 'assistant-error', 'rejected-event'])(
+    'preserves timeout classification with %s evidence',
+    async (evidence) => {
+      jest.useFakeTimers();
+      const messages =
+        evidence === 'ordinary'
+          ? [assistant('Next I check the rate limit service.')]
+          : evidence === 'assistant-error'
+            ? [quotaAssistant('rate_limit')]
+            : [
+                quotaAssistant(),
+                {
+                  type: 'rate_limit_event',
+                  rate_limit_info: { status: 'rejected' },
+                },
+              ];
+      scenarios = [
+        hangingStream(undefined, messages),
+        ...FILES.slice(1).map((file) => agentWritesFile(file)),
+      ];
+      const pending = service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+      });
+      while (execute.mock.calls.length === 0) await Promise.resolve();
+      await jest.advanceTimersByTimeAsync(PER_PHASE_TIMEOUT_MS + 1);
+      const result = await pending;
+      expect(result.value!.phases['project-profile'].error).toContain(
+        'analysis_timeout',
+      );
+      expect(execute).toHaveBeenCalledTimes(evidence === 'ordinary' ? 4 : 1);
+      if (evidence === 'ordinary') {
+        expect(result.value!.phases['elevation-plan'].status).toBe('completed');
+      } else {
+        expect(await storage.readPhaseFile(SLUG_DIR, FILES[0])).toBeNull();
+        expect(result.value!.phases['elevation-plan'].status).toBe('pending');
+      }
+    },
+  );
 
   it('pauses on cancel: active phase back to pending, partial file kept, slug not deleted', async () => {
     scenarios = [
@@ -1138,15 +1758,13 @@ describe('MultiPhaseAnalysisService', () => {
     const STALE_STUB = '# Architecture Assessment\n(run was interrupted)';
 
     it('replaces the stale phase file when the resumed phase succeeds without writing it', async () => {
+      const fresh = nativeDocument(1);
       await storage.writeManifest(SLUG_DIR, await seedPausedManifest());
       await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
       await storage.writePhaseFile(SLUG_DIR, FILES[1], STALE_STUB);
       scenarios = [
         // Succeeds, returns text, writes NO file — the F2 failure mode.
-        streamOf([
-          assistant('fresh architecture text'),
-          success('fresh architecture text'),
-        ]),
+        streamOf([assistant(fresh), success(fresh)]),
         ...FILES.slice(2).map((file) => agentWritesFile(file)),
       ];
 
@@ -1159,7 +1777,7 @@ describe('MultiPhaseAnalysisService', () => {
       const phase = result.value!.phases['architecture-assessment'];
       expect(phase.status).toBe('completed');
       const file = await fs.readFile(join(SLUG_DIR, FILES[1]));
-      expect(file).toBe('fresh architecture text');
+      expect(file).toBe(fresh);
       expect(file).not.toContain('run was interrupted');
     });
 
@@ -1269,7 +1887,98 @@ describe('MultiPhaseAnalysisService', () => {
       expect(await fs.readFile(join(SLUG_DIR, FILES[1]))).toBe(STALE_STUB);
     });
 
+    it('keeps the previous phase file and index when a resumed phase hits the provider quota', async () => {
+      await storage.writeManifest(SLUG_DIR, await seedPausedManifest());
+      await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
+      await storage.writePhaseFile(SLUG_DIR, FILES[1], STALE_STUB);
+      await fs.writeFile(join(WORKSPACE, 'CLAUDE.md'), 'PREVIOUS INDEX\n');
+      scenarios = [
+        streamOf(
+          [
+            quotaAssistant('rate_limit'),
+            quotaResult({
+              subtype: 'success',
+              is_error: true,
+              api_error_status: 429,
+            }),
+          ],
+          () => storage.writePhaseFile(SLUG_DIR, FILES[1], QUOTA_TEXT),
+        ),
+      ];
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+        resume: true,
+      });
+
+      const manifest = result.value!;
+      expect(manifest.lifecycle).toBe('failed');
+      expect(manifest.phases['project-profile'].status).toBe('completed');
+      expect(manifest.phases['architecture-assessment'].status).toBe('failed');
+      expect(manifest.phases['quality-audit'].status).toBe('pending');
+      expect(manifest.phases['elevation-plan'].status).toBe('pending');
+      // Only the resumed phase ran; the quota failure did not fan out.
+      expect(execute).toHaveBeenCalledTimes(1);
+      // The failed attempt's failure text did not replace the previous output.
+      expect(await fs.readFile(join(SLUG_DIR, FILES[1]))).toBe(STALE_STUB);
+      // The previous CLAUDE.md index is untouched.
+      expect(await fs.readFile(join(WORKSPACE, 'CLAUDE.md'))).toBe(
+        'PREVIOUS INDEX\n',
+      );
+    });
+
+    it('keeps a new partial document instead of restoring an old stub after transport failure', async () => {
+      await storage.writeManifest(SLUG_DIR, await seedPausedManifest());
+      await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
+      await storage.writePhaseFile(SLUG_DIR, FILES[1], STALE_STUB);
+      const partial = '# New partial analysis\nUseful findings.';
+      scenarios = [
+        streamOf(
+          [
+            { ...assistant('Server unavailable.'), error: 'server_error' },
+            { ...success(), is_error: true },
+          ],
+          () => storage.writePhaseFile(SLUG_DIR, FILES[1], partial),
+        ),
+        ...FILES.slice(2).map((file) => agentWritesFile(file)),
+      ];
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+        resume: true,
+      });
+      expect(result.value!.phases['architecture-assessment']).toMatchObject({
+        status: 'failed',
+        error: expect.stringContaining('kind=transport'),
+      });
+      expect(await storage.readPhaseFile(SLUG_DIR, FILES[1])).toBe(partial);
+      expect(execute).toHaveBeenCalledTimes(3);
+    });
+
+    it('restores the previous phase file when the stream throws after refusal evidence', async () => {
+      await storage.writeManifest(SLUG_DIR, await seedPausedManifest());
+      await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
+      await storage.writePhaseFile(SLUG_DIR, FILES[1], STALE_STUB);
+      scenarios = [throwingStream([quotaAssistant('rate_limit')])];
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+        resume: true,
+      });
+
+      const manifest = result.value!;
+      expect(manifest.lifecycle).toBe('failed');
+      expect(manifest.phases['architecture-assessment']).toMatchObject({
+        status: 'failed',
+        error: expect.stringContaining('providerFailure=quota'),
+      });
+      // The exception is still recorded, but the refusal text did not replace
+      // the previous output.
+      expect(await fs.readFile(join(SLUG_DIR, FILES[1]))).toBe(STALE_STUB);
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
     it('retains the content and mtime fallback when stale-file removal is unavailable', async () => {
+      const captured = nativeDocument(1);
       fs.delete.mockRejectedValue(new Error('delete unavailable'));
       fs.stat.mockResolvedValue({
         type: 1,
@@ -1281,7 +1990,7 @@ describe('MultiPhaseAnalysisService', () => {
       await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
       await storage.writePhaseFile(SLUG_DIR, FILES[1], STALE_STUB);
       scenarios = [
-        streamOf([assistant('Done.'), success('Done.')], () =>
+        streamOf([assistant(captured), success(captured)], () =>
           storage.writePhaseFile(SLUG_DIR, FILES[1], STALE_STUB),
         ),
         ...FILES.slice(2).map((file) => agentWritesFile(file)),
@@ -1295,7 +2004,7 @@ describe('MultiPhaseAnalysisService', () => {
       expect(result.value!.phases['architecture-assessment'].status).toBe(
         'completed',
       );
-      expect(await fs.readFile(join(SLUG_DIR, FILES[1]))).toBe('Done.');
+      expect(await fs.readFile(join(SLUG_DIR, FILES[1]))).toBe(captured);
     });
 
     it('falls back to changed content when the provider cannot report modification times', async () => {
@@ -1450,9 +2159,7 @@ describe('MultiPhaseAnalysisService', () => {
       expect(manifest.runId).toBe('RUN-KEEP');
       expect(execute).toHaveBeenCalledTimes(4);
       expect(manifest.phases['project-profile'].attempt).toBe(2);
-      expect(manifest.phases['project-profile'].input?.provider).toBe(
-        'z-ai',
-      );
+      expect(manifest.phases['project-profile'].input?.provider).toBe('z-ai');
       expect(await fs.readFile(join(SLUG_DIR, FILES[0]))).not.toBe(
         'OLD PROFILE',
       );
@@ -1476,9 +2183,7 @@ describe('MultiPhaseAnalysisService', () => {
       expect(result.isOk()).toBe(true);
       const manifest = result.value as MultiPhaseManifestV4;
       expect(execute).toHaveBeenCalledTimes(4);
-      expect(manifest.phases['project-profile'].input?.provider).toBe(
-        'z-ai',
-      );
+      expect(manifest.phases['project-profile'].input?.provider).toBe('z-ai');
     });
 
     it('starts fresh instead of resuming a legacy pair-less unfinished v4 checkpoint', async () => {
@@ -1700,6 +2405,225 @@ describe('MultiPhaseAnalysisService', () => {
             .status,
         ).toBe('verified');
       }
+    });
+
+    it('removes a linked phase file and generates the phase again', async () => {
+      const paused = await seedPausedManifest();
+      await storage.writeManifest(SLUG_DIR, paused);
+      await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
+      const linked = join(SLUG_DIR, FILES[0]);
+      let isLink = true;
+      const entryStat = fs.stat.getMockImplementation() as typeof fs.stat;
+      fs.lstat.mockImplementation(async (path) => {
+        const stat = await entryStat(path);
+        return isLink && path === linked
+          ? { ...stat, type: FileType.SymbolicLink }
+          : stat;
+      });
+      const remove = fs.delete.getMockImplementation() as typeof fs.delete;
+      fs.delete.mockImplementation(async (path, options) => {
+        if (path === linked) isLink = false;
+        return remove(path, options);
+      });
+      scenarios = FILES.map((file) => agentWritesFile(file));
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+        resume: true,
+      });
+
+      expect(result.isOk()).toBe(true);
+      expect(isLink).toBe(false);
+      expect(execute).toHaveBeenCalledTimes(4);
+      const saved = await storage.loadManifest(SLUG_DIR);
+      expect(saved?.runId).toBe(paused.runId);
+      expect(saved?.lifecycle).toBe('completed');
+      expect(saved?.phases['project-profile'].status).toBe('completed');
+      expect(await fs.readFile(linked)).toContain(`# ${FILES[0]}`);
+    });
+
+    it('keeps the phase pending when its linked file cannot be removed', async () => {
+      await storage.writeManifest(SLUG_DIR, await seedPausedManifest());
+      await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
+      const linked = join(SLUG_DIR, FILES[0]);
+      const entryStat = fs.stat.getMockImplementation() as typeof fs.stat;
+      fs.lstat.mockImplementation(async (path) => {
+        const stat = await entryStat(path);
+        return path === linked
+          ? { ...stat, type: FileType.SymbolicLink }
+          : stat;
+      });
+      fs.delete.mockRejectedValue(new Error('delete unavailable'));
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+        resume: true,
+      });
+
+      expect(result.isErr()).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      const saved = await storage.loadManifest(SLUG_DIR);
+      expect(saved?.lifecycle).toBe('paused');
+      expect(saved?.phases['project-profile'].status).toBe('pending');
+    });
+
+    it('does not hash a previous phase file that is a link', async () => {
+      const linked = join(SLUG_DIR, FILES[0]);
+      const entryStat = fs.stat.getMockImplementation() as typeof fs.stat;
+      fs.lstat.mockImplementation(async (path) => {
+        const stat = await entryStat(path);
+        return path === linked
+          ? { ...stat, type: FileType.SymbolicLink }
+          : stat;
+      });
+      scenarios = [
+        streamOf([success('')], () => fs.writeFile(linked, 'linked text')),
+        ...FILES.slice(1).map((file) => agentWritesFile(file)),
+      ];
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+      });
+
+      const phases = (result.value as MultiPhaseManifestV4).phases;
+      expect(phases['project-profile'].status).toBe('failed');
+      expect(phases['architecture-assessment'].status).toBe('completed');
+      expect(
+        phases['architecture-assessment'].input?.priorPhaseSha256,
+      ).toBeNull();
+      expect(phases['quality-audit'].input?.priorPhaseSha256).not.toBeNull();
+    });
+
+    it.each(['مشروع', '分析项目'])(
+      'keeps saved analyses when the workspace folder is named %s',
+      async (name) => {
+        const workspace = resolve('/ws', name);
+        const root = join(workspace, '.ptah', 'analysis');
+        await fs.createDirectory(workspace);
+        const saved = await seedPausedManifest();
+        await storage.writeManifest(join(root, 'saved'), {
+          ...saved,
+          slug: 'saved',
+        });
+        const { slug, slugDir } = storage.getRunDir(workspace, name);
+        scenarios = FILES.map((file) =>
+          streamOf([assistant('done'), success('done')], () =>
+            storage.writePhaseFile(slugDir, file, `# ${file}`),
+          ),
+        );
+
+        const result = await service.analyzeWorkspace(workspace, {
+          mcpServerRunning: true,
+        });
+
+        expect(result.value?.lifecycle).toBe('completed');
+        expect(result.value?.slug).toBe(slug);
+        expect(
+          (await storage.list(workspace))
+            .map(({ filename }) => filename)
+            .sort(),
+        ).toEqual(['saved', slug].sort());
+      },
+    );
+
+    it('keeps a paused run that cannot be inspected on resume', async () => {
+      const paused = await seedPausedManifest();
+      await storage.writeManifest(SLUG_DIR, paused);
+      await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
+      const entryStat = fs.stat.getMockImplementation() as typeof fs.stat;
+      fs.lstat.mockRejectedValue(
+        Object.assign(new Error('EACCES'), { code: 'EACCES' }),
+      );
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+        resume: true,
+      });
+
+      expect(result.isErr()).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      fs.lstat.mockImplementation(entryStat);
+      expect((await storage.loadManifest(SLUG_DIR))?.runId).toBe(paused.runId);
+      expect(await storage.readPhaseFile(SLUG_DIR, FILES[0])).toBe(
+        'OLD PROFILE',
+      );
+    });
+
+    it.each(['EACCES', 'EIO'])(
+      'keeps a paused run when reading its manifest fails once with %s',
+      async (code) => {
+        const paused = await seedPausedManifest();
+        await storage.writeManifest(SLUG_DIR, paused);
+        await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
+        const manifestPath = join(SLUG_DIR, 'manifest.json');
+        const readFile =
+          fs.readFile.getMockImplementation() as typeof fs.readFile;
+        let failures = 0;
+        fs.readFile.mockImplementation(async (path) => {
+          if (path === manifestPath && failures++ === 0) {
+            throw Object.assign(new Error(code), { code });
+          }
+          return readFile(path);
+        });
+
+        const result = await service.analyzeWorkspace(WORKSPACE, {
+          mcpServerRunning: true,
+          resume: true,
+        });
+
+        expect(result.isErr()).toBe(true);
+        expect(execute).not.toHaveBeenCalled();
+        expect(failures).toBeGreaterThan(0);
+        expect((await storage.loadManifest(SLUG_DIR))?.runId).toBe(
+          paused.runId,
+        );
+        expect(await storage.readPhaseFile(SLUG_DIR, FILES[0])).toBe(
+          'OLD PROFILE',
+        );
+      },
+    );
+
+    it('keeps a paused run whose manifest is a link on resume', async () => {
+      const paused = await seedPausedManifest();
+      await storage.writeManifest(SLUG_DIR, paused);
+      await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
+      const manifestPath = join(SLUG_DIR, 'manifest.json');
+      const entryStat = fs.stat.getMockImplementation() as typeof fs.stat;
+      fs.lstat.mockImplementation(async (path) => {
+        const stat = await entryStat(path);
+        return path === manifestPath
+          ? { ...stat, type: FileType.SymbolicLink }
+          : stat;
+      });
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+        resume: true,
+      });
+
+      expect(result.isErr()).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      fs.lstat.mockImplementation(entryStat);
+      expect((await storage.loadManifest(SLUG_DIR))?.runId).toBe(paused.runId);
+      expect(await storage.readPhaseFile(SLUG_DIR, FILES[0])).toBe(
+        'OLD PROFILE',
+      );
+    });
+
+    it('takes the slug of a resumed run from its folder', async () => {
+      const paused = await seedPausedManifest();
+      await storage.writeManifest(SLUG_DIR, { ...paused, slug: '../../other' });
+      await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
+      scenarios = FILES.map((file) => agentWritesFile(file));
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+        resume: true,
+      });
+
+      expect(result.value?.runId).toBe(paused.runId);
+      expect(result.value?.slug).toBe('demo');
+      expect((await storage.loadManifest(SLUG_DIR))?.slug).toBe('demo');
     });
 
     it('fresh runs start with a new runId and pending phases', async () => {
@@ -1948,22 +2872,36 @@ describe('MultiPhaseAnalysisService', () => {
           ],
           forbiddenSubstrings: ['Workspace model'],
         },
-        ...(['deferred-provider', 'role-exception', 'not-installed', 'runtime-unavailable'] as const)
-          .map((cause) => ({
-            resolution: {
-              kind: 'unavailable' as const, source: 'setup' as const,
-              provider: 'kimi-cli', model: null, cause,
-            },
-            expectedSubstrings: ['Setup model', 'kimi-cli', cause],
-            forbiddenSubstrings: ['Workspace model'],
-          })),
+        ...(
+          [
+            'deferred-provider',
+            'role-exception',
+            'not-installed',
+            'runtime-unavailable',
+          ] as const
+        ).map((cause) => ({
+          resolution: {
+            kind: 'unavailable' as const,
+            source: 'setup' as const,
+            provider: 'kimi-cli',
+            model: null,
+            cause,
+          },
+          expectedSubstrings: ['Setup model', 'kimi-cli', cause],
+          forbiddenSubstrings: ['Workspace model'],
+        })),
         {
           resolution: {
-            kind: 'unavailable' as const, source: 'setup' as const,
-            provider: 'openai-codex', model: null, cause: 'cooling-down' as const,
+            kind: 'unavailable' as const,
+            source: 'setup' as const,
+            provider: 'openai-codex',
+            model: null,
+            cause: 'cooling-down' as const,
             retryAfterMs: 1250,
           },
-          expectedSubstrings: ['setup_model_invalid reason=cooling-down provider=openai-codex retryAfterMs=1250'],
+          expectedSubstrings: [
+            'setup_model_invalid reason=cooling-down provider=openai-codex retryAfterMs=1250',
+          ],
           forbiddenSubstrings: ['Workspace model'],
         },
       ];

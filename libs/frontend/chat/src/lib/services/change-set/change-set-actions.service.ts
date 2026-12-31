@@ -12,6 +12,13 @@ import type {
 } from '@ptah-extension/shared';
 import { ChangeSetStore } from './change-set.store';
 
+interface OpenFileOptions {
+  readonly workspaceRoot?: string;
+  readonly documentPath?: string;
+  readonly requireRegisteredTaskRoot?: true;
+  readonly column?: number;
+}
+
 /**
  * The part of git-ui's `ReviewNavigationService` these actions call. Declared
  * structurally so this file never names git-ui outside the dynamic import.
@@ -22,11 +29,7 @@ interface ReviewNavigation {
     files: readonly { path: string; origPath?: string }[];
     ownerSessionId?: string;
   }): void;
-  openFile(
-    path: string,
-    line?: number,
-    options?: { readonly workspaceRoot?: string },
-  ): void;
+  openFile(path: string, line?: number, options?: OpenFileOptions): void;
   selectComparison(kind: 'worktree'): void;
 }
 
@@ -200,6 +203,24 @@ export class ChangeSetActionsService {
     );
   }
 
+  /**
+   * Open any file read-only in the review surface: the in-app viewer of a
+   * client that has no Display window.
+   */
+  async openLinkedFile(
+    file: OpenFileOptions & { readonly path: string; readonly line?: number },
+    opener?: HTMLElement | null,
+  ): Promise<void> {
+    const { path, line, ...options } = file;
+    await this.openInDock(
+      file.requireRegisteredTaskRoot
+        ? 'Could not open the task document.'
+        : `Could not open ${path}.`,
+      (navigation) => navigation.openFile(path, line, options),
+      { opener },
+    );
+  }
+
   /** Open the host's source-control view. */
   async openScm(options?: CompactGitOpenOptions): Promise<void> {
     if (this.vscode.isElectron) {
@@ -211,6 +232,15 @@ export class ChangeSetActionsService {
       return;
     }
     await this.executeCommand(REVIEW_COMMANDS.openScm);
+  }
+
+  /** Whether the current viewport opens Git in an overlay (compact sheet or medium drawer). */
+  private isOverlayBreakpoint(): boolean {
+    return (
+      this.breakpoints?.isBelowExpanded?.() ??
+      this.breakpoints?.isCompact() ??
+      false
+    );
   }
 
   /**
@@ -225,12 +255,14 @@ export class ChangeSetActionsService {
     navigate: (navigation: ReviewNavigation) => void,
     compactOptions?: CompactGitOpenOptions,
   ): Promise<void> {
-    if (this.breakpoints?.isCompact()) {
+    if (this.isOverlayBreakpoint()) {
       const compactGit = this.compactGit;
       if (!compactGit?.hasHandler) {
         throw new Error(failureText);
       }
       const epoch = compactGit.epoch;
+      // Compact and medium use different surfaces: crossing between them makes the request stale.
+      const startedBreakpoint = this.breakpoints?.breakpoint();
       let navigation: ReviewNavigation;
       try {
         const git = await import('@ptah-extension/git-ui');
@@ -238,10 +270,11 @@ export class ChangeSetActionsService {
       } catch (error: unknown) {
         throwCompactOpenFailure(failureText, error);
       }
-      // The user may have gone Back, changed view or left compact mode while the
-      // chunk loaded: such a request is stale and must not open or navigate.
+      // The user may have gone Back, changed view or left the overlay breakpoint while
+      // the chunk loaded: such a request is stale and must not open or navigate.
       const isStale = () =>
-        !this.breakpoints?.isCompact() ||
+        !this.isOverlayBreakpoint() ||
+        this.breakpoints?.breakpoint() !== startedBreakpoint ||
         compactGit.epoch !== epoch ||
         compactOptions?.isCurrent?.() === false;
       if (isStale()) throw new StaleReviewRequestError(failureText);

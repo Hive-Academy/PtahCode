@@ -1,14 +1,15 @@
 ---
 id: TASK_2026_671_d4dc
-status: backlog
+status: cancelled
 type: REFACTORING
 title: Remove dead settings keys
 depends_on: []
-created: "2026-10-14T17:08:13.860Z"
-updated: "2026-11-07T00:00:00.000Z"
+created: '2026-10-14T17:08:13.860Z'
+updated: '2026-12-29T13:15:09.623Z'
 description: >-
-  memory.embeddingModel, memory.searchTopK, memory.searchAlpha, gateway.coalesceMs and
-  agentOrchestration.codexAutoApprove are declared but change no behaviour. Remove them after user approval.
+  memory.embeddingModel, memory.searchTopK, memory.searchAlpha,
+  gateway.coalesceMs and agentOrchestration.codexAutoApprove are declared but
+  change no behaviour. Remove them after user approval.
 estimate: S
 labels:
   - follow-up

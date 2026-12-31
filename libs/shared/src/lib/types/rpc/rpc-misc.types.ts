@@ -183,6 +183,7 @@ export interface FileOpenResult {
  * never cross the RPC boundary for a file the caller was not allowed to read.
  */
 export type FileViewFailureReason =
+  | 'not-available-remotely'
   | 'invalid-request'
   | 'unsupported-path'
   | 'no-base-root'
@@ -254,6 +255,7 @@ export const FILE_VIEW_MAX_BYTES = 2 * 1024 * 1024;
  * rule as {@link FileViewFailureReason}.
  */
 export type FileSaveFailureReason =
+  | 'not-available-remotely'
   | 'conflict'
   | 'outside-roots'
   | 'not-found'

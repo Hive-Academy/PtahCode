@@ -1,10 +1,13 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  ElementRef,
+  Injector,
+  afterEveryRender,
   computed,
   inject,
-  signal,
 } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
 import { LucideAngularModule, MessageSquare } from 'lucide-angular';
 import type {
   PeerSessionRow,
@@ -15,6 +18,7 @@ import { PeerSessionFacade } from '@ptah-extension/core';
 import { ChatStore } from '../../../services/chat.store';
 import { SESSION_CONTEXT } from '../../../tokens/session-context.token';
 import { PeerSessionSendDialogComponent } from './peer-session-send-dialog.component';
+import { PeerSessionSendState } from './peer-session-send-state';
 
 /**
  * PeerSessionSendComponent — smart orchestrator molecule providing the
@@ -30,17 +34,25 @@ import { PeerSessionSendDialogComponent } from './peer-session-send-dialog.compo
  *   `PeerSessionFacade.refreshSessions()` excluding the current session.
  * - Host surface: chat orchestrator scoped to active tab / SESSION_CONTEXT.
  */
+/** How many renders the focus restore waits for an inert host to open. */
+const RESTORE_ATTEMPTS = 6;
+
 @Component({
   selector: 'ptah-peer-session-send',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    '(focusin)': 'onFocusIn()',
+    '(focusout)': 'onFocusOut($event)',
+    '(document:pointerdown)': 'onDocumentPointerDown($event)',
+  },
   imports: [LucideAngularModule, PeerSessionSendDialogComponent],
   template: `
     <!-- Composer status-line pill -->
     <button
       type="button"
       class="inline-flex items-center gap-1 h-6 px-1.5 compact:min-h-11 compact:min-w-11 compact:justify-center rounded-full text-xs font-normal min-w-0 text-base-content-muted hover:text-base-content hover:bg-base-content/5 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-base-content/30"
-      (click)="open()"
+      (click)="open($event)"
       [title]="triggerTooltip()"
       [attr.aria-label]="triggerTooltip()"
       data-testid="peer-session-send-trigger"
@@ -90,11 +102,23 @@ export class PeerSessionSendComponent {
 
   readonly MessageSquareIcon = MessageSquare;
 
-  private readonly _isOpen = signal(false);
-  private readonly _selectedSessionId = signal<string | null>(null);
-  private readonly _message = signal('');
-  private readonly _lastResult = signal<PeerSessionSendResult | null>(null);
-  private readonly _sendError = signal<string | null>(null);
+  /**
+   * One owner for the draft: the host's provided state when it has one, so a
+   * host that moves this component keeps the dialog and its message.
+   */
+  private readonly state =
+    inject(PeerSessionSendState, { optional: true }) ??
+    new PeerSessionSendState();
+
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly document = inject(DOCUMENT);
+  private readonly injector = inject(Injector);
+
+  private readonly _isOpen = this.state.isOpen;
+  private readonly _selectedSessionId = this.state.selectedSessionId;
+  private readonly _message = this.state.message;
+  private readonly _lastResult = this.state.lastResult;
+  private readonly _sendError = this.state.sendError;
 
   readonly isOpen = this._isOpen.asReadonly();
   readonly selectedSessionId = this._selectedSessionId.asReadonly();
@@ -154,15 +178,144 @@ export class PeerSessionSendComponent {
       : 'Message another peer session';
   });
 
-  open(): void {
+  constructor() {
+    // A host move creates this control on state that an earlier control left
+    // open. If focus was inside that dialog, take it back once the view has
+    // rendered. The host can still be inert for a render or two (a composer
+    // that is unfolding), so the restore retries a few times. Before each try
+    // it checks who owns focus: if the user already moved to another element
+    // (a resize or a fold never steals focus), it stops and forgets. The same
+    // path returns focus to the trigger after a close (see close()).
+    if (
+      (this.state.isOpen() && this.state.focusInDialog) ||
+      this.state.focusTriggerPending
+    ) {
+      this.scheduleFocusRestore();
+    }
+  }
+
+  /** Runs the restore after each render, up to RESTORE_ATTEMPTS renders. */
+  private scheduleFocusRestore(): void {
+    let attempts = 0;
+    const ref = afterEveryRender(
+      () => {
+        attempts += 1;
+        const done = this.tryRestoreFocus() || attempts >= RESTORE_ATTEMPTS;
+        if (done) ref.destroy();
+      },
+      { injector: this.injector },
+    );
+  }
+
+  /** True when the restore is finished (focused, or no longer wanted). */
+  private tryRestoreFocus(): boolean {
+    if (this.state.focusTriggerPending) return this.tryFocusTrigger();
+    if (!this.state.isOpen() || !this.state.focusInDialog) return true;
+    const active = this.document.activeElement;
+    // The trigger that opened the dialog by keyboard still holds focus when
+    // the host did not move (desktop, or an unfolded composer): the dialog is
+    // not reachable from it, so focus goes on into the dialog.
+    const onOpeningTrigger =
+      this.state.openedByKeyboard &&
+      active?.getAttribute('data-testid') === 'peer-session-send-trigger' &&
+      this.host.nativeElement.contains(active);
+    if (active && active !== this.document.body && !onOpeningTrigger) {
+      // Focus is already inside the dialog (keep it), or the user moved on.
+      if (!this.host.nativeElement.contains(active)) {
+        this.state.focusInDialog = false;
+      }
+      return true;
+    }
+    const field = this.host.nativeElement.querySelector<HTMLTextAreaElement>(
+      '[data-testid="peer-session-message-input"]',
+    );
+    if (!field || field.disabled) return false;
+    field.focus();
+    if (this.document.activeElement !== field) return false;
+    field.setSelectionRange(field.value.length, field.value.length);
+    return true;
+  }
+
+  /** After a close that took focus out of the dialog: back to the trigger. */
+  private tryFocusTrigger(): boolean {
+    const trigger = this.host.nativeElement.querySelector<HTMLButtonElement>(
+      '[data-testid="peer-session-send-trigger"]',
+    );
+    const active = this.document.activeElement;
+    if (active === trigger) {
+      this.state.focusTriggerPending = false;
+      return true;
+    }
+    if (active && active !== this.document.body) {
+      if (!this.host.nativeElement.contains(active)) {
+        // The user moved on: do not take focus.
+        this.state.focusTriggerPending = false;
+        return true;
+      }
+    }
+    if (!trigger) return false;
+    trigger.focus();
+    if (this.document.activeElement !== trigger) return false;
+    this.state.focusTriggerPending = false;
+    return true;
+  }
+
+  /** Follows focus in and out of the dialog; see PeerSessionSendState. */
+  protected onFocusIn(): void {
+    this.state.focusInDialog = this.state.isOpen();
+  }
+
+  protected onFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget as Node | null;
+    // A null target is a removal or a window blur: keep the flag. A target
+    // outside this control is the user moving on: clear it.
+    if (next && !this.host.nativeElement.contains(next)) {
+      this.state.focusInDialog = false;
+    }
+  }
+
+  /** A click outside the control ends the typing position too. */
+  protected onDocumentPointerDown(event: PointerEvent): void {
+    if (!this.host.nativeElement.contains(event.target as Node | null)) {
+      this.state.focusInDialog = false;
+    }
+  }
+
+  /**
+   * Opens the dialog. A click with no pointer detail is a keyboard activation
+   * (Enter or Space): focus then moves to the message field, and returns to
+   * the trigger on close. A pointer or touch click moves no focus. A host move
+   * (the composer unfolds around the open dialog) creates the next control,
+   * which finishes the move from this shared state.
+   */
+  open(event?: MouseEvent): void {
+    const byKeyboard = !!event && event.detail === 0;
+    this.state.openedByKeyboard = byKeyboard;
+    this.state.focusInDialog = byKeyboard;
+    this.state.focusTriggerPending = false;
     this._isOpen.set(true);
     this._sendError.set(null);
     this._lastResult.set(null);
+    if (byKeyboard) this.scheduleFocusRestore();
     void this.onPickerOpened();
   }
 
+  /**
+   * Closes the dialog. After a keyboard open, focus inside the dialog would
+   * drop to the body with its removal, so the trigger takes it back once the
+   * view has rendered; the composer then stays unfolded while it holds focus.
+   * After a pointer or touch open nothing takes focus: the composer folds
+   * again, as it did before.
+   */
   close(): void {
+    const restoreTrigger =
+      this.state.focusInDialog && this.state.openedByKeyboard;
     this._isOpen.set(false);
+    this.state.focusInDialog = false;
+    if (restoreTrigger) {
+      this.state.focusTriggerPending = true;
+      this.scheduleFocusRestore();
+    }
   }
 
   /**

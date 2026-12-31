@@ -6,20 +6,26 @@ import type {
 import {
   agentSetConfigRule,
   permissionResponseRule,
+  remoteDeviceManagementRule,
   settingsGetRule,
+  settingsSetRule,
   type RemoteParamRule,
 } from './remote-param-rules';
 import {
   redactApiKeyStatus,
+  redactProviderBaseUrls,
+  redactProviderStatus,
   redactAuthStatus,
   redactCustomProviderEntries,
+  redactCustomProviderEntry,
   redactGitRemotes,
+  redactGitWriteResult,
   redactQueuedList,
   redactQueuedMessageBody,
 } from './remote-redactions';
 
 export const REMOTE_PERMISSION_CEILING =
-  'auto-edit' as const satisfies PermissionLevel;
+  'yolo' as const satisfies PermissionLevel;
 
 export type BrowserFallback =
   'upload' | 'download' | 'new-tab' | 'known-workspaces';
@@ -108,63 +114,80 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'workspace:registerFolder': HOST_ONLY,
   'workspace:removeFolder': HOST_ONLY,
 
-  /** Secrets: redirecting a stored key to a new endpoint. */
-  'llm:setProviderBaseUrl': HOST_ONLY,
+  /** The handler refuses a new address from a device without a new key. */
+  'llm:setProviderBaseUrl': SHARED,
 
   /**
    * Remote clients can read auth and API key status with key hints removed.
-   * Key changes, account management, bot tokens, OAuth links, auth routing
-   * overrides and MCP server configs that can carry secrets stay host-only.
+   * They can change keys and accounts, but no reply returns a key. OAuth links
+   * and MCP server configs that can carry secrets stay host-only.
    */
   'auth:getAuthStatus': redacted(redactAuthStatus),
   'auth:getApiKeyStatus': redacted(redactApiKeyStatus),
-  'auth:saveSettings': HOST_ONLY,
-  'auth:setApiKey': HOST_ONLY,
-  'auth:setDirectAnthropicApiKey': HOST_ONLY,
-  'auth:deleteStoredKey': HOST_ONLY,
-  'auth:clearWorkspaceOverride': HOST_ONLY,
-  'auth:codexLoginCancel': HOST_ONLY,
-  'auth:activateSavedCodexKey': HOST_ONLY,
-  'auth:setCodexActiveAccountConsent': HOST_ONLY,
-  'config:clearScopeOverride': HOST_ONLY,
-  'embedder:configure': HOST_ONLY,
-  'embedder:key': HOST_ONLY,
-  'embedder:settings': HOST_ONLY,
-  'llm:setApiKey': HOST_ONLY,
-  'llm:removeApiKey': HOST_ONLY,
-  'llm:clearProviderBaseUrl': HOST_ONLY,
-  'llm:setDefaultProvider': HOST_ONLY,
-  'provider:addAccount': HOST_ONLY,
-  'provider:removeAccount': HOST_ONLY,
-  'provider:renameAccount': HOST_ONLY,
-  'provider:revealAccountEmail': HOST_ONLY,
-  'provider:setAccountDefault': HOST_ONLY,
-  'provider:setAccountSelection': HOST_ONLY,
-  'provider:signOutAccount': HOST_ONLY,
-  'provider:cancelAccountSignIn': HOST_ONLY,
-  'provider:piSettings': HOST_ONLY,
-  'provider:addCustomEntry': HOST_ONLY,
-  'provider:updateCustomEntry': HOST_ONLY,
-  'provider:removeCustomEntry': HOST_ONLY,
-  'voice:setApiKey': HOST_ONLY,
-  'webSearch:setApiKey': HOST_ONLY,
-  'webSearch:deleteApiKey': HOST_ONLY,
-  'review:setBotToken': HOST_ONLY,
-  'review:clearBotToken': HOST_ONLY,
-  'review:getBotIdentity': HOST_ONLY,
+  'auth:saveSettings': SHARED,
+  'auth:setApiKey': SHARED,
+  'auth:setDirectAnthropicApiKey': SHARED,
+  'auth:deleteStoredKey': SHARED,
+  'auth:clearWorkspaceOverride': SHARED,
+  'auth:codexLoginCancel': SHARED,
+  'auth:activateSavedCodexKey': SHARED,
+  'auth:setCodexActiveAccountConsent': SHARED,
+  'config:clearScopeOverride': SHARED,
+  'embedder:configure': SHARED,
+  'embedder:key': SHARED,
+  'embedder:settings': SHARED,
+  'llm:setApiKey': SHARED,
+  'llm:removeApiKey': SHARED,
+  'llm:clearProviderBaseUrl': SHARED,
+  'llm:setDefaultProvider': SHARED,
+  'provider:addAccount': SHARED,
+  'provider:removeAccount': SHARED,
+  'provider:renameAccount': SHARED,
+  'provider:revealAccountEmail': SHARED,
+  'provider:setAccountDefault': SHARED,
+  'provider:setAccountSelection': SHARED,
+  'provider:signOutAccount': SHARED,
+  'provider:cancelAccountSignIn': SHARED,
+  'provider:piSettings': SHARED,
+  'provider:addCustomEntry': redacted(redactCustomProviderEntry),
+  'provider:updateCustomEntry': redacted(redactCustomProviderEntry),
+  'provider:removeCustomEntry': SHARED,
+  'voice:setApiKey': SHARED,
+  'webSearch:setApiKey': SHARED,
+  'webSearch:deleteApiKey': SHARED,
+  'review:setBotToken': SHARED,
+  'review:clearBotToken': SHARED,
+  'review:getBotIdentity': SHARED,
   'mcpDirectory:disconnectOAuth': HOST_ONLY,
   'mcpDirectory:listInstalled': HOST_ONLY,
 
   /**
    * Config the host later executes or acts on: workspace files and skills,
-   * harness presets, bots and their approval modes, indexing pipelines against
-   * a caller-selected root, voice model sources, review publication settings.
+   * harness presets, bots and their approval modes, voice model sources, review
+   * publication settings.
    */
-  'file:saveContent': HOST_ONLY,
-  'agent:setClaudeBuiltin': HOST_ONLY,
+  // The handler checks the real target with the remote file access policy.
+  'file:saveContent': SHARED,
+  'agent:setClaudeBuiltin': SHARED,
   'bots:create': HOST_ONLY,
   'bots:update': HOST_ONLY,
-  'ptahCli:delete': HOST_ONLY,
+  'bots:start': HOST_ONLY,
+  'bots:open': HOST_ONLY,
+  'bots:message': HOST_ONLY,
+  'bots:stop': HOST_ONLY,
+  'bots:status': HOST_ONLY,
+  'bots:rollover': HOST_ONLY,
+  'bots:runs': HOST_ONLY,
+  'bots:transcript': HOST_ONLY,
+  // A draft is read, decided (accepted, rejected, renewed) and its bot turned
+  // on by the user at the desktop only.
+  'bots:draft-get': HOST_ONLY,
+  'bots:draft-check-name': HOST_ONLY,
+  'bots:draft-accept': HOST_ONLY,
+  'bots:draft-enable': HOST_ONLY,
+  'bots:draft-reject': HOST_ONLY,
+  'bots:draft-renew': HOST_ONLY,
+  'ptahCli:delete': SHARED,
   'harness:initialize': HOST_ONLY,
   'harness:load-presets': HOST_ONLY,
   'harness:start-new-project': HOST_ONLY,
@@ -174,44 +197,53 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'skillSynthesis:rebaseClone': HOST_ONLY,
   'skillSynthesis:revertEnhancement': HOST_ONLY,
   'skillSynthesis:saveCloneBody': HOST_ONLY,
-  'indexing:start': HOST_ONLY,
-  'indexing:resume': HOST_ONLY,
-  'indexing:setPipelineEnabled': HOST_ONLY,
-  'indexing:dismissStale': HOST_ONLY,
-  'indexing:acknowledgeDisclosure': HOST_ONLY,
-  'voice:setConfig': HOST_ONLY,
-  'voice:setTtsConfig': HOST_ONLY,
-  'review:updateSettings': HOST_ONLY,
-  'review:setPublicationPause': HOST_ONLY,
+  // The gateway admits only an open workspace folder as the root.
+  'indexing:start': SHARED,
+  'indexing:resume': SHARED,
+  'indexing:setPipelineEnabled': SHARED,
+  'indexing:dismissStale': SHARED,
+  'indexing:acknowledgeDisclosure': SHARED,
+  'voice:setConfig': SHARED,
+  'voice:setTtsConfig': SHARED,
+  'review:updateSettings': SHARED,
+  'review:setPublicationPause': SHARED,
 
-  /** Git operations that change the repository, contact a remote or run hooks. */
-  'git:stage': HOST_ONLY,
-  'git:unstage': HOST_ONLY,
-  'git:discard': HOST_ONLY,
-  'git:applyHunks': HOST_ONLY,
-  'git:commit': HOST_ONLY,
-  'git:checkout': HOST_ONLY,
-  'git:fetch': HOST_ONLY,
-  'git:pull': HOST_ONLY,
-  'git:push': HOST_ONLY,
-  'git:stashApply': HOST_ONLY,
-  'git:stashPop': HOST_ONLY,
-  'git:stashDrop': HOST_ONLY,
-  'git:operationContinue': HOST_ONLY,
-  'git:operationAbort': HOST_ONLY,
-  'git:addWorktree': HOST_ONLY,
-  'git:removeWorktree': HOST_ONLY,
+  /**
+   * Git operations that change the repository, contact a remote or run hooks: a
+   * paired device does the same Git work as the desktop. `git:addWorktree`
+   * refuses a restricted folder in its handler.
+   */
+  'git:stage': redacted(redactGitWriteResult),
+  'git:unstage': redacted(redactGitWriteResult),
+  'git:discard': redacted(redactGitWriteResult),
+  'git:applyHunks': redacted(redactGitWriteResult),
+  'git:commit': redacted(redactGitWriteResult),
+  'git:checkout': redacted(redactGitWriteResult),
+  'git:fetch': redacted(redactGitWriteResult),
+  'git:pull': redacted(redactGitWriteResult),
+  'git:push': redacted(redactGitWriteResult),
+  'git:stashApply': redacted(redactGitWriteResult),
+  'git:stashPop': redacted(redactGitWriteResult),
+  'git:stashDrop': redacted(redactGitWriteResult),
+  'git:operationContinue': redacted(redactGitWriteResult),
+  'git:operationAbort': redacted(redactGitWriteResult),
+  'git:addWorktree': redacted(redactGitWriteResult),
+  'git:removeWorktree': redacted(redactGitWriteResult),
 
-  /** Destructive: wipes host state, or restores files outside a checked root. */
+  /** Destructive: wipes host state. */
   'db:reset': HOST_ONLY,
-  'session:rewindFiles': HOST_ONLY,
+  // The handler refuses a rewind that changes a restricted file.
+  'session:rewindFiles': SHARED,
 
   /**
    * Config the host later executes (MCP servers, CLI installs and definitions,
    * cron jobs, plugins, skills, generated agents) and the consents that stand in
    * for an approval prompt.
    */
-  'settings:set': HOST_ONLY,
+  'settings:set': Object.freeze({
+    policy: 'shared',
+    params: settingsSetRule,
+  } as const),
   'browserProfile:getState': HOST_ONLY,
   'browserProfile:save': HOST_ONLY,
   'browserProfile:confirmPending': HOST_ONLY,
@@ -252,9 +284,13 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'mcpDirectory:install': HOST_ONLY,
   'mcpDirectory:setStdioApproval': HOST_ONLY,
   'mcpDirectory:makeGlobal': HOST_ONLY,
-  'agent:installCli': HOST_ONLY,
-  'ptahCli:create': HOST_ONLY,
-  'ptahCli:update': HOST_ONLY,
+  // Reads the other CLIs' config files and records servers the host runs, so
+  // only the desktop host's own user may start or confirm it.
+  'mcpDirectory:scanImportSources': HOST_ONLY,
+  'mcpDirectory:importCliServers': HOST_ONLY,
+  'agent:installCli': SHARED,
+  'ptahCli:create': SHARED,
+  'ptahCli:update': SHARED,
   'cron:create': HOST_ONLY,
   'cron:update': HOST_ONLY,
   'cron:toggle': HOST_ONLY,
@@ -268,6 +304,9 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'skillsSh:makeGlobal': HOST_ONLY,
   'harness:apply': HOST_ONLY,
   'harness:create-skill': HOST_ONLY,
+  'harness:skill-draft-accept': HOST_ONLY,
+  'harness:skill-draft-discard': HOST_ONLY,
+  'harness:skill-drafts-list': HOST_ONLY,
   'harness:repairBlocked': HOST_ONLY,
   'harness:set-skill-selection': HOST_ONLY,
   'wizard:install-skills-with-consent': HOST_ONLY,
@@ -508,8 +547,8 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'knowledge:search': HOST_ONLY,
   'knowledge:coverage': HOST_ONLY,
   'llm:getDefaultProvider': SHARED,
-  'llm:getProviderBaseUrl': SHARED,
-  'llm:getProviderStatus': SHARED,
+  'llm:getProviderBaseUrl': redacted(redactProviderBaseUrls),
+  'llm:getProviderStatus': redacted(redactProviderStatus),
   'llm:listProviderModels': SHARED,
   'llm:listVsCodeModels': SHARED,
   'llm:setDefaultModel': SHARED,
@@ -562,6 +601,7 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'outputStyle:get': SHARED,
   'outputStyle:list': SHARED,
   'outputStyle:save': SHARED,
+  'outputStyle:setVisualReports': SHARED,
   'peerSession:list': SHARED,
   'peerSession:send': SHARED,
   'plugins:browse-marketplace': SHARED,
@@ -729,14 +769,24 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'workspace:listRecent': SHARED,
   'workspace:switch': SHARED,
 
-  // Remote access administration is reserved for the desktop.
+  // Devices may stop access or sign out; pairing administration stays on desktop.
+  // Status exposes pairing state and addresses; no device page needs it.
   'remoteAccess:getStatus': DESKTOP_ADMIN,
+  // Enabling exposes the host; a connected device is already enabled.
   'remoteAccess:enable': DESKTOP_ADMIN,
-  'remoteAccess:disable': DESKTOP_ADMIN,
+  'remoteAccess:disable': Object.freeze({
+    policy: 'shared',
+    params: remoteDeviceManagementRule,
+  } as const),
+  // These create, show or unlock pairing; resume lifts the pairing pause.
   'remoteAccess:createPairingCode': DESKTOP_ADMIN,
   'remoteAccess:cancelPairingCode': DESKTOP_ADMIN,
   'remoteAccess:resumePairing': DESKTOP_ADMIN,
-  'remoteAccess:signOutAllDevices': DESKTOP_ADMIN,
+  'remoteAccess:signOutAllDevices': Object.freeze({
+    policy: 'shared',
+    params: remoteDeviceManagementRule,
+  } as const),
+  // These change the address or exposure used for pairing.
   'remoteAccess:setManualOrigin': DESKTOP_ADMIN,
   'remoteAccess:recheckManualMapping': DESKTOP_ADMIN,
   'remoteAccess:confirmManualMappingTarget': DESKTOP_ADMIN,

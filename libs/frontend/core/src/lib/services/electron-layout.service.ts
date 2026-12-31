@@ -860,6 +860,10 @@ export class ElectronLayoutService implements MessageHandler {
     if (!Number.isInteger(index) || index < 0 || index >= folders.length)
       return false;
 
+    // A device cannot close a host folder: stop before any session is aborted.
+    if (!this.vscodeService.isAvailableRemotely('workspace:removeFolder'))
+      return false;
+
     if (this.activation) this.supersedeWorkspaceSwitch();
     const removedFolder = folders[index];
     let streamingSessionIds: readonly SessionId[] = [];

@@ -106,6 +106,7 @@ function vscodeStub() {
   });
   return {
     config: config.asReadonly(),
+    isAvailableRemotely: () => true,
     isConnected: signal(false).asReadonly(),
     getState: jest.fn().mockReturnValue(null),
     setState: jest.fn(),
@@ -217,7 +218,10 @@ describe('ReviewShellComponent mounted with its real header and canvas', () => {
   function query<T extends HTMLElement = HTMLElement>(
     selector: string,
   ): T | null {
-    return (fixture.nativeElement as HTMLElement).querySelector<T>(selector) ?? overlay().querySelector<T>(selector);
+    return (
+      (fixture.nativeElement as HTMLElement).querySelector<T>(selector) ??
+      overlay().querySelector<T>(selector)
+    );
   }
 
   it('renders the real header, the tablist and the canvas from a real status read', () => {

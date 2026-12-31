@@ -128,6 +128,7 @@ import {
   groupLaneEvents,
   laneMetricsForRow,
   laneRowsBeforeCompletion,
+  laneSlotRows,
   newestLaneRowKeys,
   sameLaneMonitorSnapshot,
   type LaneMonitorSnapshot,
@@ -777,6 +778,7 @@ export class ChatTranscriptComponent {
   );
   private monitorSnapshots = new Map<string, LaneMonitorSnapshot>();
   protected readonly laneMetricsForRow = laneMetricsForRow;
+  protected readonly laneSlotRows = laneSlotRows;
 
   /** Reuse each agent's small metrics object while stream-only fields change. */
   protected readonly monitoredLaneAgents = computed(() => {

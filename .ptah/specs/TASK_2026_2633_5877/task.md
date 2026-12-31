@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2633_5877
-status: in_review
+status: done
 type: BUGFIX
 title: Start a Codex lane after Codex updates itself
 depends_on: []

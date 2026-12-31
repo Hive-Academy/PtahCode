@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+import { permissionsLeakFixtures } from './remote-response-secrets.permissions.fixtures';
+import { settingsLeakFixtures } from './remote-response-secrets.settings.fixtures';
 import { MachinesRpcHandlers } from '@ptah-extension/remote-machines';
 import assert from 'node:assert/strict';
 import { container } from 'tsyringe';
@@ -12,6 +14,7 @@ import {
 import * as handlers from '@ptah-extension/rpc-handlers';
 import { IMPLEMENTATION_PLAN_FILE } from '@ptah-extension/shared';
 import { RpcHandler, TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import { chatWorkFixtures } from './remote-response-secrets.chat-work.fixtures';
 
 type Method = RemoteReachableMethod;
 type Driven = {
@@ -55,7 +58,9 @@ const settings: Record<string, unknown> = {
   authMethod: 'thirdParty',
   anthropicProviderId: providerId,
   'llm.defaultProvider': providerId,
-  'provider.openrouter.baseUrl': 'https://example.invalid/v1',
+  'provider.openrouter.baseUrl':
+    'https://user:password-sentinel@example.invalid/v1',
+  'provider.z-ai.baseUrl': 'https://example.invalid/v1?token=query-sentinel',
   'webSearch.providers': ['tavily'],
   'webSearch.maxResults': 7,
   'canvas.maxRunningSessions': 15,
@@ -261,6 +266,7 @@ function drive(
     allow,
   };
 }
+export type DriveFixture = typeof drive;
 
 function llm(h: SweepHarness) {
   h.register(
@@ -444,10 +450,11 @@ function git(h: SweepHarness) {
     {
       getBranches: respond({ branches: ['main'] }),
       getWorktrees: respond([{ path: root }]),
-      diffFile: respond(diff),
+      diffFile: respond({ ...diff, originalPath: diff.path }),
       reviewFile: respond(diff),
       reviewChanges: respond({ files: [diff] }),
       showFile: respond({ content: 'save()' }),
+      resolveRepositoryRoot: async (dir: string) => dir,
       getTags: respond({ tags: ['v1'] }),
       stashList: respond({ entries: [commit] }),
       stashShow: respond(diff),
@@ -505,6 +512,7 @@ function queued(h: SweepHarness) {
     { list: () => [item], withdraw: respond(true), steer: respond(ok) },
     workspace,
     broadcaster,
+    { route: async () => ({ kind: 'ordinary' as const }) },
   );
 }
 function motion(h: SweepHarness) {
@@ -801,6 +809,7 @@ function directory(h: SweepHarness) {
     authSecrets,
     {},
     {},
+    storage,
     { isRegistered: () => false },
   );
   // The constructor owns these adapters. Replace their I/O before dispatch,
@@ -1030,6 +1039,17 @@ function completions(h: SweepHarness) {
   );
 }
 const fileList = { files: ['src/save.ts'] };
+// A non-empty patch tells a served row from a hidden one. It needs the git
+// header lines: a patch whose file name cannot be read is hidden.
+const hygieneFiles = {
+  files: [
+    {
+      path: 'src/save.ts',
+      patch:
+        'diff --git a/src/save.ts b/src/save.ts\n--- a/src/save.ts\n+++ b/src/save.ts\n@@ -0,0 +1 @@\n+save()\n',
+    },
+  ],
+};
 function context(h: SweepHarness) {
   h.register(
     handlers.ContextRpcHandlers,
@@ -1277,14 +1297,17 @@ function tasks(h: SweepHarness) {
     null,
   );
 }
+const hygieneRowId = `repair:${taskId}`;
 function hygiene(h: SweepHarness) {
   const outcome = (value: unknown) => respond({ ok: true, value });
   h.register(handlers.TasksHygieneRpcHandlers, broadcaster, workspace, {
-    plan: outcome({ planId: id }),
+    plan: outcome({ planId: id, rows: [] }),
     apply: outcome(batch),
     undo: outcome(batch),
-    diff: outcome(fileList),
+    diff: outcome(hygieneFiles),
     restore: outcome(taskRef),
+    // The remote apply check accepts only rows that the held plan knows.
+    successorsFor: () => new Map([[hygieneRowId, []]]),
   });
 }
 const tab = { ...session, tabId: id };
@@ -1429,14 +1452,27 @@ const decision = { path: 'none' };
 function styles(h: SweepHarness) {
   h.register(
     handlers.OutputStyleRpcHandlers,
-    { discover: respond({ styles: [style] }) },
+    {
+      discover: respond({
+        styles: [style, { ...writable, fileName: 'Concise.md' }],
+        invalid: [],
+        active: { ...style, missing: false },
+      }),
+      resolveWorkspaceRoot: () => root,
+    },
     {
       save: respond({ ok: true, location: { displayPath: 'Concise.md' } }),
       delete: respond(ok),
     },
     { resolve: () => decision },
     {},
-    { get: read, set: respond(undefined) },
+    // The global half serves the "Visual reports" switch (TASK_2026_2652).
+    {
+      get: read,
+      set: respond(undefined),
+      readGlobal: () => true,
+      writeGlobal: respond(undefined),
+    },
     scopeResolver,
   );
 }
@@ -1551,6 +1587,7 @@ function peers(h: SweepHarness) {
     { list: respond({ sessions: [session] }) },
     { send: respond({ outcome: 'queued' }) },
     metadata,
+    { assertNotBotOwned: async () => undefined },
   );
 }
 
@@ -1631,6 +1668,7 @@ function setup(h: SweepHarness) {
     writeSkillReview: respond(true),
     getGuidance: respond({ content: 'Review' }),
     hasScripts: () => false,
+    inspectScripts: () => ({ hasScripts: false, scriptFiles: [] }),
     computeContentHash: () => run.headSha,
   };
   const instance = h.register(
@@ -1834,11 +1872,15 @@ function sessionHandlers(h: SweepHarness) {
     null,
     null,
     closer,
+    undefined,
+    undefined,
+    { assertNotBotOwned: async () => undefined },
   );
 }
 
 export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> =
   {
+    ...chatWorkFixtures(drive),
     'auth:getEffectiveRoute': drive(auth, {
       providers: [{ id: 'gemini-api', nativeApiKeyStatus: saved }],
     }),
@@ -1889,7 +1931,7 @@ export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> =
     'llm:getDefaultProvider': drive(llm, { provider: providerId }),
     'llm:getProviderBaseUrl': drive(
       llm,
-      { baseUrl: settings['provider.openrouter.baseUrl'] },
+      { baseUrl: 'https://example.invalid/v1' },
       { provider: providerId },
     ),
     'llm:listProviderModels': drive(
@@ -2041,6 +2083,32 @@ export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> =
       },
       { sessionId: id, tabId: id },
     ),
+    ...permissionsLeakFixtures(),
+    ...settingsLeakFixtures({
+      drive,
+      key: provider,
+      secrets: authSecrets,
+      sdk,
+      scopes: scopeResolver,
+      codex,
+      storage,
+      workspace,
+      models,
+      cliRegistry,
+      telemetry,
+      ambient,
+      broadcaster,
+      entry: custom,
+      account,
+      agentId: id,
+      auth,
+      llm,
+      webSearch,
+      ptahCli,
+      voice,
+      agent,
+      settings: motion,
+    }),
     'settings:get': drive(
       motion,
       { success: true, value: 15 },
@@ -2482,10 +2550,10 @@ export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> =
     'tasks:hygieneApply': drive(
       hygiene,
       { result: batch },
-      { planId: id, rowIds: [id] },
+      { planId: id, rowIds: [hygieneRowId] },
     ),
     'tasks:hygieneUndo': drive(hygiene, batch, batch),
-    'tasks:hygieneDiff': drive(hygiene, fileList, batch),
+    'tasks:hygieneDiff': drive(hygiene, hygieneFiles, batch),
     'tasks:hygieneRestore': drive(hygiene, taskRef, taskRef),
     'session:addPrLink': drive(organization, ok, pr),
     'session:removePrLink': drive(organization, ok, pr),
@@ -2598,6 +2666,11 @@ export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> =
     'outputStyle:get': drive(styles, { style }, style),
     'outputStyle:activate': drive(styles, success, { name: null }),
     'outputStyle:diagnose': drive(styles, { decision }),
+    'outputStyle:setVisualReports': drive(
+      styles,
+      { success: true, enabled: true },
+      { enabled: true },
+    ),
     'outputStyle:save': drive(styles, success, {
       ...writable,
       description: 'Test',

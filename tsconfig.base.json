@@ -46,6 +46,9 @@
       ],
       "@ptah-extension/bots": ["./libs/backend/bots/src/index.ts"],
       "@ptah-extension/bots-ui": ["./libs/frontend/bots-ui/src/index.ts"],
+      "@ptah-extension/bots-ui/services": [
+        "./libs/frontend/bots-ui/src/services.ts"
+      ],
       "@ptah-extension/canvas": ["./libs/frontend/canvas/src/index.ts"],
       "@ptah-extension/canvas/focus": ["./libs/frontend/canvas/src/focus.ts"],
       "@ptah-extension/chat": ["./libs/frontend/chat/src/index.ts"],
@@ -195,6 +198,12 @@
       "@ptah-extension/voice-contracts": [
         "./libs/backend/voice-contracts/src/index.ts"
       ],
+      "@ptah-extension/desktop-control-contracts": [
+        "./libs/backend/desktop-control-contracts/src/index.ts"
+      ],
+      "@ptah-extension/desktop-control": [
+        "./libs/backend/desktop-control/src/index.ts"
+      ],
       "@ptah-extension/voice-providers": [
         "./libs/backend/voice-providers/src/index.ts"
       ],
@@ -260,9 +269,7 @@
       "@ptah-extension/command-center": [
         "./libs/frontend/command-center/src/index.ts"
       ],
-      "@ptah-extension/live-voice": [
-        "./libs/frontend/live-voice/src/index.ts"
-      ],
+      "@ptah-extension/live-voice": ["./libs/frontend/live-voice/src/index.ts"],
       "@ptah-extension/mcp-apps-page": [
         "./libs/frontend/mcp-apps-page/src/index.ts"
       ],

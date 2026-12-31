@@ -83,10 +83,14 @@ export const HYGIENE_PLAN_TTL_MS = 15 * 60_000;
 const MAX_HELD_PLANS = 8;
 const MAX_REMEMBERED_RESTORES = 128;
 const DAY_MS = 86_400_000;
-const TERMINAL: ReadonlySet<TaskStatus> = new Set<TaskStatus>(['done', 'cancelled']);
+const TERMINAL: ReadonlySet<TaskStatus> = new Set<TaskStatus>([
+  'done',
+  'cancelled',
+]);
 const VALID_STATUSES: ReadonlySet<string> = new Set<string>(TASK_STATUSES);
 /** `Ptah-Hygiene: <taskId> <kind> from=<status>` — the value part. */
-const TRAILER_VALUE_RE = /^\S+ (repair|adopt|merged|superseded|artifacts|restore) from=\S+$/;
+const TRAILER_VALUE_RE =
+  /^\S+ (repair|adopt|merged|superseded|artifacts|restore) from=\S+$/;
 
 /** Retirement mutation planned for one carrier; applied with `notify: false`. */
 interface RetireProposal {
@@ -117,7 +121,8 @@ interface HeldPlan {
   rows: Map<string, HeldRow>;
 }
 
-export type HygieneOutcome<T> = { ok: true; value: T } | { ok: false; error: TasksHygieneError };
+export type HygieneOutcome<T> =
+  { ok: true; value: T } | { ok: false; error: TasksHygieneError };
 
 export interface HygieneRestoreReceipt {
   taskId: string;
@@ -144,11 +149,22 @@ export function hygieneStamp(epochMs: number): string {
   );
 }
 
-function fail<T>(code: TasksHygieneErrorCode, message: string, guard?: string): HygieneOutcome<T> {
-  return { ok: false, error: guard ? { code, message, guard } : { code, message } };
+function fail<T>(
+  code: TasksHygieneErrorCode,
+  message: string,
+  guard?: string,
+): HygieneOutcome<T> {
+  return {
+    ok: false,
+    error: guard ? { code, message, guard } : { code, message },
+  };
 }
 
-function outcome(held: HeldRow, reason?: string, message?: string): DoctorBatchItemOutcome {
+function outcome(
+  held: HeldRow,
+  reason?: string,
+  message?: string,
+): DoctorBatchItemOutcome {
   return {
     rowId: held.row.id,
     taskId: held.row.taskId,
@@ -161,26 +177,39 @@ function outcome(held: HeldRow, reason?: string, message?: string): DoctorBatchI
 function repairChanges(proposal: CarrierRepairProposal): string[] {
   const changes: string[] = [];
   if (proposal.defects.includes('bom')) changes.push('strip BOM');
-  if (proposal.defects.includes('no-frontmatter')) changes.push('+ frontmatter');
+  if (proposal.defects.includes('no-frontmatter'))
+    changes.push('+ frontmatter');
   if (proposal.statusInferred) {
     changes.push(`status: ${proposal.proposedStatus} (inferred)`);
   } else if (proposal.declaredStatus !== proposal.proposedStatus) {
-    changes.push(`status: ${proposal.declaredStatus ?? 'none'} → ${proposal.proposedStatus}`);
+    changes.push(
+      `status: ${proposal.declaredStatus ?? 'none'} → ${proposal.proposedStatus}`,
+    );
   }
-  if (proposal.defects.includes('title-missing')) changes.push(`+ title: ${proposal.title}`);
+  if (proposal.defects.includes('title-missing'))
+    changes.push(`+ title: ${proposal.title}`);
   return changes;
 }
 
-function parseTaskIdOrder(folderName: string): readonly [number, number] | null {
+function parseTaskIdOrder(
+  folderName: string,
+): readonly [number, number] | null {
   const match = /^TASK_(\d{4})_(\d+)(?:_|$)/.exec(folderName);
   if (!match) return null;
   return [Number(match[1]), Number(match[2])];
 }
 
-function isLaterTask(later: TaskSpecSummary, earlier: TaskSpecSummary): boolean {
+function isLaterTask(
+  later: TaskSpecSummary,
+  earlier: TaskSpecSummary,
+): boolean {
   const laterTs = later.created ? Date.parse(later.created) : Number.NaN;
   const earlierTs = earlier.created ? Date.parse(earlier.created) : Number.NaN;
-  if (!Number.isNaN(laterTs) && !Number.isNaN(earlierTs) && laterTs !== earlierTs) {
+  if (
+    !Number.isNaN(laterTs) &&
+    !Number.isNaN(earlierTs) &&
+    laterTs !== earlierTs
+  ) {
     return laterTs > earlierTs;
   }
   const a = parseTaskIdOrder(later.folderName);
@@ -194,14 +223,22 @@ function isLaterTask(later: TaskSpecSummary, earlier: TaskSpecSummary): boolean 
 function findSuccessor(
   candidate: TaskSpecSummary,
   tasks: readonly TaskSpecSummary[],
-): { successor: TaskSpecSummary; relation: 'duplicates' | 'relates_to' } | null {
-  let best: { successor: TaskSpecSummary; relation: 'duplicates' | 'relates_to' } | null = null;
+): {
+  successor: TaskSpecSummary;
+  relation: 'duplicates' | 'relates_to';
+} | null {
+  let best: {
+    successor: TaskSpecSummary;
+    relation: 'duplicates' | 'relates_to';
+  } | null = null;
   for (const other of tasks) {
     if (other.folderName === candidate.folderName) continue;
     if (other.archived || other.status === 'cancelled') continue;
     let relation: 'duplicates' | 'relates_to' | null = null;
-    if (other.duplicates.includes(candidate.folderName)) relation = 'duplicates';
-    else if (other.relatesTo.includes(candidate.folderName)) relation = 'relates_to';
+    if (other.duplicates.includes(candidate.folderName))
+      relation = 'duplicates';
+    else if (other.relatesTo.includes(candidate.folderName))
+      relation = 'relates_to';
     if (relation === null) continue;
     if (!isLaterTask(other, candidate)) continue;
     if (best === null) {
@@ -215,7 +252,8 @@ function findSuccessor(
     }
     if (
       isLaterTask(other, best.successor) ||
-      (!isLaterTask(best.successor, other) && other.folderName.localeCompare(best.successor.folderName) > 0)
+      (!isLaterTask(best.successor, other) &&
+        other.folderName.localeCompare(best.successor.folderName) > 0)
     ) {
       best = { successor: other, relation };
     }
@@ -245,16 +283,25 @@ export class TaskHygieneBatchService {
   /** stamps handed out by this process, so two plans never share a branch name. */
   private readonly reservedStamps = new Set<string>();
   /** batchId → delivery, for Undo/diff in this process. */
-  private readonly batches = new Map<string, { mainRoot: string; commitSha: string }>();
+  private readonly batches = new Map<
+    string,
+    { mainRoot: string; commitSha: string }
+  >();
   /** In-flight restores keyed by `${mainRoot}\0${taskId}` so concurrent/retry calls share one branch. */
-  private readonly inFlightRestores = new Map<string, Promise<HygieneOutcome<HygieneRestoreReceipt>>>();
+  private readonly inFlightRestores = new Map<
+    string,
+    Promise<HygieneOutcome<HygieneRestoreReceipt>>
+  >();
   /** Committed restore receipts keyed by `${mainRoot}\0${taskId}\0${requestId}` (verified live against git). */
   private readonly completedRestoreRequests = new Map<
     string,
     { mainRoot: string; stamp: string; receipt: HygieneRestoreReceipt }
   >();
   /** Committed restore receipts keyed by commitSha so re-restore on an existing branch preserves exact statusInferred. */
-  private readonly restoreReceiptsByCommit = new Map<string, HygieneRestoreReceipt>();
+  private readonly restoreReceiptsByCommit = new Map<
+    string,
+    HygieneRestoreReceipt
+  >();
 
   constructor(
     @inject(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)
@@ -268,7 +315,10 @@ export class TaskHygieneBatchService {
     @inject(TASK_HYGIENE_GIT_PORT)
     private readonly git: TaskHygieneGitPort,
     @inject(TASK_SPECS_TOKENS.GIT_MERGED_EVIDENCE, { isOptional: true })
-    private readonly mergedEvidence: Pick<GitMergedEvidenceService, 'read'> | null = null,
+    private readonly mergedEvidence: Pick<
+      GitMergedEvidenceService,
+      'read'
+    > | null = null,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -281,7 +331,11 @@ export class TaskHygieneBatchService {
     try {
       base = await this.git.resolveBase(openRoot);
     } catch (error: unknown) {
-      return this.gitFailure(error, 'GIT_HISTORY_UNREADABLE', 'Could not read git history.');
+      return this.gitFailure(
+        error,
+        'GIT_HISTORY_UNREADABLE',
+        'Could not read git history.',
+      );
     }
 
     const held = new Map<string, HeldRow>();
@@ -313,7 +367,9 @@ export class TaskHygieneBatchService {
             proposal.defects.some((d) => d !== 'bom'),
           defaultSelected: true,
           proposedText: proposal.proposedText,
-          ageDays: await this.ageDays(path.join(specsDir, proposal.folderName, CARRIER_FILE)),
+          ageDays: await this.ageDays(
+            path.join(specsDir, proposal.folderName, CARRIER_FILE),
+          ),
         };
         claimed.add(proposal.folderName);
         held.set(row.id, {
@@ -346,7 +402,12 @@ export class TaskHygieneBatchService {
           ageDays: await this.ageDays(path.join(specsDir, action.folderName)),
         };
         claimed.add(action.folderName);
-        held.set(row.id, { row, folderName: action.folderName, fromStatus: 'none', adopt: action });
+        held.set(row.id, {
+          row,
+          folderName: action.folderName,
+          fromStatus: 'none',
+          adopt: action,
+        });
       }
 
       // 0e retirement rows (Comp 12): merged evidence, explicit later
@@ -362,9 +423,15 @@ export class TaskHygieneBatchService {
         if (evidenceResult.ok) {
           commitsRead = evidenceResult.snapshot.commitsRead;
           for (const [folderName, { task, raw }] of parsedTasks) {
-            if (claimed.has(folderName) || task.archived || TERMINAL.has(task.status)) continue;
+            if (
+              claimed.has(folderName) ||
+              task.archived ||
+              TERMINAL.has(task.status)
+            )
+              continue;
             const ev = evidenceForTask(evidenceResult.snapshot, folderName);
-            if (!ev || ev.verdict !== 'merged' || ev.strength === null) continue;
+            if (!ev || ev.verdict !== 'merged' || ev.strength === null)
+              continue;
             const commit = ev.mergedBy ?? ev.commits[0];
             if (!commit) continue;
             const evidence: DoctorBatchEvidence = {
@@ -377,7 +444,10 @@ export class TaskHygieneBatchService {
             };
             const successor = findSuccessor(task, allTasks);
             const changes = [`status: ${task.status} → cancelled`];
-            if (successor) changes.push(`+ superseded_by: ${successor.successor.folderName}`);
+            if (successor)
+              changes.push(
+                `+ superseded_by: ${successor.successor.folderName}`,
+              );
             changes.push('+ archive tag');
             const row: DoctorBatchRow = {
               id: `merged:${folderName}`,
@@ -385,12 +455,17 @@ export class TaskHygieneBatchService {
               taskId: folderName,
               title: task.title,
               evidence,
-              ...(successor && { supersededBy: successor.successor.folderName }),
+              ...(successor && {
+                supersededBy: successor.successor.folderName,
+              }),
               changes,
               becomesTerminal: true,
               defaultSelected: false,
               proposedText: null,
-              ageDays: await this.taskAgeDays(task, path.join(specsDir, folderName, CARRIER_FILE)),
+              ageDays: await this.taskAgeDays(
+                task,
+                path.join(specsDir, folderName, CARRIER_FILE),
+              ),
             };
             claimed.add(folderName);
             held.set(row.id, {
@@ -398,7 +473,10 @@ export class TaskHygieneBatchService {
               folderName,
               fromStatus: task.status,
               retire: {
-                ...(successor && { supersededBy: successor.successor.folderName, supersededRelation: successor.relation }),
+                ...(successor && {
+                  supersededBy: successor.successor.folderName,
+                  supersededRelation: successor.relation,
+                }),
                 currentText: raw,
                 nextStatus: 'cancelled',
               },
@@ -407,17 +485,25 @@ export class TaskHygieneBatchService {
         } else {
           // Merged evidence failed; logged and
           // planning continues with repair, adopt, superseded and artifacts rows.
-          this.logger.warn('[task-specs] hygiene plan git merged evidence unavailable', {
-            code: evidenceResult.error.code,
-            message: evidenceResult.error.message,
-          });
+          this.logger.warn(
+            '[task-specs] hygiene plan git merged evidence unavailable',
+            {
+              code: evidenceResult.error.code,
+              message: evidenceResult.error.message,
+            },
+          );
         }
       }
 
       // 2. Explicit successor detection: a later non-cancelled, non-archived
       //    task names the candidate in `duplicates` or `relates_to`.
       for (const [folderName, { task, raw }] of parsedTasks) {
-        if (claimed.has(folderName) || task.archived || TERMINAL.has(task.status)) continue;
+        if (
+          claimed.has(folderName) ||
+          task.archived ||
+          TERMINAL.has(task.status)
+        )
+          continue;
         const found = findSuccessor(task, allTasks);
         if (!found) continue;
         const evidence: DoctorBatchEvidence = {
@@ -440,7 +526,10 @@ export class TaskHygieneBatchService {
           becomesTerminal: true,
           defaultSelected: false,
           proposedText: null,
-          ageDays: await this.taskAgeDays(task, path.join(specsDir, folderName, CARRIER_FILE)),
+          ageDays: await this.taskAgeDays(
+            task,
+            path.join(specsDir, folderName, CARRIER_FILE),
+          ),
         };
         claimed.add(folderName);
         held.set(row.id, {
@@ -462,7 +551,12 @@ export class TaskHygieneBatchService {
         const entry = parsedTasks.get(warning.folderName);
         if (!entry) continue;
         const { task, raw } = entry;
-        if (claimed.has(warning.folderName) || task.archived || TERMINAL.has(task.status)) continue;
+        if (
+          claimed.has(warning.folderName) ||
+          task.archived ||
+          TERMINAL.has(task.status)
+        )
+          continue;
         const evidence: DoctorBatchEvidence = {
           kind: 'artifacts',
           artifacts: extractContradictionArtifacts(warning.message),
@@ -477,7 +571,10 @@ export class TaskHygieneBatchService {
           becomesTerminal: true,
           defaultSelected: false,
           proposedText: null,
-          ageDays: await this.taskAgeDays(task, path.join(specsDir, warning.folderName, CARRIER_FILE)),
+          ageDays: await this.taskAgeDays(
+            task,
+            path.join(specsDir, warning.folderName, CARRIER_FILE),
+          ),
         };
         claimed.add(warning.folderName);
         held.set(row.id, {
@@ -514,7 +611,9 @@ export class TaskHygieneBatchService {
 
     const rows = [...held.values()]
       .map((h) => h.row)
-      .sort((a, b) => b.ageDays - a.ageDays || a.taskId.localeCompare(b.taskId));
+      .sort(
+        (a, b) => b.ageDays - a.ageDays || a.taskId.localeCompare(b.taskId),
+      );
     const defaultCloseOut = computeDoctorBatchCloseOut(
       rows.filter((r) => r.defaultSelected),
       { closeOutHookEnabled: policy.hookEnabled, queueCap: policy.queueCap },
@@ -539,6 +638,35 @@ export class TaskHygieneBatchService {
     };
   }
 
+  /**
+   * The tasks that apply can name in `superseded_by` for these rows: per row its
+   * successor, then the successors of that one while its own row is requested
+   * too. Null when the plan is not held; a row that is not in the plan has no
+   * entry. Reads only, so the plan can still be applied.
+   */
+  successorsFor(
+    planId: string,
+    rowIds: readonly string[],
+  ): Map<string, string[]> | null {
+    const plan = this.plans.get(planId);
+    if (!plan) return null;
+    const requested = rowIds.flatMap((id) => plan.rows.get(id) ?? []);
+    const direct = new Map(
+      requested.map((held) => [held.folderName, held.retire?.supersededBy]),
+    );
+    return new Map(
+      requested.map((held) => {
+        const chain = new Set<string>();
+        let next = held.retire?.supersededBy;
+        while (next !== undefined && !chain.has(next)) {
+          chain.add(next);
+          next = direct.get(next);
+        }
+        return [held.row.id, [...chain]];
+      }),
+    );
+  }
+
   // -------------------------------------------------------------------------
   // apply — the only write path, and it writes only in the hygiene worktree
   // -------------------------------------------------------------------------
@@ -553,7 +681,10 @@ export class TaskHygieneBatchService {
     this.prunePlans(Date.now());
     const plan = this.plans.get(planId);
     if (!plan || plan.openRoot !== openRoot) {
-      return fail('PLAN_NOT_FOUND', 'This preview expired. Scan again before applying.');
+      return fail(
+        'PLAN_NOT_FOUND',
+        'This preview expired. Scan again before applying.',
+      );
     }
     // One apply per plan: the stamp names one branch.
     this.plans.delete(planId);
@@ -566,7 +697,12 @@ export class TaskHygieneBatchService {
       seen.add(id);
       const held = plan.rows.get(id);
       if (!held) {
-        skipped.push({ rowId: id, taskId: '', kind: 'repair', reason: 'unknown-row' });
+        skipped.push({
+          rowId: id,
+          taskId: '',
+          kind: 'repair',
+          reason: 'unknown-row',
+        });
         continue;
       }
       selected.push(held);
@@ -618,7 +754,11 @@ export class TaskHygieneBatchService {
       prepared = await this.git.prepare(openRoot, plan.stamp);
     } catch (error: unknown) {
       this.reservedStamps.delete(plan.stamp);
-      return this.gitFailure(error, 'PREPARE_FAILED', 'Could not create the hygiene worktree.');
+      return this.gitFailure(
+        error,
+        'PREPARE_FAILED',
+        'Could not create the hygiene worktree.',
+      );
     }
     result.targetBranch = prepared.branch;
     result.targetWorktree = prepared.worktreePath;
@@ -627,17 +767,34 @@ export class TaskHygieneBatchService {
     const carriers = new Map<string, string>();
     const invalidEdges = new Set<string>();
     for (const { folderName, retire } of toApply) {
-      if (retire?.supersededBy && !await this.verifySuccessorOnBase(prepared, folderName,
-          retire.supersededBy, retire.supersededRelation ?? 'duplicates')) {
+      if (
+        retire?.supersededBy &&
+        !(await this.verifySuccessorOnBase(
+          prepared,
+          folderName,
+          retire.supersededBy,
+          retire.supersededRelation ?? 'duplicates',
+        ))
+      ) {
         invalidEdges.add(folderName);
       }
     }
-    const successors = retirementSuccessors(toApply.map(h => h.row), invalidEdges);
+    const successors = retirementSuccessors(
+      toApply.map((h) => h.row),
+      invalidEdges,
+    );
     let done = 0;
     for (const held of toApply) {
-      const item = await this.applyRow(prepared.worktreePath, held, successors.get(held.folderName));
+      const item = await this.applyRow(
+        prepared.worktreePath,
+        held,
+        successors.get(held.folderName),
+      );
       if (item.status === 'applied') {
-        carriers.set(`.ptah/specs/${held.folderName}/${CARRIER_FILE}`, item.content);
+        carriers.set(
+          `.ptah/specs/${held.folderName}/${CARRIER_FILE}`,
+          item.content,
+        );
         appliedRows.push(held);
         result.applied.push(outcome(held));
       } else if (item.status === 'skipped') {
@@ -649,17 +806,24 @@ export class TaskHygieneBatchService {
       this.emitProgress(onProgress, plan.stamp, done, toApply.length);
     }
 
-    const appliedRetirements = new Set(appliedRows.filter(h => h.retire).map(h => h.folderName));
-    const unresolvedPredecessor = toApply.find(({ folderName, retire }) =>
-      retire?.supersededBy !== undefined &&
-      !invalidEdges.has(folderName) &&
-      !appliedRetirements.has(folderName) &&
-      appliedRetirements.has(retire.supersededBy),
+    const appliedRetirements = new Set(
+      appliedRows.filter((h) => h.retire).map((h) => h.folderName),
+    );
+    const unresolvedPredecessor = toApply.find(
+      ({ folderName, retire }) =>
+        retire?.supersededBy !== undefined &&
+        !invalidEdges.has(folderName) &&
+        !appliedRetirements.has(folderName) &&
+        appliedRetirements.has(retire.supersededBy),
     );
     if (unresolvedPredecessor) {
       const message = `Retirement deferred because ${unresolvedPredecessor.folderName} could not be updated. Its successor ${unresolvedPredecessor.retire?.supersededBy} must remain available for the next scan.`;
       for (const item of result.applied.splice(0)) {
-        result.skipped.push({ ...item, reason: 'changed-since-preview', message });
+        result.skipped.push({
+          ...item,
+          reason: 'changed-since-preview',
+          message,
+        });
       }
     }
     if (result.applied.length === 0) {
@@ -668,7 +832,8 @@ export class TaskHygieneBatchService {
     }
 
     const trailers = appliedRows.map(
-      (h) => `${HYGIENE_TRAILER_KEY}: ${h.folderName} ${h.row.kind} from=${h.fromStatus}`,
+      (h) =>
+        `${HYGIENE_TRAILER_KEY}: ${h.folderName} ${h.row.kind} from=${h.fromStatus}`,
     );
     const message = `${hygieneCommitSubject(plan.stamp)}\n\n${trailers.join('\n')}\n`;
     try {
@@ -686,9 +851,15 @@ export class TaskHygieneBatchService {
         '[task-specs] hygiene batch commit failed',
         error instanceof Error ? error : new Error(String(error)),
       );
-      const reason = isHygieneError(error) ? error.message : 'The commit failed.';
+      const reason = isHygieneError(error)
+        ? error.message
+        : 'The commit failed.';
       for (const item of result.applied.splice(0)) {
-        result.failed.push({ ...item, reason: 'commit-failed', message: reason });
+        result.failed.push({
+          ...item,
+          reason: 'commit-failed',
+          message: reason,
+        });
       }
       await this.rollback(prepared, result);
     }
@@ -709,7 +880,11 @@ export class TaskHygieneBatchService {
     try {
       await this.git.discardCommitted(target);
     } catch (error: unknown) {
-      return this.gitFailure(error, 'DISCARD_REFUSED', 'The batch could not be undone.');
+      return this.gitFailure(
+        error,
+        'DISCARD_REFUSED',
+        'The batch could not be undone.',
+      );
     }
     this.batches.delete(batchId);
     this.reservedStamps.delete(batchId);
@@ -729,13 +904,22 @@ export class TaskHygieneBatchService {
   async diff(
     workspaceRoot: string,
     batchId: string,
-  ): Promise<HygieneOutcome<{ files: Array<{ path: string; patch: string }>; truncated: boolean }>> {
+  ): Promise<
+    HygieneOutcome<{
+      files: Array<{ path: string; patch: string }>;
+      truncated: boolean;
+    }>
+  > {
     const verified = await this.verifyBatch(workspaceRoot, batchId, false);
     if (!verified.ok) return verified;
     try {
       return { ok: true, value: await this.git.showCommit(verified.value) };
     } catch (error: unknown) {
-      return this.gitFailure(error, 'DIFF_FAILED', 'Could not read the batch commit.');
+      return this.gitFailure(
+        error,
+        'DIFF_FAILED',
+        'Could not read the batch commit.',
+      );
     }
   }
 
@@ -756,7 +940,11 @@ export class TaskHygieneBatchService {
     try {
       base = await this.git.resolveBase(openRoot);
     } catch (error: unknown) {
-      return this.gitFailure(error, 'PREPARE_FAILED', 'Could not create the hygiene worktree.');
+      return this.gitFailure(
+        error,
+        'PREPARE_FAILED',
+        'Could not create the hygiene worktree.',
+      );
     }
 
     const opKey = `${base.mainRoot}\0${taskId}`;
@@ -782,17 +970,26 @@ export class TaskHygieneBatchService {
     taskId: string,
     requestId?: string,
   ): Promise<HygieneOutcome<HygieneRestoreReceipt>> {
-    const reqKey = requestId !== undefined ? `${base.mainRoot}\0${taskId}\0${requestId}` : null;
+    const reqKey =
+      requestId !== undefined
+        ? `${base.mainRoot}\0${taskId}\0${requestId}`
+        : null;
     if (reqKey !== null) {
       const previous = this.completedRestoreRequests.get(reqKey);
       if (previous !== undefined) {
         let description: HygieneBatchDescription | null;
         try {
-          description = await this.git.describeBatch(previous.mainRoot, previous.stamp);
+          description = await this.git.describeBatch(
+            previous.mainRoot,
+            previous.stamp,
+          );
         } catch {
           description = null;
         }
-        if (description !== null && description.commitSha === previous.receipt.commitSha) {
+        if (
+          description !== null &&
+          description.commitSha === previous.receipt.commitSha
+        ) {
           return { ok: true, value: previous.receipt };
         }
         // Branch was deleted or moved; discard stale entry and allow a fresh restore.
@@ -802,13 +999,24 @@ export class TaskHygieneBatchService {
 
     let existing: ExistingHygieneRestoreBranch | null;
     try {
-      existing = await this.git.findExistingRestoreBranch(base.mainRoot, taskId, base.baseSha);
+      existing = await this.git.findExistingRestoreBranch(
+        base.mainRoot,
+        taskId,
+        base.baseSha,
+      );
     } catch (error: unknown) {
-      return this.gitFailure(error, 'GIT_HISTORY_UNREADABLE', 'Could not read git history.');
+      return this.gitFailure(
+        error,
+        'GIT_HISTORY_UNREADABLE',
+        'Could not read git history.',
+      );
     }
     if (existing !== null) {
       const receipt = this.receiptFromExistingRestoreBranch(taskId, existing);
-      this.batches.set(existing.stamp, { mainRoot: base.mainRoot, commitSha: existing.commitSha });
+      this.batches.set(existing.stamp, {
+        mainRoot: base.mainRoot,
+        commitSha: existing.commitSha,
+      });
       if (reqKey !== null) {
         this.rememberCompletedRestoreRequest(reqKey, {
           mainRoot: base.mainRoot,
@@ -825,7 +1033,11 @@ export class TaskHygieneBatchService {
       prepared = await this.git.prepare(openRoot, stamp);
     } catch (error: unknown) {
       this.reservedStamps.delete(stamp);
-      return this.gitFailure(error, 'PREPARE_FAILED', 'Could not create the hygiene worktree.');
+      return this.gitFailure(
+        error,
+        'PREPARE_FAILED',
+        'Could not create the hygiene worktree.',
+      );
     }
 
     const abortAndFail = async (
@@ -840,16 +1052,29 @@ export class TaskHygieneBatchService {
           '[task-specs] hygiene restore rollback refused; worktree left in place',
           abortErr instanceof Error ? abortErr : new Error(String(abortErr)),
         );
-        return fail(code, message + ` The hygiene worktree or branch was kept for inspection: ${prepared.worktreePath}.`);
+        return fail(
+          code,
+          message +
+            ` The hygiene worktree or branch was kept for inspection: ${prepared.worktreePath}.`,
+        );
       }
       return fail(code, message);
     };
 
-    const carrier = path.join(prepared.worktreePath, '.ptah', 'specs', taskId, CARRIER_FILE);
+    const carrier = path.join(
+      prepared.worktreePath,
+      '.ptah',
+      'specs',
+      taskId,
+      CARRIER_FILE,
+    );
     let raw: string;
     try {
       if (!(await this.fs.exists(carrier))) {
-        return await abortAndFail('SCAN_FAILED', `Task '${taskId}' is not on the base branch.`);
+        return await abortAndFail(
+          'SCAN_FAILED',
+          `Task '${taskId}' is not on the base branch.`,
+        );
       }
       raw = await this.fs.readFile(carrier);
     } catch (error: unknown) {
@@ -862,7 +1087,10 @@ export class TaskHygieneBatchService {
 
     const parsed = parseTaskFile(taskId, raw);
     if (parsed.kind !== 'task') {
-      return await abortAndFail('SCAN_FAILED', `Task '${taskId}' has an unreadable carrier.`);
+      return await abortAndFail(
+        'SCAN_FAILED',
+        `Task '${taskId}' has an unreadable carrier.`,
+      );
     }
     const currentStatus = parsed.task.status;
     const rawLabels = readRawFrontmatterLabels(raw);
@@ -871,22 +1099,42 @@ export class TaskHygieneBatchService {
     }
     const hasArchived = hasArchivedLabel(rawLabels.labels);
     if (!hasArchived && parsed.task.supersededBy === undefined) {
-      return await abortAndFail('SCAN_FAILED', `Task '${taskId}' is neither archived nor superseded.`);
+      return await abortAndFail(
+        'SCAN_FAILED',
+        `Task '${taskId}' is neither archived nor superseded.`,
+      );
     }
 
     // F9.2: only rewrite status when the carrier is currently `cancelled`.
     let nextStatus: TaskStatus = currentStatus;
     let statusInferred = false;
     if (currentStatus === 'cancelled') {
-      let trailer: Awaited<ReturnType<TaskHygieneGitPort['latestHygieneTrailer']>>;
+      let trailer: Awaited<
+        ReturnType<TaskHygieneGitPort['latestHygieneTrailer']>
+      >;
       try {
-        trailer = await this.git.latestHygieneTrailer(prepared.mainRoot, taskId, prepared.baseSha);
+        trailer = await this.git.latestHygieneTrailer(
+          prepared.mainRoot,
+          taskId,
+          prepared.baseSha,
+        );
       } catch (error: unknown) {
-        await abortAndFail('GIT_HISTORY_UNREADABLE', 'Could not read git history.');
-        return this.gitFailure(error, 'GIT_HISTORY_UNREADABLE', 'Could not read git history.');
+        await abortAndFail(
+          'GIT_HISTORY_UNREADABLE',
+          'Could not read git history.',
+        );
+        return this.gitFailure(
+          error,
+          'GIT_HISTORY_UNREADABLE',
+          'Could not read git history.',
+        );
       }
       const candidate = trailer?.fromStatus;
-      if (candidate !== undefined && VALID_STATUSES.has(candidate) && candidate !== 'cancelled') {
+      if (
+        candidate !== undefined &&
+        VALID_STATUSES.has(candidate) &&
+        candidate !== 'cancelled'
+      ) {
         nextStatus = candidate as TaskStatus;
       } else {
         nextStatus = 'backlog';
@@ -894,8 +1142,12 @@ export class TaskHygieneBatchService {
       }
     }
 
-    const nextLabels = rawLabels.labels.filter((l) => labelKey(l) !== ARCHIVED_LABEL);
-    const patch: Partial<TaskFrontmatter> = { updated: new Date().toISOString() };
+    const nextLabels = rawLabels.labels.filter(
+      (l) => labelKey(l) !== ARCHIVED_LABEL,
+    );
+    const patch: Partial<TaskFrontmatter> = {
+      updated: new Date().toISOString(),
+    };
     const remove: string[] = ['superseded_by'];
     if (currentStatus === 'cancelled') {
       patch.status = nextStatus;
@@ -944,7 +1196,10 @@ export class TaskHygieneBatchService {
         '[task-specs] hygiene restore commit failed',
         error instanceof Error ? error : new Error(String(error)),
       );
-      return abortAndFail('COMMIT_FAILED', isHygieneError(error) ? error.message : 'The restore commit failed.');
+      return abortAndFail(
+        'COMMIT_FAILED',
+        isHygieneError(error) ? error.message : 'The restore commit failed.',
+      );
     }
 
     const receipt: HygieneRestoreReceipt = {
@@ -1034,7 +1289,9 @@ export class TaskHygieneBatchService {
     workspaceRoot: string,
     batchId: string,
     forUndo: boolean,
-  ): Promise<HygieneOutcome<{ mainRoot: string; stamp: string; commitSha: string }>> {
+  ): Promise<
+    HygieneOutcome<{ mainRoot: string; stamp: string; commitSha: string }>
+  > {
     if (!HYGIENE_STAMP_RE.test(batchId)) {
       return fail('BATCH_NOT_FOUND', 'Unknown batch.');
     }
@@ -1042,29 +1299,45 @@ export class TaskHygieneBatchService {
     let mainRoot = known?.mainRoot;
     if (mainRoot === undefined) {
       try {
-        mainRoot = (await this.git.resolveBase(normalizeWorkspaceRoot(workspaceRoot))).mainRoot;
+        mainRoot = (
+          await this.git.resolveBase(normalizeWorkspaceRoot(workspaceRoot))
+        ).mainRoot;
       } catch (error: unknown) {
-        return this.gitFailure(error, 'GIT_HISTORY_UNREADABLE', 'Could not read git history.');
+        return this.gitFailure(
+          error,
+          'GIT_HISTORY_UNREADABLE',
+          'Could not read git history.',
+        );
       }
     }
     let description: Awaited<ReturnType<TaskHygieneGitPort['describeBatch']>>;
     try {
       description = await this.git.describeBatch(mainRoot, batchId);
     } catch (error: unknown) {
-      return this.gitFailure(error, 'GIT_HISTORY_UNREADABLE', 'Could not read the batch branch.');
+      return this.gitFailure(
+        error,
+        'GIT_HISTORY_UNREADABLE',
+        'Could not read the batch branch.',
+      );
     }
     if (description === null) {
       return fail('BATCH_NOT_FOUND', 'The batch branch no longer exists.');
     }
     if (known !== undefined && known.commitSha !== description.commitSha) {
-      return fail('UNDO_UNAVAILABLE', 'The batch branch has moved since it was committed.');
+      return fail(
+        'UNDO_UNAVAILABLE',
+        'The batch branch has moved since it was committed.',
+      );
     }
     const wellFormed =
       description.subject === hygieneCommitSubject(batchId) &&
       description.trailers.length > 0 &&
       description.trailers.every((t) => TRAILER_VALUE_RE.test(t));
     if (!wellFormed) {
-      return fail('UNDO_UNAVAILABLE', 'The batch branch does not hold a host-made hygiene commit.');
+      return fail(
+        'UNDO_UNAVAILABLE',
+        'The batch branch does not hold a host-made hygiene commit.',
+      );
     }
     if (forUndo && description.published) {
       return fail(
@@ -1072,7 +1345,10 @@ export class TaskHygieneBatchService {
         'The batch was pushed or merged; restore single tasks instead of undoing the batch.',
       );
     }
-    return { ok: true, value: { mainRoot, stamp: batchId, commitSha: description.commitSha } };
+    return {
+      ok: true,
+      value: { mainRoot, stamp: batchId, commitSha: description.commitSha },
+    };
   }
 
   // -------------------------------------------------------------------------
@@ -1083,7 +1359,10 @@ export class TaskHygieneBatchService {
     worktreeRoot: string,
     held: HeldRow,
     effectiveSuccessor?: string | null,
-  ): Promise<{ status: 'applied'; content: string } | { status: 'skipped' | 'failed'; reason?: string; message?: string }> {
+  ): Promise<
+    | { status: 'applied'; content: string }
+    | { status: 'skipped' | 'failed'; reason?: string; message?: string }
+  > {
     try {
       if (held.repair) {
         const written = await this.writer.replaceCarrier(
@@ -1093,14 +1372,27 @@ export class TaskHygieneBatchService {
           held.repair.proposedText,
           { notify: false },
         );
-        if (written.success) return { status: 'applied', content: held.repair.proposedText };
+        if (written.success)
+          return { status: 'applied', content: held.repair.proposedText };
         switch (written.error.code) {
           case 'TASK_CONFLICT':
-            return { status: 'skipped', reason: 'changed-since-preview', message: 'task.md on the base branch differs from the preview.' };
+            return {
+              status: 'skipped',
+              reason: 'changed-since-preview',
+              message: 'task.md on the base branch differs from the preview.',
+            };
           case 'TASK_NOT_FOUND':
-            return { status: 'skipped', reason: 'not-on-base', message: 'task.md is not on the base branch.' };
+            return {
+              status: 'skipped',
+              reason: 'not-on-base',
+              message: 'task.md is not on the base branch.',
+            };
           default:
-            return { status: 'failed', reason: 'write-failed', message: written.error.message };
+            return {
+              status: 'failed',
+              reason: 'write-failed',
+              message: written.error.message,
+            };
         }
       }
       if (held.adopt) {
@@ -1116,14 +1408,27 @@ export class TaskHygieneBatchService {
           },
           { notify: false },
         );
-        if (adopted.success) return { status: 'applied', content: adopted.content };
+        if (adopted.success)
+          return { status: 'applied', content: adopted.content };
         switch (adopted.error.code) {
           case 'CARRIER_EXISTS':
-            return { status: 'skipped', reason: 'changed-since-preview', message: 'The folder already has a task.md on the base branch.' };
+            return {
+              status: 'skipped',
+              reason: 'changed-since-preview',
+              message: 'The folder already has a task.md on the base branch.',
+            };
           case 'FOLDER_NOT_FOUND':
-            return { status: 'skipped', reason: 'not-on-base', message: 'The folder is not on the base branch.' };
+            return {
+              status: 'skipped',
+              reason: 'not-on-base',
+              message: 'The folder is not on the base branch.',
+            };
           default:
-            return { status: 'failed', reason: 'write-failed', message: adopted.error.message };
+            return {
+              status: 'failed',
+              reason: 'write-failed',
+              message: adopted.error.message,
+            };
         }
       }
       if (held.retire) {
@@ -1139,7 +1444,8 @@ export class TaskHygieneBatchService {
           return {
             status: 'skipped',
             reason: 'changed-since-preview',
-            message: 'Evidence changed on the base branch; refresh the preview.',
+            message:
+              'Evidence changed on the base branch; refresh the preview.',
           };
         }
         const nextLabels = hasArchivedLabel(rawLabels.labels)
@@ -1164,20 +1470,40 @@ export class TaskHygieneBatchService {
         if (written.success) return { status: 'applied', content: nextRaw };
         switch (written.error.code) {
           case 'TASK_CONFLICT':
-            return { status: 'skipped', reason: 'changed-since-preview', message: 'task.md on the base branch differs from the preview.' };
+            return {
+              status: 'skipped',
+              reason: 'changed-since-preview',
+              message: 'task.md on the base branch differs from the preview.',
+            };
           case 'TASK_NOT_FOUND':
-            return { status: 'skipped', reason: 'not-on-base', message: 'task.md is not on the base branch.' };
+            return {
+              status: 'skipped',
+              reason: 'not-on-base',
+              message: 'task.md is not on the base branch.',
+            };
           default:
-            return { status: 'failed', reason: 'write-failed', message: written.error.message };
+            return {
+              status: 'failed',
+              reason: 'write-failed',
+              message: written.error.message,
+            };
         }
       }
-      return { status: 'failed', reason: 'write-failed', message: 'Nothing to write for this row.' };
+      return {
+        status: 'failed',
+        reason: 'write-failed',
+        message: 'Nothing to write for this row.',
+      };
     } catch (error: unknown) {
       this.logger.error(
         '[task-specs] hygiene row write failed',
         error instanceof Error ? error : new Error(String(error)),
       );
-      return { status: 'failed', reason: 'write-failed', message: 'Could not write task.md.' };
+      return {
+        status: 'failed',
+        reason: 'write-failed',
+        message: 'Could not write task.md.',
+      };
     }
   }
 
@@ -1192,7 +1518,10 @@ export class TaskHygieneBatchService {
     supersededBy: string,
     relation: 'duplicates' | 'relates_to',
   ): Promise<boolean> {
-    if (!isSingleTaskPathSegment(supersededBy) || supersededBy === candidateFolder) {
+    if (
+      !isSingleTaskPathSegment(supersededBy) ||
+      supersededBy === candidateFolder
+    ) {
       return false;
     }
     let candidateRaw: string | null;
@@ -1211,7 +1540,8 @@ export class TaskHygieneBatchService {
     }
     const candidateParsed = parseTaskFile(candidateFolder, candidateRaw);
     const successorParsed = parseTaskFile(supersededBy, successorRaw);
-    if (candidateParsed.kind !== 'task' || successorParsed.kind !== 'task') return false;
+    if (candidateParsed.kind !== 'task' || successorParsed.kind !== 'task')
+      return false;
     const successor = successorParsed.task;
     if (successor.archived || successor.status === 'cancelled') return false;
     const hasRelation =
@@ -1223,7 +1553,10 @@ export class TaskHygieneBatchService {
   }
 
   /** Internal rollback: `abortPrepared` only, never `discardCommitted` (F4.2). */
-  private async rollback(prepared: PreparedHygieneWorktree, result: DoctorBatchResult): Promise<void> {
+  private async rollback(
+    prepared: PreparedHygieneWorktree,
+    result: DoctorBatchResult,
+  ): Promise<void> {
     try {
       await this.git.abortPrepared(prepared);
       this.reservedStamps.delete(prepared.stamp);
@@ -1321,7 +1654,9 @@ export class TaskHygieneBatchService {
     if (!(await this.fs.exists(specsDir))) return out;
     const entries = await this.fs.readDirectory(specsDir);
     const folders = entries
-      .filter((e) => e.type === FileType.Directory && e.name.startsWith('TASK_'))
+      .filter(
+        (e) => e.type === FileType.Directory && e.name.startsWith('TASK_'),
+      )
       .map((e) => e.name)
       .sort();
     const knownFolders = new Set(folders);
@@ -1342,7 +1677,10 @@ export class TaskHygieneBatchService {
     return out;
   }
 
-  private async taskAgeDays(task: TaskSpecSummary, carrierFilePath: string): Promise<number> {
+  private async taskAgeDays(
+    task: TaskSpecSummary,
+    carrierFilePath: string,
+  ): Promise<number> {
     const stamp = task.updated ?? task.created;
     if (stamp) {
       const parsed = Date.parse(stamp);
@@ -1356,7 +1694,9 @@ export class TaskHygieneBatchService {
   private async countTaskFolders(specsDir: string): Promise<number> {
     if (!(await this.fs.exists(specsDir))) return 0;
     const entries = await this.fs.readDirectory(specsDir);
-    return entries.filter((e) => e.type === FileType.Directory && !e.name.startsWith('.')).length;
+    return entries.filter(
+      (e) => e.type === FileType.Directory && !e.name.startsWith('.'),
+    ).length;
   }
 
   private async ageDays(target: string): Promise<number> {

@@ -226,7 +226,7 @@ describe('Electron remote dispatch', () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
-  it('refuses both auto-approve values and a mixed patch before a write', async () => {
+  it('passes both auto-approve values and a mixed patch to the handler', async () => {
     const write = jest.fn(async (params: unknown) => params);
     h.rpc.registerMethod('settings:set', write);
     h.rpc.registerMethod('agent:setConfig', write);
@@ -244,14 +244,11 @@ describe('Electron remote dispatch', () => {
     ];
     for (const frame of frames) {
       await h.one.run(frame);
-      expect(h.one.messages.at(-1)).toMatchObject({
-        errorCode:
-          frame.payload.method === 'settings:set'
-            ? 'HOST_ONLY'
-            : 'REMOTE_FORBIDDEN',
-      });
     }
-    expect(write).not.toHaveBeenCalled();
+    expect(write.mock.calls.map(([params]) => params)).toEqual(
+      frames.map((f) => f.payload.params),
+    );
+    write.mockClear();
     for (const frame of frames) await h.desktop(frame);
     expect(write.mock.calls.map(([params]) => params)).toEqual(
       frames.map((f) => f.payload.params),
@@ -284,6 +281,54 @@ describe('Electron remote dispatch', () => {
     await h.desktop(call('chat:start', { workspacePath: '/' }));
     expect(handler).toHaveBeenCalledTimes(2);
   });
+
+  it.each([
+    'indexing:start',
+    'indexing:resume',
+    'indexing:setPipelineEnabled',
+    'indexing:dismissStale',
+    'indexing:acknowledgeDisclosure',
+  ])(
+    '%s admits only open roots and dispatches the registered spelling',
+    async (method) => {
+      const base = mkdtempSync(join(tmpdir(), 'ptah-indexing-'));
+      try {
+        const registered = join(base, 'repo');
+        mkdirSync(join(registered, 'sub'), { recursive: true });
+        const alias = join(base, 'alias');
+        symlinkSync(registered, alias, 'dir');
+        h.scope.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+          getWorkspaceFolders: () => [registered],
+        });
+        const handler = jest.fn(async (params: unknown) => params);
+        h.rpc.registerMethod(method, handler);
+        await h.one.run(
+          call(method, { workspaceRoot: join(registered, 'sub') }),
+        );
+        expect(h.one.messages.at(-1)).toMatchObject({
+          success: false,
+          errorCode: 'REMOTE_FORBIDDEN',
+        });
+        expect(handler).not.toHaveBeenCalled();
+        for (const workspaceRoot of [registered, alias]) {
+          await h.one.run(call(method, { workspaceRoot, enabled: true }));
+          expect(h.one.messages.at(-1)).toMatchObject({ success: true });
+          expect(handler.mock.calls.at(-1)?.[0]).toEqual({
+            workspaceRoot: registered,
+            enabled: true,
+          });
+        }
+        await h.desktop(
+          call(method, { workspaceRoot: join(registered, 'sub') }),
+        );
+        expect(handler.mock.calls.at(-1)?.[0]).toEqual({
+          workspaceRoot: join(registered, 'sub'),
+        });
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('dispatches a remote switch through a symlink alias with the registered spelling only', async () => {
     const base = mkdtempSync(join(tmpdir(), 'ptah-switch-'));
@@ -318,8 +363,39 @@ describe('Electron remote dispatch', () => {
     }
   });
 
+  it.each(['remoteAccess:disable', 'remoteAccess:signOutAllDevices'])(
+    'dispatches %s to the host from a paired device',
+    async (method) => {
+      const service = h.scope.resolve<RemoteAccessService>(
+        REMOTE_ACCESS_SERVICE,
+      );
+      const operation =
+        method === 'remoteAccess:disable' ? 'disable' : 'signOutAllDevices';
+      const handler = jest
+        .spyOn(service, operation)
+        .mockResolvedValue({ ok: true });
+      await h.one.run(call(method));
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(h.one.messages.at(-1)).toMatchObject({
+        success: true,
+        data: { ok: true },
+      });
+      await h.one.run(call(method, { resetUnreadableStore: true }));
+      expect(h.one.messages.at(-1)).toMatchObject({
+        success: false,
+        errorCode: 'REMOTE_FORBIDDEN',
+      });
+      expect(handler).toHaveBeenCalledTimes(1);
+      handler.mockRestore();
+    },
+  );
+
   it('serves admin methods only on desktop and drops wizard messages before the gateway', async () => {
-    for (const method of REMOTE_ACCESS_RPC_METHOD_NAMES) {
+    for (const method of REMOTE_ACCESS_RPC_METHOD_NAMES.filter(
+      (name) =>
+        name !== 'remoteAccess:disable' &&
+        name !== 'remoteAccess:signOutAllDevices',
+    )) {
       await h.one.run(call(method));
       expect(h.one.messages.at(-1)).toMatchObject({
         errorCode: 'REMOTE_FORBIDDEN',

@@ -14,8 +14,12 @@ import {
 describe('CliSetupGuideComponent', () => {
   const installState = signal<CliInstallState | null>(null);
   const watch = signal<'idle' | 'watching' | 'signed-in' | 'timed-out'>('idle');
+  const signInAvailable = signal(true);
   const service = {
     available: true,
+    get signInAvailable() {
+      return this.available && signInAvailable();
+    },
     installState: jest.fn(() => computed(() => installState())),
     signInWatch: jest.fn(() => computed(() => watch())),
     install: jest.fn(),
@@ -30,6 +34,12 @@ describe('CliSetupGuideComponent', () => {
   let rechecks: number;
   const byTestId = (id: string) =>
     element.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+  const signInButton = () => {
+    const button = byTestId('cli-setup-sign-in');
+    expect(button).toBeInstanceOf(HTMLButtonElement);
+    return button as HTMLButtonElement;
+  };
 
   const render = (
     providerId: CliSetupProviderId,
@@ -63,6 +73,7 @@ describe('CliSetupGuideComponent', () => {
     installState.set(null);
     watch.set('idle');
     service.available = true;
+    signInAvailable.set(true);
     jest.clearAllMocks();
     TestBed.configureTestingModule({
       imports: [CliSetupGuideComponent],
@@ -70,7 +81,10 @@ describe('CliSetupGuideComponent', () => {
         { provide: CliSetupService, useValue: service },
         {
           provide: VSCodeService,
-          useValue: { config: signal({ platform: 'darwin' }) },
+          useValue: {
+            isAvailableRemotely: () => true,
+            config: signal({ platform: 'darwin' }),
+          },
         },
       ],
     });
@@ -104,7 +118,10 @@ describe('CliSetupGuideComponent', () => {
       imports: [CliSetupGuideComponent],
       providers: [
         { provide: CliSetupService, useValue: service },
-        { provide: VSCodeService, useValue: { config: signal({}) } },
+        {
+          provide: VSCodeService,
+          useValue: { isAvailableRemotely: () => true, config: signal({}) },
+        },
       ],
     });
     render('kimi-cli', 'missing');
@@ -195,6 +212,23 @@ describe('CliSetupGuideComponent', () => {
     expect(status).not.toContain('cancelled');
   });
 
+  it.each([
+    'antigravity-cli',
+    'copilot-cli',
+    'openai-codex',
+    'kimi-cli',
+  ] as const)(
+    'hides terminal sign-in for %s when the host capability is unavailable',
+    (providerId) => {
+      signInAvailable.set(false);
+      render(providerId, 'signed-out');
+      expect(service.available).toBe(true);
+      expect(byTestId('cli-setup-sign-in')).toBeNull();
+      expect(service.openSignIn).not.toHaveBeenCalled();
+      expect(service.watchSignIn).not.toHaveBeenCalled();
+    },
+  );
+
   it('opens a terminal, watches sign-in and rechecks when signed in', async () => {
     service.openSignIn.mockResolvedValue({ ok: true });
     const check = jest.fn(async () => true);
@@ -207,7 +241,7 @@ describe('CliSetupGuideComponent', () => {
       'close the terminal',
     );
     expect(byTestId('cli-setup-manual')).toBeNull();
-    byTestId('cli-setup-sign-in')?.click();
+    signInButton().click();
     await fixture.whenStable();
     expect(service.openSignIn).toHaveBeenCalledWith('antigravity-cli');
     expect(service.watchSignIn).toHaveBeenCalledWith('antigravity-cli', check);
@@ -221,7 +255,7 @@ describe('CliSetupGuideComponent', () => {
   it('reports a terminal that could not open', async () => {
     service.openSignIn.mockResolvedValue({ ok: false, reason: 'no-terminal' });
     render('copilot-cli', 'signed-out');
-    byTestId('cli-setup-sign-in')?.click();
+    signInButton().click();
     await fixture.whenStable();
     fixture.detectChanges();
     expect(byTestId('cli-setup-sign-in-status')?.textContent).toContain(
@@ -237,7 +271,7 @@ describe('CliSetupGuideComponent', () => {
       'Use a terminal instead',
     );
     expect(byTestId('cli-setup-next-steps')).toBeNull();
-    byTestId('cli-setup-sign-in')?.click();
+    signInButton().click();
     await fixture.whenStable();
     fixture.detectChanges();
     expect(byTestId('cli-setup-next-steps')).not.toBeNull();
@@ -248,7 +282,7 @@ describe('CliSetupGuideComponent', () => {
     render('kimi-cli', 'signed-out');
     fixture.componentRef.setInput('signInCheck', async () => false);
     fixture.detectChanges();
-    byTestId('cli-setup-sign-in')?.click();
+    signInButton().click();
     await fixture.whenStable();
     fixture.destroy();
     expect(service.stopWatch).toHaveBeenCalledWith('kimi-cli');
@@ -280,7 +314,8 @@ describe('CliSetupGuideComponent', () => {
     render('kimi-cli', 'signed-out');
     fixture.componentRef.setInput('signInCheck', async () => false);
     fixture.detectChanges();
-    byTestId('cli-setup-sign-in')?.click();
+    signInButton().click();
+    expect(service.openSignIn).toHaveBeenCalledWith('kimi-cli');
     fixture.destroy();
     resolve({ ok: true });
     await Promise.resolve();

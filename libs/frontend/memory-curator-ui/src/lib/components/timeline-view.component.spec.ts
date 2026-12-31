@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { signal } from '@angular/core';
+import { signal, type WritableSignal } from '@angular/core';
 
 import { AppStateManager } from '@ptah-extension/core';
 
@@ -11,8 +11,14 @@ import { TimelineViewComponent } from './timeline-view.component';
 describe('TimelineViewComponent', () => {
   let searchIndexMock: jest.Mock;
   let timelineMock: jest.Mock;
+  let workspaceInfo: WritableSignal<{
+    name: string;
+    path: string;
+    type: string;
+  }>;
 
   beforeEach(async () => {
+    workspaceInfo = signal({ name: 'w', path: '/ws', type: 'workspace' });
     searchIndexMock = jest
       .fn()
       .mockResolvedValue({ rows: [], bm25Only: false });
@@ -31,13 +37,7 @@ describe('TimelineViewComponent', () => {
         },
         {
           provide: AppStateManager,
-          useValue: {
-            workspaceInfo: signal({
-              name: 'w',
-              path: '/ws',
-              type: 'workspace',
-            }),
-          },
+          useValue: { workspaceInfo },
         },
       ],
     }).compileComponents();
@@ -53,6 +53,24 @@ describe('TimelineViewComponent', () => {
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
     expect(text).toContain('No timeline events');
     expect(searchIndexMock).toHaveBeenCalled();
+  });
+
+  it('reads the timeline again when the workspace changes while the view is open', async () => {
+    const fixture = TestBed.createComponent(TimelineViewComponent);
+    fixture.detectChanges();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(searchIndexMock).toHaveBeenCalledTimes(1);
+
+    workspaceInfo.set({ name: 'b', path: '/ws-b', type: 'workspace' });
+    fixture.detectChanges();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(searchIndexMock).toHaveBeenCalledTimes(2);
+    expect(searchIndexMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workspaceRoot: '/ws-b' }),
+    );
   });
 
   it('renders rows fetched from the state service', async () => {

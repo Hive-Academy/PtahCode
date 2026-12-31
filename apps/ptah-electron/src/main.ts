@@ -39,11 +39,7 @@ import { ElectronDIContainer } from './di/container';
 import { disposeSpaceConnections } from './di/space-composition';
 import { VOICE_TOKENS } from '@ptah-extension/voice-providers';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
-import {
-  TOKENS,
-  type Logger,
-  type SentryService,
-} from '@ptah-extension/vscode-core';
+import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
   PLATFORM_TOKENS,
   StateStorageRecoveryRequiredError,
@@ -66,6 +62,7 @@ import { createBootReadinessBroadcaster } from './activation/boot-readiness-broa
 import { wireRuntimePreWindow } from './activation/wire-runtime';
 import { registerPostWindow } from './activation/post-window';
 import { handleWillQuit } from './activation/shutdown';
+import { installSystemShutdownQuit } from './activation/system-shutdown';
 import { installCloseInitiatorLogger } from './services/diagnostics/close-initiator-logger';
 import { installMainProcessErrorGuardFrom } from './activation/main-process-error-guard';
 import {
@@ -182,7 +179,6 @@ if (!gotLock) {
   const trayRef: { current: PtahTrayService | null } = { current: null };
   let updateCheckInterval: ReturnType<typeof setInterval> | null = null;
   let flushWorkspacePersistence: (() => void) | null = null;
-  let sentryFlushed = false;
   let quitSequenceStarted = false;
   let workspaceStorageReady = false;
   let startupShellQuery: Record<string, string> = { state: 'preparing' };
@@ -198,11 +194,19 @@ if (!gotLock) {
     () => ({
       singleInstanceLock: gotLock,
       quitSequenceStarted,
-      sentryFlushed,
       mainWindowId: mainWindow?.id ?? -1,
       mainWindowDestroyed: mainWindow?.isDestroyed() ?? true,
     }),
   );
+  // After the logger, so a system shutdown is recorded before the quit it causes.
+  installSystemShutdownQuit({
+    powerMonitor,
+    platform: process.platform,
+    isQuitting: () => quitSequenceStarted,
+    quit: () => app.quit(),
+    flushSessionMetadataStores: () => flushSessionMetadataStores(),
+    exit: () => app.exit(0),
+  });
   let motionBootFailed = false;
   const pendingMotionErrors: Error[] = [];
   const reportMotionError = (error: Error): void => {
@@ -298,28 +302,7 @@ if (!gotLock) {
       onGoal: () => {
         installMainProcessErrorGuardFrom(bootContainer);
       },
-      exit: (code) => {
-        // Give Sentry's listener, which already captured the crash, the same
-        // bounded flush `before-quit` gets; a dead DSN cannot hold the exit.
-        let sentryService: SentryService | null = null;
-        try {
-          sentryService =
-            bootContainer?.resolve<SentryService>(TOKENS.SENTRY_SERVICE) ??
-            null;
-        } catch {
-          sentryService = null;
-        }
-        if (sentryService?.isInitialized()) {
-          void sentryService
-            .flush(2000)
-            .catch((error: unknown) =>
-              reportBootFailure('Sentry flush before exit failed', error),
-            )
-            .finally(() => app.exit(code));
-        } else {
-          app.exit(code);
-        }
-      },
+      exit: (code) => app.exit(code),
     });
     // BEFORE the first window. Every renderer's preload blocks on this sync
     // channel while it loads, so a window opened ahead of the responder can
@@ -430,7 +413,7 @@ if (!gotLock) {
       coordinator.refs.providerProxyPool = null;
     }
 
-    app.on('before-quit', (event) => {
+    app.on('before-quit', () => {
       try {
         const workspaceProvider =
           boot.container.resolve<ElectronWorkspaceProvider>(
@@ -442,35 +425,6 @@ if (!gotLock) {
           '[Ptah Electron] before-quit fileSettings flush failed (non-fatal):',
           error instanceof Error ? error.message : String(error),
         );
-      }
-
-      // Flush buffered Sentry events before the process exits, otherwise crash
-      // reports captured moments before quit are lost. flush() no-ops when
-      // Sentry was never initialized (dev / no DSN), and we only delay quit
-      // when it is actually initialized — so dev quit behaviour is unchanged.
-      // The guard prevents re-delaying the quit re-emitted by app.quit() below.
-      if (!sentryFlushed) {
-        sentryFlushed = true;
-        try {
-          const sentryService = boot.container.resolve<SentryService>(
-            TOKENS.SENTRY_SERVICE,
-          );
-          if (sentryService.isInitialized()) {
-            event.preventDefault();
-            // degradation-audit: optional-capability - flushing buffered Sentry
-            // events is best effort on quit; swallowing lets the `.finally`
-            // below call app.quit() so a dead DSN cannot wedge the shutdown.
-            void sentryService
-              .flush(2000)
-              .catch(() => undefined)
-              .finally(() => app.quit());
-          }
-        } catch (error: unknown) {
-          console.warn(
-            '[Ptah Electron] before-quit Sentry flush failed (non-fatal):',
-            error instanceof Error ? error.message : String(error),
-          );
-        }
       }
     });
 

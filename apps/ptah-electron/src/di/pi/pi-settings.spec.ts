@@ -1,4 +1,5 @@
 import type { createStoredLoopbackCatalog } from '@ptah-extension/auth-providers';
+import { runWithRpcSource } from '@ptah-extension/rpc-handlers';
 import type { PiSettingsChoice } from '@ptah-extension/shared';
 import { createPiSettings, piPickerModels } from './pi-settings';
 
@@ -141,6 +142,25 @@ describe('Pi desktop settings', () => {
     });
     expect(h.show).not.toHaveBeenCalled();
     expect(h.write).not.toHaveBeenCalled();
+  });
+
+  it('sends a paired device to the computer until the question is answered there', async () => {
+    const h = setup();
+    const asDevice = () =>
+      runWithRpcSource(
+        { kind: 'remote', deviceId: 'device', clientId: 'client' },
+        () => h.handle({ action: 'models', connectionId: 'studio' }),
+      );
+    const refused = await asDevice();
+    expect(refused.reason).toContain('on your computer first');
+    expect(refused.models).toBeUndefined();
+    expect(h.show).not.toHaveBeenCalled();
+    expect(h.get).not.toHaveBeenCalled();
+
+    await h.handle({ action: 'models', connectionId: 'studio' });
+    expect(h.show).toHaveBeenCalledTimes(1);
+    expect((await asDevice()).models).not.toHaveLength(0);
+    expect(h.show).toHaveBeenCalledTimes(1);
   });
 
   it('distinguishes a missing focused window from Cancel and grants nothing', async () => {

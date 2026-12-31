@@ -5,7 +5,14 @@ import {
 import { z } from 'zod';
 import type { ProviderModelsService } from '@ptah-extension/auth-providers';
 import type { IHarnessSourceResolver } from '@ptah-extension/harness-sync';
-import { CLAUDE_BUILTIN_TOOL_IDS } from '@ptah-extension/agent-sdk';
+import {
+  CLAUDE_BUILTIN_TOOL_IDS,
+  PROTECTED_CLAUDE_TOOLS,
+  SAFE_TOOLS,
+  DANGEROUS_TOOLS,
+  NETWORK_TOOLS,
+  isBotHostDeniedTool,
+} from '@ptah-extension/agent-sdk';
 import {
   getAllAnthropicProviders,
   isNativeApiProviderId,
@@ -45,6 +52,7 @@ const RegistryEntrySchema = z.looseObject({
 
 /** Enumerates identities only. Never runs CLI detection, migration or a command. */
 export class BotCatalogAdapter implements BotCatalogPort {
+  readonly isHostDeniedTool = isBotHostDeniedTool;
   constructor(private readonly deps: BotCatalogDependencies) {}
 
   async read(
@@ -279,7 +287,15 @@ export class BotCatalogAdapter implements BotCatalogPort {
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
-    const toolIds = [...CLAUDE_BUILTIN_TOOL_IDS];
+    const toolIds = [
+      ...new Set([
+        ...SAFE_TOOLS,
+        ...DANGEROUS_TOOLS,
+        ...NETWORK_TOOLS,
+        ...PROTECTED_CLAUDE_TOOLS,
+        ...CLAUDE_BUILTIN_TOOL_IDS,
+      ]),
+    ].filter((id) => !isBotHostDeniedTool(id));
     const unresolved = (code: string, field: string, message: string): void => {
       diagnostics.push({ code, field, message, severity: 'warning' });
     };
@@ -293,7 +309,9 @@ export class BotCatalogAdapter implements BotCatalogPort {
           );
       for (const tool of [
         ...selection.toolRequirements.allow,
-        ...selection.toolRequirements.deny,
+        ...selection.toolRequirements.deny.filter(
+          (tool) => !isBotHostDeniedTool(tool),
+        ),
       ])
         if (!toolIds.includes(tool))
           unresolved(

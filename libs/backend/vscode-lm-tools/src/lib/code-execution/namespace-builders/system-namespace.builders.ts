@@ -10,7 +10,11 @@ import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
  */
 
 import * as path from 'path';
-import { OUTCOME_TASK_KINDS, SYSTEM_CLI_TYPES, type McpToolProfile } from '@ptah-extension/shared';
+import {
+  OUTCOME_TASK_KINDS,
+  SYSTEM_CLI_TYPES,
+  type McpToolProfile,
+} from '@ptah-extension/shared';
 import {
   DASHBOARD_LIMITS,
   describeDashboardLimits,
@@ -66,6 +70,7 @@ CRON: ptah.cron.* (scheduled jobs: list, get, create, update, toggle, delete, ru
 SESSION: ptah.session.* (child sessions: start, send, status, read, stop, close, clearFinished, handoff)
 ROUTE: ptah.route.* (decide which agent or model should take a task)
 BROWSER: ptah.browser.* (navigate, evaluate, type, record in a browser page)
+DESKTOP: ptah.desktop (screen capture and input; use ptah_desktop_* MCP tools, unavailable in execute_code)
 SKILL: ptah.skill.* (list and describe promoted skills)
 WEBSEARCH: ptah.webSearch (grounded web search)
 SESSION ORGANIZATION: ptah.sessionOrganization.* (link the calling session to a task)
@@ -207,7 +212,7 @@ watching. Write the prompt as a complete task. Every method returns
     timezone?, enabled? }) - only the fields you send change.
 - ptah.cron.toggle({ id, enabled }) / ptah.cron.delete({ id })
 - ptah.cron.runNow({ id }) - { run }; read the result later with runs.
-- ptah.cron.runs({ id, limit? }) - newest first: status, scheduledFor,
+- ptah.cron.runs({ id, limit?, offset? }) - newest first: status, scheduledFor,
     startedAt, endedAt, resultSummary, errorMessage, sessionId.
 - ptah.cron.nextFire({ id }) or ({ cronExpression, timezone?, count? }) -
     { nextFire: [ISO time, ...] }; use it to check an expression first.
@@ -302,8 +307,11 @@ An empty list is a real answer ONLY while status is 'ok'. Never conclude "no suc
 skill/server exists" from a degraded result.
 
 AUTHORING:
-- createSkill(name, description, content, allowedTools?, scope?) - Writes a
-    SKILL.md and returns { skillId, skillPath, scope, pluginId }.
+- createSkill(name, description, content, allowedTools?, scope?) - Saves a skill
+    draft for user review and returns { status: 'pending-review', draftId, skillId,
+    scope, destination, message }. It does NOT write SKILL.md or make the skill
+    loadable until the user accepts the draft in Ptah Skills. Do not wait, retry,
+    or write SKILL.md yourself.
       scope 'workspace' (default) -> {ws}/.ptah/plugins, THIS project only;
                                      can be committed with the repository.
       scope 'user'                -> ~/.ptah/plugins, installs for every workspace.
@@ -675,6 +683,15 @@ WHEN TO USE:
 
 Every method returns { error } instead of throwing when the service is unavailable or args
 are invalid - always check for .error before using the result.`,
+
+  desktop: `ptah.desktop - Desktop Control (MCP tools only)
+
+Use the ptah_desktop_* MCP tools (ptah_desktop_capabilities, ptah_desktop_list_monitors,
+ptah_desktop_capture_screen, ptah_desktop_capture_region, ptah_desktop_move_pointer,
+ptah_desktop_click, ptah_desktop_scroll, ptah_desktop_drag, ptah_desktop_press_keys,
+ptah_desktop_type_text).
+
+ptah.desktop does not work in execute_code.`,
 };
 
 /**

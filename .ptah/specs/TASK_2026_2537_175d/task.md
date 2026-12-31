@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2537_175d
-status: in_review
+status: done
 type: FEATURE
 title: Add a segmented plan-limit bar option to the chat stats sidebar
 depends_on: []

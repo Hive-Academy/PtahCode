@@ -1,3 +1,5 @@
+import { isBotDraftTool } from './bot-draft-tools';
+import { isDesktopTool } from './desktop-tools';
 import { isSpaceTool } from './space-tools';
 /**
  * Tool privilege for an MCP caller.
@@ -38,6 +40,8 @@ export type McpToolClass =
   | 'file-mutation'
   | 'task-git-mutation'
   | 'browser-control'
+  | 'desktop-control'
+  | 'BOT_DRAFT_TOOLS'
   | 'harness-mutation'
   | 'approval'
   | 'execute-code'
@@ -200,6 +204,29 @@ export const MCP_CRON_WRITE_DENIED_MESSAGE =
   'chat session, where the user approves each change. This caller cannot ' +
   'ask the user, so the call was not run.';
 
+export const MCP_DESKTOP_CONTROL_DENIED_MESSAGE =
+  'Desktop control is only available to an authorized interactive Ptah ' +
+  'chat session. This caller is not permitted to invoke desktop tools.';
+
+/**
+ * True when `name` is a `ptah_desktop_*` tool and the caller's credential does
+ * not prove an authorized interactive session (`kind === 'session'`, non-blank
+ * `sessionId`, `capability === 'privileged'`, and `desktopControl === true`).
+ */
+export function isDesktopControlDenied(
+  name: string,
+  binding: McpCallerBinding | undefined,
+): boolean {
+  if (!isDesktopTool(name)) return false;
+  return (
+    binding?.kind !== 'session' ||
+    typeof binding.sessionId !== 'string' ||
+    binding.sessionId.trim().length === 0 ||
+    binding.capability !== 'privileged' ||
+    binding.desktopControl !== true
+  );
+}
+
 /**
  * True when `name` is a cron write tool and the caller's credential does not
  * prove a host that asks the user first (`cronWriteApproval`). One-shot
@@ -223,6 +250,8 @@ export function toolClass(
 ): McpToolClass {
   if (origin === 'gateway') return 'gateway';
   if (name.startsWith('ptah_browser_')) return 'browser-control';
+  if (isDesktopTool(name)) return 'desktop-control';
+  if (isBotDraftTool(name)) return 'BOT_DRAFT_TOOLS';
   if (name === 'execute_code') return 'execute-code';
   if (name === 'approval_prompt') return 'approval';
   if (NETWORK_TOOLS.has(name)) return 'network';

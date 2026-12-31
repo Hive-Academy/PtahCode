@@ -324,6 +324,42 @@ describe('SettingsRpcHandlers', () => {
   // settings:get / settings:set
   // -------------------------------------------------------------------------
 
+  it('keeps storage failures private when loading voice preferences', async () => {
+    const h = makeHarness();
+    h.handlers.register();
+    h.workspaceProvider.getConfiguration.mockImplementation(() => {
+      throw new Error('Unexpected private preference value');
+    });
+    expect(
+      await call(h, 'settings:get', { key: 'voice.agentPreferences' }),
+    ).toEqual({
+      success: false,
+      error: 'Could not read voice agent preferences',
+    });
+  });
+
+  it('bounds voice preferences before stripping controls and preserves tabs and lines', async () => {
+    const h = makeHarness();
+    h.handlers.register();
+    const key = 'voice.agentPreferences';
+    for (const value of [42, 'a'.repeat(2000) + '\0']) {
+      expect(await call(h, 'settings:set', { key, value })).toMatchObject({
+        success: false,
+      });
+    }
+    expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+    for (const value of ['a'.repeat(2000), 'a\0\tb\r\nc\u007f\u009f', '']) {
+      expect(await call(h, 'settings:set', { key, value })).toEqual({
+        success: true,
+      });
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenLastCalledWith(
+        'ptah',
+        key,
+        value.startsWith('a\0') ? 'a\tb\r\nc' : value,
+      );
+    }
+  });
+
   it('sets and clears the optional compaction threshold', async () => {
     const h = makeHarness();
     h.handlers.register();
@@ -372,6 +408,20 @@ describe('SettingsRpcHandlers', () => {
           call<T>(h, 'settings:get', { key }),
         );
 
+      it.each([
+        ['be brief', 'be brief'],
+        [undefined, ''],
+        [{ path: '/private/x' }, ''],
+      ])('answers voice preferences stored as %j', async (stored, value) => {
+        const h = makeHarness();
+        h.workspaceProvider.getConfiguration.mockReturnValue(stored);
+        h.handlers.register();
+        expect(await remote(h, 'voice.agentPreferences')).toEqual({
+          success: true,
+          value,
+        });
+      });
+
       it.each([0, 1, 15, 50])(
         'answers the valid whole number %d',
         async (n) => {
@@ -412,6 +462,55 @@ describe('SettingsRpcHandlers', () => {
           error: 'Could not read setting',
         });
         expect(JSON.stringify(result)).not.toContain('/home/');
+      });
+
+      it('answers a plain value of a listed key without a descriptor', async () => {
+        const h = makeHarness();
+        h.workspaceProvider.getConfiguration.mockReturnValueOnce('openrouter');
+        h.handlers.register();
+        const key = 'skills.enhancement.provider';
+        expect(await remote(h, key)).toEqual({
+          success: true,
+          value: 'openrouter',
+        });
+        h.workspaceProvider.getConfiguration.mockReturnValueOnce({
+          apiKey: 'x',
+        });
+        expect(await remote(h, key)).toEqual({ success: true });
+      });
+
+      it('answers only the model fields of the CLI agents', async () => {
+        const h = makeHarness();
+        h.workspaceProvider.getConfiguration.mockReturnValue([
+          { id: 'a1', name: 'A', selectedModel: 'm', apiKey: 'planted-key' },
+        ]);
+        h.handlers.register();
+        expect(await remote(h, 'ptahCliAgents')).toEqual({
+          success: true,
+          value: [{ id: 'a1', selectedModel: 'm' }],
+        });
+      });
+
+      it('writes a listed key and hides the raw write error', async () => {
+        const h = makeHarness();
+        h.handlers.register();
+        const write = () =>
+          runWithRpcSource(
+            { kind: 'remote', deviceId: 'd', clientId: 'c' },
+            () =>
+              call(h, 'settings:set', {
+                key: 'agentOrchestration.laneRotation',
+                value: false,
+              }),
+          );
+        expect(await write()).toEqual({ success: true });
+        h.workspaceProvider.setConfiguration.mockRejectedValueOnce(
+          new Error('/private/path planted-key'),
+        );
+        expect(await write()).toEqual({
+          success: false,
+          error: 'Could not save setting',
+        });
       });
 
       it('answers no value for a key that has no descriptor', async () => {

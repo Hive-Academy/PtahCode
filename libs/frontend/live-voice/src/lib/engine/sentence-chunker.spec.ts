@@ -21,6 +21,38 @@ describe('SentenceChunker', () => {
     ]);
   });
 
+  it('does not split after "U.S." inside a sentence', () => {
+    const chunker = new SentenceChunker();
+    expect(chunker.push('The servers in the U.S. ')).toEqual([]);
+    expect(chunker.push('region are ready. ')).toEqual([
+      'The servers in the U.S. region are ready.',
+    ]);
+    chunker.push('The servers are in the U.S.');
+    expect(chunker.flush()).toEqual(['The servers are in the U.S.']);
+  });
+
+  it('does not split "No." before a digit, even across tokens', () => {
+    const chunker = new SentenceChunker();
+    expect(chunker.push('Please read ticket No. ')).toEqual([]);
+    expect(chunker.push('42 before the release. ')).toEqual([
+      'Please read ticket No. 42 before the release.',
+    ]);
+  });
+
+  it('still ends a sentence at "no." before a word and at "لا." before a digit', () => {
+    const chunker = new SentenceChunker();
+    expect(chunker.push('The answer is no. Run ')).toEqual([
+      'The answer is no.',
+    ]);
+    chunker.flush();
+    expect([...chunker.push('The answer is no. '), ...chunker.flush()]).toEqual(
+      ['The answer is no.'],
+    );
+    expect(chunker.push('الإجابة هي لا. 5 اختبارات ')).toEqual([
+      'الإجابة هي لا.',
+    ]);
+  });
+
   it('recognizes Arabic and Urdu sentence endings', () => {
     const chunker = new SentenceChunker();
     expect(chunker.push('هل هذا التقدم مناسب؟ ')).toEqual([

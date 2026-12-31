@@ -7,6 +7,7 @@ export {
   PtahAPIBuilder,
   IDE_CAPABILITIES_TOKEN,
   BROWSER_CAPABILITIES_TOKEN,
+  DESKTOP_CAPABILITIES_TOKEN,
 } from './lib/code-execution/ptah-api-builder.service';
 export {
   CodeExecutionMCP,
@@ -102,6 +103,7 @@ export {
   TavilySearchProvider,
   SerperSearchProvider,
   ExaSearchProvider,
+  KeenableSearchProvider,
 } from './lib/code-execution/services/providers';
 export type {
   WebSearchProviderType,
@@ -114,6 +116,7 @@ export type {
   IBrowserCapabilities,
   BrowserSessionOptions,
 } from './lib/code-execution/namespace-builders/browser-namespace.builder';
+export type { IDesktopCapabilities } from './lib/code-execution/namespace-builders/desktop-namespace.builder';
 export { classifyHost } from './lib/code-execution/namespace-builders/private-network';
 export {
   canonicalPathInsideRoot,
@@ -147,6 +150,20 @@ export {
   ARTIFACT_NOTIFICATION_TOKEN,
   PROJECT_STATE_NOTIFICATION_TOKEN,
 } from './lib/code-execution/mcp-http/http-mcp-server.service';
+export {
+  BOT_DRAFT_TOOLS_TOKEN,
+  BOT_SESSION_PROBE_TOKEN,
+  BOT_DRAFT_SESSION_LOOKUP_TOKEN,
+  type BotDraftSessionLookup,
+} from './lib/code-execution/mcp-core/bot-draft-tokens';
+export {
+  canListBotDraftTools,
+  handleBotDraftToolCall,
+  type BotDraftCaller,
+  type BotDraftToolReply,
+  type BotDraftToolsPort,
+  type BotSessionProbe,
+} from './lib/code-execution/mcp-core/bot-draft-tool-handlers';
 export type { ProjectStateNotification } from './lib/code-execution/mcp-core/project-state-tool-handlers';
 export {
   projectStateFilePath,
@@ -213,3 +230,42 @@ export {
   SpaceStateService,
   SPACE_STATE_SERVICE,
 } from './lib/space/space-state.service';
+
+export {
+  MAX_SKILL_DRAFT_CONTENT_BYTES,
+  MAX_SKILL_DRAFTS_PER_SESSION,
+  MAX_SKILL_DRAFTS_STORED,
+  MAX_SKILL_DRAFTS_TOTAL,
+  MAX_SKILL_SLUG_LENGTH,
+  SKILL_DESTINATION_UNSAFE_ERROR_MESSAGE,
+  SKILL_DRAFT_CHANGED_ERROR_MESSAGE,
+  SKILL_DRAFT_NOT_FOUND_ERROR_MESSAGE,
+  SKILL_EXISTS_ERROR_MESSAGE,
+  TOO_MANY_SKILL_DRAFTS_MESSAGE,
+  TOO_MANY_SKILL_DRAFTS_PER_SESSION_MESSAGE,
+  TOO_MANY_SKILL_DRAFTS_STORED_MESSAGE,
+  SKILL_DRAFTS_BUSY_MESSAGE,
+  SkillDraftRefusalError,
+  SkillDraftsBusyError,
+  SkillDraftStore,
+  assertNoSkillDestinationConflict,
+  canonicalizeWorkspaceRoot,
+  checkSkillDraftConflict,
+  computeSkillDraftContentHash,
+  renderHarnessSkillMarkdown,
+  resolveSkillDestination,
+  sameCanonicalWorkspacePath,
+  sanitizeSkillSlug,
+  validateAllowedTools,
+  verifySkillDraftHash,
+  writeHarnessSkillSource,
+  type ResolvedSkillDestination,
+  type SaveSkillDraftInput,
+  type SkillDestinationConflictOptions,
+  type SkillDraftErrorCode,
+  type SkillDraftProposer,
+  type SkillDraftRecord,
+  type SkillDraftStoreLogger,
+  type SkillDraftStoreOptions,
+  type WriteHarnessSkillSourceResult,
+} from './lib/code-execution/namespace-builders/skill-drafts';

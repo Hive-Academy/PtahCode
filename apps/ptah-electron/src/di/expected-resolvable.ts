@@ -10,7 +10,10 @@ import { GITHUB_SETUP_TOKENS } from './github-setup-composition';
 import { CLI_AGENT_RUNTIME_TOKENS } from '@ptah-extension/cli-agent-runtime';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
-import { SPACE_STATE_SERVICE } from '@ptah-extension/vscode-lm-tools';
+import {
+  DESKTOP_CAPABILITIES_TOKEN,
+  SPACE_STATE_SERVICE,
+} from '@ptah-extension/vscode-lm-tools';
 import {
   LANE_SPEND_LEDGER,
   LANE_SPEND_READER,
@@ -23,6 +26,9 @@ import {
 import { CODEX_RUNTIME_TOKENS } from '@ptah-extension/codex-runtime';
 import {
   AnalyticsRpcHandlers,
+  BOT_CHAT_COMMAND_ROUTER_TOKEN,
+  BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+  BotDraftsRpcHandlers,
   BotsRpcHandlers,
   ConfigScopeRpcHandlers,
   EnhancedPromptsRpcHandlers,
@@ -105,12 +111,22 @@ export const EXPECTED_RESOLVABLE = [
 export const EXPECTED_RESOLVABLE_TOKENS = [
   ['SPACE_HOST', PLATFORM_TOKENS.SPACE_HOST],
   ['SPACE_STATE_SERVICE', SPACE_STATE_SERVICE],
+  ['DESKTOP_CAPABILITIES', DESKTOP_CAPABILITIES_TOKEN],
   ['BOTS_RPC_HANDLERS', BotsRpcHandlers],
+  ['BOT_DRAFTS_RPC_HANDLERS', BotDraftsRpcHandlers],
   ['BOT_REPOSITORY', PERSISTENCE_TOKENS.BOT_REPOSITORY],
+  ['BOT_RUN_REPOSITORY', PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY],
   ['BOT_APPLICATION', BOTS_TOKENS.APPLICATION],
+  ['BOT_CONVERSATION', BOTS_TOKENS.CONVERSATION],
   ['BOT_SOURCE_READER', BOTS_TOKENS.SOURCE_READER],
   ['BOT_CATALOG', BOTS_TOKENS.CATALOG],
   ['BOT_WORKSPACE_AUTHORIZATION', BOTS_TOKENS.WORKSPACE_AUTHORIZATION],
+  ['BOT_SESSION_HOST', BOTS_TOKENS.SESSION_HOST],
+  ['BOT_RUN_POLICY_PROVIDER', SDK_TOKENS.BOT_RUN_POLICY_PROVIDER],
+  ['BOT_RUN_ATTENDANCE', SDK_TOKENS.BOT_RUN_ATTENDANCE],
+  ['BOT_SESSION_OWNERSHIP_GUARD', BOT_SESSION_OWNERSHIP_GUARD_TOKEN],
+  // Required by ChatRpcHandlers (G25 command table).
+  ['BOT_CHAT_COMMAND_ROUTER', BOT_CHAT_COMMAND_ROUTER_TOKEN],
   // Bot-private memory ownership (TASK_2026_2391), bound at the end of
   // `registerMemoryCuratorServices` in phase 2.
   ['MEMORY_OWNER_LIVENESS', MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_LIVENESS],

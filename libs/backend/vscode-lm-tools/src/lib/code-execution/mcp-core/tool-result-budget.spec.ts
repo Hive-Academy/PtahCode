@@ -132,6 +132,8 @@ describe('budget tables', () => {
 
   it('overrides only the tools whose description documents a bound', () => {
     expect(Object.keys(TOOL_RESULT_BUDGET_OVERRIDES).sort()).toEqual([
+      'ptah_bot_propose',
+      'ptah_bot_propose_update',
       'ptah_browser_content',
       'ptah_grep',
       'ptah_inspect',

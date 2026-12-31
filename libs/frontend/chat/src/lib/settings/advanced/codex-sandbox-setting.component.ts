@@ -12,7 +12,11 @@ import {
   viewChild,
   viewChildren,
 } from '@angular/core';
-import { ClaudeRpcService, LoggingService } from '@ptah-extension/core';
+import {
+  ClaudeRpcService,
+  LoggingService,
+  VSCodeService,
+} from '@ptah-extension/core';
 import {
   CODEX_SANDBOX_MODES,
   DEFAULT_CODEX_SANDBOX_MODE,
@@ -135,181 +139,195 @@ function isSandboxMode(value: unknown): value is CodexSandboxMode {
         [icon]="ShieldCheckIcon"
         flushInGlass
       >
-      <!-- The sr-only span keeps the aria-labelledby id of the outer section. -->
-      <span class="sr-only" id="codex-sandbox-heading">Codex sandbox</span>
-      <p
-        id="codex-sandbox-scope"
-        class="text-xs text-base-content-muted"
-        data-testid="codex-sandbox-scope"
-      >
-        Applies to all new Codex chat turns and Codex CLI lanes.
-      </p>
+        <!-- The sr-only span keeps the aria-labelledby id of the outer section. -->
+        <span class="sr-only" id="codex-sandbox-heading">Codex sandbox</span>
+        <p
+          id="codex-sandbox-scope"
+          class="text-xs text-base-content-muted"
+          data-testid="codex-sandbox-scope"
+        >
+          Applies to all new Codex chat turns and Codex CLI lanes.
+        </p>
 
-      @switch (load()) {
-        @case ('loading') {
-          <p
-            class="text-xs text-base-content-muted"
-            role="status"
-            aria-live="polite"
-            data-testid="codex-sandbox-loading"
-          >
-            Loading Codex sandbox…
-          </p>
-        }
-        @case ('error') {
-          <div role="alert" class="space-y-1.5">
-            <p data-testid="codex-sandbox-load-error">
-              The Codex sandbox setting could not be read. Your saved setting
-              has not changed.
+        @switch (load()) {
+          @case ('loading') {
+            <p
+              class="text-xs text-base-content-muted"
+              role="status"
+              aria-live="polite"
+              data-testid="codex-sandbox-loading"
+            >
+              Loading Codex sandbox…
             </p>
-            <button
-              type="button"
-              ptahButton
-              (click)="reload()"
-              data-testid="codex-sandbox-retry"
-            >
-              Retry Codex sandbox
-            </button>
-          </div>
-        }
-        @default {
-          <fieldset
-            class="flex max-w-xl flex-col gap-1"
-            aria-describedby="codex-sandbox-scope codex-sandbox-precedence"
-            data-testid="codex-sandbox-choices"
-          >
-            <legend class="sr-only">Codex sandbox mode</legend>
-            @for (choice of choices; track choice.value) {
-              <label
-                class="flex cursor-pointer items-start gap-2 rounded px-1.5 py-1 text-base-content transition-colors hover:bg-base-200/50"
-              >
-                <input
-                  #modeRadio
-                  type="radio"
-                  name="codex-sandbox-mode"
-                  [class]="'radio radio-xs mt-0.5 ' + focusRing"
-                  [value]="choice.value"
-                  [checked]="selected() === choice.value"
-                  [attr.aria-describedby]="'codex-sandbox-' + choice.value + '-help'"
-                  [ptahBusyDisabled]="busy()"
-                  (change)="select(choice.value)"
-                  [attr.data-testid]="'codex-sandbox-' + choice.value"
-                />
-                <span class="flex-1">
-                  <span class="block text-xs font-medium text-base-content">{{
-                    choice.label
-                  }}</span>
-                  @if (choice.value === fullAccess) {
-                    <!-- Full access is the default, so its warning is always visible next to it. -->
-                    <span
-                      [id]="'codex-sandbox-' + choice.value + '-help'"
-                      class="mt-1 block rounded border border-warning/40 bg-warning/10 px-2 py-1 text-xs text-base-content"
-                      data-testid="codex-sandbox-warning"
-                      >{{ choice.help }}</span
-                    >
-                  } @else {
-                    <span
-                      [id]="'codex-sandbox-' + choice.value + '-help'"
-                      class="block text-xs text-base-content-muted"
-                      >{{ choice.help }}</span
-                    >
-                  }
-                </span>
-              </label>
-              @if (choice.value === lastWorkspaceWrite) {
-                <p
-                  class="ml-6 px-1.5 text-xs text-base-content-muted"
-                  data-testid="codex-sandbox-windows-note"
-                >
-                  {{ windowsNote }}
-                </p>
-              }
-            }
-          </fieldset>
-
-          @if (confirming()) {
-            <div
-              role="group"
-              aria-labelledby="codex-sandbox-confirm-title"
-              aria-describedby="codex-sandbox-danger-full-access-help"
-              class="flex max-w-xl flex-col gap-2 rounded border border-warning/40 bg-warning/10 p-2.5"
-              data-testid="codex-sandbox-confirm"
-              (keydown.escape)="cancelFullAccess($event)"
-            >
-              <!-- The warning itself sits next to the Full access option; the group is described by it. -->
-              <p
-                id="codex-sandbox-confirm-title"
-                class="text-xs font-semibold text-base-content"
-              >
-                Switch Codex to full access? Read the warning above first.
+          }
+          @case ('error') {
+            <div role="alert" class="space-y-1.5">
+              <p data-testid="codex-sandbox-load-error">
+                The Codex sandbox setting could not be read. Your saved setting
+                has not changed.
               </p>
-              <div class="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  [class]="
-                    'btn btn-outline btn-sm border-error text-base-content ' +
-                    focusRing
-                  "
-                  [ptahBusyDisabled]="busy()"
-                  (click)="confirmFullAccess()"
-                  data-testid="codex-sandbox-confirm-button"
-                >
-                  Use full access
-                </button>
-                <button
-                  #confirmCancel
-                  type="button"
-                  ptahButton
-                  variant="ghost"
-                  [busy]="busy()"
-                  (click)="cancelFullAccess()"
-                  data-testid="codex-sandbox-cancel-button"
-                >
-                  Cancel
-                </button>
-              </div>
+              <button
+                type="button"
+                ptahButton
+                (click)="reload()"
+                data-testid="codex-sandbox-retry"
+              >
+                Retry Codex sandbox
+              </button>
             </div>
           }
+          @default {
+            <fieldset
+              class="flex max-w-xl flex-col gap-1"
+              aria-describedby="codex-sandbox-scope codex-sandbox-precedence"
+              data-testid="codex-sandbox-choices"
+            >
+              <legend class="sr-only">Codex sandbox mode</legend>
+              @for (choice of choices; track choice.value) {
+                <label
+                  class="flex cursor-pointer items-start gap-2 rounded px-1.5 py-1 text-base-content transition-colors hover:bg-base-200/50"
+                >
+                  <input
+                    #modeRadio
+                    type="radio"
+                    name="codex-sandbox-mode"
+                    [class]="'radio radio-xs mt-0.5 ' + focusRing"
+                    [value]="choice.value"
+                    [checked]="selected() === choice.value"
+                    [attr.aria-describedby]="
+                      'codex-sandbox-' + choice.value + '-help'
+                    "
+                    [ptahBusyDisabled]="
+                      busy() ||
+                      (!vscode.fullAutoAvailable &&
+                        choice.value === fullAccess &&
+                        saved() !== fullAccess)
+                    "
+                    (change)="select(choice.value)"
+                    [attr.data-testid]="'codex-sandbox-' + choice.value"
+                  />
+                  <span class="flex-1">
+                    <span class="block text-xs font-medium text-base-content">{{
+                      choice.label
+                    }}</span>
+                    @if (choice.value === fullAccess) {
+                      <!-- Full access is the default, so its warning is always visible next to it. -->
+                      <span
+                        [id]="'codex-sandbox-' + choice.value + '-help'"
+                        class="mt-1 block rounded border border-warning/40 bg-warning/10 px-2 py-1 text-xs text-base-content"
+                        data-testid="codex-sandbox-warning"
+                        >{{ choice.help }}</span
+                      >
+                    } @else {
+                      <span
+                        [id]="'codex-sandbox-' + choice.value + '-help'"
+                        class="block text-xs text-base-content-muted"
+                        >{{ choice.help }}</span
+                      >
+                    }
+                  </span>
+                </label>
+                @if (choice.value === lastWorkspaceWrite) {
+                  <p
+                    class="ml-6 px-1.5 text-xs text-base-content-muted"
+                    data-testid="codex-sandbox-windows-note"
+                  >
+                    {{ windowsNote }}
+                  </p>
+                }
+              }
+            </fieldset>
 
-          <p
-            class="text-xs text-base-content"
-            aria-live="polite"
-            data-testid="codex-sandbox-effective"
-          >
-            @if (saved() === null) {
-              Effective policy unknown.
-            } @else {
-              In effect: {{ effectiveLabel() }}
+            @if (confirming()) {
+              <div
+                role="group"
+                aria-labelledby="codex-sandbox-confirm-title"
+                aria-describedby="codex-sandbox-danger-full-access-help"
+                class="flex max-w-xl flex-col gap-2 rounded border border-warning/40 bg-warning/10 p-2.5"
+                data-testid="codex-sandbox-confirm"
+                (keydown.escape)="cancelFullAccess($event)"
+              >
+                <!-- The warning itself sits next to the Full access option; the group is described by it. -->
+                <p
+                  id="codex-sandbox-confirm-title"
+                  class="text-xs font-semibold text-base-content"
+                >
+                  Switch Codex to full access? Read the warning above first.
+                </p>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    [class]="
+                      'btn btn-outline btn-sm border-error text-base-content ' +
+                      focusRing
+                    "
+                    [ptahBusyDisabled]="busy()"
+                    (click)="confirmFullAccess()"
+                    data-testid="codex-sandbox-confirm-button"
+                  >
+                    Use full access
+                  </button>
+                  <button
+                    #confirmCancel
+                    type="button"
+                    ptahButton
+                    variant="ghost"
+                    [busy]="busy()"
+                    (click)="cancelFullAccess()"
+                    data-testid="codex-sandbox-cancel-button"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
             }
-          </p>
-          @if (saved() === null) {
-            <button type="button" ptahButton
-              [busy]="busy()" (click)="reload()"
-              data-testid="codex-sandbox-reload">Reload effective policy</button>
+
+            <p
+              class="text-xs text-base-content"
+              aria-live="polite"
+              data-testid="codex-sandbox-effective"
+            >
+              @if (saved() === null) {
+                Effective policy unknown.
+              } @else {
+                In effect: {{ effectiveLabel() }}
+              }
+            </p>
+            @if (saved() === null) {
+              <button
+                type="button"
+                ptahButton
+                [busy]="busy()"
+                (click)="reload()"
+                data-testid="codex-sandbox-reload"
+              >
+                Reload effective policy
+              </button>
+            }
+            <p
+              id="codex-sandbox-precedence"
+              class="text-xs text-base-content-muted"
+              data-testid="codex-sandbox-precedence"
+            >
+              For runs Ptah starts, this choice takes precedence over
+              ~/.codex/config.toml. A change applies from the next turn; a turn
+              that is already running keeps its sandbox.
+            </p>
+            <p
+              class="text-xs text-base-content-muted"
+              data-testid="codex-sandbox-approval"
+            >
+              Approval prompts in Codex chat still follow your permission level.
+              Codex CLI lanes run without approval prompts.
+            </p>
           }
-          <p
-            id="codex-sandbox-precedence"
-            class="text-xs text-base-content-muted"
-            data-testid="codex-sandbox-precedence"
-          >
-            For runs Ptah starts, this choice takes precedence over
-            ~/.codex/config.toml. A change applies from the next turn; a turn
-            that is already running keeps its sandbox.
-          </p>
-          <p
-            class="text-xs text-base-content-muted"
-            data-testid="codex-sandbox-approval"
-          >
-            Approval prompts in Codex chat still follow your permission level.
-            Codex CLI lanes run without approval prompts.
-          </p>
         }
-      }
       </ptah-form-section>
     </section>
   `,
 })
 export class CodexSandboxSettingComponent implements OnInit {
+  protected readonly vscode = inject(VSCodeService);
   private readonly rpc = inject(ClaudeRpcService);
   private readonly logger = inject(LoggingService);
   private readonly injector = inject(Injector);
@@ -368,7 +386,8 @@ export class CodexSandboxSettingComponent implements OnInit {
 
   /** A radio pick: full access opens the confirm; any other mode saves at once. */
   protected select(mode: CodexSandboxMode): void {
-    if (this.busy()) return;
+    if (this.busy() || (!this.vscode.fullAutoAvailable && mode === FULL_ACCESS))
+      return;
     if (mode === FULL_ACCESS) {
       if (this.saved() === FULL_ACCESS) return;
       this.pending.set(mode);
@@ -384,7 +403,8 @@ export class CodexSandboxSettingComponent implements OnInit {
   }
 
   protected confirmFullAccess(): void {
-    if (!this.confirming() || this.busy()) return;
+    if (!this.vscode.fullAutoAvailable || !this.confirming() || this.busy())
+      return;
     this.confirming.set(false);
     void this.save(FULL_ACCESS);
   }
@@ -431,6 +451,13 @@ export class CodexSandboxSettingComponent implements OnInit {
    * to `mode` is a save; any other outcome keeps (or shows) the mode the host reported.
    */
   private async write(mode: CodexSandboxMode): Promise<WriteResult> {
+    if (
+      !this.vscode.fullAutoAvailable &&
+      mode === FULL_ACCESS &&
+      this.saved() !== FULL_ACCESS
+    ) {
+      return { ok: false, message: NOT_SAVED };
+    }
     const answer = await this.set(mode);
     if (answer === 'refused') return { ok: false, message: NOT_SAVED };
     const effective = await this.readEffective();

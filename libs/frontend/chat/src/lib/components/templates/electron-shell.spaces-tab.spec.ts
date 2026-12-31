@@ -141,6 +141,9 @@ describe('ElectronShellComponent Space tabs', () => {
           useValue: {
             breakpoint: breakpointSignal,
             isCompact: computed(() => breakpointSignal() === 'compact'),
+            isMedium: computed(() => breakpointSignal() === 'medium'),
+            isExpanded: computed(() => breakpointSignal() === 'expanded'),
+            isBelowExpanded: computed(() => breakpointSignal() !== 'expanded'),
           },
         },
         { provide: AppStateManager, useValue: appStateStub },
@@ -160,6 +163,7 @@ describe('ElectronShellComponent Space tabs', () => {
           useValue: {
             isElectron: options.isElectron ?? true,
             isRemoteClient: options.isRemoteClient ?? false,
+            isAvailableRemotely: () => true,
             getPtahIconUri: () => 'icon.png',
             config: () => ({ platform: 'linux' }),
           },

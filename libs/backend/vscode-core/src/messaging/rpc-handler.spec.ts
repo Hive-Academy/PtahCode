@@ -3,7 +3,11 @@ import { container } from 'tsyringe';
 import { BACKGROUND_PIN_SAVE_REFUSAL } from '@ptah-extension/shared';
 import { TOKENS } from '../di/tokens';
 import { RpcHandler } from './rpc-handler';
-import { RpcUserError } from './rpc-types';
+import {
+  FixedTextUserError,
+  RemoteCallerRefusal,
+  RpcUserError,
+} from './rpc-types';
 import { hangBreadcrumbs } from '../diagnostics/hang-breadcrumbs';
 
 describe('RpcHandler.handleMessage — RpcUserError handling', () => {
@@ -40,6 +44,32 @@ describe('RpcHandler.handleMessage — RpcUserError handling', () => {
 
   afterEach(() => {
     container.clearInstances();
+  });
+
+  it('shows a paired device fixed texts only', async () => {
+    const errors = [
+      new RemoteCallerRefusal('Enter the key again.'),
+      new FixedTextUserError('Connect a bot token.', 'REVIEW_DISABLED'),
+      new RpcUserError('private text', 'INVALID_PARAMS'),
+    ];
+    handler.registerMethod('settings:get', async () => {
+      throw errors.shift();
+    });
+    const send = () =>
+      handler.handleMessage(
+        { method: 'settings:get', params: {}, correlationId: 'c' },
+        { diagnostics: 'redacted' },
+      );
+    expect(await send()).toMatchObject({
+      success: false,
+      error: 'Enter the key again.',
+      errorCode: 'REMOTE_FORBIDDEN',
+    });
+    expect(await send()).toMatchObject({
+      error: 'Connect a bot token.',
+      errorCode: 'REVIEW_DISABLED',
+    });
+    expect(await send()).toMatchObject({ error: 'Remote RPC refused' });
   });
 
   it('returns structured errorCode and skips Sentry when handler throws RpcUserError', async () => {
@@ -186,7 +216,7 @@ describe('RpcHandler.handleMessage — RpcUserError handling', () => {
     );
     expect(logger.error).toHaveBeenCalledWith(
       'RpcHandler: Method "session:list" failed',
-      { correlationId },
+      { correlationId, errorName: 'TypeError' },
     );
     expect(
       JSON.stringify([

@@ -159,7 +159,11 @@ export function displayStatus(child: SessionChildSnapshot): string {
 function deliveryText(
   last: NonNullable<SessionChildSnapshot['lastCompletion']>,
 ): string {
-  if (last.delivered) return 'delivered';
+  if (last.delivered) {
+    return last.quiet
+      ? 'delivered quietly (no parent turn started)'
+      : 'delivered';
+  }
   return `not delivered${parenthesised(last.refusal)}`;
 }
 
@@ -322,7 +326,7 @@ function formatChild(child: SessionChildSnapshot): string {
   if (child.heldCompletion) {
     const held = child.heldCompletion;
     lines.push(
-      `  held completion: turn ${held.turn}, ${held.verdict}, since ${held.heldSince}`,
+      `  ${held.quiet ? 'quiet completion note' : 'held completion'}: turn ${held.turn}, ${held.verdict}, since ${held.heldSince}`,
     );
   }
   if (child.lastRefusedReport) {

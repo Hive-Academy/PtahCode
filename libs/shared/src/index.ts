@@ -20,6 +20,8 @@ export * from './lib/types/rpc.types';
 export { isValidSpacePath } from './mcp-apps-contracts/space-path';
 export * from './lib/types/rpc-bots.types';
 export * from './lib/types/rpc-bots.schemas';
+export * from './lib/types/rpc-bots-conversation.types';
+export * from './lib/types/rpc-bots-conversation.schemas';
 export * from './lib/types/rpc/machine-security-profile';
 export * from './lib/types/source-slug';
 export * from './lib/types/sdk-hook.types';
@@ -57,6 +59,7 @@ export type * from './mcp-apps-contracts/artifact.types';
 export * from './lib/types/ptah-cli.types';
 export * from './lib/types/agent-permission.types';
 export * from './lib/types/mcp-directory.types';
+export * from './lib/types/mcp-import.types';
 export * from './lib/types/mcp-registry-config.mapper';
 export * from './lib/types/task-spec.types';
 export * from './lib/types/task-end-hook.types';
@@ -85,6 +88,7 @@ export * from './lib/types/agent-turn-usage.types';
 export * from './lib/types/agent-action.types';
 export * from './lib/utils/agent-budget-policy';
 export * from './lib/types/advanced-settings.types';
+export * from './lib/types/remote-setting-keys';
 export * from './lib/type-guards/guards';
 export * from './lib/cli-version-label';
 export * from './lib/utils/message-normalizer';
@@ -120,6 +124,7 @@ export * from './lib/constants/environment.constants';
 export * from './lib/constants/workspace-scan.constants';
 export * from './lib/constants/git-operation.constants';
 export * from './lib/constants/stack-profiles';
+export * from './lib/constants/chat-persona.constants';
 export * from './lib/connectors/ptah-connectors.catalog';
 
 export type {
@@ -138,6 +143,8 @@ export { SCOPED_SETTING_KEYS } from './lib/types/rpc/rpc-auth.types';
 
 export type {
   ApiLaneSpend,
+  AppliedModelRate,
+  LaneModelRate,
   LaneSpend,
   LaneSpendPeriod,
   PlanLaneUsage,
@@ -149,3 +156,6 @@ export * from './lib/tool-guidance/tool-substitutions';
 export * from './lib/tool-guidance/tool-guidance.render';
 export * from './lib/tool-guidance/tool-call-classify';
 export * from './lib/tool-guidance/tool-call-summary';
+export * from './lib/types/rpc-bot-drafts.schemas';
+export * from './lib/types/rpc-bot-drafts.types';
+export * from './lib/desktop-control-redaction';

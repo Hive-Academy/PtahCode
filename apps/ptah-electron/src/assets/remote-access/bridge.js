@@ -60,6 +60,18 @@
     authOk: 'auth:ok',
     rpcCall: 'rpc:call',
     rpcResponse: 'rpc:response',
+    ping: 'remote:ping',
+    pong: 'remote:pong',
+  };
+  const REMOTE_PING = {
+    feature: 'ping',
+    wakeBurstMs: 250,
+    minIntervalMs: 1250,
+    timeoutMinMs: 4000,
+    timeoutInitialMs: 5000,
+    timeoutMaxMs: 8000,
+    timeoutMultiplier: 3,
+    stormCooldownMs: 30000,
   };
   const RECONNECT_MESSAGE_TYPE = 'remote:reconnected';
   const PANEL_ID = 'ptah.panel.remote';
@@ -71,12 +83,28 @@
     protocol: 'ptah.remote.reloadOnce.protocol.v1',
     tooBig: 'ptah.remote.reloadOnce.tooBig.v1',
   };
+  /** Per-tab flag: the last close was the desktop app quitting (close 4410, reason 'quit'). */
+  const HOST_QUIT_FLAG = 'ptah.remote.hostQuit.v1';
+  /** Per-tab start of the current run of session-check 403s after a quit. */
+  const FIRST_403_KEY = 'ptah.remote.firstForbidden.v1';
+  /** The quit time counts as a restart for this long (a restart, not an old quit). */
+  const HOST_QUIT_TTL_MS = 30 * 60 * 1000;
+  /** After a quit, session-check 403s count as unreachable for this long (host still starting). */
+  const HOST_QUIT_FORBIDDEN_GRACE_MS = 3 * 60 * 1000;
+  const HOST_QUIT_REASON = 'quit';
+  const RESTARTED_PAIR_REASON = 'restarted';
+  const LOOPBACK_HOSTNAMES = ['127.0.0.1', 'localhost', '[::1]', '::1'];
   const BACKOFF_START_MS = 1000;
   const BACKOFF_MAX_MS = 30000;
   const MAX_FAILED_UPGRADES_WITH_SESSION = 5;
   const OUTAGE_LIMIT_MS = 10 * 60 * 1000;
+  /** Least time between the starts of two wake windows after the outage limit. */
+  const WAKE_WINDOW_MIN_GAP_MS = 15000;
   const SESSION_TIMEOUT_MS = 10000;
   const TOO_BIG_RELOAD_DELAY_MS = 2000;
+  /** A requested reload that has not replaced the page after this long needs a Reload button. */
+  const RELOAD_ASSIST_DELAY_MS = 5000;
+  const ACCESS_END_INTENT_TTL_MS = 30000;
   const CONNECTION_LOST = 'Remote connection lost';
   const MESSAGE_TOO_LARGE =
     'Message too large for a remote connection. Send fewer images.';
@@ -110,10 +138,21 @@
       body: 'Ptah did not answer for 10 minutes. Check that your computer is on, Ptah is open, and Tailscale is connected on both devices.',
       action: 'retry',
     },
+    restarting: {
+      title: 'Ptah on your computer is closed or restarting',
+      body: 'Reconnecting automatically. Actions that were in progress may have failed.',
+      action: null,
+      busy: true,
+    },
     disabled: {
       title: 'Remote access is off on the desktop',
       body: 'Turn it on again in Ptah on your computer, then retry.',
       action: 'retry',
+    },
+    'disabled-here': {
+      title: 'Remote access is now off',
+      body: 'You turned it off from this device. Turn it on again in Ptah on your computer, then pair this device again.',
+      action: 'pair',
     },
     'too-many-tabs': {
       title: 'Too many open Ptah tabs for this device',
@@ -133,6 +172,11 @@
     'message-too-large': {
       title: 'Message too large',
       body: 'That message was too large to send. Shorten it or attach less.',
+      action: 'reload',
+    },
+    'reload-needed': {
+      title: 'This page needs a reload',
+      body: 'Ptah asked the browser to reload this page and it has not happened. Select Reload to load it again. Text that you have not sent is lost.',
       action: 'reload',
     },
     'protocol-error': {
@@ -194,6 +238,80 @@
     try {
       window.sessionStorage.setItem(key, '1');
       return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function clearTabFlag(key) {
+    try {
+      window.sessionStorage.removeItem(key);
+    } catch {
+      // Storage unavailable: the flag cannot be set either.
+    }
+  }
+
+  /** True after the desktop app quit, in this page or before a reload of this tab. */
+  function hostQuitSeen() {
+    let at = hostQuitAt;
+    if (at === null) {
+      try {
+        const stored = Number(window.sessionStorage.getItem(HOST_QUIT_FLAG));
+        at = Number.isFinite(stored) && stored > 0 ? stored : null;
+      } catch {
+        at = null;
+      }
+    }
+    if (at === null) return false;
+    const now = Date.now();
+    if (at > now) {
+      // The clock stepped back: count the quit from now on.
+      at = now;
+      hostQuitAt = now;
+    }
+    return now - at <= HOST_QUIT_TTL_MS;
+  }
+
+  function readFirst403() {
+    try {
+      const stored = Number(window.sessionStorage.getItem(FIRST_403_KEY));
+      if (Number.isFinite(stored) && stored > 0) return stored;
+    } catch {
+      // Storage unavailable: use the in-memory value.
+    }
+    return first403At;
+  }
+
+  function writeFirst403(at) {
+    first403At = at;
+    try {
+      if (at === null) window.sessionStorage.removeItem(FIRST_403_KEY);
+      else window.sessionStorage.setItem(FIRST_403_KEY, String(at));
+    } catch {
+      // The in-memory value still serves this page.
+    }
+  }
+
+  function noteHostQuit() {
+    // A new quit starts a new 403 run: nothing is inherited from an earlier one.
+    writeFirst403(null);
+    hostQuitAt = Date.now();
+    try {
+      window.sessionStorage.setItem(HOST_QUIT_FLAG, String(hostQuitAt));
+    } catch {
+      // The in-memory time still serves this page.
+    }
+  }
+
+  function clearHostQuit() {
+    hostQuitAt = null;
+    writeFirst403(null);
+    clearTabFlag(HOST_QUIT_FLAG);
+  }
+
+  function isLoopbackOrigin() {
+    try {
+      return LOOPBACK_HOSTNAMES.indexOf(window.location.hostname) !== -1;
     } catch {
       return false;
     }
@@ -370,6 +488,7 @@
 
   let socket = null;
   let authed = false;
+  let supportsPing = false;
   let started = false;
   let modulesStarted = false;
   let moduleLoadFailed = false;
@@ -380,13 +499,37 @@
   let outageStartedAt = null;
   let stoppedByOutage = false;
   let wakeWindowDeadline = null;
-  let wakeAttemptUsed = false;
+  /** Start time of the last wake window. Each real wake may open a new one, 15 s apart at least. */
+  let lastWindowStartAt = -Infinity;
+  /** The page was hidden, blurred or frozen since the last wake: a focus event then is a real wake. */
+  let awayFlag = false;
+  /** One timer that replays a real wake that the 15 s gap denied. */
+  let deferredWakeTimer = null;
+  /** The desktop app announced a quit and has not authenticated this page since. */
+  let hostQuitAt = null;
+  /** Start of the current run of session-check 403s after a quit. */
+  let first403At = null;
   let retryTimer = null;
+  let retryDueAt = null;
+  let reloadTimer = null;
+  /** Time of the last reload request and the timer that checks it (see reloadPage). */
+  let reloadRequestedAt = null;
+  let reloadAssistTimer = null;
   let countdownTimer = null;
   /** The ten-minute outage deadline across attempts (design 6.2, O4). */
   let outageTimer = null;
   /** Cancels the session check in flight, if any, without scheduling a retry. */
   let cancelSessionCheckFn = null;
+  let nextPingId = 1;
+  let probeInFlight = null;
+  let deferredProbeTimer = null;
+  let lastProbe = null;
+  let lastPingSentAt = -Infinity;
+  let lastPongAt = -Infinity;
+  let lastRttMs = null;
+  let lastWakeAt = -Infinity;
+  let fastReconnectCooldownUntil = -Infinity;
+  let accessEndIntent = null;
   const pendingCalls = new Set();
   const pushQueue = [];
 
@@ -407,9 +550,13 @@
   }
 
   function goToPair(reason) {
+    accessEndIntent = null;
+    clearDeferredWake();
     stopped = true;
     stoppedByOutage = false;
     wakeWindowDeadline = null;
+    supportsPing = false;
+    clearProbeState();
     cancelSessionCheck();
     clearTimers();
     clearOutageTimer();
@@ -420,13 +567,60 @@
   }
 
   function reloadPage() {
+    if (reloadTimer !== null) {
+      clearTimeout(reloadTimer);
+      reloadTimer = null;
+    }
+    clearDeferredWake();
     stopped = true;
     stoppedByOutage = false;
     wakeWindowDeadline = null;
+    supportsPing = false;
+    clearProbeState();
     cancelSessionCheck();
     clearTimers();
     clearOutageTimer();
+    // Until the navigation commits the old document stays alive. Cut it off the
+    // way the freeze handler does, so no push reaches it and no call of it goes
+    // out: detach the socket (its listeners then ignore every frame and its
+    // close), clear authentication, drop queued pushes, fail pending calls and
+    // close the socket. Safe with no socket, with a closing one and on a second
+    // call. The host lets the fresh page take over the one live connection of
+    // this device, so the closed socket does not block it.
+    const ws = socket;
+    socket = null;
+    authed = false;
+    pushQueue.length = 0;
+    failPendingCalls();
+    if (ws) {
+      try {
+        ws.close(1000);
+      } catch {
+        // Already closed.
+      }
+    }
     window.location.reload();
+    // A blocked or ignored reload leaves this page stopped. If the document is
+    // still here after a short time, offer a Reload button. No automatic retry.
+    reloadRequestedAt = Date.now();
+    if (reloadAssistTimer !== null) clearTimeout(reloadAssistTimer);
+    reloadAssistTimer = setTimeout(showReloadNeeded, RELOAD_ASSIST_DELAY_MS);
+  }
+
+  function showReloadNeeded() {
+    if (reloadAssistTimer !== null) {
+      clearTimeout(reloadAssistTimer);
+      reloadAssistTimer = null;
+    }
+    // A state that already offers Reload keeps its own text.
+    if (
+      currentState &&
+      !currentState.noAction &&
+      STATES[currentState.id].action === 'reload'
+    ) {
+      return;
+    }
+    showOverlay('reload-needed');
   }
 
   function cancelSessionCheck() {
@@ -437,7 +631,8 @@
     }
   }
 
-  function clearTimers() {
+  function clearTimers(preserveRetryDueAt) {
+    if (!preserveRetryDueAt) retryDueAt = null;
     if (retryTimer !== null) {
       clearTimeout(retryTimer);
       retryTimer = null;
@@ -455,6 +650,9 @@
   }
 
   function failCall(correlationId, error) {
+    if (accessEndIntent && accessEndIntent.correlationId === correlationId) {
+      accessEndIntent = null;
+    }
     pendingCalls.delete(correlationId);
     dispatchToRenderer({
       type: FRAME_TYPES.rpcResponse,
@@ -485,6 +683,17 @@
 
   function postMessage(message) {
     const correlationId = rpcCorrelationId(message);
+    if (
+      correlationId &&
+      (message.payload.method === 'remoteAccess:signOutAllDevices' ||
+        message.payload.method === 'remoteAccess:disable')
+    ) {
+      accessEndIntent = {
+        method: message.payload.method,
+        correlationId: correlationId,
+        at: Date.now(),
+      };
+    }
     let serialized;
     try {
       serialized = JSON.stringify(message);
@@ -492,7 +701,10 @@
       if (correlationId) failCall(correlationId, CONNECTION_LOST);
       return;
     }
-    if (typeof serialized !== 'string') return;
+    if (typeof serialized !== 'string') {
+      if (correlationId) failCall(correlationId, CONNECTION_LOST);
+      return;
+    }
     if (byteLength(serialized) > MAX_PAYLOAD_BYTES) {
       // Fail the call locally so the host never closes the socket with 1009.
       if (correlationId) failCall(correlationId, MESSAGE_TOO_LARGE);
@@ -535,6 +747,7 @@
   }
 
   function onSocketMessage(event) {
+    clearProbeDeadline();
     if (typeof event.data !== 'string') return;
     let frame;
     try {
@@ -549,10 +762,20 @@
       }
       return;
     }
+    if (frame.type === FRAME_TYPES.pong) {
+      onPongFrame(frame);
+      return;
+    }
     if (
       frame.type === FRAME_TYPES.rpcResponse &&
       typeof frame.correlationId === 'string'
     ) {
+      if (
+        accessEndIntent &&
+        accessEndIntent.correlationId === frame.correlationId
+      ) {
+        accessEndIntent = null;
+      }
       pendingCalls.delete(frame.correlationId);
       dispatchToRenderer(frame);
       return;
@@ -565,9 +788,9 @@
       capabilities !== null &&
       typeof capabilities === 'object' &&
       !Array.isArray(capabilities) &&
-      capabilities.v === 1 &&
-      capabilities.permissionCeiling === 'auto-edit' &&
-      capabilities.alwaysAllow === false &&
+      capabilities.v === 2 &&
+      capabilities.permissionCeiling === 'yolo' &&
+      capabilities.alwaysAllow === true &&
       Array.isArray(capabilities.unavailable) &&
       capabilities.unavailable.every(function (entry) {
         return (
@@ -590,6 +813,31 @@
       permissionCeiling: 'auto-edit',
       alwaysAllow: false,
     });
+  }
+
+  /**
+   * A comparable form of a validated snapshot. The order of `unavailable`
+   * does not matter and the keys of each entry are sorted.
+   */
+  function capabilitiesKey(capabilities) {
+    if (!capabilities || capabilities.incomplete === true) return 'incomplete';
+    const entries = capabilities.unavailable
+      .map(function (entry) {
+        const sorted = {};
+        Object.keys(entry)
+          .sort()
+          .forEach(function (key) {
+            sorted[key] = entry[key];
+          });
+        return JSON.stringify(sorted);
+      })
+      .sort();
+    return JSON.stringify([
+      capabilities.v,
+      capabilities.permissionCeiling,
+      capabilities.alwaysAllow,
+      entries,
+    ]);
   }
 
   function buildConfig(config, capabilities) {
@@ -619,16 +867,39 @@
   }
 
   function onAuthOk(frame) {
+    const nextConfig = buildConfig(frame.config, frame.capabilities);
+    if (
+      modulesStarted &&
+      window.ptahConfig &&
+      capabilitiesKey(window.ptahConfig.remoteCapabilities) !==
+        capabilitiesKey(nextConfig.remoteCapabilities)
+    ) {
+      // Another permission snapshot means another host build or setting. The
+      // loaded renderer code and its mounted controls read the old one, so
+      // start clean. Nothing reaches the old page and no reconnect push goes to
+      // it. `stopped` (set by reloadPage) keeps this bridge from reconnecting.
+      // After the reload `modulesStarted` is false, so the reload cannot repeat.
+      cancelSessionCheck();
+      clearTimers();
+      resetRetryState();
+      clearHostQuit();
+      reloadPage();
+      return;
+    }
     authed = true;
+    supportsPing =
+      Array.isArray(frame.features) &&
+      frame.features.indexOf(REMOTE_PING.feature) !== -1;
     cancelSessionCheck();
     clearTimers();
     resetRetryState();
+    clearHostQuit();
     if (modulesStarted && moduleLoadFailed) {
       reloadPage();
       return;
     }
     hideOverlay();
-    window.ptahConfig = buildConfig(frame.config, frame.capabilities);
+    window.ptahConfig = nextConfig;
     if (modulesStarted) {
       // Re-synchronise in place: keep Angular state and ask the renderer to re-pull.
       deliverPush({
@@ -689,6 +960,8 @@
     }
     socket = ws;
     authed = false;
+    supportsPing = false;
+    clearProbeState();
     ws.addEventListener('open', function () {
       if (socket !== ws) return;
       ws.send(
@@ -720,7 +993,7 @@
    * A 4401 close or a session 401 for `attemptedToken`. When another tab paired in the
    * meantime, the stored token differs: keep it and connect again with it (SEC-08).
    */
-  function onUnauthorized(reason, attemptedToken) {
+  function onUnauthorized(reason, attemptedToken, signedOutHere) {
     const current = readToken();
     if (current && current !== attemptedToken) {
       retryNow();
@@ -734,6 +1007,17 @@
       return;
     }
     if (current === attemptedToken) deleteToken();
+    if (exact === 'revoked' && signedOutHere) {
+      clearHostQuit();
+      goToPair('signed-out-here');
+      return;
+    }
+    if (exact === 'revoked' && isLoopbackOrigin() && hostQuitSeen()) {
+      // The desktop app restarted: it signs out the device paired on this computer. Say so
+      // calmly, not as a security event.
+      goToPair(RESTARTED_PAIR_REASON);
+      return;
+    }
     showOverlay(
       exact === 'revoked'
         ? 'revoked'
@@ -746,14 +1030,27 @@
   }
 
   function onClose(code, reason, token, wasAuthed) {
+    const intent = accessEndIntent;
+    accessEndIntent = null;
+    const freshIntent =
+      intent &&
+      Date.now() - intent.at >= 0 &&
+      Date.now() - intent.at < ACCESS_END_INTENT_TTL_MS;
+
     authed = false;
+    supportsPing = false;
+    clearProbeState();
     failPendingCalls();
     if (stopped) return;
     // An intervening successful upgrade ends a run of failed upgrades.
     if (wasAuthed) failedUpgradesWithSession = 0;
     switch (code) {
       case REMOTE_CLOSE.UNAUTHORIZED:
-        onUnauthorized(reason, token);
+        onUnauthorized(
+          reason,
+          token,
+          freshIntent && intent.method === 'remoteAccess:signOutAllDevices',
+        );
         return;
       case REMOTE_CLOSE.PROTOCOL:
         if (
@@ -772,7 +1069,10 @@
         ) {
           stopped = true;
           showOverlay('message-too-large', null, 'Reloading...', true);
-          retryTimer = setTimeout(reloadPage, TOO_BIG_RELOAD_DELAY_MS);
+          reloadTimer = setTimeout(function () {
+            reloadTimer = null;
+            reloadPage();
+          }, TOO_BIG_RELOAD_DELAY_MS);
         } else {
           stop('message-too-large');
         }
@@ -781,6 +1081,23 @@
         scheduleReconnect();
         return;
       case REMOTE_CLOSE.DISABLED:
+        if (reason === HOST_QUIT_REASON) {
+          // The desktop app is closing or restarting: reconnect like an outage.
+          noteHostQuit();
+          scheduleReconnect();
+          return;
+        }
+        if (
+          reason === 'disabled' &&
+          freshIntent &&
+          intent.method === 'remoteAccess:disable'
+        ) {
+          // Turning access off revokes every device: drop this credential, but
+          // not a newer one that another tab stored in the meantime.
+          if (readToken() === token) deleteToken();
+          stop('disabled-here');
+          return;
+        }
         stop('disabled');
         return;
       case REMOTE_CLOSE.TOO_MANY:
@@ -809,21 +1126,45 @@
   }
 
   function stop(stateId) {
+    accessEndIntent = null;
+    clearDeferredWake();
+    if (
+      stateId === 'disabled' ||
+      stateId === 'disabled-here' ||
+      stateId === 'too-many-tabs' ||
+      stateId === 'opened-elsewhere'
+    ) {
+      // These stops end the restart: the flag must not relabel a later revoke.
+      clearHostQuit();
+    }
     stopped = true;
     stoppedByOutage = false;
     wakeWindowDeadline = null;
+    supportsPing = false;
+    clearProbeState();
     cancelSessionCheck();
     clearTimers();
     clearOutageTimer();
     showOverlay(stateId);
   }
 
+  function ensureOutageTimer() {
+    if (outageTimer !== null || outageStartedAt === null) return;
+    const deadline =
+      wakeWindowDeadline !== null
+        ? wakeWindowDeadline
+        : outageStartedAt + OUTAGE_LIMIT_MS;
+    outageTimer = setTimeout(
+      onOutageExpired,
+      Math.max(0, deadline - Date.now()),
+    );
+  }
+
   function noteOutage() {
     if (outageStartedAt === null) {
       outageStartedAt = Date.now();
-      // A separate deadline: a silent socket or a stalled reply fires no other event.
-      outageTimer = setTimeout(onOutageExpired, OUTAGE_LIMIT_MS);
     }
+    ensureOutageTimer();
     if (wakeWindowDeadline !== null) {
       return Date.now() >= wakeWindowDeadline;
     }
@@ -840,10 +1181,12 @@
   /** Abandon any attempt in flight and show O4, allowing one bounded wake window on wake. */
   function expireOutage() {
     if (stopped) return;
+    clearProbeState();
     cancelSessionCheck();
     const ws = socket;
     socket = null;
     authed = false;
+    supportsPing = false;
     if (ws) {
       try {
         ws.close();
@@ -853,9 +1196,8 @@
     }
     failPendingCalls();
     stop('cannot-reach');
-    if (!wakeAttemptUsed) {
-      stoppedByOutage = true;
-    }
+    // A later wake may open a new bounded window (see reconnectNow).
+    stoppedByOutage = true;
   }
 
   /** Ten minutes without a reconnect: abandon the attempt in flight and show O4. */
@@ -870,7 +1212,8 @@
     outageStartedAt = null;
     stoppedByOutage = false;
     wakeWindowDeadline = null;
-    wakeAttemptUsed = false;
+    lastWindowStartAt = -Infinity;
+    clearDeferredWake();
     clearOutageTimer();
   }
 
@@ -941,6 +1284,7 @@
   function onSessionReply(response, token, wasAuthed, settle) {
     if (stopped) return undefined;
     const status = response.status;
+    if (status !== 403 && readFirst403() !== null) writeFirst403(null);
     if (status === 401) {
       // The timeout stays armed while the body is read.
       return response.json().then(
@@ -968,6 +1312,20 @@
       return undefined;
     }
     if (status === 403) {
+      if (hostQuitSeen()) {
+        // The restarting host may not have verified its address yet: keep reconnecting
+        // for a few minutes, then treat the address as not allowed.
+        const now = Date.now();
+        let first = readFirst403();
+        if (first === null || first > now) {
+          first = now;
+          writeFirst403(now);
+        }
+        if (now - first <= HOST_QUIT_FORBIDDEN_GRACE_MS) {
+          onSessionUnreachable();
+          return undefined;
+        }
+      }
       stop('address-not-allowed');
       return undefined;
     }
@@ -991,24 +1349,32 @@
       Math.round(base * (0.75 + Math.random() * 0.5)),
     );
     attempt += 1;
+    armRetry(Date.now() + delay);
+  }
+
+  function armRetry(fireAt) {
     clearTimers();
-    const fireAt = Date.now() + delay;
+    retryDueAt = fireAt;
     showOverlay('reconnecting', null, nextTryText(fireAt));
     countdownTimer = setInterval(function () {
       setMeta(nextTryText(fireAt));
     }, 1000);
-    retryTimer = setTimeout(function () {
-      retryTimer = null;
-      if (countdownTimer !== null) {
-        clearInterval(countdownTimer);
-        countdownTimer = null;
-      }
-      if (noteOutage()) {
-        expireOutage();
-        return;
-      }
-      connect();
-    }, delay);
+    retryTimer = setTimeout(
+      function () {
+        retryTimer = null;
+        retryDueAt = null;
+        if (countdownTimer !== null) {
+          clearInterval(countdownTimer);
+          countdownTimer = null;
+        }
+        if (noteOutage()) {
+          expireOutage();
+          return;
+        }
+        connect();
+      },
+      Math.max(0, fireAt - Date.now()),
+    );
   }
 
   function nextTryText(fireAt) {
@@ -1018,6 +1384,9 @@
 
   function retryNow() {
     stopped = false;
+    supportsPing = false;
+    clearProbeState();
+    fastReconnectCooldownUntil = -Infinity;
     cancelSessionCheck();
     clearTimers();
     resetRetryState();
@@ -1034,8 +1403,42 @@
     );
   }
 
+  function clearDeferredWake() {
+    if (deferredWakeTimer !== null) {
+      clearTimeout(deferredWakeTimer);
+      deferredWakeTimer = null;
+    }
+  }
+
+  /**
+   * A real wake that only the 15 s gap denied is replayed once when the gap ends, so a page
+   * that is visible and stopped by the outage does not wait for Retry.
+   */
+  function deferWake(realWake, now) {
+    if (
+      realWake === false ||
+      deferredWakeTimer !== null ||
+      document.visibilityState === 'hidden'
+    ) {
+      return;
+    }
+    const wait = lastWindowStartAt + WAKE_WINDOW_MIN_GAP_MS - now;
+    if (!(wait > 0)) return;
+    deferredWakeTimer = setTimeout(function () {
+      deferredWakeTimer = null;
+      if (
+        started &&
+        stopped &&
+        stoppedByOutage &&
+        document.visibilityState !== 'hidden'
+      ) {
+        reconnectNow(true);
+      }
+    }, wait);
+  }
+
   function startWakeWindow() {
-    wakeAttemptUsed = true;
+    lastWindowStartAt = Date.now();
     stopped = false;
     stoppedByOutage = false;
     wakeWindowDeadline = Date.now() + SESSION_TIMEOUT_MS;
@@ -1045,32 +1448,50 @@
   }
 
   /** Reconnect promptly when the tab returns to foreground or the network comes back. */
-  function reconnectNow() {
+  function reconnectNow(realWake) {
     if (!started || hasActiveSocket()) return;
+    const now = Date.now();
     const deadlinePassed =
-      outageStartedAt !== null &&
-      Date.now() - outageStartedAt >= OUTAGE_LIMIT_MS;
+      outageStartedAt !== null && now - outageStartedAt >= OUTAGE_LIMIT_MS;
+    // A new wake window needs a real wake, a visible page and 15 s since the last start.
+    // A backward step of the clock (negative difference) does not block a window.
+    const sinceWindow = now - lastWindowStartAt;
+    const gapElapsed = sinceWindow >= WAKE_WINDOW_MIN_GAP_MS || sinceWindow < 0;
+    const mayStartWindow =
+      realWake !== false && document.visibilityState !== 'hidden' && gapElapsed;
     if (stopped) {
-      if (
-        !stoppedByOutage ||
-        wakeAttemptUsed ||
-        !deadlinePassed ||
-        document.visibilityState === 'hidden'
-      ) {
+      // Only the outage limit sets stoppedByOutage, so the deadline has passed.
+      if (!stoppedByOutage) return;
+      if (!mayStartWindow) {
+        deferWake(realWake, now);
         return;
       }
       startWakeWindow();
     } else if (wakeWindowDeadline !== null) {
-      if (Date.now() >= wakeWindowDeadline) {
+      if (now >= wakeWindowDeadline) {
+        // The window ended while the page slept or froze: judge this wake as a new one.
         expireOutage();
-        return;
+        if (!mayStartWindow) {
+          deferWake(realWake, now);
+          return;
+        }
+        startWakeWindow();
       }
     } else if (deadlinePassed) {
-      if (document.visibilityState === 'hidden' || wakeAttemptUsed) {
+      if (!mayStartWindow) {
         expireOutage();
+        deferWake(realWake, now);
         return;
       }
       startWakeWindow();
+    }
+    ensureOutageTimer();
+    if (Date.now() < fastReconnectCooldownUntil) {
+      if (retryDueAt !== null && retryDueAt > Date.now()) {
+        if (retryTimer === null) armRetry(retryDueAt);
+        return;
+      }
+      if (cancelSessionCheckFn !== null) return;
     }
     cancelSessionCheck();
     clearTimers();
@@ -1078,8 +1499,210 @@
     connect();
   }
 
-  function onVisibilityChange() {
-    if (document.visibilityState === 'visible') reconnectNow();
+  function clearProbeDeadline() {
+    if (!probeInFlight) return;
+    clearTimeout(probeInFlight.timer);
+    probeInFlight = null;
+  }
+
+  function clearDeferredProbe() {
+    if (deferredProbeTimer === null) return;
+    clearTimeout(deferredProbeTimer);
+    deferredProbeTimer = null;
+  }
+
+  function clearProbeState() {
+    clearProbeDeadline();
+    clearDeferredProbe();
+    lastProbe = null;
+  }
+
+  function scheduleDeferredProbe(delayMs) {
+    if (deferredProbeTimer !== null) return;
+    deferredProbeTimer = setTimeout(
+      function () {
+        deferredProbeTimer = null;
+        sendProbe();
+      },
+      Math.max(0, delayMs),
+    );
+  }
+
+  function onPongFrame(frame) {
+    if (
+      Array.isArray(frame) ||
+      !lastProbe ||
+      lastProbe.socket !== socket ||
+      !Number.isSafeInteger(frame.id) ||
+      frame.id <= 0 ||
+      frame.id !== lastProbe.id ||
+      Object.keys(frame).length !== 2
+    ) {
+      return;
+    }
+    const now = Date.now();
+    lastRttMs = Math.max(0, now - lastProbe.sentAt);
+    lastPongAt = now;
+    lastProbe = null;
+    if (deferredProbeTimer !== null) {
+      clearDeferredProbe();
+      const earliestAt =
+        Math.max(lastPingSentAt, lastPongAt) + REMOTE_PING.minIntervalMs;
+      scheduleDeferredProbe(earliestAt - now);
+    }
+  }
+
+  function nextProbeTimeoutMs() {
+    if (lastRttMs === null) return REMOTE_PING.timeoutInitialMs;
+    const scaled = lastRttMs * REMOTE_PING.timeoutMultiplier;
+    return Math.max(
+      REMOTE_PING.timeoutMinMs,
+      Math.min(REMOTE_PING.timeoutMaxMs, scaled),
+    );
+  }
+
+  function onProbeFailed(entry, isSendError) {
+    if (probeInFlight !== entry) return;
+    clearProbeDeadline();
+    clearDeferredProbe();
+    const ws = entry.socket;
+    if (socket !== ws || !authed || stopped) return;
+    if (!isSendError && ws.readyState !== 1) return;
+    if (isSendError && ws.readyState === 2) return;
+    const now = Date.now();
+    const inCooldown = now < fastReconnectCooldownUntil;
+    lastProbe = null;
+    socket = null;
+    authed = false;
+    supportsPing = false;
+    failPendingCalls();
+    try {
+      ws.close();
+    } catch {
+      // Already closed.
+    }
+    if (noteOutage()) {
+      expireOutage();
+      return;
+    }
+    if (inCooldown) {
+      scheduleReconnect();
+      return;
+    }
+    fastReconnectCooldownUntil = now + REMOTE_PING.stormCooldownMs;
+    attempt = 0;
+    cancelSessionCheck();
+    clearTimers();
+    showOverlay('reconnecting');
+    connect();
+  }
+
+  function sendProbe() {
+    if (probeInFlight !== null) return;
+    const ws = socket;
+    if (!ws || !authed || ws.readyState !== 1 || !supportsPing) return;
+    const now = Date.now();
+    if (lastProbe !== null) {
+      if (lastProbe.socket !== ws) {
+        lastProbe = null;
+      } else if (now - lastProbe.sentAt < REMOTE_PING.timeoutMaxMs) {
+        scheduleDeferredProbe(
+          lastProbe.sentAt + REMOTE_PING.timeoutMaxMs - now,
+        );
+        return;
+      } else {
+        lastProbe = null;
+      }
+    }
+    const earliestAt =
+      Math.max(lastPingSentAt, lastPongAt) + REMOTE_PING.minIntervalMs;
+    if (now < earliestAt) {
+      scheduleDeferredProbe(earliestAt - now);
+      return;
+    }
+    clearDeferredProbe();
+    const id = nextPingId;
+    nextPingId += 1;
+    lastPingSentAt = now;
+    const timeoutMs = nextProbeTimeoutMs();
+    const entry = {
+      id: id,
+      socket: ws,
+      sentAt: now,
+      timer: null,
+    };
+    probeInFlight = entry;
+    lastProbe = { id: id, socket: ws, sentAt: now };
+    entry.timer = setTimeout(function () {
+      onProbeFailed(entry, false);
+    }, timeoutMs);
+    try {
+      ws.send(JSON.stringify({ type: FRAME_TYPES.ping, id: id }));
+    } catch {
+      onProbeFailed(entry, true);
+    }
+  }
+
+  function markAway() {
+    awayFlag = true;
+  }
+
+  function onWake(event) {
+    if (document.visibilityState === 'hidden') markAway();
+    if (!started || document.visibilityState === 'hidden') return;
+    if (reloadRequestedAt !== null) {
+      // The page waits for a reload: never reconnect the old renderer. When the
+      // reload is late, say so and offer the button.
+      if (Date.now() - reloadRequestedAt >= RELOAD_ASSIST_DELAY_MS) {
+        showReloadNeeded();
+      }
+      return;
+    }
+    // A focus event counts as a wake only after the page was away; other events always count.
+    const realWake = !event || event.type !== 'focus' || awayFlag;
+    awayFlag = false;
+    const now = Date.now();
+    const recoveryIdle =
+      socket === null && retryTimer === null && cancelSessionCheckFn === null;
+    if (!recoveryIdle && now - lastWakeAt < REMOTE_PING.wakeBurstMs) return;
+    lastWakeAt = now;
+    if (stopped || !socket) {
+      reconnectNow(realWake);
+      return;
+    }
+    if (socket.readyState === 3) {
+      reconnectNow(realWake);
+      return;
+    }
+    if (!authed || socket.readyState !== 1 || !supportsPing) {
+      return;
+    }
+    sendProbe();
+  }
+
+  function onFreeze() {
+    if (!started) return;
+    markAway();
+    clearDeferredWake();
+    clearProbeState();
+    lastRttMs = null;
+    lastPongAt = -Infinity;
+    lastWakeAt = -Infinity;
+    cancelSessionCheck();
+    clearTimers(true);
+    clearOutageTimer();
+    const ws = socket;
+    socket = null;
+    authed = false;
+    supportsPing = false;
+    failPendingCalls();
+    if (ws) {
+      try {
+        ws.close(1000);
+      } catch {
+        // Already closed.
+      }
+    }
   }
 
   // ---------------------------------------------------------- overlay (U4)
@@ -1176,6 +1799,7 @@
    * @param noAction hide the action (O8 while the automatic reload runs)
    */
   function showOverlay(stateId, reason, meta, noAction) {
+    if (stateId === 'reconnecting' && hostQuitSeen()) stateId = 'restarting';
     const def = STATES[stateId];
     if (!def || !document.body) return;
     if (!overlay) overlay = buildOverlay();
@@ -1259,9 +1883,16 @@
       return;
     }
     started = true;
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('pageshow', reconnectNow);
-    window.addEventListener('online', reconnectNow);
+    if (document.wasDiscarded === true) {
+      // Reserved for A3 cold recovery.
+    }
+    document.addEventListener('visibilitychange', onWake);
+    document.addEventListener('resume', onWake);
+    document.addEventListener('freeze', onFreeze);
+    window.addEventListener('pageshow', onWake);
+    window.addEventListener('online', onWake);
+    window.addEventListener('focus', onWake);
+    window.addEventListener('blur', markAway);
     showOverlay('connecting');
     connect();
   }

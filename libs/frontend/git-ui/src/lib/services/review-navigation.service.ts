@@ -106,6 +106,7 @@ export interface ReviewOpenFileOptions {
   readonly workspaceRoot?: string;
   /** The previewed markdown document a relative link was written in. */
   readonly documentPath?: string;
+  readonly requireRegisteredTaskRoot?: true;
 }
 
 /**
@@ -243,11 +244,16 @@ export class ReviewNavigationService {
         ? { workspaceRoot: options.workspaceRoot }
         : {}),
       ...(options?.documentPath ? { documentPath: options.documentPath } : {}),
+      ...(options?.requireRegisteredTaskRoot && {
+        requireRegisteredTaskRoot: true,
+      }),
     };
     void this.navigate('changes', this.fileScope(root, foreign), {
       kind: 'file',
       request,
-      ...(options?.editable && !foreign ? { editable: true as const } : {}),
+      ...(options?.editable && !foreign && !request.requireRegisteredTaskRoot
+        ? { editable: true as const }
+        : {}),
     });
   }
 

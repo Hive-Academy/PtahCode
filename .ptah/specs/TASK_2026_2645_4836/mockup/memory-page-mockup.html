@@ -1,0 +1,821 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memory page mock-up (TASK_2026_2645_4836)</title>
+<style>
+/* Tokens: same values as docs/design-system/thoth/prototype/thoth-prototype.html
+   (ptah-glass / ptah-glass-light + libs/frontend/ui/src/lib/tokens/ptah-tokens.css). All data is invented. */
+:root, [data-theme="dark"] {
+  color-scheme: dark;
+  --b1: #17191d; --b2: #202329; --b3: #2a2e35; --bc: #f2f2f1;
+  --bcm: oklch(90.05% 0.0071 268.54);
+  --p: #e4b94a; --pc: #1b1403; --er: #ff6b6b;
+  --state-ink-run: #93bdff; --state-ink-need: #ffb066; --state-ink-err: #ff9696;
+  --state-ink-done: #5fe0a0; --state-ink-idle: #dcdee3;
+  --focus: #f2cd6b;
+  --primary-fill: linear-gradient(180deg, #f6d675, #d9a928);
+  --shadow-overlay: 0 16px 40px -12px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.25);
+  --stage: #0f1013;
+  --surface-highlight: color-mix(in oklab, var(--bc) 10%, transparent);
+  --graph-fact: #e4b94a; --graph-preference: #c3a6ff; --graph-event: #7db4ff; --graph-entity: #4fd6b8;
+  --graph-canvas: #121418; --graph-edge: #b7bcc6;
+  --grp-0: #e4b94a; --grp-1: #7db4ff; --grp-2: #c3a6ff; --grp-3: #4fd6b8; --grp-4: #ff9f7a; --grp-5: #9fd36a; --grp-6: #f28dc0; --grp-7: #b9c2cf;
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --b1: #faf9f6; --b2: #f1f0ec; --b3: #e8e6e1; --bc: #242423;
+  --bcm: #686763;
+  --p: #7c5700; --pc: #fff8e6; --er: #cf3a3a;
+  --state-ink-run: #2449b0; --state-ink-need: #8f5200; --state-ink-err: #a31f26;
+  --state-ink-done: #0f6434; --state-ink-idle: #666560;
+  --focus: #6e4a00;
+  --primary-fill: #7c5700;
+  --shadow-overlay: 0 16px 40px -14px rgb(35 34 30 / 0.25), 0 2px 6px rgb(35 34 30 / 0.1);
+  --stage: #e5e2da;
+  --surface-highlight: color-mix(in oklab, var(--bc) 13%, transparent);
+  --graph-fact: #7c5700; --graph-preference: #6a3fc2; --graph-event: #1f55c4; --graph-entity: #0b6e62;
+  --graph-canvas: #f4f2ed; --graph-edge: #45433f;
+  --grp-0: #7c5700; --grp-1: #1f55c4; --grp-2: #6a3fc2; --grp-3: #0b6e62; --grp-4: #a8431a; --grp-5: #3d6e12; --grp-6: #a3306a; --grp-7: #55606e;
+}
+:root {
+  --surface-1: color-mix(in oklab, var(--b2) 88%, var(--b1));
+  --surface-2: var(--b2);
+  --surface-3: color-mix(in oklab, var(--b3) 86%, var(--b2));
+  --border: color-mix(in oklab, var(--bc) 14%, transparent);
+  --border-strong: color-mix(in oklab, var(--bc) 22%, transparent);
+  --edge: color-mix(in oklab, var(--bc) 55%, var(--b1));
+  --edge-strong: color-mix(in oklab, var(--bc) 68%, var(--b1));
+  --muted: var(--bcm);
+  --font: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --mono: "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
+  --sp1: .25rem; --sp2: .5rem; --sp3: .75rem; --sp4: 1rem; --sp6: 1.5rem;
+  --ease: cubic-bezier(.2, 0, 0, 1);
+}
+* { box-sizing: border-box; }
+html { background: var(--stage); }
+body { margin: 0; font: 400 .875rem/1.25rem var(--font); color: var(--bc); }
+h1, h2, h3, h4, p, dl, dd, ul { margin: 0; } ul { padding: 0; list-style: none; }
+button, input, select { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.mono, .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.t-page { font-size: 1.25rem; line-height: 1.75rem; font-weight: 600; }
+.t-section { font-size: 1rem; line-height: 1.5rem; font-weight: 600; }
+.t-group { font-size: .875rem; line-height: 1.25rem; font-weight: 600; }
+.hint { font-size: .875rem; line-height: 1.25rem; color: var(--muted); }
+.caption { font-size: .875rem; line-height: 1rem; font-weight: 500; color: var(--muted); }
+.i { width: 1rem; height: 1rem; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+
+/* ---------- Mock-up chrome (not part of the design) ---------- */
+.mocknav { position: sticky; top: 0; z-index: 100; display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; padding: .5rem 1rem;
+  background: color-mix(in oklab, var(--stage) 85%, var(--b3)); border-bottom: 1px dashed var(--border-strong); font-size: .75rem; }
+.mocknav a { color: var(--bc); text-decoration: none; padding: .25rem .5rem; border-radius: 9999px; border: 1px solid var(--border-strong); }
+.mocknav a:hover { background: var(--surface-highlight); }
+.mocknav .sp { flex: 1; }
+.mocknav button, .ctl button, .ctl select { background: var(--b2); border: 1px solid var(--border-strong); border-radius: 9999px; padding: .25rem .625rem; cursor: pointer; font-size: .75rem; }
+.ctl button[aria-pressed="true"] { background: var(--surface-3); border-color: var(--edge-strong); font-weight: 600; }
+.ctl { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin: .5rem 0 .75rem; font-size: .75rem; }
+.sect { padding: 1.5rem 1rem 2.5rem; max-width: 2000px; margin: 0 auto; }
+.sect > h2 { font-size: 1.125rem; margin-bottom: .25rem; }
+.sect > p.lead { color: var(--muted); margin-bottom: .5rem; max-width: 70rem; }
+
+/* ---------- Primitives (ptahButton, ptahBadge, ptahToggle look) ---------- */
+.btn { --h: 2rem; display: inline-flex; align-items: center; gap: .375rem; height: var(--h); padding: 0 .75rem; border: 1px solid transparent; border-radius: 9999px;
+  background: none; font-size: .875rem; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.btn[data-s="xs"] { --h: 1.75rem; padding: 0 .5rem; font-size: .875rem; }
+.btn[data-v="outline"] { border-color: var(--edge); } .btn[data-v="outline"]:hover, .btn[data-v="ghost"]:hover { background: var(--surface-highlight); }
+.btn[data-v="primary"] { background: var(--primary-fill); color: var(--pc); font-weight: 600; }
+.btn[data-icon] { width: var(--h); padding: 0; justify-content: center; }
+.btn[aria-pressed="true"], .btn[aria-expanded="true"] { background: var(--surface-3); border-color: var(--edge-strong); }
+.badge { display: inline-flex; align-items: center; gap: .25rem; height: 1.5rem; padding: 0 .5rem; border-radius: .25rem; font-size: .875rem; font-weight: 500;
+  border: 1px solid var(--border-strong); background: var(--surface-2); }
+.dot { width: .5rem; height: .5rem; border-radius: 9999px; flex: none; background: currentColor; }
+.ok { color: var(--state-ink-done); } .warn { color: var(--state-ink-need); } .err { color: var(--state-ink-err); } .run { color: var(--state-ink-run); }
+.switch { position: relative; width: 2.25rem; height: 1.25rem; border-radius: 9999px; background: var(--b3); border: 1px solid var(--edge); flex: none; cursor: pointer; padding: 0; }
+.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: .875rem; height: .875rem; border-radius: 9999px; background: var(--bcm); transition: transform 120ms var(--ease); }
+.switch[aria-checked="true"] { background: var(--p); border-color: var(--p); } .switch[aria-checked="true"]::after { transform: translateX(1rem); background: var(--pc); }
+.field { display: flex; align-items: center; gap: .375rem; height: 2rem; padding: 0 .625rem; border: 1px solid var(--edge); border-radius: .5rem; background: color-mix(in oklab, var(--b1) 66%, transparent); }
+.field input { border: 0; background: none; outline: none; width: 100%; font-size: .875rem; }
+.field:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
+.sel { display: flex; flex-direction: column; gap: .25rem; } .sel > span { font-size: .75rem; font-weight: 500; color: var(--muted); }
+.sel > button { display: flex; justify-content: space-between; align-items: center; height: 2rem; padding: 0 .625rem; border: 1px solid var(--edge); border-radius: .5rem; background: var(--surface-2); cursor: pointer; text-align: left; font-size: .875rem; }
+.seg { display: inline-flex; padding: 2px; border: 1px solid var(--edge); border-radius: 9999px; background: var(--b1); }
+.seg button { display: inline-flex; align-items: center; gap: .25rem; height: 1.75rem; padding: 0 .75rem; border: 1px solid transparent; border-radius: 9999px; background: none; cursor: pointer; color: var(--muted); font-size: .875rem; }
+.seg button[aria-checked="true"] { background: var(--surface-3); border-color: var(--edge-strong); color: var(--bc); font-weight: 600; }
+.seg button .ck { display: none; } .seg button[aria-checked="true"] .ck { display: inline; }
+.chip { height: 1.75rem; padding: 0 .625rem; border-radius: 9999px; border: 1px solid var(--edge); background: none; cursor: pointer; font-size: .875rem; }
+.chip[aria-pressed="true"] { background: var(--surface-3); border-color: var(--edge-strong); font-weight: 600; }
+.chip[aria-pressed="true"]::before { content: "\2713\00a0"; }
+.alert { display: flex; align-items: center; gap: .5rem; min-height: 2.5rem; padding: 0 .75rem; border-radius: .625rem; border: 1px solid color-mix(in oklab, var(--state-ink-need) 45%, transparent);
+  background: color-mix(in oklab, var(--state-ink-need) 10%, var(--surface-1)); font-size: .875rem; }
+.alert .sp { flex: 1; }
+
+/* ---------- 1920x1080 frame ---------- */
+.frame-wrap { position: relative; width: 100%; max-width: 1920px; aspect-ratio: var(--far, 1920 / 1080); overflow: hidden; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--b1); }
+.frame { position: absolute; left: 0; top: 0; width: var(--fw, 1920px); height: var(--fh, 1080px); transform-origin: 0 0; transform: scale(var(--s, .5)); display: grid; grid-template-columns: 256px minmax(0, 1fr); background: var(--b1); overflow: hidden; }
+.frame .dim-tag { position: absolute; right: 8px; top: 8px; z-index: 90; font: 500 .75rem var(--mono); padding: 2px 6px; border-radius: 4px; background: var(--b3); color: var(--muted); }
+
+/* Thoth sidebar (thoth-shell nav) */
+.side { background: var(--surface-1); border-right: 1px solid var(--border); padding: 1rem; display: flex; flex-direction: column; gap: .75rem; min-height: 0; }
+.side-head { display: flex; align-items: center; gap: .5rem; }
+.side-head h1 { font-size: .875rem; font-weight: 600; } .side-head p { font-size: .875rem; color: var(--muted); }
+.tiles { display: flex; flex-direction: column; gap: .5rem; }
+.tile { display: grid; grid-template-columns: 1rem 1fr auto; gap: .25rem .5rem; align-items: center; padding: .75rem 1rem; border-radius: .75rem; border: 0; background: none; text-align: left; cursor: pointer; }
+.tile:hover { background: var(--surface-2); }
+.tile[aria-selected="true"] { background: var(--surface-3); }
+.tile .lab { font-size: .875rem; color: var(--muted); } .tile[aria-selected="true"] .lab { color: var(--bc); font-weight: 500; }
+.tile[aria-selected="true"] .i { color: var(--p); } .tile .i { color: var(--muted); }
+.tile .val { grid-column: 2 / 4; display: flex; align-items: baseline; gap: .25rem; }
+.tile .val b { font-size: 1.25rem; font-weight: 600; line-height: 1; color: var(--p); } .tile .val span, .tile .desc { font-size: .875rem; color: var(--muted); }
+.tile .desc { grid-column: 2 / 4; }
+.tile .new { grid-column: 3; justify-self: end; }
+
+/* Memory page */
+.panel { padding: 12px; min-width: 0; min-height: 0; }
+.card { height: 100%; display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 12px; background: var(--surface-1); min-height: 0; }
+.hdr { height: 40px; flex: none; display: flex; align-items: center; gap: 1rem; }
+.hdr .onoff { display: flex; align-items: center; gap: .5rem; font-size: .875rem; font-weight: 500; }
+.hdr .sp { flex: 1; }
+.stats { display: flex; align-items: center; gap: 0; }
+.stats div { display: flex; align-items: baseline; gap: .375rem; padding: 0 .875rem; border-left: 1px solid var(--border); }
+.stats div:first-child { border-left: 0; }
+.stats span { font-size: .875rem; color: var(--muted); } .stats b { font: 600 .875rem var(--mono); }
+.tabs { height: 48px; flex: none; display: flex; align-items: stretch; gap: .25rem; border-bottom: 1px solid var(--border-strong); overflow-x: auto; }
+.tab { display: flex; align-items: center; gap: .5rem; padding: 0 1rem; border: 0; border-bottom: 3px solid transparent; margin-bottom: -1px; background: none; cursor: pointer; border-radius: .5rem .5rem 0 0; white-space: nowrap; }
+.tab:hover { background: var(--surface-2); }
+.tab .lab { font-size: .9375rem; color: var(--muted); font-weight: 500; }
+.tab .meta { font-size: .875rem; color: var(--muted); display: inline-flex; align-items: center; gap: .25rem; }
+.tab .meta .num { font-size: .875rem; }
+.tab[aria-selected="true"] { background: var(--surface-3); border-bottom-color: var(--p); }
+.tab[aria-selected="true"] .lab { color: var(--bc); font-weight: 600; } .tab[aria-selected="true"] .i { color: var(--p); }
+.tab .i { color: var(--muted); width: 1.125rem; height: 1.125rem; }
+.tab.sep { margin-left: .75rem; position: relative; } .tab.sep::before { content: ""; position: absolute; left: -.5rem; top: 12px; bottom: 12px; border-left: 1px solid var(--border-strong); }
+.progress { height: 2px; background: var(--b3); margin-top: -8px; flex: none; } .progress i { display: block; height: 100%; width: 42%; background: var(--state-ink-run); }
+
+.gframe { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 10px; background: var(--graph-canvas); overflow: hidden; }
+.strip { height: 44px; flex: none; display: flex; align-items: center; gap: .5rem; padding: 0 .5rem; background: var(--surface-2); border-bottom: 1px solid var(--border); }
+.strip .sp { flex: 1; } .strip .count { font-size: .875rem; color: var(--muted); white-space: nowrap; } .strip .count b { color: var(--bc); font: 600 .875rem var(--mono); }
+.gbody { position: relative; flex: 1; min-height: 0; display: flex; }
+.fpanel { width: 288px; flex: none; overflow: auto; background: var(--surface-2); border-right: 1px solid var(--border); padding: .75rem; display: flex; flex-direction: column; gap: 1rem; }
+.fpanel section { display: flex; flex-direction: column; gap: .5rem; } .fpanel h3 { font-size: .875rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.fpanel .row { display: flex; align-items: center; gap: .5rem; font-size: .875rem; } .fpanel .row .n { margin-left: auto; font: .875rem var(--mono); color: var(--muted); }
+.fpanel .chips { display: flex; flex-wrap: wrap; gap: .25rem; }
+.lsample { width: 1.5rem; border-top: 2px solid var(--graph-edge); } .lsample.dash { border-top-style: dashed; } .lsample.dotl { border-top-style: dotted; }
+.cwrap { position: relative; flex: 1; min-width: 0; }
+.cwrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
+.cwrap canvas:focus-visible { outline-offset: -3px; }
+.ovl { position: absolute; z-index: 5; background: color-mix(in oklab, var(--surface-2) 92%, transparent); border: 1px solid var(--border); border-radius: .625rem; padding: .375rem .5rem; }
+.legend { left: .75rem; bottom: .75rem; display: flex; gap: .75rem; align-items: center; font-size: .875rem; }
+.legend span { display: inline-flex; align-items: center; gap: .25rem; }
+.zoom { right: .75rem; bottom: .75rem; display: flex; flex-direction: column; gap: .25rem; padding: .25rem; }
+.mini { right: 4rem; bottom: .75rem; width: 160px; height: 100px; padding: 0; overflow: hidden; }
+.mini canvas { width: 100%; height: 100%; display: block; }
+.drawer { position: absolute; z-index: 20; top: 0; right: 0; bottom: 0; width: 320px; background: var(--surface-2); border-left: 1px solid var(--border-strong); box-shadow: var(--shadow-overlay); padding: 1rem; overflow: auto; display: flex; flex-direction: column; gap: .75rem; transition: transform 160ms var(--ease); }
+.drawer dl { display: grid; grid-template-columns: auto 1fr; gap: .25rem .75rem; font-size: .875rem; } .drawer dt { color: var(--muted); }
+.drawer .conn button { display: flex; width: 100%; gap: .5rem; align-items: center; padding: .375rem .5rem; border: 0; background: none; border-radius: .5rem; text-align: left; cursor: pointer; font-size: .875rem; }
+.drawer .conn button:hover { background: var(--surface-highlight); } .drawer .conn .n { margin-left: auto; font: .875rem var(--mono); color: var(--muted); }
+.cwrap.drawer-open .zoom { right: calc(320px + .75rem); } .cwrap.drawer-open .mini { right: calc(320px + 4rem); }
+.fs .gframe { position: absolute; inset: 0; z-index: 60; border-radius: 0; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+.gframe.narrow .wide-only { display: none; } .gframe:not(.narrow) .narrow-only { display: none; }
+.fpanel.overlay { position: absolute; z-index: 15; left: 0; top: 0; bottom: 0; box-shadow: var(--shadow-overlay); }
+.summary { background: var(--surface-2); left: .75rem; top: .75rem; width: 340px; max-height: calc(100% - 5rem); overflow: auto; z-index: 12; padding: .75rem; display: flex; flex-direction: column; gap: .5rem; font-size: .875rem; }
+.fpanel:not([hidden]):not(.overlay) ~ .cwrap .summary { left: .75rem; }
+.summary table { border-collapse: collapse; width: 100%; } .summary th, .summary td { padding: .125rem .25rem; text-align: left; font-weight: 400; } .summary td.r { text-align: right; font-family: var(--mono); }
+.summary ol { margin: 0; padding-left: 1.5rem; } .summary li button { border: 0; background: none; padding: .125rem .25rem; cursor: pointer; text-align: left; border-radius: .375rem; font-size: .875rem; } .summary li button:hover { background: var(--surface-highlight); }
+.tip { position: absolute; z-index: 8; pointer-events: none; padding: .25rem .5rem; border-radius: .375rem; background: var(--b3); border: 1px solid var(--border-strong); font-size: .875rem; white-space: nowrap; }
+.row.off { color: var(--muted); }
+.phones { display: flex; flex-wrap: wrap; gap: 1.5rem; align-items: flex-start; } .phones figure { margin: 0; }
+.ph-cap { font-size: .875rem; font-weight: 600; margin-bottom: .375rem; }
+.phone { position: relative; width: 390px; height: 844px; flex: none; box-shadow: 0 0 0 1px var(--border-strong); border-radius: 12px; overflow: hidden; background: var(--b1); display: flex; flex-direction: column; }
+.ph-top { height: 96px; flex: none; background: var(--surface-1); border-bottom: 1px solid var(--border); }
+.ph-head { height: 48px; display: flex; align-items: center; gap: .5rem; padding: 0 .75rem; font-weight: 600; }
+.ph-nav { height: 48px; display: flex; gap: .25rem; overflow-x: auto; padding: 0 .5rem; align-items: center; scrollbar-width: none; }
+.ph-nav button { display: inline-flex; align-items: center; gap: .375rem; height: 40px; padding: 0 .75rem; border: 0; border-radius: .625rem; background: none; font-size: .875rem; color: var(--muted); white-space: nowrap; cursor: pointer; }
+.ph-nav button[aria-selected="true"] { background: var(--surface-3); color: var(--bc); font-weight: 600; }
+.ph-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 8px; }
+.tabwrap { position: relative; flex: none; } .tabwrap.fade::after { content: ""; position: absolute; right: 0; top: 0; bottom: 1px; width: 3rem; pointer-events: none; background: linear-gradient(90deg, transparent, var(--b1) 70%); }
+.tabwrap .more { position: absolute; right: 0; top: 10px; z-index: 2; }
+.ph-body .tabs { scrollbar-width: none; } .ph-body .tab { padding: 0 .625rem; gap: .375rem; }
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; max-height: 85%; z-index: 30; background: var(--surface-2); border-top: 1px solid var(--border-strong); border-radius: 16px 16px 0 0; box-shadow: var(--shadow-overlay); overflow: auto; padding: .75rem; display: flex; flex-direction: column; gap: 1rem; }
+.sheet section { display: flex; flex-direction: column; gap: .5rem; } .sheet h3 { font-size: .875rem; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.sheet .row { display: flex; align-items: center; gap: .5rem; font-size: .875rem; } .sheet .row .n { margin-left: auto; font: .875rem var(--mono); color: var(--muted); } .sheet .chips { display: flex; flex-wrap: wrap; gap: .25rem; }
+.scrim { position: absolute; inset: 0; z-index: 29; background: rgb(0 0 0 / .45); }
+.kcard .badge { align-self: flex-start; }
+.ph-nav { -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent); mask-image: linear-gradient(90deg, #000 85%, transparent); }
+.kcard { border: 1px solid var(--border); border-radius: .75rem; padding: .75rem; background: var(--surface-2); display: flex; flex-direction: column; gap: .375rem; font-size: .875rem; }
+.emptyst { display: flex; flex-direction: column; align-items: center; gap: .5rem; text-align: center; padding: 3rem 1rem; }
+
+/* ---------- Knowledge section ---------- */
+.kframe { display: grid; grid-template-columns: 256px minmax(0, 1fr); min-height: 640px; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; background: var(--b1); max-width: 1440px; }
+.ktable { width: 100%; border-collapse: collapse; font-size: .875rem; }
+.ktable th { text-align: left; font-size: .875rem; font-weight: 500; color: var(--muted); padding: .5rem; border-bottom: 1px solid var(--border-strong); }
+.ktable td { padding: .5rem; border-bottom: 1px solid var(--border); } .ktable td.r, .ktable th.r { text-align: right; }
+.sugg { display: grid; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); gap: .75rem; }
+.box { border: 1px solid var(--border); border-radius: .75rem; padding: .75rem; background: var(--surface-2); display: flex; flex-direction: column; gap: .5rem; }
+
+/* ---------- Grouping ideas ---------- */
+.ideas { display: grid; grid-template-columns: repeat(auto-fill, minmax(26rem, 1fr)); gap: 1rem; }
+.idea { border: 1px solid var(--border); border-radius: .75rem; background: var(--surface-1); overflow: hidden; display: flex; flex-direction: column; }
+.idea canvas { width: 100%; height: 240px; display: block; background: var(--graph-canvas); border-bottom: 1px solid var(--border); }
+.idea .body { padding: .75rem 1rem 1rem; display: flex; flex-direction: column; gap: .5rem; }
+.idea dl { display: grid; grid-template-columns: 9.5rem 1fr; gap: .25rem .75rem; font-size: .875rem; } .idea dt { color: var(--muted); }
+.idea .ictl { display: flex; gap: .375rem; align-items: center; flex-wrap: wrap; padding: .5rem 1rem 0; font-size: .875rem; }
+.rec { border: 1px solid var(--edge-strong); border-radius: .75rem; padding: 1rem; margin-top: 1rem; background: var(--surface-2); max-width: 70rem; }
+.rec ol { margin: .5rem 0 0 1.25rem; padding: 0; display: flex; flex-direction: column; gap: .375rem; }
+
+/* ---------- Before / after ---------- */
+.ba { display: flex; gap: 3rem; flex-wrap: wrap; align-items: flex-start; }
+.bar { width: 240px; height: 432px; border: 1px solid var(--border-strong); border-radius: 6px; overflow: hidden; display: flex; flex-direction: column; font-size: .75rem; }
+.bar div { display: flex; align-items: center; justify-content: center; text-align: center; padding: 0 .25rem; border-bottom: 1px solid var(--border); line-height: 1rem; }
+.bar .chrome { background: var(--surface-2); color: var(--muted); } .bar .graph { background: color-mix(in oklab, var(--graph-event) 22%, var(--graph-canvas)); font-weight: 600; }
+.bar .empty { background: repeating-linear-gradient(45deg, var(--b1) 0 6px, var(--b2) 6px 12px); color: var(--muted); }
+.ba ul { max-width: 34rem; display: flex; flex-direction: column; gap: .375rem; font-size: .8125rem; } .ba li::before { content: "\2014\00a0"; color: var(--muted); }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-graph" viewBox="0 0 24 24"><circle cx="5" cy="6" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="12" cy="18" r="2"/><path d="M7 6.5 17 5.5M6 8l5 8.5M18 7l-5 9"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M2 4h7a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H2zM22 4h-7a3 3 0 0 0-3 3v13a2 2 0 0 1 2-2h8z"/></symbol>
+  <symbol id="i-brain" viewBox="0 0 24 24"><path d="M9 3a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 2V5a2 2 0 0 0-3-2zM15 3a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 2"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/></symbol>
+  <symbol id="i-cal" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></symbol>
+  <symbol id="i-msg" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+  <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></symbol>
+  <symbol id="i-max" viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></symbol>
+  <symbol id="i-min" viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-fit" viewBox="0 0 24 24"><path d="M3 8V3h5M21 8V3h-5M3 16v5h5M21 16v5h-5"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5zM3 13l9 5 9-5"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5M9 3h6l-1 7 4 3v2H6v-2l4-3z"/></symbol>
+</svg>
+
+<nav class="mocknav" aria-label="Mock-up sections">
+  <strong>Memory page mock-up</strong>
+  <a href="#a">a. New layout 1920x1080</a>
+  <a href="#b">b. Knowledge entry</a>
+  <a href="#c">c. Grouping ideas</a>
+  <a href="#d">d. Before / after</a>
+  <a href="#e">e. Phone 390x844</a>
+  <span class="sp"></span>
+  <span>Invented data only</span>
+  <button type="button" id="themeBtn" aria-pressed="false">Light theme</button>
+</nav>
+
+<!-- ================= a. New layout ================= -->
+<section class="sect" id="a" aria-labelledby="a-h">
+  <h2 id="a-h">a. New Memory page at 1920x1080 or 1280x800 (scaled to fit)</h2>
+  <p class="lead">Header row 40 px, tab bar 48 px, graph frame fills the rest (measured share at the right of the controls). Click a node, or Tab into the canvas and use the arrow keys, Enter and Esc. Full screen is a modal layer: the rest of the page is inert.</p>
+  <div class="ctl" role="group" aria-label="Mock-up states">
+    <button type="button" data-size="1920" aria-pressed="true">1920 x 1080</button>
+    <button type="button" data-size="1280" aria-pressed="false">1280 x 800</button>
+    <button type="button" data-ctl="filters" aria-pressed="true">Filter panel open</button>
+    <button type="button" data-ctl="inspector" aria-pressed="false">Inspector open</button>
+    <button type="button" data-ctl="fs" aria-pressed="false">Full screen</button>
+    <button type="button" data-ctl="paused" aria-pressed="false">Paused alert</button>
+    <button type="button" data-ctl="summary" aria-pressed="false">Graph summary</button>
+    <button type="button" data-ctl="search" aria-pressed="false">Search active</button>
+    <label>Code index <select id="idxState"><option value="indexed">Indexed</option><option value="indexing">Indexing</option><option value="paused">Index paused</option><option value="stale">Out of date</option><option value="error">Error</option></select></label>
+    <label>Health <select id="healthState"><option value="ok">OK</option><option value="checking">Checking</option><option value="warn">Check</option><option value="err">Error</option></select></label>
+    <span id="shareOut" class="mono"></span>
+  </div>
+  <div class="frame-wrap" id="wrapA">
+    <div class="frame" id="frameA">
+      <span class="dim-tag" id="dimTag">1920 x 1080</span>
+      <aside class="side" aria-label="Thoth">
+        <div class="side-head"><svg class="i" style="color:var(--p)"><use href="#i-brain"/></svg><div><h1>Thoth</h1><p>Agentic platform</p></div></div>
+        <div class="tiles" role="tablist" aria-label="Thoth feature tabs" id="tilesA"></div>
+      </aside>
+      <div class="panel">
+        <div class="card" id="cardA">
+          <div class="hdr">
+            <h2 class="t-page">Memory</h2>
+            <div class="onoff"><button type="button" class="switch" role="switch" aria-checked="true" id="memSwitch" aria-label="Memory"></button><span id="memSwitchLab">Memory is on</span>
+              <button type="button" class="btn" data-v="ghost" data-icon data-s="xs" aria-label="About Memory" title="Facts, events, and code Thoth has learned across sessions."><svg class="i"><use href="#i-info"/></svg></button></div>
+            <span class="sp"></span>
+            <div class="stats" aria-label="Memory tiers">
+              <div><span>Core</span><b>212</b></div><div><span>Recall</span><b>2,486</b></div><div><span>Archival</span><b>100</b></div><div><span>Last curated</span><b>2 h ago</b></div>
+            </div>
+          </div>
+          <div class="alert" id="pausedAlert" role="status" hidden><span class="dot warn"></span><b>Memory is paused.</b><span>Curation and new captures stop until you turn Memory on.</span><span class="sp"></span></div>
+          <div class="alert" id="idxAlert" role="status" hidden></div>
+          <div class="tabs" role="tablist" aria-label="Memory views" id="tabsA"></div>
+          <div class="progress" id="idxProgress" hidden aria-hidden="true"><i></i></div>
+          <div class="gframe" id="gframe" role="tabpanel" aria-label="Graph">
+            <div class="strip" role="toolbar" aria-label="Graph tools">
+              <button type="button" class="btn" data-v="outline" id="filtersBtn" aria-expanded="true" aria-controls="fpanel"><svg class="i"><use href="#i-filter"/></svg>Filters <span class="badge num">2</span></button>
+              <label class="field" style="width:260px"><svg class="i" style="color:var(--muted)"><use href="#i-search"/></svg><span class="sr">Search memories</span><input id="searchIn" type="search" placeholder="Search memories"></label>
+              <span id="matchLine" class="count" hidden role="status"><b>12</b> matches <button class="btn" data-v="ghost" data-s="xs" type="button">Prev</button><button class="btn" data-v="ghost" data-s="xs" type="button">Next</button></span>
+              <span class="badge wide-only">Last 91 days <button class="btn" data-v="ghost" data-icon data-s="xs" style="--h:1.25rem" type="button" aria-label="Clear time range"><svg class="i" style="width:.875rem;height:.875rem"><use href="#i-x"/></svg></button></span>
+              <span class="sp"></span>
+              <span class="count" role="status"><span class="wide-only"><b class="shownN">300</b> of <b>2,798</b> memories &middot; <b class="linkN">216</b> links shown</span><span class="narrow-only"><b class="shownN">300</b> of <b>2,798</b> &middot; <b class="linkN">216</b> links</span></span>
+              <button type="button" class="btn" data-v="ghost" data-s="xs" id="showMax">Show up to 1,500</button>
+              <button type="button" class="btn" data-v="outline" id="sumBtn" aria-expanded="false" aria-controls="summary" aria-label="Graph summary"><svg class="i"><use href="#i-list"/></svg><span class="wide-only">Summary</span></button>
+              <button type="button" class="btn" data-v="outline" id="fsBtn" aria-pressed="false" aria-label="Full screen"><svg class="i"><use href="#i-max"/></svg><span class="wide-only">Full screen</span></button>
+            </div>
+            <div class="gbody">
+              <aside class="fpanel" id="fpanel" aria-label="Filters and display">
+                <div style="display:flex;align-items:center"><span class="t-group">Filters and display</span><span style="flex:1"></span><button class="btn" data-v="ghost" data-icon data-s="xs" type="button" aria-label="Collapse filter panel" id="fpClose"><svg class="i"><use href="#i-x"/></svg></button></div>
+                <section aria-label="Display"><h3>Display</h3>
+                  <div class="seg" role="radiogroup" aria-label="Graph mode"><button type="button" role="radio" aria-checked="true"><span class="ck">&#10003;</span>Nodes</button><button type="button" role="radio" aria-checked="false"><span class="ck">&#10003;</span>Clusters</button></div>
+                  <div class="sel"><span>Color by</span><button type="button">Kind<svg class="i"><use href="#i-chev"/></svg></button></div>
+                  <div class="sel"><span>Size by</span><button type="button">Salience<svg class="i"><use href="#i-chev"/></svg></button></div>
+                  <label class="row"><button type="button" class="switch" role="switch" aria-checked="false" aria-label="Show labels"></button>Show labels</label>
+                  <div class="row"><button class="btn" data-v="outline" data-s="xs" type="button">Re-run layout</button><button class="btn" data-v="ghost" data-s="xs" type="button" aria-pressed="false">Freeze</button></div>
+                </section>
+                <section aria-label="Show"><h3>Show</h3>
+                  <span class="caption">Tier</span><div class="chips"><button class="chip" aria-pressed="true" type="button">Core</button><button class="chip" aria-pressed="true" type="button">Recall</button><button class="chip" aria-pressed="false" type="button">Archival</button></div>
+                  <span class="caption">Kind</span><div class="chips"><button class="chip" aria-pressed="true" type="button">Fact</button><button class="chip" aria-pressed="true" type="button">Preference</button><button class="chip" aria-pressed="true" type="button">Event</button><button class="chip" aria-pressed="true" type="button">Entity</button></div>
+                  <label class="row"><button type="button" class="switch" role="switch" aria-checked="false" aria-label="Pinned only"></button>Pinned only</label>
+                  <div class="sel"><span>Scope</span><button type="button">This workspace<svg class="i"><use href="#i-chev"/></svg></button></div>
+                  <div class="sel"><span>Session</span><button type="button">All sessions<svg class="i"><use href="#i-chev"/></svg></button></div>
+                  <div class="sel"><span>Created</span><button type="button">Last 91 days<svg class="i"><use href="#i-chev"/></svg></button></div>
+                </section>
+                <section aria-label="Links"><h3>Links</h3>
+                  <label class="row" data-linkrow="semantic"><button type="button" class="switch" role="switch" aria-checked="true" data-link="semantic" aria-label="Similar meaning"></button><span class="lsample"></span>Similar meaning<span class="n"></span></label>
+                  <label class="row" data-linkrow="subject"><button type="button" class="switch" role="switch" aria-checked="true" data-link="subject" aria-label="Same subject"></button><span class="lsample dash"></span>Same subject<span class="n"></span></label>
+                  <label class="row" data-linkrow="session"><button type="button" class="switch" role="switch" aria-checked="true" data-link="session" aria-label="Same session"></button><span class="lsample dotl"></span>Same session<span class="n"></span></label>
+                  <div class="row" style="justify-content:space-between"><span>Similarity at least</span><span class="mono">0.75</span></div>
+                  <input type="range" min="0.5" max="0.99" step="0.01" value="0.75" aria-label="Similarity at least" style="width:100%;accent-color:var(--p)">
+                  <p class="hint linkHint"></p>
+                </section>
+                <button class="btn" data-v="ghost" data-s="xs" type="button" style="align-self:flex-start">Reset filters</button>
+              </aside>
+              <div class="cwrap" id="cwrap">
+                <canvas id="gc" tabindex="0" role="application" aria-roledescription="memory graph" aria-label="Memory graph, 150 memories and 216 links. Arrow keys move between memories, Enter opens one."></canvas>
+                <div class="tip" id="tip" hidden></div><div class="sr" role="status" aria-live="polite" id="live"></div>
+                <section class="ovl summary" id="summary" role="region" aria-labelledby="sum-h" hidden></section>
+                <div class="ovl legend" aria-label="Legend"><span><i class="dot" style="color:var(--graph-fact)"></i>Fact</span><span><i class="dot" style="color:var(--graph-preference)"></i>Preference</span><span><i class="dot" style="color:var(--graph-event)"></i>Event</span><span><i class="dot" style="color:var(--graph-entity)"></i>Entity</span><span>&#9711; Core tier</span></div>
+                <div class="ovl mini" aria-hidden="true"><canvas id="mini"></canvas></div>
+                <div class="ovl zoom" role="group" aria-label="Zoom"><button class="btn" data-v="ghost" data-icon type="button" aria-label="Zoom in"><svg class="i"><use href="#i-plus"/></svg></button><button class="btn" data-v="ghost" data-icon type="button" aria-label="Zoom out"><svg class="i"><use href="#i-minus"/></svg></button><button class="btn" data-v="ghost" data-icon type="button" aria-label="Fit"><svg class="i"><use href="#i-fit"/></svg></button></div>
+                <aside class="drawer" id="drawer" aria-labelledby="dr-h" hidden>
+                  <div style="display:flex;gap:.5rem;align-items:center"><span class="badge" id="dr-tier">Recall</span><span class="badge" id="dr-kind">Fact</span><span style="flex:1"></span><button class="btn" data-v="ghost" data-icon data-s="xs" type="button" aria-label="Close inspector" id="drClose"><svg class="i"><use href="#i-x"/></svg></button></div>
+                  <h3 class="t-section" id="dr-h" tabindex="-1">build: nx cache shared across worktrees</h3>
+                  <p id="dr-body" style="font-size:.875rem">The Nx cache lives in one folder for the main checkout and every worktree, so a check that main passed is a cache hit.</p>
+                  <dl><dt>Salience</dt><dd class="mono">0.82</dd><dt>Hits</dt><dd class="mono">14</dd><dt>Created</dt><dd>Nov 30</dd><dt>Last used</dt><dd>2 d ago</dd><dt>Session</dt><dd>Session 41</dd><dt>Group</dt><dd id="dr-group">Build and CI</dd></dl>
+                  <div><span class="t-group" id="dr-conn-h">Connected (4)</span><ul class="conn" id="dr-conn" aria-labelledby="dr-conn-h"></ul></div>
+                  <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-top:auto"><button class="btn" data-v="outline" type="button"><svg class="i"><use href="#i-pin"/></svg>Pin</button><button class="btn" data-v="ghost" type="button">Open source session</button><button class="btn" data-v="ghost" type="button" style="color:var(--state-ink-err)">Forget</button></div>
+                </aside>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="hint" style="margin-top:.5rem">Escape closes one layer per press: inspector, then summary or overlay filter panel, then full screen. Focus returns to the control that opened the layer.</p>
+</section>
+
+<!-- ================= b. Knowledge ================= -->
+<section class="sect" id="b" aria-labelledby="b-h">
+  <h2 id="b-h">b. Thoth sidebar with Knowledge, and the Knowledge page</h2>
+  <p class="lead">Knowledge sits directly under Memory. Boards and Library are its views. A remote client has no Library, so Knowledge shows only Boards there (no tab bar with one tab).</p>
+  <div class="ctl" role="group" aria-label="Knowledge mock-up states">
+    <button type="button" data-k="boards" aria-pressed="true">Boards view</button>
+    <button type="button" data-k="library" aria-pressed="false">Library view</button>
+    <button type="button" data-k="remote" aria-pressed="false">Remote client</button>
+  </div>
+  <div class="kframe">
+    <aside class="side" aria-label="Thoth">
+      <div class="side-head"><svg class="i" style="color:var(--p)"><use href="#i-brain"/></svg><div><h1>Thoth</h1><p>Agentic platform</p></div></div>
+      <div class="tiles" role="tablist" aria-label="Thoth feature tabs" id="tilesB"></div>
+    </aside>
+    <div class="panel"><div class="card" style="gap:12px">
+      <div class="hdr"><h2 class="t-page">Knowledge</h2><span class="hint" id="kDesc">Boards are snapshots of your memories. The library holds your own documents and repositories.</span></div>
+      <div class="tabs" role="tablist" aria-label="Knowledge views" id="kTabs">
+        <button class="tab" role="tab" aria-selected="true" data-kv="boards" type="button"><svg class="i"><use href="#i-layers"/></svg><span class="lab">Boards</span><span class="meta"><span class="num">4</span> boards</span></button>
+        <button class="tab" role="tab" aria-selected="false" data-kv="library" type="button"><svg class="i"><use href="#i-book"/></svg><span class="lab">Library</span><span class="meta"><span class="num">2</span> bases &middot; <span class="dot run"></span>1 preparing</span></button>
+      </div>
+      <div id="kBoards">
+        <div style="display:flex;align-items:center;gap:.5rem;margin-bottom:.5rem"><span class="t-section">Knowledge boards</span><span style="flex:1"></span><button class="btn" data-v="primary" type="button">Build board</button></div>
+        <table class="ktable"><thead><tr><th>Name</th><th class="r">Memories</th><th>Built</th><th class="r">Actions</th></tr></thead><tbody>
+          <tr><td>release-checklist</td><td class="r mono">38</td><td>Dec 20</td><td class="r"><button class="btn" data-v="ghost" data-s="xs" type="button">Prime in new chat</button><button class="btn" data-v="ghost" data-s="xs" type="button">Rebuild</button></td></tr>
+          <tr><td>graph-renderer-notes</td><td class="r mono">54</td><td>Dec 12</td><td class="r"><button class="btn" data-v="ghost" data-s="xs" type="button">Prime in new chat</button><button class="btn" data-v="ghost" data-s="xs" type="button">Rebuild</button></td></tr>
+          <tr><td>worktree-rules</td><td class="r mono">21</td><td>Nov 28</td><td class="r"><button class="btn" data-v="ghost" data-s="xs" type="button">Prime in new chat</button><button class="btn" data-v="ghost" data-s="xs" type="button">Rebuild</button></td></tr>
+          <tr><td>settings-ui-tokens</td><td class="r mono">17</td><td>Nov 3</td><td class="r"><button class="btn" data-v="ghost" data-s="xs" type="button">Prime in new chat</button><button class="btn" data-v="ghost" data-s="xs" type="button">Rebuild</button></td></tr>
+        </tbody></table>
+        <p class="t-group" style="margin:1rem 0 .5rem">Suggested boards</p>
+        <div class="sugg"><div class="box"><b>Jest worker limits</b><span class="hint">12 related memories</span><div><button class="btn" data-v="outline" data-s="xs" type="button">Create</button><button class="btn" data-v="ghost" data-s="xs" type="button">Dismiss</button></div></div>
+          <div class="box"><b>Electron window chrome</b><span class="hint">9 related memories</span><div><button class="btn" data-v="outline" data-s="xs" type="button">Create</button><button class="btn" data-v="ghost" data-s="xs" type="button">Dismiss</button></div></div></div>
+      </div>
+      <div id="kLibrary" hidden>
+        <div style="display:flex;align-items:center;gap:.5rem;margin-bottom:.5rem"><span class="t-section">Knowledge library</span><span style="flex:1"></span><button class="btn" data-v="primary" type="button">New base</button></div>
+        <p class="hint" style="margin-bottom:.75rem">Your own documents and repositories, prepared on this machine. Preparation and the search index never leave it.</p>
+        <div class="sugg"><div class="box"><b>Design notes</b><span class="hint">Markdown folder &middot; 128 documents &middot; 1,904 passages</span><span class="badge"><span class="dot ok"></span>Ready</span></div>
+          <div class="box"><b>Sample API docs</b><span class="hint">HTML folder &middot; 46 of 90 documents</span><span class="badge"><span class="dot run"></span>Preparing 51 %</span></div></div>
+      </div>
+    </div></div>
+  </div>
+</section>
+
+<!-- ================= c. Grouping ideas ================= -->
+<section class="sect" id="c" aria-labelledby="c-h">
+  <h2 id="c-h">c. Grouping ideas (for PR 2; the user chooses)</h2>
+  <p class="lead">Each card: an illustration with invented data, the question it answers, the data it needs and whether <code>memory:graph</code> returns it today (node: id, subject, preview, tier, kind, salience, hits, pinned, sessionId, workspaceRoot, createdAt, lastUsedAt; edges: semantic cosine, same subject, same session). Raw embeddings are not on the wire. The renderer holds at most 1,500 nodes; 2,800 is the full store.</p>
+  <div class="ideas" id="ideas"></div>
+  <div class="rec">
+    <span class="t-section">Recommended first set</span>
+    <ol>
+      <li><b>Topic groups with names (1)</b> together with <b>Group by (2)</b>: one "Group by" control whose first option is "Topic (automatic)". It answers the main question, "what is in here?", with data that exists and no model calls.</li>
+      <li><b>Collapse groups into bubbles (3)</b>: builds on the same group key and makes 1,500 nodes readable as about 20 to 40 bubbles.</li>
+      <li><b>Focus on one memory, 1 to 3 steps (4)</b>: small effort, uses the edges the graph already has.</li>
+      <li><b>Insight markers (6), without contradictions</b>: isolated, old and near-duplicate are cheap and help clean up. Contradictions need a model and stay out.</li>
+    </ol>
+    <p class="hint" style="margin-top:.5rem">The choice stays with the user. Later: time view (5), bridges (7), session trail (8). Contradictions need a paid model call (or a suitable local model) and are not proposed.</p>
+  </div>
+</section>
+
+<!-- ================= d. Before / after ================= -->
+<section class="sect" id="d" aria-labelledby="d-h">
+  <h2 id="d-h">d. Height above the graph: today versus the new design (1080 px window)</h2>
+  <div class="ba">
+    <div><p class="t-group" style="margin-bottom:.5rem">Today</p>
+      <div class="bar" aria-label="Today: about 45 percent of the height is graph area, only 320 pixels draw">
+        <div class="chrome" style="height:13px">panel padding 32</div>
+        <div class="chrome" style="height:62px">page header + pause switch card ~150</div>
+        <div class="chrome" style="height:30px">stats band ~72</div>
+        <div class="chrome" style="height:16px">tab bar ~37</div>
+        <div class="chrome" style="height:34px">toolbar + count lines ~80</div>
+        <div class="graph" style="height:133px">canvas draws 20rem = 320 (30 %)</div>
+        <div class="empty" style="height:62px">empty under the canvas ~150</div>
+        <div class="chrome" style="height:82px">time brush, padding, rest</div>
+      </div></div>
+    <div><p class="t-group" style="margin-bottom:.5rem">New</p>
+      <div class="bar" aria-label="New: 86 percent of the height is graph frame">
+        <div class="chrome" style="height:10px">pads 24</div>
+        <div class="chrome" style="height:20px">header row 40 + 8</div>
+        <div class="chrome" style="height:22px">tab bar 48 + 8</div>
+        <div class="chrome" style="height:18px">tool strip 44</div>
+        <div class="graph" style="height:352px">canvas 882 (81.7 %)<br>graph frame 928 (85.9 %)</div>
+        <div class="chrome" style="height:10px">pads 24</div>
+      </div></div>
+    <ul>
+      <li>Today the user measured about 45 % of the height for the graph area, and only a 20rem box (320 px, 30 %) draws: the canvas host does not stretch (context.md).</li>
+      <li>New: title, Memory switch and tier stats share one 40 px row. The pause help moves into an info popover.</li>
+      <li>The Code index count moves from the stats band into the Code index tab, so it is in one place.</li>
+      <li>Toolbar and rail merge into one collapsible panel. One 44 px tool strip keeps search, the count line and Full screen.</li>
+      <li>The time brush moves into the panel ("Created"); the active range shows as a chip in the strip.</li>
+      <li>The inspector is an overlay drawer, so the canvas keeps the full width when nothing is selected.</li>
+      <li>Worst case with the paused alert and the index banner: 832 px = 77.0 %.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ================= e. Phone ================= -->
+<section class="sect" id="e" aria-labelledby="e-h">
+  <h2 id="e-h">e. Phone 390 x 844 (real width, not scaled)</h2>
+  <p class="lead">96 px Thoth top nav (head row + scrolling tab strip). Tabs keep short counts and state words; the strip scrolls, fades at the edge and scrolls the focused tab into view.</p>
+  <div class="phones" id="phones"></div>
+</section>
+
+<script>
+(function () {
+  'use strict';
+  // ---------- seeded random ----------
+  function rng(seed) { return function () { seed |= 0; seed = seed + 0x6D2B79F5 | 0; var t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  var TOPICS = ['Build and CI', 'Auth and sessions', 'Memory graph', 'Electron windows', 'Settings UI', 'Jest and tests', 'Git worktrees', 'Release notes'];
+  var SUBJ = {
+    'Build and CI': ['nx cache shared', 'verify lock slots', 'affected targets', 'lint before push', 'typecheck templates'],
+    'Auth and sessions': ['token refresh', 'session restore', 'remote client login', 'sign out flow'],
+    'Memory graph': ['sigma renderer', 'canvas height', 'edge threshold', 'node cap 1500', 'cluster colors'],
+    'Electron windows': ['title bar style', 'window bounds', 'tray menu', 'deep links'],
+    'Settings UI': ['flight deck tokens', 'select menus', 'floating labels', 'setting rows'],
+    'Jest and tests': ['worker limit', 'related tests', 'spec typecheck', 'fake timers'],
+    'Git worktrees': ['node_modules link', 'husky hooks', 'branch naming'],
+    'Release notes': ['changelog format', 'version bump', 'store submission']
+  };
+  var KINDS = ['fact', 'preference', 'event', 'entity'];
+  function makeData(n, seed, nGroups) {
+    var r = rng(seed), nodes = [], edges = [], g = nGroups || 8;
+    for (var i = 0; i < n; i++) {
+      var grp = Math.floor(Math.pow(r(), 1.3) * g), topic = TOPICS[grp], subs = SUBJ[topic];
+      var age = Math.floor(r() * 91);
+      nodes.push({ id: i, g: grp, topic: topic, subject: topic.split(' ')[0].toLowerCase() + ': ' + subs[Math.floor(r() * subs.length)],
+        kind: KINDS[Math.floor(r() * 4)], core: r() < 0.08, sal: 0.25 + r() * 0.75, hits: Math.floor(r() * 30), age: age,
+        session: Math.floor(age / 4) + grp * 3 % 7, x: r(), y: r(), vx: 0, vy: 0 });
+    }
+    for (var a = 0; a < n; a++) {
+      var k = 1 + Math.floor(r() * 2.2);
+      for (var j = 0; j < k; j++) {
+        var b = Math.floor(r() * n); if (b === a) continue;
+        if (nodes[b].g !== nodes[a].g && r() < 0.88) { var tries = 0; while (nodes[b].g !== nodes[a].g && tries++ < 30) b = Math.floor(r() * n); }
+        if (b === a) continue;
+        var kind = r() < 0.76 ? 'semantic' : r() < 0.5 ? 'session' : 'subject';
+        edges.push({ s: a, t: b, kind: kind, w: 0.75 + r() * 0.24 });
+      }
+    }
+    return { nodes: nodes, edges: edges };
+  }
+  // ---------- small force layout (O(n^2) repulsion, springs, gravity) ----------
+  function layout(d, iters, opt) {
+    opt = opt || {}; var N = d.nodes, E = d.edges, n = N.length, rep = opt.rep || 0.00042, len = opt.len || 0.045;
+    for (var it = 0; it < iters; it++) {
+      var alpha = 1 - it / iters;
+      for (var i = 0; i < n; i++) { var p = N[i]; for (var j = i + 1; j < n; j++) { var q = N[j], dx = p.x - q.x, dy = p.y - q.y, d2 = dx * dx + dy * dy + 1e-5; if (d2 > 0.09) continue; var f = rep / d2; p.vx += dx * f; p.vy += dy * f; q.vx -= dx * f; q.vy -= dy * f; } }
+      for (var e = 0; e < E.length; e++) { var s = N[E[e].s], t = N[E[e].t], ex = t.x - s.x, ey = t.y - s.y, dist = Math.sqrt(ex * ex + ey * ey) + 1e-6, k = (dist - len) * 0.06; s.vx += ex / dist * k; s.vy += ey / dist * k; t.vx -= ex / dist * k; t.vy -= ey / dist * k; }
+      for (i = 0; i < n; i++) { p = N[i]; var cx = 0.5, cy = 0.5;
+        if (opt.anchor) { var an = opt.anchor(p); cx = an[0]; cy = an[1]; }
+        p.vx += (cx - p.x) * (opt.grav || 0.012); p.vy += (cy - p.y) * (opt.grav || 0.012);
+        var mx = Math.max(-0.02, Math.min(0.02, p.vx * alpha)), my = Math.max(-0.02, Math.min(0.02, p.vy * alpha)); p.x += mx; p.y += my; p.vx *= 0.5; p.vy *= 0.5; }
+    }
+    var x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; N.forEach(function (p) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y); });
+    N.forEach(function (p) { p.nx = (p.x - x0) / (x1 - x0 || 1); p.ny = (p.y - y0) / (y1 - y0 || 1); });
+  }
+  function css(v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
+  function kindColor(k) { return css('--graph-' + k); }
+  function hull(pts) { pts = pts.slice().sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; }); if (pts.length < 3) return pts;
+    function cr(o, a, b) { return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]); }
+    var lo = [], up = []; pts.forEach(function (p) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); });
+    for (var i = pts.length - 1; i >= 0; i--) { var p = pts[i]; while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
+    up.pop(); lo.pop(); return lo.concat(up); }
+  function grp(g) { return css('--grp-' + (g % 8)); }
+  function setupCanvas(cv) { var dpr = window.devicePixelRatio || 1, w = cv.offsetWidth, h = cv.offsetHeight; cv.width = Math.max(1, w * dpr); cv.height = Math.max(1, h * dpr); var c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); return { c: c, w: w, h: h }; }
+  // draw(cv, data, options)
+  function draw(cv, d, o) {
+    o = o || {}; var s = setupCanvas(cv), c = s.c, W = s.w, H = s.h, pad = o.pad || 28;
+    c.clearRect(0, 0, W, H);
+    var px = function (p) { return pad + p.nx * (W - 2 * pad); }, py = function (p) { return pad + p.ny * (H - 2 * pad); };
+    d.nodes.forEach(function (p) { p.sx = px(p); p.sy = py(p); });
+    var vis = o.visible || function () { return true; };
+    if (o.hulls) {
+      var by = {}; d.nodes.forEach(function (p) { if (!vis(p)) return; (by[p.g] = by[p.g] || []).push(p); });
+      Object.keys(by).forEach(function (g) { var ps = by[g]; if (ps.length < 3) return; var pts = []; ps.forEach(function (p) { for (var a = 0; a < 6; a++) pts.push([p.sx + Math.cos(a) * 14, p.sy + Math.sin(a) * 14]); });
+        var hl = hull(pts); c.beginPath(); hl.forEach(function (q, i) { i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1]); }); c.closePath();
+        c.globalAlpha = 0.14; c.fillStyle = grp(g % 8); c.fill(); c.globalAlpha = 0.6; c.strokeStyle = grp(g % 8); c.lineWidth = 1.5; c.stroke(); c.globalAlpha = 1; });
+    }
+    c.strokeStyle = css('--graph-edge');
+    d.edges.forEach(function (e) { var a = d.nodes[e.s], b = d.nodes[e.t]; if (!vis(a) || !vis(b)) return; if (o.edgeVis && !o.edgeVis(e)) return;
+      var hiE = o.hiEdge ? o.hiEdge(e) : null;
+      var floor = document.documentElement.dataset.theme === 'light' ? 0.6 : 0.5; /* composite edge >= 3:1 on --graph-canvas */
+      c.globalAlpha = hiE === false ? 0.06 : hiE ? 1 : Math.min(1, floor + (e.w - 0.75) * 1.6);
+      c.lineWidth = hiE ? 1.5 : 1; c.setLineDash(e.kind === 'subject' ? [5, 3] : e.kind === 'session' ? [1.5, 3] : []);
+      c.beginPath(); c.moveTo(a.sx, a.sy); c.lineTo(b.sx, b.sy); c.stroke(); });
+    c.setLineDash([]); c.globalAlpha = 1;
+    d.nodes.forEach(function (p) { if (!vis(p)) return; var r = (o.size || 3) + p.sal * (o.sizeK || 5); var dim = o.dim && o.dim(p);
+      c.globalAlpha = dim ? 0.18 : 1; c.fillStyle = o.color ? o.color(p) : kindColor(p.kind); c.beginPath(); c.arc(p.sx, p.sy, r, 0, 7); c.fill();
+      if (p.core) { c.strokeStyle = css('--bc'); c.lineWidth = 1.25; c.beginPath(); c.arc(p.sx, p.sy, r + 2.5, 0, 7); c.stroke(); }
+      if (o.sel === p.id || o.focus === p.id) { c.strokeStyle = css('--focus'); c.lineWidth = 2.5; c.beginPath(); c.arc(p.sx, p.sy, r + 5, 0, 7); c.stroke(); }
+      p.r = r; });
+    c.globalAlpha = 1;
+    if (o.after) o.after(c, W, H);
+    if (o.hullLabels) {
+      var cent = {}; d.nodes.forEach(function (p) { if (!vis(p)) return; var q = cent[p.g] = cent[p.g] || { x: 0, y: 0, n: 0, top: 1e9 }; q.x += p.sx; q.y += p.sy; q.n++; q.top = Math.min(q.top, p.sy); });
+      Object.keys(cent).forEach(function (g) { var q = cent[g]; if (q.n < 3) return; label(c, o.hullLabels(+g, q.n), q.x / q.n, Math.max(14, q.y / q.n)); });
+    }
+  }
+  function label(c, text, x, y, strong) { c.font = '600 14px ' + css('--font'); var w = c.measureText(text).width + 14;
+    c.fillStyle = css('--b2'); c.globalAlpha = 0.94; c.beginPath(); if (c.roundRect) c.roundRect(x - w / 2, y - 11, w, 22, 6); else c.rect(x - w / 2, y - 11, w, 22); c.fill(); c.globalAlpha = 1;
+    c.strokeStyle = css('--border-strong'); c.lineWidth = 1; c.stroke(); c.fillStyle = css('--bc'); c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(text, x, y + 0.5); }
+
+  // ---------- Section a ----------
+  function ring(n, r) { return function (p) { var a = p.g / n * 6.283 + 0.4; return [0.5 + r * Math.cos(a), 0.5 + r * Math.sin(a)]; }; }
+  var A = makeData(300, 11); layout(A, 260, { anchor: ring(8, 0.3), grav: 0.02 });
+  var frame = document.getElementById('frameA'), wrap = document.getElementById('wrapA'), gc = document.getElementById('gc'), Q = new URLSearchParams(location.search);
+  function adj(d) { var m = {}; d.edges.forEach(function (e) { (m[e.s] = m[e.s] || []).push(e.t); (m[e.t] = m[e.t] || []).push(e.s); }); return m; }
+  var AADJ = adj(A), KCOUNT = { semantic: 0, subject: 0, session: 0 }, linkOn = { semantic: true, subject: true, session: true }, opener = null, inerted = [];
+  A.edges.forEach(function (e) { KCOUNT[e.kind]++; });
+  var SIZE = +(Q.get('size') || (window.innerWidth < 1500 ? 1280 : 1920));
+  function tierOf(p) { return p.core ? 'Core' : p.age > 70 ? 'Archival' : 'Recall'; }
+  function kindLabel(k) { return k[0].toUpperCase() + k.slice(1); }
+  var st = { filters: SIZE === 1920, inspector: false, fs: false, paused: false, summary: false, search: false, sel: null, focus: null };
+  function scale() { var W = SIZE === 1280 ? 1280 : 1920, H = SIZE === 1280 ? 800 : 1080; frame.style.setProperty('--fw', W + 'px'); frame.style.setProperty('--fh', H + 'px');
+    wrap.style.setProperty('--far', W + ' / ' + H); wrap.style.maxWidth = W + 'px'; frame.style.setProperty('--s', wrap.clientWidth / W); document.getElementById('dimTag').textContent = W + ' x ' + H;
+    document.querySelectorAll('[data-size]').forEach(function (b) { b.setAttribute('aria-pressed', +b.dataset.size === SIZE); }); }
+  var THOTH = [
+    { id: 'memory', label: 'Memory', icon: 'i-brain', val: '2,798', unit: 'memories', desc: 'Curated 2 h ago' },
+    { id: 'knowledge', label: 'Knowledge', icon: 'i-book', val: '4', unit: 'boards', desc: '2 knowledge bases', descRemote: 'Snapshots of memories' },
+    { id: 'skills', label: 'Skills', icon: 'i-spark', val: 'On', unit: '', desc: 'Skill telemetry' },
+    { id: 'cron', label: 'Schedules', icon: 'i-cal', val: '3', unit: 'jobs', desc: 'next run in 40 min' },
+    { id: 'gateway', label: 'Messaging', icon: 'i-msg', val: '0', unit: 'running', desc: 'No platform connected' }];
+  function tiles(el, active, remote) { el.innerHTML = THOTH.map(function (t) { return '<button type="button" role="tab" class="tile" aria-selected="' + (t.id === active) + '" data-tile="' + t.id + '"><svg class="i"><use href="#' + t.icon + '"/></svg><span class="lab">' + t.label + '</span>' +
+      (t.id === 'memory' && st.paused ? '<span class="badge warn new">Paused</span>' : '') + '<span class="val"><b>' + t.val + '</b><span>' + t.unit + '</span></span><span class="desc">' + (remote && t.descRemote ? t.descRemote : t.desc) + '</span></button>'; }).join(''); }
+  function idxMeta() { var v = document.getElementById('idxState').value;
+    return { indexed: '<span class="num">12,408</span> symbols &middot; <span class="dot ok"></span>Indexed', indexing: '<span class="dot run"></span>Indexing <span class="num">42 %</span>', paused: '<span class="dot warn"></span>Index paused',
+      stale: '<span class="num">12,408</span> &middot; <span class="dot warn"></span>Out of date', error: '<span class="dot err"></span>Index error' }[v]; }
+  function healthMeta() { var v = document.getElementById('healthState').value;
+    return { ok: '<span class="dot ok"></span>OK', checking: '<span class="dot" style="color:var(--state-ink-idle)"></span>Checking&hellip;', warn: '<span class="dot warn"></span>Check', err: '<span class="dot err"></span>Error' }[v]; }
+  function strip(h) { var t = document.createElement('div'); t.innerHTML = h; return t.textContent; }
+  function memTabs() { var t = [['graph', 'Graph', 'i-graph', '<span class="num">2,798</span>'], ['list', 'List', 'i-list', '<span class="num">2,798</span>'], ['timeline', 'Timeline', 'i-clock', ''], ['code', 'Code index', 'i-code', idxMeta()], ['health', 'Health', 'i-pulse', healthMeta()]];
+    document.getElementById('tabsA').innerHTML = t.map(function (x, i) { return '<button type="button" role="tab" class="tab' + (x[0] === 'code' ? ' sep' : '') + '" aria-selected="' + (i === 0) + '" tabindex="' + (i === 0 ? 0 : -1) + '" aria-label="' + x[1] + (x[3] ? ', ' + strip(x[3]) : '') + '"><svg class="i"><use href="#' + x[2] + '"/></svg><span class="lab">' + x[1] + '</span>' + (x[3] ? '<span class="meta">' + x[3] + '</span>' : '') + '</button>'; }).join('');
+    var v = document.getElementById('idxState').value; document.getElementById('idxProgress').hidden = v !== 'indexing'; }
+  function idxBanner() { var v = document.getElementById('idxState').value, el = document.getElementById('idxAlert'), b = function (l, k) { return '<button class="btn" data-v="' + (k || 'outline') + '" data-s="xs" type="button">' + l + '</button>'; };
+    var m = { indexing: '<span class="dot run"></span><b>Indexing code 42 %</b><span>312 of 740 files</span><span class="sp"></span>' + b('Cancel', 'ghost'),
+      paused: '<span class="dot warn"></span><b>Code indexing is paused at 42 %.</b><span class="sp"></span>' + b('Resume') + b('Cancel', 'ghost'),
+      stale: '<span class="dot warn"></span><b>Code index is out of date.</b><span>The workspace changed by 3 commits since the last index.</span><span class="sp"></span>' + b('Re-index') + b('Dismiss', 'ghost'),
+      error: '<span class="dot err"></span><b>Code indexing failed.</b><span>Details are in Health.</span><span class="sp"></span>' + b('Index now') }[v];
+    el.hidden = !m; el.innerHTML = m || ''; }
+  function fpOverlay() { return document.getElementById('gframe').offsetWidth < 1200; }
+  function updateLinks() { var tot = 0; ['semantic', 'subject', 'session'].forEach(function (k) { var row = document.querySelector('#fpanel [data-linkrow="' + k + '"]'); row.classList.toggle('off', !linkOn[k]);
+      row.querySelector('.switch').setAttribute('aria-checked', linkOn[k]); row.querySelector('.n').textContent = KCOUNT[k] + (linkOn[k] ? '' : ' (hidden)'); if (linkOn[k]) tot += KCOUNT[k]; });
+    document.querySelectorAll('.linkN').forEach(function (e) { e.textContent = tot; });
+    var all = KCOUNT.semantic + KCOUNT.subject + KCOUNT.session;
+    document.querySelector('#fpanel .linkHint').textContent = 'Counts are the links that pass the similarity threshold, whether shown or hidden. Shown now: ' + tot + ' of ' + all + '. The threshold already removed ' + Math.round(KCOUNT.semantic * 2.4) + ' weaker "Similar meaning" links.'; }
+  function fillSummary() { var kinds = {}, tiers = {}; A.nodes.forEach(function (p) { kinds[p.kind] = (kinds[p.kind] || 0) + 1; tiers[tierOf(p)] = (tiers[tierOf(p)] || 0) + 1; });
+    var top = A.nodes.slice().sort(function (a, b) { return (AADJ[b.id] || []).length - (AADJ[a.id] || []).length; }).slice(0, 10);
+    var row = function (o) { return Object.keys(o).map(function (k) { return '<tr><th scope="row">' + kindLabel(k) + '</th><td class="r">' + o[k] + '</td></tr>'; }).join(''); };
+    document.getElementById('summary').innerHTML = '<div style="display:flex;align-items:center"><h3 class="t-group" id="sum-h">Graph summary</h3><span style="flex:1"></span><button class="btn" data-v="ghost" data-icon data-s="xs" type="button" aria-label="Close graph summary" id="sumClose"><svg class="i"><use href="#i-x"/></svg></button></div>' +
+      '<p>' + A.nodes.length + ' memories shown of 2,798.</p>' +
+      '<table aria-label="Memories by kind"><caption class="sr">By kind</caption>' + row(kinds) + '</table><table aria-label="Memories by tier">' + row(tiers) + '</table>' +
+      '<table aria-label="Links by kind after the threshold"><tr><th scope="row">Similar meaning</th><td class="r">' + KCOUNT.semantic + '</td></tr><tr><th scope="row">Same subject</th><td class="r">' + KCOUNT.subject + '</td></tr><tr><th scope="row">Same session</th><td class="r">' + KCOUNT.session + '</td></tr></table>' +
+      '<span class="t-group" id="top-h">Most connected</span><ol aria-labelledby="top-h">' + top.map(function (p) { return '<li><button type="button" data-goto="' + p.id + '">' + p.subject + ' (' + (AADJ[p.id] || []).length + ' links)</button></li>'; }).join('') + '</ol>'; }
+  function setInert(on) { inerted.forEach(function (el) { el.inert = false; }); inerted = []; if (!on) return; var el = document.getElementById('gframe');
+    while (el && el.parentElement && el !== document.body) { var par = el.parentElement; Array.prototype.forEach.call(par.children, function (c) { if (c !== el && c.tagName !== 'SCRIPT' && !c.inert) { c.inert = true; inerted.push(c); } }); el = par; } }
+  function openNode(id, from, moveFocus) { st.sel = id; st.focus = id; st.inspector = true; opener = from; apply(); if (moveFocus) document.getElementById('dr-h').focus(); }
+  function drawA() {
+    var hits0 = 0, hits = st.search ? function (p) { return p.subject.indexOf('cache') < 0 && p.subject.indexOf('graph') < 0 && p.g !== 2; } : null;
+    var selNode = st.sel != null ? A.nodes[st.sel] : null;
+    draw(gc, A, { sel: st.sel, focus: st.focus, dim: hits, pad: 40, edgeVis: function (e) { return linkOn[e.kind]; },
+      hiEdge: selNode ? function (e) { return e.s === selNode.id || e.t === selNode.id ? true : null; } : null });
+    var m = document.getElementById('mini'); draw(m, A, { pad: 6, size: 1, sizeK: 1.2 });
+    var mc = m.getContext('2d'); mc.setTransform(1, 0, 0, 1, 0, 0); mc.strokeStyle = css('--focus'); mc.lineWidth = 1.5; mc.strokeRect(20, 14, 110, 70);
+  }
+  function apply() {
+    document.querySelectorAll('[data-ctl]').forEach(function (b) { b.setAttribute('aria-pressed', !!st[b.dataset.ctl]); });
+    document.getElementById('fpanel').hidden = !st.filters; document.getElementById('filtersBtn').setAttribute('aria-expanded', st.filters);
+    document.getElementById('drawer').hidden = !st.inspector; document.getElementById('summary').hidden = !st.summary; document.getElementById('sumBtn').setAttribute('aria-expanded', st.summary);
+    var gfr = document.getElementById('gframe'); gfr.classList.toggle('narrow', gfr.offsetWidth < 1200); document.getElementById('fpanel').classList.toggle('overlay', fpOverlay()); document.getElementById('cwrap').classList.toggle('drawer-open', st.inspector);
+    frame.classList.toggle('fs', st.fs); var fb = document.getElementById('fsBtn'); fb.setAttribute('aria-pressed', st.fs);
+    fb.querySelector('span').textContent = st.fs ? 'Exit full screen' : 'Full screen'; fb.setAttribute('aria-label', st.fs ? 'Exit full screen' : 'Full screen'); setInert(st.fs); fb.querySelector('use').setAttribute('href', st.fs ? '#i-min' : '#i-max');
+    document.getElementById('pausedAlert').hidden = !st.paused; idxBanner(); updateLinks(); fillSummary();
+    var sw = document.getElementById('memSwitch'); sw.setAttribute('aria-checked', !st.paused); document.getElementById('memSwitchLab').textContent = st.paused ? 'Memory is paused' : 'Memory is on';
+    document.getElementById('matchLine').hidden = !st.search; document.getElementById('searchIn').value = st.search ? 'cache' : '';
+    tiles(document.getElementById('tilesA'), 'memory'); memTabs();
+    if (st.inspector && st.sel == null) st.sel = 17;
+    if (st.inspector) fillDrawer(A.nodes[st.sel]); else st.sel = null;
+    requestAnimationFrame(function () { drawA(); measure(); });
+  }
+  function fillDrawer(p) {
+    document.getElementById('dr-h').textContent = p.subject; document.getElementById('dr-kind').textContent = p.kind[0].toUpperCase() + p.kind.slice(1);
+    document.getElementById('dr-group').textContent = p.topic; document.getElementById('dr-body').textContent = 'Invented note about ' + p.subject.split(': ')[1] + ' in ' + p.topic + '.'; document.getElementById('dr-tier').textContent = tierOf(p);
+    var con = A.edges.filter(function (e) { return e.s === p.id || e.t === p.id; }).slice(0, 6);
+    document.getElementById('dr-conn-h').textContent = 'Connected (' + con.length + ')';
+    document.getElementById('dr-conn').innerHTML = con.map(function (e) { var o = A.nodes[e.s === p.id ? e.t : e.s]; return '<li><button type="button" data-goto="' + o.id + '"><span class="dot" style="color:' + kindColor(o.kind) + '"></span>' + o.subject + '<span class="n">' + (e.kind === 'semantic' ? e.w.toFixed(2) : e.kind) + '</span></button></li>'; }).join('');
+  }
+  function measure() {
+    var g = document.getElementById('gframe').getBoundingClientRect(), f = frame.getBoundingClientRect(), cv = gc.getBoundingClientRect();
+    document.getElementById('shareOut').textContent = 'graph frame ' + (g.height / f.height * 100).toFixed(1) + ' % · canvas ' + (cv.height / f.height * 100).toFixed(1) + ' % of ' + (SIZE === 1280 ? 800 : 1080) + ' px';
+  }
+  document.querySelectorAll('[data-ctl]').forEach(function (b) { b.addEventListener('click', function () { var k = b.dataset.ctl; st[k] = !st[k]; apply(); }); });
+  ['idxState', 'healthState'].forEach(function (id) { document.getElementById(id).addEventListener('change', apply); });
+  document.getElementById('filtersBtn').addEventListener('click', function () { st.filters = !st.filters; apply(); });
+  document.getElementById('fpClose').addEventListener('click', function () { st.filters = false; apply(); document.getElementById('filtersBtn').focus(); });
+  document.getElementById('fsBtn').addEventListener('click', function () { st.fs = !st.fs; apply(); if (st.fs) gc.focus(); });
+  document.getElementById('sumBtn').addEventListener('click', function () { st.summary = !st.summary; apply(); if (st.summary) document.getElementById('sum-h').setAttribute('tabindex', '-1'), document.getElementById('sum-h').focus(); });
+  document.getElementById('summary').addEventListener('click', function (ev) { if (ev.target.closest('#sumClose')) { st.summary = false; apply(); document.getElementById('sumBtn').focus(); return; }
+    var b = ev.target.closest('[data-goto]'); if (b) openNode(+b.dataset.goto, b, true); });
+  document.getElementById('fpanel').addEventListener('click', function (ev) { var sw = ev.target.closest('[data-link]'); if (!sw) return; ev.preventDefault(); linkOn[sw.dataset.link] = !linkOn[sw.dataset.link]; updateLinks(); drawA(); });
+  document.querySelectorAll('[data-size]').forEach(function (b) { b.addEventListener('click', function () { SIZE = +b.dataset.size; scale(); st.filters = SIZE === 1920; apply(); }); });
+  document.getElementById('gframe').addEventListener('keydown', function (ev) { if (ev.key !== 'Tab' || !st.fs) return;
+    var f = Array.prototype.filter.call(this.querySelectorAll('button, input, canvas, [tabindex]'), function (e) { return e.offsetParent !== null && e.tabIndex >= 0 && !e.disabled; });
+    if (!f.length) return; if (ev.shiftKey && document.activeElement === f[0]) { ev.preventDefault(); f[f.length - 1].focus(); } else if (!ev.shiftKey && document.activeElement === f[f.length - 1]) { ev.preventDefault(); f[0].focus(); } });
+  gc.addEventListener('mousemove', function (ev) { var p = nodeAt(ev), tip = document.getElementById('tip'); if (!p) { tip.hidden = true; return; }
+    tip.hidden = false; tip.textContent = p.subject + ' \u2014 ' + kindLabel(p.kind) + ' \u00b7 ' + tierOf(p); tip.style.left = (p.sx + 12) + 'px'; tip.style.top = (p.sy - 12) + 'px'; });
+  gc.addEventListener('mouseleave', function () { document.getElementById('tip').hidden = true; });
+  document.getElementById('drClose').addEventListener('click', function () { st.inspector = false; apply(); ((opener && opener.isConnected && opener.offsetParent !== null) ? opener : gc).focus(); });
+  document.getElementById('dr-conn').addEventListener('click', function (ev) { var b = ev.target.closest('[data-goto]'); if (!b) return; st.sel = +b.dataset.goto; st.focus = st.sel; apply(); });
+  document.getElementById('searchIn').addEventListener('input', function (ev) { st.search = ev.target.value.length > 0; document.getElementById('matchLine').hidden = !st.search; drawA(); });
+  function nodeAt(ev) { var r = gc.getBoundingClientRect(), x = (ev.clientX - r.left) / r.width * gc.offsetWidth, y = (ev.clientY - r.top) / r.height * gc.offsetHeight, best = null, bd = 144;
+    A.nodes.forEach(function (p) { var d2 = (p.sx - x) * (p.sx - x) + (p.sy - y) * (p.sy - y); if (d2 < bd) { bd = d2; best = p; } }); return best; }
+  gc.addEventListener('click', function (ev) { var p = nodeAt(ev); if (p) { openNode(p.id, gc, false); } else { st.inspector = false; apply(); } });
+  gc.addEventListener('keydown', function (ev) {
+    var cur = st.focus != null ? A.nodes[st.focus] : null, dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[ev.key];
+    if (dir) { ev.preventDefault(); if (!cur) { st.focus = 0; drawA(); return; } var best = null, bs = 1e9;
+      A.nodes.forEach(function (p) { if (p === cur) return; var dx = p.sx - cur.sx, dy = p.sy - cur.sy, along = dx * dir[0] + dy * dir[1]; if (along <= 0) return; var side = Math.abs(dx * dir[1] - dy * dir[0]), sc = along + side * 2; if (sc < bs) { bs = sc; best = p; } });
+      if (best) { st.focus = best.id; document.getElementById('live').textContent = best.subject + ', ' + kindLabel(best.kind) + ', ' + tierOf(best) + ', ' + (AADJ[best.id] || []).length + ' links'; } drawA(); return; }
+    if (ev.key === 'Enter' && cur) { ev.preventDefault(); openNode(cur.id, gc, true); }
+  });
+  document.addEventListener('keydown', function (ev) { if (ev.key !== 'Escape') return;
+    if (st.inspector) { st.inspector = false; apply(); ((opener && opener.isConnected && opener.offsetParent !== null) ? opener : gc).focus(); }
+    else if (st.summary) { st.summary = false; apply(); document.getElementById('sumBtn').focus(); }
+    else if (st.filters && fpOverlay()) { st.filters = false; apply(); document.getElementById('filtersBtn').focus(); }
+    else if (st.fs) { st.fs = false; apply(); document.getElementById('fsBtn').focus(); }
+    else return;
+    ev.preventDefault(); ev.stopPropagation(); });
+  document.addEventListener('focusin', function (ev) { var t = ev.target; if (t.getAttribute && t.getAttribute('role') === 'tab' && t.scrollIntoView) t.scrollIntoView({ block: 'nearest', inline: 'nearest' }); });
+  document.addEventListener('keydown', function (ev) { var t = ev.target; if (!t.getAttribute || t.getAttribute('role') !== 'tab' || (ev.key !== 'ArrowRight' && ev.key !== 'ArrowLeft')) return;
+    var list = Array.prototype.slice.call(t.parentElement.querySelectorAll('[role="tab"]')), i = list.indexOf(t), n = list[(i + (ev.key === 'ArrowRight' ? 1 : list.length - 1)) % list.length];
+    list.forEach(function (x) { x.setAttribute('aria-selected', x === n); x.tabIndex = x === n ? 0 : -1; }); n.focus(); ev.preventDefault(); });
+
+  // ---------- Section b ----------
+  var kst = { view: 'boards', remote: false };
+  function applyK() {
+    document.querySelectorAll('[data-k]').forEach(function (b) { var k = b.dataset.k; b.setAttribute('aria-pressed', k === 'remote' ? kst.remote : kst.view === k); });
+    if (kst.remote) kst.view = 'boards';
+    tiles(document.getElementById('tilesB'), 'knowledge', kst.remote);
+    document.getElementById('kTabs').hidden = kst.remote;
+    document.getElementById('kDesc').textContent = kst.remote ? 'Boards are snapshots of your memories.' : 'Boards are snapshots of your memories. The library holds your own documents and repositories.';
+    document.querySelectorAll('#kTabs .tab').forEach(function (t) { t.setAttribute('aria-selected', t.dataset.kv === kst.view); });
+    document.getElementById('kBoards').hidden = kst.view !== 'boards'; document.getElementById('kLibrary').hidden = kst.view !== 'library';
+  }
+  document.querySelectorAll('[data-k]').forEach(function (b) { b.addEventListener('click', function () { var k = b.dataset.k; if (k === 'remote') kst.remote = !kst.remote; else { kst.view = k; if (k === 'library') kst.remote = false; } applyK(); }); });
+  document.getElementById('kTabs').addEventListener('click', function (ev) { var t = ev.target.closest('[data-kv]'); if (t) { kst.view = t.dataset.kv; applyK(); } });
+
+  // ---------- Section c ----------
+  var LOADED = 'Loaded graph (up to 1,500 nodes, edges capped at 6x)';
+  var IDEAS = [
+    { t: '1. Topic groups with names (shaded areas)', q: 'What are my memories about?', data: 'Semantic edges, subject, preview (all in memory:graph).', loaded: 'Yes. Groups describe the loaded nodes only; a capped graph can split or miss topics.', full: 'Optional: store-wide topics need a new aggregation call.', paid: 'No.', local: 'No.', eff: 'M', note: 'Community detection: Louvain (graphology-communities-louvain, not installed) or own label propagation. Names: top TF-IDF terms of subject + preview. Speed not measured yet.', draw: 'hulls' },
+    { t: '2. Group by subject, kind, session, time or workspace', q: 'How do my memories split by one field I pick?', data: 'subject, kind, sessionId, createdAt, workspaceRoot.', loaded: 'Yes (counts are for the loaded nodes).', full: 'Optional: true totals per group need an aggregation call.', paid: 'No.', local: 'No.', eff: 'S', note: 'Clusters mode already groups by subject, session, kind. Adds time, workspace, labelled areas.', draw: 'groupby', ctl: ['Kind', 'Session', 'Time'] },
+    { t: '3. Groups collapse into one bubble with a count', q: 'Can I see the whole store without 1,500 dots?', data: 'A group key per node (from 1 or 2).', loaded: 'Yes, as bubbles of the loaded nodes.', full: 'Needed for the whole store: a new aggregation call (counts per group).', paid: 'No.', local: 'No.', eff: 'M', note: 'Bubble area follows the count; click opens one group.', draw: 'bubbles' },
+    { t: '4. Focus on one memory and its neighbors (1, 2 or 3 steps)', q: 'What is related to this memory?', data: 'Edges (cached adjacency).', loaded: 'Yes; neighbors outside the loaded set are missing.', full: 'Optional: a focusId parameter on memory:graph loads the real neighborhood.', paid: 'No.', local: 'No.', eff: 'S', note: 'Others dim; the step count is a segmented control.', draw: 'focus', ctl: ['1 step', '2 steps', '3 steps'] },
+    { t: '5. Time view: how knowledge grew', q: 'When did each topic appear and grow?', data: 'createdAt (+ group key from 1).', loaded: 'Partly: only the loaded window; older or capped-out memories are missing.', full: 'Needed for a true history: weekly counts per group from a new aggregation call.', paid: 'No.', local: 'No.', eff: 'M', note: 'Weekly stacked bars + a text breakdown; replay steps, no animation with reduced motion.', draw: 'time' },
+    { t: '6. Insight markers: near-duplicates, isolated, old', q: 'What should I clean up or check?', data: 'Semantic weight >= 0.95, links after filters, lastUsedAt, hits.', loaded: 'Yes, with care: "isolated" can mean "neighbor not loaded"; duplicates only among the top-8 neighbors.', full: 'Better with a store-wide duplicate scan (new call).', paid: 'No.', local: 'No.', eff: 'S', note: 'Contradictions are not in this idea: they need a paid model call, or a suitable local model if one is installed.', draw: 'insight' },
+    { t: '7. Bridges between topics (extra)', q: 'Which memories connect separate areas?', data: 'Edges + group key from 1.', loaded: 'Yes, for the loaded nodes (can miss bridges through unloaded nodes).', full: 'Optional.', paid: 'No.', local: 'No.', eff: 'S after 1', note: 'Count distinct neighbor groups per node.', draw: 'bridges' },
+    { t: '8. Session trail (extra)', q: 'What did one session teach Thoth, in order?', data: 'sessionId + createdAt.', loaded: 'Yes, for the loaded memories of the session.', full: 'Optional: load all memories of one session.', paid: 'No.', local: 'No.', eff: 'S', note: 'Numbered path; pairs with "Open source session".', draw: 'trail' }
+  ];
+  var C = makeData(110, 5, 6); layout(C, 220, { len: 0.06, anchor: ring(6, 0.34), grav: 0.05 });
+  var CADJ = adj(C), CDEG = {}; C.edges.forEach(function (e) { CDEG[e.s] = (CDEG[e.s] || 0) + 1; CDEG[e.t] = (CDEG[e.t] || 0) + 1; });
+  var FOCUS_ID = +Object.keys(CDEG).sort(function (a, b) { return CDEG[b] - CDEG[a]; })[0];
+  var ideasEl = document.getElementById('ideas');
+  ideasEl.innerHTML = IDEAS.map(function (d, i) { return '<article class="idea" aria-labelledby="idea-' + i + '"><canvas id="ic' + i + '" role="img" aria-label="Illustration: ' + d.t.replace(/^\d+\. /, '') + '"></canvas>' +
+    (d.ctl ? '<div class="ictl" role="radiogroup" aria-label="Illustration option">' + d.ctl.map(function (c, j) { return '<button type="button" class="chip" role="radio" aria-checked="' + (j === 0) + '" aria-pressed="' + (j === 0) + '" data-i="' + i + '" data-o="' + j + '">' + c + '</button>'; }).join('') + '</div>' : '') +
+    (d.draw === 'time' ? '<p class="hint" id="week-' + i + '" style="padding:.5rem 1rem 0"></p>' : '') + '<div class="body"><h3 class="t-group" id="idea-' + i + '">' + d.t + '</h3><dl><dt>Question</dt><dd>' + d.q + '</dd><dt>Data needed</dt><dd>' + d.data + '</dd><dt>On the loaded graph</dt><dd>' + d.loaded + '</dd><dt>Full store / new call</dt><dd>' + d.full + '</dd><dt>Paid model call</dt><dd>' + d.paid + '</dd><dt>Local model</dt><dd>' + d.local + '</dd><dt>Effort</dt><dd>' + d.eff + '</dd><dt>Notes</dt><dd>' + d.note + '</dd></dl></div></article>'; }).join('');
+  var opt = {};
+  var TOPIC_NAMES = ['build · cache · verify', 'auth · token · session', 'graph · canvas · edges', 'window · tray · bounds', 'settings · select · tokens', 'jest · workers · specs'];
+  function clone(d) { return { nodes: d.nodes.map(function (p) { return Object.assign({}, p); }), edges: d.edges }; }
+  function drawIdea(i) {
+    var cv = document.getElementById('ic' + i), kind = IDEAS[i].draw, o = opt[i] || 0, d;
+    if (kind === 'hulls') draw(cv, C, { hulls: true, hullLabels: function (g, n) { return TOPIC_NAMES[g] + ' (' + n + ')'; }, color: function (p) { return grp(p.g); } });
+    else if (kind === 'groupby') { d = clone(C); var key = o === 0 ? function (p) { return KINDS.indexOf(p.kind); } : o === 1 ? function (p) { return p.session % 4; } : function (p) { return Math.min(3, Math.floor(p.age / 23)); };
+      var names = o === 0 ? ['Fact', 'Preference', 'Event', 'Entity'] : o === 1 ? ['Session 12', 'Session 19', 'Session 27', 'Session 33'] : ['Last 3 weeks', '3-6 weeks', '6-9 weeks', 'Older'];
+      d.nodes.forEach(function (p) { p.g = key(p); }); d.edges = C.edges.filter(function (e) { return d.nodes[e.s].g === d.nodes[e.t].g; }); var an = [[0.25, 0.3], [0.75, 0.3], [0.25, 0.75], [0.75, 0.75]];
+      layout(d, 120, { anchor: function (p) { return an[p.g]; }, grav: 0.12, len: 0.05 }); d.nodes.forEach(function (p) { p.nx = p.x; p.ny = p.y; });
+      draw(cv, d, { hulls: true, hullLabels: function (g, n) { return names[g] + ' (' + n + ')'; }, color: o === 0 ? null : function (p) { return grp(p.g); }, pad: 10 }); }
+    else if (kind === 'bubbles') { draw(cv, C, { visible: function (p) { return p.g === 2; }, color: function (p) { return grp(p.g); }, after: function (c, W, H) {
+        var cents = {}; C.nodes.forEach(function (p) { var q = cents[p.g] = cents[p.g] || { x: 0, y: 0, n: 0 }; q.x += p.sx; q.y += p.sy; q.n++; });
+        Object.keys(cents).forEach(function (g) { if (+g === 2) return; var q = cents[g], r = 10 + Math.sqrt(q.n) * 4; c.fillStyle = grp(g); c.globalAlpha = 0.85; c.beginPath(); c.arc(q.x / q.n, q.y / q.n, r, 0, 7); c.fill(); c.globalAlpha = 1;
+          c.fillStyle = css('--graph-canvas'); c.font = '600 14px ' + css('--mono'); c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(q.n, q.x / q.n, q.y / q.n); label(c, TOPIC_NAMES[g].split(' · ')[0], q.x / q.n, q.y / q.n - r - 12); }); } }); }
+    else if (kind === 'focus') { var f = FOCUS_ID, depth = o + 1, dist = {}; dist[f] = 0; var fr = [f];
+      for (var s = 0; s < depth; s++) { var nx = []; fr.forEach(function (id) { (CADJ[id] || []).forEach(function (other) { if (dist[other] == null) { dist[other] = s + 1; nx.push(other); } }); }); fr = nx; }
+      draw(cv, C, { focus: f, dim: function (p) { return dist[p.id] == null; }, hiEdge: function (e) { return dist[e.s] != null && dist[e.t] != null ? true : false; },
+        after: function (c) { var p = C.nodes[f]; label(c, p.subject + ' · ' + (Object.keys(dist).length - 1) + ' neighbors', p.sx, p.sy - 22); } }); }
+    else if (kind === 'time') { var sc = setupCanvas(cv), c = sc.c, W = sc.w, H = sc.h, weeks = 13, cnt = []; c.clearRect(0, 0, W, H);
+      for (var w = 0; w < weeks; w++) { cnt.push([0, 0, 0, 0, 0, 0]); } C.nodes.forEach(function (p) { var wk = 12 - Math.floor(p.age / 7.01); for (var w2 = Math.max(0, wk); w2 < weeks; w2++) cnt[w2][p.g]++; });
+      var wk = document.getElementById('week-' + i), nm = function (g) { return TOPIC_NAMES[g].split(' · ')[0]; }, line = function (w, lab) { return lab + ': ' + cnt[w].reduce(function (a, b) { return a + b; }) + ' memories (' + cnt[w].map(function (v, g) { return nm(g) + ' ' + v; }).join(', ') + ')'; };
+      if (wk) wk.textContent = line(5, 'Week of Nov 3') + '. ' + line(12, 'Week of Dec 22') + '.';
+      var max = 110, bw = (W - 60) / weeks; for (w = 0; w < weeks; w++) { var y = H - 30; for (var g = 0; g < 6; g++) { var h = cnt[w][g] / max * (H - 60); c.fillStyle = grp(g); c.globalAlpha = 0.85; c.fillRect(40 + w * bw + 2, y - h, bw - 4, h); y -= h; } }
+      c.globalAlpha = 1; c.fillStyle = css('--bcm'); c.font = '14px ' + css('--font'); c.textAlign = 'left'; c.fillText('Sep 29', 40, H - 10); c.textAlign = 'right'; c.fillText('Dec 28', W - 20, H - 10); c.fillText('110 memories', W - 20, 18);
+      label(c, 'graph · canvas appears', 40 + 5 * bw, H - 30 - cnt[5].reduce(function (a, b) { return a + b; }) / max * (H - 60) - 16); }
+    else if (kind === 'insight') { var iso = {}, dup = C.edges.filter(function (e, k) { return k % 37 === 3; }); var deg = {}; C.edges.forEach(function (e) { deg[e.s] = (deg[e.s] || 0) + 1; deg[e.t] = (deg[e.t] || 0) + 1; });
+      draw(cv, C, { dim: function (p) { return p.age > 80; }, after: function (c) { c.lineWidth = 2;
+        dup.forEach(function (e) { var a = C.nodes[e.s], b = C.nodes[e.t]; c.strokeStyle = css('--state-ink-need'); c.setLineDash([4, 3]); c.beginPath(); c.moveTo(a.sx, a.sy); c.lineTo(b.sx, b.sy); c.stroke(); c.setLineDash([]); c.beginPath(); c.arc(a.sx, a.sy, a.r + 4, 0, 7); c.stroke(); });
+        C.nodes.forEach(function (p) { if (!deg[p.id] || deg[p.id] < 1) { c.strokeStyle = css('--state-ink-err'); c.beginPath(); c.arc(p.sx, p.sy, p.r + 4, 0, 7); c.stroke(); } });
+        c.fillStyle = css('--bc'); c.font = '14px ' + css('--font'); c.textAlign = 'left'; c.fillText('- - near-duplicate (>= 0.95)    faded: not used for 90 days', 10, 16); } }); }
+    else if (kind === 'bridges') { var ng = {}; C.edges.forEach(function (e) { var a = C.nodes[e.s], b = C.nodes[e.t]; (ng[a.id] = ng[a.id] || {})[b.g] = 1; (ng[b.id] = ng[b.id] || {})[a.g] = 1; });
+      var br = function (p) { return ng[p.id] && Object.keys(ng[p.id]).length >= 2; };
+      draw(cv, C, { hulls: true, color: function (p) { return grp(p.g); }, dim: function (p) { return !br(p); }, after: function (c) { C.nodes.forEach(function (p) { if (br(p)) { c.strokeStyle = css('--bc'); c.lineWidth = 2; c.beginPath(); c.arc(p.sx, p.sy, p.r + 4, 0, 7); c.stroke(); } }); } }); }
+    else if (kind === 'trail') { var ses = C.nodes.filter(function (p) { return p.g === 1; }).sort(function (a, b) { return b.age - a.age; }).slice(0, 9);
+      draw(cv, C, { dim: function (p) { return ses.indexOf(p) < 0; }, after: function (c) { c.strokeStyle = css('--focus'); c.lineWidth = 2; c.beginPath(); ses.forEach(function (p, k) { k ? c.lineTo(p.sx, p.sy) : c.moveTo(p.sx, p.sy); }); c.stroke();
+        ses.forEach(function (p, k) { c.fillStyle = css('--b2'); c.beginPath(); c.arc(p.sx, p.sy, 11, 0, 7); c.fill(); c.fillStyle = css('--bc'); c.font = '600 14px ' + css('--mono'); c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(k + 1, p.sx, p.sy); }); } }); }
+  }
+  ideasEl.addEventListener('click', function (ev) { var b = ev.target.closest('[data-i]'); if (!b) return; var i = +b.dataset.i; opt[i] = +b.dataset.o;
+    b.parentNode.querySelectorAll('button').forEach(function (x) { var on = x === b; x.setAttribute('aria-checked', on); x.setAttribute('aria-pressed', on); }); drawIdea(i); });
+  function drawIdeas() { IDEAS.forEach(function (_, i) { drawIdea(i); }); }
+
+  // ---------- Section e: phones ----------
+  function phTop(active) { return '<div class="ph-top"><div class="ph-head"><button class="btn" data-v="ghost" data-icon data-s="xs" type="button" aria-label="Back to chat">&larr;</button>Thoth</div><div class="ph-nav" role="tablist" aria-label="Thoth feature tabs">' +
+    THOTH.map(function (t) { return '<button type="button" role="tab" tabindex="' + (t.id === active ? 0 : -1) + '" aria-selected="' + (t.id === active) + '"><svg class="i"><use href="#' + t.icon + '"/></svg>' + t.label + '</button>'; }).join('') + '</div></div>'; }
+  function phTabs(label, tabs, fade, sel) { sel = sel || 0; return '<div class="tabwrap' + (fade ? ' fade' : '') + '"><div class="tabs" role="tablist" aria-label="' + label + '">' + tabs.map(function (x, i) { return '<button type="button" role="tab" class="tab" aria-selected="' + (i === sel) + '" tabindex="' + (i === sel ? 0 : -1) + '"><svg class="i"><use href="#' + x[1] + '"/></svg><span class="lab">' + x[0] + '</span>' + (x[2] ? '<span class="meta">' + x[2] + '</span>' : '') + '</button>'; }).join('') + '</div>' +
+    (fade ? '<button class="btn more" data-v="ghost" data-icon data-s="xs" type="button" tabindex="-1" aria-hidden="true">&rsaquo;</button>' : '') + '</div>'; }
+  function phMemory(sheet) { var ic = function (i, l, x) { return '<button class="btn" data-v="outline" data-icon type="button" aria-label="' + l + '"' + (x || '') + '><svg class="i"><use href="#' + i + '"/></svg></button>'; };
+    return '<div class="phone">' + phTop('memory') + '<div class="ph-body"><div class="hdr"><h2 class="t-page">Memory</h2><button type="button" class="switch" role="switch" aria-checked="true" aria-label="Memory"></button><span style="font-size:.875rem">On</span><span class="sp"></span><button class="btn" data-v="ghost" data-s="xs" type="button" aria-expanded="false">Details</button></div>' +
+      phTabs('Memory views', [['Graph', 'i-graph', '2,798'], ['List', 'i-list', '2,798'], ['Timeline', 'i-clock', ''], ['Code index', 'i-code', '<span class="dot ok"></span>Indexed'], ['Health', 'i-pulse', '<span class="dot ok"></span>OK']], true) +
+      '<div class="gframe narrow"><div class="strip" role="toolbar" aria-label="Graph tools">' + ic('i-filter', 'Filters, 2 active', ' aria-expanded="' + !!sheet + '"') + '<span class="badge num">2</span>' + ic('i-search', 'Search memories') + '<span class="sp"></span><span class="count" aria-label="300 of 2,798 memories, 216 links shown"><b>300</b> &middot; <b>216</b> links</span>' + ic('i-list', 'Graph summary') + ic('i-max', 'Full screen') + '</div>' +
+      '<div class="gbody"><div class="cwrap"><canvas class="phc" role="img" aria-label="Memory graph, 300 memories, 216 links"></canvas><div class="ovl zoom" role="group" aria-label="Zoom">' + ic('i-plus', 'Zoom in') + ic('i-minus', 'Zoom out') + ic('i-fit', 'Fit') + '</div></div></div></div></div>' +
+      (sheet ? '<div class="scrim"></div><aside class="sheet" role="dialog" aria-modal="true" aria-label="Filters and display">' + document.getElementById('fpanel').innerHTML.replace(/ id="[^"]*"/g, '') + '<button class="btn" data-v="primary" type="button">Done</button></aside>' : '') + '</div>'; }
+  function phKnow(kind) { var remote = kind === 'remote', lib = kind === 'library' || kind === 'empty';
+    var boards = [['release-checklist', 38, 'Dec 20'], ['graph-renderer-notes', 54, 'Dec 12'], ['worktree-rules', 21, 'Nov 28'], ['settings-ui-tokens', 17, 'Nov 3']].map(function (b) { return '<div class="kcard"><b>' + b[0] + '</b><span class="hint"><span class="num">' + b[1] + '</span> memories &middot; built ' + b[2] + '</span><div><button class="btn" data-v="outline" data-s="xs" type="button">Prime in new chat</button><button class="btn" data-v="ghost" data-s="xs" type="button">Rebuild</button></div></div>'; }).join('');
+    var libs = '<div class="kcard"><b>Design notes</b><span class="hint">Markdown folder &middot; 128 documents</span><span class="badge"><span class="dot ok"></span>Ready</span></div><div class="kcard"><b>Sample API docs</b><span class="hint">HTML folder &middot; 46 of 90 documents</span><span class="badge"><span class="dot run"></span>Preparing 51 %</span></div>';
+    var empty = '<div class="emptyst"><svg class="i" style="width:2rem;height:2rem;color:var(--muted)"><use href="#i-book"/></svg><b>No knowledge base yet</b><p class="hint">Add a folder of your own documents. Ptah prepares it on this machine.</p><button class="btn" data-v="primary" type="button">New base</button></div>';
+    var tabs = remote ? '' : phTabs('Knowledge views', [['Boards', 'i-layers', '4 boards'], ['Library', 'i-book', kind === 'empty' ? '0 bases' : '2 bases']], false, lib ? 1 : 0);
+    return '<div class="phone">' + phTop('knowledge') + '<div class="ph-body" style="overflow:auto"><div class="hdr"><h2 class="t-page">Knowledge</h2><span class="sp"></span>' + (kind === 'library' ? '<button class="btn" data-v="primary" data-s="xs" type="button">New base</button>' : kind === 'empty' ? '' : '<button class="btn" data-v="primary" data-s="xs" type="button">Build board</button>') + '</div>' +
+      '<p class="hint">' + (remote ? 'Boards are snapshots of your memories.' : 'Boards are snapshots of your memories. The library holds your own documents.') + '</p>' + tabs + '<div style="display:flex;flex-direction:column;gap:.5rem">' + (lib ? (kind === 'empty' ? empty : libs) : boards) + '</div></div></div>'; }
+  function buildPhones() { var f = function (cap, html) { return '<figure><figcaption class="ph-cap">' + cap + '</figcaption>' + html + '</figure>'; };
+    document.getElementById('phones').innerHTML = f('Memory, Graph', phMemory(false)) + f('Memory, filter bottom sheet', phMemory(true)) + f('Knowledge, Boards', phKnow('boards')) + f('Knowledge, Library', phKnow('library')) + f('Knowledge, Library empty', phKnow('empty')) + f('Knowledge, remote client (Boards only)', phKnow('remote')); }
+  function drawPhones() { document.querySelectorAll('.phc').forEach(function (cv) { draw(cv, A, { pad: 16, size: 2, sizeK: 3, edgeVis: function (e) { return linkOn[e.kind]; } }); }); }
+
+  // ---------- theme + resize ----------
+  document.getElementById('themeBtn').addEventListener('click', function (ev) { var light = document.documentElement.dataset.theme !== 'light'; document.documentElement.dataset.theme = light ? 'light' : 'dark';
+    ev.target.setAttribute('aria-pressed', light); ev.target.textContent = light ? 'Dark theme' : 'Light theme'; drawPhones(); drawA(); drawIdeas(); });
+  var rt; window.addEventListener('resize', function () { scale(); clearTimeout(rt); rt = setTimeout(function () { drawPhones(); drawA(); drawIdeas(); measure(); }, 120); }); /* resize redraws only; the layout (topology) is not rebuilt */
+  var q = Q; if (q.get('theme') === 'light') document.getElementById('themeBtn').click();
+  ['filters', 'inspector', 'fs', 'paused', 'summary', 'search'].forEach(function (k) { if (q.has(k)) st[k] = q.get(k) === '1'; });
+  if (q.get('remote') === '1') kst.remote = true; if (q.get('kview')) kst.view = q.get('kview');
+  if (q.get('idx')) document.getElementById('idxState').value = q.get('idx');
+  scale(); buildPhones(); drawPhones(); apply(); applyK(); drawIdeas();
+})();
+</script>
+</body>
+</html>

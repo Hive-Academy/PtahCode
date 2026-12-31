@@ -3,6 +3,8 @@ import { stat } from 'fs/promises';
 import * as path from 'path';
 import {
   GIT_HOOK_TIMEOUT_MS,
+  HOOK_OUTPUT_TAIL_BYTES,
+  HOOK_OUTPUT_TRUNCATED_NOTE,
   type GitCommitResult,
   type GitOperationOutputStream,
 } from '@ptah-extension/shared';
@@ -15,12 +17,6 @@ import type {
 
 /** Hooks that run inside `git commit` and can reject it. */
 const COMMIT_HOOKS = ['pre-commit', 'prepare-commit-msg', 'commit-msg'];
-
-/** The newest commit output kept for `hookOutput`. */
-export const HOOK_OUTPUT_TAIL_BYTES = 256 * 1024;
-
-/** First line of a `hookOutput` whose start was dropped. */
-const HOOK_OUTPUT_TRUNCATED_NOTE = `[Earlier output truncated; the last ${HOOK_OUTPUT_TAIL_BYTES / 1024} KiB follows.]\n`;
 
 /** Observer for a commit's live stdout / stderr, chunk by chunk. */
 export type GitOutputListener = (
@@ -373,6 +369,15 @@ export class GitCommitRunner {
   ): Promise<GitCommitResult> {
     const { exitCode, stdout, stderr } = run;
     if (!(await this.hasCommitHook(workspacePath))) {
+      // Only hookOutput carries the marker that withholds a cut tail on devices.
+      if (output.startsWith(HOOK_OUTPUT_TRUNCATED_NOTE))
+        return {
+          success: false,
+          code: 'GIT_ERROR',
+          exitCode,
+          hookOutput: output,
+          error: 'Git refused the commit. Check the output on the host.',
+        };
       return {
         success: false,
         code: 'GIT_ERROR',

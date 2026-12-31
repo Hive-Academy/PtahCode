@@ -191,7 +191,9 @@ const AGENT_GENERATION_TOKENS = {
 
 import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
 
-const SDK_BACKGROUND_TARGET_RESOLVER = Symbol.for('SdkBackgroundTargetResolver');
+const SDK_BACKGROUND_TARGET_RESOLVER = Symbol.for(
+  'SdkBackgroundTargetResolver',
+);
 const EMPTY_PIN = { provider: null, model: null, provenance: 'unset' } as const;
 
 const HARNESS_SYNC_TOKENS = {
@@ -392,7 +394,9 @@ describe('wizard generation tab ownership and recovery', () => {
       providerId: 'next-provider',
       model: 'next-model',
     };
-    h.targetResolver.resolveSetupTarget.mockResolvedValue(sdkResolution(nextSetup));
+    h.targetResolver.resolveSetupTarget.mockResolvedValue(
+      sdkResolution(nextSetup),
+    );
     recordingOrchestrator(h, [outcome('agent-a', 'written')]);
     const recordPair = jest
       .spyOn(GenerationCheckpointService.prototype, 'recordEffectivePair')
@@ -789,7 +793,9 @@ describe('wizard generation tab ownership and recovery', () => {
     const result = await previewAndSubmit(h, { model: 'unavailable-model' });
     expect(result.success).toBe(true);
     expect(firstOptions(h).model).toBeUndefined();
-    expect(sdkSnapshot(firstOptions(h).setupLaunch)).toBe(DEFAULT_SETUP_SNAPSHOT);
+    expect(sdkSnapshot(firstOptions(h).setupLaunch)).toBe(
+      DEFAULT_SETUP_SNAPSHOT,
+    );
   });
 
   it('uses an unset workspace pair and ignores conflicting picker and tab models', async () => {
@@ -799,7 +805,9 @@ describe('wizard generation tab ownership and recovery', () => {
       'workspace-model',
       'workspace-setup-secret',
     );
-    h.targetResolver.resolveSetupTarget.mockResolvedValue(sdkResolution(workspaceSnapshot, 'unset'));
+    h.targetResolver.resolveSetupTarget.mockResolvedValue(
+      sdkResolution(workspaceSnapshot, 'unset'),
+    );
     const providerModels = {
       resolveActiveProviderId: jest.fn().mockReturnValue('picker-provider'),
       getModelTiers: jest
@@ -989,7 +997,9 @@ describe('wizard generation tab ownership and recovery', () => {
     expect(manifestAt(h, ANALYSIS_DIR).effectiveProvider).toBe('anthropic');
     expect(manifestAt(h, ANALYSIS_DIR).effectiveModel).toBe('sonnet');
     expect(firstOptions(h).model).toBeUndefined();
-    expect(sdkSnapshot(firstOptions(h).setupLaunch)).toBe(DEFAULT_SETUP_SNAPSHOT);
+    expect(sdkSnapshot(firstOptions(h).setupLaunch)).toBe(
+      DEFAULT_SETUP_SNAPSHOT,
+    );
     expect(manifestAt(h, ANALYSIS_DIR).agents['agent-a'].status).toBe(
       'written',
     );
@@ -1110,7 +1120,9 @@ describe('wizard generation tab ownership and recovery', () => {
     });
     expect(retried.success).toBe(true);
     expect(firstOptions(h).model).toBeUndefined();
-    expect(sdkSnapshot(firstOptions(h).setupLaunch)).toBe(DEFAULT_SETUP_SNAPSHOT);
+    expect(sdkSnapshot(firstOptions(h).setupLaunch)).toBe(
+      DEFAULT_SETUP_SNAPSHOT,
+    );
     expect(manifestAt(h, ANALYSIS_DIR)).toMatchObject({
       effectiveProvider: 'anthropic',
       effectiveModel: 'sonnet',
@@ -1150,7 +1162,9 @@ describe('wizard generation tab ownership and recovery', () => {
       .calls[1][0] as OrchestratorGenerationOptions;
     expect(sdkSnapshot(launchOptions.setupLaunch)).toBe(first);
     expect(sdkSnapshot(retryOptions.setupLaunch)).toBe(second);
-    expect(sdkSnapshot(retryOptions.setupLaunch)).not.toBe(sdkSnapshot(launchOptions.setupLaunch));
+    expect(sdkSnapshot(retryOptions.setupLaunch)).not.toBe(
+      sdkSnapshot(launchOptions.setupLaunch),
+    );
     expect(retryOptions.model).toBeUndefined();
     expect(h.targetResolver.resolveSetupTarget).toHaveBeenCalledTimes(2);
     expect(manifestAt(h)).toMatchObject({
@@ -1481,13 +1495,16 @@ function sdkResolution(
       authSource: 'pinned',
       modelSource: 'pinned',
     }),
-    saved: provenance === 'set'
-      ? { provider: snapshot.providerId, model: snapshot.model, provenance }
-      : EMPTY_PIN,
+    saved:
+      provenance === 'set'
+        ? { provider: snapshot.providerId, model: snapshot.model, provenance }
+        : EMPTY_PIN,
   };
 }
 
-function sdkSnapshot(launch: SetupLaunch | undefined): ResolvedSetupSnapshot | undefined {
+function sdkSnapshot(
+  launch: SetupLaunch | undefined,
+): ResolvedSetupSnapshot | undefined {
   return launch?.kind === 'sdk' ? launch.snapshot : undefined;
 }
 
@@ -1532,7 +1549,9 @@ function makeHarness(
 
   const orchestrator = createMockOrchestrator();
   const targetResolver: TargetResolverFake = {
-    resolveSetupTarget: jest.fn().mockResolvedValue(sdkResolution(DEFAULT_SETUP_SNAPSHOT)),
+    resolveSetupTarget: jest
+      .fn()
+      .mockResolvedValue(sdkResolution(DEFAULT_SETUP_SNAPSHOT)),
   };
   const setupWizard = createMockSetupWizard();
   const webviewManager = createMockWebviewManager();
@@ -1574,7 +1593,9 @@ function makeHarness(
   maybeSet(AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE, storage);
   maybeSet(AGENT_GENERATION_TOKENS.ANALYSIS_FRESHNESS_SERVICE, freshness);
   maybeSet(SDK_BACKGROUND_TARGET_RESOLVER, targetResolver);
-  maybeSet(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, { readSetupPair: () => EMPTY_PIN });
+  maybeSet(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, {
+    readSetupPair: () => EMPTY_PIN,
+  });
   maybeSet(TOKENS.WEBVIEW_MANAGER, webviewManager);
   maybeSet(HARNESS_SYNC_TOKENS.PROPAGATION, propagation);
   maybeSet(HARNESS_SYNC_TOKENS.AGENT_SYNC_GATE, {
@@ -1876,17 +1897,31 @@ describe('WizardGenerationRpcHandlers', () => {
         kind: 'state',
         saved: EMPTY_PIN,
         state: {
-          kind: 'unavailable', source: 'workspace', provider: 'openai-codex',
-          model: 'native-model', cause: 'cooling-down', retryAfterMs: 7_321,
+          kind: 'unavailable',
+          source: 'workspace',
+          provider: 'openai-codex',
+          model: 'native-model',
+          cause: 'cooling-down',
+          retryAfterMs: 7_321,
         },
       });
       h.handlers.register();
 
-      const submit = await callRaw(h, 'wizard:submit-selection', BASE_SUBMIT_PARAMS);
-      expect(submit).toMatchObject({ success: false, errorCode: 'SETUP_MODEL_INVALID' });
+      const submit = await callRaw(
+        h,
+        'wizard:submit-selection',
+        BASE_SUBMIT_PARAMS,
+      );
+      expect(submit).toMatchObject({
+        success: false,
+        errorCode: 'SETUP_MODEL_INVALID',
+      });
       expect(submit.error).toContain('retryAfterMs=7321');
-      expect(await call(h, 'wizard:retry-item', { itemId: 'agent-a' })).toMatchObject({
-        success: false, retryAfterMs: 7_321,
+      expect(
+        await call(h, 'wizard:retry-item', { itemId: 'agent-a' }),
+      ).toMatchObject({
+        success: false,
+        retryAfterMs: 7_321,
       });
       expect(h.orchestrator.generateAgents).not.toHaveBeenCalled();
     });
@@ -1924,13 +1959,17 @@ describe('WizardGenerationRpcHandlers', () => {
       'returns SETUP_MODEL_INVALID before agent work for $name',
       async ({ method, params }) => {
         const h = makeHarness();
-        h.targetResolver.resolveSetupTarget.mockResolvedValue({ kind: 'state', saved: EMPTY_PIN, state: {
-          kind: 'invalid',
-          source: 'setup',
-          provider: 'openrouter',
-          model: 'stale-model',
-          cause: 'not-signed-in',
-        } });
+        h.targetResolver.resolveSetupTarget.mockResolvedValue({
+          kind: 'state',
+          saved: EMPTY_PIN,
+          state: {
+            kind: 'invalid',
+            source: 'setup',
+            provider: 'openrouter',
+            model: 'stale-model',
+            cause: 'not-signed-in',
+          },
+        });
         h.handlers.register();
 
         const response = await callRaw(h, method, params);
@@ -2204,6 +2243,7 @@ describe('WizardGenerationRpcHandlers', () => {
       expect(h.storage.updateGenerationManifest).toHaveBeenCalled();
       expect(h.logger.error).toHaveBeenCalledWith(
         'RPC: wizard:submit-selection launch failed',
+        expect.any(Error),
       );
       expect(h.sentry.captureException).toHaveBeenCalledWith(
         expect.any(Error),
@@ -2310,7 +2350,9 @@ describe('WizardGenerationRpcHandlers', () => {
         effectiveModel: 'sonnet',
       });
       expect(firstOptions(h).model).toBeUndefined();
-      expect(sdkSnapshot(firstOptions(h).setupLaunch)).toBe(DEFAULT_SETUP_SNAPSHOT);
+      expect(sdkSnapshot(firstOptions(h).setupLaunch)).toBe(
+        DEFAULT_SETUP_SNAPSHOT,
+      );
       expectNoSetupSecrets(h);
       expect(Object.values(manifest.agents).map((a) => a.status)).toEqual([
         'pending',
@@ -2680,7 +2722,9 @@ describe('WizardGenerationRpcHandlers', () => {
         'resume-model',
         'resume-setup-secret',
       );
-      h.targetResolver.resolveSetupTarget.mockResolvedValue(sdkResolution(resumedSnapshot, 'unset'));
+      h.targetResolver.resolveSetupTarget.mockResolvedValue(
+        sdkResolution(resumedSnapshot, 'unset'),
+      );
       seedCheckpoint(h, {
         'agent-a': 'written',
         'agent-b': 'running',
@@ -3377,7 +3421,9 @@ describe('WizardGenerationRpcHandlers', () => {
       expect(sdkSnapshot(launchOptions.setupLaunch)).toBe(first);
       expect(retryCall[0].model).toBeUndefined();
       expect(sdkSnapshot(retryCall[0].setupLaunch)).toBe(second);
-      expect(sdkSnapshot(retryCall[0].setupLaunch)).not.toBe(sdkSnapshot(launchOptions.setupLaunch));
+      expect(sdkSnapshot(retryCall[0].setupLaunch)).not.toBe(
+        sdkSnapshot(launchOptions.setupLaunch),
+      );
       expect(retryCall[0].analysisDir).toBe(ANALYSIS_DIR);
       expect(h.targetResolver.resolveSetupTarget).toHaveBeenCalledTimes(2);
       expect(retryCall[0].userOverrides).toEqual(['agent-b']);

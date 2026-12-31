@@ -69,6 +69,7 @@ import type {
 } from '@ptah-extension/auth-providers';
 import {
   CODEX_PROXY_TOKEN_PLACEHOLDER,
+  MESSAGE_TYPES,
   type AuthEnv,
   type PermissionLevel,
 } from '@ptah-extension/shared';
@@ -92,8 +93,14 @@ import {
   type MockModelSettings,
   type MockReasoningSettings,
 } from '../../test-utils/mock-settings';
+import {
+  BOT_SESSION_OWNED_MESSAGE,
+  BotSessionOwnershipGuard,
+} from '../bots/bot-session-ownership.guard';
+import { runWithRpcSource } from '../remote-access';
 import { ConfigRpcHandlers } from './config-rpc.handlers';
 import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
+import type { SessionRuntimeControls } from '@ptah-extension/shared';
 
 // ---------------------------------------------------------------------------
 // Narrow mock surfaces — only what the handler touches
@@ -227,6 +234,19 @@ function makeHarness(
      * from an empty object, which is the native Claude CLI shape.
      */
     authEnv?: AuthEnv;
+    runtimeControls?: SessionRuntimeControls | null;
+    botOwnershipGuard?: Pick<
+      BotSessionOwnershipGuard,
+      'assertNotBotOwned'
+    > | null;
+    chatSession?: {
+      applyExplicitRestartLevel: (
+        sessionId: string,
+        level: PermissionLevel,
+      ) => void;
+      capStartLevel: (sessionId: string, level: PermissionLevel) => () => void;
+    } | null;
+    webviewManager?: { broadcastMessage: jest.Mock };
   } = {},
 ): Harness {
   const logger = createMockLogger();
@@ -283,10 +303,15 @@ function makeHarness(
     reasoningSettings as unknown as ReasoningSettings,
     pricingProvider,
     lifecycle as unknown as SessionLifecycleManager,
-    null,
+    opts.runtimeControls ?? null,
     opts.scopeResolver ?? null,
     activeAuthView,
     nativePermissions,
+    undefined,
+    undefined,
+    opts.botOwnershipGuard ?? null,
+    opts.chatSession ?? null,
+    opts.webviewManager,
   );
 
   return {
@@ -421,7 +446,6 @@ function resolveClaudeIdFromEnv(model: string, env?: AuthEnv): string {
 
 describe('ConfigRpcHandlers', () => {
   describe('register()', () => {
-
     it('seeds permission handler from saved autopilot config when enabled', () => {
       const h = makeHarness({
         configSeed: {
@@ -643,6 +667,79 @@ describe('ConfigRpcHandlers', () => {
   // -------------------------------------------------------------------------
   // config:autopilot-toggle
   // -------------------------------------------------------------------------
+
+  describe('config:autopilot-toggle push to every client', () => {
+    function pushingHarness(): {
+      h: Harness;
+      broadcastMessage: jest.Mock;
+    } {
+      const broadcastMessage = jest.fn().mockResolvedValue(undefined);
+      const h = makeHarness({ webviewManager: { broadcastMessage } });
+      h.handlers.register();
+      return { h, broadcastMessage };
+    }
+
+    it('pushes the change with the re-gated session after a toggle', async () => {
+      const { h, broadcastMessage } = pushingHarness();
+      await call(h, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'yolo',
+        sessionId: 'sess-1',
+      });
+      expect(broadcastMessage).toHaveBeenCalledTimes(1);
+      expect(broadcastMessage).toHaveBeenCalledWith(
+        MESSAGE_TYPES.AUTOPILOT_CHANGED,
+        { sessionId: 'sess-1' },
+      );
+    });
+
+    it('pushes with no session when the toggle re-gates none', async () => {
+      const { h, broadcastMessage } = pushingHarness();
+      await call(h, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'auto-edit',
+        sessionId: null,
+      });
+      expect(broadcastMessage).toHaveBeenCalledWith(
+        MESSAGE_TYPES.AUTOPILOT_CHANGED,
+        {},
+      );
+    });
+
+    it('pushes nothing after a refused toggle', async () => {
+      const { h, broadcastMessage } = pushingHarness();
+      const response = await h.rpcHandler.handleMessage({
+        method: 'config:autopilot-toggle',
+        params: { enabled: true, permissionLevel: 'nuke' },
+        correlationId: 'corr',
+      });
+      expect(response.success).toBe(false);
+      expect(broadcastMessage).not.toHaveBeenCalled();
+    });
+
+    it('pushes nothing when the level cannot be saved', async () => {
+      const { h, broadcastMessage } = pushingHarness();
+      h.configManager.set.mockRejectedValue(new Error('disk full'));
+      const response = await h.rpcHandler.handleMessage({
+        method: 'config:autopilot-toggle',
+        params: { enabled: true, permissionLevel: 'yolo' },
+        correlationId: 'corr',
+      });
+      expect(response.success).toBe(false);
+      expect(broadcastMessage).not.toHaveBeenCalled();
+    });
+
+    it('keeps the toggle successful when the push cannot be delivered', async () => {
+      const { h, broadcastMessage } = pushingHarness();
+      broadcastMessage.mockRejectedValue(new Error('no window'));
+      const result = await call<{ enabled: boolean }>(
+        h,
+        'config:autopilot-toggle',
+        { enabled: true, permissionLevel: 'yolo' },
+      );
+      expect(result.enabled).toBe(true);
+    });
+  });
 
   describe('config:autopilot-toggle', () => {
     it('rejects an invalid permission level', async () => {
@@ -878,6 +975,234 @@ describe('ConfigRpcHandlers', () => {
         true,
       );
       expect(h.configManager.set).toHaveBeenCalledTimes(2);
+    });
+
+    it('forwards explicit chat level to chatSession.applyExplicitRestartLevel when session has no live record (ask -> yolo and yolo -> ask)', async () => {
+      const applyExplicitRestartLevel = jest.fn();
+      const h = makeHarness({
+        configSeed: {
+          'autopilot.enabled': false,
+          'autopilot.permissionLevel': 'ask',
+        },
+        chatSession: {
+          applyExplicitRestartLevel,
+          capStartLevel: () => () => undefined,
+        },
+      });
+      h.sdkAdapter.setSessionPermissionLevel.mockRejectedValue(
+        new SessionUnavailableError('session not found'),
+      );
+      h.handlers.register();
+
+      await call(h, 'config:autopilot-toggle', {
+        enabled: false,
+        permissionLevel: 'ask',
+        sessionId: 'sess-pending',
+      });
+      expect(applyExplicitRestartLevel).toHaveBeenCalledWith(
+        'sess-pending',
+        'ask',
+      );
+
+      await call(h, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'yolo',
+        sessionId: 'sess-pending',
+      });
+      expect(applyExplicitRestartLevel).toHaveBeenCalledWith(
+        'sess-pending',
+        'yolo',
+      );
+    });
+
+    it('applies the change to a replacement query that started while it was saved', async () => {
+      const h = makeHarness({
+        chatSession: {
+          applyExplicitRestartLevel: jest.fn(),
+          capStartLevel: () => () => undefined,
+        },
+      });
+      h.sdkAdapter.setSessionPermissionLevel.mockRejectedValueOnce(
+        new SessionUnavailableError('session not found'),
+      );
+      h.configManager.set.mockImplementation(async () => {
+        h.lifecycle.find.mockReturnValue({
+          query: {},
+          permissionLevel: 'yolo',
+        });
+      });
+      h.handlers.register();
+
+      await call(h, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'plan',
+        sessionId: 'sess-restarting',
+      });
+      expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenCalledTimes(2);
+      expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenLastCalledWith(
+        'sess-restarting',
+        'plan',
+      );
+    });
+
+    it.each([false, true])(
+      'caps the start of the chat before the save and releases the cap after it (save fails: %s)',
+      async (fails) => {
+        const order: string[] = [];
+        const h = makeHarness({
+          chatSession: {
+            applyExplicitRestartLevel: () => void order.push('forward'),
+            capStartLevel: (id, level) => {
+              order.push(`cap ${id} ${level}`);
+              return () => void order.push('release');
+            },
+          },
+        });
+        h.sdkAdapter.setSessionPermissionLevel.mockRejectedValue(
+          new SessionUnavailableError('session not found'),
+        );
+        h.configManager.set.mockImplementation(async () => {
+          order.push('save');
+          if (fails) throw new Error('disk full');
+        });
+        h.handlers.register();
+        const toggled = call(h, 'config:autopilot-toggle', {
+          enabled: true,
+          permissionLevel: 'plan',
+          sessionId: 'sess-restarting',
+        });
+        if (fails) await expect(toggled).rejects.toThrow('disk full');
+        else await toggled;
+        expect(order.slice(0, 2)).toEqual(['cap sess-restarting plan', 'save']);
+        expect(order.at(-1)).toBe('release');
+        expect(order.includes('forward')).toBe(!fails);
+      },
+    );
+
+    it('brings a change that reached only the replaced query to its replacement', async () => {
+      const applyExplicitRestartLevel = jest.fn();
+      const h = makeHarness({
+        chatSession: {
+          applyExplicitRestartLevel,
+          capStartLevel: () => () => undefined,
+        },
+      });
+      const oldQuery = {};
+      h.lifecycle.find.mockReturnValue({
+        query: oldQuery,
+        permissionLevel: 'ask',
+      });
+      h.configManager.set.mockImplementation(async () => {
+        h.lifecycle.find.mockReturnValue({ query: {}, permissionLevel: 'ask' });
+      });
+      h.handlers.register();
+      await call(h, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'yolo',
+        sessionId: 'sess-replaced',
+      });
+      expect(applyExplicitRestartLevel).toHaveBeenCalledWith(
+        'sess-replaced',
+        'yolo',
+      );
+      expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenCalledTimes(2);
+    });
+
+    it('succeeds with the saved level when the restarted query refuses the late change', async () => {
+      const h = makeHarness();
+      h.sdkAdapter.setSessionPermissionLevel
+        .mockRejectedValueOnce(new SessionUnavailableError('not found'))
+        .mockRejectedValueOnce(new Error('mode refused'));
+      h.configManager.set.mockImplementation(async () => {
+        h.lifecycle.find.mockReturnValue({ query: {}, permissionLevel: 'ask' });
+      });
+      h.handlers.register();
+      await expect(
+        call(h, 'config:autopilot-toggle', {
+          enabled: true,
+          permissionLevel: 'yolo',
+          sessionId: 'sess-late',
+        }),
+      ).resolves.toEqual({ enabled: true, permissionLevel: 'yolo' });
+      expect(h.permissionHandler.setPermissionLevel).toHaveBeenCalledWith(
+        'yolo',
+      );
+      expect(h.logger.error).toHaveBeenCalled();
+    });
+
+    it('forwards explicit chat level through runtimeControls when revision is 0 (no live record), and skips when live or unnamed', async () => {
+      const applyExplicitRestartLevel = jest.fn();
+      const runtimeControls: SessionRuntimeControls = {
+        setModel: jest.fn(),
+        setEffort: jest.fn(),
+        setPermission: jest
+          .fn()
+          .mockResolvedValueOnce({ timing: 'nextTurn', revision: 0 })
+          .mockResolvedValueOnce({ timing: 'effectiveNow', revision: 1 })
+          .mockResolvedValueOnce({ timing: 'nextTurn', revision: 0 }),
+        interrupt: jest.fn(),
+        compact: jest.fn(),
+      };
+      const h = makeHarness({
+        runtimeControls,
+        chatSession: {
+          applyExplicitRestartLevel,
+          capStartLevel: () => () => undefined,
+        },
+      });
+      h.sdkAdapter.getActiveSessionIds.mockReturnValue([
+        'active-sess',
+      ] as unknown as ReturnType<SdkAgentAdapter['getActiveSessionIds']>);
+      h.handlers.register();
+
+      // No live record (revision 0) with explicit sessionId -> updates restart level.
+      await call(h, 'config:autopilot-toggle', {
+        enabled: false,
+        permissionLevel: 'ask',
+        sessionId: 'tab-or-sess',
+      });
+      expect(applyExplicitRestartLevel).toHaveBeenCalledTimes(1);
+      expect(applyExplicitRestartLevel).toHaveBeenCalledWith(
+        'tab-or-sess',
+        'ask',
+      );
+
+      // Live record (revision > 0) -> does not touch restart level.
+      await call(h, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'yolo',
+        sessionId: 'live-sess',
+      });
+      expect(applyExplicitRestartLevel).toHaveBeenCalledTimes(1);
+
+      // Omitted sessionId (live-only) -> does not touch restart level.
+      await call(h, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'yolo',
+      });
+      expect(applyExplicitRestartLevel).toHaveBeenCalledTimes(1);
+
+      // Ending live record (teardown in progress) -> forwards to restart level.
+      h.lifecycle.find.mockImplementation((id: string) =>
+        id === 'ending-sess'
+          ? { permissionLevel: 'yolo', ending: true }
+          : undefined,
+      );
+      const endingControls = runtimeControls.setPermission as jest.Mock;
+      endingControls.mockResolvedValueOnce({
+        timing: 'effectiveNow',
+        revision: 2,
+      });
+      await call(h, 'config:autopilot-toggle', {
+        enabled: false,
+        permissionLevel: 'ask',
+        sessionId: 'ending-sess',
+      });
+      expect(applyExplicitRestartLevel).toHaveBeenCalledTimes(2);
+      expect(applyExplicitRestartLevel).toHaveBeenLastCalledWith(
+        'ending-sess',
+        'ask',
+      );
     });
   });
 
@@ -2433,5 +2758,296 @@ describe('ConfigRpcHandlers', () => {
       'Permission settings restore failed',
       expect.objectContaining({ message: 'restore failed' }),
     );
+  });
+
+  // -------------------------------------------------------------------------
+  // Bot session ownership guard (P3)
+  // -------------------------------------------------------------------------
+
+  describe('bot session ownership guard (P3)', () => {
+    function makeBotGuard(botSessionIds: readonly string[]) {
+      const botIds = new Set(botSessionIds);
+      return new BotSessionOwnershipGuard(
+        {
+          findLinkBySession: jest.fn((id: string) =>
+            botIds.has(id)
+              ? {
+                  id: `link-${id}`,
+                  conversationId: `conv-${id}`,
+                  tabId: id,
+                  sdkSessionId: id,
+                  role: 'primary',
+                  state: 'active',
+                  handoffSummary: null,
+                  createdAt: 1,
+                  activatedAt: 1,
+                  supersededAt: null,
+                }
+              : null,
+          ),
+        } as unknown as ConstructorParameters<
+          typeof BotSessionOwnershipGuard
+        >[0],
+        null,
+        null,
+      );
+    }
+
+    it('refuses config:model-switch on a bot-owned session with no runtime or persistence calls', async () => {
+      const runtimeControls: SessionRuntimeControls = {
+        setModel: jest.fn(),
+        setPermission: jest.fn(),
+        setEffort: jest.fn(),
+        interrupt: jest.fn(),
+        compact: jest.fn(),
+      };
+      const hWithRuntime = makeHarness({
+        runtimeControls,
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      hWithRuntime.handlers.register();
+
+      const runtimeRes = await hWithRuntime.rpcHandler.handleMessage({
+        method: 'config:model-switch',
+        params: { model: 'claude-opus-4-7', sessionId: 'bot-sess-1' },
+        correlationId: 'corr-model-runtime',
+      });
+
+      expect(runtimeRes).toMatchObject({
+        success: false,
+        errorCode: 'BOT_SESSION_OWNED',
+        error: BOT_SESSION_OWNED_MESSAGE,
+      });
+      expect(runtimeControls.setModel).not.toHaveBeenCalled();
+      expect(
+        hWithRuntime.modelSettings.selectedModel.set,
+      ).not.toHaveBeenCalled();
+      expect(hWithRuntime.sentry.captureException).not.toHaveBeenCalled();
+
+      const hLegacy = makeHarness({
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      hLegacy.handlers.register();
+
+      const legacyRes = await hLegacy.rpcHandler.handleMessage({
+        method: 'config:model-switch',
+        params: { model: 'claude-opus-4-7', sessionId: 'bot-sess-1' },
+        correlationId: 'corr-model-legacy',
+      });
+
+      expect(legacyRes).toMatchObject({
+        success: false,
+        errorCode: 'BOT_SESSION_OWNED',
+      });
+      expect(hLegacy.sdkAdapter.setSessionModel).not.toHaveBeenCalled();
+      expect(hLegacy.modelSettings.selectedModel.set).not.toHaveBeenCalled();
+      expect(hLegacy.sentry.captureException).not.toHaveBeenCalled();
+    });
+
+    it('refuses config:effort-set on a bot-owned session with no runtime or persistence calls', async () => {
+      const runtimeControls: SessionRuntimeControls = {
+        setModel: jest.fn(),
+        setPermission: jest.fn(),
+        setEffort: jest.fn(),
+        interrupt: jest.fn(),
+        compact: jest.fn(),
+      };
+      const hWithRuntime = makeHarness({
+        runtimeControls,
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      hWithRuntime.handlers.register();
+
+      const runtimeRes = await hWithRuntime.rpcHandler.handleMessage({
+        method: 'config:effort-set',
+        params: { effort: 'high', sessionId: 'bot-sess-1' },
+        correlationId: 'corr-effort-runtime',
+      });
+
+      expect(runtimeRes).toMatchObject({
+        success: false,
+        errorCode: 'BOT_SESSION_OWNED',
+        error: BOT_SESSION_OWNED_MESSAGE,
+      });
+      expect(runtimeControls.setEffort).not.toHaveBeenCalled();
+      expect(hWithRuntime.reasoningSettings.effort.set).not.toHaveBeenCalled();
+      expect(hWithRuntime.sentry.captureException).not.toHaveBeenCalled();
+
+      const hLegacy = makeHarness({
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      hLegacy.handlers.register();
+
+      const legacyRes = await hLegacy.rpcHandler.handleMessage({
+        method: 'config:effort-set',
+        params: { effort: 'high', sessionId: 'bot-sess-1' },
+        correlationId: 'corr-effort-legacy',
+      });
+
+      expect(legacyRes).toMatchObject({
+        success: false,
+        errorCode: 'BOT_SESSION_OWNED',
+      });
+      expect(hLegacy.sdkAdapter.setSessionEffort).not.toHaveBeenCalled();
+      expect(hLegacy.reasoningSettings.effort.set).not.toHaveBeenCalled();
+      expect(hLegacy.sentry.captureException).not.toHaveBeenCalled();
+    });
+
+    it('allows config:model-switch and config:effort-set on an ordinary session', async () => {
+      const h = makeHarness({
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      h.handlers.register();
+
+      const modelResult = await call<{ model: string }>(
+        h,
+        'config:model-switch',
+        { model: 'claude-opus-4-7', sessionId: 'ordinary-sess' },
+      );
+      expect(modelResult).toEqual({ model: 'claude-opus-4-7' });
+      expect(h.sdkAdapter.setSessionModel).toHaveBeenCalledWith(
+        'ordinary-sess',
+        'claude-opus-4-7',
+      );
+      expect(h.modelSettings.selectedModel.set).toHaveBeenCalledWith(
+        'claude-opus-4-7',
+        'app',
+      );
+
+      const effortResult = await call<{ effort: string | undefined }>(
+        h,
+        'config:effort-set',
+        { effort: 'high', sessionId: 'ordinary-sess' },
+      );
+      expect(effortResult).toEqual({ effort: 'high' });
+      expect(h.sdkAdapter.setSessionEffort).toHaveBeenCalledWith(
+        'ordinary-sess',
+        'high',
+      );
+      expect(h.reasoningSettings.effort.set).toHaveBeenCalledWith(
+        'high',
+        'app',
+      );
+    });
+
+    it('skips bot-owned active sessions when sessionId is omitted on config:autopilot-toggle', async () => {
+      const h = makeHarness({
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      h.sdkAdapter.getActiveSessionIds.mockReturnValue([
+        'bot-sess-1',
+        'ordinary-sess',
+      ] as unknown as ReturnType<SdkAgentAdapter['getActiveSessionIds']>);
+      h.handlers.register();
+
+      await call(h, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'yolo',
+      });
+
+      expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenCalledTimes(1);
+      expect(h.sdkAdapter.setSessionPermissionLevel).toHaveBeenCalledWith(
+        'ordinary-sess',
+        'yolo',
+        'live-only',
+      );
+
+      const hBotOnly = makeHarness({
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      hBotOnly.sdkAdapter.getActiveSessionIds.mockReturnValue([
+        'bot-sess-1',
+      ] as unknown as ReturnType<SdkAgentAdapter['getActiveSessionIds']>);
+      hBotOnly.handlers.register();
+
+      await call(hBotOnly, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'yolo',
+      });
+
+      expect(
+        hBotOnly.sdkAdapter.setSessionPermissionLevel,
+      ).not.toHaveBeenCalled();
+      expect(hBotOnly.configManager.set).toHaveBeenCalledWith(
+        'autopilot.enabled',
+        true,
+      );
+    });
+
+    it('refuses a local config:autopilot-toggle that names a bot-owned session', async () => {
+      const h = makeHarness({
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      h.handlers.register();
+
+      const response = await runWithRpcSource({ kind: 'desktop' }, () =>
+        h.rpcHandler.handleMessage({
+          method: 'config:autopilot-toggle',
+          params: {
+            enabled: true,
+            permissionLevel: 'yolo',
+            sessionId: 'bot-sess-1',
+          },
+          correlationId: 'corr-local-autopilot-bot',
+        }),
+      );
+
+      expect(response).toMatchObject({
+        success: false,
+        errorCode: 'BOT_SESSION_OWNED',
+        error: BOT_SESSION_OWNED_MESSAGE,
+      });
+      expect(h.sdkAdapter.setSessionPermissionLevel).not.toHaveBeenCalled();
+      expect(h.configManager.set).not.toHaveBeenCalled();
+    });
+
+    it('refuses an internal config:autopilot-toggle that names a bot-owned session', async () => {
+      const h = makeHarness({
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      h.handlers.register();
+
+      await expect(
+        call(h, 'config:autopilot-toggle', {
+          enabled: true,
+          permissionLevel: 'yolo',
+          sessionId: 'bot-sess-1',
+        }),
+      ).rejects.toThrow(BOT_SESSION_OWNED_MESSAGE);
+      expect(h.sdkAdapter.setSessionPermissionLevel).not.toHaveBeenCalled();
+      expect(h.configManager.set).not.toHaveBeenCalled();
+    });
+
+    it('refuses a remote config:autopilot-toggle that names a bot-owned session', async () => {
+      const h = makeHarness({
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      h.handlers.register();
+
+      const response = await runWithRpcSource(
+        { kind: 'remote', deviceId: 'd', clientId: 'c' },
+        () =>
+          h.rpcHandler.handleMessage({
+            method: 'config:autopilot-toggle',
+            params: {
+              enabled: true,
+              permissionLevel: 'auto-edit',
+              sessionId: 'bot-sess-1',
+            },
+            correlationId: 'corr-remote-autopilot-bot',
+          }),
+      );
+
+      // The harness has no permission settings provider, so a request that
+      // reached the transition guard would answer REMOTE_FORBIDDEN: the
+      // ownership refusal comes first.
+      expect(response).toMatchObject({
+        success: false,
+        errorCode: 'BOT_SESSION_OWNED',
+        error: BOT_SESSION_OWNED_MESSAGE,
+      });
+      expect(h.sdkAdapter.setSessionPermissionLevel).not.toHaveBeenCalled();
+      expect(h.configManager.set).not.toHaveBeenCalled();
+    });
   });
 });

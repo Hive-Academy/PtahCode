@@ -25,6 +25,14 @@ export const RPC_USER_ERROR_CODES = [
   'BOT_SOURCE_INVALID',
   'BOT_RETENTION_UNAVAILABLE',
   'BOT_ACTIVE_WORK',
+  'BOT_DISABLED',
+  'BOT_RUNTIME_UNSUPPORTED',
+  'BOT_RESOURCE_MISSING',
+  'BOT_POLICY_UNAVAILABLE',
+  'BOT_ROLLOVER_IN_PROGRESS',
+  'BOT_SESSION_OWNED',
+  /** Input for a bot session arrived without the admitted active run. */
+  'BOT_RUN_REQUIRED',
   'REVIEW_DISABLED',
   'SESSION_NOT_FOUND',
   /** The live session registration changed during follow-up admission. */
@@ -103,6 +111,31 @@ export const RPC_USER_ERROR_CODES = [
    * the lock endpoint; turns are refused until it is fixed (readiness check).
    */
   'SESSION_DRIVER_LOCK_UNAVAILABLE',
+  // Bot draft review codes (`bots:draft-*`).
+  /** A bot draft or its target does not exist for this viewer. */
+  'NOT_FOUND',
+  /** The draft is no longer waiting for review. */
+  'DRAFT_NOT_PENDING',
+  /** The draft has expired. */
+  'DRAFT_EXPIRED',
+  /** The agent changed the draft after the user opened it. */
+  'DRAFT_CHANGED',
+  /** Too many open drafts or revisions; the user must decide open drafts first. */
+  'DRAFT_LIMIT',
+  /** A bot with this name already exists in the scope. */
+  'DUPLICATE_NAME',
+  /** The bot changed after the draft was made. */
+  'REVISION_CONFLICT',
+  /** The user must confirm a named review step first. */
+  'CONFIRMATION_REQUIRED',
+  /** A skill of the draft is not installed. */
+  'SKILL_UNRESOLVED',
+  /** The bot catalog is not available right now. */
+  'CATALOG_UNAVAILABLE',
+  /** The workspace folder of the draft is no longer open. */
+  'WORKSPACE_CHANGED',
+  /** An agent controls this desktop, so a bot cannot be created from a draft. */
+  'DESKTOP_CONTROL_ACTIVE',
   /** The method requires the desktop host. */
   'HOST_ONLY',
   /** Remote callers cannot perform this operation. */
@@ -138,6 +171,20 @@ export const RPC_USER_ERROR_CODES = [
   'SETUP_MODEL_INVALID',
   'ANALYSIS_LOAD_FAILED',
   'SKILLS_RECOMMEND_FAILED',
+  /** The skill draft was replaced by a newer revision or removed before accept. */
+  'SKILL_DRAFT_NOT_FOUND',
+  /** The skill draft hash or destination changed after the user reviewed it. */
+  'SKILL_DRAFT_CHANGED',
+  /** A workspace-scoped skill draft cannot be accepted in the current workspace state. */
+  'SKILL_DRAFT_WORKSPACE_MISMATCH',
+  /** Accepting the skill draft would overwrite an existing skill in either scope. */
+  'SKILL_EXISTS',
+  /** Refused writing the skill because the folder is a link, outside the plugins root, or has an invalid id. */
+  'SKILL_DESTINATION_UNSAFE',
+  /** A skill draft could not be removed from the drafts folder; the draft stays and the user can try again. */
+  'SKILL_DRAFT_DISCARD_FAILED',
+  /** Another Ptah window holds the skill drafts lock; nothing was changed and the user can try again. */
+  'SKILL_DRAFTS_BUSY',
 ] as const;
 
 export type RpcUserErrorCode = (typeof RPC_USER_ERROR_CODES)[number];

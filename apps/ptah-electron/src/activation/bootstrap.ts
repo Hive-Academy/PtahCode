@@ -26,7 +26,6 @@ import type {
 } from '@ptah-extension/platform-core';
 import {
   TOKENS,
-  SentryService,
   type Logger,
   type WorkspaceAwareStateStorage,
 } from '@ptah-extension/vscode-core';
@@ -455,21 +454,6 @@ async function runBootstrap(
   loadCustomProviders(container);
   // Run outside the settings try so settings failures cannot skip key migration.
   await runCursorApiKeyMigration(container);
-  const sentryDsn = typeof __SENTRY_DSN__ !== 'undefined' ? __SENTRY_DSN__ : '';
-  if (sentryDsn) {
-    const sentryService = container.resolve<SentryService>(
-      TOKENS.SENTRY_SERVICE,
-    );
-    const environment =
-      process.env['NODE_ENV'] === 'development' ? 'development' : 'production';
-    sentryService.initialize({
-      dsn: sentryDsn,
-      environment,
-      release: app.getVersion(),
-      platform: 'electron',
-      extensionVersion: app.getVersion(),
-    });
-  }
   {
     const tokensToVerify: Array<{ name: string; token: unknown }> = [
       { name: 'TOKENS.RPC_HANDLER', token: TOKENS.RPC_HANDLER },

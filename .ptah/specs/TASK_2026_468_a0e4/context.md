@@ -63,3 +63,9 @@ Verdict: PARTIAL (lane codex, verified by Claude).
 - Missing: no `sampleState` anywhere under `apps/` on main; the AC 2 per-tile re-measure is not recorded.
 - The chat spec typecheck follow-up is owned by TASK_2026_605_3772.
 - The parked patch was written against the pre-#730 canvas Grid board; re-check its tile selectors against the Rail board (`libs/frontend/canvas/src/lib/canvas-rail/`) before applying.
+
+## Cancelled (2026-12-29)
+
+Issue #2133 closed as not planned. No current performance decision or reported slowdown depends on these parked replay measurements.
+
+Issue and task sync (goal G7). It can be opened again when there is new evidence.

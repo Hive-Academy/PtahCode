@@ -8,6 +8,7 @@
  * it, so it stays out of the webview's initial bundle. Never import it
  * statically from eager code.
  */
+import { chatDelegateFirstModeFor } from '@ptah-extension/chat-state';
 import {
   CARRY_OVER_LATE_RESOLUTION_MS,
   CARRY_OVER_RESOLUTION_DEADLINE_MS,
@@ -208,6 +209,11 @@ async function launch(
   captured?: CarryOverVisibleTurns,
 ): Promise<CarryOverCompactResult> {
   const visibleTurns = captured ?? visibleTurnsOfTab(ctx, tabId, entry);
+  const tab = ctx.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab;
+  const delegateFirst =
+    tab?.claudeSessionId === entry.sessionId
+      ? chatDelegateFirstModeFor(tab, entry.providerId)
+      : undefined;
   let result;
   try {
     result = await ctx.rpc.call(
@@ -218,6 +224,7 @@ async function launch(
         workspacePath: entry.origin.workspacePath,
         ...(name ? { name } : {}),
         ...(ctx.vscode.isElectron ? { ptahUiFence: true } : {}),
+        ...(delegateFirst ? { delegateFirst } : {}),
         requestId: entry.requestId,
         ...(visibleTurns.length > 0 ? { visibleTurns } : {}),
       },

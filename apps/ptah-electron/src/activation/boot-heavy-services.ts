@@ -13,12 +13,16 @@ import {
   type Logger,
 } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import { BOTS_TOKENS, type BotConversationService } from '@ptah-extension/bots';
 import {
   PERSISTENCE_TOKENS,
   type SqliteIntegrityService,
 } from '@ptah-extension/persistence-sqlite';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
-import { InstallScopeMigrationService } from '@ptah-extension/rpc-handlers';
+import {
+  InstallScopeMigrationService,
+  expireDueBotDrafts,
+} from '@ptah-extension/rpc-handlers';
 import {
   bootThothRuntime,
   createActivityEmitter,
@@ -242,6 +246,8 @@ export function createHeavyServicesBooter(
   // every registered workspace folder and follows folder changes itself. Set
   // synchronously so two roots booting at once cannot both start it.
   let taskEndHookClaimed = false;
+  let botConversationReconciled = false;
+  let botDraftExpiryStarted = false;
 
   const bootHeavyServicesOnce = async (
     workspaceRoot: string | undefined,
@@ -293,6 +299,51 @@ export function createHeavyServicesBooter(
     if (thoth.sqliteConnection?.isOpen) {
       refs.walCheckpointScheduler =
         startWalCheckpointsAfterMigrations(container);
+    }
+    if (
+      !botConversationReconciled &&
+      !signal.aborted &&
+      thoth.sqliteConnection?.isOpen &&
+      container.isRegistered(BOTS_TOKENS.CONVERSATION, true)
+    ) {
+      botConversationReconciled = true;
+      try {
+        await container
+          .resolve<BotConversationService>(BOTS_TOKENS.CONVERSATION)
+          .reconcile();
+      } catch (reconcileError: unknown) {
+        console.warn(
+          '[Ptah Electron] Bot conversation reconcile failed (non-fatal):',
+          reconcileError instanceof Error
+            ? reconcileError.message
+            : String(reconcileError),
+        );
+      }
+    }
+    // Agent bot drafts that nobody reviewed expire: once now, then hourly.
+    // Reads also expire a due draft lazily, so a missed tick changes nothing.
+    if (
+      !botDraftExpiryStarted &&
+      !signal.aborted &&
+      thoth.sqliteConnection?.isOpen
+    ) {
+      botDraftExpiryStarted = true;
+      const expireBotDrafts = (): void => {
+        expireDueBotDrafts(container).catch((expireError: unknown) => {
+          console.warn(
+            '[Ptah Electron] Bot draft expiry failed (non-fatal):',
+            expireError instanceof Error
+              ? expireError.message
+              : String(expireError),
+          );
+        });
+      };
+      expireBotDrafts();
+      const expiryTimer = setInterval(expireBotDrafts, 60 * 60 * 1000);
+      expiryTimer.unref();
+      signal.addEventListener('abort', () => clearInterval(expiryTimer), {
+        once: true,
+      });
     }
     // Background usage import in its own utility process (TASK_2026_2422). It
     // writes sessions.sqlite, not ptah.sqlite, so it is not gated on the

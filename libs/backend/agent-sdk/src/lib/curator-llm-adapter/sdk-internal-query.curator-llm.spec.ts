@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import * as os from 'os';
 import type { Logger } from '@ptah-extension/vscode-core';
-import type { IMcpServerStatus, IWorkspaceProvider } from '@ptah-extension/platform-core';
+import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import {
   SdkInternalQueryCuratorLlm,
   CURATOR_DEFAULT_MODEL_TIER,
@@ -14,7 +14,10 @@ import { InternalQueryQueueTimeoutError } from '../errors/internal-query-queue-t
 import { CuratorLlmQueryError } from './curator-llm-query.error';
 import type { IBackgroundTargetResolver } from '../auth/background-target-resolver.port';
 import type { IWorkspaceLlmResolver } from '../auth/workspace-llm-resolver.port';
-import { buildExtractUserPrompt, EXTRACT_SYSTEM_PROMPT } from './extract-prompt';
+import {
+  buildExtractUserPrompt,
+  EXTRACT_SYSTEM_PROMPT,
+} from './extract-prompt';
 import { RESOLVE_SYSTEM_PROMPT } from './resolve-prompt';
 import type { IProviderAuthResolver } from '../auth/provider-auth-resolver.port';
 import type { ModelDispatchRoute } from './model-dispatch-provenance';
@@ -95,7 +98,8 @@ function makeThrowingWorkspace(): IWorkspaceProvider {
   return {
     getWorkspaceRoot: jest.fn(() => undefined),
     getConfiguration: jest.fn((_section, key, fallback) => {
-      if (key === 'memory.curatorModel') throw new Error('settings file unreadable');
+      if (key === 'memory.curatorModel')
+        throw new Error('settings file unreadable');
       return fallback;
     }),
   } as unknown as IWorkspaceProvider;
@@ -227,42 +231,70 @@ function makeSdkAdapter(
   query: InternalQueryService,
   workspace: IWorkspaceProvider,
   authResolver: IProviderAuthResolver | null = null,
-  mcp: IMcpServerStatus | null = null,
   workspaceLlm?: IWorkspaceLlmResolver,
 ): SdkInternalQueryCuratorLlm {
   const resolver: IBackgroundTargetResolver = {
     resolveTarget: async ({ providerId, model, workspaceRoot, scope }) => {
-      const snapshot = !providerId && workspaceLlm
-        ? await workspaceLlm.resolveForPath(workspaceRoot || undefined)
-        : undefined;
+      const snapshot =
+        !providerId && workspaceLlm
+          ? await workspaceLlm.resolveForPath(workspaceRoot || undefined)
+          : undefined;
       if (snapshot?.cooldownMs) {
-        throw new FakeProviderQuotaError(snapshot.providerId, snapshot.cooldownMs, 'cooldown');
+        throw new FakeProviderQuotaError(
+          snapshot.providerId,
+          snapshot.cooldownMs,
+          'cooldown',
+        );
       }
       return {
         runtime: 'claude-sdk',
         providerId: snapshot?.providerId ?? providerId,
         model: snapshot?.model ?? model,
         modelSource: model ? 'pinned' : 'tier',
-        authSource: providerId ? 'pinned' : workspaceRoot ? 'inherited-workspace' : 'inherited-active',
+        authSource: providerId
+          ? 'pinned'
+          : workspaceRoot
+            ? 'inherited-workspace'
+            : 'inherited-active',
         scope,
-        auth: snapshot ? snapshot.auth : await authResolver?.resolve(providerId),
+        auth: snapshot
+          ? snapshot.auth
+          : await authResolver?.resolve(providerId),
       };
     },
     resolveFallbackTarget: async () => ({
-      runtime: 'claude-sdk', providerId: 'anthropic', model: 'haiku', modelSource: 'tier',
-      authSource: 'fallback-active', scope: 'mainAgent',
+      runtime: 'claude-sdk',
+      providerId: 'anthropic',
+      model: 'haiku',
+      modelSource: 'tier',
+      authSource: 'fallback-active',
+      scope: 'mainAgent',
     }),
     resolveSetupTarget: jest.fn(),
     resolveWorkspaceTarget: jest.fn(),
     assertTargetDispatchable: jest.fn(),
   };
   const eligibility = {
-    decideCell: async () => ({ selectable: true, saveable: true, dispatchable: true, disclosures: [] }),
+    decideCell: async () => ({
+      selectable: true,
+      saveable: true,
+      dispatchable: true,
+      disclosures: [],
+    }),
   };
   const router = new BackgroundModelRouter(
-    new BackgroundNativeRunnerRegistry(logger), resolver, eligibility, new SdkBackgroundRunner(query),
+    new BackgroundNativeRunnerRegistry(logger),
+    resolver,
+    eligibility,
+    new SdkBackgroundRunner(query),
   );
-  return new SdkInternalQueryCuratorLlm(logger, router, workspace, resolver, eligibility, mcp);
+  return new SdkInternalQueryCuratorLlm(
+    logger,
+    router,
+    workspace,
+    resolver,
+    eligibility,
+  );
 }
 
 const EXTRACT_TRANSCRIPT = 'some real transcript content for extraction';
@@ -277,20 +309,27 @@ it('completes an SDK curator pass beyond the old deadline after waiting for a sl
       ],
     });
     const delayedQuery = makeInternalQuery({});
-    jest.mocked(delayedQuery.execute).mockImplementationOnce(async config => {
-      await new Promise<void>(resolve => setTimeout(resolve, 40_000));
+    jest.mocked(delayedQuery.execute).mockImplementationOnce(async (config) => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 40_000));
       const handle = await query.execute(config);
       return {
         ...handle,
         stream: (async function* () {
-          await new Promise<void>(resolve => setTimeout(resolve, 125_000));
+          await new Promise<void>((resolve) => setTimeout(resolve, 125_000));
           yield* handle.stream;
         })(),
       };
     });
-    const adapter = makeSdkAdapter(makeLogger(), delayedQuery, makeWorkspace(''));
+    const adapter = makeSdkAdapter(
+      makeLogger(),
+      delayedQuery,
+      makeWorkspace(''),
+    );
     const extraction = adapter.extract(EXTRACT_TRANSCRIPT);
-    const completion = expect(extraction).resolves.toEqual({ status: 'extracted', drafts: [] });
+    const completion = expect(extraction).resolves.toEqual({
+      status: 'extracted',
+      drafts: [],
+    });
     await jest.advanceTimersByTimeAsync(165_000);
     await completion;
     expect(jest.getTimerCount()).toBe(0);
@@ -299,21 +338,22 @@ it('completes an SDK curator pass beyond the old deadline after waiting for a sl
   }
 });
 
-it.each([4080, null])('passes the former curator config through the router with MCP port %s', async port => {
+it('passes the curator config through the router without tools or an MCP server', async () => {
   const query = makeInternalQuery({ text: '{"memories":[]}' });
-  const adapter = makeSdkAdapter(
-    makeLogger(), query, makeWorkspace(''), null, { getPort: () => port },
-  );
-  await adapter.extract(EXTRACT_TRANSCRIPT, undefined, { workspaceRoot: '/ws/curated' });
+  const adapter = makeSdkAdapter(makeLogger(), query, makeWorkspace(''));
+  await adapter.extract(EXTRACT_TRANSCRIPT, undefined, {
+    workspaceRoot: '/ws/curated',
+  });
   expect(query.execute).toHaveBeenCalledTimes(1);
-  const [{ onProviderSubmit, ...config }] = jest.mocked(query.execute).mock.calls[0];
+  const [{ onProviderSubmit, ...config }] = jest.mocked(query.execute).mock
+    .calls[0];
   expect(config).toStrictEqual({
     cwd: '/ws/curated',
     model: CURATOR_DEFAULT_MODEL_TIER,
     prompt: buildExtractUserPrompt(EXTRACT_TRANSCRIPT),
     systemPromptAppend: EXTRACT_SYSTEM_PROMPT,
-    mcpServerRunning: port !== null,
-    ...(port !== null ? { mcpPort: port } : {}),
+    mcpServerRunning: false,
+    toolAccess: 'none',
     maxTurns: CURATOR_MAX_TURNS,
     abortController: expect.any(AbortController),
     lane: MEMORY_CURATOR_QUERY_LANE,
@@ -620,7 +660,10 @@ describe('SdkInternalQueryCuratorLlm — curator auth routing', () => {
     expect(capture.model).toBe('haiku');
     expect(logger.debug).toHaveBeenCalledWith(
       '[memory-curator] background query completed',
-      expect.objectContaining({ originalPin: 'kimi-code', confirmedProvider: 'anthropic' }),
+      expect.objectContaining({
+        originalPin: 'kimi-code',
+        confirmedProvider: 'anthropic',
+      }),
     );
   });
 
@@ -684,7 +727,9 @@ describe('SdkInternalQueryCuratorLlm — curator auth routing', () => {
       resolver,
     );
     await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toMatchObject({
-      status: 'stalled', reason: 'provider-unreachable', reasonKey: 'unreachable',
+      status: 'stalled',
+      reason: 'provider-unreachable',
+      reasonKey: 'unreachable',
     });
   });
 });
@@ -817,7 +862,10 @@ describe('SdkInternalQueryCuratorLlm — the quota gate (A2)', () => {
 
     expect(logger.warn).toHaveBeenCalledWith(
       '[memory-curator] background query stalled',
-      expect.objectContaining({ reasonKey: 'quota', retryAfterMs: expect.any(Number) }),
+      expect.objectContaining({
+        reasonKey: 'quota',
+        retryAfterMs: expect.any(Number),
+      }),
     );
     expect(logger.warn).not.toHaveBeenCalledWith(
       '[memory-curator] curator provider auth unavailable; riding active provider',
@@ -861,47 +909,78 @@ describe('SdkInternalQueryCuratorLlm — error vs empty', () => {
       internalQuery,
       makeWorkspace(''),
     );
-    const error = await adapter.extract(EXTRACT_TRANSCRIPT).catch((error: unknown) => error);
+    const error = await adapter
+      .extract(EXTRACT_TRANSCRIPT)
+      .catch((error: unknown) => error);
     expect(error).toBeInstanceOf(CuratorLlmQueryError);
-    expect(error).toHaveProperty('message', 'The memory curator could not complete its language-model query.');
+    expect(error).toHaveProperty(
+      'message',
+      'The memory curator could not complete its language-model query.',
+    );
     expect(error).not.toHaveProperty('cause');
   });
 
-  it.each([false, true])('preserves the retryable queue-slot cause on extract (fallback: %s)', async fallback => {
-    const logger = makeLogger();
-    const query = makeInternalQuery({
-      throwOnExecute: new InternalQueryQueueTimeoutError(60_000, { cause: new Error('private upstream detail') }),
-    });
-    const adapter = makeSdkAdapter(
-      logger,
-      query,
-      fallback ? makeWorkspaceFromConfig({ 'memory.curatorProvider': 'kimi-code' }) : makeWorkspace(''),
-      fallback ? makeResolver(async id => { throw new FakeProviderAuthError(id, 'private auth detail'); }) : null,
-    );
+  it.each([false, true])(
+    'preserves the retryable queue-slot cause on extract (fallback: %s)',
+    async (fallback) => {
+      const logger = makeLogger();
+      const query = makeInternalQuery({
+        throwOnExecute: new InternalQueryQueueTimeoutError(60_000, {
+          cause: new Error('private upstream detail'),
+        }),
+      });
+      const adapter = makeSdkAdapter(
+        logger,
+        query,
+        fallback
+          ? makeWorkspaceFromConfig({ 'memory.curatorProvider': 'kimi-code' })
+          : makeWorkspace(''),
+        fallback
+          ? makeResolver(async (id) => {
+              throw new FakeProviderAuthError(id, 'private auth detail');
+            })
+          : null,
+      );
 
-    const error = await adapter.extract(EXTRACT_TRANSCRIPT).catch((error: unknown) => error);
-    expect(error).toMatchObject({
-      name: 'CuratorLlmQueryError',
-      cause: {
-        name: 'InternalQueryQueueTimeoutError',
-        message: 'Internal query timed out waiting for a concurrency slot.',
-      },
-    });
-    expect(error).not.toHaveProperty('cause.cause');
-    expect(query.execute).toHaveBeenCalledTimes(1);
-    expect(logger.warn).not.toHaveBeenCalled();
-  });
+      const error = await adapter
+        .extract(EXTRACT_TRANSCRIPT)
+        .catch((error: unknown) => error);
+      expect(error).toMatchObject({
+        name: 'CuratorLlmQueryError',
+        cause: {
+          name: 'InternalQueryQueueTimeoutError',
+          message: 'Internal query timed out waiting for a concurrency slot.',
+        },
+      });
+      expect(error).not.toHaveProperty('cause.cause');
+      expect(query.execute).toHaveBeenCalledTimes(1);
+      expect(logger.warn).not.toHaveBeenCalled();
+    },
+  );
 
   it('preserves the retryable queue-slot cause on resolve', async () => {
     const adapter = makeSdkAdapter(
       makeLogger(),
-      makeInternalQuery({ throwOnExecute: new InternalQueryQueueTimeoutError(60_000) }),
+      makeInternalQuery({
+        throwOnExecute: new InternalQueryQueueTimeoutError(60_000),
+      }),
       makeWorkspace(''),
     );
-    await expect(adapter.resolve(
-      [{ kind: 'fact', subject: 'ptah', content: 'lanes exist', salienceHint: 0.5 }],
-      [{ id: 'm1', subject: 'ptah', content: 'older note' }],
-    )).rejects.toMatchObject({ cause: { name: 'InternalQueryQueueTimeoutError' } });
+    await expect(
+      adapter.resolve(
+        [
+          {
+            kind: 'fact',
+            subject: 'ptah',
+            content: 'lanes exist',
+            salienceHint: 0.5,
+          },
+        ],
+        [{ id: 'm1', subject: 'ptah', content: 'older note' }],
+      ),
+    ).rejects.toMatchObject({
+      cause: { name: 'InternalQueryQueueTimeoutError' },
+    });
   });
 
   it('returns NO-OUTPUT (does not throw) when model output is empty', async () => {
@@ -1048,7 +1127,9 @@ describe('SdkInternalQueryCuratorLlm — the concurrency lane (TASK_2026_437 C14
     expect(admitted.governorAdmitted).toBe(true);
 
     expect((await run()).governorAdmitted).toBeUndefined();
-    expect((await run({ governorAdmitted: false })).governorAdmitted).toBeUndefined();
+    expect(
+      (await run({ governorAdmitted: false })).governorAdmitted,
+    ).toBeUndefined();
 
     // A user-initiated call runs on the ungoverned lane: the flag is dropped.
     const userInitiated = await run({
@@ -1172,15 +1253,24 @@ describe('SdkInternalQueryCuratorLlm — tool-only runs are not silent runs', ()
     const logger = makeLogger();
     const adapter = makeSdkAdapter(
       logger,
-      makeInternalQuery({ blocks: toolsOnly, resultSubtype: 'error_max_turns' }),
+      makeInternalQuery({
+        blocks: toolsOnly,
+        resultSubtype: 'error_max_turns',
+      }),
       makeWorkspace(''),
     );
     await expect(adapter.extract(EXTRACT_TRANSCRIPT)).resolves.toMatchObject({
-      status: 'no-output', usedTools: true,
+      status: 'no-output',
+      usedTools: true,
     });
-    const call = jest.mocked(logger.warn).mock.calls.find(([message]) => message.includes('turn ceiling'));
+    const call = jest
+      .mocked(logger.warn)
+      .mock.calls.find(([message]) => message.includes('turn ceiling'));
     expect(call).toBeDefined();
-    expect(call?.[1]).toMatchObject({ maxTurns: CURATOR_MAX_TURNS, toolUses: toolsOnly.length });
+    expect(call?.[1]).toMatchObject({
+      maxTurns: CURATOR_MAX_TURNS,
+      toolUses: toolsOnly.length,
+    });
   });
 
   it('stores drafts unmerged after a tool-only RESOLVE pass', async () => {
@@ -1465,7 +1555,6 @@ describe('SdkInternalQueryCuratorLlm — inherits the curated workspace provider
       internalQuery,
       makeWorkspace('', '/ws/active'),
       null,
-      null,
       { resolveForPath, resolveSetup: jest.fn() },
     );
     return { adapter, capture, resolveForPath, internalQuery };
@@ -1547,7 +1636,6 @@ describe('SdkInternalQueryCuratorLlm — dispatch provenance tap', () => {
       internalQuery,
       workspace,
       opts.resolver ?? null,
-      null,
     );
     return { adapter, capture, internalQuery };
   }
@@ -1668,4 +1756,3 @@ describe('SdkInternalQueryCuratorLlm — dispatch provenance tap', () => {
     );
   });
 });
-

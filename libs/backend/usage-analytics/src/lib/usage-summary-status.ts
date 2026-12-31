@@ -1,6 +1,6 @@
 import { codexModelKey } from './sources/codex.source';
-import { isUsageSentinelModelId, UNATTRIBUTED_MODEL_ID, UsageTopSessionSchema } from '@ptah-extension/shared';
-import type { UsageSourceStatus, UsageSummary } from '@ptah-extension/shared';
+import { costMicroUsdFromRate, isUsageSentinelModelId, UNATTRIBUTED_MODEL_ID, UsageTopSessionSchema } from '@ptah-extension/shared';
+import type { AppliedModelRate, UsageSourceStatus, UsageSummary } from '@ptah-extension/shared';
 import { ANALYTICS_VALUATION_LIMIT, type AnalyticsUsageOverride, type SessionStatsRepository, type UsageImportStatus, type WorkspaceGrokTurnMatch } from '@ptah-extension/persistence-sqlite';
 import { setImmediate as yieldImmediate } from 'node:timers/promises';
 import type { ImportProviderId } from './collectors';
@@ -248,7 +248,21 @@ export async function valueLedgerRows(
     const { rowId, revision, timestampMs, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = row;
     let costMicroUsd: number | undefined;
     let costBasis: AnalyticsUsageOverride['costBasis'];
-    if (row.needsPrice && usableModel(modelId) && inputTokens !== null && outputTokens !== null &&
+    // A row that kept its own rate is valued with it, never with the current
+    // rate card: a later price change cannot rewrite what the turn cost. Rows
+    // without a complete rate fall back to the catalog exactly as before.
+    const storedRate = storedModelRate(row);
+    const storedCost = storedRate !== null && inputTokens !== null && outputTokens !== null &&
+        cacheReadTokens !== null && cacheWriteTokens !== null
+      ? costMicroUsdFromRate(storedRate, {
+          input: inputTokens, output: outputTokens, cacheHit: cacheReadTokens, cacheCreation: cacheWriteTokens,
+        })
+      : null;
+    if (storedRate !== null && storedCost !== null) {
+      costMicroUsd = storedCost;
+      costBasis = row.costBasis !== null && row.costBasis !== 'unknown' ? row.costBasis : 'estimated';
+      if (storedRate.source === 'openrouter' || priceSource === 'unavailable') priceSource = storedRate.source;
+    } else if (row.needsPrice && usableModel(modelId) && inputTokens !== null && outputTokens !== null &&
         cacheReadTokens !== null && cacheWriteTokens !== null) {
       const priced = await untilAborted(pricing.price({
         key: String(rowId), timestampMs, providerId: row.providerId, modelId, sourceId: 'claude-ledger',
@@ -270,4 +284,18 @@ export async function valueLedgerRows(
     }
   }
   return { overrides, priceSource, timedOut, capped: rows.length > ANALYTICS_VALUATION_LIMIT };
+}
+
+/** The rate stored with a ledger row, or null when the row predates rate storage. */
+function storedModelRate(row: ValuationRows[number]): AppliedModelRate | null {
+  const source = row.pricingSource;
+  if (source !== 'openrouter' && source !== 'bundled' && source !== 'unavailable') return null;
+  return {
+    inputMicroUsdPerMtok: row.inputRateMicroUsdPerMtok,
+    outputMicroUsdPerMtok: row.outputRateMicroUsdPerMtok,
+    cacheReadMicroUsdPerMtok: row.cacheReadRateMicroUsdPerMtok,
+    cacheCreationMicroUsdPerMtok: row.cacheCreationRateMicroUsdPerMtok,
+    source,
+    version: null,
+  };
 }

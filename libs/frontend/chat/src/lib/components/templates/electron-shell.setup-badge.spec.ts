@@ -178,6 +178,7 @@ describe('ElectronShellComponent Setup button badge', () => {
           // The shell renders only on the Electron host.
           useValue: {
             isElectron: true,
+            isAvailableRemotely: () => true,
             getPtahIconUri: () => 'icon.png',
             config: () => ({ platform: 'win32' }),
           },

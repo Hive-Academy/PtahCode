@@ -76,7 +76,19 @@ export interface OutputStyleFileTarget {
   readonly workspaceRoot?: string;
 }
 
-export interface SaveOutputStyleParams extends OutputStyleFileTarget {
+/** Lets the caller refuse a write to a file this service resolved. */
+export interface OutputStyleWriteCheck {
+  /**
+   * Called with each file a write would replace, create or remove, before
+   * anything changes on disk. A returned error stops the whole operation.
+   */
+  readonly checkWrite?: (
+    location: OutputStyleFileLocation,
+  ) => Promise<OutputStyleOperationError | null>;
+}
+
+export interface SaveOutputStyleParams
+  extends OutputStyleFileTarget, OutputStyleWriteCheck {
   /** The new frontmatter `name`. Blank or whitespace-only is rejected (Req 3.5). */
   readonly name: string;
   readonly description: string;
@@ -85,6 +97,8 @@ export interface SaveOutputStyleParams extends OutputStyleFileTarget {
   readonly body: string;
   /** The `name` this style had before the edit. Absent means "create". */
   readonly originalName?: string;
+  /** Looks for `originalName` in this file only; other files can have the name. */
+  readonly originalFileName?: string;
   /** `mtime` captured when the style was opened (E8). */
   readonly expectedMtime?: number;
   /** Byte length captured when the style was opened (E8). */
@@ -93,12 +107,15 @@ export interface SaveOutputStyleParams extends OutputStyleFileTarget {
   readonly overwrite?: boolean;
 }
 
-export interface DeleteOutputStyleParams extends OutputStyleFileTarget {
+export interface StatOutputStyleParams extends OutputStyleFileTarget {
   /** The frontmatter `name`, never a filename (E1). */
   readonly name: string;
+  /** Looks for `name` in this file only; other files can have the same name. */
+  readonly fileName?: string;
 }
 
-export type StatOutputStyleParams = DeleteOutputStyleParams;
+export interface DeleteOutputStyleParams
+  extends StatOutputStyleParams, OutputStyleWriteCheck {}
 
 export type SaveOutputStyleResult =
   | {
@@ -201,6 +218,7 @@ export class OutputStyleFileWriter {
         directory.directory,
         originalName,
         context,
+        params.originalFileName,
       );
       if (existing === undefined) {
         return failure(
@@ -208,6 +226,9 @@ export class OutputStyleFileWriter {
           `"${originalName}" no longer exists in this tier, so there was nothing to update.`,
         );
       }
+
+      const refused = await params.checkWrite?.(existing);
+      if (refused) return { ok: false, error: refused };
 
       const stale = await this.isStale(existing.absolutePath, params, context);
       if (stale) {
@@ -227,6 +248,11 @@ export class OutputStyleFileWriter {
     const renamed = isEdit && originalName !== name;
     const target: OutputStyleFileLocation =
       existing !== undefined && !renamed ? existing : slugged;
+
+    if (target !== existing) {
+      const refused = await params.checkWrite?.(target);
+      if (refused) return { ok: false, error: refused };
+    }
 
     const collides = await this.collides(target, existing, context);
     if (collides && params.overwrite !== true) {
@@ -313,6 +339,7 @@ export class OutputStyleFileWriter {
       directory.directory,
       name,
       context,
+      params.fileName,
     );
     if (existing === undefined) {
       return failure(
@@ -320,6 +347,9 @@ export class OutputStyleFileWriter {
         `"${name}" was not found in this tier, so there was nothing to delete.`,
       );
     }
+
+    const refused = await params.checkWrite?.(existing);
+    if (refused) return { ok: false, error: refused };
 
     try {
       await this.fs.delete(existing.absolutePath);
@@ -367,6 +397,7 @@ export class OutputStyleFileWriter {
       directory.directory,
       name,
       context,
+      params.fileName,
     );
     if (existing === undefined) {
       return failure('NOT_FOUND', `"${name}" was not found in this tier.`);
@@ -461,6 +492,7 @@ export class OutputStyleFileWriter {
     directory: string,
     name: string,
     context?: ClaudeAccountResolvedResourceContext,
+    onlyFileName?: string,
   ): Promise<OutputStyleFileLocation | undefined> {
     let fileNames: string[];
     try {
@@ -483,6 +515,7 @@ export class OutputStyleFileWriter {
     }
 
     for (const fileName of fileNames) {
+      if (onlyFileName !== undefined && fileName !== onlyFileName) continue;
       const absolutePath = path.join(directory, fileName);
       let content: string;
       try {

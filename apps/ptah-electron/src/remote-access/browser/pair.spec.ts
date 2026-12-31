@@ -52,7 +52,10 @@ function notJson(status: number): Response {
 
 function load(options: LoadOptions = {}): Env {
   // Test fixture only: the page itself never writes HTML strings.
-  document.documentElement.innerHTML = pairHtml.replace(/^<!doctype html>/i, '');
+  document.documentElement.innerHTML = pairHtml.replace(
+    /^<!doctype html>/i,
+    '',
+  );
   const location: FakeLocation = {
     search: options.search ?? '',
     replace: jest.fn(),
@@ -181,9 +184,23 @@ describe('reason banners', () => {
     ['revoked', 'Signed out from the desktop.'],
     ['invalid', 'This device is not paired.'],
     ['auth-required', 'This device is not paired.'],
+    [
+      'restarted',
+      'Ptah on your computer was restarted. Pair this device again.',
+    ],
   ])('reason=%s shows its banner', (reason, text) => {
     load({ search: `?reason=${reason}` });
     expect(banner()?.textContent).toBe(text);
+    expect(banner()?.getAttribute('role')).toBe('status');
+    expect($('pair-open').hidden).toBe(true);
+  });
+
+  it('explains a sign-out requested from this device', () => {
+    load({ search: '?reason=signed-out-here' });
+    expect(banner()?.textContent).toContain('You signed out this device');
+    expect(banner()?.textContent).toContain(
+      'All devices were signed out. Pair again from Ptah on your computer to keep using Ptah.',
+    );
     expect(banner()?.getAttribute('role')).toBe('status');
     expect($('pair-open').hidden).toBe(true);
   });
@@ -279,16 +296,19 @@ describe('response map', () => {
     return { ...env, text: () => document.body.textContent ?? '' };
   }
 
-  it.each([400, 401])('%i shows the uniform F6 error on the code field', async (status) => {
-    const env = await respond(makeResponse(status, { reason: 'rejected' }));
-    expect(codeError()).toBe(
-      'Code not accepted. Ask for a new code on the desktop.',
-    );
-    expect(codeInput().getAttribute('aria-invalid')).toBe('true');
-    expect(document.activeElement).toBe(codeInput());
-    expect(codeInput().value).toBe('');
-    expect(env.location.replace).not.toHaveBeenCalled();
-  });
+  it.each([400, 401])(
+    '%i shows the uniform F6 error on the code field',
+    async (status) => {
+      const env = await respond(makeResponse(status, { reason: 'rejected' }));
+      expect(codeError()).toBe(
+        'Code not accepted. Ask for a new code on the desktop.',
+      );
+      expect(codeInput().getAttribute('aria-invalid')).toBe('true');
+      expect(document.activeElement).toBe(codeInput());
+      expect(codeInput().value).toBe('');
+      expect(env.location.replace).not.toHaveBeenCalled();
+    },
+  );
 
   // A correct code presented at the wrong address: the host answers 400 with
   // `{"reason":"wrong-address"}` and the page must not call the code wrong.
@@ -400,7 +420,9 @@ describe('response map', () => {
       expect(codeInput().disabled).toBe(true);
       jest.advanceTimersByTime(15_000);
       await flush();
-      expect(banner()?.textContent).toContain('Cannot reach Ptah on the desktop.');
+      expect(banner()?.textContent).toContain(
+        'Cannot reach Ptah on the desktop.',
+      );
       expect(codeInput().disabled).toBe(false);
       expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
       expect(env.location.replace).not.toHaveBeenCalled();
@@ -425,7 +447,9 @@ describe('response map', () => {
     );
     expect(window.localStorage.getItem(TOKEN_KEY)).toBe(DUMMY_TOKEN);
     expect($('pair-title').textContent).toBe('Paired');
-    expect(banner()?.textContent).toBe('This device is paired. Opening Ptah...');
+    expect(banner()?.textContent).toBe(
+      'This device is paired. Opening Ptah...',
+    );
     expect(env.location.replace).toHaveBeenCalledWith('/');
     expect(env.text()).not.toContain(DUMMY_TOKEN);
     expect(env.text()).not.toContain(DUMMY_CODE);

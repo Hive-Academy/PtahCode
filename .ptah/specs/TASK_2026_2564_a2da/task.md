@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2564_a2da
-status: in_review
+status: done
 type: BUGFIX
 title: Bind a one-time browser approval to the exact page
 depends_on: []

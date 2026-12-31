@@ -20,6 +20,8 @@
   const STORAGE_KEYS = {
     token: 'ptah.remote.deviceToken.v1',
   };
+  /** Set by bridge.js after the desktop app restarted; not a server reason. */
+  const RESTARTED_REASON = 'restarted';
   const UNAUTHORIZED_REASONS = [
     'expired',
     'revoked',
@@ -39,6 +41,10 @@
     checkingStatus: 'Checking the code',
     expired: 'Session expired. Pair this device again.',
     revoked: 'Signed out from the desktop.',
+    signedOutHere: 'You signed out this device',
+    signedOutHereHint:
+      'All devices were signed out. Pair again from Ptah on your computer to keep using Ptah.',
+    restarted: 'Ptah on your computer was restarted. Pair this device again.',
     notPaired: 'This device is not paired.',
     authTimeout:
       'Ptah took too long to sign in this device. Try opening Ptah again.',
@@ -181,11 +187,16 @@
     }
     if (!reason) return false;
     // invalid, auth-required and any unknown value show "not paired". Never echo the value.
-    const known = UNAUTHORIZED_REASONS.indexOf(reason) !== -1 ? reason : 'invalid';
+    const known =
+      UNAUTHORIZED_REASONS.indexOf(reason) !== -1 ? reason : 'invalid';
     if (known === 'expired') {
       showBanner('warn', 'status', COPY.expired);
     } else if (known === 'revoked') {
       showBanner('warn', 'status', COPY.revoked);
+    } else if (reason === 'signed-out-here') {
+      showBanner('info', 'status', COPY.signedOutHere, COPY.signedOutHereHint);
+    } else if (reason === RESTARTED_REASON) {
+      showBanner('info', 'status', COPY.restarted);
     } else if (known === 'auth-timeout') {
       showBanner('info', 'status', COPY.authTimeout);
       if (els.open) els.open.hidden = false;
@@ -273,7 +284,9 @@
     }
     const label = els.label.value.trim();
     const code = formatCode(chars);
-    const body = JSON.stringify(label ? { code: code, label: label } : { code: code });
+    const body = JSON.stringify(
+      label ? { code: code, label: label } : { code: code },
+    );
     // Clear the code at dispatch, for every outcome (design 5.2).
     els.code.value = '';
     clearCodeError();

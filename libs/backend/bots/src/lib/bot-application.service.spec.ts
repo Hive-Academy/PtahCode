@@ -240,6 +240,23 @@ describe('BotApplicationService', () => {
       service.create({ ...createInput, origin: { kind: 'manual' } }),
     ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
   });
+  it('supports internal enabled:false while keeping default enabled:true and preserving source origin', async () => {
+    const defaultResult = await setup().service.create(createInput);
+    expect(defaultResult.record.enabled).toBe(true);
+
+    const disabledResult = await setup().service.create(
+      {
+        ...createInput,
+        source: { kind: 'wizard-generated', generationId: IMAGE },
+      },
+      undefined,
+      { enabled: false },
+    );
+    expect(disabledResult.record).toMatchObject({
+      enabled: false,
+      origin: { kind: 'wizard-generated', generationId: IMAGE },
+    });
+  });
   it('returns no-op without a new snapshot and refuses stale updates', async () => {
     const { service, repository } = setup();
     const first = await service.create(createInput);
@@ -415,6 +432,22 @@ describe('BotApplicationService', () => {
     ).rejects.toMatchObject({ code: 'BOT_RETENTION_UNAVAILABLE' });
     expect(failing.repository.rows.has(ID)).toBe(true);
     expect(failing.repository.writes).toBe(1);
+  });
+  it('does not warn about host-enforced denies', async () => {
+    const { service } = setup({
+      catalog: { ...catalog, isHostDeniedTool: (id) => id === 'Agent' },
+    });
+    const result = await service.create({
+      definition: {
+        ...createInput.definition,
+        toolRequirements: { allow: [], deny: ['Agent'] },
+      },
+    });
+    expect(result.diagnostics).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'TOOL_UNRESOLVED' }),
+      ]),
+    );
   });
   it('preserves unknown runtime/tool references with diagnostics on save and reload', async () => {
     const { service } = setup();
@@ -785,5 +818,95 @@ describe('BotApplicationService', () => {
     } finally {
       validation.mockRestore();
     }
+  });
+
+  it('supports an ownsHistory participant and propagates in-transaction BOT_ACTIVE_WORK', async () => {
+    const historyOwner: BotRetentionParticipant = {
+      ownsHistory: true,
+      inspect: () => ({
+        memory: 0,
+        history: 4,
+        activeWork: false,
+        supported: true,
+      }),
+      applyInTransaction: (_id, retention) => ({
+        historyRemoved: retention.history === 'purge' ? 4 : 0,
+      }),
+    };
+    const { service, repository } = setup({
+      retentionParticipants: [memoryOwner(2), historyOwner],
+    });
+    await service.create(createInput);
+    const deleted = await service.delete(
+      {
+        id: ID,
+        expectedRevision: 1,
+        retention: { memory: 'purge', history: 'purge' },
+      },
+      [ROOT],
+    );
+    expect(deleted.removed).toEqual({ memory: 2, history: 5, avatars: 0 });
+    expect(repository.rows.size).toBe(0);
+
+    const lateActiveHistory: BotRetentionParticipant = {
+      ownsHistory: true,
+      inspect: () => ({
+        memory: 0,
+        history: 1,
+        activeWork: false,
+        supported: true,
+      }),
+      applyInTransaction: () => {
+        throw new BotDomainError('BOT_ACTIVE_WORK', 'Active run started.');
+      },
+    };
+    const { service: s2 } = setup({
+      retentionParticipants: [memoryOwner(), lateActiveHistory],
+    });
+    await s2.create(createInput);
+    await expect(
+      s2.delete(
+        {
+          id: ID,
+          expectedRevision: 1,
+          retention: { memory: 'keep', history: 'keep' },
+        },
+        [ROOT],
+      ),
+    ).rejects.toMatchObject({ code: 'BOT_ACTIVE_WORK' });
+  });
+
+  it('sets executionAvailable in list and get only when conversation execution is registered', async () => {
+    const { service: defaultService } = setup();
+    await defaultService.create(createInput);
+    expect(defaultService.isExecutionAvailable()).toBe(false);
+    expect(
+      (await defaultService.list({ workspaceRoot: ROOT })).executionAvailable,
+    ).toBe(false);
+    expect(
+      (await defaultService.get({ id: ID }, [ROOT])).executionAvailable,
+    ).toBe(false);
+
+    let registered = false;
+    const { service: dynamicService } = setup({
+      executionAvailable: () => registered,
+    });
+    await dynamicService.create(createInput);
+    expect(dynamicService.isExecutionAvailable()).toBe(false);
+    expect(
+      (await dynamicService.list({ workspaceRoot: ROOT })).executionAvailable,
+    ).toBe(false);
+    expect(
+      (await dynamicService.get({ id: ID }, [ROOT])).executionAvailable,
+    ).toBe(false);
+
+    registered = true;
+    expect(dynamicService.isExecutionAvailable()).toBe(true);
+    expect(
+      (await dynamicService.list({ workspaceRoot: ROOT })).executionAvailable,
+    ).toBe(true);
+    expect(
+      (await dynamicService.get({ id: ID }, [ROOT])).executionAvailable,
+    ).toBe(true);
   });
 });

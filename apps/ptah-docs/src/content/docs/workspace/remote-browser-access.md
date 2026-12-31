@@ -45,6 +45,8 @@ The browser opens PtahCode. The work runs on the computer, not on the phone.
 - To sign out the paired device, click **Sign out all devices** in the **Remote access** section.
 - To stop all remote use, turn off **Allow remote access**. This also signs out all paired devices.
 
+You can do both from a paired device after confirming the action.
+
 ## One device at a time
 
 - You can pair only one device.
@@ -58,7 +60,7 @@ The browser opens PtahCode. The work runs on the computer, not on the phone.
 
 - The host listens only on `127.0.0.1` (loopback) and on the Tailscale network.
 - PtahCode never uses Tailscale Funnel. Remote access is not open to the public internet.
-- A remote device can never select **Full Auto** (`yolo`) for an agent. Only the desktop app can select it.
+- A paired device can select **Full Auto** (`yolo`) and **Always allow**, with the same confirmations as the desktop.
 - A pairing code is a password. Do not share it.
 - A device token is a password. Do not share it.
 
@@ -73,10 +75,20 @@ The browser opens PtahCode. The work runs on the computer, not on the phone.
 
 ## Limits
 
-A remote browser can use only the features that are safe for the host:
+A paired device can do the daily chat work of the desktop app. It can use Git, save files in the editor, rewind a session, and update the code index.
 
-- No **Full Auto** (`yolo`) approval. See [Autopilot](/chat/autopilot/) for the approval modes.
-- No feature that the current release keeps on the desktop only.
+These limits apply:
+
+- You can change approval settings and access for external MCP callers, including **Full Auto** and **Always allow**, with confirmation where required. See [Autopilot](/chat/autopilot/) for the approval modes.
+- Adding a device stays on the desktop: pairing, pairing codes and links, and the manual address.
+- No display of a saved API key. You can replace or remove a key.
+- No new address for a provider with a saved key, unless you enter the API key again in the same save.
+- No sign-in to a provider account with a browser or a CLI. Do the sign-in on the computer. You can sign out, rename and remove an account.
+- No approval of a local connection for Pi. If the device says that it cannot load the models, load them on the computer first. That approval ends when the connection changes or the app restarts. A connection that you already allowed for Pi chats needs no new approval.
+- No open, save or rewind of a file that can hold secrets, such as `.env`, or of a file outside the open folders. A new worktree cannot be in a folder that can hold secrets, such as `.ssh`.
+- These file rules apply to the requests of the device. They do not limit an agent that you start from the device: the approval mode controls the agent.
+- No external editor, separate **Git** window, or separate **Display** window. A file link opens in the app as text. The **Display** tab of the Command Center shows tables, charts and files.
+- Some settings and tools stay on the desktop. The app hides them, or says that they are not available.
 
 ## Troubleshooting
 

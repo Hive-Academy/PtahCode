@@ -63,6 +63,11 @@ import { isSpaceTool } from './space-tools';
 import * as ToolResultBudgetModule from './tool-result-budget';
 import { formatWorkspaceAnalysis } from './mcp-response-formatter';
 import { buildBrowserNavigateTool } from './tool-description.builder';
+import { BOT_DRAFT_TOOL_NAMES } from './bot-draft-tools';
+import {
+  BOT_DRAFT_PENDING_TOOL_MESSAGE,
+  BOT_GET_DATA_NOTE,
+} from '@ptah-extension/shared';
 import type { MCPRequest, MCPResponse, PtahAPI } from '../types';
 import { AgentToolDispatcher } from '../mcp-stdio/agent-tool.dispatcher';
 import { StdioMcpServerService } from '../mcp-stdio/stdio-mcp-server.service';
@@ -736,8 +741,12 @@ const TOOL_DRIVERS: Readonly<Record<string, ToolDriver>> = {
     mock: (api, marker) => {
       api.harness = {
         createSkill: async () => ({
-          ok: true,
-          path: `${marker}-${filler(280000, 'p')}`,
+          status: 'pending-review',
+          draftId: 'd-1',
+          skillId: 'n',
+          scope: 'workspace',
+          destination: 'this workspace',
+          message: `${marker}-${filler(280000, 'p')}`,
         }),
       };
     },
@@ -1499,7 +1508,14 @@ const BELOW_OUTLINE_CAP_DRIVERS: Readonly<Record<string, ToolDriver>> = {
     args: { name: 'n', description: 'd', content: 'c' },
     mock: (api, marker) => {
       api.harness = {
-        createSkill: async () => ({ ok: true, path: proseParagraph(marker) }),
+        createSkill: async () => ({
+          status: 'pending-review',
+          draftId: 'd-1',
+          skillId: 'n',
+          scope: 'workspace',
+          destination: 'this workspace',
+          message: proseParagraph(marker),
+        }),
       };
     },
   },
@@ -2100,6 +2116,14 @@ describe('independently pinned budgets (TASK_2026_559 Batch 21 r1, defect 3)', (
     expect(TOOL_RESULT_BUDGET_OVERRIDES['ptah_session_read'].tokens).toBe(
       Math.ceil(sessionReadChars / 4),
     );
+    // The propose tools: a reply bounded by its handler, at most 3 UTF-8
+    // bytes and so at most 3 tokens per char.
+    for (const name of ['ptah_bot_propose', 'ptah_bot_propose_update']) {
+      expect(TOOL_RESULT_BUDGET_OVERRIDES[name]).toEqual({
+        chars: 16_000,
+        tokens: 48_000,
+      });
+    }
     // `ptah_surface_get_state`: the surface catalog's `maxStateReadBytes`.
     const surfaceStateChars = 548 * 1024;
     expect(TOOL_RESULT_BUDGET_OVERRIDES['ptah_surface_get_state'].chars).toBe(
@@ -2750,7 +2774,9 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       ptah_cron_toggle: 212,
       ptah_cron_delete: 218,
       ptah_cron_run_now: 235,
-      ptah_cron_runs: 169,
+      // Issue #1687: names terminal subtype, turns, stop reason, toolTrace,
+      // toolTraceTruncated and limit: 1 + offset. Measured 316 chars; ceil(len * 1.1) + 10.
+      ptah_cron_runs: 358,
       ptah_cron_next_fire: 218,
       ptah_route_decide: 1_000,
       ptah_outcome_report: 1_000,
@@ -3667,5 +3693,129 @@ describe('stdio MCP server tools (TASK_2026_559 Batch 21 r2: real served-catalog
     });
     const { isError } = textOfStdio(res);
     expect(isError).toBe(true);
+  });
+});
+
+describe('bot draft tools contract (B3)', () => {
+  it('lists all five ptah_bot_* tools within description budgets and applies the result budget when oversized', async () => {
+    const marker = 'MARK-ptah_bot_list';
+    const oversizedBots = Array.from({ length: 50 }, (_, index) => ({
+      id: `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`,
+      name: index === 0 ? marker : `Bot-${index}`,
+      description: filler(240, 'b'),
+      scopeKind: 'workspace' as const,
+      enabled: false,
+      runtimeLabel: 'Default',
+      skillIds: ['skill-a', 'skill-b'],
+      approvalMode: 'ask' as const,
+      memory: 'private' as const,
+      revision: 1,
+    }));
+    const deps = buildDeps(
+      {},
+      {
+        botDraftTools: {
+          list: async () => ({ bots: oversizedBots, truncated: false }),
+          get: async () => ({
+            note: BOT_GET_DATA_NOTE,
+            bot: {
+              ...oversizedBots[0],
+              instructions: filler(16_000, 'i'),
+              toolRequirements: { allow: [], deny: [] },
+              inactiveTriggerNotes: [],
+            },
+            diagnostics: [],
+          }),
+          propose: async () => ({
+            draftId: '22222222-2222-4222-8222-222222222222',
+            status: 'pending-review',
+            draftRevision: 1,
+            expiresAt: '2026-12-31T00:00:00.000Z',
+            diagnostics: [],
+            message: BOT_DRAFT_PENDING_TOOL_MESSAGE,
+          }),
+          proposeUpdate: async () => ({
+            draftId: '22222222-2222-4222-8222-222222222222',
+            status: 'pending-review',
+            draftRevision: 2,
+            expiresAt: '2026-12-31T00:00:00.000Z',
+            diagnostics: [],
+            changedFields: ['description'],
+            message: BOT_DRAFT_PENDING_TOOL_MESSAGE,
+          }),
+          status: async () => ({
+            draftId: '22222222-2222-4222-8222-222222222222',
+            status: 'pending-review',
+            editedByUser: false,
+          }),
+        },
+        botSessionProbe: { isBotOrBotChild: async () => false },
+        isChildCaller: () => false,
+        getParentSessionId: () => null,
+      },
+    );
+
+    const listRes = await handleMCPRequest(
+      makeRequest({
+        id: 'bot-sweep-list',
+        method: 'tools/list',
+        _callerSessionId: 'sweep-session-1',
+        _callerBinding: {
+          kind: 'session',
+          sessionId: 'sweep-session-1',
+          capability: 'privileged',
+          workspaceRoot: '/fixture',
+        },
+      }),
+      deps,
+    );
+    const listedTools = (
+      listRes.result as {
+        tools: Array<{
+          name: string;
+          description: string;
+          _meta?: Record<string, unknown>;
+        }>;
+      }
+    ).tools;
+    const listedBotTools = listedTools.filter((t) =>
+      BOT_DRAFT_TOOL_NAMES.includes(
+        t.name as (typeof BOT_DRAFT_TOOL_NAMES)[number],
+      ),
+    );
+    expect(listedBotTools.map((t) => t.name)).toEqual([
+      ...BOT_DRAFT_TOOL_NAMES,
+    ]);
+    for (const tool of listedBotTools) {
+      expect(tool.description.length).toBeLessThanOrEqual(700);
+      // The chat card parses the reply of the two propose tools.
+      expect(tool._meta?.['anthropic/maxResultSizeChars']).toBe(
+        tool.name.startsWith('ptah_bot_propose')
+          ? 16_000
+          : DEFAULT_TOOL_RESULT_BUDGET_CHARS,
+      );
+    }
+
+    const callRes = await handleMCPRequest(
+      makeRequest({
+        id: 'bot-sweep-call',
+        method: 'tools/call',
+        params: { name: 'ptah_bot_list', arguments: {} },
+        _callerSessionId: 'sweep-session-1',
+        _callerBinding: {
+          kind: 'session',
+          sessionId: 'sweep-session-1',
+          capability: 'privileged',
+          workspaceRoot: '/fixture',
+        },
+      }),
+      deps,
+    );
+    const text = (callRes.result as { content: Array<{ text: string }> })
+      .content[0].text;
+    expect(text.length).toBeLessThanOrEqual(DEFAULT_TOOL_RESULT_BUDGET_CHARS);
+    expect(countTokensPiecewise(text)).toBeLessThanOrEqual(
+      DEFAULT_TOOL_RESULT_BUDGET_TOKENS,
+    );
   });
 });

@@ -53,6 +53,10 @@ import { providePtahTitleTooltips, PTAH_CLOCK } from '@ptah-extension/ui';
 import type { SetupGenerationWorkflow } from '@ptah-extension/shared';
 import { appRoutes } from './app.routes';
 import { SurfaceUpdateInbox } from '@ptah-extension/chat-routing';
+import {
+  BatchedUpdateService,
+  QUEUED_STREAMING_STATE,
+} from '@ptah-extension/chat-streaming';
 import { ProjectStateMessageHandler } from '@ptah-extension/project-page';
 import {
   ChatMessageHandler,
@@ -77,6 +81,7 @@ import {
   KnowledgeInjectionStore,
   SessionGitStatsStore,
   ChatAgentFeedbackSender,
+  provideBotDraftClientMessageHandler,
   provideHarnessChatProposalStore,
   provideModelRefreshControl,
   provideCommandCenterOriginStamp,
@@ -121,7 +126,10 @@ import { GatewayStateService } from '@ptah-extension/messaging-gateway-ui/servic
 // via `AppShellComponent.imports` — the analytics view is startup-reachable
 // (`ptah.openDashboard`) so it is deliberately NOT deferred. Dead scaffolding
 // dropped per TASK_2026_187 R6.
-import { AnalyticsUsageStore, ThothStatusService } from '@ptah-extension/dashboard';
+import {
+  AnalyticsUsageStore,
+  ThothStatusService,
+} from '@ptah-extension/dashboard';
 // NARROW barrel on purpose. `MARKETPLACE_COMPONENT` below is deferred, so
 // importing `HarnessHealthStore` from the wide barrel would pull the whole
 // marketplace hub back into the eager graph just to register one push handler.
@@ -137,6 +145,8 @@ import { TaskSessionLinksService } from '@ptah-extension/tasks-ui/services';
 import { TasksChangedFeed } from '@ptah-extension/tasks-ui/presentation';
 // Component-free entry: the Machines view itself loads through `loadComponent`.
 import { MachinesFeed } from '@ptah-extension/machines-ui/services';
+// Component-free entry: the Bots page itself loads through `loadComponent`.
+import { BotChangesFeed } from '@ptah-extension/bots-ui/services';
 import {
   KnowledgeStateService,
   VecEmbedderRecoveryService,
@@ -199,6 +209,8 @@ export const appConfig: ApplicationConfig = {
     // Root streaming ingestion serves both persistent layouts. The outlet and
     // the two element boundaries provide their narrower surface signals.
     { provide: SURFACE_ACTIVE, useFactory: surfaceActiveFor('chat') },
+    // Live voice reads the tab state that the chat layer holds back.
+    { provide: QUEUED_STREAMING_STATE, useExisting: BatchedUpdateService },
     provideBrowserGlobalErrorListeners(),
     providePtahTitleTooltips(),
     // TODO(streaming-p6): remove zone fallback flag after one stable release
@@ -254,7 +266,9 @@ export const appConfig: ApplicationConfig = {
       inject(ChatAttentionSourceService);
     }),
     RendererFrameMonitorService,
-    provideAppInitializer(() => { inject(RendererFrameMonitorService); }),
+    provideAppInitializer(() => {
+      inject(RendererFrameMonitorService);
+    }),
     { provide: SETUP_RUN_ENTRY, useExisting: SetupRunEntryService },
     {
       provide: SurfaceRouterService.generationRouteTabValidatorToken,
@@ -330,6 +344,8 @@ export const appConfig: ApplicationConfig = {
       useExisting: AgentMonitorMessageHandler,
       multi: true,
     },
+    // Bot draft review cards: `bots:draft-changed` reloads the named draft.
+    ...provideBotDraftClientMessageHandler(),
     // Turn change sets (TASK_2026_576; chip: TASK_2026_623): live `git:turnChangeSet` pushes,
     // plus `session:turnEnded` and `git:status-update` as reconcile triggers.
     // Eager because a push for the open session must merge before any chip
@@ -386,6 +402,8 @@ export const appConfig: ApplicationConfig = {
     // `machines:event` / `machines:state` pushes. Registered on every host like
     // the tasks feed; only Electron main ever sends them (TASK_2026_858).
     { provide: MESSAGE_HANDLERS, useExisting: MachinesFeed, multi: true },
+    // `bots:bot-changed` pushes for the conversation store of the Bots page.
+    { provide: MESSAGE_HANDLERS, useExisting: BotChangesFeed, multi: true },
     ...provideModelRefreshControl(),
     ...provideCommandCenterOriginStamp(),
     ...provideWizardInternalState(),
@@ -502,7 +520,11 @@ export const appConfig: ApplicationConfig = {
     { provide: MESSAGE_HANDLERS, useExisting: RemoteAccessStore, multi: true },
     // Usage ledger (TASK_2026_2422): `usage:ledgerChanged` re-reads the open
     // usage dashboard and marks the empty screens' cached summaries stale.
-    { provide: MESSAGE_HANDLERS, useExisting: AnalyticsUsageStore, multi: true },
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: AnalyticsUsageStore,
+      multi: true,
+    },
     { provide: MESSAGE_HANDLERS, useExisting: UsageVitalsCache, multi: true },
     // Provider accounts (TASK_2026_712): `provider:accountsChanged` carries a full
     // revisioned snapshot. Registered for both hosts; the service is inert (no RPC,

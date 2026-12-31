@@ -44,6 +44,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { redactPersonaError } from '../session/redact-persona-error';
 import { injectable, inject } from 'tsyringe';
 import {
   Logger,
@@ -303,6 +304,7 @@ export class ChatStreamBroadcaster {
     stream: AsyncIterable<FlatStreamEventUnion>,
     tabId: string,
     surfaceMode?: boolean,
+    preferences?: string,
   ): Promise<void> {
     this.logger.info(
       `[RPC] streamExecutionNodesToWebview STARTED for session ${sessionId}, tabId ${tabId}`,
@@ -328,6 +330,28 @@ export class ChatStreamBroadcaster {
         (entry) => entry.tabId === tabId && entry.sessionId === sessionId,
       ),
     };
+    // Identity of the record this loop is the consumer OF, captured before any
+    // registration or event when the stream carries explicit bot ownership
+    // metadata (`createdSessionToken`). If it no longer matches the active
+    // record (e.g. a cancelled bot resume retired and replaced before attach),
+    // skip attachment so this loop can neither hijack the tab/session maps nor
+    // end the replacement query on exit. Ordinary streams carry no
+    // `createdSessionToken` and keep their original single lookup + attachment.
+    const createdToken = (
+      stream as AsyncIterable<FlatStreamEventUnion> & {
+        readonly createdSessionToken?: string;
+      }
+    ).createdSessionToken;
+    let recordToken: string | null | undefined;
+    if (createdToken !== undefined) {
+      recordToken = this.sdkAdapter.getSessionToken(sessionId);
+      if (recordToken !== createdToken) {
+        this.logger.info(
+          `[RPC] Skipping stale stream attachment for session ${sessionId} before broadcast`,
+        );
+        return;
+      }
+    }
     const isDetached = (): boolean => run.detachment?.active === true;
     // A detached loop never takes the tab from the loop of its new session.
     if (!isDetached() || !this.streamRunsByTab.has(tabId))
@@ -340,10 +364,9 @@ export class ChatStreamBroadcaster {
     let isAntigravityGeneratingStream = false;
     let hasOutstandingTiles = false;
     let streamTurnRevision = this.turnState.get(turnSessionId)?.revision ?? 0;
-    // Identity of the record this loop is the consumer OF, captured before the
-    // first event. The finally block compares against it so teardown can only
-    // ever hit the record streamed here.
-    const recordToken = this.sdkAdapter.getSessionToken(sessionId);
+    if (recordToken === undefined) {
+      recordToken = this.sdkAdapter.getSessionToken(sessionId);
+    }
     const batch = this.deliveryCoordinator
       ? null
       : new StreamBatchBuffer({
@@ -613,7 +636,8 @@ export class ChatStreamBroadcaster {
         notifyHandoffFlushed();
       }
       streamExitedNormally = true;
-    } catch (error) {
+    } catch (cause) {
+      const error = redactPersonaError(cause, preferences);
       // Deliver whatever arrived before the failure. These chunks are real
       // output the user already paid for, and the error message reads as a
       // non-sequitur without them.
@@ -622,7 +646,7 @@ export class ChatStreamBroadcaster {
         error instanceof Error ? error.message : String(error);
       const lowerMessage = errorMessage.toLowerCase();
       const providerFailure =
-        error instanceof ProviderTurnEndError ? error : null;
+        cause instanceof ProviderTurnEndError ? cause : null;
       const isUserAbort =
         !providerFailure &&
         (lowerMessage.includes('abort') ||

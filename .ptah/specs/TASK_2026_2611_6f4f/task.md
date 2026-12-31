@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2611_6f4f
-status: in_review
+status: done
 type: BUGFIX
 title: Make the workspace context spec wait by elapsed time
 depends_on: []

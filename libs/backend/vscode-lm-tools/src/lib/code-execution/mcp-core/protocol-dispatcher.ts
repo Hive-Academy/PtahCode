@@ -5,7 +5,12 @@ import {
   droppedPinIsNowNamed,
   spawnRouteContext,
 } from './spawn-route-resolver';
-import { isUnavailableNamespace } from '../unavailable-namespace';
+import {
+  buildUnavailableNamespace,
+  isUnavailableNamespace,
+} from '../unavailable-namespace';
+import { toSessionHandle } from '@ptah-extension/desktop-control';
+import type { DesktopNamespace } from '../namespace-builders/desktop-namespace.builder';
 import {
   auditSpawnRefusal,
   auditSpawnStart,
@@ -124,6 +129,7 @@ import {
   renderSymbolSearchText,
   toSymbolSearchWireAnswer,
 } from './symbol-search-answer';
+import { WEB_SEARCH_PROVIDER_IDS } from '../services/web-search-provider.interface';
 import { FileNotInGraphError } from '../namespace-builders/analysis-namespace.builders';
 import { readOnlyCronNamespace } from '../namespace-builders/cron-namespace.builder';
 import { AgentMessageControlIdentityError } from '../namespace-builders/agent-message-control-actor';
@@ -200,6 +206,15 @@ import {
 } from './surface-tools';
 import { handleSpaceToolCall } from './space-tool-handlers';
 import { isSpaceTool } from './space-tools';
+import { handleDesktopToolCall } from './desktop-tool-handlers';
+import { isDesktopGroupEnabled, isDesktopTool } from './desktop-tools';
+import {
+  canListBotDraftTools,
+  handleBotDraftToolCall,
+  type BotDraftToolsPort,
+  type BotSessionProbe,
+} from './bot-draft-tool-handlers';
+import { buildBotDraftTools, isBotDraftTool } from './bot-draft-tools';
 import type { SpaceStateService } from '../../space/space-state.service';
 import { handleSurfaceToolCall } from './surface-tool-handlers';
 import {
@@ -294,9 +309,11 @@ import {
 } from './mcp-caller';
 import {
   isCronWriteDenied,
+  isDesktopControlDenied,
   isSpaceToolDenied,
   isToolPermitted,
   MCP_CRON_WRITE_DENIED_MESSAGE,
+  MCP_DESKTOP_CONTROL_DENIED_MESSAGE,
 } from './mcp-caller-policy';
 import {
   composeEffectiveToolList,
@@ -370,6 +387,7 @@ import {
   formatBrowserRecordStop,
 } from './mcp-response-formatter';
 import {
+  resolveSpawnLimitTarget,
   spawnRequestTarget,
   type AgentLimitTarget,
 } from './agent-limit.formatter';
@@ -474,6 +492,7 @@ export interface ProtocolHandlerDependencies {
   hasIDECapabilities?: boolean;
   hasSqliteLayer?: boolean;
   disabledMcpNamespaces?: string[];
+  desktopControlEnabled?: boolean;
   /**
    * Tree-sitter outliner the tool-result budget uses to reduce over-budget
    * source code (`TreeSitterCodeOutliner`). Absent → over-budget code falls
@@ -516,6 +535,17 @@ export interface ProtocolHandlerDependencies {
    */
   noteSpawnFailure?: NoteSpawnFailure;
   spaceState?: SpaceStateService;
+  /** Optional host ports for agent bot draft proposals (absent -> UNAVAILABLE). */
+  botDraftTools?: BotDraftToolsPort;
+  botSessionProbe?: BotSessionProbe;
+  /** Optional host child/parent/title lookups for proposal caller resolution. */
+  isChildCaller?: (sessionId: string) => boolean | Promise<boolean>;
+  getParentSessionId?: (
+    sessionId: string,
+  ) => string | null | undefined | Promise<string | null | undefined>;
+  getSessionTitle?: (
+    sessionId: string,
+  ) => string | null | undefined | Promise<string | null | undefined>;
 }
 
 /**
@@ -654,6 +684,7 @@ const warnedOversizedAntigravityTools = new Set<string>();
  * - 'git': ptah_git_worktree_list/add/remove
  * - 'json': ptah_json_validate
  * - 'browser': all ptah_browser_* tools (12 tools)
+ * - 'desktop': all ptah_desktop_* tools (10 tools; opt-in via desktopControl.enabled AND desktopControl credential flag)
  * - 'harness': ptah_harness_* tools
  * - 'code': ptah_ast_analyze, ptah_context_enrich_file, ptah_get_dependents,
  *           ptah_get_dependencies, ptah_get_symbol_index, ptah_code_search_symbols,
@@ -699,6 +730,32 @@ async function handleToolsList(
         ) &&
         deps.spaceState?.instanceFor(request._callerSessionId) !== undefined),
   );
+
+  if (
+    !deps.nativeSkills &&
+    (await canListBotDraftTools(
+      {
+        sessionId: request._callerSessionId,
+        agentId: request._callerAgentId,
+        binding: request._callerBinding,
+        capability,
+      },
+      {
+        botDraftTools: deps.botDraftTools,
+        botSessionProbe: deps.botSessionProbe,
+        isChildCaller: deps.isChildCaller,
+        getParentSessionId: deps.getParentSessionId,
+        getSessionTitle: (id) => resolveBotDraftSessionTitle(id, deps),
+        logger: deps.logger,
+      },
+    ))
+  ) {
+    tools.push(
+      ...buildBotDraftTools().filter(
+        (tool) => !isPhaseToolDenied(tool.name, request._callerBinding),
+      ),
+    );
+  }
 
   markEagerTools(tools, deps, profile);
   declareResultBudgets(tools);
@@ -777,7 +834,7 @@ const UNKNOWN_TOOL_LABEL = '<unknown>';
  * a path or a secret — so an unregistered one is never logged verbatim.
  */
 function telemetryToolName(requestedName: string): string {
-  return hostToolNames().has(requestedName)
+  return hostToolNames().has(requestedName) || isBotDraftTool(requestedName)
     ? requestedName
     : UNKNOWN_TOOL_LABEL;
 }
@@ -848,10 +905,7 @@ const SQLITE_EAGER_TOOLS: readonly string[] = [
 const WebSearchArgsSchema = z
   .object({
     query: z.string().min(1),
-    providers: z
-      .array(z.enum(['tavily', 'serper', 'exa']))
-      .min(1)
-      .optional(),
+    providers: z.array(z.enum(WEB_SEARCH_PROVIDER_IDS)).min(1).optional(),
     maxResults: z.number().int().positive().optional(),
     timeout: z.number().int().positive().optional(),
   })
@@ -1049,6 +1103,14 @@ async function handleToolsCall(
       );
       return response;
     }
+    if (isDesktopControlDenied(toolNameOf(request), request._callerBinding)) {
+      response = createErrorResponse(
+        request.id,
+        MCP_CALLER_FORBIDDEN_CODE,
+        MCP_DESKTOP_CONTROL_DENIED_MESSAGE,
+      );
+      return response;
+    }
     const name = toolNameOf(request);
     const args = request.params?.['arguments'] as Record<string, unknown>;
     if (deps.nativeSkills && name === 'ptah_skill_read') {
@@ -1215,6 +1277,68 @@ async function dispatchToolsCall(
       ? toolErrorResponse(request, reply.text)
       : await createToolSuccessResponse(request, reply.text, deps);
   }
+  if (isDesktopTool(name)) {
+    if (!isDesktopGroupEnabled(deps)) {
+      return toolErrorResponse(
+        request,
+        'Desktop control is off. Only the user can turn it on.',
+      );
+    }
+    const sessionId = request._callerBinding?.sessionId;
+    if (typeof sessionId !== 'string' || sessionId.trim().length === 0) {
+      return toolErrorResponse(
+        request,
+        'Desktop control session handle is invalid.',
+      );
+    }
+    try {
+      const reply = await handleDesktopToolCall(
+        name,
+        args,
+        toSessionHandle(sessionId),
+        deps.ptahAPI?.desktop,
+      );
+      return reply.isError
+        ? toolErrorResponse(request, reply.text)
+        : await createToolSuccessResponse(request, reply.text, deps);
+    } catch {
+      return toolErrorResponse(request, 'Desktop control tool call failed.');
+    }
+  }
+  if (isBotDraftTool(name)) {
+    const binding = request._callerBinding;
+    const sessionId =
+      (binding?.kind === 'session'
+        ? binding.sessionId?.trim() || undefined
+        : undefined) ??
+      (getCallerSessionId()?.trim() || undefined);
+    const workspaceRoot = sessionId
+      ? resolveBotDraftWorkspaceRoot(sessionId, binding, deps)
+      : null;
+    const reply = await handleBotDraftToolCall(
+      name,
+      args === undefined ? {} : args,
+      {
+        sessionId: getCallerSessionId(),
+        agentId: getCallerAgentId(),
+        binding,
+        capability: requestCapability(request),
+        workspaceRoot,
+        surface: 'chat',
+      },
+      {
+        botDraftTools: deps.botDraftTools,
+        botSessionProbe: deps.botSessionProbe,
+        isChildCaller: deps.isChildCaller,
+        getParentSessionId: deps.getParentSessionId,
+        getSessionTitle: (id) => resolveBotDraftSessionTitle(id, deps),
+        logger: deps.logger,
+      },
+    );
+    return reply.isError
+      ? toolErrorResponse(request, reply.text)
+      : await createToolSuccessResponse(request, reply.text, deps);
+  }
   // Gateway first: a name its reverse map holds is never a host tool name.
   const gatewayResult = await routeGatewayCall(
     request,
@@ -1242,12 +1366,17 @@ async function dispatchToolsCall(
 
   // Not budgeted: a machine-control response (see `declareResultBudgets`).
   if (name === APPROVAL_PROMPT_TOOL_NAME) {
+    const approvalParams = args as unknown as ApprovalPromptParams;
+    const validatedToolName =
+      typeof approvalParams?.tool_name === 'string'
+        ? approvalParams.tool_name
+        : 'unknown';
     if (!deps.webviewManager) {
-      const approvalParams = args as unknown as ApprovalPromptParams;
       deps.logger.info(
         'approval_prompt auto-allowed (no WebviewManager — Electron mode)',
         {
-          tool: approvalParams.tool_name,
+          tool: validatedToolName,
+          requestId: request.id,
         },
       );
       return {
@@ -1287,6 +1416,43 @@ async function dispatchToolsCall(
   );
   if (relisted) return relisted;
   return createErrorResponse(request.id, -32602, `Unknown tool: ${name}`);
+}
+
+function resolveBotDraftWorkspaceRoot(
+  sessionId: string,
+  binding: MCPRequest['_callerBinding'],
+  deps: ProtocolHandlerDependencies,
+): string | null {
+  const bindingRoot =
+    binding?.kind === 'session'
+      ? binding.workspaceRoot?.trim() || undefined
+      : undefined;
+  if (bindingRoot !== undefined) return bindingRoot;
+  const live = deps.liveChatSessions?.resolve(sessionId);
+  if (live?.kind === 'resolved') {
+    const root =
+      live.session.runtime === 'claude-sdk'
+        ? live.session.cwd
+        : live.session.workspaceRoot;
+    return root?.trim() || null;
+  }
+  if (deps.liveChatSessions) return null;
+  return deps.getSessionWorkspace?.(sessionId)?.trim() || null;
+}
+
+async function resolveBotDraftSessionTitle(
+  sessionId: string,
+  deps: ProtocolHandlerDependencies,
+): Promise<string | null> {
+  if (deps.getSessionTitle) {
+    const explicit = (await deps.getSessionTitle(sessionId))?.trim();
+    if (explicit) return explicit;
+  }
+  const live = deps.liveChatSessions?.resolve(sessionId);
+  if (live?.kind === 'resolved') {
+    return live.session.sessionName?.trim() || null;
+  }
+  return null;
 }
 
 /**
@@ -1721,7 +1887,10 @@ async function handleIndividualTool(
                   audit,
                 } = resolution;
                 if (refusal) throw new SpawnRouteRefusal(refusal, audit);
-                target = spawnRequestTarget(spawnArgs);
+                target = await resolveSpawnLimitTarget(
+                  spawnArgs,
+                  ptahAPI.agent.resumeRecord,
+                );
                 resolvedTier = spawnArgs.modelTier;
                 spawnCli =
                   spawnArgs.cli ??
@@ -2325,7 +2494,12 @@ async function handleIndividualTool(
             ...(final !== undefined ? { final } : {}),
           };
         } else if (callerSessionId !== undefined) {
-          reportInput = { childSessionId: callerSessionId, message, summary };
+          reportInput = {
+            childSessionId: callerSessionId,
+            message,
+            summary,
+            ...(final !== undefined ? { final } : {}),
+          };
         } else {
           return await createToolSuccessResponse(
             request,
@@ -2504,11 +2678,9 @@ async function handleIndividualTool(
             request,
             `Error: invalid ptah_web_search arguments — ${describeZodIssues(
               parsed.error,
-            )}. "providers" must be an array of ${JSON.stringify([
-              'tavily',
-              'serper',
-              'exa',
-            ])}.`,
+            )}. "providers" must be an array of ${JSON.stringify(
+              WEB_SEARCH_PROVIDER_IDS,
+            )}.`,
           );
         }
         const { query, maxResults, timeout, providers } = parsed.data;
@@ -5132,9 +5304,11 @@ function budgetOutputChannel(logger: Logger): IOutputChannel {
  * surface write must keep its revision and "do not resend" guidance even when
  * the output channel or transcript callback throws.
  */
-function runObserver(observe: () => void): void {
+function runObserver(observe: () => unknown): void {
   try {
-    observe();
+    // degradation-audit: optional-capability - an async observer rejection
+    // must not replace the response it observes.
+    void Promise.resolve(observe()).catch(() => undefined);
   } catch (error: unknown) {
     // Dropped on purpose: the observer failed, the tool result did not, and
     // there is no other channel to report it on without the same risk.
@@ -5184,6 +5358,9 @@ async function handleExecuteCodeCall(
       executeCode(code, actualTimeout, {
         ptahAPI: {
           ...ptahAPI,
+          desktop: buildUnavailableNamespace(
+            'desktop',
+          ) as unknown as DesktopNamespace,
           cron: readOnlyCronNamespace(ptahAPI.cron),
           route: isUnavailableNamespace(ptahAPI.route)
             ? ptahAPI.route

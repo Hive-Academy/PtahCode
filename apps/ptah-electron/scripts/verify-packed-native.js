@@ -16,8 +16,9 @@
  *   2. Electron itself loads the packed package with that nativeBinding and
  *      executes a query while reporting the expected NODE_MODULE_VERSION.
  *
- * Failing loudly here is the safety net behind Sentry 124004638 — it converts
- * a silent "ships, then crashes every DB feature on first run" into a red CI.
+ * Failing loudly here is the safety net against a first-run persistence
+ * failure — it converts a silent "ships, then crashes every DB feature on
+ * first run" into a red CI.
  *
  * TASK_2026_437 C8/C9 (Batch 10, Task 10.2) added a second, independent gate
  * below: `@parcel/watcher` (the workspace watch host's native dependency)
@@ -50,7 +51,11 @@ const {
 const RELEASE_DIR = path.join(ROOT, 'dist', 'release');
 
 /** Verify the external resource is an x64 PE DLL outside app.asar. */
-function verifyWindowsJobBinary(releaseDir = RELEASE_DIR, platform = process.platform, arch = process.arch) {
+function verifyWindowsJobBinary(
+  releaseDir = RELEASE_DIR,
+  platform = process.platform,
+  arch = process.arch,
+) {
   if (platform !== 'win32' || arch !== 'x64') return;
   const packages = [];
   findWindowsPackages(releaseDir, packages);
@@ -69,30 +74,46 @@ function findWindowsPackages(dir, found) {
     const full = path.join(dir, entry.name);
     if (entry.name === 'win-unpacked') {
       found.push(full);
-    } else if (entry.name !== 'node_modules' && entry.name !== 'resources' &&
-        entry.name !== 'app.asar.unpacked') {
+    } else if (
+      entry.name !== 'node_modules' &&
+      entry.name !== 'resources' &&
+      entry.name !== 'app.asar.unpacked'
+    ) {
       findWindowsPackages(full, found);
     }
   }
 }
 
 function verifyWindowsJobFile(releaseDir, packageDir) {
-  const binary = path.join(packageDir, 'resources', 'windows-job', 'windows_job.node');
+  const binary = path.join(
+    packageDir,
+    'resources',
+    'windows-job',
+    'windows_job.node',
+  );
   if (!fs.existsSync(binary)) {
-    throw new Error(`Packed Windows job binary missing outside app.asar: ${binary}`);
+    throw new Error(
+      `Packed Windows job binary missing outside app.asar: ${binary}`,
+    );
   }
   const contents = fs.readFileSync(binary);
   if (contents.length < 0x40 || contents.toString('ascii', 0, 2) !== 'MZ') {
     throw new Error(`Packed Windows job binary is not a PE file: ${binary}`);
   }
   const peOffset = contents.readUInt32LE(0x3c);
-  if (peOffset + 24 > contents.length ||
-      contents.toString('ascii', peOffset, peOffset + 4) !== 'PE\0\0' ||
-      contents.readUInt16LE(peOffset + 4) !== 0x8664 ||
-      (contents.readUInt16LE(peOffset + 22) & 0x2000) === 0) {
-    throw new Error(`Packed Windows job binary is not a valid x64 PE DLL: ${binary}`);
+  if (
+    peOffset + 24 > contents.length ||
+    contents.toString('ascii', peOffset, peOffset + 4) !== 'PE\0\0' ||
+    contents.readUInt16LE(peOffset + 4) !== 0x8664 ||
+    (contents.readUInt16LE(peOffset + 22) & 0x2000) === 0
+  ) {
+    throw new Error(
+      `Packed Windows job binary is not a valid x64 PE DLL: ${binary}`,
+    );
   }
-  console.log(`[verify] OK  ${path.relative(releaseDir, binary)} (x64 PE DLL outside app.asar)`);
+  console.log(
+    `[verify] OK  ${path.relative(releaseDir, binary)} (x64 PE DLL outside app.asar)`,
+  );
 }
 
 const MH_MAGIC_64 = 0xfeedfacf;
@@ -134,10 +155,7 @@ function nativeHash(file) {
     }
     offset += cmdSize;
   }
-  return crypto
-    .createHash('sha256')
-    .update(buf.subarray(0, end))
-    .digest('hex');
+  return crypto.createHash('sha256').update(buf.subarray(0, end)).digest('hex');
 }
 
 function readNativeAbi(file) {

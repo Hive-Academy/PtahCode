@@ -2,7 +2,12 @@ import { Component, computed, input, output, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { jest } from '@jest/globals';
 import type { PermissionRequest } from '@ptah-extension/shared';
-import { ChatStore, MessageSenderService } from '@ptah-extension/chat';
+import {
+  ChatMessageHandler,
+  ChatStore,
+  MessageSenderService,
+} from '@ptah-extension/chat';
+import { StreamRouter } from '@ptah-extension/chat-routing';
 import {
   CommandCenterRecordsService,
   CommandCenterSendLockService,
@@ -16,11 +21,13 @@ import {
   EffortStateService,
   PtahCliStateService,
   AuthStateService,
+  SURFACE_ACTIVE,
 } from '@ptah-extension/core';
 import {
   SessionManager,
   StreamingHandlerService,
   AgentMonitorStore,
+  QUEUED_STREAMING_STATE,
   type MonitoredAgent,
 } from '@ptah-extension/chat-streaming';
 import { CommandCenterPageComponent } from '../components/command-center-page.component';
@@ -107,8 +114,25 @@ export function createHarness(
     activeWorkspacePath: '/repo',
     activeWorkspacePath$: signal<string | null>('/repo'),
     tabs,
+    activeTabId: () => tabs()[0]?.id ?? null,
     visibleTabIds,
+    streamingTabIds: jest.fn(() => new Set<string>()),
+    removedWorkspace$: jest.fn(() => null),
     isTabStreaming: () => false,
+    markResuming: jest.fn(),
+    markLoaded: jest.fn(),
+    markTabIdle: jest.fn(),
+    markStreaming: jest.fn(),
+    setCommandCenterRolePending: jest.fn(),
+    setMessages: jest.fn((id: string, messages: unknown[]) =>
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === id
+            ? { ...tab, messages: messages as typeof tab.messages }
+            : tab,
+        ),
+      ),
+    ),
     setCommandCenterHandsOn: (id: string, enabled: boolean) =>
       tabs.update((items) =>
         items.map((tab) =>
@@ -173,6 +197,7 @@ export function createHarness(
     questionRequests: questions,
     permissionRequests: signal<readonly PermissionRequest[]>([]),
     sessions: signal([]),
+    organizationAvailable: signal(false),
     switchSession: jest.fn(async () => undefined),
     handleQuestionResponse: jest.fn(),
     handlePermissionResponse: jest.fn(),
@@ -184,10 +209,24 @@ export function createHarness(
     persistedChildren: [],
     agents: [],
   });
+  // The chat layer holds back the state of a tab on another surface; this is its queue.
+  const queuedRevision = signal(0);
+  const queuedStates = new Map<string, unknown>();
+  const queued = (tabId: string, state: unknown) => {
+    queuedStates.set(tabId, state);
+    queuedRevision.update((revision) => revision + 1);
+  };
   TestBed.configureTestingModule({
     imports: [CommandCenterPageComponent],
     providers: [
       CommandCenterSendLockService,
+      {
+        provide: QUEUED_STREAMING_STATE,
+        useValue: {
+          queuedRevision,
+          queuedState: (tabId: string) => queuedStates.get(tabId),
+        },
+      },
       ...(options.realProjectionSource
         ? []
         : [
@@ -202,6 +241,8 @@ export function createHarness(
       ...(options.realSender
         ? [
             MessageSenderService,
+            { provide: SURFACE_ACTIVE, useValue: signal(true) },
+            { provide: StreamRouter, useValue: {} },
             {
               provide: SessionManager,
               useValue: {
@@ -212,7 +253,10 @@ export function createHarness(
             },
             {
               provide: StreamingHandlerService,
-              useValue: { recordUserPromptBoundary: jest.fn() },
+              useValue: {
+                recordUserPromptBoundary: jest.fn(),
+                removeUserPromptBoundary: jest.fn(),
+              },
             },
             {
               provide: ModelStateService,
@@ -251,6 +295,7 @@ export function createHarness(
     },
   });
   const fixture = TestBed.createComponent(CommandCenterPageComponent);
+  if (options.realSender) TestBed.inject(ChatMessageHandler);
   fixture.detectChanges();
   return {
     fixture,
@@ -265,6 +310,7 @@ export function createHarness(
     records,
     monitor,
     pulses,
+    queued,
   };
 }
 

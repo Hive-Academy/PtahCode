@@ -1,4 +1,6 @@
 /** Model Pricing Utilities */
+import { z } from 'zod';
+import type { AppliedModelRate } from '../types/rpc-lane-spend.types';
 import type {
   PriceProvenance,
   SessionCostBasis,
@@ -110,9 +112,13 @@ let modelPricingMap: Record<string, ModelPricing> = {
 
 /** True when the effective entry came from runtime catalog hydration. */
 export function isRuntimeModelPrice(key: string): boolean {
+  const resolved = Object.hasOwn(modelPricingMap, key)
+    ? key
+    : findPricingKey(key);
   return (
-    Object.hasOwn(modelPricingMap, key) &&
-    modelPricingMap[key] !== DEFAULT_MODEL_PRICING[key]
+    resolved !== null &&
+    Object.hasOwn(modelPricingMap, resolved) &&
+    modelPricingMap[resolved] !== DEFAULT_MODEL_PRICING[resolved]
   );
 }
 
@@ -223,6 +229,97 @@ export function findModelPricing(
   return null;
 }
 
+const MICRO_USD_PER_USD = 1_000_000;
+const TOKENS_PER_MILLION = 1_000_000;
+const rateMicroUsd = z
+  .number()
+  .int()
+  .min(0)
+  .max(Number.MAX_SAFE_INTEGER)
+  .nullable();
+
+/**
+ * The applied-rate snapshot stored with a usage row (issue #1782). Shared by
+ * the usage-sink contract, the SQLite ledger boundary and the spend ledger, so
+ * every producer persists the same shape. A `satisfies` clause would not compile
+ * in the libraries that build this source without strict null checks, so the
+ * spec checks that the shape matches `AppliedModelRate`.
+ */
+export const appliedModelRateSchema = z
+  .object({
+    inputMicroUsdPerMtok: rateMicroUsd,
+    outputMicroUsdPerMtok: rateMicroUsd,
+    cacheReadMicroUsdPerMtok: rateMicroUsd,
+    cacheCreationMicroUsdPerMtok: rateMicroUsd,
+    source: z.enum(['openrouter', 'bundled', 'unavailable']),
+    version: z.string().min(1).nullable(),
+  })
+  .strict();
+
+/** A USD-per-token rate as integer micro-USD per million tokens, or null. */
+function ratePerMillionTokens(rate: number | undefined): number | null {
+  if (rate === undefined || !Number.isFinite(rate) || rate < 0) return null;
+  const micro = Math.round(rate * MICRO_USD_PER_USD * TOKENS_PER_MILLION);
+  return Number.isSafeInteger(micro) ? micro : null;
+}
+
+/**
+ * The rate snapshot of a priced row: the published per-token rates as integer
+ * micro-USD per million tokens, plus where they came from. `null` when the row
+ * was not priced by a rate.
+ */
+export function appliedModelRate(
+  pricing: ModelPricing | null | undefined,
+  source: AppliedModelRate['source'],
+): AppliedModelRate | null {
+  if (!pricing) return null;
+  return {
+    inputMicroUsdPerMtok: ratePerMillionTokens(pricing.inputCostPerToken),
+    outputMicroUsdPerMtok: ratePerMillionTokens(pricing.outputCostPerToken),
+    cacheReadMicroUsdPerMtok: ratePerMillionTokens(
+      pricing.cacheReadCostPerToken,
+    ),
+    cacheCreationMicroUsdPerMtok: ratePerMillionTokens(
+      pricing.cacheCreationCostPerToken,
+    ),
+    source,
+    version: pricing.catalogVersion ?? null,
+  };
+}
+
+/**
+ * Cost in micro-USD from a stored rate, or null unless every token bucket the
+ * row used has a rate. The one-hour cache-write subset has no stored rate, so
+ * a row with known 1h tokens stays unknown, while callers without the TTL
+ * split (such as ledger valuation) value cache writes at the 5-minute rate.
+ */
+export function costMicroUsdFromRate(
+  rate: AppliedModelRate,
+  tokens: TokenBreakdown,
+): number | null {
+  if ((tokens.cacheCreation1h ?? 0) > 0) return null;
+  let micro = 0;
+  const add = (
+    count: number | undefined,
+    perMillion: number | null,
+  ): boolean => {
+    if (!count) return true;
+    if (perMillion === null) return false;
+    micro += (count * perMillion) / TOKENS_PER_MILLION;
+    return true;
+  };
+  if (
+    !add(tokens.input, rate.inputMicroUsdPerMtok) ||
+    !add(tokens.output, rate.outputMicroUsdPerMtok) ||
+    !add(tokens.cacheHit, rate.cacheReadMicroUsdPerMtok) ||
+    !add(tokens.cacheCreation, rate.cacheCreationMicroUsdPerMtok)
+  ) {
+    return null;
+  }
+  const rounded = Math.round(micro);
+  return Number.isSafeInteger(rounded) && rounded >= 0 ? rounded : null;
+}
+
 /** Pattern for date snapshot suffixes: */
 const DATE_SNAPSHOT_SUFFIX = /^-(?:\d{4}-\d{2}-\d{2}|\d{8})$/;
 
@@ -312,11 +409,11 @@ export function normalizeModelKey(modelId: string): string {
   return stripProviderPrefix(lower).replace(TRAILING_DATE_SNAPSHOT, '');
 }
 
-/** Exact-then-partial lookup against the runtime map. Silent: the "unknown */
-function lookupPricingEntry(
+/** Exact-then-partial lookup key against the runtime map. */
+function lookupPricingKey(
   modelId: string,
   stripVariantTags = true,
-): ModelPricing | null {
+): string | null {
   const lowerId = modelId.trim().toLowerCase();
   const untaggedId = stripVariantTags
     ? stripModelVariantTags(lowerId)
@@ -331,22 +428,22 @@ function lookupPricingEntry(
   // Resolve tagged catalog spellings before considering an untagged base.
   if (stripVariantTags && lowerId !== untaggedId) {
     const tagged = resolvePricingKey(stripProviderPrefix(lowerId));
-    if (tagged !== null) return modelPricingMap[tagged];
+    if (tagged !== null) return tagged;
   }
   for (const id of exactIds) {
     // Own keys only: an id such as `x/constructor` or `__proto__` must not
     // resolve to an inherited Object.prototype member and yield NaN costs.
     const key = resolvePricingKey(id);
-    if (key !== null) return modelPricingMap[key];
+    if (key !== null) return key;
   }
 
   const normalizedId = untaggedId;
   const strippedId = stripProviderPrefix(untaggedId);
 
-  let bestMatch: ModelPricing | null = null;
+  let bestMatchKey: string | null = null;
   let bestMatchKeyLength = -1;
 
-  for (const [key, pricing] of Object.entries(modelPricingMap)) {
+  for (const key of Object.keys(modelPricingMap)) {
     const lowerKey = key.toLowerCase();
 
     let remainder: string | null = null;
@@ -358,21 +455,43 @@ function lookupPricingEntry(
 
     if (remainder !== null && DATE_SNAPSHOT_SUFFIX.test(remainder)) {
       if (lowerKey.length > bestMatchKeyLength) {
-        bestMatch = pricing;
+        bestMatchKey = key;
         bestMatchKeyLength = lowerKey.length;
       }
     }
   }
 
-  if (bestMatch || !stripVariantTags) return bestMatch;
+  if (bestMatchKey !== null || !stripVariantTags) return bestMatchKey;
   // A tagged dotted entry wins over the base entry, as rule 1 does. A dated
   // id resolves like its undated model, as rule 2 does.
-  const key =
+  return (
     (lowerId === untaggedId
       ? null
       : resolvePricingKey(stripProviderPrefix(lowerId))) ??
-    resolvePricingKey(strippedId.replace(TRAILING_DATE_SNAPSHOT, ''));
+    resolvePricingKey(strippedId.replace(TRAILING_DATE_SNAPSHOT, ''))
+  );
+}
+
+/** Exact-then-partial lookup against the runtime map. Silent: the "unknown */
+function lookupPricingEntry(
+  modelId: string,
+  stripVariantTags = true,
+): ModelPricing | null {
+  const key = lookupPricingKey(modelId, stripVariantTags);
   return key === null ? null : modelPricingMap[key];
+}
+
+function findPricingKey(modelId: string): string | null {
+  if (!modelId || (modelId.startsWith('<') && modelId.endsWith('>'))) {
+    return null;
+  }
+  const base = stripPricingEffortSuffix(modelId);
+  return (
+    lookupPricingKey(modelId) ??
+    (base && normalizePricingModelId(base).startsWith('gemini-')
+      ? lookupPricingKey(base)
+      : null)
+  );
 }
 
 /** `claude-<family>-<major>-<minor>`, then at most a `[1m]` context tag. */
@@ -542,6 +661,8 @@ export interface ExactCostResult {
   readonly costBasis: SessionCostBasis;
   readonly pricingCoverage: SessionStatsPricingCoverage;
   readonly priceProvenance?: PriceProvenance;
+  /** The rate snapshot that priced this turn, when priced from a rate. */
+  readonly appliedRate?: AppliedModelRate;
   /** Present only when `totalCost` is null, naming the one narrow cause. A */
   readonly costUnavailableReason?: SessionCostUnavailableReason;
 }
@@ -686,6 +807,12 @@ export function calculateExactMessageCost(
         (pricing.cacheCreationCostPerToken ?? 0)) +
     oneHour * (pricing.cacheCreation1hCostPerToken ?? 0);
   const rounded = Math.round(unrounded * 1e6) / 1e6;
+  const appliedRate = appliedModelRate(
+    pricing,
+    !useAnthropicRate && isRuntimeModelPrice(found.modelIdUsed)
+      ? 'openrouter'
+      : 'bundled',
+  );
   return {
     // Rounding to 6 decimals must not turn real non-zero usage into $0.
     totalCost: rounded === 0 && unrounded > 0 ? unrounded : rounded,
@@ -696,6 +823,7 @@ export function calculateExactMessageCost(
         ? 'partial'
         : 'full',
     priceProvenance: provenance,
+    ...(appliedRate ? { appliedRate } : {}),
   };
 }
 

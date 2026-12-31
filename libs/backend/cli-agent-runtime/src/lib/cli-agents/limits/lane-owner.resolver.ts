@@ -10,7 +10,12 @@
  *   (keyed by that home) before the first read; a lookup reads it first.
  * - opencode — the OpenCode Go subscription when the store holds a Go key and
  *   the model is not another provider's; otherwise the CLI's credential store.
- * - antigravity, grok — the CLI's own credential store.
+ * - antigravity — the owner captured at launch, unknown without one; a lookup
+ *   checks the profile the next launch would use.
+ * - grok — the CLI's own credential store.
+ * - claude (lookup only) — the account of the CLI's own login, read on demand.
+ *   A spawn keeps no rule: the lane's own `accountInfo()` names the account,
+ *   and a named lane must never be attributed to the ambient login.
  * - copilot — unknown until the CLI supplies a verified owner scope.
  * - ptah-cli on Claude — the account the lane's own `accountInfo()` returned.
  * - ptah-cli on Ollama Cloud — the fingerprint of the lane's stored key,
@@ -28,6 +33,7 @@
  * known, or from a cli-store owner to the account of the same provider
  * ({@link upgradeQuotaOwner}); it is never overwritten otherwise.
  */
+import { randomUUID } from 'node:crypto';
 import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
@@ -38,13 +44,32 @@ import {
   type ProviderOwnerResolver,
 } from '@ptah-extension/auth-providers';
 import type { ClaudeAccountNamedRoute } from '@ptah-extension/auth-providers-tokens';
-import type { CliType, CodexConnectionId, GeminiConnectionId, QuotaOwnerRef } from '@ptah-extension/shared';
+import type {
+  CliType,
+  CodexConnectionId,
+  GeminiConnectionId,
+  QuotaOwnerRef,
+} from '@ptah-extension/shared';
 import { parseQuotaOwnerRef } from '@ptah-extension/agent-sdk';
+import { laneAcpBaseEnv } from '../cli-adapters/provider-session/lane-acp-spawn';
 import { namedSourceMaterial } from './plan-owner-read';
 
 /** Never substitute the current slot or a CLI store for a launch credential. */
-export function geminiLaunchOwner(owner?: QuotaOwnerRef): QuotaOwnerRef | undefined {
-  return owner?.providerId === 'gemini-api' && owner.identityKind === 'credential'
+export function geminiLaunchOwner(
+  owner?: QuotaOwnerRef,
+): QuotaOwnerRef | undefined {
+  return owner?.providerId === 'gemini-api' &&
+    owner.identityKind === 'credential'
+    ? parseQuotaOwnerRef(owner)
+    : undefined;
+}
+
+/** Launch owner established for an Antigravity subscription ACP lane. */
+export function antigravityLaunchOwner(
+  owner?: QuotaOwnerRef,
+): QuotaOwnerRef | undefined {
+  return owner?.providerId === 'antigravity' &&
+    owner.identityKind !== 'credential'
     ? parseQuotaOwnerRef(owner)
     : undefined;
 }
@@ -60,8 +85,10 @@ export type LaneOwnerSource = Pick<
   | 'ownerForOpenCode'
   | 'ownerForAntigravity'
   | 'ownerForClaudeAccount'
+  | 'resolveClaudeCliOwner'
   | 'ownerForPtahCli'
->;
+> &
+  Partial<Pick<ProviderOwnerResolver, 'ownerForAntigravityAcpLaunch'>>;
 
 /** The CLI has not supplied an account or a verified credential-store scope. */
 export function copilotLaneOwner(): QuotaOwnerRef {
@@ -89,7 +116,11 @@ export function upgradeQuotaOwner(
   if (!candidate) return undefined;
   if (!current) return candidate;
   // A Codex API home's unknown identity is permanent, even after a sign-in change.
-  if (current.providerId === 'codex-api') return undefined;
+  if (
+    current.providerId === 'codex-api' ||
+    current.providerId === 'antigravity'
+  )
+    return undefined;
   if (current.identityKind === 'unknown') {
     return candidate.identityKind !== 'unknown' ? candidate : undefined;
   }
@@ -153,7 +184,13 @@ export class LaneOwnerResolver {
         case 'antigravity':
           return nativeConnectionId === 'gemini-api'
             ? geminiLaunchOwner(launchOwner)
-            : this.owners.ownerForAntigravity();
+            : (antigravityLaunchOwner(launchOwner) ??
+                quotaOwnerRefFromKey(
+                  unknownOwnerKey(
+                    'antigravity',
+                    `acp-unverified:${randomUUID()}`,
+                  ),
+                ));
         case 'copilot':
           return copilotLaneOwner();
         case 'grok':
@@ -182,8 +219,9 @@ export class LaneOwnerResolver {
 
   /**
    * {@link ownerForLane} for a limit lookup, which may wait: Codex reads its
-   * account first, so the lookup names the owner its reader reports on.
-   * Never rejects.
+   * account first, and the Claude CLI reads its own login identity, so the
+   * lookup names the owner its reader reports on. Antigravity checks the
+   * prospective ACP environment before launch. Never rejects.
    */
   async resolveOwnerForLane(
     cli: CliType,
@@ -191,10 +229,18 @@ export class LaneOwnerResolver {
     nativeConnectionId?: GeminiConnectionId | CodexConnectionId,
     launchOwner?: QuotaOwnerRef,
   ): Promise<QuotaOwnerRef | undefined> {
-    if (cli !== 'codex' || nativeConnectionId === 'codex-api') {
-      return this.ownerForLane(cli, model, nativeConnectionId, launchOwner);
-    }
     try {
+      if (cli === 'claude') return await this.owners.resolveClaudeCliOwner();
+      if (
+        cli === 'antigravity' &&
+        nativeConnectionId !== 'gemini-api' &&
+        !launchOwner
+      ) {
+        return this.owners.ownerForAntigravityAcpLaunch?.(laneAcpBaseEnv());
+      }
+      if (cli !== 'codex' || nativeConnectionId === 'codex-api') {
+        return this.ownerForLane(cli, model, nativeConnectionId, launchOwner);
+      }
       return await this.owners.resolveCodexHomeOwner();
     } catch (error: unknown) {
       // degradation-audit: reported - logged at warn; the lookup reports the

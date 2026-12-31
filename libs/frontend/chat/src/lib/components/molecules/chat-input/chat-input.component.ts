@@ -9,6 +9,7 @@ import {
   Injector,
   ChangeDetectionStrategy,
   ChangeDetectorRef,
+  DestroyRef,
   viewChild,
   ElementRef,
   OnInit,
@@ -39,6 +40,9 @@ import { ComposerRestoreService } from '../../../services/composer-restore.servi
 import {
   CommandCenterSendLockService,
   TabManagerService,
+  delegateFirstProviderSupported,
+  knownDelegateFirstProviderFor,
+  validCommandCenterOrigin,
 } from '@ptah-extension/chat-state';
 import {
   SESSION_CONTEXT,
@@ -47,6 +51,7 @@ import {
   SESSION_VISIBLE,
 } from '../../../tokens/session-context.token';
 import { ComposerCompactStore } from '../../../services/composer-compact.store';
+import { PeerSessionSendState } from '../peer-session-send/peer-session-send-state';
 import { ComposerActivityDirective } from '../../../directives/composer-activity.directive';
 import { ComposerTypeToExpandDirective } from './composer-type-to-expand.directive';
 import {
@@ -58,6 +63,8 @@ import {
   AutopilotStateService,
   CommandDiscoveryFacade,
   AppStateManager,
+  LayoutBreakpointService,
+  PtahCliStateService,
   SURFACE_ACTIVE,
   VSCodeService,
 } from '@ptah-extension/core';
@@ -83,7 +90,10 @@ import {
   VoiceOrbComponent,
   type ClipSlotId,
 } from '@ptah-extension/live-voice';
-import { PtahIconButtonDirective } from '@ptah-extension/ui';
+import {
+  PtahIconButtonDirective,
+  PtahToggleDirective,
+} from '@ptah-extension/ui';
 import type { ChatFile } from '../../../services/file-picker.service';
 import { UnifiedSuggestionsDropdownComponent } from '../../file-suggestions/unified-suggestions-dropdown.component';
 import { AttachmentTrayComponent } from '../attachment-tray/attachment-tray.component';
@@ -167,6 +177,7 @@ function folderName(root: string): string {
     ComposerTypeToExpandDirective,
     ComposerAttachMenuComponent,
     PtahIconButtonDirective,
+    PtahToggleDirective,
     ChatVoiceStageComponent,
     VoiceOrbComponent,
   ],
@@ -174,6 +185,10 @@ function folderName(root: string): string {
     ComposerCompactStore,
     ComposerAttachmentsService,
     ComposerInputController,
+    // One owner for the peer dialog draft: the peer-send control is rendered
+    // in the status line, the card strip or the folded bar, and each move
+    // creates a new control that reads this same state.
+    PeerSessionSendState,
   ],
   template: `
     <div
@@ -271,15 +286,26 @@ function folderName(root: string): string {
               }
 
               <!-- Top strip: workspace and branch hints (no tab stops, design D8),
-             then the session's live voice toggle. -->
-              @if (workspaceName() || branchName() || voice.available) {
+             then the session's live voice toggle. In the compact layout the top
+             bar already names the workspace, so the hints hide and the strip
+             carries the MCP and peer-send controls and the auth label (one row,
+             not a second status row under the card). The strip itself does not
+             fade there: the peer dialog is inline, and a faded ancestor would
+             hide it. Only the voice toggle fades. -->
+              @if (
+                workspaceName() ||
+                branchName() ||
+                voice.available ||
+                layoutCompact()
+              ) {
                 <div
-                  class="ptah-fold-fade h-[38px] compact:min-h-11 flex items-center gap-3.5 px-3 min-w-0 border-b border-surface-border text-xs text-base-content-muted"
+                  class="h-[38px] compact:min-h-11 flex items-center gap-3.5 px-3 min-w-0 border-b border-surface-border text-xs text-base-content-muted"
                   data-testid="composer-top-strip"
+                  [class.ptah-fold-fade]="!layoutCompact()"
                 >
                   @if (workspaceName(); as name) {
                     <span
-                      class="inline-flex items-center gap-1.5 min-w-0 flex-shrink"
+                      class="inline-flex items-center gap-1.5 min-w-0 flex-shrink compact:hidden"
                       [title]="workspaceRoot() ?? name"
                       data-testid="composer-workspace-hint"
                     >
@@ -295,7 +321,7 @@ function folderName(root: string): string {
                   }
                   @if (branchName(); as branch) {
                     <span
-                      class="inline-flex items-center gap-1.5 min-w-0 flex-shrink"
+                      class="inline-flex items-center gap-1.5 min-w-0 flex-shrink compact:hidden"
                       [title]="'Branch ' + branch"
                       data-testid="composer-branch-hint"
                     >
@@ -309,12 +335,31 @@ function folderName(root: string): string {
                       }}</span>
                     </span>
                   }
+                  @if (layoutCompact() && !isCompact()) {
+                    <div class="flex items-center gap-0.5 min-w-0">
+                      <ptah-mcp-status-chip
+                        [sessionId]="tabSessionId()"
+                        [tabId]="mcpTabId()"
+                      />
+                      <ptah-peer-session-send />
+                    </div>
+                    @if (authMethodLabel(); as authLabel) {
+                      <span
+                        class="ml-auto min-w-0 truncate text-xs text-base-content-muted"
+                        [title]="'Authenticated via ' + authLabel"
+                        data-testid="composer-auth-label"
+                        >{{ authLabel }}</span
+                      >
+                    }
+                  }
                   @if (voice.available) {
                     <button
                       type="button"
                       ptahIconButton
                       size="xs"
-                      class="ml-auto flex-shrink-0 compact:!min-h-11 compact:!min-w-11"
+                      class="flex-shrink-0 compact:!min-h-11 compact:!min-w-11"
+                      [class.ml-auto]="!(layoutCompact() && authMethodLabel())"
+                      [class.ptah-fold-fade]="layoutCompact()"
                       [class.text-base-content-muted]="!voiceMode()"
                       [style.color]="
                         voiceMode() ? 'var(--ptah-state-you)' : null
@@ -432,7 +477,7 @@ function folderName(root: string): string {
               <!-- In-card toolbar (design-spec §6.3 order): + -> approval chip ->
              spacer -> model / effort group -> stop / send -->
               <div
-                class="ptah-composer-toolbar flex items-center gap-1 px-2 pr-2.5 pb-2 min-w-0 compact:flex-wrap"
+                class="ptah-composer-toolbar flex items-center gap-1 px-2 pr-2.5 pb-2 min-w-0 compact:min-[360px]:!flex-nowrap"
               >
                 <div
                   class="ptah-composer-toolbar-start flex items-center gap-1 min-w-0 flex-1"
@@ -449,6 +494,37 @@ function folderName(root: string): string {
                     class="min-w-0"
                     [sessionId]="tabSessionId()"
                   />
+
+                  @if (!isCommandCenterTab() && !isChildOrAgentTab()) {
+                    <label
+                      class="inline-flex items-center gap-1.5 h-7 px-1.5 rounded-md text-xs text-base-content-muted select-none min-w-0 flex-shrink compact:min-h-11"
+                      [class.hover:text-base-content]="
+                        !delegateFirstUnsupported()
+                      "
+                      [class.cursor-pointer]="!delegateFirstUnsupported()"
+                      [class.cursor-not-allowed]="delegateFirstUnsupported()"
+                      [class.opacity-50]="delegateFirstUnsupported()"
+                      [title]="delegateFirstTooltip()"
+                      data-testid="composer-delegate-first-switch"
+                    >
+                      <input
+                        type="checkbox"
+                        ptahToggle
+                        size="xs"
+                        class="flex-shrink-0"
+                        aria-label="Delegate first"
+                        [checked]="
+                          !delegateFirstUnsupported() && delegateFirstEnabled()
+                        "
+                        [disabled]="delegateFirstUnsupported()"
+                        (change)="onDelegateFirstChange($event)"
+                        data-testid="composer-delegate-first-toggle"
+                      />
+                      <span class="ptah-composer-label truncate"
+                        >Delegate first</span
+                      >
+                    </label>
+                  }
                 </div>
 
                 <!-- Right: model / effort, stop, send -->
@@ -519,31 +595,34 @@ function folderName(root: string): string {
               </div>
             </form>
 
-            <!-- Status line under the card: MCP, peer send, auth (unchanged) -->
-            <div
-              class="ptah-composer-status-line chat-composer-column flex items-center gap-2 px-1 mt-1.5 min-w-0 w-full mx-auto"
-              data-glass-surface="plate"
-            >
-              <div class="flex items-center gap-0.5 min-w-0">
-                <!-- MCP status (host is display: contents; renders nothing when the
+            <!-- Status line under the card: MCP, peer send, auth. The compact
+                 layout moves all three into the card's top strip. -->
+            @if (!layoutCompact()) {
+              <div
+                class="ptah-composer-status-line chat-composer-column flex items-center gap-2 px-1 mt-1.5 min-w-0 w-full mx-auto"
+                data-glass-surface="plate"
+              >
+                <div class="flex items-center gap-0.5 min-w-0">
+                  <!-- MCP status (host is display: contents; renders nothing when the
                session reports no servers) -->
-                <ptah-mcp-status-chip
-                  [sessionId]="tabSessionId()"
-                  [tabId]="mcpTabId()"
-                />
+                  <ptah-mcp-status-chip
+                    [sessionId]="tabSessionId()"
+                    [tabId]="mcpTabId()"
+                  />
 
-                <!-- Peer session send affordance (TASK_2026_402 §11) -->
-                <ptah-peer-session-send />
+                  <!-- Peer session send affordance (TASK_2026_402 §11) -->
+                  <ptah-peer-session-send />
+                </div>
+
+                @if (authMethodLabel()) {
+                  <span
+                    class="ml-auto min-w-0 truncate text-xs text-base-content-muted"
+                    [title]="'Authenticated via ' + authMethodLabel()"
+                    >{{ authMethodLabel() }}</span
+                  >
+                }
               </div>
-
-              @if (authMethodLabel()) {
-                <span
-                  class="ml-auto min-w-0 truncate text-xs text-base-content-muted"
-                  [title]="'Authenticated via ' + authMethodLabel()"
-                  >{{ authMethodLabel() }}</span
-                >
-              }
-            </div>
+            }
           </div>
         </div>
 
@@ -591,6 +670,23 @@ function folderName(root: string): string {
                     aria-hidden="true"
                   />
                 </button>
+              }
+              <!-- Folded on a phone: the card, and the MCP and peer-send
+                   controls in its top strip, are inert. The bar carries the
+                   same two controls, so they stay reachable (one row, no
+                   status row). The peer draft lives in PeerSessionSendState. -->
+              @if (layoutCompact() && isCompact()) {
+                <div
+                  compactAction
+                  class="flex min-w-0 items-center gap-0.5"
+                  data-testid="composer-compact-status-controls"
+                >
+                  <ptah-mcp-status-chip
+                    [sessionId]="tabSessionId()"
+                    [tabId]="mcpTabId()"
+                  />
+                  <ptah-peer-session-send />
+                </div>
               }
             </ptah-composer-compact-bar>
           </div>
@@ -651,6 +747,9 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   protected readonly voice = inject(ChatVoiceRegistry);
   readonly commandDiscovery = inject(CommandDiscoveryFacade);
   private readonly authState = inject(AuthStateService);
+  private readonly ptahCliState = inject(PtahCliStateService, {
+    optional: true,
+  });
 
   /**
    * Auth badge label, read straight off `AuthStateService`.
@@ -816,6 +915,63 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     const tab = this.resolvedTab();
     return tab != null && this.commandCenterSendLock.isHeld(tab.id);
   });
+
+  protected readonly isCommandCenterTab = computed(() =>
+    validCommandCenterOrigin(this.resolvedTab()?.commandCenterOrigin),
+  );
+
+  protected readonly isChildOrAgentTab = computed(() => {
+    const tab = this.resolvedTab();
+    return tab?.agentOrigin != null || tab?.isChildSession === true;
+  });
+
+  private readonly knownDelegateFirstProvider = computed(() =>
+    knownDelegateFirstProviderFor(this.resolvedTab(), {
+      selectedPtahCliAgentId: this.ptahCliState?.selectedAgentId?.(),
+      activeProviderId: this.authState.activeProviderId?.(),
+    }),
+  );
+
+  protected readonly delegateFirstUnsupported = computed(
+    () => !delegateFirstProviderSupported(this.knownDelegateFirstProvider()),
+  );
+
+  protected readonly delegateFirstTooltip = computed(() => {
+    const providerId = this.knownDelegateFirstProvider();
+    if (!providerId) {
+      return 'Delegate first: answer briefly first, delegate larger work, and end the turn. Works with Claude sessions only.';
+    }
+    if (this.delegateFirstUnsupported()) {
+      return 'Delegate first works with Claude sessions only.';
+    }
+    return 'Delegate first: answer briefly first, delegate larger work, and end the turn.';
+  });
+
+  protected readonly delegateFirstEnabled = computed(
+    () => this.resolvedTab()?.delegateFirst === true,
+  );
+
+  protected onDelegateFirstChange(event: Event): void {
+    if (
+      this.delegateFirstUnsupported() ||
+      this.isCommandCenterTab() ||
+      this.isChildOrAgentTab()
+    ) {
+      return;
+    }
+    const enabled = (event.target as HTMLInputElement).checked;
+    let tabId = this.composerTabId();
+    if (!tabId) {
+      tabId = this.tabManager.createTab();
+      if (!this.draftTabId) {
+        // The new tab owns the text typed before it existed. Without this the
+        // tab-change effect restores the empty draft of the tab over it.
+        this.draftTabId = tabId;
+        this.saveDraft();
+      }
+    }
+    this.tabManager.setDelegateFirst(tabId, enabled);
+  }
 
   // ---- Live voice (the session lives in ChatVoiceRegistry) ----
   /** This tab's live voice while it is on. */
@@ -1162,6 +1318,15 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   /** The composer is folded into its one-row bar. */
   readonly isCompact = this.compactStore.compact;
 
+  /** The peer dialog draft; provided by this component (see providers). */
+  private readonly peerSendState = inject(PeerSessionSendState);
+
+  /**
+   * The compact viewport layout (phone width). Not the streaming fold above:
+   * it moves the MCP and peer-send controls into the card's top strip.
+   */
+  protected readonly layoutCompact = inject(LayoutBreakpointService).isCompact;
+
   protected readonly compactStatusLabel = computed(() =>
     this.resolvedIsCompacting() ? 'Optimizing context…' : 'Ptah is working…',
   );
@@ -1225,7 +1390,10 @@ export class ChatInputComponent implements OnInit, OnDestroy {
           this.voiceSession()?.store.captureOpen() === true ||
           this.draftSession()?.isSettling === true ||
           (this.attachMenu()?.isOpen() ?? false) ||
-          (this.composerActivity()?.popoverOpen() ?? false),
+          (this.composerActivity()?.popoverOpen() ?? false) ||
+          // An open peer dialog is a composer overlay: the composer must not
+          // fold under it, or the fold would make the dialog inert.
+          this.peerSendState.isOpen(),
       ),
       dragging: this.composerInput.dragging,
     });
@@ -1583,6 +1751,10 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     this.setupCompactComposer();
     this.draftTabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
     if (this.draftTabId) this.restoreDraft(this.draftTabId);
+    const releaseDraftFlush = this.draftStore.registerLiveComposer((tabId) =>
+      this.liveDraftFor(tabId),
+    );
+    inject(DestroyRef).onDestroy(releaseDraftFlush);
     effect(() => {
       const tabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
       if (tabId !== this.draftTabId) {
@@ -1636,6 +1808,25 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         this._lastSessionId = currentTabId;
       }
     });
+  }
+
+  /**
+   * This composer's current value for `tabId`, or `null` when the local
+   * fields belong to another tab. `ComposerDraftStore` reads it before a close
+   * check so the check sees text typed in the same frame: the save effect has
+   * not run yet.
+   *
+   * Matches `draftTabId`, the owner of the local fields. After a tab switch
+   * the fields keep the old tab's content until the switch effect saves it and
+   * restores the new tab, so the shown tab is not the owner yet.
+   */
+  liveDraftFor(tabId: string): ComposerDraft | null {
+    if (this.draftTabId !== tabId) return null;
+    return {
+      text: this._currentMessage(),
+      files: this._selectedFiles(),
+      images: this._pastedImages(),
+    };
   }
 
   private saveDraft(): void {

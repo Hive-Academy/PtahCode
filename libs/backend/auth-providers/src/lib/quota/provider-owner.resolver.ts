@@ -19,8 +19,9 @@
  */
 import { normalizeCodexHomeKey } from '@ptah-extension/codex-runtime';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve, win32 } from 'node:path';
 import { inject, injectable } from 'tsyringe';
 import {
   CONNECTION_DISPLAY_NAMES,
@@ -38,6 +39,7 @@ import {
 } from '@ptah-extension/vscode-core';
 import type { ClaudeAccountRoute } from '@ptah-extension/auth-providers-tokens';
 import {
+  resolveClaudeConfigDir,
   SDK_TOKENS,
   sharedAmbientEnvSeed,
   type SessionQuotaProbe,
@@ -48,6 +50,11 @@ import type {
   QuotaOwnerRef,
 } from '@ptah-extension/shared';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
+import { ClaudeAmbientLoginStatusReader } from '../accounts/claude-ambient-login-status';
+import {
+  antigravityAcpLaunchProfileDir,
+  antigravityProfileDir,
+} from './antigravity-home';
 import {
   hasOpenCodeGoCredentialSync,
   openCodeDataDir,
@@ -141,7 +148,9 @@ export function claudeAccountOwnerKey(
 }
 
 /** Derives a Claude quota owner key from the stored identity digest. */
-export function claudeOwnerKeyFromIdentityReference(ref: string): string | null {
+export function claudeOwnerKeyFromIdentityReference(
+  ref: string,
+): string | null {
   return /^[0-9a-f]{64}$/.test(ref)
     ? `${normaliseOwnerProviderId(CLAUDE_PROVIDER_ID)}#account:${ref.slice(0, FINGERPRINT_LENGTH)}`
     : null;
@@ -297,6 +306,11 @@ function canonicalPath(path: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
+/** The Claude login directory the ambient CLI reads: `CLAUDE_CONFIG_DIR`, else `~/.claude`. */
+function claudeLoginStore(): string {
+  return canonicalPath(resolveClaudeConfigDir([process.env]));
+}
+
 /**
  * True for a value Ptah stores or sends in place of a real key while a local
  * proxy or daemon owns authentication. It identifies nobody.
@@ -373,6 +387,11 @@ export class ProviderOwnerResolver {
     private readonly codexAccountUsage: ICodexAccountUsageService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_RESOLVER)
     private readonly codexHome: CodexHomeResolver,
+    @inject(ClaudeAmbientLoginStatusReader)
+    private readonly ambientClaude: Pick<
+      ClaudeAmbientLoginStatusReader,
+      'accountIdentity'
+    >,
   ) {}
 
   /**
@@ -387,9 +406,7 @@ export class ProviderOwnerResolver {
     if (providerId === 'codex-api') return this.ownerForCodexApiHome();
     if (providerId === CODEX_PROVIDER_ID) return this.ownerForCodexHome();
     const slot = providerKeySlot(providerId);
-    const credential = slot
-      ? await this.readSecret(slot, providerId)
-      : null;
+    const credential = slot ? await this.readSecret(slot, providerId) : null;
     const owner = quotaOwnerRefFromKey(
       credential
         ? credentialOwnerKey(providerId, credential)
@@ -486,6 +503,32 @@ export class ProviderOwnerResolver {
   }
 
   /**
+   * Reads the Claude CLI login identity (bounded and cached by its reader) and
+   * names the owner of that account. The identity is the same email and
+   * organization digest `ownerForClaudeAccount` hashes from a lane's
+   * `accountInfo()`, so a lane's recorded owner and this lookup agree. A
+   * failed or email-less read stays an unknown owner keyed by the login store,
+   * never shared with another one.
+   */
+  async resolveClaudeCliOwner(): Promise<QuotaOwnerRef> {
+    const identity = await this.ambientClaude.accountIdentity();
+    const key = identity ? claudeOwnerKeyFromIdentityReference(identity) : null;
+    if (key) return quotaOwnerRefFromKey(key);
+    return this.mark(
+      {
+        ...quotaOwnerRefFromKey(
+          unknownOwnerKey(
+            CLAUDE_PROVIDER_ID,
+            `claude-cli:${claudeLoginStore()}`,
+          ),
+        ),
+        label: 'Claude identity unavailable',
+      },
+      { unknownReason: 'unresolved-route' },
+    );
+  }
+
+  /**
    * The Codex account last read from the requested home (default when omitted).
    * Unknown owners use that home; lexical aliases of the default share its key.
    */
@@ -504,7 +547,9 @@ export class ProviderOwnerResolver {
   /** Snapshot identity only. Saved and externally confirmed keys share the home. */
   ownerForCodexApiHome(home?: string): QuotaOwnerRef {
     return {
-      ...quotaOwnerRefFromKey(unknownOwnerKey('codex-api', this.codexOwnerHome(home))),
+      ...quotaOwnerRefFromKey(
+        unknownOwnerKey('codex-api', this.codexOwnerHome(home)),
+      ),
       label: CONNECTION_DISPLAY_NAMES['codex-api'],
     };
   }
@@ -575,6 +620,39 @@ export class ProviderOwnerResolver {
   /** Antigravity usage is scoped to the CLI store. */
   ownerForAntigravity(): QuotaOwnerRef {
     return quotaOwnerRefFromKey(antigravityCliStoreOwnerKey());
+  }
+
+  /**
+   * The quota owner an unchanged Antigravity subscription ACP launch uses.
+   *
+   * ACP lanes keep the host sign-in env by design: on Windows a `HOME`
+   * override leaves `USERPROFILE` untouched, and an empty profile can still
+   * use the shared OS keyring. Attribute limits to the verified launch
+   * profile's CLI store when local account material is present, or mark the
+   * run unverified (`unknown`) so another profile's store is never polluted.
+   */
+  ownerForAntigravityAcpLaunch(
+    env: NodeJS.ProcessEnv = process.env,
+    exists: (path: string) => boolean = existsSync,
+    platform: NodeJS.Platform = process.platform,
+    launchId?: string,
+  ): QuotaOwnerRef {
+    const profileDir = antigravityAcpLaunchProfileDir(env, exists, platform);
+    if (profileDir) {
+      const resolved =
+        platform === 'win32'
+          ? win32.resolve(profileDir).toLowerCase()
+          : posix.resolve(profileDir);
+      return quotaOwnerRefFromKey(
+        ownerKey('antigravity', 'cli-store', resolved),
+      );
+    }
+    return quotaOwnerRefFromKey(
+      unknownOwnerKey(
+        'antigravity',
+        launchId ? `acp-unverified:${launchId}` : 'acp-unverified',
+      ),
+    );
   }
 
   /**
@@ -745,7 +823,12 @@ function cliStorePath(cli: CliStoreOwner): string {
   if (cli === 'grok') {
     return process.env['GROK_HOME']?.trim() || join(homedir(), '.grok');
   }
-  if (cli === 'kimi') return process.env['KIMI_CODE_HOME']?.trim() || join(homedir(), '.kimi-code');
+  if (cli === 'kimi')
+    return (
+      process.env['KIMI_CODE_HOME']?.trim() || join(homedir(), '.kimi-code')
+    );
   if (cli === 'opencode') return openCodeDataDir();
-  return join(homedir(), '.gemini');
+  // Antigravity has no confirmed config-home variable; its profile is
+  // `~/.gemini`, resolved the way its quota child resolves it (issue #1795).
+  return antigravityProfileDir();
 }

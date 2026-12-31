@@ -28,12 +28,8 @@ import {
   type MockRpcHandler,
   type MockSentryService,
 } from '@ptah-extension/vscode-core/testing';
-import type {
-  IPlatformCommands,
-} from '@ptah-extension/platform-core';
-import {
-  createMockPlatformCommands,
-} from '@ptah-extension/platform-core/testing';
+import type { IPlatformCommands } from '@ptah-extension/platform-core';
+import { createMockPlatformCommands } from '@ptah-extension/platform-core/testing';
 import type {
   ClaudeCliDetector,
   SdkAgentAdapter,
@@ -233,7 +229,8 @@ function makeHarness(
     scopeResolver as unknown as WorkspaceScopeResolver,
     {} as unknown as import('@ptah-extension/auth-providers').DraftVerificationService,
     new ConnectionCheckRecorder(),
-    opts.nativeApiKeys ?? new NativeApiKeyAccess(authSecrets as unknown as IAuthSecretsService),
+    opts.nativeApiKeys ??
+      new NativeApiKeyAccess(authSecrets as unknown as IAuthSecretsService),
     opts.withoutAmbientCredentials ? undefined : ambientCredentials,
     undefined, // webviewManager
     undefined, // adapterEvents
@@ -244,8 +241,12 @@ function makeHarness(
     undefined, // ambientLogin
     {
       snapshot: async () => ({
-        homeAccount: 'signedOut', installed: true, ptahActivated: false,
-        activeAccountConfirmed: false, revision: 1, busy: false,
+        homeAccount: 'signedOut',
+        installed: true,
+        ptahActivated: false,
+        activeAccountConfirmed: false,
+        revision: 1,
+        busy: false,
       }),
       transition: async (_home, revision, _action, perform) =>
         revision === 1 && !!perform && perform(),
@@ -290,7 +291,9 @@ describe('AuthRpcHandlers — auth:deleteStoredKey', () => {
     };
     expect(wired.apiKeyMethods.nativeKeys).toBe(nativeApiKeys);
     expect(wired.connectionChecker.deps.nativeApiKeyAccess).toBe(nativeApiKeys);
-    expect(wired.statusCache.deps.probes.deps.nativeApiKeys).toBe(nativeApiKeys);
+    expect(wired.statusCache.deps.probes.deps.nativeApiKeys).toBe(
+      nativeApiKeys,
+    );
   });
 
   it('deletes the Anthropic slot via setCredential("apiKey", "")', async () => {
@@ -430,7 +433,10 @@ describe('AuthRpcHandlers — auth:deleteStoredKey', () => {
 
       const response = await h.rpcHandler.handleMessage({
         method: 'auth:deleteStoredKey',
-        params: providerId === 'codex' ? { providerId, expectedKeyRevision: 0 } : { providerId },
+        params:
+          providerId === 'codex'
+            ? { providerId, expectedKeyRevision: 0 }
+            : { providerId },
         correlationId,
       });
 
@@ -656,7 +662,7 @@ describe('AuthRpcHandlers — auth:deleteStoredKey', () => {
     const h = makeHarness({
       providerKeysSeed: { openrouter: 'sk-or-to-delete' },
     });
-    h.providerModels.clearCache.mockImplementationOnce(() => {
+    h.providerModels.clearCache.mockImplementation(() => {
       throw new Error('Cache corruption');
     });
     h.handlers.register();

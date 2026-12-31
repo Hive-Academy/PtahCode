@@ -4,13 +4,26 @@ import { finished } from 'node:stream/promises';
 import os from 'os';
 import { join } from 'node:path';
 import { container as rootContainer } from 'tsyringe';
-import { BOTS_TOKENS, BotApplicationService } from '@ptah-extension/bots';
+import {
+  BOTS_TOKENS,
+  BotApplicationService,
+  BotConversationService,
+} from '@ptah-extension/bots';
 import {
   AUTH_PROVIDERS_TOKENS,
   OpenRouterPricingService,
 } from '@ptah-extension/auth-providers';
 import { HARNESS_SYNC_TOKENS } from '@ptah-extension/harness-sync';
-import { HARNESS_TOKENS, BotsRpcHandlers } from '@ptah-extension/rpc-handlers';
+import {
+  BOT_CHAT_COMMAND_ROUTER_TOKEN,
+  BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+  BotChatCommandRouter,
+  CHAT_TOKENS,
+  HARNESS_TOKENS,
+  BotsRpcHandlers,
+  registerBotAdapters,
+} from '@ptah-extension/rpc-handlers';
+import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
 import {
   ContentDownloadService,
   PLATFORM_TOKENS,
@@ -20,6 +33,7 @@ import { RepositoryIdentityBackfillService } from '@ptah-extension/usage-analyti
 import {
   PERSISTENCE_TOKENS,
   SqliteBotRepository,
+  SqliteBotRunRepository,
   SqliteSessionUsageSink,
   type SqliteConnectionService,
   registerSessionStoreServices,
@@ -34,7 +48,12 @@ import { createMockLogger } from '@ptah-extension/shared/testing';
 import { registerBotsComposition } from './register-bots-composition';
 import { CliDIContainer } from './container';
 import { PromptCacheService } from '@ptah-extension/agent-generation';
-import { ProcessStartTimeProbe } from '@ptah-extension/agent-sdk';
+import {
+  ProcessStartTimeProbe,
+  SDK_TOKENS,
+  SessionTurnStateRegistry,
+  UNATTENDED_BOT_RUN_ATTENDANCE,
+} from '@ptah-extension/agent-sdk';
 import type { CliWorkspaceProvider } from '@ptah-extension/platform-cli';
 // eslint-disable-next-line @nx/enforce-module-boundaries -- Test-only access to an unexported constructor; production exports are outside this batch.
 import { SkillsShSourceRootService } from '../../../rpc-handlers/src/lib/skills-sh/skills-sh-source-root.service';
@@ -109,8 +128,18 @@ function host(repository = true) {
   container.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS, {
     fetchModels: jest.fn(),
   });
+  container.registerInstance(
+    AUTH_PROVIDERS_TOKENS.SDK_WORKSPACE_PROVIDER_PROFILE_RESOLVER,
+    {
+      resolveStoredModel: jest.fn(),
+      resolveProviderProfileForWorkspace: jest.fn(),
+    },
+  );
   container.registerInstance(HARNESS_SYNC_TOKENS.SOURCE_RESOLVER, {
     resolve: jest.fn(),
+  });
+  container.registerInstance(SETTINGS_TOKENS.MODEL_SETTINGS, {
+    selectedModel: { get: jest.fn() },
   });
   container.registerInstance(TOKENS.CONFIG_MANAGER, {
     getWithDefault: jest.fn(),
@@ -118,6 +147,20 @@ function host(repository = true) {
   container.registerInstance(TOKENS.AUTH_SECRETS_SERVICE, {
     getProviderKey: jest.fn(),
   });
+  container.registerInstance(TOKENS.AGENT_ADAPTER, {
+    isSessionActive: jest.fn(() => false),
+    interruptSession: jest.fn(),
+    interruptCurrentTurn: jest.fn(),
+  });
+  container.registerInstance(CHAT_TOKENS.SESSION, {
+    startBotSession: jest.fn(),
+    continueBotSession: jest.fn(),
+  });
+  // The bot session host requires it: runs settle only on recorded turn ends.
+  container.registerInstance(
+    SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
+    new SessionTurnStateRegistry(),
+  );
   if (repository) {
     container.registerInstance(PERSISTENCE_TOKENS.SQLITE_DB_PATH, ':memory:');
     registerPersistenceSqliteServices(container, logger);
@@ -144,18 +187,32 @@ describe('CLI bots composition', () => {
       ...Object.values(BOTS_TOKENS).filter(
         (token) => token !== BOTS_TOKENS.RETENTION_PARTICIPANT,
       ),
+      SDK_TOKENS.BOT_RUN_POLICY_PROVIDER,
+      SDK_TOKENS.BOT_RUN_ATTENDANCE,
+      BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+      BOT_CHAT_COMMAND_ROUTER_TOKEN,
     ]) {
       expect(container.resolve(token)).toBeDefined();
     }
+    // The chat handlers require the router; the composition must bind it.
+    expect(container.resolve(BOT_CHAT_COMMAND_ROUTER_TOKEN)).toBeInstanceOf(
+      BotChatCommandRouter,
+    );
     expect(container.isRegistered(BOTS_TOKENS.RETENTION_PARTICIPANT)).toBe(
       false,
     );
     expect(container.resolve(BOTS_TOKENS.APPLICATION)).toBeInstanceOf(
       BotApplicationService,
     );
+    expect(container.resolve(BOTS_TOKENS.CONVERSATION)).toBeInstanceOf(
+      BotConversationService,
+    );
     expect(container.resolve(PERSISTENCE_TOKENS.BOT_REPOSITORY)).toBeInstanceOf(
       SqliteBotRepository,
     );
+    expect(
+      container.resolve(PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY),
+    ).toBeInstanceOf(SqliteBotRunRepository);
     expect(methods.size).toBe(0);
     expect(container.isRegistered(BotsRpcHandlers)).toBe(false);
   });
@@ -180,6 +237,13 @@ describe('CLI bots composition', () => {
                 PLATFORM_TOKENS.WORKSPACE_PROVIDER,
               ),
               logger,
+              {
+                resolveConversation: () =>
+                  unbound.resolve<BotConversationService>(
+                    BOTS_TOKENS.CONVERSATION,
+                  ),
+                source: 'cli',
+              },
             )
           : container.resolve(BotsRpcHandlers);
       if (missing === 'application') {
@@ -188,10 +252,19 @@ describe('CLI bots composition', () => {
       }
       expect(() => handler.register()).not.toThrow();
       expect([...methods.keys()]).toEqual([...BotsRpcHandlers.METHODS]);
+      expect(methods.size).toBe(19);
       const list = methods.get('bots:list');
       if (!list) throw new Error('bots:list was not registered');
       await expect(
         list({ workspaceRoot: process.cwd(), scopeFilter: 'all' }),
+      ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
+      const status = methods.get('bots:status');
+      if (!status) throw new Error('bots:status was not registered');
+      await expect(
+        status({
+          botId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          workspaceRoot: process.cwd(),
+        }),
       ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
     },
   );
@@ -225,6 +298,9 @@ describe('CLI bots composition', () => {
     const { container, logger, methods } = host(false);
     const error = jest.spyOn(logger, 'error');
     registerBotsComposition(container, logger, true);
+    container.registerInstance(BOTS_TOKENS.WORKSPACE_AUTHORIZATION, {
+      authorize: async (root: string) => root,
+    });
     container.resolve(BotsRpcHandlers).register();
     const failure = new Error('test application failure');
     container.registerInstance(BOTS_TOKENS.APPLICATION, {
@@ -238,6 +314,161 @@ describe('CLI bots composition', () => {
       'Bot request failed.',
     );
     expect(error).toHaveBeenCalledWith('Bot RPC request failed', failure);
+
+    const botId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const convId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const runId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const message = jest.fn().mockResolvedValue({
+      conversation: {
+        id: convId,
+        botId,
+        botName: 'CLI Bot',
+        workspaceRoot: process.cwd(),
+        phase: 'idle',
+        currentRevision: 1,
+        activeRun: null,
+        queued: [],
+        activeLink: null,
+        rolloverPrompt: null,
+        lastRolloverFailure: null,
+      },
+      run: {
+        id: runId,
+        sequence: 1,
+        kind: 'message',
+        source: 'cli',
+        state: 'queued',
+        prompt: 'hello',
+        botName: 'Review',
+        revision: 1,
+        config: null,
+        steersRunId: null,
+        sessionId: null,
+        error: null,
+        queuedAt: 1,
+        startedAt: null,
+        endedAt: null,
+      },
+    });
+    container.registerInstance(BOTS_TOKENS.CONVERSATION, { message });
+    const send = methods.get('bots:message');
+    if (!send) throw new Error('bots:message was not registered');
+    await send({
+      botId,
+      workspaceRoot: process.cwd(),
+      prompt: 'hello',
+      clientMessageId: '11111111-1111-4111-8111-111111111111',
+      mode: 'queue',
+    });
+    expect(message).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceRoot: process.cwd(),
+        prompt: 'hello',
+        mode: 'queue',
+      }),
+      'cli',
+      'cli',
+    );
+  });
+
+  describe('chat:continue on a bot tab through the composed router', () => {
+    const botId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const sessionId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const tabId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+
+    function routeContinue(
+      container: ReturnType<typeof host>['container'],
+      voice: boolean,
+    ) {
+      const message = jest.fn().mockResolvedValue({
+        conversation: {
+          id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          botId,
+          botName: 'CLI Bot',
+          workspaceRoot: process.cwd(),
+          phase: 'working',
+          currentRevision: 1,
+          activeRun: null,
+          queued: [],
+          activeLink: null,
+          rolloverPrompt: null,
+          lastRolloverFailure: null,
+        },
+        run: {
+          id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+          state: 'queued',
+        },
+      });
+      // Ownership comes from the stores in production; a fixed owned answer
+      // isolates the run source and channel the host records.
+      container.registerInstance(BOT_SESSION_OWNERSHIP_GUARD_TOKEN, {
+        inspectOwnership: async () => ({
+          owned: true,
+          botId,
+          workspaceRoot: process.cwd(),
+          conversationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          linkId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+          linkTabId: tabId,
+          linkKind: 'direct',
+          lookupFailed: false,
+          conflicting: false,
+        }),
+        assertCanStartOrdinaryChat: async () => ({ degradedFreshStart: false }),
+      });
+      container.registerInstance(BOTS_TOKENS.CONVERSATION, { message });
+      const router = container.resolve<BotChatCommandRouter>(
+        BOT_CHAT_COMMAND_ROUTER_TOKEN,
+      );
+      return {
+        message,
+        routed: router.route(
+          'chat:continue',
+          { sessionId, tabId },
+          {
+            sessionId: sessionId as never,
+            tabId,
+            prompt: 'hello',
+            clientMessageId: '11111111-1111-4111-8111-111111111111',
+            ...(voice ? { voice: true } : {}),
+          },
+          { kind: 'desktop' },
+        ),
+      };
+    }
+
+    it.each([false, true])(
+      'records source cli and channel cli from the CLI composition (voice=%s)',
+      async (voice) => {
+        const { container, logger } = host();
+        registerBotsComposition(container, logger, false);
+        const { message, routed } = routeContinue(container, voice);
+        await expect(routed).resolves.toMatchObject({ kind: 'handled' });
+        expect(message).toHaveBeenCalledTimes(1);
+        expect(message).toHaveBeenCalledWith(
+          expect.objectContaining({ botId, prompt: 'hello', mode: 'queue' }),
+          'cli',
+          'cli',
+        );
+      },
+    );
+
+    it.each([
+      [false, 'tab'],
+      [true, 'voice'],
+    ] as const)(
+      'keeps the desktop source and channel by default (voice=%s)',
+      async (voice, channel) => {
+        const { container } = host();
+        registerBotAdapters(container);
+        const { message, routed } = routeContinue(container, voice);
+        await expect(routed).resolves.toMatchObject({ kind: 'handled' });
+        expect(message).toHaveBeenCalledWith(
+          expect.objectContaining({ botId, mode: 'queue' }),
+          'ui',
+          channel,
+        );
+      },
+    );
   });
 
   describe('real CLI container bootstrap', () => {
@@ -379,19 +610,47 @@ describe('CLI bots composition', () => {
         for (const token of [
           ...Object.values(BOTS_TOKENS),
           ...Object.values(HARNESS_TOKENS),
+          SDK_TOKENS.BOT_RUN_POLICY_PROVIDER,
+          SDK_TOKENS.BOT_RUN_ATTENDANCE,
+          BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+          BOT_CHAT_COMMAND_ROUTER_TOKEN,
         ]) {
           expect(result.container.isRegistered(token)).toBe(true);
+          if (
+            bootstrapMode === 'minimal' &&
+            (token === BOTS_TOKENS.SESSION_HOST ||
+              token === BOTS_TOKENS.CONVERSATION)
+          ) {
+            continue;
+          }
           expect(result.container.resolve(token)).toBeInstanceOf(Object);
         }
         expect(
           result.container.resolve(BOTS_TOKENS.APPLICATION),
         ).toBeInstanceOf(BotApplicationService);
+        if (bootstrapMode === 'full') {
+          expect(
+            result.container.resolve(BOTS_TOKENS.CONVERSATION),
+          ).toBeInstanceOf(BotConversationService);
+        }
         expect(
           result.container.resolve(PERSISTENCE_TOKENS.BOT_REPOSITORY),
         ).toBeInstanceOf(SqliteBotRepository);
+        expect(
+          result.container.resolve(PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY),
+        ).toBeInstanceOf(SqliteBotRunRepository);
         expect(result.container.isRegistered(BotsRpcHandlers)).toBe(
           bootstrapMode === 'full',
         );
+        // The host registry replaces the unattended default. The CLI builds
+        // the permission handler earlier, inside registerSdkServices (its
+        // foreground source resolves it), so the handler keeps the default;
+        // the CLI has no bot tabs, so both read every run as unattended.
+        const attendance = result.container.resolve<object>(
+          SDK_TOKENS.BOT_RUN_ATTENDANCE,
+        );
+        expect(attendance).not.toBe(UNATTENDED_BOT_RUN_ATTENDANCE);
+        expect(attendance.constructor.name).toBe('BotRunAttendanceRegistry');
       },
     );
   });

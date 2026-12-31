@@ -110,6 +110,11 @@ export {
   SESSION_VISIBLE,
   SESSION_FOCUSED,
 } from '../tokens/session-context.token';
+export {
+  FollowUpQueueService,
+  abortWithFollowUps,
+  injectActiveFollowUpQueue,
+} from './chat-store/follow-up-queue.service';
 export { provideModelRefreshControl } from './chat-store/model-refresh-control.provider';
 export {
   CommandCenterOriginStampAdapter,

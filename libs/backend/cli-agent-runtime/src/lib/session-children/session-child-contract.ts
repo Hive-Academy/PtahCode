@@ -54,9 +54,10 @@ export function renderSessionChildContract(
       'or prefixed). For deferred tools, search `ptah` and call there with the ' +
       'returned identifier. Never guess prefixes.',
     'Send progress, decisions and blockers to the parent via ' +
-      'ptah_agent_report. If `ptah` is missing or an offline parent causes ' +
-      'refusal, include the full report in this turn’s final message and ' +
-      'continue the task.',
+      'ptah_agent_report. Use `final: true` for a closing report so it joins ' +
+      'the settle signal; blockers and questions without it go at once. If ' +
+      '`ptah` is missing or an offline parent causes refusal, include the ' +
+      'full report in this turn’s final message and continue the task.',
     'Child sessions cannot start sessions (ptah_session_start is refused).',
     'For initial and later parent fixes, delegate edits to a permitted lane with ' +
       'write paths, read ranges and a focused verify command unless one bounded edit is allowed.',

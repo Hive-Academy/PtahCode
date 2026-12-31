@@ -61,18 +61,13 @@ async function settle(): Promise<void> {
 
 type Service = {
   recoverAfterWatchdogStop: ChatSessionService['recoverAfterWatchdogStop'];
-  withActivationGate<T>(
-    keys: readonly string[],
-    owner: 'user' | 'recovery',
-    run: () => Promise<T>,
-  ): Promise<T>;
   withUserActivation<T>(
     intent: UserIntent,
     sessionId: string,
     tabId: string,
     run: () => Promise<T>,
   ): Promise<T | { error: { cancelled?: true } }>;
-  beginUserIntent(keys: readonly string[]): UserIntent;
+  beginUserIntent(sessionId: string, tabId: string): UserIntent;
   abortSession: ChatSessionService['abortSession'];
 };
 
@@ -87,7 +82,12 @@ class ClockedQueue extends ChatFollowUpQueueService {
 }
 
 function realQueue(): ClockedQueue {
-  const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
+  const logger = {
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+  };
   return new ClockedQueue(
     logger as never,
     { sendMessage: jest.fn(async () => true) } as never,
@@ -157,11 +157,14 @@ function receiver(overrides: Record<string, unknown> = {}) {
    * preflight, here none) its auto-resume inside the user activation.
    */
   const userContinue = async (
-    intent = self.beginUserIntent([INPUT.sessionId, INPUT.tabId]),
+    intent = self.beginUserIntent(INPUT.sessionId, INPUT.tabId),
   ) => {
     try {
-      return await self.withUserActivation(intent, INPUT.sessionId, INPUT.tabId, () =>
-        autoResumeIfInactive(),
+      return await self.withUserActivation(
+        intent,
+        INPUT.sessionId,
+        INPUT.tabId,
+        () => autoResumeIfInactive(),
       );
     } finally {
       intent.end();
@@ -175,8 +178,9 @@ function receiver(overrides: Record<string, unknown> = {}) {
   return {
     self,
     state,
-    recover: (input: Parameters<Service['recoverAfterWatchdogStop']>[0] = INPUT) =>
-      self.recoverAfterWatchdogStop(input),
+    recover: (
+      input: Parameters<Service['recoverAfterWatchdogStop']>[0] = INPUT,
+    ) => self.recoverAfterWatchdogStop(input),
     userContinue,
     abort,
     autoResumeIfInactive,
@@ -195,15 +199,19 @@ describe('ChatSessionService.recoverAfterWatchdogStop (TASK_2026_2288 C)', () =>
     expect(r.state.launches).toBe(1);
     expect(r.resolveSessionFolder).toHaveBeenCalledWith(INPUT.sessionId);
     expect(r.sendMessageToSession).toHaveBeenCalledTimes(1);
-    expect(r.sendMessageToSession).toHaveBeenCalledWith(INPUT.sessionId, INPUT.prompt, {
-      origin: { kind: 'peer', from: 'ptah', name: 'Ptah recovery' },
-      admission: 'require-idle',
-    });
+    expect(r.sendMessageToSession).toHaveBeenCalledWith(
+      INPUT.sessionId,
+      INPUT.prompt,
+      {
+        origin: { kind: 'peer', from: 'ptah', name: 'Ptah recovery' },
+        admission: 'require-idle',
+      },
+    );
   });
 
   it('a user continue already in its preflight when recovery starts: no activation, no prompt', async () => {
     const r = receiver();
-    const intent = r.self.beginUserIntent([INPUT.sessionId, INPUT.tabId]);
+    const intent = r.self.beginUserIntent(INPUT.sessionId, INPUT.tabId);
     await expect(r.recover()).resolves.toEqual({
       recovered: false,
       reason: 'already-active',
@@ -220,7 +228,7 @@ describe('ChatSessionService.recoverAfterWatchdogStop (TASK_2026_2288 C)', () =>
     const recovery = r.recover();
     await settle();
     // chat:continue starts: account, folder and MCP preflight, not yet at the gate.
-    const intent = r.self.beginUserIntent([INPUT.sessionId, INPUT.tabId]);
+    const intent = r.self.beginUserIntent(INPUT.sessionId, INPUT.tabId);
     folder.resolve('/work/tree');
     await expect(recovery).resolves.toEqual({
       recovered: false,
@@ -328,7 +336,9 @@ describe('ChatSessionService.recoverAfterWatchdogStop (TASK_2026_2288 C)', () =>
 
   it('a turn that starts between activation and prompt admission: the prompt is dropped', async () => {
     const r = receiver();
-    r.sendMessageToSession.mockRejectedValueOnce(new SessionAdmissionRefusedError('busy', INPUT.sessionId));
+    r.sendMessageToSession.mockRejectedValueOnce(
+      new SessionAdmissionRefusedError('busy', INPUT.sessionId),
+    );
     await expect(r.recover()).resolves.toEqual(
       expect.objectContaining({ recovered: false, reason: 'already-active' }),
     );
@@ -346,7 +356,10 @@ describe('ChatSessionService.recoverAfterWatchdogStop (TASK_2026_2288 C)', () =>
     // during the interrupt, before the end hook ran.
     const r = receiver();
     r.abort(INPUT.tabId, 1_200);
-    await expect(r.recover()).resolves.toEqual({ recovered: false, reason: 'stopped' });
+    await expect(r.recover()).resolves.toEqual({
+      recovered: false,
+      reason: 'stopped',
+    });
     expect(r.autoResumeIfInactive).not.toHaveBeenCalled();
     expect(r.sendMessageToSession).not.toHaveBeenCalled();
   });
@@ -366,7 +379,10 @@ describe('ChatSessionService.recoverAfterWatchdogStop (TASK_2026_2288 C)', () =>
     r.abort(INPUT.sessionId, 2_000);
     folder.resolve('/work/tree');
 
-    await expect(recovering).resolves.toEqual({ recovered: false, reason: 'stopped' });
+    await expect(recovering).resolves.toEqual({
+      recovered: false,
+      reason: 'stopped',
+    });
     expect(r.autoResumeIfInactive).not.toHaveBeenCalled();
     expect(r.state.live).toBe(false);
     expect(r.sendMessageToSession).not.toHaveBeenCalled();
@@ -381,7 +397,10 @@ describe('ChatSessionService.recoverAfterWatchdogStop (TASK_2026_2288 C)', () =>
     r.abort(INPUT.tabId, 2_000);
     account.resolve();
 
-    await expect(recovering).resolves.toEqual({ recovered: false, reason: 'stopped' });
+    await expect(recovering).resolves.toEqual({
+      recovered: false,
+      reason: 'stopped',
+    });
     expect(r.autoResumeIfInactive).not.toHaveBeenCalled();
     expect(r.state.live).toBe(false);
     expect(r.sendMessageToSession).not.toHaveBeenCalled();
@@ -391,13 +410,21 @@ describe('ChatSessionService.recoverAfterWatchdogStop (TASK_2026_2288 C)', () =>
     const r = receiver();
     const realResume = r.autoResumeIfInactive.getMockImplementation();
     r.autoResumeIfInactive.mockImplementationOnce(async () => {
-      const result = await (realResume as () => Promise<{ justResumed: boolean }>)();
+      const result = await (
+        realResume as () => Promise<{ justResumed: boolean }>
+      )();
       r.abort(INPUT.tabId, 2_000);
       return result;
     });
 
-    await expect(r.recover()).resolves.toEqual({ recovered: false, reason: 'stopped' });
-    expect(r.interruptSession).toHaveBeenCalledWith(INPUT.sessionId, 'user-stop');
+    await expect(r.recover()).resolves.toEqual({
+      recovered: false,
+      reason: 'stopped',
+    });
+    expect(r.interruptSession).toHaveBeenCalledWith(
+      INPUT.sessionId,
+      'user-stop',
+    );
     expect(r.state.live).toBe(false);
     expect(r.sendMessageToSession).not.toHaveBeenCalled();
   });
@@ -412,7 +439,9 @@ describe('ChatSessionService.recoverAfterWatchdogStop (TASK_2026_2288 C)', () =>
     });
 
     const unsent = receiver();
-    unsent.sendMessageToSession.mockRejectedValueOnce(new Error('queue closed'));
+    unsent.sendMessageToSession.mockRejectedValueOnce(
+      new Error('queue closed'),
+    );
     await expect(unsent.recover()).resolves.toEqual({
       recovered: false,
       reason: 'send-failed',
@@ -458,7 +487,7 @@ describe('ChatSessionService.recoverAfterWatchdogStop (TASK_2026_2288 C)', () =>
     const recovery = r.recover();
     await settle();
     // chat:continue enters: intent first, then its preflight (folder, account).
-    const intent = r.self.beginUserIntent([INPUT.sessionId, INPUT.tabId]);
+    const intent = r.self.beginUserIntent(INPUT.sessionId, INPUT.tabId);
     r.abort(INPUT.tabId, INPUT.endedAt + 50); // tab close during the preflight
     // The preflight ends and the continue reaches the gate recovery holds.
     const waiting = r.userContinue(intent);
@@ -481,6 +510,21 @@ describe('ChatSessionService.recoverAfterWatchdogStop (TASK_2026_2288 C)', () =>
     await expect(r.userContinue()).resolves.toEqual({ justResumed: true });
     expect(r.state.launches).toBe(1);
   });
+
+  it('a session id equal to another tab id does not contend for this recovery (#1634)', async () => {
+    const r = receiver();
+    const folder = deferred<string>();
+    r.resolveSessionFolder.mockImplementationOnce(() => folder.promise);
+    const recovery = r.recover();
+    await settle();
+    // A different session whose UUID equals this tab's id opens a continue in
+    // another tab while the recovery is in flight; it is no contest for this tab.
+    const intent = r.self.beginUserIntent(INPUT.tabId, 'other-tab');
+    folder.resolve('/work/tree');
+    await expect(recovery).resolves.toEqual({ recovered: true });
+    intent.end();
+    expect(r.sendMessageToSession).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancellation)', () => {
@@ -498,19 +542,31 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
   it('resumes the ended session once and delivers the continuation as an automatic message', async () => {
     const r = receiver();
     const self = r.self as Recoverable;
-    await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({ recovered: true });
+    await expect(
+      self.recoverCancelledContinuation(CONTINUATION),
+    ).resolves.toEqual({ recovered: true });
     expect(r.state.launches).toBe(1);
     expect(r.sendMessageToSession).toHaveBeenCalledTimes(1);
-    expect(r.sendMessageToSession).toHaveBeenCalledWith(INPUT.sessionId, CONTINUATION.prompt, {
-      origin: { kind: 'peer', from: 'ptah', name: 'Ptah automatic continuation' },
-      admission: 'require-idle',
-    });
+    expect(r.sendMessageToSession).toHaveBeenCalledWith(
+      INPUT.sessionId,
+      CONTINUATION.prompt,
+      {
+        origin: {
+          kind: 'peer',
+          from: 'ptah',
+          name: 'Ptah automatic continuation',
+        },
+        admission: 'require-idle',
+      },
+    );
   });
 
   it('stands down after a stop of the tab at or after the stream exit', async () => {
     const r = receiver();
     r.state.stopAt.set(INPUT.tabId, INPUT.endedAt);
-    await expect((r.self as Recoverable).recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+    await expect(
+      (r.self as Recoverable).recoverCancelledContinuation(CONTINUATION),
+    ).resolves.toEqual({
       recovered: false,
       reason: 'stopped',
     });
@@ -521,7 +577,9 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
   it('does not resume into a tab that was closed or now shows another session', async () => {
     const r = receiver();
     r.state.tabBound = false;
-    await expect((r.self as Recoverable).recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+    await expect(
+      (r.self as Recoverable).recoverCancelledContinuation(CONTINUATION),
+    ).resolves.toEqual({
       recovered: false,
       reason: 'stopped',
     });
@@ -532,11 +590,16 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
     const r = receiver();
     const folder = deferred<string>();
     r.resolveSessionFolder.mockImplementationOnce(() => folder.promise);
-    const recovery = (r.self as Recoverable).recoverCancelledContinuation(CONTINUATION);
+    const recovery = (r.self as Recoverable).recoverCancelledContinuation(
+      CONTINUATION,
+    );
     await settle();
     r.state.tabBound = false;
     folder.resolve('/work/tree');
-    await expect(recovery).resolves.toEqual({ recovered: false, reason: 'stopped' });
+    await expect(recovery).resolves.toEqual({
+      recovered: false,
+      reason: 'stopped',
+    });
     expect(r.state.launches).toBe(0);
     expect(r.sendMessageToSession).not.toHaveBeenCalled();
   });
@@ -547,11 +610,16 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
     r.autoResumeIfInactive.mockImplementationOnce(async () => {
       r.state.live = true;
       r.state.launches += 1;
-      await self.noteTabClosed({ tabId: INPUT.tabId, sessionId: INPUT.sessionId } as never);
+      await self.noteTabClosed({
+        tabId: INPUT.tabId,
+        sessionId: INPUT.sessionId,
+      } as never);
       // The resumed session's init binds the tab again (state.tabBound stays true).
       return { justResumed: true };
     });
-    await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+    await expect(
+      self.recoverCancelledContinuation(CONTINUATION),
+    ).resolves.toEqual({
       recovered: false,
       reason: 'stopped',
     });
@@ -569,7 +637,9 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
       },
     });
     const self = r.self as Recoverable;
-    await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+    await expect(
+      self.recoverCancelledContinuation(CONTINUATION),
+    ).resolves.toEqual({
       recovered: false,
       reason: 'stopped',
     });
@@ -582,7 +652,9 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
       shuttingDown = true;
       return { justResumed: true };
     });
-    await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+    await expect(
+      self.recoverCancelledContinuation(CONTINUATION),
+    ).resolves.toEqual({
       recovered: false,
       reason: 'stopped',
     });
@@ -597,12 +669,20 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
     );
     for (let i = 0; i < 3; i++) {
       r.state.live = false;
-      await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual(
-        expect.objectContaining({ recovered: false, reason: 'already-active', detail: expect.any(String) }),
+      await expect(
+        self.recoverCancelledContinuation(CONTINUATION),
+      ).resolves.toEqual(
+        expect.objectContaining({
+          recovered: false,
+          reason: 'already-active',
+          detail: expect.any(String),
+        }),
       );
     }
     r.state.live = false;
-    await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+    await expect(
+      self.recoverCancelledContinuation(CONTINUATION),
+    ).resolves.toEqual({
       recovered: false,
       reason: 'limit',
     });
@@ -610,8 +690,10 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
 
   it('leaves the session to a user continue that is already open', async () => {
     const r = receiver();
-    const intent = r.self.beginUserIntent([INPUT.sessionId, INPUT.tabId]);
-    await expect((r.self as Recoverable).recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+    const intent = r.self.beginUserIntent(INPUT.sessionId, INPUT.tabId);
+    await expect(
+      (r.self as Recoverable).recoverCancelledContinuation(CONTINUATION),
+    ).resolves.toEqual({
       recovered: false,
       reason: 'already-active',
     });
@@ -624,30 +706,42 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
     const self = r.self as Recoverable;
     for (let i = 0; i < 3; i++) {
       r.state.live = false;
-      await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({ recovered: true });
+      await expect(
+        self.recoverCancelledContinuation(CONTINUATION),
+      ).resolves.toEqual({ recovered: true });
     }
     r.state.live = false;
-    await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+    await expect(
+      self.recoverCancelledContinuation(CONTINUATION),
+    ).resolves.toEqual({
       recovered: false,
       reason: 'limit',
     });
     expect(r.sendMessageToSession).toHaveBeenCalledTimes(3);
-    await expect(self.recoverCancelledContinuation({ ...CONTINUATION, sessionId: 'other' }))
-      .resolves.toEqual({ recovered: true });
+    await expect(
+      self.recoverCancelledContinuation({
+        ...CONTINUATION,
+        sessionId: 'other',
+      }),
+    ).resolves.toEqual({ recovered: true });
   });
 
   it('does not spend the hourly budget on attempts a user continue vetoed', async () => {
     const r = receiver();
     const self = r.self as Recoverable;
-    const intent = r.self.beginUserIntent([INPUT.sessionId, INPUT.tabId]);
+    const intent = r.self.beginUserIntent(INPUT.sessionId, INPUT.tabId);
     for (let i = 0; i < 4; i++) {
-      await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+      await expect(
+        self.recoverCancelledContinuation(CONTINUATION),
+      ).resolves.toEqual({
         recovered: false,
         reason: 'already-active',
       });
     }
     intent.end();
-    await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({ recovered: true });
+    await expect(
+      self.recoverCancelledContinuation(CONTINUATION),
+    ).resolves.toEqual({ recovered: true });
   });
 
   it('gives the slot back when the session is already live at the gate, keeps it on a failed resume', async () => {
@@ -655,7 +749,9 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
     const self = r.self as Recoverable;
     r.state.live = true; // a user activation got there first
     for (let i = 0; i < 4; i++) {
-      await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+      await expect(
+        self.recoverCancelledContinuation(CONTINUATION),
+      ).resolves.toEqual({
         recovered: false,
         reason: 'already-active',
       });
@@ -663,11 +759,15 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
     r.state.live = false;
     r.resolveSessionFolder.mockRejectedValue(new Error('folder gone'));
     for (let i = 0; i < 3; i++) {
-      await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual(
+      await expect(
+        self.recoverCancelledContinuation(CONTINUATION),
+      ).resolves.toEqual(
         expect.objectContaining({ recovered: false, reason: 'resume-failed' }),
       );
     }
-    await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
+    await expect(
+      self.recoverCancelledContinuation(CONTINUATION),
+    ).resolves.toEqual({
       recovered: false,
       reason: 'limit',
     });
@@ -677,16 +777,24 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
     function subscribed() {
       let onEnd: ((payload: Record<string, unknown>) => unknown) | undefined;
       const r = receiver({
-        sessionEndEvents: { register: (callback: typeof onEnd) => { onEnd = callback; } },
+        sessionEndEvents: {
+          register: (callback: typeof onEnd) => {
+            onEnd = callback;
+          },
+        },
         pendingLineage: new Map(),
+        pendingChildHandoffs: new Map(),
         subagentRegistry: { isResumeStateHydrated: () => false },
         ensureResumeStateHydrated: async () => false,
       });
-      (r.self as unknown as { subscribeToSessionEnd(): void }).subscribeToSessionEnd();
+      (
+        r.self as unknown as { subscribeToSessionEnd(): void }
+      ).subscribeToSessionEnd();
       if (!onEnd) throw new Error('Expected a session-end subscriber');
       return { ...r, end: onEnd };
     }
-    const afterTeardown = () => new Promise<void>((resolve) => setTimeout(resolve, 0)).then(settle);
+    const afterTeardown = () =>
+      new Promise<void>((resolve) => setTimeout(resolve, 0)).then(settle);
 
     it('redelivers a pending continuation after a stream-exit end', async () => {
       const r = subscribed();
@@ -694,13 +802,19 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
         sessionId: INPUT.sessionId,
         workspaceRoot: '/work/tree',
         cause: 'stream-exit',
-        pendingContinuation: { tabId: INPUT.tabId, text: CONTINUATION.prompt, yieldedAt: INPUT.endedAt },
+        pendingContinuation: {
+          tabId: INPUT.tabId,
+          text: CONTINUATION.prompt,
+          yieldedAt: INPUT.endedAt,
+        },
       });
       expect(r.autoResumeIfInactive).not.toHaveBeenCalled();
       await afterTeardown();
       expect(r.state.launches).toBe(1);
       expect(r.sendMessageToSession).toHaveBeenCalledWith(
-        INPUT.sessionId, CONTINUATION.prompt, expect.objectContaining({ admission: 'require-idle' }),
+        INPUT.sessionId,
+        CONTINUATION.prompt,
+        expect.objectContaining({ admission: 'require-idle' }),
       );
     });
 
@@ -711,7 +825,11 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
         sessionId: INPUT.sessionId,
         workspaceRoot: '/work/tree',
         cause: 'stream-exit',
-        pendingContinuation: { tabId: INPUT.tabId, text: CONTINUATION.prompt, yieldedAt: INPUT.endedAt },
+        pendingContinuation: {
+          tabId: INPUT.tabId,
+          text: CONTINUATION.prompt,
+          yieldedAt: INPUT.endedAt,
+        },
       });
       await afterTeardown();
       expect(r.autoResumeIfInactive).not.toHaveBeenCalled();
@@ -719,14 +837,28 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
     });
 
     it.each([
-      ['a stream-exit end without a pending continuation', { cause: 'stream-exit' }],
-      ['a user stop', {
-        cause: 'user-stop',
-        pendingContinuation: { tabId: INPUT.tabId, text: CONTINUATION.prompt, yieldedAt: INPUT.endedAt },
-      }],
+      [
+        'a stream-exit end without a pending continuation',
+        { cause: 'stream-exit' },
+      ],
+      [
+        'a user stop',
+        {
+          cause: 'user-stop',
+          pendingContinuation: {
+            tabId: INPUT.tabId,
+            text: CONTINUATION.prompt,
+            yieldedAt: INPUT.endedAt,
+          },
+        },
+      ],
     ])('does nothing for %s', async (_name, fields) => {
       const r = subscribed();
-      r.end({ sessionId: INPUT.sessionId, workspaceRoot: '/work/tree', ...fields });
+      r.end({
+        sessionId: INPUT.sessionId,
+        workspaceRoot: '/work/tree',
+        ...fields,
+      });
       await afterTeardown();
       expect(r.autoResumeIfInactive).not.toHaveBeenCalled();
       expect(r.sendMessageToSession).not.toHaveBeenCalled();

@@ -36,6 +36,12 @@ Ptah works with many AI providers. You connect the services that you want to use
 
 You can add your own endpoint: any OpenAI- or Anthropic-compatible server. Click **Connect provider**, then **Configure** next to **Custom endpoint gateway**. Set the **Base URL**, the key, the models, and the tier mapping. Ptah does not operate or check a host that you add.
 
+Ptah does not send a key from your shell environment, such as `ANTHROPIC_AUTH_TOKEN`, to a custom endpoint. Save the key on the connection. If your server ignores the key, save `local` as the key.
+
+Ptah checks a new custom connection with an Anthropic Messages request before it saves it. A server that answers only OpenAI requests does not pass this check yet.
+
+The connection IDs `cursor`, `codex`, and `antigravity` are reserved, because Ptah keeps the keys of these tools under them. An earlier version could give one of these IDs to a custom connection with that name. Ptah no longer lists a custom connection with the ID `cursor`: add the connection again. You cannot edit a custom connection with the ID `codex` or `antigravity`: remove it and add it again. This also deletes the key that it shares with the built-in provider. Enter the key of your endpoint when you add the connection again. If you also use the built-in provider, save its own key there again.
+
 ## Connect a provider
 
 1. Open **Settings**. The **Providers** tab opens.
@@ -62,10 +68,10 @@ Provider support for the Decision model, skill-synthesis lanes, scheduled jobs, 
 | -------------------------------------------- | ----------------------------- | --------------- | -------------------- | -------------------------------- | --------------------- |
 | Setup steps that use tools                   | Default tools                 | Workspace tools | CLI tools            | CLI tools (unverified)           | Unavailable           |
 | Setup steps that run without tools on Claude | No tools                      | No tools        | Read-only CLI tools  | Read-only CLI tools (unverified) | Unavailable           |
-| Memory curator                               | Default tools                 | Workspace tools | CLI tools            | CLI tools (unverified)           | Unavailable           |
+| Memory curator                               | No tools                      | No tools        | Read-only CLI tools  | Read-only CLI tools (unverified) | Unavailable           |
 | Enhancement                                  | No tools                      | No tools        | Read-only CLI tools  | Read-only CLI tools (unverified) | Unavailable           |
 
-Codex, Kimi, Antigravity, and Copilot background jobs that use tools run unattended in automatic mode, and Ptah approves the permission requests it receives. Steps that run without tools, including Enhancement, run in a mode that asks first, and Ptah refuses every request. If Ptah cannot confirm the mode in a CLI session, the job stops before Ptah sends a prompt. GitHub Copilot is enabled without a verification run and may fail at runtime. Claude keeps its existing behavior and default tools.
+Codex, Kimi, Antigravity, and Copilot background jobs that use tools run unattended in automatic mode, and Ptah approves the permission requests it receives. Steps that run without tools, including the Memory curator and Enhancement, get no tools on Claude and OpenAI Codex. On Kimi, Antigravity, and Copilot they run in a mode that asks first, and Ptah refuses every request. If Ptah cannot confirm the mode in a CLI session, the job stops before Ptah sends a prompt. GitHub Copilot is enabled without a verification run and may fail at runtime. Claude uses its default tools only for the Setup steps that use tools.
 
 - **OpenAI Codex** — Steps that need tools can read and write files inside the workspace sandbox. The sandbox is limited to the workspace and has no network access. Web search, apps, plugins, agents, and skills are disabled. Steps that need no tools run without tools, including tools from configured servers. All Codex background jobs use ephemeral threads and stay out of Codex history.
 - **Kimi, Antigravity, and GitHub Copilot** — These CLIs cannot switch off their built-in tools. A step that runs without tools on Claude still runs from the workspace, where the CLI can read project files. Ptah refuses its edits, commands, and mode changes. Kimi runs these steps in its default mode, and Antigravity and Copilot in plan mode. Plan mode can still write the CLI's own plan files outside the workspace. These CLIs may keep the prompt in their local history. Ptah cannot remove it.

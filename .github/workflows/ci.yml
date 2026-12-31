@@ -30,11 +30,17 @@ on:
       - '.do/**'
 
 # PR runs: a new push cancels the older run for the same PR.
-# main runs: one group per commit. GitHub keeps only one pending run per
-# group, so a shared group would silently drop a queued run of an earlier merge.
-# A run on main is never cancelled.
+# main runs: one shared group that never cancels a running run. GitHub keeps
+# the running run and only the newest pending one, so a burst of merges runs
+# twice, not once per merge. No change goes untested: nx-set-shas takes the
+# last successful main run as the base, so the next main run whose jobs
+# execute covers every commit whose own run was dropped. A broken commit is
+# then reported one run later. Do not re-run an older main run: it would
+# replace the newest pending one.
+# A chore(release) push skips every job, so it gets its own group. In the
+# shared group it would replace a pending run and test nothing.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event.pull_request.number || (contains(github.event.head_commit.message, 'chore(release)') && format('{0}-release', github.ref)) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -82,7 +88,10 @@ jobs:
           NX_CACHE_KEY: nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-checks-${{ github.sha }}
           NX_CACHE_RESTORE_KEY: |
             nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-checks-
-            nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-
+          # Pull requests save too: a later push restores the entry of its own
+          # pull request, which holds the results of the affected projects.
+          # No wider restore key: GitHub searches the pull request's own ref
+          # first, so it would take another job's entry before main's entry.
 
       # Privacy guard: the repository is public, so no tracked text file may
       # hold a home path with a real user name. Its own test runs first.
@@ -116,6 +125,10 @@ jobs:
         run: |
           node_modules/.bin/nx run role-census:self-test
           node_modules/.bin/nx run role-census:lint
+      - name: no error reporting SDK (guard + self-test)
+        run: |
+          node --test scripts/check-no-error-reporting.test.mjs
+          node scripts/check-no-error-reporting.mjs
       - name: validate orchestration skill
         run: npm run validate-skill
       - name: landing release-snapshot script (self-test)
@@ -156,8 +169,24 @@ jobs:
         run: |
           npm run test:scripts
           node --test scripts/jest-cache.test.mjs
+          node --test scripts/preflight.test.mjs
+          node --test scripts/verify-disk.test.mjs
           node --test scripts/perf/clean-stale-nx.test.mjs
           node --test scripts/seo/check-site.test.mjs
+          node --test tools/ci/rerun-unacquired.test.mjs
+          node --test tools/ci/assign-test-shard.test.mjs
+
+      # The test and lint tasks replay cached results. A spec that reads files
+      # outside its project would replay an old pass, so every such guard runs
+      # here on each run, without the cache. The first check fails when a spec
+      # reads outside its project and no rule covers it.
+      - name: Test files that read outside their project (check + self-test)
+        run: |
+          node --test tools/ci/check-outside-reads.test.mjs tools/ci/nx-cache-config.test.mjs
+          node tools/ci/check-outside-reads.mjs
+
+      - name: Whole-tree guard specs (uncached)
+        run: node tools/ci/run-whole-tree-specs.mjs
 
       # ptah-docs builds in the `docs-build` job: inside this multi-task run
       # it took 14-21 min, against 13 s on its own.
@@ -175,7 +204,7 @@ jobs:
 
       # Lint affected projects to catch boundary violations and style issues.
       - name: Lint affected projects
-        run: node_modules/.bin/nx affected -t lint --skip-nx-cache --parallel=2
+        run: node_modules/.bin/nx affected -t lint --parallel=2
 
       # Electron runtime-dependency gate: every external import in the main
       # bundle must be declared in apps/ptah-electron/package.json, or the
@@ -184,6 +213,20 @@ jobs:
       # ptah-electron is affected.
       - name: Electron dependency gate (validate-deps)
         run: node_modules/.bin/nx affected -t validate-deps
+
+      # Records the per-chunk webview bundle table (raw + gzip) that Nx's
+      # dynamic output style does not inline into CI logs, and appends the
+      # Markdown table to the job summary. Not a gate: the Angular budgets in
+      # apps/ptah-extension-webview/project.json remain the only size limit.
+      # Kept BEFORE the eager-closure gate so a failing gate still leaves the
+      # sizes recorded. Informational only: it must never fail the job or
+      # skip the gate below, so the script always exits 0 and both
+      # `continue-on-error` and `|| true` cover any failure outside it (npm,
+      # node start-up).
+      - name: Record webview bundle size table
+        if: hashFiles('dist/apps/ptah-extension-webview/browser-stats.json') != ''
+        continue-on-error: true
+        run: npm run report:bundle-size -- --summary-file "$GITHUB_STEP_SUMMARY" || true
 
       - name: Enforce eager-closure bundle gate
         if: hashFiles('dist/apps/ptah-extension-webview/browser-stats.json') != ''
@@ -221,6 +264,8 @@ jobs:
           NX_CACHE_KEY: nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-docs-${{ github.sha }}
           NX_CACHE_RESTORE_KEY: |
             nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-docs-
+          # Pull requests save too: a later push restores the entry of its own
+          # pull request, which holds the results of the affected projects.
 
       - name: Build docs when affected
         shell: bash
@@ -241,11 +286,16 @@ jobs:
   # Its own job, parallel to `checks`: `typecheck` has no `dependsOn`, and a
   # full-graph build already uses most of the `checks` 45-min budget.
   typecheck:
+    name: typecheck (shard ${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: read
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     if: |
       (github.event_name != 'pull_request' || github.event.pull_request.state == 'open') &&
       !startsWith(github.head_ref, 'chore/bump-electron-v') &&
@@ -259,13 +309,32 @@ jobs:
       - uses: ./.github/actions/setup-ci
         with:
           NODE_VERSION: ${{ env.NODE_VERSION }}
-          NX_CACHE_KEY: nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-typecheck-${{ github.sha }}
+          NX_CACHE_KEY: nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-typecheck-${{ matrix.shard }}-${{ github.sha }}
           NX_CACHE_RESTORE_KEY: |
-            nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-typecheck-
-            nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-
+            nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-typecheck-${{ matrix.shard }}-
+          # Pull requests save too: a later push restores the entry of its own
+          # pull request, which holds the results of the affected projects.
+          # No wider restore key: GitHub searches the pull request's own ref
+          # first, so it would take another job's entry before main's entry.
 
-      - name: Typecheck affected projects and specs
-        run: node_modules/.bin/nx affected -t typecheck typecheck-spec --parallel=3
+      # Both shards compute the same split, so each affected project is checked
+      # in exactly one of them (tools/ci/assign-test-shard.test.mjs).
+      - name: Assign affected typecheck projects to this shard
+        id: bucket
+        shell: bash
+        run: |
+          AFFECTED_PROJECTS="$(node_modules/.bin/nx show projects --affected -t typecheck typecheck-spec --json)"
+          export AFFECTED_PROJECTS
+          node tools/ci/assign-test-shard.mjs "${{ matrix.shard }}" 2 typecheck >> "$GITHUB_OUTPUT"
+
+      - name: Typecheck assigned affected projects and specs
+        shell: bash
+        run: |
+          if [ -z "${{ steps.bucket.outputs.projects }}" ]; then
+            echo "No affected typecheck projects assigned to shard ${{ matrix.shard }}/2."
+            exit 0
+          fi
+          node_modules/.bin/nx run-many -t typecheck typecheck-spec -p "${{ steps.bucket.outputs.projects }}" --parallel=3
 
   test-shard:
     name: test (shard ${{ matrix.shard }}/4)
@@ -294,7 +363,6 @@ jobs:
           NX_CACHE_KEY: nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-test-${{ matrix.shard }}-${{ github.sha }}
           NX_CACHE_RESTORE_KEY: |
             nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-test-${{ matrix.shard }}-
-            nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-
 
       - name: Assign affected test projects to this shard
         id: bucket
@@ -368,7 +436,7 @@ jobs:
             echo "No affected test projects assigned to shard ${{ matrix.shard }}/4."
             exit 0
           fi
-          node_modules/.bin/nx run-many -t test -p "${{ steps.bucket.outputs.projects }}" --coverage --skip-nx-cache --parallel=2 --maxWorkers=2
+          node_modules/.bin/nx run-many -t test -p "${{ steps.bucket.outputs.projects }}" --coverage --parallel=2 --maxWorkers=2
 
   main:
     name: main
@@ -402,11 +470,44 @@ jobs:
   # by filename pattern, not an explicit file list, so every current and
   # future `*.real-git.spec.ts` file (including the ones Batch 5 is still
   # adding under vscode-core) is picked up without another edit here.
+  # The macOS leg is slow and often gets no runner, so a pull request leaves it
+  # out when every changed file is shown to be irrelevant to it. The rules are
+  # in tools/ci/macos-decision.mjs, and doubt runs it. A push to main runs it,
+  # except where this workflow skips the whole run or job (paths-ignore, a
+  # `chore(release)` head), and a run on main that is replaced while it waits
+  # is covered only by the next one. So this is not a guarantee per release.
+  macos-decision:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    if: |
+      (github.event_name != 'pull_request' || github.event.pull_request.state == 'open') &&
+      !startsWith(github.head_ref, 'chore/bump-electron-v') &&
+      !contains(github.event.head_commit.message, 'chore(release)')
+    outputs:
+      os: ${{ steps.decide.outputs.os }}
+    steps:
+      # Depth 2: HEAD is the merge commit, HEAD^1 is the base branch.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Test the decision rules
+        run: node --test tools/ci/macos-decision.test.mjs
+
+      - name: Decide the real-git operating systems
+        id: decide
+        run: node tools/ci/macos-decision.mjs
+
   git-real-git:
+    needs: macos-decision
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # No decision (the job failed or gave no output) means every system.
+        os: ${{ fromJSON(needs.macos-decision.outputs.os || '["ubuntu-latest","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     # Minimal job-level permissions (githubactions:S8264): `contents: read`
     # for the checkout; this job reads no workflow-run metadata.
@@ -417,8 +518,10 @@ jobs:
     # affected graph, this job only ever runs two projects' real-git specs.
     timeout-minutes: 30
     # Same skip guard as the main job: closed/merged PRs and the bot bump
-    # branch from publish-electron.yml never need this evidence.
+    # branch from publish-electron.yml never need this evidence. `!cancelled()`
+    # keeps the job running when macos-decision failed.
     if: |
+      !cancelled() &&
       (github.event_name != 'pull_request' || github.event.pull_request.state == 'open') &&
       !startsWith(github.head_ref, 'chore/bump-electron-v') &&
       !contains(github.event.head_commit.message, 'chore(release)')
@@ -478,16 +581,28 @@ jobs:
 
       - name: Install Linux platform binaries
         if: matrix.os == 'ubuntu-latest'
-        # Pure binary packages with no lifecycle scripts, so --ignore-scripts
-        # is safe. Versions pinned to the package-lock.json resolution -- bump
-        # them together with rollup / unrs-resolver.
-        run: npm install @rollup/rollup-linux-x64-gnu@4.63.4 @unrs/resolver-binding-linux-x64-gnu@1.12.2 --no-save --force --ignore-scripts
+        # npm ci installs the unrs binding from the lockfile; this repairs a
+        # lockfile without it (npm/cli#4828). No rollup binary: the lockfile
+        # holds no rollup package. A pure binary package with no lifecycle
+        # scripts, so --ignore-scripts is safe. The version is pinned to the
+        # package-lock.json resolution; bump it together with unrs-resolver.
+        run: |
+          if node -e "require('@unrs/resolver-binding-linux-x64-gnu')" >/dev/null 2>&1; then
+            echo "Linux platform binaries already present; skipping install."
+            exit 0
+          fi
+          npm install @unrs/resolver-binding-linux-x64-gnu@1.12.2 --no-save --force --ignore-scripts
 
-      # better-sqlite3 ships a prebuilt binary per Node ABI/OS; rebuilding is
-      # cheap and idempotent, and guards a cache hit populated for a
-      # different Node ABI or OS (same rationale as the main job's step).
-      - name: Rebuild native modules for runner Node ABI
-        run: npm rebuild better-sqlite3
+      # better-sqlite3 ships a Node-API prebuild per OS, which its loader takes
+      # before any local build. The rebuild compiled only an unused test
+      # extension (50-75 s on Windows), so it runs only if the binary fails.
+      - name: Rebuild better-sqlite3 when its binary does not load
+        run: |
+          if node -e "new (require('better-sqlite3'))(':memory:').close()"; then
+            echo "better-sqlite3 loads; skipping the rebuild."
+            exit 0
+          fi
+          npm rebuild better-sqlite3
 
       # `nx test ptah-electron` already declares build-main,
       # build-embedder-worker, build-integrity-worker,

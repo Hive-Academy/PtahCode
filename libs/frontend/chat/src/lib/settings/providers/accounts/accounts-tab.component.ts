@@ -15,12 +15,17 @@ import {
   viewChild,
   viewChildren,
 } from '@angular/core';
-import { ChevronRight, LucideAngularModule, TriangleAlert } from 'lucide-angular';
+import {
+  ChevronRight,
+  LucideAngularModule,
+  TriangleAlert,
+} from 'lucide-angular';
 import {
   ClaudeAmbientStatusService,
   ProviderAccountsStateService,
   type ProviderAccountActionKind,
   type ProviderAccountActionOutcome,
+  VSCodeService,
 } from '@ptah-extension/core';
 import {
   isSafeProviderAccountSummary,
@@ -28,6 +33,7 @@ import {
   type ProviderAccountState,
   type ProviderAccountsSnapshot,
 } from '@ptah-extension/shared';
+import { DesktopOnlyNoticeComponent } from '../../shared/desktop-only-notice.component';
 import { SettingsSaveFeedbackService } from '../../feedback/settings-save-feedback.service';
 import {
   PtahBadgeDirective,
@@ -47,16 +53,16 @@ import {
 } from './account-presentation';
 import { AmbientAccountRowComponent } from './ambient-account-row.component';
 import { AddAccountFormComponent } from './add-account-form.component';
-import { AccountDetailViewComponent, type AccountRenameRequest } from './account-detail-view.component';
+import {
+  AccountDetailViewComponent,
+  type AccountRenameRequest,
+} from './account-detail-view.component';
 
 const PROVIDER = 'claude' as const;
 
 /** Row "Sign in" is offered for these states (design-spec-p6 Surface 3 list). */
-const SIGN_IN_STATES: ReadonlySet<ProviderAccountState> = new Set<ProviderAccountState>([
-  'not-signed-in',
-  'failed',
-  'cancelled',
-]);
+const SIGN_IN_STATES: ReadonlySet<ProviderAccountState> =
+  new Set<ProviderAccountState>(['not-signed-in', 'failed', 'cancelled']);
 const ROW_DOT: Readonly<Record<ProviderAccountState, string>> = {
   'not-signed-in': 'bg-state-idle',
   pending: 'bg-state-run',
@@ -70,7 +76,9 @@ const LOAD_FAILED = 'Could not load accounts';
 /** The detail's heading (component 7 contract): the B-2 fallback target of detail actions and of a newly added account. */
 const DETAIL_HEADING = '[data-testid="account-detail-heading"]';
 
-type TabView = { readonly kind: 'list' } | { readonly kind: 'detail'; readonly profileId: string };
+type TabView =
+  | { readonly kind: 'list' }
+  | { readonly kind: 'detail'; readonly profileId: string };
 
 /** B-2: the exact element that held focus when an operation started, and the view it belonged to. */
 interface FocusWait {
@@ -94,6 +102,7 @@ type FocusFallback = 'detail-heading' | 'accounts-heading';
   selector: 'ptah-accounts-tab',
   standalone: true,
   imports: [
+    DesktopOnlyNoticeComponent,
     LucideAngularModule,
     PtahBadgeDirective,
     PtahButtonDirective,
@@ -132,10 +141,24 @@ type FocusFallback = 'detail-heading' | 'accounts-heading';
             />
           </div>
         } @else {
-          <ptah-form-section heading="Accounts" [error]="loadError()" data-testid="accounts-tab-header">
+          @if (!canSignIn()) {
+            <ptah-desktop-only-notice
+              text="Add an account or sign in to one in the desktop app."
+              data-testid="accounts-desktop-only"
+            />
+          }
+          <ptah-form-section
+            heading="Accounts"
+            [error]="loadError()"
+            data-testid="accounts-tab-header"
+          >
             @if (!addOpen() || (snapshot() && view().stale)) {
-              <span aside class="flex flex-wrap items-center gap-[var(--ptah-gap-inline)]" data-testid="accounts-tab-aside">
-                @if (!addOpen()) {
+              <span
+                aside
+                class="flex flex-wrap items-center gap-[var(--ptah-gap-inline)]"
+                data-testid="accounts-tab-aside"
+              >
+                @if (!addOpen() && canSignIn()) {
                   <button
                     #addButton
                     type="button"
@@ -145,15 +168,23 @@ type FocusFallback = 'detail-heading' | 'accounts-heading';
                     [attr.title]="held() ? copy.notAvailableOnHost : null"
                     (click)="openAdd()"
                     data-testid="accounts-tab-add"
-                  >Add account</button>
+                  >
+                    Add account
+                  </button>
                 }
                 @if (snapshot() && view().stale) {
                   <span
                     role="status"
-                    ptahBadge tone="warn" class="h-auto gap-[var(--ptah-gap-label)]"
+                    ptahBadge
+                    tone="warn"
+                    class="h-auto gap-[var(--ptah-gap-label)]"
                     data-testid="accounts-tab-stale"
                   >
-                    <lucide-angular [img]="WarningIcon" class="h-3 w-3" aria-hidden="true" />
+                    <lucide-angular
+                      [img]="WarningIcon"
+                      class="h-3 w-3"
+                      aria-hidden="true"
+                    />
                     Out of date
                   </span>
                   <button
@@ -163,7 +194,9 @@ type FocusFallback = 'detail-heading' | 'accounts-heading';
                     [busy]="view().status === 'loading'"
                     (click)="retry()"
                     data-testid="accounts-tab-stale-retry"
-                  >Try again</button>
+                  >
+                    Try again
+                  </button>
                 }
               </span>
             }
@@ -179,7 +212,12 @@ type FocusFallback = 'detail-heading' | 'accounts-heading';
                   />
                 </div>
               } @else {
-                <ul role="list" aria-label="Claude accounts" class="flex flex-col gap-[var(--ptah-gap-heading)]" data-testid="accounts-tab-list">
+                <ul
+                  role="list"
+                  aria-label="Claude accounts"
+                  class="flex flex-col gap-[var(--ptah-gap-heading)]"
+                  data-testid="accounts-tab-list"
+                >
                   <li>
                     <ptah-ambient-account-row
                       [ambient]="ambientView()"
@@ -197,24 +235,43 @@ type FocusFallback = 'detail-heading' | 'accounts-heading';
                       <span
                         class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-base-300 font-bold"
                         aria-hidden="true"
-                      >{{ row.initial }}</span>
-                      <span class="flex min-w-0 flex-1 basis-36 flex-col gap-[var(--ptah-gap-label)]">
+                        >{{ row.initial }}</span
+                      >
+                      <span
+                        class="flex min-w-0 flex-1 basis-36 flex-col gap-[var(--ptah-gap-label)]"
+                      >
                         <span
                           class="block truncate font-semibold"
                           [title]="row.account.label"
                           data-testid="accounts-tab-row-name"
-                        >{{ row.account.label }}</span>
-                        <span class="flex min-w-0 items-center gap-[var(--ptah-gap-inline)] text-base-content-muted">
+                          >{{ row.account.label }}</span
+                        >
+                        <span
+                          class="flex min-w-0 items-center gap-[var(--ptah-gap-inline)] text-base-content-muted"
+                        >
                           @if (row.pending) {
-                            <span class="inline-block h-3 w-3 shrink-0 loading loading-spinner text-base-content-muted motion-reduce:animate-none" aria-hidden="true" data-testid="accounts-tab-row-spinner"></span>
+                            <span
+                              class="inline-block h-3 w-3 shrink-0 loading loading-spinner text-base-content-muted motion-reduce:animate-none"
+                              aria-hidden="true"
+                              data-testid="accounts-tab-row-spinner"
+                            ></span>
                           } @else {
-                            <span class="inline-block h-2 w-2 shrink-0 rounded-full"
-                              [class.bg-state-idle]="row.dot === 'bg-state-idle'"
+                            <span
+                              class="inline-block h-2 w-2 shrink-0 rounded-full"
+                              [class.bg-state-idle]="
+                                row.dot === 'bg-state-idle'
+                              "
                               [class.bg-state-run]="row.dot === 'bg-state-run'"
                               [class.bg-state-err]="row.dot === 'bg-state-err'"
-                              [class.bg-state-done]="row.dot === 'bg-state-done'" aria-hidden="true"></span>
+                              [class.bg-state-done]="
+                                row.dot === 'bg-state-done'
+                              "
+                              aria-hidden="true"
+                            ></span>
                           }
-                          <span data-testid="accounts-tab-row-state">{{ row.status }}</span>
+                          <span data-testid="accounts-tab-row-state">{{
+                            row.status
+                          }}</span>
                         </span>
                         @if (row.chips.length > 0) {
                           <span
@@ -223,7 +280,11 @@ type FocusFallback = 'detail-heading' | 'accounts-heading';
                           >
                             <span class="text-base-content-muted">Used by</span>
                             @for (chip of row.chips; track chip) {
-                              <span class="inline-flex h-5 items-center rounded-full border border-base-content/25 px-[var(--ptah-gap-inline)] text-xs leading-none text-base-content" data-testid="accounts-tab-row-chip">{{ chip }}</span>
+                              <span
+                                class="inline-flex h-5 items-center rounded-full border border-base-content/25 px-[var(--ptah-gap-inline)] text-xs leading-none text-base-content"
+                                data-testid="accounts-tab-row-chip"
+                                >{{ chip }}</span
+                              >
                             }
                           </span>
                         }
@@ -232,7 +293,7 @@ type FocusFallback = 'detail-heading' | 'accounts-heading';
                         class="flex shrink-0 items-center justify-end gap-[var(--ptah-gap-inline)] [margin-inline-start:auto]"
                         data-testid="accounts-tab-row-actions"
                       >
-                        @if (row.canSignIn) {
+                        @if (row.canSignIn && canSignIn()) {
                           <button
                             type="button"
                             ptahButton
@@ -240,7 +301,9 @@ type FocusFallback = 'detail-heading' | 'accounts-heading';
                             [busy]="row.busy"
                             (click)="rowSignIn(row.account.profileId)"
                             data-testid="accounts-tab-row-sign-in"
-                          >Sign in</button>
+                          >
+                            Sign in
+                          </button>
                         }
                         <button
                           #manage
@@ -250,7 +313,11 @@ type FocusFallback = 'detail-heading' | 'accounts-heading';
                           (click)="openDetail(row.account.profileId)"
                           data-testid="accounts-tab-row-manage"
                         >
-                          <lucide-angular [img]="ManageIcon" class="h-4 w-4" aria-hidden="true" />
+                          <lucide-angular
+                            [img]="ManageIcon"
+                            class="h-4 w-4"
+                            aria-hidden="true"
+                          />
                         </button>
                       </span>
                     </li>
@@ -259,15 +326,29 @@ type FocusFallback = 'detail-heading' | 'accounts-heading';
               }
             } @else if (view().status === 'error') {
               <div data-testid="accounts-tab-error">
-                <button type="button" ptahButton (click)="retry()">Try again</button>
+                <button type="button" ptahButton (click)="retry()">
+                  Try again
+                </button>
               </div>
             } @else {
-              <ul role="list" aria-label="Claude accounts" aria-busy="true" class="flex flex-col gap-[var(--ptah-gap-heading)]" data-testid="accounts-tab-list">
-                <li class="flex flex-wrap items-center gap-x-[var(--ptah-gap-heading)] gap-y-[var(--ptah-gap-inline)] rounded-box border border-base-content/15 bg-base-100 px-[var(--ptah-surface-pad)] py-[var(--ptah-gap-heading)] text-base-content-muted" data-testid="accounts-tab-loading">
+              <ul
+                role="list"
+                aria-label="Claude accounts"
+                aria-busy="true"
+                class="flex flex-col gap-[var(--ptah-gap-heading)]"
+                data-testid="accounts-tab-list"
+              >
+                <li
+                  class="flex flex-wrap items-center gap-x-[var(--ptah-gap-heading)] gap-y-[var(--ptah-gap-inline)] rounded-box border border-base-content/15 bg-base-100 px-[var(--ptah-surface-pad)] py-[var(--ptah-gap-heading)] text-base-content-muted"
+                  data-testid="accounts-tab-loading"
+                >
                   @if (view().status === 'idle') {
                     Open a workspace
                   } @else {
-                    <span class="inline-block h-3 w-3 shrink-0 loading loading-spinner text-base-content-muted motion-reduce:animate-none" aria-hidden="true"></span>
+                    <span
+                      class="inline-block h-3 w-3 shrink-0 loading loading-spinner text-base-content-muted motion-reduce:animate-none"
+                      aria-hidden="true"
+                    ></span>
                     Loading…
                   }
                 </li>
@@ -281,6 +362,11 @@ type FocusFallback = 'detail-heading' | 'accounts-heading';
 })
 export class AccountsTabComponent implements OnInit {
   private readonly accounts = inject(ProviderAccountsStateService);
+  private readonly vscode = inject(VSCodeService);
+  /** Sign-in opens a window on the computer, and Add ends in a sign-in, so a paired device has neither. */
+  protected readonly canSignIn = computed(() =>
+    this.vscode.isAvailableRemotely('provider:startAccountSignIn'),
+  );
   private readonly ambient = inject(ClaudeAmbientStatusService);
   private readonly feedback = inject(SettingsSaveFeedbackService);
   private readonly document = inject(DOCUMENT);
@@ -300,7 +386,9 @@ export class AccountsTabComponent implements OnInit {
 
   protected readonly tabView = signal<TabView>({ kind: 'list' });
   /** Busy rule (b): the running action per account. */
-  protected readonly busy = signal<ReadonlyMap<string, ProviderAccountActionKind>>(new Map());
+  protected readonly busy = signal<
+    ReadonlyMap<string, ProviderAccountActionKind>
+  >(new Map());
   protected readonly addOpen = signal(false);
   protected readonly addPending = signal(false);
   /** P6-A8: a write of this tab instance was refused with `release-held`; holds the host's safe sentence, if any. */
@@ -316,15 +404,23 @@ export class AccountsTabComponent implements OnInit {
   protected readonly snapshot = computed(() => this.view().snapshot);
   /** First-load failure: the form section shows it as its error alert; Try again sits below it. */
   protected readonly loadError = computed(() =>
-    this.snapshot() === null && this.view().status === 'error' ? LOAD_FAILED : null,
+    this.snapshot() === null && this.view().status === 'error'
+      ? LOAD_FAILED
+      : null,
   );
-  protected readonly addUnavailable = computed(() => this.snapshot() === null || this.held());
+  protected readonly addUnavailable = computed(
+    () => this.snapshot() === null || this.held(),
+  );
   protected readonly chips = computed(() => {
     const snapshot = this.snapshot();
-    return snapshot ? usedByChips(snapshot) : new Map<string, readonly UsedByChip[]>();
+    return snapshot
+      ? usedByChips(snapshot)
+      : new Map<string, readonly UsedByChip[]>();
   });
   protected readonly regionBusy = computed(
-    () => this.view().status === 'loading' || this.ambientView().status === 'checking',
+    () =>
+      this.view().status === 'loading' ||
+      this.ambientView().status === 'checking',
   );
   protected readonly rows = computed(() => {
     const snapshot = this.snapshot();
@@ -346,15 +442,22 @@ export class AccountsTabComponent implements OnInit {
   protected readonly detailAccount = computed(() => {
     const current = this.tabView();
     if (current.kind !== 'detail') return null;
-    return this.snapshot()?.accounts.find((account) => account.profileId === current.profileId) ?? null;
+    return (
+      this.snapshot()?.accounts.find(
+        (account) => account.profileId === current.profileId,
+      ) ?? null
+    );
   });
 
   private readonly region = viewChild<ElementRef<HTMLElement>>('region');
   private readonly formSection = viewChild(PtahFormSectionComponent);
-  private readonly detailArea = viewChild<ElementRef<HTMLElement>>('detailArea');
+  private readonly detailArea =
+    viewChild<ElementRef<HTMLElement>>('detailArea');
   private readonly addArea = viewChild<ElementRef<HTMLElement>>('addArea');
-  private readonly addButton = viewChild<ElementRef<HTMLButtonElement>>('addButton');
-  private readonly manageButtons = viewChildren<ElementRef<HTMLButtonElement>>('manage');
+  private readonly addButton =
+    viewChild<ElementRef<HTMLButtonElement>>('addButton');
+  private readonly manageButtons =
+    viewChildren<ElementRef<HTMLButtonElement>>('manage');
 
   constructor() {
     inject(DestroyRef).onDestroy(() => (this.destroyed = true));
@@ -364,7 +467,12 @@ export class AccountsTabComponent implements OnInit {
       const current = this.tabView();
       const snapshot = this.snapshot();
       if (current.kind !== 'detail' || !snapshot) return;
-      if (snapshot.accounts.some((account) => account.profileId === current.profileId)) return;
+      if (
+        snapshot.accounts.some(
+          (account) => account.profileId === current.profileId,
+        )
+      )
+        return;
       untracked(() => {
         const ownRemoval = this.ownRemovals.has(current.profileId);
         const area = this.detailArea()?.nativeElement;
@@ -399,14 +507,19 @@ export class AccountsTabComponent implements OnInit {
   protected async checkAmbient(): Promise<void> {
     await this.ambient.read(true);
     const view = this.ambientView();
-    if (view.localFailure) this.feedback.announce(ACCOUNT_COPY.actionFailed, 'alert');
-    else if (view.status === 'ready') this.feedback.announce(ACCOUNT_COPY.statusChecked, 'status');
+    if (view.localFailure)
+      this.feedback.announce(ACCOUNT_COPY.actionFailed, 'alert');
+    else if (view.status === 'ready')
+      this.feedback.announce(ACCOUNT_COPY.statusChecked, 'status');
   }
 
   // --- list / detail ----------------------------------------------------------
 
   protected openDetail(profileId: string): void {
-    if (!this.snapshot()?.accounts.some((entry) => entry.profileId === profileId)) return;
+    if (
+      !this.snapshot()?.accounts.some((entry) => entry.profileId === profileId)
+    )
+      return;
     this.tabView.set({ kind: 'detail', profileId });
     // The Manage chevron leaves with the list; the detail heading takes focus.
     this.focusAfterRender(() => this.detailHeading());
@@ -416,8 +529,12 @@ export class AccountsTabComponent implements OnInit {
   protected backToList(profileId: string): void {
     this.tabView.set({ kind: 'list' });
     this.focusAfterRender(() => {
-      const index = this.rows().findIndex((row) => row.account.profileId === profileId);
-      return index < 0 ? this.accountsHeading() : this.manageButtons()[index]?.nativeElement;
+      const index = this.rows().findIndex(
+        (row) => row.account.profileId === profileId,
+      );
+      return index < 0
+        ? this.accountsHeading()
+        : this.manageButtons()[index]?.nativeElement;
     });
   }
 
@@ -445,7 +562,9 @@ export class AccountsTabComponent implements OnInit {
     // Busy in the receiving handler, before the first await.
     this.addPending.set(true);
     const viewAtIntent = this.tabView();
-    const known = new Set(this.snapshot()?.accounts.map((account) => account.profileId) ?? []);
+    const known = new Set(
+      this.snapshot()?.accounts.map((account) => account.profileId) ?? [],
+    );
     const focusAtIntent = this.focusInside(this.addArea()?.nativeElement);
     const outcome = await this.accounts.addAccount(PROVIDER, label);
     this.addPending.set(false);
@@ -458,11 +577,13 @@ export class AccountsTabComponent implements OnInit {
     // focus that was in the form at intent and fell to the body counts as still in the form (B-2).
     const focusInForm =
       this.tabView() === viewAtIntent &&
-      (this.focusInside(this.addArea()?.nativeElement) || (focusAtIntent && this.focusOnBody()));
+      (this.focusInside(this.addArea()?.nativeElement) ||
+        (focusAtIntent && this.focusOnBody()));
     this.addOpen.set(false);
     if (outcome.status === 'unconfirmed') {
       this.feedback.announce(ACCOUNT_COPY.unconfirmed, 'alert');
-      if (focusInForm) this.focusAfterRender(() => this.addButton()?.nativeElement);
+      if (focusInForm)
+        this.focusAfterRender(() => this.addButton()?.nativeElement);
       return;
     }
     this.feedback.announce(ACCOUNT_COPY.accountAdded, 'status');
@@ -489,37 +610,63 @@ export class AccountsTabComponent implements OnInit {
    * the newest snapshot, so its current one wins over a late response: pushes that ended the sign-in while the start
    * was in flight are announced here (the observer skipped them while busy and never saw `pending`).
    */
-  protected signIn(profileId: string, fallback: FocusFallback = 'detail-heading'): Promise<void> {
-    return this.run('sign-in', profileId, () => this.accounts.startSignIn(PROVIDER, profileId), fallback, (snapshot) => {
-      const current = this.snapshot() ?? snapshot;
-      const state = current.accounts.find((account) => account.profileId === profileId)?.state;
-      if (state === 'signed-in') return ACCOUNT_COPY.signedIn;
-      if (state === 'failed') {
-        this.feedback.announce(ACCOUNT_COPY.actionFailed, 'alert');
-        return null;
-      }
-      return state === 'pending' ? STATE_LABEL.pending : null;
-    });
+  protected signIn(
+    profileId: string,
+    fallback: FocusFallback = 'detail-heading',
+  ): Promise<void> {
+    return this.run(
+      'sign-in',
+      profileId,
+      () => this.accounts.startSignIn(PROVIDER, profileId),
+      fallback,
+      (snapshot) => {
+        const current = this.snapshot() ?? snapshot;
+        const state = current.accounts.find(
+          (account) => account.profileId === profileId,
+        )?.state;
+        if (state === 'signed-in') return ACCOUNT_COPY.signedIn;
+        if (state === 'failed') {
+          this.feedback.announce(ACCOUNT_COPY.actionFailed, 'alert');
+          return null;
+        }
+        return state === 'pending' ? STATE_LABEL.pending : null;
+      },
+    );
   }
 
   protected cancelSignIn(profileId: string): Promise<void> {
-    return this.run('cancel-sign-in', profileId, () => this.accounts.cancelSignIn(PROVIDER, profileId),
-      'detail-heading', () => {
+    return this.run(
+      'cancel-sign-in',
+      profileId,
+      () => this.accounts.cancelSignIn(PROVIDER, profileId),
+      'detail-heading',
+      () => {
         // The Cancel toast is this sign-in's result; the push that ends it must not announce again.
         this.settledByWrite.add(profileId);
         return ACCOUNT_COPY.signInCancelled;
-      });
+      },
+    );
   }
 
   protected signOut(profileId: string): Promise<void> {
-    return this.run('sign-out', profileId, () => this.accounts.signOut(PROVIDER, profileId),
-      'detail-heading', () => ACCOUNT_COPY.signedOut);
+    return this.run(
+      'sign-out',
+      profileId,
+      () => this.accounts.signOut(PROVIDER, profileId),
+      'detail-heading',
+      () => ACCOUNT_COPY.signedOut,
+    );
   }
 
   protected rename(request: AccountRenameRequest): Promise<void> {
-    return this.run('rename', request.profileId,
-      () => this.accounts.renameAccount(PROVIDER, request.profileId, request.label),
-      'detail-heading', () => ACCOUNT_COPY.nameSaved);
+    return this.run(
+      'rename',
+      request.profileId,
+      () =>
+        this.accounts.renameAccount(PROVIDER, request.profileId, request.label),
+      'detail-heading',
+      () => ACCOUNT_COPY.nameSaved,
+    );
   }
 
   /** B-1: only the host's committed snapshot changes a selection that named this account. */
@@ -528,10 +675,19 @@ export class AccountsTabComponent implements OnInit {
     // The response snapshot drops the account before this call resumes: the "gone" effect must stay silent for it.
     this.ownRemovals.add(profileId);
     try {
-      await this.run('remove', profileId, () => this.accounts.removeAccount(PROVIDER, profileId),
-        'detail-heading', () => ACCOUNT_COPY.accountRemoved);
+      await this.run(
+        'remove',
+        profileId,
+        () => this.accounts.removeAccount(PROVIDER, profileId),
+        'detail-heading',
+        () => ACCOUNT_COPY.accountRemoved,
+      );
     } finally {
-      if (this.snapshot()?.accounts.some((account) => account.profileId === profileId)) {
+      if (
+        this.snapshot()?.accounts.some(
+          (account) => account.profileId === profileId,
+        )
+      ) {
         this.ownRemovals.delete(profileId);
       }
     }
@@ -542,13 +698,16 @@ export class AccountsTabComponent implements OnInit {
     if (this.busy().has(profileId)) return;
     this.startBusy(profileId, 'check-status');
     const wait = this.captureWait();
-    let outcome: Awaited<ReturnType<ProviderAccountsStateService['refreshAccountStatus']>>;
+    let outcome: Awaited<
+      ReturnType<ProviderAccountsStateService['refreshAccountStatus']>
+    >;
     try {
       outcome = await this.accounts.refreshAccountStatus(PROVIDER, profileId);
     } finally {
       this.endBusy(profileId);
     }
-    if (outcome.status === 'read') this.feedback.announce(ACCOUNT_COPY.statusChecked, 'status');
+    if (outcome.status === 'read')
+      this.feedback.announce(ACCOUNT_COPY.statusChecked, 'status');
     else this.announceRefusal(outcome);
     this.restoreFocus(wait, 'detail-heading', false);
   }
@@ -606,13 +765,20 @@ export class AccountsTabComponent implements OnInit {
 
   /** A refused or unreachable write: the host's safe sentence or the fixed alert. `release-held` also holds Add. */
   private announceRefusal(
-    outcome: { readonly status: 'failed'; readonly result: ProviderAccountActionResult } | { readonly status: 'unavailable' },
+    outcome:
+      | {
+          readonly status: 'failed';
+          readonly result: ProviderAccountActionResult;
+        }
+      | { readonly status: 'unavailable' },
   ): void {
     if (outcome.status === 'unavailable') {
       this.feedback.announce(ACCOUNT_COPY.actionFailed, 'alert');
       return;
     }
-    const safe = isSafeProviderAccountSummary(outcome.result.summary) ? outcome.result.summary : null;
+    const safe = isSafeProviderAccountSummary(outcome.result.summary)
+      ? outcome.result.summary
+      : null;
     if (outcome.result.code === 'release-held') {
       const message = safe ?? ACCOUNT_COPY.hostUnsupported;
       this.heldMessage.set(message);
@@ -628,7 +794,10 @@ export class AccountsTabComponent implements OnInit {
    * resolves (its response announces), so a start that returns "Signed in" directly is not announced twice. The
    * snapshot carries no per-account host sentence, so a failure uses the fixed alert.
    */
-  private observeSignIns(snapshot: ProviderAccountsSnapshot, busy: ReadonlyMap<string, ProviderAccountActionKind>): void {
+  private observeSignIns(
+    snapshot: ProviderAccountsSnapshot,
+    busy: ReadonlyMap<string, ProviderAccountActionKind>,
+  ): void {
     const present = new Set<string>();
     for (const { profileId, state } of snapshot.accounts) {
       present.add(profileId);
@@ -640,9 +809,12 @@ export class AccountsTabComponent implements OnInit {
         this.settledByWrite.delete(profileId);
         continue;
       }
-      if (before !== 'pending' || this.settledByWrite.delete(profileId)) continue;
-      if (state === 'signed-in') this.feedback.announce(ACCOUNT_COPY.signedIn, 'status');
-      else if (state === 'failed') this.feedback.announce(ACCOUNT_COPY.actionFailed, 'alert');
+      if (before !== 'pending' || this.settledByWrite.delete(profileId))
+        continue;
+      if (state === 'signed-in')
+        this.feedback.announce(ACCOUNT_COPY.signedIn, 'status');
+      else if (state === 'failed')
+        this.feedback.announce(ACCOUNT_COPY.actionFailed, 'alert');
     }
     for (const profileId of [...this.lastStates.keys()]) {
       if (present.has(profileId)) continue;
@@ -652,19 +824,34 @@ export class AccountsTabComponent implements OnInit {
   }
 
   /** The account the Add created: the one id the earlier snapshot did not hold, else the one with that name. */
-  private addedAccount(snapshot: ProviderAccountsSnapshot, known: ReadonlySet<string>, label: string): string | null {
-    const fresh = snapshot.accounts.filter((account) => !known.has(account.profileId));
+  private addedAccount(
+    snapshot: ProviderAccountsSnapshot,
+    known: ReadonlySet<string>,
+    label: string,
+  ): string | null {
+    const fresh = snapshot.accounts.filter(
+      (account) => !known.has(account.profileId),
+    );
     if (fresh.length === 1) return fresh[0].profileId;
-    return snapshot.accounts.find((account) => account.label === label)?.profileId ?? null;
+    return (
+      snapshot.accounts.find((account) => account.label === label)?.profileId ??
+      null
+    );
   }
 
   private detailHeading(): HTMLElement | undefined {
-    return this.detailArea()?.nativeElement.querySelector<HTMLElement>(DETAIL_HEADING) ?? undefined;
+    return (
+      this.detailArea()?.nativeElement.querySelector<HTMLElement>(
+        DETAIL_HEADING,
+      ) ?? undefined
+    );
   }
 
   private focusOnBody(): boolean {
     const active = this.document.activeElement;
-    return !this.destroyed && (active === null || active === this.document.body);
+    return (
+      !this.destroyed && (active === null || active === this.document.body)
+    );
   }
 
   /** The form section's `Accounts` heading as a focus target, present in the list view only. */
@@ -675,7 +862,13 @@ export class AccountsTabComponent implements OnInit {
 
   private focusInside(area: HTMLElement | undefined): boolean {
     const active = this.document.activeElement;
-    return !this.destroyed && !!area && !!active && active !== this.document.body && area.contains(active);
+    return (
+      !this.destroyed &&
+      !!area &&
+      !!active &&
+      active !== this.document.body &&
+      area.contains(active)
+    );
   }
 
   /** B-2: the focused element at intent, if it lies inside this tab; never the document body. */
@@ -690,10 +883,17 @@ export class AccountsTabComponent implements OnInit {
    * to the body, the fallback heading takes it after the next render. Anything else (focus moved, view replaced,
    * tab destroyed) gets no programmatic focus. Remove's fallback is the `Accounts` heading: the detail view leaves.
    */
-  private restoreFocus(wait: FocusWait | null, fallback: FocusFallback, anyView: boolean): void {
+  private restoreFocus(
+    wait: FocusWait | null,
+    fallback: FocusFallback,
+    anyView: boolean,
+  ): void {
     if (!wait || this.destroyed) return;
     if (!anyView && this.tabView() !== wait.view) return;
-    const target = fallback === 'accounts-heading' ? () => this.accountsHeading() : () => this.detailHeading();
+    const target =
+      fallback === 'accounts-heading'
+        ? () => this.accountsHeading()
+        : () => this.detailHeading();
     this.focusAfterRender(target, wait, anyView);
   }
 
@@ -701,7 +901,11 @@ export class AccountsTabComponent implements OnInit {
    * Moves focus after the next render. With `wait`, only while focus has not moved since the intent: it is still on
    * the waiting target (then it stays), or that target was removed and focus fell to the body.
    */
-  private focusAfterRender(target: () => { focus(): void } | undefined, wait?: FocusWait, anyView = false): void {
+  private focusAfterRender(
+    target: () => { focus(): void } | undefined,
+    wait?: FocusWait,
+    anyView = false,
+  ): void {
     if (this.destroyed) return;
     afterNextRender(
       () => {

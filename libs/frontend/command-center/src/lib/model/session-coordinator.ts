@@ -1,12 +1,25 @@
-import { DestroyRef, Injectable, InjectionToken, inject, signal } from '@angular/core';
 import {
+  DestroyRef,
+  Injectable,
+  InjectionToken,
+  effect,
+  inject,
+  signal,
+  untracked,
+} from '@angular/core';
+import {
+  abortWithFollowUps,
+  injectActiveFollowUpQueue,
   ChatStore,
   CommandCenterOriginStampAdapter,
   MessageSenderService,
+  type ChatFile,
+  type ComposerImage,
 } from '@ptah-extension/chat';
 import {
   CommandCenterRecordsService,
   CommandCenterSendLockService,
+  QueuedFollowUpStore,
   TabId,
   TabManagerService,
   commandCenterPersonaFor,
@@ -19,25 +32,100 @@ import { buildStatusContext } from './status-context';
 
 const BACKFILL_CONCURRENCY = 4;
 const BACKFILL_WAIT_MS = 5_000;
+const QUEUED_FAILURE_TOAST_MESSAGE =
+  'Could not send the Command Center message. Your draft is kept.';
+
+export interface CommandCenterSentAttachments {
+  readonly files: readonly ChatFile[];
+  readonly images: readonly ComposerImage[];
+}
+
+interface RestorePosition {
+  readonly texts: string[];
+  readonly index: number;
+}
+
+interface QueueSubscription {
+  cancelled: boolean;
+  readonly tabId: string;
+  readonly workspace: string | null;
+  position?: RestorePosition;
+}
+
+interface PendingQueuedRestore {
+  readonly position?: RestorePosition;
+  readonly content: string;
+  readonly attachments: CommandCenterSentAttachments | undefined;
+  readonly failed: boolean;
+}
+
+function mergeQueuedText(
+  current: string,
+  content: string,
+  position?: RestorePosition,
+): string {
+  if (position) {
+    // Withdrawals can arrive individually, including before the abort reply.
+    // Insert after earlier sends only while that prefix is still intact.
+    const { texts, index } = position;
+    texts[index] = content;
+    const before = texts.slice(0, index).filter(Boolean).join('\n');
+    if (before && (current === before || current.startsWith(before + '\n'))) {
+      return before + '\n' + content + current.slice(before.length);
+    }
+  } else if (current.trim() === content.trim()) return current;
+  return current.trim() ? content + '\n' + current : content;
+}
+
+function pendingRestoreKey(workspace: string | null, tabId: string): string {
+  return JSON.stringify([workspace, tabId]);
+}
+
+function cloneSentAttachments(
+  snapshot: CommandCenterAttachmentsSnapshot | undefined,
+): CommandCenterSentAttachments | undefined {
+  const attachments = snapshot?.attachments;
+  if (!attachments) return undefined;
+  if (attachments.files.length === 0 && attachments.images.length === 0) {
+    return undefined;
+  }
+  return {
+    files: [...attachments.files],
+    images: [...attachments.images],
+  };
+}
 
 /** What the page's attachment tray hands the coordinator for one send. */
 export interface CommandCenterAttachmentsSnapshot {
   readonly options: Pick<SendMessageOptions, 'files' | 'images'>;
+  readonly attachments?: CommandCenterSentAttachments;
   readonly removeSent: () => void;
+}
+
+/** Page-scoped attachment tray contract: snapshot on send, restore into whichever dock is active. */
+export interface CommandCenterAttachmentsProvider {
+  snapshot(): CommandCenterAttachmentsSnapshot;
+  restoreAttachments(
+    files: readonly ChatFile[],
+    images: readonly ComposerImage[],
+  ): void;
 }
 
 // The canvas owns live tile state. Keep its successful adoption replies
 // across page instances so returning to Command Center does not requeue them.
-const ADOPTED_TABS = new InjectionToken<Set<string>>('Command Center adopted tabs', {
-  factory: () => {
-    const adopted = new Set<string>();
-    const unsubscribe = inject(TabManagerService).onTabClosed?.((closed) => {
-      if (closed && closed.kind !== 'reset') adopted.delete(closed.tabId);
-    });
-    if (unsubscribe) inject(DestroyRef).onDestroy(unsubscribe);
-    return adopted;
+const ADOPTED_TABS = new InjectionToken<Set<string>>(
+  'Command Center adopted tabs',
+  {
+    factory: () => {
+      const adopted = new Set<string>();
+      const unsubscribe = inject(TabManagerService).onTabClosed?.((closed) => {
+        if (closed && closed.kind !== 'reset') adopted.delete(closed.tabId);
+      });
+      if (unsubscribe) inject(DestroyRef).onDestroy(unsubscribe);
+      return adopted;
+    },
   },
-});
+);
 
 /** Owns the marked Command Center tab across page visits. */
 @Injectable({ providedIn: 'root' })
@@ -46,6 +134,10 @@ export class CommandCenterSessionCoordinator {
   private readonly records = inject(CommandCenterRecordsService);
   private readonly lock = inject(CommandCenterSendLockService);
   private readonly sender = inject(MessageSenderService);
+  private readonly followUpStore = inject(QueuedFollowUpStore, {
+    optional: true,
+  });
+  private readonly followUps = injectActiveFollowUpQueue();
   private readonly chat = inject(ChatStore);
   private readonly rpc = inject(ClaudeRpcService);
   private readonly originStamp = inject(CommandCenterOriginStampAdapter);
@@ -54,6 +146,28 @@ export class CommandCenterSessionCoordinator {
   private readonly destroyRef = inject(DestroyRef);
   private readonly ownerToken = crypto.randomUUID();
   private readonly adoptedTabs = inject(ADOPTED_TABS);
+  private readonly queuedMessageIds = new WeakMap<
+    Promise<boolean>,
+    { id: string | null }
+  >();
+  private readonly stops = new Map<string, Promise<boolean>>();
+  private readonly queuedSubscriptions = new Map<string, QueueSubscription>();
+  private readonly pendingQueuedRestores = new Map<
+    string,
+    {
+      readonly tabId: string;
+      readonly workspace: string | null;
+      readonly items: PendingQueuedRestore[];
+    }
+  >();
+  private readonly pendingAttachmentRestores = new Map<
+    string,
+    {
+      readonly tabId: string;
+      readonly workspace: string | null;
+      readonly items: CommandCenterSentAttachments[];
+    }
+  >();
   private backfillToken: { workspace: string } | null = null;
   private sessionListRequest = 0;
   private openGeneration = 0;
@@ -70,12 +184,50 @@ export class CommandCenterSessionCoordinator {
   public readonly recordedSessionId = signal<string | null>(null);
   private statusContextProvider: (() => string | null) | null = () =>
     buildStatusContext(this.store.nodes());
-  /** Set by the page from its own attachment tray; read once per send. */
-  private attachmentsProvider: (() => CommandCenterAttachmentsSnapshot) | null =
-    null;
+  /** Set by the page from its active dock; consulted on send and restore. */
+  private attachmentsProvider: CommandCenterAttachmentsProvider | null = null;
+  /** Set by the voice service so failed queued sends update both the loop draft and the store. */
+  private draftRestorer: ((text: string) => void) | null = null;
 
   public constructor() {
-    this.destroyRef.onDestroy(() => this.releaseVoice());
+    const unsubscribeTabClosed = this.tabs.onTabClosed?.((closed) => {
+      if (closed && closed.kind !== 'reset') {
+        this.dropQueuedForClosedTab(closed.tabId);
+      }
+    });
+    effect(() => {
+      const removed = this.tabs.removedWorkspace$?.();
+      if (!removed) return;
+      untracked(() => {
+        if (this.destroyRef.destroyed) return;
+        this.dropQueuedForWorkspace(removed.path);
+      });
+    });
+    effect(() => {
+      const tabId = this.store.markedTabId();
+      const workspace = this.store.workspace();
+      untracked(() => {
+        if (this.destroyRef.destroyed) return;
+        this.flushPendingQueuedRestores(tabId, workspace);
+        this.flushPendingAttachmentRestores(tabId, workspace);
+      });
+    });
+    this.destroyRef.onDestroy(() => {
+      unsubscribeTabClosed?.();
+      this.releaseVoice();
+      this.cancelQueuedSubscriptions();
+      this.pendingQueuedRestores.clear();
+      this.pendingAttachmentRestores.clear();
+    });
+  }
+
+  public setDraftRestorer(
+    restorer: ((text: string) => void) | null,
+  ): () => void {
+    this.draftRestorer = restorer;
+    return () => {
+      if (this.draftRestorer === restorer) this.draftRestorer = null;
+    };
   }
 
   public setStatusContextProvider(
@@ -85,16 +237,24 @@ export class CommandCenterSessionCoordinator {
   }
 
   /**
-   * The page's attachment tray, consulted by `send` on every real turn.
-   * Returns a release callback the page must call on destroy; the release
-   * only clears the registration if a newer page has not since replaced it.
+   * The page's attachment tray, consulted by `send` on every real turn and on
+   * queued-send restores. Returns a release callback the page must call on
+   * destroy; the release only clears the registration if a newer page has not
+   * since replaced it.
    */
   public setAttachmentsProvider(
-    provider: (() => CommandCenterAttachmentsSnapshot) | null,
+    provider: CommandCenterAttachmentsProvider | null,
   ): () => void {
     this.attachmentsProvider = provider;
+    if (provider) {
+      this.flushPendingAttachmentRestores(
+        this.store.markedTabId(),
+        this.store.workspace(),
+      );
+    }
     return () => {
-      if (this.attachmentsProvider === provider) this.attachmentsProvider = null;
+      if (this.attachmentsProvider === provider)
+        this.attachmentsProvider = null;
     };
   }
 
@@ -135,7 +295,11 @@ export class CommandCenterSessionCoordinator {
     for (const tab of markedTabs) {
       if (tab.claudeSessionId) ids.add(tab.claudeSessionId);
       // A draft or an already loaded tab can retry a refused tile on page entry.
-      if (!tab.claudeSessionId || tab.hasLiveSession || tab.messages.length > 0) {
+      if (
+        !tab.claudeSessionId ||
+        tab.hasLiveSession ||
+        tab.messages.length > 0
+      ) {
         this.requestTile(tab.id, workspace);
       }
     }
@@ -168,7 +332,12 @@ export class CommandCenterSessionCoordinator {
       const listRequest = this.sessionListRequest;
       await read;
       if (lateWork) {
-        this.refreshAfterLateStamps(lateWork, generation, workspace, listRequest);
+        this.refreshAfterLateStamps(
+          lateWork,
+          generation,
+          workspace,
+          listRequest,
+        );
       }
     }
     return null;
@@ -202,14 +371,18 @@ export class CommandCenterSessionCoordinator {
       .catch(() => undefined);
   }
 
-  private async backfill(roots: string[], token: { workspace: string }): Promise<void> {
+  private async backfill(
+    roots: string[],
+    token: { workspace: string },
+  ): Promise<void> {
     const { workspace } = token;
     for (let i = 0; i < roots.length; i += BACKFILL_CONCURRENCY) {
       if (
         this.destroyRef.destroyed ||
         token !== this.backfillToken ||
         this.tabs.activeWorkspacePath !== workspace
-      ) return;
+      )
+        return;
       await Promise.allSettled(
         roots
           .slice(i, i + BACKFILL_CONCURRENCY)
@@ -323,6 +496,7 @@ export class CommandCenterSessionCoordinator {
           }
         }
         this.store.setSession(current.id, sessionId, workspace);
+        this.flushPendingQueuedRestores(current.id, workspace);
         this.store.setSessionStatus(
           current.status === 'streaming' ||
             current.status === 'awaiting-background' ||
@@ -350,6 +524,7 @@ export class CommandCenterSessionCoordinator {
         });
         if (this.tabs.activeWorkspacePath !== workspace) return null;
         this.store.setSession(tabId, sessionId, workspace);
+        this.flushPendingQueuedRestores(tabId, workspace);
         const restored = this.tabs.tabs().find((tab) => tab.id === tabId);
         this.store.setSessionStatus(
           restored?.status === 'streaming' ||
@@ -391,6 +566,7 @@ export class CommandCenterSessionCoordinator {
     }
     this.tabs.switchTab(tab.id);
     this.store.setSession(tab.id, null, workspace);
+    this.flushPendingQueuedRestores(tab.id, workspace);
     this.store.setSessionStatus('idle');
     this.requestTile(tab.id, workspace);
     return tab.id;
@@ -414,17 +590,23 @@ export class CommandCenterSessionCoordinator {
   private requestTile(tabId: string, workspace: string): void {
     if (
       this.adoptedTabs.has(tabId) ||
-      this.appState.canvasTabRequests().some((request) => request.tabId === tabId)
+      this.appState
+        .canvasTabRequests()
+        .some((request) => request.tabId === tabId)
     ) {
       return;
     }
     const adoptedTabs = this.adoptedTabs;
-    void this.appState.requestCanvasTab(tabId, workspace, 'Command Center', false).then(
-      (adopted) => {
-        if (adopted) adoptedTabs.add(tabId);
-      },
-      () => { /* A failed adoption can retry on the next entry. */ },
-    );
+    void this.appState
+      .requestCanvasTab(tabId, workspace, 'Command Center', false)
+      .then(
+        (adopted) => {
+          if (adopted) adoptedTabs.add(tabId);
+        },
+        () => {
+          /* A failed adoption can retry on the next entry. */
+        },
+      );
   }
 
   /** Engage the capture send lock for the selected tab. Mic and output state belong to the voice loop. */
@@ -449,14 +631,39 @@ export class CommandCenterSessionCoordinator {
    * and the send lock are left as they are; only a confirmed abort shows Stopped.
    */
   /** True only when the abort succeeded and the stopped session is still the one shown. */
-  public async stop(): Promise<boolean> {
+  public stop(): Promise<boolean> {
     const tabId = this.store.markedTabId();
     const workspace = this.store.workspace();
     const sessionId =
       (tabId &&
         this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId) ??
       this.store.sessionId();
+    const key = JSON.stringify([workspace, tabId, sessionId]);
+    const pending = this.stops.get(key);
+    if (pending) return pending;
+    const stop = this.stopTarget(tabId, workspace, sessionId).finally(() =>
+      this.stops.delete(key),
+    );
+    this.stops.set(key, stop);
+    return stop;
+  }
+
+  private async stopTarget(
+    tabId: string | null,
+    workspace: string | null,
+    sessionId: string | null,
+  ): Promise<boolean> {
+    const queue = this.followUps();
+    if (tabId && this.followUpStore) {
+      const texts: string[] = [];
+      const entries = this.followUpStore.forView(tabId, sessionId);
+      entries.forEach(({ clientMessageId }, index) => {
+        const subscription = this.queuedSubscriptions.get(clientMessageId);
+        if (subscription) subscription.position = { texts, index };
+      });
+    }
     if (!sessionId) {
+      if (tabId) queue?.draftHeld(tabId, { cancelled: true });
       this.store.setSessionStatus('stopped');
       return true;
     }
@@ -464,10 +671,20 @@ export class CommandCenterSessionCoordinator {
       this.store.markedTabId() === tabId &&
       this.store.workspace() === workspace;
     try {
-      const result = await this.rpc.call('chat:abort', {
-        sessionId: SessionId.from(sessionId),
-        source: 'command-center',
-      });
+      const id = SessionId.from(sessionId);
+      const result =
+        tabId && queue
+          ? await abortWithFollowUps(
+              queue,
+              this.rpc,
+              tabId,
+              id,
+              'command-center',
+            )
+          : await this.rpc.call('chat:abort', {
+              sessionId: id,
+              source: 'command-center',
+            });
       if (!bindingIsCurrent()) return false;
       if (result.success) {
         this.store.setSessionStatus('stopped');
@@ -481,15 +698,34 @@ export class CommandCenterSessionCoordinator {
     return false;
   }
 
+  /** Client message id assigned when a `send` queued a follow-up (`queueIntent: 'next-turn'`). */
+  public queuedMessageIdFor(pendingSend: Promise<boolean>): string | null {
+    return this.queuedMessageIds.get(pendingSend)?.id ?? null;
+  }
+
   /**
    * Send the human-readable request. A status context travels privately on
    * this send's system prompt, never in the message text. The page's pending
    * attachments ride along unless `attach` is false (the silent status ping).
+   * `MessageSenderService.send` owns queueing when a bound tab is running or
+   * has pending follow-ups.
    */
-  public async send(
+  public send(
     content: string,
     statusContext?: string,
     options?: { readonly attach?: boolean },
+  ): Promise<boolean> {
+    const holder: { id: string | null } = { id: null };
+    const pending = this.dispatchSend(content, statusContext, options, holder);
+    this.queuedMessageIds.set(pending, holder);
+    return pending;
+  }
+
+  private async dispatchSend(
+    content: string,
+    statusContext: string | undefined,
+    options: { readonly attach?: boolean } | undefined,
+    queuedIdHolder: { id: string | null },
   ): Promise<boolean> {
     if (
       this.store.markedTabId() &&
@@ -519,7 +755,9 @@ export class CommandCenterSessionCoordinator {
       this.store.markedTabId() === tabId &&
       this.store.workspace() === workspace;
     const attachments =
-      options?.attach !== false ? this.attachmentsProvider?.() : undefined;
+      options?.attach !== false
+        ? this.attachmentsProvider?.snapshot()
+        : undefined;
     try {
       const result = await this.sender.send(content, {
         tabId,
@@ -532,12 +770,25 @@ export class CommandCenterSessionCoordinator {
           this.fail('Could not send the Command Center message.');
         return false;
       }
+      if (result.queued) {
+        const clientMessageId = result.queued.clientMessageId;
+        queuedIdHolder.id = clientMessageId;
+        attachments?.removeSent();
+        this.watchQueuedSettlement(
+          clientMessageId,
+          tabId,
+          workspace,
+          statusContext && options?.attach === false ? '' : content,
+          cloneSentAttachments(attachments),
+        );
+        return true;
+      }
       attachments?.removeSent();
       if (!bindingIsCurrent()) return true;
-      const sessionId =
+      const boundSessionId =
         this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId ??
         null;
-      this.store.setSession(tabId, sessionId, workspace);
+      this.store.setSession(tabId, boundSessionId, workspace);
       this.store.setSessionStatus('running');
       return true;
     } catch {
@@ -563,6 +814,212 @@ export class CommandCenterSessionCoordinator {
   ): void {
     const tabId = this.store.markedTabId();
     if (tabId) this.chat.handleQuestionResponse(response, tabId);
+  }
+
+  private watchQueuedSettlement(
+    clientMessageId: string,
+    tabId: string,
+    workspace: string | null,
+    content: string,
+    sent: CommandCenterSentAttachments | undefined,
+  ): void {
+    if (!this.followUpStore || this.queuedSubscriptions.has(clientMessageId))
+      return;
+    const subscription: QueueSubscription = {
+      cancelled: false,
+      tabId,
+      workspace,
+    };
+    this.queuedSubscriptions.set(clientMessageId, subscription);
+    this.followUpStore.onSettled(
+      clientMessageId,
+      (outcome, attachmentOutcome) => {
+        if (this.queuedSubscriptions.get(clientMessageId) === subscription) {
+          this.queuedSubscriptions.delete(clientMessageId);
+        }
+        if (subscription.cancelled || this.destroyRef.destroyed) return;
+        if (outcome !== 'failed' && outcome !== 'withdrawn') return;
+        if (!this.tabs.findTabByIdAcrossWorkspaces(tabId)) {
+          this.dropQueuedForClosedTab(tabId);
+          return;
+        }
+        let attachments = sent;
+        if (sent && attachmentOutcome === 'possibly-used') {
+          const files = sent.files.filter(
+            (file) =>
+              file.uploadId === undefined &&
+              !file.path.startsWith('ptah-upload:'),
+          );
+          const images = sent.images.filter(
+            (image) => image.uploadId === undefined,
+          );
+          if (
+            files.length !== sent.files.length ||
+            images.length !== sent.images.length
+          ) {
+            attachments = { files, images };
+            this.followUps()?.showReattachNotice(tabId);
+          }
+        }
+        const failed = outcome === 'failed';
+        const item: PendingQueuedRestore = {
+          content,
+          attachments,
+          failed,
+          position: subscription.position,
+        };
+        if (
+          this.store.markedTabId() === tabId &&
+          this.store.workspace() === workspace
+        ) {
+          this.restoreQueuedSend(item, tabId, workspace);
+          return;
+        }
+        if (failed) this.showQueuedFailureToast();
+        const key = pendingRestoreKey(workspace, tabId);
+        const existing = this.pendingQueuedRestores.get(key);
+        if (existing) existing.items.push(item);
+        else
+          this.pendingQueuedRestores.set(key, {
+            tabId,
+            workspace,
+            items: [item],
+          });
+      },
+    );
+  }
+
+  private flushPendingQueuedRestores(
+    tabId: string | null,
+    workspace: string | null,
+  ): void {
+    if (!tabId) return;
+    const key = pendingRestoreKey(workspace, tabId);
+    const pending = this.pendingQueuedRestores.get(key);
+    if (!pending) return;
+    this.pendingQueuedRestores.delete(key);
+    if (!this.tabs.findTabByIdAcrossWorkspaces(tabId)) {
+      this.dropQueuedForClosedTab(tabId);
+      return;
+    }
+    // Prepend newest-to-oldest so multiple settled items keep send order above newer draft text.
+    for (let i = pending.items.length - 1; i >= 0; i--) {
+      const item = pending.items[i];
+      this.restoreQueuedSend(item, tabId, workspace);
+    }
+  }
+
+  private flushPendingAttachmentRestores(
+    tabId: string | null,
+    workspace: string | null,
+  ): void {
+    if (!tabId || !this.attachmentsProvider) return;
+    const key = pendingRestoreKey(workspace, tabId);
+    const pending = this.pendingAttachmentRestores.get(key);
+    if (!pending) return;
+    this.pendingAttachmentRestores.delete(key);
+    if (!this.tabs.findTabByIdAcrossWorkspaces(tabId)) {
+      this.dropQueuedForClosedTab(tabId);
+      return;
+    }
+    for (const attachments of pending.items) {
+      this.attachmentsProvider.restoreAttachments(
+        attachments.files,
+        attachments.images,
+      );
+    }
+  }
+
+  private restoreQueuedSend(
+    { content, attachments, failed, position }: PendingQueuedRestore,
+    tabId: string,
+    workspace: string | null,
+  ): void {
+    const trimmed = content.trim();
+    if (trimmed) {
+      const existing = this.store.draft();
+      const merged = mergeQueuedText(existing.text, content, position);
+      if (this.draftRestorer) {
+        this.draftRestorer(merged);
+      } else {
+        this.store.setDraft({
+          ...existing,
+          segments: merged ? [{ kind: 'user', text: merged }] : [],
+          text: merged,
+        });
+      }
+    }
+    if (
+      attachments &&
+      (attachments.files.length > 0 || attachments.images.length > 0)
+    ) {
+      if (this.attachmentsProvider) {
+        this.attachmentsProvider.restoreAttachments(
+          attachments.files,
+          attachments.images,
+        );
+      } else {
+        const key = pendingRestoreKey(workspace, tabId);
+        const existing = this.pendingAttachmentRestores.get(key);
+        if (existing) existing.items.push(attachments);
+        else {
+          this.pendingAttachmentRestores.set(key, {
+            tabId,
+            workspace,
+            items: [attachments],
+          });
+        }
+      }
+    }
+    if (failed) {
+      this.store.setSendError('failed');
+      this.showQueuedFailureToast();
+    }
+  }
+
+  private showQueuedFailureToast(): void {
+    this.store.setToast({
+      message: QUEUED_FAILURE_TOAST_MESSAGE,
+      tone: 'error',
+    });
+  }
+
+  private dropQueuedForClosedTab(tabId: string): void {
+    for (const [key, entry] of this.pendingQueuedRestores) {
+      if (entry.tabId === tabId) this.pendingQueuedRestores.delete(key);
+    }
+    for (const [key, entry] of this.pendingAttachmentRestores) {
+      if (entry.tabId === tabId) this.pendingAttachmentRestores.delete(key);
+    }
+    for (const [clientMessageId, subscription] of this.queuedSubscriptions) {
+      if (subscription.tabId !== tabId) continue;
+      subscription.cancelled = true;
+      this.queuedSubscriptions.delete(clientMessageId);
+    }
+  }
+
+  private dropQueuedForWorkspace(workspacePath: string): void {
+    for (const [key, entry] of this.pendingQueuedRestores) {
+      if (entry.workspace === workspacePath)
+        this.pendingQueuedRestores.delete(key);
+    }
+    for (const [key, entry] of this.pendingAttachmentRestores) {
+      if (entry.workspace === workspacePath) {
+        this.pendingAttachmentRestores.delete(key);
+      }
+    }
+    for (const [clientMessageId, subscription] of this.queuedSubscriptions) {
+      if (subscription.workspace !== workspacePath) continue;
+      subscription.cancelled = true;
+      this.queuedSubscriptions.delete(clientMessageId);
+    }
+  }
+
+  private cancelQueuedSubscriptions(): void {
+    for (const subscription of this.queuedSubscriptions.values()) {
+      subscription.cancelled = true;
+    }
+    this.queuedSubscriptions.clear();
   }
 
   private fail(message: string): void {

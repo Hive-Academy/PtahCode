@@ -86,11 +86,13 @@ import {
                 >
               }
               <div
-                class="absolute bottom-0 left-0 right-0 bg-neutral/70 rounded-b-lg px-1 py-0.5"
+                class="absolute bottom-0 left-0 right-0 bg-base-100/90 rounded-b-lg px-1 py-0.5"
               >
-                <span class="text-[9px] text-neutral-content truncate block">{{
-                  image.name
-                }}</span>
+                <span
+                  class="text-[9px] text-base-content truncate block"
+                  dir="auto"
+                  >{{ image.name }}</span
+                >
               </div>
             </div>
             <span class="absolute -top-1.5 -right-1.5 compact:static"

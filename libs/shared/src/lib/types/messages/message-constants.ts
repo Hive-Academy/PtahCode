@@ -7,6 +7,12 @@ export const REMOTE_ACCESS_PUSH_PREFIX = 'remoteAccess:';
 export const GITHUB_SETUP_PREFIX = 'github:';
 /** Common prefix of the Space RPC methods and their pushes. */
 export const SPACE_PREFIX = 'space:';
+/**
+ * Common prefix of the bot pushes (`bots:conversation-changed`). Their
+ * snapshots carry workspace roots, prompts and session ids, and the bot
+ * conversation RPC methods are host only.
+ */
+export const BOTS_PUSH_PREFIX = 'bots:';
 
 /** Exclude the namespaces of the desktop window from remote pushes and replay. */
 export function isDesktopOnlyMessageType(type: unknown): boolean {
@@ -14,7 +20,8 @@ export function isDesktopOnlyMessageType(type: unknown): boolean {
     typeof type === 'string' &&
     (type.startsWith(REMOTE_ACCESS_PUSH_PREFIX) ||
       type.startsWith(GITHUB_SETUP_PREFIX) ||
-      type.startsWith(SPACE_PREFIX))
+      type.startsWith(SPACE_PREFIX) ||
+      type.startsWith(BOTS_PUSH_PREFIX))
   );
 }
 
@@ -265,6 +272,10 @@ export const MESSAGE_TYPES = {
   HARNESS_OPEN_WORKFLOW: 'harness:open-workflow',
   /** Backend → Frontend: agent proposed harness config updates via the proposeConfig MCP tool. */
   HARNESS_CONFIG_PROPOSED: 'harness:config-proposed',
+  /** Backend → Frontend: agent skill draft queue changed (saved, accepted, or discarded). */
+  HARNESS_SKILL_DRAFTS_CHANGED: 'harness:skill-drafts-changed',
+  /** Backend → Frontend: an agent bot draft changed; the payload names the draft only. */
+  BOT_DRAFT_CHANGED: 'bots:draft-changed',
   /**
    * An agent proposed a declarative dashboard spec via the
    * `ptah_dashboard_propose_spec` MCP tool (TASK_2026_493_9f58).
@@ -293,6 +304,13 @@ export const MESSAGE_TYPES = {
   PERMISSION_SESSION_CLEANUP: 'permission:session-cleanup',
   PERMISSION_PROMPT_CANCELLED: 'permission:prompt-cancelled',
   PLAN_MODE_CHANGED: 'session:plan-mode-changed',
+  /**
+   * Backend → Frontend: a `config:autopilot-toggle` succeeded. Carries at most
+   * the session it re-gated; the page re-reads the saved level and the live
+   * level of its sessions through `config:autopilot-get` and trusts no level
+   * in the push.
+   */
+  AUTOPILOT_CHANGED: 'config:autopilotChanged',
   AGENT_MONITOR_SPAWNED: 'agent-monitor:spawned',
   /**
    * Backend → Frontend: a kept handoff moved the listed lanes onto the

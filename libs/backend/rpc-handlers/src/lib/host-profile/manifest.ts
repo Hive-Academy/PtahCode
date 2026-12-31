@@ -75,6 +75,7 @@ import {
   IndexingRpcHandlers,
   LlmRpcHandlers,
   McpDirectoryRpcHandlers,
+  McpDirectoryImportRpcHandlers,
   MemoryRpcHandlers,
   MemRpcHandlers,
   OutputStyleRpcHandlers,
@@ -107,6 +108,7 @@ import { DisplayWindowRpcHandlers } from '../handlers/display-window-rpc.handler
 import { GitWindowRpcHandlers } from '../handlers/git-window-rpc.handlers';
 import { ProviderAccountRpcHandlers } from '../handlers/provider-account-rpc.handlers';
 import { InstallScopeNoticeRpcHandlers } from '../install-scope/install-scope-notice-rpc.handlers';
+import { BotDraftsRpcHandlers } from '../bots/drafts/bot-drafts-rpc.handlers';
 
 /**
  * Structural shape every RPC handler class satisfies. tsyringe's
@@ -136,6 +138,12 @@ export const RPC_HANDLER_MANIFEST = [
     methods: BotsRpcHandlers.METHODS,
     requires: [],
     handler: BotsRpcHandlers,
+  },
+  {
+    key: 'bot-drafts',
+    methods: BotDraftsRpcHandlers.METHODS,
+    requires: [],
+    handler: BotDraftsRpcHandlers,
   },
   {
     key: 'artifacts',
@@ -360,6 +368,16 @@ export const RPC_HANDLER_MANIFEST = [
     methods: McpDirectoryRpcHandlers.METHODS,
     requires: [],
     handler: McpDirectoryRpcHandlers,
+  },
+  {
+    // Import from other CLIs (issue #1503): reads their MCP configs and
+    // records Ptah intents. Same `mcpDirectory:` prefix, its own class and
+    // collaborators. `requires: []` for the same reason as the entry above:
+    // it only reads files and the Ptah stores, on every host.
+    key: 'mcpDirectoryImport',
+    methods: McpDirectoryImportRpcHandlers.METHODS,
+    requires: [],
+    handler: McpDirectoryImportRpcHandlers,
   },
   {
     key: 'outputStyle',

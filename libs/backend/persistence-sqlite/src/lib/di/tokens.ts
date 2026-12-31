@@ -10,6 +10,10 @@
 export const PERSISTENCE_TOKENS = {
   /** Atomic bot snapshots and avatar storage. */
   BOT_REPOSITORY: Symbol.for('PtahBotRepository'),
+  /** Atomic bot conversations, session links, and immutable run history. */
+  BOT_RUN_REPOSITORY: Symbol.for('PtahBotRunRepository'),
+  /** Agent-proposed bot drafts pending user review. */
+  BOT_DRAFT_REPOSITORY: Symbol.for('PtahBotDraftRepository'),
   /** SqliteConnectionService — owns the single ~/.ptah/ptah.db handle. */
   SQLITE_CONNECTION: Symbol.for('PtahSqliteConnection'),
   /** SqliteMigrationRunner — applies numbered SQL migrations on open. */

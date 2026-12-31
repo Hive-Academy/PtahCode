@@ -1,33 +1,68 @@
+import { VSCodeService } from '@ptah-extension/core';
 import { signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import {
-  ProvidersSettingsStateService, type ProvidersOrchestration, type ProvidersSettingsCommit, type ProvidersSettingsSection,
+  ProvidersSettingsStateService,
+  type ProvidersOrchestration,
+  type ProvidersSettingsCommit,
+  type ProvidersSettingsSection,
 } from '@ptah-extension/core';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import { CursorCredentialPopoverComponent } from './cursor-credential-popover.component';
 
-type Flags = Pick<ProvidersOrchestration, 'cursorApiKeyStored' | 'cursorApiKeyEnvSet' | 'cursorApiKeyConfigured'>;
-const ready = <T,>(data: T): ProvidersSettingsSection<T> => ({ status: 'ready', data, error: null });
-const idle: ProvidersSettingsCommit = { status: 'idle', saved: [], unsaved: [], unconfirmed: [], refreshFailed: false, message: null };
+type Flags = Pick<
+  ProvidersOrchestration,
+  'cursorApiKeyStored' | 'cursorApiKeyEnvSet' | 'cursorApiKeyConfigured'
+>;
+const ready = <T>(data: T): ProvidersSettingsSection<T> => ({
+  status: 'ready',
+  data,
+  error: null,
+});
+const idle: ProvidersSettingsCommit = {
+  status: 'idle',
+  saved: [],
+  unsaved: [],
+  unconfirmed: [],
+  refreshFailed: false,
+  message: null,
+};
 const CONTEXT = { scopeKey: 'workspace', activePath: '/ws' };
 const KEY = 'crsr_e2e_secret_value';
 
 class StateStub {
   readonly commit = signal<ProvidersSettingsCommit>(idle);
   readonly orchestration = signal<ProvidersSettingsSection<Flags>>(
-    ready({ cursorApiKeyStored: false, cursorApiKeyEnvSet: false, cursorApiKeyConfigured: false }));
+    ready({
+      cursorApiKeyStored: false,
+      cursorApiKeyEnvSet: false,
+      cursorApiKeyConfigured: false,
+    }),
+  );
   readonly contextNow = signal<typeof CONTEXT | null>(CONTEXT);
   readonly reviewContext = jest.fn(() => this.contextNow());
   /** The commit status the next write settles to (the state reads `cursorApiKeyStored` back). */
   outcome: ProvidersSettingsCommit['status'] = 'saved';
-  readonly saveCursorCredential = jest.fn(async (apiKey: string, _context: unknown) => {
-    if (this.outcome === 'saved') {
-      const stored = !!apiKey.trim();
-      this.orchestration.update((section) => ready({ ...(section.data as Flags), cursorApiKeyStored: stored, cursorApiKeyConfigured: stored }));
-    }
-    this.commit.set({ ...idle, status: this.outcome, unsaved: this.outcome === 'failed' ? ['Cursor credential'] : [] });
-    return true;
-  });
+  readonly saveCursorCredential = jest.fn(
+    async (apiKey: string, _context: unknown) => {
+      if (this.outcome === 'saved') {
+        const stored = !!apiKey.trim();
+        this.orchestration.update((section) =>
+          ready({
+            ...(section.data as Flags),
+            cursorApiKeyStored: stored,
+            cursorApiKeyConfigured: stored,
+          }),
+        );
+      }
+      this.commit.set({
+        ...idle,
+        status: this.outcome,
+        unsaved: this.outcome === 'failed' ? ['Cursor credential'] : [],
+      });
+      return true;
+    },
+  );
 }
 
 describe('CursorCredentialPopoverComponent', () => {
@@ -35,7 +70,8 @@ describe('CursorCredentialPopoverComponent', () => {
   let state: StateStub;
   let feedback: SettingsSaveFeedbackService;
   const el = () => fixture.nativeElement as HTMLElement;
-  const q = <T extends HTMLElement = HTMLElement>(id: string) => el().querySelector(`[data-testid="${id}"]`) as T | null;
+  const q = <T extends HTMLElement = HTMLElement>(id: string) =>
+    el().querySelector(`[data-testid="${id}"]`) as T | null;
   const keyInput = () => q<HTMLInputElement>('cursor-credential-key');
   async function flush() {
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -54,25 +90,72 @@ describe('CursorCredentialPopoverComponent', () => {
     state = new StateStub();
     TestBed.configureTestingModule({
       imports: [CursorCredentialPopoverComponent],
-      providers: [{ provide: ProvidersSettingsStateService, useValue: state }, SettingsSaveFeedbackService],
+      providers: [
+        { provide: ProvidersSettingsStateService, useValue: state },
+        SettingsSaveFeedbackService,
+      ],
     });
     feedback = TestBed.inject(SettingsSaveFeedbackService);
     fixture = TestBed.createComponent(CursorCredentialPopoverComponent);
     fixture.detectChanges();
   });
-  afterEach(() => { feedback.dismiss(); TestBed.resetTestingModule(); });
+  afterEach(() => {
+    feedback.dismiss();
+    TestBed.resetTestingModule();
+  });
+
+  it('keeps key status readable, hides key actions and refuses writes while the host does not allow them', async () => {
+    fixture.destroy();
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+      .mockImplementation((method) => method !== 'agent:setConfig');
+    fixture = TestBed.createComponent(CursorCredentialPopoverComponent);
+    fixture.detectChanges();
+    expect(keyInput()).toBeNull();
+    expect(q('cursor-credential-save')).toBeNull();
+    expect(q('cursor-credential-status')).not.toBeNull();
+    expect(el().textContent).toContain('Change this in the desktop app.');
+    fixture.componentInstance['key'].set('test-key');
+    await fixture.componentInstance['save']();
+    await fixture.componentInstance['remove']();
+    expect(state.saveCursorCredential).not.toHaveBeenCalled();
+  });
+
+  it('lets a paired device change the key', () => {
+    fixture.destroy();
+    const vscode = TestBed.inject(VSCodeService);
+    jest.spyOn(vscode, 'isRemoteClient', 'get').mockReturnValue(true);
+    jest.spyOn(vscode, 'isAvailableRemotely').mockReturnValue(true);
+    fixture = TestBed.createComponent(CursorCredentialPopoverComponent);
+    fixture.detectChanges();
+    expect(keyInput()).not.toBeNull();
+  });
 
   it('is a titled dialog with the help copy and the stored-key status from cursorApiKeyStored (#64)', () => {
     expect(q('cursor-credential-popover')?.getAttribute('role')).toBe('dialog');
     expect(el().textContent).toContain('Cursor credentials');
-    expect(q('cursor-credential-help')?.textContent).toContain('cursor.com → Dashboard → Integrations');
+    expect(q('cursor-credential-help')?.textContent).toContain(
+      'cursor.com → Dashboard → Integrations',
+    );
     expect(q('cursor-credential-status')?.textContent?.trim()).toBe('Not set');
     expect(q('cursor-credential-remove')).toBeNull();
     // The env var alone counts as "configured" but never as a stored key.
-    state.orchestration.set(ready({ cursorApiKeyStored: false, cursorApiKeyEnvSet: true, cursorApiKeyConfigured: true }));
+    state.orchestration.set(
+      ready({
+        cursorApiKeyStored: false,
+        cursorApiKeyEnvSet: true,
+        cursorApiKeyConfigured: true,
+      }),
+    );
     fixture.detectChanges();
     expect(q('cursor-credential-status')?.textContent?.trim()).toBe('Not set');
-    state.orchestration.set(ready({ cursorApiKeyStored: true, cursorApiKeyEnvSet: false, cursorApiKeyConfigured: true }));
+    state.orchestration.set(
+      ready({
+        cursorApiKeyStored: true,
+        cursorApiKeyEnvSet: false,
+        cursorApiKeyConfigured: true,
+      }),
+    );
     fixture.detectChanges();
     expect(q('cursor-credential-status')?.textContent?.trim()).toBe('Set');
     expect(q('cursor-credential-remove')).not.toBeNull();
@@ -80,16 +163,29 @@ describe('CursorCredentialPopoverComponent', () => {
 
   it('shows the 551 note only when CURSOR_API_KEY is set', () => {
     expect(q('cursor-credential-env-note')).toBeNull();
-    state.orchestration.set(ready({ cursorApiKeyStored: true, cursorApiKeyEnvSet: true, cursorApiKeyConfigured: true }));
+    state.orchestration.set(
+      ready({
+        cursorApiKeyStored: true,
+        cursorApiKeyEnvSet: true,
+        cursorApiKeyConfigured: true,
+      }),
+    );
     fixture.detectChanges();
-    expect(q('cursor-credential-env-note')?.textContent?.trim())
-      .toBe('CURSOR_API_KEY is set in the environment and takes precedence over the stored key.');
+    expect(q('cursor-credential-env-note')?.textContent?.trim()).toBe(
+      'CURSOR_API_KEY is set in the environment and takes precedence over the stored key.',
+    );
   });
 
   it('says the status is not loaded instead of guessing', () => {
-    state.orchestration.set({ status: 'error', data: null, error: 'Could not load this section. Retry.' });
+    state.orchestration.set({
+      status: 'error',
+      data: null,
+      error: 'Could not load this section. Retry.',
+    });
     fixture.detectChanges();
-    expect(q('cursor-credential-status')?.textContent?.trim()).toBe('Not loaded');
+    expect(q('cursor-credential-status')?.textContent?.trim()).toBe(
+      'Not loaded',
+    );
   });
 
   it('masks the key with show/hide (#49)', () => {
@@ -105,9 +201,17 @@ describe('CursorCredentialPopoverComponent', () => {
   });
 
   it('saves the key through saveCursorCredential, then clears and re-masks the field', async () => {
-    expect(q<HTMLButtonElement>('cursor-credential-save')?.getAttribute('aria-disabled')).toBe('true');
+    expect(
+      q<HTMLButtonElement>('cursor-credential-save')?.getAttribute(
+        'aria-disabled',
+      ),
+    ).toBe('true');
     typeKey(KEY);
-    expect(q<HTMLButtonElement>('cursor-credential-save')?.hasAttribute('aria-disabled')).toBe(false);
+    expect(
+      q<HTMLButtonElement>('cursor-credential-save')?.hasAttribute(
+        'aria-disabled',
+      ),
+    ).toBe(false);
     q<HTMLButtonElement>('cursor-credential-toggle-visibility')?.click();
     q<HTMLButtonElement>('cursor-credential-save')?.click();
     await flush();
@@ -115,7 +219,11 @@ describe('CursorCredentialPopoverComponent', () => {
     // M4: stored is not verified (no Cursor check exists; accepted deviation, Gate V 36 decision 3).
     expect(q('cursor-credential-outcome')).toBeNull();
     // M3: reported only through the page toast, which outlives this popover.
-    expect(feedback.toast()).toEqual({ tone: 'status', message: 'Key stored, not verified.', canUndo: false });
+    expect(feedback.toast()).toEqual({
+      tone: 'status',
+      message: 'Key stored, not verified.',
+      canUndo: false,
+    });
     expect(q('cursor-credential-status')?.textContent?.trim()).toBe('Set');
     expect(keyInput()?.value).toBe('');
     expect(keyInput()?.type).toBe('password');
@@ -137,23 +245,41 @@ describe('CursorCredentialPopoverComponent', () => {
     expect(feedback.toast()?.message).toContain('Could not confirm the change');
   });
 
-  it('removes the stored key after a confirm, through saveCursorCredential(\'\')', async () => {
-    state.orchestration.set(ready({ cursorApiKeyStored: true, cursorApiKeyEnvSet: true, cursorApiKeyConfigured: true }));
+  it("removes the stored key after a confirm, through saveCursorCredential('')", async () => {
+    state.orchestration.set(
+      ready({
+        cursorApiKeyStored: true,
+        cursorApiKeyEnvSet: true,
+        cursorApiKeyConfigured: true,
+      }),
+    );
     fixture.detectChanges();
     q<HTMLButtonElement>('cursor-credential-remove')?.click();
     fixture.detectChanges();
     expect(state.saveCursorCredential).not.toHaveBeenCalled();
-    expect(q('cursor-credential-remove-confirm')?.textContent).toContain('Cursor keeps using CURSOR_API_KEY');
+    expect(q('cursor-credential-remove-confirm')?.textContent).toContain(
+      'Cursor keeps using CURSOR_API_KEY',
+    );
     q<HTMLButtonElement>('cursor-credential-remove-confirm-button')?.click();
     await flush();
     expect(state.saveCursorCredential).toHaveBeenCalledWith('', CONTEXT);
-    expect(feedback.toast()).toEqual({ tone: 'status', message: 'Stored key removed.', canUndo: false });
+    expect(feedback.toast()).toEqual({
+      tone: 'status',
+      message: 'Stored key removed.',
+      canUndo: false,
+    });
     expect(q('cursor-credential-status')?.textContent?.trim()).toBe('Not set');
     expect(q('cursor-credential-remove-confirm')).toBeNull();
   });
 
   it('55c (final review M-3): a refused removal says the key was not removed, never "not saved", and the key stays stored', async () => {
-    state.orchestration.set(ready({ cursorApiKeyStored: true, cursorApiKeyEnvSet: false, cursorApiKeyConfigured: true }));
+    state.orchestration.set(
+      ready({
+        cursorApiKeyStored: true,
+        cursorApiKeyEnvSet: false,
+        cursorApiKeyConfigured: true,
+      }),
+    );
     state.outcome = 'failed';
     fixture.detectChanges();
     const statusBefore = q('cursor-credential-status')?.textContent?.trim();
@@ -164,7 +290,9 @@ describe('CursorCredentialPopoverComponent', () => {
     expect(q('cursor-credential-outcome')).toBeNull();
     expect(feedback.toast()?.tone).toBe('alert');
     expect(feedback.toast()?.message).toBe('The stored key was not removed.');
-    expect(q('cursor-credential-status')?.textContent?.trim()).toBe(statusBefore);
+    expect(q('cursor-credential-status')?.textContent?.trim()).toBe(
+      statusBefore,
+    );
     expect(state.orchestration().data?.cursorApiKeyStored).toBe(true);
     expect(q('cursor-credential-remove-confirm')).not.toBeNull();
   });
@@ -173,8 +301,16 @@ describe('CursorCredentialPopoverComponent', () => {
     let release: (value: boolean) => void = () => undefined;
     state.saveCursorCredential.mockImplementationOnce(async () => {
       state.commit.set({ ...idle, status: 'saving' });
-      const done = await new Promise<boolean>((resolve) => { release = resolve; });
-      state.orchestration.update((section) => ready({ ...(section.data as Flags), cursorApiKeyStored: true, cursorApiKeyConfigured: true }));
+      const done = await new Promise<boolean>((resolve) => {
+        release = resolve;
+      });
+      state.orchestration.update((section) =>
+        ready({
+          ...(section.data as Flags),
+          cursorApiKeyStored: true,
+          cursorApiKeyConfigured: true,
+        }),
+      );
       state.commit.set({ ...idle, status: 'saved' });
       return done;
     });
@@ -184,7 +320,11 @@ describe('CursorCredentialPopoverComponent', () => {
     fixture.destroy();
     release(true);
     for (let i = 0; i < 8; i += 1) await Promise.resolve();
-    expect(feedback.toast()).toEqual({ tone: 'status', message: 'Key stored, not verified.', canUndo: false });
+    expect(feedback.toast()).toEqual({
+      tone: 'status',
+      message: 'Key stored, not verified.',
+      canUndo: false,
+    });
   });
 
   it('writes nothing while the settings scopes are not loaded', async () => {
@@ -211,15 +351,24 @@ describe('CursorCredentialPopoverComponent', () => {
   });
 
   describe('N3 (Gate V 36 re-check 2): focus never drops to body', () => {
-    function render() { TestBed.tick(); fixture.detectChanges(); }
+    function render() {
+      TestBed.tick();
+      fixture.detectChanges();
+    }
 
     it('Save keeps focus while it runs; a failed save puts focus on the key field', async () => {
       state.outcome = 'failed';
       let release: () => void = () => undefined;
       state.saveCursorCredential.mockImplementationOnce(async () => {
         state.commit.set({ ...idle, status: 'saving' });
-        await new Promise<void>((resolve) => { release = resolve; });
-        state.commit.set({ ...idle, status: 'failed', unsaved: ['Cursor credential'] });
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        state.commit.set({
+          ...idle,
+          status: 'failed',
+          unsaved: ['Cursor credential'],
+        });
         return true;
       });
       typeKey(KEY);
@@ -245,7 +394,13 @@ describe('CursorCredentialPopoverComponent', () => {
     });
 
     it('Remove moves focus to the confirm\'s Cancel; Cancel returns it to "Remove stored key"', () => {
-      state.orchestration.set(ready({ cursorApiKeyStored: true, cursorApiKeyEnvSet: false, cursorApiKeyConfigured: true }));
+      state.orchestration.set(
+        ready({
+          cursorApiKeyStored: true,
+          cursorApiKeyEnvSet: false,
+          cursorApiKeyConfigured: true,
+        }),
+      );
       fixture.detectChanges();
       q<HTMLButtonElement>('cursor-credential-remove')?.click();
       render();
@@ -256,12 +411,20 @@ describe('CursorCredentialPopoverComponent', () => {
     });
 
     it('a failed removal keeps the confirm and focus on "Remove key"; a removal that lands focuses the key field', async () => {
-      state.orchestration.set(ready({ cursorApiKeyStored: true, cursorApiKeyEnvSet: false, cursorApiKeyConfigured: true }));
+      state.orchestration.set(
+        ready({
+          cursorApiKeyStored: true,
+          cursorApiKeyEnvSet: false,
+          cursorApiKeyConfigured: true,
+        }),
+      );
       fixture.detectChanges();
       q<HTMLButtonElement>('cursor-credential-remove')?.click();
       render();
       state.outcome = 'failed';
-      const confirm = q<HTMLButtonElement>('cursor-credential-remove-confirm-button');
+      const confirm = q<HTMLButtonElement>(
+        'cursor-credential-remove-confirm-button',
+      );
       confirm?.focus();
       confirm?.click();
       await flush();
@@ -287,8 +450,12 @@ describe('CursorCredentialPopoverComponent', () => {
 
   it('closes from its Close button', () => {
     let closed = 0;
-    fixture.componentInstance.closed.subscribe(() => { closed += 1; });
-    (el().querySelector('button[aria-label="Close"]') as HTMLButtonElement).click();
+    fixture.componentInstance.closed.subscribe(() => {
+      closed += 1;
+    });
+    (
+      el().querySelector('button[aria-label="Close"]') as HTMLButtonElement
+    ).click();
     expect(closed).toBe(1);
   });
 });

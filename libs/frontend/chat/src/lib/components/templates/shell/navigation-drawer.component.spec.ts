@@ -331,4 +331,25 @@ describe('NavigationDrawerComponent', () => {
     fixture.detectChanges();
     opener.remove();
   });
+
+  it('omits the surfaces grid when showSurfaces is false while keeping workspaces and sessions', () => {
+    const { fixture, drawerService, opener } = setup();
+    fixture.componentRef.setInput('showSurfaces', false);
+    drawerService.open(opener);
+    fixture.detectChanges();
+
+    expect(
+      document.querySelector('[data-testid="nav-surfaces-grid"]'),
+    ).toBeNull();
+    expect(
+      document.querySelector('[data-testid="drawer-workspace-switcher"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector('[data-testid="drawer-sessions-placeholder"]'),
+    ).not.toBeNull();
+
+    drawerService.close();
+    fixture.detectChanges();
+    opener.remove();
+  });
 });

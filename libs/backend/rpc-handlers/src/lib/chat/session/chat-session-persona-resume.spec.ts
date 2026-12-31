@@ -11,7 +11,10 @@ jest.mock('@ptah-extension/workspace-intelligence', () => ({
   FileType: {},
 }));
 
-import type { SessionId } from '@ptah-extension/shared';
+import {
+  CHAT_DELEGATE_FIRST_PERSONA,
+  type SessionId,
+} from '@ptah-extension/shared';
 import { ChatSessionService } from './chat-session.service';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
 
@@ -50,6 +53,7 @@ function service() {
     },
     outputStyleActivation: {
       resolveSessionFields: jest.fn().mockResolvedValue({}),
+      resolveVisualReports: () => ({ enabled: false, selectedStyleName: null }),
     },
     resolveWorkflowsDisabled: jest.fn().mockReturnValue(false),
     // Ambient host (no account service): the gate reads local metadata only,
@@ -154,18 +158,21 @@ describe('inactive SDK persona resume', () => {
   it.each([
     ['with the flag', 'page' as const],
     ['without the flag', undefined],
-  ])('passes questionCards to the resumed session %s', async (_label, questionCards) => {
-    const { subject, resumeSession } = service();
-    await subject['autoResumeIfInactive'](sessionId, tabId, 'continue', {
-      sessionId,
-      tabId,
-      workspacePath,
-      ...(questionCards ? { questionCards } : {}),
-    });
-    const config = resumeSession.mock.calls[0][1];
-    if (questionCards) expect(config.questionCards).toBe('page');
-    else expect(config).not.toHaveProperty('questionCards');
-  });
+  ])(
+    'passes questionCards to the resumed session %s',
+    async (_label, questionCards) => {
+      const { subject, resumeSession } = service();
+      await subject['autoResumeIfInactive'](sessionId, tabId, 'continue', {
+        sessionId,
+        tabId,
+        workspacePath,
+        ...(questionCards ? { questionCards } : {}),
+      });
+      const config = resumeSession.mock.calls[0][1];
+      if (questionCards) expect(config.questionCards).toBe('page');
+      else expect(config).not.toHaveProperty('questionCards');
+    },
+  );
 
   it('forwards questionCards from an activating chat:resume', async () => {
     const { subject } = service();
@@ -204,5 +211,176 @@ describe('inactive SDK persona resume', () => {
       '',
       expect.objectContaining({ questionCards: 'page' }),
     );
+  });
+
+  it('derives the chat delegate-first persona on activating chat:resume when persisted state is delegate-first without systemPrompt', async () => {
+    const { subject, resumeSession } = service();
+    Object.assign(subject, {
+      sessionMetadataStore: {
+        get: jest.fn().mockResolvedValue({ providerId: 'anthropic' }),
+        getCliSessionsForRestore: jest.fn().mockResolvedValue([]),
+      },
+      historyRead: {
+        resolveSessionFolder: jest.fn().mockResolvedValue(workspacePath),
+        readForResume: jest.fn().mockResolvedValue({
+          resolvedWorkspacePath: workspacePath,
+          events: [],
+          stats: null,
+        }),
+      },
+      subagentRegistry: {
+        restoreResumableBySession: jest.fn().mockReturnValue(0),
+        hydrateResumeState: jest.fn().mockReturnValue(0),
+        isResumeStateHydrated: jest.fn().mockReturnValue(true),
+        getInterruptedBySession: jest.fn().mockReturnValue([]),
+        registerFromHistoryEvents: jest.fn().mockReturnValue(0),
+        getResumableBySession: jest.fn().mockReturnValue([]),
+      },
+      delegateFirst: {
+        sessionState: jest.fn().mockReturnValue({
+          kind: 'chat',
+          mode: 'delegate-first',
+        }),
+      },
+    });
+    const result = await subject.resumeSession({
+      sessionId,
+      tabId,
+      activate: true,
+    });
+    expect(result.activated).toBe(true);
+    expect(result.delegateFirst).toBe('delegate-first');
+    expect(resumeSession.mock.calls[0]?.[1]?.systemPrompt).toBe(
+      CHAT_DELEGATE_FIRST_PERSONA,
+    );
+  });
+
+  it('passes derived delegate-first persona from resumeSession activation through autoResumeIfInactive and respects overrides/children', async () => {
+    const makeResumeHarness = (
+      metadata: Record<string, unknown>,
+      state: { kind: 'chat' | 'child'; mode?: 'delegate-first' | 'hands-on' },
+    ) => {
+      const { subject, resumeSession } = service();
+      Object.assign(subject, {
+        sessionMetadataStore: {
+          get: jest.fn().mockResolvedValue(metadata),
+          getCliSessionsForRestore: jest.fn().mockResolvedValue([]),
+        },
+        historyRead: {
+          resolveSessionFolder: jest.fn().mockResolvedValue(workspacePath),
+          readForResume: jest.fn().mockResolvedValue({
+            resolvedWorkspacePath: workspacePath,
+            events: [],
+            stats: null,
+          }),
+        },
+        subagentRegistry: {
+          restoreResumableBySession: jest.fn().mockReturnValue(0),
+          hydrateResumeState: jest.fn().mockReturnValue(0),
+          isResumeStateHydrated: jest.fn().mockReturnValue(true),
+          getInterruptedBySession: jest.fn().mockReturnValue([]),
+          registerFromHistoryEvents: jest.fn().mockReturnValue(0),
+          getResumableBySession: jest.fn().mockReturnValue([]),
+        },
+        delegateFirst: {
+          sessionState: jest.fn().mockReturnValue(state),
+        },
+      });
+      return { subject, resumeSession };
+    };
+
+    const derived = makeResumeHarness(
+      { providerId: 'anthropic' },
+      { kind: 'chat', mode: 'delegate-first' },
+    );
+    await derived.subject.resumeSession({ sessionId, tabId, activate: true });
+    expect(derived.resumeSession).toHaveBeenCalledWith(
+      sessionId,
+      expect.objectContaining({ systemPrompt: CHAT_DELEGATE_FIRST_PERSONA }),
+    );
+
+    const explicit = makeResumeHarness(
+      { providerId: 'anthropic' },
+      { kind: 'chat', mode: 'delegate-first' },
+    );
+    await explicit.subject.resumeSession({
+      sessionId,
+      tabId,
+      activate: true,
+      systemPrompt: 'Explicit persona',
+    });
+    expect(explicit.resumeSession).toHaveBeenCalledWith(
+      sessionId,
+      expect.objectContaining({ systemPrompt: 'Explicit persona' }),
+    );
+
+    const child = makeResumeHarness(
+      { providerId: 'anthropic', isChildSession: true },
+      { kind: 'chat', mode: 'delegate-first' },
+    );
+    await child.subject.resumeSession({ sessionId, tabId, activate: true });
+    expect(
+      child.resumeSession.mock.calls[0]?.[1]?.systemPrompt,
+    ).toBeUndefined();
+
+    const unsupported = makeResumeHarness(
+      { providerId: 'openai-codex' },
+      { kind: 'chat', mode: 'delegate-first' },
+    );
+    await unsupported.subject.resumeSession({
+      sessionId,
+      tabId,
+      activate: true,
+    });
+    expect(
+      unsupported.resumeSession.mock.calls[0]?.[1]?.systemPrompt,
+    ).toBeUndefined();
+  });
+
+  it('derives the persona in autoResumeIfInactive after runtime preparation instead of guessing before preparation', async () => {
+    const { subject, resumeSession } = service();
+    Object.assign(subject, {
+      sessionMetadataStore: {
+        get: jest.fn().mockResolvedValue({}),
+        getCliSessionsForRestore: jest.fn().mockResolvedValue([]),
+      },
+      historyRead: {
+        resolveSessionFolder: jest.fn().mockResolvedValue(workspacePath),
+        readForResume: jest.fn().mockResolvedValue({
+          resolvedWorkspacePath: workspacePath,
+          events: [],
+          stats: null,
+        }),
+      },
+      subagentRegistry: {
+        restoreResumableBySession: jest.fn().mockReturnValue(0),
+        hydrateResumeState: jest.fn().mockReturnValue(0),
+        isResumeStateHydrated: jest.fn().mockReturnValue(true),
+        getInterruptedBySession: jest.fn().mockReturnValue([]),
+        registerFromHistoryEvents: jest.fn().mockReturnValue(0),
+        getResumableBySession: jest.fn().mockReturnValue([]),
+      },
+      workspaceProviderProfileResolver: {
+        resolveStoredModel: jest.fn(
+          (_path: string, model: string) => model || 'default',
+        ),
+        resolveProviderProfileForWorkspace: jest
+          .fn()
+          .mockResolvedValue({ providerId: 'openai-codex' }),
+      },
+      delegateFirst: {
+        sessionState: jest.fn().mockReturnValue({
+          kind: 'chat',
+          mode: 'delegate-first',
+        }),
+      },
+    });
+    const result = await subject.resumeSession({
+      sessionId,
+      tabId,
+      activate: true,
+    });
+    expect(result.activated).toBe(true);
+    expect(resumeSession.mock.calls[0]?.[1]?.systemPrompt).toBeUndefined();
   });
 });

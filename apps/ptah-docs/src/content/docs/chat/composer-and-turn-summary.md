@@ -60,6 +60,16 @@ To turn live voice off, click the icon at the top right of the composer again. Y
 
 A voice icon marks the session in the Sessions rail. When a different session or page is open, the control in the title bar shows the session. Use it to open the session, to mute it, or to stop live voice. The dictate button of agent lanes does not work while live voice is on.
 
+### Your preferences for the voice agent
+
+Open **Settings > Search & Voice** on the desktop. Under **Voice**, write how you want the agent to speak or work. You can use up to 2,000 characters. Select **Save**.
+
+These preferences apply in Command Center with **Hands-on** off and in chats with **Delegate first** on. They apply across workspaces on this computer. Child sessions and lanes do not use them. The built-in rules still apply.
+
+Changes apply when you send a message while the chat is idle. Queued messages may still use the old preferences. Ptah CLI reads your preferences when a session starts or resumes.
+
+Messages from paired devices use the same preferences, and you can view and edit them there too. To remove them, clear the field and save again.
+
 ### What leaves your computer
 
 Local engines process speech on your computer. With a cloud speech-to-text engine, your voice goes to that provider. PtahCode asks you one time in each run of the app, before the microphone opens. With a cloud text-to-speech engine, the text that Ptah speaks goes to that provider.

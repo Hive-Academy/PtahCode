@@ -243,6 +243,46 @@ export {
   isCronMutatingTool,
   type CronMutatingToolBaseName,
 } from './lib/permission/cron-tool-policy';
+export {
+  BOT_RUN_POLICY_PROVIDER_TOKEN,
+  botPolicyInitialLevel,
+  type BotRunPolicyLookup,
+  type BotRunPolicyLookupIds,
+  type BotRunPolicyProvider,
+} from './lib/permission/bot-run-policy.provider';
+export {
+  BOT_RUN_ATTENDANCE_TOKEN,
+  UNATTENDED_BOT_RUN_ATTENDANCE,
+  type BotRunAttendanceLookup,
+  type BotRunAttendancePort,
+  type PromptAnswerSource,
+} from './lib/permission/bot-run-attendance.port';
+export {
+  SAFE_TOOLS,
+  DANGEROUS_TOOLS,
+  NETWORK_TOOLS,
+} from './lib/permission/permission-tool-classifier';
+export {
+  BOT_HOST_DENIED_BUILTIN_TOOLS,
+  BOT_HOST_DENIED_MCP_BASE_NAMES,
+  BOT_HOST_DENIED_TOOLS,
+  isBotHostDeniedTool,
+  matchesBotToolEntry,
+  matchesBotToolList,
+} from './lib/permission/bot-host-denied-tools';
+export {
+  BOT_POLICY_ERROR_DENY_MESSAGE,
+  BOT_POLICY_INACTIVE_DENY_MESSAGE,
+  BOT_POLICY_NO_NEXT_CALLBACK_DENY_MESSAGE,
+  BOT_POLICY_UNAVAILABLE_DENY_MESSAGE,
+  createBotRunPolicyGate,
+  decideBotToolCall,
+  type BotRunPolicyGate,
+  type BotRunPolicyGateOptions,
+  type BotToolCallDecision,
+  type BotToolCallSeam,
+  type DecideBotToolCallInput,
+} from './lib/permission/bot-run-policy-gate';
 export type { IAuthEnvProvider } from './lib/auth-env.port';
 export {
   MODEL_DISPATCH_PROVENANCE_TAP,
@@ -270,6 +310,7 @@ export {
   SdkError,
   SessionNotActiveError,
   SessionAdmissionRefusedError,
+  type SessionAdmissionRefusedReason,
   ModelNotAvailableError,
   AuthRequiredError,
   CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
@@ -401,6 +442,10 @@ export {
 } from './lib/helpers';
 export { SessionLifecycleManager } from './lib/helpers';
 export { SessionRegistry } from './lib/helpers/session-lifecycle/session-registry.service';
+export type {
+  BotTurnDispatch,
+  BotTurnDispatchListener,
+} from './lib/helpers/session-lifecycle/session-stream-pump.service';
 export {
   isRootBusy,
   whenRootQuiet,
@@ -714,6 +759,11 @@ export {
   type SurfaceRequestKind,
   type SurfaceRoute,
   type SurfaceRouteOptions,
+  VISUAL_REPORTS_FORM_TABLE,
+  VISUAL_REPORTS_TEXT,
+  VISUAL_REPORTS_TEXT_CODEX,
+  visualReportsActive,
+  type VisualReportsGateSession,
 } from './lib/prompt-harness';
 export { PluginLoaderService } from './lib/helpers';
 export {

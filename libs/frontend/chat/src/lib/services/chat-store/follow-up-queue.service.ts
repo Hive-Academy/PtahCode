@@ -31,8 +31,11 @@ import {
 import { StreamingHandlerService } from '@ptah-extension/chat-streaming';
 import type { SendMessageOptions, TabState } from '@ptah-extension/chat-types';
 import { ActionBannerService } from '../action-banner.service';
+import type { ComposerDraftImage } from '../composer-draft.store';
 import { ComposerRestoreService } from '../composer-restore.service';
+import type { ChatFile } from '../file-picker.service';
 import {
+  FollowUpQueueBridgeSlot,
   MessageSenderService,
   SESSION_FOLDER_UNAVAILABLE_CODE,
   type SendOutcome,
@@ -55,6 +58,7 @@ import { isTabBusyGenerating } from './tab-busy';
 /** The backend's slash-command test: a message is a command only when it starts with one. */
 const SLASH_COMMAND = /^\/[a-zA-Z]/;
 const LOG = 'FollowUpQueueService';
+let nextRestoredImageSequence = 0;
 const ADVISORY_RECHECK_MS = 2_000;
 const MAX_ADVISORY_RECHECK_MS = 30_000;
 const WAITING_FOR_QUIET = 'Waiting for the session to be quiet';
@@ -89,6 +93,18 @@ export function takePendingManualWrapUpNotice(sessionId: string): boolean {
 }
 
 export type AdvisoryOutcome = 'delivered' | 'withdrawn' | 'failed' | 'stopped';
+
+export type QueuedFollowUpOptions = SendMessageOptions & {
+  readonly commandCenterStatusContext?: string;
+  readonly ownerToken?: string;
+  readonly idleOnly?: boolean;
+};
+
+type AttachmentOutcome = 'never-admitted' | 'possibly-used';
+
+type RestorableFollowUpEntry = QueuedFollowUpEntry & {
+  readonly attachmentOutcome?: AttachmentOutcome;
+};
 
 interface BudgetAdvisory {
   readonly sessionId: string;
@@ -131,10 +147,28 @@ interface PendingBudgetAdvisory extends BudgetAdvisory {
   outcome?: AdvisoryOutcome;
 }
 const RECEIPT_RECHECK_DELAYS_MS = [2000, 4000, 8000, 16000, 30000] as const;
+const BUSY_RETRY_DELAYS_MS = [250, 500, 1000] as const;
+const BUSY_REFUSAL_CODES = new Set<string>([
+  'CODEX_BUSY',
+  'PROVIDER_SESSION_BUSY',
+  'TURN_IN_FLIGHT',
+]);
 const COMMITTED_RECEIPT_DEADLINE_MS = 10 * 60 * 1000;
 /** Shown when the outcome is unknown: the backend may still deliver the message. */
 const UNCONFIRMED_SEND_MESSAGE =
   'Could not confirm whether the queued message was sent. It is back in the composer.';
+
+type BusyRetryState = {
+  attempts: number;
+  blocked: boolean;
+  sawBusy: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
+type CancelledSubmit = {
+  readonly mode: 'stop' | 'error';
+  readonly error?: string;
+};
 
 type ReceiptCheck = {
   timer?: ReturnType<typeof setTimeout>;
@@ -232,6 +266,7 @@ export class FollowUpQueueService {
   private readonly authState = inject(AuthStateService);
   private readonly validator = inject(MessageValidationService);
   private readonly logger = inject(LoggingService);
+  private readonly bridgeSlot = inject(FollowUpQueueBridgeSlot);
   private readonly budgetAdvisories = new Map<string, PendingBudgetAdvisory>();
   private readonly stoppingBudgetAdvisories = new Set<PendingBudgetAdvisory>();
   private readonly advisoryWait = signal<ReadonlyMap<string, string>>(
@@ -245,8 +280,29 @@ export class FollowUpQueueService {
 
   /** Tabs with one send in flight: one at a time per tab keeps FIFO order. */
   private readonly sending = new Set<string>();
+  /** Tabs currently entering `sender.send` for a held slash command. */
+  private readonly sendingCommandTabs = new Set<string>();
+  private readonly attachmentOutcomes = new Map<string, AttachmentOutcome>();
+  /** Held entries settled by `takeHeldForStop`, keyed by tabId, so Stop restores attachments too. */
+  private readonly stopHeldEntries = new Map<string, QueuedFollowUpEntry[]>();
+  /** Backend-withdrawn entry options captured before `handleStateEvent` settles the store entry during Stop. */
+  private readonly stopWithdrawnOptions = new Map<
+    string,
+    QueuedFollowUpOptions
+  >();
+  /** Head-priority clientMessageIds per tab (e.g. busy-refused direct continues re-queued at head). */
+  private readonly headPriorityByTab = new Map<string, string[]>();
+  /** Busy-refused submit entries kept held at head for turn-end or bounded backoff retry. */
+  private readonly busyRetries = new Map<string, BusyRetryState>();
+  /** Tabs currently between `beginStop` and `endStop`; cleared on `endStop`. */
+  private readonly stoppingTabs = new Set<string>();
+  /** Tabs associated with an active Stop keyed by sessionId. */
+  private readonly stopTabsBySession = new Map<string, Set<string>>();
+  /** In-flight `submitting` entries cancelled by Stop or `draftHeld`, keyed by clientMessageId. */
+  private readonly cancelledSubmits = new Map<string, CancelledSubmit>();
 
   constructor() {
+    this.bridgeSlot.current = this;
     const destroyRef = inject(DestroyRef);
     destroyRef.onDestroy(
       this.tabManager.onTabClosed((event) => this.onTabClosed(event)),
@@ -268,6 +324,16 @@ export class FollowUpQueueService {
       this.heldHandoffTabs.clear();
       this.observedHandoffs.clear();
       this.workSince.clear();
+      this.sendingCommandTabs.clear();
+      this.stopHeldEntries.clear();
+      this.attachmentOutcomes.clear();
+      this.stopWithdrawnOptions.clear();
+      this.headPriorityByTab.clear();
+      for (const id of [...this.busyRetries.keys()]) this.clearBusyRetry(id);
+      this.stoppingTabs.clear();
+      this.stopTabsBySession.clear();
+      this.cancelledSubmits.clear();
+      if (this.bridgeSlot.current === this) this.bridgeSlot.current = null;
       if (this.advisoryTimer !== null) clearTimeout(this.advisoryTimer);
     });
     // Wakes only while something is held: with no held item the effect reads
@@ -863,6 +929,11 @@ export class FollowUpQueueService {
     return this.store.hasPendingForView(tabId, tab?.claudeSessionId ?? null);
   }
 
+  /** Whether `sendCommand` is synchronously dispatching a held slash command on `tabId`. */
+  isSendingCommand(tabId: string): boolean {
+    return this.sendingCommandTabs.has(tabId);
+  }
+
   /**
    * Queue `content` for the tab (the caller decided the tab cannot take a
    * normal send now). Returns at once, before any RPC, so the composer can
@@ -871,7 +942,8 @@ export class FollowUpQueueService {
   enqueue(
     tabId: string,
     content: string,
-    options?: SendMessageOptions & { ownerToken?: string },
+    options?: QueuedFollowUpOptions,
+    placement?: { readonly atHead?: boolean },
   ): QueuedFollowUpRef | null {
     const validation = this.validator.validate(content);
     if (!validation.valid) {
@@ -879,14 +951,23 @@ export class FollowUpQueueService {
       return null;
     }
     const sanitized = this.validator.sanitize(content);
-    const sendOptions: SendMessageOptions = {
+    const sendOptions: QueuedFollowUpOptions = {
       ...(options?.origin && { origin: options.origin }),
       ...(options?.authoredText !== undefined && {
         authoredText: options.authoredText,
       }),
+      ...(options?.workspacePath !== undefined && {
+        workspacePath: options.workspacePath,
+      }),
       ...(options?.files?.length ? { files: options.files } : {}),
       ...(options?.images?.length ? { images: options.images } : {}),
       ...(options?.effort !== undefined ? { effort: options.effort } : {}),
+      ...(options?.commandCenterStatusContext !== undefined && {
+        commandCenterStatusContext: options.commandCenterStatusContext,
+      }),
+      ...(options?.ownerToken !== undefined && {
+        ownerToken: options.ownerToken,
+      }),
     };
     const ownerToken = options?.ownerToken;
     const tab = this.findTab(tabId);
@@ -910,6 +991,10 @@ export class FollowUpQueueService {
       phase: 'held',
     };
     this.store.add(entry);
+    if (placement?.atHead) {
+      const existing = this.headPriorityByTab.get(tabId) ?? [];
+      this.headPriorityByTab.set(tabId, [entry.clientMessageId, ...existing]);
+    }
     this.pump(tabId);
     return {
       clientMessageId: entry.clientMessageId,
@@ -976,10 +1061,22 @@ export class FollowUpQueueService {
             content: entry.content,
             tabId: entry.tabId,
           });
+          if (
+            entry.options?.files?.length ||
+            entry.options?.images?.length ||
+            this.isOwnerEntry(entry)
+          ) {
+            this.stopWithdrawnOptions.set(
+              entry.clientMessageId,
+              entry.ownerToken !== undefined
+                ? { ...entry.options, ownerToken: entry.ownerToken }
+                : (entry.options ?? {}),
+            );
+          }
         }
         // The caller that withdrew it (Withdraw or Stop) restores the text
         // from its own reply.
-        this.store.settle(entry.clientMessageId, 'withdrawn');
+        this.settleEntry(entry.clientMessageId, 'withdrawn');
         return;
       case 'failed':
         this.logger.warn(LOG, 'queued follow-up failed push', {
@@ -1013,7 +1110,7 @@ export class FollowUpQueueService {
       this.cancelReceiptCheck(clientMessageId);
       const entry = this.store.get(clientMessageId);
       const owned = entry?.sessionId === sessionId ? entry : undefined;
-      if (owned) this.store.settle(clientMessageId, outcome);
+      if (owned) this.settleEntry(clientMessageId, outcome);
       // `tabs()` has only the active workspace. The user can change it between
       // Send now and the boundary, and no later event adds the bubble.
       const owner = owned && this.findTab(owned.tabId);
@@ -1148,8 +1245,10 @@ export class FollowUpQueueService {
     const entry = this.store.get(ref.clientMessageId);
     if (!entry || entry.phase === 'submitting') return false;
     if (entry.phase === 'held') {
-      this.store.settle(entry.clientMessageId, 'withdrawn');
-      if (options.restore) this.toComposer(entry.tabId, [entry.content]);
+      const settled = this.settleEntry(entry.clientMessageId, 'withdrawn');
+      if (options.restore) {
+        this.restoreEntriesToComposer(entry.tabId, [settled ?? entry]);
+      }
       this.pump(entry.tabId);
       return true;
     }
@@ -1162,8 +1261,10 @@ export class FollowUpQueueService {
         clientMessageId: entry.clientMessageId,
       });
       if (!result.success || result.data?.withdrawn !== true) return false;
-      this.store.settle(entry.clientMessageId, 'withdrawn');
-      if (options.restore) this.toComposer(entry.tabId, [entry.content]);
+      const settled = this.settleEntry(entry.clientMessageId, 'withdrawn');
+      if (options.restore) {
+        this.restoreEntriesToComposer(entry.tabId, [settled ?? entry]);
+      }
       this.pump(entry.tabId);
       return true;
     } catch (error: unknown) {
@@ -1248,16 +1349,60 @@ export class FollowUpQueueService {
    * session so none of them starts a turn after the interrupt.
    */
   takeHeldForStop(tabId: string, sessionId: string): readonly string[] {
+    const tracked = this.stopTabsBySession.get(sessionId) ?? new Set<string>();
+    tracked.add(tabId);
+    this.stopTabsBySession.set(sessionId, tracked);
     const held = this.store
       .forView(tabId, sessionId)
       .filter((entry) => entry.phase === 'held');
-    for (const entry of held)
-      this.store.settle(entry.clientMessageId, 'withdrawn');
-    return held.map((entry) => entry.content);
+    const settled: QueuedFollowUpEntry[] = [];
+    for (const entry of held) {
+      const removed = this.settleEntry(entry.clientMessageId, 'withdrawn');
+      if (removed) settled.push(removed);
+    }
+    const composerSettled = settled.filter(
+      (entry) => !this.isOwnerEntry(entry),
+    );
+    if (
+      composerSettled.some(
+        (entry) =>
+          (entry.options?.files?.length ?? 0) > 0 ||
+          (entry.options?.images?.length ?? 0) > 0,
+      )
+    ) {
+      const existing = this.stopHeldEntries.get(tabId) ?? [];
+      this.stopHeldEntries.set(tabId, [...existing, ...composerSettled]);
+    }
+    return composerSettled.map((entry) => entry.content);
   }
 
   beginStop(sessionId: string): void {
     this.stopWithdrawals.set(sessionId, []);
+    const tabsToStop = new Set(this.stopTabsBySession.get(sessionId) ?? []);
+    for (const tab of this.tabManager.tabs?.() ?? []) {
+      if (tab.claudeSessionId === sessionId) tabsToStop.add(tab.id);
+    }
+    for (const tab of this.tabManager.findBackgroundTabsBySessionId?.(
+      sessionId,
+    ) ?? []) {
+      tabsToStop.add(tab.id);
+    }
+    for (const entry of this.store.entries()) {
+      if (entry.sessionId === sessionId) tabsToStop.add(entry.tabId);
+    }
+    this.stopTabsBySession.set(sessionId, tabsToStop);
+    for (const tabId of tabsToStop) {
+      this.stoppingTabs.add(tabId);
+      this.sender.beginStopForTab?.(tabId);
+      for (const entry of this.store.forTab(tabId)) {
+        if (
+          entry.phase === 'submitting' &&
+          (entry.sessionId === null || entry.sessionId === sessionId)
+        ) {
+          this.cancelledSubmits.set(entry.clientMessageId, { mode: 'stop' });
+        }
+      }
+    }
     const advisory = this.budgetAdvisories.get(sessionId);
     if (!advisory?.automatic) return;
     if (advisory.phase === 'held') {
@@ -1270,6 +1415,22 @@ export class FollowUpQueueService {
   endStop(
     sessionId: string,
   ): readonly (QueuedFollowUpSnapshot & { tabId: string })[] {
+    const tabsToStop = this.stopTabsBySession.get(sessionId);
+    this.stopTabsBySession.delete(sessionId);
+    if (tabsToStop) {
+      for (const tabId of tabsToStop) {
+        const stillStopping = [...this.stopTabsBySession.values()].some((set) =>
+          set.has(tabId),
+        );
+        if (!stillStopping) {
+          this.stoppingTabs.delete(tabId);
+          this.sender.endStopForTab?.(tabId);
+          queueMicrotask(() => {
+            if (!this.destroyed) this.pump(tabId);
+          });
+        }
+      }
+    }
     const withdrawn = this.stopWithdrawals.get(sessionId) ?? [];
     this.stopWithdrawals.delete(sessionId);
     const advisory = [...this.stoppingBudgetAdvisories].find(
@@ -1278,6 +1439,13 @@ export class FollowUpQueueService {
     // The caller restores the abort reply immediately after collecting pushes.
     if (advisory)
       queueMicrotask(() => this.stoppingBudgetAdvisories.delete(advisory));
+    if (withdrawn.length > 0) {
+      queueMicrotask(() => {
+        for (const item of withdrawn) {
+          this.stopWithdrawnOptions.delete(item.clientMessageId);
+        }
+      });
+    }
     return withdrawn;
   }
 
@@ -1308,51 +1476,140 @@ export class FollowUpQueueService {
         this.settleBudgetAdvisory(advisory, 'stopped');
         return false;
       });
+    const withdrawnByTab = new Map<string, QueuedFollowUpEntry[]>();
     for (const snapshot of snapshots) {
-      this.store.settle(snapshot.clientMessageId, 'withdrawn');
+      const settled = this.settleEntry(snapshot.clientMessageId, 'withdrawn');
+      const options: QueuedFollowUpOptions | undefined =
+        (settled?.options as QueuedFollowUpOptions | undefined) ??
+        this.stopWithdrawnOptions.get(snapshot.clientMessageId);
+      const ownerToken = settled?.ownerToken ?? options?.ownerToken;
+      this.stopWithdrawnOptions.delete(snapshot.clientMessageId);
+      const list = withdrawnByTab.get(snapshot.tabId) ?? [];
+      list.push({
+        clientMessageId: snapshot.clientMessageId,
+        tabId: snapshot.tabId,
+        sessionId: settled?.sessionId ?? null,
+        content: snapshot.content,
+        ...(options ? { options } : {}),
+        ...(ownerToken !== undefined ? { ownerToken } : {}),
+        isCommand: settled?.isCommand ?? false,
+        phase: 'queued',
+      });
+      withdrawnByTab.set(snapshot.tabId, list);
     }
-    for (const owner of new Set(snapshots.map((snapshot) => snapshot.tabId))) {
-      this.toComposer(
-        owner,
-        snapshots
-          .filter((snapshot) => snapshot.tabId === owner)
-          .map((snapshot) => snapshot.content),
-      );
+    for (const [owner, entries] of withdrawnByTab) {
+      this.restoreEntriesToComposer(owner, entries);
     }
+    const heldEntries = this.stopHeldEntries.get(tabId);
+    this.stopHeldEntries.delete(tabId);
     this.toComposer(tabId, heldTexts);
+    if (heldTexts.length > 0 && heldEntries?.length) {
+      this.restoreEntryAttachmentsToComposer(tabId, heldEntries);
+    }
   }
 
   /**
-   * A failed turn (`chat:error`): nothing the renderer holds may start a turn
-   * on its own afterwards. Held items become a composer draft.
+   * A failed turn (`chat:error` or abandoned initial start): nothing the
+   * renderer holds may start a turn on its own afterwards. Held items become a
+   * composer draft with their attachments intact.
    */
-  draftHeld(tabId: string): void {
+  draftHeld(
+    tabId: string,
+    options?: { readonly cancelled?: boolean; readonly error?: string },
+  ): void {
+    const mode: 'stop' | 'error' = options?.cancelled ? 'stop' : 'error';
+    const cancelInfo: CancelledSubmit = {
+      mode,
+      ...(options?.error ? { error: options.error } : {}),
+    };
+    for (const entry of this.store.forTab(tabId)) {
+      if (entry.phase === 'submitting') {
+        this.cancelledSubmits.set(entry.clientMessageId, cancelInfo);
+      }
+    }
+    this.sender.cancelInFlightContinues?.(tabId, mode);
     const held = this.store.forTab(tabId).filter((e) => e.phase === 'held');
-    for (const entry of held)
-      this.store.settle(entry.clientMessageId, 'failed');
-    this.toComposer(
-      tabId,
-      held.map((entry) => entry.content),
+    if (held.length === 0) return;
+    const outcome = options?.cancelled ? 'withdrawn' : 'failed';
+    const settled: QueuedFollowUpEntry[] = [];
+    for (const entry of held) {
+      const removed = this.settleEntry(entry.clientMessageId, outcome);
+      if (removed) settled.push(removed);
+    }
+    const composerSettled = settled.filter(
+      (entry) => !this.isOwnerEntry(entry),
     );
+    this.restoreEntriesToComposer(tabId, composerSettled);
+    if (!options?.cancelled && options?.error) {
+      this.logger.warn(LOG, 'held start abandoned', {
+        tabId,
+        error: options.error,
+      });
+      if (composerSettled.length > 0) {
+        this.actionBanner.showError(
+          'A queued message was not sent. It is back in the composer.',
+          tabId,
+        );
+      }
+    }
   }
 
-  /** Send the oldest held item of the tab when nothing blocks it. */
-  private pump(tabId: string): void {
+  restoreCancelledDirectContinue(
+    tabId: string,
+    content: string,
+    options?: QueuedFollowUpOptions,
+  ): void {
+    const entry: QueuedFollowUpEntry = {
+      clientMessageId: '',
+      tabId,
+      sessionId: null,
+      content,
+      ...(options ? { options } : {}),
+      ...(options?.ownerToken !== undefined
+        ? { ownerToken: options.ownerToken }
+        : {}),
+      isCommand: SLASH_COMMAND.test(content.trim()),
+      phase: 'held',
+    };
+    this.restoreEntriesToComposer(tabId, [entry]);
+  }
+
+  /** Send the oldest runnable held item of the tab when nothing blocks it. */
+  pump(tabId: string): void {
     if (this.sending.has(tabId)) return;
+    if (this.stoppingTabs.has(tabId)) return;
+    if (this.sender.isDirectContinueInFlight?.(tabId)) return;
     const tab = this.findTab(tabId);
     if (!tab) return;
     const bound = tab.claudeSessionId;
     if (!bound) return; // a new session is still starting
     this.draftHeldOfOtherSessions(tab, bound);
     const entries = this.store.forTab(tabId);
-    const index = entries.findIndex((e) => e.phase === 'held');
-    if (index < 0) return;
-    const entry = entries[index];
-    if (this.sendLock.isHeld(tabId, entry.ownerToken)) return;
+    const candidate = this.nextRunnableEntry(tabId, entries);
+    if (!candidate) return;
+    const { entry, index } = candidate;
+    const busyRetry = this.busyRetries.get(entry.clientMessageId);
+    if (busyRetry?.blocked) {
+      if (!this.isIdle(tab)) {
+        busyRetry.sawBusy = true;
+        return;
+      }
+      if (!busyRetry.sawBusy) return;
+      if (busyRetry.timer !== undefined) {
+        clearTimeout(busyRetry.timer);
+        busyRetry.timer = undefined;
+      }
+      busyRetry.blocked = false;
+    }
     if (entry.isCommand) {
-      // Every older item must be settled and the turn over: the backend
-      // runs a slash command only as a normal turn.
-      if (index > 0 || !this.isIdle(tab)) return;
+      // Every older item (not merely held by the send lock) must be settled and
+      // the turn over: the backend runs a slash command only as a normal turn.
+      if (
+        this.hasBlockingPredecessorForCommand(tabId, entries, index) ||
+        !this.isIdle(tab)
+      ) {
+        return;
+      }
       if (HANDOFF_SLASH.test(entry.content.trim())) {
         if (!this.heldHandoffTabs.has(tabId))
           void this.checkHeldHandoff(entry, bound);
@@ -1361,8 +1618,76 @@ export class FollowUpQueueService {
       }
       return;
     }
-    if (entries.slice(0, index).some((e) => e.phase === 'submitting')) return;
+    if (entries.some((e) => e.phase === 'submitting')) return;
     void this.submit(entry, bound);
+  }
+
+  private nextRunnableEntry(
+    tabId: string,
+    entries: readonly QueuedFollowUpEntry[],
+  ): { readonly entry: QueuedFollowUpEntry; readonly index: number } | null {
+    const rawHeadIds = this.headPriorityByTab.get(tabId);
+    if (rawHeadIds && rawHeadIds.length > 0) {
+      const liveIds = rawHeadIds.filter((id) =>
+        entries.some((e) => e.clientMessageId === id),
+      );
+      if (liveIds.length === 0) {
+        this.headPriorityByTab.delete(tabId);
+      } else {
+        if (liveIds.length !== rawHeadIds.length) {
+          this.headPriorityByTab.set(tabId, liveIds);
+        }
+        for (const id of liveIds) {
+          const index = entries.findIndex((e) => e.clientMessageId === id);
+          if (index < 0) continue;
+          const entry = entries[index];
+          if (
+            entry.phase === 'held' &&
+            !this.sendLock.isHeld(tabId, entry.ownerToken)
+          ) {
+            return { entry, index };
+          }
+        }
+      }
+    }
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index];
+      if (
+        entry.phase === 'held' &&
+        !this.sendLock.isHeld(tabId, entry.ownerToken)
+      ) {
+        return { entry, index };
+      }
+    }
+    return null;
+  }
+
+  private isHeadPriority(tabId: string, clientMessageId: string): boolean {
+    return (
+      this.headPriorityByTab.get(tabId)?.includes(clientMessageId) ?? false
+    );
+  }
+
+  private hasBlockingPredecessorForCommand(
+    tabId: string,
+    entries: readonly QueuedFollowUpEntry[],
+    commandIndex: number,
+  ): boolean {
+    const commandId = entries[commandIndex]?.clientMessageId;
+    if (
+      entries.some(
+        (e) =>
+          e.clientMessageId !== commandId &&
+          this.isHeadPriority(tabId, e.clientMessageId),
+      )
+    ) {
+      return true;
+    }
+    return entries
+      .slice(0, commandIndex)
+      .some(
+        (e) => e.phase !== 'held' || !this.sendLock.isHeld(tabId, e.ownerToken),
+      );
   }
 
   private async checkHeldHandoff(
@@ -1383,12 +1708,17 @@ export class FollowUpQueueService {
     const status = await this.readHandoffWork(tabId, sessionId);
     this.sending.delete(tabId);
     const tab = this.findTab(tabId);
-    const head = this.store.forTab(tabId)[0];
+    const entries = this.store.forTab(tabId);
+    const index = entries.findIndex(
+      (e) => e.clientMessageId === clientMessageId,
+    );
+    const current = index >= 0 ? entries[index] : undefined;
     if (
       this.destroyed ||
       tab?.claudeSessionId !== sessionId ||
-      head?.clientMessageId !== clientMessageId ||
-      head.phase !== 'held'
+      !current ||
+      current.phase !== 'held' ||
+      this.hasBlockingPredecessorForCommand(tabId, entries, index)
     ) {
       this.heldHandoffTabs.delete(tabId);
       if (!this.destroyed) this.pump(tabId);
@@ -1424,12 +1754,12 @@ export class FollowUpQueueService {
         (e) =>
           e.phase === 'held' && e.sessionId !== null && e.sessionId !== bound,
       );
-    for (const entry of stale)
-      this.store.settle(entry.clientMessageId, 'failed');
-    this.toComposer(
-      tab.id,
-      stale.map((entry) => entry.content),
-    );
+    const settled: QueuedFollowUpEntry[] = [];
+    for (const entry of stale) {
+      const removed = this.settleEntry(entry.clientMessageId, 'failed');
+      if (removed) settled.push(removed);
+    }
+    this.restoreEntriesToComposer(tab.id, settled);
   }
 
   private async submit(
@@ -1438,18 +1768,31 @@ export class FollowUpQueueService {
   ): Promise<void> {
     const { tabId, clientMessageId } = entry;
     this.sending.add(tabId);
+    const previousAttachmentOutcome =
+      this.attachmentOutcomes.get(clientMessageId);
+    // An in-flight request can have consumed uploads even before its reply.
+    this.attachmentOutcomes.set(clientMessageId, 'possibly-used');
     this.store.update(clientMessageId, { phase: 'submitting', sessionId });
     let outcome: 'queued' | 'admitted' | 'failed' = 'failed';
     let startedTurn = false;
     let reason = UNKNOWN_FAILURE;
     let uncertain = false;
+    let busyRefusal = false;
+    let receiptCommitted = false;
+    if (this.stoppingTabs.has(tabId)) {
+      this.cancelledSubmits.set(clientMessageId, { mode: 'stop' });
+    }
     try {
+      const submitOptions: QueuedFollowUpOptions | undefined =
+        entry.ownerToken !== undefined
+          ? { ...entry.options, ownerToken: entry.ownerToken }
+          : entry.options;
       const result = await this.sender.submitQueuedFollowUp({
         content: entry.content,
         sessionId,
         tabId,
         clientMessageId,
-        options: entry.options,
+        options: submitOptions,
       });
       const data = result.data;
       if (
@@ -1460,6 +1803,17 @@ export class FollowUpQueueService {
         outcome = data?.queueState === 'queued' ? 'queued' : 'admitted';
         startedTurn = data?.enqueued === true && data.settled !== true;
       } else {
+        if (
+          data?.success === false &&
+          data.attachmentsNeverAdmitted === true &&
+          this.store.get(clientMessageId)?.phase === 'submitting'
+        ) {
+          // A later local refusal cannot prove non-use by an earlier attempt.
+          this.attachmentOutcomes.set(
+            clientMessageId,
+            previousAttachmentOutcome ?? 'never-admitted',
+          );
+        }
         const rawError = data?.error ?? result.error;
         const errorCode = data?.errorCode ?? result.errorCode;
         const timedOut =
@@ -1473,6 +1827,8 @@ export class FollowUpQueueService {
         );
         if (rawError === CARRY_OVER_BUSY_TEXT) reason = NEW_CHAT_FAILURE;
         const refusedCode = parseRpcUserErrorCode(errorCode);
+        busyRefusal =
+          refusedCode !== undefined && BUSY_REFUSAL_CODES.has(refusedCode);
         // The host log keeps only the console text, so the fields go in it too.
         this.logger.warn(
           LOG,
@@ -1494,44 +1850,198 @@ export class FollowUpQueueService {
         clientMessageId,
       });
     }
+    let abandonAttempted = false;
+    let admittedOutcome: 'delivered' | 'steered' = 'delivered';
     if (outcome === 'failed' && uncertain && this.store.get(clientMessageId)) {
+      const cancelAtTimeout =
+        this.cancelledSubmits.get(clientMessageId) ??
+        (this.stoppingTabs.has(tabId) ? { mode: 'stop' as const } : undefined);
+      abandonAttempted = Boolean(cancelAtTimeout);
       const receipt = await this.lookupReceipt(
         sessionId,
         tabId,
         clientMessageId,
+        abandonAttempted,
       );
+      receiptCommitted = receipt?.committed === true;
       if (receipt?.state === 'queued') outcome = 'queued';
-      if (receipt?.state === 'delivered' || receipt?.state === 'steered')
+      if (receipt?.state === 'delivered' || receipt?.state === 'steered') {
         outcome = 'admitted';
+        admittedOutcome = receipt.state;
+      }
       if (receipt?.state === 'rejected') {
         uncertain = false;
         reason = safeFailureReason(receipt.errorCode, false, false);
       }
     }
+    const cancelInfo =
+      this.cancelledSubmits.get(clientMessageId) ??
+      (this.stoppingTabs.has(tabId) ? { mode: 'stop' as const } : undefined);
+    this.cancelledSubmits.delete(clientMessageId);
     // A push may have settled it while the RPC was in flight.
     const current = this.store.get(clientMessageId);
     if (current) {
       if (outcome === 'queued') {
+        this.clearBusyRetry(clientMessageId);
         if (current.phase === 'submitting') {
           this.store.update(clientMessageId, { phase: 'queued' });
         }
       } else if (outcome === 'admitted') {
+        this.clearBusyRetry(clientMessageId);
         // The session was idle, so the message started a turn at once. Status
         // only: the turn's own turn_state (or its hidden status copy) ends it.
         if (startedTurn && this.findTab(tabId)?.claudeSessionId === sessionId) {
           this.tabManager.markStreaming(tabId);
         }
-        this.deliver(clientMessageId, 'delivered');
+        this.deliver(clientMessageId, admittedOutcome);
       } else if (current.phase === 'submitting') {
         if (uncertain) {
-          this.scheduleReceiptRecheck(entry, sessionId);
+          this.clearBusyRetry(clientMessageId);
+          if (cancelInfo && !receiptCommitted) {
+            await this.settleCancelledUncertainSubmit(
+              entry,
+              sessionId,
+              cancelInfo,
+              abandonAttempted,
+            );
+          } else {
+            this.scheduleReceiptRecheck(entry, sessionId);
+          }
+        } else if (cancelInfo) {
+          this.clearBusyRetry(clientMessageId);
+          this.settleCancelledSubmit(clientMessageId, cancelInfo);
+        } else if (busyRefusal && this.holdForBusyRetry(entry, tabId)) {
+          // Keep held at head until turn end or bounded backoff retry.
         } else {
+          this.clearBusyRetry(clientMessageId);
           this.fail(clientMessageId, reason);
         }
       }
     }
     this.sending.delete(tabId);
     this.pump(tabId);
+  }
+
+  private async settleCancelledUncertainSubmit(
+    entry: QueuedFollowUpEntry,
+    sessionId: SessionId,
+    cancelInfo: CancelledSubmit,
+    abandonAttempted: boolean,
+  ): Promise<void> {
+    const { clientMessageId, tabId } = entry;
+    if (!abandonAttempted) {
+      const receipt = await this.lookupReceipt(
+        sessionId,
+        tabId,
+        clientMessageId,
+        true,
+      );
+      const current = this.store.get(clientMessageId);
+      if (!current) return;
+      if (receipt?.state === 'queued') {
+        this.cancelledSubmits.delete(clientMessageId);
+        if (current.phase === 'submitting') {
+          this.store.update(clientMessageId, { phase: 'queued' });
+        }
+        return;
+      }
+      if (receipt?.state === 'delivered' || receipt?.state === 'steered') {
+        this.deliver(clientMessageId, receipt.state);
+        return;
+      }
+      if (current.phase !== 'submitting') return;
+      if (receipt?.state === 'pending' && receipt.committed) {
+        this.scheduleReceiptRecheck(entry, sessionId);
+        return;
+      }
+    }
+    this.settleCancelledSubmit(clientMessageId, cancelInfo);
+  }
+
+  private settleCancelledSubmit(
+    clientMessageId: string,
+    cancelInfo: CancelledSubmit,
+  ): void {
+    this.cancelledSubmits.delete(clientMessageId);
+    this.cancelReceiptCheck(clientMessageId);
+    const outcome = cancelInfo.mode === 'stop' ? 'withdrawn' : 'failed';
+    const settled = this.settleEntry(clientMessageId, outcome);
+    if (!settled || this.isOwnerEntry(settled)) return;
+    this.restoreEntriesToComposer(settled.tabId, [settled]);
+    if (cancelInfo.mode === 'error' && cancelInfo.error) {
+      this.logger.warn(LOG, 'held start abandoned', {
+        tabId: settled.tabId,
+        error: cancelInfo.error,
+      });
+      this.actionBanner.showError(
+        'A queued message was not sent. It is back in the composer.',
+        settled.tabId,
+      );
+    }
+  }
+
+  private holdForBusyRetry(entry: QueuedFollowUpEntry, tabId: string): boolean {
+    const { clientMessageId } = entry;
+    let state = this.busyRetries.get(clientMessageId);
+    const nextAttempt = state?.attempts ?? 0;
+    const delay = BUSY_RETRY_DELAYS_MS[nextAttempt];
+    if (delay === undefined) {
+      this.clearBusyRetry(clientMessageId);
+      return false;
+    }
+    if (!state) {
+      state = {
+        attempts: 0,
+        blocked: true,
+        sawBusy: false,
+      };
+      this.busyRetries.set(clientMessageId, state);
+      this.store.onSettled(clientMessageId, () =>
+        this.clearBusyRetry(clientMessageId),
+      );
+    }
+    if (state.timer !== undefined) clearTimeout(state.timer);
+    const tab = this.findTab(tabId);
+    state.attempts = nextAttempt + 1;
+    state.blocked = true;
+    state.sawBusy = tab ? !this.isIdle(tab) : false;
+    this.ensureHeadPriority(tabId, clientMessageId);
+    this.store.update(clientMessageId, { phase: 'held' });
+    state.timer = setTimeout(() => {
+      state.timer = undefined;
+      if (this.destroyed) return;
+      const current = this.store.get(clientMessageId);
+      if (!current || current.phase !== 'held') {
+        this.clearBusyRetry(clientMessageId);
+        return;
+      }
+      // While the turn still runs, wait for its end (pump retries then); the
+      // backoff only covers a tab that looks idle while the backend is busy.
+      const runningTab = this.findTab(tabId);
+      if (runningTab && !this.isIdle(runningTab)) {
+        state.sawBusy = true;
+        return;
+      }
+      state.blocked = false;
+      this.pump(tabId);
+    }, delay);
+    return true;
+  }
+
+  private clearBusyRetry(clientMessageId: string): void {
+    const state = this.busyRetries.get(clientMessageId);
+    if (!state) return;
+    if (state.timer !== undefined) clearTimeout(state.timer);
+    this.busyRetries.delete(clientMessageId);
+  }
+
+  private ensureHeadPriority(tabId: string, clientMessageId: string): void {
+    const existing = this.headPriorityByTab.get(tabId) ?? [];
+    if (existing[0] === clientMessageId) return;
+    this.headPriorityByTab.set(tabId, [
+      clientMessageId,
+      ...existing.filter((id) => id !== clientMessageId),
+    ]);
   }
 
   private scheduleReceiptRecheck(
@@ -1639,13 +2149,15 @@ export class FollowUpQueueService {
       tabId,
       clientMessageId,
     });
-    this.uncertainRetries.set(tabId, {
-      origin: entry.options?.origin,
-      authoredText: entry.options?.authoredText,
-      sessionId,
-      content: entry.content,
-      clientMessageId,
-    });
+    if (!this.isOwnerEntry(entry)) {
+      this.uncertainRetries.set(tabId, {
+        origin: entry.options?.origin,
+        authoredText: entry.options?.authoredText,
+        sessionId,
+        content: entry.content,
+        clientMessageId,
+      });
+    }
     this.fail(clientMessageId, undefined, UNCONFIRMED_SEND_MESSAGE);
   }
 
@@ -1742,15 +2254,44 @@ export class FollowUpQueueService {
   ): Promise<void> {
     const { tabId, clientMessageId } = entry;
     this.sending.add(tabId);
+    if (this.stoppingTabs.has(tabId)) {
+      this.cancelledSubmits.set(clientMessageId, { mode: 'stop' });
+    }
+    const previousAttachmentOutcome =
+      this.attachmentOutcomes.get(clientMessageId);
+    // An in-flight request can have consumed uploads even before its reply.
+    this.attachmentOutcomes.set(clientMessageId, 'possibly-used');
     this.store.update(clientMessageId, { phase: 'submitting', sessionId });
     let outcome: SendOutcome | undefined;
     try {
-      outcome = await this.sender.send(entry.content, {
-        ...entry.options,
-        tabId,
-        ...(entry.ownerToken ? { ownerToken: entry.ownerToken } : {}),
-      });
+      this.sendingCommandTabs.add(tabId);
+      let sending: Promise<SendOutcome>;
+      try {
+        sending = this.sender.send(entry.content, {
+          ...entry.options,
+          tabId,
+          ...(entry.ownerToken ? { ownerToken: entry.ownerToken } : {}),
+        });
+      } finally {
+        this.sendingCommandTabs.delete(tabId);
+      }
+      outcome = await sending;
       if (
+        outcome.success === false &&
+        outcome.attachmentsNeverAdmitted === true &&
+        this.store.get(clientMessageId)?.phase === 'submitting'
+      ) {
+        // Proof applies only to this attempt, never to an earlier uncertain send.
+        this.attachmentOutcomes.set(
+          clientMessageId,
+          previousAttachmentOutcome ?? 'never-admitted',
+        );
+      }
+      const commandCancelInfo =
+        this.cancelledSubmits.get(clientMessageId) ??
+        (this.stoppingTabs.has(tabId) ? { mode: 'stop' as const } : undefined);
+      if (
+        !commandCancelInfo &&
         isHandoffWorkBlocker(entry.content, outcome) &&
         this.store.get(clientMessageId)
       ) {
@@ -1767,9 +2308,22 @@ export class FollowUpQueueService {
     } finally {
       this.sending.delete(tabId);
     }
+    const commandCancelInfo =
+      this.cancelledSubmits.get(clientMessageId) ??
+      (this.stoppingTabs.has(tabId) ? { mode: 'stop' as const } : undefined);
+    this.cancelledSubmits.delete(clientMessageId);
     if (outcome?.success) {
       // The normal send path wrote its own bubble.
-      this.store.settle(clientMessageId, 'delivered');
+      this.settleEntry(clientMessageId, 'delivered');
+    } else if (commandCancelInfo) {
+      if (outcome?.draftAlreadyRestored) {
+        this.settleEntry(
+          clientMessageId,
+          commandCancelInfo.mode === 'stop' ? 'withdrawn' : 'failed',
+        );
+      } else {
+        this.settleCancelledSubmit(clientMessageId, commandCancelInfo);
+      }
     } else if (outcome?.errorCode === SESSION_FOLDER_UNAVAILABLE_CODE) {
       // The sender withdraws the prompt when the folder is unavailable.
       this.fail(
@@ -1789,11 +2343,26 @@ export class FollowUpQueueService {
           `${outcome.error ?? 'A queued command was not sent.'} The command is back in the composer.`,
         );
       }
-    } else if (this.store.settle(clientMessageId, 'failed')) {
+    } else if (this.settleEntry(clientMessageId, 'failed')) {
       // The sender kept the prompt as the failed bubble; do not duplicate it.
       this.actionBanner.showError('A queued command was not sent.', tabId);
     }
     this.pump(tabId);
+  }
+
+  private settleEntry(
+    clientMessageId: string,
+    outcome: Parameters<QueuedFollowUpStore['settle']>[1],
+  ): RestorableFollowUpEntry | null {
+    this.cancelledSubmits.delete(clientMessageId);
+    const attachmentOutcome = this.attachmentOutcomes.get(clientMessageId);
+    this.attachmentOutcomes.delete(clientMessageId);
+    const entry = this.store.settle(
+      clientMessageId,
+      outcome,
+      attachmentOutcome,
+    );
+    return entry ? { ...entry, attachmentOutcome } : null;
   }
 
   private deliver(
@@ -1801,8 +2370,9 @@ export class FollowUpQueueService {
     outcome: 'delivered' | 'steered',
     consumedAt?: number,
   ): void {
+    this.cancelledSubmits.delete(clientMessageId);
     this.cancelReceiptCheck(clientMessageId);
-    const entry = this.store.settle(clientMessageId, outcome);
+    const entry = this.settleEntry(clientMessageId, outcome);
     if (entry) this.appendDeliveredBubble(entry, consumedAt);
   }
 
@@ -1811,10 +2381,11 @@ export class FollowUpQueueService {
     reason?: string,
     message?: string,
   ): void {
+    this.cancelledSubmits.delete(clientMessageId);
     this.cancelReceiptCheck(clientMessageId);
-    const entry = this.store.settle(clientMessageId, 'failed');
-    if (!entry) return;
-    this.toComposer(entry.tabId, [entry.content]);
+    const entry = this.settleEntry(clientMessageId, 'failed');
+    if (!entry || this.isOwnerEntry(entry)) return;
+    this.restoreEntriesToComposer(entry.tabId, [entry]);
     this.actionBanner.showError(
       message ??
         (reason
@@ -1880,6 +2451,7 @@ export class FollowUpQueueService {
     }
     this.heldHandoffTabs.delete(event.tabId);
     this.cancelTabReceiptChecks(event.tabId);
+    this.stopHeldEntries.delete(event.tabId);
     if (event.kind === 'reset') {
       // The tab survives as a fresh conversation: what it still held goes
       // back to its composer; items already in the backend stay with the old
@@ -1887,6 +2459,13 @@ export class FollowUpQueueService {
       this.draftHeld(event.tabId);
       return;
     }
+    for (const entry of this.store.forTab(event.tabId)) {
+      this.stopWithdrawnOptions.delete(entry.clientMessageId);
+      this.cancelledSubmits.delete(entry.clientMessageId);
+      this.attachmentOutcomes.delete(entry.clientMessageId);
+    }
+    this.clearTabStopState(event.tabId);
+    this.headPriorityByTab.delete(event.tabId);
     this.store.removeTab(event.tabId);
     this.composerRestore.discard(event.tabId);
   }
@@ -1896,15 +2475,137 @@ export class FollowUpQueueService {
     for (const tabId of tabIds) {
       if (this.findTab(tabId)) continue;
       this.cancelTabReceiptChecks(tabId);
+      this.stopHeldEntries.delete(tabId);
+      for (const entry of this.store.forTab(tabId)) {
+        this.stopWithdrawnOptions.delete(entry.clientMessageId);
+        this.cancelledSubmits.delete(entry.clientMessageId);
+        this.attachmentOutcomes.delete(entry.clientMessageId);
+      }
+      this.clearTabStopState(tabId);
+      this.headPriorityByTab.delete(tabId);
       this.store.removeTab(tabId);
       this.composerRestore.discard(tabId);
     }
+  }
+
+  private clearTabStopState(tabId: string): void {
+    this.stoppingTabs.delete(tabId);
+    for (const [sessionId, set] of this.stopTabsBySession) {
+      set.delete(tabId);
+      if (set.size === 0) this.stopTabsBySession.delete(sessionId);
+    }
+    this.sender.endStopForTab?.(tabId);
   }
 
   private noteFor(entry: QueuedFollowUpEntry, note: string): void {
     if (this.store.get(entry.clientMessageId)) {
       this.store.update(entry.clientMessageId, { note });
     }
+  }
+
+  private isOwnerEntry(
+    entry: Pick<QueuedFollowUpEntry, 'ownerToken' | 'options'>,
+  ): boolean {
+    const opts = entry.options as QueuedFollowUpOptions | undefined;
+    return Boolean(
+      entry.ownerToken ||
+      opts?.ownerToken ||
+      opts?.commandCenterStatusContext !== undefined,
+    );
+  }
+
+  private restoreEntriesToComposer(
+    tabId: string,
+    entries: readonly RestorableFollowUpEntry[],
+  ): void {
+    const composerEntries = entries.filter(
+      (entry) => !this.isOwnerEntry(entry),
+    );
+    if (composerEntries.length === 0 || !this.findTab(tabId)) return;
+    this.composerRestore.restore(
+      tabId,
+      composerEntries.map((entry) => entry.content),
+    );
+    this.restoreEntryAttachmentsToComposer(tabId, composerEntries);
+  }
+
+  private restoreEntryAttachmentsToComposer(
+    tabId: string,
+    entries: readonly RestorableFollowUpEntry[],
+  ): void {
+    if (entries.length === 0 || !this.findTab(tabId)) return;
+    const files: ChatFile[] = [];
+    const images: ComposerDraftImage[] = [];
+    let imageIndex = 0;
+    let omittedUploads = false;
+    for (const entry of entries) {
+      // Acceptance can release uploads before the queued receipt reaches us.
+      // Held retries may already have reached the host; only proven non-use
+      // (or a draft with no submission attempt) permits reusing references.
+      const attachmentOutcome =
+        entry.attachmentOutcome ??
+        (entry.phase === 'held' ? 'never-admitted' : 'possibly-used');
+      const uploadsMayBeReleased = attachmentOutcome === 'possibly-used';
+      for (const path of entry.options?.files ?? []) {
+        const isUpload = path.startsWith('ptah-upload:');
+        if (isUpload && uploadsMayBeReleased) {
+          omittedUploads = true;
+          continue;
+        }
+        files.push({
+          path,
+          name: isUpload ? 'Attached file' : path.split(/[\\/]/).pop() || path,
+          size: 0,
+          type: 'text',
+          isLarge: false,
+          tokenEstimate: 0,
+        });
+      }
+      for (const image of entry.options?.images ?? []) {
+        const id = `restored-${Date.now()}-${++nextRestoredImageSequence}`;
+        const name = `image-${imageIndex + 1}`;
+        imageIndex++;
+        const uploadId =
+          'uploadId' in image && typeof image.uploadId === 'string'
+            ? image.uploadId
+            : undefined;
+        if (uploadId !== undefined) {
+          if (uploadsMayBeReleased) {
+            omittedUploads = true;
+            continue;
+          }
+          images.push({
+            id,
+            data: '',
+            mediaType: image.mediaType ?? '',
+            dataUrl: '',
+            name,
+            uploadId,
+          });
+        } else {
+          images.push({
+            id,
+            data: image.data,
+            mediaType: image.mediaType,
+            dataUrl: `data:${image.mediaType};base64,${image.data}`,
+            name,
+          });
+        }
+      }
+    }
+    if (files.length > 0 || images.length > 0) {
+      this.composerRestore.restoreAttachments(tabId, files, images);
+    }
+    if (omittedUploads) {
+      this.showReattachNotice(tabId);
+    }
+  }
+
+  showReattachNotice(tabId: string): void {
+    this.actionBanner.showInfo(
+      'Draft restored. Attach the files and images again before sending.',
+      tabId,
+    );
   }
 
   private toComposer(tabId: string, texts: readonly string[]): void {
@@ -1931,5 +2632,40 @@ export class FollowUpQueueService {
 
   private findTab(tabId: string): TabState | null {
     return this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab ?? null;
+  }
+}
+
+/**
+ * Use the same live queue as MessageSenderService without constructing the
+ * streaming stack in a host that hasn't registered a queue.
+ */
+export function injectActiveFollowUpQueue(): () => FollowUpQueueService | null {
+  const slot = inject(FollowUpQueueBridgeSlot);
+  return () =>
+    slot.current instanceof FollowUpQueueService ? slot.current : null;
+}
+
+/** Freeze the tab before abort can idle it. Only restore confirmed withdrawals
+ * from the host, since it may already have claimed a queued message. */
+export async function abortWithFollowUps(
+  queue: FollowUpQueueService,
+  rpc: ClaudeRpcService,
+  tabId: string,
+  sessionId: SessionId,
+  source: 'stop-button' | 'command-center',
+) {
+  const held = queue.takeHeldForStop(tabId, sessionId);
+  let result: Awaited<ReturnType<typeof rpc.call<'chat:abort'>>> | undefined;
+  try {
+    queue.beginStop(sessionId);
+    result = await rpc.call('chat:abort', { sessionId, source });
+    return result;
+  } finally {
+    const pushed = queue.endStop(sessionId);
+    queue.restoreAfterStop(
+      tabId,
+      result?.data?.withdrawn ?? (!result?.success ? pushed : undefined),
+      held,
+    );
   }
 }

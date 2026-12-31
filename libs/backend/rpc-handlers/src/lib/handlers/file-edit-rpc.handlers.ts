@@ -8,7 +8,8 @@
  * its worktrees, lexically AND after `realpath`, a regular file, under
  * {@link FILE_VIEW_MAX_BYTES}. It never creates a file — a missing target is
  * `not-found`. A path with a `.git` segment, lexically or after `realpath`,
- * is refused: the editor never writes git's own metadata.
+ * is refused: the editor never writes git's own metadata. A remote caller can
+ * save only a file that the viewer shows to it (`remote-file-access-policy`).
  *
  * The write is guarded three ways:
  *
@@ -38,6 +39,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs/promises';
+import type { Stats } from 'node:fs';
 import * as path from 'node:path';
 import { inject, injectable } from 'tsyringe';
 import {
@@ -53,11 +55,18 @@ import {
   type RpcMethodName,
 } from '@ptah-extension/shared';
 
+import {
+  checkRemoteReadable,
+  isRemoteCaller,
+  REMOTE_FILE_REFUSAL_MESSAGE,
+} from '../remote-access/remote-file-access-policy';
 import { FileLinkRootPolicy } from './file-link-root-policy';
+import { remoteViewOptions } from './file-view-rpc.handlers';
 import { FileSaveContentParamsSchema } from './file-edit-rpc.schema';
 
 /** One fixed, sanitized sentence per reason. */
 const FAILURE_MESSAGE: Record<FileSaveFailureReason, string> = {
+  'not-available-remotely': REMOTE_FILE_REFUSAL_MESSAGE,
   conflict: 'This file changed on disk since it was opened.',
   'outside-roots': 'This file is outside the workspaces open in Ptah.',
   'not-found': 'That file no longer exists.',
@@ -79,6 +88,7 @@ const SAVE_REASON_FOR_VIEW_REFUSAL: Record<
   FileViewFailureReason,
   FileSaveFailureReason
 > = {
+  'not-available-remotely': 'not-available-remotely',
   'invalid-request': 'invalid-request',
   'unsupported-path': 'invalid-request',
   'no-base-root': 'invalid-request',
@@ -117,6 +127,7 @@ export class FileEditRpcHandlers {
   }
 
   private async saveContent(raw: unknown): Promise<FileSaveContentResult> {
+    const remote = isRemoteCaller();
     const parsed = FileSaveContentParamsSchema.safeParse(raw);
     if (!parsed.success) return this.refuse('invalid-request');
     const request = parsed.data;
@@ -127,9 +138,9 @@ export class FileEditRpcHandlers {
       return this.refuse('too-large');
     }
 
-    const opened = await this.openTarget(request);
+    const opened = await this.openTarget(request, remote);
     if (typeof opened === 'string') return this.refuse(opened);
-    const { target, current } = opened;
+    const { target, current, verifyRemoteTarget } = opened;
 
     // The file grew past the cap between the policy's `stat` and this read.
     if (current.bytes.byteLength > FILE_VIEW_MAX_BYTES) {
@@ -158,12 +169,16 @@ export class FileEditRpcHandlers {
       // rename only needs write access to the DIRECTORY, so the file's own
       // permission is checked explicitly.
       await fs.access(target, fs.constants.W_OK);
-      await writeAtomically(target, next, current.mode);
+      await writeAtomically(target, next, current.mode, verifyRemoteTarget);
     } catch (error: unknown) {
       this.logger.warn('[file:saveContent] write failed', {
         error: error instanceof Error ? error.name : 'unknown',
       });
-      return this.refuse('unwritable');
+      return this.refuse(
+        error instanceof RemoteSaveAccessError
+          ? 'not-available-remotely'
+          : 'unwritable',
+      );
     }
 
     return { success: true, sha256: sha256Hex(next) };
@@ -174,21 +189,28 @@ export class FileEditRpcHandlers {
    * on disk now. Returns the refusal reason, or the resolved real path with
    * its current bytes and permission bits.
    */
-  private async openTarget(request: {
-    path: string;
-    workspaceRoot?: string;
-  }): Promise<
+  private async openTarget(
+    request: { path: string; workspaceRoot?: string },
+    remote: boolean,
+  ): Promise<
     | FileSaveFailureReason
-    | { target: string; current: { bytes: Buffer; mode: number } }
+    | {
+        target: string;
+        current: { bytes: Buffer; mode: number };
+        verifyRemoteTarget?: () => Promise<void>;
+      }
   > {
     let resolution;
     try {
-      resolution = await this.policy.resolveForView({
-        path: request.path,
-        ...(request.workspaceRoot !== undefined
-          ? { workspaceRoot: request.workspaceRoot }
-          : {}),
-      });
+      resolution = await this.policy.resolveForView(
+        {
+          path: request.path,
+          ...(request.workspaceRoot !== undefined
+            ? { workspaceRoot: request.workspaceRoot }
+            : {}),
+        },
+        remoteViewOptions(remote),
+      );
     } catch (error: unknown) {
       // degradation-audit: reported - logged below; the caller gets the 'unwritable' reason
       // The policy is not supposed to throw; if it does, the caller still gets
@@ -217,15 +239,47 @@ export class FileEditRpcHandlers {
 
     const target = resolution.realPath;
     try {
+      let expected: Stats | undefined;
+      let verifyRemoteTarget: (() => Promise<void>) | undefined;
+      if (remote) {
+        expected = await fs.lstat(target);
+        const identity = expected;
+        verifyRemoteTarget = async () => {
+          try {
+            const parent = path.dirname(target);
+            if (
+              (await fs.realpath(parent)) !== parent ||
+              !(
+                await checkRemoteReadable(
+                  resolution.realRoot ?? resolution.root,
+                  [target],
+                  undefined,
+                  resolution.realRegisteredRoots ?? [],
+                )
+              ).ok
+            )
+              throw new RemoteSaveAccessError();
+            assertRemoteIdentity(await fs.lstat(target), identity);
+          } catch {
+            throw new RemoteSaveAccessError();
+          }
+        };
+        await verifyRemoteTarget();
+      }
       return {
         target,
-        current: await readCurrent(target, FILE_VIEW_MAX_BYTES),
+        current: await readCurrent(target, FILE_VIEW_MAX_BYTES, expected),
+        verifyRemoteTarget,
       };
     } catch (error: unknown) {
       this.logger.warn('[file:saveContent] read failed', {
         error: error instanceof Error ? error.name : 'unknown',
       });
-      return isMissing(error) ? 'not-found' : 'unwritable';
+      return remote
+        ? 'not-available-remotely'
+        : isMissing(error)
+          ? 'not-found'
+          : 'unwritable';
     }
   }
 
@@ -269,10 +323,12 @@ function isMissing(error: unknown): boolean {
 async function readCurrent(
   target: string,
   maxBytes: number,
+  expected?: Stats,
 ): Promise<{ bytes: Buffer; mode: number }> {
   const handle = await fs.open(target, 'r');
   try {
     const stat = await handle.stat();
+    if (expected) assertRemoteIdentity(stat, expected);
     const buffer = Buffer.alloc(maxBytes + 1);
     const { bytesRead } = await handle.read(buffer, 0, maxBytes + 1, 0);
     return { bytes: buffer.subarray(0, bytesRead), mode: stat.mode & 0o777 };
@@ -330,6 +386,7 @@ async function writeAtomically(
   target: string,
   bytes: Buffer,
   mode: number,
+  verifyRemoteTarget?: () => Promise<void>,
 ): Promise<void> {
   const temp = path.join(
     path.dirname(target),
@@ -338,6 +395,7 @@ async function writeAtomically(
 
   let handle: fs.FileHandle | undefined;
   try {
+    await verifyRemoteTarget?.();
     handle = await fs.open(temp, 'wx', mode);
     // The open mode is filtered by the process umask; set the original
     // permission bits explicitly so a save never narrows them.
@@ -346,6 +404,8 @@ async function writeAtomically(
     await handle.sync();
     await handle.close();
     handle = undefined;
+    // Path checks leave a small window before create/rename; no directory handle is held.
+    await verifyRemoteTarget?.();
     await fs.rename(temp, target);
   } catch (error: unknown) {
     await discardTemp(handle, temp);
@@ -369,5 +429,18 @@ async function discardTemp(
   } catch {
     // degradation-audit: optional-capability - a stray temp file is the only
     // cost of failing here; the target itself was never touched.
+  }
+}
+
+class RemoteSaveAccessError extends Error {}
+
+function assertRemoteIdentity(actual: Stats, expected: Stats): void {
+  if (
+    !actual.isFile() ||
+    actual.nlink !== 1 ||
+    actual.dev !== expected.dev ||
+    actual.ino !== expected.ino
+  ) {
+    throw new RemoteSaveAccessError();
   }
 }

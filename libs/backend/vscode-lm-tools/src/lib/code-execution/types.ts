@@ -13,6 +13,7 @@ import type {
   AgentMessageOutcome,
   CliDetectionResult,
   PhaseKind,
+  QuotaOwnerRef,
 } from '@ptah-extension/shared';
 import type {
   AgentLimitsOptions,
@@ -56,6 +57,7 @@ import type { TasksNamespace } from './namespace-builders/tasks-namespace.builde
 import type { CronNamespace } from './namespace-builders/cron-namespace.builder';
 import type { SessionOrganizationNamespace } from './namespace-builders/session-organization-namespace.builder';
 import type { RouteNamespace } from './namespace-builders/route-namespace.builder';
+import type { DesktopNamespace } from './namespace-builders/desktop-namespace.builder';
 import type {
   WebSearchFailureReason,
   WebSearchProviderType,
@@ -93,6 +95,7 @@ export interface PtahAPI {
   git: GitNamespace;
   json: JsonNamespace;
   browser: BrowserNamespace;
+  desktop: DesktopNamespace;
   skill: SkillNamespace;
   dependencies: DependenciesNamespace;
   /**
@@ -338,6 +341,9 @@ export interface ResumeLaneRecord {
   readonly cli: NonNullable<SpawnAgentRequest['cli']>;
   readonly model?: string;
   readonly ptahCliId?: string;
+  readonly quotaOwner?: QuotaOwnerRef;
+  readonly accountBinding?: unknown;
+  readonly accountBindingId?: unknown;
   readonly routeFacts: import('@ptah-extension/shared').RouteSpawnFacts | null;
 }
 

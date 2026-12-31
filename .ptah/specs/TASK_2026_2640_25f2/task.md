@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2640_25f2
-status: in_review
+status: done
 type: BUGFIX
 title: Give persistence-sqlite tests a 30 s time limit
 depends_on: []

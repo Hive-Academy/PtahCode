@@ -118,6 +118,7 @@ class WizardStub {
   readonly defaultsResolvable = input(false);
   readonly providersWithDefaults = input<ReadonlySet<string>>(new Set());
   readonly connectedProviderIds = input<ReadonlySet<string>>(new Set());
+  readonly reservedCustomIds = input<ReadonlySet<string>>(new Set());
   readonly connectionsStatus = input<'loading' | 'ready' | 'error'>('ready');
   readonly saving = input(false);
   readonly retryConnectionsRequested = output<void>();
@@ -3136,6 +3137,44 @@ describe('ProvidersSettingsComponent', () => {
     expect(document.activeElement).toBe(button('Connect provider'));
   });
 
+  it('reserves failed and unchecked custom rows independently of wizard badges', async () => {
+    state.connections.set(
+      ready([
+        connection('first'),
+        {
+          ...connection('cursor-2'),
+          custom: true,
+          configured: false,
+          hasKey: false,
+        },
+        { ...connection('cursor-3'), custom: true, keyUnreadable: true },
+      ]),
+    );
+    state.route.set(
+      ready({
+        ...route,
+        providers: [
+          ...route.providers,
+          {
+            id: 'cursor-2',
+            type: 'apiKey',
+            status: 'connected',
+            lastCheck: {
+              status: 'failed',
+              reason: 'credential-rejected',
+              latencyMs: null,
+              checkedAt: '2026-09-22T10:05:00Z',
+            },
+          },
+        ],
+      }),
+    );
+    await render();
+    await openWizard();
+    expect([...wizard().connectedProviderIds()]).toEqual(['first']);
+    expect([...wizard().reservedCustomIds()]).toEqual(['cursor-2', 'cursor-3']);
+  });
+
   it('derives wizard badges from the displayed connection state, and passes defaults separately', async () => {
     state.connections.set(
       ready([connection('first'), connection('unverified')]),
@@ -3863,7 +3902,14 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
             ),
           },
         },
-        { provide: VSCodeService, useValue: { isElectron, isRemoteClient } },
+        {
+          provide: VSCodeService,
+          useValue: {
+            isAvailableRemotely: () => !isRemoteClient,
+            isElectron,
+            isRemoteClient,
+          },
+        },
         { provide: ProviderAccountsStateService, useValue: accounts },
         { provide: ClaudeAmbientStatusService, useValue: ambient },
         SHELL_LOADER,
@@ -4111,6 +4157,24 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
       await requestDrawer(GEMINI_REQUEST);
       expect(openDrawer()).toBeNull();
     });
+  });
+
+  it.each([
+    ['desktop', false],
+    ['paired phone', true],
+  ])('offers provider setup only on the desktop: %s', async (_host, remote) => {
+    await setup(true, claudeCli, remote);
+    const find = (id: string) =>
+      element.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    expect(find('connect-provider') === null).toBe(remote);
+    expect(find('connections-desktop-only') !== null).toBe(remote);
+    // Reading stays: the filter and every connection's details.
+    expect(find('connections-filter')).not.toBeNull();
+    expect(find('provider-card-details-trigger')).not.toBeNull();
+    if (remote)
+      expect(find('connections-desktop-only')?.textContent).toContain(
+        'desktop app',
+      );
   });
 
   it.each([false, true])(
@@ -4531,6 +4595,55 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
       await setup(false, claudeMissing);
       expect(card('first')).not.toBeNull();
       expect(card('claude-cli')).not.toBeNull();
+    });
+  });
+
+  describe('on a remote client with skipped Enhancement preference read', () => {
+    it('completes Used by on cards and in the drawer as partial without permanent Loading', async () => {
+      await setup(true, claudeCli, true);
+      stateStub.enhancement.set(unloaded());
+      stateStub.memory.set(ready({ curatorProvider: '' }));
+      await render();
+
+      const countText = card('first')
+        ?.querySelector('[data-testid="used-by-count"]')
+        ?.textContent?.trim();
+      expect(countText).toBe('Used by 2 (partial)');
+      const usedFor = card('first')
+        ?.querySelector('[data-testid="used-for"]')
+        ?.textContent?.trim();
+      expect(usedFor).toContain('Main agent');
+      expect(usedFor).toContain('Memory curator');
+      expect(usedFor).not.toContain('Enhancement');
+
+      card('first')
+        ?.querySelector<HTMLElement>(
+          '[data-testid="provider-card-details-trigger"]',
+        )
+        ?.click();
+      await render();
+      expect(
+        document.querySelector('[data-testid="connection-used-by-loading"]'),
+      ).toBeNull();
+      expect(
+        document.querySelector('[data-testid="connection-used-by-error"]'),
+      ).toBeNull();
+      expect(
+        document
+          .querySelector('[data-testid="connection-used-by-count"]')
+          ?.textContent?.trim(),
+      ).toBe('2 known routes');
+      expect(
+        document.querySelector('[data-used-by="memory-curator"]'),
+      ).not.toBeNull();
+      expect(document.querySelector('[data-used-by="enhancement"]')).toBeNull();
+      expect(
+        document.querySelector('[data-testid="connection-used-by-partial"]')
+          ?.textContent,
+      ).toContain('Enhancement is not shown');
+      expect(
+        document.querySelector('[data-testid="connection-follows-main"]'),
+      ).not.toBeNull();
     });
   });
 });

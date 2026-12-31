@@ -136,7 +136,8 @@ export type MultiPhaseAnalysisLaunchOptions = MultiPhaseAnalysisOptions & {
   readonly setupLaunch?: SetupLaunch;
 };
 
-type PhaseLaunch = Extract<SetupLaunch, { kind: 'native' }>
+type PhaseLaunch =
+  | Extract<SetupLaunch, { kind: 'native' }>
   | { readonly kind: 'sdk'; readonly snapshot: ResolvedSetupSnapshot };
 
 type PhaseCompletion =
@@ -185,25 +186,29 @@ function unwrapOuterMarkdownFence(text: string): string {
 }
 
 export function canonicalizePhaseHeading(heading: string): string {
-  return heading.normalize('NFKC').trim()
-    .replace(/[ \t]*[:.]$/, '')
-    .replace(/^(`+)([^`]+)\1$/, '$2')
-    .replace(/^(\*\*|__|\*|_)(?![*_])(.+?)(?<![*_])\1$/, '$2')
-    .replace(/^(`+)([^`]+)\1$/, '$2')
-    .trim()
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&')
-    .replace(/[\u2013\u2014\u2212]/g, '-')
-    .replace(/^\d+(?:[.)]|[ \t]+-)\s+(?=\p{L})/u, '')
-    .replace(/\s*([<+])\s*/g, '$1')
-    .replace(/(\d)\s*-\s*(?=\d)/g, '$1-')
-    // A trailing qualifier such as "(1-4 hours each)" is often reworded or left out.
-    .replace(/\s*\([^()]*\)[ \t]*[:.]?$/, '')
-    .replace(/\s+/g, ' ')
-    .replace(/[:.]$/, '')
-    .trim()
-    .toLowerCase();
+  return (
+    heading
+      .normalize('NFKC')
+      .trim()
+      .replace(/[ \t]*[:.]$/, '')
+      .replace(/^(`+)([^`]+)\1$/, '$2')
+      .replace(/^(\*\*|__|\*|_)(?![*_])(.+?)(?<![*_])\1$/, '$2')
+      .replace(/^(`+)([^`]+)\1$/, '$2')
+      .trim()
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&')
+      .replace(/[\u2013\u2014\u2212]/g, '-')
+      .replace(/^\d+(?:[.)]|[ \t]+-)\s+(?=\p{L})/u, '')
+      .replace(/\s*([<+])\s*/g, '$1')
+      .replace(/(\d)\s*-\s*(?=\d)/g, '$1-')
+      // A trailing qualifier such as "(1-4 hours each)" is often reworded or left out.
+      .replace(/\s*\([^()]*\)[ \t]*[:.]?$/, '')
+      .replace(/\s+/g, ' ')
+      .replace(/[:.]$/, '')
+      .trim()
+      .toLowerCase()
+  );
 }
 
 type PhaseTextValidationFailure = {
@@ -216,7 +221,8 @@ function validatePhaseText(
   text: string,
   requiredSections: readonly string[],
 ): { ok: true } | PhaseTextValidationFailure {
-  if (Buffer.byteLength(text, 'utf8') > MAX_NATIVE_PHASE_BYTES) return { ok: false, check: 'too-large' };
+  if (Buffer.byteLength(text, 'utf8') > MAX_NATIVE_PHASE_BYTES)
+    return { ok: false, check: 'too-large' };
   const document = unwrapOuterMarkdownFence(text);
   const trimmed = document.trim();
   if (!trimmed) return { ok: false, check: 'empty' };
@@ -228,21 +234,108 @@ function validatePhaseText(
     const marker = FENCE_MARKER.exec(line);
     if (marker) {
       if (!fence) fence = marker[1];
-      else if (marker[1].startsWith(fence) && !marker[2].trim()) fence = undefined;
+      else if (marker[1].startsWith(fence) && !marker[2].trim())
+        fence = undefined;
       continue;
     }
     if (fence) continue;
     const heading = /^ {0,3}#{1,6}[ \t]+(.+)$/.exec(line);
-    if (heading) headings.add(canonicalizePhaseHeading(heading[1].replace(/[ \t]+#+[ \t]*$/, '')));
+    if (heading)
+      headings.add(
+        canonicalizePhaseHeading(heading[1].replace(/[ \t]+#+[ \t]*$/, '')),
+      );
   }
   const missing = requiredSections.flatMap((section, index) =>
     headings.has(canonicalizePhaseHeading(section)) ? [] : [index + 1],
   );
-  return missing.length ? { ok: false, check: 'missing-sections', missing } : { ok: true };
+  return missing.length
+    ? { ok: false, check: 'missing-sections', missing }
+    : { ok: true };
 }
 
 function isMissingFile(error: unknown): boolean {
   return error instanceof Error && 'code' in error && error.code === 'ENOENT';
+}
+
+const QUOTA_ASSISTANT_ERRORS = new Set([
+  'rate_limit',
+  'account_on_hold',
+  'billing_error',
+]);
+const AUTH_ASSISTANT_ERRORS = new Set([
+  'authentication_failed',
+  'oauth_org_not_allowed',
+  'verification_required',
+  'cloud_credential_error',
+]);
+const TRANSPORT_ASSISTANT_ERRORS = new Set(['overloaded', 'server_error']);
+
+/**
+ * Classify an assistant message's SDK `error` code. Every named code is a
+ * failure; the sets only decide which failure class it belongs to.
+ */
+function classifyAssistantError(error: unknown): PhaseProviderFailure | null {
+  if (typeof error !== 'string' || error.length === 0) return null;
+  if (QUOTA_ASSISTANT_ERRORS.has(error)) return 'quota';
+  if (AUTH_ASSISTANT_ERRORS.has(error)) return 'auth';
+  if (TRANSPORT_ASSISTANT_ERRORS.has(error)) return 'transport';
+  return 'provider';
+}
+
+/** Classify an HTTP status carried by a result or retry envelope. */
+function classifyHttpStatus(status: unknown): PhaseProviderFailure | null {
+  if (typeof status !== 'number' || !Number.isInteger(status) || status < 400) {
+    return null;
+  }
+  if (status === 402 || status === 429) return 'quota';
+  if (status === 401 || status === 403) return 'auth';
+  if (status === 408 || status >= 500) return 'transport';
+  return 'provider';
+}
+
+/** The failure class a terminal result subtype implies on its own. */
+function classifyResultSubtype(subtype: string): PhaseProviderFailure | null {
+  switch (subtype) {
+    case 'success':
+      return null;
+    case 'error_max_turns':
+      // The turn ceiling has its own partial-document handling.
+      return null;
+    case 'error_max_budget_usd':
+      return 'quota';
+    default:
+      return 'provider';
+  }
+}
+
+function describePhaseTextValidation(
+  failure: PhaseTextValidationFailure,
+): string {
+  return `check=${failure.check}${failure.missing ? ` missing=${failure.missing.join(',')}` : ''}`;
+}
+
+/**
+ * Limit-shaped wording a provider puts in an assistant/result text when it
+ * refuses to serve. This is a FALLBACK for envelopes that carry no structured
+ * metadata; it is never the only evidence (the SDK's own error fields are read
+ * first), and it is only consulted when no phase file was written this run.
+ */
+const PROVIDER_LIMIT_TEXT = new RegExp(
+  [
+    String.raw`\b(?:hit|reached|exceeded|at)\b[^\n]{0,60}\b(?:weekly|daily|monthly|five[- ]hour|5[- ]hour|usage|rate|spend|plan)\b[^\n]{0,30}\blimit\b`,
+    String.raw`\busage limit\b`,
+    String.raw`\bout of (?:usage )?credits\b`,
+    String.raw`\bcredit balance\b`,
+    String.raw`\bquota (?:exceeded|exhausted|reached)\b`,
+    String.raw`\btoo many requests\b`,
+    String.raw`\brate limit(?:ed| reached| exceeded)?\b`,
+    String.raw`\bbilling (?:error|issue)\b`,
+  ].join('|'),
+  'i',
+);
+
+function looksLikeProviderLimitText(text: string): boolean {
+  return PROVIDER_LIMIT_TEXT.test(text);
 }
 
 function formatNativePhaseFailure(
@@ -252,11 +345,13 @@ function formatNativePhaseFailure(
   validationFailure?: PhaseTextValidationFailure,
 ): string {
   const failure = error instanceof BackgroundRunError ? error : undefined;
-  const cause = error instanceof SetupPhaseOutputConflictError
-    ? error.cause
-    : (failure?.cause ?? 'unreachable');
+  const cause =
+    error instanceof SetupPhaseOutputConflictError
+      ? error.cause
+      : (failure?.cause ?? 'unreachable');
   const id = failure?.jobId ?? jobId;
-  const validation = failure?.cause === 'bad-output' ? validationFailure : undefined;
+  const validation =
+    failure?.cause === 'bad-output' ? validationFailure : undefined;
   return [
     'setup_phase_failed',
     'reason=' + cause,
@@ -264,11 +359,20 @@ function formatNativePhaseFailure(
     ...(id ? ['jobId=' + id] : []),
     ...(failure?.stage ? ['stage=' + failure.stage] : []),
     ...(failure?.code ? ['code=' + failure.code] : []),
-    ...(failure?.retryAfterMs !== undefined ? ['retryAfterMs=' + failure.retryAfterMs] : []),
+    ...(failure?.retryAfterMs !== undefined
+      ? ['retryAfterMs=' + failure.retryAfterMs]
+      : []),
     ...(validation ? ['check=' + validation.check] : []),
     ...(validation?.missing ? ['missing=' + validation.missing.join(',')] : []),
   ].join(' ');
 }
+
+/**
+ * Why a provider stream cannot be a successful analysis. `quota` covers the
+ * provider's usage/rate limits (weekly limit, out of credits, HTTP 429);
+ * `auth`, `transport` and `provider` are the other terminal classes.
+ */
+export type PhaseProviderFailure = 'quota' | 'auth' | 'transport' | 'provider';
 
 /**
  * What one phase execution produced, independent of any file on disk.
@@ -280,18 +384,34 @@ export interface PhaseExecutionOutcome {
   timedOut: boolean;
   /** Complete assistant text captured from SDK messages, or null. */
   assistantText: string | null;
+  /** Last assistant or result text, used only for refusal detection. */
+  lastMessageText?: string | null;
   sessionId: string | null;
   /** Non-empty when the phase cannot be `completed`. */
   error?: string;
+  /**
+   * Structured provider failure evidence from the SDK stream. A phase with
+   * one is never `completed`, no matter how much text or which file exists.
+   */
+  providerFailure?: PhaseProviderFailure;
 }
 
 /** Mutable capture filled by the text-capturing stream wrapper. */
 interface PhaseTextCapture {
   assistantTexts: string[];
   resultText: string | null;
+  /** A `result` message arrived, successful or not. */
+  resultSeen: boolean;
   resultReceived: boolean;
   resultError?: string;
+  providerFailure?: PhaseProviderFailure;
   sessionId: string | null;
+  /** The LAST assistant message's `error`; a later normal message clears it. */
+  assistantError?: string;
+  /** A `rate_limit_event` reported `status: 'rejected'` (exhaustion). */
+  rateLimitRejected: boolean;
+  /** The latest `system/api_retry` cause, used only when a result already failed. */
+  retryFailure?: PhaseProviderFailure;
 }
 
 class PhaseSessionIdentityError extends Error {
@@ -551,9 +671,7 @@ export class MultiPhaseAnalysisService {
     });
   }
 
-  private findJoinableRun(
-    normalizedWorkspacePath: string,
-  ):
+  private findJoinableRun(normalizedWorkspacePath: string):
     | (ActiveRunRecord & {
         promise: Promise<Result<MultiPhaseManifest, Error>>;
       })
@@ -599,8 +717,16 @@ export class MultiPhaseAnalysisService {
       if (launch.kind === 'native') {
         nativeRoot = await this.fs.realpath(workspacePath);
         for (const variant of ['primary', 'legacy-fallback'] as const) {
-          const { slugDir } = this.storageService.getRunDir(workspacePath, folderName, variant);
-          await this.validateNativeCheckpointPath(workspacePath, nativeRoot, slugDir);
+          const { slugDir } = this.storageService.getRunDir(
+            workspacePath,
+            folderName,
+            variant,
+          );
+          await this.validateNativeCheckpointPath(
+            workspacePath,
+            nativeRoot,
+            slugDir,
+          );
         }
       }
       // A native job runs in automatic mode and can replace the checkpoint folder with a
@@ -615,7 +741,12 @@ export class MultiPhaseAnalysisService {
         analysisPair,
         resume,
         launch.kind === 'native'
-          ? (directory) => this.validateNativeCheckpointPath(workspacePath, checkedRoot, directory)
+          ? (directory) =>
+              this.validateNativeCheckpointPath(
+                workspacePath,
+                checkedRoot,
+                directory,
+              )
           : undefined,
       );
       const { slugDir, manifest } = checkpoint;
@@ -630,6 +761,7 @@ export class MultiPhaseAnalysisService {
       });
 
       let paused = false;
+      let quotaBlocked = false;
       for (let i = 0; i < LLM_PHASE_COUNT; i++) {
         const phaseConfig = PHASE_CONFIGS[i];
         const phaseId = phaseConfig.id as MultiPhaseId;
@@ -649,11 +781,14 @@ export class MultiPhaseAnalysisService {
         );
         let priorPhaseSha256: string | null = null;
         if (i > 0) {
-          priorPhaseSha256 = await hashFileOrNull(
-            this.fs,
-            join(slugDir, PHASE_CONFIGS[i - 1].file),
-            manifest.workspaceFingerprint.algorithm === 'sha256-v2',
-          );
+          const priorFile = PHASE_CONFIGS[i - 1].file;
+          if (await this.storageService.phaseFileExists(slugDir, priorFile)) {
+            priorPhaseSha256 = await hashFileOrNull(
+              this.fs,
+              join(slugDir, priorFile),
+              manifest.workspaceFingerprint.algorithm === 'sha256-v2',
+            );
+          }
         }
         const input = checkpoint.input(promptSha256, priorPhaseSha256);
 
@@ -669,6 +804,10 @@ export class MultiPhaseAnalysisService {
           break;
         }
 
+        await this.storageService.removeLinkedPhaseFile(
+          slugDir,
+          phaseConfig.file,
+        );
         await checkpoint.markRunning(phaseId, input);
         this.broadcastPhaseProgress(
           phaseId as AnalysisPhase,
@@ -680,8 +819,15 @@ export class MultiPhaseAnalysisService {
 
         if (launch.kind === 'native') {
           const phaseFinished = await this.runNativePhase(
-            checkpoint, i, phaseId, phaseConfig.file, workspacePath,
-            nativeRoot, launch.target, masterAbortController.signal, prompts,
+            checkpoint,
+            i,
+            phaseId,
+            phaseConfig.file,
+            workspacePath,
+            nativeRoot,
+            launch.target,
+            masterAbortController.signal,
+            prompts,
           );
           if (!phaseFinished) {
             await checkpoint.pause(phaseId);
@@ -780,7 +926,7 @@ export class MultiPhaseAnalysisService {
             break;
           }
 
-          await this.recordPhaseOutcome(
+          const stopReason = await this.recordPhaseOutcome(
             checkpoint,
             phaseId,
             phaseConfig.file,
@@ -790,7 +936,16 @@ export class MultiPhaseAnalysisService {
             priorFileMtime,
             staleFileRemoved,
           );
-
+          if (stopReason === 'quota') {
+            // A confirmed quota failure will repeat for every later phase, so
+            // the run stops here. Remaining phases stay `pending`, which keeps
+            // the manifest resumable once the provider has room again.
+            quotaBlocked = true;
+            this.logger.warn(
+              `${SERVICE_TAG} Phase ${phaseId} blocked by provider quota; stopping the run`,
+            );
+            break;
+          }
         }
 
         const statuses = checkpoint.statuses();
@@ -822,7 +977,11 @@ export class MultiPhaseAnalysisService {
         if (manifest.lifecycle === 'completed') {
           if (launch.kind === 'native') {
             // The sharing files live in the analysis folder a native job could have replaced.
-            await this.validateNativeCheckpointPath(workspacePath, nativeRoot, checkpoint.slugDir);
+            await this.validateNativeCheckpointPath(
+              workspacePath,
+              nativeRoot,
+              checkpoint.slugDir,
+            );
           }
           await this.storageService.ensureSharingFiles(workspacePath);
           const linked = await this.claudeMdLinker.link(workspacePath);
@@ -848,20 +1007,37 @@ export class MultiPhaseAnalysisService {
         PHASE_CONFIGS.length - 1,
         PHASE_CONFIGS.length,
         checkpoint.statuses(),
-        paused ? 'Analysis paused' : 'Analysis complete',
+        paused
+          ? 'Analysis paused'
+          : quotaBlocked
+            ? 'Analysis blocked: provider quota exhausted'
+            : manifest.lifecycle === 'completed'
+              ? 'Analysis complete'
+              : 'Analysis failed',
       );
 
       return Result.ok(manifest);
     } catch (error: unknown) {
-      const errorObj = launch.kind === 'native' && !(error instanceof SetupPhaseOutputConflictError) &&
+      const errorObj =
+        launch.kind === 'native' &&
+        !(error instanceof SetupPhaseOutputConflictError) &&
         !(error instanceof SetupSettlementUnconfirmedError)
-        ? new Error(formatNativePhaseFailure(error, analysisPair.provider))
-        : error instanceof Error ? error : new Error(String(error));
-      if (checkpoint && checkpoint.manifest.lifecycle === 'running' &&
-          !(error instanceof SetupSettlementUnconfirmedError)) {
+          ? new Error(formatNativePhaseFailure(error, analysisPair.provider))
+          : error instanceof Error
+            ? error
+            : new Error(String(error));
+      if (
+        checkpoint &&
+        checkpoint.manifest.lifecycle === 'running' &&
+        !(error instanceof SetupSettlementUnconfirmedError)
+      ) {
         try {
           if (launch.kind === 'native') {
-            await this.validateNativeCheckpointPath(workspacePath, nativeRoot, checkpoint.slugDir);
+            await this.validateNativeCheckpointPath(
+              workspacePath,
+              nativeRoot,
+              checkpoint.slugDir,
+            );
           }
           await checkpoint.pause(null);
         } catch (pauseError) {
@@ -906,7 +1082,11 @@ export class MultiPhaseAnalysisService {
     slugDir: string,
   ): Promise<void> {
     const relativeDir = relative(workspacePath, slugDir);
-    if (!relativeDir || isAbsolute(relativeDir) || relativeDir.split(sep)[0] === '..') {
+    if (
+      !relativeDir ||
+      isAbsolute(relativeDir) ||
+      relativeDir.split(sep)[0] === '..'
+    ) {
       throw new SetupPhaseOutputConflictError();
     }
     if (relative(nativeRoot, await this.fs.realpath(workspacePath))) {
@@ -917,12 +1097,20 @@ export class MultiPhaseAnalysisService {
       directory = join(directory, part);
       const entry = await this.nativePathEntry(directory);
       if (!entry) return;
-      if (entry.type !== FileType.Directory || relative(directory, await this.fs.realpath(directory))) {
+      if (
+        entry.type !== FileType.Directory ||
+        relative(directory, await this.fs.realpath(directory))
+      ) {
         throw new SetupPhaseOutputConflictError();
       }
     }
-    const manifestEntry = await this.nativePathEntry(join(directory, 'manifest.json'));
-    if (manifestEntry && (manifestEntry.type !== FileType.File || (manifestEntry.nlink ?? 1) > 1)) {
+    const manifestEntry = await this.nativePathEntry(
+      join(directory, 'manifest.json'),
+    );
+    if (
+      manifestEntry &&
+      (manifestEntry.type !== FileType.File || (manifestEntry.nlink ?? 1) > 1)
+    ) {
       throw new SetupPhaseOutputConflictError();
     }
   }
@@ -942,7 +1130,10 @@ export class MultiPhaseAnalysisService {
     if (entry.type !== FileType.File || (entry.nlink ?? 1) > 1) {
       throw new SetupPhaseOutputConflictError();
     }
-    const { bytes, truncated } = await this.fs.readFileBoundedNoFollow(path, MAX_NATIVE_PHASE_BYTES);
+    const { bytes, truncated } = await this.fs.readFileBoundedNoFollow(
+      path,
+      MAX_NATIVE_PHASE_BYTES,
+    );
     if (truncated) throw new SetupPhaseOutputConflictError();
     return sha256Hex(bytes);
   }
@@ -971,34 +1162,43 @@ export class MultiPhaseAnalysisService {
     let normalized: Uint8Array;
 
     try {
-      await this.validateNativeCheckpointPath(workspacePath, nativeRoot, checkpoint.slugDir);
+      await this.validateNativeCheckpointPath(
+        workspacePath,
+        nativeRoot,
+        checkpoint.slugDir,
+      );
       const before = await this.nativePhaseFileHash(destination);
       if (signal.aborted) return false;
       const maxTurns = PHASE_MAX_AGENT_TURNS[phaseId];
-      result = await this.backgroundRunner.runWithResolution({
-        role: 'setup',
-        providerId: target.providerId,
-        model: target.model,
-        scope: target.scope,
-        workspaceRoot: resolve(workspacePath),
-        cwd: resolve(workspacePath),
-        prompt: prompts.userPrompt,
-        systemPrompt: prompts.systemPrompt,
-        toolPolicy: 'default',
-        ptahMcp: 'required',
-        validateText,
-        maxCorrections: 1,
-        maxTurns,
-        maxToolEvents: maxTurns * 4,
-        timeoutMs: PER_PHASE_TIMEOUT_MS,
-        signal,
-      }, async (ownerSignal) => {
-        ownerSignal.throwIfAborted();
-        if (target.runtime === 'claude-sdk') {
-          throw new BackgroundRunError('unsupported-on-host', { providerId: target.providerId });
-        }
-        return target;
-      });
+      result = await this.backgroundRunner.runWithResolution(
+        {
+          role: 'setup',
+          providerId: target.providerId,
+          model: target.model,
+          scope: target.scope,
+          workspaceRoot: resolve(workspacePath),
+          cwd: resolve(workspacePath),
+          prompt: prompts.userPrompt,
+          systemPrompt: prompts.systemPrompt,
+          toolPolicy: 'default',
+          ptahMcp: 'required',
+          validateText,
+          maxCorrections: 1,
+          maxTurns,
+          maxToolEvents: maxTurns * 4,
+          timeoutMs: PER_PHASE_TIMEOUT_MS,
+          signal,
+        },
+        async (ownerSignal) => {
+          ownerSignal.throwIfAborted();
+          if (target.runtime === 'claude-sdk') {
+            throw new BackgroundRunError('unsupported-on-host', {
+              providerId: target.providerId,
+            });
+          }
+          return target;
+        },
+      );
       if (!validateText(result.text).ok) {
         throw new BackgroundRunError('bad-output', {
           providerId: target.providerId,
@@ -1006,12 +1206,18 @@ export class MultiPhaseAnalysisService {
           stage: 'turn',
         });
       }
-      await this.validateNativeCheckpointPath(workspacePath, nativeRoot, checkpoint.slugDir);
-      if (await this.nativePhaseFileHash(destination) !== before) {
+      await this.validateNativeCheckpointPath(
+        workspacePath,
+        nativeRoot,
+        checkpoint.slugDir,
+      );
+      if ((await this.nativePhaseFileHash(destination)) !== before) {
         throw new SetupPhaseOutputConflictError();
       }
       if (signal.aborted) return false;
-      normalized = normalizeEolBytes(Buffer.from(unwrapOuterMarkdownFence(result.text), 'utf8'));
+      normalized = normalizeEolBytes(
+        Buffer.from(unwrapOuterMarkdownFence(result.text), 'utf8'),
+      );
       await this.storageService.writePhaseFile(
         checkpoint.slugDir,
         filename,
@@ -1020,27 +1226,61 @@ export class MultiPhaseAnalysisService {
     } catch (error) {
       // degradation-audit: reported - a cancelled phase returns false to the caller, which
       // records the cancellation; every other failure is logged and written below.
-      const jobId = error instanceof BackgroundRunError ? error.jobId ?? result?.jobId : result?.jobId;
-      if (error instanceof BackgroundRunError && error.code === 'settlement-timeout') {
+      const jobId =
+        error instanceof BackgroundRunError
+          ? (error.jobId ?? result?.jobId)
+          : result?.jobId;
+      if (
+        error instanceof BackgroundRunError &&
+        error.code === 'settlement-timeout'
+      ) {
         // The job's processes may still be running and could replace the checkpoint folder
         // between the path check and the write, so the run ends without another write.
-        const failure = formatNativePhaseFailure(error, target.providerId, jobId, validationFailure);
-        this.logger.warn(`${SERVICE_TAG} Phase ${phaseId} failed: ${failure}; checkpoint left unchanged`);
+        const failure = formatNativePhaseFailure(
+          error,
+          target.providerId,
+          jobId,
+          validationFailure,
+        );
+        this.logger.warn(
+          `${SERVICE_TAG} Phase ${phaseId} failed: ${failure}; checkpoint left unchanged`,
+        );
         throw new SetupSettlementUnconfirmedError(failure);
       }
       // An unsafe checkpoint destination cannot safely record even a failure.
-      await this.validateNativeCheckpointPath(workspacePath, nativeRoot, checkpoint.slugDir);
+      await this.validateNativeCheckpointPath(
+        workspacePath,
+        nativeRoot,
+        checkpoint.slugDir,
+      );
       if (signal.aborted) return false;
-      const failure = formatNativePhaseFailure(error, target.providerId, jobId, validationFailure);
+      const failure = formatNativePhaseFailure(
+        error,
+        target.providerId,
+        jobId,
+        validationFailure,
+      );
       this.logger.warn(`${SERVICE_TAG} Phase ${phaseId} failed: ${failure}`);
-      await checkpoint.markFailed(phaseId, Date.now() - started, failure, jobId ?? null);
+      await checkpoint.markFailed(
+        phaseId,
+        Date.now() - started,
+        failure,
+        jobId ?? null,
+      );
       return true;
     }
 
-    await this.completeOrFailPhase(checkpoint, phaseId, filename, Date.now() - started, {
-      kind: 'background-job',
-      jobId: result.jobId,
-    }, normalized);
+    await this.completeOrFailPhase(
+      checkpoint,
+      phaseId,
+      filename,
+      Date.now() - started,
+      {
+        kind: 'background-job',
+        jobId: result.jobId,
+      },
+      normalized,
+    );
     return true;
   }
 
@@ -1053,6 +1293,14 @@ export class MultiPhaseAnalysisService {
    * file left by an earlier failed or paused run does not count. Everything
    * else is `failed` with a non-empty error; captured text is still written
    * for diagnosis.
+   *
+   * A structured provider failure (quota, rate limit, auth, transport, SDK
+   * error) never completes, however much text arrived or whichever file
+   * exists. Its failure text is never persisted over a previous valid phase
+   * file: missing output or pure failure text is replaced with prior content,
+   * or removed when there was nothing to restore. New partial documents stay.
+   * The returned `'quota'` stops the run before the next phase spends the same
+   * exhausted quota.
    *
    * When a phase fails due to reaching the turn limit (`error_max_turns`),
    * `fileWrittenThisRun` is true, and the file is substantial (>= 500 UTF-8 bytes),
@@ -1075,7 +1323,7 @@ export class MultiPhaseAnalysisService {
     priorFileContent: string | null,
     priorFileMtime: number | null,
     staleFileRemoved: boolean,
-  ): Promise<void> {
+  ): Promise<'quota' | undefined> {
     const [currentFileContent, currentFileMtime] = await Promise.all([
       this.storageService.readPhaseFile(checkpoint.slugDir, filename),
       this.storageService.readPhaseFileMtime(checkpoint.slugDir, filename),
@@ -1089,6 +1337,80 @@ export class MultiPhaseAnalysisService {
         currentFileContent !== priorFileContent);
     const succeeded =
       outcome.resultReceived && !outcome.timedOut && !outcome.error;
+
+    const phaseIndex = PHASE_CONFIGS.findIndex(
+      (config) => config.id === phaseId,
+    );
+    const promotedValidation =
+      !fileWrittenThisRun && outcome.assistantText !== null
+        ? validatePhaseText(
+            outcome.assistantText,
+            REQUIRED_SECTIONS[phaseIndex] ?? [],
+          )
+        : null;
+    // Structured SDK metadata decides first. Limit-shaped text is only a
+    // fallback for an envelope that carried none, and only when this run wrote
+    // no file: an agent-written document wins over assistant chatter.
+    const textLimitFailure =
+      succeeded &&
+      outcome.lastMessageText != null &&
+      outcome.lastMessageText.length <= 500 &&
+      promotedValidation !== null &&
+      !promotedValidation.ok &&
+      looksLikeProviderLimitText(outcome.lastMessageText);
+    const providerFailure =
+      outcome.providerFailure ?? (textLimitFailure ? 'quota' : undefined);
+
+    if (providerFailure) {
+      const error =
+        outcome.error ??
+        `provider_limit_output: the model returned a provider limit message instead of analysis (kind=${providerFailure})`;
+      const isFailureText =
+        currentFileContent !== null &&
+        [outcome.assistantText, outcome.lastMessageText].some(
+          (text) => text != null && currentFileContent.trim() === text.trim(),
+        );
+      if (
+        priorFileContent !== null &&
+        (currentFileContent === null || isFailureText)
+      ) {
+        if (currentFileContent !== priorFileContent) {
+          await this.storageService.writePhaseFile(
+            checkpoint.slugDir,
+            filename,
+            priorFileContent,
+          );
+          this.logger.warn(
+            `${SERVICE_TAG} Phase ${phaseId}: restored the previous phase output over provider failure text`,
+          );
+        }
+      } else if (isFailureText) {
+        // The whole file is the failure message: keep nothing that could be
+        // mistaken for analysis. A partial agent document stays for diagnosis.
+        await this.storageService.tryRemovePhaseFile(
+          checkpoint.slugDir,
+          filename,
+        );
+      }
+      this.logger.error(
+        `${SERVICE_TAG} Phase ${phaseId} blocked after ${durationMs}ms: ${error}`,
+        {
+          phaseId,
+          durationMs,
+          providerFailure,
+          ...(checkpoint.manifest.analysisPair
+            ? { analysisPair: checkpoint.manifest.analysisPair }
+            : {}),
+        },
+      );
+      await checkpoint.markFailed(
+        phaseId,
+        durationMs,
+        error,
+        outcome.sessionId,
+      );
+      return providerFailure === 'quota' ? 'quota' : undefined;
+    }
 
     if (succeeded) {
       if (!fileWrittenThisRun) {
@@ -1106,6 +1428,24 @@ export class MultiPhaseAnalysisService {
             phaseId,
             durationMs,
             'Agent did not write the phase file and no text was captured',
+            outcome.sessionId,
+          );
+          return;
+        }
+        if (promotedValidation && !promotedValidation.ok) {
+          this.logger.warn(
+            `${SERVICE_TAG} Phase ${phaseId}: captured text is not a valid phase document; not promoting it`,
+          );
+          await this.restorePriorPhaseFileIfMissing(
+            checkpoint.slugDir,
+            filename,
+            priorFileContent,
+            staleFileRemoved,
+          );
+          await checkpoint.markFailed(
+            phaseId,
+            durationMs,
+            `analysis_invalid_output: captured text is not a valid phase document (${describePhaseTextValidation(promotedValidation)})`,
             outcome.sessionId,
           );
           return;
@@ -1199,6 +1539,7 @@ export class MultiPhaseAnalysisService {
       },
     );
     await checkpoint.markFailed(phaseId, durationMs, error, outcome.sessionId);
+    return undefined;
   }
 
   private async completeOrFailPhase(
@@ -1209,7 +1550,10 @@ export class MultiPhaseAnalysisService {
     completion: PhaseCompletion,
     nativeOutput?: Uint8Array,
   ): Promise<void> {
-    const sessionId = completion.kind === 'sdk-session' ? completion.sessionId : completion.jobId;
+    const sessionId =
+      completion.kind === 'sdk-session'
+        ? completion.sessionId
+        : completion.jobId;
     if (sessionId === null) {
       await checkpoint.markFailed(
         phaseId,
@@ -1219,11 +1563,14 @@ export class MultiPhaseAnalysisService {
       return;
     }
     try {
-      const bytes = nativeOutput ?? await this.fs.readFileBytes(
-        join(checkpoint.slugDir, filename),
-      );
+      const bytes =
+        nativeOutput ??
+        (await this.fs.readFileBytes(join(checkpoint.slugDir, filename)));
       const normalized = normalizeEolBytes(bytes);
-      if (completion.kind === 'sdk-session' && !Buffer.from(bytes).equals(Buffer.from(normalized))) {
+      if (
+        completion.kind === 'sdk-session' &&
+        !Buffer.from(bytes).equals(Buffer.from(normalized))
+      ) {
         await this.storageService.writePhaseFile(
           checkpoint.slugDir,
           filename,
@@ -1242,8 +1589,14 @@ export class MultiPhaseAnalysisService {
         phaseId,
         durationMs,
         completion.kind === 'background-job'
-          ? formatNativePhaseFailure(error, checkpoint.manifest.analysisPair?.provider ?? '', sessionId)
-          : error instanceof Error ? error.message : String(error),
+          ? formatNativePhaseFailure(
+              error,
+              checkpoint.manifest.analysisPair?.provider ?? '',
+              sessionId,
+            )
+          : error instanceof Error
+            ? error.message
+            : String(error),
         sessionId,
       );
     }
@@ -1331,7 +1684,9 @@ export class MultiPhaseAnalysisService {
     const capture: PhaseTextCapture = {
       assistantTexts: [],
       resultText: null,
+      resultSeen: false,
       resultReceived: false,
+      rateLimitRejected: false,
       sessionId: null,
     };
 
@@ -1372,13 +1727,19 @@ export class MultiPhaseAnalysisService {
         throw error;
       }
       if (!phaseAbortController.signal.aborted) {
-        capture.resultError =
+        const reason =
           error instanceof PhaseSessionIdentityError ||
           error instanceof PhaseSessionMissingError
             ? `${error.name}: ${error.message}`
             : error instanceof Error
               ? error.message
               : String(error);
+        // The stream may have captured refusal evidence before it threw; keep
+        // it visible in the recorded error instead of losing it to the text.
+        capture.resultError =
+          capture.providerFailure && !reason.includes(capture.providerFailure)
+            ? `${reason} (providerFailure=${capture.providerFailure})`
+            : reason;
       }
     } finally {
       masterAbortController.signal.removeEventListener('abort', onMasterAbort);
@@ -1393,6 +1754,7 @@ export class MultiPhaseAnalysisService {
         ? capture.assistantTexts.join('\n\n')
         : null;
     const pairLabel = `${analysisPair.provider}/${analysisPair.model}`;
+    const providerFailure = capture.providerFailure;
     const error = timedOut
       ? `analysis_timeout: phase exceeded ${PER_PHASE_TIMEOUT_MS} ms (${pairLabel})`
       : capture.resultError
@@ -1409,8 +1771,11 @@ export class MultiPhaseAnalysisService {
       resultReceived: capture.resultReceived && !timedOut,
       timedOut,
       assistantText,
+      lastMessageText:
+        capture.resultText ?? capture.assistantTexts.at(-1) ?? null,
       sessionId: capture.sessionId,
       ...(error ? { error } : {}),
+      ...(providerFailure ? { providerFailure } : {}),
     };
   }
 
@@ -1508,64 +1873,174 @@ export class MultiPhaseAnalysisService {
   }
 
   /**
-   * Wrap an SDK message stream to capture complete text for persistence.
+   * Wrap an SDK message stream to capture complete text for persistence and
+   * to separate real analysis from provider failures.
    *
    * - Every `assistant` message contributes the concatenation of its `text`
-   *   content blocks.
-   * - A successful `result` message marks the phase as having a result and
-   *   contributes its `result` text when it is not already the last
-   *   assistant text.
-   * - A non-success `result` message records its subtype as the error.
+   *   content blocks, and its `error` code is remembered. The LAST message
+   *   decides, so a retry that finally succeeded clears an earlier error and
+   *   its retry cause.
+   * - A rejected `rate_limit_event`, an assistant `error`, a non-success
+   *   `result`, `result.is_error`, or a 4xx/5xx `api_error_status` makes the
+   *   phase fail. Text never turns any of those into success.
+   * - Only a result with no failure evidence marks the phase as received and
+   *   contributes its `result` text.
    */
   private async *createTextCapturingStream(
     stream: AsyncIterable<SDKMessage>,
     capture: PhaseTextCapture,
   ): AsyncIterable<SDKMessage> {
-    for await (const message of stream) {
-      const sessionId =
-        'session_id' in message && typeof message.session_id === 'string'
-          ? message.session_id.trim()
-          : '';
-      if (sessionId) {
-        if (isSystemInit(message)) {
-          if (capture.sessionId && capture.sessionId !== sessionId) {
-            capture.sessionId = null;
-            throw new PhaseSessionIdentityError(
-              'SDK system/init session_id disagrees with an earlier message',
-            );
-          }
-          capture.sessionId = sessionId;
-        } else if (capture.sessionId === null) {
-          capture.sessionId = sessionId;
-        }
-      }
-      if (message.type === 'assistant') {
-        const text = extractAssistantText(message);
-        if (text) capture.assistantTexts.push(text);
-      } else if (message.type === 'result') {
-        if (message.subtype === 'success') {
-          capture.resultReceived = true;
-          const resultText = (message as { result?: unknown }).result;
-          if (typeof resultText === 'string' && resultText.trim().length > 0) {
-            capture.resultText = resultText;
-            const last = capture.assistantTexts.at(-1);
-            if (last === undefined || last.trim() !== resultText.trim()) {
-              capture.assistantTexts.push(resultText);
-            }
-          }
-        } else {
-          const errorResult = message as {
-            subtype: string;
-            errors?: unknown;
-          };
-          const details = Array.isArray(errorResult.errors)
-            ? `: ${errorResult.errors.map(String).join('; ')}`
+    try {
+      for await (const message of stream) {
+        const sessionId =
+          'session_id' in message && typeof message.session_id === 'string'
+            ? message.session_id.trim()
             : '';
-          capture.resultError = `SDK result ${errorResult.subtype}${details}`;
+        if (sessionId) {
+          if (isSystemInit(message)) {
+            if (capture.sessionId && capture.sessionId !== sessionId) {
+              capture.sessionId = null;
+              throw new PhaseSessionIdentityError(
+                'SDK system/init session_id disagrees with an earlier message',
+              );
+            }
+            capture.sessionId = sessionId;
+          } else if (capture.sessionId === null) {
+            capture.sessionId = sessionId;
+          }
+        }
+        if (message.type === 'assistant') {
+          // The LAST assistant message decides, exactly like
+          // QueryNetworkObserver: a retry that succeeded ends on a normal one.
+          capture.assistantError = message.error;
+          capture.retryFailure = undefined;
+          if (!message.error) capture.rateLimitRejected = false;
+          const text = extractAssistantText(message);
+          if (text) capture.assistantTexts.push(text);
+        } else if (message.type === 'rate_limit_event') {
+          const info =
+            message.rate_limit_info as typeof message.rate_limit_info & {
+              isUsingOverage?: boolean;
+              overageInUse?: boolean;
+            };
+          capture.rateLimitRejected =
+            info?.status === 'rejected' &&
+            !info.isUsingOverage &&
+            !info.overageInUse;
+        } else if (
+          message.type === 'system' &&
+          'subtype' in message &&
+          message.subtype === 'api_retry'
+        ) {
+          capture.retryFailure =
+            message.error_status === null
+              ? 'transport'
+              : (classifyHttpStatus(message.error_status) ??
+                classifyAssistantError(message.error) ??
+                undefined);
+        } else if (message.type === 'result') {
+          this.captureResultMessage(message, capture);
+        }
+        yield message;
+      }
+    } finally {
+      // Runs after a normal end, an exception, AND a consumer return. Only an
+      // unfinished stream needs the fallback classification: a result already
+      // classified itself, and a throw must keep the evidence it captured
+      // instead of losing it to the exception text.
+      if (!capture.resultSeen) {
+        this.classifyUnfinishedCapture(capture);
+      }
+    }
+  }
+
+  /**
+   * Classify a stream that ended or threw before any `result`. The latest
+   * evidence decides: a recovered retry was cleared by the later normal
+   * assistant message, so only an unrecovered one is used here.
+   */
+  private classifyUnfinishedCapture(capture: PhaseTextCapture): void {
+    const kind =
+      (capture.rateLimitRejected
+        ? 'quota'
+        : classifyAssistantError(capture.assistantError)) ??
+      capture.retryFailure;
+    if (kind) {
+      capture.providerFailure = kind;
+      capture.resultError ??= `SDK stream ended without a result after a provider failure (kind=${kind})`;
+    }
+  }
+
+  /**
+   * Read one terminal result: only a result with no failure metadata counts as
+   * success. `is_error` is read even on a `success` subtype, because the SDK
+   * types allow a success-shaped result to carry it.
+   */
+  private captureResultMessage(
+    message: Extract<SDKMessage, { type: 'result' }>,
+    capture: PhaseTextCapture,
+  ): void {
+    capture.resultSeen = true;
+    const result = message as {
+      subtype: string;
+      is_error?: boolean;
+      api_error_status?: number | null;
+      errors?: unknown;
+      result?: unknown;
+    };
+    if (typeof result.result === 'string' && result.result.trim()) {
+      capture.resultText = result.result;
+    }
+    const subtype = result.subtype;
+    const status =
+      typeof result.api_error_status === 'number'
+        ? result.api_error_status
+        : null;
+    const hardKind =
+      classifyHttpStatus(status) ??
+      classifyAssistantError(capture.assistantError) ??
+      (capture.rateLimitRejected ? 'quota' : null);
+    const declaredError =
+      result.is_error === true || subtype !== 'success' || hardKind !== null;
+    if (!declaredError) {
+      capture.resultReceived = true;
+      const resultText = result.result;
+      if (typeof resultText === 'string' && resultText.trim().length > 0) {
+        const last = capture.assistantTexts.at(-1);
+        if (last === undefined || last.trim() !== resultText.trim()) {
+          capture.assistantTexts.push(resultText);
         }
       }
-      yield message;
+      return;
     }
+    capture.resultReceived = false;
+    // The turn ceiling keeps its own handling even though the real SDK sets
+    // `is_error` on it; every other error-shaped result is a provider failure.
+    // The latest retry cause outranks the generic subtype fallback: a 429 retry
+    // followed by a bare error result is still quota evidence.
+    const kind =
+      hardKind ??
+      (subtype === 'error_max_turns'
+        ? null
+        : (capture.retryFailure ??
+          classifyResultSubtype(subtype) ??
+          (result.is_error === true ? 'provider' : null)));
+    if (kind) capture.providerFailure = kind;
+    const details = Array.isArray(result.errors)
+      ? `: ${result.errors.map(String).join('; ')}`
+      : '';
+    const evidence = [
+      ...(kind ? [`kind=${kind}`] : []),
+      ...(status !== null ? [`status=${status}`] : []),
+      ...(capture.assistantError
+        ? [`assistantError=${capture.assistantError}`]
+        : []),
+      ...(capture.rateLimitRejected ? ['rateLimit=rejected'] : []),
+    ];
+    const providerMessage = capture.resultText ?? capture.assistantTexts.at(-1);
+    capture.resultError = `SDK result ${subtype}${details}${
+      evidence.length ? ` (${evidence.join(' ')})` : ''
+    }${providerMessage ? `: ${providerMessage.slice(0, 500)}` : ''}`;
   }
 
   /**

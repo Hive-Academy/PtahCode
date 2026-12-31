@@ -55,6 +55,23 @@ it('refuses expired sessions read-only and records expiry on default WS verifica
   expect(mark).toHaveBeenCalledWith(record.deviceId);
   await mark.mock.results[0].value;
 });
+it('drain waits for a fire-and-forget expiry save to settle', async () => {
+  let writes = 0;
+  const slow = async (path: string, content: string) => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const result = await atomicWrite(path, content);
+    writes++;
+    return result;
+  };
+  store = open(slow);
+  expect(await store.load()).toBe('missing');
+  const { token } = await store.createDevice(input);
+  now += TOKENS.idleLifetimeMs;
+  const before = writes;
+  expect(store.verify(token, ctx)).toEqual({ ok: false, reason: 'expired' });
+  await store.drain();
+  expect(writes).toBe(before + 1);
+});
 it('refuses a second device once the first confirms', async () => {
   const { token, record } = await store.createDevice(input);
   await store.confirmDevice(record.deviceId);

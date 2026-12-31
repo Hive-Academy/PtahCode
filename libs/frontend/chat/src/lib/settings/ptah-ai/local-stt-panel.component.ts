@@ -9,10 +9,11 @@ import {
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { LucideAngularModule, AlertCircle, Download } from 'lucide-angular';
-import { ClaudeRpcService } from '@ptah-extension/core';
+import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import type { VoiceProviderConfigLocalDto } from '@ptah-extension/shared';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import { VoiceDownloadProgressService } from '../../services/voice-download-progress.service';
+import { DesktopOnlyNoticeComponent } from '../shared/desktop-only-notice.component';
 import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directive';
 import {
   PtahBadgeDirective,
@@ -73,6 +74,7 @@ const HF_REPO_ID_RE = /^[\w.-]+\/[\w.-]+$/;
   selector: 'ptah-local-stt-panel',
   standalone: true,
   imports: [
+    DesktopOnlyNoticeComponent,
     SettingsBusyDisabledDirective,
     LucideAngularModule,
     PtahBadgeDirective,
@@ -95,6 +97,13 @@ const HF_REPO_ID_RE = /^[\w.-]+\/[\w.-]+$/;
       level="3"
       data-testid="local-stt-panel-table"
     >
+      @if (!canChange()) {
+        <ptah-desktop-only-notice
+          text="Change the speech model in the desktop app."
+          id="local-stt-desktop-only"
+          data-testid="local-stt-desktop-only"
+        />
+      }
       <div ptahFieldGrid minColumn="sm">
         <!-- V13: source. Returning to Curated saves immediately; a custom source
              is committed by its Save button (V15). -->
@@ -105,6 +114,9 @@ const HF_REPO_ID_RE = /^[\w.-]+\/[\w.-]+$/;
           <div
             class="flex items-center gap-1"
             role="radiogroup"
+            [attr.aria-describedby]="
+              canChange() ? null : 'local-stt-desktop-only'
+            "
             aria-label="Model source"
           >
             @for (opt of sourceOptions; track opt.value) {
@@ -116,6 +128,7 @@ const HF_REPO_ID_RE = /^[\w.-]+\/[\w.-]+$/;
                 [variant]="source() === opt.value ? 'primary' : 'ghost'"
                 role="radio"
                 [attr.aria-checked]="source() === opt.value"
+                [disabled]="!canChange()"
                 [ptahBusyDisabled]="saving()"
                 (click)="onSourceChange(opt.value)"
                 [attr.data-testid]="'local-stt-source-' + opt.value"
@@ -127,13 +140,13 @@ const HF_REPO_ID_RE = /^[\w.-]+\/[\w.-]+$/;
         </ptah-setting-row>
 
         <!-- V14 curated model select / V15 custom id or folder -->
-        <div class="flex flex-col gap-ptah-field" [class.col-span-full]="source() !== 'curated'">
+        <div
+          class="flex flex-col gap-ptah-field"
+          [class.col-span-full]="source() !== 'curated'"
+        >
           <div class="min-w-0">
             @if (source() === 'curated') {
-              <ptah-field
-                label="Whisper model"
-                hint="Downloads on first use."
-              >
+              <ptah-field label="Whisper model" hint="Downloads on first use.">
                 <ptah-select
                   #selectionControl
                   id="local-stt-model"
@@ -141,7 +154,7 @@ const HF_REPO_ID_RE = /^[\w.-]+\/[\w.-]+$/;
                   size="sm"
                   class="w-full"
                   [value]="selectedModel()"
-                  [disabled]="saving()"
+                  [disabled]="saving() || !canChange()"
                   (valueChange)="onModelChange($event, selectionControl)"
                   data-testid="local-stt-model-select"
                   [options]="modelOptions"
@@ -163,7 +176,7 @@ const HF_REPO_ID_RE = /^[\w.-]+\/[\w.-]+$/;
                     tone="mono"
                     [invalid]="customModel().length > 0 && !customModelValid()"
                     [value]="customModel()"
-                    [disabled]="saving()"
+                    [disabled]="saving() || !canChange()"
                     [placeholder]="
                       source() === 'hf'
                         ? 'owner/whisper-model (HF repo id)'
@@ -173,14 +186,16 @@ const HF_REPO_ID_RE = /^[\w.-]+\/[\w.-]+$/;
                     data-testid="local-stt-custom-input"
                 /></ptah-field>
                 <!-- Save centred on the field box (not the box plus hint). -->
-                <div class="flex h-[var(--ptah-field-h-md)] shrink-0 items-center">
+                <div
+                  class="flex h-[var(--ptah-field-h-md)] shrink-0 items-center"
+                >
                   <button
                     type="button"
                     ptahButton
                     variant="primary"
                     size="xs"
                     [busy]="saving()"
-                    [disabled]="!customModelValid()"
+                    [disabled]="!customModelValid() || !canChange()"
                     (click)="saveCustomSource()"
                     data-testid="local-stt-custom-save"
                   >
@@ -309,6 +324,11 @@ export class LocalSttPanelComponent {
   private readonly rpc = inject(ClaudeRpcService);
   private readonly feedback = inject(SettingsSaveFeedbackService);
   private readonly downloadProgress = inject(VoiceDownloadProgressService);
+  private readonly vscode = inject(VSCodeService);
+  /** A paired phone reads the saved choice, and can still download it. */
+  protected readonly canChange = computed(() =>
+    this.vscode.isAvailableRemotely('voice:setConfig'),
+  );
 
   readonly config = input.required<VoiceProviderConfigLocalDto>();
   readonly changed = output<void>();
@@ -368,7 +388,7 @@ export class LocalSttPanelComponent {
    * draft needs no write — the backend is already on Curated.
    */
   onSourceChange(next: ModelSource): void {
-    if (next === this.source()) return;
+    if (next === this.source() || !this.canChange()) return;
     if (next !== 'curated') {
       this.source.set(next);
       return;
@@ -388,8 +408,11 @@ export class LocalSttPanelComponent {
   }
 
   /** V14: saves on selection with Undo; a failed write reverts the select (D15). */
-  async onModelChange(next: string | null, control: PtahRichSelectComponent<string>): Promise<void> {
-    if (next === null) return;
+  async onModelChange(
+    next: string | null,
+    control: PtahRichSelectComponent<string>,
+  ): Promise<void> {
+    if (next === null || !this.canChange()) return;
     const previous = this.selectedModel();
     if (next === previous) return;
     await this.feedback.saveGeneric({
@@ -411,7 +434,7 @@ export class LocalSttPanelComponent {
    * editor (Batch 45); the failure shows inline and as an alert toast.
    */
   saveCustomSource(): void {
-    if (!this.customModelValid()) return;
+    if (!this.customModelValid() || !this.canChange()) return;
     const modelSource = this.source();
     const customModel = this.customModel().trim();
     void this.feedback.saveGeneric({

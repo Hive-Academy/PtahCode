@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  computed,
   ElementRef,
   OnInit,
   inject,
@@ -10,7 +11,7 @@ import {
   Injector,
   untracked,
 } from '@angular/core';
-import { ClaudeRpcService } from '@ptah-extension/core';
+import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import {
   PtahBadgeDirective,
   PtahSettingRowComponent,
@@ -21,9 +22,15 @@ import {
   SettingsSectionStateComponent,
   SettingsSectionReadyDirective,
 } from '../shared/settings-section-state.component';
+import { DesktopOnlyNoticeComponent } from '../shared/desktop-only-notice.component';
 import { SettingsConnectionTestComponent } from '../shared/settings-connection-test.component';
 import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directive';
-import { ProviderId, ProviderOption, ProviderTestResult, WebSearchProviderRowsComponent } from './web-search-provider-rows.component';
+import {
+  ProviderId,
+  ProviderOption,
+  ProviderTestResult,
+  WebSearchProviderRowsComponent,
+} from './web-search-provider-rows.component';
 
 import { SearchVoiceSummaryStore } from './search-voice-summary.store';
 
@@ -50,6 +57,14 @@ const PROVIDER_OPTIONS: readonly ProviderOption[] = [
     summary: 'AI-powered semantic search engine.',
     freeTier: 'Free tier: 1,000 searches/month.',
     signupUrl: 'https://exa.ai',
+  },
+  {
+    value: 'keenable',
+    label: 'Keenable',
+    summary: 'Web search for agents, returning ranked pages with snippets.',
+    freeTier:
+      'Used only with a saved key, when you select it or a tool call names it.',
+    signupUrl: 'https://docs.keenable.ai/api-keys',
   },
 ] as const;
 
@@ -81,6 +96,7 @@ function providerLabel(provider: ProviderId): string {
   selector: 'ptah-web-search-config',
   standalone: true,
   imports: [
+    DesktopOnlyNoticeComponent,
     SettingsBusyDisabledDirective,
     PtahBadgeDirective,
     PtahSettingRowComponent,
@@ -99,126 +115,160 @@ function providerLabel(provider: ProviderId): string {
     >
       <header class="web-search-header">
         <h2 id="web-search-heading" tabindex="-1">Web search</h2>
-          <ptah-settings-connection-test
-            label="Test web search"
-            [state]="
-              isTesting()
-                ? 'running'
-                : testResult()
-                  ? testResult()?.success
-                    ? 'ok'
-                    : 'fail'
-                  : 'idle'
-            "
-            [message]="
-              testResult()
-                ? testResult()?.success
-                  ? 'Connection works'
-                  : TEST_FAILED
-                : null
-            "
-            testId="settings-web-search-test"
-            ariaLabel="Test web search connection"
-            (test)="testSearch()"
-          />
-        <p class="text-sm text-base-content-muted">Agents search through the selected providers. Keys stay encrypted on this device.</p>
-      </header>
-        @if (
-          errorMessage() === LOAD_CONFIG_FAILED ? null : errorMessage();
-          as message
-        ) {
-          <ptah-alert
-            tone="error"
-            [compact]="true"
-            role="alert"
-            data-testid="settings-web-search-error"
-          >
-            {{ message }}
-          </ptah-alert>
-        }
-
-        <ptah-settings-section-state
+        <ptah-settings-connection-test
+          label="Test web search"
           [state]="
-            configLoaded()
-              ? 'ready'
-              : errorMessage() === LOAD_CONFIG_FAILED
-                ? 'error'
-                : 'loading'
+            isTesting()
+              ? 'running'
+              : testResult()
+                ? testResult()?.success
+                  ? 'ok'
+                  : 'fail'
+                : 'idle'
           "
-          [errorText]="LOAD_CONFIG_FAILED"
-          errorTestId="settings-web-search-error"
-          (retry)="loadConfig()"
+          [message]="
+            testResult()
+              ? testResult()?.success
+                ? 'Connection works'
+                : TEST_FAILED
+              : null
+          "
+          testId="settings-web-search-test"
+          ariaLabel="Test web search connection"
+          (test)="testSearch()"
+        />
+        <p class="text-sm text-base-content-muted">
+          Agents search through the selected providers. Keys stay encrypted on
+          this device.
+        </p>
+      </header>
+      @if (!canChangeKeys()) {
+        <ptah-desktop-only-notice
+          class="mb-[var(--ptah-gap-heading)]"
+          text="Add, change or clear API keys in the desktop app."
+          data-testid="web-search-desktop-only"
+        />
+      }
+      @if (
+        errorMessage() === LOAD_CONFIG_FAILED ? null : errorMessage();
+        as message
+      ) {
+        <ptah-alert
+          tone="error"
+          [compact]="true"
+          role="alert"
+          data-testid="settings-web-search-error"
         >
-          <ng-template ptahSectionReady>
-             <ptah-web-search-provider-rows
-               [options]="providerOptions"
-               [selectedProviders]="selectedProviders()"
-               [apiKeyConfigured]="apiKeyConfigured()"
-               [activeKeyProvider]="activeKeyProvider()"
-               [confirmingClear]="confirmingClear()"
-               [testResults]="testResult()?.results ?? []"
-               [saving]="saving()"
-               [apiKeyInput]="apiKeyInput()"
-               [keyVisible]="keyVisible()"
-               (providerChange)="onProviderChange($event.provider, $event.event)"
-               (openKeyEditor)="openKeyEditor($event)"
-               (closeKeyEditor)="closeKeyEditor()"
-               (apiKeyChanged)="onApiKeyInput($event)"
-               (keyVisibilityToggle)="keyVisible.set(!keyVisible())"
-               (saveApiKey)="saveApiKey()"
-               (requestClear)="requestClear($event)"
-               (deleteApiKey)="deleteApiKey($event)"
-               (cancelClear)="cancelClear($event)"
-             />
+          {{ message }}
+        </ptah-alert>
+      }
 
-            <p class="selection-note text-xs text-base-content-muted">
-              At least one provider must stay selected.
-            </p>
+      <ptah-settings-section-state
+        [state]="
+          configLoaded()
+            ? 'ready'
+            : errorMessage() === LOAD_CONFIG_FAILED
+              ? 'error'
+              : 'loading'
+        "
+        [errorText]="LOAD_CONFIG_FAILED"
+        errorTestId="settings-web-search-error"
+        (retry)="loadConfig()"
+      >
+        <ng-template ptahSectionReady>
+          <ptah-web-search-provider-rows
+            [options]="providerOptions"
+            [selectedProviders]="selectedProviders()"
+            [apiKeyConfigured]="apiKeyConfigured()"
+            [activeKeyProvider]="activeKeyProvider()"
+            [confirmingClear]="confirmingClear()"
+            [testResults]="testResult()?.results ?? []"
+            [saving]="saving()"
+            [canChangeKeys]="canChangeKeys()"
+            [apiKeyInput]="apiKeyInput()"
+            [keyVisible]="keyVisible()"
+            (providerChange)="onProviderChange($event.provider, $event.event)"
+            (openKeyEditor)="openKeyEditor($event)"
+            (closeKeyEditor)="closeKeyEditor()"
+            (apiKeyChanged)="onApiKeyInput($event)"
+            (keyVisibilityToggle)="keyVisible.set(!keyVisible())"
+            (saveApiKey)="saveApiKey()"
+            (requestClear)="requestClear($event)"
+            (deleteApiKey)="deleteApiKey($event)"
+            (cancelClear)="cancelClear($event)"
+          />
 
-            <ptah-setting-row
-              class="max-results-row"
-              label="Max results"
-              hint="Results each provider returns for one search."
-              controlId="web-search-max-results"
-              density="compact"
+          <p class="selection-note text-xs text-base-content-muted">
+            At least one provider must stay selected.
+          </p>
+
+          <ptah-setting-row
+            class="max-results-row"
+            label="Max results"
+            hint="Results each provider returns for one search."
+            controlId="web-search-max-results"
+            density="compact"
+          >
+            <input
+              id="web-search-max-results"
+              type="range"
+              min="1"
+              max="20"
+              [value]="maxResults()"
+              [ptahBusyDisabled]="saving()"
+              (change)="onMaxResultsChange($event)"
+              class="max-results range range-xs range-primary min-w-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+              data-testid="settings-web-search-max-results"
+            />
+            <span
+              ptahBadge
+              appearance="outline"
+              count
+              class="text-base-content"
+              aria-hidden="true"
+              >{{ maxResults() }}</span
             >
-              <input
-                id="web-search-max-results"
-                type="range"
-                min="1"
-                max="20"
-                [value]="maxResults()"
-                [ptahBusyDisabled]="saving()"
-                (change)="onMaxResultsChange($event)"
-                class="max-results range range-xs range-primary min-w-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-                data-testid="settings-web-search-max-results"
-              />
-              <span
-                ptahBadge
-                appearance="outline"
-                count
-                class="text-base-content"
-                aria-hidden="true"
-                >{{ maxResults() }}</span
-              >
-              <span class="text-xs text-base-content-muted whitespace-nowrap"
-                >per search</span
-              >
-            </ptah-setting-row>
-          </ng-template>
-        </ptah-settings-section-state>
-
+            <span class="text-xs text-base-content-muted whitespace-nowrap"
+              >per search</span
+            >
+          </ptah-setting-row>
+        </ng-template>
+      </ptah-settings-section-state>
     </section>
   `,
   styles: `
-    .web-search-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--ptah-gap-label) var(--ptah-gap-controls); margin-bottom: var(--ptah-gap-heading); }
-    .web-search-header h2 { font-size: var(--ptah-text-section-title-size); line-height: var(--ptah-text-section-title-leading); font-weight: var(--ptah-text-section-title-weight); }
-    .web-search-header p { grid-column: 1 / -1; }
-    .max-results { width: 16rem; max-width: 100%; }
-    .selection-note { margin-top: var(--ptah-gap-label); }
+    .web-search-header {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: var(--ptah-gap-label) var(--ptah-gap-controls);
+      margin-bottom: var(--ptah-gap-heading);
+    }
+    .web-search-header h2 {
+      font-size: var(--ptah-text-section-title-size);
+      line-height: var(--ptah-text-section-title-leading);
+      font-weight: var(--ptah-text-section-title-weight);
+    }
+    .web-search-header p {
+      grid-column: 1 / -1;
+    }
+    .max-results {
+      width: 16rem;
+      max-width: 100%;
+    }
+    .selection-note {
+      margin-top: var(--ptah-gap-label);
+    }
     /* Divider and row gap between the provider grid note and the next setting. */
-    .max-results-row { margin-top: var(--ptah-gap-field); border-top: var(--ptah-border-width) solid var(--ptah-border-color); }
-    @media (max-width: 639px) { .max-results { width: 100%; } }
+    .max-results-row {
+      margin-top: var(--ptah-gap-field);
+      border-top: var(--ptah-border-width) solid var(--ptah-border-color);
+    }
+    @media (max-width: 639px) {
+      .max-results {
+        width: 100%;
+      }
+    }
 
     :host-context([data-glass='on']) [data-glass-surface='content'] {
       padding: 1.25rem;
@@ -228,8 +278,15 @@ function providerLabel(provider: ProviderId): string {
 export class WebSearchConfigComponent implements OnInit {
   private readonly rpcService = inject(ClaudeRpcService);
   private readonly feedback = inject(SettingsSaveFeedbackService);
-  private readonly summary = inject(SearchVoiceSummaryStore, { optional: true });
+  private readonly summary = inject(SearchVoiceSummaryStore, {
+    optional: true,
+  });
   private readonly injector = inject(Injector);
+  private readonly vscode = inject(VSCodeService);
+  /** Saving and clearing a key are refused together for a paired phone. */
+  protected readonly canChangeKeys = computed(() =>
+    this.vscode.isAvailableRemotely('webSearch:setApiKey'),
+  );
   private readonly keysLoading = signal(true);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
@@ -245,6 +302,7 @@ export class WebSearchConfigComponent implements OnInit {
     tavily: false,
     serper: false,
     exa: false,
+    keenable: false,
   });
   readonly activeKeyProvider = signal<ProviderId | null>(null);
   readonly apiKeyInput = signal('');
@@ -261,15 +319,33 @@ export class WebSearchConfigComponent implements OnInit {
 
   constructor() {
     effect(() => {
-      const selected = this.providerOptions.filter(opt => this.selectedProviders().has(opt.value));
-      const ready = selected.filter(opt => this.apiKeyConfigured()[opt.value]).length;
-      const missing = selected.find(opt => !this.apiKeyConfigured()[opt.value]);
+      const selected = this.providerOptions.filter((opt) =>
+        this.selectedProviders().has(opt.value),
+      );
+      const ready = selected.filter(
+        (opt) => this.apiKeyConfigured()[opt.value],
+      ).length;
+      const missing = selected.find(
+        (opt) => !this.apiKeyConfigured()[opt.value],
+      );
       const failed = this.errorMessage() === LOAD_CONFIG_FAILED;
       const loading = !this.configLoaded() || this.keysLoading();
-      untracked(() => this.summary?.report('web-search', failed
-        ? { value: 'Error', tone: 'error' }
-        : loading ? { value: 'Loading', tone: 'idle' }
-        : { value: `${ready} of 3 ready`, meta: missing ? `${missing.label} needs a key` : 'All selected have keys', tone: ready === 0 ? 'error' : missing ? 'warn' : 'ok' }));
+      untracked(() =>
+        this.summary?.report(
+          'web-search',
+          failed
+            ? { value: 'Error', tone: 'error' }
+            : loading
+              ? { value: 'Loading', tone: 'idle' }
+              : {
+                  value: `${ready} of ${this.providerOptions.length} ready`,
+                  meta: missing
+                    ? `${missing.label} needs a key`
+                    : 'All selected have keys',
+                  tone: ready === 0 ? 'error' : missing ? 'warn' : 'ok',
+                },
+        ),
+      );
     });
   }
 
@@ -387,6 +463,7 @@ export class WebSearchConfigComponent implements OnInit {
   }
 
   openKeyEditor(provider: ProviderId): void {
+    if (!this.canChangeKeys()) return;
     this.activeKeyProvider.set(provider);
     this.apiKeyInput.set('');
     this.keyVisible.set(false);
@@ -397,9 +474,16 @@ export class WebSearchConfigComponent implements OnInit {
   closeKeyEditor(): void {
     const provider = this.activeKeyProvider();
     this.activeKeyProvider.set(null);
-    afterNextRender(() => {
-      this.host.nativeElement.querySelector<HTMLButtonElement>(`[data-testid="settings-web-search-key-btn-${provider}"]`)?.focus();
-    }, { injector: this.injector });
+    afterNextRender(
+      () => {
+        this.host.nativeElement
+          .querySelector<HTMLButtonElement>(
+            `[data-testid="settings-web-search-key-btn-${provider}"]`,
+          )
+          ?.focus();
+      },
+      { injector: this.injector },
+    );
     this.apiKeyInput.set('');
     this.keyVisible.set(false);
   }
@@ -412,7 +496,7 @@ export class WebSearchConfigComponent implements OnInit {
   async saveApiKey(): Promise<void> {
     const provider = this.activeKeyProvider();
     const apiKey = this.apiKeyInput().trim();
-    if (!provider || !apiKey || this.saving()) return;
+    if (!provider || !apiKey || this.saving() || !this.canChangeKeys()) return;
 
     await this.feedback.saveGeneric({
       label: `${providerLabel(provider)} API key`,
@@ -454,6 +538,7 @@ export class WebSearchConfigComponent implements OnInit {
 
   /** Clears a provider's key after the inline confirm (S-confirm, no Undo). */
   async deleteApiKey(provider: ProviderId): Promise<void> {
+    if (!this.canChangeKeys()) return;
     this.errorMessage.set(null);
 
     await this.feedback.saveGeneric({

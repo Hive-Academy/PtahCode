@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 /**
@@ -49,6 +57,7 @@ import { join } from 'node:path';
  */
 
 import 'reflect-metadata';
+import { runWithRpcSource } from '../remote-access/rpc-caller-context';
 import { normalizeCodexWorkspaceKey } from '@ptah-extension/codex-runtime';
 
 import * as fs from 'fs/promises';
@@ -102,12 +111,8 @@ beforeEach(() => {
   mockRename.mockReset().mockResolvedValue(undefined);
 });
 
-import type {
-  Logger,
-  RpcHandler,
-  SentryService,
-} from '@ptah-extension/vscode-core';
-import { RpcUserError } from '@ptah-extension/vscode-core';
+import type { Logger, SentryService } from '@ptah-extension/vscode-core';
+import { RpcHandler, RpcUserError } from '@ptah-extension/vscode-core';
 import {
   createMockRpcHandler,
   createMockSentryService,
@@ -309,6 +314,8 @@ interface MetadataFixture {
   cliSessions?: CliSessionReference[];
   workingDirectory?: string;
   accountBinding?: ProviderAccountBinding;
+  botId?: string;
+  sessionKind?: 'ordinary' | 'bot';
 }
 
 function makeMetadata(
@@ -491,6 +498,9 @@ function makeHarness(
     (opts.providerSessionRelease ?? null) as never,
     opts.taskLinkResolver ?? null,
     opts.childTabCloser ?? null,
+    undefined,
+    undefined,
+    { assertNotBotOwned: jest.fn().mockResolvedValue(undefined) },
   );
 
   return {
@@ -527,6 +537,26 @@ async function call<TResult>(
     throw new Error(`RPC ${method} failed: ${response.error}`);
   }
   return response.data as TResult;
+}
+
+function dispatchRemoteRewind(h: Harness, params: Record<string, unknown>) {
+  const method = 'session:rewindFiles';
+  const rewind = h.rpcHandler.__handlers().get(method);
+  if (!rewind) throw new Error('Missing rewind handler');
+  const rpc = new RpcHandler(
+    h.logger as unknown as Logger,
+    undefined,
+    undefined,
+  );
+  rpc.registerMethod(method, rewind);
+  return runWithRpcSource(
+    { kind: 'remote', deviceId: 'device', clientId: 'client' },
+    () =>
+      rpc.handleMessage(
+        { method, params, correlationId: 'remote-rewind' },
+        { diagnostics: 'redacted' },
+      ),
+  );
 }
 
 async function callRaw(
@@ -823,6 +853,49 @@ describe('SessionRpcHandlers', () => {
       expect(lastPage.total).toBe(5);
       expect(lastPage.hasMore).toBe(false);
       expect(lastPage.sessions).toHaveLength(1);
+    });
+
+    it('leaves bot sessions out of the list, the total and the pages', async () => {
+      const h = makeHarness();
+      h.metadataStore.getForWorkspace.mockResolvedValue([
+        makeMetadata({ sessionId: uuidForRow(0), name: 'Ordinary 0' }),
+        makeMetadata({
+          sessionId: uuidForRow(1),
+          name: 'Bot by kind',
+          sessionKind: 'bot',
+        }),
+        makeMetadata({
+          sessionId: uuidForRow(2),
+          name: 'Bot by id',
+          botId: 'bot-1',
+        }),
+        makeMetadata({
+          sessionId: uuidForRow(3),
+          name: 'Ordinary 3',
+          sessionKind: 'ordinary',
+        }),
+        makeMetadata({ sessionId: uuidForRow(4), name: 'Ordinary 4' }),
+      ]);
+      h.handlers.register();
+
+      const page1 = await call<{
+        sessions: Array<{ id: string }>;
+        total: number;
+        hasMore: boolean;
+      }>(h, 'session:list', { workspacePath: WORKSPACE, limit: 2, offset: 0 });
+      const page2 = await call<{
+        sessions: Array<{ id: string }>;
+        total: number;
+        hasMore: boolean;
+      }>(h, 'session:list', { workspacePath: WORKSPACE, limit: 2, offset: 2 });
+
+      expect(page1.total).toBe(3);
+      expect(page1.hasMore).toBe(true);
+      expect(page2.total).toBe(3);
+      expect(page2.hasMore).toBe(false);
+      expect(
+        [...page1.sessions, ...page2.sessions].map((s) => s.id).sort(),
+      ).toEqual([uuidForRow(0), uuidForRow(3), uuidForRow(4)].sort());
     });
 
     it('reports only the bound profile id as accountProfileId', async () => {
@@ -2388,14 +2461,19 @@ describe('SessionRpcHandlers', () => {
     });
 
     it('removes the carry-over copy after the metadata; a failure never fails the delete', async () => {
-      const folder = realpathSync(mkdtempSync(path.join(tmpdir(), 'ptah-delete-copy-')));
+      const folder = realpathSync(
+        mkdtempSync(path.join(tmpdir(), 'ptah-delete-copy-')),
+      );
       try {
         const directory = path.join(folder, '.ptah', 'carry-over');
         const copy = path.join(directory, `${VALID_SESSION_ID}.md`);
         const h = makeHarness();
         h.workspace.getWorkspaceFolders.mockReturnValue([folder]);
         // The folder is named by the metadata, which is gone after the delete.
-        let row: unknown = makeMetadata({ sessionId: VALID_SESSION_ID, workspaceId: folder });
+        let row: unknown = makeMetadata({
+          sessionId: VALID_SESSION_ID,
+          workspaceId: folder,
+        });
         const stored = row;
         h.metadataStore.get.mockImplementation(async () => row as never);
         h.metadataStore.delete.mockImplementation(async () => {
@@ -2427,7 +2505,9 @@ describe('SessionRpcHandlers', () => {
     });
 
     it('removes the carry-over copy of a worktree that is not open, but not through a link', async () => {
-      const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'ptah-delete-copy-')));
+      const root = realpathSync(
+        mkdtempSync(path.join(tmpdir(), 'ptah-delete-copy-')),
+      );
       try {
         const worktree = path.join(root, 'worktree');
         const directory = path.join(worktree, '.ptah', 'carry-over');
@@ -2443,7 +2523,8 @@ describe('SessionRpcHandlers', () => {
           }) as never,
         );
         h.handlers.register();
-        const remove = () => call(h, 'session:delete', { sessionId: VALID_SESSION_ID });
+        const remove = () =>
+          call(h, 'session:delete', { sessionId: VALID_SESSION_ID });
         await expect(remove()).resolves.toMatchObject({ success: true });
         expect(existsSync(path.join(directory, name))).toBe(false);
 
@@ -4357,6 +4438,21 @@ describe('SessionRpcHandlers', () => {
       expect(h.sentry.captureException).not.toHaveBeenCalled();
     });
 
+    it('hides the file name of a Pi conflict from a paired device', async () => {
+      const { h, branches, sessionId, userMessageId } = piHarness();
+      branches.rewind.mockReturnValueOnce({
+        conflict: true,
+        canRewind: false,
+        error: 'Changed file .env',
+      });
+      const result = await dispatchRemoteRewind(h, {
+        sessionId,
+        userMessageId,
+      });
+      expect(result.errorCode).toBe('PROVIDER_SESSION_RUNTIME_FAILED');
+      expect(result.error).toBe('Files changed since the agent edited them.');
+    });
+
     it('routes both Pi actions to the saved thread and persists a new attach mapping', async () => {
       const { h, branches, sessionId, userMessageId, update, execution } =
         piHarness();
@@ -4720,6 +4816,145 @@ describe('SessionRpcHandlers', () => {
   // -------------------------------------------------------------------------
 
   describe('session:rewindFiles', () => {
+    describe('remote target validation', () => {
+      let root: string;
+      const source = {
+        kind: 'remote',
+        deviceId: 'device',
+        clientId: 'client',
+      } as const;
+      beforeEach(() => {
+        root = realpathSync(mkdtempSync(join(tmpdir(), 'rewind-policy-')));
+      });
+      afterEach(() => rmSync(root, { recursive: true, force: true }));
+      function setup() {
+        const h = makeHarness();
+        h.workspace.getWorkspaceFolders.mockReturnValue([root]);
+        h.metadataStore.get.mockResolvedValue(
+          makeMetadata({
+            sessionId: VALID_SESSION_ID,
+            workspaceId: root,
+          }) as never,
+        );
+        h.sdkAdapter.isSessionActive.mockReturnValue(true);
+        h.handlers.register();
+        return h;
+      }
+      const invoke = (h: Harness, dryRun = false) =>
+        runWithRpcSource(source, () =>
+          call(h, 'session:rewindFiles', {
+            sessionId: VALID_SESSION_ID,
+            userMessageId: VALID_USER_MESSAGE_ID,
+            dryRun,
+          }),
+        );
+      it('returns the single checked dry-run list and fixed provider notices', async () => {
+        const h = setup();
+        h.sdkAdapter.rewindFiles.mockResolvedValue({
+          canRewind: true,
+          filesChanged: [join(root, 'a.ts')],
+          error: 'Protected .env cannot be restored',
+        });
+        expect(await invoke(h, true)).toMatchObject({
+          canRewind: true,
+          filesChanged: [join(root, 'a.ts')],
+        });
+        expect(h.sdkAdapter.rewindFiles).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(await invoke(h, true))).not.toContain('.env');
+      });
+      it('executes a normal SDK rewind after matching previews', async () => {
+        const h = setup();
+        h.sdkAdapter.rewindFiles.mockResolvedValue({
+          canRewind: true,
+          filesChanged: [join(root, 'a.ts')],
+        });
+        expect(await invoke(h)).toMatchObject({ canRewind: true });
+        expect(
+          h.sdkAdapter.rewindFiles.mock.calls.map((args) => args[2]),
+        ).toEqual([true, true, false]);
+      });
+      it.each([['.env'], ['a.ts', '.env']])(
+        'refuses restricted preview targets %j',
+        async (...names) => {
+          const h = setup();
+          h.sdkAdapter.rewindFiles.mockResolvedValue({
+            canRewind: true,
+            filesChanged: names.map((name) => join(root, name)),
+          });
+          expect(await invoke(h)).toMatchObject({ canRewind: false });
+          expect(h.sdkAdapter.rewindFiles).toHaveBeenCalledTimes(1);
+        },
+      );
+      it('refuses targets changed between the two previews', async () => {
+        const h = setup();
+        h.sdkAdapter.rewindFiles
+          .mockResolvedValueOnce({
+            canRewind: true,
+            filesChanged: [join(root, 'a.ts')],
+          })
+          .mockResolvedValueOnce({
+            canRewind: true,
+            filesChanged: [join(root, 'b.ts')],
+          });
+        expect(await invoke(h)).toMatchObject({ canRewind: false });
+        expect(h.sdkAdapter.rewindFiles).toHaveBeenCalledTimes(2);
+      });
+      it('reports an unexpected execution set without exposing it', async () => {
+        const h = setup();
+        h.sdkAdapter.rewindFiles
+          .mockResolvedValueOnce({
+            canRewind: true,
+            filesChanged: [join(root, 'a.ts')],
+          })
+          .mockResolvedValueOnce({
+            canRewind: true,
+            filesChanged: [join(root, 'a.ts')],
+          })
+          .mockResolvedValueOnce({
+            canRewind: true,
+            filesChanged: [join(root, '.env')],
+          });
+        const result = await invoke(h);
+        expect(result).toMatchObject({ canRewind: false });
+        expect(JSON.stringify(result)).not.toContain('.env');
+      });
+      it('keeps the not-active prefix that stops the page, without the detail', async () => {
+        const h = setup();
+        h.sdkAdapter.rewindFiles.mockRejectedValue(
+          new Error('session-not-active: cannot read .env'),
+        );
+        const result = await dispatchRemoteRewind(h, {
+          sessionId: VALID_SESSION_ID,
+          userMessageId: VALID_USER_MESSAGE_ID,
+          dryRun: false,
+        });
+        expect(result).toMatchObject({
+          success: false,
+          error:
+            'session-not-active: This rewind is not possible. Check the host for details.',
+        });
+      });
+      it.each(['notice', 'exception'])(
+        'hides protected names from a failed provider %s',
+        async (kind) => {
+          const h = setup();
+          if (kind === 'notice')
+            h.sdkAdapter.rewindFiles.mockResolvedValue({
+              canRewind: false,
+              filesChanged: [],
+              error: 'Cannot restore .env',
+            });
+          else
+            h.sdkAdapter.rewindFiles.mockRejectedValue(
+              new Error('Cannot restore .env'),
+            );
+          const result = await invoke(h);
+          expect(result).toMatchObject({ canRewind: false });
+          expect(JSON.stringify(result)).not.toContain('.env');
+        },
+      );
+    });
+
     it.each([true, false])(
       'returns a typed account refusal before checking or rewinding an active=%s session',
       async (active) => {

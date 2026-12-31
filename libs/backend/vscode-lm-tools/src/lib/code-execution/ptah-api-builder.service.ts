@@ -26,10 +26,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { parentLanePermission } from './parent-lane-permission';
-import { assertCreatedSkillProjection } from './namespace-builders/created-skill-projection';
 import { injectable, inject, type DependencyContainer } from 'tsyringe';
 import type { AgentMessageCoordinator } from '@ptah-extension/cli-agent-runtime';
-import type { IUserLayerRefresher } from '@ptah-extension/harness-sync';
 import { TOKENS, Logger, FileSystemManager } from '@ptah-extension/vscode-core';
 import type { WebviewManager } from '@ptah-extension/vscode-core';
 import type {
@@ -104,6 +102,8 @@ import {
   type IBrowserCapabilities,
   BROWSER_PROFILE_HOST_TOKEN,
   type BrowserProfileHost,
+  buildDesktopNamespace,
+  type IDesktopCapabilities,
   buildSkillNamespace,
   buildKnowledgeNamespace,
   buildMemoryNamespace,
@@ -263,18 +263,6 @@ const SDK_PLUGIN_LOADER = Symbol.for('SdkPluginLoader');
 const HARNESS_SYNC_RECONCILER = Symbol.for('HarnessSyncReconciler');
 
 /**
- * `HARNESS_SYNC_TOKENS.USER_LAYER_REFRESHER`, declared locally like the
- * reconciler token above. A created skill reaches the reconciler's desired
- * state (`~/.ptah/user`) only after this refresh mirrors its plugin.
- *
- * @warning Keep the `Symbol.for()` string in sync with
- * `libs/backend/harness-sync/src/lib/di/tokens.ts`.
- */
-const HARNESS_SYNC_USER_LAYER_REFRESHER = Symbol.for(
-  'HarnessSyncUserLayerRefresher',
-);
-
-/**
  * Duplicated from MEMORY_TOKENS.MEMORY_SEARCH to avoid circular dependency
  * between vscode-lm-tools -> memory-curator. Must match the string in:
  * libs/backend/memory-curator/src/lib/di/tokens.ts
@@ -420,6 +408,12 @@ interface PtahCliRegistryLike {
  * @see ChromeLauncherBrowserCapabilities in services/chrome-launcher-browser-capabilities.ts
  */
 export const BROWSER_CAPABILITIES_TOKEN = Symbol.for('BrowserCapabilities');
+
+/**
+ * DI token for desktop control capabilities (`DesktopControlPort`).
+ * When not registered, buildDesktopNamespace() delegates to NullDesktopBackend.
+ */
+export const DESKTOP_CAPABILITIES_TOKEN = Symbol.for('DesktopCapabilities');
 
 @injectable()
 export class PtahAPIBuilder {
@@ -1099,6 +1093,18 @@ export class PtahAPIBuilder {
             : undefined,
         }),
       ),
+      desktop: this.buildNamespaceSafe('desktop', () =>
+        buildDesktopNamespace({
+          capabilities: this.container?.isRegistered(
+            DESKTOP_CAPABILITIES_TOKEN,
+            true,
+          )
+            ? this.container.resolve<IDesktopCapabilities>(
+                DESKTOP_CAPABILITIES_TOKEN,
+              )
+            : undefined,
+        }),
+      ),
       skill: this.buildNamespaceSafe('skill', () =>
         buildSkillNamespace({
           getSkillsRoot: () => path.join(os.homedir(), '.ptah', 'skills'),
@@ -1234,37 +1240,6 @@ export class PtahAPIBuilder {
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
           // Same root source as `getPluginPaths`: never the home fallback.
           getPolicyWorkspaceRoot: () => this.resolveSessionWorkspaceRoot(),
-          reconcileCreatedSkill: async (workspaceRoot, skillId, sourceDir) => {
-            if (!this.harnessReconciler) {
-              throw new Error(
-                'Harness reconciliation is unavailable on this host',
-              );
-            }
-            // Same order as HarnessPropagationService: refresh the user layer
-            // (the reconciler's desired state) so it holds the new plugin,
-            // then reconcile. A refresher never rejects; 'failed' or
-            // 'skipped' leaves the projection assertion to report the gap.
-            if (
-              this.container?.isRegistered(
-                HARNESS_SYNC_USER_LAYER_REFRESHER,
-                true,
-              )
-            ) {
-              await this.container
-                .resolve<IUserLayerRefresher>(HARNESS_SYNC_USER_LAYER_REFRESHER)
-                .refresh(workspaceRoot);
-            }
-            const health = await this.harnessReconciler.reconcile(
-              workspaceRoot,
-              {
-                mode: 'full',
-                reason: 'harness:create-skill',
-              },
-            );
-            // Checks health.workspaceRoot: reconcile normalizes a nested cwd
-            // to the repo root and writes there.
-            assertCreatedSkillProjection(health, skillId, sourceDir);
-          },
           getCallerSdkSessionId: () => this.resolveCallerLiveSessionId(),
           getProposingTurnStartedAt: (sessionId, workspaceRoot) => {
             if (!workspaceRoot) {

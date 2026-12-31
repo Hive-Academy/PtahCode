@@ -59,6 +59,7 @@ import {
 } from '@ptah-extension/vscode-core/testing';
 
 import { ApiKeyStrategy } from './api-key.strategy';
+import { missingCustomKeyMessage } from '../provider-auth.error';
 import type { AuthConfigureContext } from '../auth-strategy.types';
 import type { ITranslationProxy } from '../../translation';
 import type { ProviderModelsService } from '../../provider-models.service';
@@ -459,7 +460,9 @@ describe('ApiKeyStrategy', () => {
 
   it('rejects Claude CLI login before reading any API key', async () => {
     const { strategy, authSecrets } = makeStrategy();
-    expect(await strategy.configure(makeContext('claude-cli'))).toMatchObject({ configured: false });
+    expect(await strategy.configure(makeContext('claude-cli'))).toMatchObject({
+      configured: false,
+    });
     expect(authSecrets.getCredential).not.toHaveBeenCalled();
     expect(authSecrets.getProviderKey).not.toHaveBeenCalled();
   });
@@ -906,6 +909,29 @@ describe('ApiKeyStrategy', () => {
       expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
       expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBeUndefined();
       expectNoGlobalAuthEnvWrites();
+    });
+
+    it('never supplies a shell token to a custom model list without a saved key', async () => {
+      defineCustomProvider({
+        id: 'custom-models',
+        name: 'Custom Models',
+        baseUrl: 'https://gateway.example.com',
+        lane: 'anthropic',
+      });
+      const harness = makeStrategy({ providerKeys: {} });
+      const result = await harness.strategy.configure(
+        makeContext('custom-models', {
+          ANTHROPIC_AUTH_TOKEN: 'shell-token',
+        }),
+      );
+      expect(result.configured).toBe(false);
+      expect(result.errorMessage).toBe(
+        missingCustomKeyMessage('Custom Models'),
+      );
+      expect(result.providerEnv).toBeUndefined();
+      expect(
+        harness.providerModels.switchActiveProvider,
+      ).not.toHaveBeenCalled();
     });
 
     it('SecretStorage takes precedence over envSnapshot when both present', async () => {
@@ -1365,9 +1391,12 @@ describe('ApiKeyStrategy', () => {
       defineVllm();
       const harness = makeStrategy({ providerKeys: {} });
 
-      const result = await harness.strategy.configure(makeContext(VLLM_ID));
+      const result = await harness.strategy.configure(
+        makeContext(VLLM_ID, { ANTHROPIC_AUTH_TOKEN: 'shell-token' }),
+      );
 
       expect(result.configured).toBe(false);
+      expect(result.errorMessage).toMatch(/^No API key .* shell .*"local"/);
       expect(customProxyFor(VLLM_ID).start).not.toHaveBeenCalled();
     });
 

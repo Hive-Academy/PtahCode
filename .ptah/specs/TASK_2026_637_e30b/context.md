@@ -31,3 +31,9 @@ Verdict: PARTIAL (lane antigravity, verified by Claude).
 
 - #788 purged the skill-synthesis pipeline, so the skill parts of this epic are gone; Thoth tabs are `memory | skills | cron | gateway` (`main:libs/frontend/thoth-shell/src/lib/components/thoth-shell.component.ts:46`).
 - Remaining children: TASK_2026_587_bffd (rewritten to read lane-outcomes), TASK_2026_572_07c4, TASK_2026_517_b90a, TASK_2026_641_bf2b, TASK_2026_457_e48b, TASK_2026_266.
+
+## Cancelled (2026-12-29)
+
+Epic issue #2177 closed as not planned. The new memory page (TASK_2026_2645_4836) replaces the old tabs. The useful remaining children stay open with their own issues: TASK_2026_457_e48b (#2193) and TASK_2026_517_b90a (#2194). The other children were rated low and are cancelled.
+
+Issue and task sync (goal G7). It can be opened again when there is new evidence.

@@ -1563,7 +1563,12 @@ export class PiHistory implements RuntimeJournal {
       }
     });
   }
-  rewind(owner: Owner, anchor: Anchor, dryRun: boolean) {
+  rewind(
+    owner: Owner,
+    anchor: Anchor,
+    dryRun: boolean,
+    approvedTargets?: readonly string[],
+  ) {
     return this.withSource(owner, (binding, _rows, users) => {
       const from = anchorIndex(users, anchor);
       return rewindPiCheckpoints(
@@ -1571,6 +1576,7 @@ export class PiHistory implements RuntimeJournal {
         binding.root,
         new Set(users.slice(from).map((u) => u.id)),
         dryRun,
+        approvedTargets,
       );
     });
   }

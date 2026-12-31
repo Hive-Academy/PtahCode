@@ -56,6 +56,12 @@ describe('Bots page', () => {
   const get = jest.fn();
   const getAvatar = jest.fn();
   const remove = jest.fn();
+  const start = jest.fn();
+  const message = jest.fn();
+  const stop = jest.fn();
+  const status = jest.fn();
+  const rollover = jest.fn();
+  const runs = jest.fn();
   const confirm = jest.fn();
   const call = jest.fn();
   const folders = signal([{ path: '/work', name: 'Work' }]);
@@ -83,6 +89,43 @@ describe('Bots page', () => {
       new RpcResult(true, { mediaType: 'image/png', dataBase64: 'AA==' }),
     );
     remove.mockResolvedValue(new RpcResult(true, { deleted: true }));
+    start.mockResolvedValue(
+      new RpcResult(true, {
+        conversation: {
+          id: '00000000-0000-4000-8000-000000000010',
+          botId: record.id,
+          botName: record.name,
+          workspaceRoot: '/work',
+          phase: 'idle',
+          currentRevision: record.revision,
+          activeRun: null,
+          queued: [],
+          activeLink: null,
+          rolloverPrompt: null,
+          lastRolloverFailure: null,
+        },
+      }),
+    );
+    status.mockResolvedValue(
+      new RpcResult(true, {
+        conversation: {
+          id: '00000000-0000-4000-8000-000000000010',
+          botId: record.id,
+          botName: record.name,
+          workspaceRoot: '/work',
+          phase: 'idle',
+          currentRevision: record.revision,
+          activeRun: null,
+          queued: [],
+          activeLink: null,
+          rolloverPrompt: null,
+          lastRolloverFailure: null,
+        },
+      }),
+    );
+    runs.mockResolvedValue(
+      new RpcResult(true, { runs: [], links: [], nextCursor: null }),
+    );
     confirm.mockResolvedValue(false);
     call.mockImplementation(async (method: string) => {
       if (method === 'skillsSh:listInstalled')
@@ -100,7 +143,18 @@ describe('Bots page', () => {
         { provide: ClaudeRpcService, useValue: { call } },
         {
           provide: BotsClient,
-          useValue: { list, get, getAvatar, delete: remove },
+          useValue: {
+            list,
+            get,
+            getAvatar,
+            delete: remove,
+            start,
+            message,
+            stop,
+            status,
+            rollover,
+            runs,
+          },
         },
         {
           provide: ElectronLayoutService,
@@ -134,7 +188,7 @@ describe('Bots page', () => {
     await fixture.whenStable();
     fixture.detectChanges();
   }
-  it('shows user bots, edit text, archive count and an inert preview', async () => {
+  it('shows user bots, edit text, archive count, inert preview, and gates Talk to bot on executionAvailable', async () => {
     await setup();
     expect(root.textContent).toContain('User helper');
     expect(root.textContent).toContain('User');
@@ -550,6 +604,41 @@ describe('Bots page', () => {
     expect(store.draft()).toBeNull();
     expect(get).toHaveBeenCalledTimes(1);
   });
+  it('opens a known linked bot despite a failed refresh', async () => {
+    await setup();
+    list.mockResolvedValueOnce(new RpcResult(false, undefined, 'Offline'));
+    await store.refresh();
+    fixture.componentInstance['pendingLink'].set({
+      id: record.id,
+      talk: false,
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(fixture.componentInstance['pendingLink']()).toBeNull();
+    expect(store.selected()?.id).toBe(record.id);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+  it('retains a linked bot across a failed refresh without retrying in a loop', async () => {
+    await setup();
+    list.mockResolvedValueOnce(new RpcResult(false, undefined, 'Offline'));
+    fixture.componentInstance['pendingLink'].set({ id: 'later', talk: true });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(store.listError()).toBeTruthy();
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(fixture.componentInstance['pendingLink']()).toEqual({
+      id: 'later',
+      talk: true,
+    });
+    list.mockResolvedValueOnce(
+      new RpcResult(true, result([{ ...record, id: 'later' }])),
+    );
+    await store.refresh();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(store.selected()?.id).toBe('later');
+  });
+
   it('keeps existing rows and search enabled during refresh', async () => {
     await setup();
     const row = root.querySelector('.bot-row');

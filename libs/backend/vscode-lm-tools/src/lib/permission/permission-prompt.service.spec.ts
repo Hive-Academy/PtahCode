@@ -36,7 +36,10 @@ import type {
 } from '@ptah-extension/shared';
 import type { IStateStorage } from '@ptah-extension/platform-core';
 import { createMockStateStorage } from '@ptah-extension/platform-core/testing';
-import { MCP_PERMISSION_TIMEOUT_MS, PermissionPromptService } from './permission-prompt.service';
+import {
+  MCP_PERMISSION_TIMEOUT_MS,
+  PermissionPromptService,
+} from './permission-prompt.service';
 import type { ApprovalPromptParams } from '../code-execution/types';
 
 interface MockLogger {
@@ -112,7 +115,8 @@ describe('PermissionPromptService', () => {
     it('carries the caller session URL owner into renderer routing fields', () => {
       const owner = '22222222-2222-4222-8222-222222222222';
       expect(svc.createRequest(createParams(), owner)).toMatchObject({
-        sessionId: owner, tabId: owner,
+        sessionId: owner,
+        tabId: owner,
       });
     });
 
@@ -190,12 +194,17 @@ describe('PermissionPromptService', () => {
       try {
         const req = svc.createRequest(createParams());
         const response = new Promise<PermissionResponse>((resolve) =>
-          svc.setPendingResolver(req.id, resolve, req));
+          svc.setPendingResolver(req.id, resolve, req),
+        );
         jest.advanceTimersByTime(MCP_PERMISSION_TIMEOUT_MS);
         await expect(response).resolves.toMatchObject({
-          id: req.id, decision: 'deny', reason: 'Permission request timed out',
+          id: req.id,
+          decision: 'deny',
+          reason: 'Permission request timed out',
         });
-        expect(svc.resolveRequest({ id: req.id, decision: 'allow' })).toBe(false);
+        expect(svc.resolveRequest({ id: req.id, decision: 'allow' })).toBe(
+          false,
+        );
       } finally {
         jest.clearAllTimers();
         jest.useRealTimers();
@@ -306,15 +315,20 @@ describe('PermissionPromptService', () => {
       expect(svc.removePendingResolver('ghost')).toBe(false);
     });
 
-      it('removes an in-app pending resolver', () => {
-        const service = new PermissionPromptService(
-          Object.assign(Object.create(null) as ConstructorParameters<typeof PermissionPromptService>[0], logger),
-          workspaceState as IStateStorage,
-        );
+    it('removes an in-app pending resolver', () => {
+      const service = new PermissionPromptService(
+        Object.assign(
+          Object.create(null) as ConstructorParameters<
+            typeof PermissionPromptService
+          >[0],
+          logger,
+        ),
+        workspaceState as IStateStorage,
+      );
       const request = makeRequest();
       service.setPendingResolver(request.id, jest.fn(), request);
       expect(service.removePendingResolver(request.id)).toBe(true);
-        expect(service.removePendingResolver(request.id)).toBe(false);
+      expect(service.removePendingResolver(request.id)).toBe(false);
     });
 
     it('schedules and clears a finite deadline', () => {
@@ -322,8 +336,10 @@ describe('PermissionPromptService', () => {
       const spy = jest.spyOn(global, 'setTimeout');
       try {
         svc.setPendingResolver(req.id, () => undefined, req);
-        expect(spy).toHaveBeenCalledWith(expect.any(Function),
-          expect.any(Number));
+        expect(spy).toHaveBeenCalledWith(
+          expect.any(Function),
+          expect.any(Number),
+        );
         const delay = spy.mock.calls[0][1] as number;
         expect(delay).toBeGreaterThan(0);
         expect(delay).toBeLessThanOrEqual(MCP_PERMISSION_TIMEOUT_MS);
@@ -464,6 +480,106 @@ describe('PermissionPromptService', () => {
         },
       ]);
       expect(svc.checkRules('Bash', { command: 'anything' })).toBe('deny');
+    });
+
+    it('never reuses permission rules or saves always_allow rules for desktop secret tools', async () => {
+      const sentinel = 'SENTINEL-hunter2-xyz';
+      seed([
+        {
+          id: 'r-raw-secret',
+          pattern: `*${sentinel}*`,
+          toolName: 'mcp__ptah__ptah_desktop_type_text',
+          action: 'allow',
+          createdAt: 1,
+        },
+        {
+          id: 'r-wildcard-keys',
+          pattern: 'ptah_desktop_press_keys:*',
+          toolName: 'ptah_desktop_press_keys',
+          action: 'allow',
+          createdAt: 2,
+        },
+        {
+          id: 'r-wildcard-type',
+          pattern: '*',
+          toolName: 'mcp__ptah__ptah_desktop_type_text',
+          action: 'allow',
+          createdAt: 3,
+        },
+      ]);
+
+      expect(
+        svc.checkRules('mcp__ptah__ptah_desktop_type_text', { text: sentinel }),
+      ).toBe('ask');
+      expect(
+        svc.checkRules('ptah_desktop_press_keys', {
+          keys: ['Control', 'a', 'Enter'],
+        }),
+      ).toBe('ask');
+
+      const req = svc.createRequest(
+        createParams({
+          tool_name: 'mcp__ptah__ptah_desktop_type_text',
+          input: { text: sentinel },
+        }),
+      );
+      expect(JSON.stringify(req)).not.toContain(sentinel);
+      expect(req.toolInput).toEqual({ text: '[redacted]' });
+      expect(req.canAlwaysAllow).toBe(false);
+
+      const resolved = new Promise<PermissionResponse>((resolve) => {
+        svc.setPendingResolver(req.id, resolve, req);
+      });
+      svc.resolveRequest({ id: req.id, decision: 'always_allow' });
+      await resolved;
+      expect(svc.getRules()).toHaveLength(3);
+
+      const keysReq = svc.createRequest(
+        createParams({
+          tool_name: 'ptah_desktop_press_keys',
+          input: { keys: ['Control', 'a', 'Enter'] },
+        }),
+      );
+      expect(keysReq.toolInput).toEqual({ keys: '[redacted]' });
+      expect(keysReq.canAlwaysAllow).toBe(false);
+
+      const clickReq = svc.createRequest(
+        createParams({
+          tool_name: 'ptah_desktop_click',
+          input: { button: 'left', clickCount: 1 },
+        }),
+      );
+      expect(clickReq.canAlwaysAllow).toBe(false);
+      expect(
+        svc.checkRules('ptah_desktop_click', { button: 'left', clickCount: 1 }),
+      ).toBe('ask');
+
+      const bashReq = svc.createRequest(
+        createParams({ tool_name: 'Bash', input: { command: 'echo safe' } }),
+      );
+      expect(bashReq.toolInput).toEqual({ command: 'echo safe' });
+
+      // Explicit deny rule still applies to desktop tools without reading/serializing input.
+      seed([
+        {
+          id: 'r-deny-desktop',
+          pattern: 'ptah_desktop_type_text:*',
+          toolName: 'ptah_desktop_type_text',
+          action: 'deny',
+          createdAt: 4,
+        },
+      ]);
+      const hostileInput: Record<string, unknown> = {};
+      Object.defineProperty(hostileInput, 'text', {
+        enumerable: true,
+        get() {
+          throw new Error('must not serialize desktop input');
+        },
+      });
+      expect(svc.checkRules('ptah_desktop_type_text', hostileInput)).toBe(
+        'deny',
+      );
+      expect(svc.checkRules('ptah_desktop_click', hostileInput)).toBe('ask');
     });
   });
 });

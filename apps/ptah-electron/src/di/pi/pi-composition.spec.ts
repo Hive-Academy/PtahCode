@@ -55,6 +55,8 @@ import {
 import * as connections from './pi-connection';
 import { piProcessFactory, type PiSpawnOptions } from './pi-isolation';
 import { createPiWorkerJobs } from './pi-worker-job';
+import { signalPid } from '../safe-pid';
+import { waitForPidFile } from './pi-test-pids';
 import { PiLiveSession, PiChatRuntime } from './pi-runtime';
 import {
   createPiComposition,
@@ -2505,15 +2507,13 @@ setTimeout(() => {}, 30000);
         await new Promise<void>((resolve) =>
           bgProc.once('close', () => resolve()),
         );
-        await until(() => existsSync(pidFile));
-        const bgPid1 = Number(readFileSync(pidFile, 'utf8').trim());
+        const bgPid1 = await waitForPidFile(pidFile);
         spawnedBgPid = bgPid1;
         expect(() => process.kill(bgPid1, 0)).not.toThrow();
 
         const idleDaemonPidFile = join(g.root, 'idle-daemon.pid');
         startDetached(owner1, idleDaemonPidFile);
-        await until(() => existsSync(idleDaemonPidFile));
-        const daemon1 = Number(readFileSync(idleDaemonPidFile, 'utf8').trim());
+        const daemon1 = await waitForPidFile(idleDaemonPidFile);
         idleDaemonPid = daemon1;
         expect(() => process.kill(daemon1, 0)).not.toThrow();
 
@@ -2565,8 +2565,7 @@ setTimeout(() => {}, 30000);
         await new Promise<void>((resolve) =>
           crashBgProc.once('close', () => resolve()),
         );
-        await until(() => existsSync(crashPidFile));
-        const bgPid2 = Number(readFileSync(crashPidFile, 'utf8').trim());
+        const bgPid2 = await waitForPidFile(crashPidFile);
         crashBgPid = bgPid2;
         expect(() => process.kill(bgPid2, 0)).not.toThrow();
         osChildren[osChildren.length - 1]?.kill('SIGKILL');
@@ -2591,14 +2590,12 @@ setTimeout(() => {}, 30000);
         await new Promise<void>((resolve) =>
           liveBgProc.once('close', () => resolve()),
         );
-        await until(() => existsSync(livePidFile));
-        const bgPid3 = Number(readFileSync(livePidFile, 'utf8').trim());
+        const bgPid3 = await waitForPidFile(livePidFile);
         liveBgPid = bgPid3;
         expect(() => process.kill(bgPid3, 0)).not.toThrow();
         const liveDaemonPidFile = join(g.root, 'live-daemon.pid');
         startDetached(liveOwner, liveDaemonPidFile);
-        await until(() => existsSync(liveDaemonPidFile));
-        const daemon2 = Number(readFileSync(liveDaemonPidFile, 'utf8').trim());
+        const daemon2 = await waitForPidFile(liveDaemonPidFile);
         liveDaemonPid = daemon2;
         expect(() => process.kill(daemon2, 0)).not.toThrow();
         g.logger.warn.mockClear();
@@ -2633,7 +2630,7 @@ setTimeout(() => {}, 30000);
         ]) {
           if (pid !== undefined) {
             try {
-              process.kill(pid, 'SIGKILL');
+              signalPid(pid, 'SIGKILL');
             } catch {
               // degradation-audit: cleanup — test process already exited.
             }
@@ -2773,8 +2770,7 @@ setTimeout(() => {}, 30000);
         await new Promise<void>((resolve) =>
           proc.once('close', () => resolve()),
         );
-        await until(() => existsSync(pidFile));
-        const spawnedPid = Number(readFileSync(pidFile, 'utf8').trim());
+        const spawnedPid = await waitForPidFile(pidFile);
         bgPid = spawnedPid;
         expect(() => process.kill(spawnedPid, 0)).not.toThrow();
 
@@ -2825,7 +2821,7 @@ setTimeout(() => {}, 30000);
         for (const pid of [bgPid, ...childPids]) {
           if (pid !== undefined) {
             try {
-              process.kill(pid, 'SIGKILL');
+              signalPid(pid, 'SIGKILL');
             } catch {
               // degradation-audit: cleanup — test child already exited.
             }
@@ -2946,7 +2942,7 @@ setTimeout(() => {}, 60000);
           for (const { owner } of workers)
             for (const pid of taggedPids(owner)) {
               try {
-                process.kill(pid, 'SIGKILL');
+                signalPid(pid, 'SIGKILL');
               } catch {
                 // degradation-audit: cleanup — test process already exited.
               }
@@ -2970,8 +2966,7 @@ setTimeout(() => {}, 60000);
           type: 'shell',
           command: background ? `${command} &` : `${command}; true`,
         });
-        await until(() => existsSync(file) && !!readFileSync(file, 'utf8'));
-        return Number(readFileSync(file, 'utf8'));
+        return waitForPidFile(file);
       };
       const delegate = async (
         parent: Awaited<ReturnType<typeof g.open>>,

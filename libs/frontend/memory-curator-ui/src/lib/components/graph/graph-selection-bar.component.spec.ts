@@ -11,9 +11,17 @@ describe('GraphSelectionBarComponent', () => {
     fixture.componentInstance.unpinAll.subscribe(() => calls.push('unpin'));
     fixture.componentInstance.forgetAll.subscribe(() => calls.push('forget'));
     fixture.componentInstance.clear.subscribe(() => calls.push('clear'));
-    const button = (name: string): HTMLButtonElement => [...fixture.nativeElement.querySelectorAll('button')].find((item: HTMLButtonElement) => item.textContent?.trim() === name) as HTMLButtonElement;
-    button('Pin all').click(); button('Unpin all').click(); button('Forget all').click(); fixture.detectChanges();
-    button('Forget all').click(); fixture.detectChanges(); button('Clear selection').click();
+    const button = (name: string): HTMLButtonElement =>
+      [...fixture.nativeElement.querySelectorAll('button')].find(
+        (item: HTMLButtonElement) => item.textContent?.trim() === name,
+      ) as HTMLButtonElement;
+    button('Pin all').click();
+    button('Unpin all').click();
+    button('Forget all').click();
+    fixture.detectChanges();
+    button('Forget all').click();
+    fixture.detectChanges();
+    button('Clear selection').click();
     expect(calls).toEqual(['pin', 'unpin', 'forget', 'clear']);
   });
 });

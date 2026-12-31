@@ -289,7 +289,8 @@ function buildService(opts?: {
 
 describe('MemoryTriggerService — coalescing / in-flight (Batch D)', () => {
   beforeEach(() => {
-    jest.useFakeTimers();
+    // The hourly limit counts per clock hour, so the clock starts mid-hour.
+    jest.useFakeTimers({ now: new Date('2026-05-21T12:30:00Z') });
   });
   afterEach(() => {
     jest.useRealTimers();

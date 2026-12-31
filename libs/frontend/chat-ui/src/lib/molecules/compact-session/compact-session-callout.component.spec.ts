@@ -3,29 +3,39 @@ import { VSCodeService } from '@ptah-extension/core';
 import { CompactSessionCalloutComponent } from './compact-session-callout.component';
 
 describe(CompactSessionCalloutComponent.name, () => {
-  it('omits Always on a remote client even for an eligible session', () => {
-    TestBed.configureTestingModule({
-      imports: [CompactSessionCalloutComponent],
-      providers: [
-        { provide: VSCodeService, useValue: { isRemoteClient: true } },
-      ],
-    });
-    const fixture = TestBed.createComponent(CompactSessionCalloutComponent);
-    fixture.componentRef.setInput('callout', {
-      kind: 'permission',
-      source: 'session',
-      requestId: 'request-1',
-      tabId: 'tab-1',
-      text: 'Approve tool',
-      canAlwaysAllow: true,
-    });
-    fixture.detectChanges();
-    expect(
-      fixture.componentInstance
-        .permissionItem()
-        ?.actions.map((action) => action.id),
-    ).toEqual(['allow', 'deny', 'deny_with_message']);
-  });
+  it.each([true, false])(
+    'uses the remote always-allow capability (%s) for an eligible session',
+    (available) => {
+      TestBed.configureTestingModule({
+        imports: [CompactSessionCalloutComponent],
+        providers: [
+          {
+            provide: VSCodeService,
+            useValue: { isRemoteClient: true, alwaysAllowAvailable: available },
+          },
+        ],
+      });
+      const fixture = TestBed.createComponent(CompactSessionCalloutComponent);
+      fixture.componentRef.setInput('callout', {
+        kind: 'permission',
+        source: 'session',
+        requestId: 'request-1',
+        tabId: 'tab-1',
+        text: 'Approve tool',
+        canAlwaysAllow: true,
+      });
+      fixture.detectChanges();
+      expect(
+        fixture.componentInstance
+          .permissionItem()
+          ?.actions.map((action) => action.id),
+      ).toEqual(
+        available
+          ? ['allow', 'always_allow', 'deny', 'deny_with_message']
+          : ['allow', 'deny', 'deny_with_message'],
+      );
+    },
+  );
 
   it('offers Always only when the session permission supports persistence', () => {
     TestBed.configureTestingModule({

@@ -39,6 +39,20 @@ describe('FileViewReaderService', () => {
     service = TestBed.inject(FileViewReaderService);
   });
 
+  it('guards the initial read and refresh, then omits the guard for an ordinary link', async () => {
+    mockRpcCall.mockResolvedValue({ success: false });
+    const link = { path: 'task.md', workspaceRoot: '/ws' };
+    const task = { ...link, requireRegisteredTaskRoot: true as const };
+    const first = await service.read(task, 1);
+    await service.read(first.request, 2, first);
+    await service.read(link, 3);
+    expect(mockRpcCall.mock.calls.map((call) => call[2])).toStrictEqual([
+      task,
+      task,
+      link,
+    ]);
+  });
+
   it('maps successful content and forwards only the authorized read hints', async () => {
     mockRpcCall.mockResolvedValue({
       success: true,
@@ -105,6 +119,7 @@ describe('FileViewReaderService', () => {
     'no-base-root',
     'root-not-open',
     'outside-roots',
+    'not-available-remotely',
   ] satisfies FileViewFailureReason[])(
     'maps authorization reason %s to blocked and clears stale bytes',
     async (reason) => {

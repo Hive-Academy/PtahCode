@@ -1,17 +1,18 @@
 ---
 id: TASK_2026_643_5210
-status: backlog
+status: cancelled
 type: REFACTORING
 title: >-
-  Split memory.store.ts, memory-curator.service.ts and memory-trigger.service.ts under the facade
-  rule
+  Split memory.store.ts, memory-curator.service.ts and memory-trigger.service.ts
+  under the facade rule
 depends_on:
   - TASK_2026_454_b401
-created: "2026-10-12T19:39:51.430Z"
-updated: "2026-11-07T00:00:00.000Z"
+created: '2026-10-12T19:39:51.430Z'
+updated: '2026-12-29T13:15:23.812Z'
 description: >-
-  The three files are 1041, 1051 and 1565 lines (lint max-lines 700). Extract nameable
-  collaborators and keep public names, tokens and signatures. Start after TASK_2026_454 decides.
+  The three files are 1041, 1051 and 1565 lines (lint max-lines 700). Extract
+  nameable collaborators and keep public names, tokens and signatures. Start
+  after TASK_2026_454 decides.
 executor: backend-developer
 parent: TASK_2026_638_7a8e
 estimate: L

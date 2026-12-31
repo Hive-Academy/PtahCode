@@ -94,6 +94,10 @@ import type {
 import { runDrawerWrite } from './connection-drawer/drawer-write';
 import { connectionUsage, siblingHintConsumers } from './connection-usage';
 import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directive';
+import {
+  DESKTOP_ONLY_TEXT,
+  DesktopOnlyNoticeComponent,
+} from '../shared/desktop-only-notice.component';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import { commitToast } from '../feedback/settings-commit-toast';
 // Rendered only inside `@defer`, so it stays out of the eager settings bundle.
@@ -214,6 +218,7 @@ function apiUsageRows(
     ProviderVendorGroupComponent,
     ProviderSetupWizardComponent,
     ConnectionDetailDrawerComponent,
+    DesktopOnlyNoticeComponent,
     MainAgentSectionComponent,
     MainAgentReassignPopoverComponent,
     PtahButtonDirective,
@@ -429,28 +434,36 @@ function apiUsageRows(
                     (input)="filter.set(inputValue($event))"
                   />
                 </ptah-field>
-                <button
-                  type="button"
-                  ptahButton
-                  variant="primary"
-                  (click)="openWizard('')"
-                  [attr.aria-disabled]="canStartSetup() ? null : 'true'"
-                  [attr.aria-describedby]="setupBlockReasonId()"
-                  data-testid="connect-provider"
-                  data-focus="more-providers"
-                >
-                  <svg viewBox="0 0 16 16" class="h-4 w-4" aria-hidden="true">
-                    <path
-                      d="M8 3v10M3 8h10"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      stroke-linecap="round"
-                      fill="none"
-                    /></svg
-                  >Connect provider
-                </button>
+                @if (canConnect()) {
+                  <button
+                    type="button"
+                    ptahButton
+                    variant="primary"
+                    (click)="openWizard('')"
+                    [attr.aria-disabled]="canStartSetup() ? null : 'true'"
+                    [attr.aria-describedby]="setupBlockReasonId()"
+                    data-testid="connect-provider"
+                    data-focus="more-providers"
+                  >
+                    <svg viewBox="0 0 16 16" class="h-4 w-4" aria-hidden="true">
+                      <path
+                        d="M8 3v10M3 8h10"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        fill="none"
+                      /></svg
+                    >Connect provider
+                  </button>
+                }
               </div>
             </div>
+            @if (!canConnect()) {
+              <ptah-desktop-only-notice
+                text="Connect providers, sign in and change keys in the desktop app."
+                data-testid="connections-desktop-only"
+              />
+            }
             @if (state.route().data?.driverProviderId === 'github-copilot') {
               <ptah-alert
                 tone="warning"
@@ -465,7 +478,7 @@ function apiUsageRows(
                 </p>
               </ptah-alert>
             }
-            @if (isMissingCodexDrawerRequest()) {
+            @if (isMissingCodexDrawerRequest() && canConnect()) {
               <button
                 type="button"
                 ptahButton
@@ -527,7 +540,9 @@ function apiUsageRows(
               <ptah-state-panel
                 state="empty"
                 title="No connections configured."
-                body="Connect a provider to get started."
+                [body]="
+                  canConnect() ? 'Connect a provider to get started.' : null
+                "
               />
             }
             @if (state.connections().status === 'loading') {
@@ -608,6 +623,7 @@ function apiUsageRows(
                       : null
                 "
                 [siblingKeyHint]="keyHintFor(entry.connection.id)"
+                [canSetUp]="canConnect()"
                 (siblingHintRequested)="openDrawer($event, 'credentials')"
                 [status]="connectionStatus(entry.connection)"
                 [isActive]="activeId() === entry.connection.id"
@@ -621,6 +637,7 @@ function apiUsageRows(
                     : null
                 "
                 [usedByLabels]="usedByLabels()[entry.connection.id] ?? noLabels"
+                [usagePartial]="usage().partial"
                 [keyUnreadable]="entry.connection.keyUnreadable === true"
                 [connectedAccounts]="
                   isClaudeCli(entry.connection) ? connectedAccounts() : null
@@ -776,7 +793,7 @@ function apiUsageRows(
             </section>
           }
         </div>
-        @if (accountsAvailable && !isRemoteClient) {
+        @if (accountsAvailable && embeddingKeyAvailable()) {
           @defer (on immediate) {
             <ptah-embedding-key class="block" data-glass-surface="content" />
           }
@@ -803,7 +820,7 @@ function apiUsageRows(
              Models & Tiers tab repeats that feedback inline (its focus trap is outside the page toast). -->
         <div class="relative z-[60]">
           <ptah-connection-detail-drawer
-            [piSettingsAvailable]="accountsAvailable && !isRemoteClient"
+            [piSettingsAvailable]="piSettingsAvailable()"
             [connection]="connection"
             [status]="drawerStatus(connection)"
             [lastCheck]="lastCheckOf(connection.id)"
@@ -824,6 +841,7 @@ function apiUsageRows(
             [canEdit]="canStartSetup()"
             [usedBy]="usage().byProvider[connection.id] ?? []"
             [usageComplete]="usageComplete(connection.id)"
+            [usagePartial]="usage().partial"
             [usageError]="usageErrorFor(connection.id)"
             [customProtocol]="state.customEntry(connection.id)?.lane ?? null"
             [credentialsSetup]="credentialsSetup()"
@@ -856,7 +874,7 @@ function apiUsageRows(
       @defer (when wizardOpen(); prefetch on idle) {
         @for (session of [wizardSession()]; track session) {
           <ptah-provider-setup-wizard
-            [piSettingsAvailable]="accountsAvailable && !isRemoteClient"
+            [piSettingsAvailable]="piSettingsAvailable()"
             [open]="true"
             [deepLinkProviderId]="wizardProviderId()"
             [offeredProviderSessionIds]="offeredProviderSessionIds()"
@@ -869,6 +887,7 @@ function apiUsageRows(
             [defaultsResolvable]="wizardDefaults()"
             [providersWithDefaults]="providersWithDefaults()"
             [connectedProviderIds]="connectedProviderIds()"
+            [reservedCustomIds]="reservedCustomIds()"
             [connectionsStatus]="catalogStatus()"
             [saving]="saving()"
             (retryConnectionsRequested)="state.refreshConnections()"
@@ -971,7 +990,28 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   protected readonly accountsAvailable = inject(VSCodeService).isElectron;
   protected readonly piSetupHint = PI_UNCONFIGURED_STATUS.signInHint;
   /** embedder:settings is host-only: a paired browser never mounts the key card. */
-  protected readonly isRemoteClient = inject(VSCodeService).isRemoteClient;
+  private readonly vscode = inject(VSCodeService);
+  protected readonly embeddingKeyAvailable = computed(() =>
+    this.vscode.isAvailableRemotely('embedder:key'),
+  );
+  protected readonly piSettingsAvailable = computed(
+    () =>
+      this.accountsAvailable &&
+      this.vscode.isAvailableRemotely('provider:piSettings'),
+  );
+  private readonly enhancementAvailable = computed(() =>
+    this.vscode.isAvailableRemotely('settings:get'),
+  );
+  /** Setup always ends in a stored credential or endpoint; a paired phone may do neither. */
+  protected readonly canConnect = computed(() =>
+    this.vscode.isAvailableRemotely('auth:setApiKey'),
+  );
+  /** Clearing an override calls one of these two, by key. */
+  private readonly canClearOverrides = computed(
+    () =>
+      this.vscode.isAvailableRemotely('config:clearScopeOverride') &&
+      this.vscode.isAvailableRemotely('auth:clearWorkspaceOverride'),
+  );
   private readonly accounts = this.accountsAvailable
     ? inject(ProviderAccountsStateService)
     : null;
@@ -1026,7 +1066,10 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
                 entry,
                 supportedTargets: this.state.writeScopes(key),
                 fallbackValueLabel,
-                disabled,
+                disabled: disabled || !this.canClearOverrides(),
+                disabledReason: this.canClearOverrides()
+                  ? null
+                  : DESKTOP_ONLY_TEXT,
               },
             ]
           : [];
@@ -1192,7 +1235,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   });
   private readonly visibleConnections = computed(() => {
     const entries = this.state.connections().data ?? [];
-    return this.accountsAvailable && !this.isRemoteClient
+    return this.piSettingsAvailable()
       ? entries
       : entries.filter((entry) => entry.id !== 'ptah-pi');
   });
@@ -1217,6 +1260,14 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
       this.connections().filter(
         (entry) => entry.configured || entry.keyUnreadable,
       ).length,
+  );
+  protected readonly reservedCustomIds = computed(
+    () =>
+      new Set(
+        (this.state.connections().data ?? [])
+          .filter((entry) => entry.custom)
+          .map((entry) => entry.id),
+      ),
   );
   protected readonly connectedProviderIds = computed(() => {
     if (this.state.connections().status !== 'ready') return new Set<string>();
@@ -1339,10 +1390,12 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
             : null,
       curatorProvider:
         memory.status === 'ready' ? (memory.data?.curatorProvider ?? '') : null,
-      enhancementProvider:
-        enhancement.status === 'ready'
+      enhancementProvider: !this.enhancementAvailable()
+        ? null
+        : enhancement.status === 'ready'
           ? (enhancement.data?.provider ?? '')
           : null,
+      enhancementUnavailable: !this.enhancementAvailable(),
       cliAgents: agents.status === 'ready' ? agents.data : null,
       codexHome: this.codexHome(),
       codexApiSaved:
@@ -1475,7 +1528,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     const sources = [
       this.state.route(),
       this.state.memory(),
-      this.state.enhancement(),
+      ...(this.enhancementAvailable() ? [this.state.enhancement()] : []),
       this.state.cliAgents(),
       this.state.orchestration(),
     ];
@@ -1628,6 +1681,14 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
       if (provider === openedFor || !this.canStartSetup() || this.wizardOpen())
         return;
       openedFor = provider;
+      if (!this.canConnect()) {
+        // No setup on a paired phone: land on Connections, whose notice says where to do it.
+        untracked(() => {
+          this.focusConnectionsSection();
+          this.requestedProviderConsumed.emit(provider);
+        });
+        return;
+      }
       untracked(() => {
         this.deepLinkAwaitingAcceptance = provider;
         this.openWizard(provider);
@@ -1692,6 +1753,14 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
       }
       if (target === 'more-providers') {
         if (this.wizardOpen()) return;
+        if (!this.canConnect()) {
+          this.focusedTarget = target;
+          untracked(() => {
+            this.focusConnectionsSection();
+            this.focusTargetConsumed.emit();
+          });
+          return;
+        }
         if (!this.canStartSetup()) {
           untracked(() => this.focusConnectProvider());
           return;
@@ -2010,7 +2079,8 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   }
   protected openWizard(providerId: string): boolean {
     if (!providerId) this.focusConnectProvider();
-    if (!this.canStartSetup() || this.wizardOpen()) return false;
+    if (!this.canConnect() || !this.canStartSetup() || this.wizardOpen())
+      return false;
     this.wizardContext.set(this.state.reviewContext());
     this.returnFocus = this.element.nativeElement.ownerDocument
       .activeElement as HTMLElement | null;
@@ -2157,7 +2227,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   }
   protected async clearOverride(): Promise<void> {
     const key = this.clearKey();
-    if (!key || !this.clearContext) return;
+    if (!key || !this.clearContext || !this.canClearOverrides()) return;
     await this.state.clearScopeOverride(
       key,
       this.clearTarget(),

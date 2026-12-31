@@ -50,6 +50,7 @@ import 'reflect-metadata';
 // ---------------------------------------------------------------------------
 
 const searchFn = jest.fn();
+const constructedFn = jest.fn();
 
 jest.mock('@ptah-extension/vscode-lm-tools', () => {
   // Each provider class records its constructor args so specs can assert
@@ -60,6 +61,7 @@ jest.mock('@ptah-extension/vscode-lm-tools', () => {
     constructor(name: string, apiKey: string) {
       this.name = name;
       this.apiKey = apiKey;
+      constructedFn(name, apiKey);
     }
     search(query: string, maxResults: number): Promise<unknown> {
       return searchFn(this.name, query, maxResults);
@@ -79,6 +81,11 @@ jest.mock('@ptah-extension/vscode-lm-tools', () => {
     ExaSearchProvider: class extends StubProvider {
       constructor(apiKey: string) {
         super('exa', apiKey);
+      }
+    },
+    KeenableSearchProvider: class extends StubProvider {
+      constructor(apiKey: string) {
+        super('keenable', apiKey);
       }
     },
   };
@@ -163,6 +170,7 @@ async function call<TResult>(
 
 beforeEach(() => {
   searchFn.mockReset();
+  constructedFn.mockReset();
 });
 
 // ---------------------------------------------------------------------------
@@ -435,6 +443,25 @@ describe('WebSearchRpcHandlers', () => {
       expect(result.results).toEqual([{ provider: 'serper', success: true }]);
       // Adapter picked the serper class path, not tavily / exa.
       expect(searchFn).toHaveBeenCalledWith('serper', 'test', 1);
+    });
+
+    it('builds the keenable adapter with its stored key and searches with it', async () => {
+      const h = makeHarness({
+        secrets: { [`${SECRET_KEY_PREFIX}.keenable`]: 'keenable-key' },
+        config: { 'ptah.webSearch.providers': ['keenable'] },
+      });
+      searchFn.mockResolvedValue({ results: [] });
+      h.handlers.register();
+
+      const result = await call<{
+        success: boolean;
+        results: Array<{ provider: string; success: boolean }>;
+      }>(h, 'webSearch:test');
+
+      expect(result.success).toBe(true);
+      expect(result.results).toEqual([{ provider: 'keenable', success: true }]);
+      expect(constructedFn.mock.calls).toEqual([['keenable', 'keenable-key']]);
+      expect(searchFn).toHaveBeenCalledWith('keenable', 'test', 1);
     });
 
     it('surfaces an adapter failure as a structured response (not a throw)', async () => {

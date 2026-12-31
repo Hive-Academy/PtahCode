@@ -1,7 +1,17 @@
 export { TOKENS, LANE_SPEND_LEDGER, LANE_SPEND_READER } from './di/tokens';
-export { LaneSpendLedgerService, LANE_SPEND_STORAGE_KEY, LANE_SPEND_CORRUPT_BACKUP_KEY } from './services/lane-spend-ledger.service';
-export { SpendEventSchema, SpendLedgerSchema } from './services/lane-spend-ledger.schema';
-export type { SpendLedger, SpendEvent } from './services/lane-spend-ledger.schema';
+export {
+  LaneSpendLedgerService,
+  LANE_SPEND_STORAGE_KEY,
+  LANE_SPEND_CORRUPT_BACKUP_KEY,
+} from './services/lane-spend-ledger.service';
+export {
+  SpendEventSchema,
+  SpendLedgerSchema,
+} from './services/lane-spend-ledger.schema';
+export type {
+  SpendLedger,
+  SpendEvent,
+} from './services/lane-spend-ledger.schema';
 export { classifyLaneUsage } from './services/plan-usage/plan-usage.classifier';
 export { registerVsCodeCoreServices } from './di';
 export { registerVsCodeCorePlatformAgnostic } from './di/register-platform-agnostic';
@@ -67,7 +77,14 @@ export type {
   IWebviewHtmlGenerator,
   WebviewHtmlOptions,
 } from './api-wrappers';
-export { RpcHandler, RpcUserError, ALLOWED_METHOD_PREFIXES } from './messaging';
+export {
+  RpcHandler,
+  FixedTextUserError,
+  RemoteCallerRefusal,
+  RpcUserError,
+  ALLOWED_METHOD_PREFIXES,
+} from './messaging';
+export { RemoteRewindRefusal } from './messaging/rpc-handler';
 export type { RpcMessage, RpcResponse, RpcMethodHandler } from './messaging';
 export {
   verifyRpcRegistration,
@@ -92,15 +109,29 @@ export type {
   SentryInitOptions,
   SentryErrorContext,
 } from './services/sentry.service';
-export { SentryTracerAdapter } from './services/sentry-tracer.adapter';
 export { NoopTracer } from './services/noop-tracer';
 export { NullSessionAttachmentGuard } from './services/null-session-attachment-guard';
-export { GitInfoService } from './services/git-info.service';
 export {
-  knownWorktreeOwner, isWorktreeBeingRemoved, worktreeRemovalEpoch,
-  rememberOpenedTaskWorktree, rememberRemovedTaskWorktree, rememberWorktreeListing,
+  GitFileRefusedError,
+  type DiffFileReadOptions,
+  GitInfoService,
+} from './services/git-info.service';
+export {
+  readPatchSectionPaths,
+  splitPatchSections,
+} from './services/git/git-patch-paths';
+export {
+  knownWorktreeOwner,
+  isWorktreeBeingRemoved,
+  worktreeRemovalEpoch,
+  rememberOpenedTaskWorktree,
+  rememberRemovedTaskWorktree,
+  rememberWorktreeListing,
 } from './utils/worktree-registration';
-export type { CommonDirRead, WorktreeListRead } from './services/git/git-probe-outcome';
+export type {
+  CommonDirRead,
+  WorktreeListRead,
+} from './services/git/git-probe-outcome';
 export {
   addManagedWorktree,
   inspectWorktreeNodeModules,

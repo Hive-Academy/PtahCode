@@ -1,3 +1,4 @@
+import { VSCodeService } from '@ptah-extension/core';
 import { By } from '@angular/platform-browser';
 import { PtahRichSelectComponent } from '@ptah-extension/ui';
 import { TestBed } from '@angular/core/testing';
@@ -90,6 +91,26 @@ describe('CliLaneDefaultCellComponent', () => {
     if (!control) throw new Error(`No combobox named "${name}"`);
     return control;
   }
+
+  it('disables remote full-access escalation without emitting a write, preserving the saved value', () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+      .mockReturnValue(true);
+    const fixture = setup('codex', { permission: 'plan', network: 'deny' });
+    const selected = jest.fn();
+    fixture.componentInstance.selected.subscribe(selected);
+    expect(
+      fixture.componentInstance
+        .permissionOptions()
+        .find((option) => option.value === 'yolo'),
+    ).toMatchObject({ disabled: true });
+    expect(fixture.componentInstance.permissionLabel()).toBe('Plan only');
+    fixture.componentInstance['choosePermission']('yolo');
+    expect(selected).not.toHaveBeenCalled();
+    expect(document.querySelector('.cdk-dialog-container')).toBeNull();
+    fixture.componentInstance['choosePermission']('auto-edit');
+    expect(selected).toHaveBeenCalledTimes(1);
+  });
 
   it('filters unsupported options and restricts network by selected permission', () => {
     const fixture = setup('codex', { permission: 'plan', network: 'deny' });
@@ -222,9 +243,9 @@ describe('CliLaneDefaultCellComponent', () => {
       fields[1].querySelector(`[id="${descriptionId}"]`)?.textContent?.trim(),
     ).toBe('Grok exposes no native read-only plan flag.');
     expect(fields[1].querySelector('.ptah-field__message')).toBeNull();
-    expect(
-      document.querySelector('[role="dialog"]')?.textContent?.trim(),
-    ).toBe('Grok exposes no native read-only plan flag.');
+    expect(document.querySelector('[role="dialog"]')?.textContent?.trim()).toBe(
+      'Grok exposes no native read-only plan flag.',
+    );
     for (const label of host.querySelectorAll<HTMLLabelElement>('label[for]')) {
       const control = host.querySelector<HTMLElement>(
         `[id="${label.htmlFor}"]`,
@@ -361,9 +382,7 @@ describe('CliLaneDefaultCellComponent', () => {
     expect(fixture.nativeElement.textContent).not.toContain(
       'Unsupported combination',
     );
-    expect(combobox(fixture, 'cursor permission default').value()).toBe(
-      'yolo',
-    );
+    expect(combobox(fixture, 'cursor permission default').value()).toBe('yolo');
   });
 
   it('saves Cursor yolo without a full-access dialog when yolo is already the built-in default', async () => {
@@ -373,9 +392,7 @@ describe('CliLaneDefaultCellComponent', () => {
     fixture.detectChanges();
     const selected = jest.fn();
     fixture.componentInstance.selected.subscribe(selected);
-    expect(combobox(fixture, 'cursor permission default').value()).toBe(
-      'yolo',
-    );
+    expect(combobox(fixture, 'cursor permission default').value()).toBe('yolo');
     (
       fixture.componentInstance as unknown as {
         choosePermission(value: unknown): void;
@@ -392,9 +409,7 @@ describe('CliLaneDefaultCellComponent', () => {
 
   it('shows the built-in yolo default with network allowed when nothing is saved', () => {
     const fixture = setup('codex');
-    expect(combobox(fixture, 'codex permission default').value()).toBe(
-      'yolo',
-    );
+    expect(combobox(fixture, 'codex permission default').value()).toBe('yolo');
     expect(combobox(fixture, 'codex network default').value()).toBe('allow');
     expect(document.querySelector('.cdk-dialog-container')).toBeNull();
   });
@@ -430,9 +445,9 @@ describe('CliLaneDefaultCellComponent', () => {
     resetControl(fixture)?.click();
     const dialog = await confirmation(fixture);
     expect(reset).not.toHaveBeenCalled();
-    Array.from(dialog.querySelectorAll('button')).find(
-      (button) => button.textContent?.trim() === 'Confirm',
-    )?.click();
+    Array.from(dialog.querySelectorAll('button'))
+      .find((button) => button.textContent?.trim() === 'Confirm')
+      ?.click();
     fixture.detectChanges();
     expect(reset).toHaveBeenCalledTimes(1);
   });
@@ -530,23 +545,37 @@ describe('CliLaneDefaultCellComponent', () => {
     expect(fixture.nativeElement.textContent).toContain('More default actions');
   });
 
-  it('emits the confirmed full-auto choice', async () => {
-    const fixture = setup('codex', { permission: 'plan', network: 'deny' });
-    const selected = jest.fn();
-    fixture.componentInstance.selected.subscribe(selected);
-    const select = combobox(fixture, 'codex permission default');
-    select.value.set('yolo');
-    const dialog = await confirmation(fixture);
-    const confirm = Array.from(dialog.querySelectorAll('button')).find(
-      (button) => button.textContent?.trim() === 'Confirm',
-    );
-    confirm?.click();
-    fixture.detectChanges();
-    expect(selected).toHaveBeenCalledWith({
-      permission: 'yolo',
-      network: 'allow',
-    });
-  });
+  it.each([false, true])(
+    'emits the confirmed full-auto choice on desktop or capable device (remote: %s)',
+    async (remote) => {
+      jest
+        .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+        .mockReturnValue(remote);
+      jest
+        .spyOn(TestBed.inject(VSCodeService), 'remoteCapabilities', 'get')
+        .mockReturnValue({
+          v: 2,
+          permissionCeiling: 'yolo',
+          alwaysAllow: true,
+          unavailable: [],
+        });
+      const fixture = setup('codex', { permission: 'plan', network: 'deny' });
+      const selected = jest.fn();
+      fixture.componentInstance.selected.subscribe(selected);
+      const select = combobox(fixture, 'codex permission default');
+      select.value.set('yolo');
+      const dialog = await confirmation(fixture);
+      const confirm = Array.from(dialog.querySelectorAll('button')).find(
+        (button) => button.textContent?.trim() === 'Confirm',
+      );
+      confirm?.click();
+      fixture.detectChanges();
+      expect(selected).toHaveBeenCalledWith({
+        permission: 'yolo',
+        network: 'allow',
+      });
+    },
+  );
 
   it('shows unsupported saved pairs from the shared resolver', () => {
     const fixture = setup('codex', { permission: 'plan', network: 'allow' });
@@ -593,5 +622,27 @@ describe('CliLaneDefaultCellComponent', () => {
     );
     expect(reset?.textContent?.trim()).toBe('Reset');
     expect(host.querySelector('[role="combobox"]')).toBeNull();
+  });
+
+  it('blocks remote reset and explicit full-access escalation when saved Codex row holds only network: allow', () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+      .mockReturnValue(true);
+    const fixture = setup('codex', { network: 'allow' });
+    const resetRequested = jest.fn();
+    const selected = jest.fn();
+    fixture.componentInstance.resetRequested.subscribe(resetRequested);
+    fixture.componentInstance.selected.subscribe(selected);
+
+    expect(fixture.componentInstance.remoteResetBlocked()).toBe(true);
+    expect(
+      fixture.componentInstance
+        .permissionOptions()
+        .find((option) => option.value === 'yolo'),
+    ).toMatchObject({ disabled: true });
+    fixture.componentInstance.requestReset();
+    fixture.componentInstance['choosePermission']('yolo');
+    expect(resetRequested).not.toHaveBeenCalled();
+    expect(selected).not.toHaveBeenCalled();
   });
 });

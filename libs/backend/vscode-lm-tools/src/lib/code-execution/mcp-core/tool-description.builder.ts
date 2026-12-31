@@ -37,6 +37,7 @@ import {
   TASK_LIST_DEFAULT_LIMIT,
   TASK_LIST_MAX_LIMIT,
 } from '../namespace-builders/tasks-namespace.builder';
+import { WEB_SEARCH_PROVIDER_IDS } from '../services/web-search-provider.interface';
 import { LANE_SENDER_RATE_LIMIT } from '@ptah-extension/cli-agent-runtime';
 import {
   AGENT_LANE_MESSAGE_MAX_CHARS,
@@ -1283,8 +1284,9 @@ export function buildAgentReportTool(): MCPToolDefinition {
       '"delivered": false with a reason. Rate-limited per agent; send considered ' +
       'updates. A final report may return pending: true with ' +
       'reason held-for-completion; do not resend it. ' +
-      'A child session started by ptah_session_start can call it too; ' +
-      'its report reaches the session that started it and ignores final.',
+      'A child session started by ptah_session_start can call it too: ' +
+      'with final: true it is a closing report that may be held up to 2 minutes ' +
+      'and joined into the settle signal; without it the report goes at once.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1354,13 +1356,13 @@ export function buildAgentStopTool(): MCPToolDefinition {
 
 /**
  * Build the ptah_web_search tool definition
- * Multi-provider web search (Tavily, Serper, Exa)
+ * Multi-provider web search (Tavily, Serper, Exa, Keenable)
  */
 export function buildWebSearchTool(): MCPToolDefinition {
   return {
     name: 'ptah_web_search',
     description:
-      'Search the web for current information using your configured search providers (Tavily, Serper, Exa). ' +
+      'Search the web for current information using your configured search providers (Tavily, Serper, Exa, Keenable). ' +
       'Every configured provider runs in parallel and the results are merged and de-duplicated. ' +
       'Returns structured results with titles, URLs, snippets and the providers that returned each one, ' +
       'plus a narrative summary and a Provider status section naming any provider that failed and why. ' +
@@ -1374,7 +1376,10 @@ export function buildWebSearchTool(): MCPToolDefinition {
         },
         providers: {
           type: 'array',
-          items: { type: 'string', enum: ['tavily', 'serper', 'exa'] },
+          items: {
+            type: 'string',
+            enum: [...WEB_SEARCH_PROVIDER_IDS],
+          },
           description:
             "Overrides the user's configured provider set for this one call. " +
             'When a previous call reported a failed provider in its Provider status section, ' +
@@ -1882,29 +1887,29 @@ export function buildHarnessSearchSkillsTool(): MCPToolDefinition {
 
 /**
  * Build the ptah_harness_create_skill tool definition
- * Author a new plugin skill on disk (harness-builder tool)
+ * Propose a new plugin skill draft for user review (harness-builder tool)
  */
 export function buildHarnessCreateSkillTool(): MCPToolDefinition {
   return {
     name: 'ptah_harness_create_skill',
     description:
-      'Harness-builder tool: author a new plugin skill on disk. Writes a SKILL.md with YAML ' +
-      'frontmatter and the provided markdown content, then returns the skill ID, file path, ' +
-      'plugin ID and scope. Use this to persist a reusable skill while building a harness.\n\n' +
-      'SCOPE — choose deliberately, because it decides where the skill loads:\n' +
-      '- scope:"workspace" (the DEFAULT) writes {workspace}/.ptah/plugins/ptah-harness-{name}/skills/{name}/SKILL.md ' +
+      'Harness-builder tool: propose a new plugin skill as a draft for user review. ' +
+      'Saves a pending draft (does NOT write SKILL.md or make the skill loadable yet) ' +
+      'and returns { status: "pending-review", draftId, skillId, scope, destination, message }. ' +
+      'The skill becomes active only after the user accepts it in Ptah Skills. Do not wait, ' +
+      'do not retry, and do not write the skill file yourself.\n\n' +
+      'SCOPE — choose deliberately, because it decides where the skill loads once accepted:\n' +
+      '- scope:"workspace" (the DEFAULT) targets {workspace}/.ptah/plugins/ptah-harness-{name}/skills/{name}/SKILL.md ' +
       'and loads in THIS project only. It sits beside .ptah/specs, so it can be committed and ' +
       'travels with the repository to the whole team. It requires an open workspace folder and ' +
       'fails clearly without one.\n' +
-      '- scope:"user" writes ~/.ptah/plugins/ptah-harness-{name}/skills/{name}/SKILL.md ' +
+      '- scope:"user" targets ~/.ptah/plugins/ptah-harness-{name}/skills/{name}/SKILL.md ' +
       'and loads in EVERY workspace on this machine. Pass it explicitly, and only for a skill ' +
       'that is useful in every project.\n' +
       'The two scopes share one plugin ID, so the same name cannot be used in both — the call is ' +
       'refused rather than letting the workspace copy silently shadow the global one.\n\n' +
-      'AVAILABILITY — harness-authored (ptah-harness-*) plugins are active on discovery and need no ' +
-      'separate enable step, so the skill is normally invocable from the next turn of this session ' +
-      'onward; copies reach the other CLI harness directories at the next harness reconcile. Call ' +
-      'ptah_harness_search_skills to confirm rather than assuming either way.',
+      'AVAILABILITY — once the user accepts the draft in Ptah Skills, it is written and projected ' +
+      'to native skill directories. Until then, no session can load it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -2538,3 +2543,14 @@ Examples:
 \`const info = await ptah.workspace.getInfo(); return info;\`
 \`const files = await ptah.search.findFiles('**/*.ts', 20); return files;\``;
 }
+
+export {
+  BOT_DRAFT_TOOL_NAMES,
+  buildBotDraftStatusTool,
+  buildBotDraftTools,
+  buildBotGetTool,
+  buildBotListTool,
+  buildBotProposeTool,
+  buildBotProposeUpdateTool,
+  isBotDraftTool,
+} from './bot-draft-tools';

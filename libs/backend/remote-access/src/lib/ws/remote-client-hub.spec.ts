@@ -1,4 +1,5 @@
 import { RemoteClientHub } from './remote-client-hub';
+import { dispatchRemoteRpc } from './remote-rpc-dispatch';
 import { TOKENS } from '../remote-access.constants';
 const clock = {
   now: () => Date.now(),
@@ -98,6 +99,45 @@ it('extends idle on activity, caps at absolute expiry and checks resume', () => 
   expect(a.ws.close).toHaveBeenCalledWith(4401, 'expired');
   expect(hub.hasLiveClients()).toBe(false);
 });
+it('still expires the 14-day idle limit while wake pings continue', async () => {
+  const gateway = {
+    dispatchRpc: jest.fn(),
+    dispatchFireAndForget: jest.fn(),
+    readStartupConfig: jest.fn(),
+  };
+  const a = connect('a', Infinity, 5000 - TOKENS.idleLifetimeMs);
+  jest.advanceTimersByTime(2500);
+  await dispatchRemoteRpc(
+    { type: 'remote:ping', id: 1 },
+    a.client,
+    hub,
+    gateway,
+  );
+  expect(a.ws.send).toHaveBeenCalledTimes(1);
+  expect(store.touch).not.toHaveBeenCalled();
+  expect(a.ws.close).not.toHaveBeenCalled();
+
+  jest.advanceTimersByTime(1500);
+  await dispatchRemoteRpc(
+    { type: 'remote:ping', id: 2 },
+    a.client,
+    hub,
+    gateway,
+  );
+  expect(a.ws.send).toHaveBeenCalledTimes(2);
+  expect(a.ws.close).not.toHaveBeenCalled();
+
+  jest.advanceTimersByTime(1000);
+  expect(a.ws.close).toHaveBeenCalledWith(4401, 'expired');
+  expect(hub.hasLiveClients()).toBe(false);
+  await dispatchRemoteRpc(
+    { type: 'remote:ping', id: 3 },
+    a.client,
+    hub,
+    gateway,
+  );
+  expect(a.ws.send).toHaveBeenCalledTimes(2);
+});
 it('filters nested admin and auth pushes on a copy, serializes once and isolates failures', () => {
   const a = connect('a'),
     b = connect('b');
@@ -131,4 +171,28 @@ it('filters nested admin and auth pushes on a copy, serializes once and isolates
   expect(() => hub.deliver({ type: 'chat' })).not.toThrow();
   expect(b.ws.send).toHaveBeenCalledTimes(2);
   expect(() => hub.deliver({ type: 'bad', payload: BigInt(1) })).not.toThrow();
+});
+
+it('drops live Git output and cleans worktree errors including batches without changing desktop payloads', () => {
+  const { ws } = connect();
+  const output = {
+    type: 'git:operationOutput',
+    payload: { operationId: 'op', stream: 'stderr', chunk: 'canary-fragment' },
+  };
+  const change = {
+    type: 'git:worktreeChanged',
+    payload: {
+      operationId: 'op',
+      success: false,
+      error: 'https://user:canary-password@example.test/repo',
+    },
+  };
+  hub.deliver(output);
+  hub.deliver({ type: 'batch', payload: { events: [output, change] } });
+  const sent = JSON.stringify(ws.send.mock.calls);
+  expect(sent).not.toContain('canary');
+  expect(sent).not.toContain('git:operationOutput');
+  expect(sent).toContain('git:worktreeChanged');
+  expect(output.payload.chunk).toBe('canary-fragment');
+  expect(change.payload.error).toContain('canary-password');
 });

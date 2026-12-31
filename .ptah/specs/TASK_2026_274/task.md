@@ -1,14 +1,16 @@
 ---
 id: TASK_2026_274
-status: backlog
+status: cancelled
 type: refactoring
 title: >-
-  Merge the two subprocess probes into one spawnAndCapture utility in platform-core
-updated: 2026-11-07T00:00:00.000Z
+  Merge the two subprocess probes into one spawnAndCapture utility in
+  platform-core
+updated: '2026-12-29T13:14:47.297Z'
 description: >-
-  `toolchain-probe.ts` in workspace-intelligence and `spawnCli` / `probeCliVersion` in
-  cli-agent-runtime duplicate the same cross-spawn capture logic. Add one concrete
-  `spawnAndCapture(binary, args, { timeoutMs })` export in `platform-core` and use it in both.
+  `toolchain-probe.ts` in workspace-intelligence and `spawnCli` /
+  `probeCliVersion` in cli-agent-runtime duplicate the same cross-spawn capture
+  logic. Add one concrete `spawnAndCapture(binary, args, { timeoutMs })` export
+  in `platform-core` and use it in both.
 ---
 
 # One spawnAndCapture, not two probes and not a port

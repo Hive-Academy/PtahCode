@@ -35,8 +35,8 @@ describe('remote capability snapshot', () => {
     expect(Object.isFrozen(snapshot)).toBe(true);
     expect(Object.isFrozen(snapshot.unavailable)).toBe(true);
     expect(snapshot.unavailable.every(Object.isFrozen)).toBe(true);
-    expect(snapshot.v).toBe(1);
+    expect(snapshot.v).toBe(2);
     expect(snapshot.permissionCeiling).toBe(REMOTE_PERMISSION_CEILING);
-    expect(snapshot.alwaysAllow).toBe(false);
+    expect(snapshot.alwaysAllow).toBe(true);
   });
 });

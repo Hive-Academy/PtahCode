@@ -22,6 +22,7 @@ const KNOWN_FAILURE_REASONS = new Set<FileViewFailureReason>([
   'binary',
   'unsupported-encoding',
   'unreadable',
+  'not-available-remotely',
 ]);
 
 const BLOCKED_REASONS = new Set<FileViewFailureReason>([
@@ -29,6 +30,7 @@ const BLOCKED_REASONS = new Set<FileViewFailureReason>([
   'no-base-root',
   'root-not-open',
   'outside-roots',
+  'not-available-remotely',
 ]);
 
 const GENERIC_READ_ERROR = 'This file could not be opened in the viewer.';
@@ -76,6 +78,9 @@ export class FileViewReaderService {
           ...(request.documentPath
             ? { documentPath: request.documentPath }
             : {}),
+          ...(request.requireRegisteredTaskRoot && {
+            requireRegisteredTaskRoot: true,
+          }),
         } satisfies FileViewContentParams,
       );
       if (!response.success || !response.data) {
@@ -167,7 +172,8 @@ export class FileViewReaderService {
         message: isKnownFailureReason(result.reason)
           ? result.error
           : GENERIC_READ_ERROR,
-        externalOpenAllowed: result.externalOpenAllowed,
+        externalOpenAllowed:
+          !base.request.requireRegisteredTaskRoot && result.externalOpenAllowed,
       },
     };
   }

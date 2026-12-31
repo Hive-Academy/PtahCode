@@ -45,8 +45,10 @@ import {
   LayoutGrid,
   ClipboardList,
   Bot,
+  GitBranch,
   GitPullRequest,
   AppWindow,
+  Menu,
   Mic,
   RotateCw,
   Server,
@@ -106,6 +108,7 @@ import {
 } from '../../services/change-set/change-set-actions.service';
 import { GitWindowSync } from '../../services/git-window/git-window-sync.service';
 import { CompactTopBarComponent } from './shell/compact-top-bar.component';
+import { MediumGitDrawerComponent } from './shell/medium-git-drawer.component';
 import { NavigationDrawerComponent } from './shell/navigation-drawer.component';
 
 import {
@@ -134,6 +137,7 @@ function extractActiveSpaceId(url: string): string | null {
     CommandCenterVoiceIndicatorComponent,
     CompactTopBarComponent,
     ElectronWelcomeComponent,
+    MediumGitDrawerComponent,
     NavigationDrawerComponent,
     WorkspaceLoadingStateComponent,
     WorkspaceSidebarComponent,
@@ -297,11 +301,31 @@ function extractActiveSpaceId(url: string): string | null {
              One surface-1 plane and a single bottom edge. The canvas behind
              the panels is the surface-0 root above. -->
         <div
-          class="flex items-center h-10 px-3 bg-surface-1 border-b border-surface-border gap-2 flex-shrink-0"
+          class="flex items-center h-10 medium:h-12 px-3 bg-surface-1 border-b border-surface-border gap-2 flex-shrink-0"
           [class.z-30]="notificationPanelOpen()"
           data-glass-surface="bar"
           [class.titlebar-drag]="isMac"
         >
+          @if (breakpoints.isMedium()) {
+            <button
+              #mediumMenuOpener
+              type="button"
+              ptahIconButton
+              size="lg"
+              label="Open navigation"
+              class="min-w-[44px] min-h-[44px] shrink-0 no-drag"
+              data-testid="medium-nav-menu-button"
+              [attr.aria-expanded]="navDrawer.isOpen()"
+              [attr.aria-controls]="navDrawer.isOpen() ? drawerPanelId : null"
+              (click)="openMediumNavigation(mediumMenuOpener)"
+            >
+              <lucide-angular
+                [img]="MenuIcon"
+                class="w-4 h-4"
+                aria-hidden="true"
+              />
+            </button>
+          }
           <!-- Logo + App name -->
           <div class="flex items-center gap-2 no-drag">
             <img
@@ -312,7 +336,7 @@ function extractActiveSpaceId(url: string): string | null {
               height="20"
             />
             <span
-              class="text-sm font-semibold text-base-content-muted select-none"
+              class="hidden expanded:inline text-sm font-semibold text-base-content-muted select-none"
               >PtahCode</span
             >
           </div>
@@ -549,31 +573,52 @@ function extractActiveSpaceId(url: string): string | null {
             class="flex min-w-[13rem] medium:min-w-0 shrink-0 items-center justify-end gap-0.5 pr-0.5 no-drag"
             data-testid="titlebar-global-actions"
           >
-            <span
-              class="inline-flex h-8 w-8 shrink-0 items-center justify-center"
-              data-testid="titlebar-back-slot"
-            >
-              @if (
-                !layout.hasWorkspaceFolders() &&
-                (appState.openConfigurationSurface() !== null ||
-                  appState.currentView() === 'machines' ||
-                  appState.currentView() === 'bots')
-              ) {
-                <button
-                  type="button"
-                  ptahIconButton
-                  label="Back to welcome"
-                  data-test="config-back-to-welcome"
-                  (click)="backToWelcome()"
-                >
-                  <lucide-angular
-                    [img]="ArrowLeftIcon"
-                    class="w-4 h-4"
-                    aria-hidden="true"
-                  />
-                </button>
-              }
-            </span>
+            @if (!breakpoints.isMedium() || showNoFolderBack()) {
+              <span
+                class="inline-flex h-8 w-8 shrink-0 items-center justify-center"
+                data-testid="titlebar-back-slot"
+              >
+                @if (showNoFolderBack()) {
+                  <button
+                    type="button"
+                    ptahIconButton
+                    label="Back to welcome"
+                    data-test="config-back-to-welcome"
+                    (click)="backToWelcome()"
+                  >
+                    <lucide-angular
+                      [img]="ArrowLeftIcon"
+                      class="w-4 h-4"
+                      aria-hidden="true"
+                    />
+                  </button>
+                }
+              </span>
+            }
+            @if (
+              breakpoints.isMedium() &&
+              layout.hasWorkspaceFolders() &&
+              !gitWindowSync.detached()
+            ) {
+              <button
+                #mediumGitButton
+                type="button"
+                ptahIconButton
+                size="lg"
+                label="Git"
+                class="min-w-[44px] min-h-[44px] shrink-0"
+                data-testid="medium-git-button"
+                aria-haspopup="dialog"
+                [attr.aria-expanded]="mediumGitOpen()"
+                (click)="openMediumGit({ opener: mediumGitButton })"
+              >
+                <lucide-angular
+                  [img]="GitBranchIcon"
+                  class="w-4 h-4"
+                  aria-hidden="true"
+                />
+              </button>
+            }
             <ptah-global-config-actions
               [delegateSetup]="true"
               [setupAttentionCount]="setupAttentionCount()"
@@ -589,7 +634,10 @@ function extractActiveSpaceId(url: string): string | null {
       <ptah-notification-announcer class="absolute" />
       <ptah-notification-snackbar
         [panelOpen]="notificationPanelOpen()"
-        [suppressed]="breakpoints.isCompact() && compactGitOpen()"
+        [suppressed]="
+          (breakpoints.isCompact() && compactGitOpen()) ||
+          (breakpoints.isMedium() && mediumGitOpen())
+        "
         (openNotifications)="openNotifications()"
       />
       <!-- U5 (TASK_2026_2458 P1): desktop-only "New device paired" toast; never in a remote client. -->
@@ -770,7 +818,7 @@ function extractActiveSpaceId(url: string): string | null {
           [hidden]="showSpace"
           [attr.inert]="breakpoints.isCompact() && compactGitOpen() ? '' : null"
         >
-          @if (!breakpoints.isCompact()) {
+          @if (breakpoints.isExpanded()) {
             <!-- Workspace sidebar (toggleable) -->
             @if (layout.workspaceSidebarVisible()) {
               <ptah-workspace-sidebar
@@ -802,7 +850,7 @@ function extractActiveSpaceId(url: string): string | null {
             <ptah-app-shell class="h-full w-full" />
           </div>
 
-          @if (!breakpoints.isCompact()) {
+          @if (breakpoints.isExpanded()) {
             <!-- Git dock: git-ui's review shell, lazy-loaded to keep git-ui out of the initial Electron renderer bundle -->
             @if (layout.editorPanelVisible() && !gitWindowSync.detached()) {
               <!-- Resize handle: chat ↔ editor -->
@@ -976,6 +1024,19 @@ function extractActiveSpaceId(url: string): string | null {
             </div>
           </section>
         }
+
+        @if (breakpoints.isMedium()) {
+          <ptah-medium-git-drawer
+            class="absolute"
+            [isOpen]="mediumGitOpen()"
+            [dockComponent]="dockComponent()"
+            [dockInjector]="dockInjector()"
+            [dockLoadFailed]="dockLoadFailed()"
+            [gitError]="gitWindowSync.error()"
+            (closed)="closeMediumGit()"
+            (retryLoad)="retryDockLoad()"
+          />
+        }
       }
       <ptah-navigation-drawer
         class="absolute"
@@ -997,9 +1058,12 @@ export class ElectronShellComponent {
 
   protected readonly breakpoints = inject(LayoutBreakpointService);
   protected readonly navDrawer = inject(NavigationDrawerService);
+  protected readonly drawerPanelId = 'ptah-navigation-drawer';
   protected readonly compactGitOpen = signal(false);
+  protected readonly mediumGitOpen = signal(false);
   private readonly compactGitBridge = inject(CompactGitBridge);
   private compactGitOpener: HTMLElement | null = null;
+  private mediumGitOpener: HTMLElement | null = null;
   /**
    * Counts the moments that make a pending compact git request stale: Back, a
    * view or surface change, and leaving compact mode. A request that began
@@ -1114,6 +1178,12 @@ export class ElectronShellComponent {
   readonly dockLoadFailed = signal(false);
 
   constructor() {
+    // Detaching git while the overlay is open closes the overlay.
+    effect(() => {
+      if (this.gitWindowSync.detached()) {
+        untracked(() => this.closeMediumGit());
+      }
+    });
     if (this.showSpaceTabs) {
       this.spaceCatalog?.ensureLoaded();
     }
@@ -1127,9 +1197,18 @@ export class ElectronShellComponent {
       this.destroyRef.onDestroy(() => routerSub.unsubscribe());
     }
     const unregisterCompactGit = this.compactGitBridge.register({
-      isOpen: () => this.compactGitOpen(),
-      open: (options) => this.openCompactGitFromAction(options),
-      close: () => this.closeCompactGit(),
+      isOpen: () =>
+        this.breakpoints.isMedium()
+          ? this.mediumGitOpen()
+          : this.compactGitOpen(),
+      open: (options) =>
+        this.breakpoints.isMedium()
+          ? this.openMediumGitFromAction(options)
+          : this.openCompactGitFromAction(options),
+      close: () => {
+        this.closeCompactGit();
+        this.closeMediumGit();
+      },
       epoch: () => this.compactGitEpoch,
     });
     this.destroyRef.onDestroy(unregisterCompactGit);
@@ -1182,29 +1261,41 @@ export class ElectronShellComponent {
       });
     });
 
+    let prevBreakpoint = this.breakpoints.breakpoint();
     effect(() => {
-      if (this.breakpoints.isCompact()) {
+      const bp = this.breakpoints.breakpoint();
+      const hasFolders = this.layout.hasWorkspaceFolders?.() ?? false;
+      if (bp === 'compact') {
         this.spacesMenuOpen.set(false);
       }
-      if (
-        !this.breakpoints.isCompact() ||
-        !this.layout.hasWorkspaceFolders?.()
-      ) {
-        this.compactGitEpoch += 1;
+      if (bp !== 'compact' || !hasFolders) {
+        if (prevBreakpoint === 'compact' || !hasFolders) {
+          this.compactGitEpoch += 1;
+        }
         this.compactGitOpen.set(false);
         this.compactGitOpener = null;
       }
+      if (bp !== 'medium' || !hasFolders) {
+        if (prevBreakpoint === 'medium' || !hasFolders) {
+          this.compactGitEpoch += 1;
+        }
+        this.mediumGitOpen.set(false);
+        this.mediumGitOpener = null;
+      }
+      prevBreakpoint = bp;
     });
 
     effect(() => {
       const nextKey = this.compactSurfaceKey();
       if (nextKey === this.lastCompactSurfaceKey) return;
       this.lastCompactSurfaceKey = nextKey;
-      if (this.breakpoints.isCompact()) {
+      if (this.breakpoints.isBelowExpanded()) {
         untracked(() => {
           this.compactGitEpoch += 1;
           this.compactGitOpen.set(false);
           this.compactGitOpener = null;
+          this.mediumGitOpen.set(false);
+          this.mediumGitOpener = null;
           if (this.navDrawer.isOpen()) {
             this.navDrawer.close({ restoreFocus: false });
           }
@@ -1215,7 +1306,8 @@ export class ElectronShellComponent {
     effect(() => {
       if (
         (this.layout.editorPanelVisible() ||
-          (this.breakpoints.isCompact() && this.compactGitOpen())) &&
+          (this.breakpoints.isCompact() && this.compactGitOpen()) ||
+          (this.breakpoints.isMedium() && this.mediumGitOpen())) &&
         !untracked(this.dockComponent) &&
         !this.dockLoadFailed()
       ) {
@@ -1230,7 +1322,9 @@ export class ElectronShellComponent {
                       provide: m.GIT_WINDOW_CONTEXT,
                       useValue: {
                         role: 'main',
-                        detach: () => void this.gitWindowSync.detach(),
+                        detach: this.gitWindowSync.available
+                          ? () => void this.gitWindowSync.detach()
+                          : undefined,
                       },
                     },
                   ],
@@ -1316,6 +1410,74 @@ export class ElectronShellComponent {
       return false;
     }
     return this.openCompactGit(options ?? {});
+  }
+
+  protected openMediumNavigation(opener: HTMLElement): void {
+    this.navDrawer.open(opener);
+  }
+
+  protected openMediumGit(options?: CompactGitOpenOptions): boolean {
+    if (!this.breakpoints.isMedium()) return false;
+    if (!this.layout.hasWorkspaceFolders?.()) return false;
+    // The review lives in its own window while detached: a second view would
+    // double the git state and its Detach control would rewrite the saved layout.
+    if (this.gitWindowSync.detached()) return false;
+    // Not a stale moment: bump only the id so overlapping requests stay valid.
+    this.shellNavigationId += 1;
+    if (this.navDrawer.isOpen()) {
+      this.navDrawer.close({ restoreFocus: false });
+    }
+    if (this.mediumGitOpen()) {
+      return true;
+    }
+    const gitBtn = this.document.querySelector<HTMLElement>(
+      '[data-testid="medium-git-button"]',
+    );
+    const detailsTrigger = options?.returnToDetailsTrigger
+      ? this.document.querySelector<HTMLElement>('[data-details-trigger]')
+      : null;
+    const active = this.document.activeElement;
+    const activeOpener =
+      active instanceof HTMLElement && active !== this.document.body
+        ? active
+        : null;
+    this.mediumGitOpener =
+      (detailsTrigger?.isConnected ? detailsTrigger : null) ??
+      (options?.opener?.isConnected ? options.opener : null) ??
+      (options ? activeOpener : null) ??
+      gitBtn ??
+      activeOpener;
+    this.mediumGitOpen.set(true);
+    return true;
+  }
+
+  private openMediumGitFromAction(options?: CompactGitOpenOptions): boolean {
+    if (this.isLeavingSurface()) {
+      // Marks the refused request as stale, so its caller shows no error.
+      this.compactGitEpoch += 1;
+      return false;
+    }
+    return this.openMediumGit(options ?? {});
+  }
+
+  protected closeMediumGit(): void {
+    this.compactGitEpoch += 1;
+    if (!this.mediumGitOpen()) return;
+    const opener = this.mediumGitOpener;
+    this.mediumGitOpener = null;
+    this.mediumGitOpen.set(false);
+    afterNextRender(
+      () => {
+        if (opener?.isConnected) {
+          opener.focus();
+          return;
+        }
+        this.document
+          .querySelector<HTMLElement>('[data-testid="medium-git-button"]')
+          ?.focus();
+      },
+      { injector: this.injector },
+    );
   }
 
   protected onCompactGitEscape(event: Event): void {
@@ -1516,8 +1678,10 @@ export class ElectronShellComponent {
   readonly LayoutGridIcon = LayoutGrid;
   readonly ClipboardListIcon = ClipboardList;
   readonly BotIcon = Bot;
+  readonly GitBranchIcon = GitBranch;
   readonly GitPullRequestIcon = GitPullRequest;
   readonly AppWindowIcon = AppWindow;
+  readonly MenuIcon = Menu;
   readonly MicIcon = Mic;
   readonly RotateCwIcon = RotateCw;
   readonly ServerIcon = Server;

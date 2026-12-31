@@ -251,6 +251,7 @@ export const SDK_TOKENS = {
     'SdkUserPromptSubmitCallbackRegistry',
   ),
   SDK_NEXT_TURN_REMINDER_QUEUE: Symbol.for('SdkNextTurnReminderQueue'),
+  SDK_PTAH_UI_FEEDBACK_REMINDER: Symbol.for('SdkPtahUiFeedbackReminder'),
   SDK_USER_PROMPT_EXPANSION_REGISTRY: Symbol.for(
     'SdkUserPromptExpansionRegistry',
   ),
@@ -391,6 +392,20 @@ export const SDK_TOKENS = {
    * state machine (`TASK_2026_2604_e0c2`).
    */
   SDK_DELEGATE_FIRST_SERVICE: Symbol.for('SdkDelegateFirstService'),
+
+  /**
+   * Synchronous lookup of the active bot run policy for a session, keyed by
+   * host routing id and/or SDK session id (never by caller). Consulted by
+   * `SdkPermissionHandler`, `SdkQueryOptionsBuilder` and `SdkAgentAdapter`.
+   */
+  BOT_RUN_POLICY_PROVIDER: Symbol.for('BotRunPolicyProvider'),
+
+  /**
+   * Live attendance of a bot run: whether a person has the run's tab open.
+   * Consulted by `SdkPermissionHandler` at prompt time; absent means every
+   * bot run is unattended and its prompts are denied.
+   */
+  BOT_RUN_ATTENDANCE: Symbol.for('BotRunAttendance'),
 } as const;
 
 /**

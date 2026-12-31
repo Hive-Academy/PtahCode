@@ -1,0 +1,3 @@
+**Need from you: which merge order you want.** I recommend **merge #41 first**. Then #45 needs a ~10-line merge fix (estimate), and I don't have to guess at the size of #41's validation rework. Merging #45 first leaves #41 with a rework of unknown size.
+
+To size the #41 rework before you decide, I'd need either the PR diff or the PR branch checked out. This directory isn't a git repo, so I can't read the PRs from here.
