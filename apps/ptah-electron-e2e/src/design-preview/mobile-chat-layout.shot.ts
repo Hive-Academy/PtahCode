@@ -29,6 +29,10 @@ const PREFIX = process.env['PTAH_SHOT_PREFIX'] ?? 'after';
 const png = { type: 'png', scale: 'css', animations: 'disabled' } as const;
 const NARROW = { width: 390, height: 844 } as const;
 const SMALL = { width: 360, height: 740 } as const;
+const PHONES = [
+  { width: 390, height: 844 },
+  { width: 360, height: 780 },
+] as const;
 const TINY = { width: 320, height: 640 } as const;
 const WIDE = { width: 1440, height: 900 } as const;
 const AUDIT_VIEWS: readonly ElectronView[] = [
@@ -439,4 +443,180 @@ test('keeps Stop whole in the folded bar at 320 and 390 px', async ({
       expect(c.height, `${key}: ${name} height`).toBeGreaterThanOrEqual(44);
     }
   }
+});
+
+/**
+ * Phone chrome (TASK: mobile chat header, tiles and composer): the one-row top
+ * bar, the agent dock folded into the agent in view plus "+N", and the
+ * composer with its options tray, at 390 x 844 and 360 x 780, both themes.
+ * The session gets 24 running and finished background agents so the dock has
+ * something to fold. Shots: <prefix>-phone-<width>-<theme>-{closed,tray,menu}.png.
+ */
+test('captures the phone header, agent dock and composer tray', async ({
+  ui,
+  mainWindow: page,
+}) => {
+  test.setTimeout(290_000);
+  mkdirSync(OUT, { recursive: true });
+  const cdp = await page.context().newCDPSession(page);
+  const resize = async (size: {
+    width: number;
+    height: number;
+  }): Promise<void> => {
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      ...size,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await expect
+      .poll(() => page.evaluate(() => window.innerWidth))
+      .toBe(size.width);
+    await settled(page);
+  };
+
+  await ui.mockRpc({
+    'workspace:getInfo': {
+      folders: ['C:\\demo-workspace'],
+      root: 'C:\\demo-workspace',
+      activeFolder: 'C:\\demo-workspace',
+      name: 'demo-workspace',
+    },
+  });
+  await ui.prepare();
+  await resize(WIDE);
+  await ui.goto('canvas');
+  await page.locator('[data-testid="canvas-hero-new-session"]').click();
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await expect(
+    page
+      .locator('ptah-canvas-rail-board:visible')
+      .first()
+      .locator('[data-rail-card]'),
+  ).toHaveCount(1);
+
+  // 24 background agents, the first 8 finished: the dock must fold them.
+  const seeded = await page.evaluate(() => {
+    const { ng } = window as unknown as {
+      ng?: { getComponent(element: Element): unknown };
+    };
+    if (!ng)
+      throw new Error('Use copy-renderer-dev for Angular component access');
+    const hosts = Array.from(
+      document.querySelectorAll('ptah-canvas-lane-tabs'),
+    );
+    for (const host of hosts) {
+      const lane = ng.getComponent(host) as {
+        roster?: {
+          tabManager?: {
+            activeTabId(): string | null;
+            attachSession(tabId: string, sessionId: string): void;
+          };
+          background?: {
+            onStarted(event: object): void;
+            onCompleted(event: object): void;
+          };
+        };
+      };
+      const store = lane?.roster?.background;
+      if (!store) continue;
+      // The roster only lists agents of the tab's own session.
+      const tabs = lane.roster?.tabManager;
+      const tabId = tabs?.activeTabId();
+      if (!tabs || !tabId) continue;
+      tabs.attachSession(tabId, '11111111-2222-4333-8444-555555555555');
+      const now = Date.now();
+      for (let index = 0; index < 24; index++) {
+        const base = {
+          toolCallId: `tc-${index}`,
+          agentId: `agent${index}`,
+          agentType: index % 2 ? 'Explore' : 'software-architect',
+          teammateName: `agent-${index}`,
+          sessionId: '11111111-2222-4333-8444-555555555555',
+          timestamp: now - (30 - index) * 1000,
+        };
+        store.onStarted({ ...base, eventType: 'background_agent_started' });
+        if (index < 8) {
+          store.onCompleted({
+            ...base,
+            eventType: 'background_agent_completed',
+            timestamp: now - (20 - index) * 1000,
+          });
+        }
+      }
+      return true;
+    }
+    return false;
+  });
+  console.log(`mobile-chat-layout ${PREFIX} seeded agents: ${seeded}`);
+
+  const metrics: Record<string, unknown> = {};
+  for (const theme of ['light', 'dark'] as const) {
+    await resize(WIDE);
+    await setTheme(page, theme);
+    for (const size of PHONES) {
+      await resize(size);
+      const sheet = page.locator('[data-compact-sheet]');
+      if ((await sheet.count()) > 0) {
+        await sheet
+          .getByRole('button', { name: /close|collapse/i })
+          .first()
+          .click();
+        await expect(sheet).toHaveCount(0);
+      }
+      await settled(page);
+      const tag = `${PREFIX}-phone-${size.width}-${theme}`;
+      await page.screenshot({ ...png, path: join(OUT, `${tag}-closed.png`) });
+
+      const toggle = page.locator('[data-testid="composer-options-toggle"]');
+      // The baseline build has no options button (before capture).
+      const hasTray = (await toggle.count()) > 0;
+      if (hasTray) {
+        await expect(toggle).toBeVisible();
+        await toggle.click();
+        await settled(page);
+        await page.screenshot({ ...png, path: join(OUT, `${tag}-tray.png`) });
+      }
+      metrics[`${size.width}-${theme}`] = await page.evaluate(() => {
+        const box = (selector: string) => {
+          const element = document.querySelector(selector);
+          const rect = element?.getBoundingClientRect();
+          return rect
+            ? {
+                left: Math.round(rect.left),
+                right: Math.round(rect.right),
+                top: Math.round(rect.top),
+                height: Math.round(rect.height),
+              }
+            : null;
+        };
+        return {
+          viewport: window.innerWidth,
+          pageOverflowX:
+            document.documentElement.scrollWidth - window.innerWidth,
+          topBar: box('[data-testid="compact-top-bar"]'),
+          dockChips: document.querySelectorAll(
+            'ptah-canvas-lane-tabs [role="tab"]',
+          ).length,
+          laneTabs: box('ptah-canvas-lane-tabs'),
+          composer: box('.ptah-composer'),
+          textarea: box('.ptah-composer textarea'),
+          send: box('[data-testid="chat-send-btn"]'),
+          toggle: box('[data-testid="composer-options-toggle"]'),
+          tray: box('.ptah-composer-extras'),
+        };
+      });
+      if (hasTray) {
+        await toggle.click();
+        await settled(page);
+      }
+
+      const more = page.locator('ptah-agent-dock-menu button[aria-haspopup]');
+      if ((await more.count()) > 0) {
+        await more.first().click();
+        await page.screenshot({ ...png, path: join(OUT, `${tag}-menu.png`) });
+        await page.keyboard.press('Escape');
+      }
+    }
+  }
+  console.log(`mobile-chat-layout ${PREFIX} phone ${JSON.stringify(metrics)}`);
 });
