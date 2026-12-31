@@ -160,9 +160,25 @@ groups. Result: check passes; use it in PR 2, loaded lazily with the Sigma chunk
 - After round 4: one codex review of the round 4 diff and one visual check at the final head
   after the merge of main. New minor findings go to PR 2; only a new major reopens PR 1.
 
+## PR 3a (quarantined rows, 2026-12-31)
+
+- PR 1 (#2205) and PR 2 (#2214) are on main. PR 3a adds the quarantine review list to the Memory
+  Health tab (`memory-quarantine-panel`, `memory-quarantine-state.service`) on the existing
+  `memory:listQuarantined` and `memory:restoreQuarantined` calls. It follows the scope switch; in
+  the all-workspaces scope each row restores into its own workspace, one call per workspace, and a
+  failed call does not stop the others.
+- Two review rounds by a fresh-context reviewer: first round found the aborted multi-workspace
+  restore and state/focus gaps (all fixed); second round: stale-message after a scope switch
+  during a restore, error ordering and wording (fixed). Open minor: ticks on rows of later pages
+  are dropped after a restore, because the re-read loads page 1 only.
+- Visual check (Electron, `memory-quarantine.shot.ts`, invented data): dark and light at 1920x1080
+  and 390x844, list, ticked, restored and empty states; no text below 14 px, no horizontal
+  overflow at 390 px, keyboard tick works, restore call carries one workspace and the ticked ids,
+  no console errors.
+
 ## Acceptance points for a later PR (whole store, PR 3)
 
-- The user can see and restore quarantined memory rows. The backend has
+- (Done in PR 3a.) The user can see and restore quarantined memory rows. The backend has
   `memory:listQuarantined` and `memory:restoreQuarantined`, but the Memory page shows only counts
   (Health tab, storage panel) and no list of the rows or a restore control. Until this holds,
   `TASK_2026_577_cbfb` (reversible merge job) cannot ship: the rows that it merges away would
