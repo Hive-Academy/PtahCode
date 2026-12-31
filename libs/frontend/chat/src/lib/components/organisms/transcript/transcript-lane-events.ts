@@ -227,21 +227,22 @@ function laneWorkKeys(row: LaneEventRow, outcome: LaneRowOutcome): string[] {
  *     proves nothing about the missing file. A task line is not used: two lanes can share a
  *     first line, and a notice's arrival time does not say when its lane ran; or
  *  2. `earlier-turn`: a later real user message STARTED a turn after it, so its turn is over.
- *     Only while no turn is running (`turnActive` false): while one runs, the transcript order
- *     of a queued prompt, a new notice and the streaming reply is not a reliable sign that a
- *     turn has ended, so no failure is called history. A user message counts only when an
- *     assistant message follows it, and the compaction continuation summary is not a prompt.
+ *     A user message counts only when a SETTLED assistant message (`settledIds`) follows it:
+ *     a streaming reply proves nothing, because the transcript orders a queued prompt, a new
+ *     notice and the streaming reply unreliably ([notice, prompt, reply], then [notice, reply,
+ *     prompt] once it settles), and a trailing prompt that nothing answered has not started.
+ *     The compaction continuation summary is not a prompt.
  * A failure of the newest turn that nothing finished afterwards stays current. Stops
  * and budget stops are not failures and are never marked.
  */
 export function staleLaneRows(
   messages: readonly ExecutionChatMessage[],
   slots: ReadonlyMap<string, LaneSlot>,
-  turnActive = false,
+  settledIds: ReadonlySet<string>,
 ): ReadonlyMap<string, LaneStaleReason> {
   let lastAssistant = -1;
   messages.forEach((message, index) => {
-    if (message.role === 'assistant') lastAssistant = index;
+    if (message.role === 'assistant' && settledIds.has(message.id)) lastAssistant = index;
   });
   const turnOf = new Map<string, number>();
   let turn = 0;
@@ -270,7 +271,7 @@ export function staleLaneRows(
       const incomplete = outcome.noDeliverable && !outcome.failed && !outcome.timedOut;
       const proof = incomplete ? deliveredWork : finishedWork;
       if (keys.some((key) => proof.has(key))) stale.set(row.rowKey, 'superseded');
-      else if (!turnActive && (turnOf.get(row.events[0]?.messageId ?? '') ?? turn) < turn) {
+      else if ((turnOf.get(row.events[0]?.messageId ?? '') ?? turn) < turn) {
         stale.set(row.rowKey, 'earlier-turn');
       }
     }

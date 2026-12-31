@@ -107,6 +107,33 @@ describe('ChatTranscriptComponent — lane event slots', () => {
     ]);
   });
 
+  it('renders a failure of an answered earlier turn without the alarm tone', () => {
+    const failed = (id: string) =>
+      createExecutionChatMessage({
+        id,
+        role: 'user',
+        timestamp: Number(id.slice(1)),
+        inboundPeer: { label: 'codex · Glm' },
+        rawContent: `<agent-lane-completed agent-id="lane-1" agent="Glm" cli="codex" status="failed" verdict="failed">Body</agent-lane-completed>`,
+      });
+    const prompt = (id: string, at: number) =>
+      createExecutionChatMessage({ id, role: 'user', timestamp: at, rawContent: 'Go on' });
+    const reply = (id: string, at: number) =>
+      createExecutionChatMessage({ id, role: 'assistant', timestamp: at });
+    const h = makeHarness(signal(true));
+    const alarming = (messages: ReturnType<typeof failed>[]) => {
+      h.messagesSig.set(messages);
+      h.fixture.detectChanges();
+      return (h.fixture.nativeElement as HTMLElement)
+        .querySelector('[data-testid="lane-event-chip"]')!
+        .classList.contains('text-state-err');
+    };
+    expect(alarming([failed('m1')])).toBe(true);
+    expect(
+      alarming([prompt('m0', 0), failed('m1'), prompt('m2', 2), reply('m3', 3)]),
+    ).toBe(false);
+  });
+
   it('renders a joined notice batch as lane rows with its carried note, and a broken batch as a message', () => {
     const h = makeHarness(signal(true));
     const batch = [

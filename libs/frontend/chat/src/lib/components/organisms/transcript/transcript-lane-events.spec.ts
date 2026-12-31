@@ -443,8 +443,15 @@ describe('staleLaneRows', () => {
     });
   const userPrompt = (id: string): ExecutionChatMessage =>
     createExecutionChatMessage({ id, role: 'user', timestamp: Number(id.replace(/\D/g, '')) || 1, rawContent: 'Go on' });
-  const staleOf = (messages: readonly ExecutionChatMessage[], turnActive = false) =>
-    Object.fromEntries(staleLaneRows(messages, groupLaneEvents(messages, new Set()), turnActive));
+  /** `streaming` lists assistant ids that are not settled yet; every other message is. */
+  const staleOf = (messages: readonly ExecutionChatMessage[], streaming: readonly string[] = []) =>
+    Object.fromEntries(
+      staleLaneRows(
+        messages,
+        groupLaneEvents(messages, new Set()),
+        new Set(messages.map((message) => message.id).filter((id) => !streaming.includes(id))),
+      ),
+    );
 
   it('keeps a failure of the current turn that nothing finished afterwards', () => {
     expect(
@@ -547,32 +554,41 @@ describe('staleLaneRows', () => {
     ).toEqual({ m2: 'earlier-turn' });
   });
 
-  it('calls no failure history while a turn is running, whatever the transcript order says', () => {
-    // A queued prompt sorts before the streaming reply to the failure: [N, P, R]. Only an idle
-    // transcript can tell a finished turn from a prompt that is waiting.
-    const messages = [
+  it('calls no failure history while the reply to it streams, in either transcript order', () => {
+    // A queued prompt sorts before the streaming reply to the failure: [N, P, R]; once the
+    // reply settles the order is [N, R, P]. Neither order may flip the card.
+    const queued = [
       userPrompt('m1'),
       assistant('reply1'),
       completion('m2', 'a', 'failed', 'Review G4'),
       userPrompt('m3'),
       assistant('reply3'),
     ];
-    expect(staleOf(messages, true)).toEqual({});
-    expect(staleOf(messages, false)).toEqual({ m2: 'earlier-turn' });
+    expect(staleOf(queued, ['reply3'])).toEqual({});
+    const settled = [
+      userPrompt('m1'),
+      assistant('reply1'),
+      completion('m2', 'a', 'failed', 'Review G4'),
+      assistant('reply3'),
+      userPrompt('m3'),
+    ];
+    expect(staleOf(settled)).toEqual({});
   });
 
-  it('still marks a superseded failure while a turn is running', () => {
+  it('keeps an old failure neutral while a later turn streams', () => {
     expect(
       staleOf(
         [
           userPrompt('m1'),
           completion('m2', 'a', 'failed', 'Review G4'),
-          assistant('reply'),
-          completion('m3', 'a', 'delivered', 'Review G4'),
+          userPrompt('m3'),
+          assistant('reply3'),
+          userPrompt('m4'),
+          assistant('reply4'),
         ],
-        true,
+        ['reply4'],
       ),
-    ).toEqual({ m2: 'superseded' });
+    ).toEqual({ m2: 'earlier-turn' });
   });
 
   it('does not end the turn of a failure for a prompt that is still queued behind it', () => {
