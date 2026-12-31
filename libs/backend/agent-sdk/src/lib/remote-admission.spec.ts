@@ -592,6 +592,49 @@ describe('turns and the end of work', () => {
     });
   });
 
+  /** Submits the first input, and holds it at its last settings check. */
+  async function submitting() {
+    const h = setup();
+    const handle = h.engine.prepare(input(), h.emit);
+    await handle.ready;
+    let release = (): void => undefined;
+    h.query.getSettings.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ applied: { effort: 'max' } });
+        }),
+    );
+    const submitted = handle.submit('hello');
+    await flush();
+    expect(h.query.getSettings).toHaveBeenCalledTimes(2);
+    expect(h.session.send).not.toHaveBeenCalled();
+    return { ...h, handle, submitted, release };
+  }
+
+  it('sends the first input after an idle state during its check', async () => {
+    const h = await submitting();
+    h.bound().observe(state('idle'));
+    await flush();
+    h.release();
+    await h.submitted;
+    expect(h.session.send).toHaveBeenCalledWith('hello');
+    expect(h.kinds()).not.toContain('ended');
+    expect(h.table.size).toBe(1);
+  });
+
+  it('keeps the first turn after an empty task list during its check', async () => {
+    const h = await submitting();
+    h.bound().observe(tasks());
+    h.release();
+    await h.submitted;
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(h.kinds()).not.toContain('ended');
+    expect(h.table.size).toBe(1);
+    h.bound().observe(result());
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(h.items.at(-1)).toEqual({ kind: 'ended', reason: 'Completed' });
+  });
+
   it('claims no end when a process survives', async () => {
     const h = await running();
     h.survive();

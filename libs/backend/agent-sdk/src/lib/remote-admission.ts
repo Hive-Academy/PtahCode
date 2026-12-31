@@ -412,6 +412,8 @@ class RemoteWork implements EngineHandle {
   private assigned: Promise<void> | null = null;
   private settling: Promise<EndProof> | null = null;
   private submitted = false;
+  /** The first input waits for its check, so no turn can have ended yet. */
+  private submitting = false;
   private changing = false;
   private sessionId: Id | null;
   private turnOpen = false;
@@ -451,8 +453,14 @@ class RemoteWork implements EngineHandle {
     const { query, session } = this;
     if (!query || !session)
       throw new RemoteAdmissionError('This work has no session');
-    await verifyAppliedEffort(query, confirmed.effort);
-    this.requireLive();
+    this.submitting = true;
+    try {
+      await verifyAppliedEffort(query, confirmed.effort);
+      this.requireLive();
+    } finally {
+      this.submitting = false;
+    }
+    this.cancelFinish();
     this.turnOpen = true;
     await session.send(text);
   }
@@ -792,16 +800,21 @@ class RemoteWork implements EngineHandle {
   }
 
   private canFinish(): boolean {
-    return this.submitted && !this.turnOpen && this.outstanding === 0;
+    return (
+      this.submitted &&
+      !this.submitting &&
+      !this.turnOpen &&
+      this.outstanding === 0
+    );
   }
 
   private scheduleFinish(): void {
     this.cancelFinish();
     if (!this.canFinish()) return;
-    this.finishTimer = setTimeout(
-      () => this.finish('Completed'),
-      WAKE_GRACE_MS,
-    );
+    this.finishTimer = setTimeout(() => {
+      this.finishTimer = null;
+      if (this.canFinish()) this.finish('Completed');
+    }, WAKE_GRACE_MS);
   }
 
   private cancelFinish(): void {
