@@ -1,10 +1,15 @@
 /**
- * Host-wide gate for every Codex process spawn.
+ * Host-wide gate for the Codex session processes.
  *
- * The host binds one check. It runs right before each Codex process starts:
- * a lane open, a catalog read, a history read, a respawn, the account probe,
- * the account usage read and the login. A throw stops the spawn. With no
- * check bound, every spawn passes.
+ * The host binds one check. It runs right before each Codex App Server
+ * process starts (a lane open, a catalog read, a history read, a respawn, the
+ * account probe, the login client) and before the usage service and the
+ * `codex login` service spawn. A throw stops the spawn. With no check bound,
+ * every spawn passes.
+ *
+ * Not gated: the start-up probes of the executable selection, which run
+ * `codex --version` and the `app-server` API-capability check. They open no
+ * session and send no turn.
  */
 
 let gate: (() => void) | undefined;
