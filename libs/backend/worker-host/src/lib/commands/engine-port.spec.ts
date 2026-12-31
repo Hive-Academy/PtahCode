@@ -20,6 +20,7 @@ import type {
 } from '@ptah-extension/worker-protocol';
 import type {
   Admission,
+  Answer,
   EngineHandle,
   EngineItem,
   EnginePort,
@@ -44,6 +45,15 @@ import {
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 const samePort: Same<RemoteEnginePort, EnginePort> = true;
 const sameHandle: Same<RemoteEngineHandle, EngineHandle> = true;
+// The parameters of a method compare in both directions, so the port hides a
+// new required field in them. Compare the data types directly as well.
+const sameData: [
+  Same<Agent.RemoteEngineAdmission, Admission>,
+  Same<Agent.RemoteEngineAnswer, Answer>,
+  Same<Agent.RemoteEngineItem, EngineItem>,
+  Same<Agent.RemoteEngineRecoveryOwner, RecoveryOwner>,
+  Same<Agent.RemoteEngineRespondent, Respondent>,
+] = [true, true, true, true, true];
 
 type HookOutput = Awaited<
   ReturnType<Agent.HookCallbackMatcher['hooks'][number]>
@@ -274,7 +284,7 @@ async function fixture({ scoped = false }: { scoped?: boolean } = {}) {
 type Turn = ReturnType<Awaited<ReturnType<typeof fixture>>['start']>;
 
 it('keeps the port copy of agent-sdk equal to the runtime port', () => {
-  expect([samePort, sameHandle]).toEqual([true, true]);
+  expect([samePort, sameHandle, ...sameData]).not.toContain(false);
 });
 
 describe('settings of a turn', () => {
