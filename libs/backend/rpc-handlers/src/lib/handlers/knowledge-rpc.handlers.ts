@@ -1,7 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import * as fsp from 'node:fs/promises';
-import * as os from 'node:os';
-import * as nodePath from 'node:path';
 import { inject, injectable } from 'tsyringe';
 import type { z } from 'zod';
 import {
@@ -11,12 +8,7 @@ import {
   type RpcHandler,
 } from '@ptah-extension/vscode-core';
 import {
-  MEMORY_IMPORT_QUARANTINE_REASON,
   MEMORY_TOKENS,
-  MemoryExchangeError,
-  buildMemoryExportSection,
-  importMemoryExportSection,
-  parseMemoryExportSection,
   type MemoryStore,
 } from '@ptah-extension/memory-curator';
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
@@ -24,8 +16,6 @@ import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type {
   IFileDialog,
   ISaveDialogProvider,
-  SaveFileOptions,
-  SaveFileResult,
   IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import {
@@ -36,20 +26,10 @@ import {
   isKnowledgeDecisionArea,
   type IKnowledgeDecisionResolver,
   type IKnowledgeSearch,
-  type KnowledgeCitation,
-  type KnowledgeConceptCard,
-  type KnowledgeDecisionState,
-  type KnowledgeInjectedPayload,
 } from '@ptah-extension/knowledge-contracts';
 import {
   FsKnowledgeSourceReader,
-  KnowledgeExchangeError,
-  MAX_EXCHANGE_FILE_BYTES,
-  buildKnowledgeExport,
-  importKnowledgeExport,
   isImportedSourceRoot,
-  parseKnowledgeExport,
-  redactLocalPaths,
   KnowledgeDecisionGate,
   KnowledgeDecisionResolver,
   KnowledgeEmbedderUnavailableError,
@@ -58,8 +38,6 @@ import {
   KnowledgeStoreDecisionReader,
   KnowledgeVectorIndexUnavailableError,
   ScopeDecisionsAdapter,
-  redactPath,
-  redactUrl,
   type KnowledgeBaseRow,
   type KnowledgeDbProvider,
   type KnowledgeSourceRow,
@@ -68,20 +46,12 @@ import {
   KNOWLEDGE_RPC_METHOD_NAMES,
   REDACTED,
   type KnowledgeBaseEntry,
-  type KnowledgeCitationWire,
-  type KnowledgeConceptCardWire,
   type KnowledgeCoverageRow,
-  type KnowledgeDecisionStateWire,
-  type KnowledgeExportBaseParams,
-  type KnowledgeExportBaseResult,
-  type KnowledgeImportBaseResult,
   type KnowledgeGetBindingParams,
   type KnowledgeListDecisionStatesParams,
   type KnowledgeListDecisionStatesResult,
-  type KnowledgeListImportedMemoriesResult,
   type KnowledgeSetDecisionStateParams,
   type KnowledgeGetReviewResult,
-  type KnowledgeInjectedEventPayload,
   type KnowledgeRpcMethodName,
   type KnowledgeRpcMethodRegistry,
   type KnowledgeSearchParams,
@@ -89,8 +59,17 @@ import {
   type KnowledgeSourceEntry,
   type RpcMethodName,
 } from '@ptah-extension/shared';
-import { isAuthorizedWorkspace } from '../utils/workspace-authorization';
+import { KnowledgeExchangeRpc } from './knowledge-exchange.rpc';
 import * as schemas from './knowledge-rpc.schema';
+import {
+  display,
+  publicUrl,
+  relativePath,
+  toWireCard,
+  toWireDecisionState,
+} from './knowledge-rpc.wire';
+
+export { toWireCitation, toWireInjectedPayload } from './knowledge-rpc.wire';
 
 /** The tool name the resolver's gate recognises for an explicit search. */
 const SEARCH_TOOL_NAME = 'ptah_knowledge_search';
@@ -102,116 +81,6 @@ function scopeKey({
   return workspaceRoot ?? (sessionId ? 'session:' + sessionId : 'global');
 }
 
-// Free text can include local paths even when the row's root field is omitted.
-// The matcher lives in knowledge-ingestion so the export file uses the same rule.
-const display = redactLocalPaths;
-
-/** A file name for the save dialog: lower case, letters, digits and dashes. */
-function exportFileName(baseName: string): string {
-  const slug = baseName
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60);
-  return `${slug || 'knowledge-base'}.ptahkb.json`;
-}
-
-const EXCHANGE_FILE_FILTERS: Record<string, string[]> = {
-  'Ptah knowledge base': ['json'],
-};
-
-/** How many held-back memories one `knowledge:listImportedMemories` returns. */
-const IMPORTED_MEMORIES_LIMIT = 100;
-
-function relativePath(path: string): string {
-  const normalized = path.trim().replaceAll('\\', '/');
-  const relative =
-    /^(?:\/|[a-z]+:)/i.test(normalized) || normalized.split('/').includes('..')
-      ? (normalized
-          .split('/')
-          .filter((part) => part !== '..')
-          .pop() ?? '')
-      : normalized;
-  // The store keeps the raw path as its key, so a credential in a file name is
-  // removed here.
-  return redactPath(relative);
-}
-
-function publicUrl(url: string | null): string | null {
-  if (!url || !URL.canParse(url)) return null;
-  const parsed = new URL(url);
-  return /^https?:$/.test(parsed.protocol) &&
-    !parsed.username &&
-    !parsed.password
-    ? // Source rows keep the URL the user typed, query string included.
-      redactUrl(url)
-    : null;
-}
-
-export function toWireCitation(c: KnowledgeCitation): KnowledgeCitationWire {
-  return {
-    kind: c.kind,
-    chunkId: c.chunkId,
-    relativePath: relativePath(c.relativePath),
-    title: display(c.kind === 'document' ? c.title : c.repository),
-    url: c.kind === 'document' ? publicUrl(c.url) : null,
-    anchor: c.kind === 'document' ? display(c.anchor) : null,
-    origin: c.kind === 'document' ? c.origin : 'unknown',
-    startLine: c.kind === 'code' ? c.startLine : null,
-    endLine: c.kind === 'code' ? c.endLine : null,
-    commitSha: c.kind === 'code' ? c.commitSha : null,
-    language: c.kind === 'code' ? display(c.language) : null,
-    extractedAt: c.extractedAt,
-  };
-}
-
-function toWireCard(card: KnowledgeConceptCard): KnowledgeConceptCardWire {
-  return {
-    conceptId: card.conceptId,
-    slug: display(card.slug),
-    concept: display(card.concept),
-    summary: display(card.summary),
-    coverage: card.coverage,
-    binding: card.binding,
-    passages: card.passages.map((p) => ({
-      chunkId: p.chunkId,
-      heading: display(p.heading),
-      excerpt: display(p.excerpt),
-      score: p.score,
-      binding: p.binding,
-      citation: toWireCitation(p.citation),
-    })),
-  };
-}
-
-/**
- * The `knowledge:injected` push, redacted like every other knowledge payload:
- * the citation goes through the same path and URL rules as a search result,
- * and the free text through the same path masking.
- */
-export function toWireInjectedPayload(
-  payload: KnowledgeInjectedPayload,
-): KnowledgeInjectedEventPayload {
-  return {
-    sessionId: payload.sessionId,
-    baseId: payload.baseId,
-    decisionArea: payload.decisionArea,
-    toolName: payload.toolName,
-    tokenCount: payload.tokenCount,
-    injectedAt: payload.injectedAt,
-    passages: payload.passages.map((p) => ({
-      chunkId: p.chunkId,
-      conceptSlug: display(p.conceptSlug),
-      heading: display(p.heading),
-      excerpt: display(p.excerpt),
-      score: p.score,
-      vendors: p.vendors.map(display),
-      classes: p.classes.map(display),
-      citation: toWireCitation(p.citation),
-    })),
-  };
-}
-
 @injectable()
 export class KnowledgeRpcHandlers {
   static readonly METHODS =
@@ -219,6 +88,7 @@ export class KnowledgeRpcHandlers {
 
   private readonly runs = new Map<string, { cancelled: boolean }>();
   private readonly decisionResolver: IKnowledgeDecisionResolver;
+  private readonly exchange: KnowledgeExchangeRpc;
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -234,7 +104,7 @@ export class KnowledgeRpcHandlers {
     @inject(PERSISTENCE_TOKENS.SQLITE_CONNECTION)
     private readonly connection: KnowledgeDbProvider,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
-    private readonly workspaceProvider: IWorkspaceProvider,
+    workspaceProvider: IWorkspaceProvider,
     // The resolver that host injection and `ptah_knowledge_search` use. A host
     // that did not compose one gets the same classes over the same store and
     // adapter, so the rules are the same either way.
@@ -245,13 +115,13 @@ export class KnowledgeRpcHandlers {
     // The export and import dialogs. A host without them still serves every
     // other `knowledge:*` method and refuses these two with a clear message.
     @inject(TOKENS.SAVE_DIALOG_PROVIDER, { isOptional: true })
-    private readonly saveDialog?: ISaveDialogProvider | null,
+    saveDialog?: ISaveDialogProvider | null,
     @inject(PLATFORM_TOKENS.FILE_DIALOG, { isOptional: true })
-    private readonly fileDialog?: IFileDialog | null,
+    fileDialog?: IFileDialog | null,
     // The memory section of an export file. A host without it still exports
     // and imports the knowledge itself.
     @inject(MEMORY_TOKENS.MEMORY_STORE, { isOptional: true })
-    private readonly memoryStore?: MemoryStore | null,
+    memoryStore?: MemoryStore | null,
   ) {
     this.decisionResolver =
       decisionResolver ??
@@ -260,6 +130,16 @@ export class KnowledgeRpcHandlers {
         this.decisions,
         new KnowledgeStoreDecisionReader(this.store),
       );
+    this.exchange = new KnowledgeExchangeRpc(
+      this.logger,
+      this.store,
+      this.pipeline,
+      workspaceProvider,
+      (base) => this.toWireBase(base),
+      saveDialog,
+      fileDialog,
+      memoryStore,
+    );
   }
 
   private method<M extends KnowledgeRpcMethodName>(
@@ -511,283 +391,18 @@ export class KnowledgeRpcHandlers {
     this.method(
       'knowledge:exportBase',
       schemas.KnowledgeExportBaseParamsSchema,
-      (p) => this.exportBase(p),
+      (p) => this.exchange.exportBase(p),
     );
     this.method(
       'knowledge:importBase',
       schemas.KnowledgeImportBaseParamsSchema,
-      (p) => this.importBase(p.workspaceRoot ?? null),
+      (p) => this.exchange.importBase(p.workspaceRoot ?? null),
     );
     this.method(
       'knowledge:listImportedMemories',
       schemas.KnowledgeListImportedMemoriesParamsSchema,
-      (p) => this.listImportedMemories(p.workspaceRoot ?? null),
+      (p) => this.exchange.listImportedMemories(p.workspaceRoot ?? null),
     );
-  }
-
-  /**
-   * Turns the exchange libraries' fixed, user-readable errors into RPC errors.
-   * Anything else falls through to the generic failure in `method`, because a
-   * filesystem or database error can carry an absolute path.
-   */
-  private exchange<T>(run: () => T): T {
-    try {
-      return run();
-    } catch (error) {
-      if (
-        error instanceof KnowledgeExchangeError ||
-        error instanceof MemoryExchangeError
-      ) {
-        throw new RpcUserError(error.message, 'INVALID_PARAMS');
-      }
-      throw error;
-    }
-  }
-
-  private async exchangeAsync<T>(run: () => Promise<T>): Promise<T> {
-    try {
-      return await run();
-    } catch (error) {
-      if (error instanceof KnowledgeExchangeError) {
-        throw new RpcUserError(error.message, 'INVALID_PARAMS');
-      }
-      throw error;
-    }
-  }
-
-  private async exportBase({
-    baseId,
-    includeMemories,
-    workspaceRoot,
-  }: KnowledgeExportBaseParams): Promise<KnowledgeExportBaseResult> {
-    const base = this.store.getBase(baseId);
-    if (!base)
-      throw new RpcUserError('Unknown knowledge base', 'INVALID_PARAMS');
-    if (!this.saveDialog) {
-      throw new RpcUserError(
-        'Exporting a knowledge base is not available on this host',
-        'INVALID_PARAMS',
-      );
-    }
-    // The home folder is removed from document and memory text as well.
-    const extraLocalRoots = [os.homedir()];
-    const memories = includeMemories
-      ? this.memorySection(workspaceRoot ?? null, extraLocalRoots)
-      : null;
-    const built = this.exchange(() =>
-      buildKnowledgeExport(this.store, baseId, {
-        extraLocalRoots,
-        // A file without memories has no `memories` key at all.
-        ...(memories && memories.count > 0
-          ? { memoriesSection: memories.section }
-          : {}),
-      }),
-    );
-    const outcome = await this.saveToFile(this.saveDialog, {
-      defaultFilename: exportFileName(base.name),
-      filters: EXCHANGE_FILE_FILTERS,
-      title: 'Export knowledge base',
-      content: Buffer.from(built.json, 'utf8'),
-    });
-    if (outcome.status === 'failed') {
-      this.logger.error('[knowledge] The export file could not be written');
-    }
-    return {
-      saved: outcome.status === 'saved',
-      failed: outcome.status === 'failed',
-      // The folder the user chose stays on the host.
-      fileName:
-        outcome.status === 'saved' ? nodePath.basename(outcome.path) : null,
-      sourceCount: built.sourceCount,
-      documentCount: built.documentCount,
-      memoryCount: memories?.count ?? 0,
-      byteSize: built.byteSize,
-    };
-  }
-
-  /** A host without `saveFile` reports every unsaved file as cancelled. */
-  private async saveToFile(
-    saveDialog: ISaveDialogProvider,
-    options: SaveFileOptions,
-  ): Promise<SaveFileResult> {
-    if (saveDialog.saveFile) return saveDialog.saveFile(options);
-    const path = await saveDialog.showSaveAndWrite(options);
-    return path === null ? { status: 'cancelled' } : { status: 'saved', path };
-  }
-
-  private memorySection(
-    workspaceRoot: string | null,
-    extraLocalRoots: readonly string[],
-  ): ReturnType<typeof buildMemoryExportSection> {
-    const { memoryStore } = this;
-    if (!memoryStore) {
-      throw new RpcUserError(
-        'Exporting memories is not available on this host',
-        'INVALID_PARAMS',
-      );
-    }
-    return this.exchange(() =>
-      buildMemoryExportSection(memoryStore, { workspaceRoot, extraLocalRoots }),
-    );
-  }
-
-  private importing = false;
-
-  private async importBase(
-    workspaceRoot: string | null,
-  ): Promise<KnowledgeImportBaseResult> {
-    if (!this.fileDialog) {
-      throw new RpcUserError(
-        'Importing a knowledge base is not available on this host',
-        'INVALID_PARAMS',
-      );
-    }
-    // `memory:restoreQuarantined` has the same rule, so a memory held in any
-    // other root could not be accepted.
-    if (
-      workspaceRoot !== null &&
-      !isAuthorizedWorkspace(workspaceRoot, this.workspaceProvider)
-    ) {
-      throw new RpcUserError(
-        'Workspace not authorized',
-        'UNAUTHORIZED_WORKSPACE',
-      );
-    }
-    if (this.importing) {
-      throw new RpcUserError('An import is already running', 'INVALID_PARAMS');
-    }
-    this.importing = true;
-    try {
-      const [file] = await this.fileDialog.openFiles({
-        multiple: false,
-        title: 'Import knowledge base',
-        filters: EXCHANGE_FILE_FILTERS,
-      });
-      if (file === undefined) {
-        return {
-          imported: false,
-          base: null,
-          sourceCount: 0,
-          documentCount: 0,
-          droppedLinkCount: 0,
-          renamed: false,
-          memoriesImported: 0,
-          memoryDuplicateCount: 0,
-        };
-      }
-      const raw = await this.readExchangeFile(file);
-      const parsed = this.exchange(() => parseKnowledgeExport(raw));
-      // The whole file is validated before the first write.
-      const storeMemories = this.prepareMemoryImport(
-        parsed.memories,
-        workspaceRoot,
-      );
-      const result = await this.exchangeAsync(() =>
-        importKnowledgeExport(
-          { store: this.store, pipeline: this.pipeline },
-          parsed,
-        ),
-      );
-      const memories = await storeMemories();
-      const base = this.store.getBase(result.baseId);
-      return {
-        imported: true,
-        base: base ? this.toWireBase(base) : null,
-        sourceCount: result.sourceCount,
-        documentCount: result.documentCount,
-        droppedLinkCount: result.droppedLinkCount,
-        renamed: result.renamed,
-        memoriesImported: memories.importedCount,
-        memoryDuplicateCount: memories.duplicateCount,
-      };
-    } finally {
-      this.importing = false;
-    }
-  }
-
-  /**
-   * Validates the memory section now and returns the write for later. The write
-   * stores every memory held back for review; nothing here can activate one.
-   */
-  private prepareMemoryImport(
-    raw: unknown,
-    workspaceRoot: string | null,
-  ): () => ReturnType<typeof importMemoryExportSection> {
-    if (raw === undefined) {
-      return async () => ({ importedCount: 0, duplicateCount: 0 });
-    }
-    const { memoryStore } = this;
-    if (!memoryStore) {
-      throw new RpcUserError(
-        'This file holds memories, and this host cannot import them',
-        'INVALID_PARAMS',
-      );
-    }
-    const section = this.exchange(() => parseMemoryExportSection(raw));
-    return async () => {
-      try {
-        return await importMemoryExportSection(memoryStore, section, {
-          workspaceRoot,
-        });
-      } catch {
-        // The cause can carry a path or memory text, so it is not logged.
-        this.logger.error('[knowledge] Storing imported memories failed');
-        throw new RpcUserError(
-          'The base was imported, but its memories could not be stored. Memories already stored stay held for review.',
-          'PERSISTENCE_UNAVAILABLE',
-        );
-      }
-    };
-  }
-
-  /** The full text of the memories an import holds in one scope, for review. */
-  private listImportedMemories(
-    workspaceRoot: string | null,
-  ): KnowledgeListImportedMemoriesResult {
-    const { memoryStore } = this;
-    if (!memoryStore) return { items: [], total: 0 };
-    const page = memoryStore.listQuarantined({
-      workspaceRoot,
-      reason: MEMORY_IMPORT_QUARANTINE_REASON,
-      limit: IMPORTED_MEMORIES_LIMIT,
-    });
-    const items = page.rows.flatMap((row) => {
-      // The raw lookup: `getActiveById` reads a quarantined row as missing.
-      const memory = memoryStore.getById(row.id);
-      if (!memory) return [];
-      return [
-        {
-          id: memory.id,
-          tier: memory.tier,
-          kind: memory.kind,
-          subject: memory.subject,
-          content: memory.content,
-          passages: memoryStore.getChunks(row.id).map((chunk) => chunk.text),
-        },
-      ];
-    });
-    return { items, total: page.total };
-  }
-
-  /** Reads the chosen file; the size limit is applied before any byte is read. */
-  private async readExchangeFile(file: string): Promise<Uint8Array> {
-    let size: number;
-    try {
-      size = (await fsp.stat(file)).size;
-    } catch {
-      throw new RpcUserError('The file could not be read', 'INVALID_PARAMS');
-    }
-    if (size > MAX_EXCHANGE_FILE_BYTES) {
-      throw new RpcUserError(
-        'This file is larger than the limit for a knowledge base file',
-        'INVALID_PARAMS',
-      );
-    }
-    try {
-      return await fsp.readFile(file);
-    } catch {
-      throw new RpcUserError('The file could not be read', 'INVALID_PARAMS');
-    }
   }
 
   private requireBase(id: string): void {
@@ -1071,16 +686,4 @@ export class KnowledgeRpcHandlers {
           : 'neither',
     }));
   }
-}
-
-function toWireDecisionState(
-  state: KnowledgeDecisionState,
-): KnowledgeDecisionStateWire {
-  return {
-    area: state.area,
-    branch: state.branch,
-    choice: state.choice,
-    className: state.className,
-    updatedAt: state.updatedAt,
-  };
 }
