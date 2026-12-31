@@ -4,11 +4,11 @@ import {
   Component,
   DestroyRef,
   ElementRef,
-  afterNextRender,
+  afterRenderEffect,
   computed,
   inject,
   input,
-  signal,
+  linkedSignal,
   viewChild,
 } from '@angular/core';
 // The panel is named only inside `@defer`, so the compiler loads its entry
@@ -23,6 +23,8 @@ import { ArtifactStore } from '../../../services/artifact.store';
 import type { DisplayDockState } from '../../../services/display-dock/display-dock.state';
 import { DisplayWindowSync } from '../../../services/display-window/display-window-sync.service';
 import { selectionForKey } from '../../../services/display-window/display-window-wire';
+
+const LINK_ERROR_MS = 5000;
 
 /**
  * The display panel in the page, for a paired browser that cannot have the
@@ -149,16 +151,27 @@ export class RemoteDisplaySheetComponent {
       return selectionForKey(selectedKey)?.kind === 'artifact';
     return artifacts.length > 0 && this.otherKey() === null;
   });
-  protected readonly linkError = signal(false);
+  /** Belongs to the shown tab: a direct tab switch keeps this instance. */
+  protected readonly linkError = linkedSignal({
+    source: this.tabId,
+    computation: () => false,
+  });
+  private linkErrorTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
-    const opener = this.document.activeElement;
-    afterNextRender(() => {
-      // A display the agent opened must not take the focus from the chat.
-      if (this.dock().tab(this.tabId()).userOpened)
-        this.closeButton().nativeElement.focus();
+    const host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
+    let opener = this.document.activeElement;
+    // Covering makes the chat inert, so the focus moves in: on mount and when
+    // a column turns into a cover. A column leaves the focus where it is.
+    afterRenderEffect(() => {
+      if (!this.overlay()) return;
+      const active = this.document.activeElement;
+      if (host.contains(active)) return;
+      if (active !== null && active !== this.document.body) opener = active;
+      this.closeButton().nativeElement.focus();
     });
     inject(DestroyRef).onDestroy(() => {
+      this.clearLinkErrorTimer();
       // Removing the focused sheet leaves the focus on the body. Focus that
       // the user moved elsewhere stays there.
       const active = this.document.activeElement;
@@ -198,7 +211,19 @@ export class RemoteDisplaySheetComponent {
 
   /** The device opens the link itself; `false` means the URL was refused. */
   protected openExternal(url: string): void {
-    this.linkError.set(!this.vscode.openExternalLinkFallback(url));
+    const refused = !this.vscode.openExternalLinkFallback(url);
+    this.clearLinkErrorTimer();
+    this.linkError.set(refused);
+    if (!refused) return;
+    this.linkErrorTimer = setTimeout(() => {
+      this.linkError.set(false);
+      this.linkErrorTimer = null;
+    }, LINK_ERROR_MS);
+  }
+
+  private clearLinkErrorTimer(): void {
+    if (this.linkErrorTimer !== null) clearTimeout(this.linkErrorTimer);
+    this.linkErrorTimer = null;
   }
 
   protected reloadArtifacts(): void {

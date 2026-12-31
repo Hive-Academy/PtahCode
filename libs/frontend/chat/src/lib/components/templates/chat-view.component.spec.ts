@@ -97,7 +97,9 @@ import {
   type PlanLimitsSurfaceScope,
 } from '@ptah-extension/core';
 import { DisplayDockState } from '../../services/display-dock/display-dock.state';
+import { ArtifactStore } from '../../services/artifact.store';
 import { DisplayWindowSync } from '../../services/display-window/display-window-sync.service';
+import { RemoteDisplaySheetComponent } from './remote-display-sheet/remote-display-sheet.component';
 import { AuthRequiredBannerComponent } from '../molecules/notifications/auth-required-banner.component';
 import { CodexSignInBlockComponent } from '../../settings/providers/connection-drawer/codex-sign-in-block.component';
 import type {
@@ -211,6 +213,8 @@ function makeHarness(
      * be exercised without wiring that component's own DI graph.
      */
     renderCompactTemplate?: boolean;
+    /** With `renderCompactTemplate`: render the real remote sheet, without its panel. */
+    renderRemoteSheet?: boolean;
     /** Render the production auth banner with its real child components. */
     renderAuthBannerTemplate?: boolean;
     /** Initial `activeTabViewMode` stub value. Defaults to 'full'. */
@@ -678,6 +682,16 @@ function makeHarness(
     count: signal(3).asReadonly(),
     bindSource: jest.fn(() => unbindDisplayWindowMock),
     selectSource: jest.fn(() => true),
+    buildView: jest.fn(() => ({
+      surfaces: [],
+      files: [],
+      artifacts: [],
+      open: true,
+      pinned: false,
+      selectedKey: null,
+      scrollToSelectedOnMount: false,
+      viewStates: new Map(),
+    })),
     isBoundSource: jest.fn(() => displayWindowBoundSig()),
     hasBoundSource: jest.fn(() => displayWindowHasBoundSourceSig()),
     detach: jest.fn(async () => undefined),
@@ -713,7 +727,10 @@ function makeHarness(
       { provide: TabManagerService, useValue: tabManagerStub },
       {
         provide: SessionHistoryReplayer,
-        useValue: { isReplaying: isReplayingMock },
+        useValue: {
+          isReplaying: isReplayingMock,
+          retirePersistedFilter: jest.fn(),
+        },
       },
       {
         provide: HistoryPagingService,
@@ -805,10 +822,15 @@ function makeHarness(
   } else if (renderCompactTemplate) {
     TestBed.overrideComponent(ChatViewComponent, {
       set: {
-        imports: [],
+        imports: opts.renderRemoteSheet ? [RemoteDisplaySheetComponent] : [],
         schemas: [NO_ERRORS_SCHEMA],
       },
     });
+    if (opts.renderRemoteSheet) {
+      TestBed.overrideComponent(RemoteDisplaySheetComponent, {
+        set: { imports: [], schemas: [NO_ERRORS_SCHEMA] },
+      });
+    }
   }
 
   const realActionBanner = TestBed.inject(ActionBannerService);
@@ -4265,6 +4287,147 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
         dock.requestAutoOpen('tab-abc', 'turn-1', 'id:chart');
         expect(sheet()).not.toBeNull();
         expect(inertChat()).toBeNull();
+      });
+    });
+
+    describe('across tabs, new reports and Escape', () => {
+      function view(options: { hostWidth: number; isRemoteClient?: boolean }) {
+        const h = makeHarness({
+          activeTabViewMode: 'full',
+          renderCompactTemplate: true,
+          renderRemoteSheet: true,
+          isElectron: true,
+          isRemoteClient: options.isRemoteClient ?? true,
+        });
+        h.tabsSig.update((tabs) => [...tabs, { ...tabs[0], id: 'tab-b' }]);
+        h.findTabByIdAcrossWorkspacesMock.mockImplementation((id: string) => {
+          const tab = h.tabsSig().find((candidate) => candidate.id === id);
+          return tab ? { tab } : null;
+        });
+        (
+          h.component as unknown as { _hostWidth: WritableSignal<number> }
+        )._hostWidth.set(options.hostWidth);
+        h.fixture.detectChanges();
+        const root: HTMLElement = h.fixture.nativeElement;
+        return {
+          h,
+          dock: h.fixture.debugElement.injector.get(DisplayDockState),
+          show: (tabId: string) => {
+            h.activeTabIdSig.set(tabId);
+            h.fixture.detectChanges();
+          },
+          sheet: () => root.querySelector('ptah-remote-display-sheet'),
+          inertChat: () => root.querySelector('.cs-shell > [inert]'),
+          focusComposer: (): HTMLElement => {
+            const composer = root.querySelector<HTMLElement>('ptah-chat-input');
+            if (composer === null) throw new Error('no composer');
+            composer.tabIndex = -1;
+            composer.focus();
+            expect(document.activeElement).toBe(composer);
+            return composer;
+          },
+          pressEscape: () => {
+            const escape = new KeyboardEvent('keydown', {
+              key: 'Escape',
+              bubbles: true,
+              cancelable: true,
+            });
+            root.dispatchEvent(escape);
+            h.fixture.detectChanges();
+            return escape;
+          },
+        };
+      }
+
+      it('leaves the focus in the composer when the user returns to a wide tab with a display', () => {
+        const { h, dock, show, sheet, focusComposer } = view({
+          hostWidth: 1200,
+        });
+        dock.openSurface('tab-abc', 'id:chart');
+        h.fixture.detectChanges();
+        expect(sheet()).not.toBeNull();
+
+        show('tab-b');
+        expect(sheet()).toBeNull();
+        const composer = focusComposer();
+        show('tab-abc');
+        expect(sheet()).not.toBeNull();
+        expect(document.activeElement).toBe(composer);
+      });
+
+      it('uncovers the chat on a switch to a tab without a display, and covers it on return', () => {
+        const { h, dock, show, sheet, inertChat } = view({ hostWidth: 390 });
+        dock.openSurface('tab-abc', 'id:chart');
+        h.fixture.detectChanges();
+        expect(inertChat()).not.toBeNull();
+
+        show('tab-b');
+        expect(sheet()).toBeNull();
+        expect(inertChat()).toBeNull();
+        expect(dock.tab('tab-abc').open).toBe(true);
+
+        show('tab-abc');
+        expect(sheet()).not.toBeNull();
+        expect(inertChat()).not.toBeNull();
+      });
+
+      it('releases the sheet and the chat when the tab closes', () => {
+        const { h, dock, show, sheet, inertChat } = view({ hostWidth: 390 });
+        dock.openSurface('tab-abc', 'id:chart');
+        h.fixture.detectChanges();
+        expect(sheet()).not.toBeNull();
+
+        h.tabsSig.update((tabs) => tabs.filter((tab) => tab.id === 'tab-b'));
+        show('tab-b');
+        expect(sheet()).toBeNull();
+        expect(inertChat()).toBeNull();
+        expect(dock.tab('tab-abc').open).toBe(false);
+        expect(dock.tab('tab-abc').userOpened).toBe(false);
+      });
+
+      it.each([
+        [
+          'keeps the display on a paired browser',
+          true,
+          { kind: 'surface', surfaceKey: 'id:chart' },
+        ],
+        [
+          'selects the report on the desktop',
+          false,
+          { kind: 'artifact', artifactId: 'abcdefghijklmnop' },
+        ],
+      ])(
+        'when the agent publishes a report: %s',
+        (_name, isRemoteClient, selection) => {
+          const { h, dock } = view({ hostWidth: 1200, isRemoteClient });
+          dock.openSurface('tab-abc', 'id:chart');
+          TestBed.inject(ArtifactStore).requestAutoOpen({
+            id: 'abcdefghijklmnop',
+            title: 'Report',
+            revision: 1,
+            sessionId: 'tab-abc',
+            viewerUrl: 'ptah-artifact://abcdefghijklmnop/index.html',
+            createdAt: '2026-10-20T12:00:00.000Z',
+          });
+          h.fixture.detectChanges();
+          expect(dock.tab('tab-abc').selection).toEqual(selection);
+        },
+      );
+
+      it('leaves Escape alone while a narrow chat hides the open display', () => {
+        const { h, dock, sheet, pressEscape } = view({ hostWidth: 390 });
+        dock.requestAutoOpen('tab-abc', 'turn-1', 'id:chart');
+        h.fixture.detectChanges();
+        expect(sheet()).toBeNull();
+
+        expect(pressEscape().defaultPrevented).toBe(false);
+        expect(dock.tab('tab-abc').open).toBe(true);
+
+        // With the sheet shown, Escape still closes it.
+        dock.openSurface('tab-abc', 'id:chart');
+        h.fixture.detectChanges();
+        expect(pressEscape().defaultPrevented).toBe(true);
+        expect(dock.tab('tab-abc').open).toBe(false);
       });
     });
 

@@ -43,10 +43,10 @@ class StubPanel {
   imports: [RemoteDisplaySheetComponent],
   template: `
     <button id="opener" type="button">Open</button>
-    @if (dock.tab('tab-1').open) {
+    @if (dock.tab(tabId()).open) {
       <ptah-remote-display-sheet
         [dock]="dock"
-        tabId="tab-1"
+        [tabId]="tabId()"
         [overlay]="overlay()"
       />
     }
@@ -55,6 +55,7 @@ class StubPanel {
 class HostComponent {
   readonly dock = new DisplayDockState();
   readonly overlay = signal(true);
+  readonly tabId = signal('tab-1');
 }
 
 const surface: DisplaySurface = {
@@ -189,6 +190,41 @@ describe('RemoteDisplaySheetComponent', () => {
     );
   });
 
+  async function refuseLink(): Promise<void> {
+    dock.openSurface('tab-1', 'id:chart');
+    dock.openSurface('tab-2', 'id:chart');
+    await settle();
+    openExternalLinkFallback.mockReturnValue(false);
+    panel()?.openExternal.emit('javascript:void 0');
+    fixture.detectChanges();
+    expect(find('[role="alert"]')).not.toBeNull();
+  }
+
+  it('drops the link error when another tab is shown', async () => {
+    await refuseLink();
+    const sheet = find('ptah-remote-display-sheet');
+    fixture.componentInstance.tabId.set('tab-2');
+    fixture.detectChanges();
+    expect(find('ptah-remote-display-sheet')).toBe(sheet);
+    expect(find('[role="alert"]')).toBeNull();
+  });
+
+  it('clears the link error after 5 seconds', async () => {
+    const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
+    try {
+      await refuseLink();
+      const expire = setTimeoutSpy.mock.calls.find(
+        ([, delay]) => delay === 5000,
+      )?.[0] as (() => void) | undefined;
+      expect(expire).toBeDefined();
+      expire?.();
+      fixture.detectChanges();
+      expect(find('[role="alert"]')).toBeNull();
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  });
+
   it('shows a note instead of an artifact, and a way to the other displays', async () => {
     artifacts = [artifact];
     dock.openArtifact('tab-1', artifact.id);
@@ -231,6 +267,42 @@ describe('RemoteDisplaySheetComponent', () => {
     dock.openSurface('tab-1', 'id:chart');
     await settle();
     expect(panel()?.selectedKey()).toBe('id:chart');
+  });
+
+  it('leaves the focus in the chat when the user opens it beside the chat', async () => {
+    fixture.componentInstance.overlay.set(false);
+    find('#opener')?.focus();
+    dock.openSurface('tab-1', 'id:chart');
+    await settle();
+    expect(panel()).toBeDefined();
+    expect(document.activeElement).toBe(find('#opener'));
+  });
+
+  it('takes the focus when the column turns into a cover', async () => {
+    fixture.componentInstance.overlay.set(false);
+    dock.openSurface('tab-1', 'id:chart');
+    await settle();
+    find('#opener')?.focus();
+    fixture.componentInstance.overlay.set(true);
+    await settle();
+    expect(document.activeElement).toBe(closeButton());
+
+    closeButton()?.click();
+    await settle();
+    expect(document.activeElement).toBe(find('#opener'));
+  });
+
+  it('keeps the focus inside the sheet when the column turns into a cover', async () => {
+    artifacts = [artifact];
+    fixture.componentInstance.overlay.set(false);
+    dock.openArtifact('tab-1', artifact.id);
+    await settle();
+    const others = find('[data-testid="remote-display-show-others"]');
+    others?.focus();
+    fixture.componentInstance.overlay.set(true);
+    await settle();
+    expect(others).not.toBeNull();
+    expect(document.activeElement).toBe(others);
   });
 
   it('leaves the focus in the chat when the agent opens it beside the chat', async () => {

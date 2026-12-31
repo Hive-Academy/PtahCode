@@ -720,10 +720,16 @@ export class ChatViewComponent implements OnDestroy {
     const state = dock.tab(tabId);
     if (!state.open || state.activeTab !== 'displays') return null;
     if (this.isOverlay() && !state.userOpened) return null;
-    return this._vscode.isAvailableRemotely('displayWindow:open')
-      ? null
-      : { dock, tabId };
+    return this.showsDisplayInPage() ? { dock, tabId } : null;
   });
+
+  /** This view shows its own dock in the page, not in the Display window. */
+  private showsDisplayInPage(): boolean {
+    return (
+      this.ownDisplayDock !== null &&
+      !this._vscode.isAvailableRemotely('displayWindow:open')
+    );
+  }
 
   /** The inline agent monitor width, clamped to the chat host. */
   protected readonly dockWidth = computed(() => {
@@ -798,6 +804,8 @@ export class ChatViewComponent implements OnDestroy {
    */
   protected onEscapeKey(event: Event): void {
     if (event.defaultPrevented) return;
+    // The dock can be open without a sheet; Escape must not close it unseen.
+    if (this.showsDisplayInPage() && this.remoteDisplay() === null) return;
     if (this.isOverlay() && this.panelOpen()) {
       event.preventDefault();
       this.closeAgentPanel();
@@ -1595,6 +1603,8 @@ export class ChatViewComponent implements OnDestroy {
         dock,
         tabId: this.resolvedTabId,
         main: !this._sessionContext,
+        // Artifact content has no remote transport yet.
+        canShowArtifacts: () => !this.showsDisplayInPage(),
       });
     }
     if (dock !== null) {
