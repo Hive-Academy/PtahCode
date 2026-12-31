@@ -559,6 +559,46 @@ describe('KnowledgeStateService', () => {
       expect(service.reviewDocuments()).toEqual([]);
     });
 
+    it('keeps the review of s2 when the first read of s1 ends late', async () => {
+      rpc.listBases.mockResolvedValue({ bases: [base('b1'), base('b2')] });
+      rpc.listSources.mockImplementation((baseId: string) =>
+        Promise.resolve({
+          sources: [source(baseId === 'b1' ? 's1' : 's2', baseId)],
+        }),
+      );
+      await service.refreshBases();
+      const releases: Record<string, () => void> = {};
+      rpc.getReview.mockImplementation(
+        (sourceId: string) =>
+          new Promise((resolve) => {
+            releases[sourceId] = () =>
+              resolve({
+                sourceId,
+                syncState: 'review',
+                documents: [reviewDoc(`doc-of-${sourceId}`)],
+                rejectedCount: 0,
+                flaggedCount: 0,
+                pendingChunkCount: 0,
+              });
+          }),
+      );
+
+      const first = service.openReview('s1');
+      await service.selectBase('b2');
+      const second = service.openReview('s2');
+      releases['s1']();
+      await first;
+
+      expect(service.reviewSourceId()).toBe('s2');
+      expect(service.reviewState()).toBe('loading');
+      expect(service.reviewDocuments()).toEqual([]);
+
+      releases['s2']();
+      await second;
+      expect(service.reviewState()).toBe('ready');
+      expect(service.reviewDocuments().map((d) => d.id)).toEqual(['doc-of-s2']);
+    });
+
     it('drops a review that is read after the user closed it', async () => {
       rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
       rpc.listSources.mockResolvedValue({ sources: [source('s1', 'b1')] });
