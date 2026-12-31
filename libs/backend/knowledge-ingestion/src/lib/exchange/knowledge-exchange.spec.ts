@@ -29,6 +29,7 @@ import {
   digestOfContent,
   isImportedSourceRoot,
   parseKnowledgeExport,
+  validateExchangeFile,
   type KnowledgeExchangeErrorCode,
   type KnowledgeExportFile,
 } from './exchange-format';
@@ -583,13 +584,6 @@ maybe('the knowledge exchange file', () => {
           Object.assign(b.sources[0].documents[0], {
             text: 'x'.repeat(EXCHANGE_LIMITS.documentTextBytes + 1),
           }),
-        'too many sources': (b) =>
-          Object.assign(b, {
-            sources: Array.from({ length: 201 }, (_, index) => ({
-              ...b.sources[0],
-              ref: `s${index + 1}`,
-            })),
-          }),
         'repeated ref': (b) => void b.sources.push(b.sources[0]),
         'absolute code path': (b) =>
           Object.assign(b.concepts[code].links[0], { filePath: '/etc/x' }),
@@ -606,6 +600,58 @@ maybe('the knowledge exchange file', () => {
           'invalid',
         ]);
       }
+    });
+
+    it('refuses too many entries before it checks one of them', async () => {
+      const base = await seed();
+      link(sender, base, 'cursor');
+      const file = exportFile(base.baseId);
+      type Change = (target: KnowledgeExportFile['base']) => void;
+      const empty = (length: number) => Array.from({ length }, () => ({}));
+      const changes: readonly Change[] = [
+        (b) =>
+          Object.assign(b, { sources: empty(EXCHANGE_LIMITS.sources + 1) }),
+        (b) =>
+          Object.assign(b, { concepts: empty(EXCHANGE_LIMITS.concepts + 1) }),
+        (b) =>
+          Object.assign(b.concepts[0], {
+            links: empty(EXCHANGE_LIMITS.links + 1),
+          }),
+        // Each list is within the limit, and only the sum is not.
+        (b) =>
+          Object.assign(b, {
+            sources: [1, 2].map((n) => ({
+              ref: `s${n}`,
+              documents: empty(EXCHANGE_LIMITS.documents / 2 + 1),
+            })),
+          }),
+      ];
+      for (const change of changes) {
+        const raw = JSON.stringify(forge(file, change));
+        // An entry would fail the schema, so only the count can report this.
+        const run = () => parseKnowledgeExport(raw);
+        expect(codeOf(run)).toBe('too-large');
+        expect(run).toThrow(
+          'This knowledge base file has more sources, documents, concepts or links than the limit.',
+        );
+      }
+    });
+
+    it('stops at the first bad entry of a list', async () => {
+      const base = await seed();
+      link(sender, base, 'cursor');
+      const file = exportFile(base.baseId);
+      let read = 0;
+      const links = Array.from({ length: 5_000 }, () => ({
+        get role() {
+          read += 1;
+          return undefined;
+        },
+      }));
+      Object.assign(file.base.concepts[0], { links });
+      expect(codeOf(() => validateExchangeFile(file))).toBe('invalid');
+      expect(read).toBeGreaterThan(0);
+      expect(read).toBeLessThan(10);
     });
 
     it('detects a changed base, whatever the key order', async () => {
@@ -656,6 +702,21 @@ maybe('the knowledge exchange file', () => {
       );
       expect(memories).toBeDefined();
       expect(codes).toEqual(['integrity', 'integrity', 'integrity', 'invalid']);
+    });
+
+    it('is refused above its size limit, by the export and by the import', async () => {
+      const base = await seed();
+      const file = exportFile(base.baseId);
+      // Nested, so a count of the top level alone would accept it.
+      const half = Array(500_000).fill(0);
+      const memoriesSection = { items: [half, half] };
+      const message =
+        'The memories of this knowledge base file are larger than the limit.';
+      expect(() =>
+        buildKnowledgeExport(sender.store, base.baseId, { memoriesSection }),
+      ).toThrow(message);
+      const raw = JSON.stringify({ ...file, memories: memoriesSection });
+      expect(() => parseKnowledgeExport(raw)).toThrow(message);
     });
 
     it('is optional: a file without it still round-trips', async () => {

@@ -45,6 +45,8 @@ export const EXCHANGE_LIMITS = {
   documents: 20_000,
   concepts: 20_000,
   links: 100_000,
+  /** Values of the `memories` section, whatever their shape. */
+  memoryValues: 1_000_000,
   /** A name, a title, a slug, an anchor. */
   label: 1_000,
   /** A description, a reason, a note. */
@@ -113,6 +115,30 @@ const prose = z.string().max(EXCHANGE_LIMITS.prose);
 const location = z.string().min(1).max(EXCHANGE_LIMITS.location);
 const sourceRef = z.string().regex(/^s\d{1,6}$/);
 const documentRef = z.string().regex(/^d\d{1,6}$/);
+/**
+ * An array that is checked entry by entry and stops at the first bad one. A
+ * plain `z.array` keeps issues for every entry, so a small file of empty
+ * objects would use a thousand times its size in memory.
+ */
+function listOf<T extends z.ZodType>(entry: T, max: number, min = 0) {
+  return z
+    .array(z.unknown())
+    .min(min)
+    .max(max)
+    .transform((values, context) => {
+      const entries: z.output<T>[] = [];
+      for (const value of values) {
+        const parsed = entry.safeParse(value);
+        if (!parsed.success) {
+          context.addIssue({ code: 'custom' });
+          return z.NEVER;
+        }
+        entries.push(parsed.data);
+      }
+      return entries;
+    });
+}
+
 const line = z.number().int().positive();
 
 const documentSchema = z.strictObject({
@@ -142,7 +168,7 @@ const sourceSchema = z.strictObject({
   sourceUrl: location.nullable(),
   capturedDate: calendarDate,
   revision: label.nullable(),
-  documents: z.array(documentSchema).min(1).max(EXCHANGE_LIMITS.documents),
+  documents: listOf(documentSchema, EXCHANGE_LIMITS.documents, 1),
 });
 
 const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
@@ -193,7 +219,7 @@ const conceptSchema = z.strictObject({
   whenNotToUse: prose.nullable(),
   agreement: z.enum(KNOWLEDGE_AGREEMENTS),
   agreementNote: prose.nullable(),
-  links: z.array(exchangeLinkSchema).max(EXCHANGE_LIMITS.links),
+  links: listOf(exchangeLinkSchema, EXCHANGE_LIMITS.links),
 });
 
 function allUnique(values: readonly string[]): boolean {
@@ -208,8 +234,8 @@ const baseSchema = z
   .strictObject({
     name: requiredLabel,
     description: prose.nullable(),
-    sources: z.array(sourceSchema).min(1).max(EXCHANGE_LIMITS.sources),
-    concepts: z.array(conceptSchema).max(EXCHANGE_LIMITS.concepts),
+    sources: listOf(sourceSchema, EXCHANGE_LIMITS.sources, 1),
+    concepts: listOf(conceptSchema, EXCHANGE_LIMITS.concepts),
   })
   .refine(
     ({ sources }) =>
@@ -279,11 +305,33 @@ function canonicalJson(value: unknown, depth = 0): string {
   return JSON.stringify(value);
 }
 
+/** The section is opaque here, so only its size can be judged. */
+function assertMemoriesSize(memories: unknown): void {
+  const waiting: unknown[] = [memories];
+  let count = 0;
+  while (waiting.length > 0) {
+    const value = waiting.pop();
+    if (typeof value !== 'object' || value === null) continue;
+    const members: readonly unknown[] = Array.isArray(value)
+      ? value
+      : Object.values(value);
+    count += members.length;
+    if (count > EXCHANGE_LIMITS.memoryValues) {
+      throw new KnowledgeExchangeError(
+        'too-large',
+        'The memories of this knowledge base file are larger than the limit.',
+      );
+    }
+    for (const member of members) waiting.push(member);
+  }
+}
+
 /** The digest of the content: `{ base, memories }`, or `{ base }` alone. */
 export function digestOfContent(
   content: Pick<KnowledgeExportFile, 'base' | 'memories'>,
 ): string {
   const { base, memories } = content;
+  assertMemoriesSize(memories);
   const covered = memories === undefined ? { base } : { base, memories };
   return createHash('sha256').update(canonicalJson(covered)).digest('hex');
 }
@@ -337,11 +385,39 @@ function assertSupportedVersion(version: unknown): void {
   );
 }
 
+function listIn(holder: unknown, key: string): readonly unknown[] {
+  if (typeof holder !== 'object' || holder === null) return [];
+  const list: unknown = Reflect.get(holder, key);
+  return Array.isArray(list) ? list : [];
+}
+
+/**
+ * Counts the entries of the raw file, so an oversized one is refused before
+ * any entry is checked. A list with the wrong shape is left to the schema.
+ */
+function assertCounts(base: unknown): void {
+  const sources = listIn(base, 'sources');
+  const concepts = listIn(base, 'concepts');
+  const countIn = (holders: readonly unknown[], key: string): number =>
+    sum(holders.map((holder) => listIn(holder, key).length));
+  if (
+    sources.length > EXCHANGE_LIMITS.sources ||
+    concepts.length > EXCHANGE_LIMITS.concepts ||
+    countIn(sources, 'documents') > EXCHANGE_LIMITS.documents ||
+    countIn(concepts, 'links') > EXCHANGE_LIMITS.links
+  ) {
+    throw new KnowledgeExchangeError(
+      'too-large',
+      'This knowledge base file has more sources, documents, concepts or links than the limit.',
+    );
+  }
+}
+
 /**
  * Reads an untrusted exchange file.
  *
  * The order of the checks is part of the contract: size, JSON, format marker,
- * version, schema, digest. A newer file must report its version, not a schema
+ * version, counts, schema, digest. A newer file must report its version, not a schema
  * failure that the newer format explains.
  */
 export function parseKnowledgeExport(
@@ -357,6 +433,7 @@ export function parseKnowledgeExport(
     throw new KnowledgeExchangeError('not-a-knowledge-file');
   }
   assertSupportedVersion(value['formatVersion']);
+  assertCounts(value['base']);
   const file = validateExchangeFile(value);
   if (digestOfContent(file) !== file.integrity.digest) {
     throw new KnowledgeExchangeError('integrity');

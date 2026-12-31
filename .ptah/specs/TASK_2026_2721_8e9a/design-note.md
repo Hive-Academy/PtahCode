@@ -103,8 +103,9 @@ Applied by the exporter, again by the importer (a file is untrusted input):
 - Cap: 64 MiB for the whole file, 5 MiB per document text, 200 sources, 20 000 documents. The
   exporter refuses to write above the cap and tells the user which limit it hit. The importer
   reads the file size from `stat` before reading it.
-- Order of checks on import: size, JSON parse, `format` marker, `formatVersion`, then the full zod
-  schema (strict objects, closed enums). A newer version gives "This file uses format version N.
+- Order of checks on import: size, JSON parse, `format` marker, `formatVersion`, the number of
+  entries on the raw JSON, then the full zod schema (strict objects, closed enums; a list stops at
+  its first bad entry). The opaque `memories` section may hold 1 000 000 values. A newer version gives "This file uses format version N.
   This Ptah reads version 1. Update Ptah to import it." A file that is not a Ptah export gives
   "This is not a Ptah knowledge base file." Error messages never quote file content or paths.
 - The digest detects a damaged or truncated file. It is not a signature (see rule below).
