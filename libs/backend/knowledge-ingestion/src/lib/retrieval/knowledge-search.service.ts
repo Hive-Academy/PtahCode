@@ -213,6 +213,10 @@ function releaseClause(
  *
  * `LEFT JOIN` on the concept link: a chunk with no concept yet is still a
  * usable passage, and dropping it would make an un-linked base look empty.
+ *
+ * Only a confirmed link names a concept. The status test is in the `ON` clause,
+ * not in `WHERE`, so a passage whose link is pending (every imported link),
+ * rejected or stale is still returned, as an un-linked one.
  */
 const ROW_COLUMNS = `
         kc.rowid AS rowid, kc.id AS chunk_id, kc.document_id AS document_id,
@@ -232,6 +236,7 @@ const ROW_JOINS = `
         JOIN knowledge_document kd ON kd.id = kc.document_id
         JOIN knowledge_source ks ON ks.id = kc.source_id
         LEFT JOIN knowledge_concept_link kl ON kl.chunk_id = kc.id
+          AND kl.confirmation_status = 'confirmed'
         LEFT JOIN knowledge_concept kcp ON kcp.id = kl.concept_id`;
 
 /**
