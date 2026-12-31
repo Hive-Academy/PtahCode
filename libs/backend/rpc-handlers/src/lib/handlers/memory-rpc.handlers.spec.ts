@@ -2262,6 +2262,36 @@ describe('MemoryRpcHandlers — quarantine surface against a real store', () => 
     },
   );
 
+  it.each([
+    ['without the trailing slash of the open folder', `${WS}/`, WS],
+    ['with a trailing slash the open folder lacks', WS, `${WS}/`],
+  ])(
+    'restores a listed row stored %s',
+    async (_what, openFolder, storedRoot) => {
+      const { raw, rpcHandler } = buildRealStoreHandlers([openFolder]);
+      seedMemory(raw, 'q-other-spelling', storedRoot, true);
+      const listed = (await rpcHandler.call('memory:listQuarantined', {
+        workspaceRoot: storedRoot,
+      })) as { items: { id: string; workspaceRoot: string | null }[] };
+      const [row] = listed.items;
+      expect(row).toMatchObject({
+        id: 'q-other-spelling',
+        workspaceRoot: storedRoot,
+      });
+
+      expect(
+        await rpcHandler.call('memory:restoreQuarantined', {
+          workspaceRoot: row.workspaceRoot,
+          ids: [row.id],
+        }),
+      ).toEqual({ restored: 1 });
+      expect(quarantineState(raw, row.id)).toMatchObject({
+        quarantined_at: null,
+        quarantine_reason: null,
+      });
+    },
+  );
+
   it('lists by scope tri-state with workspaceRoot on every item', async () => {
     const { raw, rpcHandler } = buildRealStoreHandlers([WS]);
     seedScopes(raw);

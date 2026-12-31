@@ -1090,7 +1090,13 @@ export class MemoryRpcHandlers {
               ? { reason: validated.reason }
               : { all: true as const };
         try {
-          return this.store.restoreQuarantined(selector, storedRoot);
+          const result = this.store.restoreQuarantined(selector, storedRoot);
+          if (storedRoot === workspaceRoot || result.restored > 0) {
+            return result;
+          }
+          // `memory:listQuarantined` matches the spelling the caller sent, so a
+          // listed row can be stored under that one instead.
+          return this.store.restoreQuarantined(selector, workspaceRoot);
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : String(err);
           this.logger.error('[memory] restoreQuarantined failed', {
