@@ -98,7 +98,7 @@ A wider setting that you have not confirmed also blocks the buttons.
 
 The card has two separate buttons. Neither one is selected for you:
 
-- **Create bot** saves the bot and leaves it off. The card then shows **Turn on and talk**.
+- **Create bot** saves the bot and leaves it off. The card then shows **Turn on and talk**, or **Open in Bots** if you later change or archive the bot.
 - **Create and turn on** saves the bot and turns it on. The card then shows **Talk to bot**.
 
 A bot that is on waits until you talk to it. **Turn on and talk** and **Talk to bot** open the

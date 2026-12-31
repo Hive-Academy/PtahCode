@@ -17,6 +17,7 @@ import {
   XCircle,
 } from 'lucide-angular';
 import {
+  BOT_FATAL_RUNTIME_DIAGNOSTIC_CODES,
   revealHiddenCharacters,
   type BotDiagnostic,
   type BotDraftAcceptParams,
@@ -422,12 +423,8 @@ export function extractUnavailableModelDiagnostic(
   diagnostics: readonly BotDiagnostic[],
 ): BotDiagnostic | null {
   return (
-    diagnostics.find(
-      (diag) =>
-        diag.code === 'RUNTIME_UNRESOLVED' ||
-        diag.code === 'UNAVAILABLE_MODEL' ||
-        diag.code === 'MODEL_UNAVAILABLE' ||
-        diag.code === 'RUNTIME_UNAVAILABLE',
+    diagnostics.find((diag) =>
+      BOT_FATAL_RUNTIME_DIAGNOSTIC_CODES.includes(diag.code),
     ) ?? null
   );
 }

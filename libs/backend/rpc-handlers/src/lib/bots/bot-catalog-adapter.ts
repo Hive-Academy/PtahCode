@@ -52,6 +52,7 @@ const RegistryEntrySchema = z.looseObject({
 
 /** Enumerates identities only. Never runs CLI detection, migration or a command. */
 export class BotCatalogAdapter implements BotCatalogPort {
+  readonly isHostDeniedTool = isBotHostDeniedTool;
   constructor(private readonly deps: BotCatalogDependencies) {}
 
   async read(
@@ -308,7 +309,9 @@ export class BotCatalogAdapter implements BotCatalogPort {
           );
       for (const tool of [
         ...selection.toolRequirements.allow,
-        ...selection.toolRequirements.deny,
+        ...selection.toolRequirements.deny.filter(
+          (tool) => !isBotHostDeniedTool(tool),
+        ),
       ])
         if (!toolIds.includes(tool))
           unresolved(

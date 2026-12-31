@@ -10,7 +10,10 @@ import type {
 } from '@ptah-extension/bots';
 import type { IHarnessSourceResolver } from '@ptah-extension/harness-sync';
 import type { ModelSettings } from '@ptah-extension/settings-core';
-import { providerRuntimeFor } from '@ptah-extension/shared';
+import {
+  BOT_FATAL_RUNTIME_DIAGNOSTIC_CODES,
+  providerRuntimeFor,
+} from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { readSkillCandidates } from '../harness/selection/skill-catalog';
 import {
@@ -178,9 +181,7 @@ async function checkCatalogResources(
         ...(input.skills.length > 0
           ? ['SKILL_UNRESOLVED', 'SKILLS_UNAVAILABLE']
           : []),
-        'MODEL_UNRESOLVED',
-        'EFFORT_UNSUPPORTED',
-        'RUNTIME_UNRESOLVED',
+        ...BOT_FATAL_RUNTIME_DIAGNOSTIC_CODES,
       ]);
       const failed = snapshot.diagnostics.find((d) => failureCodes.has(d.code));
       if (failed) {

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { z } from 'zod';
 import {
+  BOT_FATAL_RUNTIME_DIAGNOSTIC_CODES,
   BOT_DRAFT_LIMITS,
   isBotDraftMcpTool,
   requiresBotDraftToolConfirmation,
@@ -451,6 +452,7 @@ export async function collectBotCatalogDiagnostics(
     ...(toolRequirements?.deny ?? []),
   ])) {
     const grant = grants.has(toolId);
+    if (!grant && bots.isHostDeniedTool(toolId)) continue;
     const status = checkToolGrant(bots, catalog.toolIds, toolId);
     if (status === 'available') continue;
     diagnostics.push({
@@ -514,6 +516,7 @@ export async function verifyAcceptCatalog(
   scope: BotEditable['scope'],
   definition: BotDraftInput,
   savedAllow: readonly string[] = [],
+  savedRuntime?: BotRuntime,
 ): Promise<void> {
   let catalog;
   try {
@@ -534,7 +537,16 @@ export async function verifyAcceptCatalog(
       });
     }
   }
-  if (!catalog.runtimeAvailable(definition.runtime)) {
+  const runtimeUnchanged =
+    savedRuntime !== undefined &&
+    isDeepStrictEqual(savedRuntime, definition.runtime);
+  if (
+    !runtimeUnchanged &&
+    (!catalog.runtimeAvailable(definition.runtime) ||
+      catalog.diagnostics?.some((d) =>
+        BOT_FATAL_RUNTIME_DIAGNOSTIC_CODES.includes(d.code),
+      ))
+  ) {
     throw new BotDraftError(
       'INVALID_PARAMS',
       'Selected runtime is unavailable.',
@@ -613,6 +625,7 @@ export function buildBotDraftView(input: {
   diagnostics: BotDiagnostic[];
   storedResult: BotDraftAcceptResult | null;
   resultRemoved: boolean;
+  changedSinceAccept?: boolean;
 }): BotDraftView {
   const { row, proposed, target, changedFields, diagnostics, storedResult } =
     input;
@@ -649,6 +662,9 @@ export function buildBotDraftView(input: {
             revision: storedResult.revision,
             enabled: storedResult.enabled,
             ...(input.resultRemoved ? { removed: true as const } : {}),
+            ...(input.changedSinceAccept
+              ? { changedSinceAccept: true as const }
+              : {}),
             name: row.finalName ?? proposed.name,
             scope: storedResult.scope ?? target?.current.scope,
           },

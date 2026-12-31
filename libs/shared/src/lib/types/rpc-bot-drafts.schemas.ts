@@ -444,6 +444,7 @@ export const BotDraftViewSchema = z.strictObject({
       enabled: z.boolean(),
       /** The bot was deleted after the accept. */
       removed: z.literal(true).optional(),
+      changedSinceAccept: z.literal(true).optional(),
       name: z.string().optional(),
       scope: BotDraftScopeKindSchema.optional(),
     })

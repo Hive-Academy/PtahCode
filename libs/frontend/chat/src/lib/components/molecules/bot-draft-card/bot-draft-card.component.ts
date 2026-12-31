@@ -248,7 +248,12 @@ export class BotDraftCardComponent {
   protected readonly showModelBlocker = computed(
     () =>
       this.unavailableModelDiag() !== null &&
-      this.workingDefinition().runtime.kind !== 'default',
+      this.workingDefinition().runtime.kind !== 'default' &&
+      !(
+        this.draft()?.operation === 'update' &&
+        JSON.stringify(this.workingDefinition().runtime) ===
+          JSON.stringify(this.draft()?.target?.current.runtime)
+      ),
   );
 
   protected readonly suggestions = computed(() =>

@@ -433,6 +433,22 @@ describe('BotApplicationService', () => {
     expect(failing.repository.rows.has(ID)).toBe(true);
     expect(failing.repository.writes).toBe(1);
   });
+  it('does not warn about host-enforced denies', async () => {
+    const { service } = setup({
+      catalog: { ...catalog, isHostDeniedTool: (id) => id === 'Agent' },
+    });
+    const result = await service.create({
+      definition: {
+        ...createInput.definition,
+        toolRequirements: { allow: [], deny: ['Agent'] },
+      },
+    });
+    expect(result.diagnostics).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'TOOL_UNRESOLVED' }),
+      ]),
+    );
+  });
   it('preserves unknown runtime/tool references with diagnostics on save and reload', async () => {
     const { service } = setup();
     const result = await service.create({

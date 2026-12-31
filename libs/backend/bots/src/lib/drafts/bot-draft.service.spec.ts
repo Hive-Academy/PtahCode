@@ -2325,10 +2325,27 @@ describe('BotDraftService', () => {
       bots.bots.set(accepted.botId, {
         ...enabledBot,
         enabled: false,
+        revision: 3,
+      });
+      expect(await shown()).toMatchObject({
+        enabled: false,
+        changedSinceAccept: true,
+      });
+      await expectDraftError(
+        service.enable({ draftId: proposed.draftId }, viewer),
+        'REVISION_CONFLICT',
+      );
+      bots.bots.set(accepted.botId, {
+        ...enabledBot,
+        enabled: false,
         archivedAt: 1,
         revision: 3,
       });
-      expect(await shown()).toMatchObject({ enabled: false, revision: 3 });
+      expect(await shown()).toMatchObject({
+        enabled: false,
+        revision: 3,
+        changedSinceAccept: true,
+      });
       expect(await shown()).not.toHaveProperty('removed');
       bots.bots.delete(accepted.botId);
       expect(await shown()).toMatchObject({ enabled: false, removed: true });
@@ -2595,7 +2612,7 @@ describe('review regressions', () => {
     ['MODEL_TIER_UNSUPPORTED', 'runtime.modelTier', 'runtime'],
     ['TOOL_UNRESOLVED', 'toolRequirements', 'toolRequirements'],
   ])(
-    'keeps %s as one warning through propose, review and accept',
+    'shows %s once and refuses fatal runtime choices on accept',
     async (code, field, draftField) => {
       const { service, bots, caller, viewer } = createHarness();
       const diagnostic = {
@@ -2612,14 +2629,21 @@ describe('review regressions', () => {
         runtimeAvailable: () => true,
       });
       const draft = await service.propose(
-        { draft: { name: 'Warning bot', whyBot: 'Why', instructions: 'Do' } },
+        {
+          draft: {
+            name: 'Warning bot',
+            whyBot: 'Why',
+            instructions: 'Do',
+            runtime: { kind: 'main', providerId: 'provider', model: 'missing' },
+          },
+        },
         caller,
       );
       const expected = [{ ...diagnostic, field: draftField }];
       expect(draft.diagnostics).toEqual(expected);
       const view = await service.view(draft.draftId, viewer);
       expect(view.diagnostics).toEqual(expected);
-      const result = await service.accept(
+      const accepting = service.accept(
         {
           operation: 'create',
           draftId: draft.draftId,
@@ -2631,6 +2655,15 @@ describe('review regressions', () => {
         },
         viewer,
       );
+      if (code === 'MODEL_UNRESOLVED' || code === 'EFFORT_UNSUPPORTED') {
+        await expect(accepting).rejects.toMatchObject({
+          code: 'INVALID_PARAMS',
+          field: 'runtime',
+        });
+        expect(bots.createInputs).toHaveLength(0);
+        return;
+      }
+      const result = await accepting;
       expect(result.status).toBe('created');
       expect(
         (await service.getForAgent({ id: result.botId }, caller)).diagnostics,

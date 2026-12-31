@@ -235,6 +235,7 @@ export class BotDraftAcceptCoordinator {
         targetScope,
         definition,
         targetBot?.toolRequirements.allow ?? [],
+        targetBot?.runtime,
       ),
     );
     this.assertWorkspaceOpenForAccept(definition, row.workspaceRoot, viewer);

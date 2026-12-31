@@ -880,33 +880,120 @@ describe('BotDraftCardComponent', () => {
     );
   });
 
-  it('handles unavailable model blocker and switches to default model', async () => {
-    const draft = makeDraft({
-      proposed: {
+  it.each(['MODEL_TIER_UNSUPPORTED', 'CAPABILITIES_UNKNOWN', 'saved runtime'])(
+    'does not block %s',
+    async (code) => {
+      const proposed = {
         ...makeDraft().proposed,
         runtime: {
-          kind: 'main',
-          providerId: 'anthropic',
-          model: 'claude-opus-4',
+          kind: 'main' as const,
+          providerId: 'provider',
+          model: 'missing',
         },
-      },
-      diagnostics: [
-        {
-          code: 'UNAVAILABLE_MODEL',
-          field: 'runtime',
-          severity: 'error',
-          message: 'claude-opus-4 is not available here.',
+      };
+      const fixture = await mountCard(
+        makeDraft({
+          proposed,
+          ...(code === 'saved runtime'
+            ? {
+                operation: 'update' as const,
+                target: {
+                  botId: BOT_ID,
+                  baseRevision: 1,
+                  current: proposed,
+                  enabled: false,
+                },
+              }
+            : {}),
+          diagnostics: [
+            {
+              code: code === 'saved runtime' ? 'MODEL_UNRESOLVED' : code,
+              field:
+                code === 'saved runtime'
+                  ? 'runtime.model'
+                  : code === 'MODEL_TIER_UNSUPPORTED'
+                    ? 'runtime.modelTier'
+                    : 'runtime',
+              severity: 'warning',
+              message: 'Selected option is unavailable.',
+            },
+          ],
+        }),
+      );
+      expect(el(fixture).textContent).not.toContain('Model not available.');
+    },
+  );
+
+  it.each(['created', 'updated'] as const)(
+    'hides actions for a deleted %s bot',
+    async (status) => {
+      const fixture = await mountCard(
+        makeDraft({
+          status,
+          result: { botId: BOT_ID, revision: 2, enabled: true, removed: true },
+        }),
+      );
+      expect(el(fixture).textContent).toContain('Deleted');
+      expect(el(fixture).textContent).toContain('You deleted');
+      for (const action of ['Turn on and talk', 'Talk to bot', 'Open in Bots'])
+        expect(el(fixture).textContent).not.toContain(action);
+    },
+  );
+
+  it('opens a changed off bot in Bots', async () => {
+    const fixture = await mountCard(
+      makeDraft({
+        status: 'created',
+        result: {
+          botId: BOT_ID,
+          revision: 2,
+          enabled: false,
+          changedSinceAccept: true,
         },
-      ],
-    });
-    const fixture = await mountCard(draft);
-
-    expect(el(fixture).textContent).toContain('Model not available.');
-    buttonByText(fixture, 'Use default model').click();
-    fixture.detectChanges();
-
-    expect(el(fixture).textContent).not.toContain('Model not available.');
+      }),
+    );
+    expect(el(fixture).textContent).toContain('turn it on in Bots.');
+    expect(el(fixture).textContent).not.toContain('Turn on and talk');
+    expect(buttonByText(fixture, 'Open in Bots').getAttribute('variant')).toBe(
+      'primary',
+    );
   });
+
+  it.each(['MODEL_UNRESOLVED', 'EFFORT_UNSUPPORTED', 'RUNTIME_UNRESOLVED'])(
+    'handles %s and switches to default model',
+    async (code) => {
+      const draft = makeDraft({
+        proposed: {
+          ...makeDraft().proposed,
+          runtime: {
+            kind: 'main',
+            providerId: 'anthropic',
+            model: 'claude-opus-4',
+          },
+        },
+        diagnostics: [
+          {
+            code,
+            field:
+              code === 'MODEL_UNRESOLVED'
+                ? 'runtime.model'
+                : code === 'EFFORT_UNSUPPORTED'
+                  ? 'runtime.effort'
+                  : 'runtime',
+            severity: 'warning',
+            message: 'claude-opus-4 is not available here.',
+          },
+        ],
+      });
+      const fixture = await mountCard(draft);
+
+      expect(el(fixture).textContent).toContain('Model not available.');
+      buttonByText(fixture, 'Use default model').click();
+      fixture.detectChanges();
+
+      expect(el(fixture).textContent).not.toContain('Model not available.');
+    },
+  );
 
   it('supports inline edit mode and keeps Create blocked until the edits are saved and read', async () => {
     const fixture = await mountCard();

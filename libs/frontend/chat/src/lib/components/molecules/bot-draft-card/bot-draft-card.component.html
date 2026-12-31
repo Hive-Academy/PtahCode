@@ -90,8 +90,14 @@
             >
               {{ currentName() }}
             </h3>
-            <span ptahBadge tone="ok" size="xs">
-              @if (current.status === 'updated') {
+            <span
+              ptahBadge
+              [tone]="current.result?.removed ? 'neutral' : 'ok'"
+              size="xs"
+            >
+              @if (current.result?.removed) {
+                Deleted
+              } @else if (current.status === 'updated') {
                 {{
                   current.result?.enabled
                     ? 'Updated · stays on'
@@ -106,7 +112,21 @@
       </header>
 
       <div class="bd-body-pad" role="status">
-        @if (!executionAvailable()) {
+        @if (current.result?.removed) {
+          <p>
+            You deleted <bdi>{{ currentName() }}</bdi
+            >.
+          </p>
+        } @else if (
+          current.status === 'created' &&
+          !current.result?.enabled &&
+          current.result?.changedSinceAccept
+        ) {
+          <p>
+            You changed <bdi>{{ currentName() }}</bdi> after creation, so turn
+            it on in Bots.
+          </p>
+        } @else if (!executionAvailable()) {
           <p>
             Bot conversations are not available in this version. Open the bot in
             Bots instead.
@@ -133,86 +153,93 @@
         }
       </div>
 
-      <footer class="bd-foot">
-        <!-- Outside the status box above: nested live regions speak twice. -->
-        @if (desktopControlBlocked()) {
-          <div class="bd-note bd-note-amber" role="alert">
-            <lucide-angular
-              [img]="icons.monitor"
-              class="bd-ic"
-              aria-hidden="true"
-            />
-            <span>
-              <strong>An agent controls this desktop.</strong> Stop desktop
-              control to turn on this bot.
-            </span>
-          </div>
-        }
-        @if (acceptError(); as err) {
-          <div class="bd-issue bd-issue-err" role="alert">
-            <p class="bd-issue-msg">
+      @if (!current.result?.removed) {
+        <footer class="bd-foot">
+          <!-- Outside the status box above: nested live regions speak twice. -->
+          @if (desktopControlBlocked()) {
+            <div class="bd-note bd-note-amber" role="alert">
               <lucide-angular
-                [img]="icons.xCircle"
+                [img]="icons.monitor"
                 class="bd-ic"
                 aria-hidden="true"
               />
-              <span><strong>Turn on failed.</strong> {{ err }}</span>
-            </p>
-          </div>
-        }
-        <div class="bd-actions">
-          @if (!executionAvailable()) {
-            <button
-              ptahButton
-              variant="primary"
-              size="sm"
-              (click)="onOpenInBots()"
-            >
-              Open in Bots
-            </button>
-          } @else {
-            <button
-              ptahButton
-              variant="outline"
-              size="sm"
-              (click)="onOpenInBots()"
-            >
-              Open in Bots
-            </button>
-            @if (current.status === 'created' && !current.result?.enabled) {
+              <span>
+                <strong>An agent controls this desktop.</strong> Stop desktop
+                control to turn on this bot.
+              </span>
+            </div>
+          }
+          @if (acceptError(); as err) {
+            <div class="bd-issue bd-issue-err" role="alert">
+              <p class="bd-issue-msg">
+                <lucide-angular
+                  [img]="icons.xCircle"
+                  class="bd-ic"
+                  aria-hidden="true"
+                />
+                <span><strong>Turn on failed.</strong> {{ err }}</span>
+              </p>
+            </div>
+          }
+          <div class="bd-actions">
+            @if (
+              !executionAvailable() ||
+              (current.status === 'created' &&
+                !current.result?.enabled &&
+                current.result?.changedSinceAccept)
+            ) {
               <button
                 ptahButton
                 variant="primary"
                 size="sm"
-                [busy]="submitting()"
-                [disabled]="submitting()"
-                (click)="onTurnOnAndTalk()"
+                (click)="onOpenInBots()"
               >
-                <lucide-angular
-                  [img]="icons.power"
-                  class="bd-ic"
-                  aria-hidden="true"
-                />
-                Turn on and talk
+                Open in Bots
               </button>
             } @else {
               <button
                 ptahButton
-                variant="primary"
+                variant="outline"
                 size="sm"
-                (click)="onTalkToBot()"
+                (click)="onOpenInBots()"
               >
-                <lucide-angular
-                  [img]="icons.message"
-                  class="bd-ic"
-                  aria-hidden="true"
-                />
-                Talk to bot
+                Open in Bots
               </button>
+              @if (current.status === 'created' && !current.result?.enabled) {
+                <button
+                  ptahButton
+                  variant="primary"
+                  size="sm"
+                  [busy]="submitting()"
+                  [disabled]="submitting()"
+                  (click)="onTurnOnAndTalk()"
+                >
+                  <lucide-angular
+                    [img]="icons.power"
+                    class="bd-ic"
+                    aria-hidden="true"
+                  />
+                  Turn on and talk
+                </button>
+              } @else {
+                <button
+                  ptahButton
+                  variant="primary"
+                  size="sm"
+                  (click)="onTalkToBot()"
+                >
+                  <lucide-angular
+                    [img]="icons.message"
+                    class="bd-ic"
+                    aria-hidden="true"
+                  />
+                  Talk to bot
+                </button>
+              }
             }
-          }
-        </div>
-      </footer>
+          </div>
+        </footer>
+      }
     } @else if (current.status === 'rejected') {
       <header class="bd-head">
         <span class="bd-avatar bd-avatar-off" aria-hidden="true">{{

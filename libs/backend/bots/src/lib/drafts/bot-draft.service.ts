@@ -388,6 +388,7 @@ export class BotDraftService {
 
     const storedResult = parseStoredAcceptResult(row);
     let resultRemoved = false;
+    let changedSinceAccept = false;
     if (storedResult) {
       // The stored result is from the time of the accept. The card states what
       // is true now, because the bot can be turned on or off after that.
@@ -395,6 +396,8 @@ export class BotDraftService {
       resultRemoved = saved === null;
       storedResult.enabled = saved?.archivedAt === null && saved.enabled;
       if (saved) {
+        changedSinceAccept =
+          saved.revision !== storedResult.revision || saved.archivedAt !== null;
         storedResult.revision = saved.revision;
         // Earlier create results stored the final name but omitted the immutable scope.
         if (storedResult.status === 'created') {
@@ -410,6 +413,7 @@ export class BotDraftService {
       diagnostics,
       storedResult,
       resultRemoved,
+      changedSinceAccept,
     });
   }
 

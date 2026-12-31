@@ -92,6 +92,37 @@ const selection: Pick<BotEditable, 'runtime' | 'skills' | 'toolRequirements'> =
   };
 
 describe('BotCatalogAdapter', () => {
+  it('knows host-enforced denies but still diagnoses allows', async () => {
+    const { adapter } = setup();
+    const denied = await adapter.read(
+      { kind: 'user' },
+      {
+        runtime: { kind: 'default' },
+        skills: [],
+        toolRequirements: { allow: [], deny: ['Agent'] },
+      },
+    );
+    expect(denied.diagnostics).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'TOOL_UNRESOLVED' }),
+      ]),
+    );
+    const allowed = await adapter.read(
+      { kind: 'user' },
+      {
+        runtime: { kind: 'default' },
+        skills: [],
+        toolRequirements: { allow: ['Agent'], deny: [] },
+      },
+    );
+    expect(allowed.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'TOOL_UNRESOLVED',
+        field: 'toolRequirements',
+        severity: 'warning',
+      }),
+    );
+  });
   it('includes standard run tools once and excludes host-denied builtins', async () => {
     const { adapter } = setup();
     const { toolIds } = await adapter.read({ kind: 'user' });

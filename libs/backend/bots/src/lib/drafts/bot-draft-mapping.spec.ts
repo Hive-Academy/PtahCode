@@ -222,3 +222,98 @@ it.each(['Bash', 'Write', 'Edit', 'NotebookEdit', 'Read', 'Grep'])(
     );
   },
 );
+
+it.each([
+  'MODEL_UNRESOLVED',
+  'EFFORT_UNSUPPORTED',
+  'RUNTIME_UNRESOLVED',
+  'MODEL_TIER_UNSUPPORTED',
+  'CAPABILITIES_UNKNOWN',
+])('checks real runtime diagnostic %s on accept', async (code) => {
+  const input = BotDraftInputSchema.parse({
+    name: 'Reviewer',
+    whyBot: 'Review',
+    instructions: 'Check',
+    runtime: { kind: 'main', providerId: 'provider', model: 'missing' },
+  });
+  const bots = {
+    isHostDeniedTool: () => false,
+    catalog: async () => ({
+      status: 'available' as const,
+      skillIds: [],
+      toolIds: [],
+      runtimeAvailable: () => true,
+      diagnostics: [
+        {
+          code,
+          field:
+            code === 'MODEL_UNRESOLVED'
+              ? 'runtime.model'
+              : code === 'EFFORT_UNSUPPORTED'
+                ? 'runtime.effort'
+                : code === 'MODEL_TIER_UNSUPPORTED'
+                  ? 'runtime.modelTier'
+                  : 'runtime',
+          severity: 'warning' as const,
+          message: 'Selected runtime option is unavailable.',
+        },
+      ],
+    }),
+  };
+  const accept = verifyAcceptCatalog(bots, { kind: 'user' }, input);
+  if (
+    ['MODEL_UNRESOLVED', 'EFFORT_UNSUPPORTED', 'RUNTIME_UNRESOLVED'].includes(
+      code,
+    )
+  )
+    await expect(accept).rejects.toMatchObject({
+      code: 'INVALID_PARAMS',
+      field: 'runtime',
+    });
+  else await expect(accept).resolves.toBeUndefined();
+  await expect(
+    verifyAcceptCatalog(bots, { kind: 'user' }, input, [], input.runtime),
+  ).resolves.toBeUndefined();
+});
+
+it.each(['Agent', 'Task', 'CronCreate'])(
+  'accepts a host-enforced deny of %s without warnings but rejects allow',
+  async (id) => {
+    const bots = {
+      isHostDeniedTool: (tool: string) => tool === id,
+      catalog: async () => ({
+        status: 'available' as const,
+        skillIds: [],
+        toolIds: [],
+        runtimeAvailable: () => true,
+        diagnostics: [],
+      }),
+    };
+    const input = BotDraftInputSchema.parse({
+      name: 'Reviewer',
+      whyBot: 'Review',
+      instructions: 'Check',
+      toolRequirements: { allow: [], deny: [id] },
+    });
+    expect(
+      await collectBotCatalogDiagnostics(
+        bots,
+        { kind: 'user' },
+        [],
+        input.runtime,
+        'error',
+        input.toolRequirements,
+      ),
+    ).toEqual([]);
+    await expect(
+      verifyAcceptCatalog(bots, { kind: 'user' }, input),
+    ).resolves.toBeUndefined();
+    await expect(
+      verifyAcceptCatalog(
+        bots,
+        { kind: 'user' },
+        { ...input, toolRequirements: { allow: [id], deny: [] } },
+      ),
+    ).rejects.toBeInstanceOf(BotDraftError);
+  },
+);

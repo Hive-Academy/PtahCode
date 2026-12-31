@@ -363,9 +363,9 @@ function views(): Record<string, Record<string, unknown>> {
             message: 'Skill missing-skill is not installed.',
           },
           {
-            code: 'MODEL_UNAVAILABLE',
-            field: 'runtime',
-            severity: 'error',
+            code: 'MODEL_UNRESOLVED',
+            field: 'runtime.model',
+            severity: 'warning',
             message: 'The model example-model-9 is not available here.',
           },
           {
