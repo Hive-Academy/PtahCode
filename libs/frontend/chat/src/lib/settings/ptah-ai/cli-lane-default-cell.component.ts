@@ -673,18 +673,21 @@ let nextTitleId = 0;
   `,
 })
 export class CliLaneDefaultCellComponent {
-  // agent:setConfig's permission transition guard refuses remote escalation to full access.
-  private readonly remote = inject(VSCodeService).isRemoteClient;
+  // Unknown or older hosts cannot expose full-access transitions.
+  private readonly vscode = inject(VSCodeService);
+  private readonly fullAutoAvailable = computed(
+    () => this.vscode.fullAutoAvailable,
+  );
   private readonly remoteCodexRowBlocked = computed(
     () =>
-      this.remote &&
+      !this.fullAutoAvailable() &&
       this.cli() === 'codex' &&
       this.saved() !== undefined &&
       this.saved()?.permission !== 'yolo',
   );
   readonly remoteResetBlocked = computed(
     () =>
-      this.remote &&
+      !this.fullAutoAvailable() &&
       ((this.defaultPermission() === 'yolo' &&
         this.effectivePermission() !== 'yolo') ||
         this.remoteCodexRowBlocked()),
@@ -834,7 +837,7 @@ export class CliLaneDefaultCellComponent {
     this.permissions().map((value) => ({
       value,
       label: LANE_PERMISSION_LABELS[value],
-      ...(this.remote &&
+      ...(!this.fullAutoAvailable() &&
       value === 'yolo' &&
       (this.effectivePermission() !== 'yolo' || this.remoteCodexRowBlocked())
         ? { disabled: true }
@@ -918,7 +921,7 @@ export class CliLaneDefaultCellComponent {
   private propose(choice: Choice): void {
     if (
       this.disabled() ||
-      (this.remote &&
+      (!this.fullAutoAvailable() &&
         choice.permission === 'yolo' &&
         (this.effectivePermission() !== 'yolo' || this.remoteCodexRowBlocked()))
     )
@@ -961,7 +964,7 @@ export class CliLaneDefaultCellComponent {
     this.returnFocus?.focus();
   }
   protected confirm(): void {
-    if (this.remote || this.disabled()) return;
+    if (!this.fullAutoAvailable() || this.disabled()) return;
     const action = this.pending();
     this.pending.set(null);
     this.returnFocus?.focus();

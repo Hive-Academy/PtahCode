@@ -365,6 +365,16 @@ export interface SessionOrganizationChangedPayload {
 }
 
 /**
+ * Payload for MESSAGE_TYPES.AUTOPILOT_CHANGED ('config:autopilotChanged').
+ *
+ * No level: the receiver re-reads `config:autopilot-get`. `sessionId` names
+ * the live session the toggle re-gated, when it re-gated one.
+ */
+export interface AutopilotChangedPayload {
+  readonly sessionId?: string;
+}
+
+/**
  * Payload for MESSAGE_TYPES.USAGE_LEDGER_CHANGED ('usage:ledgerChanged').
  *
  * No data: the receiver re-reads `analytics:spendSummary` for its own scope.
@@ -490,6 +500,7 @@ export interface MessagePayloadMap {
   'session:organizationChanged': SessionOrganizationChangedPayload;
   'agentSession:opened': AgentSessionOpenedPayload;
   'agentSession:startupChanged': AgentSessionStartupUpdate;
+  'config:autopilotChanged': AutopilotChangedPayload;
   'sessionHandoff:opened': SessionHandoffOpenedPayload;
   'sessionHandoff:closePredecessor': SessionHandoffClosePredecessorPayload;
   'sessionHandoff:linked': SessionHandoffLinkedPayload;

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { inject, injectable } from 'tsyringe';
 import { RpcUserError, TOKENS, type Logger } from '@ptah-extension/vscode-core';
-import { introducesYolo, type PermissionFields } from './permission-fields';
+import type { PermissionFields } from './permission-fields';
 import {
   PERMISSION_EVALUATORS,
   type EvaluatorInput,
@@ -10,7 +10,7 @@ import {
 import type { GuardSource } from './rpc-caller-context';
 
 export class RemotePermissionRefusal extends RpcUserError {
-  constructor(code: 'REMOTE_YOLO_FORBIDDEN' | 'REMOTE_FORBIDDEN') {
+  constructor(code: 'REMOTE_FORBIDDEN') {
     super('Remote permission change refused', code);
   }
 }
@@ -85,15 +85,11 @@ export class PermissionTransitionGuard {
   ): void {
     const current = this.activeTransaction(tx);
     if (tx.source.kind !== 'remote') return;
-    let code: 'REMOTE_YOLO_FORBIDDEN' | 'REMOTE_FORBIDDEN';
     try {
-      const { before, after } = compute();
-      if (!introducesYolo(before, after).length) return;
-      code = 'REMOTE_YOLO_FORBIDDEN';
+      compute();
     } catch {
-      code = 'REMOTE_FORBIDDEN';
+      this.refuse(current, tx.source.deviceId, 'REMOTE_FORBIDDEN');
     }
-    this.refuse(current, tx.source.deviceId, code);
   }
 
   private activeTransaction(
@@ -108,7 +104,7 @@ export class PermissionTransitionGuard {
   private refuse(
     current: GuardTransaction & { method: string },
     deviceId: string,
-    code: 'REMOTE_YOLO_FORBIDDEN' | 'REMOTE_FORBIDDEN',
+    code: 'REMOTE_FORBIDDEN',
   ): never {
     this.logger.warn('Remote permission change refused', {
       method: current.method,

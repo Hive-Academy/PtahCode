@@ -11,6 +11,8 @@ export type RemoteContentClass =
   | 'none';
 
 export const REMOTE_CONTENT_CLASSIFICATION = {
+  'remoteAccess:disable': 'none',
+  'remoteAccess:signOutAllDevices': 'none',
   // Guarded single-file and diff readers.
   'file:viewBinary': 'file-content',
   'file:viewContent': 'file-content',

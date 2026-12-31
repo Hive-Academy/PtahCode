@@ -43,7 +43,10 @@ it('stops only the refused transaction and continues queued work in order', asyn
     'config:autopilot-toggle',
     async (tx) => {
       calls.push('check');
-      guard.evaluate(tx, 'config:autopilot-toggle', () => toggleToYolo());
+      guard.evaluate(tx, 'config:autopilot-toggle', () => ({
+        ...toggleToYolo(),
+        sdkLevel: 'invalid',
+      }));
       calls.push('write');
     },
   );
@@ -54,7 +57,7 @@ it('stops only the refused transaction and continues queued work in order', asyn
     calls.push('desktop');
   });
   await expect(refused).rejects.toMatchObject({
-    errorCode: 'REMOTE_YOLO_FORBIDDEN',
+    errorCode: 'REMOTE_FORBIDDEN',
   });
   await next;
   expect(calls).toEqual(['check', 'desktop']);
@@ -89,16 +92,20 @@ it('fails closed without logging a computation error', async () => {
   expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
 });
 
-it('checks the committed desktop state instead of stale yolo', async () => {
+it('serializes a remote yolo write after the desktop write', async () => {
   // Every permission field starts at yolo, so a stale read sees no new yolo.
   const values: Record<string, unknown> = { [enabled]: true, [level]: 'yolo' };
   let sdkLevel = 'yolo';
-  const first = guard.serialize(desktop, 'config:autopilot-toggle', async () => {
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    values[enabled] = false;
-    values[level] = 'ask';
-    sdkLevel = 'ask';
-  });
+  const first = guard.serialize(
+    desktop,
+    'config:autopilot-toggle',
+    async () => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      values[enabled] = false;
+      values[level] = 'ask';
+      sdkLevel = 'ask';
+    },
+  );
   const second = guard.serialize(
     remote,
     'config:autopilot-toggle',
@@ -112,11 +119,9 @@ it('checks the committed desktop state instead of stale yolo', async () => {
     },
   );
   await first;
-  await expect(second).rejects.toMatchObject({
-    errorCode: 'REMOTE_YOLO_FORBIDDEN',
-  });
-  expect(values).toEqual({ [enabled]: false, [level]: 'ask' });
-  expect(sdkLevel).toBe('ask');
+  await second;
+  expect(values).toEqual({ [enabled]: true, [level]: 'yolo' });
+  expect(sdkLevel).toBe('yolo');
 });
 
 it('allows a remote change that introduces no yolo', async () => {

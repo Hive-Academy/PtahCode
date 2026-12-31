@@ -87,15 +87,11 @@ export async function dispatchRemoteRpc(
     client.log.event('prompt-answer', { type, promptId: id });
     try {
       const normalized = normalizeRemotePromptAnswer(type, message);
-      // The SDK helper returns the selected answer, copying only on downgrade.
-      const downgraded =
-        type === MESSAGE_TYPES.SDK_PERMISSION_RESPONSE &&
-        normalized !== message[field];
-      if (downgraded)
-        client.log.event('prompt-answer-downgraded', { type, promptId: id });
       await gateway.dispatchFireAndForget(
         type,
-        downgraded ? { ...message, [field]: normalized } : message,
+        type === MESSAGE_TYPES.SDK_PERMISSION_RESPONSE
+          ? { ...message, [field]: normalized }
+          : message,
         client.source,
       );
     } catch {

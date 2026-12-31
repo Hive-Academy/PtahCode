@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { permissionsLeakFixtures } from './remote-response-secrets.permissions.fixtures';
 import { settingsLeakFixtures } from './remote-response-secrets.settings.fixtures';
 import { MachinesRpcHandlers } from '@ptah-extension/remote-machines';
 import assert from 'node:assert/strict';
@@ -2081,6 +2082,7 @@ export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> =
       },
       { sessionId: id, tabId: id },
     ),
+    ...permissionsLeakFixtures(),
     ...settingsLeakFixtures({
       drive,
       key: provider,

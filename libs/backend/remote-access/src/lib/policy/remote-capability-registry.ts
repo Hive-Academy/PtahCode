@@ -6,6 +6,7 @@ import type {
 import {
   agentSetConfigRule,
   permissionResponseRule,
+  remoteDeviceManagementRule,
   settingsGetRule,
   settingsSetRule,
   type RemoteParamRule,
@@ -24,7 +25,7 @@ import {
 } from './remote-redactions';
 
 export const REMOTE_PERMISSION_CEILING =
-  'auto-edit' as const satisfies PermissionLevel;
+  'yolo' as const satisfies PermissionLevel;
 
 export type BrowserFallback =
   'upload' | 'download' | 'new-tab' | 'known-workspaces';
@@ -768,14 +769,24 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'workspace:listRecent': SHARED,
   'workspace:switch': SHARED,
 
-  // Remote access administration is reserved for the desktop.
+  // Devices may stop access or sign out; pairing administration stays on desktop.
+  // Status exposes pairing state and addresses; no device page needs it.
   'remoteAccess:getStatus': DESKTOP_ADMIN,
+  // Enabling exposes the host; a connected device is already enabled.
   'remoteAccess:enable': DESKTOP_ADMIN,
-  'remoteAccess:disable': DESKTOP_ADMIN,
+  'remoteAccess:disable': Object.freeze({
+    policy: 'shared',
+    params: remoteDeviceManagementRule,
+  } as const),
+  // These create, show or unlock pairing; resume lifts the pairing pause.
   'remoteAccess:createPairingCode': DESKTOP_ADMIN,
   'remoteAccess:cancelPairingCode': DESKTOP_ADMIN,
   'remoteAccess:resumePairing': DESKTOP_ADMIN,
-  'remoteAccess:signOutAllDevices': DESKTOP_ADMIN,
+  'remoteAccess:signOutAllDevices': Object.freeze({
+    policy: 'shared',
+    params: remoteDeviceManagementRule,
+  } as const),
+  // These change the address or exposure used for pairing.
   'remoteAccess:setManualOrigin': DESKTOP_ADMIN,
   'remoteAccess:recheckManualMapping': DESKTOP_ADMIN,
   'remoteAccess:confirmManualMappingTarget': DESKTOP_ADMIN,

@@ -1,4 +1,7 @@
-import type { RemoteCapabilitySnapshot, RpcMethodName } from '@ptah-extension/shared';
+import type {
+  RemoteCapabilitySnapshot,
+  RpcMethodName,
+} from '@ptah-extension/shared';
 import {
   REMOTE_METHOD_POLICIES,
   REMOTE_PERMISSION_CEILING,
@@ -12,15 +15,19 @@ function createSnapshot(): RemoteCapabilitySnapshot {
       unavailable.push(Object.freeze({ method, reason: row.policy }));
     } else if (row.policy === 'remote-fallback' && row.via === 'browser') {
       unavailable.push(
-        Object.freeze({ method, reason: 'browser-fallback', fallback: row.fallback }),
+        Object.freeze({
+          method,
+          reason: 'browser-fallback',
+          fallback: row.fallback,
+        }),
       );
     }
   }
   return Object.freeze({
-    v: 1,
+    v: 2,
     unavailable: Object.freeze(unavailable),
     permissionCeiling: REMOTE_PERMISSION_CEILING,
-    alwaysAllow: false,
+    alwaysAllow: true,
   });
 }
 

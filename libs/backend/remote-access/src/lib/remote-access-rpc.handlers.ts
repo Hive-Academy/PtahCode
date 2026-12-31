@@ -6,6 +6,7 @@ import {
   REMOTE_ACCESS_RPC_PARAMS_SCHEMAS as schemas,
   type RemoteAccessRpcMethodRegistry,
 } from '@ptah-extension/shared';
+import { remoteDeviceManagementRule } from './policy/remote-param-rules';
 import type { RemoteAccessService } from './service/remote-access.service';
 import { REMOTE_ACCESS_SERVICE } from './remote-access.tokens';
 
@@ -23,7 +24,7 @@ export class RemoteAccessRpcHandlers {
       unknown,
       RemoteAccessRpcMethodRegistry['remoteAccess:getStatus']['result']
     >('remoteAccess:getStatus', async (raw) => {
-      ensureDesktop();
+      ensureCaller('remoteAccess:getStatus', raw);
       schemas['remoteAccess:getStatus'].parse(raw);
       return this.service.getStatus();
     });
@@ -31,7 +32,7 @@ export class RemoteAccessRpcHandlers {
       unknown,
       RemoteAccessRpcMethodRegistry['remoteAccess:enable']['result']
     >('remoteAccess:enable', async (raw) => {
-      ensureDesktop();
+      ensureCaller('remoteAccess:enable', raw);
       schemas['remoteAccess:enable'].parse(raw);
       return this.service.enable();
     });
@@ -39,7 +40,7 @@ export class RemoteAccessRpcHandlers {
       unknown,
       RemoteAccessRpcMethodRegistry['remoteAccess:disable']['result']
     >('remoteAccess:disable', async (raw) => {
-      ensureDesktop();
+      ensureCaller('remoteAccess:disable', raw);
       schemas['remoteAccess:disable'].parse(raw);
       return this.service.disable();
     });
@@ -47,7 +48,7 @@ export class RemoteAccessRpcHandlers {
       unknown,
       RemoteAccessRpcMethodRegistry['remoteAccess:createPairingCode']['result']
     >('remoteAccess:createPairingCode', async (raw) => {
-      ensureDesktop();
+      ensureCaller('remoteAccess:createPairingCode', raw);
       const params = schemas['remoteAccess:createPairingCode'].parse(raw);
       return this.service.createPairingCode(params);
     });
@@ -55,7 +56,7 @@ export class RemoteAccessRpcHandlers {
       unknown,
       RemoteAccessRpcMethodRegistry['remoteAccess:cancelPairingCode']['result']
     >('remoteAccess:cancelPairingCode', async (raw) => {
-      ensureDesktop();
+      ensureCaller('remoteAccess:cancelPairingCode', raw);
       schemas['remoteAccess:cancelPairingCode'].parse(raw);
       return this.service.cancelPairingCode();
     });
@@ -63,7 +64,7 @@ export class RemoteAccessRpcHandlers {
       unknown,
       RemoteAccessRpcMethodRegistry['remoteAccess:resumePairing']['result']
     >('remoteAccess:resumePairing', async (raw) => {
-      ensureDesktop();
+      ensureCaller('remoteAccess:resumePairing', raw);
       schemas['remoteAccess:resumePairing'].parse(raw);
       return this.service.resumePairing();
     });
@@ -71,15 +72,16 @@ export class RemoteAccessRpcHandlers {
       unknown,
       RemoteAccessRpcMethodRegistry['remoteAccess:signOutAllDevices']['result']
     >('remoteAccess:signOutAllDevices', async (raw) => {
-      ensureDesktop();
-      const params = schemas['remoteAccess:signOutAllDevices'].parse(raw);
+      const safeParams = ensureCaller('remoteAccess:signOutAllDevices', raw);
+      const params =
+        schemas['remoteAccess:signOutAllDevices'].parse(safeParams);
       return this.service.signOutAllDevices(params);
     });
     this.rpc.registerMethod<
       unknown,
       RemoteAccessRpcMethodRegistry['remoteAccess:setManualOrigin']['result']
     >('remoteAccess:setManualOrigin', async (raw) => {
-      ensureDesktop();
+      ensureCaller('remoteAccess:setManualOrigin', raw);
       const params = schemas['remoteAccess:setManualOrigin'].parse(raw);
       return this.service.setManualOrigin(params);
     });
@@ -87,7 +89,7 @@ export class RemoteAccessRpcHandlers {
       unknown,
       RemoteAccessRpcMethodRegistry['remoteAccess:recheckManualMapping']['result']
     >('remoteAccess:recheckManualMapping', async (raw) => {
-      ensureDesktop();
+      ensureCaller('remoteAccess:recheckManualMapping', raw);
       schemas['remoteAccess:recheckManualMapping'].parse(raw);
       return this.service.recheckManualMapping();
     });
@@ -95,14 +97,22 @@ export class RemoteAccessRpcHandlers {
       unknown,
       RemoteAccessRpcMethodRegistry['remoteAccess:confirmManualMappingTarget']['result']
     >('remoteAccess:confirmManualMappingTarget', async (raw) => {
-      ensureDesktop();
+      ensureCaller('remoteAccess:confirmManualMappingTarget', raw);
       const params =
         schemas['remoteAccess:confirmManualMappingTarget'].parse(raw);
       return this.service.confirmManualMappingTarget(params);
     });
   }
 }
-function ensureDesktop() {
-  if (currentRpcSource().kind !== 'desktop')
-    throw Error('Desktop access required');
+function ensureCaller(method: string, raw: unknown) {
+  const source = currentRpcSource();
+  if (source.kind === 'desktop') return raw;
+  if (
+    source.kind === 'remote' &&
+    (method === 'remoteAccess:disable' ||
+      method === 'remoteAccess:signOutAllDevices') &&
+    remoteDeviceManagementRule(raw).allow
+  )
+    return {};
+  throw Error('Desktop access required');
 }

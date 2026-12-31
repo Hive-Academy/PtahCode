@@ -115,6 +115,35 @@ describe('CodexSandboxSettingComponent', () => {
     );
   });
 
+  it.each(['confirm', 'cancel'] as const)(
+    'requires the same full-access confirmation on a capable device: %s',
+    async (action) => {
+      jest
+        .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+        .mockReturnValue(true);
+      jest
+        .spyOn(TestBed.inject(VSCodeService), 'remoteCapabilities', 'get')
+        .mockReturnValue({
+          v: 2,
+          permissionCeiling: 'yolo',
+          alwaysAllow: true,
+          unavailable: [],
+        });
+      effective = 'read-only';
+      await create();
+      await pick('danger-full-access');
+      expect(setConfigCalls()).toHaveLength(0);
+      expect(fixture.componentInstance['confirming']()).toBe(true);
+      byTestId<HTMLButtonElement>(`codex-sandbox-${action}-button`)?.click();
+      await settle();
+      expect(setConfigCalls().map(([, params]) => params)).toEqual(
+        action === 'confirm'
+          ? [{ codexSandboxMode: 'danger-full-access' }]
+          : [],
+      );
+    },
+  );
+
   it('loads the effective mode (full access by default) with the scope, precedence and warning notes', async () => {
     await create();
     expect(DEFAULT_CODEX_SANDBOX_MODE).toBe('danger-full-access');

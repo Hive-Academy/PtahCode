@@ -30,6 +30,8 @@ export const permissionSettings = new Set<string>([
   levelKey,
   defaultsKey,
   legacyKey,
+  'agentOrchestration.codexAutoApprove',
+  'mcp.externalCallerAccess',
 ]);
 
 export type PermissionFieldKey =

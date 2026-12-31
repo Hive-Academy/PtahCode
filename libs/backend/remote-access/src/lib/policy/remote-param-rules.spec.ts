@@ -1,6 +1,5 @@
 import {
   MESSAGE_TYPES,
-  REMOTE_PERMISSION_SETTING_KEYS,
   REMOTE_READABLE_SETTING_KEYS,
 } from '@ptah-extension/shared';
 import {
@@ -8,6 +7,7 @@ import {
   normalizeRemotePromptAnswer,
   permissionResponseRule,
   settingsGetRule,
+  settingsSetRule,
 } from './remote-param-rules';
 
 describe('agentSetConfigRule', () => {
@@ -17,6 +17,8 @@ describe('agentSetConfigRule', () => {
       maxConcurrentAgents: 2,
       workflowsDisabled: false,
       claudeModel: 'sonnet',
+      codexAutoApprove: true,
+      mcpExternalCallerAccess: 'full',
     };
     expect(agentSetConfigRule(params)).toEqual({ allow: true, params });
   });
@@ -30,8 +32,8 @@ describe('agentSetConfigRule', () => {
     { codexSandboxMode: 'unknown' },
     { workflowsDisabled: 'false' },
     { constructor: true },
-    { codexAutoApprove: false },
-    { mcpExternalCallerAccess: 'read-only' },
+    { codexAutoApprove: 'false' },
+    { mcpExternalCallerAccess: 'invalid' },
     { claudeModel: 'sonnet', permissionLevel: 'yolo' },
   ];
 
@@ -47,7 +49,7 @@ describe('agentSetConfigRule', () => {
 });
 
 describe('permissionResponseRule', () => {
-  it('downgrades a standing approval on a shallow copy', () => {
+  it('preserves a standing approval on a shallow copy', () => {
     const params = Object.freeze({
       requestId: 'agent:1.a_b-c',
       decision: 'always_allow',
@@ -56,7 +58,7 @@ describe('permissionResponseRule', () => {
     const result = permissionResponseRule(params);
     expect(result).toEqual({
       allow: true,
-      params: { ...params, decision: 'allow' },
+      params: { ...params, decision: 'always_allow' },
     });
     if (result.allow) {
       expect(result.params).not.toBe(params);
@@ -92,17 +94,17 @@ describe('permissionResponseRule', () => {
 describe('normalizeRemotePromptAnswer', () => {
   const sdk = MESSAGE_TYPES.SDK_PERMISSION_RESPONSE;
 
-  it.each(['response', 'payload'])('rewrites the SDK answer in %s', (key) => {
+  it.each(['response', 'payload'])('preserves the SDK answer in %s', (key) => {
     const answer = Object.freeze({ id: 'prompt-1', decision: 'always_allow' });
     const frame = Object.freeze({ [key]: answer });
     const normalized = normalizeRemotePromptAnswer(sdk, frame);
-    expect(normalized).toEqual({ id: 'prompt-1', decision: 'allow' });
-    expect(normalized).not.toBe(answer);
+    expect(normalized).toEqual({ id: 'prompt-1', decision: 'always_allow' });
+    expect(normalized).toBe(answer);
     expect(frame[key]).toBe(answer);
     expect(answer.decision).toBe('always_allow');
   });
 
-  it('prefers response over payload and only copies on rewrite', () => {
+  it('prefers response over payload', () => {
     const response = { decision: 'deny' };
     const payload = { decision: 'always_allow' };
     expect(normalizeRemotePromptAnswer(sdk, { response, payload })).toBe(
@@ -111,7 +113,7 @@ describe('normalizeRemotePromptAnswer', () => {
     expect(
       normalizeRemotePromptAnswer(sdk, { response: null, payload }),
     ).toEqual({
-      decision: 'allow',
+      decision: 'always_allow',
     });
   });
 
@@ -129,12 +131,10 @@ describe('settingsGetRule', () => {
     error: 'This action is unavailable remotely.',
   };
 
-  it('lists no permission, address or key setting', () => {
+  it('lists no address or key setting', () => {
     expect(
-      REMOTE_READABLE_SETTING_KEYS.filter(
-        (key) =>
-          REMOTE_PERMISSION_SETTING_KEYS.includes(key) ||
-          /apiKey|baseUrl|cipher|custom\.entries|endpoint/i.test(key),
+      REMOTE_READABLE_SETTING_KEYS.filter((key) =>
+        /apiKey|baseUrl|cipher|custom\.entries|endpoint/i.test(key),
       ),
     ).toEqual([]);
   });
@@ -220,5 +220,19 @@ describe('settingsGetRule', () => {
       allow: true,
       params: { key: KEY },
     });
+  });
+});
+
+describe('MCP caller access settings', () => {
+  it('keeps access readable but requires agent:setConfig for writes', () => {
+    const key = 'mcp.externalCallerAccess';
+    expect(settingsGetRule({ key })).toMatchObject({ allow: true });
+    expect(settingsSetRule({ key, value: 'read-only' })).toEqual({
+      allow: false,
+      error: 'This action is unavailable remotely.',
+    });
+    expect(
+      agentSetConfigRule({ mcpExternalCallerAccess: 'read-only' }),
+    ).toMatchObject({ allow: true });
   });
 });

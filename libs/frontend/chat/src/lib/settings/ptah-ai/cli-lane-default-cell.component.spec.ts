@@ -545,23 +545,37 @@ describe('CliLaneDefaultCellComponent', () => {
     expect(fixture.nativeElement.textContent).toContain('More default actions');
   });
 
-  it('emits the confirmed full-auto choice', async () => {
-    const fixture = setup('codex', { permission: 'plan', network: 'deny' });
-    const selected = jest.fn();
-    fixture.componentInstance.selected.subscribe(selected);
-    const select = combobox(fixture, 'codex permission default');
-    select.value.set('yolo');
-    const dialog = await confirmation(fixture);
-    const confirm = Array.from(dialog.querySelectorAll('button')).find(
-      (button) => button.textContent?.trim() === 'Confirm',
-    );
-    confirm?.click();
-    fixture.detectChanges();
-    expect(selected).toHaveBeenCalledWith({
-      permission: 'yolo',
-      network: 'allow',
-    });
-  });
+  it.each([false, true])(
+    'emits the confirmed full-auto choice on desktop or capable device (remote: %s)',
+    async (remote) => {
+      jest
+        .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+        .mockReturnValue(remote);
+      jest
+        .spyOn(TestBed.inject(VSCodeService), 'remoteCapabilities', 'get')
+        .mockReturnValue({
+          v: 2,
+          permissionCeiling: 'yolo',
+          alwaysAllow: true,
+          unavailable: [],
+        });
+      const fixture = setup('codex', { permission: 'plan', network: 'deny' });
+      const selected = jest.fn();
+      fixture.componentInstance.selected.subscribe(selected);
+      const select = combobox(fixture, 'codex permission default');
+      select.value.set('yolo');
+      const dialog = await confirmation(fixture);
+      const confirm = Array.from(dialog.querySelectorAll('button')).find(
+        (button) => button.textContent?.trim() === 'Confirm',
+      );
+      confirm?.click();
+      fixture.detectChanges();
+      expect(selected).toHaveBeenCalledWith({
+        permission: 'yolo',
+        network: 'allow',
+      });
+    },
+  );
 
   it('shows unsupported saved pairs from the shared resolver', () => {
     const fixture = setup('codex', { permission: 'plan', network: 'allow' });

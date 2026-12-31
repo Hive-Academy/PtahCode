@@ -33,6 +33,7 @@ import { OutputStyleConfigComponent } from './output-style/output-style-config.c
 import { SettingsSaveFeedbackService } from './feedback/settings-save-feedback.service';
 import { DesktopOnlyNoticeComponent } from './shared/desktop-only-notice.component';
 import { RemoteAccessSectionComponent } from './advanced/remote-access/remote-access-section.component';
+import { RemoteAccessDeviceControlsComponent } from './advanced/remote-access/remote-access-device-controls.component';
 import { RemoteAccessRemoteHintComponent } from './advanced/remote-access/remote-access-remote-hint.component';
 import {
   DatabaseBackup,
@@ -97,6 +98,7 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
     AdvancedSettingsGroupComponent,
     RemoteAccessSectionComponent,
     RemoteAccessRemoteHintComponent,
+    RemoteAccessDeviceControlsComponent,
     EmbeddingProviderComponent,
     DesktopOnlyNoticeComponent,
     PtahButtonDirective,
@@ -217,14 +219,18 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
       <ptah-vscode-lm-config (modelChanged)="modelChanged.emit()" />
 
       <!-- Remote access (TASK_2026_2458 P1, design 3.0): one section, outside the Fine-tuning groups. The guard runs
-           before the component exists: a remote client gets the static hint and never sends a status request; the
+           before the component exists: a remote client gets device controls or the static hint and never sends a status request; the
            VS Code webview shows neither. -->
       @if (isRemoteClient) {
         <section
           data-glass-surface="content"
           data-testid="remote-access-section"
         >
-          <ptah-remote-access-remote-hint />
+          @if (deviceControlsAvailable()) {
+            <ptah-remote-access-device-controls />
+          } @else {
+            <ptah-remote-access-remote-hint />
+          }
         </section>
       } @else if (isElectron) {
         <section
@@ -312,6 +318,11 @@ export class AdvancedSettingsComponent {
 
   /** Remote access guard (design 3.0): a paired browser also reports Electron, so it is checked first. */
   protected readonly isRemoteClient = this.vscodeService.isRemoteClient;
+  protected readonly deviceControlsAvailable = computed(
+    () =>
+      this.vscodeService.isAvailableRemotely('remoteAccess:disable') &&
+      this.vscodeService.isAvailableRemotely('remoteAccess:signOutAllDevices'),
+  );
 
   /** Both file actions open a dialog on the host, so a remote client gets the notice instead of the buttons. */
   protected readonly canTransfer = computed(() =>

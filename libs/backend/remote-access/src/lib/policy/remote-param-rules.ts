@@ -1,7 +1,6 @@
 import {
   CODEX_SANDBOX_MODES,
   MESSAGE_TYPES,
-  REMOTE_PERMISSION_SETTING_KEYS,
   REMOTE_READABLE_SETTING_KEYS,
   REMOTE_WRITABLE_SETTING_KEYS,
   SUBAGENT_PROMPT_CACHE_TTL_SETTINGS,
@@ -16,12 +15,9 @@ export type RemoteParamRule = (
 /**
  * The only `agent:setConfig` fields a remote caller may send (D34). Every
  * other field, including one added to `AgentSetConfigParams` later, is
- * refused. Left out on purpose: `codexAutoApprove` and
- * `mcpExternalCallerAccess`, which set the permission level. Keys are
- * write-only: `agent:getConfig` never returns one, and the key of a custom
- * decision model is bound to the origin that it was saved for.
- * Lane permission fields stay allowed: the permission transition guard in
- * `agent:setConfig` refuses a remote move to yolo.
+ * refused. Permission controls use the same values as the desktop. Keys are
+ * write-only; a custom decision model key stays bound to its saved origin.
+ * The handler validates lane permission fields before writing them.
  */
 type FieldCheck = (value: unknown) => boolean;
 const isString: FieldCheck = (v) => typeof v === 'string';
@@ -42,6 +38,8 @@ const REMOTE_AGENT_CONFIG_FIELDS: Readonly<
   // The handler parses lane rows with a strict schema.
   cliLaneDefaults: isPlainObject,
   codexSandboxMode: isOneOf(CODEX_SANDBOX_MODES),
+  codexAutoApprove: isBoolean,
+  mcpExternalCallerAccess: isOneOf(['read-only', 'full']),
   preferredAgentOrder: isStringList,
   maxConcurrentAgents: (v) => Number.isInteger(v) && (v as number) > 0,
   disabledClis: isStringList,
@@ -108,9 +106,6 @@ export const settingsGetRule: RemoteParamRule = (params) => {
     : refused;
 };
 
-const PERMISSION_SETTING_REFUSED =
-  'Permission settings can be changed only on the desktop.';
-
 /** Passes on own properties only, for the same reason as `settingsGetRule`. */
 export const settingsSetRule: RemoteParamRule = (params) => {
   const refused = {
@@ -121,8 +116,6 @@ export const settingsSetRule: RemoteParamRule = (params) => {
   const own = { ...params };
   const key = own['key'];
   if (typeof key !== 'string') return refused;
-  if (REMOTE_PERMISSION_SETTING_KEYS.includes(key))
-    return { allow: false, error: PERMISSION_SETTING_REFUSED };
   return REMOTE_WRITABLE_SETTING_KEYS.includes(key)
     ? { allow: true, params: own }
     : refused;
@@ -137,7 +130,6 @@ export const permissionResponseRule: RemoteParamRule = (params) => {
     return { allow: false, error: 'Invalid request.' };
   }
   const answer = { ...params };
-  if (answer['decision'] === 'always_allow') answer['decision'] = 'allow';
   return { allow: true, params: answer };
 };
 
@@ -146,8 +138,13 @@ export function normalizeRemotePromptAnswer(
   frame: Record<string, unknown>,
 ): unknown {
   if (type !== MESSAGE_TYPES.SDK_PERMISSION_RESPONSE) return frame;
-  const answer = frame['response'] ?? frame['payload'];
-  return isParamsObject(answer) && answer['decision'] === 'always_allow'
-    ? { ...answer, decision: 'allow' }
-    : answer;
+  return frame['response'] ?? frame['payload'];
 }
+
+/** Device management accepts no options, including store-recovery options. */
+export const remoteDeviceManagementRule: RemoteParamRule = (params) =>
+  isParamsObject(params) &&
+  !Object.hasOwn(params, 'resetUnreadableStore') &&
+  Reflect.ownKeys(params).length === 0
+    ? { allow: true, params: {} }
+    : { allow: false, error: 'This action is unavailable remotely.' };

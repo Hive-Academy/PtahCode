@@ -104,3 +104,25 @@ it('refuses a stale remote full-access undo when the host row holds only network
   expect(rpc).toHaveBeenCalledTimes(1);
   expect(rpc).not.toHaveBeenCalledWith('agent:setConfig', expect.anything());
 });
+
+it('allows full access and reset for a device with a complete capability', async () => {
+  for (const choice of [
+    { permission: 'yolo' as const, network: 'allow' as const },
+    null,
+  ]) {
+    const rpc = jest
+      .fn()
+      .mockResolvedValueOnce({
+        cliLaneDefaults: { codex: { permission: 'plan', network: 'deny' } },
+      })
+      .mockResolvedValueOnce({ success: true });
+    const [operation] = laneDefaultOperations({ codex: choice }, rpc, {
+      isRemoteClient: true,
+      fullAutoAvailable: true,
+    });
+    await expect(operation.write()).resolves.toBe(true);
+    expect(rpc).toHaveBeenCalledWith('agent:setConfig', {
+      cliLaneDefaults: { codex: choice },
+    });
+  }
+});
