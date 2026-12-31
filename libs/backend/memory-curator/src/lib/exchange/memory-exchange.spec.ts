@@ -129,6 +129,19 @@ function sectionOf(...items: MemoryExportItem[]): MemoryExportSection {
   return { scope: 'workspace', items };
 }
 
+/** What a host does with a section it does not trust. */
+async function importSection(
+  store: MemoryStore,
+  raw: unknown,
+  options?: Parameters<typeof importMemoryExportSection>[2],
+): ReturnType<typeof importMemoryExportSection> {
+  return importMemoryExportSection(
+    store,
+    parseMemoryExportSection(raw),
+    options,
+  );
+}
+
 function codeOf(run: () => unknown): string {
   try {
     run();
@@ -159,10 +172,7 @@ describe('memory exchange', () => {
   /** What a host does: write JSON, read it back, import it. */
   const transfer = async () => {
     const json = JSON.stringify(exportW1().section);
-    return importMemoryExportSection(
-      receiver.store,
-      parseMemoryExportSection(JSON.parse(json)),
-    );
+    return importSection(receiver.store, JSON.parse(json));
   };
 
   const imported = () => receiver.store.listQuarantined(PENDING).rows;
@@ -267,7 +277,7 @@ describe('memory exchange', () => {
 
   it('holds imports in the receiving workspace and activates them there only', async () => {
     const { store } = receiver;
-    await importMemoryExportSection(store, sectionOf(item()), {
+    await importSection(store, sectionOf(item()), {
       workspaceRoot: FIXTURE_ROOT_W1,
     });
     const totalIn = (workspaceRoot: string | null) =>
@@ -414,7 +424,7 @@ describe('memory exchange', () => {
 
   describe('duplicates', () => {
     it('skips an equal item of the same file, also without a subject', async () => {
-      const result = await importMemoryExportSection(
+      const result = await importSection(
         receiver.store,
         sectionOf(
           item(),
@@ -435,18 +445,18 @@ describe('memory exchange', () => {
       async (subject) => {
         const { store } = receiver;
         const section = sectionOf(item({ subject }));
-        expect(await importMemoryExportSection(store, section)).toEqual({
+        expect(await importSection(store, section)).toEqual({
           importedCount: 1,
           duplicateCount: 0,
         });
         // The first import is still quarantined.
-        expect(await importMemoryExportSection(store, section)).toEqual({
+        expect(await importSection(store, section)).toEqual({
           importedCount: 0,
           duplicateCount: 1,
         });
         store.restoreQuarantined({ ids: imported().map((r) => r.id) }, null);
         // Now it is active.
-        expect(await importMemoryExportSection(store, section)).toEqual({
+        expect(await importSection(store, section)).toEqual({
           importedCount: 0,
           duplicateCount: 1,
         });
@@ -463,7 +473,7 @@ describe('memory exchange', () => {
       const { section } = buildMemoryExportSection(sender.store, {
         workspaceRoot: null,
       });
-      expect(await importMemoryExportSection(sender.store, section)).toEqual({
+      expect(await importSection(sender.store, section)).toEqual({
         importedCount: 0,
         duplicateCount: 1,
       });
@@ -473,7 +483,7 @@ describe('memory exchange', () => {
       const { store } = receiver;
       await add(store, { workspaceRoot: null, subject: 'paging' });
       const before = store.list();
-      const result = await importMemoryExportSection(
+      const result = await importSection(
         store,
         sectionOf(
           item(),
@@ -498,17 +508,14 @@ describe('memory exchange', () => {
       });
       await add(store, { subject: 'paging', content: item().content });
       expect(
-        await importMemoryExportSection(
-          store,
-          sectionOf(item(), { ...same, ref: 'm2' }),
-        ),
+        await importSection(store, sectionOf(item(), { ...same, ref: 'm2' })),
       ).toEqual({ importedCount: 2, duplicateCount: 0 });
     });
 
     it('compares only with the rows of the receiving scope', async () => {
       const { store } = receiver;
       const importInto = (workspaceRoot: string | null) =>
-        importMemoryExportSection(store, sectionOf(item()), { workspaceRoot });
+        importSection(store, sectionOf(item()), { workspaceRoot });
       const added = { importedCount: 1, duplicateCount: 0 };
       const skipped = { importedCount: 0, duplicateCount: 1 };
 
@@ -546,9 +553,9 @@ describe('memory exchange', () => {
     ])('refuses %s it does not know', async (_name, override) => {
       const raw = { scope: 'workspace', items: [{ ...item(), ...override }] };
       expect(codeOf(() => parseMemoryExportSection(raw))).toBe('invalid');
-      await expect(
-        importMemoryExportSection(receiver.store, raw as MemoryExportSection),
-      ).rejects.toBeInstanceOf(MemoryExchangeError);
+      await expect(importSection(receiver.store, raw)).rejects.toBeInstanceOf(
+        MemoryExchangeError,
+      );
       expect(receiver.store.all()).toEqual([]);
     });
 
@@ -561,7 +568,7 @@ describe('memory exchange', () => {
     it('writes nothing when a later item is not valid', async () => {
       const bad = { ...item({ ref: 'm2' }), tier: 'x' as MemoryTier };
       await expect(
-        importMemoryExportSection(receiver.store, sectionOf(item(), bad)),
+        importSection(receiver.store, sectionOf(item(), bad)),
       ).rejects.toMatchObject({ code: 'invalid' });
       expect(receiver.store.all()).toEqual([]);
     });
@@ -589,7 +596,7 @@ describe('memory exchange', () => {
 
     it('redacts and clamps again before it stores', async () => {
       const hostile = `read /home/dev/a.ts with ${SECRET}`;
-      await importMemoryExportSection(
+      await importSection(
         receiver.store,
         sectionOf(
           item({
@@ -613,10 +620,7 @@ describe('memory exchange', () => {
     });
 
     it('makes one chunk from the content when the item has none', async () => {
-      await importMemoryExportSection(
-        receiver.store,
-        sectionOf(item({ chunks: [] })),
-      );
+      await importSection(receiver.store, sectionOf(item({ chunks: [] })));
       const [row] = receiver.store.all();
       expect(receiver.store.getChunks(row.id)).toMatchObject([
         { ord: 0, text: item().content, tokenCount: 5 },

@@ -121,20 +121,30 @@ async function insertForReview(
   );
 }
 
-/** Validates an untrusted section and redacts it as the exporter does. */
-export function parseMemoryExportSection(raw: unknown): MemoryExportSection {
-  const section = validateMemoryExportSection(raw);
+declare const prepared: unique symbol;
+
+/** A section that `parseMemoryExportSection` returned: ready to store as it is. */
+export type PreparedMemorySection = MemoryExportSection & {
+  readonly [prepared]: true;
+};
+
+/**
+ * Validates an untrusted section and redacts it as the exporter does. The
+ * result is validated again, because a marker can be longer than the text it
+ * replaces. After this call only the database can refuse a memory.
+ */
+export function parseMemoryExportSection(raw: unknown): PreparedMemorySection {
+  const { scope, items } = validateMemoryExportSection(raw);
   const redactor = new MemoryExchangeRedactor();
-  return {
-    scope: section.scope,
-    items: section.items.map((item) => redactor.item(item)),
-  };
+  return validateMemoryExportSection({
+    scope,
+    items: items.map((item) => redactor.item(item)),
+  }) as PreparedMemorySection;
 }
 
 /**
- * Inserts each item that is not an exact duplicate. The section is checked as
- * a whole before the first write. If a write fails, the rows already written
- * stay quarantined.
+ * Inserts each item that is not an exact duplicate, without another change to
+ * its text. If a write fails, the rows already written stay quarantined.
  *
  * `workspaceRoot` is the receiving workspace, stored exactly as given: a restore
  * matches the root by equality. Absent or `null` leaves the memories unscoped.
@@ -142,10 +152,9 @@ export function parseMemoryExportSection(raw: unknown): MemoryExportSection {
  */
 export async function importMemoryExportSection(
   store: MemoryStore,
-  section: MemoryExportSection,
+  { items }: PreparedMemorySection,
   options: { readonly workspaceRoot?: string | null } = {},
 ): Promise<{ importedCount: number; duplicateCount: number }> {
-  const { items } = parseMemoryExportSection(section);
   const workspaceRoot = options.workspaceRoot ?? null;
   const known = existingKeys(
     store,

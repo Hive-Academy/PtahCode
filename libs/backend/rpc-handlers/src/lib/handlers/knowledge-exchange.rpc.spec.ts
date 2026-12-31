@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import type { IKnowledgeSearch } from '@ptah-extension/knowledge-contracts';
 import {
   KnowledgeStore,
+  buildKnowledgeExport,
   type FsKnowledgeSourceReader,
   type KnowledgePipeline,
   type ScopeDecisionsAdapter,
@@ -16,6 +17,8 @@ import {
 import {
   MEMORY_IMPORT_QUARANTINE_REASON,
   MemoryStore,
+  type MemoryExportItem,
+  type MemoryExportSection,
 } from '@ptah-extension/memory-curator';
 import {
   MIGRATIONS,
@@ -191,6 +194,75 @@ describe('knowledge exchange memories', () => {
       expect(await discard({ ids: ['id'] }, register())).toEqual({
         discarded: 0,
       });
+    });
+  });
+
+  describe('knowledge:importBase', () => {
+    function item(overrides: Partial<MemoryExportItem> = {}): MemoryExportItem {
+      return {
+        ref: 'm1',
+        tier: 'recall',
+        kind: 'fact',
+        type: 'discovery',
+        subject: null,
+        content: 'Pages start at one.',
+        chunks: [],
+        salience: 0.4,
+        decayRate: 0.01,
+        request: null,
+        investigated: null,
+        learned: null,
+        completed: null,
+        nextSteps: null,
+        concepts: [],
+        files: [],
+        ...overrides,
+      };
+    }
+
+    /** Lets the dialog return a file with one base and this section. */
+    function chooseFile(memoriesSection: MemoryExportSection): void {
+      const baseId = store.createBase({ name: 'Handbook' }).id;
+      const sourceId = store.addSource({
+        baseId,
+        kind: 'markdown-folder',
+        title: 'Docs',
+        rootPath: '/projects/docs',
+        capturedDate: '2026-01-01',
+      }).id;
+      store.upsertDocument({
+        sourceId,
+        relativePath: 'paging.md',
+        title: 'Paging',
+        contentHash: 'hash-paging',
+        extractedText: '# Paging\n\nEvery page of the list starts at one.',
+        language: 'en',
+        origin: 'user-authored',
+        qualityStatus: 'pass',
+      });
+      store.setSourceState(sourceId, 'ready');
+      const { json } = buildKnowledgeExport(store, baseId, { memoriesSection });
+      const file = path.join(dir, 'shared.ptahkb.json');
+      fs.writeFileSync(file, json);
+      openFiles.mockResolvedValue([file]);
+    }
+
+    const importInto = (workspaceRoot: string | null) =>
+      call('knowledge:importBase', { workspaceRoot });
+
+    it('creates no base when redaction makes a memory too large', async () => {
+      // 60,000 bytes in the file and 70,000 with every path replaced.
+      const growing = '/tmp/ '.repeat(10_000);
+      chooseFile({ scope: 'workspace', items: [item({ content: growing })] });
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await expect(importInto(ROOT)).rejects.toMatchObject({
+          errorCode: 'INVALID_PARAMS',
+          message: 'The memories are larger than the limit of the export file.',
+        });
+      }
+      expect(store.listBases()).toHaveLength(1);
+      expect(memories.all()).toEqual([]);
     });
   });
 });
