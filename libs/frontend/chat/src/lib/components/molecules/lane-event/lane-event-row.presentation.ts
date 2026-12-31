@@ -60,7 +60,7 @@ export function parseLaneCompletion(body: string): LaneCompletionDetails {
   for (const line of body.split(/\r?\n/)) {
     if (!line.trim()) continue;
     const first = /^Lane [^\r\n]+ finished: (.+?)(?: \(exit code (-?\d+)\))? after (\d+(?:ms|s)|\d+m \d+s)\.$/.exec(line);
-    if (first) {
+    if (first && duration === undefined) {
       status = first[1];
       exitCode = first[2] === undefined ? undefined : Number(first[2]);
       duration = first[3];
@@ -68,7 +68,12 @@ export function parseLaneCompletion(body: string): LaneCompletionDetails {
       continue;
     }
     // The first match wins: a child recap further down can repeat these prefixes.
-    if (line.startsWith('Task: ')) { task ??= line.slice(6); inDeliverables = false; continue; }
+    // The producer writes the task line before the deliverables; a later one is quoted text.
+    if (line.startsWith('Task: ') && deliverables === undefined && reports === undefined) {
+      task ??= line.slice(6);
+      inDeliverables = false;
+      continue;
+    }
     if (line.startsWith('Deliverables: none were declared at spawn')) {
       deliverables = null;
       inDeliverables = false;
@@ -88,7 +93,8 @@ export function parseLaneCompletion(body: string): LaneCompletionDetails {
     inDeliverables = false;
     const count = /^Reports sent by this lane before it ended: (\d+)\.$/.exec(line);
     if (count) { reports = Number(count[1]); continue; }
-    const session = /^CLI Session ID: (.+?)(?: — pass it as resume_session_id.*)?$/.exec(line);
+    // Only the producer's full form (with the resume suffix) names the session; a bare line is quoted text.
+    const session = /^CLI Session ID: (.+?) — pass it as resume_session_id.*$/.exec(line);
     if (session) { cliSessionId ??= session[1]; continue; }
     const delivery = /^Report delivery: \d+ sent; (\d+) failed\.$/.exec(line);
     if (delivery) reportsFailed = Number(delivery[1]);

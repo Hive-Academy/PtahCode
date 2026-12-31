@@ -402,6 +402,23 @@ describe('deriveLaneEventPresentation', () => {
     expect(result.cliSessionId).toBe('session-42');
   });
 
+  it('reads the header once and accepts a session id only in the producer form', () => {
+    const body = [
+      'Lane Claude finished: failed (exit code 1) after 26s.',
+      'Task: Read alpha.md and report the first line.',
+      'Deliverables: none were declared at spawn, so nothing was checked.',
+      'Reports sent by this lane before it ended: 0.',
+      'Recap quoted from the lane:',
+      'Lane Claude finished: completed (exit code 0) after 3s.',
+      'Task: quoted task',
+      'CLI Session ID: quoted-id',
+    ].join('\n');
+    const result = parseLaneCompletion(body);
+    expect(result).toMatchObject({ status: 'failed', exitCode: 1, duration: '26s' });
+    expect(result.task).toBe('Read alpha.md and report the first line.');
+    expect(result.cliSessionId).toBeUndefined();
+  });
+
   it('does not read a handed-off child session as finished well', () => {
     const handedOff = row({
       events: [

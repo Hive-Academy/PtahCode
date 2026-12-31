@@ -819,6 +819,38 @@ describe('LaneCompletionNotifier.signal', () => {
       });
     });
 
+    it('keeps a good task-folder file when the working-directory candidate cannot be read', async () => {
+      const h = createHarness({
+        files: {
+          '/ws/.ptah/specs/TASK_1/.ptah/tmp/x-report.md': 9,
+          '/ws/.ptah/tmp/x-report.md': 9,
+        },
+      });
+      const stat = h.stat.getMockImplementation();
+      h.stat.mockImplementation(async (path: string) => {
+        if (path === p('/ws/.ptah/tmp/x-report.md')) throw new Error('EBUSY');
+        return stat?.(path);
+      });
+
+      const result = await h.notifier.signal(
+        createInfo({
+          taskFolder: '.ptah/specs/TASK_1',
+          deliverables: ['.ptah/tmp/x-report.md'],
+        }),
+      );
+
+      expect(result.signal?.verdict).toBe('delivered');
+      expect(result.signal?.deliverables[0]).toMatchObject({
+        path: p('/ws/.ptah/specs/TASK_1/.ptah/tmp/x-report.md'),
+        exists: true,
+        bytes: 9,
+      });
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Could not read a declared deliverable'),
+        expect.objectContaining({ path: p('/ws/.ptah/tmp/x-report.md') }),
+      );
+    });
+
     it('still reports the task folder path as MISSING when neither location has the file', async () => {
       const h = createHarness({ files: {} });
 

@@ -438,7 +438,7 @@ describe('staleLaneRows', () => {
       role: 'user',
       // m2 lands at 200 s, m4 at 400 s, so a 10 s lane that ends at m4 started after m2 ended.
       timestamp: (Number(id.replace(/\D/g, '')) || 1) * 100_000,
-      rawContent: `<agent-lane-completed agent-id="${agentId}" agent="Agent ${agentId}" cli="codex" status="${status}" verdict="${verdict}">Lane Agent ${agentId} finished: ${status} (exit code 0) after ${duration}.\nTask: ${task}\nCLI Session ID: ${session}</agent-lane-completed>`,
+      rawContent: `<agent-lane-completed agent-id="${agentId}" agent="Agent ${agentId}" cli="codex" status="${status}" verdict="${verdict}">Lane Agent ${agentId} finished: ${status} (exit code 0) after ${duration}.\nTask: ${task}\nCLI Session ID: ${session} — pass it as resume_session_id to continue this lane instead of respawning it.</agent-lane-completed>`,
       inboundPeer: { label: 'codex · Agent' },
     });
   const userPrompt = (id: string): ExecutionChatMessage =>
@@ -456,15 +456,16 @@ describe('staleLaneRows', () => {
     ).toEqual({});
   });
 
-  it('marks a failure superseded when a later lane finished the same task line', () => {
+  it('keeps a failure red when a later notice shares only the task line', () => {
+    // Even a notice that arrives long after the failure says nothing about when its lane ran:
+    // b may have run in parallel and been replayed late, so only a lane or session match counts.
     expect(
       staleOf([
         userPrompt('m1'),
         completion('m2', 'a', 'failed', 'Review G4'),
-        completion('m3', 'b', 'no-deliverable', 'Review G9'),
-        completion('m4', 'c', 'delivered', '  review g4 '),
+        completion('m3', 'b', 'delivered', '  review g4 ', 'completed', 'session-b', '5s'),
       ]),
-    ).toEqual({ m2: 'superseded' });
+    ).toEqual({});
   });
 
   it('marks a failure superseded when a later lane resumed the same CLI session', () => {
@@ -473,6 +474,17 @@ describe('staleLaneRows', () => {
         userPrompt('m1'),
         completion('m2', 'a', 'no-deliverable', 'Review G4', 'completed', 'shared'),
         completion('m3', 'b', 'delivered', 'Continue', 'completed', 'shared'),
+      ]),
+    ).toEqual({ m2: 'superseded' });
+  });
+
+  it('marks a failure superseded when the same lane finished later', () => {
+    expect(
+      staleOf([
+        userPrompt('m1'),
+        completion('m2', 'a', 'failed', 'Review G4'),
+        assistant('reply'),
+        completion('m3', 'a', 'delivered', 'Review G4'),
       ]),
     ).toEqual({ m2: 'superseded' });
   });
@@ -499,18 +511,7 @@ describe('staleLaneRows', () => {
     ).toEqual({});
   });
 
-  it('keeps a failure red when a parallel lane with the same task line finished', () => {
-    // b started at 50 s and ended at 300 s, so it was running while a failed at 200 s.
-    expect(
-      staleOf([
-        userPrompt('m1'),
-        completion('m2', 'a', 'failed', 'Review the diff'),
-        completion('m3', 'b', 'delivered', 'Review the diff', 'completed', 'session-b', '250s'),
-      ]),
-    ).toEqual({});
-  });
-
-  it('does not match on a truncated or missing task headline', () => {
+  it('does not match on a truncated or missing task headline either', () => {
     const long = `${'Review the whole change set and report. '.repeat(3).slice(0, 120)}…`;
     expect(
       staleOf([

@@ -206,46 +206,21 @@ export function newestLaneRowKeys(
   return keys;
 }
 
-const NO_TASK_HEADLINE = '(no task headline)';
-
 /**
- * A task line names the work only when it is whole: the producer cuts a long first line
- * with an ellipsis, and a lane with no task prints a placeholder. Neither tells two lanes apart.
- */
-function matchableTask(task: string | undefined): string | undefined {
-  const normal = task?.replace(/\s+/g, ' ').trim().toLowerCase();
-  if (!normal || normal === NO_TASK_HEADLINE || normal.endsWith('…')) return undefined;
-  return normal;
-}
-
-/** "26s", "150ms" or "1m 5s" as milliseconds; NaN when the text is none of these. */
-function laneDurationMs(text: string | undefined): number {
-  const match = /^(?:(\d+)m (\d+)s|(\d+)s|(\d+)ms)$/.exec(text?.trim() ?? '');
-  if (!match) return Number.NaN;
-  if (match[1] !== undefined) return (Number(match[1]) * 60 + Number(match[2])) * 1000;
-  return match[3] !== undefined ? Number(match[3]) * 1000 : Number(match[4]);
-}
-
-/**
- * What ties two lane rows to the same work: the lane, its CLI session (a resume), or its whole
- * task line. A task match alone also needs the later lane to start after the earlier one failed.
+ * What ties two lane rows to the same work, with no clock involved: the lane itself, or its CLI
+ * session (a resume). A task line is not used: two lanes can share a first line, and a notice's
+ * arrival time does not say when its lane ran.
  */
 function laneWorkKeys(row: LaneEventRow, outcome: LaneRowOutcome): string[] {
-  const task = matchableTask(outcome.completion?.task);
   const session = outcome.completion?.cliSessionId?.trim();
-  return [
-    `agent:${row.agentId}`,
-    ...(session ? [`session:${session}`] : []),
-    ...(task ? [`task:${task}`] : []),
-  ];
+  return [`agent:${row.agentId}`, ...(session ? [`session:${session}`] : [])];
 }
 
 /**
  * Failure cards that are history, by row key. A card that reads as failed, timed out or
  * incomplete (no deliverable) is stale when:
  *  1. `superseded`: a LATER row finished well (completed, not failed, stopped, handed off or
- *     without deliverable) for the same work: same lane, same CLI session (resumed), or same
- *     whole task line with a start (completion time minus duration) after this failure; or
+ *     without deliverable) for the same work: the same lane, or the same CLI session (resumed); or
  *  2. `earlier-turn`: a real user message follows it, so the turn it belonged to is over.
  * A failure of the newest turn that nothing finished afterwards stays current. Stops
  * and budget stops are not failures and are never marked.
@@ -261,28 +236,15 @@ export function staleLaneRows(
     turnOf.set(message.id, turn);
   }
   const stale = new Map<string, LaneStaleReason>();
-  /** Work key to the newest start among the later rows that finished it well. */
-  const finishedWork = new Map<string, number>();
+  const finishedWork = new Set<string>();
   const rows = [...slots.values()].flatMap(laneSlotRows);
   for (const row of rows.reverse()) {
     const outcome = laneRowOutcome(row);
     const keys = laneWorkKeys(row, outcome);
     if (outcome.finishedWell) {
-      const startedAt = (outcome.completed?.timestamp ?? Number.NaN) - laneDurationMs(outcome.completion?.duration);
-      for (const key of keys) {
-        const known = finishedWork.get(key);
-        if (known === undefined || (Number.isFinite(startedAt) && !(startedAt <= known))) {
-          finishedWork.set(key, startedAt);
-        }
-      }
+      for (const key of keys) finishedWork.add(key);
     } else if (outcome.needsAttention) {
-      const failedAt = outcome.completed?.timestamp ?? Number.POSITIVE_INFINITY;
-      const superseded = keys.some((key) => {
-        const startedAt = finishedWork.get(key);
-        if (startedAt === undefined) return false;
-        return key.startsWith('task:') ? startedAt >= failedAt : true;
-      });
-      if (superseded) stale.set(row.rowKey, 'superseded');
+      if (keys.some((key) => finishedWork.has(key))) stale.set(row.rowKey, 'superseded');
       else if ((turnOf.get(row.events[0]?.messageId ?? '') ?? turn) < turn) {
         stale.set(row.rowKey, 'earlier-turn');
       }
