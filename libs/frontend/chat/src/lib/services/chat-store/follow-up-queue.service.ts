@@ -313,6 +313,8 @@ export class FollowUpQueueService {
   private readonly busyRetries = new Map<string, BusyRetryState>();
   /** Tabs currently between `beginStop` and `endStop`; cleared on `endStop`. */
   private readonly stoppingTabs = new Set<string>();
+  /** Replaced tab id to its latest replacement, recorded only during a Stop. */
+  private readonly stopReplacements = new Map<string, string>();
   /** Tabs associated with an active Stop keyed by sessionId. */
   private readonly stopTabsBySession = new Map<string, Set<string>>();
   /** In-flight `submitting` entries cancelled by Stop or `draftHeld`, keyed by clientMessageId. */
@@ -348,6 +350,7 @@ export class FollowUpQueueService {
       this.headPriorityByTab.clear();
       for (const id of [...this.busyRetries.keys()]) this.clearBusyRetry(id);
       this.stoppingTabs.clear();
+      this.stopReplacements.clear();
       this.stopTabsBySession.clear();
       this.cancelledSubmits.clear();
       if (this.bridgeSlot.current === this) this.bridgeSlot.current = null;
@@ -1632,7 +1635,8 @@ export class FollowUpQueueService {
 
   /**
    * Stop, after `chat:abort`: the items the backend confirmed withdrawn come
-   * back first (they are older), then the held ones, all in FIFO order.
+   * back first (they are older), then the held ones, all in FIFO order. A tab
+   * that a rollover replaced during the Stop gets them in its replacement.
    */
   restoreAfterStop(
     tabId: string,
@@ -1679,14 +1683,20 @@ export class FollowUpQueueService {
       withdrawnByTab.set(snapshot.tabId, list);
     }
     for (const [owner, entries] of withdrawnByTab) {
-      this.restoreEntriesToComposer(owner, entries);
+      this.restoreEntriesToComposer(
+        this.stopReplacements.get(owner) ?? owner,
+        entries,
+      );
     }
     const heldEntries = this.stopHeldEntries.get(tabId);
     this.stopHeldEntries.delete(tabId);
-    this.toComposer(tabId, heldTexts);
+    const targetTabId = this.stopReplacements.get(tabId) ?? tabId;
+    this.toComposer(targetTabId, heldTexts);
     if (heldTexts.length > 0 && heldEntries?.length) {
-      this.restoreEntryAttachmentsToComposer(tabId, heldEntries);
+      this.restoreEntryAttachmentsToComposer(targetTabId, heldEntries);
     }
+    // `endStop` ran before this call; another session can still be stopping.
+    if (this.stopWithdrawals.size === 0) this.stopReplacements.clear();
   }
 
   /**
@@ -2670,7 +2680,9 @@ export class FollowUpQueueService {
       this.moveToReplacement(event.tabId, event.replacedByTabId);
     this.forgetBotRuns(event.tabId);
     this.cancelTabReceiptChecks(event.tabId);
-    this.stopHeldEntries.delete(event.tabId);
+    // A Stop in flight still restores these, to the replacement tab.
+    if (!this.stopReplacements.has(event.tabId))
+      this.stopHeldEntries.delete(event.tabId);
     if (event.kind === 'reset') {
       // The tab survives as a fresh conversation: what it still held goes
       // back to its composer; items already in the backend stay with the old
@@ -2696,6 +2708,12 @@ export class FollowUpQueueService {
    * session, so its entry moves there.
    */
   private moveToReplacement(tabId: string, newTabId: string): void {
+    if (this.stopWithdrawals.size > 0) {
+      for (const [from, to] of this.stopReplacements) {
+        if (to === tabId) this.stopReplacements.set(from, newTabId);
+      }
+      this.stopReplacements.set(tabId, newTabId);
+    }
     const waiting = this.composerRestore.consume(tabId);
     if (waiting !== null) this.composerRestore.restore(newTabId, [waiting]);
     const attachments = this.composerRestore.consumeAttachments(tabId);

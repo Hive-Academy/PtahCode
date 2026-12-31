@@ -4074,6 +4074,17 @@ describe('ChatViewComponent — bot tab', () => {
     expect(query('ptah-chat-input')).not.toBeNull();
     expect(h.component.sessionAgents()).toEqual([]);
   });
+
+  it('shows the provider-switch banner on an ordinary tab but not on a bot tab', () => {
+    const h = makeHarness();
+    const tab = signal<Record<string, unknown>>({ ...h.activeTabMock() });
+    h.activeTabMock.mockImplementation(() => tab());
+    const view = h.component as unknown as { showProviderSwitch(): boolean };
+    expect(view.showProviderSwitch()).toBe(true);
+
+    tab.update((current) => ({ ...current, bot }));
+    expect(view.showProviderSwitch()).toBe(false);
+  });
 });
 
 describe('ChatViewComponent — compact card gate (forced only)', () => {
@@ -4258,7 +4269,6 @@ describe('ChatViewComponent — session budget banner wiring', () => {
   type BudgetView = {
     resolvedSessionBudget(): SessionBudgetState | null;
     showSessionBudgetBanner(): boolean;
-    showProviderSwitch(): boolean;
     budgetDisplayStage(): SessionBudgetState['stage'] | null;
     budgetDismissedStage(): SessionBudgetState['stage'] | null;
     budgetWrapUpSent(): boolean;
@@ -4314,22 +4324,6 @@ describe('ChatViewComponent — session budget banner wiring', () => {
       },
     }));
     expect(view.showSessionBudgetBanner()).toBe(false);
-  });
-
-  it('shows the provider-switch banner on an ordinary tab but not on a bot tab', () => {
-    const { tab, view } = setup();
-    expect(view.showProviderSwitch()).toBe(true);
-
-    tab.update((current) => ({
-      ...current,
-      bot: {
-        botId: 'bot-1',
-        botName: 'Reviewer',
-        workspaceRoot: '/ws',
-        conversationId: 'conversation-1',
-      },
-    }));
-    expect(view.showProviderSwitch()).toBe(false);
   });
 
   it('keeps the banner while streaming and binds the live display stage', () => {

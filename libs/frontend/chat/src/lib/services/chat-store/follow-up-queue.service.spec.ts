@@ -43,6 +43,7 @@ import { MessageSenderService } from '../message-sender.service';
 import { CARRY_OVER_BUSY_TEXT } from '../provider-carry-over.service';
 import { StreamViewportController } from '../stream-viewport-controller.service';
 import {
+  abortWithFollowUps,
   FollowUpQueueService,
   takePendingManualWrapUpNotice,
 } from './follow-up-queue.service';
@@ -3973,6 +3974,66 @@ describe('FollowUpQueueService', () => {
         });
         expect(store.get(id)?.phase).toBe('queued');
         jest.useRealTimers();
+      });
+
+      it('warns when a moved message carries an owner token', async () => {
+        openBot(S1);
+        const id = 'owned-1';
+        store.add({
+          clientMessageId: id,
+          tabId: TAB,
+          sessionId: S1,
+          content: 'next',
+          ownerToken: 'cc-owner',
+          isCommand: false,
+          phase: 'queued',
+        });
+        rollOver();
+
+        expect(store.get(id)?.tabId).toBe(NEXT);
+        expect(logWarn).toHaveBeenCalledWith(
+          expect.any(String),
+          'moved an owned follow-up to a replacement tab',
+          { clientMessageId: id, tabId: NEXT },
+        );
+      });
+
+      it('returns input taken by a Stop in flight to the new composer', async () => {
+        openBot(S1);
+        const sent = await queue();
+        store.add({
+          clientMessageId: 'held-1',
+          tabId: TAB,
+          sessionId: S1,
+          content: 'not sent yet',
+          options: { files: ['/ws/notes.md'] },
+          isCommand: false,
+          phase: 'held',
+        });
+        const reply = deferred<unknown>();
+        rpcCall.mockReturnValue(reply.promise);
+        const done = abortWithFollowUps(
+          service,
+          TestBed.inject(ClaudeRpcService),
+          TAB,
+          S1 as never,
+          'stop-button',
+        );
+        rollOver();
+        expect(restore.consume(NEXT)).toBeNull();
+        reply.resolve({
+          success: true,
+          data: {
+            withdrawn: [{ clientMessageId: sent, tabId: TAB, content: 'next' }],
+          },
+        });
+        await done;
+
+        expect(restore.consume(NEXT)).toBe('next\nnot sent yet');
+        expect(
+          restore.consumeAttachments(NEXT)?.files.map((file) => file.path),
+        ).toEqual(['/ws/notes.md']);
+        expect(store.forTab(NEXT)).toEqual([]);
       });
 
       it('returns a message withdrawn during the move to the new composer', async () => {
