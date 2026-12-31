@@ -20,4 +20,8 @@ redactors), duplicate check root for memories, atomic save in Electron, link con
 for imported concepts, dialog time against the RPC timeout, one shared root matcher in
 `libs/shared`, one typed constant for the preview mock replies.
 
+Also recorded: one `memory:restoreQuarantined` call that matches rows under both spellings of the
+root (the open folder's and the requested one) restores only the open folder's rows; a second
+identical call restores the rest. Making the call restore both is a small change, not done here.
+
 State: implemented and checked with focused specs; the visual check runs under the coordinator.
