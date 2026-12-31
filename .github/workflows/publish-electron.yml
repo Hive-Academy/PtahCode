@@ -15,7 +15,10 @@
 #
 # Workflow:
 #   1. Push to release/electron (release-only branch, fed by a single PR from
-#      main) OR trigger manually with a bump type.
+#      main) OR trigger manually with a bump type. A push whose message starts
+#      with `chore(release):` or contains the title of a Sync Release Branch
+#      pull request (`chore(release): resync release/electron`) is skipped:
+#      after such a merge the release is started by hand on release/electron.
 #   2. Auto-bumps the version (computed in prepare, patched locally in build jobs)
 #   3. Checks if the version tag already exists (prevents duplicate releases)
 #   4. Builds for all 3 platforms in parallel

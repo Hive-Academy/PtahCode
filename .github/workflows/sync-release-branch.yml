@@ -312,6 +312,21 @@ jobs:
             fi
           fi
 
+          # A push to release/electron runs the publish workflow file of the
+          # pushed commit. The merge of the sync PR carries main's tree, so the
+          # skip condition for the sync title must be in that tree. Checked
+          # before anything is pushed: if the title and the condition ever
+          # differ, merging the PR would start a release, so push nothing.
+          if [ "$BRANCH" = "release/electron" ]; then
+            GUARD="chore(release): resync $BRANCH"
+            PUBLISH_YML="$(git show "$SYNC_SHA:.github/workflows/publish-electron.yml")"
+            if ! grep -qF -- "!contains(github.event.head_commit.message, '$GUARD" <<<"$PUBLISH_YML"; then
+              echo "::error::publish-electron.yml in $SYNC_SHA does not skip a push whose message contains '$GUARD'. Merging the sync pull request would start a publish run. Nothing was pushed or opened."
+              exit 1
+            fi
+            echo "publish-electron.yml in $SYNC_SHA skips a push whose message contains '$GUARD'."
+          fi
+
           if ! git push origin "$SYNC_SHA:refs/heads/$SYNC_BRANCH"; then
             echo "::error::Could not push $SYNC_BRANCH. If the message above mentions the workflows permission, the proposed commit changes files under .github/workflows and GITHUB_TOKEN may not push those. Nothing was pushed. A project owner decides whether to give this push a token that may."
             exit 1
@@ -326,7 +341,6 @@ jobs:
           MAIN_SHA: ${{ steps.sync.outputs.main_sha }}
           SYNC_SHA: ${{ steps.sync.outputs.sync_sha }}
           SYNC_BRANCH: ${{ steps.sync.outputs.sync_branch }}
-          BRANCH: release/${{ inputs.target }}
         run: |
           set -euo pipefail
           REMOTE_SHA="$(git ls-remote --heads origin "refs/heads/$SYNC_BRANCH" | cut -f1)"
@@ -342,21 +356,6 @@ jobs:
             exit 1
           fi
           echo ":white_check_mark: \`$SYNC_BRANCH\` ($SYNC_SHA) carries main's tree ($MAIN_SHA)." >> "$GITHUB_STEP_SUMMARY"
-
-          # A push to release/electron runs the publish workflow file of the
-          # pushed commit. The merge of this PR carries main's tree, so the
-          # skip condition for the sync title must be in that tree. If the
-          # title and the condition ever differ, refuse to open the PR: merging
-          # it would start a release.
-          if [ "$BRANCH" = "release/electron" ]; then
-            GUARD="chore(release): resync $BRANCH"
-            PUBLISH_YML="$(git show "$SYNC_SHA:.github/workflows/publish-electron.yml")"
-            if ! grep -qF -- "contains(github.event.head_commit.message, '$GUARD" <<<"$PUBLISH_YML"; then
-              echo "::error::publish-electron.yml in $SYNC_SHA does not skip a push whose message contains '$GUARD'. Merging the sync pull request would start a publish run. Nothing was opened."
-              exit 1
-            fi
-            echo ":white_check_mark: publish-electron.yml in the proposed commit skips a push whose message contains \`$GUARD\`." >> "$GITHUB_STEP_SUMMARY"
-          fi
 
       # Only the sync branch of a PREVIOUS run can be stale: the current run
       # has not opened its PR yet. Closing deletes the superseded throwaway

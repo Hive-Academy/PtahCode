@@ -25,20 +25,23 @@ Restructure only `.github/workflows/sync-release-branch.yml`:
 3. Stop there: the workflow only OPENS the pull request. It never merges (no
    administrator bypass, no auto-merge, no merge step), never pushes to `release/*`, and
    never dispatches `publish-electron`, `deploy-docs`, `deploy-landing` or any store
-   workflow. A person merges the PR by hand after review (for electron with a merge
-   commit title that starts with `chore(release):`, or the merge starts a publish run) and
-   starts the Publish Electron workflow by hand. The `trigger_pipeline` and `bump` inputs are removed.
+   workflow. A person merges the PR by hand after review and
+   starts the Publish Electron workflow by hand. Merging does not start a publish run:
+   `publish-electron.yml` (job `prepare`) skips a push whose message contains
+   `chore(release): resync release/electron`, and this workflow refuses to push when the
+   proposed commit's publish workflow lacks that text. The `trigger_pipeline` and `bump` inputs are removed.
 4. Keep the fail-closed / discard semantics of #1662 and the pinned-main-SHA
    verification of #1665.
-5. Close superseded sync PRs of the same target (and delete their branches) before
-   opening a new one, so an older sync PR cannot be merged after a newer one.
+5. Close superseded sync PRs of the same target (exact generated branch names; a failed
+   close fails the run) and delete their branches before opening a new one, so an older sync PR cannot be merged after a newer one.
 6. Least privilege: checkout and the sync-branch push use the default `GITHUB_TOKEN`
    with `persist-credentials: false`; the PR is created with the same token and no
    repository secret is read. The job carries `contents: write` and `pull-requests: write` only,
    and runs only in `Hive-Academy/PtahCode`.
 7. Document what merging the PR starts, in the PR body and the step summary.
 
-Nothing else in the repository changes.
+Besides the two workflow files, the repository changes only by the spec below and its entry
+in `tools/ci/whole-tree-specs.mjs`.
 
 ## Verification done locally
 
@@ -49,8 +52,9 @@ Nothing else in the repository changes.
   throwaway git repositories in an earlier revision of this task: fast-forward, already at
   main, same tree with different history, release-only drift (fail closed), discard
   rebuild, real conflict (fail closed), identical trees after both sides changed.
-- No workflow/scripts test exists for GitHub Actions YAML in this repository
-  (`test:scripts` covers `scripts/` only; nothing there reads `.github/workflows`).
+- `apps/ptah-electron/src/config/sync-release-branch.spec.ts` (a whole-tree spec) runs the
+  sync step on real git repositories, the closing step against a stub `gh`, and evaluates
+  the real publish `if` for four kinds of commit message.
 
 ## What only a real dispatch can verify
 

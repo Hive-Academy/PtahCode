@@ -353,7 +353,12 @@ describe('sync-release-branch workflow: the sync step on real git', () => {
       const eq = line.indexOf('=');
       if (eq > 0) outputs[line.slice(0, eq)] = line.slice(eq + 1);
     }
-    return { status: result.status, outputs, stderr: result.stderr };
+    return {
+      status: result.status,
+      outputs,
+      stdout: result.stdout,
+      stderr: result.stderr,
+    };
   };
 
   beforeEach(() => {
@@ -374,26 +379,6 @@ describe('sync-release-branch workflow: the sync step on real git', () => {
     git(clone, 'push', 'origin', 'main:refs/heads/release/electron');
   });
 
-  /** Runs the verify step the way the workflow does, after the sync step. */
-  const runVerify = (outputs: Record<string, string>) => {
-    const summary = join(dir, 'verify-summary.md');
-    writeFileSync(summary, '');
-    return spawnSync('bash', ['-c', step('verify').run as string], {
-      cwd: clone,
-      encoding: 'utf8',
-      env: {
-        PATH: process.env['PATH'],
-        HOME: dir,
-        GIT_CONFIG_GLOBAL: '/dev/null',
-        GIT_CONFIG_SYSTEM: '/dev/null',
-        MAIN_SHA: outputs['main_sha'],
-        SYNC_SHA: outputs['sync_sha'],
-        SYNC_BRANCH: outputs['sync_branch'],
-        BRANCH: 'release/electron',
-        GITHUB_STEP_SUMMARY: summary,
-      },
-    });
-  };
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   it('proposes main itself when the release branch is simply behind', () => {
@@ -491,32 +476,49 @@ describe('sync-release-branch workflow: the sync step on real git', () => {
     expect(originRef('refs/heads/release/electron')).toBe(releaseBefore);
   });
 
-  it('accepts a proposed commit whose publish workflow has the skip text', () => {
-    commit('b.txt', 'b\n', 'B');
+  it('pushes a proposed commit whose publish workflow has the skip text', () => {
+    const main = commit('b.txt', 'b\n', 'B');
     git(clone, 'push', 'origin', 'main');
     const run = runSync();
-    const verify = runVerify(run.outputs);
-    expect({ status: verify.status, err: verify.stderr }).toEqual({
-      status: 0,
-      err: '',
-    });
+    expect(run.status).toBe(0);
+    expect(originRef('refs/heads/sync/release-electron-1-1')).toBe(main);
   });
 
-  it('opens no PR when the publish workflow in the proposed commit lacks the skip text', () => {
+  it('pushes nothing when the publish workflow in the proposed commit lacks the skip text', () => {
     // Main drops the skip condition, for example a rename of one side only.
     const file = join(clone, '.github', 'workflows', 'publish-electron.yml');
     writeFileSync(
       file,
-      readFileSync(file, 'utf8').replace('resync release/electron', 'resync'),
+      readFileSync(file, 'utf8')
+        .split('resync release/electron')
+        .join('resync'),
     );
     git(clone, 'add', '.github');
     git(clone, 'commit', '-m', 'rename one side');
     git(clone, 'push', 'origin', 'main');
+
     const run = runSync();
-    expect(run.status).toBe(0);
-    const verify = runVerify(run.outputs);
-    expect(verify.status).not.toBe(0);
-    expect(verify.stdout + verify.stderr).toContain('Nothing was opened');
+
+    expect(run.status).not.toBe(0);
+    expect(run.stdout).toContain('Nothing was pushed or opened');
+    expect(originHas('refs/heads/sync/release-electron-1-1')).toBe(false);
+  });
+
+  it('pushes nothing when the negation of the skip condition is lost', () => {
+    const file = join(clone, '.github', 'workflows', 'publish-electron.yml');
+    writeFileSync(
+      file,
+      readFileSync(file, 'utf8').replace(
+        '!contains(github.event.head_commit.message',
+        'contains(github.event.head_commit.message',
+      ),
+    );
+    git(clone, 'add', '.github');
+    git(clone, 'commit', '-m', 'lose the negation');
+    git(clone, 'push', 'origin', 'main');
+
+    expect(runSync().status).not.toBe(0);
+    expect(originHas('refs/heads/sync/release-electron-1-1')).toBe(false);
   });
 
   it('fails closed on a real conflict and pushes no sync branch', () => {
