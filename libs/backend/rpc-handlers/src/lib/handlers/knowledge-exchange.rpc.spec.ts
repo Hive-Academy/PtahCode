@@ -27,7 +27,10 @@ import {
   type SqliteDatabase,
   type VecStatusService,
 } from '@ptah-extension/persistence-sqlite';
-import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
+import type {
+  ISaveDialogProvider,
+  IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
 import type { Logger, RpcHandler } from '@ptah-extension/vscode-core';
 import { KnowledgeRpcHandlers } from './knowledge-rpc.handlers';
 
@@ -81,7 +84,10 @@ describe('knowledge exchange memories', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  function register(memoryStore?: MemoryStore): typeof methods {
+  function register(
+    memoryStore?: MemoryStore,
+    saveDialog: ISaveDialogProvider | null = null,
+  ): typeof methods {
     const registered: typeof methods = new Map();
     new KnowledgeRpcHandlers(
       logger,
@@ -108,7 +114,7 @@ describe('knowledge exchange memories', () => {
         getWorkspaceFolders: () => [ROOT, OTHER_ROOT],
       } as unknown as IWorkspaceProvider,
       null,
-      null,
+      saveDialog,
       { openFiles },
       memoryStore,
     ).register();
@@ -194,6 +200,64 @@ describe('knowledge exchange memories', () => {
       expect(await discard({ ids: ['id'] }, register())).toEqual({
         discarded: 0,
       });
+    });
+  });
+
+  describe('knowledge:exportBase', () => {
+    function seedExportableBase(): string {
+      const baseId = store.createBase({ name: 'Handbook' }).id;
+      const sourceId = store.addSource({
+        baseId,
+        kind: 'markdown-folder',
+        title: 'Docs',
+        rootPath: '/projects/docs',
+        capturedDate: '2026-01-01',
+      }).id;
+      store.upsertDocument({
+        sourceId,
+        relativePath: 'paging.md',
+        title: 'Paging',
+        contentHash: 'hash-paging',
+        extractedText: '# Paging\n\nEvery page of the list starts at one.',
+        language: 'en',
+        origin: 'user-authored',
+        qualityStatus: 'pass',
+      });
+      store.setSourceState(sourceId, 'ready');
+      return baseId;
+    }
+
+    it('asks the dialog for a private file when the host has saveFile', async () => {
+      const saveFile = jest.fn().mockResolvedValue({ status: 'cancelled' });
+      const showSaveAndWrite = jest.fn();
+      const host = register(memories, { showSaveAndWrite, saveFile });
+
+      await call(
+        'knowledge:exportBase',
+        { baseId: seedExportableBase() },
+        host,
+      );
+
+      expect(saveFile).toHaveBeenCalledTimes(1);
+      expect(saveFile).toHaveBeenCalledWith(
+        expect.objectContaining({ private: true }),
+      );
+      expect(showSaveAndWrite).not.toHaveBeenCalled();
+    });
+
+    it('asks a host without saveFile for a private file as well', async () => {
+      const showSaveAndWrite = jest.fn().mockResolvedValue(null);
+      const host = register(memories, { showSaveAndWrite });
+
+      await call(
+        'knowledge:exportBase',
+        { baseId: seedExportableBase() },
+        host,
+      );
+
+      expect(showSaveAndWrite).toHaveBeenCalledWith(
+        expect.objectContaining({ private: true }),
+      );
     });
   });
 

@@ -83,6 +83,41 @@ describe('CliSaveDialog', () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
+  describe('the mode of the saved file', () => {
+    const modeOf = (file: string) => fs.statSync(file).mode & 0o7777;
+
+    itOnPosix('keeps the mode of the file it replaces', async () => {
+      fs.writeFileSync(target, 'the previous file');
+      fs.chmodSync(target, 0o755);
+
+      await provider.saveFile({ ...OPTIONS, private: true });
+
+      expect(modeOf(target)).toBe(0o755);
+    });
+
+    itOnPosix('gives a new file the default of the umask', async () => {
+      const previous = process.umask(0o027);
+      try {
+        await provider.saveFile(OPTIONS);
+      } finally {
+        process.umask(previous);
+      }
+
+      expect(modeOf(target)).toBe(0o640);
+    });
+
+    itOnPosix('gives a new private file the mode 0600', async () => {
+      const previous = process.umask(0o022);
+      try {
+        await provider.saveFile({ ...OPTIONS, private: true });
+      } finally {
+        process.umask(previous);
+      }
+
+      expect(modeOf(target)).toBe(0o600);
+    });
+  });
+
   it('keeps only the file name, so a path cannot leave the directory', async () => {
     const result = await provider.saveFile({
       ...OPTIONS,

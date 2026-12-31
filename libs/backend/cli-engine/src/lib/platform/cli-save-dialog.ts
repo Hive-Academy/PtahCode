@@ -36,7 +36,11 @@ export class CliSaveDialog implements ISaveDialogProvider {
         return { status: 'failed' };
       }
 
-      await writeFileReplacing(filePath, options.content);
+      await writeFileReplacing(
+        filePath,
+        options.content,
+        options.private ? { newFileMode: 0o600 } : undefined,
+      );
 
       return { status: 'saved', path: filePath };
     } catch (error: unknown) {

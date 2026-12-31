@@ -30,6 +30,8 @@ const showSaveDialog = dialog.showSaveDialog as unknown as jest.Mock;
 const open = jest.mocked(fsPromises.open);
 const writeFile = jest.mocked(fsPromises.writeFile);
 
+const itOnPosix = process.platform === 'win32' ? it.skip : it;
+
 const OPTIONS = {
   defaultFilename: 'handbook.json',
   filters: { JSON: ['json'] },
@@ -90,6 +92,41 @@ describe('ElectronSaveDialog', () => {
     expect(fs.readFileSync(target)).toEqual(OPTIONS.content);
     expect(fs.readdirSync(folder)).toEqual(['handbook.json']);
     expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  describe('the mode of the saved file', () => {
+    const modeOf = (file: string) => fs.statSync(file).mode & 0o7777;
+
+    itOnPosix('keeps the mode of the file it replaces', async () => {
+      fs.writeFileSync(target, 'the previous file');
+      fs.chmodSync(target, 0o755);
+
+      await provider.saveFile({ ...OPTIONS, private: true });
+
+      expect(modeOf(target)).toBe(0o755);
+    });
+
+    itOnPosix('gives a new file the default of the umask', async () => {
+      const previous = process.umask(0o027);
+      try {
+        await provider.saveFile(OPTIONS);
+      } finally {
+        process.umask(previous);
+      }
+
+      expect(modeOf(target)).toBe(0o640);
+    });
+
+    itOnPosix('gives a new private file the mode 0600', async () => {
+      const previous = process.umask(0o022);
+      try {
+        await provider.saveFile({ ...OPTIONS, private: true });
+      } finally {
+        process.umask(previous);
+      }
+
+      expect(modeOf(target)).toBe(0o600);
+    });
   });
 
   it.each([

@@ -69,6 +69,13 @@ export interface SaveFileOptions {
   filters: Record<string, string[]>;
   title: string;
   content: Buffer;
+  /**
+   * The file may hold private material, so a file that is new is created for
+   * its owner only (`0o600`). A file that is replaced keeps its own mode. Not
+   * set: a new file gets the default of the system. A host that cannot set
+   * permission bits (Windows) ignores it.
+   */
+  private?: boolean;
 }
 
 /** The outcome of a save. `failed` = the file was not written; the host logs why. */

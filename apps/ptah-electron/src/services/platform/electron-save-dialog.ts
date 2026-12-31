@@ -45,7 +45,11 @@ export class ElectronSaveDialog implements ISaveDialogProvider {
         return { status: 'cancelled' };
       }
 
-      await writeFileReplacing(result.filePath, options.content);
+      await writeFileReplacing(
+        result.filePath,
+        options.content,
+        options.private ? { newFileMode: 0o600 } : undefined,
+      );
 
       this.logger.info('[ElectronSaveDialog] File saved successfully');
 

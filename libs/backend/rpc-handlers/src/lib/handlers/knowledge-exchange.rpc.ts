@@ -164,6 +164,8 @@ export class KnowledgeExchangeRpc {
       filters: EXCHANGE_FILE_FILTERS,
       title: 'Export knowledge base',
       content: Buffer.from(built.json, 'utf8'),
+      // The file holds documents and memories of the user.
+      private: true,
     });
     if (outcome.status === 'failed') {
       this.logger.error('[knowledge] The export file could not be written');

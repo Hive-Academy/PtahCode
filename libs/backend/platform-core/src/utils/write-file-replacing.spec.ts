@@ -107,4 +107,94 @@ describe('writeFileReplacing', () => {
     expect(fs.lstatSync(target).isFile()).toBe(true);
     expect(fs.readFileSync(target)).toEqual(NEW);
   });
+  describe('the mode of the file', () => {
+    const modeOf = (file: string) => fs.lstatSync(file).mode & 0o7777;
+
+    /** Runs `body` with this umask, and restores the one the process had. */
+    async function withUmask(mask: number, body: () => Promise<void>) {
+      const previous = process.umask(mask);
+      try {
+        await body();
+      } finally {
+        process.umask(previous);
+      }
+    }
+
+    itOnPosix('keeps the mode of the file it replaces', async () => {
+      fs.writeFileSync(target, OLD);
+      fs.chmodSync(target, 0o644);
+
+      await writeFileReplacing(target, NEW);
+
+      expect(modeOf(target)).toBe(0o644);
+      expect(fs.readFileSync(target)).toEqual(NEW);
+    });
+
+    itOnPosix('keeps the execute bit and the group bits', async () => {
+      fs.writeFileSync(target, OLD);
+      fs.chmodSync(target, 0o754);
+
+      await writeFileReplacing(target, NEW);
+
+      expect(modeOf(target)).toBe(0o754);
+    });
+
+    itOnPosix(
+      'keeps the mode of a file that is stricter than the default',
+      async () => {
+        fs.writeFileSync(target, OLD);
+        fs.chmodSync(target, 0o600);
+
+        await writeFileReplacing(target, NEW, { newFileMode: 0o644 });
+
+        expect(modeOf(target)).toBe(0o600);
+      },
+    );
+
+    itOnPosix('gives a new file the default of the process umask', async () => {
+      await withUmask(0o027, async () => {
+        await writeFileReplacing(target, NEW);
+      });
+
+      expect(modeOf(target)).toBe(0o640);
+    });
+
+    itOnPosix('gives a new private file the mode 0600', async () => {
+      await withUmask(0o022, async () => {
+        await writeFileReplacing(target, NEW, { newFileMode: 0o600 });
+      });
+
+      expect(modeOf(target)).toBe(0o600);
+    });
+
+    itOnPosix(
+      'gives a file the new-file mode when only a symlink was there',
+      async () => {
+        const linked = path.join(folder, 'linked.txt');
+        fs.writeFileSync(linked, OLD);
+        fs.chmodSync(linked, 0o755);
+        fs.symlinkSync(linked, target);
+
+        await withUmask(0o022, async () => {
+          await writeFileReplacing(target, NEW);
+        });
+
+        expect(modeOf(target)).toBe(0o644);
+        expect(modeOf(linked)).toBe(0o755);
+      },
+    );
+
+    itOnPosix('does not widen the mode of the temporary file', async () => {
+      let during: number | null = null;
+      open.mockImplementation(async (...args) => {
+        const handle = await actual.open(...args);
+        during = (await handle.stat()).mode & 0o7777;
+        return handle;
+      });
+
+      await writeFileReplacing(target, NEW, { newFileMode: 0o666 });
+
+      expect(during).toBe(0o600);
+    });
+  });
 });
