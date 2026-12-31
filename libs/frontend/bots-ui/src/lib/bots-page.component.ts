@@ -156,7 +156,8 @@ import { BotsProviderModelsLoader } from './bots-provider-models-loader';
       </label>
     }
     @if (
-      (!store.draft() || detailMode() === 'talk') && store.error();
+      (!store.draft() || detailMode() === 'talk' || !detailOpen()) &&
+        store.error();
       as error
     ) {
       <ptah-alert tone="error" live="assertive">{{ error.message }}</ptah-alert>
@@ -336,6 +337,8 @@ export class BotsPageComponent {
   private readonly pendingLink = signal<{ id: string; talk: boolean } | null>(
     null,
   );
+  /** A newer link or another workspace makes every older link void. */
+  private linkSequence = 0;
   protected readonly search = signal('');
   protected readonly scope = signal('all');
   protected readonly createScope = signal('');
@@ -445,6 +448,8 @@ export class BotsPageComponent {
         const key = JSON.stringify({ roots, active });
         if (key === this.workspaceKey) return;
         if (this.workspaceKey !== null) {
+          ++this.linkSequence;
+          this.pendingLink.set(null);
           const dirty = this.store.dirty();
           this.store.clearList();
           this.store.clearSelection();
@@ -590,7 +595,9 @@ export class BotsPageComponent {
     );
   }
   protected async talkToBot(id: string, reload = false): Promise<void> {
-    if (this.busy() || !this.store.canTalk()) return;
+    if (this.busy() || (!this.store.canTalk() && !this.holdsConversation(id))) {
+      return;
+    }
     this.workspaceNotice.set('');
     this.navigating.set(true);
     const generation = this.workspaceGeneration;
@@ -614,10 +621,10 @@ export class BotsPageComponent {
       if (bot?.id !== id) return;
       // The read also says whether bots can still run here.
       if (!this.store.canTalk()) {
-        if (this.conversationStore.botId() !== id) {
-          this.conversationStore.clear();
-        }
-        this.detailMode.set('edit');
+        // An open panel keeps its unsent text and its active work.
+        const held = this.holdsConversation(id);
+        if (!held) this.conversationStore.clear();
+        this.detailMode.set(held ? 'talk' : 'edit');
         this.detailOpen.set(true);
         return;
       }
@@ -640,12 +647,14 @@ export class BotsPageComponent {
   }
   /** Handles a deep link once: the query goes away before the bot opens. */
   private async takeLink(id: string, talk: boolean): Promise<void> {
+    const sequence = ++this.linkSequence;
     await this.router.navigate([], {
       relativeTo: this.route,
       queryParams: {},
       replaceUrl: true,
     });
-    if (!this.destroyRef.destroyed) this.pendingLink.set({ id, talk });
+    if (this.destroyRef.destroyed || sequence !== this.linkSequence) return;
+    this.pendingLink.set({ id, talk });
   }
   private async openLinkedBot(link: {
     id: string;
@@ -655,18 +664,22 @@ export class BotsPageComponent {
       this.store.summaries().some((bot) => bot.id === link.id);
     if (!known()) {
       // The bot can be newer than the list on this page.
+      const sequence = this.linkSequence;
       await this.store.refresh();
-      if (this.destroyRef.destroyed) return;
+      if (this.destroyRef.destroyed || sequence !== this.linkSequence) return;
       if (known() || this.store.list() === null || this.store.listError()) {
-        // The page can be busy again, so wait once more; a newer link wins.
-        this.pendingLink.update((newer) => newer ?? link);
+        // The page can be busy again, so wait once more.
+        this.pendingLink.set(link);
       } else {
         this.workspaceNotice.set('The linked bot is not in this list.');
       }
       return;
     }
     // The draft card changes bots on the host, so a selected record can be old.
-    if (link.talk && this.store.canTalk()) {
+    if (
+      link.talk &&
+      (this.store.canTalk() || this.holdsConversation(link.id))
+    ) {
       await this.talkToBot(link.id, true);
       return;
     }
@@ -674,6 +687,12 @@ export class BotsPageComponent {
     await this.selectBot(link.id);
     // Unsaved edits stay: the store does not read the bot again over them.
     if (reload) await this.store.select(link.id);
+  }
+  private holdsConversation(id: string): boolean {
+    return (
+      this.conversationStore.botId() === id &&
+      (this.detailMode() === 'talk' || this.conversationHasActiveWork())
+    );
   }
   private conversationHasActiveWork(): boolean {
     return conversationHasActiveWork(

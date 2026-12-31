@@ -349,6 +349,97 @@ describe('Bots page Talk to bot integration', () => {
       expect(root.querySelector('ptah-bot-editor')).not.toBeNull();
     });
 
+    it('keeps the open panel and its unsent text when bots cannot run any more', async () => {
+      const { queryParamMap } = await openWith({
+        botId: record.id,
+        mode: 'talk',
+      });
+      const composer = () =>
+        root.querySelector<HTMLTextAreaElement>('textarea');
+      const text = composer();
+      if (!text) throw new Error('Missing composer');
+      text.value = 'Not sent yet';
+      text.dispatchEvent(new Event('input'));
+
+      get.mockResolvedValue(answer({}, false));
+      // The second link starts when the page already knows it.
+      for (const reads of [2, 3]) {
+        queryParamMap.next(
+          convertToParamMap({ botId: record.id, mode: 'talk' }),
+        );
+        await settle();
+        expect(get).toHaveBeenCalledTimes(reads);
+        expect(composer()?.value).toBe('Not sent yet');
+      }
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops a waiting link when the workspace changes', async () => {
+      const { queryParamMap } = await openWith({ botId: record.id });
+      uploadAvatar.mockReturnValueOnce(new Promise(() => undefined));
+      void fixture.debugElement.injector
+        .get(BotsStore)
+        .uploadAvatar({ mediaType: 'image/png', dataBase64: 'AA==' });
+      queryParamMap.next(convertToParamMap({ botId: record.id, mode: 'talk' }));
+      await settle();
+
+      folders.set([{ path: '/next', name: 'Next' }]);
+      try {
+        await settle();
+        expect(list).toHaveBeenCalledTimes(2);
+        expect(get).toHaveBeenCalledTimes(1);
+        expect(start).not.toHaveBeenCalled();
+      } finally {
+        folders.set([{ path: '/work', name: 'Work' }]);
+      }
+    });
+
+    it('does not let an older link replace a newer one', async () => {
+      const newer = '44444444-4444-4444-8444-444444444444';
+      const { queryParamMap } = await openWith({});
+      const before = (await list.mock.results[0]
+        .value) as RpcResult<BotsListResult>;
+      let finishList!: () => void;
+      list.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishList = () =>
+            resolve(
+              new RpcResult(true, {
+                ...before.data,
+                summaries: [record, { ...record, id: newer }],
+              }),
+            );
+        }),
+      );
+      queryParamMap.next(convertToParamMap({ botId: newer }));
+      await settle();
+      expect(list).toHaveBeenCalledTimes(2);
+      queryParamMap.next(convertToParamMap({ botId: record.id }));
+      await settle();
+      expect(get).toHaveBeenCalledTimes(1);
+
+      finishList();
+      await settle();
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(get).toHaveBeenCalledWith({ id: record.id });
+    });
+
+    it('shows a failed read of another bot after Back closed the detail', async () => {
+      const other = '33333333-3333-4333-8333-333333333333';
+      const { queryParamMap } = await openWith({ botId: record.id });
+      fixture.componentInstance['back']();
+      await settle();
+      get.mockResolvedValueOnce(
+        new RpcResult(false, undefined, 'Bot not found.', 'BOT_NOT_FOUND'),
+      );
+
+      queryParamMap.next(convertToParamMap({ botId: other, mode: 'talk' }));
+      await settle();
+
+      expect(root.querySelector('ptah-bot-editor')).toBeNull();
+      expect(root.textContent).toContain('This bot no longer exists.');
+    });
+
     it('opens a second link while the page stays open', async () => {
       const { queryParamMap } = await openWith({});
       expect(get).not.toHaveBeenCalled();
