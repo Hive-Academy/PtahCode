@@ -13,6 +13,7 @@ import type { GitNamespace } from '../types';
 import {
   addManagedWorktree,
   assertSafeRef,
+  desktopApprovalGuard,
   execGit,
   removeManagedWorktree,
   resolveWorktreePath,
@@ -179,6 +180,9 @@ export function buildGitNamespace(
       dependencyLink?: string;
     }> {
       try {
+        // Same guard as the `ptah_git_worktree_add` tool: a new folder that
+        // agents can work in. The refusal comes back as `error`.
+        desktopApprovalGuard.assert('ptah_git_worktree_add', params);
         const workspaceRoot = getWorkspaceRoot();
         if (!workspaceRoot) {
           throw new Error(

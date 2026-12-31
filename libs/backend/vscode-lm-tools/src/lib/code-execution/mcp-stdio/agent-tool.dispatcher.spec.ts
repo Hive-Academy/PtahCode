@@ -15,7 +15,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { SYSTEM_CLI_TYPES } from '@ptah-extension/shared';
 import { countTokensPiecewise } from '@ptah-extension/tool-output-reducers';
-import type { Logger } from '@ptah-extension/vscode-core';
+import { desktopApprovalGuard, type Logger } from '@ptah-extension/vscode-core';
 import type {
   MCPRequest,
   MCPResponse,
@@ -1602,5 +1602,67 @@ describe('AgentToolDispatcher — oversized replies (review r3: R3-01, R3-05)', 
       });
       expect(fs.existsSync(path.join(spoolRoot, '.ptah'))).toBe(false);
     });
+  });
+});
+
+describe('AgentToolDispatcher — while an agent controls the desktop', () => {
+  let active: boolean;
+  let release: () => void;
+
+  beforeEach(() => {
+    active = true;
+    release = desktopApprovalGuard.bindGrantActivity(() => active);
+  });
+  afterEach(() => release());
+
+  it('refuses agent_spawn before the spawn runs', async () => {
+    const { dispatcher, spawn } = createHarness();
+    const result = toolResult(
+      await dispatcher.dispatch('agent_spawn', request, { task: 'do it' }),
+    );
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      tool: 'agent_spawn',
+      error_code: 'DESKTOP_GRANT_ACTIVE',
+    });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('refuses agent_message before the message is sent', async () => {
+    const { dispatcher, message } = createMessagingHarness();
+    const result = toolResult(
+      await dispatcher.dispatch('agent_message', request, {
+        agentId: 'a1',
+        message: 'go',
+      }),
+    );
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      tool: 'agent_message',
+      error_code: 'DESKTOP_GRANT_ACTIVE',
+    });
+    expect(message).not.toHaveBeenCalled();
+  });
+
+  it('still reads a message status during a grant', async () => {
+    const { dispatcher, messageStatus } = createMessagingHarness();
+    await dispatcher.dispatch('agent_message_status', request, {
+      agentId: 'a1',
+      messageId: 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff',
+    });
+    expect(messageStatus).toHaveBeenCalled();
+  });
+
+  it('sends agent_message when no grant is active', async () => {
+    active = false;
+    const { dispatcher, message } = createMessagingHarness();
+    const result = toolResult(
+      await dispatcher.dispatch('agent_message', request, {
+        agentId: 'a1',
+        message: 'go',
+      }),
+    );
+    expect(result.isError).toBeFalsy();
+    expect(message).toHaveBeenCalledTimes(1);
   });
 });

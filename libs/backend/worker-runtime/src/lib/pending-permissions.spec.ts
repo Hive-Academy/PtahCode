@@ -79,7 +79,11 @@ describe('remote permission expiry', () => {
     jest.advanceTimersByTime(REMOTE_PERMISSION_TIMEOUT_MS - 1);
     expect(f.cancelRequest).not.toHaveBeenCalled();
     jest.advanceTimersByTime(1);
-    expect(f.cancelRequest).toHaveBeenCalledWith('r1', 'host-timeout', 'No answer from the controller within 60 s');
+    expect(f.cancelRequest).toHaveBeenCalledWith(
+      'r1',
+      'host-timeout',
+      'No answer from the controller within 60 s',
+    );
     expect(f.writer.enqueue).toHaveBeenCalledWith(
       'worker:permission.answered',
       { requestId: 'r1', decision: 'deny', by: 'Worker timeout' },
@@ -117,6 +121,37 @@ describe('remote permission expiry', () => {
     expect(jest.getTimerCount()).toBe(0);
   });
 
+  it('keeps a refused answer pending: it can be answered again and its deadline still runs', async () => {
+    const f = fixture();
+    f.index.add(raise('r1'));
+    f.index.add(raise('r2'));
+    const refusal = new Error('An agent controls the desktop.');
+    f.handleResponse.mockImplementation(() => {
+      throw refusal;
+    });
+    for (const id of ['r1', 'r2']) {
+      await expect(
+        f.index.answer('s1', { id, decision: 'allow' }, 'C', f.writer),
+      ).rejects.toBe(refusal);
+    }
+    expect(f.writer.enqueue).not.toHaveBeenCalled();
+
+    f.handleResponse.mockReturnValue(true);
+    await f.index.answer('s1', { id: 'r1', decision: 'deny' }, 'C', f.writer);
+    expect(f.writer.enqueue).toHaveBeenCalledWith(
+      'worker:permission.answered',
+      { requestId: 'r1', decision: 'deny', by: 'C' },
+    );
+    jest.advanceTimersByTime(REMOTE_PERMISSION_TIMEOUT_MS);
+    expect(f.cancelRequest).toHaveBeenCalledTimes(1);
+    expect(f.cancelRequest).toHaveBeenCalledWith(
+      'r2',
+      'host-timeout',
+      'No answer from the controller within 60 s',
+    );
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
   it('re-adding a request replaces its timer', () => {
     const f = fixture();
     f.index.add(raise('r1'));
@@ -134,7 +169,11 @@ describe('remote permission expiry', () => {
     jest.advanceTimersByTime(REMOTE_PERMISSION_TIMEOUT_MS - 1);
     expect(f.cancelRequest).not.toHaveBeenCalled();
     jest.advanceTimersByTime(1);
-    expect(f.cancelRequest).toHaveBeenCalledWith('h1', 'host-timeout', 'No answer from the controller within 60 s');
+    expect(f.cancelRequest).toHaveBeenCalledWith(
+      'h1',
+      'host-timeout',
+      'No answer from the controller within 60 s',
+    );
     // No session: nothing to route and no log to write.
     expect(f.onExpired).not.toHaveBeenCalled();
     expect(f.writer.enqueue).not.toHaveBeenCalled();
@@ -167,7 +206,11 @@ describe('remote permission expiry', () => {
     f.index.remove('h2');
     f.index.hold(heldRequest('h3'), 'tab-3');
     f.index.denyHeld('tab-3');
-    expect(f.cancelRequest).toHaveBeenCalledWith('h3', 'host-teardown', 'Session start ended without a session');
+    expect(f.cancelRequest).toHaveBeenCalledWith(
+      'h3',
+      'host-teardown',
+      'Session start ended without a session',
+    );
     f.index.hold(heldRequest('h4'), 'tab-4');
     f.index.dispose();
     jest.advanceTimersByTime(REMOTE_PERMISSION_TIMEOUT_MS);

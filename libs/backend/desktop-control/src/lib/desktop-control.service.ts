@@ -1,17 +1,18 @@
 import type {
-  BackendCapability,
-  BackendCapture,
   BackendMonitor,
-  BackendResult,
   CaptureRegionParams,
   CaptureResult,
   CaptureScreenParams,
   ClickParams,
+  DesktopAuditOutcome,
+  DesktopAuditWriter,
   DesktopBackend,
   DesktopCapabilities,
-  DesktopControlError,
   DesktopControlPort,
   DesktopErrorCode,
+  DesktopGateGrant,
+  DesktopGateRefusalReason,
+  DesktopGrantGate,
   DesktopOperation,
   DesktopPlatform,
   DragParams,
@@ -19,8 +20,6 @@ import type {
   LogicalRect,
   MonitorInfo,
   MovePointerParams,
-  OperationCapability,
-  PointerButton,
   PressKeysParams,
   Result,
   ScrollParams,
@@ -29,783 +28,714 @@ import type {
 } from '@ptah-extension/desktop-control-contracts';
 import { isRectInside, monitorAt } from './coordinates';
 import {
-  buildUnavailableCapabilities,
-  createDesktopError,
-  formatUnsupportedReason,
-  normalizePlatform,
-} from './messages';
-import { deriveMonitorId } from './monitor-id';
+  checkOperationPreflight,
+  executeCaptureResult,
+  executeVoid,
+  fetchCapabilities,
+  readValidatedMonitors,
+  resolveMonitorById,
+} from './desktop-control-backend-ops';
 import {
-  DESKTOP_OPERATIONS,
-  MAX_MONITORS,
-  MAX_MONITOR_SIZE,
-  MONITOR_ID_PATTERN,
-} from './operations';
+  abortedErrorCode,
+  fail,
+  parseCaptureRegionArgs,
+  parseCaptureScreenArgs,
+  parseClickArgs,
+  parseDragArgs,
+  parseMovePointerArgs,
+  parsePressKeysArgs,
+  parseScrollArgs,
+  parseTypeTextArgs,
+} from './desktop-control-validators';
+import {
+  boundedMapSet,
+  validatePositiveTimeout,
+} from './desktop-grant-helpers';
+import {
+  DEFAULT_UNREF_TIMERS,
+  type DesktopTimerControl,
+  deriveFallbackLabels,
+  isRegisteredFrozenGate,
+  writeAuditWithTimeout,
+} from './desktop-grant-runtime';
+import { DEFAULT_AUDIT_TIMEOUT_MS } from './desktop-grant.service';
+import { normalizePlatform, sanitizeHostHolderLabel } from './messages';
+import { deriveMonitorId } from './monitor-id';
+import { getOperationClass } from './operations';
 
-type BackendErrorCode = Exclude<
-  DesktopErrorCode,
-  'invalid-argument' | 'out-of-bounds'
->;
-
-const PREREQUISITE_MONITOR_OPS: ReadonlySet<DesktopOperation> = new Set([
-  'captureScreen',
-  'captureRegion',
-  'movePointer',
-  'drag',
-]);
-
-const VALID_BACKEND_CAPABILITIES: ReadonlySet<BackendCapability> = new Set([
-  true,
-  'no-backend',
-  'not-implemented',
-  'backend-unavailable',
-]);
-
-const VALID_BACKEND_ERROR_CODES: ReadonlySet<BackendErrorCode> = new Set([
-  'unsupported',
-  'monitor-not-found',
-  'consent-required',
-  'session-invalid',
-  'backend-failure',
-]);
-
-const VALID_POINTER_BUTTONS: ReadonlySet<PointerButton> = new Set([
-  'left',
-  'middle',
-  'right',
-]);
-
-const VALID_MIME_TYPES: ReadonlySet<CaptureResult['mimeType']> = new Set([
-  'image/png',
-  'image/jpeg',
-]);
-
-const MAX_SCROLL_DELTA = 10_000;
-const MIN_DRAG_POINTS = 2;
-const MAX_DRAG_POINTS = 256;
-const MIN_KEYS = 1;
-const MAX_KEYS = 8;
-const MAX_KEY_LENGTH = 32;
-const MAX_TEXT_LENGTH = 10_000;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+export interface DesktopControlServiceOptions {
+  readonly auditLog: DesktopAuditWriter;
+  readonly auditTimeoutMs?: number;
+  readonly timers?: DesktopTimerControl;
+  readonly onBackendFailure?: (operation: DesktopOperation) => unknown;
+  readonly now?: () => number;
+  readonly getSessionGeneration?: (
+    session: SessionHandle,
+  ) => number | undefined;
+  readonly sessionGeneration?: number;
 }
 
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value);
-}
+const HOST_SESSION_LABEL_PATTERN = /^(sess|unconsented)-[0-9a-f]{8,16}$/;
+const HOST_AGENT_ID_PATTERN = /^agent-[0-9a-f]{8,16}$/;
 
-function isValidSize(value: unknown): value is number {
-  return isFiniteNumber(value) && value > 0 && value <= MAX_MONITOR_SIZE;
-}
+const FORBIDDEN_PORT_KEYS = [
+  'resumeFromHandoff',
+  'cancelHandoff',
+  'requestChallenge',
+  'answerChallenge',
+  'revoke',
+  'beginHandoff',
+  'getLocalHandoffTarget',
+  'endSession',
+] as const;
 
-function isValidPhysicalSize(value: unknown): value is number {
-  return isValidSize(value) && Number.isInteger(value);
-}
-
-function isBackendCapability(value: unknown): value is BackendCapability {
-  return VALID_BACKEND_CAPABILITIES.has(value as BackendCapability);
-}
-
-function isBackendErrorCode(value: unknown): value is BackendErrorCode {
-  return VALID_BACKEND_ERROR_CODES.has(value as BackendErrorCode);
-}
-
-function copyLogicalPoint(raw: unknown): LogicalPoint | undefined {
-  if (!isRecord(raw)) return undefined;
-  const { x, y } = raw;
-  if (!isFiniteNumber(x) || !isFiniteNumber(y)) return undefined;
-  return { x, y };
-}
-
-function copyLogicalRect(raw: unknown): LogicalRect | undefined {
-  if (!isRecord(raw)) return undefined;
-  const { x, y, width, height } = raw;
-  if (
-    !isFiniteNumber(x) ||
-    !isFiniteNumber(y) ||
-    !isFiniteNumber(width) ||
-    !isFiniteNumber(height) ||
-    width <= 0 ||
-    height <= 0
-  ) {
-    return undefined;
+function isAcceptedGateFacade(gate: unknown): gate is DesktopGrantGate {
+  if (!isRegisteredFrozenGate(gate)) {
+    return false;
   }
-  return { x, y, width, height };
-}
-
-function validateAndCopyMonitor(raw: unknown): BackendMonitor | undefined {
-  if (!isRecord(raw)) return undefined;
-  if (
-    typeof raw['nativeId'] !== 'string' ||
-    raw['nativeId'].trim().length === 0
-  ) {
-    return undefined;
-  }
-  if (typeof raw['isPrimary'] !== 'boolean') return undefined;
-  if (!isFiniteNumber(raw['scaleFactor']) || raw['scaleFactor'] <= 0) {
-    return undefined;
-  }
-
-  const bounds = raw['bounds'];
-  if (!isRecord(bounds)) return undefined;
-  if (
-    !isFiniteNumber(bounds['x']) ||
-    !isFiniteNumber(bounds['y']) ||
-    !isValidSize(bounds['width']) ||
-    !isValidSize(bounds['height'])
-  ) {
-    return undefined;
-  }
-
-  const physicalSize = raw['physicalSize'];
-  if (!isRecord(physicalSize)) return undefined;
-  if (
-    !isValidPhysicalSize(physicalSize['width']) ||
-    !isValidPhysicalSize(physicalSize['height'])
-  ) {
-    return undefined;
-  }
-
-  return {
-    nativeId: raw['nativeId'],
-    isPrimary: raw['isPrimary'],
-    bounds: {
-      x: bounds['x'],
-      y: bounds['y'],
-      width: bounds['width'],
-      height: bounds['height'],
-    },
-    physicalSize: {
-      width: physicalSize['width'],
-      height: physicalSize['height'],
-    },
-    scaleFactor: raw['scaleFactor'],
-  };
-}
-
-function validateAndCopyCapture(
-  raw: unknown,
-  monitor: BackendMonitor,
-): BackendCapture | undefined {
-  if (!isRecord(raw)) return undefined;
-  const mimeType = raw['mimeType'];
-  if (!VALID_MIME_TYPES.has(mimeType as CaptureResult['mimeType'])) {
-    return undefined;
-  }
-  const data = raw['data'];
-  if (!(data instanceof Uint8Array)) return undefined;
-
-  const raster = raw['raster'];
-  if (!isRecord(raster)) return undefined;
-  const x = raster['x'];
-  const y = raster['y'];
-  const width = raster['width'];
-  const height = raster['height'];
-  if (
-    typeof x !== 'number' ||
-    typeof y !== 'number' ||
-    typeof width !== 'number' ||
-    typeof height !== 'number' ||
-    !Number.isInteger(x) ||
-    !Number.isInteger(y) ||
-    !Number.isInteger(width) ||
-    !Number.isInteger(height)
-  ) {
-    return undefined;
-  }
-  if (
-    x < 0 ||
-    y < 0 ||
-    width <= 0 ||
-    height <= 0 ||
-    x + width > monitor.physicalSize.width ||
-    y + height > monitor.physicalSize.height
-  ) {
-    return undefined;
-  }
-
-  return {
-    raster: { x, y, width, height },
-    mimeType: mimeType as CaptureResult['mimeType'],
-    data: new Uint8Array(data),
-  };
-}
-
-function fail<T>(
-  code: DesktopErrorCode,
-  operation: DesktopOperation,
-): Result<T> {
-  return {
-    ok: false,
-    error: createDesktopError(code, operation),
-  };
-}
-
-function parseArgs<T>(
-  operation: DesktopOperation,
-  reader: () => T | undefined,
-): Result<T> {
-  try {
-    const parsed = reader();
-    if (parsed === undefined) {
-      return fail('invalid-argument', operation);
+  const obj = gate as unknown as Record<string, unknown>;
+  for (const key of FORBIDDEN_PORT_KEYS) {
+    if (key in obj) {
+      return false;
     }
-    return { ok: true, value: parsed };
-  } catch {
-    return fail('invalid-argument', operation);
   }
+  return true;
 }
 
-function capMonitorsKeepingPrimary(
-  monitors: readonly BackendMonitor[],
-): readonly BackendMonitor[] {
-  if (monitors.length <= MAX_MONITORS) {
-    return monitors;
-  }
-  const primaryIndex = monitors.findIndex((monitor) => monitor.isPrimary);
-  if (primaryIndex < 0 || primaryIndex < MAX_MONITORS) {
-    return monitors.slice(0, MAX_MONITORS);
-  }
-  return [...monitors.slice(0, MAX_MONITORS - 1), monitors[primaryIndex]];
+function outcomeForCode(code: DesktopErrorCode): DesktopAuditOutcome {
+  if (code === 'revoked') return 'revoked';
+  if (code === 'backend-failure' || code === 'guard-missing') return 'failed';
+  return 'refused';
 }
 
-function isValidSession(session: SessionHandle): boolean {
-  return typeof session === 'string' && session.trim().length > 0;
+function sanitizeSessionLabel(raw: unknown, session: SessionHandle): string {
+  if (typeof raw === 'string' && HOST_SESSION_LABEL_PATTERN.test(raw)) {
+    return raw;
+  }
+  return deriveFallbackLabels(session).sessionLabel;
+}
+
+function sanitizeAgentId(raw: unknown, session: SessionHandle): string {
+  if (typeof raw === 'string' && HOST_AGENT_ID_PATTERN.test(raw)) {
+    return raw;
+  }
+  return deriveFallbackLabels(session).agentId;
 }
 
 /**
- * Host-neutral capability-checked facade over a `DesktopBackend`.
- * Validates sessions, arguments, monitor lists, bounds, and backend responses,
- * issues stable hashed monitor IDs (`m` + 8 hex digits), and never throws or exposes backend text.
+ * Host-neutral capability-checked and grant-gated facade over a `DesktopBackend`.
+ * Accepts only sealed frozen `DesktopGrantGate` facades registered by
+ * `DesktopGrantService.asGate()`, awaits durable `Promise<void>` audit
+ * admission before any backend call (including `getCapabilities`), revalidates
+ * after every await and argument parse, and never exposes backend or caller text.
  */
 export class DesktopControlService implements DesktopControlPort {
   private readonly platform: DesktopPlatform;
+  private readonly gate: DesktopGrantGate;
+  private readonly auditLog: DesktopAuditWriter;
+  private readonly auditTimeoutMs: number;
+  private readonly timers: DesktopTimerControl;
+  private readonly onBackendFailure?: (operation: DesktopOperation) => unknown;
+  private readonly now: () => number;
+  private readonly getSessionGeneration?: (
+    session: SessionHandle,
+  ) => number | undefined;
+  private readonly fixedSessionGeneration?: number;
+  private readonly knownGenerations = new Map<SessionHandle, number>();
 
   constructor(
     private readonly backend: DesktopBackend,
     platform: DesktopPlatform,
-    private readonly onBackendFailure?: (
-      operation: DesktopOperation,
-    ) => unknown,
+    gate: DesktopGrantGate,
+    options: DesktopControlServiceOptions,
   ) {
-    this.platform = normalizePlatform(platform);
-  }
-
-  async getCapabilities(): Promise<DesktopCapabilities> {
-    try {
-      const rawCaps: unknown = await this.backend.getCapabilities();
-      if (!isRecord(rawCaps)) {
-        return buildUnavailableCapabilities(this.platform);
-      }
-
-      const parsed: Partial<Record<DesktopOperation, BackendCapability>> = {};
-      for (const op of DESKTOP_OPERATIONS) {
-        const value = rawCaps[op];
-        if (!isBackendCapability(value)) {
-          return buildUnavailableCapabilities(this.platform);
-        }
-        parsed[op] = value;
-      }
-
-      const listSupported = parsed.listMonitors === true;
-      const operations: Partial<Record<DesktopOperation, OperationCapability>> =
-        {};
-
-      for (const op of DESKTOP_OPERATIONS) {
-        const cap = parsed[op] as BackendCapability;
-        if (cap === true) {
-          if (PREREQUISITE_MONITOR_OPS.has(op) && !listSupported) {
-            operations[op] = {
-              supported: false,
-              category: 'prerequisite-missing',
-              reason: formatUnsupportedReason(
-                'prerequisite-missing',
-                this.platform,
-              ),
-            };
-          } else {
-            operations[op] = { supported: true };
-          }
-        } else {
-          operations[op] = {
-            supported: false,
-            category: cap,
-            reason: formatUnsupportedReason(cap, this.platform),
-          };
-        }
-      }
-
-      return {
-        platform: this.platform,
-        operations: operations as Readonly<
-          Record<DesktopOperation, OperationCapability>
-        >,
-      };
-    } catch {
-      return buildUnavailableCapabilities(this.platform);
+    if (!isAcceptedGateFacade(gate)) {
+      throw new Error('DesktopGrantGate is required.');
     }
+    this.platform = normalizePlatform(platform);
+    this.gate = gate;
+    this.auditLog = options?.auditLog;
+    this.auditTimeoutMs = validatePositiveTimeout(
+      'auditTimeoutMs',
+      options?.auditTimeoutMs ?? DEFAULT_AUDIT_TIMEOUT_MS,
+    );
+    this.timers = options?.timers ?? DEFAULT_UNREF_TIMERS;
+    this.onBackendFailure = options?.onBackendFailure;
+    this.now = options?.now ?? ((): number => Date.now());
+    this.getSessionGeneration = options?.getSessionGeneration;
+    this.fixedSessionGeneration = options?.sessionGeneration;
   }
 
-  async listMonitors(
+  getCapabilities(signal?: AbortSignal): Promise<DesktopCapabilities> {
+    return fetchCapabilities(this.backend, this.platform, signal);
+  }
+
+  listMonitors(
     session: SessionHandle,
   ): Promise<Result<readonly MonitorInfo[]>> {
-    const preflightError = await this.checkPreflight('listMonitors', session);
-    if (preflightError) return { ok: false, error: preflightError };
-
-    const monitorsResult = await this.readValidatedMonitors(
-      session,
+    return this.runOperation(
       'listMonitors',
-    );
-    if (!monitorsResult.ok) return monitorsResult;
+      session,
+      () => ({ ok: true, value: undefined }),
+      () => undefined,
+      async (_auth, parsed) => ({ ok: true, value: parsed }),
+      async (signal, auth) => {
+        const monitorsResult = await readValidatedMonitors(
+          this.backend,
+          session,
+          'listMonitors',
+          signal,
+          this.notifyFailureBound,
+        );
+        if (!monitorsResult.ok) return monitorsResult;
+        const postError = this.revalidateGrant(auth);
+        if (postError) return fail(postError, 'listMonitors');
 
-    const infos: MonitorInfo[] = monitorsResult.value.map((monitor) => ({
-      id: deriveMonitorId(monitor.nativeId),
-      isPrimary: monitor.isPrimary,
-      bounds: { ...monitor.bounds },
-      physicalSize: { ...monitor.physicalSize },
-      scaleFactor: monitor.scaleFactor,
-    }));
-    return { ok: true, value: infos };
+        const infos: MonitorInfo[] = monitorsResult.value.map((monitor) => ({
+          id: deriveMonitorId(monitor.nativeId),
+          isPrimary: monitor.isPrimary,
+          bounds: { ...monitor.bounds },
+          physicalSize: { ...monitor.physicalSize },
+          scaleFactor: monitor.scaleFactor,
+        }));
+        return { ok: true, value: infos };
+      },
+    );
   }
 
-  async captureScreen(
+  captureScreen(
     session: SessionHandle,
     params: CaptureScreenParams,
   ): Promise<Result<CaptureResult>> {
-    const preflightError = await this.checkPreflight('captureScreen', session);
-    if (preflightError) return { ok: false, error: preflightError };
-
-    const parsed = parseArgs('captureScreen', () => {
-      if (!isRecord(params)) return undefined;
-      const monitorId = params['monitorId'];
-      return this.isValidMonitorId(monitorId) ? monitorId : undefined;
-    });
-    if (!parsed.ok) return parsed;
-    const monitorId = parsed.value;
-
-    const monitorsResult = await this.readValidatedMonitors(
-      session,
+    return this.runOperation<
+      string,
+      { readonly monitorId: string; readonly monitor: BackendMonitor },
+      CaptureResult
+    >(
       'captureScreen',
-    );
-    if (!monitorsResult.ok) return monitorsResult;
+      session,
+      () => parseCaptureScreenArgs(params),
+      () => undefined,
+      async (auth, monitorId) => {
+        const monitorsResult = await readValidatedMonitors(
+          this.backend,
+          session,
+          'captureScreen',
+          auth.signal,
+          this.notifyFailureBound,
+        );
+        if (!monitorsResult.ok) {
+          return { ok: false, error: monitorsResult.error };
+        }
+        const invalid = this.revalidateGrant(auth);
+        if (invalid) return fail(invalid, 'captureScreen');
 
-    const monitor = this.resolveMonitorById(monitorsResult.value, monitorId);
-    if (!monitor) {
-      return fail('monitor-not-found', 'captureScreen');
-    }
-
-    return this.executeCapture('captureScreen', monitorId, monitor, () =>
-      this.backend.captureScreen(session, monitor),
+        const monitor = resolveMonitorById(monitorsResult.value, monitorId);
+        if (!monitor) return fail('monitor-not-found', 'captureScreen');
+        return { ok: true, value: { monitorId, monitor } };
+      },
+      async (signal, auth, prepared) =>
+        executeCaptureResult(
+          'captureScreen',
+          prepared.monitorId,
+          prepared.monitor,
+          signal,
+          auth,
+          true,
+          (grant) => this.revalidateGrant(grant),
+          this.notifyFailureBound,
+          () => this.backend.captureScreen(session, prepared.monitor, signal),
+        ),
     );
   }
 
-  async captureRegion(
+  captureRegion(
     session: SessionHandle,
     params: CaptureRegionParams,
   ): Promise<Result<CaptureResult>> {
-    const preflightError = await this.checkPreflight('captureRegion', session);
-    if (preflightError) return { ok: false, error: preflightError };
-
-    const parsed = parseArgs('captureRegion', () => {
-      if (!isRecord(params)) return undefined;
-      const monitorId = params['monitorId'];
-      if (!this.isValidMonitorId(monitorId)) return undefined;
-      const region = copyLogicalRect(params['region']);
-      if (!region) return undefined;
-      return { monitorId, region };
-    });
-    if (!parsed.ok) return parsed;
-    const { monitorId, region } = parsed.value;
-
-    const monitorsResult = await this.readValidatedMonitors(
-      session,
+    return this.runOperation<
+      { readonly monitorId: string; readonly region: LogicalRect },
+      {
+        readonly monitorId: string;
+        readonly region: LogicalRect;
+        readonly monitor: BackendMonitor;
+      },
+      CaptureResult
+    >(
       'captureRegion',
-    );
-    if (!monitorsResult.ok) return monitorsResult;
+      session,
+      () => parseCaptureRegionArgs(params),
+      (parsed) => [parsed.monitorId],
+      async (auth, parsed) => {
+        const monitorsResult = await readValidatedMonitors(
+          this.backend,
+          session,
+          'captureRegion',
+          auth.signal,
+          this.notifyFailureBound,
+        );
+        if (!monitorsResult.ok) {
+          return { ok: false, error: monitorsResult.error };
+        }
+        const invalid = this.revalidateGrant(auth, [parsed.monitorId]);
+        if (invalid) return fail(invalid, 'captureRegion');
 
-    const monitor = this.resolveMonitorById(monitorsResult.value, monitorId);
-    if (!monitor) {
-      return fail('monitor-not-found', 'captureRegion');
-    }
-    if (!isRectInside(monitor.bounds, region, monitor.scaleFactor)) {
-      return fail('out-of-bounds', 'captureRegion');
-    }
-
-    return this.executeCapture('captureRegion', monitorId, monitor, () =>
-      this.backend.captureRegion(session, monitor, region),
+        const monitor = resolveMonitorById(
+          monitorsResult.value,
+          parsed.monitorId,
+        );
+        if (!monitor) return fail('monitor-not-found', 'captureRegion');
+        if (!isRectInside(monitor.bounds, parsed.region, monitor.scaleFactor)) {
+          return fail('out-of-bounds', 'captureRegion');
+        }
+        return {
+          ok: true,
+          value: {
+            monitorId: parsed.monitorId,
+            region: parsed.region,
+            monitor,
+          },
+        };
+      },
+      async (signal, auth, prepared) =>
+        executeCaptureResult(
+          'captureRegion',
+          prepared.monitorId,
+          prepared.monitor,
+          signal,
+          auth,
+          false,
+          (grant) => this.revalidateGrant(grant),
+          this.notifyFailureBound,
+          () =>
+            this.backend.captureRegion(
+              session,
+              prepared.monitor,
+              prepared.region,
+              signal,
+            ),
+        ),
     );
   }
 
-  async movePointer(
+  movePointer(
     session: SessionHandle,
     params: MovePointerParams,
   ): Promise<Result<void>> {
-    const preflightError = await this.checkPreflight('movePointer', session);
-    if (preflightError) return { ok: false, error: preflightError };
-
-    const parsed = parseArgs('movePointer', () => {
-      if (!isRecord(params)) return undefined;
-      return copyLogicalPoint(params['point']);
-    });
-    if (!parsed.ok) return parsed;
-    const point = parsed.value;
-
-    const monitorsResult = await this.readValidatedMonitors(
-      session,
+    return this.runOperation<
+      LogicalPoint,
+      {
+        readonly point: LogicalPoint;
+        readonly targetMonitorId: string;
+        readonly monitors: readonly BackendMonitor[];
+      },
+      void
+    >(
       'movePointer',
-    );
-    if (!monitorsResult.ok) return monitorsResult;
-
-    if (!monitorAt(monitorsResult.value, point)) {
-      return fail('out-of-bounds', 'movePointer');
-    }
-
-    return this.executeVoid('movePointer', () =>
-      this.backend.movePointer(session, { point }, monitorsResult.value),
-    );
-  }
-
-  async click(
-    session: SessionHandle,
-    params: ClickParams,
-  ): Promise<Result<void>> {
-    const preflightError = await this.checkPreflight('click', session);
-    if (preflightError) return { ok: false, error: preflightError };
-
-    const parsed = parseArgs('click', () => {
-      if (!isRecord(params)) return undefined;
-      const button = params['button'];
-      const clickCount = params['clickCount'];
-      if (
-        !VALID_POINTER_BUTTONS.has(button as PointerButton) ||
-        typeof clickCount !== 'number' ||
-        !Number.isInteger(clickCount) ||
-        clickCount < 1 ||
-        clickCount > 3
-      ) {
-        return undefined;
-      }
-      return { button: button as PointerButton, clickCount };
-    });
-    if (!parsed.ok) return parsed;
-
-    return this.executeVoid('click', () =>
-      this.backend.click(session, parsed.value),
-    );
-  }
-
-  async scroll(
-    session: SessionHandle,
-    params: ScrollParams,
-  ): Promise<Result<void>> {
-    const preflightError = await this.checkPreflight('scroll', session);
-    if (preflightError) return { ok: false, error: preflightError };
-
-    const parsed = parseArgs('scroll', () => {
-      if (!isRecord(params)) return undefined;
-      const deltaX = params['deltaX'];
-      const deltaY = params['deltaY'];
-      if (
-        !isFiniteNumber(deltaX) ||
-        !isFiniteNumber(deltaY) ||
-        Math.abs(deltaX) > MAX_SCROLL_DELTA ||
-        Math.abs(deltaY) > MAX_SCROLL_DELTA ||
-        (deltaX === 0 && deltaY === 0)
-      ) {
-        return undefined;
-      }
-      return { deltaX, deltaY };
-    });
-    if (!parsed.ok) return parsed;
-
-    return this.executeVoid('scroll', () =>
-      this.backend.scroll(session, parsed.value),
-    );
-  }
-
-  async drag(
-    session: SessionHandle,
-    params: DragParams,
-  ): Promise<Result<void>> {
-    const preflightError = await this.checkPreflight('drag', session);
-    if (preflightError) return { ok: false, error: preflightError };
-
-    const parsed = parseArgs('drag', () => {
-      if (!isRecord(params)) return undefined;
-      const button = params['button'];
-      const rawPath = params['path'];
-      if (
-        !VALID_POINTER_BUTTONS.has(button as PointerButton) ||
-        !Array.isArray(rawPath) ||
-        rawPath.length < MIN_DRAG_POINTS ||
-        rawPath.length > MAX_DRAG_POINTS
-      ) {
-        return undefined;
-      }
-
-      const path: LogicalPoint[] = [];
-      for (const rawPoint of rawPath) {
-        const point = copyLogicalPoint(rawPoint);
-        if (!point) {
-          return undefined;
+      session,
+      () => parseMovePointerArgs(params),
+      () => undefined,
+      async (auth, point) => {
+        const monitorsResult = await readValidatedMonitors(
+          this.backend,
+          session,
+          'movePointer',
+          auth.signal,
+          this.notifyFailureBound,
+        );
+        if (!monitorsResult.ok) {
+          return { ok: false, error: monitorsResult.error };
         }
-        path.push(point);
-      }
-      return { button: button as PointerButton, path };
-    });
-    if (!parsed.ok) return parsed;
-
-    const monitorsResult = await this.readValidatedMonitors(session, 'drag');
-    if (!monitorsResult.ok) return monitorsResult;
-
-    for (const point of parsed.value.path) {
-      if (!monitorAt(monitorsResult.value, point)) {
-        return fail('out-of-bounds', 'drag');
-      }
-    }
-
-    return this.executeVoid('drag', () =>
-      this.backend.drag(session, parsed.value, monitorsResult.value),
+        const target = monitorAt(monitorsResult.value, point);
+        if (!target) {
+          const invalid = this.revalidateGrant(auth);
+          return invalid
+            ? fail(invalid, 'movePointer')
+            : fail('out-of-bounds', 'movePointer');
+        }
+        const targetMonitorId = deriveMonitorId(target.nativeId);
+        const invalid = this.revalidateGrant(auth, [targetMonitorId]);
+        if (invalid) return fail(invalid, 'movePointer');
+        return {
+          ok: true,
+          value: { point, targetMonitorId, monitors: monitorsResult.value },
+        };
+      },
+      async (signal, auth, prepared) => {
+        const res = await executeVoid(
+          'movePointer',
+          signal,
+          this.notifyFailureBound,
+          () =>
+            this.backend.movePointer(
+              session,
+              { point: prepared.point },
+              prepared.monitors,
+              signal,
+            ),
+        );
+        if (res.ok) {
+          const postError = this.revalidateGrant(auth);
+          if (postError) return fail(postError, 'movePointer');
+          auth.confirmPointerTarget?.(prepared.targetMonitorId);
+        }
+        return res;
+      },
     );
   }
 
-  async pressKeys(
+  click(session: SessionHandle, params: ClickParams): Promise<Result<void>> {
+    return this.runOperation(
+      'click',
+      session,
+      () => parseClickArgs(params),
+      () => undefined,
+      async (_auth, parsed) => ({ ok: true, value: parsed }),
+      async (signal, _auth, parsed) =>
+        executeVoid('click', signal, this.notifyFailureBound, () =>
+          this.backend.click(session, parsed, signal),
+        ),
+    );
+  }
+
+  scroll(session: SessionHandle, params: ScrollParams): Promise<Result<void>> {
+    return this.runOperation(
+      'scroll',
+      session,
+      () => parseScrollArgs(params),
+      () => undefined,
+      async (_auth, parsed) => ({ ok: true, value: parsed }),
+      async (signal, _auth, parsed) =>
+        executeVoid('scroll', signal, this.notifyFailureBound, () =>
+          this.backend.scroll(session, parsed, signal),
+        ),
+    );
+  }
+
+  drag(session: SessionHandle, params: DragParams): Promise<Result<void>> {
+    return this.runOperation<
+      DragParams,
+      {
+        readonly params: DragParams;
+        readonly lastTargetMonitorId: string;
+        readonly monitors: readonly BackendMonitor[];
+      },
+      void
+    >(
+      'drag',
+      session,
+      () => parseDragArgs(params),
+      () => undefined,
+      async (auth, parsed) => {
+        const monitorsResult = await readValidatedMonitors(
+          this.backend,
+          session,
+          'drag',
+          auth.signal,
+          this.notifyFailureBound,
+        );
+        if (!monitorsResult.ok) {
+          return { ok: false, error: monitorsResult.error };
+        }
+
+        const targetMonitorIds: string[] = [];
+        for (const point of parsed.path) {
+          const mon = monitorAt(monitorsResult.value, point);
+          if (!mon) {
+            const invalid = this.revalidateGrant(auth);
+            return invalid
+              ? fail(invalid, 'drag')
+              : fail('out-of-bounds', 'drag');
+          }
+          targetMonitorIds.push(deriveMonitorId(mon.nativeId));
+        }
+
+        const invalid = this.revalidateGrant(auth, targetMonitorIds);
+        if (invalid) return fail(invalid, 'drag');
+        return {
+          ok: true,
+          value: {
+            params: parsed,
+            lastTargetMonitorId: targetMonitorIds[targetMonitorIds.length - 1],
+            monitors: monitorsResult.value,
+          },
+        };
+      },
+      async (signal, auth, prepared) => {
+        const res = await executeVoid(
+          'drag',
+          signal,
+          this.notifyFailureBound,
+          () =>
+            this.backend.drag(
+              session,
+              prepared.params,
+              prepared.monitors,
+              signal,
+            ),
+        );
+        if (res.ok) {
+          const postError = this.revalidateGrant(auth);
+          if (postError) return fail(postError, 'drag');
+          auth.confirmPointerTarget?.(prepared.lastTargetMonitorId);
+        }
+        return res;
+      },
+    );
+  }
+
+  pressKeys(
     session: SessionHandle,
     params: PressKeysParams,
   ): Promise<Result<void>> {
-    const preflightError = await this.checkPreflight('pressKeys', session);
-    if (preflightError) return { ok: false, error: preflightError };
-
-    const parsed = parseArgs('pressKeys', () => {
-      if (!isRecord(params)) return undefined;
-      const rawKeys = params['keys'];
-      if (
-        !Array.isArray(rawKeys) ||
-        rawKeys.length < MIN_KEYS ||
-        rawKeys.length > MAX_KEYS
-      ) {
-        return undefined;
-      }
-
-      const keys: string[] = [];
-      const seen = new Set<string>();
-      for (const rawKey of rawKeys) {
-        if (
-          typeof rawKey !== 'string' ||
-          rawKey.length === 0 ||
-          rawKey.length > MAX_KEY_LENGTH ||
-          seen.has(rawKey)
-        ) {
-          return undefined;
-        }
-        seen.add(rawKey);
-        keys.push(rawKey);
-      }
-      return { keys };
-    });
-    if (!parsed.ok) return parsed;
-
-    return this.executeVoid('pressKeys', () =>
-      this.backend.pressKeys(session, parsed.value),
+    return this.runOperation(
+      'pressKeys',
+      session,
+      () => parsePressKeysArgs(params),
+      () => undefined,
+      async (_auth, parsed) => ({ ok: true, value: parsed }),
+      async (signal, _auth, parsed) =>
+        executeVoid('pressKeys', signal, this.notifyFailureBound, () =>
+          this.backend.pressKeys(session, parsed, signal),
+        ),
     );
   }
 
-  async typeText(
+  typeText(
     session: SessionHandle,
     params: TypeTextParams,
   ): Promise<Result<void>> {
-    const preflightError = await this.checkPreflight('typeText', session);
-    if (preflightError) return { ok: false, error: preflightError };
-
-    const parsed = parseArgs('typeText', () => {
-      if (!isRecord(params)) return undefined;
-      const text = params['text'];
-      if (
-        typeof text !== 'string' ||
-        text.length === 0 ||
-        text.length > MAX_TEXT_LENGTH ||
-        text.includes('\0')
-      ) {
-        return undefined;
-      }
-      return { text };
-    });
-    if (!parsed.ok) return parsed;
-
-    return this.executeVoid('typeText', () =>
-      this.backend.typeText(session, parsed.value),
+    return this.runOperation(
+      'typeText',
+      session,
+      () => parseTypeTextArgs(params),
+      () => undefined,
+      async (_auth, parsed) => ({ ok: true, value: parsed }),
+      async (signal, _auth, parsed) =>
+        executeVoid('typeText', signal, this.notifyFailureBound, () =>
+          this.backend.typeText(session, parsed, signal),
+        ),
     );
   }
 
-  private async checkPreflight(
+  private async runOperation<TParsed, TPrepared, TResult>(
     operation: DesktopOperation,
     session: SessionHandle,
-  ): Promise<DesktopControlError | undefined> {
-    const capabilities = await this.getCapabilities();
-    const capability = capabilities.operations[operation];
-    if (!capability.supported) {
-      return createDesktopError(
-        'unsupported',
+    parse: () => Result<TParsed>,
+    getInitialTargetMonitors: (
+      parsed: TParsed,
+    ) => readonly string[] | undefined,
+    prepare: (
+      auth: DesktopGateGrant,
+      parsed: TParsed,
+    ) => Promise<Result<TPrepared>>,
+    execute: (
+      signal: AbortSignal,
+      auth: DesktopGateGrant,
+      prepared: TPrepared,
+    ) => Promise<Result<TResult>>,
+  ): Promise<Result<TResult>> {
+    try {
+      if (!this.auditLog || typeof this.auditLog.append !== 'function') {
+        this.notifyFailure(operation);
+        return fail('backend-failure', operation);
+      }
+    } catch {
+      this.notifyFailure(operation);
+      return fail('backend-failure', operation);
+    }
+
+    const opClass = getOperationClass(operation);
+    const sessionGeneration = this.resolveSessionGeneration(session);
+    let auth: DesktopGateGrant | undefined;
+
+    try {
+      let gateDecision;
+      try {
+        gateDecision = await this.gate.authorize(
+          session,
+          opClass,
+          undefined,
+          operation,
+          undefined,
+          sessionGeneration,
+        );
+      } catch {
+        const fallback = deriveFallbackLabels(session);
+        await this.writeAudit(
+          fallback.sessionLabel,
+          fallback.agentId,
+          operation,
+          'failed',
+        );
+        this.notifyFailure(operation);
+        return fail('backend-failure', operation);
+      }
+
+      if (!gateDecision.ok) {
+        return await this.failWithAudit(
+          gateDecision.reason,
+          operation,
+          sanitizeSessionLabel(gateDecision.sessionLabel, session),
+          sanitizeAgentId(gateDecision.agentId, session),
+          outcomeForCode(gateDecision.reason),
+          sanitizeHostHolderLabel(gateDecision.holderLabel),
+        );
+      }
+      auth = gateDecision;
+      if (
+        !this.getSessionGeneration &&
+        this.fixedSessionGeneration === undefined &&
+        typeof auth.sessionGeneration === 'number'
+      ) {
+        boundedMapSet(this.knownGenerations, session, auth.sessionGeneration);
+      }
+
+      const sessionLabel = sanitizeSessionLabel(auth.sessionLabel, session);
+      const agentId = sanitizeAgentId(auth.agentId, session);
+
+      const postGate = this.revalidateGrant(auth);
+      if (postGate) {
+        return await this.failWithAudit(
+          postGate,
+          operation,
+          sessionLabel,
+          agentId,
+          outcomeForCode(postGate),
+        );
+      }
+
+      // Durable admission MUST complete BEFORE any backend call (including getCapabilities).
+      if (
+        !(await this.writeAudit(sessionLabel, agentId, operation, 'allowed'))
+      ) {
+        this.notifyFailure(operation);
+        return fail('backend-failure', operation);
+      }
+
+      const postAudit = this.revalidateGrant(auth);
+      if (postAudit) {
+        return fail(postAudit, operation);
+      }
+
+      const preflightError = await checkOperationPreflight(
+        this.backend,
+        this.platform,
         operation,
-        capability.category,
-        capabilities.platform,
+        session,
+        auth,
       );
+      const postPreflight = this.revalidateGrant(auth);
+      if (postPreflight) {
+        return fail(postPreflight, operation);
+      }
+      if (preflightError) {
+        return { ok: false, error: preflightError };
+      }
+
+      const parsed = parse();
+      const targetMonitorIds = parsed.ok
+        ? getInitialTargetMonitors(parsed.value)
+        : undefined;
+      const postParse = this.revalidateGrant(auth, targetMonitorIds);
+      if (postParse) {
+        return fail(postParse, operation);
+      }
+      if (!parsed.ok) {
+        return parsed;
+      }
+
+      const prepRes = await prepare(auth, parsed.value);
+      const postPrep = this.revalidateGrant(auth);
+      if (postPrep) {
+        return fail(postPrep, operation);
+      }
+      if (!prepRes.ok) {
+        return prepRes;
+      }
+
+      return await execute(auth.signal, auth, prepRes.value);
+    } finally {
+      auth?.release();
     }
-    if (!isValidSession(session)) {
-      return createDesktopError('session-invalid', operation);
+  }
+
+  private resolveSessionGeneration(session: SessionHandle): number | undefined {
+    if (this.getSessionGeneration) {
+      try {
+        const gen = this.getSessionGeneration(session);
+        return typeof gen === 'number' && Number.isSafeInteger(gen) && gen >= 0
+          ? gen
+          : -1;
+      } catch {
+        return -1;
+      }
+    }
+    if (this.fixedSessionGeneration !== undefined) {
+      return this.fixedSessionGeneration;
+    }
+    return this.knownGenerations.get(session);
+  }
+
+  private revalidateGrant(
+    auth: DesktopGateGrant,
+    targetMonitorIds?: readonly string[],
+  ): DesktopGateRefusalReason | undefined {
+    if (auth.signal.aborted) {
+      return abortedErrorCode(auth.signal);
+    }
+    const r = auth.revalidate?.();
+    if (r !== undefined) {
+      return r;
+    }
+    if (auth.idleExpiresAt !== undefined && this.now() >= auth.idleExpiresAt) {
+      return 'expired';
+    }
+    if (
+      targetMonitorIds &&
+      targetMonitorIds.length > 0 &&
+      auth.verifyTargetMonitors
+    ) {
+      const monErr = auth.verifyTargetMonitors(targetMonitorIds);
+      if (monErr !== undefined) {
+        return monErr;
+      }
     }
     return undefined;
   }
 
-  private isValidMonitorId(value: unknown): value is string {
-    return typeof value === 'string' && MONITOR_ID_PATTERN.test(value);
-  }
-
-  private resolveMonitorById(
-    monitors: readonly BackendMonitor[],
-    monitorId: string,
-  ): BackendMonitor | undefined {
-    for (const monitor of monitors) {
-      if (deriveMonitorId(monitor.nativeId) === monitorId) {
-        return monitor;
-      }
-    }
-    return undefined;
-  }
-
-  private async readValidatedMonitors(
-    session: SessionHandle,
+  private writeAudit(
+    sessionLabel: string,
+    agentId: string,
     operation: DesktopOperation,
-  ): Promise<Result<readonly BackendMonitor[]>> {
-    try {
-      const raw: unknown = await this.backend.listMonitors(session);
-      const normalized = this.unwrapBackendResult(raw, operation);
-      if (!normalized.ok) {
-        return normalized;
-      }
-
-      if (!Array.isArray(normalized.value)) {
-        this.notifyFailure(operation);
-        return fail('backend-failure', operation);
-      }
-
-      const copied: BackendMonitor[] = [];
-      const seenNativeIds = new Set<string>();
-      const seenPublicIds = new Set<string>();
-      let primaryCount = 0;
-
-      for (const rawMonitor of normalized.value) {
-        const monitor = validateAndCopyMonitor(rawMonitor);
-        if (!monitor || seenNativeIds.has(monitor.nativeId)) {
-          this.notifyFailure(operation);
-          return fail('backend-failure', operation);
-        }
-        const publicId = deriveMonitorId(monitor.nativeId);
-        if (seenPublicIds.has(publicId)) {
-          this.notifyFailure(operation);
-          return fail('backend-failure', operation);
-        }
-        seenNativeIds.add(monitor.nativeId);
-        seenPublicIds.add(publicId);
-        if (monitor.isPrimary) {
-          primaryCount += 1;
-        }
-        copied.push(monitor);
-      }
-
-      if (primaryCount !== 1) {
-        this.notifyFailure(operation);
-        return fail('backend-failure', operation);
-      }
-
-      return { ok: true, value: capMonitorsKeepingPrimary(copied) };
-    } catch {
-      this.notifyFailure(operation);
-      return fail('backend-failure', operation);
-    }
+    outcome: DesktopAuditOutcome,
+  ): Promise<boolean> {
+    return writeAuditWithTimeout(
+      this.auditLog,
+      { sessionLabel, agentId, operation, outcome },
+      this.auditTimeoutMs,
+      this.timers,
+    );
   }
 
-  private async executeCapture(
-    operation: 'captureScreen' | 'captureRegion',
-    monitorId: string,
-    monitor: BackendMonitor,
-    call: () => Promise<BackendResult<BackendCapture>>,
-  ): Promise<Result<CaptureResult>> {
-    try {
-      const raw: unknown = await call();
-      const normalized = this.unwrapBackendResult(raw, operation);
-      if (!normalized.ok) {
-        return normalized;
-      }
-
-      const capture = validateAndCopyCapture(normalized.value, monitor);
-      if (!capture) {
-        this.notifyFailure(operation);
-        return fail('backend-failure', operation);
-      }
-
-      return {
-        ok: true,
-        value: {
-          monitorId,
-          monitorOrigin: {
-            x: monitor.bounds.x,
-            y: monitor.bounds.y,
-          },
-          raster: capture.raster,
-          scaleFactor: monitor.scaleFactor,
-          mimeType: capture.mimeType,
-          data: capture.data,
-        },
-      };
-    } catch {
-      this.notifyFailure(operation);
-      return fail('backend-failure', operation);
-    }
-  }
-
-  private async executeVoid(
+  private async failWithAudit<T>(
+    code: DesktopErrorCode,
     operation: DesktopOperation,
-    call: () => Promise<BackendResult<void>>,
-  ): Promise<Result<void>> {
-    try {
-      const raw: unknown = await call();
-      const normalized = this.unwrapBackendResult(raw, operation);
-      if (!normalized.ok) {
-        return normalized;
-      }
-
-      return { ok: true, value: undefined };
-    } catch {
+    sessionLabel: string,
+    agentId: string,
+    outcome: DesktopAuditOutcome,
+    holderLabel?: string,
+  ): Promise<Result<T>> {
+    if (!(await this.writeAudit(sessionLabel, agentId, operation, outcome))) {
       this.notifyFailure(operation);
       return fail('backend-failure', operation);
     }
+    return fail(code, operation, holderLabel);
   }
 
-  private unwrapBackendResult<T>(
-    raw: unknown,
-    operation: DesktopOperation,
-  ): Result<T> {
-    if (!isRecord(raw) || typeof raw['ok'] !== 'boolean') {
-      this.notifyFailure(operation);
-      return fail('backend-failure', operation);
-    }
-
-    if (raw['ok']) {
-      return { ok: true, value: raw['value'] as T };
-    }
-
-    const rawCode = raw['code'];
-    const code: BackendErrorCode = isBackendErrorCode(rawCode)
-      ? rawCode
-      : 'backend-failure';
-    if (code === 'backend-failure') {
-      this.notifyFailure(operation);
-    }
-    return fail(code, operation);
-  }
+  private readonly notifyFailureBound = (operation: DesktopOperation): void => {
+    this.notifyFailure(operation);
+  };
 
   private notifyFailure(operation: DesktopOperation): void {
     const observe = this.onBackendFailure;

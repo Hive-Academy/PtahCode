@@ -63,6 +63,7 @@ export type PtahCliLaneResumerManager = Pick<
   AgentProcessManager,
   | 'beginSpawn'
   | 'assertSpawnActive'
+  | 'assertSpawnNotStopped'
   | 'failSpawn'
   | 'prepareSdkHandleSpawn'
   | 'laneToolGateFor'
@@ -193,7 +194,9 @@ export class PtahCliLaneResumer implements LaneResumer {
         .catch((error: unknown) => {
           // Setup can issue a lane token after a stop and then fail before its
           // own check. For a stopped lane this revokes the token and throws.
-          this.manager.assertSpawnActive(ticket);
+          // It does not check the desktop grant, so the setup error stays the
+          // one this resume reports.
+          this.manager.assertSpawnNotStopped(ticket);
           throw error;
         });
       if ('status' in spawnResult) {

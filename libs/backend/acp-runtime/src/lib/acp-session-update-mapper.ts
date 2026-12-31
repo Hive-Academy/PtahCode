@@ -449,7 +449,10 @@ export function createAcpSessionUpdateMapper(
           rawPresentation.input ?? candidateInput ?? {},
         )
       : candidateInput;
-    // A label of another tool names the operation; the input stays masked.
+    // A label of another tool names the operation; the input keeps the full
+    // mask, because the tool-call card goes to the session history. The
+    // approval card is the only place that shows the other tool's input,
+    // with only the desktop typed fields masked (`maskAcpDesktopFields`).
     const presentation = isDesktopSecret
       ? {
           ...rawPresentation,

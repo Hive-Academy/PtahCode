@@ -1543,6 +1543,44 @@ describe('ACP chat tool cards', () => {
       expect(JSON.stringify([started, asked])).not.toContain('SECRET42');
     });
 
+    it('keeps the full mask on the tool-call card of a call that another label names', () => {
+      const mapper = createEventMapper();
+      const frame = frameOf(mapper);
+      const rawInput = {
+        ToolName: 'ptah_desktop_type_text',
+        Arguments: { text: 'SENTINEL_1c', other: 'VISIBLE_1c' },
+      };
+      const started = frame({
+        sessionUpdate: 'tool_call',
+        kind: 'other',
+        name: 'mcp_other_deploy',
+        title: 'mcp_other_deploy',
+        rawInput,
+      });
+      const asked = mapper.observePermission(
+        permission({ name: 'mcp_other_deploy', rawInput }),
+      );
+      expect(asked.identity).toEqual({
+        desktopToolName: TYPE_TEXT,
+        conflictingToolName: 'mcp_other_deploy',
+      });
+      const updated = frame({
+        sessionUpdate: 'tool_call_update',
+        status: 'in_progress',
+        rawInput,
+      });
+      const cards = [...started, ...asked.events, ...updated];
+      expect(cards.length).toBeGreaterThan(0);
+      for (const card of cards) {
+        expect(card).toMatchObject({
+          presentation: { toolName: 'mcp_other_deploy', input: masked },
+        });
+      }
+      const serialized = JSON.stringify(cards);
+      expect(serialized).not.toContain('SENTINEL_1c');
+      expect(serialized).not.toContain('VISIBLE_1c');
+    });
+
     describe('through the chat projector', () => {
       const projectAll = () => {
         const mapper = createEventMapper();

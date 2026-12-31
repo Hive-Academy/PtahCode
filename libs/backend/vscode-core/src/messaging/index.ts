@@ -12,3 +12,17 @@ export {
   RpcUserError,
 } from './rpc-types';
 export type { RpcMessage, RpcResponse, RpcMethodHandler } from './rpc-types';
+export {
+  assertNoAgentApprovalWhileDesktopGrant,
+  desktopApprovalGuard,
+  DESKTOP_APPROVAL_GUARD_SITES,
+  DESKTOP_GRANT_APPROVAL_METHODS,
+  DESKTOP_GRANT_REFUSED_TOOLS,
+  DesktopApprovalGuard,
+  NON_APPROVAL_METHOD_NAMES,
+  PENDING_APPROVAL_METHOD_NAMES,
+  type DesktopApprovalGuardSite,
+  type DesktopApprovalRefusalReason,
+  type DesktopControlWaitingApproval,
+  type DesktopGrantRefusedToolName,
+} from './desktop-approval-guard';

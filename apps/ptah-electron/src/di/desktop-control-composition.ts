@@ -1,13 +1,24 @@
 /**
  * Desktop control DI registration, desktop app only.
  *
- * Binds `DESKTOP_CAPABILITIES_TOKEN` to the Electron `DesktopControlPort`.
- * Performs no I/O during registration and degrades cleanly on failure.
+ * Binds `DESKTOP_CAPABILITIES_TOKEN` to the Electron desktop port: the grant
+ * arbiter with the process-wide approval guard as its probe and the audit log
+ * as its writer. Performs no I/O during registration. Nothing asks the user
+ * for consent, so no grant can exist and each operation is refused. On a
+ * failure nothing is bound, and the MCP builder uses its closed fallback port.
  */
 
+import * as path from 'node:path';
+import { app } from 'electron';
 import type { DependencyContainer } from 'tsyringe';
+import { DesktopAuditLog } from '@ptah-extension/desktop-control';
 import type { DesktopPlatform } from '@ptah-extension/desktop-control-contracts';
-import type { Logger } from '@ptah-extension/vscode-core';
+import {
+  PLATFORM_TOKENS,
+  type IPlatformInfo,
+  type IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
+import { desktopApprovalGuard, type Logger } from '@ptah-extension/vscode-core';
 import {
   DESKTOP_CAPABILITIES_TOKEN,
   type IDesktopCapabilities,
@@ -20,7 +31,23 @@ export function registerDesktopControl(
   platform: NodeJS.Platform | DesktopPlatform | string = process.platform,
 ): void {
   try {
-    const port = createElectronDesktopControl({ platform, logger });
+    const workspace = container.resolve<IWorkspaceProvider>(
+      PLATFORM_TOKENS.WORKSPACE_PROVIDER,
+    );
+    const { extensionPath } = container.resolve<IPlatformInfo>(
+      PLATFORM_TOKENS.PLATFORM_INFO,
+    );
+    const { port } = createElectronDesktopControl({
+      platform,
+      logger,
+      approvalGuard: desktopApprovalGuard,
+      auditLog: new DesktopAuditLog({
+        logsDir: path.join(app.getPath('logs'), 'desktop-control'),
+        // The code folder of the app is always there, also with no open folder.
+        // An agent must not own the log, so an open parent folder is refused.
+        forbiddenRoots: [extensionPath, ...workspace.getWorkspaceFolders()],
+      }),
+    });
     container.register<IDesktopCapabilities>(DESKTOP_CAPABILITIES_TOKEN, {
       useValue: port,
     });

@@ -14,6 +14,7 @@
  */
 // The builder imports `@ptah-extension/lane-routing`, whose index loads tsyringe.
 import 'reflect-metadata';
+import { desktopApprovalGuard } from '@ptah-extension/vscode-core';
 
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -103,6 +104,7 @@ interface ProcessManagerMock {
   spawnFromSdkHandle: jest.Mock;
   prepareSdkHandleSpawn: jest.Mock;
   reserveAgentId: jest.Mock;
+  revokeReservedAgentToken: jest.Mock;
   laneToolGateFor: jest.Mock;
   getStatus: jest.Mock;
   readOutput: jest.Mock;
@@ -144,6 +146,7 @@ function createProcessManager(): ProcessManagerMock {
     // One id per spawn, minted BEFORE the handle exists (TASK_2026_402), so
     // the handle's MCP URL can carry it.
     reserveAgentId: jest.fn().mockReturnValue('reserved-1'),
+    revokeReservedAgentToken: jest.fn(),
     laneToolGateFor: jest.fn(() => LANE_TOOL_GATE),
     getStatus: jest.fn(),
     readOutput: jest.fn(),
@@ -4211,5 +4214,202 @@ describe('buildAgentNamespace — Code Mode spawn routing enforcement (PR4 S2)',
         message: 'unknown lane kimi',
       },
     });
+  });
+});
+
+describe('buildAgentNamespace — while an agent controls the desktop', () => {
+  const LANE = '11111111-2222-4333-8444-555555555555';
+  const MESSAGE = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+  const refused = expect.objectContaining({
+    errorCode: 'DESKTOP_GRANT_ACTIVE',
+  });
+  let active: boolean;
+  let release: () => void;
+
+  function withCoordinator() {
+    const coordinator = {
+      send: jest.fn().mockResolvedValue({ mode: 'queue-next-turn' }),
+      getReceipt: jest.fn(),
+      retry: jest
+        .fn()
+        .mockResolvedValue({ mode: 'queue-next-turn', messageId: MESSAGE }),
+      cancel: jest.fn().mockResolvedValue({ id: MESSAGE, state: 'cancelled' }),
+      acknowledge: jest.fn(),
+    };
+    const { deps, mocks } = makeDeps();
+    const ns = buildAgentNamespace({
+      ...deps,
+      getMessageCoordinator: () => coordinator,
+    });
+    return { ns, coordinator, mocks };
+  }
+  const callerBinding = {
+    kind: 'session',
+    sessionId: 'tab-1',
+    capability: 'privileged',
+  } as const;
+  const asParent = <T>(run: () => Promise<T>): Promise<T> =>
+    runWithMcpRequestContext({ callerSessionId: 'tab-1', callerBinding }, run);
+
+  beforeEach(() => {
+    active = true;
+    release = desktopApprovalGuard.bindGrantActivity(() => active);
+  });
+  afterEach(() => release());
+
+  it('refuses spawn, beginSpawn and executeSpawn before a lane starts', async () => {
+    const { ns, mocks } = withCoordinator();
+    await expect(ns.spawn({ task: 'work' })).rejects.toEqual(refused);
+    expect(() => ns.beginSpawn({ task: 'work' })).toThrow(refused);
+    const ticket = {} as Parameters<typeof ns.executeSpawn>[0];
+    await expect(ns.executeSpawn(ticket, { task: 'work' })).rejects.toEqual(
+      refused,
+    );
+    expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+    expect(mocks.processManager.beginSpawn).not.toHaveBeenCalled();
+    expect(mocks.processManager.failSpawn).toHaveBeenCalledWith(
+      ticket,
+      refused,
+    );
+  });
+
+  it('refuses a message and a retry, and still cancels', async () => {
+    const { ns, coordinator } = withCoordinator();
+    await asParent(async () => {
+      await expect(ns.message(LANE, 'go', 'queue')).rejects.toEqual(refused);
+      await expect(ns.control(LANE, MESSAGE, 'retry', true)).rejects.toEqual(
+        refused,
+      );
+      await ns.control(LANE, MESSAGE, 'cancel');
+    });
+    expect(coordinator.send).not.toHaveBeenCalled();
+    expect(coordinator.retry).not.toHaveBeenCalled();
+    expect(coordinator.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends and retries when no grant is active', async () => {
+    active = false;
+    const { ns, coordinator } = withCoordinator();
+    await asParent(async () => {
+      await ns.message(LANE, 'go', 'queue');
+      await ns.control(LANE, MESSAGE, 'retry', true);
+    });
+    expect(coordinator.send).toHaveBeenCalledTimes(1);
+    expect(coordinator.retry).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('buildAgentNamespace — desktop grant check at a Ptah CLI launch without an admission', () => {
+  let active: boolean;
+  let release: () => void;
+
+  beforeEach(() => {
+    active = false;
+    release = desktopApprovalGuard.bindGrantActivity(() => active);
+  });
+  afterEach(() => release());
+
+  /** A registry whose setup waits until `releaseSetup` before the launch check. */
+  function heldRegistrySetup() {
+    const { deps, mocks } = makeDeps();
+    const query = jest.fn();
+    let releaseSetup: () => void = () => undefined;
+    const setupHeld = new Promise<void>((resolve) => {
+      releaseSetup = resolve;
+    });
+    let setupStarted: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      setupStarted = resolve;
+    });
+    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
+    mocks.registry!.spawnAgent.mockImplementation(
+      async (
+        _id: string,
+        _task: string,
+        options: { checkSpawnActive?: () => void },
+      ) => {
+        setupStarted();
+        await setupHeld;
+        options.checkSpawnActive?.();
+        query();
+        return {
+          handle: {
+            abort: new AbortController(),
+            done: Promise.resolve(0),
+            onOutput: jest.fn(),
+          },
+          agentName: 'MyAgent',
+          setAgentId: jest.fn(),
+        };
+      },
+    );
+    mocks.processManager.spawnFromSdkHandle.mockResolvedValue({
+      agentId: 'reserved-1',
+    });
+    return { deps, mocks, query, started, releaseSetup };
+  }
+
+  it('starts the query when no grant is active at launch', async () => {
+    const { deps, mocks, query, started, releaseSetup } = heldRegistrySetup();
+
+    const pending = buildAgentNamespace(deps).spawn({
+      task: 't',
+      ptahCliId: 'agent-a',
+    });
+    await started;
+    releaseSetup();
+    await pending;
+
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(mocks.processManager.spawnFromSdkHandle).toHaveBeenCalledTimes(1);
+    expect(
+      mocks.processManager.revokeReservedAgentToken,
+    ).not.toHaveBeenCalled();
+  });
+
+  it('refuses the launch and revokes the reserved id token when a grant starts during setup', async () => {
+    const { deps, mocks, query, started, releaseSetup } = heldRegistrySetup();
+
+    const pending = buildAgentNamespace(deps).spawn({
+      task: 't',
+      ptahCliId: 'agent-a',
+    });
+    pending.catch(() => undefined);
+    await started;
+    active = true;
+    releaseSetup();
+
+    await expect(pending).rejects.toMatchObject({
+      errorCode: 'DESKTOP_GRANT_ACTIVE',
+    });
+    expect(query).not.toHaveBeenCalled();
+    expect(mocks.processManager.spawnFromSdkHandle).not.toHaveBeenCalled();
+    expect(mocks.processManager.revokeReservedAgentToken).toHaveBeenCalledWith(
+      'reserved-1',
+    );
+    expect(mocks.processManager.failSpawn).not.toHaveBeenCalled();
+  });
+
+  it('does not notify the refusal listeners when it refuses the launch', async () => {
+    const { deps, started, releaseSetup } = heldRegistrySetup();
+    const waiting = jest.fn();
+    const stopListening = desktopApprovalGuard.onRefused(waiting);
+    try {
+      const pending = buildAgentNamespace(deps).spawn({
+        task: 't',
+        ptahCliId: 'agent-a',
+      });
+      pending.catch(() => undefined);
+      await started;
+      active = true;
+      releaseSetup();
+
+      await expect(pending).rejects.toMatchObject({
+        errorCode: 'DESKTOP_GRANT_ACTIVE',
+      });
+      expect(waiting).not.toHaveBeenCalled();
+    } finally {
+      stopListening();
+    }
   });
 });

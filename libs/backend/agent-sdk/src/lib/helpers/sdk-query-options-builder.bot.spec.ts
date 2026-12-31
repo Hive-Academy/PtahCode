@@ -629,6 +629,89 @@ describe('SdkQueryOptionsBuilder — bot policy & memory wiring', () => {
       },
     );
 
+    it.each<[string, Partial<BotRunPolicySnapshot>]>([
+      [
+        'empty tool lists in default ask mode',
+        { mode: 'ask', initialLevel: 'ask', allow: [], deny: [], hostDeny: [] },
+      ],
+      [
+        'an allow list naming desktop tools at yolo',
+        {
+          mode: 'auto',
+          initialLevel: 'yolo',
+          allow: [
+            'mcp__ptah__ptah_desktop_click',
+            'ptah_desktop_type_text',
+            'mcp__ptah__ptah_desktop_future_tool',
+          ],
+          deny: [],
+          hostDeny: [],
+        },
+      ],
+    ])(
+      'blocks Ptah desktop tools in disallowedTools and both runtime seams with %s',
+      async (_label, overrides) => {
+        const { builder, permissionCallback } = makeBuilder({
+          botRunPolicies: activeProvider(makePolicy(overrides)),
+        });
+
+        const result = await builder.build({
+          userMessageStream: emptyStream(),
+          abortController: new AbortController(),
+          sessionId: TAB_ID,
+          sessionConfig: {
+            model: 'claude-sonnet-4',
+            projectPath: WORKSPACE,
+            tabId: TAB_ID,
+            botId: BOT_ID,
+          },
+        });
+
+        const listedDesktopTools = [
+          'mcp__ptah__ptah_desktop_capabilities',
+          'mcp__ptah__ptah_desktop_list_monitors',
+          'mcp__ptah__ptah_desktop_capture_screen',
+          'mcp__ptah__ptah_desktop_capture_region',
+          'mcp__ptah__ptah_desktop_move_pointer',
+          'mcp__ptah__ptah_desktop_click',
+          'mcp__ptah__ptah_desktop_scroll',
+          'mcp__ptah__ptah_desktop_drag',
+          'mcp__ptah__ptah_desktop_press_keys',
+          'mcp__ptah__ptah_desktop_type_text',
+        ] as const;
+        for (const toolName of listedDesktopTools) {
+          expect(result.options.disallowedTools).toContain(toolName);
+        }
+
+        for (const toolName of [
+          ...listedDesktopTools,
+          'ptah_desktop_type_text',
+          'mcp__ptah__ptah_desktop_future_tool',
+        ]) {
+          const hookOut = await runPreToolUseHook(result, 0, toolName);
+          expect(hookOut).toMatchObject({
+            hookSpecificOutput: {
+              hookEventName: 'PreToolUse',
+              permissionDecision: 'deny',
+              permissionDecisionReason: expect.stringContaining('host policy'),
+            },
+          });
+
+          const decision = await result.options.canUseTool?.(
+            toolName,
+            {},
+            {
+              signal: new AbortController().signal,
+              toolUseID: `tu-${toolName}`,
+              requestId: `req-${toolName}`,
+            },
+          );
+          expect(decision).toMatchObject({ behavior: 'deny' });
+        }
+        expect(permissionCallback).not.toHaveBeenCalled();
+      },
+    );
+
     it.each<[string, unknown]>([
       ['wrong mode', { ...makePolicy(), mode: 'yolo' }],
       ['non-string entry in allow', { ...makePolicy(), allow: [123] }],

@@ -19,6 +19,7 @@
 import 'reflect-metadata';
 
 jest.mock('@ptah-extension/vscode-core', () => ({
+  desktopApprovalGuard: { registerSite: jest.fn(), isGrantActive: () => false },
   TOKENS: {
     PTAH_API_BUILDER: Symbol.for('PtahAPIBuilder'),
     LOGGER: Symbol.for('Logger'),

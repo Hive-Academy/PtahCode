@@ -1,10 +1,21 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import type {
   BackendCapability,
   BackendCapture,
   BackendMonitor,
   BackendResult,
   ClickParams,
+  DesktopActiveWindow,
+  DesktopApprovalGuardProbe,
+  DesktopAuditEntry,
+  DesktopAuditWriter,
   DesktopBackend,
+  DesktopGateDecision,
+  DesktopGrantGate,
+  DesktopGrantPort,
+  DesktopGrantSource,
   DesktopOperation,
   DragParams,
   LogicalRect,
@@ -15,11 +26,75 @@ import type {
   TypeTextParams,
 } from '@ptah-extension/desktop-control-contracts';
 import { capturePixelToLogical } from './coordinates';
-import { DesktopControlService } from './desktop-control.service';
+import { DesktopAuditLog } from './desktop-audit-log';
+import {
+  DesktopControlService,
+  type DesktopControlServiceOptions,
+} from './desktop-control.service';
+import * as grantGateModule from './desktop-grant-gate';
+import { DesktopGrantService } from './desktop-grant.service';
 import { formatUnsupportedReason } from './messages';
 import { deriveMonitorId } from './monitor-id';
-import { DESKTOP_OPERATIONS } from './operations';
+import {
+  DESKTOP_AUDIT_OUTCOMES,
+  DESKTOP_COORDINATE_OPERATIONS,
+  DESKTOP_GRANT_REFUSAL_REASONS,
+  DESKTOP_OPERATIONS,
+  DESKTOP_OPERATION_CLASSES,
+  DESKTOP_POINTER_OPERATIONS,
+  DESKTOP_RECOVERY_HINTS,
+  DESKTOP_WAITING_APPROVAL_KINDS,
+} from './operations';
 import { toSessionHandle } from './session-handle';
+
+const DESKTOP_SOURCE: DesktopGrantSource = { kind: 'desktop' };
+const READY_PROBE: DesktopApprovalGuardProbe = { isReady: () => true };
+
+function createNoopAuditLog(): DesktopAuditWriter {
+  return { append: async () => undefined };
+}
+
+function createGrantedControlService(
+  backend: DesktopBackend,
+  platform: 'linux' | 'win32' | 'darwin' | 'other',
+  session: SessionHandle,
+  options?: Partial<DesktopControlServiceOptions>,
+): {
+  readonly service: DesktopControlService;
+  readonly grantService: DesktopGrantService;
+} {
+  const auditLog = options?.auditLog ?? createNoopAuditLog();
+  const grantService = new DesktopGrantService({
+    backend,
+    approvalGuardProbe: READY_PROBE,
+    auditLog,
+    idleTimeoutMs: 600_000,
+    now: options?.now,
+  });
+  const ch = grantService.requestChallenge(
+    { session, sessionGeneration: 1, classes: ['capture', 'input'] },
+    DESKTOP_SOURCE,
+  );
+  if (!ch.ok) throw new Error(`requestChallenge failed: ${ch.refusal.reason}`);
+  const ans = grantService.answerChallenge(
+    {
+      challengeId: ch.value.challengeId,
+      session,
+      sessionGeneration: 1,
+      classes: ['capture', 'input'],
+      epoch: ch.value.epoch,
+    },
+    DESKTOP_SOURCE,
+  );
+  if (!ans.ok) throw new Error(`answerChallenge failed: ${ans.refusal.reason}`);
+  const service = new DesktopControlService(
+    backend,
+    platform,
+    grantService.asGate(),
+    { ...options, auditLog },
+  );
+  return { service, grantService };
+}
 
 const SENTINEL = 'SECRET42';
 const SENTINEL_B64 = Buffer.from(SENTINEL).toString('base64');
@@ -227,6 +302,15 @@ function createFakeBackend(
       });
       return { ok: true, value: undefined };
     },
+    async readActiveWindow(): Promise<BackendResult<DesktopActiveWindow>> {
+      return { ok: false, code: 'unsupported' };
+    },
+    async closeSession(): Promise<BackendResult<void>> {
+      return { ok: true, value: undefined };
+    },
+    async drainInput(): Promise<BackendResult<void>> {
+      return { ok: true, value: undefined };
+    },
     ...overrides,
   };
 
@@ -236,10 +320,18 @@ function createFakeBackend(
 describe('DesktopControlService', () => {
   const session = toSessionHandle('sess-123');
 
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   describe('happy path for every operation', () => {
     it('executes all 9 operations successfully and returns copied results', async () => {
       const backend = createFakeBackend();
-      const service = new DesktopControlService(backend, 'linux');
+      const { service } = createGrantedControlService(
+        backend,
+        'linux',
+        session,
+      );
 
       const caps = await service.getCapabilities();
       for (const op of DESKTOP_OPERATIONS) {
@@ -392,7 +484,11 @@ describe('DesktopControlService', () => {
           };
         },
       });
-      const service = new DesktopControlService(backend, 'win32');
+      const { service } = createGrantedControlService(
+        backend,
+        'win32',
+        session,
+      );
       const res = await service.captureScreen(session, {
         monitorId: SENTINEL_MONITOR_ID,
       });
@@ -414,7 +510,11 @@ describe('DesktopControlService', () => {
           };
         },
       });
-      const service = new DesktopControlService(backend, 'darwin');
+      const { service } = createGrantedControlService(
+        backend,
+        'darwin',
+        session,
+      );
       const caps = await service.getCapabilities();
 
       expect(caps.operations.listMonitors).toEqual({
@@ -465,7 +565,11 @@ describe('DesktopControlService', () => {
           return allSupportedCapabilities();
         },
       });
-      const service = new DesktopControlService(backend, 'linux');
+      const { service } = createGrantedControlService(
+        backend,
+        'linux',
+        session,
+      );
       const badCaps = await service.getCapabilities();
 
       for (const op of DESKTOP_OPERATIONS) {
@@ -502,7 +606,11 @@ describe('DesktopControlService', () => {
           };
         },
       });
-      const service = new DesktopControlService(backend, 'other');
+      const { service } = createGrantedControlService(
+        backend,
+        'other',
+        session,
+      );
       const caps = await service.getCapabilities();
       for (const op of DESKTOP_OPERATIONS) {
         const cap = caps.operations[op];
@@ -515,7 +623,7 @@ describe('DesktopControlService', () => {
   });
 
   describe('check ordering and argument validation', () => {
-    it('checks effective capability before session handle and arguments', async () => {
+    it('checks effective capability before arguments on a consented session', async () => {
       const backend = createFakeBackend({
         async getCapabilities() {
           return {
@@ -524,8 +632,12 @@ describe('DesktopControlService', () => {
           };
         },
       });
-      const service = new DesktopControlService(backend, 'linux');
-      const res = await service.click(toSessionHandle(''), {
+      const { service } = createGrantedControlService(
+        backend,
+        'linux',
+        session,
+      );
+      const res = await service.click(session, {
         button: 'left',
         clickCount: 99,
       });
@@ -536,23 +648,38 @@ describe('DesktopControlService', () => {
       expect(backend.calls.click).toBe(0);
     });
 
-    it('rejects blank session handles with session-invalid before checking arguments', async () => {
-      const backend = createFakeBackend();
-      const service = new DesktopControlService(backend, 'linux');
+    it('rejects unconsented/blank session handles before any backend call', async () => {
+      let capabilityCalls = 0;
+      const backend = createFakeBackend({
+        async getCapabilities() {
+          capabilityCalls += 1;
+          return allSupportedCapabilities();
+        },
+      });
+      const { service } = createGrantedControlService(
+        backend,
+        'linux',
+        session,
+      );
       const res = await service.click(toSessionHandle('   '), {
         button: 'left',
         clickCount: 99,
       });
       expect(res.ok).toBe(false);
       if (!res.ok) {
-        expect(res.error.code).toBe('session-invalid');
+        expect(res.error.code).toBe('consent-required');
       }
+      expect(capabilityCalls).toBe(0);
       expect(backend.calls.click).toBe(0);
     });
 
     it('validates argument bounds without calling backend', async () => {
       const backend = createFakeBackend();
-      const service = new DesktopControlService(backend, 'linux');
+      const { service } = createGrantedControlService(
+        backend,
+        'linux',
+        session,
+      );
 
       const invalidCases = await Promise.all([
         service.captureScreen(session, { monitorId: SENTINEL }),
@@ -591,7 +718,11 @@ describe('DesktopControlService', () => {
 
     it('returns out-of-bounds for coordinates outside monitors without calling operation', async () => {
       const backend = createFakeBackend();
-      const service = new DesktopControlService(backend, 'linux');
+      const { service } = createGrantedControlService(
+        backend,
+        'linux',
+        session,
+      );
 
       const regionOut = await service.captureRegion(session, {
         monitorId: SENTINEL_MONITOR_ID,
@@ -644,7 +775,11 @@ describe('DesktopControlService', () => {
           };
         },
       });
-      const service = new DesktopControlService(backend, 'linux');
+      const { service } = createGrantedControlService(
+        backend,
+        'linux',
+        session,
+      );
       const onePx = 1 / scaledMonitor.scaleFactor;
       const fullCapture = {
         monitorOrigin: {
@@ -753,9 +888,16 @@ describe('DesktopControlService', () => {
           return { ok: true, value: currentMonitors };
         },
       });
-      const service = new DesktopControlService(backend, 'linux', (op) => {
-        observedFailures.push(op);
-      });
+      const { service } = createGrantedControlService(
+        backend,
+        'linux',
+        session,
+        {
+          onBackendFailure: (op) => {
+            observedFailures.push(op);
+          },
+        },
+      );
 
       const listed = await service.listMonitors(session);
       expect(listed.ok).toBe(true);
@@ -846,7 +988,11 @@ describe('DesktopControlService', () => {
           return { ok: true, value: list };
         },
       });
-      const service = new DesktopControlService(backend, 'linux');
+      const { service } = createGrantedControlService(
+        backend,
+        'linux',
+        session,
+      );
 
       const capped = await service.listMonitors(session);
       expect(capped.ok).toBe(true);
@@ -884,7 +1030,11 @@ describe('DesktopControlService', () => {
           return { ok: true, value: twentyWithPrimaryAt18th };
         },
       });
-      const service = new DesktopControlService(backend, 'linux');
+      const { service } = createGrantedControlService(
+        backend,
+        'linux',
+        session,
+      );
 
       const listed = await service.listMonitors(session);
       expect(listed.ok).toBe(true);
@@ -981,10 +1131,17 @@ describe('DesktopControlService', () => {
         },
       });
 
-      const service = new DesktopControlService(backend, 'linux', (op) => {
-        failedOps.push(op);
-        throw new Error(`callback-${SENTINEL}`);
-      });
+      const { service } = createGrantedControlService(
+        backend,
+        'linux',
+        session,
+        {
+          onBackendFailure: (op) => {
+            failedOps.push(op);
+            throw new Error(`callback-${SENTINEL}`);
+          },
+        },
+      );
 
       const errRes = await service.typeText(session, { text: 'hello' });
       expect(errRes.ok).toBe(false);
@@ -1054,9 +1211,16 @@ describe('DesktopControlService', () => {
             return { ok: true, value: monitors };
           },
         });
-        const service = new DesktopControlService(backend, 'linux', (op) => {
-          observed.push(op);
-        });
+        const { service } = createGrantedControlService(
+          backend,
+          'linux',
+          session,
+          {
+            onBackendFailure: (op) => {
+              observed.push(op);
+            },
+          },
+        );
         const res = await service.listMonitors(session);
         expect(res.ok).toBe(false);
         if (!res.ok) {
@@ -1093,7 +1257,11 @@ describe('DesktopControlService', () => {
             };
           },
         });
-        const service = new DesktopControlService(backend, 'linux');
+        const { service } = createGrantedControlService(
+          backend,
+          'linux',
+          session,
+        );
 
         const fractionalPhysId = deriveMonitorId('fractional-phys');
         const listRes = await service.listMonitors(session);
@@ -1148,9 +1316,10 @@ describe('DesktopControlService', () => {
           };
         },
       });
-      const validService = new DesktopControlService(
+      const { service: validService } = createGrantedControlService(
         fractionalLogicalBackend,
         'linux',
+        session,
       );
       const validList = await validService.listMonitors(session);
       expect(validList.ok).toBe(true);
@@ -1180,12 +1349,15 @@ describe('DesktopControlService', () => {
         },
       });
 
-      const service = new DesktopControlService(
+      const { service } = createGrantedControlService(
         backend,
         'linux',
-        async (op) => {
-          observedOps.push(op);
-          throw new Error(`async-observer-${SENTINEL}`);
+        session,
+        {
+          onBackendFailure: async (op) => {
+            observedOps.push(op);
+            throw new Error(`async-observer-${SENTINEL}`);
+          },
         },
       );
 
@@ -1208,7 +1380,11 @@ describe('DesktopControlService', () => {
 
     it('returns fixed invalid-argument without rejecting when argument getters throw on all eight parameterized methods', async () => {
       const backend = createFakeBackend();
-      const service = new DesktopControlService(backend, 'linux');
+      const { service } = createGrantedControlService(
+        backend,
+        'linux',
+        session,
+      );
 
       const throwingObject = <T>(key: string): T => {
         const obj: Record<string, unknown> = {};
@@ -1313,6 +1489,1463 @@ describe('DesktopControlService', () => {
         const healthyRes = await testCase.runHealthy();
         expect(healthyRes.ok).toBe(true);
         expect(backend.calls[testCase.op]).toBe(1);
+      }
+    });
+  });
+
+  describe('gate enforcement, revocation race, audit integration, and echo secret isolation', () => {
+    function grantSession(
+      grantService: DesktopGrantService,
+      targetSession: SessionHandle,
+      classes: readonly ('capture' | 'input')[] = ['capture', 'input'],
+    ): { readonly sessionLabel: string; readonly agentId: string } {
+      const challenge = grantService.requestChallenge(
+        {
+          session: targetSession,
+          sessionGeneration: 1,
+          classes,
+          agentName: 'Agent',
+        },
+        DESKTOP_SOURCE,
+      );
+      if (!challenge.ok) {
+        throw new Error(`requestChallenge failed: ${challenge.refusal.reason}`);
+      }
+      const answer = grantService.answerChallenge(
+        {
+          challengeId: challenge.value.challengeId,
+          session: targetSession,
+          sessionGeneration: 1,
+          classes,
+          epoch: challenge.value.epoch,
+        },
+        DESKTOP_SOURCE,
+      );
+      if (!answer.ok) {
+        throw new Error(`answerChallenge failed: ${answer.refusal.reason}`);
+      }
+      return {
+        sessionLabel: answer.value.sessionLabel,
+        agentId: answer.value.agentId,
+      };
+    }
+
+    it('throws if constructed without a DesktopGrantGate, with a full port, or with a structural/mutable substitute (type and runtime)', () => {
+      const backend = createFakeBackend();
+      expect(
+        () =>
+          new (
+            DesktopControlService as unknown as new (
+              b: DesktopBackend,
+              p: 'linux',
+            ) => DesktopControlService
+          )(backend, 'linux'),
+      ).toThrow(/DesktopGrantGate/);
+
+      const grantService = new DesktopGrantService({
+        backend,
+        approvalGuardProbe: READY_PROBE,
+        auditLog: createNoopAuditLog(),
+      });
+      const portRef: DesktopGrantPort = grantService;
+      // @ts-expect-error DesktopGrantPort must NOT satisfy DesktopGrantGate
+      const _portAsGate: DesktopGrantGate = portRef;
+      void _portAsGate;
+
+      const _fabricatedBrandGate: DesktopGrantGate = {
+        // @ts-expect-error Public string brand literal must NOT satisfy sealed DesktopGrantGate
+        __desktopGrantGateBrand: 'DesktopGrantGate',
+        async authorize() {
+          return { ok: false, reason: 'revoked', message: 'revoked' };
+        },
+      };
+      void _fabricatedBrandGate;
+
+      expect(
+        () =>
+          new DesktopControlService(
+            backend,
+            'linux',
+            grantService as unknown as DesktopGrantGate,
+            { auditLog: createNoopAuditLog() },
+          ),
+      ).toThrow(/DesktopGrantGate/);
+
+      const fabricated = {
+        __desktopGrantGateBrand: 'DesktopGrantGate',
+        async authorize(): Promise<DesktopGateDecision> {
+          return { ok: false, reason: 'revoked', message: 'revoked' };
+        },
+      };
+      expect(
+        () =>
+          new DesktopControlService(
+            backend,
+            'linux',
+            fabricated as unknown as DesktopGrantGate,
+            { auditLog: createNoopAuditLog() },
+          ),
+      ).toThrow(/DesktopGrantGate/);
+      expect(
+        () =>
+          new DesktopControlService(
+            backend,
+            'linux',
+            Object.freeze(fabricated) as unknown as DesktopGrantGate,
+            { auditLog: createNoopAuditLog() },
+          ),
+      ).toThrow(/DesktopGrantGate/);
+    });
+
+    it('fails closed before any backend call when auditLog is missing, rejects, returns void, or hangs past auditTimeoutMs', async () => {
+      let capCalls = 0;
+      const backend = createFakeBackend({
+        async getCapabilities() {
+          capCalls += 1;
+          return allSupportedCapabilities();
+        },
+      });
+      const grantService = new DesktopGrantService({
+        backend,
+        approvalGuardProbe: READY_PROBE,
+        auditLog: createNoopAuditLog(),
+      });
+      grantSession(grantService, session, ['input']);
+
+      const missingService = new (
+        DesktopControlService as unknown as new (
+          b: DesktopBackend,
+          p: 'linux',
+          g: DesktopGrantGate,
+          opts: Record<string, unknown>,
+        ) => DesktopControlService
+      )(backend, 'linux', grantService.asGate(), {});
+
+      const missingRes = await missingService.click(session, {
+        button: 'left',
+        clickCount: 1,
+      });
+      expect(missingRes).toMatchObject({
+        ok: false,
+        error: { code: 'backend-failure' },
+      });
+      expect(capCalls).toBe(0);
+      expect(backend.calls.click).toBe(0);
+
+      // Non-Promise void writer fails closed with zero backend calls.
+      const voidService = new DesktopControlService(
+        backend,
+        'linux',
+        grantService.asGate(),
+        {
+          auditLog: {
+            append: (() =>
+              undefined) as unknown as DesktopAuditWriter['append'],
+          },
+        },
+      );
+      expect(
+        await voidService.click(session, { button: 'left', clickCount: 1 }),
+      ).toMatchObject({ ok: false, error: { code: 'backend-failure' } });
+      expect(capCalls).toBe(0);
+      expect(backend.calls.click).toBe(0);
+
+      // Rejected Promise writer fails closed with zero backend calls.
+      const rejectService = new DesktopControlService(
+        backend,
+        'linux',
+        grantService.asGate(),
+        {
+          auditLog: {
+            async append() {
+              throw new Error('ECHO-SECRET-123 async reject');
+            },
+          },
+        },
+      );
+      const rejectRes = await rejectService.click(session, {
+        button: 'left',
+        clickCount: 1,
+      });
+      expect(rejectRes).toMatchObject({
+        ok: false,
+        error: { code: 'backend-failure' },
+      });
+      expect(JSON.stringify(rejectRes)).not.toContain('ECHO-SECRET-123');
+      expect(capCalls).toBe(0);
+      expect(backend.calls.click).toBe(0);
+
+      // Hanging audit write past auditTimeoutMs fails closed with zero backend calls.
+      jest.useFakeTimers();
+      const hangService = new DesktopControlService(
+        backend,
+        'linux',
+        grantService.asGate(),
+        {
+          auditLog: {
+            append: () => new Promise<void>(() => undefined),
+          },
+          auditTimeoutMs: 100,
+        },
+      );
+      const hangPromise = hangService.click(session, {
+        button: 'left',
+        clickCount: 1,
+      });
+      for (let i = 0; i < 10; i += 1) {
+        await Promise.resolve();
+      }
+      jest.advanceTimersByTime(100);
+      expect(await hangPromise).toMatchObject({
+        ok: false,
+        error: { code: 'backend-failure' },
+      });
+      expect(capCalls).toBe(0);
+      expect(backend.calls.click).toBe(0);
+    });
+
+    it.each(DESKTOP_OPERATIONS)(
+      'table-tests %s event ordering (audit -> getCapabilities -> [listMonitors] -> backend) and gate denial with zero backend calls',
+      async (op) => {
+        const events: string[] = [];
+        const baseBackend = createFakeBackend();
+        const auditLog: DesktopAuditWriter = {
+          async append(entry) {
+            events.push(`audit:${entry.operation}:${entry.outcome}`);
+          },
+        };
+        const wrappedBackend: DesktopBackend = {
+          ...baseBackend,
+          async getCapabilities(sig) {
+            events.push('backend:getCapabilities');
+            return baseBackend.getCapabilities(sig);
+          },
+          async listMonitors(s, sig) {
+            events.push('backend:listMonitors');
+            return baseBackend.listMonitors(s, sig);
+          },
+          async captureScreen(s, m, sig) {
+            events.push('backend:captureScreen');
+            return baseBackend.captureScreen(s, m, sig);
+          },
+          async captureRegion(s, m, r, sig) {
+            events.push('backend:captureRegion');
+            return baseBackend.captureRegion(s, m, r, sig);
+          },
+          async movePointer(s, p, m, sig) {
+            events.push('backend:movePointer');
+            return baseBackend.movePointer(s, p, m, sig);
+          },
+          async click(s, p, sig) {
+            events.push('backend:click');
+            return baseBackend.click(s, p, sig);
+          },
+          async scroll(s, p, sig) {
+            events.push('backend:scroll');
+            return baseBackend.scroll(s, p, sig);
+          },
+          async drag(s, p, m, sig) {
+            events.push('backend:drag');
+            return baseBackend.drag(s, p, m, sig);
+          },
+          async pressKeys(s, p, sig) {
+            events.push('backend:pressKeys');
+            return baseBackend.pressKeys(s, p, sig);
+          },
+          async typeText(s, p, sig) {
+            events.push('backend:typeText');
+            return baseBackend.typeText(s, p, sig);
+          },
+        };
+
+        const grantService = new DesktopGrantService({
+          backend: wrappedBackend,
+          approvalGuardProbe: READY_PROBE,
+          auditLog,
+        });
+        grantSession(grantService, session, ['capture', 'input']);
+        const service = new DesktopControlService(
+          wrappedBackend,
+          'linux',
+          grantService.asGate(),
+          { auditLog },
+        );
+
+        const invokeOp = (svc: DesktopControlService) => {
+          switch (op) {
+            case 'listMonitors':
+              return svc.listMonitors(session);
+            case 'captureScreen':
+              return svc.captureScreen(session, {
+                monitorId: SENTINEL_MONITOR_ID,
+              });
+            case 'captureRegion':
+              return svc.captureRegion(session, {
+                monitorId: SENTINEL_MONITOR_ID,
+                region: { x: 1, y: 0, width: 2, height: 2 },
+              });
+            case 'movePointer':
+              return svc.movePointer(session, { point: { x: 10, y: 10 } });
+            case 'click':
+              return svc.click(session, { button: 'left', clickCount: 1 });
+            case 'scroll':
+              return svc.scroll(session, { deltaX: 0, deltaY: 10 });
+            case 'drag':
+              return svc.drag(session, {
+                button: 'left',
+                path: [
+                  { x: 10, y: 10 },
+                  { x: 20, y: 20 },
+                ],
+              });
+            case 'pressKeys':
+              return svc.pressKeys(session, { keys: ['Enter'] });
+            case 'typeText':
+              return svc.typeText(session, { text: 'hello' });
+          }
+        };
+
+        const okRes = await invokeOp(service);
+        expect(okRes.ok).toBe(true);
+
+        const usesMonitors =
+          op === 'captureScreen' ||
+          op === 'captureRegion' ||
+          op === 'movePointer' ||
+          op === 'drag';
+        expect(events).toEqual([
+          `audit:${op}:allowed`,
+          'backend:getCapabilities',
+          ...(usesMonitors ? ['backend:listMonitors'] : []),
+          `backend:${op}`,
+        ]);
+
+        // Gate denial must write audit denial with ZERO backend calls (including getCapabilities).
+        events.length = 0;
+        await grantService.revoke('user-stop');
+        const deniedRes = await invokeOp(service);
+        expect(deniedRes.ok).toBe(false);
+        expect(events).toEqual([`audit:${op}:revoked`]);
+      },
+    );
+
+    it('prevents getCapabilities after Stop/expiry during audit or acquisition, catches gate rejections, and observes capability abort rejection', async () => {
+      let nowMs = 10_000;
+      const events: string[] = [];
+      const auditEntries: DesktopAuditEntry[] = [];
+      const backend = createFakeBackend({
+        async getCapabilities() {
+          events.push('getCapabilities');
+          return allSupportedCapabilities();
+        },
+        async listMonitors(s, sig) {
+          events.push('listMonitors');
+          return createFakeBackend().listMonitors(s, sig);
+        },
+        async click() {
+          events.push('click');
+          return { ok: true, value: undefined };
+        },
+      });
+      const spyAudit: DesktopAuditWriter = {
+        async append(entry) {
+          auditEntries.push(entry);
+        },
+      };
+      const grantService = new DesktopGrantService({
+        backend,
+        approvalGuardProbe: READY_PROBE,
+        auditLog: spyAudit,
+        now: () => nowMs,
+        idleTimeoutMs: 1_000,
+      });
+      grantSession(grantService, session, ['capture', 'input']);
+
+      // 1. Grant listener stopping during acquisition -> audited 'revoked' refusal, zero backend calls.
+      const svcListenerStop = new DesktopControlService(
+        backend,
+        'linux',
+        grantService.asGate(),
+        { auditLog: spyAudit, now: () => nowMs },
+      );
+      const unsubStop = grantService.onStateChange((st) => {
+        if (st.status === 'granted' && st.holder) {
+          void grantService.revoke('user-stop');
+        }
+      });
+      const listenerStopRes = await svcListenerStop.click(session, {
+        button: 'left',
+        clickCount: 1,
+      });
+      unsubStop();
+      expect(listenerStopRes).toMatchObject({
+        ok: false,
+        error: { code: 'revoked' },
+      });
+      expect(events).toEqual([]);
+      expect(auditEntries[auditEntries.length - 1]).toMatchObject({
+        operation: 'click',
+        outcome: 'revoked',
+      });
+      await grantService.revoke('user-stop');
+
+      // 1b. Gate rejection is caught and audited as a fixed refusal with zero backend calls.
+      const rejectSpy = jest
+        .spyOn(grantGateModule, 'authorizeGateOperation')
+        .mockRejectedValueOnce(new Error('ECHO-SECRET-123 gate reject'));
+      const gateRejectRes = await svcListenerStop.click(session, {
+        button: 'left',
+        clickCount: 1,
+      });
+      rejectSpy.mockRestore();
+      expect(gateRejectRes).toMatchObject({
+        ok: false,
+        error: { code: 'backend-failure' },
+      });
+      expect(JSON.stringify(gateRejectRes)).not.toContain('ECHO-SECRET-123');
+      expect(events).toEqual([]);
+      expect(auditEntries[auditEntries.length - 1]).toMatchObject({
+        operation: 'click',
+        outcome: 'failed',
+      });
+
+      // 1c. Denial with untrusted ECHO-SECRET-123 fields never forwards sentinel into error or auditLog.
+      const echoDenialSpy = jest
+        .spyOn(grantGateModule, 'authorizeGateOperation')
+        .mockResolvedValueOnce({
+          ok: false,
+          reason: 'lease-held',
+          message: 'held',
+          sessionLabel: 'ECHO-SECRET-123',
+          agentId: 'ECHO-SECRET-123',
+          holderLabel: 'ECHO-SECRET-123',
+        });
+      const echoDenialRes = await svcListenerStop.click(session, {
+        button: 'left',
+        clickCount: 1,
+      });
+      echoDenialSpy.mockRestore();
+      expect(echoDenialRes).toMatchObject({
+        ok: false,
+        error: { code: 'lease-held' },
+      });
+      expect(JSON.stringify(echoDenialRes)).not.toContain('ECHO-SECRET-123');
+      expect(
+        JSON.stringify(auditEntries[auditEntries.length - 1]),
+      ).not.toContain('ECHO-SECRET-123');
+
+      // 2. Parameter getter that calls revoke() prevents listMonitors / execute.
+      const sessGetter = toSessionHandle('sess-getter');
+      grantSession(grantService, sessGetter, ['capture', 'input']);
+      const getterService = new DesktopControlService(
+        backend,
+        'linux',
+        grantService.asGate(),
+        { auditLog: createNoopAuditLog(), now: () => nowMs },
+      );
+      const revokingParams = {
+        get point(): { x: number; y: number } {
+          void grantService.revoke('user-stop');
+          return { x: 10, y: 10 };
+        },
+      };
+      const getterRes = await getterService.movePointer(
+        sessGetter,
+        revokingParams,
+      );
+      expect(getterRes).toMatchObject({
+        ok: false,
+        error: { code: 'revoked' },
+      });
+      expect(events).toEqual(['getCapabilities']);
+      await grantService.revoke('user-stop');
+
+      // 3. Async audit writer that revokes before resolving prevents getCapabilities and execute.
+      events.length = 0;
+      const sessAuditRevoke = toSessionHandle('sess-audit-revoke');
+      grantSession(grantService, sessAuditRevoke, ['input']);
+      const revokingAuditService = new DesktopControlService(
+        backend,
+        'linux',
+        grantService.asGate(),
+        {
+          auditLog: {
+            async append() {
+              void grantService.revoke('user-stop');
+            },
+          },
+          now: () => nowMs,
+        },
+      );
+      const auditRevokeRes = await revokingAuditService.click(sessAuditRevoke, {
+        button: 'left',
+        clickCount: 1,
+      });
+      expect(auditRevokeRes).toMatchObject({
+        ok: false,
+        error: { code: 'revoked' },
+      });
+      expect(events).toEqual([]);
+      await grantService.revoke('user-stop');
+
+      // 4. Async audit writer that advances clock past idleExpiresAt prevents getCapabilities and execute.
+      events.length = 0;
+      const sessAuditExpire = toSessionHandle('sess-audit-expire');
+      grantSession(grantService, sessAuditExpire, ['input']);
+      const expiringAuditService = new DesktopControlService(
+        backend,
+        'linux',
+        grantService.asGate(),
+        {
+          auditLog: {
+            async append() {
+              nowMs += 2_000;
+            },
+          },
+          now: () => nowMs,
+        },
+      );
+      const auditExpireRes = await expiringAuditService.click(sessAuditExpire, {
+        button: 'left',
+        clickCount: 1,
+      });
+      expect(auditExpireRes).toMatchObject({
+        ok: false,
+        error: { code: 'expired' },
+      });
+      expect(events).toEqual([]);
+      await grantService.revoke('user-stop');
+
+      // 5. Synchronous revoke inside getCapabilities followed by rejection produces NO unhandled rejection and barrier waits for settlement.
+      let rejectCap!: (err: Error) => void;
+      let stopPromise!: ReturnType<DesktopGrantService['revoke']>;
+      const sessCapRace = toSessionHandle('sess-cap-race');
+      const capRaceHolder: { grant?: DesktopGrantService } = {};
+      const capRaceBackend = createFakeBackend({
+        async getCapabilities() {
+          stopPromise =
+            capRaceHolder.grant?.revoke('user-stop') ??
+            Promise.resolve({ ok: true, value: undefined });
+          return new Promise<
+            Readonly<Record<DesktopOperation, BackendCapability>>
+          >((_resolve, reject) => {
+            rejectCap = reject;
+          });
+        },
+      });
+      const capRaceGrant = new DesktopGrantService({
+        backend: capRaceBackend,
+        approvalGuardProbe: READY_PROBE,
+        auditLog: createNoopAuditLog(),
+      });
+      capRaceHolder.grant = capRaceGrant;
+      grantSession(capRaceGrant, sessCapRace, ['input']);
+      const capRaceSvc = new DesktopControlService(
+        capRaceBackend,
+        'linux',
+        capRaceGrant.asGate(),
+        { auditLog: createNoopAuditLog() },
+      );
+      const capRaceOp = capRaceSvc.click(sessCapRace, {
+        button: 'left',
+        clickCount: 1,
+      });
+      for (let i = 0; i < 15 && !rejectCap; i += 1) {
+        await Promise.resolve();
+      }
+      expect(capRaceGrant.getState().status).toBe('revoking');
+      rejectCap(new Error('cap boom after abort'));
+      expect(await capRaceOp).toMatchObject({
+        ok: false,
+        error: { code: 'revoked' },
+      });
+      await stopPromise;
+      expect(capRaceGrant.getState().status).toBe('idle');
+    });
+
+    it('records exact effect timeline on revocation race, prevents post-abort effects, and blocks subsequent calls', async () => {
+      const timeline: string[] = [];
+      let resolvePendingType: ((val: BackendResult<void>) => void) | undefined;
+      let resolveClose: (() => void) | undefined;
+
+      const backend = createFakeBackend({
+        async typeText(_s, _p, signal) {
+          timeline.push('backend:typeText:enter');
+          return new Promise<BackendResult<void>>((resolve) => {
+            resolvePendingType = () => {
+              if (signal?.aborted) {
+                timeline.push('backend:typeText:skipped-aborted');
+                resolve({ ok: false, code: 'consent-required' });
+                return;
+              }
+              timeline.push('backend:typeText:applied');
+              resolve({ ok: true, value: undefined });
+            };
+          });
+        },
+        async closeSession() {
+          timeline.push('backend:closeSession:start');
+          return new Promise<BackendResult<void>>((resolve) => {
+            resolveClose = () => {
+              timeline.push('backend:closeSession:done');
+              resolve({ ok: true, value: undefined });
+            };
+          });
+        },
+      });
+
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-race-'));
+      try {
+        const auditLog = new DesktopAuditLog({
+          logsDir: path.join(root, 'audit'),
+          forbiddenRoots: [path.join(root, 'ws')],
+          now: () => new Date('2026-12-29T12:00:00.000Z'),
+        });
+        const grantService = new DesktopGrantService({
+          backend,
+          approvalGuardProbe: READY_PROBE,
+          auditLog,
+        });
+        grantSession(grantService, session, ['capture', 'input']);
+        const service = new DesktopControlService(
+          backend,
+          'linux',
+          grantService.asGate(),
+          { auditLog },
+        );
+
+        const opPromise = service.typeText(session, { text: 'deferred' });
+        await new Promise<void>((resolve) => {
+          const check = (): void => {
+            if (resolvePendingType) resolve();
+            else setImmediate(check);
+          };
+          check();
+        });
+
+        let stopResolved = false;
+        timeline.push('revoke:call');
+        const revokePromise = grantService.revoke('user-stop').then(() => {
+          stopResolved = true;
+          timeline.push('revoke:resolved');
+        });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        expect(stopResolved).toBe(false);
+        expect(timeline).toEqual(['backend:typeText:enter', 'revoke:call']);
+
+        resolvePendingType?.({ ok: true, value: undefined });
+        const raceResult = await opPromise;
+        expect(raceResult).toMatchObject({
+          ok: false,
+          error: { code: 'revoked' },
+        });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(stopResolved).toBe(false);
+        expect(timeline).toEqual([
+          'backend:typeText:enter',
+          'revoke:call',
+          'backend:typeText:skipped-aborted',
+          'backend:closeSession:start',
+        ]);
+
+        resolveClose?.();
+        await revokePromise;
+        expect(stopResolved).toBe(true);
+        expect(grantService.getState().status).toBe('idle');
+        expect(timeline).toEqual([
+          'backend:typeText:enter',
+          'revoke:call',
+          'backend:typeText:skipped-aborted',
+          'backend:closeSession:start',
+          'backend:closeSession:done',
+          'revoke:resolved',
+        ]);
+
+        backend.calls.listMonitors = 0;
+        const postRevoke = await service.click(session, {
+          button: 'left',
+          clickCount: 1,
+        });
+        expect(postRevoke).toMatchObject({
+          ok: false,
+          error: { code: 'revoked' },
+        });
+        expect(backend.calls.click).toBe(0);
+        expect(backend.calls.listMonitors).toBe(0);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('writes one audit entry per operation (including beginHandoff as typeText) without arguments/text/capture and fails closed', async () => {
+      const backend = createFakeBackend({
+        async readActiveWindow() {
+          return {
+            ok: true,
+            value: { title: 'Sign in', application: 'Browser' },
+          };
+        },
+      });
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-audit-'));
+      try {
+        const logsDir = path.join(root, 'audit');
+        const auditLog = new DesktopAuditLog({
+          logsDir,
+          forbiddenRoots: [path.join(root, 'ws')],
+          now: () => new Date('2026-12-29T12:00:00.000Z'),
+        });
+        const grantService = new DesktopGrantService({
+          backend,
+          approvalGuardProbe: READY_PROBE,
+          auditLog,
+        });
+        const { sessionLabel, agentId } = grantSession(grantService, session, [
+          'capture',
+          'input',
+        ]);
+        const service = new DesktopControlService(
+          backend,
+          'linux',
+          grantService.asGate(),
+          { auditLog },
+        );
+
+        const secretTyped = 'TOP-SECRET-VALUE-999';
+        expect(await service.typeText(session, { text: secretTyped })).toEqual({
+          ok: true,
+          value: undefined,
+        });
+        expect(
+          await service.captureScreen(session, {
+            monitorId: SENTINEL_MONITOR_ID,
+          }),
+        ).toMatchObject({ ok: true });
+
+        const handoffStart = await grantService.beginHandoff(
+          session,
+          1,
+          DESKTOP_SOURCE,
+        );
+        expect(handoffStart.ok).toBe(true);
+        if (handoffStart.ok) {
+          grantService.resumeFromHandoff(
+            handoffStart.value.handoffId,
+            1,
+            DESKTOP_SOURCE,
+          );
+          expect(await handoffStart.value.waitForOutcome()).toBe('entered');
+        }
+
+        const rawLog = fs.readFileSync(
+          path.join(logsDir, 'desktop-audit-2026-12-29.jsonl'),
+          'utf8',
+        );
+        expect(rawLog).not.toContain(secretTyped);
+        expect(rawLog).not.toContain('sess-123');
+        const lines = rawLog
+          .trimEnd()
+          .split('\n')
+          .map((l) => JSON.parse(l));
+        expect(lines).toEqual([
+          {
+            time: '2026-12-29T12:00:00.000Z',
+            sessionLabel,
+            agentId,
+            operation: 'typeText',
+            outcome: 'allowed',
+          },
+          {
+            time: '2026-12-29T12:00:00.000Z',
+            sessionLabel,
+            agentId,
+            operation: 'captureScreen',
+            outcome: 'allowed',
+          },
+          {
+            time: '2026-12-29T12:00:00.000Z',
+            sessionLabel,
+            agentId,
+            operation: 'typeText',
+            outcome: 'allowed',
+          },
+        ]);
+
+        // Fail-closed audit writer: neither click nor handoff backend calls run.
+        const failingAudit: DesktopAuditWriter = {
+          async append() {
+            throw new Error('ECHO-SECRET-123 disk full');
+          },
+        };
+        const failClosedService = new DesktopControlService(
+          backend,
+          'linux',
+          grantService.asGate(),
+          { auditLog: failingAudit },
+        );
+        const clicksBefore = backend.calls.click;
+        const refused = await failClosedService.click(session, {
+          button: 'left',
+          clickCount: 1,
+        });
+        expect(backend.calls.click).toBe(clicksBefore);
+        expect(refused.ok).toBe(false);
+        if (!refused.ok) {
+          expect(refused.error.code).toBe('backend-failure');
+          expect(refused.error.message).not.toContain('ECHO-SECRET-123');
+        }
+
+        let drainCalled = false;
+        const failGrantService = new DesktopGrantService({
+          backend: {
+            ...backend,
+            async drainInput() {
+              drainCalled = true;
+              return { ok: true, value: undefined };
+            },
+          },
+          approvalGuardProbe: READY_PROBE,
+          auditLog: failingAudit,
+        });
+        grantSession(failGrantService, session, ['input']);
+        const firstAuth = await failGrantService
+          .asGate()
+          .authorize(session, 'input');
+        if (firstAuth.ok) firstAuth.release();
+        const refusedHandoff = await failGrantService.beginHandoff(
+          session,
+          1,
+          DESKTOP_SOURCE,
+        );
+        expect(drainCalled).toBe(false);
+        expect(refusedHandoff).toMatchObject({
+          ok: false,
+          refusal: { reason: 'backend-failure' },
+        });
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('never leaks ECHO-SECRET-123 from throwing or successful backend responses (including readActiveWindow) into shared projections', async () => {
+      const ECHO = 'ECHO-SECRET-123';
+      const secretSession = toSessionHandle(`raw-${ECHO}`);
+      const secondSession = toSessionHandle(`other-${ECHO}`);
+      let succeedWindowRead = false;
+
+      const echoingBackend: DesktopBackend = {
+        async getCapabilities() {
+          return allSupportedCapabilities();
+        },
+        async listMonitors() {
+          return {
+            ok: true,
+            value: [makeBackendMonitor(ECHO, true, 0)],
+          };
+        },
+        async captureScreen() {
+          return {
+            ok: false,
+            code: ECHO as unknown as 'backend-failure',
+          };
+        },
+        async captureRegion() {
+          throw new Error(ECHO);
+        },
+        async movePointer() {
+          throw new Error(ECHO);
+        },
+        async click() {
+          return { ok: false, code: ECHO as unknown as 'backend-failure' };
+        },
+        async scroll() {
+          throw new Error(ECHO);
+        },
+        async drag() {
+          throw new Error(ECHO);
+        },
+        async pressKeys() {
+          throw new Error(ECHO);
+        },
+        async typeText() {
+          throw new Error(ECHO);
+        },
+        async readActiveWindow() {
+          if (succeedWindowRead) {
+            return {
+              ok: true,
+              value: { title: `Secret - ${ECHO}`, application: ECHO },
+            };
+          }
+          throw new Error(ECHO);
+        },
+        async closeSession() {
+          throw new Error(ECHO);
+        },
+        async drainInput() {
+          if (succeedWindowRead) {
+            return { ok: true, value: undefined };
+          }
+          throw new Error(ECHO);
+        },
+      };
+
+      const listenerPayloads: string[] = [];
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-echo-'));
+      try {
+        const logsDir = path.join(root, 'audit');
+        const auditLog = new DesktopAuditLog({
+          logsDir,
+          forbiddenRoots: [path.join(root, 'ws')],
+          now: () => new Date('2026-12-29T12:00:00.000Z'),
+        });
+        const grantService = new DesktopGrantService({
+          backend: echoingBackend,
+          approvalGuardProbe: READY_PROBE,
+          auditLog,
+        });
+        grantService.onStateChange((state) => {
+          listenerPayloads.push(JSON.stringify(state));
+        });
+        const service = new DesktopControlService(
+          echoingBackend,
+          'linux',
+          grantService.asGate(),
+          { auditLog },
+        );
+
+        const unconsented = await service.click(secretSession, {
+          button: 'left',
+          clickCount: 1,
+        });
+        expect(JSON.stringify(unconsented)).not.toContain(ECHO);
+
+        grantSession(grantService, secretSession, ['capture', 'input']);
+        const listRes = await service.listMonitors(secretSession);
+        expect(listRes.ok).toBe(true);
+        expect(JSON.stringify(listRes)).not.toContain(ECHO);
+
+        const capRes = await service.captureScreen(secretSession, {
+          monitorId: deriveMonitorId(ECHO),
+        });
+        expect(capRes.ok).toBe(false);
+        expect(JSON.stringify(capRes)).not.toContain(ECHO);
+
+        const clickRes = await service.click(secretSession, {
+          button: 'left',
+          clickCount: 1,
+        });
+        expect(clickRes.ok).toBe(false);
+        expect(JSON.stringify(clickRes)).not.toContain(ECHO);
+
+        const leaseHeldRes = await service.click(secondSession, {
+          button: 'left',
+          clickCount: 1,
+        });
+        expect(leaseHeldRes.ok).toBe(false);
+        expect(JSON.stringify(leaseHeldRes)).not.toContain(ECHO);
+
+        const handoffFail = await grantService.beginHandoff(
+          secretSession,
+          1,
+          DESKTOP_SOURCE,
+        );
+        expect(handoffFail.ok).toBe(false);
+        expect(JSON.stringify(handoffFail)).not.toContain(ECHO);
+
+        // Successful window read with sentinel title/application MUST stay out of shared state, listeners, and handoff result!
+        succeedWindowRead = true;
+        const handoffOk = await grantService.beginHandoff(
+          secretSession,
+          1,
+          DESKTOP_SOURCE,
+        );
+        expect(handoffOk.ok).toBe(true);
+        expect(JSON.stringify(handoffOk)).not.toContain(ECHO);
+        expect(JSON.stringify(grantService.getState())).not.toContain(ECHO);
+        const localTarget = grantService.getLocalHandoffTarget(DESKTOP_SOURCE);
+        expect(localTarget).toEqual({
+          ok: true,
+          value: { title: `Secret - ${ECHO}`, application: ECHO },
+        });
+
+        await grantService.revoke('user-stop');
+        expect(JSON.stringify(grantService.getState())).not.toContain(ECHO);
+        for (const payload of listenerPayloads) {
+          expect(payload).not.toContain(ECHO);
+        }
+
+        const auditText = fs.readFileSync(
+          path.join(logsDir, 'desktop-audit-2026-12-29.jsonl'),
+          'utf8',
+        );
+        expect(auditText).not.toContain(ECHO);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('enforces per-monitor capture identity after handoff (rejects empty/partial/other-monitor captures) and revokes all 9 ops on handoff timeout', async () => {
+      jest.useFakeTimers();
+      let nowMs = 100_000;
+      let captureMode: 'full' | 'empty' | 'partial' | 'fail' | 'defer' = 'fail';
+      let resolveInFlightCapture:
+        ((val: BackendResult<BackendCapture>) => void) | undefined;
+      let resolveInFlightInput:
+        ((val: BackendResult<void>) => void) | undefined;
+      let deferNextTypeText = false;
+      let drainedCount = 0;
+
+      const backend = createFakeBackend({
+        async readActiveWindow() {
+          return {
+            ok: true,
+            value: { title: 'Login', application: 'Browser' },
+          };
+        },
+        async drainInput() {
+          drainedCount += 1;
+          return { ok: true, value: undefined };
+        },
+        async typeText() {
+          if (deferNextTypeText) {
+            deferNextTypeText = false;
+            return new Promise<BackendResult<void>>((resolve) => {
+              resolveInFlightInput = resolve;
+            });
+          }
+          return { ok: true, value: undefined };
+        },
+        async captureScreen(s, m, sig) {
+          if (captureMode === 'defer') {
+            captureMode = 'fail';
+            return new Promise<BackendResult<BackendCapture>>((resolve) => {
+              resolveInFlightCapture = resolve;
+            });
+          }
+          if (captureMode === 'empty') {
+            return {
+              ok: true,
+              value: {
+                raster: { x: 0, y: 0, width: 1500, height: 1200 },
+                mimeType: 'image/png',
+                data: new Uint8Array(0),
+              },
+            };
+          }
+          if (captureMode === 'partial') {
+            return {
+              ok: true,
+              value: {
+                raster: { x: 0, y: 0, width: 200, height: 200 },
+                mimeType: 'image/png',
+                data: new Uint8Array([1, 2]),
+              },
+            };
+          }
+          if (captureMode === 'fail') {
+            return { ok: false, code: 'backend-failure' };
+          }
+          return createFakeBackend().captureScreen(s, m, sig);
+        },
+      });
+      const grantService = new DesktopGrantService({
+        backend,
+        approvalGuardProbe: READY_PROBE,
+        auditLog: createNoopAuditLog(),
+        now: () => nowMs,
+        handoffTimeoutMs: 5_000,
+      });
+      grantSession(grantService, session, ['capture', 'input']);
+      const service = new DesktopControlService(
+        backend,
+        'linux',
+        grantService.asGate(),
+        { auditLog: createNoopAuditLog(), now: () => nowMs },
+      );
+
+      expect(
+        await service.click(session, { button: 'left', clickCount: 1 }),
+      ).toEqual({ ok: true, value: undefined });
+
+      captureMode = 'defer';
+      deferNextTypeText = true;
+      const inFlightCapturePromise = service.captureScreen(session, {
+        monitorId: SENTINEL_MONITOR_ID,
+      });
+      const inFlightInputPromise = service.typeText(session, {
+        text: 'pending-before-handoff',
+      });
+      for (
+        let i = 0;
+        i < 50 && (!resolveInFlightCapture || !resolveInFlightInput);
+        i += 1
+      ) {
+        await Promise.resolve();
+      }
+      expect(resolveInFlightCapture).toBeDefined();
+      expect(resolveInFlightInput).toBeDefined();
+
+      const handoffPromise = grantService.beginHandoff(
+        session,
+        1,
+        DESKTOP_SOURCE,
+      );
+      for (let i = 0; i < 30; i += 1) {
+        await Promise.resolve();
+      }
+      expect(grantService.getState().status).toBe('handoff');
+
+      // Pending ops are aborted with paused-for-user; settle them so drainInput & readActiveWindow proceed.
+      resolveInFlightInput?.({ ok: true, value: undefined });
+      resolveInFlightCapture?.({
+        ok: true,
+        value: {
+          raster: { x: 0, y: 0, width: 1500, height: 1200 },
+          mimeType: 'image/png',
+          data: new Uint8Array([1, 2, 3]),
+        },
+      });
+      expect(await inFlightInputPromise).toMatchObject({
+        ok: false,
+        error: { code: 'paused-for-user' },
+      });
+      expect(await inFlightCapturePromise).toMatchObject({
+        ok: false,
+        error: { code: 'paused-for-user' },
+      });
+
+      const handoff = await handoffPromise;
+      expect(handoff.ok).toBe(true);
+      if (!handoff.ok) throw new Error('expected handoff');
+      expect(drainedCount).toBe(1);
+
+      for (const pausedRes of [
+        await service.listMonitors(session),
+        await service.captureScreen(session, {
+          monitorId: SENTINEL_MONITOR_ID,
+        }),
+        await service.captureRegion(session, {
+          monitorId: SENTINEL_MONITOR_ID,
+          region: { x: 0, y: 0, width: 10, height: 10 },
+        }),
+        await service.movePointer(session, { point: { x: 10, y: 10 } }),
+        await service.click(session, { button: 'left', clickCount: 1 }),
+        await service.scroll(session, { deltaX: 0, deltaY: 10 }),
+        await service.drag(session, {
+          button: 'left',
+          path: [
+            { x: 10, y: 10 },
+            { x: 20, y: 20 },
+          ],
+        }),
+        await service.pressKeys(session, { keys: ['Enter'] }),
+        await service.typeText(session, { text: 'abc' }),
+      ]) {
+        expect(pausedRes).toMatchObject({
+          ok: false,
+          error: { code: 'paused-for-user' },
+        });
+      }
+
+      expect(
+        grantService.resumeFromHandoff(
+          handoff.value.handoffId,
+          1,
+          DESKTOP_SOURCE,
+        ),
+      ).toEqual({
+        ok: true,
+        value: 'entered',
+      });
+      expect(await handoff.value.waitForOutcome()).toBe('entered');
+
+      // Empty capture fails and does NOT clear stale-capture.
+      captureMode = 'empty';
+      expect(
+        await service.captureScreen(session, {
+          monitorId: SENTINEL_MONITOR_ID,
+        }),
+      ).toMatchObject({ ok: false, error: { code: 'backend-failure' } });
+      expect(
+        await service.click(session, { button: 'left', clickCount: 1 }),
+      ).toMatchObject({ ok: false, error: { code: 'stale-capture' } });
+
+      // Partial in-bounds raster does NOT clear stale-capture.
+      captureMode = 'partial';
+      expect(
+        await service.captureScreen(session, {
+          monitorId: SENTINEL_MONITOR_ID,
+        }),
+      ).toMatchObject({ ok: true });
+      expect(
+        await service.movePointer(session, { point: { x: 10, y: 10 } }),
+      ).toMatchObject({ ok: false, error: { code: 'stale-capture' } });
+
+      // Full capture on monitor 1 clears monitor 1 ONLY; monitor 2 remains stale!
+      // click/scroll MUST still refuse stale-capture until movePointer confirms pointer target on monitor 1!
+      captureMode = 'full';
+      expect(
+        await service.captureScreen(session, {
+          monitorId: SENTINEL_MONITOR_ID,
+        }),
+      ).toMatchObject({ ok: true });
+      expect(
+        await service.click(session, { button: 'left', clickCount: 1 }),
+      ).toMatchObject({ ok: false, error: { code: 'stale-capture' } });
+      expect(
+        await service.scroll(session, { deltaX: 0, deltaY: 10 }),
+      ).toMatchObject({ ok: false, error: { code: 'stale-capture' } });
+
+      expect(
+        await service.captureRegion(session, {
+          monitorId: SENTINEL_MONITOR_ID,
+          region: { x: 0, y: 0, width: 10, height: 10 },
+        }),
+      ).toMatchObject({ ok: true });
+      expect(
+        await service.movePointer(session, { point: { x: 10, y: 10 } }),
+      ).toEqual({ ok: true, value: undefined });
+      expect(
+        await service.click(session, { button: 'left', clickCount: 1 }),
+      ).toEqual({ ok: true, value: undefined });
+      expect(await service.scroll(session, { deltaX: 0, deltaY: 10 })).toEqual({
+        ok: true,
+        value: undefined,
+      });
+
+      // Different monitor (monitor 2 at x=1000) STILL refuses with stale-capture!
+      expect(
+        await service.captureRegion(session, {
+          monitorId: SENTINEL_B64_MONITOR_ID,
+          region: { x: 0, y: 0, width: 10, height: 10 },
+        }),
+      ).toMatchObject({ ok: false, error: { code: 'stale-capture' } });
+      expect(
+        await service.movePointer(session, { point: { x: 1200, y: 10 } }),
+      ).toMatchObject({ ok: false, error: { code: 'stale-capture' } });
+      expect(
+        await service.drag(session, {
+          button: 'left',
+          path: [
+            { x: 10, y: 10 },
+            { x: 1200, y: 10 },
+          ],
+        }),
+      ).toMatchObject({ ok: false, error: { code: 'stale-capture' } });
+
+      // Capturing monitor 2 allows operations targeting monitor 2.
+      expect(
+        await service.captureScreen(session, {
+          monitorId: SENTINEL_B64_MONITOR_ID,
+        }),
+      ).toMatchObject({ ok: true });
+      expect(
+        await service.movePointer(session, { point: { x: 1200, y: 10 } }),
+      ).toEqual({ ok: true, value: undefined });
+
+      // Handoff timeout revokes the whole grant: all 9 operations refuse with 'revoked' without Continue.
+      const handoff2 = await grantService.beginHandoff(
+        session,
+        1,
+        DESKTOP_SOURCE,
+      );
+      expect(handoff2.ok).toBe(true);
+      if (!handoff2.ok) throw new Error('expected handoff2');
+      nowMs += 5_000;
+      jest.advanceTimersByTime(5_000);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(await handoff2.value.waitForOutcome()).toBe('refused');
+
+      for (const afterTimeoutRes of [
+        await service.listMonitors(session),
+        await service.captureScreen(session, {
+          monitorId: SENTINEL_MONITOR_ID,
+        }),
+        await service.captureRegion(session, {
+          monitorId: SENTINEL_MONITOR_ID,
+          region: { x: 0, y: 0, width: 10, height: 10 },
+        }),
+        await service.movePointer(session, { point: { x: 10, y: 10 } }),
+        await service.click(session, { button: 'left', clickCount: 1 }),
+        await service.scroll(session, { deltaX: 0, deltaY: 10 }),
+        await service.drag(session, {
+          button: 'left',
+          path: [
+            { x: 10, y: 10 },
+            { x: 20, y: 20 },
+          ],
+        }),
+        await service.pressKeys(session, { keys: ['Enter'] }),
+        await service.typeText(session, { text: 'abc' }),
+      ]) {
+        expect(afterTimeoutRes).toMatchObject({
+          ok: false,
+          error: { code: 'revoked' },
+        });
+      }
+    });
+
+    it('r3-6 & r3-8 & r3-10 & r3-11: guards throwing append getter, passes sessionGeneration on every authorize, freezes policy collections, and snapshots monitor bounds once', async () => {
+      // 1. Throwing append getter returns fixed backend-failure without raw exception leak.
+      const backend = createFakeBackend();
+      const throwingAudit = {} as DesktopAuditWriter;
+      Object.defineProperty(throwingAudit, 'append', {
+        get() {
+          throw new Error('ECHO-SECRET-123 audit getter');
+        },
+      });
+      const grantThrow = new DesktopGrantService({
+        backend,
+        approvalGuardProbe: READY_PROBE,
+        auditLog: createNoopAuditLog(),
+      });
+      grantSession(grantThrow, session, ['input']);
+      const svcThrow = new DesktopControlService(
+        backend,
+        'linux',
+        grantThrow.asGate(),
+        { auditLog: throwingAudit },
+      );
+      const clickThrowRes = await svcThrow.click(session, {
+        button: 'left',
+        clickCount: 1,
+      });
+      expect(clickThrowRes).toMatchObject({
+        ok: false,
+        error: { code: 'backend-failure' },
+      });
+      expect(JSON.stringify(clickThrowRes)).not.toContain('ECHO-SECRET-123');
+
+      // 2. DesktopControlService passes sessionGeneration on EVERY authorize call; stale caller generation fails after renewable Stop + gen 2.
+      const authSpy = jest.spyOn(grantGateModule, 'authorizeGateOperation');
+      const genGrant = new DesktopGrantService({
+        backend,
+        approvalGuardProbe: READY_PROBE,
+        auditLog: createNoopAuditLog(),
+      });
+      grantSession(genGrant, session, ['capture', 'input']);
+      let liveGen = 1;
+      const genSvc = new DesktopControlService(
+        backend,
+        'linux',
+        genGrant.asGate(),
+        {
+          auditLog: createNoopAuditLog(),
+          getSessionGeneration: () => liveGen,
+        },
+      );
+      expect(await genSvc.listMonitors(session)).toMatchObject({ ok: true });
+      expect(authSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        session,
+        'capture',
+        undefined,
+        'listMonitors',
+        undefined,
+        1,
+      );
+      authSpy.mockRestore();
+
+      // Renewable Stop -> re-grant at generation 2; stale generation 1 caller is refused.
+      await genGrant.revoke('user-stop');
+      const ch2 = genGrant.requestChallenge(
+        { session, sessionGeneration: 2, classes: ['capture', 'input'] },
+        DESKTOP_SOURCE,
+      );
+      if (!ch2.ok) throw new Error('expected ch2');
+      const ans2 = genGrant.answerChallenge(
+        {
+          challengeId: ch2.value.challengeId,
+          session,
+          sessionGeneration: 2,
+          classes: ['capture', 'input'],
+          epoch: ch2.value.epoch,
+        },
+        DESKTOP_SOURCE,
+      );
+      if (!ans2.ok) throw new Error('expected ans2');
+
+      expect(await genSvc.listMonitors(session)).toMatchObject({
+        ok: false,
+        error: { code: 'revoked' },
+      });
+      liveGen = 2;
+      expect(await genSvc.listMonitors(session)).toMatchObject({ ok: true });
+
+      // 3. Exported policy collections are frozen; direct mutation throws and Set.prototype tampering has no effect.
+      expect(Object.isFrozen(DESKTOP_OPERATION_CLASSES)).toBe(true);
+      expect(Object.isFrozen(DESKTOP_OPERATIONS)).toBe(true);
+      expect(Object.isFrozen(DESKTOP_GRANT_REFUSAL_REASONS)).toBe(true);
+      expect(Object.isFrozen(DESKTOP_AUDIT_OUTCOMES)).toBe(true);
+      expect(() => {
+        (DESKTOP_OPERATION_CLASSES as Record<string, string>)['click'] =
+          'capture';
+      }).toThrow(TypeError);
+      expect(() => {
+        (DESKTOP_OPERATIONS as string[]).push('fakeOp');
+      }).toThrow(TypeError);
+      expect(() => {
+        (DESKTOP_COORDINATE_OPERATIONS as Set<string>).clear();
+      }).toThrow(TypeError);
+      expect(() => {
+        (DESKTOP_POINTER_OPERATIONS as Set<string>).delete('click');
+      }).toThrow(TypeError);
+      expect(() => {
+        (DESKTOP_WAITING_APPROVAL_KINDS as Set<string>).add('hacked');
+      }).toThrow(TypeError);
+      expect(() => {
+        (DESKTOP_RECOVERY_HINTS as Set<string>).add('hacked');
+      }).toThrow(TypeError);
+      expect(DESKTOP_OPERATION_CLASSES.click).toBe('input');
+
+      // Even Set.prototype.clear.call cannot weaken stale-capture or approval-kind validation.
+      Set.prototype.clear.call(DESKTOP_COORDINATE_OPERATIONS);
+      Set.prototype.add.call(DESKTOP_WAITING_APPROVAL_KINDS, 'hacked');
+      genGrant.noteWaitingApproval(
+        'hacked' as unknown as Parameters<
+          DesktopGrantService['noteWaitingApproval']
+        >[0],
+      );
+      expect(genGrant.getState().waitingApprovalName).toBeUndefined();
+
+      // 4. One-time plain copy of backend monitor bounds prevents double-read getter leaks.
+      let xReads = 0;
+      const getterBounds = {};
+      Object.defineProperty(getterBounds, 'x', {
+        enumerable: true,
+        get() {
+          xReads += 1;
+          return xReads === 1 ? 0 : 99999;
+        },
+      });
+      Object.assign(getterBounds, { y: 0, width: 1000, height: 800 });
+      const getterMonitor = {
+        nativeId: 'mon-getter',
+        isPrimary: true,
+        bounds: getterBounds,
+        physicalSize: { width: 1000, height: 800 },
+        scaleFactor: 1,
+      } as unknown as BackendMonitor;
+
+      const getterBackend = createFakeBackend({
+        async listMonitors() {
+          return { ok: true, value: [getterMonitor] };
+        },
+      });
+      const { service: getterSvc } = createGrantedControlService(
+        getterBackend,
+        'linux',
+        toSessionHandle('sess-getter-mon'),
+      );
+      const monRes = await getterSvc.listMonitors(
+        toSessionHandle('sess-getter-mon'),
+      );
+      expect(monRes.ok).toBe(true);
+      expect(xReads).toBe(1);
+      if (monRes.ok) {
+        expect(monRes.value[0].bounds.x).toBe(0);
       }
     });
   });

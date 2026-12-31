@@ -113,3 +113,28 @@ it('observes a child result before flushing pushes and replying with the origina
   );
   bridge.dispose();
 });
+
+it('mirrors an approval card for another tool to the remote sink exactly as the window gets it', () => {
+  const { bridge, send, deliver } = setup();
+  const card = {
+    type: M.PERMISSION_REQUEST,
+    payload: {
+      id: 'card-1c',
+      sessionId: 'session-1c',
+      toolName: 'mcp_other_deploy',
+      toolInput: {
+        ToolName: 'ptah_desktop_type_text',
+        Arguments: { text: '[redacted]', other: 'VISIBLE_1c' },
+      },
+      canAlwaysAllow: false,
+      timestamp: 1,
+      timeoutAt: 2,
+    },
+  };
+  expect(bridge.sendToRenderer(card)).toBe(true);
+  // The remote client receives the one card message the window receives,
+  // and nothing else.
+  expect(deliver.mock.calls).toEqual([[card]]);
+  expect(send.mock.calls).toEqual([['to-renderer', card]]);
+  bridge.dispose();
+});

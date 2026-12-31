@@ -892,6 +892,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       try {
         return await dispatch(current);
       } catch (error) {
+        // A launch refusal keeps its own error for every provider.
+        if (isLaunchRefusal(error)) throw error;
         if (
           error instanceof CodexUnsupportedMethodError &&
           error.method === 'turn/start'
@@ -900,6 +902,26 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         throw apiFailure(error);
       }
     };
+    /** The launch refusal, kept as it is through the failure paths below. */
+    let launchRefusal: unknown;
+    /** Set once the first turn started; later turns are not a launch. */
+    let launched = false;
+    /**
+     * The launch check. It runs before each runtime open up to the first turn,
+     * including the fallback open of that turn, and right before the first
+     * turn is dispatched. A later fallback open is not a launch.
+     */
+    const checkLaunch = (): void => {
+      if (launched) return;
+      try {
+        options.checkLaunch?.();
+      } catch (error: unknown) {
+        launchRefusal = error;
+        throw error;
+      }
+    };
+    const isLaunchRefusal = (error: unknown): boolean =>
+      launchRefusal !== undefined && error === launchRefusal;
     const openContext = async (
       identity: CodexThreadIdentity | undefined,
       fallbackMethod?: string,
@@ -925,6 +947,11 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
           },
         });
       }
+      // No await between this check and the runtime open below. A refusal
+      // takes the failure path of the first open. The runtime open has no
+      // pre-spawn hook, so its own awaits (executable selection, admission)
+      // run after this check; the check before the first dispatch covers them.
+      checkLaunch();
       const opening =
         fallbackMethod && this.runtime.openFallback
           ? this.runtime.openFallback(
@@ -1084,13 +1111,16 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         try {
           await retryConfig(error);
         } catch (retryError: unknown) {
-          emit({
-            type: 'error',
-            content: 'Codex rejected the essential lane configuration.',
-          });
+          const refused = isLaunchRefusal(retryError);
+          if (!refused)
+            emit({
+              type: 'error',
+              content: 'Codex rejected the essential lane configuration.',
+            });
           await close();
           if (resume && this.writers.get(resume.threadId) === reservation)
             this.writers.delete(resume.threadId);
+          if (refused) throw retryError;
           // Drop the rejected key and any nested diagnostics from the retry.
           if (isApi) throw apiFailure(error);
           throw new Error('Codex rejected the essential lane configuration.', {
@@ -1101,7 +1131,11 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         await close();
         if (resume && this.writers.get(resume.threadId) === reservation)
           this.writers.delete(resume.threadId);
-        if (isApi && !(error instanceof CodexLaneResumeIdentityError))
+        if (
+          isApi &&
+          !isLaunchRefusal(error) &&
+          !(error instanceof CodexLaneResumeIdentityError)
+        )
           throw apiFailure(error);
         throw error;
       }
@@ -1276,15 +1310,18 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       return new Promise<number>((resolve, reject) => {
         const start = async (): Promise<void> => {
           try {
+            // The account read awaits, so the check runs in the dispatch
+            // itself, with no await before turn/start.
             const startTurn = () =>
-              requireLiveAccount(opened, () =>
-                opened.startTurn({
+              requireLiveAccount(opened, () => {
+                checkLaunch();
+                return opened.startTurn({
                   text,
                   signal: abort.signal,
                   ...(attachments && { attachments }),
                   ...(skill && { skill }),
-                }),
-              );
+                });
+              });
             let receipt: CodexTurnReceipt;
             try {
               receipt = await withCodexLaneStartupTimeout(startTurn(), abort);
@@ -1312,6 +1349,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
               receipt = await withCodexLaneStartupTimeout(startTurn(), abort);
             }
             hasTurnHistory = true;
+            launched = true;
             // Cleared in the same synchronous step that registers the turn.
             starting = false;
             if (closed) {
@@ -1333,17 +1371,24 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
             for (const event of pending.splice(0)) processEvent(event);
           } catch (error: unknown) {
             starting = false;
+            // A launch refusal keeps its own message and error.
+            const refused = isLaunchRefusal(error);
             emit({
               type: 'error',
-              content: 'Codex lane turn failed to start.',
+              content:
+                refused && error instanceof Error
+                  ? error.message
+                  : 'Codex lane turn failed to start.',
             });
             await close();
             reject(
-              isApi
-                ? apiFailure(error)
-                : error instanceof Error
-                  ? error
-                  : new Error('Codex lane turn failed'),
+              refused
+                ? error
+                : isApi
+                  ? apiFailure(error)
+                  : error instanceof Error
+                    ? error
+                    : new Error('Codex lane turn failed'),
             );
           }
         };
@@ -1426,8 +1471,20 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     const runCompact = async (): Promise<number> => {
       compacting = true;
       try {
-        await requireLiveAccount(opened, () => opened.compact());
+        await requireLiveAccount(opened, () => {
+          checkLaunch();
+          return opened.compact();
+        });
+        launched = true;
         return 0;
+      } catch (error: unknown) {
+        // A refused first compact closes the context like a refused turn.
+        if (isLaunchRefusal(error)) {
+          if (error instanceof Error)
+            emit({ type: 'error', content: error.message });
+          await close();
+        }
+        throw error;
       } finally {
         compacting = false;
       }
@@ -1459,6 +1516,9 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       // The last point before the first dispatch: a stopped lane starts no turn.
       if (abort.signal.aborted || closed)
         throw new Error('Codex lane aborted before its first turn');
+      // The runtime open, the catalog wait and the skill lookup awaited after
+      // the check before the open.
+      checkLaunch();
     } catch (error) {
       await close();
       releaseReservation();

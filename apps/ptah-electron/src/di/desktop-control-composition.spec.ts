@@ -1,14 +1,17 @@
 import 'reflect-metadata';
+jest.mock('electron', () => ({ app: { getPath: () => '/ptah-test/logs' } }));
+
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import ts from 'typescript';
 import { container as rootContainer, type DependencyContainer } from 'tsyringe';
 import {
   DESKTOP_OPERATIONS,
-  DesktopControlService,
+  CapabilityFirstDesktopPort,
   toSessionHandle,
 } from '@ptah-extension/desktop-control';
-import type { Logger } from '@ptah-extension/vscode-core';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { desktopApprovalGuard, type Logger } from '@ptah-extension/vscode-core';
 import {
   DESKTOP_CAPABILITIES_TOKEN,
   type IDesktopCapabilities,
@@ -90,9 +93,20 @@ function createMockLogger(): Logger {
   } as unknown as Logger;
 }
 
+function createContainer(folders: string[] = []): DependencyContainer {
+  const child = rootContainer.createChildContainer();
+  child.register(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+    useValue: { getWorkspaceFolders: () => folders },
+  });
+  child.register(PLATFORM_TOKENS.PLATFORM_INFO, {
+    useValue: { extensionPath: '/ptah-test/app' },
+  });
+  return child;
+}
+
 describe('desktop-control DI composition', () => {
-  it('registers DESKTOP_CAPABILITIES_TOKEN with a real DesktopControlService', async () => {
-    const child = rootContainer.createChildContainer();
+  it('registers DESKTOP_CAPABILITIES_TOKEN with the capability check first', async () => {
+    const child = createContainer();
     const logger = createMockLogger();
 
     registerDesktopControl(child, logger, 'linux');
@@ -101,7 +115,7 @@ describe('desktop-control DI composition', () => {
     const port = child.resolve<IDesktopCapabilities>(
       DESKTOP_CAPABILITIES_TOKEN,
     );
-    expect(port).toBeInstanceOf(DesktopControlService);
+    expect(port).toBeInstanceOf(CapabilityFirstDesktopPort);
 
     const caps = await port.getCapabilities();
     expect(caps.platform).toBe('linux');
@@ -122,10 +136,58 @@ describe('desktop-control DI composition', () => {
     }
   });
 
+  it('refuses desktop operations through the composed port and leaves no grant active', async () => {
+    const child = createContainer();
+    registerDesktopControl(child, createMockLogger(), 'linux');
+    const port = child.resolve<IDesktopCapabilities>(
+      DESKTOP_CAPABILITIES_TOKEN,
+    );
+
+    const session = toSessionHandle('composed-session');
+
+    for (const result of [
+      await port.click(session, { button: 'left', clickCount: 1 }),
+      await port.typeText(session, { text: 'hello' }),
+      await port.captureScreen(session, { monitorId: 'm00000000' }),
+    ]) {
+      expect(result.ok).toBe(false);
+    }
+    expect(desktopApprovalGuard.isGrantActive()).toBe(false);
+  });
+
+  it('has no production caller that opens or answers a consent challenge', () => {
+    const callers: string[] = [];
+    const flagged: string[] = [];
+    for (const root of ['libs/backend', 'apps/ptah-electron/src']) {
+      for (const file of collectTsFiles(path.join(WORKSPACE_ROOT, root))) {
+        if (/\.spec\.ts$/.test(file)) continue;
+        // The arbiter itself defines the challenge methods.
+        if (file.includes(`${path.sep}desktop-control${path.sep}src`)) continue;
+        const text = fs.readFileSync(file, 'utf8');
+        if (/\.(requestChallenge|answerChallenge)\(/.test(text)) {
+          callers.push(path.relative(WORKSPACE_ROOT, file));
+        }
+        if (/desktopControl: true/.test(text)) {
+          flagged.push(path.relative(WORKSPACE_ROOT, file));
+        }
+      }
+    }
+    expect(callers).toEqual([]);
+    expect(flagged).toEqual([]);
+  });
+
+  it('binds nothing when an open folder contains the audit log', () => {
+    const child = createContainer(['/ptah-test']);
+    const logger = createMockLogger();
+    registerDesktopControl(child, logger, 'linux');
+    expect(logger.error).toHaveBeenCalledTimes(1);
+    expect(child.isRegistered(DESKTOP_CAPABILITIES_TOKEN)).toBe(false);
+  });
+
   it('degrades without throwing and logs at error when container registration fails', () => {
     const logger = createMockLogger();
     const brokenContainer = {
-      register: jest.fn(() => {
+      resolve: jest.fn(() => {
         throw new Error('container locked');
       }),
     } as unknown as DependencyContainer;

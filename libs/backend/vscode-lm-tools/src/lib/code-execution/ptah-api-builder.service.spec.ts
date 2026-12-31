@@ -146,6 +146,9 @@ jest.mock('@ptah-extension/vscode-core', () => ({
   ),
   Logger: class LoggerStub {},
   FileSystemManager: class FileSystemManagerStub {},
+  // The namespaces call the real guard; no grant is bound in this spec.
+  desktopApprovalGuard: jest.requireActual('@ptah-extension/vscode-core')
+    .desktopApprovalGuard,
   // Used only by the REAL git namespace the worktree-capture suite below
   // loads with `jest.requireActual`: git itself never runs.
   execGit: jest.fn(),
@@ -250,6 +253,7 @@ import {
 } from './ptah-api-builder.service';
 import { buildDesktopNamespace } from './namespace-builders';
 import { describeApi, executeCode } from './mcp-core/code-execution.engine';
+import { DESKTOP_GRANT_API_POLICY } from './mcp-core/desktop-grant-api-policy';
 import { runWithMcpRequestContext } from './mcp-core/mcp-request-context';
 import type { DiagnosticsCacheInvalidator } from '../diagnostics/diagnostics-cache-invalidator.service';
 import type { SurfaceStateService } from '../surface';
@@ -1144,6 +1148,20 @@ describe('PtahAPIBuilder.build() — documented API against the callable surface
     }
     expect(message).toContain('ptah.harness is unavailable');
     expect(message).not.toContain('SDK_PLUGIN_LOADER');
+  });
+
+  it('gives a desktop grant class to each path of the namespaces this spec builds without a mock', () => {
+    // The barrel builders are mocked to empty objects above, so this walks
+    // only the namespaces built in this file (route, cron, webSearch and the
+    // other inline ones). It is not a check of every runtime path.
+    const { scope } = describeApi(built());
+    expect(scope.size).toBeGreaterThan(10);
+    const unclassified = [...scope].filter(
+      (path) =>
+        !path.endsWith('.unavailable') &&
+        !Object.hasOwn(DESKTOP_GRANT_API_POLICY, path),
+    );
+    expect(unclassified).toEqual([]);
   });
 
   it('holds only object literals: a class instance has no public surface', () => {

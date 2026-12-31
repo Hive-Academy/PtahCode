@@ -845,6 +845,45 @@ describe('CursorCliAdapter', () => {
       expect(mockSend).not.toHaveBeenCalled();
     });
 
+    it('creates no agent when the grant starts before Agent.create', async () => {
+      const grant = { active: true };
+      const checkLaunch = jest.fn(() => {
+        if (grant.active) throw new Error('desktop grant active');
+      });
+      const handle = await adapter.runSdk({ ...defaultOptions, checkLaunch });
+      const segments: CliOutputSegment[] = [];
+      handle.onSegment?.((segment) => segments.push(segment));
+      await expect(handle.done).resolves.toBe(1);
+      expect(checkLaunch).toHaveBeenCalledTimes(1);
+      expect(mockCreate).not.toHaveBeenCalled();
+      expect(mockSend).not.toHaveBeenCalled();
+      expect(segments.filter((segment) => segment.type === 'error')).toEqual([
+        { type: 'error', content: 'desktop grant active' },
+      ]);
+    });
+
+    it('closes the created agent and sends nothing when the grant starts during Agent.create', async () => {
+      const grant = { active: false };
+      const checkLaunch = jest.fn(() => {
+        if (grant.active) throw new Error('desktop grant active');
+      });
+      mockCreate.mockImplementationOnce(async () => {
+        grant.active = true;
+        return { agentId: 'agent-abc', send: mockSend, close: mockClose };
+      });
+      const handle = await adapter.runSdk({ ...defaultOptions, checkLaunch });
+      const segments: CliOutputSegment[] = [];
+      handle.onSegment?.((segment) => segments.push(segment));
+      await expect(handle.done).resolves.toBe(1);
+      expect(checkLaunch).toHaveBeenCalledTimes(2);
+      expect(mockCreate).toHaveBeenCalledTimes(1);
+      expect(mockClose).toHaveBeenCalledTimes(1);
+      expect(mockSend).not.toHaveBeenCalled();
+      expect(segments.filter((segment) => segment.type === 'error')).toEqual([
+        { type: 'error', content: 'desktop grant active' },
+      ]);
+    });
+
     it('cancels the run on abort and resolves done with 1', async () => {
       const handle = await adapter.runSdk(defaultOptions);
       handle.onOutput(() => {

@@ -47,6 +47,7 @@ import 'reflect-metadata';
 // static import so the SUT sees the mocked module. Mirrors the pattern used
 // by `output-validation.service.spec.ts` in agent-generation.
 jest.mock('@ptah-extension/vscode-core', () => ({
+  desktopApprovalGuard: { registerSite: jest.fn(), isGrantActive: () => false },
   TOKENS: {
     PTAH_API_BUILDER: Symbol.for('PtahAPIBuilder'),
     LOGGER: Symbol.for('Logger'),

@@ -911,6 +911,18 @@ describe('SettingsRpcHandlers', () => {
       expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
     });
 
+    it('refuses desktopControl.enabled and writes nothing', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      expect(
+        await call<{ success: boolean }>(h, 'settings:set', {
+          key: 'desktopControl.enabled',
+          value: true,
+        }),
+      ).toMatchObject({ success: false });
+      expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['an unusable selection', { kind: 'ollama', model: '' }],
       ['a valid selection', { kind: 'ollama', model: 'tev1' }],
@@ -1421,6 +1433,41 @@ describe('SettingsRpcHandlers', () => {
       );
       expect(result.result.imported).toContain('config:model.selected');
       expect(result.result.skipped).not.toContain('config:model.selected');
+    });
+
+    it('refuses desktopControl.enabled from an imported file and writes nothing for it', async () => {
+      const h = makeHarness();
+      (h.userInteraction.showOpenDialog as jest.Mock).mockResolvedValue([
+        '/tmp/desktop-control.json',
+      ]);
+      const config = {
+        'desktopControl.enabled': true,
+        'model.selected': 'claude-opus-4-7',
+      };
+      seedFile(JSON.stringify(makeValidExport({ config })));
+      h.importService.importSettings.mockResolvedValue(
+        makeImportResult({
+          skipped: Object.keys(config).map((key) => `config:${key}`),
+        }),
+      );
+      h.handlers.register();
+
+      const { result } = await call<{ result: SettingsImportResult }>(
+        h,
+        'settings:import',
+      );
+      expect(result.imported).toEqual(['config:model.selected']);
+      expect(result.errors).toEqual([
+        expect.stringContaining(
+          'config:desktopControl.enabled: Change desktop control',
+        ),
+      ]);
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledTimes(1);
+      expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalledWith(
+        'ptah',
+        'desktopControl.enabled',
+        expect.anything(),
+      );
     });
 
     it('refuses legacy and ineligible pins and reserves Setup keys for the paired RPC', async () => {

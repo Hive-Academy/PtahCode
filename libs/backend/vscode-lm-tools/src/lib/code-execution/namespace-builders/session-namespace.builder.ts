@@ -19,6 +19,7 @@
  * silent no-op (the rule `ptah-api-builder.service.ts` applies to the report
  * router).
  */
+import { desktopApprovalGuard } from '@ptah-extension/vscode-core';
 import type {
   ISessionHandoff,
   ISessionSpawner,
@@ -144,6 +145,9 @@ export function buildSessionNamespace(
 
   return {
     start: async (input) => {
+      // Same guards as the `ptah_session_*` tools: start, send and handoff
+      // start or message another session while an agent holds the desktop.
+      desktopApprovalGuard.assert('ptah_session_start', input);
       const spawner = requireSpawner();
       const result = await spawner.start({
         ...input,
@@ -176,13 +180,15 @@ export function buildSessionNamespace(
       return result;
     },
 
-    send: async (input) =>
-      requireSpawner().send({
+    send: async (input) => {
+      desktopApprovalGuard.assert('ptah_session_send', input);
+      return requireSpawner().send({
         callerSessionId: caller(),
         childSessionId: input.childSessionId,
         message: input.message,
         mode: input.mode ?? 'queue',
-      }),
+      });
+    },
 
     status: async (childSessionId) =>
       requireSpawner().status({ callerSessionId: caller(), childSessionId }),
@@ -218,6 +224,7 @@ export function buildSessionNamespace(
     },
 
     handoff: async (input) => {
+      desktopApprovalGuard.assert('ptah_session_handoff', input);
       const handoff = deps.getHandoff();
       if (!handoff) throw new Error(SESSION_HANDOFF_UNAVAILABLE_MESSAGE);
       return handoff.handoff({ ...input, callerSessionId: caller() });

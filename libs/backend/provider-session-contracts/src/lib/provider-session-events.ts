@@ -76,8 +76,11 @@ export interface ProviderApprovalRequest {
   readonly desktopToolName?: string;
   /**
    * The fixed name of the tool that runs when the call's arguments claim to be
-   * a desktop tool but its name or title says otherwise. The card then shows
-   * this tool and its real input. Display only.
+   * a desktop tool but its name or title says otherwise. `input` is then that
+   * tool's input with only the desktop typed fields (`text`, `keys`) masked,
+   * at the top level and in each wrapper argument object (`Arguments`,
+   * `arguments`, `tool_input`), or the full desktop mask when the input
+   * cannot be masked field by field. Display only.
    */
   readonly conflictingToolName?: string;
 }

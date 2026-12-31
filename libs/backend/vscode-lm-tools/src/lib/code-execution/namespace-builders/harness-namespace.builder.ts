@@ -10,6 +10,7 @@
  * Pattern: namespace-builders/json-namespace.builder.ts
  */
 
+import { desktopApprovalGuard } from '@ptah-extension/vscode-core';
 import { z } from 'zod';
 import {
   HarnessConfigUpdatesSchema,
@@ -781,6 +782,9 @@ export function buildHarnessNamespace(
       allowedTools?: string[],
       scope?: HarnessSkillScope,
     ): Promise<HarnessCreateSkillDraftResult> {
+      // Same guard and error as the `ptah_harness_create_skill` tool, so
+      // `execute_code` cannot create a skill draft during a desktop grant.
+      desktopApprovalGuard.assert('ptah_harness_create_skill');
       const sanitizedName = sanitizeSkillSlug(name);
 
       if (sanitizedName.length === 0 || sanitizedName === 'unnamed') {
@@ -924,6 +928,7 @@ export function buildHarnessNamespace(
       targets?: McpInstallTarget[],
       scope?: HarnessSkillScope,
     ): Promise<HarnessMcpInstallOutcome> {
+      desktopApprovalGuard.assert('ptah_harness_install_mcp_server');
       if (!mcpInstaller) {
         throw new Error(
           'MCP installation is unavailable: no MCP installer is wired into the harness namespace on this host. ' +
@@ -1073,6 +1078,7 @@ export function buildHarnessNamespace(
       configUpdates: Partial<HarnessConfig>,
       isConfigComplete?: boolean,
     ) {
+      desktopApprovalGuard.assert('ptah_harness_propose_config');
       const parsed = HarnessConfigUpdatesSchema.safeParse(configUpdates);
       if (!parsed.success) {
         const issues = parsed.error.issues

@@ -106,8 +106,10 @@ interface Pending {
 }
 
 /**
- * Consumes the request before invoking the SDK, so concurrent replies cannot
- * both win. Each request is denied when its deadline passes unanswered.
+ * Consumes the request right after the SDK accepts the reply, with no await
+ * in between, so concurrent replies cannot both win. A refused reply leaves
+ * the request pending. Each request is denied when its deadline passes
+ * unanswered.
  */
 export class PendingPermissionIndex {
   private readonly pending = new Map<string, Pending>();
@@ -200,9 +202,12 @@ export class PendingPermissionIndex {
     const entry = this.pending.get(response.id);
     if (!entry || entry.sessionId !== sessionId)
       throw new PermissionAnswerError();
+    // The handler can refuse the answer by throwing (an agent controls the
+    // desktop). The entry and its timer stay then, so the answer can be sent
+    // again and the deadline still closes the request.
+    const handled = this.handler.handleResponse(response.id, response);
     this.take(response.id);
-    if (!this.handler.handleResponse(response.id, response))
-      throw new PermissionAnswerError();
+    if (!handled) throw new PermissionAnswerError();
     await writer.enqueue('worker:permission.answered', {
       requestId: response.id,
       decision: response.decision,

@@ -175,6 +175,13 @@ export interface ISdkPermissionHandler {
   ): boolean;
 
   /**
+   * Settle a pending AskUserQuestion request as declined, with no answer.
+   * The host calls it for an answer refused while an agent controls the
+   * desktop. False when no such request is pending.
+   */
+  declineQuestion?(id: string): boolean;
+
+  /**
    * Get the current permission level
    * Used by SessionLifecycleManager to set initial SDK permissionMode at query creation
    */

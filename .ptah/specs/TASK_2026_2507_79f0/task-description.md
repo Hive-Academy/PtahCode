@@ -44,6 +44,8 @@ one agent at a time, show a stop control, and let the user take the desktop back
 7. The audit log holds one entry per operation, and holds no capture data.
 8. A visual check of the consent prompt and the stop control passes in both themes.
 9. Unit tests cover lease grant, lease refusal, lease expiry and revocation.
+10. While a desktop control grant, a consent request or a user handoff is active, Ptah accepts no approval from any source: permission cards, question answers, consent dialogs, review cards for bots and skills, settings that widen agent permissions, installs and pairing. Stop and revoke always work. Tests use a simulated input source and never the real desktop.
+11. No grant is possible before the masking of typed desktop text is on main and tested, and before the approval check of criterion 10 is in place at every call site.
 
 ## Risks
 

@@ -109,7 +109,10 @@ export interface LaneTurnSettingsResult {
 
 /** A provider rejected the turn input before delivery. */
 export class LaneTurnInputRefusal extends Error {
-  constructor(readonly reason: string, options?: ErrorOptions) {
+  constructor(
+    readonly reason: string,
+    options?: ErrorOptions,
+  ) {
     super(reason, options);
     this.name = 'LaneTurnInputRefusal';
   }
@@ -205,6 +208,20 @@ export interface CliCommandOptions extends LaneAccountBindingFields {
    * Adapters that wait during startup should honor it before the first dispatch.
    */
   readonly startupSignal?: AbortSignal;
+  /**
+   * Launch check from the manager; it throws while the launch is refused
+   * (a desktop grant is active or pending). Adapters call it synchronously,
+   * with no await between the call and the step it guards:
+   * - directly before the first model turn is dispatched (the first prompt
+   *   sent, a gated prompt released, or `turn/start`), and
+   * - directly before the process or SDK session is started, where the
+   *   adapter controls that start. A respawn or fallback open before the
+   *   first turn started counts as a start.
+   * A throw keeps its identity: it is not wrapped as an account, API or
+   * crash error, and it takes the adapter's normal failure cleanup. Later
+   * turns of a live lane, and their respawns, do not call it.
+   */
+  readonly checkLaunch?: () => void;
   readonly task: string;
   readonly workingDirectory: string;
   readonly files?: string[];
@@ -432,9 +449,10 @@ export interface AgentMessagingCapabilities {
 export function bestMessagingCapability(
   capabilities: CliAdapterManifest | AgentMessagingCapabilities,
 ): AgentMessagingCapability {
-  const messaging = 'messaging' in capabilities
-    ? legacyMessagingCapabilities(capabilities)
-    : capabilities;
+  const messaging =
+    'messaging' in capabilities
+      ? legacyMessagingCapabilities(capabilities)
+      : capabilities;
   if (messaging.steer) {
     return 'steer';
   }

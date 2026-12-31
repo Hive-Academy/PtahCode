@@ -5,7 +5,11 @@
  * via the VS Code webview UI.
  */
 
-import type { Logger, WebviewManager } from '@ptah-extension/vscode-core';
+import {
+  desktopApprovalGuard,
+  type Logger,
+  type WebviewManager,
+} from '@ptah-extension/vscode-core';
 import {
   MESSAGE_TYPES,
   TabId,
@@ -13,6 +17,8 @@ import {
 } from '@ptah-extension/shared';
 import type { PermissionPromptService } from '../../permission/permission-prompt.service';
 import type { MCPRequest, MCPResponse, ApprovalPromptParams } from '../types';
+
+desktopApprovalGuard.registerSite('approval-prompt');
 
 /**
  * Dependencies for approval prompt handling.
@@ -49,6 +55,18 @@ export async function handleApprovalPrompt(
     toolName,
     requestId: request.id,
   });
+  if (desktopApprovalGuard.isGrantActive()) {
+    return formatApprovalResponse(
+      request,
+      params,
+      {
+        id: '',
+        decision: 'deny',
+        reason: desktopApprovalGuard.refusalText(),
+      },
+      logger,
+    );
+  }
   if (!webviewManager) {
     logger.info('approval_prompt auto-allowed (no WebviewManager)', {
       tool: toolName,
