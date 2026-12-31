@@ -206,13 +206,14 @@ async function setup(profile: 1 | 2 = 2) {
   const main = page(1, 1);
   let caller: ChatDocument | null = main.value;
   const timers: (() => void)[] = [];
+  const connections: ChatConnection[] = [];
   const ledgerPath = join(directory, 'receipts.json');
   const chat = new MachineChat({
     ledgerPath,
     document: () => caller,
     protocolRange: PROFILE2_PROTOCOL_RANGE,
-    createConnection: (options) =>
-      new ChatConnection({
+    createConnection: (options) => {
+      const connection = new ChatConnection({
         ...options,
         createClient: box.createClient,
         setTimer: (callback) => {
@@ -220,7 +221,10 @@ async function setup(profile: 1 | 2 = 2) {
           return 0 as unknown as ReturnType<typeof setTimeout>;
         },
         clearTimer: () => undefined,
-      }),
+      });
+      connections.push(connection);
+      return connection;
+    },
   });
   running.push(chat);
   const target = {
@@ -289,6 +293,8 @@ async function setup(profile: 1 | 2 = 2) {
     attach,
     detach,
     event,
+    /** Views that the connection still knows, with their callbacks. */
+    owners: () => connections[0]['owners'].size,
     detached: () =>
       box.methods().filter((method) => method === 'session.detach').length,
     use: (document: ChatDocument | null) => {
@@ -674,6 +680,38 @@ describe('MachineChat', () => {
     await expect(attach('tab', 'lease-1')).resolves.toMatchObject({
       response: { ok: true },
     });
+  });
+
+  it('keeps no view of a document that is gone', async () => {
+    const { attach, owners, detached, use, box, main, event } = await setup();
+    await attach('list', 'lease-1');
+    expect(owners()).toBe(1);
+    for (let document = 2; document < 12; document++) {
+      const next = page(1, document);
+      use(next.value);
+      await expect(attach('tab', 'lease-1')).resolves.toMatchObject({
+        response: { ok: true },
+      });
+      expect(owners()).toBe(2);
+      next.drop();
+      expect(owners()).toBe(1);
+    }
+    expect(detached()).toBe(0);
+    box.peer().onEvent(event(1));
+    expect(main.kinds()).toContain('event');
+  });
+
+  it('keeps no view of a failed first attach', async () => {
+    const { attach, owners, box } = await setup();
+    await attach('list', 'lease-1');
+    box.answers.set('session.attach', () => {
+      throw new Profile2CallError({ code: 'NOT_FOUND', reason: 'Gone.' });
+    });
+    for (let n = 0; n < 10; n++)
+      await expect(attach(`tab-${n}`, `failed-${n}`)).resolves.toMatchObject(
+        refused('NOT_FOUND'),
+      );
+    expect(owners()).toBe(1);
   });
 
   it('keeps the view of a newer attach that overlaps one of the same lease', async () => {

@@ -670,14 +670,17 @@ export class MachineChat implements SessionLeases {
     return lease;
   }
 
-  /** Release one exact lease. The connection detaches after the last one. */
+  /**
+   * Release one exact lease. The connection forgets its view, and detaches the
+   * session after the last one.
+   */
   release(lease: Lease): void {
     const id = leaseKey(lease.owner, lease.leaseId);
     const view = this.views.get(id);
     if (!view || !sameTarget(view.lease, lease)) return;
     this.views.delete(id);
-    // detachView() handles a lost connection itself and does not reject.
-    void view.handle.detach();
+    // close() handles a lost connection itself and does not reject.
+    void view.handle.close();
   }
 
   dropDocument(webContentsId: number, document: number): void {

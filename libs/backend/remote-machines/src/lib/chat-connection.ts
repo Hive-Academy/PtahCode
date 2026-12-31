@@ -134,7 +134,10 @@ export interface ChatViewHandle {
   readonly generation: number;
   getProgress(): ViewProgress;
   attach(options?: ChatAttachOptions): Promise<ChatAttachResult>;
+  /** Releases the session. The handle can attach again. */
   detach(): Promise<void>;
+  /** Releases the session for good and forgets this view and its callbacks. */
+  close(): Promise<void>;
 }
 
 export interface ChatConnectionOptions {
@@ -1211,6 +1214,7 @@ export class ChatConnection {
         return this.attachView(owner.ownerId, owner.sessionId, options);
       },
       detach: () => this.detachView(owner.ownerId, owner.sessionId, openGen),
+      close: () => this.closeView(owner),
     };
   }
 
@@ -1528,6 +1532,23 @@ export class ChatConnection {
     } catch {
       // Detach best-effort when connection closes concurrently.
     }
+  }
+
+  /**
+   * Detach a view and forget it. A view that replaced it under the same key
+   * stays. The owner goes at once, so a slow detach cannot remove a later one.
+   */
+  private async closeView(owner: ViewOwnerState): Promise<void> {
+    const { key, openGeneration } = owner;
+    if (this.owners.get(key)?.openGeneration !== openGeneration) return;
+    const detached = this.detachView(
+      owner.ownerId,
+      owner.sessionId,
+      openGeneration,
+    );
+    owner.disposed = true;
+    this.owners.delete(key);
+    await detached;
   }
 
   private getOrCreateWireRefs(sessionId: Id): Set<string> {

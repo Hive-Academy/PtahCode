@@ -610,6 +610,53 @@ describe('ChatConnection', () => {
     h.connection.dispose();
   });
 
+  it('forgets a closed view, and keeps a detached or reopened one', async () => {
+    const h = createHarness(ledger, {
+      protocolRange: PROFILE2_PROTOCOL_RANGE,
+    });
+    await h.connection.connect();
+    const open = () =>
+      h.connection.openView({
+        ownerId: id('owner-1'),
+        workspaceId: WS_ID,
+        sessionId: SESSION_ID,
+      });
+    const progress = () =>
+      h.connection.getViewProgress(id('owner-1'), SESSION_ID);
+    const detaches = () =>
+      h.requests.filter((r) => r.method === 'session.detach').length;
+
+    const first = open();
+    await first.attach();
+    await first.detach();
+    expect(progress()).toMatchObject({ attached: false });
+    await first.attach();
+    expect(progress()).toMatchObject({ attached: true });
+
+    const second = open();
+    await second.attach();
+    await first.close();
+    expect(progress()).toMatchObject({ attached: true });
+    expect(h.connection.getAttachRefCount(SESSION_ID)).toBe(1);
+    expect(detaches()).toBe(1);
+
+    // A view that opens while the detach is on its way is a new one.
+    const closing = second.close();
+    expect(progress()).toBeUndefined();
+    const third = open();
+    await closing;
+    expect(progress()).toMatchObject({ attached: false });
+    expect(detaches()).toBe(2);
+    await expect(second.attach()).rejects.toMatchObject({
+      code: 'NOT_CONNECTED',
+    });
+
+    await third.close();
+    expect(progress()).toBeUndefined();
+    expect(h.connection.getAttachRefCount(SESSION_ID)).toBe(0);
+    h.connection.dispose();
+  });
+
   it('handles offline open without promoting or deduplicating detached received-only frames', async () => {
     const receivedSeqs: number[] = [];
     const h = createHarness(ledger, {
