@@ -688,6 +688,9 @@
         "{workspaceRoot}/scripts/electron-only-chunks.js",
         "{workspaceRoot}/scripts/eager-closure-gate.js",
         "{workspaceRoot}/.github/workflows/publish-electron.yml",
+        "{workspaceRoot}/.github/workflows/sync-release-branch.yml",
+        "{workspaceRoot}/.github/workflows/deploy-docs.yml",
+        "{workspaceRoot}/.github/workflows/deploy-landing.yml",
         {
           "dependentTasksOutputFiles": "**/*.mjs",
           "transitive": false

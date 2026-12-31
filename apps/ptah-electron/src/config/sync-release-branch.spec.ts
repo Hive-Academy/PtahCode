@@ -173,6 +173,109 @@ describe('sync-release-branch workflow: what it may do', () => {
       ).toBe(true);
       expect(runsFor(subject, 'workflow_dispatch')).toBe(true);
     });
+
+    it('still runs for a release merge whose body only mentions a resync', () => {
+      expect(
+        runsFor(
+          'Merge pull request #2400 from Hive-Academy/main\n\nrelease: publish Electron v2.3.0 after a resync of the release branch',
+        ),
+      ).toBe(true);
+      expect(
+        runsFor(
+          'Merge pull request #2401 from Hive-Academy/main\n\nrelease: publish Electron v2.3.1 (chore(release): resync release/docs was done before)',
+        ),
+      ).toBe(true);
+    });
+
+    it('uses the same title text as the sync workflow', () => {
+      const created = /SUBJECT="([^"]+)"/.exec(step('pr').run ?? '');
+      expect(created).not.toBeNull();
+      const title = (created?.[1] ?? '')
+        .replace('$BRANCH', 'release/electron')
+        .replace(/ @ .*$/, '');
+      expect(title).toBe('chore(release): resync release/electron with main');
+      const literal =
+        /contains\(github\.event\.head_commit\.message, '([^']+)'\)/.exec(
+          prepareIf,
+        );
+      expect(literal?.[1]).toBeDefined();
+      expect(title.startsWith(literal?.[1] ?? 'missing')).toBe(true);
+      expect(literal?.[1]).toBe('chore(release): resync release/electron');
+    });
+  });
+});
+
+describe('sync-release-branch workflow: closing superseded pull requests', () => {
+  // A stub `gh` lists three same-repo PRs and one fork PR, and records closes.
+  const run = (failFor = ''): { status: number | null; closed: string[] } => {
+    const dir = mkdtempSync(join(tmpdir(), 'sync-close-spec-'));
+    try {
+      const bin = join(dir, 'bin');
+      mkdirSync(bin);
+      const log = join(dir, 'closed.txt');
+      writeFileSync(log, '');
+      const list = JSON.stringify([
+        {
+          number: 11,
+          headRefName: 'sync/release-electron-100-1',
+          isCrossRepository: false,
+        },
+        {
+          number: 12,
+          headRefName: 'sync/release-electron-my-hand-fix',
+          isCrossRepository: false,
+        },
+        {
+          number: 13,
+          headRefName: 'sync/release-electron-200-1',
+          isCrossRepository: false,
+        },
+        {
+          number: 14,
+          headRefName: 'sync/release-electron-300-1',
+          isCrossRepository: true,
+        },
+      ]);
+      writeFileSync(
+        join(bin, 'gh'),
+        `#!/bin/bash
+if [ "$1 $2" = "pr list" ]; then echo '${list}'; exit 0; fi
+if [ "$1 $2" = "pr close" ]; then
+  echo "$3" >> "${log}"
+  [ "$3" = "${failFor}" ] && exit 1
+  exit 0
+fi
+exit 2
+`,
+        { mode: 0o755 },
+      );
+      const result = spawnSync('bash', ['-c', step('close').run as string], {
+        encoding: 'utf8',
+        env: {
+          PATH: `${bin}:${process.env['PATH']}`,
+          HOME: dir,
+          GH_TOKEN: 'unused',
+          BRANCH: 'release/electron',
+          TARGET: 'electron',
+          CURRENT: 'sync/release-electron-200-1',
+          RUN_URL: 'https://example.invalid/run',
+        },
+      });
+      return {
+        status: result.status,
+        closed: readFileSync(log, 'utf8').split('\n').filter(Boolean),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('closes only generated sync branches of this repository, not the current one', () => {
+    expect(run()).toEqual({ status: 0, closed: ['11'] });
+  });
+
+  it('fails the run when a close fails, so no second PR is opened', () => {
+    expect(run('11').status).not.toBe(0);
   });
 });
 
@@ -212,6 +315,7 @@ describe('sync-release-branch workflow: the sync step on real git', () => {
   const originHas = (ref: string): boolean => {
     const result = spawnSync('git', ['rev-parse', '--verify', '--quiet', ref], {
       cwd: origin,
+      env: { PATH: process.env['PATH'], HOME: dir },
     });
     return result.status === 0;
   };
@@ -259,10 +363,37 @@ describe('sync-release-branch workflow: the sync step on real git', () => {
     git(dir, 'init', '--bare', '-b', 'main', origin);
     git(dir, 'clone', origin, clone);
     git(clone, 'checkout', '-b', 'main');
+    mkdirSync(join(clone, '.github', 'workflows'), { recursive: true });
+    writeFileSync(
+      join(clone, '.github', 'workflows', 'publish-electron.yml'),
+      read('publish-electron.yml'),
+    );
+    git(clone, 'add', '.github');
     commit('a.txt', 'a\n', 'A');
     git(clone, 'push', 'origin', 'main');
     git(clone, 'push', 'origin', 'main:refs/heads/release/electron');
   });
+
+  /** Runs the verify step the way the workflow does, after the sync step. */
+  const runVerify = (outputs: Record<string, string>) => {
+    const summary = join(dir, 'verify-summary.md');
+    writeFileSync(summary, '');
+    return spawnSync('bash', ['-c', step('verify').run as string], {
+      cwd: clone,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env['PATH'],
+        HOME: dir,
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_SYSTEM: '/dev/null',
+        MAIN_SHA: outputs['main_sha'],
+        SYNC_SHA: outputs['sync_sha'],
+        SYNC_BRANCH: outputs['sync_branch'],
+        BRANCH: 'release/electron',
+        GITHUB_STEP_SUMMARY: summary,
+      },
+    });
+  };
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   it('proposes main itself when the release branch is simply behind', () => {
@@ -357,6 +488,51 @@ describe('sync-release-branch workflow: the sync step on real git', () => {
       git(origin, 'rev-parse', `${main}^{tree}`),
     );
     expect(git(origin, 'rev-parse', `${synced}^1`)).toBe(releaseBefore);
+    expect(originRef('refs/heads/release/electron')).toBe(releaseBefore);
+  });
+
+  it('accepts a proposed commit whose publish workflow has the skip text', () => {
+    commit('b.txt', 'b\n', 'B');
+    git(clone, 'push', 'origin', 'main');
+    const run = runSync();
+    const verify = runVerify(run.outputs);
+    expect({ status: verify.status, err: verify.stderr }).toEqual({
+      status: 0,
+      err: '',
+    });
+  });
+
+  it('opens no PR when the publish workflow in the proposed commit lacks the skip text', () => {
+    // Main drops the skip condition, for example a rename of one side only.
+    const file = join(clone, '.github', 'workflows', 'publish-electron.yml');
+    writeFileSync(
+      file,
+      readFileSync(file, 'utf8').replace('resync release/electron', 'resync'),
+    );
+    git(clone, 'add', '.github');
+    git(clone, 'commit', '-m', 'rename one side');
+    git(clone, 'push', 'origin', 'main');
+    const run = runSync();
+    expect(run.status).toBe(0);
+    const verify = runVerify(run.outputs);
+    expect(verify.status).not.toBe(0);
+    expect(verify.stdout + verify.stderr).toContain('Nothing was opened');
+  });
+
+  it('fails closed on a real conflict and pushes no sync branch', () => {
+    // The release branch and main change the same line differently.
+    writeFileSync(join(clone, 'a.txt'), 'release version\n');
+    git(clone, 'commit', '-am', 'release edit');
+    git(clone, 'push', 'origin', 'HEAD:refs/heads/release/electron');
+    git(clone, 'reset', '--hard', 'HEAD~1');
+    commit('a.txt', 'main version\n', 'main edit');
+    git(clone, 'push', 'origin', 'main');
+    const releaseBefore = originRef('refs/heads/release/electron');
+
+    const run = runSync();
+
+    expect(run.status).not.toBe(0);
+    expect(originHas('refs/heads/sync/release-electron-1-1')).toBe(false);
     expect(originRef('refs/heads/release/electron')).toBe(releaseBefore);
   });
 });

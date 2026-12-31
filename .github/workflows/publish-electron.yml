@@ -114,12 +114,14 @@ jobs:
     # Sync Release Branch pull request has the default title "Merge pull request
     # #N from ..." and carries the PR title only as its body, so that case is
     # matched by the PR title text too: merging a sync PR never starts a publish
-    # run by itself; Publish Electron is started by hand.
+    # run by itself; Publish Electron is started by hand. The text must stay equal
+    # to the title that sync-release-branch.yml gives its pull request, and that
+    # workflow refuses to open the PR when this file does not contain it.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'schedule' ||
       (!startsWith(github.event.head_commit.message, 'chore(release):') &&
-      !contains(github.event.head_commit.message, 'chore(release): resync release/'))
+      !contains(github.event.head_commit.message, 'chore(release): resync release/electron'))
     outputs:
       version: ${{ steps.bump.outputs.new_version }}
       tag: ${{ steps.bump.outputs.tag }}

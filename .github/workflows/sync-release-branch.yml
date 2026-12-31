@@ -65,7 +65,7 @@
 #     on every push. Merging the pull request is the deploy.
 #   * release/electron: publish-electron has a `push` trigger. Its `prepare`
 #     job skips a head commit message that starts with `chore(release):` or
-#     that contains `chore(release): resync release/` (the title of this
+#     that contains `chore(release): resync release/electron` (the title of this
 #     pull request). The ruleset allows only the `merge` method, whose default
 #     message is `Merge pull request #N from ...` followed by the PR title as
 #     body, so the second condition is the one that matches: merging this
@@ -320,11 +320,13 @@ jobs:
           echo "Pushed $SYNC_SHA to $SYNC_BRANCH; $BRANCH moves only when the PR merges."
 
       - name: Verify the proposed commit carries main's tree
+        id: verify
         if: steps.sync.outputs.nothing_to_do != 'true'
         env:
           MAIN_SHA: ${{ steps.sync.outputs.main_sha }}
           SYNC_SHA: ${{ steps.sync.outputs.sync_sha }}
           SYNC_BRANCH: ${{ steps.sync.outputs.sync_branch }}
+          BRANCH: release/${{ inputs.target }}
         run: |
           set -euo pipefail
           REMOTE_SHA="$(git ls-remote --heads origin "refs/heads/$SYNC_BRANCH" | cut -f1)"
@@ -341,26 +343,53 @@ jobs:
           fi
           echo ":white_check_mark: \`$SYNC_BRANCH\` ($SYNC_SHA) carries main's tree ($MAIN_SHA)." >> "$GITHUB_STEP_SUMMARY"
 
+          # A push to release/electron runs the publish workflow file of the
+          # pushed commit. The merge of this PR carries main's tree, so the
+          # skip condition for the sync title must be in that tree. If the
+          # title and the condition ever differ, refuse to open the PR: merging
+          # it would start a release.
+          if [ "$BRANCH" = "release/electron" ]; then
+            GUARD="chore(release): resync $BRANCH"
+            PUBLISH_YML="$(git show "$SYNC_SHA:.github/workflows/publish-electron.yml")"
+            if ! grep -qF -- "contains(github.event.head_commit.message, '$GUARD" <<<"$PUBLISH_YML"; then
+              echo "::error::publish-electron.yml in $SYNC_SHA does not skip a push whose message contains '$GUARD'. Merging the sync pull request would start a publish run. Nothing was opened."
+              exit 1
+            fi
+            echo ":white_check_mark: publish-electron.yml in the proposed commit skips a push whose message contains \`$GUARD\`." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       # Only the sync branch of a PREVIOUS run can be stale: the current run
       # has not opened its PR yet. Closing deletes the superseded throwaway
       # branch too. Runs even when nothing needs syncing, because then every
       # older sync PR is moot.
       - name: Close superseded sync pull requests for release/${{ inputs.target }}
+        id: close
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BRANCH: release/${{ inputs.target }}
-          PREFIX: sync/release-${{ inputs.target }}-
+          TARGET: ${{ inputs.target }}
           CURRENT: ${{ steps.sync.outputs.sync_branch }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          # Only the exact form this workflow generates, so a hand-made branch
+          # with a similar name is never closed or deleted.
+          PATTERN="^sync/release-${TARGET}-[0-9]+-[0-9]+\$"
           STALE="$(gh pr list --base "$BRANCH" --state open --limit 100 --json number,headRefName,isCrossRepository \
-            | jq -r --arg p "$PREFIX" --arg c "$CURRENT" '.[] | select((.isCrossRepository | not) and (.headRefName | startswith($p)) and .headRefName != $c) | .number')"
+            | jq -r --arg p "$PATTERN" --arg c "$CURRENT" '.[] | select((.isCrossRepository | not) and (.headRefName | test($p)) and .headRefName != $c) | .number')"
+          FAILED=""
           for NUM in $STALE; do
             echo "Closing superseded sync pull request #$NUM."
-            gh pr close "$NUM" --delete-branch --comment "Superseded by a newer run of the Sync Release Branch workflow: $RUN_URL. Merging an older sync pull request could move $BRANCH back to older content." \
-              || echo "::warning::Could not close #$NUM; close it by hand."
+            if ! gh pr close "$NUM" --delete-branch --comment "Superseded by a newer run of the Sync Release Branch workflow: $RUN_URL. Merging an older sync pull request could move $BRANCH back to older content."; then
+              FAILED="$FAILED #$NUM"
+            fi
           done
+          # Fail before a new PR opens: two open sync PRs are the state this
+          # step exists to prevent.
+          if [ -n "$FAILED" ]; then
+            echo "::error::Could not close the superseded sync pull request(s):$FAILED. Close them by hand, then run this workflow again."
+            exit 1
+          fi
 
       # Creates the PR with the default GITHUB_TOKEN (the repository allows
       # Actions to create pull requests). Nothing in this workflow merges it.
@@ -396,14 +425,18 @@ jobs:
             the deploy.
           - release/electron: the push does not start a publish run, because
             the Publish Electron workflow skips a merge whose message contains
-            \`chore(release): resync release/\` (the title of this pull
-            request). Keep that text if you edit the merge title. Start the
-            Publish Electron workflow by hand after the merge.
+            \`chore(release): resync release/electron\` (the title of this
+            pull request). Keep that text if you edit the merge title. Start
+            the Publish Electron workflow by hand after the merge. A push
+            runs the workflow file of the pushed commit, and this merge
+            carries main's tree, so the guard comes with the merge itself;
+            this run checked that the guard is in the proposed commit.
 
           A newer run closes this pull request if it is superseded; do not merge
           an older sync pull request after a newer one exists.
 
           Do not edit this branch by hand; $SYNC_BRANCH is a throwaway sync branch.
+          Delete it after the merge (the repository does not delete merged branches).
           EOF
             PR_URL="$(gh pr create --base "$BRANCH" --head "$SYNC_BRANCH" --title "$SUBJECT" --body-file "$BODY_FILE")"
             PR_NUMBER="${PR_URL##*/}"
@@ -421,7 +454,7 @@ jobs:
           {
             echo ":information_source: Pull request #$PR_NUMBER is open. This workflow never merges it and dispatches no pipeline."
             if [ "$TARGET" = "electron" ]; then
-              echo ":warning: Merging it pushes to release/electron. The push does not start a publish run while the merge message keeps the text \`chore(release): resync release/\` (the PR title). Start Publish Electron by hand afterwards."
+              echo ":warning: Merging it pushes to release/electron. The push does not start a publish run while the merge message keeps the text \`chore(release): resync release/electron\` (the PR title). Start Publish Electron by hand afterwards."
             else
               echo ":warning: Merging it pushes to release/$TARGET, which deploys on every push. Merging is the deploy."
             fi
