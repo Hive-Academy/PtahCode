@@ -350,6 +350,7 @@ describe('dock overflow planner', () => {
       'done-2',
     ]);
   });
+
   it('treats only a phone dock under 480 px as narrow', () => {
     expect(isNarrowDock(390, true)).toBe(true);
     expect(isNarrowDock(479, true)).toBe(true);

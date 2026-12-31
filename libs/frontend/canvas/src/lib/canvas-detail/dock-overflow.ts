@@ -27,11 +27,6 @@ const SETTLED_MARKERS = 2;
 const MENU_WIDTH_PX = 120;
 const MENU_WIDTH_COMPACT_PX = 44;
 const COMPACT_BELOW_PX = 480;
-/**
- * Below this dock width on a phone layout the dock keeps only the agent in
- * view: the same 480 px line as the compact overflow trigger.
- */
-const NARROW_DOCK_BELOW_PX = COMPACT_BELOW_PX;
 /** Maximum number of agent chips, including the selected pill. */
 export const DOCK_INLINE_MAX = 5;
 
@@ -67,9 +62,12 @@ export function dockCapacity(width: number, markers = SETTLED_MARKERS): number {
   return Math.min(DOCK_INLINE_MAX, 1 + circles);
 }
 
-/** True for a dock on a phone layout that is narrower than 480 px. */
-export function isNarrowDock(width: number, phoneLayout: boolean): boolean {
-  return phoneLayout && Number.isFinite(width) && width < NARROW_DOCK_BELOW_PX;
+/**
+ * True for a dock in a phone viewport (below 480 px) that is itself narrower
+ * than 480 px: the same line as the compact overflow trigger.
+ */
+export function isNarrowDock(width: number, phoneViewport: boolean): boolean {
+  return phoneViewport && Number.isFinite(width) && width < COMPACT_BELOW_PX;
 }
 
 /**
