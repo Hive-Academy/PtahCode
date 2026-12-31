@@ -3190,6 +3190,12 @@ describe('DesktopGrantService', () => {
       ['an unassigned character', '\u0378'],
       ['a lone surrogate', '\ud800'],
       ['a line separator', '\u2028'],
+      ['a combining grapheme joiner', '\u034f'],
+      ['a Hangul choseong filler', '\u115f'],
+      ['a Hangul filler', '\u3164'],
+      ['a halfwidth Hangul filler', '\uffa0'],
+      ['a Khmer inherent vowel', '\u17b4'],
+      ['a blank braille pattern', '\u2800'],
     ])('refuses a title or an application with %s', async (_name, char) => {
       for (const { started } of [
         await handoffTo(`Sign${char}in`),

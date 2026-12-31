@@ -21,10 +21,13 @@ export const MAX_BOUNDED_RETIRED_ENTRIES = 256;
 const MAX_WINDOW_TEXT_LENGTH = 128;
 /**
  * Refuses control, format (bidi controls, zero width, BOM), surrogate,
- * private-use and unassigned characters, and line or paragraph separators:
- * they could hide or reorder the target that the user confirms.
+ * private-use and unassigned characters, line or paragraph separators, and
+ * the characters that draw as blank outside those categories (the combining
+ * grapheme joiner, Hangul and Khmer fillers, the blank braille pattern): they
+ * could hide or reorder the target that the user confirms.
  */
-const UNSAFE_WINDOW_TEXT_PATTERN = /[\p{C}\p{Zl}\p{Zp}]/u;
+const UNSAFE_WINDOW_TEXT_PATTERN =
+  /[\p{C}\p{Zl}\p{Zp}]|\u034f|\u115f|\u1160|\u17b4|\u17b5|\u2800|\u3164|\uffa0/u;
 const VALID_CAPTURE_MIME_TYPES: ReadonlySet<DesktopCaptureProof['mimeType']> =
   new Set(['image/png', 'image/jpeg']);
 
