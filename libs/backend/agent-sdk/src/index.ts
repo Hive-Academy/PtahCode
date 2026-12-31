@@ -924,22 +924,8 @@ export { classifyShellCommand } from './lib/delegate-first/shell-write-classifie
 
 // Remote chat engine (TASK_2026_2589). Plain factories with explicit wiring;
 // nothing composes them in production yet.
-export {
-  RemoteAdmissionError,
-  applyExactEffort,
-  createEditFence,
-  createRemoteAdmission,
-  verifyAppliedEffort,
-  withRemoteQuery,
-  type SettingsProbe,
-} from './lib/remote-admission';
-export {
-  decideRemoteEdit,
-  gateSupport,
-  type GateFailure,
-  type GateSupport,
-  type Settle as SettleRemotePrompt,
-} from './lib/permission/prompt-settlement';
+export { createRemoteAdmission, withRemoteQuery } from './lib/remote-admission';
+export { decideRemoteEdit } from './lib/permission/prompt-settlement';
 export type {
   Admission as RemoteEngineAdmission,
   Answer as RemoteEngineAnswer,
@@ -949,14 +935,7 @@ export type {
   EnginePort as RemoteEnginePort,
   RecoveryOwner as RemoteEngineRecoveryOwner,
   Respondent as RemoteEngineRespondent,
-  EditFence,
-  PromptPort,
-  PromptSettlement,
   RemoteAdmissionWiring,
   RemoteQueryBinding,
-  RemoteSession,
 } from './lib/remote-admission.types';
-export {
-  createProcessHost,
-  type ProcessHost,
-} from './lib/helpers/session-lifecycle/process-ownership';
+export type { ProcessHost } from './lib/helpers/session-lifecycle/process-ownership';
