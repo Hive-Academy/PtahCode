@@ -453,7 +453,10 @@ export class AgentMessageDispatcher {
     // A grant refused the turn before this write: it ran nothing, and the
     // message is queued again, so it is not started.
     if (this.deps.manager.isTurnHeld?.(laneId, envelope.id))
-      return this.parked(attempt, dispatching, result);
+      return this.parked(attempt, dispatching, {
+        ...result,
+        detail: heldDetail(result),
+      });
     const current = this.deps.manager.findAgentInfo(laneId);
     const started = await this.deps.store.transition(
       envelope.id,
@@ -493,19 +496,22 @@ export class AgentMessageDispatcher {
         .getMessageRoutableAgent(laneId)
         ?.pendingMessages.some((entry) => entry.messageId === envelope.id) ??
       false;
-    const next = parked
-      ? await this.deps.store.transition(
-          envelope.id,
-          {
-            state: 'not-started',
-            mode: 'queue-next-turn',
-            route: 'live',
-            everDispatched: envelope.everDispatched ?? false,
-            attemptCount: envelope.attemptCount,
-          },
-          ['dispatching'],
-        )
-      : await this.deps.store.get(envelope.id);
+    // A transition that finds another state (the reconciler already returned a
+    // held envelope to `not-started`) falls back to the stored envelope.
+    const next =
+      (parked
+        ? await this.deps.store.transition(
+            envelope.id,
+            {
+              state: 'not-started',
+              mode: 'queue-next-turn',
+              route: 'live',
+              everDispatched: envelope.everDispatched ?? false,
+              attemptCount: envelope.attemptCount,
+            },
+            ['dispatching'],
+          )
+        : undefined) ?? (await this.deps.store.get(envelope.id));
     return this.outcome(
       attempt,
       'queue-next-turn',
@@ -611,6 +617,19 @@ export class AgentMessageDispatcher {
       agentId: attempt.laneId,
     };
   }
+}
+
+/**
+ * The detail of a message that a desktop grant held: the router's own text
+ * says a new turn started, which is false. An interrupt keeps its statement
+ * that the interrupted turn's work was discarded.
+ */
+function heldDetail(result: AgentMessageOutcome): string {
+  const held =
+    'Queued: an agent controls the desktop. The message is sent when that ends.';
+  return result.mode === 'interrupt-resume' && result.detail
+    ? `${held} ${result.detail}`
+    : held;
 }
 
 /**

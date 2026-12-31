@@ -37,7 +37,11 @@ describe('AgentMessageDispatcher with a turn that a grant held', () => {
           text,
           journaled: true,
         });
-        return { mode: 'start-turn', messageId };
+        return {
+          mode: 'start-turn',
+          messageId,
+          detail: 'this message starts a NEW turn on the same conversation',
+        };
       },
     );
     return h;
@@ -54,6 +58,10 @@ describe('AgentMessageDispatcher with a turn that a grant held', () => {
     expect(await h.store.get(id)).toMatchObject({ state: 'not-started' });
     expect(outcome.receipt).toMatchObject({ state: 'accepted' });
     expect(h.tracked.pendingMessages).toHaveLength(1);
+    // The router said a new turn started; the held message says it is queued.
+    expect(outcome.mode).toBe('queue-next-turn');
+    expect(outcome.detail).toContain('Queued: an agent controls the desktop');
+    expect(outcome.detail).not.toContain('NEW turn');
   });
 
   it('records a turn as started when it was not held', async () => {

@@ -193,6 +193,24 @@ describe('AgentMessageReconciler', () => {
     });
   });
 
+  it('returns a message held before its turn started to not-started', async () => {
+    const h = harness();
+    const id = await parked(h);
+    await flushTakes(h, id);
+    // The refusal came from `continue()` itself: no turn-started was emitted.
+    h.events.emit('agent:turn-held', {
+      agentId: h.agentId,
+      messageId: id,
+      turnSeq: 2,
+    });
+    await settleEvents();
+    expect(await h.store.get(id)).toMatchObject({ state: 'not-started' });
+    // It is cancellable again, and a redelivery can start it.
+    expect(await h.coordinator.cancel(h.agentId, id, user)).toMatchObject({
+      state: 'cancelled',
+    });
+  });
+
   it('keeps the body of a permanent continuation rejection and offers Retry and Cancel', async () => {
     const h = harness();
     const id = await parked(h, 'keep me');

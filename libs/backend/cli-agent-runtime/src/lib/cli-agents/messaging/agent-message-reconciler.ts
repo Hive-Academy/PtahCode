@@ -257,12 +257,12 @@ export class AgentMessageReconciler {
    */
   private async onTurnHeld({ messageId, turnSeq }: TurnHeld): Promise<void> {
     const envelope = await this.deps.store.get(messageId);
-    if (
-      !envelope ||
-      envelope.state !== 'started' ||
-      envelope.turnSeq !== turnSeq
-    )
-      return;
+    // A refusal of `continue()` itself held the turn before it started, so no
+    // `turn-started` ever moved the envelope past `dispatching`.
+    const held =
+      envelope?.state === 'dispatching' ||
+      (envelope?.state === 'started' && envelope.turnSeq === turnSeq);
+    if (!envelope || !held) return;
     await this.deps.store.transition(
       envelope.id,
       {
@@ -270,7 +270,7 @@ export class AgentMessageReconciler {
         turnSeq: undefined,
         maybeDelivered: undefined,
       },
-      ['started'],
+      ['started', 'dispatching'],
     );
   }
 
