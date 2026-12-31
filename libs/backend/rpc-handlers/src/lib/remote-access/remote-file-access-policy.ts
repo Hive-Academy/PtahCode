@@ -488,13 +488,26 @@ export async function isRemoteRestrictedRoot(
   }
 }
 
+/** The real path, or the name below the nearest parent that resolves. */
+async function resolveOrName(
+  folder: string,
+  api: PolicyFileSystem,
+): Promise<string> {
+  return resolveCandidate(folder, api, false).catch(async () => {
+    const parent = path.dirname(folder);
+    return parent === folder
+      ? folder
+      : path.join(await resolveOrName(parent, api), path.basename(folder));
+  });
+}
+
 /**
  * Whether a folder that the desktop has open is this folder or lies below it.
  * A remote caller must not remove such a folder. The folder list of a device
  * can be out of date, so the host decides. An open folder that is missing on
  * disk is judged from its nearest existing parent. An open folder that cannot
- * be resolved is judged by its name, so it does not block the removal of other
- * folders. A folder to remove that cannot be resolved counts as open.
+ * be resolved is judged by its name, as given and below its nearest parent that
+ * resolves, so it does not block the removal of other folders. A folder to remove that cannot be resolved counts as open.
  */
 export async function containsOpenFolder(
   folder: string,
@@ -508,20 +521,19 @@ export async function containsOpenFolder(
       Promise.all(
         registeredFolders.map(async (open) => {
           const openNamed = path.resolve(open);
-          return resolveCandidate(openNamed, fsApi, false).catch(
-            // Not fatal: the name of the open folder is compared below.
-            () => openNamed,
-          );
+          return [openNamed, await resolveOrName(openNamed, fsApi)];
         }),
       ),
     ]);
-    return openFolders.some((open) =>
-      [realFolder, named].some((target) =>
-        isContainedRelative(
-          path.relative(canonicalPath(target), canonicalPath(open)),
+    return openFolders
+      .flat()
+      .some((open) =>
+        [realFolder, named].some((target) =>
+          isContainedRelative(
+            path.relative(canonicalPath(target), canonicalPath(open)),
+          ),
         ),
-      ),
-    );
+      );
   } catch {
     // degradation-audit: reported - the caller returns the fixed refusal
     // message for an open worktree.

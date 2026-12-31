@@ -310,12 +310,50 @@ describe('GitInfoService paths (real git)', () => {
     );
   });
 
-  it('unstages both sides when only the rename destination is selected', async () => {
+  it.each([
+    ['true', 'new.txt'],
+    ['true', 'old.txt'],
+    ['false', 'new.txt'],
+    ['false', 'old.txt'],
+    ['copies', 'new.txt'],
+    ['copies', 'old.txt'],
+  ])(
+    'unstages both sides of a rename with status.renames=%s when only %s is selected',
+    async (renames, selected) => {
+      const repo = repoWithModified('old.txt');
+      git(repo, 'config', 'status.renames', renames);
+      git(repo, 'mv', 'old.txt', 'new.txt');
+      const result = await service.unstageFiles(
+        repo,
+        [selected],
+        denyProtected,
+      );
+      expect(result.success).toBe(true);
+      expect(git(repo, 'diff', '--cached', '--name-only')).toBe('');
+    },
+  );
+
+  it('unstages only the copy when its source was renamed as well', async () => {
     const repo = repoWithModified('old.txt');
-    git(repo, 'mv', 'old.txt', 'new.txt');
-    const result = await service.unstageFiles(repo, ['new.txt'], denyProtected);
+    git(repo, 'commit', '-qam', 'settled');
+    git(repo, 'config', 'status.renames', 'copies');
+    git(repo, 'mv', 'old.txt', 'b.txt');
+    fs.copyFileSync(path.join(repo, 'b.txt'), path.join(repo, 'a.txt'));
+    git(repo, 'add', '.');
+    expect(git(repo, 'status', '--porcelain')).toBe(
+      'C  old.txt -> a.txt\nR  old.txt -> b.txt\n',
+    );
+    // Git's own rename pairing decides which new file belongs to the source.
+    const paired = git(repo, 'status', '--porcelain', '--renames')
+      .split('\n')
+      .find((line) => line.startsWith('R'));
+    const copy = paired?.endsWith('a.txt') ? 'b.txt' : 'a.txt';
+    const renamed = copy === 'a.txt' ? 'b.txt' : 'a.txt';
+    const result = await service.unstageFiles(repo, [copy], denyProtected);
     expect(result.success).toBe(true);
-    expect(git(repo, 'diff', '--cached', '--name-only')).toBe('');
+    expect(git(repo, 'status', '--porcelain', '--renames')).toBe(
+      `R  old.txt -> ${renamed}\n?? ${copy}\n`,
+    );
   });
 
   it.each([

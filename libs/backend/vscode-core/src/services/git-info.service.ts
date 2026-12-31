@@ -1454,8 +1454,11 @@ export class GitInfoService {
       selected.add(file.path);
       if (file.origPath && side === 'index') selected.add(file.origPath);
     }
+    // Pairs come from rename detection alone, whatever `status.renames` says:
+    // off would hide the source of a rename, and `copies` would tie a copy to
+    // a source whose own staged change the caller did not select.
     const all = await this.execGit(
-      [...STATUS_Z, '--untracked-files=no'],
+      [...STATUS_Z, '--renames', '--untracked-files=no'],
       workspacePath,
     );
     if (all.exitCode !== 0) throw new Error('Cannot determine affected files.');
@@ -1466,10 +1469,7 @@ export class GitInfoService {
       ) {
         checked.add(file.path);
         checked.add(file.origPath);
-        // Only a rename is one change of two paths. With
-        // `status.renames=copies` a copy also names its source, whose own
-        // staged change the caller did not select.
-        if (side === 'index' && file.staged && file.status === 'R') {
+        if (side === 'index' && file.staged) {
           selected.add(file.path);
           selected.add(file.origPath);
         }
