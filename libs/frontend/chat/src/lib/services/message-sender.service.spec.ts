@@ -26,6 +26,7 @@ import { signal, computed } from '@angular/core';
 import {
   ClaudeRpcService,
   EffortStateService,
+  LoggingService,
   ModelStateService,
   PtahCliStateService,
   VSCodeService,
@@ -35,6 +36,7 @@ import {
 import { rpcError, rpcSuccess } from '@ptah-extension/core/testing';
 import {
   CARRY_OVER_CHECK_FAILED_TEXT,
+  FollowUpQueueBridgeSlot,
   MessageSenderService,
   SessionFolderUnavailableStore,
   SESSION_FOLDER_UNAVAILABLE_CODE,
@@ -52,9 +54,16 @@ import { UsageLimitNoticeStore } from './usage-limit-notice.store';
 import { ProviderSessionResumeNoticeService } from './provider-session-resume-notice.service';
 import { SessionAgentRosterService } from './session-agents/session-agent-roster.service';
 import { UltracodeStateService } from './ultracode-state.service';
+import { ActionBannerService } from './action-banner.service';
+import { ComposerRestoreService } from './composer-restore.service';
+import { FollowUpQueueService } from './chat-store/follow-up-queue.service';
+import { MessageDispatchService } from './chat-store/message-dispatch.service';
+import { StreamViewportController } from './stream-viewport-controller.service';
 import {
   ABORT_REASON_TAB_RESET,
   ABORT_REASON_SUPERSEDED,
+  CommandCenterSendLockService,
+  QueuedFollowUpStore,
   CHAT_DELEGATE_FIRST_PERSONA,
   TabManagerService,
 } from '@ptah-extension/chat-state';
@@ -72,6 +81,7 @@ import {
   CHAT_ADMISSION_RPC_MARGIN_MS,
   CLIENT_MESSAGE_ID_PATTERN,
   type ExecutionChatMessage,
+  type InlineImageAttachment,
   type SessionId,
 } from '@ptah-extension/shared';
 
@@ -109,6 +119,11 @@ describe('MessageSenderService', () => {
     markTabStreaming: jest.Mock;
     markTabIdle: jest.Mock;
     isTabStreaming: jest.Mock;
+    streamingTabIds: ReturnType<typeof signal<ReadonlySet<string>>>;
+    backgroundTabsRevision: ReturnType<typeof signal<number>>;
+    removedWorkspace$: ReturnType<typeof signal<string | null>>;
+    activeTabStatus: ReturnType<typeof computed<TabState['status'] | null>>;
+    findBackgroundTabsBySessionId: jest.Mock;
     // AbortController plumbing for tab-close → stream-cancel.
     sessionViewOnClose: jest.Mock;
     createAbortController: jest.Mock;
@@ -139,6 +154,10 @@ describe('MessageSenderService', () => {
    * the failure specs assert the set itself rather than a call count.
    */
   let streamingTabIds: Set<string>;
+  let streamingTabIdsSignal: ReturnType<typeof signal<ReadonlySet<string>>>;
+  let backgroundTabsRevisionSignal: ReturnType<typeof signal<number>>;
+  let removedWorkspaceSignal: ReturnType<typeof signal<string | null>>;
+  let streamTiers: Map<string, 'focused' | 'visible' | 'hidden'>;
   let sessionManager: jest.Mocked<
     Pick<
       SessionManager,
@@ -165,6 +184,10 @@ describe('MessageSenderService', () => {
     activeTabIdSignal = signal<string | null>('tab-1');
     backgroundTabsSignal = signal<TabState[]>([]);
     streamingTabIds = new Set<string>();
+    streamingTabIdsSignal = signal<ReadonlySet<string>>(new Set());
+    backgroundTabsRevisionSignal = signal(0);
+    removedWorkspaceSignal = signal<string | null>(null);
+    streamTiers = new Map();
 
     const applyPatch = (tabId: string, patch: Partial<TabState>): void => {
       if (backgroundTabsSignal().some((t) => t.id === tabId)) {
@@ -173,6 +196,7 @@ describe('MessageSenderService', () => {
             t.id === tabId ? ({ ...t, ...patch } as TabState) : t,
           ),
         );
+        backgroundTabsRevisionSignal.update((n) => n + 1);
         return;
       }
       tabsSignal.update((tabs) =>
@@ -188,13 +212,26 @@ describe('MessageSenderService', () => {
       activeTab: computed(
         () => tabsSignal().find((t) => t.id === activeTabIdSignal()) ?? null,
       ),
+      activeTabStatus: computed(
+        () =>
+          tabsSignal().find((t) => t.id === activeTabIdSignal())?.status ??
+          null,
+      ),
+      streamingTabIds: streamingTabIdsSignal,
+      backgroundTabsRevision: backgroundTabsRevisionSignal,
+      removedWorkspace$: removedWorkspaceSignal,
+      findBackgroundTabsBySessionId: jest.fn((sessionId: string) =>
+        backgroundTabsSignal().filter((t) => t.claudeSessionId === sessionId),
+      ),
       createTab: jest.fn(() => 'tab-new'),
       switchTab: jest.fn(),
       markTabStreaming: jest.fn((tabId: string) => {
         streamingTabIds.add(tabId);
+        streamingTabIdsSignal.set(new Set(streamingTabIds));
       }),
       markTabIdle: jest.fn((tabId: string) => {
         streamingTabIds.delete(tabId);
+        streamingTabIdsSignal.set(new Set(streamingTabIds));
       }),
       isTabStreaming: jest.fn((tabId: string) => streamingTabIds.has(tabId)),
       consumeFirstMessagePreamble: jest.fn(() => null),
@@ -307,6 +344,13 @@ describe('MessageSenderService', () => {
             routingTargetRevision: signal(0),
             permissionRequests: signal([]),
             questionRequests: signal([]),
+            targetTabsFor: jest.fn(() => []),
+          },
+        },
+        {
+          provide: StreamViewportController,
+          useValue: {
+            tierFor: (tabId: string) => streamTiers.get(tabId) ?? 'focused',
           },
         },
         { provide: TabManagerService, useValue: tabManager },
@@ -361,12 +405,15 @@ describe('MessageSenderService', () => {
             flagAuthRequired,
             authRequiredBanner: authBanner,
             activeProviderId: activeProvider,
+            persistedAuthMethod: signal('apiKey'),
+            isLoading: signal(false),
             clearAuthRequiredBanner: jest.fn(),
           },
         },
       ],
     });
     service = TestBed.inject(MessageSenderService);
+    TestBed.inject(FollowUpQueueService);
   });
 
   afterEach(() => {
@@ -579,6 +626,42 @@ describe('MessageSenderService', () => {
       expect(payload).not.toHaveProperty('queueIntent');
     });
 
+    it.each([true, false])(
+      'passes only explicit handoff non-admission proof (%s)',
+      async (proved) => {
+        tabsSignal.set([
+          makeTab({ id: 'tab-1', claudeSessionId: 'sess-X', status: 'loaded' }),
+        ]);
+        rpcCall.mockImplementation(async (method: string) =>
+          method === 'session:validate'
+            ? rpcSuccess({ exists: true })
+            : rpcSuccess({
+                success: false,
+                errorCode: 'HANDOFF_WORK_RUNNING',
+                ...(proved ? { attachmentsNeverAdmitted: true } : {}),
+              }),
+        );
+        const outcome = await service.send('/session-handoff', {
+          tabId: 'tab-1',
+          files: ['ptah-upload:file-upload'],
+          images: [
+            { uploadId: 'image-upload' } as unknown as InlineImageAttachment,
+          ],
+        });
+        expect(outcome).toEqual(
+          expect.objectContaining({
+            success: false,
+            errorCode: 'HANDOFF_WORK_RUNNING',
+          }),
+        );
+        expect(
+          'attachmentsNeverAdmitted' in outcome
+            ? outcome.attachmentsNeverAdmitted
+            : undefined,
+        ).toBe(proved ? true : undefined);
+      },
+    );
+
     it.each(['TURN_IN_FLIGHT', 'HANDOFF_WORK_RUNNING'])(
       'withdraws the bubble and keeps the tab status on %s',
       async (errorCode) => {
@@ -641,6 +724,115 @@ describe('MessageSenderService', () => {
 
       expect(tabsSignal()[0].status).toBe('streaming');
       expect(tabsSignal()[0].messages).toEqual([]);
+    });
+
+    it('refuses idleOnly sends with turnInFlight before any enqueue when start is pending, follow-ups are pending, or turn is running', async () => {
+      const store = TestBed.inject(QueuedFollowUpStore);
+
+      // 1. Initial start pending (no session bound yet).
+      let finishStart: (value: unknown) => void = () => undefined;
+      rpcCall.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishStart = resolve;
+          }),
+      );
+      const firstStart = service.send('initial', { tabId: 'tab-1' });
+      await Promise.resolve();
+      const idleDuringStart = await service.send('idle during start', {
+        tabId: 'tab-1',
+        idleOnly: true,
+      });
+      expect(idleDuringStart).toEqual({ success: false, turnInFlight: true });
+      expect(store.forTab('tab-1')).toEqual([]);
+      expect(
+        rpcCall.mock.calls.filter(([m]) => m === 'chat:start'),
+      ).toHaveLength(1);
+      finishStart({ success: true, data: { success: true } });
+      await firstStart;
+
+      // 2. Bound tab is running (streaming).
+      tabsSignal.set([
+        makeTab({
+          id: 'tab-1',
+          claudeSessionId: 'sess-X',
+          status: 'streaming',
+        }),
+      ]);
+      const idleDuringStream = await service.send('idle during stream', {
+        tabId: 'tab-1',
+        idleOnly: true,
+      });
+      expect(idleDuringStream).toEqual({ success: false, turnInFlight: true });
+      expect(store.forTab('tab-1')).toEqual([]);
+      expect(
+        rpcCall.mock.calls.filter(([m]) => m === 'chat:continue'),
+      ).toHaveLength(0);
+
+      // 3. Bound tab looks loaded, but has pending follow-ups in the store.
+      tabsSignal.set([
+        makeTab({
+          id: 'tab-1',
+          claudeSessionId: 'sess-X',
+          status: 'loaded',
+        }),
+      ]);
+      store.add({
+        clientMessageId: 'pending-1',
+        tabId: 'tab-1',
+        sessionId: 'sess-X',
+        content: 'queued item',
+        isCommand: false,
+        phase: 'queued',
+      });
+      const idleWithPending = await service.send('idle with pending', {
+        tabId: 'tab-1',
+        idleOnly: true,
+      });
+      expect(idleWithPending).toEqual({ success: false, turnInFlight: true });
+      expect(store.forTab('tab-1').map((e) => e.clientMessageId)).toEqual([
+        'pending-1',
+      ]);
+      expect(
+        rpcCall.mock.calls.filter(([m]) => m === 'chat:continue'),
+      ).toHaveLength(0);
+    });
+
+    it('uses fixed user text in the abandoned-start banner and keeps raw error.message in logger only', async () => {
+      const actionBanner = TestBed.inject(ActionBannerService);
+      const logging = TestBed.inject(LoggingService);
+      const showErrorSpy = jest.spyOn(actionBanner, 'showError');
+      const warnSpy = jest.spyOn(logging, 'warn');
+
+      let rejectStart: (err: unknown) => void = () => undefined;
+      rpcCall.mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectStart = reject;
+          }),
+      );
+
+      const first = service.send('initial prompt', { tabId: 'tab-1' });
+      await Promise.resolve();
+      const held = await service.send('held follow up', { tabId: 'tab-1' });
+      expect(held.queued).toBeDefined();
+
+      const rawDetail = 'ECONNREFUSED 127.0.0.1:9999 internal socket trace';
+      rejectStart(new Error(rawDetail));
+      await expect(first).rejects.toThrow(rawDetail);
+
+      expect(showErrorSpy).toHaveBeenCalledTimes(1);
+      const [bannerText] = showErrorSpy.mock.calls[0];
+      expect(bannerText).toBe(
+        'A queued message was not sent. It is back in the composer.',
+      );
+      expect(bannerText).not.toContain(rawDetail);
+      expect(consoleError).toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledWith(
+        'FollowUpQueueService',
+        'held start abandoned',
+        expect.objectContaining({ tabId: 'tab-1', error: rawDetail }),
+      );
     });
 
     describe('a continue whose prompt never reaches the backend', () => {
@@ -1283,7 +1475,7 @@ describe('MessageSenderService', () => {
       expect(tabManager.isTabStreaming('tab-1')).toBe(false);
     });
 
-    it('allows another send before chat:start times out', async () => {
+    it('holds a second send while chat:start is in flight without calling chat:start twice, returns queued ref promptly, and delivers once after bind', async () => {
       let finishStart: (value: { success: boolean }) => void = () => undefined;
       rpcCall.mockImplementationOnce(
         () =>
@@ -1291,21 +1483,657 @@ describe('MessageSenderService', () => {
             finishStart = resolve;
           }),
       );
-      rpcCall.mockResolvedValueOnce({ success: true });
+      rpcCall.mockResolvedValue({ success: true, data: { success: true } });
 
+      const followUpStore = TestBed.inject(QueuedFollowUpStore);
       const first = service.send('first', { tabId: 'tab-1' });
       await Promise.resolve();
       expect(service.isStartPending('tab-1')).toBe(false);
-      await expect(service.send('second', { tabId: 'tab-1' })).resolves.toEqual(
-        { success: true },
-      );
+
+      const secondOutcome = await service.send('second', { tabId: 'tab-1' });
+      expect(secondOutcome).toEqual({
+        success: true,
+        queued: {
+          clientMessageId: expect.stringMatching(
+            /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+          ),
+          tabId: 'tab-1',
+          sessionId: null,
+        },
+      });
       expect(
         rpcCall.mock.calls.filter(([method]) => method === 'chat:start'),
-      ).toHaveLength(2);
+      ).toHaveLength(1);
+      expect(
+        rpcCall.mock.calls.filter(([method]) => method === 'chat:continue'),
+      ).toHaveLength(0);
+      expect(followUpStore.forTab('tab-1')).toEqual([
+        expect.objectContaining({
+          tabId: 'tab-1',
+          sessionId: null,
+          content: 'second',
+          phase: 'held',
+        }),
+      ]);
+
+      tabsSignal.update((tabs) =>
+        tabs.map((tab) => ({
+          ...tab,
+          claudeSessionId: 'sess-bound' as SessionId,
+        })),
+      );
+      finishStart({ success: true });
+      TestBed.tick();
+      await first;
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      expect(service.isStartPending('tab-1')).toBe(false);
+      expect(
+        rpcCall.mock.calls.filter(([method]) => method === 'chat:start'),
+      ).toHaveLength(1);
+      const continues = rpcCall.mock.calls.filter(
+        ([method]) => method === 'chat:continue',
+      );
+      expect(continues).toHaveLength(1);
+      expect(continues[0][1]).toEqual(
+        expect.objectContaining({
+          sessionId: 'sess-bound',
+          tabId: 'tab-1',
+          prompt: 'second',
+          queueIntent: 'next-turn',
+        }),
+      );
+      expect(followUpStore.forTab('tab-1')).toEqual([]);
+    });
+
+    it('holds a send arriving after chat:start resolved before claudeSessionId binds, then delivers once bound', async () => {
+      rpcCall.mockResolvedValue({ success: true, data: { success: true } });
+
+      await expect(service.send('first', { tabId: 'tab-1' })).resolves.toEqual({
+        success: true,
+      });
+      const secondOutcome = await service.send('second', { tabId: 'tab-1' });
+      expect(secondOutcome).toEqual({
+        success: true,
+        queued: {
+          clientMessageId: expect.any(String),
+          tabId: 'tab-1',
+          sessionId: null,
+        },
+      });
+      expect(
+        rpcCall.mock.calls.filter(([method]) => method === 'chat:start'),
+      ).toHaveLength(1);
+      expect(
+        rpcCall.mock.calls.filter(([method]) => method === 'chat:continue'),
+      ).toHaveLength(0);
+
+      tabsSignal.update((tabs) =>
+        tabs.map((tab) => ({
+          ...tab,
+          claudeSessionId: 'sess-later' as SessionId,
+        })),
+      );
+      TestBed.tick();
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+
+      expect(
+        rpcCall.mock.calls.filter(([method]) => method === 'chat:start'),
+      ).toHaveLength(1);
+      expect(
+        rpcCall.mock.calls.filter(([method]) => method === 'chat:continue'),
+      ).toHaveLength(1);
+    });
+
+    it('keeps FIFO order when a third send arrives while start is still pending and never submits concurrently', async () => {
+      let finishStart: (value: { success: boolean }) => void = () => undefined;
+      let finishContinue1: (value: {
+        success: boolean;
+        data: { success: boolean; queueState: 'queued' };
+      }) => void = () => undefined;
+      rpcCall.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishStart = resolve;
+          }),
+      );
+      rpcCall.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishContinue1 = resolve;
+          }),
+      );
+      rpcCall.mockResolvedValue({
+        success: true,
+        data: { success: true, queueState: 'queued' },
+      });
+
+      const followUpStore = TestBed.inject(QueuedFollowUpStore);
+      const first = service.send('first', { tabId: 'tab-1' });
+      const secondOutcome = await service.send('second', { tabId: 'tab-1' });
+      const thirdOutcome = await service.send('third', { tabId: 'tab-1' });
+
+      expect(secondOutcome.success).toBe(true);
+      expect(secondOutcome.queued?.tabId).toBe('tab-1');
+      expect(thirdOutcome.success).toBe(true);
+      expect(thirdOutcome.queued?.tabId).toBe('tab-1');
+
+      expect(
+        rpcCall.mock.calls.filter(([method]) => method === 'chat:start'),
+      ).toHaveLength(1);
+      expect(followUpStore.forTab('tab-1').map((e) => e.content)).toEqual([
+        'second',
+        'third',
+      ]);
 
       finishStart({ success: true });
       await first;
-      expect(service.isStartPending('tab-1')).toBe(false);
+      tabsSignal.update((tabs) =>
+        tabs.map((tab) => ({
+          ...tab,
+          claudeSessionId: 'sess-fifo' as SessionId,
+        })),
+      );
+      TestBed.tick();
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+
+      // Only the first queued item is in flight; no concurrent submit of 'third'.
+      expect(
+        rpcCall.mock.calls.filter(([method]) => method === 'chat:continue'),
+      ).toHaveLength(1);
+      expect(
+        followUpStore.forTab('tab-1').map((e) => [e.content, e.phase]),
+      ).toEqual([
+        ['second', 'submitting'],
+        ['third', 'held'],
+      ]);
+
+      finishContinue1({
+        success: true,
+        data: { success: true, queueState: 'queued' },
+      });
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+
+      const continues = rpcCall.mock.calls.filter(
+        ([method]) => method === 'chat:continue',
+      );
+      expect(
+        continues.map(([, p]) => (p as { prompt: string }).prompt),
+      ).toEqual(['second', 'third']);
+      expect(
+        followUpStore.forTab('tab-1').map((e) => [e.content, e.phase]),
+      ).toEqual([
+        ['second', 'queued'],
+        ['third', 'queued'],
+      ]);
+    });
+
+    it('keeps strict FIFO order when composer (MessageDispatchService) and direct sender.send interleave during initial start', async () => {
+      let finishStart: (value: { success: boolean }) => void = () => undefined;
+      rpcCall.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishStart = resolve;
+          }),
+      );
+      rpcCall.mockResolvedValue({
+        success: true,
+        data: { success: true, queueState: 'queued' },
+      });
+
+      const dispatch = TestBed.inject(MessageDispatchService);
+      const followUpStore = TestBed.inject(QueuedFollowUpStore);
+
+      const first = service.send('first', { tabId: 'tab-1' });
+      await Promise.resolve();
+      const composerSecond = await dispatch.sendOrQueueMessage('composer-B', {
+        tabId: 'tab-1',
+      });
+      const directThird = await service.send('direct-C', { tabId: 'tab-1' });
+      const composerFourth = await dispatch.sendOrQueueMessage('composer-D', {
+        tabId: 'tab-1',
+      });
+
+      expect(composerSecond.success).toBe(true);
+      expect(directThird.success).toBe(true);
+      expect(composerFourth.success).toBe(true);
+      expect(followUpStore.forTab('tab-1').map((e) => e.content)).toEqual([
+        'composer-B',
+        'direct-C',
+        'composer-D',
+      ]);
+
+      finishStart({ success: true });
+      await first;
+      tabsSignal.update((tabs) =>
+        tabs.map((tab) => ({
+          ...tab,
+          claudeSessionId: 'sess-mix' as SessionId,
+        })),
+      );
+      TestBed.tick();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+
+      const continues = rpcCall.mock.calls.filter(
+        ([method]) => method === 'chat:continue',
+      );
+      expect(
+        continues.map(([, p]) => (p as { prompt: string }).prompt),
+      ).toEqual(['composer-B', 'direct-C', 'composer-D']);
+    });
+
+    it('holds a slash command once (never creating a duplicate entry), blocks later sends behind it, and drains when idle', async () => {
+      let finishStart: (value: { success: boolean }) => void = () => undefined;
+      rpcCall.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishStart = resolve;
+          }),
+      );
+      rpcCall.mockImplementation((method: string) =>
+        Promise.resolve(
+          method === 'session:validate'
+            ? { success: true, data: { exists: true } }
+            : { success: true, data: { success: true, queueState: 'queued' } },
+        ),
+      );
+
+      const followUpStore = TestBed.inject(QueuedFollowUpStore);
+      const first = service.send('first', { tabId: 'tab-1' });
+      await Promise.resolve();
+      const cmdOutcome = await service.send('/review', { tabId: 'tab-1' });
+      const afterOutcome = await service.send('after-cmd', { tabId: 'tab-1' });
+
+      expect(cmdOutcome.success).toBe(true);
+      expect(afterOutcome.success).toBe(true);
+      expect(followUpStore.forTab('tab-1').map((e) => e.content)).toEqual([
+        '/review',
+        'after-cmd',
+      ]);
+
+      // Bind while turn 1 is still streaming: neither command nor follow-up runs yet.
+      finishStart({ success: true });
+      await first;
+      tabsSignal.update((tabs) =>
+        tabs.map((tab) => ({
+          ...tab,
+          claudeSessionId: 'sess-cmd' as SessionId,
+        })),
+      );
+      TestBed.tick();
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+
+      expect(
+        rpcCall.mock.calls.filter(([method]) => method === 'chat:continue'),
+      ).toHaveLength(0);
+      expect(followUpStore.forTab('tab-1')).toHaveLength(2);
+
+      // Turn 1 goes idle: /review dispatches once (no duplicate store entry) and 'after-cmd' follows.
+      tabManager.markLoaded('tab-1');
+      tabManager.markTabIdle('tab-1');
+      TestBed.tick();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+
+      const continues = rpcCall.mock.calls.filter(
+        ([method]) => method === 'chat:continue',
+      );
+      expect(continues).toHaveLength(2);
+      expect(continues[0][1]).toEqual(
+        expect.objectContaining({ prompt: '/review' }),
+      );
+      expect(continues[0][1]).not.toHaveProperty('queueIntent');
+      expect(continues[1][1]).toEqual(
+        expect.objectContaining({
+          prompt: 'after-cmd',
+          queueIntent: 'next-turn',
+        }),
+      );
+    });
+
+    it('runs a held slash command on a background tab even if the spinner set is stale (Finding 4)', async () => {
+      const bgId = 'bg-tab' as TabState['id'];
+      backgroundTabsSignal.set([makeTab({ id: bgId })]);
+      streamTiers.set(bgId, 'hidden');
+
+      let finishStart: (value: { success: boolean }) => void = () => undefined;
+      rpcCall.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishStart = resolve;
+          }),
+      );
+      rpcCall.mockImplementation((method: string) =>
+        Promise.resolve(
+          method === 'session:validate'
+            ? { success: true, data: { exists: true } }
+            : { success: true, data: { success: true } },
+        ),
+      );
+
+      const first = service.send('first', { tabId: bgId });
+      await Promise.resolve();
+      await service.send('/review', { tabId: bgId });
+
+      finishStart({ success: true });
+      await first;
+      // Status becomes loaded with bound session, while markTabIdle is NOT called (stale spinner).
+      backgroundTabsSignal.update((tabs) =>
+        tabs.map((t) =>
+          t.id === bgId
+            ? ({
+                ...t,
+                status: 'loaded',
+                claudeSessionId: 'sess-bg' as SessionId,
+              } as TabState)
+            : t,
+        ),
+      );
+      backgroundTabsRevisionSignal.update((n) => n + 1);
+      TestBed.tick();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+
+      const continues = rpcCall.mock.calls.filter(
+        ([method]) => method === 'chat:continue',
+      );
+      expect(continues).toHaveLength(1);
+      expect(continues[0][1]).toEqual(
+        expect.objectContaining({ tabId: bgId, prompt: '/review' }),
+      );
+    });
+
+    it('recovers a held send when chat:continue times out via receipt lookup and reuses clientMessageId on unconfirmed resend (Finding 3)', async () => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      try {
+        const SESS = '11111111-1111-4111-8111-111111111111' as SessionId;
+        let finishStart: (value: { success: boolean }) => void = () =>
+          undefined;
+        rpcCall.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finishStart = resolve;
+            }),
+        );
+
+        const restore = TestBed.inject(ComposerRestoreService);
+        const followUpStore = TestBed.inject(QueuedFollowUpStore);
+        const first = service.send('first', { tabId: 'tab-1' });
+        await Promise.resolve();
+        const held = await service.send('second', {
+          tabId: 'tab-1',
+          files: ['D:/repo/a.ts'],
+        });
+        const originalId = held.queued?.clientMessageId;
+        if (!originalId) throw new Error('Expected held clientMessageId');
+
+        // First chat:continue times out, and all receipt lookups fail so it settles unconfirmed.
+        rpcCall.mockImplementation((method: string) => {
+          if (method === 'chat:continue') {
+            return Promise.resolve({
+              success: false,
+              error: 'RPC timeout: chat:continue',
+            });
+          }
+          if (method === 'chat:queued-list') {
+            return Promise.reject(new Error('receipt offline'));
+          }
+          return Promise.resolve({ success: true, data: { success: true } });
+        });
+
+        finishStart({ success: true });
+        await first;
+        tabsSignal.update((tabs) =>
+          tabs.map((tab) => ({ ...tab, claudeSessionId: SESS })),
+        );
+        TestBed.tick();
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+
+        // Text & attachments are NOT restored prematurely while receipt is still being checked.
+        expect(restore.pendingFor('tab-1')).toBeNull();
+        expect(followUpStore.get(originalId)?.phase).toBe('submitting');
+
+        for (const delay of [2000, 4000, 8000, 16000, 30000, 30000]) {
+          jest.advanceTimersByTime(delay);
+          for (let i = 0; i < 5; i++) await Promise.resolve();
+        }
+
+        // Unconfirmed after exhausting retries: restores both text and attachments.
+        expect(restore.pendingFor('tab-1')).toBe('second');
+        expect(
+          restore.pendingAttachmentsFor('tab-1')?.files.map((f) => f.path),
+        ).toEqual(['D:/repo/a.ts']);
+
+        // Resending while queued reuses the same clientMessageId to prevent backend duplicates.
+        rpcCall.mockResolvedValue({
+          success: true,
+          data: { success: true, queueState: 'queued' },
+        });
+        const dispatch = TestBed.inject(MessageDispatchService);
+        const resent = await dispatch.sendOrQueueMessage('second', {
+          tabId: 'tab-1',
+          files: ['D:/repo/a.ts'],
+        });
+        expect(resent.queued?.clientMessageId).toBe(originalId);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('restores held messages and attachments to draft and fails visibly when chat:start fails (never lost, never sent twice)', async () => {
+      let finishStart: (value: {
+        success: boolean;
+        data?: { success: boolean; error?: string };
+      }) => void = () => undefined;
+      rpcCall.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishStart = resolve;
+          }),
+      );
+
+      const followUpStore = TestBed.inject(QueuedFollowUpStore);
+      const restore = TestBed.inject(ComposerRestoreService);
+      const bannerSpy = jest.spyOn(
+        TestBed.inject(ActionBannerService),
+        'showError',
+      );
+
+      const first = service.send('first', { tabId: 'tab-1' });
+      await Promise.resolve();
+      const secondOutcome = await service.send('second', {
+        tabId: 'tab-1',
+        files: ['D:/repo/a.ts'],
+      });
+      const thirdOutcome = await service.send('third', { tabId: 'tab-1' });
+
+      expect(secondOutcome.success).toBe(true);
+      expect(secondOutcome.queued?.tabId).toBe('tab-1');
+      expect(thirdOutcome.success).toBe(true);
+      expect(thirdOutcome.queued?.tabId).toBe('tab-1');
+
+      finishStart({
+        success: true,
+        data: { success: false, error: 'Start failed' },
+      });
+      await expect(first).resolves.toEqual({
+        success: false,
+        error: 'Start failed',
+      });
+
+      expect(
+        rpcCall.mock.calls.filter(([method]) => method === 'chat:start'),
+      ).toHaveLength(1);
+      expect(
+        rpcCall.mock.calls.filter(([method]) => method === 'chat:continue'),
+      ).toHaveLength(0);
+      expect(followUpStore.forTab('tab-1')).toEqual([]);
+      expect(restore.pendingFor('tab-1')).toBe('second\nthird');
+      expect(
+        restore.pendingAttachmentsFor('tab-1')?.files.map((f) => f.path),
+      ).toEqual(['D:/repo/a.ts']);
+      expect(bannerSpy).toHaveBeenCalledWith(
+        'A queued message was not sent. It is back in the composer.',
+        'tab-1',
+      );
+
+      // A retry after failure starts cleanly once again.
+      rpcCall.mockResolvedValueOnce({ success: true });
+      await expect(service.send('retry', { tabId: 'tab-1' })).resolves.toEqual({
+        success: true,
+      });
+      expect(
+        rpcCall.mock.calls.filter(([method]) => method === 'chat:start'),
+      ).toHaveLength(2);
+    });
+
+    it('restores held messages to draft when chat:start rejects', async () => {
+      let rejectStart: (reason: Error) => void = () => undefined;
+      rpcCall.mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectStart = reject;
+          }),
+      );
+
+      const restore = TestBed.inject(ComposerRestoreService);
+      const first = service.send('first', { tabId: 'tab-1' });
+      await Promise.resolve();
+      const secondOutcome = await service.send('second', { tabId: 'tab-1' });
+      expect(secondOutcome.success).toBe(true);
+      expect(secondOutcome.queued?.tabId).toBe('tab-1');
+
+      rejectStart(new Error('AUTH_REQUIRED'));
+      await expect(first).rejects.toThrow('AUTH_REQUIRED');
+      expect(restore.pendingFor('tab-1')).toBe('second');
+      expect(
+        rpcCall.mock.calls.filter(([method]) => method === 'chat:continue'),
+      ).toHaveLength(0);
+    });
+
+    it('restores held messages to draft without sending when chat:start is cancelled', async () => {
+      let finishStart: (value: {
+        success: boolean;
+        data?: { cancelled: true };
+      }) => void = () => undefined;
+      rpcCall.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishStart = resolve;
+          }),
+      );
+
+      const followUpStore = TestBed.inject(QueuedFollowUpStore);
+      const restore = TestBed.inject(ComposerRestoreService);
+      const first = service.send('first', { tabId: 'tab-1' });
+      await Promise.resolve();
+      const secondOutcome = await service.send('second', { tabId: 'tab-1' });
+      expect(secondOutcome.success).toBe(true);
+      expect(secondOutcome.queued?.tabId).toBe('tab-1');
+
+      finishStart({ success: true, data: { cancelled: true } });
+      await expect(first).resolves.toEqual({ success: false, cancelled: true });
+      expect(
+        rpcCall.mock.calls.filter(([method]) => method === 'chat:start'),
+      ).toHaveLength(1);
+      expect(
+        rpcCall.mock.calls.filter(([method]) => method === 'chat:continue'),
+      ).toHaveLength(0);
+      expect(followUpStore.forTab('tab-1')).toEqual([]);
+      expect(restore.pendingFor('tab-1')).toBe('second');
+    });
+
+    it('delivers pre-timeout held messages if session binds late during the timeout grace window, and drafts them if abandoned', async () => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      try {
+        let finishStart: (value: {
+          success: boolean;
+          error?: string;
+        }) => void = () => undefined;
+        rpcCall.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finishStart = resolve;
+            }),
+        );
+        const restore = TestBed.inject(ComposerRestoreService);
+
+        const first = service.send('first', { tabId: 'tab-1' });
+        await Promise.resolve();
+        const secondOutcome = await service.send('second', { tabId: 'tab-1' });
+        expect(secondOutcome.success).toBe(true);
+        expect(secondOutcome.queued?.tabId).toBe('tab-1');
+
+        finishStart({ success: false, error: 'RPC timeout: chat:start' });
+        await expect(first).resolves.toEqual({
+          success: false,
+          error: 'Chat is still starting',
+        });
+        expect(service.isStartPending('tab-1')).toBe(true);
+        // Post-timeout sends still keep the existing isStartPending behaviour.
+        await expect(
+          service.send('third', { tabId: 'tab-1' }),
+        ).resolves.toEqual({
+          success: false,
+          error: 'Chat is still starting',
+        });
+
+        jest.advanceTimersByTime(CHAT_ADMISSION_RPC_MARGIN_MS);
+        expect(restore.pendingFor('tab-1')).toBe('second');
+        expect(
+          rpcCall.mock.calls.filter(([method]) => method === 'chat:continue'),
+        ).toHaveLength(0);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('restores text and attachments and does not send if a held send is withdrawn via FollowUpQueueService', async () => {
+      let finishStart: (value: { success: boolean }) => void = () => undefined;
+      rpcCall.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishStart = resolve;
+          }),
+      );
+      rpcCall.mockResolvedValue({ success: true, data: { success: true } });
+
+      const followUps = TestBed.inject(FollowUpQueueService);
+      const restore = TestBed.inject(ComposerRestoreService);
+      const first = service.send('first', { tabId: 'tab-1' });
+      await Promise.resolve();
+      const secondOutcome = await service.send('second', {
+        tabId: 'tab-1',
+        files: ['D:/repo/withdrawn.ts'],
+      });
+      const thirdOutcome = await service.send('third', { tabId: 'tab-1' });
+
+      if (!secondOutcome.queued) throw new Error('Expected second queued ref');
+      if (!thirdOutcome.queued) throw new Error('Expected third queued ref');
+
+      await expect(
+        followUps.withdraw(secondOutcome.queued, { restore: true }),
+      ).resolves.toBe(true);
+      expect(restore.pendingFor('tab-1')).toBe('second');
+      expect(
+        restore.pendingAttachmentsFor('tab-1')?.files.map((f) => f.path),
+      ).toEqual(['D:/repo/withdrawn.ts']);
+
+      tabsSignal.update((tabs) =>
+        tabs.map((tab) => ({
+          ...tab,
+          claudeSessionId: 'sess-ext' as SessionId,
+        })),
+      );
+      finishStart({ success: true });
+      TestBed.tick();
+      await first;
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+
+      const continues = rpcCall.mock.calls.filter(
+        ([method]) => method === 'chat:continue',
+      );
+      expect(continues).toHaveLength(1);
+      expect(continues[0][1]).toEqual(
+        expect.objectContaining({ prompt: 'third' }),
+      );
     });
 
     it('keeps the start guard and starting state for a grace window after RPC timeout', async () => {
@@ -1534,6 +2362,16 @@ describe('MessageSenderService', () => {
       vscodeStub.isElectron = host === 'electron';
     }
 
+    /**
+     * The accepted start ended without binding a session. Until the sender
+     * sees that, it holds the tab so a second chat:start never runs.
+     */
+    function endUnboundStart(): void {
+      tabManager.markTabIdle('tab-1');
+      tabsSignal.set([makeTab({ id: 'tab-1' })]);
+      TestBed.tick();
+    }
+
     function payloadOf(
       method: 'chat:start' | 'chat:continue',
     ): Record<string, unknown> {
@@ -1688,6 +2526,7 @@ describe('MessageSenderService', () => {
         await service.send('on codex');
         expect(payloadOf('chat:start')['delegateFirst']).toBe('hands-on');
 
+        endUnboundStart();
         rpcCall.mockClear();
         activeProvider.set('anthropic');
         tabsSignal.set([makeTab({ id: 'tab-1', delegateFirst: true })]);
@@ -1741,6 +2580,7 @@ describe('MessageSenderService', () => {
       expect(tabsSignal()[0].providerId).toBe('openai-codex');
 
       // Pi session
+      endUnboundStart();
       tabManager.setTabProvider.mockClear();
       activeProvider.set('ptah-pi');
       tabsSignal.set([makeTab({ id: 'tab-1' })]);
@@ -1751,6 +2591,7 @@ describe('MessageSenderService', () => {
       );
 
       // Ptah CLI agent overrides activeProviderId
+      endUnboundStart();
       tabManager.setTabProvider.mockClear();
       activeProvider.set('anthropic');
       selectedPtahCliAgent.set('cli-agent-1');
@@ -1762,6 +2603,7 @@ describe('MessageSenderService', () => {
       );
 
       // Pre-stream rejection before any claudeSessionId binds clears the tentative provider
+      endUnboundStart();
       selectedPtahCliAgent.set(null);
       activeProvider.set('openai-codex');
       tabManager.setTabProvider.mockClear();
@@ -2314,6 +3156,785 @@ describe('MessageSenderService', () => {
       expect(recordBoundary).not.toHaveBeenCalled();
       expect(removeBoundary).not.toHaveBeenCalled();
     });
+
+    it('rejects a direct queued submission held by CommandCenterSendLockService unless ownerToken matches', async () => {
+      tabsSignal.set([makeTab({ id: 'tab-1', claudeSessionId: 'sess-X' })]);
+      const lock = TestBed.inject(CommandCenterSendLockService);
+      lock.engage('tab-1', 'sess-X', 'cc-owner');
+      rpcCall.mockResolvedValue({ success: true, data: { success: true } });
+
+      const blocked = await service.submitQueuedFollowUp(queuedInput());
+      expect(blocked.success).toBe(false);
+      expect(blocked.data?.attachmentsNeverAdmitted).toBe(true);
+      expect(rpcCall).not.toHaveBeenCalled();
+
+      const allowed = await service.submitQueuedFollowUp({
+        ...queuedInput(),
+        options: { ownerToken: 'cc-owner' },
+      });
+      expect(allowed.success).toBe(true);
+      expect(rpcCall).toHaveBeenCalledWith(
+        'chat:continue',
+        expect.objectContaining({ queueIntent: 'next-turn' }),
+      );
+    });
+  });
+
+  describe('busy-turn queuing and refusal fallback in send()', () => {
+    it('queues a non-slash send on a streaming bound tab and leaves slash commands on chat:continue', async () => {
+      tabsSignal.set([
+        makeTab({
+          id: 'tab-1',
+          claudeSessionId: 'sess-X',
+          status: 'streaming',
+        }),
+      ]);
+      rpcCall.mockImplementation(async (method: string) =>
+        method === 'session:validate'
+          ? { success: true, data: { exists: true } }
+          : { success: true, data: { success: true, queueState: 'queued' } },
+      );
+
+      const outcome = await service.send('queued on running turn', {
+        tabId: 'tab-1',
+      });
+      expect(outcome).toEqual({
+        success: true,
+        queued: {
+          clientMessageId: expect.any(String),
+          tabId: 'tab-1',
+          sessionId: 'sess-X',
+        },
+      });
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      TestBed.tick();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+
+      expect(rpcCall.mock.calls.filter(([m]) => m === 'chat:continue')).toEqual(
+        [
+          [
+            'chat:continue',
+            expect.objectContaining({
+              clientMessageId: outcome.queued?.clientMessageId,
+              queueIntent: 'next-turn',
+            }),
+          ],
+        ],
+      );
+
+      // A slash command on a streaming bound tab with no pending follow-ups
+      // keeps its direct chat:continue path.
+      tabsSignal.set([
+        makeTab({
+          id: 'tab-2',
+          claudeSessionId: 'sess-Y',
+          status: 'streaming',
+        }),
+      ]);
+      await service.send('/compact', { tabId: 'tab-2' });
+      const lastContinue = rpcCall.mock.calls
+        .filter(([m]) => m === 'chat:continue')
+        .at(-1)?.[1] as Record<string, unknown>;
+      expect(lastContinue).not.toHaveProperty('queueIntent');
+      expect(lastContinue).toMatchObject({
+        tabId: 'tab-2',
+        prompt: '/compact',
+      });
+    });
+
+    it('re-queues once on CODEX_BUSY without calling markLoaded or markTabIdle', async () => {
+      tabsSignal.set([
+        makeTab({
+          id: 'tab-1',
+          claudeSessionId: 'sess-X',
+          status: 'loaded',
+        }),
+      ]);
+      rpcCall.mockImplementation(async (method: string, params?: unknown) => {
+        if (method === 'session:validate') {
+          return { success: true, data: { exists: true } };
+        }
+        if (
+          method === 'chat:continue' &&
+          !(params as { queueIntent?: string } | undefined)?.queueIntent
+        ) {
+          return {
+            success: true,
+            data: { success: false, errorCode: 'CODEX_BUSY', error: 'busy' },
+          };
+        }
+        return {
+          success: true,
+          data: { success: true, queueState: 'queued' },
+        };
+      });
+
+      const outcome = await service.send('race message', { tabId: 'tab-1' });
+      expect(outcome).toEqual({
+        success: true,
+        queued: {
+          clientMessageId: expect.any(String),
+          tabId: 'tab-1',
+          sessionId: 'sess-X',
+        },
+      });
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      TestBed.tick();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+
+      expect(tabManager.markLoaded).not.toHaveBeenCalled();
+      expect(tabManager.markTabIdle).not.toHaveBeenCalled();
+      expect(tabsSignal()[0].messages).toEqual([]);
+      expect(tabsSignal()[0].status).toBe('loaded');
+    });
+
+    it.each(['CODEX_BUSY', 'PROVIDER_SESSION_BUSY', 'TURN_IN_FLIGHT'] as const)(
+      're-queues a %s-refused send A at the head so A is sent to the backend before a later queued B',
+      async (errorCode) => {
+        tabsSignal.set([
+          makeTab({
+            id: 'tab-1',
+            claudeSessionId: 'sess-X',
+            status: 'loaded',
+          }),
+        ]);
+        let resolveDirectA: (value: unknown) => void = () => undefined;
+        let directACount = 0;
+        rpcCall.mockImplementation((method: string, params?: unknown) => {
+          if (method === 'session:validate') {
+            return Promise.resolve({ success: true, data: { exists: true } });
+          }
+          const payload = params as { queueIntent?: string } | undefined;
+          if (method === 'chat:continue' && !payload?.queueIntent) {
+            directACount++;
+            return new Promise((resolve) => {
+              resolveDirectA = resolve;
+            });
+          }
+          return Promise.resolve({
+            success: true,
+            data: { success: true, queueState: 'queued' },
+          });
+        });
+
+        const sendA = service.send('message A', { tabId: 'tab-1' });
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+        expect(directACount).toBe(1);
+        expect(tabsSignal()[0].status).toBe('resuming');
+
+        const outcomeB = await service.send('message B', { tabId: 'tab-1' });
+        expect(outcomeB).toEqual({
+          success: true,
+          queued: {
+            clientMessageId: expect.any(String),
+            tabId: 'tab-1',
+            sessionId: 'sess-X',
+          },
+        });
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+
+        // B must not hit the backend while A's direct continue is in flight.
+        expect(
+          rpcCall.mock.calls.filter(
+            ([m, p]) =>
+              m === 'chat:continue' &&
+              (p as { queueIntent?: string }).queueIntent === 'next-turn',
+          ),
+        ).toEqual([]);
+
+        resolveDirectA({
+          success: true,
+          data: { success: false, errorCode, error: 'busy' },
+        });
+        const outcomeA = await sendA;
+        expect(outcomeA).toEqual({
+          success: true,
+          queued: {
+            clientMessageId: expect.any(String),
+            tabId: 'tab-1',
+            sessionId: 'sess-X',
+          },
+        });
+
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+        TestBed.tick();
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+
+        const queuedPrompts = rpcCall.mock.calls
+          .filter(
+            ([m, p]) =>
+              m === 'chat:continue' &&
+              (p as { queueIntent?: string }).queueIntent === 'next-turn',
+          )
+          .map(([, p]) => (p as { prompt: string }).prompt);
+        expect(queuedPrompts).toEqual(['message A', 'message B']);
+        expect(directACount).toBe(1);
+        expect(tabManager.markLoaded).not.toHaveBeenCalled();
+        expect(tabManager.markTabIdle).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['CODEX_BUSY', 'PROVIDER_SESSION_BUSY', 'TURN_IN_FLIGHT'] as const)(
+      'keeps A held at head and blocks B when both direct continue and queued resubmit are refused %s, then delivers A before B after turn end',
+      async (errorCode) => {
+        const followUpStore = TestBed.inject(QueuedFollowUpStore);
+        tabsSignal.set([
+          makeTab({
+            id: 'tab-1',
+            claudeSessionId: 'sess-X',
+            status: 'loaded',
+          }),
+        ]);
+        let resolveDirectA: (value: unknown) => void = () => undefined;
+        let queuedBusyOnce = true;
+        rpcCall.mockImplementation((method: string, params?: unknown) => {
+          if (method === 'session:validate') {
+            return Promise.resolve({ success: true, data: { exists: true } });
+          }
+          const payload = params as { queueIntent?: string } | undefined;
+          if (method === 'chat:continue' && !payload?.queueIntent) {
+            return new Promise((resolve) => {
+              resolveDirectA = resolve;
+            });
+          }
+          if (queuedBusyOnce) {
+            queuedBusyOnce = false;
+            return Promise.resolve({
+              success: true,
+              data: { success: false, errorCode, error: 'busy' },
+            });
+          }
+          return Promise.resolve({
+            success: true,
+            data: { success: true, queueState: 'admitted', enqueued: true },
+          });
+        });
+
+        const sendA = service.send('message A', { tabId: 'tab-1' });
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+        expect(tabsSignal()[0].status).toBe('resuming');
+
+        const outcomeB = await service.send('message B', { tabId: 'tab-1' });
+        expect(outcomeB.queued).toBeDefined();
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+
+        // Simulate turn_state arriving mid-RPC before direct A is refused busy,
+        // and then the queued resubmit of A also getting refused busy.
+        tabsSignal.update((tabs) =>
+          tabs.map((t) =>
+            t.id === 'tab-1' ? { ...t, status: 'streaming' } : t,
+          ),
+        );
+        resolveDirectA({
+          success: true,
+          data: { success: false, errorCode, error: 'busy' },
+        });
+        const outcomeA = await sendA;
+        expect(outcomeA.queued).toBeDefined();
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+        TestBed.tick();
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+
+        // A stays held at head; B must NOT have been submitted past A.
+        expect(
+          followUpStore.get(outcomeA.queued?.clientMessageId ?? '')?.phase,
+        ).toBe('held');
+        expect(
+          followUpStore.get(outcomeB.queued?.clientMessageId ?? '')?.phase,
+        ).toBe('held');
+        expect(
+          rpcCall.mock.calls
+            .filter(
+              ([m, p]) =>
+                m === 'chat:continue' &&
+                (p as { queueIntent?: string }).queueIntent === 'next-turn',
+            )
+            .map(([, p]) => (p as { prompt: string }).prompt),
+        ).toEqual(['message A']);
+
+        // Turn ends: A is delivered first, then B after A.
+        tabsSignal.update((tabs) =>
+          tabs.map((t) => (t.id === 'tab-1' ? { ...t, status: 'loaded' } : t)),
+        );
+        TestBed.tick();
+        for (let i = 0; i < 12; i++) await Promise.resolve();
+        TestBed.tick();
+        for (let i = 0; i < 12; i++) await Promise.resolve();
+
+        expect(
+          rpcCall.mock.calls
+            .filter(
+              ([m, p]) =>
+                m === 'chat:continue' &&
+                (p as { queueIntent?: string }).queueIntent === 'next-turn',
+            )
+            .map(([, p]) => (p as { prompt: string }).prompt),
+        ).toEqual(['message A', 'message A', 'message B']);
+        expect(tabsSignal()[0].messages.map((m) => m.rawContent)).toEqual([
+          'message A',
+          'message B',
+        ]);
+      },
+    );
+
+    it('enqueues B while A is still awaiting session:validate so B reaches the backend after A', async () => {
+      tabsSignal.set([
+        makeTab({
+          id: 'tab-1',
+          claudeSessionId: 'sess-X',
+          status: 'loaded',
+        }),
+      ]);
+      let resolveValidateA: (value: unknown) => void = () => undefined;
+      rpcCall.mockImplementation((method: string) => {
+        if (method === 'session:validate') {
+          return new Promise((resolve) => {
+            resolveValidateA = resolve;
+          });
+        }
+        return Promise.resolve({
+          success: true,
+          data: { success: true, queueState: 'queued' },
+        });
+      });
+
+      const sendA = service.send('message A', { tabId: 'tab-1' });
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      expect(tabManager.markResuming).not.toHaveBeenCalled();
+      expect(tabsSignal()[0].status).toBe('loaded');
+
+      const outcomeB = await service.send('message B', { tabId: 'tab-1' });
+      expect(outcomeB).toEqual({
+        success: true,
+        queued: {
+          clientMessageId: expect.any(String),
+          tabId: 'tab-1',
+          sessionId: 'sess-X',
+        },
+      });
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      TestBed.tick();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+
+      // B must stay held and not hit chat:continue while A is still validating.
+      expect(rpcCall.mock.calls.filter(([m]) => m === 'chat:continue')).toEqual(
+        [],
+      );
+
+      resolveValidateA({ success: true, data: { exists: true } });
+      const outcomeA = await sendA;
+      expect(outcomeA).toEqual({ success: true });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      TestBed.tick();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+
+      const continueCalls = rpcCall.mock.calls
+        .filter(([m]) => m === 'chat:continue')
+        .map(([, p]) => p as { prompt: string; queueIntent?: string });
+      expect(continueCalls).toEqual([
+        expect.objectContaining({ prompt: 'message A' }),
+        expect.objectContaining({
+          prompt: 'message B',
+          queueIntent: 'next-turn',
+        }),
+      ]);
+      expect(continueCalls[0].queueIntent).toBeUndefined();
+    });
+
+    it('does not re-enqueue a direct continue refused busy after Stop, restores draft, and lets later sends work normally', async () => {
+      const followUps = TestBed.inject(FollowUpQueueService);
+      const followUpStore = TestBed.inject(QueuedFollowUpStore);
+      const composerRestore = TestBed.inject(ComposerRestoreService);
+      tabsSignal.set([
+        makeTab({
+          id: 'tab-1',
+          claudeSessionId: 'sess-X',
+          status: 'loaded',
+        }),
+      ]);
+      let resolveDirectA: (value: unknown) => void = () => undefined;
+      let directBusyC = true;
+      rpcCall.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'session:validate') {
+          return Promise.resolve({ success: true, data: { exists: true } });
+        }
+        const payload = params as
+          { queueIntent?: string; prompt?: string } | undefined;
+        if (
+          method === 'chat:continue' &&
+          !payload?.queueIntent &&
+          payload?.prompt === 'message A'
+        ) {
+          return new Promise((resolve) => {
+            resolveDirectA = resolve;
+          });
+        }
+        if (
+          method === 'chat:continue' &&
+          !payload?.queueIntent &&
+          payload?.prompt === 'message C' &&
+          directBusyC
+        ) {
+          directBusyC = false;
+          return Promise.resolve({
+            success: true,
+            data: { success: false, errorCode: 'CODEX_BUSY', error: 'busy' },
+          });
+        }
+        return Promise.resolve({
+          success: true,
+          data: { success: true, queueState: 'queued' },
+        });
+      });
+
+      const sendA = service.send('message A', { tabId: 'tab-1' });
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+
+      const outcomeB = await service.send('message B', { tabId: 'tab-1' });
+      expect(outcomeB.queued).toBeDefined();
+
+      // Stop occurs while A's direct chat:continue is in flight and B is held.
+      const heldTexts = followUps.takeHeldForStop('tab-1', 'sess-X');
+      followUps.beginStop('sess-X');
+      const pushed = followUps.endStop('sess-X');
+      followUps.restoreAfterStop('tab-1', pushed, heldTexts);
+
+      // Direct A returns busy after Stop: must NOT re-enqueue atHead.
+      resolveDirectA({
+        success: true,
+        data: { success: false, errorCode: 'CODEX_BUSY', error: 'busy' },
+      });
+      const outcomeA = await sendA;
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      TestBed.tick();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+
+      expect(outcomeA).toEqual(
+        expect.objectContaining({ success: false, cancelled: true }),
+      );
+      expect(followUpStore.entries()).toEqual([]);
+      expect(
+        rpcCall.mock.calls.filter(
+          ([m, p]) =>
+            m === 'chat:continue' &&
+            (p as { queueIntent?: string }).queueIntent === 'next-turn',
+        ),
+      ).toEqual([]);
+      expect(composerRestore.consume('tab-1')).toBe('message B\nmessage A');
+
+      // A send after Stop has ended works normally (including normal atHead re-enqueue on busy refusal).
+      tabsSignal.update((tabs) =>
+        tabs.map((t) => (t.id === 'tab-1' ? { ...t, status: 'loaded' } : t)),
+      );
+      const outcomeC = await service.send('message C', { tabId: 'tab-1' });
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      TestBed.tick();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+
+      expect(outcomeC.queued).toBeDefined();
+      expect(
+        rpcCall.mock.calls
+          .filter(
+            ([m, p]) =>
+              m === 'chat:continue' &&
+              (p as { queueIntent?: string }).queueIntent === 'next-turn',
+          )
+          .map(([, p]) => (p as { prompt: string }).prompt),
+      ).toEqual(['message C']);
+    });
+
+    it('does not re-enqueue a direct continue refused busy after chat:error (draftHeld) and ends it as failed', async () => {
+      const followUps = TestBed.inject(FollowUpQueueService);
+      const followUpStore = TestBed.inject(QueuedFollowUpStore);
+      const composerRestore = TestBed.inject(ComposerRestoreService);
+      tabsSignal.set([
+        makeTab({
+          id: 'tab-1',
+          claudeSessionId: 'sess-X',
+          status: 'loaded',
+        }),
+      ]);
+      let resolveDirectA: (value: unknown) => void = () => undefined;
+      rpcCall.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'session:validate') {
+          return Promise.resolve({ success: true, data: { exists: true } });
+        }
+        const payload = params as { queueIntent?: string } | undefined;
+        if (method === 'chat:continue' && !payload?.queueIntent) {
+          return new Promise((resolve) => {
+            resolveDirectA = resolve;
+          });
+        }
+        return Promise.resolve({
+          success: true,
+          data: { success: true, queueState: 'queued' },
+        });
+      });
+
+      const sendA = service.send('message A', { tabId: 'tab-1' });
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+
+      const outcomeB = await service.send('message B', { tabId: 'tab-1' });
+      expect(outcomeB.queued).toBeDefined();
+
+      // chat:error triggers draftHeld while A's direct chat:continue is in flight.
+      followUps.draftHeld('tab-1');
+
+      resolveDirectA({
+        success: true,
+        data: { success: false, errorCode: 'CODEX_BUSY', error: 'busy' },
+      });
+      const outcomeA = await sendA;
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      TestBed.tick();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+
+      expect(outcomeA.success).toBe(false);
+      expect(outcomeA.cancelled).not.toBe(true);
+      expect(outcomeA.error).toBeTruthy();
+      expect(followUpStore.entries()).toEqual([]);
+      expect(
+        rpcCall.mock.calls.filter(
+          ([m, p]) =>
+            m === 'chat:continue' &&
+            (p as { queueIntent?: string }).queueIntent === 'next-turn',
+        ),
+      ).toEqual([]);
+      expect(composerRestore.consume('tab-1')).toBe('message B\nmessage A');
+    });
+
+    it.each(['CODEX_BUSY', 'PROVIDER_SESSION_BUSY', 'TURN_IN_FLIGHT'] as const)(
+      'keeps a direct slash command draft and attachments after %s removes its bubble',
+      async (errorCode) => {
+        tabsSignal.set([
+          makeTab({ id: 'tab-1', claudeSessionId: 'sess-X', status: 'loaded' }),
+        ]);
+        rpcCall.mockImplementation((method: string) =>
+          Promise.resolve(
+            method === 'session:validate'
+              ? { success: true, data: { exists: true } }
+              : {
+                  success: true,
+                  data: { success: false, errorCode, error: 'busy' },
+                },
+          ),
+        );
+        const outcome = await service.send('/review', {
+          tabId: 'tab-1',
+          files: ['notes.md'],
+          images: [{ data: 'aW1hZ2U=', mediaType: 'image/png' }],
+        });
+        expect(outcome).toMatchObject({ success: false, keepDraft: true });
+        expect(
+          tabsSignal()[0].messages.some((m) => m.rawContent === '/review'),
+        ).toBe(false);
+        expect(rpcCall).toHaveBeenCalledWith(
+          'chat:continue',
+          expect.objectContaining({
+            files: ['notes.md'],
+            images: [{ data: 'aW1hZ2U=', mediaType: 'image/png' }],
+          }),
+          expect.anything(),
+        );
+      },
+    );
+
+    it.each(['CODEX_BUSY', 'PROVIDER_SESSION_BUSY', 'TURN_IN_FLIGHT'] as const)(
+      'restores a held slash command and attachments after %s removes its bubble',
+      async (errorCode) => {
+        const followUps = TestBed.inject(FollowUpQueueService);
+        const composerRestore = TestBed.inject(ComposerRestoreService);
+        const bannerSpy = jest.spyOn(
+          TestBed.inject(ActionBannerService),
+          'showError',
+        );
+        tabsSignal.set([
+          makeTab({
+            id: 'tab-1',
+            claudeSessionId: 'sess-X',
+            status: 'streaming',
+          }),
+        ]);
+        rpcCall.mockImplementation((method: string) =>
+          Promise.resolve(
+            method === 'session:validate'
+              ? { success: true, data: { exists: true } }
+              : {
+                  success: true,
+                  data: { success: false, errorCode, error: 'busy' },
+                },
+          ),
+        );
+        const ref = followUps.enqueue('tab-1', '/review', {
+          files: ['notes.md'],
+          images: [{ data: 'aW1hZ2U=', mediaType: 'image/png' }],
+        });
+        expect(ref).not.toBeNull();
+        tabsSignal.update((tabs) =>
+          tabs.map((tab) => ({ ...tab, status: 'loaded' })),
+        );
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+        TestBed.tick();
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+        expect(composerRestore.consume('tab-1')).toBe('/review');
+        const restored = composerRestore.consumeAttachments('tab-1');
+        expect(restored?.files.map((file) => file.path)).toEqual(['notes.md']);
+        expect(restored?.images).toEqual([
+          expect.objectContaining({
+            data: 'aW1hZ2U=',
+            mediaType: 'image/png',
+          }),
+        ]);
+        expect(TestBed.inject(QueuedFollowUpStore).entries()).toEqual([]);
+        expect(bannerSpy).toHaveBeenCalledWith(
+          expect.stringMatching(/busy.*The command is back in the composer\./),
+          'tab-1',
+        );
+      },
+    );
+
+    it.each([true, false])(
+      'restores a held slash command once when Stop hits before a busy refusal (proved: %s)',
+      async (proved) => {
+        const followUps = TestBed.inject(FollowUpQueueService);
+        const followUpStore = TestBed.inject(QueuedFollowUpStore);
+        const composerRestore = TestBed.inject(ComposerRestoreService);
+        tabsSignal.set([
+          makeTab({
+            id: 'tab-1',
+            claudeSessionId: 'sess-X',
+            status: 'streaming',
+          }),
+        ]);
+        let resolveCommand: (value: unknown) => void = () => undefined;
+        rpcCall.mockImplementation((method: string, params?: unknown) => {
+          if (method === 'session:validate') {
+            return Promise.resolve({ success: true, data: { exists: true } });
+          }
+          const payload = params as
+            { queueIntent?: string; prompt?: string } | undefined;
+          if (
+            method === 'chat:continue' &&
+            !payload?.queueIntent &&
+            payload?.prompt === '/review'
+          ) {
+            return new Promise((resolve) => {
+              resolveCommand = resolve;
+            });
+          }
+          return Promise.resolve({
+            success: true,
+            data: { success: true, queueState: 'queued' },
+          });
+        });
+
+        const ref = followUps.enqueue('tab-1', '/review', {
+          files: ['a.md', 'ptah-upload:file-upload'],
+          images: [
+            { uploadId: 'image-upload' } as unknown as InlineImageAttachment,
+          ],
+        });
+        if (!ref) throw new Error('Expected ref');
+        const outcomes: string[] = [];
+        followUpStore.onSettled(ref.clientMessageId, (o) => outcomes.push(o));
+
+        // Turn finishes so FollowUpQueueService dispatches the held command via sender.send (no idleOnly).
+        tabsSignal.update((tabs) =>
+          tabs.map((t) => (t.id === 'tab-1' ? { ...t, status: 'loaded' } : t)),
+        );
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+        TestBed.tick();
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+        expect(followUpStore.get(ref.clientMessageId)?.phase).toBe(
+          'submitting',
+        );
+
+        // Stop hits while chat:continue is in flight.
+        const heldTexts = followUps.takeHeldForStop('tab-1', 'sess-X');
+        followUps.beginStop('sess-X');
+        const pushed = followUps.endStop('sess-X');
+        followUps.restoreAfterStop('tab-1', pushed, heldTexts);
+
+        resolveCommand({
+          success: true,
+          data: {
+            success: false,
+            errorCode: 'CODEX_BUSY',
+            error: 'busy',
+            ...(proved ? { attachmentsNeverAdmitted: true } : {}),
+          },
+        });
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+        TestBed.tick();
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+
+        expect(outcomes).toEqual(['withdrawn']);
+        expect(followUpStore.entries()).toEqual([]);
+        expect(composerRestore.consume('tab-1')).toBe('/review');
+        const attachments = composerRestore.consumeAttachments('tab-1');
+        expect(attachments?.files.map((f) => f.path)).toEqual(
+          proved ? ['a.md', 'ptah-upload:file-upload'] : ['a.md'],
+        );
+        expect(attachments?.images ?? []).toEqual(
+          proved ? [expect.objectContaining({ uploadId: 'image-upload' })] : [],
+        );
+      },
+    );
+
+    it('restores a held slash command once (not twice) when chat:error (draftHeld) hits before a session validation failure', async () => {
+      const followUps = TestBed.inject(FollowUpQueueService);
+      const followUpStore = TestBed.inject(QueuedFollowUpStore);
+      const composerRestore = TestBed.inject(ComposerRestoreService);
+      tabsSignal.set([
+        makeTab({
+          id: 'tab-1',
+          claudeSessionId: 'sess-X',
+          status: 'streaming',
+        }),
+      ]);
+      let resolveValidate: (value: unknown) => void = () => undefined;
+      rpcCall.mockImplementation((method: string) => {
+        if (method === 'session:validate') {
+          return new Promise((resolve) => {
+            resolveValidate = resolve;
+          });
+        }
+        return Promise.resolve({
+          success: true,
+          data: { success: true, queueState: 'queued' },
+        });
+      });
+
+      const ref = followUps.enqueue('tab-1', '/review', {
+        files: ['a.md'],
+      });
+      if (!ref) throw new Error('Expected ref');
+      const outcomes: string[] = [];
+      followUpStore.onSettled(ref.clientMessageId, (o) => outcomes.push(o));
+
+      tabsSignal.update((tabs) =>
+        tabs.map((t) => (t.id === 'tab-1' ? { ...t, status: 'loaded' } : t)),
+      );
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      TestBed.tick();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      expect(followUpStore.get(ref.clientMessageId)?.phase).toBe('submitting');
+
+      // chat:error triggers draftHeld while session:validate is in flight.
+      followUps.draftHeld('tab-1');
+
+      resolveValidate({ success: true, data: { exists: false } });
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      TestBed.tick();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+
+      expect(outcomes).toEqual(['failed']);
+      expect(followUpStore.entries()).toEqual([]);
+      expect(composerRestore.consume('tab-1')).toBe('/review');
+      expect(
+        composerRestore.consumeAttachments('tab-1')?.files.map((f) => f.path),
+      ).toEqual(['a.md']);
+    });
   });
 
   describe('ultracode keyword injection', () => {
@@ -2429,6 +4050,30 @@ describe('MessageSenderService', () => {
         makeTab({ id: 'tab-2', claudeSessionId: 'sess-Y', name: 'Other' }),
       ]);
       activeProvider.set('openai-codex');
+    });
+
+    it('keeps unused uploads when a queued command meets a local carry-over refusal', async () => {
+      const followUps = TestBed.inject(FollowUpQueueService);
+      const restore = TestBed.inject(ComposerRestoreService);
+      carryOver.setSwitching('tab-1', true);
+      const ref = followUps.enqueue('tab-1', '/review', {
+        files: ['ptah-upload:file-upload'],
+        images: [
+          { uploadId: 'image-upload' } as unknown as InlineImageAttachment,
+        ],
+      });
+      if (!ref) throw new Error('Expected queued command');
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      TestBed.tick();
+      expect(restore.pendingFor('tab-1')).toBe('/review');
+      expect(restore.pendingAttachmentsFor('tab-1')?.files).toEqual([
+        expect.objectContaining({ path: 'ptah-upload:file-upload' }),
+      ]);
+      expect(restore.pendingAttachmentsFor('tab-1')?.images).toEqual([
+        expect.objectContaining({ uploadId: 'image-upload' }),
+      ]);
+      expect(callsOf('chat:continue')).toEqual([]);
+      expect(callsOf('chat:start')).toEqual([]);
     });
 
     describe('offer origin on a refused continue', () => {
@@ -2555,11 +4200,13 @@ describe('MessageSenderService', () => {
         ).resolves.toEqual({
           success: false,
           error: CARRY_OVER_BUSY_TEXT,
+          attachmentsNeverAdmitted: true,
           keepDraft: true,
         });
         await expect(service.send('/compact')).resolves.toEqual({
           success: false,
           error: CARRY_OVER_BUSY_TEXT,
+          attachmentsNeverAdmitted: true,
           keepDraft: true,
         });
         expect(rpcCall).not.toHaveBeenCalled();
@@ -2573,6 +4220,7 @@ describe('MessageSenderService', () => {
         ).resolves.toEqual({
           success: false,
           error: CARRY_OVER_BUSY_TEXT,
+          attachmentsNeverAdmitted: true,
           keepDraft: true,
         });
         expect(rpcCall).not.toHaveBeenCalled();
@@ -2600,6 +4248,7 @@ describe('MessageSenderService', () => {
         ).resolves.toEqual({
           success: false,
           error: BACKGROUND_WORK_TEXT,
+          attachmentsNeverAdmitted: true,
           errorIsFullText: true,
           keepDraft: true,
         });
@@ -2621,6 +4270,7 @@ describe('MessageSenderService', () => {
           ).resolves.toEqual({
             success: false,
             error: CARRY_OVER_IN_FLIGHT_TEXT,
+            attachmentsNeverAdmitted: true,
             errorIsFullText: true,
             keepDraft: true,
           });
@@ -2633,6 +4283,7 @@ describe('MessageSenderService', () => {
       const refused = {
         success: false,
         error: CARRY_OVER_BUSY_TEXT,
+        attachmentsNeverAdmitted: true,
         keepDraft: true,
       };
 
@@ -2651,6 +4302,7 @@ describe('MessageSenderService', () => {
         });
         expect(queued.success).toBe(false);
         expect(queued.error).toBe(CARRY_OVER_BUSY_TEXT);
+        expect(queued.data?.attachmentsNeverAdmitted).toBe(true);
         expect(rpcCall).not.toHaveBeenCalled();
         expect(tabManager.setMessages).not.toHaveBeenCalled();
       });
@@ -2820,6 +4472,7 @@ describe('MessageSenderService', () => {
           ).resolves.toEqual({
             success: false,
             error: CARRY_OVER_CHECK_FAILED_TEXT,
+            attachmentsNeverAdmitted: true,
             errorIsFullText: true,
             keepDraft: true,
           });
@@ -2926,6 +4579,7 @@ describe('MessageSenderService', () => {
         ).resolves.toEqual({
           success: false,
           error: CARRY_OVER_BUSY_TEXT,
+          attachmentsNeverAdmitted: true,
           keepDraft: true,
         });
 
@@ -2987,6 +4641,71 @@ describe('MessageSenderService', () => {
       );
     });
 
+    it.each(['second follow-up', '/review'])(
+      'keeps upload references for %s pumped into a recorded local folder block',
+      async (content) => {
+        const followUps = TestBed.inject(FollowUpQueueService);
+        const queue = TestBed.inject(QueuedFollowUpStore);
+        const restore = TestBed.inject(ComposerRestoreService);
+        const showInfo = jest.spyOn(
+          TestBed.inject(ActionBannerService),
+          'showInfo',
+        );
+        tabsSignal.set([
+          makeTab({
+            id: tabId,
+            claudeSessionId: sessionId,
+            status: 'streaming',
+          }),
+        ]);
+        let resolveFirst!: (value: unknown) => void;
+        rpcCall.mockImplementation(
+          () =>
+            new Promise((resolve) => {
+              resolveFirst = resolve;
+            }),
+        );
+        const first = followUps.enqueue(tabId, 'first follow-up');
+        const second = followUps.enqueue(tabId, content, {
+          files: ['ptah-upload:file-upload'],
+          images: [
+            { uploadId: 'image-upload' } as unknown as InlineImageAttachment,
+          ],
+        });
+        if (!first || !second) throw new Error('Expected queued follow-ups');
+        expect(queue.get(first.clientMessageId)?.phase).toBe('submitting');
+        expect(queue.get(second.clientMessageId)?.phase).toBe('held');
+        tabsSignal.set([
+          makeTab({ id: tabId, claudeSessionId: sessionId, status: 'loaded' }),
+        ]);
+        resolveFirst(rpcSuccess(failure));
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+        TestBed.tick();
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+
+        expect(store.forTab(tabId)).toBe(failure.error);
+        expect(rpcCall).toHaveBeenCalledTimes(1);
+        expect(rpcCall).toHaveBeenCalledWith(
+          'chat:continue',
+          expect.objectContaining({
+            clientMessageId: first.clientMessageId,
+          }),
+        );
+        expect(queue.get(second.clientMessageId)).toBeNull();
+        expect(restore.pendingFor(tabId)).toContain(content);
+        expect(restore.pendingAttachmentsFor(tabId)?.files).toEqual([
+          expect.objectContaining({
+            path: 'ptah-upload:file-upload',
+            name: 'Attached file',
+          }),
+        ]);
+        expect(restore.pendingAttachmentsFor(tabId)?.images).toEqual([
+          expect.objectContaining({ uploadId: 'image-upload' }),
+        ]);
+        expect(showInfo).not.toHaveBeenCalled();
+      },
+    );
+
     it('withdraws a refused continue and blocks repeats before any RPC', async () => {
       const expected = { ...failure, errorAlreadyShown: true };
       await expect(service.send('first', { tabId })).resolves.toEqual(expected);
@@ -2994,10 +4713,11 @@ describe('MessageSenderService', () => {
       expect(tabsSignal()[0].messages).toHaveLength(0);
       rpcCall.mockClear();
 
+      const localExpected = { ...expected, attachmentsNeverAdmitted: true };
       await expect(service.send('second', { tabId })).resolves.toEqual(
-        expected,
+        localExpected,
       );
-      await expect(service.send('third')).resolves.toEqual(expected);
+      await expect(service.send('third')).resolves.toEqual(localExpected);
       await expect(
         service.submitQueuedFollowUp({
           content: 'queued',
@@ -3118,5 +4838,180 @@ describe('MessageSenderService', () => {
       workspace.set('D:/repo');
       expect(store.forTab(tabId)).toBeNull();
     });
+  });
+});
+
+describe('MessageSenderService (sender-only TestBed without prior FollowUpQueueService injection)', () => {
+  function setupSenderOnly() {
+    const tabsSignal = signal<TabState[]>([makeTab({ id: 'tab-1' })]);
+    const rpcCall = jest.fn();
+    const tabManager = {
+      tabs: tabsSignal.asReadonly(),
+      backgroundTabsRevision: signal(0),
+      streamingTabIds: signal(new Set<string>()),
+      removedWorkspace$: signal(null),
+      isTabStreaming: jest.fn(() => false),
+      activeTabId: jest.fn(() => 'tab-1'),
+      activeTab: jest.fn(() => tabsSignal()[0]),
+      activeWorkspacePath: 'D:/repo',
+      findTabByIdAcrossWorkspaces: jest.fn((id: string) => {
+        const tab = tabsSignal().find((t) => t.id === id);
+        return tab ? { tab, workspacePath: 'D:/repo' } : null;
+      }),
+      findBackgroundTabsBySessionId: jest.fn(() => []),
+      onTabClosed: jest.fn(() => () => undefined),
+      setMessages: jest.fn(),
+      markTabStreaming: jest.fn(),
+      markTabIdle: jest.fn(),
+      markLoaded: jest.fn(),
+      markStreaming: jest.fn(),
+      applyNewConversationStreaming: jest.fn(),
+      appendUserMessageAndResetStreaming: jest.fn(),
+      consumeFirstMessagePreamble: jest.fn(() => null),
+      createAbortController: jest.fn(() => new AbortController().signal),
+      getAbortSignal: jest.fn(() => undefined),
+      setLastTerminalReason: jest.fn(),
+    };
+
+    TestBed.configureTestingModule({
+      providers: [
+        MessageSenderService,
+        SessionAgentRosterService,
+        {
+          provide: AgentMonitorStore,
+          useValue: { subagents: signal(new Map()), agents: signal([]) },
+        },
+        { provide: BackgroundAgentStore, useValue: { agents: signal([]) } },
+        {
+          provide: PermissionHandlerService,
+          useValue: {
+            routingTargetRevision: signal(0),
+            permissionRequests: signal([]),
+            questionRequests: signal([]),
+            targetTabsFor: jest.fn(() => []),
+          },
+        },
+        {
+          provide: StreamViewportController,
+          useValue: { tierFor: () => 'focused' },
+        },
+        { provide: TabManagerService, useValue: tabManager },
+        {
+          provide: SessionManager,
+          useValue: {
+            setStatus: jest.fn(),
+            setSessionId: jest.fn(),
+            clearNodeMaps: jest.fn(),
+            failSession: jest.fn(),
+          },
+        },
+        {
+          provide: StreamingHandlerService,
+          useValue: {
+            recordUserPromptBoundary: jest.fn(),
+            removeUserPromptBoundary: jest.fn(),
+            retirePendingPrompt: jest.fn(),
+          },
+        },
+        {
+          provide: MessageValidationService,
+          useValue: {
+            validate: jest.fn(() => ({ valid: true })),
+            sanitize: jest.fn((s: string) => s.trim()),
+          },
+        },
+        { provide: ClaudeRpcService, useValue: { call: rpcCall } },
+        {
+          provide: VSCodeService,
+          useValue: {
+            config: jest.fn(() => ({ workspaceRoot: 'D:/repo' })),
+            postMessage: jest.fn(),
+          },
+        },
+        {
+          provide: ModelStateService,
+          useValue: {
+            currentModel: jest.fn(() => 'claude-opus-4'),
+            availableModels: jest.fn(() => [
+              { id: 'claude-opus-4', name: 'Claude Opus 4', isSelected: true },
+            ]),
+          },
+        },
+        {
+          provide: EffortStateService,
+          useValue: {
+            currentEffort: jest.fn(() => 'medium'),
+            setEffort: jest.fn(async () => true),
+          },
+        },
+        {
+          provide: PtahCliStateService,
+          useValue: { selectedAgentId: jest.fn(() => null) },
+        },
+        {
+          provide: AuthStateService,
+          useValue: {
+            flagAuthRequired: jest.fn(() => 1),
+            authRequiredBanner: signal(null),
+            activeProviderId: signal('anthropic'),
+            persistedAuthMethod: signal('apiKey'),
+            isLoading: signal(false),
+            clearAuthRequiredBanner: jest.fn(),
+          },
+        },
+      ],
+    });
+
+    return {
+      sender: TestBed.inject(MessageSenderService),
+      bridgeSlot: TestBed.inject(FollowUpQueueBridgeSlot),
+      rpcCall,
+    };
+  }
+
+  afterEach(() => {
+    TestBed.resetTestingModule();
+  });
+
+  it('refuses a second pre-bind send with Chat is still starting and keepDraft when bridge is not built and never calls chat:start twice', async () => {
+    const { sender, bridgeSlot, rpcCall } = setupSenderOnly();
+    expect(bridgeSlot.current).toBeNull();
+
+    let finishStart: (value: {
+      success: boolean;
+      data?: { success: boolean };
+    }) => void = () => undefined;
+    rpcCall.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishStart = resolve;
+        }),
+    );
+
+    const first = sender.send('first', { tabId: 'tab-1' });
+    await Promise.resolve();
+    const secondOutcome = await sender.send('second', { tabId: 'tab-1' });
+
+    expect(secondOutcome).toEqual({
+      success: false,
+      error: 'Chat is still starting',
+      keepDraft: true,
+    });
+    expect(
+      rpcCall.mock.calls.filter(([method]) => method === 'chat:start'),
+    ).toHaveLength(1);
+
+    // Also covers the post-RPC awaitingBind window before claudeSessionId binds.
+    finishStart({ success: true, data: { success: true } });
+    await expect(first).resolves.toEqual({ success: true });
+    const thirdOutcome = await sender.send('third', { tabId: 'tab-1' });
+    expect(thirdOutcome).toEqual({
+      success: false,
+      error: 'Chat is still starting',
+      keepDraft: true,
+    });
+    expect(
+      rpcCall.mock.calls.filter(([method]) => method === 'chat:start'),
+    ).toHaveLength(1);
   });
 });

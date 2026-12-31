@@ -474,6 +474,11 @@ export function toSpokenText(
   return '';
 }
 
+/** Cleans a single authored spoken block or chunk (no code, paths, bookkeeping or secrets). */
+export function cleanSpokenChunk(text: string): string {
+  return sanitize(removeNonProse(text.trim()));
+}
+
 /**
  * Every authored `<!-- spoken -->` block of a reply, in order, each cleaned
  * like a single spoken reply (no code, paths or secrets). A reply that needs
@@ -490,7 +495,7 @@ export function spokenBlocks(
   { fencedFallback = true }: { fencedFallback?: boolean } = {},
 ): string[] {
   return selectSpokenDirectives(text, fencedFallback)
-    .map((match) => sanitize(removeNonProse(match.content.trim())))
+    .map((match) => cleanSpokenChunk(match.content))
     .filter((block) => block.length > 0);
 }
 

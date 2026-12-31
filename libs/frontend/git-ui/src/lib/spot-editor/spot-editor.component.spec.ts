@@ -161,7 +161,10 @@ describe('SpotEditorComponent', () => {
     TestBed.configureTestingModule({
       imports: [SpotEditorComponent],
       providers: [
-        { provide: VSCodeService, useValue: {} },
+        {
+          provide: VSCodeService,
+          useValue: { isAvailableRemotely: () => true },
+        },
         { provide: ThemeService, useValue: { isDarkMode } },
       ],
     });
@@ -1408,6 +1411,54 @@ describe('SpotEditorComponent', () => {
       );
       expect(el(fixture).querySelector('ptah-open-in-button')).toBeNull();
       expect(byTestId(fixture, 'spot-editor-edit')).toBeNull();
+    });
+
+    it('does not offer an external editor for a blocked task', async () => {
+      routeRpc([
+        {
+          success: false,
+          reason: 'outside-roots',
+          error: 'Unavailable',
+          absolutePath: '/ws/src/a.ts',
+          externalOpenAllowed: true,
+        },
+      ]);
+      const task = {
+        path: '/ws/src/a.ts',
+        workspaceRoot: '/ws',
+        requireRegisteredTaskRoot: true as const,
+      };
+      const fixture = await render(task);
+      expect(byTestId(fixture, 'spot-editor-blocked')).toBeTruthy();
+      expect(el(fixture).querySelector('ptah-open-in-button')).toBeNull();
+      expect(el(fixture).textContent).not.toContain(task.path);
+    });
+
+    it('isolates guarded and ordinary opens of the same path', async () => {
+      routeRpc([viewResult()]);
+      const link = { path: '/ws/src/a.ts', workspaceRoot: '/ws' };
+      const task = { ...link, requireRegisteredTaskRoot: true as const };
+      const fixture = await render(link, true);
+      fixture.componentRef.setInput('request', task);
+      await settle(fixture);
+      expect(byTestId(fixture, 'spot-editor-ro')).toBeTruthy();
+      expect(byTestId(fixture, 'spot-editor-edit')).toBeNull();
+      expect(byTestId(fixture, 'spot-editor-path')?.title).toBe('a.ts');
+      expect(el(fixture).textContent).not.toContain(link.path);
+      expect(
+        el(fixture).querySelector('.cm-content')?.getAttribute('aria-label'),
+      ).toBe('Contents of src/a.ts');
+      fixture.componentInstance.notifyDiskChange([link.path], false);
+      await settle(fixture);
+      fixture.componentRef.setInput('request', link);
+      await settle(fixture);
+      expect(byTestId(fixture, 'spot-editor-ro')).toBeNull();
+      expect(mockRpcCall.mock.calls.map((call) => call[2])).toStrictEqual([
+        link,
+        task,
+        task,
+        link,
+      ]);
     });
 
     it('shows the blocked reason and confirms before opening outside the workspace', async () => {

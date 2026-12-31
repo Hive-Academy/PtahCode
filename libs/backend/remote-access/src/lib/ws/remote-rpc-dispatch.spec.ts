@@ -1,3 +1,4 @@
+import { redactGitWriteResult } from '../policy/remote-redactions';
 import {
   MESSAGE_TYPES as M,
   REMOTE_ACCESS_RPC_METHOD_NAMES,
@@ -339,5 +340,22 @@ describe('wake probe dispatch (remote:ping)', () => {
     await run({ type: 'remote:ping', id: 1 });
     expect(ws.send).not.toHaveBeenCalled();
     expect(ws.close).toHaveBeenCalledWith(4401, 'expired');
+  });
+});
+
+it('masks credentials in failed Git RPC envelopes', async () => {
+  const { gateway, run, ws } = withRedaction(redactGitWriteResult);
+  gateway.dispatchRpc.mockResolvedValue({
+    type: 'rpc:response',
+    success: false,
+    error: 'fatal: https://user:push-canary-password@example.test/repo.git',
+    data: { stderr: 'push-canary-password' },
+  });
+  await run(call('git:push'));
+  expect(JSON.parse(ws.send.mock.calls[0][0])).toEqual({
+    type: 'rpc:response',
+    correlationId: id,
+    success: false,
+    error: 'fatal: https://example.test/repo.git',
   });
 });

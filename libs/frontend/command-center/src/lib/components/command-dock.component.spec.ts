@@ -1,4 +1,9 @@
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
+import {
+  ComposerAttachmentsService,
+  type ChatFile,
+  type ComposerImage,
+} from '@ptah-extension/chat';
 import type { CommandVoiceOutputState } from '../model/command-center.store';
 import {
   dockAlertOf,
@@ -406,6 +411,48 @@ describe('CommandDockComponent', () => {
       'goToRequest',
       'retrySend',
     ]);
+  });
+
+  it('snapshots attachments as data and restores sent files and images through ComposerAttachmentsService.restoreSent', () => {
+    render();
+    const dock = fixture.componentInstance;
+    const attachments = fixture.debugElement.injector.get(
+      ComposerAttachmentsService,
+    );
+    const file: ChatFile = {
+      path: '/repo/spec.ts',
+      name: 'spec.ts',
+      size: 42,
+      type: 'text',
+      isLarge: false,
+      tokenEstimate: 10,
+    };
+    const image: ComposerImage = {
+      id: 'img-dock',
+      data: 'xyz',
+      mediaType: 'image/png',
+      dataUrl: 'data:image/png;base64,xyz',
+      name: 'dock.png',
+    };
+    attachments.files.set([file]);
+    attachments.images.set([image]);
+
+    const snapshot = dock.attachmentsSnapshot();
+    expect(snapshot.attachments).toEqual({ files: [file], images: [image] });
+    expect(snapshot.options).toEqual({
+      files: ['/repo/spec.ts'],
+      images: [{ data: 'xyz', mediaType: 'image/png' }],
+    });
+
+    snapshot.removeSent();
+    expect(attachments.files()).toEqual([]);
+    expect(attachments.images()).toEqual([]);
+
+    const restoreSpy = jest.spyOn(attachments, 'restoreSent');
+    dock.restoreAttachments([file], [image]);
+    expect(restoreSpy).toHaveBeenCalledWith([file], [image]);
+    expect(attachments.files()).toEqual([file]);
+    expect(attachments.images()).toEqual([image]);
   });
 });
 

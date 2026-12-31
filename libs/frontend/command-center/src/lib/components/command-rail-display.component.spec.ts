@@ -3,7 +3,11 @@ import { DeferBlockBehavior, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { DisplayPanelComponent } from '@ptah-extension/chat-ui/display-panel';
 import type { DisplayFileItem, DisplaySurface } from '@ptah-extension/chat-ui';
-import { ArtifactStore, DisplayDockState, DisplayWindowSync } from '@ptah-extension/chat';
+import {
+  ArtifactStore,
+  DisplayDockState,
+  DisplayWindowSync,
+} from '@ptah-extension/chat';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import type { ArtifactRecord } from '@ptah-extension/shared';
@@ -68,7 +72,13 @@ function artifact(
 }
 
 function file(kind: DisplayFileItem['kind'], title: string): DisplayFileItem {
-  return { kind, key: `file:${title}`, path: `/root/${title}`, title, readStatus: 'unread' };
+  return {
+    kind,
+    key: `file:${title}`,
+    path: `/root/${title}`,
+    title,
+    readStatus: 'unread',
+  };
 }
 
 describe('railDisplayCards / railDisplayKeys', () => {
@@ -91,12 +101,20 @@ describe('railDisplayCards / railDisplayKeys', () => {
   const artifacts = [
     artifact('older', 's', { createdAt: '2026-10-20T11:00:00.000Z' }),
     artifact('broken', 's', { createdAt: 'not a date', revision: 9 }),
-    artifact('rev1', 's', { createdAt: '2026-10-20T12:00:00.000Z', revision: 1 }),
-    artifact('rev2', 's', { createdAt: '2026-10-20T12:00:00.000Z', revision: 2 }),
+    artifact('rev1', 's', {
+      createdAt: '2026-10-20T12:00:00.000Z',
+      revision: 1,
+    }),
+    artifact('rev2', 's', {
+      createdAt: '2026-10-20T12:00:00.000Z',
+      revision: 2,
+    }),
   ];
 
   it('orders surfaces, then artifacts, then files, each newest first', () => {
-    const titles = railDisplayCards(dock, artifacts, NOW).map((card) => card.title);
+    const titles = railDisplayCards(dock, artifacts, NOW).map(
+      (card) => card.title,
+    );
     expect(titles).toEqual([
       'Display', // updatedSeq 5
       'Tie B', // updatedSeq 4, createdSeq 4
@@ -141,14 +159,23 @@ describe('railDisplayCards / railDisplayKeys', () => {
     expect(railDisplayKeys(dock, artifacts)).toEqual(
       railDisplayCards(dock, artifacts, NOW).map((card) => card.key),
     );
-    expect(railDisplayKeys(dock, artifacts)).toContain(`artifact:${artifacts[0].id}`);
+    expect(railDisplayKeys(dock, artifacts)).toContain(
+      `artifact:${artifacts[0].id}`,
+    );
   });
 
   it('marks exactly the keys missing from the seen set as new', () => {
-    const small = { surfaces: [surface('a'), surface('b'), surface('c')], files: [] };
+    const small = {
+      surfaces: [surface('a'), surface('b'), surface('c')],
+      files: [],
+    };
     const cards = railDisplayCards(small, [], NOW, new Set(['a', 'c']));
-    expect(cards.filter((card) => card.isNew).map((card) => card.key)).toEqual(['b']);
-    expect(railDisplayCards(small, [], NOW).some((card) => card.isNew)).toBe(false);
+    expect(cards.filter((card) => card.isNew).map((card) => card.key)).toEqual([
+      'b',
+    ]);
+    expect(railDisplayCards(small, [], NOW).some((card) => card.isNew)).toBe(
+      false,
+    );
   });
 });
 
@@ -165,7 +192,9 @@ describe('CommandRailDisplayComponent', () => {
   function mount(
     desktop = false,
     bindingKind: RailBindingKind = 'tab',
-    client?: Pick<VSCodeService, 'openExternalLinkFallback'>,
+    client?: Partial<
+      Pick<VSCodeService, 'openExternalLinkFallback' | 'isAvailableRemotely'>
+    >,
   ) {
     dock = new DisplayDockState();
     TestBed.configureTestingModule({
@@ -176,7 +205,14 @@ describe('CommandRailDisplayComponent', () => {
         { provide: TabManagerService, useValue: { activeTabId: signal(null) } },
         { provide: ClaudeRpcService, useValue: { call } },
         { provide: DisplayWindowSync, useValue: displayWindow },
-        { provide: VSCodeService, useValue: { isElectron: desktop, ...client } },
+        {
+          provide: VSCodeService,
+          useValue: {
+            isElectron: desktop,
+            isAvailableRemotely: () => true,
+            ...client,
+          },
+        },
       ],
     });
     TestBed.overrideComponent(CommandRailDisplayComponent, {
@@ -186,7 +222,10 @@ describe('CommandRailDisplayComponent', () => {
     store = TestBed.inject(ArtifactStore);
     const fixture = TestBed.createComponent(CommandRailDisplayComponent);
     fixture.componentRef.setInput('dock', dock);
-    fixture.componentRef.setInput('tabId', bindingKind === 'tab' ? 'tab-1' : null);
+    fixture.componentRef.setInput(
+      'tabId',
+      bindingKind === 'tab' ? 'tab-1' : null,
+    );
     fixture.componentRef.setInput('bindingKind', bindingKind);
     fixture.componentRef.setInput('now', NOW);
     return fixture;
@@ -211,7 +250,9 @@ describe('CommandRailDisplayComponent', () => {
 
   function cardButtons(fixture: ReturnType<typeof mount>): HTMLButtonElement[] {
     return Array.from(
-      root(fixture).querySelectorAll<HTMLButtonElement>('[data-testid="rail-display-card"]'),
+      root(fixture).querySelectorAll<HTMLButtonElement>(
+        '[data-testid="rail-display-card"]',
+      ),
     );
   }
 
@@ -232,11 +273,18 @@ describe('CommandRailDisplayComponent', () => {
     const fixture = mount();
     expect(await settle(fixture)).toBeNull();
     expect(
-      root(fixture).querySelector('[data-testid="rail-display-empty"]')?.textContent,
-    ).toContain('Nothing displayed yet. Tables, charts and files the agent shows appear');
-    const empty = root(fixture).querySelector('[data-testid="rail-display-empty"]');
+      root(fixture).querySelector('[data-testid="rail-display-empty"]')
+        ?.textContent,
+    ).toContain(
+      'Nothing displayed yet. Tables, charts and files the agent shows appear',
+    );
+    const empty = root(fixture).querySelector(
+      '[data-testid="rail-display-empty"]',
+    );
     expect(empty?.tagName.toLowerCase()).toBe('ptah-state-panel');
-    expect(empty?.querySelector('[data-testid="state-panel-icon"]')).not.toBeNull();
+    expect(
+      empty?.querySelector('[data-testid="state-panel-icon"]'),
+    ).not.toBeNull();
     expect(empty?.querySelector('[data-density="compact"]')).not.toBeNull();
   });
 
@@ -244,14 +292,19 @@ describe('CommandRailDisplayComponent', () => {
     'shows the worker empty state for a %s binding',
     async (kind) => {
       const fixture = mount(true, kind);
-      dock.setSurfaces('tab-1', { surfaces: [surface('id:chart')], statuses: new Map() });
+      dock.setSurfaces('tab-1', {
+        surfaces: [surface('id:chart')],
+        statuses: new Map(),
+      });
       await settle(fixture);
       expect(
         root(fixture).querySelector('[data-testid="rail-display-worker-empty"]')
           ?.textContent,
       ).toContain('This agent has not shown anything.');
       expect(
-        root(fixture).querySelector('ptah-state-panel[data-testid="rail-display-worker-empty"] [data-testid="state-panel-icon"]'),
+        root(fixture).querySelector(
+          'ptah-state-panel[data-testid="rail-display-worker-empty"] [data-testid="state-panel-icon"]',
+        ),
       ).not.toBeNull();
       expect(cardButtons(fixture)).toHaveLength(0);
       const emitted = jest.fn();
@@ -265,11 +318,17 @@ describe('CommandRailDisplayComponent', () => {
     const fixture = mount(true, 'none');
     fixture.componentRef.setInput('noneReason', 'not-started');
     await settle(fixture);
-    expect(root(fixture).querySelector('[data-testid="rail-display-worker-empty"]')).not.toBeNull();
+    expect(
+      root(fixture).querySelector('[data-testid="rail-display-worker-empty"]'),
+    ).not.toBeNull();
     fixture.componentRef.setInput('noneReason', 'no-session');
     await settle(fixture);
-    expect(root(fixture).querySelector('[data-testid="rail-display-worker-empty"]')).toBeNull();
-    expect(root(fixture).querySelector('[data-testid="rail-display-empty"]')).not.toBeNull();
+    expect(
+      root(fixture).querySelector('[data-testid="rail-display-worker-empty"]'),
+    ).toBeNull();
+    expect(
+      root(fixture).querySelector('[data-testid="rail-display-empty"]'),
+    ).not.toBeNull();
   });
 
   it('lists only the target tab surfaces from the shared dock', async () => {
@@ -278,15 +337,42 @@ describe('CommandRailDisplayComponent', () => {
       surfaces: [surface('id:chart', { title: 'Chart' })],
       statuses: new Map(),
     });
-    dock.setSurfaces('tab-2', { surfaces: [surface('id:other')], statuses: new Map() });
+    dock.setSurfaces('tab-2', {
+      surfaces: [surface('id:other')],
+      statuses: new Map(),
+    });
     const panel = await settle(fixture);
-    expect(cardButtons(fixture).map((button) => button.querySelector('[data-testid="rail-display-card-title"]')?.textContent?.trim())).toEqual(['Chart']);
+    expect(
+      cardButtons(fixture).map((button) =>
+        button
+          .querySelector('[data-testid="rail-display-card-title"]')
+          ?.textContent?.trim(),
+      ),
+    ).toEqual(['Chart']);
     expect(panel?.surfaces()).toHaveLength(1);
+  });
+
+  it('shows the inline panel on a client that cannot open the Display window', async () => {
+    const fixture = mount(true, 'tab', { isAvailableRemotely: () => false });
+    dock.openFile('tab-1', {
+      kind: 'image-file',
+      path: '/root/photo.png',
+      workspaceRoot: '/root',
+      title: 'photo.png',
+    });
+    await settle(fixture);
+    expect(buttonNamed(fixture, 'Open Display window')).toBeUndefined();
+    expect(await settle(fixture)).not.toBeNull();
   });
 
   it('shows cards and the Open Display window button but no inline panel on Electron', async () => {
     const fixture = mount(true);
-    dock.openFile('tab-1', { kind: 'image-file', path: '/root/photo.png', workspaceRoot: '/root', title: 'photo.png' });
+    dock.openFile('tab-1', {
+      kind: 'image-file',
+      path: '/root/photo.png',
+      workspaceRoot: '/root',
+      title: 'photo.png',
+    });
     expect(await settle(fixture)).toBeNull();
     expect(cardButtons(fixture)).toHaveLength(1);
     const open = buttonNamed(fixture, 'Open Display window');
@@ -294,22 +380,34 @@ describe('CommandRailDisplayComponent', () => {
     expect(open?.querySelector('lucide-angular')).not.toBeNull();
     const previous = dock.windowRequest()?.sequence ?? 0;
     open?.click();
-    expect(dock.windowRequest()).toEqual({ tabId: 'tab-1', focus: true, sequence: previous + 1 });
+    expect(dock.windowRequest()).toEqual({
+      tabId: 'tab-1',
+      focus: true,
+      sequence: previous + 1,
+    });
   });
 
   it('selects the item in the dock and opens the window when a card is activated on Electron', async () => {
     const fixture = mount(true);
     dock.setSurfaces('tab-1', {
-      surfaces: [surface('id:a', { created: 1 }), surface('id:b', { created: 2 })],
+      surfaces: [
+        surface('id:a', { created: 1 }),
+        surface('id:b', { created: 2 }),
+      ],
       statuses: new Map(),
     });
     await settle(fixture);
     const previous = dock.windowRequest()?.sequence ?? 0;
     cardButtons(fixture)[1].click(); // id:a (older, second)
     await settle(fixture);
-    expect(dock.tab('tab-1').selection).toEqual({ kind: 'surface', surfaceKey: 'id:a' });
+    expect(dock.tab('tab-1').selection).toEqual({
+      kind: 'surface',
+      surfaceKey: 'id:a',
+    });
     expect(dock.windowRequest()?.sequence).toBe(previous + 1);
-    expect(cardButtons(fixture).map((button) => button.getAttribute('aria-current'))).toEqual([null, 'true']);
+    expect(
+      cardButtons(fixture).map((button) => button.getAttribute('aria-current')),
+    ).toEqual([null, 'true']);
   });
 
   it.each([false, true])(
@@ -321,9 +419,13 @@ describe('CommandRailDisplayComponent', () => {
         return true;
       });
       const fixture = mount(false, 'tab', { openExternalLinkFallback });
-      dock.setSurfaces('tab-1', { surfaces: [surface('id:chart')], statuses: new Map() });
+      dock.setSurfaces('tab-1', {
+        surfaces: [surface('id:chart')],
+        statuses: new Map(),
+      });
       const panel = await settle(fixture);
-      if (available) call.mockResolvedValueOnce({ success: true, data: { opened: true } });
+      if (available)
+        call.mockResolvedValueOnce({ success: true, data: { opened: true } });
       const open = jest.spyOn(window, 'open').mockImplementation(() => null);
       const url = 'https://example.com';
       try {
@@ -333,8 +435,15 @@ describe('CommandRailDisplayComponent', () => {
           expect(call).toHaveBeenCalledWith('artifacts:openLink', { url });
           expect(open).not.toHaveBeenCalled();
         } else {
-          expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer');
-          expect(call).not.toHaveBeenCalledWith('artifacts:openLink', expect.anything());
+          expect(open).toHaveBeenCalledWith(
+            url,
+            '_blank',
+            'noopener,noreferrer',
+          );
+          expect(call).not.toHaveBeenCalledWith(
+            'artifacts:openLink',
+            expect.anything(),
+          );
         }
       } finally {
         open.mockRestore();
@@ -344,7 +453,12 @@ describe('CommandRailDisplayComponent', () => {
 
   it('keeps the inline panel below the cards on other hosts and selects through it', async () => {
     const fixture = mount();
-    dock.openFile('tab-1', { kind: 'markdown-file', path: '/root/report.md', workspaceRoot: '/root', title: 'report.md' });
+    dock.openFile('tab-1', {
+      kind: 'markdown-file',
+      path: '/root/report.md',
+      workspaceRoot: '/root',
+      title: 'report.md',
+    });
     const panel = await settle(fixture);
     expect(cardButtons(fixture)).toHaveLength(1);
     expect(buttonNamed(fixture, 'Open Display window')).toBeUndefined();
@@ -369,22 +483,31 @@ describe('CommandRailDisplayComponent', () => {
     await settle(fixture);
     expect(
       cardButtons(fixture).map(
-        (button) => button.querySelector('[data-testid="rail-display-card-new"]') !== null,
+        (button) =>
+          button.querySelector('[data-testid="rail-display-card-new"]') !==
+          null,
       ),
     ).toEqual([false, true, false]);
     expect(
-      root(fixture).querySelector('[data-testid="rail-display-new-count"]')?.textContent?.trim(),
+      root(fixture)
+        .querySelector('[data-testid="rail-display-new-count"]')
+        ?.textContent?.trim(),
     ).toBe('1 new since you last looked');
   });
 
   it('keeps the cards and says the window is open when the Display is detached', async () => {
     const fixture = mount(true);
     displayWindow.detached.set(true);
-    dock.setSurfaces('tab-1', { surfaces: [surface('id:chart')], statuses: new Map() });
+    dock.setSurfaces('tab-1', {
+      surfaces: [surface('id:chart')],
+      statuses: new Map(),
+    });
     await settle(fixture);
     expect(root(fixture).textContent).toContain('The Display window is open.');
     expect(
-      root(fixture).querySelector('[data-testid="rail-display-detached"][role="status"] ptah-state-panel'),
+      root(fixture).querySelector(
+        '[data-testid="rail-display-detached"][role="status"] ptah-state-panel',
+      ),
     ).not.toBeNull();
     expect(cardButtons(fixture)).toHaveLength(1);
   });
@@ -393,10 +516,14 @@ describe('CommandRailDisplayComponent', () => {
     const fixture = mount(true);
     displayWindow.error.set('The Display window failed to open.');
     await settle(fixture);
-    expect(root(fixture).querySelector('[role="alert"]')?.textContent).toContain(
-      'The Display window failed to open.',
-    );
-    expect(root(fixture).querySelector('ptah-alert[data-testid="rail-display-errors"]')).not.toBeNull();
+    expect(
+      root(fixture).querySelector('[role="alert"]')?.textContent,
+    ).toContain('The Display window failed to open.');
+    expect(
+      root(fixture).querySelector(
+        'ptah-alert[data-testid="rail-display-errors"]',
+      ),
+    ).not.toBeNull();
   });
 
   // Regression: the rail read only `records()[tabId]`, so an artifact published
@@ -412,7 +539,9 @@ describe('CommandRailDisplayComponent', () => {
     expect(panel?.selectedKey()).toBe(`artifact:${foreign.id}`);
     const card = cardButtons(fixture)[0];
     expect(card.getAttribute('aria-current')).toBe('true');
-    expect(card.querySelector('[data-testid="rail-display-card-meta"]')?.textContent).toMatch(/^Artifact, /);
+    expect(
+      card.querySelector('[data-testid="rail-display-card-meta"]')?.textContent,
+    ).toMatch(/^Artifact, /);
   });
 
   it('reloads the tab artifacts when the panel asks to retry', async () => {

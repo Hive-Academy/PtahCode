@@ -1,7 +1,10 @@
 import { DOCUMENT } from '@angular/common';
 import { inject, Injectable, signal, type OnDestroy } from '@angular/core';
 import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
-import { MAX_IMAGE_SIZE_BYTES, resolveImageMediaType } from '@ptah-extension/shared';
+import {
+  MAX_IMAGE_SIZE_BYTES,
+  resolveImageMediaType,
+} from '@ptah-extension/shared';
 import type { InlineImageAttachment } from '@ptah-extension/shared';
 import type { SendMessageOptions } from '@ptah-extension/chat-types';
 import { FilePickerService, type ChatFile } from './file-picker.service';
@@ -40,23 +43,44 @@ interface UploadedRef {
 const UPLOAD_ID = /^[0-9a-f-]{36}$/;
 const FILE_REF_PREFIX = 'ptah-upload:';
 
-function remoteUploadBridge(view: Window | null): RemoteUploadBridge | undefined {
-  const bridge = (view as unknown as { ptahUpload?: { upload?: unknown } } | null)?.ptahUpload;
-  return typeof bridge?.upload === 'function' ? (bridge as RemoteUploadBridge) : undefined;
+function remoteUploadBridge(
+  view: Window | null,
+): RemoteUploadBridge | undefined {
+  const bridge = (
+    view as unknown as { ptahUpload?: { upload?: unknown } } | null
+  )?.ptahUpload;
+  return typeof bridge?.upload === 'function'
+    ? (bridge as RemoteUploadBridge)
+    : undefined;
 }
 
 /** The bridge reply (external input), or null when it cannot become a host ref. */
 function uploadedRef(reply: unknown, kind: UploadKind): UploadedRef | null {
   if (!reply || typeof reply !== 'object') return null;
-  const { uploadId, kind: replyKind, size, mediaType } = reply as Record<string, unknown>;
-  if (typeof uploadId !== 'string' || !UPLOAD_ID.test(uploadId) || replyKind !== kind) return null;
-  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) return null;
-  return typeof mediaType === 'string' ? { uploadId, size, mediaType } : { uploadId, size };
+  const {
+    uploadId,
+    kind: replyKind,
+    size,
+    mediaType,
+  } = reply as Record<string, unknown>;
+  if (
+    typeof uploadId !== 'string' ||
+    !UPLOAD_ID.test(uploadId) ||
+    replyKind !== kind
+  )
+    return null;
+  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0)
+    return null;
+  return typeof mediaType === 'string'
+    ? { uploadId, size, mediaType }
+    : { uploadId, size };
 }
 
 /** What a send carries for a file: its upload ref (P2-D23) when uploaded, else its host path. */
 export function fileForSend(file: ChatFile): string {
-  return file.uploadId !== undefined ? FILE_REF_PREFIX + file.uploadId : file.path;
+  return file.uploadId !== undefined
+    ? FILE_REF_PREFIX + file.uploadId
+    : file.path;
 }
 
 /**
@@ -123,7 +147,8 @@ export class ComposerAttachmentsService implements OnDestroy {
    * draft and an abandoned upload no longer holds back Send.
    */
   private abortPendingPicks(): void {
-    for (const pending of this.pendingPicks.values()) pending.controller.abort();
+    for (const pending of this.pendingPicks.values())
+      pending.controller.abort();
     this.pendingPicks.clear();
     this.uploadGeneration++;
     if (this.pendingUploads.size === 0) return;
@@ -161,9 +186,14 @@ export class ComposerAttachmentsService implements OnDestroy {
     }
     for (const file of files) {
       // A remote client uploads every dropped file; the desktop inlines images only.
-      if (this.vscode.isRemoteClient) this.upload(file, file.type.startsWith('image/') ? 'image' : 'file');
-      else if (file.type.startsWith('image/')) this.readImage(file, file.type, false);
-      else this.showError('Unsupported image format — use PNG, JPEG, GIF, or WebP');
+      if (this.vscode.isRemoteClient)
+        this.upload(file, file.type.startsWith('image/') ? 'image' : 'file');
+      else if (file.type.startsWith('image/'))
+        this.readImage(file, file.type, false);
+      else
+        this.showError(
+          'Unsupported image format — use PNG, JPEG, GIF, or WebP',
+        );
     }
   }
 
@@ -186,7 +216,8 @@ export class ComposerAttachmentsService implements OnDestroy {
         const picked = Array.from(picker.files ?? []);
         // Cleared so picking the same file again fires `change`.
         picker.value = '';
-        for (const file of picked) this.upload(file, kind === 'images' ? 'image' : 'file');
+        for (const file of picked)
+          this.upload(file, kind === 'images' ? 'image' : 'file');
       });
       this.document.body.appendChild(input);
       this.fileInputs.set(kind, input);
@@ -202,7 +233,9 @@ export class ComposerAttachmentsService implements OnDestroy {
     }
     const bridge = remoteUploadBridge(this.document.defaultView);
     if (!bridge) {
-      this.showError(`Could not upload ${file.name}. Reload the page and try again.`);
+      this.showError(
+        `Could not upload ${file.name}. Reload the page and try again.`,
+      );
       return;
     }
     const generation = this.uploadGeneration;
@@ -230,40 +263,51 @@ export class ComposerAttachmentsService implements OnDestroy {
         // degradation-audit: reported — the bridge's fixed message (at most an HTTP status) is shown beside the composer.
         // A draft change aborted this upload or left it behind: nothing failed for the current draft.
         if (generation !== this.uploadGeneration) return;
-        console.warn('[ComposerAttachments] Upload failed', cause instanceof Error ? cause.message : typeof cause);
-        const reason = cause instanceof Error && cause.message ? ` ${cause.message}.` : '';
+        console.warn(
+          '[ComposerAttachments] Upload failed',
+          cause instanceof Error ? cause.message : typeof cause,
+        );
+        const reason =
+          cause instanceof Error && cause.message ? ` ${cause.message}.` : '';
         this.showError(`Could not upload ${file.name}.${reason}`);
       })
       .finally(() => {
         // An upload aborted by a draft change was already uncounted there.
-        if (this.pendingUploads.delete(controller)) this.pendingReads.update((count) => count - 1);
+        if (this.pendingUploads.delete(controller))
+          this.pendingReads.update((count) => count - 1);
       });
   }
 
   private addUploadedImage(file: File, ref: UploadedRef): void {
     const mediaType = ref.mediaType ?? file.type;
-    this.images.update((images) => [...images, {
-      id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      data: '',
-      mediaType,
-      dataUrl: '',
-      name: file.name || `image.${mediaType.split('/')[1] ?? 'png'}`,
-      uploadId: ref.uploadId,
-    }]);
+    this.images.update((images) => [
+      ...images,
+      {
+        id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        data: '',
+        mediaType,
+        dataUrl: '',
+        name: file.name || `image.${mediaType.split('/')[1] ?? 'png'}`,
+        uploadId: ref.uploadId,
+      },
+    ]);
   }
 
   private addUploadedFile(file: File, ref: UploadedRef): void {
     const name = file.name || 'file';
     const isText = this.filePicker.isFileSupported(name);
-    this.files.update((files) => [...files, {
-      path: FILE_REF_PREFIX + ref.uploadId,
-      name,
-      size: ref.size,
-      type: isText ? 'text' : 'binary',
-      isLarge: ref.size > 1024 * 1024,
-      tokenEstimate: isText ? Math.ceil(ref.size / 4) : 0,
-      uploadId: ref.uploadId,
-    }]);
+    this.files.update((files) => [
+      ...files,
+      {
+        path: FILE_REF_PREFIX + ref.uploadId,
+        name,
+        size: ref.size,
+        type: isText ? 'text' : 'binary',
+        isLarge: ref.size > 1024 * 1024,
+        tokenEstimate: isText ? Math.ceil(ref.size / 4) : 0,
+        uploadId: ref.uploadId,
+      },
+    ]);
   }
 
   private readImage(file: File, declaredType: string, pasted: boolean): void {
@@ -283,16 +327,23 @@ export class ComposerAttachmentsService implements OnDestroy {
         }
         const mediaType = resolveImageMediaType(declaredType, base64);
         if (!mediaType) {
-          this.showError('Unsupported image format — use PNG, JPEG, GIF, or WebP');
+          this.showError(
+            'Unsupported image format — use PNG, JPEG, GIF, or WebP',
+          );
           return;
         }
-        this.images.update((images) => [...images, {
-          id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-          data: base64,
-          mediaType,
-          dataUrl,
-          name: pasted ? `pasted-image.${mediaType.split('/')[1]}` : file.name,
-        }]);
+        this.images.update((images) => [
+          ...images,
+          {
+            id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            data: base64,
+            mediaType,
+            dataUrl,
+            name: pasted
+              ? `pasted-image.${mediaType.split('/')[1]}`
+              : file.name,
+          },
+        ]);
       } finally {
         this.pendingReads.update((count) => count - 1);
       }
@@ -320,10 +371,14 @@ export class ComposerAttachmentsService implements OnDestroy {
     const signal = this.beginPick('files');
     if (!signal) return;
     try {
-      const result = await this.rpc.call('file:pick', { multiple: true }, {
-        timeout: FILE_PICK_TIMEOUT_MS,
-        signal,
-      });
+      const result = await this.rpc.call(
+        'file:pick',
+        { multiple: true },
+        {
+          timeout: FILE_PICK_TIMEOUT_MS,
+          signal,
+        },
+      );
       if (signal.aborted) return;
       if (!result.success) {
         this.showError('Could not attach files. Try again.');
@@ -331,15 +386,22 @@ export class ComposerAttachmentsService implements OnDestroy {
       }
       if (!result.data?.files?.length) return;
       for (const file of result.data.files) {
-        if (this.files().some((existing) => existing.path === file.path)) continue;
-        const name = file.path.replace(/\\/g, '/').split('/').pop() || file.path;
+        if (this.files().some((existing) => existing.path === file.path))
+          continue;
+        const name =
+          file.path.replace(/\\/g, '/').split('/').pop() || file.path;
         const isText = this.filePicker.isFileSupported(file.path);
-        this.files.update((files) => [...files, {
-          path: file.path, name, size: file.size,
-          type: isText ? 'text' : 'binary',
-          isLarge: file.size > 1024 * 1024,
-          tokenEstimate: isText ? Math.ceil(file.size / 4) : 0,
-        }]);
+        this.files.update((files) => [
+          ...files,
+          {
+            path: file.path,
+            name,
+            size: file.size,
+            type: isText ? 'text' : 'binary',
+            isLarge: file.size > 1024 * 1024,
+            tokenEstimate: isText ? Math.ceil(file.size / 4) : 0,
+          },
+        ]);
       }
     } catch (cause: unknown) {
       // degradation-audit: reported — picker failures are visible beside the composer.
@@ -358,10 +420,14 @@ export class ComposerAttachmentsService implements OnDestroy {
     const signal = this.beginPick('images');
     if (!signal) return;
     try {
-      const result = await this.rpc.call('file:pick-images', { multiple: true }, {
-        timeout: FILE_PICK_TIMEOUT_MS,
-        signal,
-      });
+      const result = await this.rpc.call(
+        'file:pick-images',
+        { multiple: true },
+        {
+          timeout: FILE_PICK_TIMEOUT_MS,
+          signal,
+        },
+      );
       if (signal.aborted) return;
       if (!result.success) {
         this.showError('Could not attach images. Try again.');
@@ -374,18 +440,25 @@ export class ComposerAttachmentsService implements OnDestroy {
       if (!result.data?.images?.length) return;
       for (const image of result.data.images) {
         const mediaType = resolveImageMediaType(image.mediaType, image.data);
-        const decodedBytes = Math.floor(image.data.length * 0.75) -
+        const decodedBytes =
+          Math.floor(image.data.length * 0.75) -
           (image.data.endsWith('==') ? 2 : image.data.endsWith('=') ? 1 : 0);
         if (!mediaType || decodedBytes > MAX_IMAGE_SIZE_BYTES) {
-          this.showError('Unsupported or oversized image — use PNG, JPEG, GIF, or WebP up to 5MB');
+          this.showError(
+            'Unsupported or oversized image — use PNG, JPEG, GIF, or WebP up to 5MB',
+          );
           continue;
         }
-        this.images.update((images) => [...images, {
-          id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-          data: image.data, mediaType,
-          dataUrl: `data:${mediaType};base64,${image.data}`,
-          name: image.name,
-        }]);
+        this.images.update((images) => [
+          ...images,
+          {
+            id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            data: image.data,
+            mediaType,
+            dataUrl: `data:${mediaType};base64,${image.data}`,
+            name: image.name,
+          },
+        ]);
       }
     } catch (cause: unknown) {
       // degradation-audit: reported — picker failures are visible beside the composer.
@@ -406,17 +479,40 @@ export class ComposerAttachmentsService implements OnDestroy {
     this.images.update((images) => images.filter((image) => image.id !== id));
   }
 
-  removeSent(files: readonly ChatFile[], images: readonly ComposerImage[]): void {
+  removeSent(
+    files: readonly ChatFile[],
+    images: readonly ComposerImage[],
+  ): void {
     const sentFiles = new Set(files);
     const sentImages = new Set(images);
-    this.files.update((current) => current.filter((file) => !sentFiles.has(file)));
-    this.images.update((current) => current.filter((image) => !sentImages.has(image)));
+    this.files.update((current) =>
+      current.filter((file) => !sentFiles.has(file)),
+    );
+    this.images.update((current) =>
+      current.filter((image) => !sentImages.has(image)),
+    );
+  }
+
+  /** Puts sent attachments back in front of the current ones, skipping any already present. */
+  restoreSent(
+    files: readonly ChatFile[],
+    images: readonly ComposerImage[],
+  ): void {
+    this.files.update((current) => {
+      const present = new Set(current.map((file) => file.path));
+      return [...files.filter((file) => !present.has(file.path)), ...current];
+    });
+    this.images.update((current) => {
+      const present = new Set(current.map((image) => image.id));
+      return [...images.filter((image) => !present.has(image.id)), ...current];
+    });
   }
 
   snapshotForSend(): {
     options: Pick<SendMessageOptions, 'files' | 'images'>;
     attachments: { files: ChatFile[]; images: ComposerImage[] };
     removeSent: () => void;
+    restoreSent: () => void;
   } {
     const files = this.files();
     const images = this.images();
@@ -424,6 +520,7 @@ export class ComposerAttachmentsService implements OnDestroy {
       options: this.toSendOptions(),
       attachments: { files, images },
       removeSent: () => this.removeSent(files, images),
+      restoreSent: () => this.restoreSent(files, images),
     };
   }
 

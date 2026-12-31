@@ -163,7 +163,10 @@ describe('ChangedFileTreeComponent', () => {
     TestBed.configureTestingModule({
       imports: [ChangedFileTreeComponent],
       providers: [
-        { provide: VSCodeService, useValue: {} },
+        {
+          provide: VSCodeService,
+          useValue: { isAvailableRemotely: () => true },
+        },
         { provide: ElectronLayoutService, useValue: layout },
         { provide: GitReviewService, useValue: review },
         { provide: SourceControlService, useValue: sourceControl },

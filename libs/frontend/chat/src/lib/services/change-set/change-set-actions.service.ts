@@ -12,6 +12,13 @@ import type {
 } from '@ptah-extension/shared';
 import { ChangeSetStore } from './change-set.store';
 
+interface OpenFileOptions {
+  readonly workspaceRoot?: string;
+  readonly documentPath?: string;
+  readonly requireRegisteredTaskRoot?: true;
+  readonly column?: number;
+}
+
 /**
  * The part of git-ui's `ReviewNavigationService` these actions call. Declared
  * structurally so this file never names git-ui outside the dynamic import.
@@ -22,11 +29,7 @@ interface ReviewNavigation {
     files: readonly { path: string; origPath?: string }[];
     ownerSessionId?: string;
   }): void;
-  openFile(
-    path: string,
-    line?: number,
-    options?: { readonly workspaceRoot?: string },
-  ): void;
+  openFile(path: string, line?: number, options?: OpenFileOptions): void;
   selectComparison(kind: 'worktree'): void;
 }
 
@@ -197,6 +200,24 @@ export class ChangeSetActionsService {
     await this.executeCommand(
       conflicted ? REVIEW_COMMANDS.openMerge : REVIEW_COMMANDS.openDiff,
       { workspaceRoot: changeSet.workspaceRoot, ...toCommandFile(file) },
+    );
+  }
+
+  /**
+   * Open any file read-only in the review surface: the in-app viewer of a
+   * client that has no Display window.
+   */
+  async openLinkedFile(
+    file: OpenFileOptions & { readonly path: string; readonly line?: number },
+    opener?: HTMLElement | null,
+  ): Promise<void> {
+    const { path, line, ...options } = file;
+    await this.openInDock(
+      file.requireRegisteredTaskRoot
+        ? 'Could not open the task document.'
+        : `Could not open ${path}.`,
+      (navigation) => navigation.openFile(path, line, options),
+      { opener },
     );
   }
 

@@ -9,7 +9,10 @@
  *     really activates the Machines route without a folder;
  *   - a pending-approval count badge is a hint on the label, not a button.
  */
-import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui';
+import {
+  PtahButtonDirective,
+  PtahIconButtonDirective,
+} from '@ptah-extension/ui';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -118,6 +121,7 @@ describe('ElectronShellComponent Machines tab', () => {
           // The shell renders only on the Electron host.
           useValue: {
             isElectron: true,
+            isAvailableRemotely: () => true,
             getPtahIconUri: () => 'icon.png',
             config: () => ({ platform: 'win32' }),
           },

@@ -72,9 +72,7 @@ import {
   SidebarTabComponent,
   type PtahUiDisplayDockSync,
 } from '@ptah-extension/chat-ui';
-import {
-  type DisplaySurface,
-} from '@ptah-extension/chat-ui/display-panel';
+import { type DisplaySurface } from '@ptah-extension/chat-ui/display-panel';
 import type { SurfaceContent } from '@ptah-extension/shared/mcp-apps-contracts/surface';
 import { CanvasStore } from '../canvas.store';
 import { CanvasDetailTranscriptComponent } from './canvas-detail-transcript.component';
@@ -103,7 +101,6 @@ class RailAgentPanelStub {
   readonly isOverlay = input(false);
   readonly closed = output<void>();
 }
-
 
 describe('CanvasDetailTranscriptComponent visibility', () => {
   it('fenced display updates remain available without an inline Rail sheet', async () => {
@@ -186,6 +183,7 @@ describe('CanvasDetailTranscriptComponent visibility', () => {
           provide: VSCodeService,
           useValue: {
             isElectron: true,
+            isAvailableRemotely: () => true,
             config: jest.fn(() => ({ workspaceRoot: '/w' })),
             getState: jest.fn(() => undefined),
             setState: jest.fn(),
@@ -271,7 +269,10 @@ describe('CanvasDetailTranscriptComponent visibility', () => {
       ],
     });
     TestBed.overrideComponent(ChatViewComponent, {
-      set: { imports: [SidebarTabComponent, RailAgentPanelStub], schemas: [NO_ERRORS_SCHEMA] },
+      set: {
+        imports: [SidebarTabComponent, RailAgentPanelStub],
+        schemas: [NO_ERRORS_SCHEMA],
+      },
     });
     const fixture = TestBed.createComponent(CanvasDetailTranscriptComponent);
     fixture.componentRef.setInput('tabId', 'parent');
@@ -312,7 +313,9 @@ describe('CanvasDetailTranscriptComponent visibility', () => {
       store.setSurfaces('parent', { surfaces: [first], statuses: new Map() });
       store.requestAutoOpen('parent', 'turn-1', first.key);
       await settle();
-      expect(fixture.nativeElement.querySelector('ptah-display-sheet')).toBeNull();
+      expect(
+        fixture.nativeElement.querySelector('ptah-display-sheet'),
+      ).toBeNull();
       const updated = { ...first, updatedSeq: 2 };
       store.setSurfaces('parent', { surfaces: [updated], statuses: new Map() });
       await settle();

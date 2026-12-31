@@ -2,7 +2,12 @@ import { Component, computed, input, output, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { jest } from '@jest/globals';
 import type { PermissionRequest } from '@ptah-extension/shared';
-import { ChatStore, MessageSenderService } from '@ptah-extension/chat';
+import {
+  ChatMessageHandler,
+  ChatStore,
+  MessageSenderService,
+} from '@ptah-extension/chat';
+import { StreamRouter } from '@ptah-extension/chat-routing';
 import {
   CommandCenterRecordsService,
   CommandCenterSendLockService,
@@ -16,6 +21,7 @@ import {
   EffortStateService,
   PtahCliStateService,
   AuthStateService,
+  SURFACE_ACTIVE,
 } from '@ptah-extension/core';
 import {
   SessionManager,
@@ -108,8 +114,25 @@ export function createHarness(
     activeWorkspacePath: '/repo',
     activeWorkspacePath$: signal<string | null>('/repo'),
     tabs,
+    activeTabId: () => tabs()[0]?.id ?? null,
     visibleTabIds,
+    streamingTabIds: jest.fn(() => new Set<string>()),
+    removedWorkspace$: jest.fn(() => null),
     isTabStreaming: () => false,
+    markResuming: jest.fn(),
+    markLoaded: jest.fn(),
+    markTabIdle: jest.fn(),
+    markStreaming: jest.fn(),
+    setCommandCenterRolePending: jest.fn(),
+    setMessages: jest.fn((id: string, messages: unknown[]) =>
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === id
+            ? { ...tab, messages: messages as typeof tab.messages }
+            : tab,
+        ),
+      ),
+    ),
     setCommandCenterHandsOn: (id: string, enabled: boolean) =>
       tabs.update((items) =>
         items.map((tab) =>
@@ -174,6 +197,7 @@ export function createHarness(
     questionRequests: questions,
     permissionRequests: signal<readonly PermissionRequest[]>([]),
     sessions: signal([]),
+    organizationAvailable: signal(false),
     switchSession: jest.fn(async () => undefined),
     handleQuestionResponse: jest.fn(),
     handlePermissionResponse: jest.fn(),
@@ -217,6 +241,8 @@ export function createHarness(
       ...(options.realSender
         ? [
             MessageSenderService,
+            { provide: SURFACE_ACTIVE, useValue: signal(true) },
+            { provide: StreamRouter, useValue: {} },
             {
               provide: SessionManager,
               useValue: {
@@ -227,7 +253,10 @@ export function createHarness(
             },
             {
               provide: StreamingHandlerService,
-              useValue: { recordUserPromptBoundary: jest.fn() },
+              useValue: {
+                recordUserPromptBoundary: jest.fn(),
+                removeUserPromptBoundary: jest.fn(),
+              },
             },
             {
               provide: ModelStateService,
@@ -266,6 +295,7 @@ export function createHarness(
     },
   });
   const fixture = TestBed.createComponent(CommandCenterPageComponent);
+  if (options.realSender) TestBed.inject(ChatMessageHandler);
   fixture.detectChanges();
   return {
     fixture,

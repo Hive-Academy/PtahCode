@@ -38,7 +38,11 @@ import {
 } from '../types/file-view.types';
 // Type-only: erased at build time, so CodeMirror stays out of this chunk.
 import type { SpotEditorHandle } from './codemirror-setup';
-import { PtahBadgeDirective, PtahButtonDirective, PtahStatePanelComponent } from '@ptah-extension/ui';
+import {
+  PtahBadgeDirective,
+  PtahButtonDirective,
+  PtahStatePanelComponent,
+} from '@ptah-extension/ui';
 
 /** Same ceiling as the read-only file view (`file-view.component.ts:32`). */
 const MAX_MARKDOWN_PREVIEW_BYTES = 512 * 1024;
@@ -138,7 +142,7 @@ interface DialogCopy {
       <span
         class="min-w-0 flex-1 truncate text-left font-mono text-xs [direction:rtl]"
         data-testid="spot-editor-path"
-        [title]="file()?.absolutePath ?? request().path"
+        [title]="pathTitle()"
         ><bdi>{{ displayPath() }}</bdi></span
       >
       @if (modified()) {
@@ -156,9 +160,7 @@ interface DialogCopy {
         </span>
       }
       @if (!editable()) {
-        <span ptahBadge size="xs" data-testid="spot-editor-ro"
-          >Read only</span
-        >
+        <span ptahBadge size="xs" data-testid="spot-editor-ro">Read only</span>
       }
       @if (showEditButton()) {
         <button
@@ -434,12 +436,16 @@ export class SpotEditorComponent {
   private readSeq = 0;
   private destroyed = false;
 
-  protected readonly displayPath = computed(() => {
+  protected readonly pathTitle = computed(() => {
     const current = this.file();
-    return (
-      current?.relativePath ?? current?.absolutePath ?? this.request().path
-    );
+    const request = current?.request ?? this.request();
+    const path = current?.absolutePath ?? request.path;
+    return request.requireRegisteredTaskRoot ? fileNameOf(path) : path;
   });
+
+  protected readonly displayPath = computed(
+    () => this.file()?.relativePath ?? this.pathTitle(),
+  );
 
   protected readonly isMarkdown = computed(
     () => this.file()?.isMarkdown ?? false,
@@ -454,6 +460,8 @@ export class SpotEditorComponent {
     return Boolean(
       !this.readOnly() &&
       current?.status === 'fresh' &&
+      // file:saveContent cannot enforce a registered task root.
+      !current.request.requireRegisteredTaskRoot &&
       current.encoding === 'utf-8' &&
       current.sha256 &&
       !this.saveUnavailable(),
@@ -920,6 +928,7 @@ export class SpotEditorComponent {
   private async open(request: FileViewOpenRequest): Promise<void> {
     const seq = ++this.readSeq;
     this.loading.set(true);
+    this.file.set(null);
     this.hasDocument.set(false);
     this.modified.set(false);
     this.stale.set(false);
@@ -946,7 +955,7 @@ export class SpotEditorComponent {
     handle.load(
       state.content,
       fileNameOf(state.absolutePath),
-      `Contents of ${state.relativePath ?? state.absolutePath}`,
+      `Contents of ${this.displayPath()}`,
     );
     if (reveal) handle.reveal(reveal.line, reveal.column);
     this.previewText.set(state.content);

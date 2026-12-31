@@ -220,6 +220,7 @@ export interface PiBranchPort {
     source: PiBranchSource,
     anchor: PiBranchAnchor,
     dryRun: boolean,
+    approvedTargets?: readonly string[],
   ): SessionRewindResult;
   /** With `checkOnly`, refuses like a removal but keeps the chat. */
   remove(source: PiBranchSource, checkOnly?: boolean): void;

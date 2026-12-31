@@ -64,89 +64,91 @@ const NO_EDITOR_TITLE = 'No supported editor found on this machine';
     `,
   ],
   template: `
-    <div class="join join-horizontal" data-testid="open-in-button">
-      <button
-        type="button"
-        ptahButton
-        variant="ghost"
-        size="xs"
-        class="join-item gap-[var(--ptah-gap-label)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
-        data-testid="open-in-primary"
-        [class.w-5]="mode() === 'icon-only'"
-        [class.h-5]="mode() === 'icon-only'"
-        [class.p-0]="mode() === 'icon-only'"
-        [disabled]="available().length === 0"
-        [attr.aria-disabled]="available().length === 0"
-        [attr.aria-label]="primaryAriaLabel()"
-        [title]="primaryTitle()"
-        (click)="onPrimaryClick()"
-        (keydown.escape)="onPrimaryEscape($event)"
-      >
-        @if (primaryTarget(); as target) {
-          <ptah-editor-brand-icon [target]="target.id" />
-        } @else {
-          <lucide-angular
-            [img]="ExternalLinkIcon"
-            class="w-3 h-3"
-            aria-hidden="true"
-          />
-        }
-        @if (mode() === 'full') {
-          <span>{{ primaryLabel() }}</span>
-        }
-      </button>
-
-      @if (available().length > 0) {
-        <div
-          class="dropdown dropdown-end join-item"
-          [class.dropdown-open]="menuOpen()"
+    @if (supported) {
+      <div class="join join-horizontal" data-testid="open-in-button">
+        <button
+          type="button"
+          ptahButton
+          variant="ghost"
+          size="xs"
+          class="join-item gap-[var(--ptah-gap-label)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
+          data-testid="open-in-primary"
+          [class.w-5]="mode() === 'icon-only'"
+          [class.h-5]="mode() === 'icon-only'"
+          [class.p-0]="mode() === 'icon-only'"
+          [disabled]="available().length === 0"
+          [attr.aria-disabled]="available().length === 0"
+          [attr.aria-label]="primaryAriaLabel()"
+          [title]="primaryTitle()"
+          (click)="onPrimaryClick()"
+          (keydown.escape)="onPrimaryEscape($event)"
         >
-          <button
-            #caret
-            type="button"
-            ptahButton
-            variant="ghost"
-            size="xs"
-            class="open-in-caret join-item px-1"
-            data-testid="open-in-caret"
-            aria-haspopup="menu"
-            aria-label="Choose where to open"
-            [attr.aria-expanded]="menuOpen()"
-            (click)="menuOpen.set(!menuOpen())"
-            (keydown.escape)="closeMenu($event)"
-          >
+          @if (primaryTarget(); as target) {
+            <ptah-editor-brand-icon [target]="target.id" />
+          } @else {
             <lucide-angular
-              [img]="ChevronDownIcon"
+              [img]="ExternalLinkIcon"
               class="w-3 h-3"
               aria-hidden="true"
             />
-          </button>
-          @if (menuOpen()) {
-            <ul
-              class="dropdown-content menu menu-xs bg-base-200 rounded-box shadow z-20 min-w-36"
-              role="menu"
-              data-testid="open-in-menu"
-            >
-              @for (target of available(); track target.id) {
-                <li>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    [attr.data-target-id]="target.id"
-                    [class.menu-active]="selectedTarget()?.id === target.id"
-                    (click)="choose(target, $event)"
-                    (keydown.escape)="closeMenu($event)"
-                  >
-                    <ptah-editor-brand-icon [target]="target.id" />
-                    <span>{{ target.displayName }}</span>
-                  </button>
-                </li>
-              }
-            </ul>
           }
-        </div>
-      }
-    </div>
+          @if (mode() === 'full') {
+            <span>{{ primaryLabel() }}</span>
+          }
+        </button>
+
+        @if (available().length > 0) {
+          <div
+            class="dropdown dropdown-end join-item"
+            [class.dropdown-open]="menuOpen()"
+          >
+            <button
+              #caret
+              type="button"
+              ptahButton
+              variant="ghost"
+              size="xs"
+              class="open-in-caret join-item px-1"
+              data-testid="open-in-caret"
+              aria-haspopup="menu"
+              aria-label="Choose where to open"
+              [attr.aria-expanded]="menuOpen()"
+              (click)="menuOpen.set(!menuOpen())"
+              (keydown.escape)="closeMenu($event)"
+            >
+              <lucide-angular
+                [img]="ChevronDownIcon"
+                class="w-3 h-3"
+                aria-hidden="true"
+              />
+            </button>
+            @if (menuOpen()) {
+              <ul
+                class="dropdown-content menu menu-xs bg-base-200 rounded-box shadow z-20 min-w-36"
+                role="menu"
+                data-testid="open-in-menu"
+              >
+                @for (target of available(); track target.id) {
+                  <li>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      [attr.data-target-id]="target.id"
+                      [class.menu-active]="selectedTarget()?.id === target.id"
+                      (click)="choose(target, $event)"
+                      (keydown.escape)="closeMenu($event)"
+                    >
+                      <ptah-editor-brand-icon [target]="target.id" />
+                      <span>{{ target.displayName }}</span>
+                    </button>
+                  </li>
+                }
+              </ul>
+            }
+          </div>
+        }
+      </div>
+    }
   `,
 })
 export class OpenInButtonComponent implements OnInit {
@@ -163,6 +165,9 @@ export class OpenInButtonComponent implements OnInit {
   readonly root = input<string>();
   readonly open = output<OpenInRequest>();
 
+  /** A remote client has no editor of the host, so the control is not shown. */
+  protected readonly supported =
+    this.vscodeService?.isAvailableRemotely('editor:openFile') ?? true;
   protected readonly ExternalLinkIcon = ExternalLink;
   protected readonly ChevronDownIcon = ChevronDown;
   protected readonly menuOpen = signal(false);
@@ -205,7 +210,7 @@ export class OpenInButtonComponent implements OnInit {
   );
 
   ngOnInit(): void {
-    if (this.remembered() !== null) return;
+    if (!this.supported || this.remembered() !== null) return;
     void this.loadRememberedTarget();
   }
 

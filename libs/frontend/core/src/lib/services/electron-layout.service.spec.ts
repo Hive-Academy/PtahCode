@@ -70,7 +70,7 @@ function buildVscodeService(storedState: unknown = null) {
   return {
     isElectron: true,
     isRemoteClient: false,
-    isAvailableRemotely: jest.fn<boolean, [string]>(),
+    isAvailableRemotely: jest.fn<boolean, [string]>(() => true),
     config: configSignal.asReadonly(),
     getState: jest.fn().mockReturnValue(storedState),
     setState: jest.fn(),
@@ -2291,6 +2291,23 @@ describe('ElectronLayoutService — removeFolder()', () => {
 
       expect(callsOf('chat:abort')).toHaveLength(0);
       expect(callsOf('workspace:removeFolder')).toHaveLength(0);
+    });
+
+    it('aborts nothing for a device that cannot close a host folder', async () => {
+      setup(rpcThatRemoves());
+      vscodeService.isAvailableRemotely.mockImplementation(
+        (method: string) => method !== 'workspace:removeFolder',
+      );
+      coordinator.getStreamingSessionIds = jest.fn().mockReturnValue(['s-1']);
+      serveSessionIds({ '/a': ['s-1', 's-2'], '/b': [] });
+      seedFolders(['/a', '/b']);
+
+      await expect(service.removeFolder(0)).resolves.toBe(false);
+
+      expect(coordinator.confirm).not.toHaveBeenCalled();
+      expect(callsOf('chat:abort')).toHaveLength(0);
+      expect(callsOf('workspace:removeFolder')).toHaveLength(0);
+      expect(service.workspaceFolders()).toHaveLength(2);
     });
 
     it('sends no idle chat:abort when the backend rejects the removal', async () => {
