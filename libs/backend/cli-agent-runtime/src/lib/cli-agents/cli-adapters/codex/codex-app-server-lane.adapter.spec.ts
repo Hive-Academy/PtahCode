@@ -734,6 +734,34 @@ describe('explicit Codex provider binding', () => {
   );
 
   it.each(['openai-codex', 'codex-api'] as const)(
+    'checks the grant again right before the %s App Server spawns and keeps the refusal',
+    async (provider) => {
+      const g = grantCheck();
+      const { h, adapter } = setup(provider);
+      let spawned = false;
+      h.runtime.open = jest.fn(async (...args) => {
+        const beforeSpawn = args[6]?.beforeSpawn;
+        expect(beforeSpawn).toEqual(expect.any(Function));
+        // The runtime awaits (executable selection, admission) after the
+        // check of the adapter; the grant starts in that window.
+        await Promise.resolve();
+        g.grant.active = true;
+        try {
+          beforeSpawn?.();
+          spawned = true;
+        } catch {
+          // The runtime reports its own open error, not the refusal.
+        }
+        throw new Error('Codex context could not be opened');
+      });
+      await expect(
+        adapter.runSdk(options({ checkLaunch: g.checkLaunch })),
+      ).rejects.toBe(g.refusal);
+      expect(spawned).toBe(false);
+    },
+  );
+
+  it.each(['openai-codex', 'codex-api'] as const)(
     'closes the context when the grant starts before the first %s compaction of a resume',
     async (provider) => {
       const g = grantCheck();
@@ -2704,6 +2732,7 @@ describe('CodexAppServerLaneAdapter', () => {
       'turn/start',
       undefined,
       new Map([['mcp.ptah.authorization', MCP_TOKEN]]),
+      { beforeSpawn: expect.any(Function) },
     );
     expect(h.context.close).toHaveBeenCalledTimes(1);
     expect(handle.getSessionId?.()).toBe('thread-2');
@@ -2750,6 +2779,7 @@ describe('CodexAppServerLaneAdapter', () => {
       'turn/start',
       undefined,
       new Map([['mcp.ptah.authorization', MCP_TOKEN]]),
+      { beforeSpawn: expect.any(Function) },
     );
     expect(h.writers.has('thread-1')).toBe(true);
     if (!bundled) throw new Error('Bundled context was not opened');
@@ -2796,6 +2826,7 @@ describe('CodexAppServerLaneAdapter', () => {
       '/bin/codex',
       undefined,
       new Map([['mcp.ptah.authorization', MCP_TOKEN]]),
+      { beforeSpawn: expect.any(Function) },
     );
     await terminal(h.context);
     await handle.done;

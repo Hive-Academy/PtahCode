@@ -714,9 +714,14 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         { warningCount: userServers.warnings.length },
       );
     const launch = isApi ? await this.apiLaunch(binary) : undefined;
-    const openOptions: [CodexOpenOptions?] = launch
-      ? [{ apiCredential: launch.apiCredential }]
-      : [];
+    // `beforeSpawn` runs the launch check right before the App Server process
+    // spawns, after the runtime's own awaits (executable selection, admission).
+    const openOptions: [CodexOpenOptions] = [
+      {
+        ...(launch ? { apiCredential: launch.apiCredential } : {}),
+        beforeSpawn: () => checkLaunch(),
+      },
+    ];
     // The WRITE_DAC probe runs in parallel with the runtime startup. openContext
     // waits for its outcome before it persists an identity or starts a turn.
     // The rejection is captured as a value, so an early startup failure cannot
@@ -948,9 +953,10 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         });
       }
       // No await between this check and the runtime open below. A refusal
-      // takes the failure path of the first open. The runtime open has no
-      // pre-spawn hook, so its own awaits (executable selection, admission)
-      // run after this check; the check before the first dispatch covers them.
+      // takes the failure path of the first open. The runtime open awaits
+      // (executable selection, admission) after this check, so it calls
+      // `beforeSpawn` right before the process spawns, and the check before
+      // the first dispatch covers the rest.
       checkLaunch();
       const opening =
         fallbackMethod && this.runtime.openFallback
@@ -986,7 +992,13 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         },
         () => undefined,
       );
-      context = await withCodexLaneStartupTimeout(opening, abort);
+      try {
+        context = await withCodexLaneStartupTimeout(opening, abort);
+      } catch (error: unknown) {
+        // The runtime reports a refusal at the spawn as its own open error.
+        // The lane keeps the refusal, with its own message, for every provider.
+        throw launchRefusal !== undefined ? launchRefusal : error;
+      }
       if (abort.signal.aborted) {
         await closeContext(context);
         throw new Error('Codex lane aborted during startup');
