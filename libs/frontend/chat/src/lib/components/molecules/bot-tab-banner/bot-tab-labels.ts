@@ -1,9 +1,21 @@
 import type { BotUnavailableReason } from '@ptah-extension/chat-state';
+import type { TabState } from '@ptah-extension/chat-types';
 import type {
   BotConversation,
   BotResolvedConfig,
   RpcUserErrorCode,
 } from '@ptah-extension/shared';
+
+/**
+ * The name a bot tab shows, or null on an ordinary tab. The snapshot follows a
+ * rename; the binding keeps the name at open.
+ */
+export function botDisplayName(
+  tab: Pick<TabState, 'bot'> | null | undefined,
+  snapshot: BotConversation | null,
+): string | null {
+  return tab?.bot ? (snapshot?.botName ?? tab.bot.botName) : null;
+}
 
 /** Why the composer's model, effort and approval pickers are read-only. */
 export const BOT_MANAGED_SETTING_REASON = 'Set in the bot editor';
@@ -34,6 +46,15 @@ const UNAVAILABLE_TEXTS: Record<BotUnavailableReason, string> = {
 
 /** Why the composer of a bot tab is read-only. */
 export function botUnavailableText(reason: BotUnavailableReason): string {
+  return UNAVAILABLE_TEXTS[reason];
+}
+
+/** Why "New session" is disabled. */
+export function botRolloverBlockedText(
+  reason: 'pending' | 'no-session' | BotUnavailableReason,
+): string {
+  if (reason === 'pending') return 'A new session is already being started.';
+  if (reason === 'no-session') return 'Send a message first';
   return UNAVAILABLE_TEXTS[reason];
 }
 

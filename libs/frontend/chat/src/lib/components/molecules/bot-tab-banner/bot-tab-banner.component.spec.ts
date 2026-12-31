@@ -56,7 +56,11 @@ function conversation(over: Partial<BotConversation> = {}): BotConversation {
 const run = (mode: 'ask' | 'auto' | 'deny'): BotRun =>
   ({
     id: 'run-1',
-    config: { model: 'model-x', policy: { mode } },
+    config: {
+      model: 'model-x',
+      policy: { mode },
+      memoryScope: { kind: 'private' },
+    },
   }) as BotRun;
 
 describe('BotTabBannerComponent', () => {
@@ -102,6 +106,7 @@ describe('BotTabBannerComponent', () => {
     expect(text('bot-tab-name')).toBe('reviewer');
     expect(text('bot-tab-avatar')).toBe('R');
     expect(text('bot-tab-memory')).toBe('Bot memory');
+    expect(find('bot-tab-memory')?.title).toBe('This bot keeps its own memory');
     expect(text('bot-tab-state')).toBe('');
     expect(find('bot-tab-approval')).toBeNull();
     expect(find('bot-tab-model')).toBeNull();
@@ -152,16 +157,48 @@ describe('BotTabBannerComponent', () => {
     show({ phase: 'working', activeRun: run('auto') });
     expect(text('bot-tab-approval')).toBe('Approval: Allow automatically');
     expect(text('bot-tab-model')).toBe('model-x');
+    expect(text('bot-tab-memory')).toBe('Private bot memory');
   });
 
-  it.each<[string, Partial<BotConversation>]>([
-    ['works', { phase: 'working' }],
-    ['is disabled', { botState: 'disabled' }],
-    ['is archived', { botState: 'archived' }],
-    ['has no session yet', { activeLink: null }],
-  ])('blocks a new session while the bot %s', (_label, over) => {
+  it.each<[string, Partial<BotConversation>, string]>([
+    [
+      'rolls over',
+      { phase: 'rolling-over' },
+      'A new session is already being started.',
+    ],
+    [
+      'is disabled',
+      { botState: 'disabled' },
+      'This bot is disabled. Enable it in the Bots tab.',
+    ],
+    [
+      'is archived',
+      { botState: 'archived' },
+      'This bot is archived. Restore it in the Bots tab.',
+    ],
+    ['has no session yet', { activeLink: null }, 'Send a message first'],
+  ])('blocks a new session while the bot %s, and says why', (_l, over, why) => {
     show(over);
-    expect(find<HTMLButtonElement>('bot-tab-new-session')?.disabled).toBe(true);
+    const button = find<HTMLButtonElement>('bot-tab-new-session');
+    expect(button?.disabled).toBe(true);
+    expect(button?.title).toBe(why);
+  });
+
+  it('lets the host refuse while the bot works, and drops the answer afterwards', async () => {
+    call.mockResolvedValue(
+      new RpcResult(false, undefined, 'raw', 'BOT_ACTIVE_WORK'),
+    );
+    show({ phase: 'working', activeRun: run('ask'), activeLink: null });
+    const button = find<HTMLButtonElement>('bot-tab-new-session');
+    expect(button?.disabled).toBe(false);
+    expect(button?.title).toBe('');
+    button?.click();
+    await settle();
+    expect(text('bot-tab-rollover-failure')).toBe(
+      'The bot is still working. Wait for it to finish.',
+    );
+    show();
+    expect(find('bot-tab-rollover-failure')).toBeNull();
   });
 
   it('opens the bot editor on the Bots surface', () => {

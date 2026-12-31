@@ -17,6 +17,8 @@ import {
 import { BotTabSyncService } from '../../../services/bot-tab-sync.service';
 import {
   botApprovalLabel,
+  botDisplayName,
+  botRolloverBlockedText,
   botRolloverErrorMessage,
   botStateLabel,
 } from './bot-tab-labels';
@@ -42,7 +44,7 @@ const ROLLOVER_RPC_TIMEOUT_MS = 210_000;
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section
-      class="rounded border-b border-base-content/10 bg-base-300/30 text-[11px] text-base-content-muted"
+      class="rounded border-b border-base-content/10 bg-base-300/30 text-xs text-base-content-muted"
       [attr.aria-label]="'Bot ' + name()"
       data-test="bot-tab-banner"
     >
@@ -51,7 +53,7 @@ const ROLLOVER_RPC_TIMEOUT_MS = 210_000;
         class="flex min-h-7 flex-wrap items-center gap-x-1.5 gap-y-0.5 px-2 py-0.5"
       >
         <span
-          class="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-primary/15 text-[11px] font-semibold text-base-content"
+          class="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-primary/15 text-xs font-semibold text-base-content"
           aria-hidden="true"
           data-test="bot-tab-avatar"
           >{{ initial() }}</span
@@ -64,10 +66,22 @@ const ROLLOVER_RPC_TIMEOUT_MS = 210_000;
         >
         <span role="status" data-test="bot-tab-state">
           @if (stateLabel(); as state) {
-            <span ptahBadge size="xs" [tone]="stateTone()">{{ state }}</span>
+            <span
+              ptahBadge
+              size="xs"
+              class="!text-xs"
+              [tone]="stateTone()"
+              [appearance]="stateTone() === 'neutral' ? 'outline' : 'soft'"
+              >{{ state }}</span
+            >
           }
         </span>
-        <span class="flex-shrink-0" data-test="bot-tab-memory">Bot memory</span>
+        <span
+          class="flex-shrink-0"
+          title="This bot keeps its own memory"
+          data-test="bot-tab-memory"
+          >{{ memoryLabel() }}</span
+        >
         @if (config(); as run) {
           <span class="flex-shrink-0" data-test="bot-tab-approval"
             >Approval: {{ approvalLabel() }}</span
@@ -94,9 +108,11 @@ const ROLLOVER_RPC_TIMEOUT_MS = 210_000;
         <button
           type="button"
           ptahButton
-          variant="ghost"
+          variant="outline"
           size="xs"
+          class="disabled:!border-dashed disabled:!border-base-content/60 disabled:!opacity-60"
           [disabled]="!canRollover()"
+          [attr.title]="rolloverBlockedText()"
           (click)="startNewSession()"
           data-test="bot-tab-new-session"
         >
@@ -121,6 +137,7 @@ const ROLLOVER_RPC_TIMEOUT_MS = 210_000;
             variant="primary"
             size="xs"
             [disabled]="!canRollover()"
+            [attr.title]="rolloverBlockedText()"
             (click)="startNewSession()"
             data-test="bot-tab-rollover-start"
           >
@@ -170,18 +187,19 @@ export class BotTabBannerComponent {
     source: this.conversationId,
     computation: () => false,
   });
-  private readonly requestFailure = linkedSignal<string, string | null>({
-    source: this.conversationId,
-    computation: () => null,
-  });
 
   private readonly snapshot = computed(() =>
     this.botState.snapshotForTab({ bot: this.bot() }),
   );
 
-  /** The snapshot follows a rename; the binding keeps the name at open. */
+  /** Also cleared when the phase changes: "still working" is over by then. */
+  private readonly requestFailure = linkedSignal<string, string | null>({
+    source: () => `${this.conversationId()}|${this.snapshot()?.phase ?? ''}`,
+    computation: () => null,
+  });
+
   protected readonly name = computed(
-    () => this.snapshot()?.botName ?? this.bot().botName,
+    () => botDisplayName({ bot: this.bot() }, this.snapshot()) ?? '',
   );
   protected readonly initial = computed(() =>
     (Array.from(this.name().trim())[0] ?? '?').toUpperCase(),
@@ -206,6 +224,12 @@ export class BotTabBannerComponent {
     const config = this.config();
     return config ? botApprovalLabel(config.policy.mode) : '';
   });
+
+  protected readonly memoryLabel = computed(() =>
+    this.config()?.memoryScope.kind === 'private'
+      ? 'Private bot memory'
+      : 'Bot memory',
+  );
 
   protected readonly rolloverAdvice = computed(() => {
     const prompt = this.snapshot()?.rolloverPrompt;
@@ -238,18 +262,27 @@ export class BotTabBannerComponent {
   );
 
   /**
-   * Without a snapshot the action stays available and the host decides. A
+   * Without a snapshot the action stays available and the host decides. It
+   * also decides while the bot works, and the band shows its answer. An idle
    * link that has no session yet is already a new session.
    */
-  protected readonly canRollover = computed(() => {
-    if (this.pending() || this.unavailable()) return false;
+  private readonly rolloverBlocked = computed(() => {
+    const unavailable = this.unavailable();
+    if (unavailable) return unavailable;
     const snapshot = this.snapshot();
-    return (
-      snapshot === null ||
-      (snapshot.phase === 'idle' &&
-        snapshot.activeRun === null &&
-        !!snapshot.activeLink?.sessionId)
-    );
+    if (this.pending() || snapshot?.phase === 'rolling-over') return 'pending';
+    return snapshot?.phase === 'idle' &&
+      snapshot.activeRun === null &&
+      !snapshot.activeLink?.sessionId
+      ? 'no-session'
+      : null;
+  });
+  protected readonly canRollover = computed(
+    () => this.rolloverBlocked() === null,
+  );
+  protected readonly rolloverBlockedText = computed(() => {
+    const reason = this.rolloverBlocked();
+    return reason && botRolloverBlockedText(reason);
   });
 
   protected editBot(): void {

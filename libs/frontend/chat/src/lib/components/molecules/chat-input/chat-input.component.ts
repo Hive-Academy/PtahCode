@@ -119,6 +119,7 @@ import { PeerSessionSendComponent } from '../peer-session-send';
 import {
   BOT_MANAGED_SETTING_REASON,
   botApprovalLabel,
+  botDisplayName,
   botUnavailableText,
 } from '../bot-tab-banner/bot-tab-labels';
 import { ComposerAttachMenuComponent } from '../composer-controls/composer-attach-menu.component';
@@ -434,9 +435,9 @@ function folderName(root: string): string {
               }
               <!-- Textarea + Suggestions Dropdown -->
               <div class="relative">
-                <label class="sr-only" [attr.for]="inputId"
-                  >Message the orchestrator</label
-                >
+                <label class="sr-only" [attr.for]="inputId">{{
+                  messageLabel()
+                }}</label>
                 <!-- Auto-resize is pure CSS (field-sizing: content), so typing never
                forces a document layout. The min-height is the 60 px resting
                field (design-spec §2.2, which field-sizing ignores); it grows
@@ -453,7 +454,9 @@ function folderName(root: string): string {
                       : attachedReadOnly()
                         ? 'Session is attached to messaging — read-only'
                         : (botUnavailableReason() ??
-                          'Ask the orchestrator to plan, build or review...')
+                          (isBotTab()
+                            ? messageLabel()
+                            : 'Ask the orchestrator to plan, build or review...'))
                   "
                   [value]="currentMessage()"
                   [readonly]="
@@ -972,6 +975,11 @@ export class ChatInputComponent implements OnInit, OnDestroy {
 
   /** The tab is the chat of a bot; its run settings belong to the bot. */
   protected readonly isBotTab = computed(() => !!this.resolvedTab()?.bot);
+  protected readonly messageLabel = computed(() => {
+    const tab = this.resolvedTab();
+    const snapshot = this.botTabState.snapshotForTab(tab);
+    return `Message ${botDisplayName(tab, snapshot) ?? 'the orchestrator'}`;
+  });
   protected readonly botManagedReason = computed(() =>
     this.isBotTab() ? BOT_MANAGED_SETTING_REASON : null,
   );

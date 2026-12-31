@@ -223,7 +223,10 @@ export class UnifiedSuggestionsDropdownComponent implements OnDestroy {
           rows.push({ kind: 'notice', key: `notice-${g}`, text: group.notice });
           return;
         }
-        rows.push({ kind: 'header', key: `header-${g}`, label: group.label });
+        // The panel header already names a single group.
+        if (groups.length > 1) {
+          rows.push({ kind: 'header', key: `header-${g}`, label: group.label });
+        }
         for (const item of group.items) {
           rows.push({
             kind: 'option',

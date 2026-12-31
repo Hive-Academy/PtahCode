@@ -2353,6 +2353,22 @@ describe('ChatInputComponent', () => {
       expect(toggle()).toBeNull();
       expect(approvalChip().managedReason).toBe('Set in the bot editor');
       expect(approvalChip().managedLabel).toBe('Set by bot');
+      const names = () => {
+        const field = root.querySelector('textarea');
+        return [
+          field?.placeholder,
+          root.querySelector(`label[for="${field?.id}"]`)?.textContent?.trim(),
+        ];
+      };
+      expect(names()).toEqual(['Message Reviewer', 'Message Reviewer']);
+      activeTabIdSignal.set('tab-child');
+      fixture.detectChanges();
+      expect(names()).toEqual([
+        'Ask the orchestrator to plan, build or review...',
+        'Message the orchestrator',
+      ]);
+      activeTabIdSignal.set('tab-bot');
+      fixture.detectChanges();
       expect(root.querySelector('ptah-composer-attach-menu')).not.toBeNull();
 
       fixture.destroy();
