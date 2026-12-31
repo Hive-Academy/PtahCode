@@ -611,6 +611,20 @@ describe('staleLaneRows', () => {
     expect(staleOf([incomplete, reply('m2'), retry(['/t1/review.md', '/ws/review.md'])])).toEqual({ m1: 'superseded' });
   });
 
+  it('does not join two candidate lists into one identity through a newline in a path', () => {
+    const incomplete = finish('m1', 'a', 'no-deliverable', {
+      at: 10,
+      session: 's',
+      checks: [['x', 'missing', ['/x', '/y']]],
+    });
+    const retry = finish('m3', 'b', 'delivered', {
+      at: 20,
+      session: 's',
+      checks: [['x', 'written', ['/x\n/y']]],
+    });
+    expect(staleOf([incomplete, reply('m2'), retry])).toEqual({});
+  });
+
   it('needs every lacking path of an incomplete card written, not one of them', () => {
     const incomplete = finish('m1', 'a', 'no-deliverable', {
       at: 10,

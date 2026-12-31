@@ -217,7 +217,7 @@ function workKeys(agentId: string, event: LaneEventItem): string[] {
 
 /** The file a check is about: where the host looked for it, not how the spawn spelled it. */
 function fileIdentity(fact: LaneDeliverableCheckFact): string {
-  return fact.candidates.join('\n');
+  return JSON.stringify(fact.candidates);
 }
 
 /** The deliverables a completion found written, by file identity. */

@@ -54,7 +54,7 @@ export class LaneEventRowComponent {
   readonly monitorAgent = input<LaneEventMetrics | null>(null);
   readonly monitorStatus = input<string | null>(null);
   readonly laterCompleted = input(false);
-  /** Set when this failure card is history: a later lane finished the work, or a later user turn began. */
+  /** Set when this failure card is history: a later run of the same lane or CLI session finished the work. */
   readonly stale = input<LaneStaleReason | null>(null);
   readonly isSessionActive = input(false);
   /** ISO time after which the lane's output was lost in a host restart (`AgentProcessInfo.outputLostAfter`). */
