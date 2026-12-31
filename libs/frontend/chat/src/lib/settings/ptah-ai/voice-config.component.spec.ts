@@ -196,7 +196,9 @@ describe('VoiceConfigComponent', () => {
     const description = () =>
       element.querySelector('#' + field.getAttribute('aria-describedby'))
         ?.textContent;
-    expect(description()).toContain('Applies from your next message.');
+    expect(description()).toContain(
+      'Changes apply when you send a message while the chat is idle. For Ptah CLI, start or resume a session.',
+    );
     expect(element.textContent).toContain('8 / 2000');
     field.value = 'Be brief.';
     field.dispatchEvent(new Event('input'));

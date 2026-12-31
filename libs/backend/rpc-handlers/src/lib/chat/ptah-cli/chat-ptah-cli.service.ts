@@ -24,12 +24,17 @@ import type {
   ChatAbortResult,
 } from '@ptah-extension/shared';
 
+import {
+  personaPreferences,
+  redactPersonaError,
+} from '../session/redact-persona-error';
 import { CHAT_TOKENS } from '../tokens';
 import type { ChatSdkContextService } from '../session/chat-sdk-context.service';
 
 interface PtahCliSessionEntry {
   readonly agentId: string;
   readonly agentName: string;
+  readonly preferences?: string;
   /** Conversation name passed to SdkAgentAdapter for metadata and --name. */
   readonly sessionName?: string;
   /**
@@ -102,6 +107,7 @@ export class ChatPtahCliService {
       workspacePath,
     });
 
+    const preferences = personaPreferences(options?.systemPrompt);
     const leaseKey = tabId;
     const profile = await this.ptahCliRegistry.getProfile(agentId, leaseKey);
     if (!profile) {
@@ -121,7 +127,7 @@ export class ChatPtahCliService {
     // itself — used to strand the reference forever: the proxy's
     // refCount never returned to zero, its listening socket stayed up for the
     // life of the host, and the next attempt on the same agent took a second
-    // one. Release on the failure path, then rethrow untouched (TASK_2026_326).
+    // one. Release on the failure path, then rethrow (TASK_2026_326).
     //
     // The guard starts at the FIRST fallible call after the lease, not at the
     // spawn. `listAgents()` reads the registry over the same transport the
@@ -188,14 +194,16 @@ export class ChatPtahCliService {
       pin?.accept?.();
     } catch (error: unknown) {
       pin?.undo();
-      await this.releaseLeaseAfterFailedStart(leaseKey, error);
-      throw error;
+      const safeError = redactPersonaError(error, preferences);
+      await this.releaseLeaseAfterFailedStart(leaseKey, safeError, preferences);
+      throw safeError;
     }
 
     this.ptahCliSessions.set(tabId, {
       agentId,
       agentName,
       sessionName,
+      preferences,
       leaseKey,
       workspacePath,
     });
@@ -223,10 +231,12 @@ export class ChatPtahCliService {
   private async releaseLeaseAfterFailedStart(
     leaseKey: string,
     cause: unknown,
+    preferences?: string,
   ): Promise<void> {
     try {
       await this.ptahCliRegistry.releaseProfile(leaseKey);
-    } catch (releaseError: unknown) {
+    } catch (error: unknown) {
+      const releaseError = redactPersonaError(error, preferences);
       this.logger.warn(
         '[RPC] Ptah CLI proxy lease release failed after a failed start',
         {
@@ -256,11 +266,14 @@ export class ChatPtahCliService {
     // tab's own resolved one. Otherwise the files would land in a session the
     // liveness probe cannot attribute to this Ptah CLI tab (recheck C).
     if (!bySession && this.ptahCliSdkSessionIds.get(tabId) !== sessionId) {
-      this.logger.warn('[RPC] Ptah CLI tab does not own the continued session', {
-        sessionId,
-        tabId,
-        ptahCliAgentId: entry.agentId,
-      });
+      this.logger.warn(
+        '[RPC] Ptah CLI tab does not own the continued session',
+        {
+          sessionId,
+          tabId,
+          ptahCliAgentId: entry.agentId,
+        },
+      );
       return {
         success: false,
         error: `Ptah CLI session does not belong to this tab: ${entry.agentId}`,
@@ -299,13 +312,18 @@ export class ChatPtahCliService {
     }
 
     const files = params.files ?? [];
-    const pin = this.userLanePins?.noteChat({ ...params, tabId: entry.leaseKey });
+    const pin = this.userLanePins?.noteChat({
+      ...params,
+      tabId: entry.leaseKey,
+    });
     try {
-      await this.agentAdapter.sendMessageToSession(sessionId, prompt, { files });
+      await this.agentAdapter.sendMessageToSession(sessionId, prompt, {
+        files,
+      });
       pin?.accept?.();
     } catch (error) {
       pin?.undo();
-      throw error;
+      throw redactPersonaError(error, entry.preferences);
     }
 
     return { success: true, sessionId };
@@ -383,7 +401,8 @@ export class ChatPtahCliService {
 
   setSdkSessionId(key: string, sdkSessionId: string): void {
     this.ptahCliSdkSessionIds.set(key, sdkSessionId);
-    if (this.ptahCliSessions.has(key)) this.userLanePins?.bind(key, sdkSessionId);
+    if (this.ptahCliSessions.has(key))
+      this.userLanePins?.bind(key, sdkSessionId);
   }
 
   deleteSession(key: string): void {

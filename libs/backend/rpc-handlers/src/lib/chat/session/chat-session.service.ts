@@ -145,7 +145,6 @@ import {
   hasConsistentPiSessionPair,
   selectHistoryPage,
   providerRuntimeFor,
-  VOICE_AGENT_PREFERENCES_HEADING,
   VOICE_AGENT_PREFERENCES_KEY,
   voiceAgentPreferences,
   CHAT_DELEGATE_FIRST_PERSONA,
@@ -161,7 +160,11 @@ import {
   type ResolvedChatExecution,
 } from './chat-runtime-profile.service';
 import { providerSessionFailure } from './provider-session-failure';
-import { redactPersonaError } from './redact-persona-error';
+import {
+  PREFERENCES_SEPARATOR,
+  personaPreferences,
+  redactPersonaError,
+} from './redact-persona-error';
 import { CHAT_TOKENS } from '../tokens';
 import type { ChatSdkContextService } from './chat-sdk-context.service';
 import type { ChatPtahCliService } from '../ptah-cli/chat-ptah-cli.service';
@@ -884,9 +887,7 @@ export class ChatSessionService {
           VOICE_AGENT_PREFERENCES_KEY,
         ),
       )?.trim();
-      return text
-        ? `${prompt}\n\n${VOICE_AGENT_PREFERENCES_HEADING}\n${text}`
-        : prompt;
+      return text ? `${prompt}${PREFERENCES_SEPARATOR}${text}` : prompt;
     } catch {
       // An unavailable setting must not prevent a turn or expose a provider error.
       return prompt;
@@ -2119,8 +2120,14 @@ export class ChatSessionService {
         ptahCliId: params.ptahCliId,
       });
       if (params.ptahCliId) {
+        // A live CLI only accepts messages. Its persona is set at launch or SDK resume.
+        const systemPrompt =
+          !params.surfaceMode && params.mcpToolProfile !== 'apps'
+            ? this.voicePersona(options?.systemPrompt, params)
+            : options?.systemPrompt;
         const dispatch = await this.ptahCli.handleStart({
           ...params,
+          ...(systemPrompt ? { options: { ...options, systemPrompt } } : {}),
           workspacePath,
         });
         if (dispatch.stream && dispatch.tabId) {
@@ -2131,6 +2138,7 @@ export class ChatSessionService {
             >,
             dispatch.tabId,
             params.surfaceMode,
+            personaPreferences(systemPrompt),
           );
         }
         if (!dispatch.result.success) timingResult = 'error';
@@ -2903,7 +2911,11 @@ export class ChatSessionService {
           ? {
               ...(model ? { model } : {}),
               ...(delegateFirstPersona
-                ? { systemPrompt: delegateFirstPersona }
+                ? {
+                    systemPrompt: this.voicePersona(delegateFirstPersona, {
+                      delegateFirst: inheritedDelegateFirst?.mode,
+                    }),
+                  }
                 : {}),
             }
           : undefined;
@@ -3981,7 +3993,12 @@ export class ChatSessionService {
             workspaceId,
             currentModel,
             modelIsStored,
-          );
+          ).catch((error: unknown) => {
+            throw redactPersonaError(
+              error,
+              personaPreferences(config.systemPrompt),
+            );
+          });
           if (input.botId && execution.runtime !== 'claude-sdk') {
             throw new RpcUserError(
               `Bot sessions require the claude-sdk runtime, but workspace resolved '${execution.runtime}'.`,
@@ -4002,6 +4019,7 @@ export class ChatSessionService {
     const { config, execution } = input.admissionTiming
       ? await input.admissionTiming.measure('promptRuntime', prepare)
       : await prepare();
+    const preferences = personaPreferences(config.systemPrompt);
     // No await between this pin and the adapter call below.
     if (input.expectedProviderId !== undefined) {
       this.assertCarryOverProvider(
@@ -4259,6 +4277,7 @@ export class ChatSessionService {
         stream,
         tabId,
         input.surfaceMode,
+        ...(preferences ? [preferences] : []),
       );
       return {
         toolProfileApplied: stream.toolProfileApplied,
@@ -4267,7 +4286,7 @@ export class ChatSessionService {
     } catch (error) {
       this.appliedRoles.delete(tabId);
       this.pendingLineage.delete(tabId);
-      throw redactPersonaError(error);
+      throw redactPersonaError(error, preferences);
     }
   }
 
@@ -4372,6 +4391,7 @@ export class ChatSessionService {
         ? this.followUpQueue?.stopGeneration(params.sessionId)
         : undefined;
     let driveAttempt: string | undefined;
+    let livePrompt: string | undefined;
     let followUpAdmissionStarted = false;
     let followUpAccepted = false;
     let followUpRefusalCode: RpcUserErrorCode | undefined;
@@ -4460,6 +4480,7 @@ export class ChatSessionService {
           params.clientMessageId,
         );
       }
+      livePrompt = this.handoffLifecycle?.find(sessionId)?.config?.systemPrompt;
       const ptahCliResult = await this.ptahCli.handleContinue(params);
       if (ptahCliResult.error !== '__NOT_PTAH_CLI__') {
         if (
@@ -4915,6 +4936,8 @@ export class ChatSessionService {
           });
         }
         record(!!followUp);
+        livePrompt =
+          this.handoffLifecycle?.find(sessionId)?.config?.systemPrompt;
         const submission = this.sdkAdapter.sendMessageToSession(
           sessionId,
           enhancedPrompt,
@@ -5005,7 +5028,8 @@ export class ChatSessionService {
         enqueued: true,
         ...admittedQueueState,
       };
-    } catch (error) {
+    } catch (cause) {
+      const error = redactPersonaError(cause, personaPreferences(livePrompt));
       await this.driverLock.abandonDrive(params.sessionId, driveAttempt);
       if (error instanceof RpcUserError) followUpRefusalCode = error.errorCode;
       // True once this call's files/images actually reached the CLI, by a
@@ -6869,6 +6893,7 @@ export class ChatSessionService {
     // call's files/images to the CLI (the `promptDelivered` condition below).
     // A Claude SDK resume never delivers them here (comment at `resumeConfig`);
     // its files are sent later, by the caller's own explicit send.
+    let submittedPrompt = systemPrompt;
     let filesDelivered = false;
     try {
       // Same per-workspace isolation as chat:start — the resumed turn must run
@@ -7067,15 +7092,14 @@ export class ChatSessionService {
       const cappedStartLevel = (): PermissionLevel | undefined => {
         return this.levelWithPendingCaps(startLevel(), sessionId, tabId);
       };
+      if (derivedSystemPrompt) {
+        submittedPrompt = this.voicePersona(derivedSystemPrompt, {
+          delegateFirst: 'delegate-first',
+        });
+      }
       const resumeConfig: AgentSessionResumeConfig = {
         ...config,
-        ...(derivedSystemPrompt
-          ? {
-              systemPrompt: this.voicePersona(derivedSystemPrompt, {
-                delegateFirst: 'delegate-first',
-              }),
-            }
-          : {}),
+        ...(derivedSystemPrompt ? { systemPrompt: submittedPrompt } : {}),
         ...(params.botId ? { botId: params.botId } : {}),
         ...(knownSessionChild ? { knownSessionChild: true } : {}),
         ...(execution.runtime === 'claude-sdk'
@@ -7274,11 +7298,13 @@ export class ChatSessionService {
       }
       // Not awaited: the renderer's chat:continue timeout is shorter than a
       // turn. A turn that ends before the reply is answered `settled` below.
+      const preferences = personaPreferences(resumeConfig.systemPrompt);
       this.streamBroadcaster.streamEventsToWebview(
         sessionId,
         stream,
         tabId,
         params.surfaceMode,
+        ...(preferences ? [preferences] : []),
       );
       if (lineage.legacy)
         await this.upgradeLegacyLineage(sessionId, lineage.roots);
@@ -7291,7 +7317,10 @@ export class ChatSessionService {
         ...(reusedExistingStream ? { reusedExistingStream: true } : {}),
       };
     } catch (cause) {
-      const resumeError = redactPersonaError(cause);
+      const resumeError = redactPersonaError(
+        cause,
+        personaPreferences(submittedPrompt),
+      );
       const neverAdmitted = !filesDelivered
         ? { attachmentsNeverAdmitted: true as const }
         : {};

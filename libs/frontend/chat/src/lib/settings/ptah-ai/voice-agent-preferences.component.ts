@@ -28,7 +28,7 @@ import {
       <ptah-field
         appearance="stacked"
         label="Your preferences for the voice agent"
-        hint="Used in Command Center (except Hands-on) and chats with Delegate first. Applies from your next message."
+        hint="Used in Command Center (except Hands-on) and chats with Delegate first. Changes apply when you send a message while the chat is idle. For Ptah CLI, start or resume a session."
         counter
         [busy]="busy()"
         [error]="error()"

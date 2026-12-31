@@ -22,6 +22,7 @@ import {
   VOICE_AGENT_PREFERENCES_HEADING,
   CHAT_DELEGATE_FIRST_PERSONA,
   type AIMessageOptions,
+  type ChatStartParams,
   type PermissionLevel,
   type QueuedFollowUpSnapshot,
   type QueuedFollowUpStateChange,
@@ -1030,6 +1031,97 @@ describe('ChatSessionService and delegate-first', () => {
     );
 
     it.each([command, delegate])(
+      'composes the Ptah CLI persona on start and fresh resume for %j',
+      async (context) => {
+        const h = makeHarness();
+        h.workspace.getConfiguration.mockReturnValue('Be brief');
+        const handleStart = jest.fn(async (_params: ChatStartParams) => ({
+          result: { success: true },
+        }));
+        Object.assign((h.service as unknown as { ptahCli: object }).ptahCli, {
+          handleStart,
+          registerResumedSession: jest.fn(),
+        });
+        const start = {
+          ...session,
+          ...context,
+          ptahCliId: 'agent',
+          prompt: 'hello',
+          options: { systemPrompt: 'rules' },
+        };
+        await h.service.startSession(start);
+        await h.service.startSession({ ...start, mcpToolProfile: 'apps' });
+        expect(
+          handleStart.mock.calls.map(
+            ([params]) => params.options?.systemPrompt,
+          ),
+        ).toEqual(['rules' + suffix, 'rules']);
+
+        h.adapter.isSessionActive.mockReturnValue(false);
+        for (const value of ['Write clearly', '']) {
+          h.workspace.getConfiguration.mockReturnValue(value);
+          await h.service.resumeSession({
+            ...session,
+            ...context,
+            ptahCliId: 'agent',
+            activate: true,
+            systemPrompt: 'rules',
+          });
+        }
+        expect(
+          h.adapter.resumeSession.mock.calls.map(
+            ([, config]) => config.systemPrompt,
+          ),
+        ).toEqual([
+          'rules\n\n' + VOICE_AGENT_PREFERENCES_HEADING + '\nWrite clearly',
+          'rules',
+        ]);
+      },
+    );
+
+    it.each([
+      ['Be brief', 'Be brief'],
+      ['prefix 01234567890123456789 suffix', '01234567890123456789'],
+    ])(
+      'redacts a provider echo of %s even after the setting changes',
+      async (value, echo) => {
+        const h = makeHarness();
+        h.workspace.getConfiguration.mockReturnValue(value);
+        const reject = async () => {
+          h.workspace.getConfiguration.mockReturnValue('');
+          throw new Error('Invalid ' + echo);
+        };
+        h.adapter.startChatSession.mockImplementationOnce(reject);
+        const start = await h.service.startSession({
+          ...session,
+          ...command,
+          prompt: 'hello',
+          options: { systemPrompt: 'rules' },
+        });
+        h.workspace.getConfiguration.mockReturnValue(value);
+        h.adapter.isSessionActive.mockReturnValue(false);
+        h.adapter.resumeSession.mockImplementationOnce(reject);
+        const resume = await h.service.continueSession({
+          ...session,
+          ...command,
+          prompt: 'again',
+          systemPrompt: 'rules',
+        });
+        for (const result of [start, resume]) {
+          expect(result.error).toBe(
+            'The provider rejected the session instructions.',
+          );
+        }
+        expect(
+          JSON.stringify(
+            [h.logger.error.mock.calls, h.logger.warn.mock.calls],
+            (_key, item) => (item instanceof Error ? item.message : item),
+          ),
+        ).not.toContain(echo);
+      },
+    );
+
+    it.each([command, delegate])(
       'refreshes idle instructions once per change for %j',
       async (context) => {
         const h = makeHarness();
@@ -1049,8 +1141,21 @@ describe('ChatSessionService and delegate-first', () => {
           });
         h.workspace.getConfiguration.mockReturnValue('Be brief');
         h.record.turnInFlight = true;
-        await next();
+        const queued = await h.service.continueSession({
+          ...session,
+          ...context,
+          prompt: 'queued',
+          systemPrompt: 'rules',
+          queueIntent: 'next-turn',
+          clientMessageId: MESSAGE,
+        });
+        expect(queued.queueState).toBe('queued');
         expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+        h.emitFollowUp({
+          sessionId: SESSION,
+          clientMessageId: MESSAGE,
+          state: 'delivered',
+        });
         h.record.turnInFlight = false;
         await next();
         expect(h.record.config?.systemPrompt).toBe('rules' + suffix);
@@ -2692,6 +2797,7 @@ describe('ChatSessionService and delegate-first', () => {
       await startChild(h);
       h.resolve(TAB, SESSION);
 
+      h.workspace.getConfiguration.mockReturnValue('Be brief');
       const handoff = await h.service.startHandoffSession({
         sourceSessionId: SESSION,
         tabId: NEW_TAB,
@@ -2701,6 +2807,9 @@ describe('ChatSessionService and delegate-first', () => {
         sessionName: 'Continued',
       });
       expect(handoff).toEqual({ success: true });
+      expect(
+        h.adapter.startChatSession.mock.calls.at(-1)?.[0]?.systemPrompt,
+      ).toBeUndefined();
 
       h.resolve(NEW_TAB, NEW_SESSION);
       h.registerLive(NEW_TAB, NEW_SESSION, { systemPrompt: 'child successor' });
@@ -2789,6 +2898,7 @@ describe('ChatSessionService and delegate-first', () => {
       });
       h.resolve(TAB, SESSION);
 
+      h.workspace.getConfiguration.mockReturnValue('Be brief');
       const handoff = await h.service.startHandoffSession({
         sourceSessionId: SESSION,
         tabId: NEW_TAB,
@@ -2801,7 +2911,11 @@ describe('ChatSessionService and delegate-first', () => {
       const launchConfig = h.adapter.startChatSession.mock.calls.at(-1)?.[0];
       expect(launchConfig).toEqual(
         expect.objectContaining({
-          systemPrompt: CHAT_DELEGATE_FIRST_PERSONA,
+          systemPrompt:
+            CHAT_DELEGATE_FIRST_PERSONA +
+            '\n\n' +
+            VOICE_AGENT_PREFERENCES_HEADING +
+            '\nBe brief',
         }),
       );
 

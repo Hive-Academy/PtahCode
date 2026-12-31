@@ -64,7 +64,9 @@ A voice icon marks the session in the Sessions rail. When a different session or
 
 Open **Settings > Search & Voice** on the desktop. Under **Voice**, write how you want the agent to speak or work. You can use up to 2,000 characters. Select **Save**.
 
-Your next message uses these preferences in Command Center with **Hands-on** off and in chats with **Delegate first** on. They apply across workspaces on this computer. Child sessions and lanes do not use them. The built-in rules still apply.
+These preferences apply in Command Center with **Hands-on** off and in chats with **Delegate first** on. They apply across workspaces on this computer. Child sessions and lanes do not use them. The built-in rules still apply.
+
+Changes apply when you send a message while the chat is idle. Queued messages may still use the old preferences. Ptah CLI reads your preferences when a session starts or resumes.
 
 Messages from paired devices use the same preferences, and you can view and edit them there too. To remove them, clear the field and save again.
 
