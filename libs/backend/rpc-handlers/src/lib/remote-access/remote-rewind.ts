@@ -1,3 +1,4 @@
+import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { SessionRewindResult } from '@ptah-extension/shared';
 import { checkRemoteReadable } from './remote-file-access-policy';
@@ -15,13 +16,18 @@ async function isAvailable(
 ): Promise<boolean> {
   if (!path.isAbsolute(file)) return false;
   for (const folder of registeredFolders) {
-    const checked = await checkRemoteReadable(
-      folder,
-      [file],
-      undefined,
-      registeredFolders,
-    );
-    if (checked.ok) return true;
+    // A provider can report real paths for a folder that is open through a
+    // link, so the file is compared with both names of the folder.
+    const realFolder = await fs.realpath(folder).catch(() => folder);
+    for (const root of new Set([folder, realFolder])) {
+      const checked = await checkRemoteReadable(
+        root,
+        [file],
+        undefined,
+        registeredFolders,
+      );
+      if (checked.ok) return true;
+    }
   }
   return false;
 }

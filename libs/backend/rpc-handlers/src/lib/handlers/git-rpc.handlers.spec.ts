@@ -1346,6 +1346,30 @@ describe('git:checkout handler', () => {
     );
   });
 
+  it('checks the discarded files only for a remote device', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'git-switch-'));
+    try {
+      await fs.writeFile(path.join(root, '.env'), 'EXAMPLE=local');
+      await fs.writeFile(path.join(root, 'notes.md'), 'example-notes');
+      const { handlers, rpc, gitInfo } = buildSuite(root);
+      handlers.register();
+      const handler = getHandler(rpc, 'git:checkout');
+
+      await runWithRpcSource(
+        { kind: 'remote', deviceId: 'device-a', clientId: 'client-a' },
+        () => handler({ branch: 'feat/x', force: true }),
+      );
+
+      const authorize = gitInfo.checkout.mock.calls[0][4]?.authorizeDiscard;
+      await expect(authorize?.(['notes.md'])).resolves.toBeUndefined();
+      await expect(authorize?.(['notes.md', '.env'])).rejects.toThrow(
+        REMOTE_FILE_REFUSAL_MESSAGE,
+      );
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('passes stash and track through to gitInfo.checkout', async () => {
     const { handlers, rpc, gitInfo } = buildSuite();
     handlers.register();
