@@ -1779,7 +1779,11 @@ describe('ACP chat tool cards', () => {
         title: 'Running tool',
         rawInput: { Arguments: { text: 'SECRET42' } },
       });
-      expect(JSON.stringify(started)).toContain('SECRET42');
+      expect(started).toMatchObject({
+        type: 'toolStarted',
+        input: { Arguments: '[redacted]' },
+      });
+      expect(JSON.stringify(started)).not.toContain('SECRET42');
       const asked = mapper.observePermission(
         permission({ title: 'MCP Tool ptah_desktop_type_text' }),
       );

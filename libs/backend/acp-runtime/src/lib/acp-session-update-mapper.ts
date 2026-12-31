@@ -1,10 +1,13 @@
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import type { ProviderSessionEventBody } from '@ptah-extension/provider-session-contracts';
 import {
+  acpFrameNamesTool,
   antigravityMcpToolName,
   extractAcpMcpArguments,
   isAgentDispatchTool,
   isTaskToolInput,
+  isUnresolvedAcpWrapper,
+  maskAcpWrapperArguments,
   redactAcpDesktopInput,
 } from '@ptah-extension/shared';
 import {
@@ -15,6 +18,9 @@ import { isRecord } from './acp-session-helpers';
 
 const MAX_TOOL_OUTPUT_CHARS = 64 * 1024;
 const TRUNCATION_MARKER = '\n… [output truncated]';
+
+/** Shown for a wrapper call that ended unnamed: its result may repeat typed text. */
+const UNNAMED_TOOL_OUTPUT = '[output hidden: the agent did not name the tool]';
 
 /** Item ids for chunks that carry no message id of their own. */
 const AGENT_MESSAGE_ITEM = 'agent-message';
@@ -38,6 +44,10 @@ interface ToolCallDetails {
   readonly canonicalDesktopToolName?: string;
   /** A label of another tool for a masked call; the card's tool name. */
   readonly conflictingToolName?: string;
+  /** A frame of the call named its tool. */
+  readonly isToolNamed: boolean;
+  /** The shown wrapper arguments are masked until a frame names the tool. */
+  readonly isUnresolvedWrapper: boolean;
 }
 
 interface ToolDiff {
@@ -71,8 +81,14 @@ export interface AcpSessionUpdateMapperOptions {
   readonly classifyAntigravityTaskTool?: boolean;
 }
 
+/** What the approval needs to know about the call of a permission request. */
+export interface AcpPermissionCallIdentity extends AcpDesktopCallIdentity {
+  /** The request has wrapper arguments and no frame of the call named the tool. */
+  readonly isUnresolvedWrapper?: true;
+}
+
 export interface AcpPermissionObservation {
-  readonly identity?: AcpDesktopCallIdentity;
+  readonly identity?: AcpPermissionCallIdentity;
   readonly events: ProviderSessionEventBody[];
 }
 
@@ -218,7 +234,9 @@ function classifyAgyTaskTool(details: {
   return details.kind === 'agent' || details.kind === 'subagent';
 }
 
-function presentTool(details: ToolCallDetails): {
+function presentTool(
+  details: Omit<ToolCallDetails, 'isToolNamed' | 'isUnresolvedWrapper'>,
+): {
   toolName: string;
   input?: Record<string, unknown>;
 } {
@@ -420,16 +438,6 @@ export function createAcpSessionUpdateMapper(
       (options.classifyAntigravityTaskTool
         ? classifyAgyTaskTool({ name, kind, input: candidateInput, isMcp })
         : undefined);
-    const rawPresentation = presentTool({
-      name,
-      kind,
-      title,
-      output,
-      input: candidateInput,
-      path,
-      diffs,
-      ...(isTaskTool !== undefined ? { isTaskTool } : {}),
-    });
     const observed = desktopCalls.observe(
       toolCallId,
       { title, name, input: candidateInput },
@@ -443,6 +451,28 @@ export function createAcpSessionUpdateMapper(
       desktopCalls.identityOf(toolCallId).conflictingToolName ??
       remembered?.conflictingToolName;
     const isDesktopSecret = desktopIdentity !== undefined;
+    const isToolNamed =
+      remembered?.isToolNamed === true ||
+      acpFrameNamesTool({ title, name, input: candidateInput }) ||
+      acpFrameNamesTool({ input: update['rawInput'] });
+    // Wrapper arguments that arrive before the tool name may be typed text of
+    // a desktop tool, and a shown event cannot be recalled. They stay masked
+    // until a frame names the tool; the remembered input stays as it came.
+    const maskedArguments =
+      isDesktopSecret || isToolNamed
+        ? undefined
+        : maskAcpWrapperArguments(candidateInput);
+    const isUnresolvedWrapper = maskedArguments !== undefined;
+    const rawPresentation = presentTool({
+      name,
+      kind,
+      title,
+      output,
+      input: maskedArguments ?? candidateInput,
+      path,
+      diffs,
+      ...(isTaskTool !== undefined ? { isTaskTool } : {}),
+    });
     const safeInput = isDesktopSecret
       ? redactAcpDesktopInput(
           desktopIdentity,
@@ -473,6 +503,8 @@ export function createAcpSessionUpdateMapper(
       ...(isDesktopSecret && conflictingToolName
         ? { conflictingToolName }
         : {}),
+      isToolNamed,
+      isUnresolvedWrapper,
     };
     const events: ProviderSessionEventBody[] = [];
     if (update['sessionUpdate'] === 'tool_call' && title !== undefined) {
@@ -482,7 +514,9 @@ export function createAcpSessionUpdateMapper(
         toolId: toolCallId,
         toolName: kind === 'edit' || kind === 'delete' ? kind : title,
         kind,
-        input: isDesktopSecret ? safeInput : rawInput,
+        input: isDesktopSecret
+          ? safeInput
+          : rawInput && (maskedArguments ?? rawInput),
         presentation,
       });
     } else if (
@@ -493,7 +527,8 @@ export function createAcpSessionUpdateMapper(
         kind !== remembered.kind ||
         title !== remembered.title ||
         desktopIdentity !== remembered.canonicalDesktopToolName ||
-        details.conflictingToolName !== remembered.conflictingToolName)
+        details.conflictingToolName !== remembered.conflictingToolName ||
+        isUnresolvedWrapper !== remembered.isUnresolvedWrapper)
     ) {
       events.push({
         type: 'toolUpdated',
@@ -529,9 +564,11 @@ export function createAcpSessionUpdateMapper(
           : ''
       : status === 'cancelled'
         ? 'Tool cancelled.'
-        : commandDiffs
-          ? capOutput(output ? `${output}\n${commandDiffs}` : commandDiffs)
-          : (output ?? '');
+        : isUnresolvedWrapper
+          ? UNNAMED_TOOL_OUTPUT
+          : commandDiffs
+            ? capOutput(output ? `${output}\n${commandDiffs}` : commandDiffs)
+            : (output ?? '');
     events.push({
       type: 'toolCompleted',
       toolId: toolCallId,
@@ -665,9 +702,24 @@ export function createAcpSessionUpdateMapper(
         const toolCallId = isRecord(call)
           ? stringValue(call['toolCallId'])
           : undefined;
-        if (toolCallId === undefined) return { events: [] };
+        if (!isRecord(call) || toolCallId === undefined) return { events: [] };
+        const labels = {
+          title: stringValue(call['title']),
+          name: stringValue(call['name']),
+          input: call['rawInput'],
+        };
+        const remembered = tools.get(toolCallId);
+        if (remembered && acpFrameNamesTool(labels))
+          tools.set(toolCallId, { ...remembered, isToolNamed: true });
+        const identity = desktopCalls.identityOf(toolCallId);
+        const isUnresolvedWrapper =
+          identity.desktopToolName === undefined &&
+          !remembered?.isToolNamed &&
+          isUnresolvedAcpWrapper(labels);
         return {
-          identity: desktopCalls.identityOf(toolCallId),
+          identity: isUnresolvedWrapper
+            ? { ...identity, isUnresolvedWrapper }
+            : identity,
           // An empty update re-renders a shown card with what is known now.
           events: tools.has(toolCallId)
             ? trackTool(

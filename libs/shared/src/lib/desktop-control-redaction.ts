@@ -543,6 +543,102 @@ function isVariantOfMaskKey(key: string): boolean {
   );
 }
 
+/** A tool name that is a wrapper itself, behind any server prefix or title. */
+const ACP_WRAPPER_NAME_RE =
+  /(?:^|[_/.:\s])(?:call_mcp_tool|use_tool|tool_call)$/i;
+
+/**
+ * Whether one ACP frame names the tool of its call, as far as redaction needs
+ * to know it: a label names one MCP tool, or the wrapper input names another
+ * server or a tool. A wrapper label (`use_tool`, `call_mcp_tool`) and free
+ * title text name none. Returns `false` for an input that cannot be read.
+ * Never throws.
+ */
+export function acpFrameNamesTool(params: AcpToolLabels): boolean {
+  const { title, name, input } = params;
+  if (acpDesktopFrameEvidence(params).desktopTool) return true;
+  const namesTool = (value: unknown): boolean => {
+    const decoded = decodeAcpJson(value);
+    const tool = typeof decoded === 'string' ? decoded.trim() : '';
+    return tool !== '' && !ACP_WRAPPER_NAME_RE.test(tool);
+  };
+  for (const field of [title, name]) {
+    const label = field?.trim() ?? '';
+    if (ACP_WRAPPER_NAME_RE.test(label)) continue;
+    if (
+      ACP_QUALIFIED_LABEL_RE.test(label) ||
+      ACP_PTAH_PREFIXES.test(label) ||
+      antigravityMcpToolName(label)
+    ) {
+      return true;
+    }
+  }
+  try {
+    const wrapper = decodeAcpJson(input);
+    if (!isPlainObject(wrapper)) return false;
+    return (
+      namesPtahServer(wrapper) === false ||
+      Object.keys(wrapper).some(
+        (key) =>
+          NORMALIZED_WRAPPER_TOOL_KEYS.has(normalizeMaskKey(key)) &&
+          namesTool(safeReadProperty(wrapper, key).value),
+      )
+    );
+  } catch {
+    // degradation-audit: optional-capability - an input that throws on read
+    // names no tool, so its wrapper arguments stay masked.
+    return false;
+  }
+}
+
+/**
+ * Masks the arguments of an ACP wrapper whose tool is not known yet, because
+ * a later frame may name a desktop tool. Returns `undefined` when the input
+ * has no wrapper argument key (`Arguments`, `arguments`, `tool_input`, in any
+ * spelling), so an ordinary tool input stays as it is. Otherwise returns a
+ * copy with each wrapper argument value and each top-level typed field
+ * replaced by `DESKTOP_REDACTED_TEXT`; other fields are kept. An input that
+ * cannot be read is replaced as a whole. Never throws.
+ */
+export function maskAcpWrapperArguments(
+  input: unknown,
+): Record<string, unknown> | undefined {
+  try {
+    const wrapper = decodeAcpJson(input);
+    if (!isPlainObject(wrapper)) return undefined;
+    const hasArguments = Object.keys(wrapper).some((key) => {
+      if (!NORMALIZED_ARGUMENT_KEYS.has(normalizeMaskKey(key))) return false;
+      const { threw, value } = safeReadProperty(wrapper, key);
+      return threw || value !== undefined;
+    });
+    if (!hasArguments) return undefined;
+    // `fromEntries` defines own properties, so a `__proto__` key stays a field.
+    return Object.fromEntries(
+      Object.keys(wrapper).map((key) => {
+        if (NORMALIZED_MASK_KEYS.has(normalizeMaskKey(key)))
+          return [key, DESKTOP_REDACTED_TEXT];
+        const { threw, value } = safeReadProperty(wrapper, key);
+        return [key, threw ? DESKTOP_REDACTED_TEXT : value];
+      }),
+    );
+  } catch {
+    // degradation-audit: optional-capability - an input that throws while it
+    // is read is replaced as a whole.
+    return { redacted: DESKTOP_REDACTED_TEXT };
+  }
+}
+
+/**
+ * Whether one ACP frame carries wrapper arguments without naming the tool that
+ * takes them, so they may be typed text of a desktop tool. Never throws.
+ */
+export function isUnresolvedAcpWrapper(params: AcpToolLabels): boolean {
+  return (
+    !acpFrameNamesTool(params) &&
+    maskAcpWrapperArguments(params.input) !== undefined
+  );
+}
+
 /**
  * A copy of `input` with each desktop typed field replaced by
  * `DESKTOP_REDACTED_TEXT`, or `undefined` when the input cannot be masked

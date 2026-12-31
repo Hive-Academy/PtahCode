@@ -1,9 +1,13 @@
-import type { SessionUpdate } from '@agentclientprotocol/sdk';
+import type {
+  RequestPermissionRequest,
+  SessionUpdate,
+} from '@agentclientprotocol/sdk';
 import {
   createFlatStreamProjector,
   projectToCliSegments,
   type ProviderSessionEventBody,
 } from '@ptah-extension/provider-session-contracts';
+import { toProviderApprovalRequest } from './acp-approval-adapter';
 import { createAcpSessionUpdateMapper } from './acp-session-update-mapper';
 
 /**
@@ -228,5 +232,236 @@ describe('Grok use_tool desktop calls', () => {
       },
     });
     expect(run.permission.identity).toEqual({});
+  });
+});
+
+describe('wrapper arguments that arrive before the tool name', () => {
+  const TYPED = 'FAKE_617';
+  const MASKED = { tool_input: '[redacted]' };
+
+  function session() {
+    const mapper = createAcpSessionUpdateMapper();
+    const frame = (update: Record<string, unknown>) =>
+      mapper.map({
+        toolCallId: 'c',
+        ...update,
+      } as unknown as SessionUpdate);
+    const start = (rawInput: unknown, title = 'use_tool') =>
+      frame({ sessionUpdate: 'tool_call', title, rawInput });
+    const update = (fields: Record<string, unknown>) =>
+      frame({ sessionUpdate: 'tool_call_update', ...fields });
+    const ask = (toolCall: Record<string, unknown>) =>
+      mapper.observePermission({
+        sessionId: 's',
+        toolCall: { toolCallId: 'c', ...toolCall },
+        options: [],
+      });
+    return { start, update, ask };
+  }
+
+  it.each([
+    ['an object', { text: TYPED }],
+    ['JSON text', JSON.stringify({ text: TYPED })],
+    [
+      'twice encoded JSON text',
+      JSON.stringify(JSON.stringify({ text: TYPED })),
+    ],
+    ['malformed JSON text', `{"text":"${TYPED}`],
+  ])('shows no typed text sent as %s in any event', (_label, toolInput) => {
+    const { start, update } = session();
+    const started = start({ tool_input: toolInput });
+    expect(started).toEqual([
+      expect.objectContaining({
+        type: 'toolStarted',
+        input: MASKED,
+        presentation: { toolName: 'use_tool', input: MASKED },
+      }),
+    ]);
+    const unnamed = update({ rawInput: { tool_input: toolInput, step: 2 } });
+    expect(unnamed).toEqual([
+      expect.objectContaining({
+        type: 'toolUpdated',
+        presentation: { toolName: 'use_tool', input: { ...MASKED, step: 2 } },
+      }),
+    ]);
+    const named = update({
+      rawInput: { tool_name: 'ptah__ptah_desktop_type_text' },
+    });
+    expect(named).toEqual([
+      expect.objectContaining({
+        type: 'toolUpdated',
+        presentation: expect.objectContaining({
+          toolName: 'mcp__ptah__ptah_desktop_type_text',
+        }),
+      }),
+    ]);
+    const completed = update({
+      status: 'completed',
+      rawOutput: `typed ${TYPED}`,
+    });
+    expect(JSON.stringify([started, unnamed, named, completed])).not.toContain(
+      TYPED,
+    );
+  });
+
+  it('hides the result of a wrapper call that ends without a tool name', () => {
+    for (const status of ['completed', 'failed']) {
+      const { start, update } = session();
+      start({ tool_input: { text: TYPED } });
+      const ended = update({ status, rawOutput: `typed ${TYPED}` });
+      expect(ended).toEqual([
+        expect.objectContaining({
+          type: 'toolCompleted',
+          output: '[output hidden: the agent did not name the tool]',
+        }),
+      ]);
+    }
+  });
+
+  it('shows the real input once a later frame names another tool', () => {
+    const { start, update } = session();
+    const tool_input = { text: 'VISIBLE_617' };
+    expect(JSON.stringify(start({ tool_input }))).not.toContain('VISIBLE_617');
+    expect(
+      update({ rawInput: { tool_name: 'ptah__ptah_agent_report' } }),
+    ).toEqual([
+      expect.objectContaining({
+        type: 'toolUpdated',
+        presentation: {
+          toolName: 'use_tool',
+          input: { tool_input, tool_name: 'ptah__ptah_agent_report' },
+        },
+      }),
+    ]);
+    expect(update({ status: 'completed', rawOutput: 'done' })).toEqual([
+      expect.objectContaining({ type: 'toolCompleted', output: 'done' }),
+    ]);
+  });
+
+  it('shows the real input once only the name field or a request names another tool', () => {
+    const tool_input = { text: 'VISIBLE_617' };
+    const shown = expect.objectContaining({
+      type: 'toolUpdated',
+      presentation: { toolName: 'use_tool', input: { tool_input } },
+    });
+    const byName = session();
+    byName.start({ tool_input });
+    expect(byName.update({ name: 'mcp__github__comment' })).toEqual([shown]);
+
+    const byRequest = session();
+    byRequest.start({ tool_input });
+    expect(byRequest.ask({ title: 'mcp__github__comment' })).toEqual({
+      identity: {},
+      events: [shown],
+    });
+  });
+
+  it('keeps the tool named when a later frame changes the title', () => {
+    const { start, update } = session();
+    const rawInput = { arguments: { text: 'VISIBLE_617' } };
+    start(rawInput, 'MCP Tool other');
+    expect(update({ title: 'Working' })[0]).toMatchObject({
+      presentation: { toolName: 'Working', input: rawInput },
+    });
+  });
+
+  it('leaves a plain tool unchanged', () => {
+    const { start, update } = session();
+    const rawInput = { path: 'notes.md', text: 'VISIBLE_617' };
+    expect(start(rawInput, 'Read file')).toEqual([
+      expect.objectContaining({
+        input: rawInput,
+        presentation: { toolName: 'Read file', input: rawInput },
+      }),
+    ]);
+    expect(update({ status: 'completed', rawOutput: 'VISIBLE_617' })).toEqual([
+      expect.objectContaining({ output: 'VISIBLE_617' }),
+    ]);
+  });
+
+  it('masks a desktop tool that the first frame names', () => {
+    const masked = { text: '[redacted]' };
+    expect(
+      session().start({
+        tool_name: 'ptah__ptah_desktop_type_text',
+        tool_input: { text: TYPED },
+      }),
+    ).toEqual([
+      expect.objectContaining({
+        input: masked,
+        presentation: {
+          toolName: 'mcp__ptah__ptah_desktop_type_text',
+          input: masked,
+        },
+      }),
+    ]);
+  });
+
+  it('shows the input of a wrapper that names a foreign server', () => {
+    const rawInput = {
+      ServerName: 'github',
+      Arguments: { text: 'VISIBLE_617' },
+    };
+    expect(session().start(rawInput)).toEqual([
+      expect.objectContaining({
+        input: rawInput,
+        presentation: { toolName: 'use_tool', input: rawInput },
+      }),
+    ]);
+  });
+
+  describe('in a permission request', () => {
+    const approvalOf = (
+      toolCall: Record<string, unknown>,
+      identity?: Parameters<typeof toProviderApprovalRequest>[2],
+    ) =>
+      toProviderApprovalRequest(
+        {
+          sessionId: 's',
+          toolCall,
+          options: [],
+        } as unknown as RequestPermissionRequest,
+        'r',
+        identity,
+      );
+    const visible = {
+      variant: 'UseTool',
+      tool_input: { text: '[redacted]', entry: 'VISIBLE_617' },
+    };
+    const toolInput = { text: TYPED, entry: 'VISIBLE_617' };
+
+    it.each([
+      ['an object', { variant: 'UseTool', tool_input: toolInput }],
+      [
+        'JSON text arguments',
+        { variant: 'UseTool', tool_input: JSON.stringify(toolInput) },
+      ],
+      [
+        'a JSON text input',
+        JSON.stringify({ variant: 'UseTool', tool_input: toolInput }),
+      ],
+    ])('masks only the typed fields of %s', (_label, rawInput) => {
+      const call = { toolCallId: 'c', title: 'use_tool', rawInput };
+      const { start, ask } = session();
+      start({ tool_input: toolInput });
+      const asked = ask(call);
+      expect(asked.identity).toEqual({ isUnresolvedWrapper: true });
+      for (const approval of [
+        approvalOf(call, asked.identity),
+        approvalOf({ title: 'use_tool', rawInput }),
+      ]) {
+        expect(approval).toMatchObject({ title: 'use_tool', input: visible });
+        expect(approval).not.toHaveProperty('desktopToolName');
+        expect(JSON.stringify([asked, approval])).not.toContain(TYPED);
+      }
+    });
+
+    it('shows the arguments of a tool that an earlier frame named', () => {
+      const { start, ask } = session();
+      start({ tool_name: 'ptah__ptah_agent_report' });
+      const call = { title: 'use_tool', rawInput: { tool_input: toolInput } };
+      const { identity } = ask(call);
+      expect(approvalOf(call, identity).input).toEqual(call.rawInput);
+    });
   });
 });

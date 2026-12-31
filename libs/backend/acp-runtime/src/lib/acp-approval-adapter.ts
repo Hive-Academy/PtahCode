@@ -25,13 +25,12 @@ import type {
   ProviderApprovalSink,
 } from '@ptah-extension/provider-session-contracts';
 import {
+  extractAcpMcpArguments,
+  isUnresolvedAcpWrapper,
   maskAcpDesktopFields,
   redactAcpDesktopInput,
 } from '@ptah-extension/shared';
-import {
-  acpDesktopIdentityOfFrames,
-  type AcpDesktopCallIdentity,
-} from './acp-desktop-call-identities';
+import { acpDesktopIdentityOfFrames } from './acp-desktop-call-identities';
 import {
   cancelledResponse,
   firstOptionIdOfKind,
@@ -40,8 +39,11 @@ import {
   toolTitleOf,
 } from './acp-permission-policy';
 import { isRecord } from './acp-session-helpers';
+import type { AcpPermissionCallIdentity } from './acp-session-update-mapper';
 
 const FALLBACK_TITLE = 'a tool call';
+/** The desktop tool whose mask an input gets that no field mask can read. */
+const TYPED_TEXT_TOOL = 'mcp__ptah__ptah_desktop_type_text';
 
 /** The option kinds tried for a decision, in order. */
 const KIND_LADDER: Readonly<
@@ -70,30 +72,35 @@ export interface AcpApprovalOutcome {
  * fields (`text`, `keys`) masked, through {@link maskAcpDesktopFields}, which
  * falls back to the full mask for an input it cannot mask field by field;
  * any other desktop call gets the full mask of {@link redactAcpDesktopInput}.
+ * Wrapper arguments of a tool that no frame named yet may be typed text too:
+ * their typed fields are masked and the rest stays readable.
  */
 export function toProviderApprovalRequest(
   request: RequestPermissionRequest,
   requestId: string,
-  callIdentity?: AcpDesktopCallIdentity,
+  callIdentity?: AcpPermissionCallIdentity,
 ): ProviderApprovalRequest {
   const toolCall: unknown = isRecord(request) ? request.toolCall : undefined;
   const call = isRecord(toolCall) ? toolCall : {};
   const rawTitle = toolTitleOf(request);
   const callName = typeof call['name'] === 'string' ? call['name'] : undefined;
   const rawInput: unknown = call['rawInput'];
+  const labels = { title: rawTitle, name: callName, input: rawInput };
   const {
     desktopToolName: desktopIdentity,
     conflictingToolName: conflictingTool,
-  } =
-    callIdentity ??
-    acpDesktopIdentityOfFrames({
-      title: rawTitle,
-      name: callName,
-      input: rawInput,
-    });
+  } = callIdentity ?? acpDesktopIdentityOfFrames(labels);
+  const isUnresolvedWrapper = callIdentity
+    ? callIdentity.isUnresolvedWrapper === true
+    : isUnresolvedAcpWrapper(labels);
   const hasRawInput = rawInput !== undefined;
   const safeInput = !desktopIdentity
-    ? rawInput
+    ? isUnresolvedWrapper
+      ? maskAcpDesktopFields(
+          TYPED_TEXT_TOOL,
+          extractAcpMcpArguments(rawInput) ?? rawInput,
+        )
+      : rawInput
     : conflictingTool
       ? maskAcpDesktopFields(desktopIdentity, rawInput)
       : redactAcpDesktopInput(desktopIdentity, rawInput);

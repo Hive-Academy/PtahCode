@@ -1,7 +1,10 @@
 import {
+  acpFrameNamesTool,
   DESKTOP_REDACTED_TEXT,
   isDesktopControlToolName,
   isDesktopSecretTool,
+  isUnresolvedAcpWrapper,
+  maskAcpWrapperArguments,
   maskAcpDesktopFields,
   redactAcpDesktopInput,
   redactDesktopToolInput,
@@ -865,5 +868,96 @@ describe('maskAcpDesktopFields', () => {
     expect(maskAcpDesktopFields(pressKeys, input)).toMatchObject({
       keys: DESKTOP_REDACTED_TEXT,
     });
+  });
+});
+
+describe('ACP wrappers whose tool is not named yet', () => {
+  const args = { text: SENTINEL };
+
+  it.each([
+    ['no name', { title: 'use_tool', input: { tool_input: args } }],
+    ['a free title', { title: 'Running', input: { Arguments: args } }],
+    ['another spelling', { input: { toolInput: args } }],
+    ['JSON text', { input: JSON.stringify({ tool_input: args }) }],
+    ['an empty name', { input: { tool_name: ' ', tool_input: args } }],
+    [
+      'a wrapper label behind a server prefix',
+      { name: 'mcp_ptah_lane_call_mcp_tool', input: { Arguments: args } },
+    ],
+    [
+      'an MCP title of a wrapper',
+      { title: 'MCP Tool use_tool', input: { Arguments: args } },
+    ],
+    ['a wrapper name', { input: { tool_name: 'use_tool', tool_input: args } }],
+    [
+      'only the Ptah server',
+      { input: { ServerName: 'ptah', arguments: args } },
+    ],
+  ])('is unresolved with %s', (_label, params) => {
+    expect(acpFrameNamesTool(params)).toBe(false);
+    expect(isUnresolvedAcpWrapper(params)).toBe(true);
+    expect(JSON.stringify(maskAcpWrapperArguments(params.input))).not.toContain(
+      SENTINEL,
+    );
+  });
+
+  it.each([
+    ['tool_name', { input: { tool_name: 'other', tool_input: args } }],
+    ['a foreign server', { input: { ServerName: 'github', Arguments: args } }],
+    ['an MCP title', { title: 'MCP Tool other', input: { Arguments: args } }],
+    ['a Ptah title', { title: 'ptah__ptah_x', input: { tool_input: args } }],
+    ['a fixed label', { name: 'mcp__github__x', input: { arguments: args } }],
+    [
+      'the desktop tool',
+      { title: 'ptah__ptah_desktop_type_text', input: args },
+    ],
+  ])('is resolved by %s', (_label, params) => {
+    expect(acpFrameNamesTool(params)).toBe(true);
+    expect(isUnresolvedAcpWrapper(params)).toBe(false);
+  });
+
+  it('does not mask an input without wrapper arguments', () => {
+    for (const input of [{ path: 'a', text: 'b' }, undefined, 'text', []]) {
+      expect(maskAcpWrapperArguments(input)).toBeUndefined();
+      expect(isUnresolvedAcpWrapper({ title: 'Read', input })).toBe(false);
+    }
+  });
+
+  it('keeps the other fields and masks top-level typed fields', () => {
+    expect(
+      maskAcpWrapperArguments({
+        variant: 'v',
+        Text: SENTINEL,
+        arguments: args,
+      }),
+    ).toEqual({
+      variant: 'v',
+      Text: DESKTOP_REDACTED_TEXT,
+      arguments: DESKTOP_REDACTED_TEXT,
+    });
+  });
+
+  it('never throws and masks an unreadable input', () => {
+    const throwing = Object.defineProperty({}, 'tool_input', {
+      enumerable: true,
+      get() {
+        throw new Error('unreadable');
+      },
+    });
+    const unlistable = new Proxy(
+      {},
+      {
+        ownKeys() {
+          throw new Error('keys unavailable');
+        },
+      },
+    );
+    expect(maskAcpWrapperArguments(throwing)).toEqual({
+      tool_input: DESKTOP_REDACTED_TEXT,
+    });
+    expect(maskAcpWrapperArguments(unlistable)).toEqual({
+      redacted: DESKTOP_REDACTED_TEXT,
+    });
+    expect(isUnresolvedAcpWrapper({ input: unlistable })).toBe(true);
   });
 });
