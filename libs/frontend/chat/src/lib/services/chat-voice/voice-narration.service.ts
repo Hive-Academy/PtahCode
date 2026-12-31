@@ -1,6 +1,5 @@
 import { inject, Injectable } from '@angular/core';
 import {
-  commandCenterPersonaFor,
   TabManagerService,
   VoiceOwnerService,
 } from '@ptah-extension/chat-state';
@@ -112,14 +111,11 @@ export class VoiceNarrationService {
   ): SpokenPhase | null {
     // The rest of a slash command is its arguments.
     if (origin || content.trimStart().startsWith('/')) return null;
-    const tab = this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab;
-    // The Command Center persona already asks for the block.
-    if (tab && commandCenterPersonaFor(tab)) return null;
-    const owner = this.owner.owner();
+    const tab = this.tabOf(tabId);
     const has = (id: string | undefined) =>
       id !== undefined && !!tab?.messages.some((message) => message.id === id);
     const record = this.instructionOf(tabId, has);
-    if (owner?.surface !== 'chat' || owner.tabId !== tabId) {
+    if (!this.owner.isActive(tabId)) {
       if (!record) return null;
       if (!has(record.stopMessageId)) return 'stop';
       this.instructed.delete(tabId);

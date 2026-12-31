@@ -27,7 +27,7 @@ describe('commandCenterPersonaFor', () => {
       COMMAND_CENTER_PERSONA + '\n\n' + COMMAND_CENTER_ORCHESTRATOR_RULES,
     );
     expect(persona).toContain(
-      'Open with the first spoken block; its first sentence gives the answer or what happens next.',
+      'If the live voice reminder for this turn asks for spoken blocks, open with a block whose first sentence gives the answer or what happens next.',
     );
     expect(persona).toContain(
       'For a costly delegation, give the read-back once, as one short sentence just before the first delegation call, then proceed without waiting for a yes. Do not repeat it before later delegations.',

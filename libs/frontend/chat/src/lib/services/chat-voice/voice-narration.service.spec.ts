@@ -1,5 +1,11 @@
+import { TestBed } from '@angular/core/testing';
+import {
+  TabManagerService,
+  VoiceOwnerService,
+} from '@ptah-extension/chat-state';
 import {
   CHAT_SPOKEN_FORMAT,
+  VoiceNarrationService,
   withoutNarration,
 } from './voice-narration.service';
 
@@ -30,6 +36,51 @@ describe('CHAT_SPOKEN_FORMAT', () => {
     );
     expect(CHAT_SPOKEN_FORMAT.full).toContain('never "--" or "-->"');
   });
+});
+
+describe('VoiceNarrationService', () => {
+  it.each([true, false])(
+    'sends the full format then a reminder for live Command Center voice (Hands-on %s)',
+    async (commandCenterHandsOn) => {
+      const tab = {
+        id: 'center',
+        commandCenterOrigin: { workspaceId: '/ws', createdAt: 1, version: 1 },
+        commandCenterHandsOn,
+        messages: [] as { id: string }[],
+      };
+      TestBed.configureTestingModule({
+        providers: [
+          {
+            provide: TabManagerService,
+            useValue: { findTabByIdAcrossWorkspaces: () => ({ tab }) },
+          },
+        ],
+      });
+      const voice = TestBed.inject(VoiceOwnerService);
+      const narration = TestBed.inject(VoiceNarrationService);
+      const claim = await voice.claim('command-center', tab.id, {
+        toggleMute: jest.fn(),
+        release: jest.fn(),
+      });
+      if (!claim.ok) throw new Error('Voice claim failed');
+      voice.publishPresence(claim.token, {
+        state: 'listening',
+        micOpen: true,
+        muted: false,
+      });
+
+      const first = narration.stamp(tab.id, 'Check the tests', undefined);
+      expect(first.apply('Check the tests')).toBe(
+        'Check the tests' + block(CHAT_SPOKEN_FORMAT.full),
+      );
+      first.accepted('first');
+      tab.messages.push({ id: 'first' });
+      const next = narration.stamp(tab.id, 'What failed?', undefined);
+      expect(next.apply('What failed?')).toBe(
+        'What failed?' + block(CHAT_SPOKEN_FORMAT.reminder),
+      );
+    },
+  );
 });
 
 describe('withoutNarration', () => {
