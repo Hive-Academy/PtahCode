@@ -43,7 +43,7 @@ import {
 } from './false-cancellation-guard';
 import { isRootBusy } from './root-quiet';
 import { LEVEL_FROM_SDK_MODE } from './permission-mode-map';
-import { narrowerChildLevel } from '../../permission/child-limit-record';
+import { applyExactEffort } from '../../remote-admission';
 import type { SessionEndCallbackRegistry } from '../session-end-callback-registry';
 import type {
   SessionEndCause,
@@ -920,23 +920,23 @@ export class SessionControl {
       limited:
         this.isLimitedSession?.(session.tabId, sessionId as string) ?? false,
     });
-    // Update the per-session level the canUseTool callback reads (normalized
-    // to the frontend naming) so a live toggle re-gates THIS session only.
-    const previous = session.permissionLevel;
+    const { query, remoteQuery } = session;
     const applied = LEVEL_FROM_SDK_MODE[level] ?? 'ask';
-    session.permissionLevel = applied;
+    // The per-session level the canUseTool callback reads (normalized to the
+    // frontend naming), so a live toggle re-gates THIS session only. It changes
+    // only after the SDK acknowledged the mode: a rejection keeps the previous
+    // level, and Ptah and the CLI never disagree.
+    const change = async (): Promise<void> => {
+      await query.setPermissionMode(sdkMode);
+      session.permissionLevel = applied;
+    };
 
     try {
-      await session.query.setPermissionMode(sdkMode);
+      await (remoteQuery ? remoteQuery.changeLevel(applied, change) : change());
       this.logger.info(
         `[SessionLifecycle] Permission level set for ${sessionId}`,
       );
     } catch (error) {
-      // A failed raise must not leave the wider level on the record. A failed
-      // lower keeps the stricter one, and a newer change keeps its own.
-      if (session.permissionLevel === applied)
-        session.permissionLevel =
-          narrowerChildLevel(previous, applied) ?? 'ask';
       this.logger.error(
         `[SessionLifecycle] Failed to set permission for ${sessionId}`,
         error instanceof Error ? error : new Error(String(error)),
@@ -999,8 +999,9 @@ export class SessionControl {
 
   /**
    * Change reasoning effort mid-session. `undefined` clears the override.
-   * The flag-settings layer has no `max` tier, so `max` is applied as `xhigh`
-   * (the persisted `max` still takes full effect on the next session start).
+   * A local session applies `max` as `xhigh` (the persisted `max` still takes
+   * full effect on the next session start). A remote session sends each tier
+   * unchanged and proves the applied one, or keeps the previous tier.
    *
    * @param sessionId - Session to update
    * @param effort - Effort level, or undefined to clear the override
@@ -1021,8 +1022,8 @@ export class SessionControl {
     }
 
     // A chat turn applies the effort of its tab on every live send. The same
-    // effort must not reach the flag layer again: it has no `max` tier, so a
-    // repeat would lower a session that started with `max` to `xhigh`.
+    // effort must not reach the flag layer again: a repeat would lower a local
+    // session that started with `max` to `xhigh`.
     // `undefined` always goes through: it is an explicit clear.
     if (effort !== undefined && session.currentEffort === effort) {
       return;
@@ -1036,7 +1037,9 @@ export class SessionControl {
     );
 
     try {
-      await session.query.applyFlagSettings({ effortLevel: flagEffort });
+      if (session.remoteQuery)
+        await applyExactEffort(session.query, effort, session.currentEffort);
+      else await session.query.applyFlagSettings({ effortLevel: flagEffort });
       session.currentEffort = effort;
     } catch (error) {
       this.logger.error(

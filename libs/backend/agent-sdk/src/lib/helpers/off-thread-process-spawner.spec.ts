@@ -18,6 +18,7 @@ import * as childProcess from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { Readable, Writable } from 'node:stream';
 import { Worker } from 'node:worker_threads';
 import { EventEmitter } from 'node:events';
 import { runInNewContext } from 'node:vm';
@@ -38,7 +39,6 @@ import {
   type MockLogger,
 } from '@ptah-extension/shared/testing';
 
-import type { Writable } from 'node:stream';
 import type { DegradationReporter } from '@ptah-extension/vscode-core';
 import {
   OffThreadProcessSpawner,
@@ -2374,6 +2374,38 @@ describe('OffThreadProcessSpawner', () => {
         }
       },
     );
+
+    it.each(['closed', 'failed'] as const)('reports a %s job', (state) => {
+      const close = () => {
+        if (state === 'failed') throw new Error('close failed');
+      };
+      let enabled = false;
+      spawner.configureWindowsJobs(
+        { assignToNewJob: () => ({ close }) },
+        'C:/windows_job.node',
+        () => enabled,
+      );
+      const launch = () => {
+        const child = Object.assign(fakeChild(), {
+          stdin: new Writable(),
+          stdout: new Readable({ read: () => undefined }),
+        });
+        jest.mocked(childProcess.spawn).mockImplementationOnce(() => child);
+        const handle = spawner.spawn({
+          command: 'fake',
+          args: [],
+          env: process.env,
+          signal: new AbortController().signal,
+        });
+        return { child, handle };
+      };
+      expect(launch().handle.windowsJob).toBe('none');
+      enabled = true;
+      const { child, handle } = launch();
+      expect(handle.windowsJob).toBe('assigned');
+      child.emit('exit', 0, null);
+      expect(handle.windowsJob).toBe(state);
+    });
     it.each(['failed-spawn', 'exit-and-close'] as const)(
       'finishes inline tracking once for %s',
       (outcome) => {

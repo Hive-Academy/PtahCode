@@ -1,0 +1,593 @@
+import 'reflect-metadata';
+import type { AISessionConfig } from '@ptah-extension/shared';
+import type {
+  ProcessHost,
+  ProcessRow,
+} from './helpers/session-lifecycle/process-ownership';
+import {
+  createEditFence,
+  createRemoteAdmission,
+  readRemoteQuery,
+  withRemoteQuery,
+} from './remote-admission';
+import {
+  IdSchema,
+  type Admission,
+  type Card,
+  type EngineItem,
+  type Mode,
+  type Picked,
+  type RemoteAdmissionWiring,
+  type RemoteQueryBinding,
+} from './remote-admission.types';
+import type {
+  HookEvent,
+  HookInput,
+  HookJSONOutput,
+  SDKMessage,
+  SpawnOptions,
+} from './types/sdk-types/claude-sdk.types';
+
+const id = (value: string) => IdSchema.parse(value);
+const SESSION = '11111111-1111-4111-8111-111111111111';
+const picked: Picked = {
+  mode: 'auto-edit',
+  model: 'model',
+  effort: 'max',
+  catalogRevision: 3,
+};
+const input = (settings: Picked | null = picked): Admission => ({
+  ref: { workspaceId: id('ws'), workId: id('work'), generation: 2 },
+  containerName: 'ptah-work-work-g2-abc.scope',
+  tabId: id('tab'),
+  sessionId: null,
+  wait: { questionMs: null, hookMs: 1000 },
+  profile: 2,
+  settings,
+});
+const flush = async (turns = 30) => {
+  for (let i = 0; i < turns; i++) await Promise.resolve();
+};
+const message = (value: object) =>
+  ({ session_id: SESSION, ...value }) as unknown as SDKMessage;
+const state = (value: 'idle' | 'running') =>
+  message({ type: 'system', subtype: 'session_state_changed', state: value });
+const result = () => message({ type: 'result', subtype: 'success' });
+const tasks = (...ids: string[]) =>
+  message({
+    type: 'system',
+    subtype: 'background_tasks_changed',
+    tasks: ids.map((task_id) => ({ task_id, task_type: 'local_agent' })),
+  });
+
+function setup(over: Partial<RemoteAdmissionWiring> = {}) {
+  const trace: string[] = [];
+  const items: EngineItem[] = [];
+  const errors: unknown[] = [];
+  const table = new Map<number, ProcessRow>();
+  let failSync = false;
+  let survive = false;
+  let applied: unknown = { applied: { effort: 'max' } };
+  let binding: RemoteQueryBinding | undefined;
+  const setter = jest.fn(async (mode: Mode) => {
+    trace.push(`setter:${mode}`);
+  });
+  const committed: Mode[] = [];
+  const query = {
+    interrupt: async () => {
+      trace.push('interrupt');
+    },
+    getSettings: jest.fn(async () => applied),
+  };
+  const host: ProcessHost = {
+    processes: async () => [...table.values()],
+    signal: (pid) => {
+      if (!survive) table.delete(pid);
+    },
+    wait: async () => undefined,
+    scopes: null,
+  };
+  const launch = {} as SpawnOptions;
+  const spawner = {
+    spawn: jest.fn(() => {
+      table.set(10, { pid: 10, parentPid: 1, startedAt: 100 });
+      return {
+        pid: 10,
+        exitObserved: false,
+        windowsJob: 'none',
+        kill: () => true,
+      } as never;
+    }),
+  };
+  const cancel = jest.fn(async () => {
+    trace.push('cancel');
+  });
+  const send = jest.fn(async (_text: string) => undefined);
+  const session = {
+    send,
+    setMode: (mode: Mode) =>
+      required(binding).changeLevel(mode, async () => {
+        await setter(mode);
+        committed.push(mode);
+      }),
+    abort: jest.fn(() => {
+      trace.push('abort');
+    }),
+  };
+  const wiring: RemoteAdmissionWiring = {
+    open: async (_input, _settings, bound) => {
+      binding = bound;
+      bound.spawn(launch);
+      bound.attachQuery(query);
+      return session;
+    },
+    defaults: async () => ({ ...picked, mode: 'ask' }),
+    prompts: () => ({
+      answer: async () => ({}) as Card,
+      setQuestionWait: async () => undefined,
+      cancel,
+    }),
+    decideEdit: jest.fn(async (mode: Mode): Promise<HookJSONOutput> => ({
+      systemMessage: mode,
+    })),
+    spawner,
+    onError: (error) => errors.push(error),
+    host,
+    ...over,
+  };
+  const engine = createRemoteAdmission(wiring);
+  const emit = async (item: EngineItem) => {
+    if ('kind' in item && item.kind === 'processes') {
+      trace.push('record');
+      if (failSync) throw new Error('disk full');
+    }
+    items.push(item);
+  };
+  const kinds = () =>
+    items.map((item) => ('kind' in item ? item.kind : 'live'));
+  const hook = (event: HookEvent, value: object, signal?: AbortSignal) => {
+    const matcher = required(binding).hooks[event]?.[0];
+    return required(matcher).hooks[0](
+      { hook_event_name: event, session_id: SESSION, ...value } as HookInput,
+      undefined,
+      { signal: signal ?? new AbortController().signal },
+    );
+  };
+  return {
+    engine,
+    emit,
+    items,
+    kinds,
+    errors,
+    trace,
+    table,
+    setter,
+    committed,
+    query,
+    session,
+    spawner,
+    cancel,
+    wiring,
+    hook,
+    launch,
+    bound: () => required(binding),
+    fail: (value: boolean) => (failSync = value),
+    survive: () => (survive = true),
+    apply: (effort: unknown) => (applied = { applied: { effort } }),
+    settings: (value: unknown) => (applied = value),
+  };
+}
+function required<T>(value: T | undefined): T {
+  if (value === undefined) throw new Error('Not wired');
+  return value;
+}
+async function running(h = setup()) {
+  const handle = h.engine.prepare(input(), h.emit);
+  await handle.ready;
+  await handle.submit('hello');
+  h.bound().observe(state('running'));
+  return { ...h, handle };
+}
+
+describe('createRemoteAdmission', () => {
+  it.each([
+    'open',
+    'defaults',
+    'prompts',
+    'decideEdit',
+    'spawner',
+    'onError',
+  ] as const)('refuses a wiring without %s', (name) => {
+    const { wiring } = setup();
+    expect(() =>
+      createRemoteAdmission({ ...wiring, [name]: undefined } as never),
+    ).toThrow(name);
+  });
+
+  it('owns the process before it is ready and sends no input before', async () => {
+    const h = setup();
+    const handle = h.engine.prepare(input(), h.emit);
+    expect(h.items).toEqual([]);
+    expect(await handle.ready).toEqual({
+      generation: 2,
+      revision: 1,
+      confirmed: picked,
+      planning: false,
+      changedBy: null,
+    });
+    expect(h.kinds()).toEqual(['ownership', 'processes']);
+    expect(h.session.send).not.toHaveBeenCalled();
+    await handle.submit('hello');
+    expect(h.session.send).toHaveBeenCalledWith('hello');
+    await expect(handle.submit('again')).rejects.toThrow('already has');
+    expect(() => h.engine.prepare(input(), h.emit)).toThrow('already has');
+  });
+
+  it('uses the worker defaults when the admission names no settings', async () => {
+    const h = setup();
+    const live = await h.engine.prepare(input(null), h.emit).ready;
+    expect(live.confirmed.mode).toBe('ask');
+  });
+
+  it.each([
+    ['a lower tier', { applied: { effort: 'high' } }],
+    ['no tier', { applied: { effort: null } }],
+    ['an unknown tier', { applied: { effort: 'ultra' } }],
+    ['no evidence', {}],
+    ['no response', undefined],
+  ])('refuses %s before input', async (_name, value) => {
+    const h = setup();
+    h.settings(value);
+    const handle = h.engine.prepare(input(), h.emit);
+    await expect(handle.ready).rejects.toThrow(/effort/i);
+    await expect(handle.submit('hello')).rejects.toThrow(/effort/i);
+    expect(h.session.send).not.toHaveBeenCalled();
+    expect(await handle.stop()).toBe('ended');
+  });
+
+  it('checks the tier again right before the input', async () => {
+    const h = setup();
+    const handle = h.engine.prepare(input(), h.emit);
+    await handle.ready;
+    h.apply('high');
+    await expect(handle.submit('hello')).rejects.toThrow('high applies');
+    expect(h.session.send).not.toHaveBeenCalled();
+  });
+
+  it('refuses an SDK without the settings probe', async () => {
+    const h = setup();
+    Object.assign(h.query, { getSettings: undefined });
+    await expect(h.engine.prepare(input(), h.emit).ready).rejects.toThrow(
+      'cannot report',
+    );
+  });
+});
+
+describe('permission changes', () => {
+  it('commits after the acknowledgment and keeps the old mode on rejection', async () => {
+    const h = await running();
+    const live = await h.handle.change('ask', id('op'));
+    expect(live).toMatchObject({
+      revision: 2,
+      confirmed: { mode: 'ask' },
+      changedBy: { mine: false },
+    });
+    h.setter.mockRejectedValueOnce(new Error('sdk refused'));
+    await expect(h.handle.change('yolo', id('op2'))).rejects.toThrow(
+      'sdk refused',
+    );
+    expect(h.committed).toEqual(['ask']);
+    expect(
+      await h.hook('PreToolUse', { tool_name: 'Edit', tool_use_id: 'e' }),
+    ).toEqual({ systemMessage: 'ask' });
+  });
+
+  it.each(['Edit', 'Write', 'NotebookEdit'])(
+    'holds %s during a change and drains a released one first',
+    async (tool) => {
+      const h = await running();
+      expect(h.bound().hooks.PreToolUse?.[0].matcher?.split('|')).toContain(
+        tool,
+      );
+      await h.hook('PreToolUse', { tool_name: tool, tool_use_id: 'a' });
+      const change = h.handle.change('ask', id('op'));
+      await flush();
+      expect(h.setter).not.toHaveBeenCalled();
+      const held = h.hook('PreToolUse', {
+        tool_name: tool,
+        tool_use_id: 'b',
+        agent_id: 'subagent',
+      });
+      await flush();
+      expect(h.wiring.decideEdit).toHaveBeenCalledTimes(1);
+      h.bound().permissionReached('a');
+      await change;
+      expect(await held).toEqual({ systemMessage: 'ask' });
+    },
+  );
+
+  it.each(['PostToolUse', 'PostToolUseFailure'] as const)(
+    'drains on %s and records the processes',
+    async (event) => {
+      const h = await running();
+      await h.hook('PreToolUse', { tool_name: 'Edit', tool_use_id: 'a' });
+      const change = h.handle.change('ask', id('op'));
+      const before = h.kinds().filter((kind) => kind === 'processes').length;
+      await h.hook(event, { tool_name: 'Edit', tool_use_id: 'a' });
+      await change;
+      expect(h.kinds().filter((kind) => kind === 'processes')).toHaveLength(
+        before + 1,
+      );
+    },
+  );
+
+  it('drains an edit that another rule denied through its tool result', async () => {
+    const h = await running();
+    await h.hook('PreToolUse', { tool_name: 'Edit', tool_use_id: 'a' });
+    const change = h.handle.change('ask', id('op'));
+    h.bound().observe(
+      message({
+        type: 'user',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'a' }] },
+      }),
+    );
+    await expect(change).resolves.toMatchObject({ revision: 2 });
+  });
+
+  it('denies an edit when its decision fails or is invalid', async () => {
+    const decideEdit = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockResolvedValueOnce('nonsense');
+    const h = await running(setup({ decideEdit }));
+    for (const tool_use_id of ['a', 'b'])
+      expect(
+        await h.hook('PreToolUse', { tool_name: 'Edit', tool_use_id }),
+      ).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+    // Neither edit blocks a later change.
+    await h.handle.change('ask', id('op'));
+  });
+
+  it('publishes a change that did not come from the worker', async () => {
+    const h = await running();
+    await h.session.setMode('plan');
+    await flush();
+    expect(h.items.at(-1)).toMatchObject({
+      revision: 2,
+      confirmed: { mode: 'plan' },
+      changedBy: null,
+    });
+  });
+});
+
+describe('createEditFence', () => {
+  it('refuses the change when a released edit does not drain', async () => {
+    const fence = createEditFence({ drainMs: 5 });
+    await fence.enter('a');
+    const apply = jest.fn(async () => undefined);
+    await expect(fence.change(apply)).rejects.toThrow('in time');
+    expect(apply).not.toHaveBeenCalled();
+    expect(await fence.enter('b')).toBe(true);
+  });
+
+  it('denies edits after a setter without an answer, until a change is confirmed', async () => {
+    const fence = createEditFence({ ackMs: 5 });
+    await expect(
+      fence.change(() => new Promise<void>(() => undefined)),
+    ).rejects.toThrow('in time');
+    expect(await fence.enter('a')).toBe(false);
+    await fence.change(async () => undefined);
+    expect(await fence.enter('a')).toBe(true);
+  });
+
+  it('releases a held edit as denied on close and on cancellation', async () => {
+    const fence = createEditFence();
+    await fence.enter('a');
+    const change = fence.change(async () => undefined);
+    await flush();
+    const cancelled = new AbortController();
+    const first = fence.enter('b', cancelled.signal);
+    const second = fence.enter('c');
+    cancelled.abort();
+    expect(await first).toBe(false);
+    fence.close();
+    expect(await second).toBe(false);
+    await expect(change).rejects.toThrow('stopped');
+  });
+});
+
+describe('turns and the end of work', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('publishes the session once and ends the work at the root boundary', async () => {
+    const h = await running();
+    h.bound().observe(result());
+    h.bound().observe(state('idle'));
+    await jest.advanceTimersByTimeAsync(0);
+    expect(h.items.slice(2)).toEqual([
+      { kind: 'session', sessionId: SESSION },
+      { kind: 'turn-ended', cycle: 0, reason: 'success', outstanding: 0 },
+      { kind: 'processes', records: [{ pid: 10, startedAt: 100 }] },
+      { kind: 'ended', reason: 'Completed' },
+    ]);
+    expect(h.table.size).toBe(0);
+    expect(await h.handle.stop()).toBe('ended');
+    // No process is left, so an idle change needs no SDK.
+    expect(await h.handle.change('yolo', id('op'))).toMatchObject({
+      revision: 2,
+      confirmed: { mode: 'yolo' },
+    });
+    expect(h.setter).not.toHaveBeenCalled();
+  });
+
+  it('keeps the process while a child works and counts its wake once', async () => {
+    const h = await running();
+    h.bound().observe(tasks('child'));
+    h.bound().observe(result());
+    h.bound().observe(state('idle'));
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(h.table.size).toBe(1);
+    h.bound().observe(tasks());
+    h.bound().observe(state('running'));
+    h.bound().observe(message({ type: 'assistant' }));
+    await jest.advanceTimersByTimeAsync(60_000);
+    h.bound().observe(result());
+    h.bound().observe(state('idle'));
+    await jest.advanceTimersByTimeAsync(0);
+    expect(h.items.slice(3)).toEqual([
+      { kind: 'turn-ended', cycle: 0, reason: 'success', outstanding: 1 },
+      { kind: 'background', outstanding: 0 },
+      { kind: 'wake', cycle: 1 },
+      { kind: 'turn-ended', cycle: 1, reason: 'success', outstanding: 0 },
+      expect.objectContaining({ kind: 'processes' }),
+      { kind: 'ended', reason: 'Completed' },
+    ]);
+  });
+
+  it('counts scheduled wake-ups as outstanding work', async () => {
+    const h = await running();
+    await h.hook('Stop', { background_tasks: [], session_crons: [{}] });
+    h.bound().observe(result());
+    h.bound().observe(state('idle'));
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(h.items.at(-1)).toMatchObject({
+      kind: 'turn-ended',
+      outstanding: 1,
+    });
+  });
+
+  it('claims no end when a process survives', async () => {
+    const h = await running();
+    h.survive();
+    h.bound().streamEnded();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(h.kinds()).not.toContain('ended');
+    expect(h.errors.map(String).join()).toContain('not proved');
+    expect(await h.handle.stop()).toBe('unknown');
+  });
+});
+
+describe('stop', () => {
+  it('records before the interrupt and before the abort', async () => {
+    const h = await running();
+    h.trace.length = 0;
+    const [first, second] = [h.handle.stop(), h.handle.stop()];
+    expect(await first).toBe('ended');
+    expect(await second).toBe('ended');
+    expect(h.trace).toEqual([
+      'record',
+      'cancel',
+      'interrupt',
+      'record',
+      'abort',
+    ]);
+  });
+
+  it('interrupts and aborts after a rejected record, and returns unknown', async () => {
+    const h = await running();
+    h.trace.length = 0;
+    h.fail(true);
+    expect(await h.handle.stop()).toBe('unknown');
+    expect(h.trace).toEqual([
+      'record',
+      'cancel',
+      'interrupt',
+      'record',
+      'abort',
+    ]);
+    expect(h.table.size).toBe(0);
+    h.fail(false);
+    expect(await h.handle.stop()).toBe('unknown');
+  });
+
+  it('refuses the spawn of a start that was stopped before it', async () => {
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const h: ReturnType<typeof setup> = setup({
+      open: async (_input, _settings, binding) => {
+        await gate;
+        binding.spawn(h.launch);
+        return h.session;
+      },
+    });
+    const handle = h.engine.prepare(input(), h.emit);
+    await flush();
+    expect(await handle.stop()).toBe('ended');
+    release();
+    await expect(handle.ready).rejects.toThrow('stopped');
+    expect(h.spawner.spawn).not.toHaveBeenCalled();
+    expect(h.items).toEqual([]);
+  });
+
+  it('stops before the session has an ID and ignores the late one', async () => {
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const h: ReturnType<typeof setup> = setup({
+      open: async (_input, _settings, binding) => {
+        binding.spawn(h.launch);
+        binding.attachQuery(h.query);
+        await gate;
+        binding.observe(state('running'));
+        return h.session;
+      },
+    });
+    const handle = h.engine.prepare(input(), h.emit);
+    await flush();
+    expect(await handle.stop()).toBe('ended');
+    release();
+    await expect(handle.ready).rejects.toThrow('stopped');
+    expect(h.session.abort).toHaveBeenCalledTimes(1);
+    expect(h.kinds()).not.toContain('session');
+    await expect(handle.submit('hello')).rejects.toThrow('stopped');
+  });
+
+  it('answers a recovery of live work with its own evidence', async () => {
+    const h = await running();
+    const { ref, containerName } = input();
+    const owner = { ref, containerName, form: null, records: [] };
+    expect(await h.engine.recover(owner)).toBe('ended');
+    expect(h.trace).toContain('interrupt');
+    expect(await h.engine.recover(owner)).toBe('unknown');
+  });
+});
+
+it('carries the binding across config copies but not into JSON', () => {
+  const binding = {} as RemoteQueryBinding;
+  const config = withRemoteQuery({ model: 'm' } as AISessionConfig, binding);
+  expect(readRemoteQuery({ ...config })).toBe(binding);
+  expect(JSON.stringify(config)).toBe('{"model":"m"}');
+  expect(readRemoteQuery(undefined)).toBeUndefined();
+});
+
+describe('IdSchema', () => {
+  it.each([
+    ['one character', 'a', true],
+    ['256 characters', 'a'.repeat(256), true],
+    ['white space', ' ', true],
+    ['256 surrogate pairs', '\u{1F600}'.repeat(256), true],
+    ['an empty string', '', false],
+    ['257 characters', 'a'.repeat(257), false],
+    ['257 surrogate pairs', '\u{1F600}'.repeat(257), false],
+    ['a number', 1, false],
+    ['null', null, false],
+    ['undefined', undefined, false],
+  ])('checks %s like the worker protocol', (_name, value, accepted) => {
+    const parsed = IdSchema.safeParse(value);
+    expect(parsed.success).toBe(accepted);
+    if (parsed.success) expect(parsed.data).toBe(value);
+  });
+});
+
+it('ignores a session ID that the worker protocol would refuse', async () => {
+  const h = setup();
+  await h.engine.prepare(input(), h.emit).ready;
+  h.bound().observe(
+    message({ ...state('running'), session_id: 'a'.repeat(257) }),
+  );
+  await flush();
+  expect(h.kinds()).not.toContain('session');
+  h.bound().observe(state('running'));
+  await flush();
+  expect(h.kinds()).toContain('session');
+});

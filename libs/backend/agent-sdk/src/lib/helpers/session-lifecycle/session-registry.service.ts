@@ -53,6 +53,8 @@ import {
 import type { UsageCostSource } from '../../session-stats/session-stats-owner.service';
 import type { BotRunPolicyLookupIds } from '../../permission/bot-run-policy.provider';
 import { readBotId } from './bot-send-admission';
+import { readRemoteQuery } from '../../remote-admission';
+import type { RemoteQueryBinding } from '../../remote-admission.types';
 
 /**
  * A single session record held in the dual-index registry.
@@ -89,6 +91,12 @@ export interface QueuedUserTurn {
 export interface SessionRecord {
   /** Bot identity and live policy lookup ids when this session belongs to a bot. */
   bot?: SessionBotMarker;
+  /**
+   * Set when a remote work item owns this query. Such a session takes one input
+   * at a time, never queues or redelivers, and changes its permission level and
+   * effort only with proof.
+   */
+  readonly remoteQuery?: RemoteQueryBinding;
   /** Admitted launch identity. Contains no config directory or credentials. */
   readonly accountBinding?: SessionAccountBinding;
   /**
@@ -417,6 +425,7 @@ export class SessionRegistry {
   ): SessionRecord {
     const cancellationGuard = this.falseCancellation;
     const configBotId = readBotId(config);
+    const remoteQuery = readRemoteQuery(config);
     const rec: SessionRecord = {
       ...(configBotId
         ? {
@@ -429,6 +438,7 @@ export class SessionRegistry {
             },
           }
         : {}),
+      ...(remoteQuery ? { remoteQuery } : {}),
       token: randomUUID(),
       usageCostSource: accounting.usageCostSource,
       accountingAuthEnv: accounting.authEnv,

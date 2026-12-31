@@ -1,0 +1,305 @@
+import 'reflect-metadata';
+import type {
+  AISessionConfig,
+  AuthEnv,
+  ISdkPermissionHandler,
+  SessionId,
+} from '@ptah-extension/shared';
+import type {
+  Logger,
+  SubagentRegistryService,
+} from '@ptah-extension/vscode-core';
+import type { IModelResolver } from '../../auth-env.port';
+import { createEditFence, withRemoteQuery } from '../../remote-admission';
+import type { RemoteQueryBinding } from '../../remote-admission.types';
+import type { Options } from '../../types/sdk-types/claude-sdk.types';
+import { SdkAdapterEvents } from '../sdk-adapter-events.service';
+import type { SdkMessageFactory } from '../sdk-message-factory';
+import type { SdkModuleLoader } from '../sdk-module-loader';
+import type { SdkQueryOptionsBuilder } from '../sdk-query-options-builder';
+import type { SdkQueryRunner } from '../sdk-query-runner.service';
+import type { SessionEndCallbackRegistry } from '../session-end-callback-registry';
+import { emptySections } from './first-call-metrics';
+import { SessionControl } from './session-control.service';
+import { SessionQueryExecutor } from './session-query-executor.service';
+import { SessionRegistry } from './session-registry.service';
+import { SessionStreamPump } from './session-stream-pump.service';
+
+const TAB = 'tab_settings' as SessionId;
+
+function makeBinding() {
+  const fence = createEditFence();
+  return {
+    hooks: { PreToolUse: [{ matcher: 'Edit', hooks: [jest.fn()] }] },
+    spawn: jest.fn(),
+    permissionReached: jest.fn(),
+    changeLevel: jest.fn((_level: string, apply: () => Promise<void>) =>
+      fence.change(apply),
+    ),
+    attachQuery: jest.fn(),
+    observe: jest.fn(),
+    streamEnded: jest.fn(),
+  };
+}
+
+function setup(remote: boolean) {
+  const logger = {
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+    trace: jest.fn(),
+  } as unknown as Logger;
+  const registry = new SessionRegistry(logger);
+  const permissionHandler = {
+    cleanupPendingPermissions: jest.fn(),
+    getPermissionLevel: jest.fn(() => 'ask'),
+    getPendingPermissionCount: () => 0,
+  } as unknown as ISdkPermissionHandler;
+  const messageFactory = {
+    createUserMessage: jest.fn(async ({ content }: { content: string }) => ({
+      type: 'user',
+      session_id: TAB,
+      message: { role: 'user', content },
+      parent_tool_use_id: null,
+    })),
+  } as unknown as SdkMessageFactory;
+  const pump = new SessionStreamPump(logger, registry, messageFactory);
+  const control = new SessionControl(
+    logger,
+    registry,
+    permissionHandler,
+    {
+      beginSessionTeardown: jest.fn(),
+      endSessionTeardown: jest.fn(),
+      markAllInterrupted: jest.fn(),
+    } as unknown as SubagentRegistryService,
+    { resolve: (model: string) => model } as unknown as IModelResolver,
+    { notifyAll: jest.fn() } as unknown as SessionEndCallbackRegistry,
+    null,
+    null,
+    null,
+    new SdkAdapterEvents(logger),
+  );
+  const binding = makeBinding();
+  const base = { model: 'model', projectPath: '/tmp/ws' } as AISessionConfig;
+  const config = remote
+    ? withRemoteQuery(base, binding as unknown as RemoteQueryBinding)
+    : base;
+  return {
+    logger,
+    registry,
+    permissionHandler,
+    messageFactory,
+    pump,
+    control,
+    binding,
+    config,
+  };
+}
+
+function withRecord(remote: boolean) {
+  const h = setup(remote);
+  const rec = h.registry.register(TAB, h.config, new AbortController());
+  rec.permissionLevel = 'ask';
+  let applied: string | null = 'high';
+  const query = {
+    setPermissionMode: jest.fn(async (_mode: string) => undefined),
+    applyFlagSettings: jest.fn(
+      async ({ effortLevel }: { effortLevel: string | null }) => {
+        applied = effortLevel;
+      },
+    ),
+    getSettings: jest.fn(async (): Promise<unknown> => ({
+      applied: { effort: applied },
+    })),
+  };
+  rec.query = query as never;
+  return { ...h, rec, query };
+}
+
+describe('permission level of a session', () => {
+  it.each([false, true])(
+    'changes only after the SDK acknowledged it (remote: %s)',
+    async (remote) => {
+      const h = withRecord(remote);
+      let acknowledge = (): void => undefined;
+      h.query.setPermissionMode.mockImplementationOnce(
+        () =>
+          new Promise<undefined>((resolve) => {
+            acknowledge = () => resolve(undefined);
+          }),
+      );
+      const change = h.control.setSessionPermissionLevel(TAB, 'yolo');
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(h.query.setPermissionMode).toHaveBeenCalled();
+      expect(h.rec.permissionLevel).toBe('ask');
+      acknowledge();
+      await change;
+      expect(h.rec.permissionLevel).toBe('yolo');
+      expect(h.binding.changeLevel).toHaveBeenCalledTimes(remote ? 1 : 0);
+    },
+  );
+
+  it.each([
+    [false, 'yolo'],
+    [false, 'plan'],
+    [true, 'yolo'],
+    [true, 'plan'],
+  ] as const)(
+    'stays the previous one after a rejected setter (remote: %s, %s)',
+    async (remote, target) => {
+      const h = withRecord(remote);
+      h.rec.permissionLevel = 'auto-edit';
+      h.query.setPermissionMode.mockRejectedValueOnce(new Error('rejected'));
+      await expect(
+        h.control.setSessionPermissionLevel(TAB, target),
+      ).rejects.toThrow('rejected');
+      expect(h.rec.permissionLevel).toBe('auto-edit');
+    },
+  );
+});
+
+describe('effort of a session', () => {
+  it('sends max unchanged and proves it for a remote session', async () => {
+    const h = withRecord(true);
+    await h.control.setSessionEffort(TAB, 'max');
+    expect(h.query.applyFlagSettings.mock.calls).toEqual([
+      [{ effortLevel: 'max' }],
+    ]);
+    expect(h.query.getSettings).toHaveBeenCalled();
+    expect(h.rec.currentEffort).toBe('max');
+  });
+
+  it('goes back to the previous tier when another one applies', async () => {
+    const h = withRecord(true);
+    h.rec.currentEffort = 'high';
+    h.query.getSettings.mockResolvedValue({ applied: { effort: 'high' } });
+    await expect(h.control.setSessionEffort(TAB, 'max')).rejects.toThrow(
+      'high applies',
+    );
+    expect(h.query.applyFlagSettings).toHaveBeenLastCalledWith({
+      effortLevel: 'high',
+    });
+    expect(h.rec.currentEffort).toBe('high');
+  });
+
+  it('keeps the local mapping of max', async () => {
+    const h = withRecord(false);
+    await h.control.setSessionEffort(TAB, 'max');
+    expect(h.query.applyFlagSettings.mock.calls).toEqual([
+      [{ effortLevel: 'xhigh' }],
+    ]);
+    expect(h.query.getSettings).not.toHaveBeenCalled();
+  });
+});
+
+describe('input of a remote session', () => {
+  it.each([
+    { queueIntent: 'queue', clientMessageId: 'm' },
+    { background: true },
+  ])('refuses the queue: %j', async (options) => {
+    const h = withRecord(true);
+    await expect(
+      h.pump.sendMessage(TAB, 'hello', [], [], options as never),
+    ).rejects.toMatchObject({ reason: 'busy' });
+    expect(h.rec.messageQueue).toEqual([]);
+  });
+
+  it('vetoes a host redelivery', async () => {
+    const h = withRecord(true);
+    const veto = jest.fn();
+    await expect(
+      h.pump.sendMessage(TAB, 'hello', [], [], {
+        automaticContinuation: { veto } as never,
+      }),
+    ).rejects.toMatchObject({ reason: 'busy' });
+    expect(veto).toHaveBeenCalledWith('record');
+  });
+
+  it('admits one message and refuses the next one while it is busy', async () => {
+    const h = withRecord(true);
+    await h.pump.sendMessage(TAB, 'hello');
+    await expect(h.pump.sendMessage(TAB, 'again')).rejects.toMatchObject({
+      reason: 'busy',
+    });
+    expect(h.rec.messageQueue).toHaveLength(1);
+  });
+});
+
+describe('start of a remote query', () => {
+  function withExecutor() {
+    const h = setup(true);
+    const sdkQuery = { interrupt: jest.fn() };
+    const canUseTool = jest.fn(async () => ({ behavior: 'allow' }));
+    const invoke = jest.fn(
+      (_query: unknown, _prompt: unknown, _options: Options) => ({ sdkQuery }),
+    );
+    const executor = new SessionQueryExecutor(
+      h.logger,
+      h.registry,
+      h.pump,
+      h.permissionHandler,
+      {
+        getQueryFunction: jest.fn().mockResolvedValue(jest.fn()),
+      } as unknown as SdkModuleLoader,
+      {
+        build: jest.fn(async () => ({
+          options: {
+            model: 'model',
+            cwd: '/tmp/ws',
+            env: {} as AuthEnv,
+            canUseTool,
+          },
+          firstCallSections: emptySections(),
+          prompt: {},
+        })),
+        resolveBotInitialLevel: jest.fn(),
+      } as unknown as SdkQueryOptionsBuilder,
+      h.messageFactory,
+      () => ({}),
+      { invokeWithLoadedQuery: invoke } as unknown as SdkQueryRunner,
+    );
+    return { ...h, executor, invoke, sdkQuery, canUseTool };
+  }
+
+  it('refuses an initial prompt before it registers a session', async () => {
+    const h = withExecutor();
+    await expect(
+      h.executor.executeQuery({
+        sessionId: TAB,
+        sessionConfig: h.config,
+        initialPrompt: { content: 'hello' },
+      }),
+    ).rejects.toThrow('without an initial prompt');
+    expect(h.registry.find(TAB)).toBeUndefined();
+    expect(h.invoke).not.toHaveBeenCalled();
+  });
+
+  it('puts the fence and the spawn on the options and reports the stream', async () => {
+    const h = withExecutor();
+    const run = await h.executor.executeQuery({
+      sessionId: TAB,
+      sessionConfig: { ...h.config },
+    });
+    const options = h.invoke.mock.calls[0][2];
+    expect(options.hooks?.PreToolUse?.[0]).toBe(h.binding.hooks.PreToolUse[0]);
+    const context = {
+      toolUseID: 'edit',
+      signal: new AbortController().signal,
+    } as never;
+    await options.canUseTool?.('Edit', {}, context);
+    expect(h.binding.permissionReached).toHaveBeenCalledWith('edit');
+    expect(h.canUseTool).toHaveBeenCalledWith('Edit', {}, context);
+    const launch = {} as never;
+    options.spawnClaudeCodeProcess?.(launch);
+    expect(h.binding.spawn).toHaveBeenCalledWith(launch, options.stderr);
+
+    expect(h.binding.attachQuery).toHaveBeenCalledWith(h.sdkQuery);
+    const message = { type: 'result', subtype: 'success' } as never;
+    await run.onMessage?.(message);
+    expect(h.binding.observe).toHaveBeenCalledWith(message);
+    run.onStreamEnd?.();
+    expect(h.binding.streamEnded).toHaveBeenCalledTimes(1);
+  });
+});

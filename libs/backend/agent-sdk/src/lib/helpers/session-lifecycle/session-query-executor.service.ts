@@ -149,6 +149,8 @@ import {
   type PermissionDisposition,
 } from './false-cancellation-guard';
 import { resolveCliDebugFile } from './cli-debug-file';
+import { bindRemoteQuery, readRemoteQuery } from '../../remote-admission';
+import { SdkError } from '../../errors';
 
 const HOST_PERMISSION_ORIGINS: readonly PermissionDecisionOrigin[] = [
   'host-timeout',
@@ -1692,6 +1694,11 @@ export class SessionQueryExecutor {
       },
     );
 
+    // The exact effort can only be proved on a running query, so a remote query
+    // starts without input.
+    if (readRemoteQuery(sessionConfig) && initialPrompt)
+      throw new SdkError('A remote query must start without an initial prompt');
+
     const abortController = new AbortController();
 
     // Cost authority, pricing env and context-capacity route (U-1): a
@@ -2216,6 +2223,8 @@ export class SessionQueryExecutor {
           })),
         };
       }
+      const { remoteQuery } = rec;
+      if (remoteQuery) bindRemoteQuery(sdkOptions, remoteQuery);
       // Evidence for a cancellation Ptah did not cause (phantom "doesn't want
       // to take this action"). A named account's stderr is never kept: it can
       // carry account details.
@@ -2224,7 +2233,8 @@ export class SessionQueryExecutor {
       // explicit level does not opt out: a restarted main chat passes its own
       // level, and the redelivery resume starts no looser than the level the
       // session ended at.
-      rec.redeliversContinuation = continuationRedelivery === true && !named;
+      rec.redeliversContinuation =
+        continuationRedelivery === true && !named && !remoteQuery;
       if (!named) {
         const stderr = sdkOptions.stderr;
         sdkOptions.stderr = (data: string) => {
@@ -2297,6 +2307,7 @@ export class SessionQueryExecutor {
             sdkOptions,
           );
       const sdkQuery: Query = runResult.sdkQuery;
+      remoteQuery?.attachQuery(sdkQuery);
       compactionTap.attachQuery(sdkQuery);
       const initialModel = queryOptions.options.model ?? '';
       rec.currentModel = initialModel;
@@ -2345,6 +2356,7 @@ export class SessionQueryExecutor {
         // listener above stays for a run whose stream never reached the
         // transformer; release() is idempotent, so both paths are safe.
         onMessage: (message: SDKMessage) => {
+          remoteQuery?.observe(message);
           if (message.type === 'assistant') {
             if (
               abortController.signal.aborted ||
@@ -2376,7 +2388,7 @@ export class SessionQueryExecutor {
             ).isInterruptedResult;
           const isBotSession = getSessionBotMarker(rec) !== undefined;
           const automaticContinuation =
-            !lateInterruptResult && !isBotSession
+            !lateInterruptResult && !isBotSession && !remoteQuery
               ? cancellationGuard.observe(rec, message, (text) =>
                   this.reportCancellationBackstop?.(
                     rec.tabId,
@@ -2432,7 +2444,10 @@ export class SessionQueryExecutor {
           ]).then(() => undefined);
         },
         beforeLiveStatsDispose: releaseStreamTaps,
-        onStreamEnd: releaseStreamTaps,
+        onStreamEnd: () => {
+          releaseStreamTaps();
+          remoteQuery?.streamEnded();
+        },
         sessionToken: rec.token,
         usageCostSource: rec.usageCostSource,
         accountingAuthEnv: rec.accountingAuthEnv,
