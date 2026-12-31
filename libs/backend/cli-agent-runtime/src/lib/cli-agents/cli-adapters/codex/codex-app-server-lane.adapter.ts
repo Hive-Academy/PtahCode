@@ -1398,20 +1398,18 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
             starting = false;
             // A launch refusal keeps its own message and error.
             const refused = isLaunchRefusal(error);
-            if (refused && launched) {
-              // A later turn that a grant refused is held, not failed: the lane
-              // stays live and the caller keeps the message for after the grant.
-              reject(error);
-              return;
+            // A later turn that a grant refused is held, not failed: the lane
+            // stays live and the caller keeps the message for after the grant.
+            if (!(refused && launched)) {
+              emit({
+                type: 'error',
+                content:
+                  refused && error instanceof Error
+                    ? error.message
+                    : 'Codex lane turn failed to start.',
+              });
+              await close();
             }
-            emit({
-              type: 'error',
-              content:
-                refused && error instanceof Error
-                  ? error.message
-                  : 'Codex lane turn failed to start.',
-            });
-            await close();
             reject(
               refused
                 ? error
