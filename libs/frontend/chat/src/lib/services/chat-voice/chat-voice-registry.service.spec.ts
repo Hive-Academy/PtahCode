@@ -460,6 +460,95 @@ describe('ChatVoiceRegistry', () => {
       expectMarkReleased(drafts);
     });
 
+    describe('when the draft is saved again during an accepted send', () => {
+      /** The draft that a new page load restores from the same storage. */
+      const reloaded = () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        return TestBed.runInInjectionContext(
+          () => new ComposerDraftStore(),
+        ).restoreFor('a');
+      };
+      const file = (path: string) => ({ path, name: path }) as never;
+
+      it.each([
+        ['nothing of an unchanged draft', null, undefined, undefined],
+        [
+          'nothing of the same text with new lists of the same files',
+          { text: 'use main', files: [file('/ws/a.ts')], images: [] },
+          undefined,
+          undefined,
+        ],
+        [
+          'only the file added during the send',
+          {
+            text: 'use main',
+            files: [file('/ws/a.ts'), file('/ws/b.ts')],
+            images: [],
+          },
+          { text: '', files: [file('/ws/b.ts')], images: [] },
+          undefined,
+        ],
+        [
+          'a newer text',
+          { text: 'newer', files: [], images: [] },
+          { text: 'newer', files: [], images: [] },
+          'newer',
+        ],
+      ])('%s', async (_name, saved, kept, keptText) => {
+        const { drafts, finish, settle } = await sending();
+        const sent = finish();
+        await flush();
+        if (saved) drafts.save('a', saved);
+        expect(reloaded()).toBeUndefined();
+        settle({ success: true });
+        expect(await sent).toBe('sent');
+        expect(drafts.get('a')).toEqual(kept);
+        expect(reloaded()?.text).toBe(keptText);
+        expectMarkReleased(drafts);
+      });
+
+      it('a newer text when the composer that sent left meanwhile', async () => {
+        const { registry, drafts, finish } = await sending();
+        const unbind = registry.bindComposer('a', {
+          // Like the real composer, it settles its own send.
+          send: async (text) => {
+            const revision = drafts.revisionOf('a');
+            drafts.beginSend('a');
+            unbind();
+            drafts.save('a', { text: 'newer', files: [], images: [] });
+            drafts.settleSend('a', { text, files: [], images: [] }, revision);
+            drafts.endSend('a');
+            return true;
+          },
+          takeDraft: jest.fn(),
+          reportLostWords: jest.fn(),
+          dropAttachments: jest.fn(),
+        });
+        expect(await finish()).toBe('sent');
+        expect(drafts.get('a')?.text).toBe('newer');
+        expect(reloaded()?.text).toBe('newer');
+      });
+
+      it.each([
+        ['an unchanged draft', undefined],
+        ['a newer text', 'newer'],
+      ])('nothing on the desktop: %s', async (_name, newer) => {
+        const { registry, chat, drafts } = setup();
+        drafts.save('a', { text: 'use', files: [], images: [] });
+        await registry.turnOn('a', () => 'use');
+        chat.sendOrQueueMessage.mockImplementationOnce(async () => {
+          if (newer) drafts.save('a', { text: newer, files: [], images: [] });
+          return { success: true };
+        });
+        expect(await registry.activeFor('a')?.loop.finishDraft()).toBe('sent');
+        expect(drafts.get('a')?.text).toBe(newer);
+        expect(reloaded()).toBeUndefined();
+        expect(Object.keys(window.localStorage)).toEqual([
+          REMOTE_DEVICE_TOKEN_STORAGE_KEY,
+        ]);
+      });
+    });
+
     it.each([
       ['a kept draft', { success: false, keepDraft: true }],
       ['an error', new Error('offline')],

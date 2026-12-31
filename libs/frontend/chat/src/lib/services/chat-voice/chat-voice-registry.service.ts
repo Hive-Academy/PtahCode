@@ -636,6 +636,8 @@ export class ChatVoiceRegistry {
       if (pending.answer) {
         pending.answer(text);
         this.forgetSentText(session, text, revision);
+        // Only the words went out: without a composer the stored text is stale.
+        if (!this.composers.has(tabId)) this.storeText(tabId, '');
         return 'answered';
       }
       store.setSendError(pending.kind);
@@ -662,8 +664,8 @@ export class ChatVoiceRegistry {
 
   /**
    * Neither Cancel nor Undo may bring back text that has already gone out. One
-   * hands-free capture spans many sends, so its kept text goes, too. A composer
-   * on screen follows the voice draft; without one, the stored text is stale.
+   * hands-free capture spans many sends, so its kept text goes, too. The draft in
+   * memory is not touched: a send has settled it already, and what it kept is newer.
    */
   private forgetSentText(
     session: ChatVoiceSession,
@@ -673,9 +675,7 @@ export class ChatVoiceRegistry {
     if (session.store.micMode() === 'hands-free')
       session.textBeforeCapture.set('');
     session.dropUndo();
-    if (this.composers.has(session.tabId))
-      this.drafts.retireStored(session.tabId, text, revision);
-    else this.storeText(session.tabId, '');
+    this.drafts.retireStored(session.tabId, text, revision);
   }
 
   /** Sends for a tab whose composer is not on screen, with its stored attachments. */
@@ -685,6 +685,7 @@ export class ChatVoiceRegistry {
       return false;
     if (this.folders.forTab(tabId) !== null) return false;
     const stored = this.drafts.get(tabId);
+    const revision = this.drafts.revisionOf(tabId);
     this.drafts.beginSend(tabId);
     try {
       const outcome = await this.chat.sendOrQueueMessage(text, {
@@ -698,7 +699,11 @@ export class ChatVoiceRegistry {
       if (outcome?.keepDraft) return false;
       // The missing folder is the other failure that withdraws the message.
       if (this.folders.forTab(tabId) !== null) return false;
-      if (this.drafts.get(tabId) === stored) this.drafts.clear(tabId);
+      this.drafts.settleSend(
+        tabId,
+        { text, files: stored?.files ?? [], images: stored?.images ?? [] },
+        revision,
+      );
       // The user can have come back to the tab while the send ran.
       if (stored)
         for (const composer of this.composers.get(tabId) ?? [])
