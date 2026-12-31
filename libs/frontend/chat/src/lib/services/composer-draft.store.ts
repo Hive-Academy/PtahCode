@@ -116,7 +116,9 @@ export class ComposerDraftStore {
 
   save(tabId: string, draft: ComposerDraft): void {
     this.setDraft(tabId, draft);
-    if (this.remoteDrafts) this.schedulePersist(tabId);
+    if (draft.text.trim()) {
+      if (this.remoteDrafts) this.schedulePersist(tabId);
+    } else this.forgetStored(tabId);
   }
 
   clear(tabId: string): void {
@@ -125,11 +127,8 @@ export class ComposerDraftStore {
       next.delete(tabId);
       return next;
     });
-    if (!this.remoteDrafts) return;
-    // A late write must not bring back a sent draft. A send in flight keeps its
-    // mark: its own `endSend` removes it.
-    this.cancelPersist(tabId);
-    this.remoteDrafts.remove(tabId);
+    // A send in flight keeps its mark: its own `endSend` removes it.
+    this.forgetStored(tabId);
   }
 
   /**
@@ -140,8 +139,7 @@ export class ComposerDraftStore {
   beginSend(tabId: string): void {
     if (!this.remoteDrafts) return;
     this.sending.set(tabId, (this.sending.get(tabId) ?? 0) + 1);
-    this.cancelPersist(tabId);
-    this.remoteDrafts.remove(tabId);
+    this.forgetStored(tabId);
   }
 
   /**
@@ -165,6 +163,12 @@ export class ComposerDraftStore {
       next.set(tabId, draft);
       return next;
     });
+  }
+
+  /** At once: a late write must not bring back sent or erased text. */
+  private forgetStored(tabId: string): void {
+    this.cancelPersist(tabId);
+    this.remoteDrafts?.remove(tabId);
   }
 
   private schedulePersist(tabId: string): void {

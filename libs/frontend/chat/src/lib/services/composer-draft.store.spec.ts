@@ -154,6 +154,18 @@ describe('ComposerDraftStore', () => {
       expect(store.restoreFor('kept')?.text).toBe('kept');
     });
 
+    it('removes the stored text at once when only attachments are left', () => {
+      const store = create(true);
+      store.save('a', draft('erased'));
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      store.save('a', draft('erased, late'));
+      const files = [{ path: '/ws/a.ts' }] as unknown as ComposerDraft['files'];
+      store.save('a', { text: ' \n', files, images: [] });
+      expect(stored('a')).toBeUndefined();
+      expect(jest.getTimerCount()).toBe(0);
+      expect(store.get('a')?.files).toBe(files);
+    });
+
     it('stores the last edit, not the value of another composer on the tab', () => {
       const store = create(true);
       store.registerLiveComposer(() => draft('hello'));

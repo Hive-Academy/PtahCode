@@ -523,6 +523,33 @@ describe('ChatInputComponent', () => {
     },
   );
 
+  it('removes the stored text at once when the user erases it beside an attachment', () => {
+    mockIsRemoteClient = true;
+    window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test-token');
+    const type = (value: string) => {
+      component.handleInput({ target: { value } } as unknown as Event);
+      TestBed.tick();
+    };
+    try {
+      createComponent({ sessionContextTabId: 'tile-A' });
+      tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
+      const attachments = component as unknown as {
+        _selectedFiles: ReturnType<typeof signal<Array<{ path: string }>>>;
+      };
+      attachments._selectedFiles.set([{ path: '/project/a.ts' }]);
+      type('Erase me');
+      window.dispatchEvent(new Event('pagehide'));
+      expect(new RemoteDraftStorage().read('tile-A')).toBe('Erase me');
+
+      type('');
+      expect(new RemoteDraftStorage().read('tile-A')).toBeUndefined();
+      expect(component.selectedFiles()).toHaveLength(1);
+    } finally {
+      mockIsRemoteClient = false;
+      window.localStorage.clear();
+    }
+  });
+
   it('flushes typed text before a same-frame child-tab close check', () => {
     createComponent({ sessionContextTabId: 'tile-A' });
     tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);

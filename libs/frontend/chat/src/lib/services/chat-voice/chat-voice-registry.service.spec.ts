@@ -522,6 +522,8 @@ describe('ChatVoiceRegistry', () => {
       rpc.transcriptions[0]('please');
       await flush();
       expect(await harness.finish()).toBe('answered');
+      // Read directly: the text must be gone without a later flush.
+      expect(new RemoteDraftStorage().read('a')).toBeUndefined();
       expect(harness.chat.sendOrQueueMessage).not.toHaveBeenCalled();
       expect(stored()).toBeUndefined();
       expect(drafts.get('a')).toEqual({ text: '', files, images: [] });
