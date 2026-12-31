@@ -40,6 +40,8 @@ The desktop app shows that the device is paired.
 
 The browser opens PtahCode. The work runs on the computer, not on the phone.
 
+The browser keeps unsent message text for up to 7 days, and removes it when you send or clear the text, close the chat, or sign out or pair the device again.
+
 ## Sign out and disable
 
 - To sign out the paired device, click **Sign out all devices** in the **Remote access** section.

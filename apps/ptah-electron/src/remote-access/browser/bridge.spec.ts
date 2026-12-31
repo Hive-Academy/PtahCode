@@ -27,6 +27,7 @@ const UPLOAD_STORE_TS = join(
 
 const TOKEN_KEY = 'ptah.remote.deviceToken.v1';
 const STATE_KEY = 'ptah.remote.webviewState.v1';
+const DRAFTS_KEY = 'ptah.remote.drafts.v1';
 const TOKEN =
   'ptr1.ABCDEFGHJKMN.dummy-token-secret-value-for-tests-only-0000000';
 const CONFIG = {
@@ -639,10 +640,12 @@ describe('ending access from this device', () => {
     expect(JSON.parse(lastSocket().sent.at(-1) ?? '{}').payload.method).toBe(
       'remoteAccess:signOutAllDevices',
     );
+    window.localStorage.setItem(DRAFTS_KEY, '{}');
     lastSocket().serverClose(4401, 'revoked');
     expect(env.location.replace).toHaveBeenCalledWith(
       '/pair?reason=signed-out-here',
     );
+    expect(window.localStorage.getItem(DRAFTS_KEY)).toBeNull();
     expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
     expect(overlayTitle()).not.toBe('Signed out from the desktop');
     expect(env.messages).toContainEqual({
@@ -765,12 +768,14 @@ describe('ending access from this device', () => {
 
 describe('close precedence (design 6.2)', () => {
   it.each(['expired', 'revoked', 'invalid', 'auth-required'])(
-    '4401 %s deletes the token and opens /pair with the exact reason',
+    '4401 %s deletes the token and the unsent drafts and opens /pair with the exact reason',
     (reason) => {
       const env = load();
       authOk();
+      window.localStorage.setItem(DRAFTS_KEY, '{}');
       lastSocket().serverClose(4401, reason);
       expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
+      expect(window.localStorage.getItem(DRAFTS_KEY)).toBeNull();
       expect(env.location.replace).toHaveBeenCalledWith(
         `/pair?reason=${reason}`,
       );
@@ -778,11 +783,13 @@ describe('close precedence (design 6.2)', () => {
     },
   );
 
-  it('4401 auth-timeout keeps the token and opens /pair?reason=auth-timeout', () => {
+  it('4401 auth-timeout keeps the token and the drafts and opens /pair?reason=auth-timeout', () => {
     const env = load();
+    window.localStorage.setItem(DRAFTS_KEY, '{}');
     lastSocket().open();
     lastSocket().serverClose(4401, 'auth-timeout');
     expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+    expect(window.localStorage.getItem(DRAFTS_KEY)).toBe('{}');
     expect(env.location.replace).toHaveBeenCalledWith(
       '/pair?reason=auth-timeout',
     );

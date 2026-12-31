@@ -12,6 +12,7 @@ const pairJs = readFileSync(join(ASSETS, 'pair.js'), 'utf8');
 const bridgeJs = readFileSync(join(ASSETS, 'bridge.js'), 'utf8');
 
 const TOKEN_KEY = 'ptah.remote.deviceToken.v1';
+const DRAFTS_KEY = 'ptah.remote.drafts.v1';
 const DUMMY_CODE = 'ABCD-EFGH';
 const DUMMY_TOKEN =
   'ptr1.ABCDEFGHJKMN.dummy-token-secret-value-for-tests-only-0000000';
@@ -27,6 +28,7 @@ interface Env {
 }
 
 interface LoadOptions {
+  removeItemThrows?: boolean;
   search?: string;
   storageBlocked?: boolean;
   setItemThrows?: boolean;
@@ -68,7 +70,12 @@ function load(options: LoadOptions = {}): Env {
       }
       window.localStorage.setItem(key, value);
     },
-    removeItem: (key: string): void => window.localStorage.removeItem(key),
+    removeItem: (key: string): void => {
+      if (options.removeItemThrows && key === DRAFTS_KEY) {
+        throw new DOMException('blocked', 'SecurityError');
+      }
+      window.localStorage.removeItem(key);
+    },
     getItem: (key: string): string | null => window.localStorage.getItem(key),
   };
   const fakeWindow = new Proxy(window, {
@@ -453,6 +460,21 @@ describe('response map', () => {
     expect(env.location.replace).toHaveBeenCalledWith('/');
     expect(env.text()).not.toContain(DUMMY_TOKEN);
     expect(env.text()).not.toContain(DUMMY_CODE);
+  });
+
+  it.each([
+    ['removes the unsent text of the earlier pairing', false, null],
+    ['still opens the app when that text cannot be removed', true, '{}'],
+  ])('200 %s', async (_name, removeItemThrows, draftsAfter) => {
+    window.localStorage.setItem(DRAFTS_KEY, '{}');
+    const env = load({ removeItemThrows });
+    expect(window.localStorage.getItem(DRAFTS_KEY)).toBe('{}');
+    env.fetch.mockResolvedValue(makeResponse(200, { token: DUMMY_TOKEN }));
+    submit();
+    await flush();
+    expect(window.localStorage.getItem(DRAFTS_KEY)).toBe(draftsAfter);
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(DUMMY_TOKEN);
+    expect(env.location.replace).toHaveBeenCalledWith('/');
   });
 
   it('a failed token write shows F15 and does not navigate', async () => {

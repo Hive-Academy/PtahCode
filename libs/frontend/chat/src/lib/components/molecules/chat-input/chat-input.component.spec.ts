@@ -67,6 +67,11 @@ import {
 import { ChatInputComponent } from './chat-input.component';
 import { readFileSync } from 'node:fs';
 import { ComposerDraftStore } from '../../../services/composer-draft.store';
+import {
+  REMOTE_DEVICE_TOKEN_STORAGE_KEY,
+  readDraft,
+  writeDraft,
+} from '../../../services/remote-draft-storage';
 import { ComposerCompactStore } from '../../../services/composer-compact.store';
 import { PeerSessionSendState } from '../peer-session-send/peer-session-send-state';
 import { ComposerAttachmentsService } from '../../../services/composer-attachments.service';
@@ -247,9 +252,13 @@ describe('ChatInputComponent', () => {
   };
 
   let mockIsElectron = false;
+  let mockIsRemoteClient = false;
   const mockVSCodeService = {
     get isElectron(): boolean {
       return mockIsElectron;
+    },
+    get isRemoteClient(): boolean {
+      return mockIsRemoteClient;
     },
   };
 
@@ -452,6 +461,68 @@ describe('ChatInputComponent', () => {
     expect(component.currentMessage()).toBe('');
     expect(TestBed.inject(ComposerDraftStore).get('tile-A')).toBeUndefined();
   });
+
+  it('shows the stored text after a reload in the remote client and does not send it', () => {
+    mockIsRemoteClient = true;
+    window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test-token');
+    writeDraft(window.localStorage, 'tile-A', 'Typed before the reload');
+    try {
+      createComponent({ sessionContextTabId: 'tile-A' });
+      tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
+      TestBed.tick();
+
+      expect(component.currentMessage()).toBe('Typed before the reload');
+      expect(mockChatStore.sendOrQueueMessage).not.toHaveBeenCalled();
+    } finally {
+      mockIsRemoteClient = false;
+      window.localStorage.clear();
+    }
+  });
+
+  it.each([
+    ['removes it after a successful send', { success: true }, undefined],
+    [
+      'stores it again when the draft is kept',
+      { keepDraft: true },
+      'Deploy it',
+    ],
+  ])(
+    'does not store the text while its send is in flight, and %s',
+    async (_name, outcome, storedAfter) => {
+      mockIsRemoteClient = true;
+      window.localStorage.setItem(
+        REMOTE_DEVICE_TOKEN_STORAGE_KEY,
+        'test-token',
+      );
+      const stored = () => {
+        window.dispatchEvent(new Event('pagehide'));
+        return readDraft(window.localStorage, 'tile-A');
+      };
+      try {
+        createComponent({ sessionContextTabId: 'tile-A' });
+        tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
+        component.handleInput({
+          target: { value: 'Deploy it' },
+        } as unknown as Event);
+        TestBed.tick();
+        expect(stored()).toBe('Deploy it');
+        let resolveSend: (value: SendOutcome) => void = () => undefined;
+        mockChatStore.sendOrQueueMessage.mockReturnValueOnce(
+          new Promise<SendOutcome>((resolve) => (resolveSend = resolve)),
+        );
+
+        const sending = component.handleSend();
+        expect(stored()).toBeUndefined();
+        resolveSend(outcome as SendOutcome);
+        await sending;
+        TestBed.tick();
+        expect(stored()).toBe(storedAfter);
+      } finally {
+        mockIsRemoteClient = false;
+        window.localStorage.clear();
+      }
+    },
+  );
 
   it('flushes typed text before a same-frame child-tab close check', () => {
     createComponent({ sessionContextTabId: 'tile-A' });

@@ -549,23 +549,28 @@ export class ChatVoiceRegistry {
       return false;
     if (this.folders.forTab(tabId) !== null) return false;
     const stored = this.drafts.get(tabId);
-    const outcome = await this.chat.sendOrQueueMessage(text, {
-      tabId,
-      files: stored?.files.length ? stored.files.map(fileForSend) : undefined,
-      images: stored?.images.length
-        ? stored.images.map(imageForSend)
-        : undefined,
-    });
-    // The tab moves to a new chat: nothing was sent.
-    if (outcome?.keepDraft) return false;
-    // The missing folder is the other failure that withdraws the message.
-    if (this.folders.forTab(tabId) !== null) return false;
-    if (this.drafts.get(tabId) === stored) this.drafts.clear(tabId);
-    // The user can have come back to the tab while the send ran.
-    if (stored)
-      for (const composer of this.composers.get(tabId) ?? [])
-        composer.dropAttachments(stored);
-    return true;
+    this.drafts.beginSend(tabId);
+    try {
+      const outcome = await this.chat.sendOrQueueMessage(text, {
+        tabId,
+        files: stored?.files.length ? stored.files.map(fileForSend) : undefined,
+        images: stored?.images.length
+          ? stored.images.map(imageForSend)
+          : undefined,
+      });
+      // The tab moves to a new chat: nothing was sent.
+      if (outcome?.keepDraft) return false;
+      // The missing folder is the other failure that withdraws the message.
+      if (this.folders.forTab(tabId) !== null) return false;
+      if (this.drafts.get(tabId) === stored) this.drafts.clear(tabId);
+      // The user can have come back to the tab while the send ran.
+      if (stored)
+        for (const composer of this.composers.get(tabId) ?? [])
+          composer.dropAttachments(stored);
+      return true;
+    } finally {
+      this.drafts.endSend(tabId);
+    }
   }
 
   /** The approval or question that waits in a tab. `answer` exists when speech can answer it. */

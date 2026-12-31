@@ -54,6 +54,8 @@
     token: 'ptah.remote.deviceToken.v1',
     state: 'ptah.remote.webviewState.v1',
   };
+  /** Unsent chat text that the renderer keeps in this browser. */
+  const DRAFTS_KEY = 'ptah.remote.drafts.v1';
   const PROTOCOL_VERSION = 1;
   const FRAME_TYPES = {
     auth: 'auth',
@@ -218,9 +220,11 @@
       : null;
   }
 
+  /** The unsent chat text belongs to the pairing, so it goes with the token. */
   function deleteToken() {
     try {
       window.localStorage.removeItem(STORAGE_KEYS.token);
+      window.localStorage.removeItem(DRAFTS_KEY);
     } catch {
       // Storage became unavailable: nothing to delete.
     }

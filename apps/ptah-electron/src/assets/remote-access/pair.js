@@ -20,6 +20,8 @@
   const STORAGE_KEYS = {
     token: 'ptah.remote.deviceToken.v1',
   };
+  /** Unsent chat text of the renderer. bridge.js removes it on sign-out. */
+  const DRAFTS_KEY = 'ptah.remote.drafts.v1';
   /** Set by bridge.js after the desktop app restarted; not a server reason. */
   const RESTARTED_REASON = 'restarted';
   const UNAUTHORIZED_REASONS = [
@@ -223,6 +225,12 @@
         finish();
         showBanner('err', 'alert', COPY.notSaved, null, true);
         return;
+      }
+      try {
+        // A new pairing must not show the unsent text of the earlier one.
+        window.localStorage.removeItem(DRAFTS_KEY);
+      } catch {
+        // The device is paired; text that stays here expires after 7 days.
       }
       els.title.textContent = COPY.paired;
       els.status.textContent = '';

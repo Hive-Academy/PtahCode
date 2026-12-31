@@ -1,0 +1,276 @@
+import { TestBed } from '@angular/core/testing';
+import { VSCodeService } from '@ptah-extension/core';
+import { TabManagerService } from '@ptah-extension/chat-state';
+import { ComposerDraftStore, type ComposerDraft } from './composer-draft.store';
+import {
+  REMOTE_DEVICE_TOKEN_STORAGE_KEY,
+  REMOTE_DRAFT_DEBOUNCE_MS,
+  REMOTE_DRAFTS_STORAGE_KEY,
+  readDraft,
+  writeDraft,
+} from './remote-draft-storage';
+
+const draft = (text: string): ComposerDraft => ({
+  text,
+  files: [],
+  images: [],
+});
+
+describe('ComposerDraftStore', () => {
+  let closeTab: (tabId: string) => void;
+
+  function create(isRemoteClient: boolean): ComposerDraftStore {
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: VSCodeService, useValue: { isRemoteClient } },
+        {
+          provide: TabManagerService,
+          useValue: {
+            onTabClosed: (listener: (event: { tabId: string }) => void) => {
+              closeTab = (tabId) => listener({ tabId });
+              return () => undefined;
+            },
+          },
+        },
+      ],
+    });
+    return TestBed.inject(ComposerDraftStore);
+  }
+
+  const stored = (tabId: string) => readDraft(window.localStorage, tabId);
+
+  function setVisibility(state: DocumentVisibilityState): void {
+    jest.spyOn(document, 'visibilityState', 'get').mockReturnValue(state);
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    window.localStorage.clear();
+    window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test-token');
+  });
+
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    jest.restoreAllMocks();
+    jest.useRealTimers();
+    window.localStorage.clear();
+  });
+
+  it('desktop: uses no storage, timer or page listener', () => {
+    writeDraft(window.localStorage, 'a', 'foreign');
+    const access = (['getItem', 'setItem', 'removeItem'] as const).map(
+      (method) => jest.spyOn(Storage.prototype, method),
+    );
+    const onDocument = jest.spyOn(document, 'addEventListener');
+    const onWindow = jest.spyOn(window, 'addEventListener');
+    const store = create(false);
+
+    expect(store.restoreFor('a')).toBeUndefined();
+    store.save('a', draft('text'));
+    expect(jest.getTimerCount()).toBe(0);
+    expect(store.restoreFor('a')).toEqual(draft('text'));
+    store.beginSend('a');
+    store.endSend('a');
+    expect(jest.getTimerCount()).toBe(0);
+    store.clear('a');
+
+    for (const spy of access) expect(spy).not.toHaveBeenCalled();
+    const events = [...onDocument.mock.calls, ...onWindow.mock.calls].map(
+      ([type]) => type,
+    );
+    expect(events).not.toContain('visibilitychange');
+    expect(events).not.toContain('pagehide');
+  });
+
+  describe('remote client', () => {
+    it('stores the last text once, after the typing pause', () => {
+      const store = create(true);
+      const setItem = jest.spyOn(Storage.prototype, 'setItem');
+      store.save('a', draft('h'));
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS - 1);
+      store.save('a', draft('hello'));
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS - 1);
+      expect(setItem).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+      expect(setItem).toHaveBeenCalledTimes(1);
+      expect(stored('a')).toBe('hello');
+    });
+
+    it('stores every pending draft when the page is hidden', () => {
+      const store = create(true);
+      store.save('a', draft('one'));
+      store.save('b', draft('two'));
+      setVisibility('visible');
+      expect(stored('a')).toBeUndefined();
+      setVisibility('hidden');
+      expect([stored('a'), stored('b')]).toEqual(['one', 'two']);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('stores a pending draft on pagehide', () => {
+      create(true).save('a', draft('one'));
+      window.dispatchEvent(new Event('pagehide'));
+      expect(stored('a')).toBe('one');
+    });
+
+    it('stores nothing when sign-out removed the token before pagehide', () => {
+      create(true).save('a', draft('one'));
+      window.localStorage.removeItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY);
+      window.dispatchEvent(new Event('pagehide'));
+      expect(window.localStorage.getItem(REMOTE_DRAFTS_STORAGE_KEY)).toBeNull();
+    });
+
+    it('stores the last edit, not the value of another composer on the tab', () => {
+      const store = create(true);
+      store.registerLiveComposer(() => draft('hello'));
+      store.registerLiveComposer(() => draft(''));
+      store.save('a', draft('hello'));
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      expect(stored('a')).toBe('hello');
+    });
+
+    it('stores nothing while a send is in flight, and nothing after it succeeds', () => {
+      const store = create(true);
+      store.save('a', draft('sent'));
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      store.save('a', draft('sent!'));
+      store.beginSend('a');
+      expect(stored('a')).toBeUndefined();
+      expect(jest.getTimerCount()).toBe(0);
+
+      // The save effect can run after the send started.
+      store.save('a', draft('sent!'));
+      window.dispatchEvent(new Event('pagehide'));
+      expect(stored('a')).toBeUndefined();
+      store.save('a', draft('sent!'));
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      expect(stored('a')).toBeUndefined();
+
+      store.clear('a');
+      store.endSend('a');
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      expect(stored('a')).toBeUndefined();
+      store.save('a', draft('next'));
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      expect(stored('a')).toBe('next');
+    });
+
+    it('stores a kept draft again only after the last send of the tab ends', () => {
+      const store = create(true);
+      store.save('a', draft('kept'));
+      store.beginSend('a');
+      store.beginSend('a');
+      store.endSend('a');
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      expect(stored('a')).toBeUndefined();
+      // At once: a hidden page can be discarded before a timer runs.
+      store.endSend('a');
+      expect(stored('a')).toBe('kept');
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('does not store text that is erased and typed again during its send', () => {
+      const store = create(true);
+      store.save('a', draft('sent'));
+      store.beginSend('a');
+      store.clear('a');
+      store.save('a', draft('sent'));
+      window.dispatchEvent(new Event('pagehide'));
+      expect(stored('a')).toBeUndefined();
+      store.endSend('a');
+      expect(stored('a')).toBe('sent');
+    });
+
+    it('removes expired drafts when it is created', () => {
+      const old = { text: 'old', updatedAt: 1 };
+      window.localStorage.setItem(
+        REMOTE_DRAFTS_STORAGE_KEY,
+        JSON.stringify({ gone: old }),
+      );
+      create(true);
+      expect(window.localStorage.getItem(REMOTE_DRAFTS_STORAGE_KEY)).toBeNull();
+    });
+
+    it('a late write does not bring back a sent draft', () => {
+      const store = create(true);
+      store.save('a', draft('sent'));
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      expect(stored('a')).toBe('sent');
+      store.save('a', draft('sent!'));
+      // The composer still shows the sent text for a moment.
+      store.registerLiveComposer(() => draft('sent!'));
+      store.clear('a');
+      expect(stored('a')).toBeUndefined();
+
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS * 2);
+      setVisibility('hidden');
+      window.dispatchEvent(new Event('pagehide'));
+      expect(stored('a')).toBeUndefined();
+    });
+
+    it('removes the stored draft of a closed tab only', () => {
+      const store = create(true);
+      store.save('a', draft('one'));
+      store.save('b', draft('two'));
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      closeTab('a');
+      expect(stored('a')).toBeUndefined();
+      expect(stored('b')).toBe('two');
+    });
+
+    it('restores stored text after a reload without a new write', () => {
+      create(true).save('a', draft('one'));
+      window.dispatchEvent(new Event('pagehide'));
+
+      const reloaded = create(true);
+      const restored = reloaded.restoreFor('a');
+      expect(restored).toEqual(draft('one'));
+      expect(reloaded.get('a')).toBe(restored);
+      expect(jest.getTimerCount()).toBe(0);
+      expect(reloaded.restoreFor('b')).toBeUndefined();
+    });
+
+    it('never replaces a draft in memory with the stored text', () => {
+      const store = create(true);
+      store.save('a', draft('newer'));
+      writeDraft(window.localStorage, 'a', 'older');
+      expect(store.restoreFor('a')?.text).toBe('newer');
+    });
+
+    it('stores no file, image or upload id', () => {
+      const store = create(true);
+      store.save('a', {
+        text: 'look',
+        files: [
+          { path: '/project/secret.ts' },
+        ] as unknown as ComposerDraft['files'],
+        images: [
+          {
+            id: 'img',
+            data: 'base64',
+            mediaType: 'image/png',
+            dataUrl: 'data:base64',
+            name: 'photo.png',
+            uploadId: 'upload-1',
+          },
+        ],
+      });
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      const raw = window.localStorage.getItem(REMOTE_DRAFTS_STORAGE_KEY);
+      expect(JSON.parse(raw ?? '')).toEqual({
+        a: { text: 'look', updatedAt: expect.any(Number) },
+      });
+    });
+
+    it('releases its listeners and timers on destroy', () => {
+      create(true).save('a', draft('one'));
+      TestBed.resetTestingModule();
+      expect(jest.getTimerCount()).toBe(0);
+      window.dispatchEvent(new Event('pagehide'));
+      setVisibility('hidden');
+      expect(stored('a')).toBeUndefined();
+    });
+  });
+});

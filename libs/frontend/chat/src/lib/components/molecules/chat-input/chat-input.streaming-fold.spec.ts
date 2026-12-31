@@ -187,6 +187,7 @@ describe('ChatInputComponent streaming fold', () => {
           provide: ComposerDraftStore,
           useValue: {
             get: (id: string) => draft.get(id),
+            restoreFor: (id: string) => draft.get(id),
             save: (
               id: string,
               value: { text: string; files: never[]; images: never[] },

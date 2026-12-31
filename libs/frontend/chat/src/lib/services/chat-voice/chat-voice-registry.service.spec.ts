@@ -22,6 +22,10 @@ import { QUEUED_STREAMING_STATE } from '@ptah-extension/chat-streaming';
 import { CaptureError } from '@ptah-extension/live-voice';
 import { ChatStore } from '../chat.store';
 import { ComposerDraftStore } from '../composer-draft.store';
+import {
+  REMOTE_DEVICE_TOKEN_STORAGE_KEY,
+  readDraft,
+} from '../remote-draft-storage';
 import { SessionFolderUnavailableStore } from '../message-sender.service';
 import { ChatVoiceRegistry } from './chat-voice-registry.service';
 import {
@@ -38,7 +42,9 @@ const flush = async () => {
   }
 };
 
-function setup(options: { isElectron?: boolean } = {}) {
+function setup(
+  options: { isElectron?: boolean; isRemoteClient?: boolean } = {},
+) {
   const devices = stubVoiceDevices();
   const rpc = voiceRpc();
   const tabs = voiceTabs([
@@ -86,7 +92,10 @@ function setup(options: { isElectron?: boolean } = {}) {
       { provide: SessionFolderUnavailableStore, useValue: folder },
       {
         provide: VSCodeService,
-        useValue: { isElectron: options.isElectron ?? true },
+        useValue: {
+          isElectron: options.isElectron ?? true,
+          isRemoteClient: options.isRemoteClient ?? false,
+        },
       },
     ],
   });
@@ -333,6 +342,32 @@ describe('ChatVoiceRegistry', () => {
     expect(await session?.loop.finishDraft()).toBe('failed');
     expect(session?.store.draft().text).toBe('keep');
     expect(drafts.get('a')?.text).toBe('keep');
+  });
+
+  it('does not store the draft of a paired browser while its send is in flight', async () => {
+    window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test-token');
+    // Not `pagehide`: that also ends live voice.
+    jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    const stored = () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      return readDraft(window.localStorage, 'a');
+    };
+    try {
+      const { registry, chat, drafts } = setup({ isRemoteClient: true });
+      drafts.save('a', { text: 'keep', files: [], images: [] });
+      await registry.turnOn('a', () => 'keep');
+      expect(stored()).toBe('keep');
+      let duringSend: string | undefined = 'not sent';
+      chat.sendOrQueueMessage.mockImplementationOnce(async () => {
+        duringSend = stored();
+        return { success: false, keepDraft: true };
+      });
+      expect(await registry.activeFor('a')?.loop.finishDraft()).toBe('failed');
+      expect(duringSend).toBeUndefined();
+      expect(stored()).toBe('keep');
+    } finally {
+      window.localStorage.clear();
+    }
   });
 
   describe('a request that waits for the user', () => {

@@ -1626,6 +1626,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     }
     const inFlight = { tabId: sendingTabId, draft: submitted };
     this.sendsInFlight.add(inFlight);
+    if (sendingTabId) this.draftStore.beginSend(sendingTabId);
 
     try {
       const sendAttachments = this.attachments.toSendOptions();
@@ -1678,6 +1679,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       return false;
     } finally {
       this.sendsInFlight.delete(inFlight);
+      if (sendingTabId) this.draftStore.endSend(sendingTabId);
     }
   }
 
@@ -1876,7 +1878,7 @@ ${current}`
   }
 
   private restoreDraft(tabId: string): void {
-    const draft = this.draftStore.get(tabId);
+    const draft = this.draftStore.restoreFor(tabId);
     this._currentMessage.set(draft?.text ?? '');
     this.attachments.restore(draft?.files ?? [], draft?.images ?? []);
     this.lastDraft = {

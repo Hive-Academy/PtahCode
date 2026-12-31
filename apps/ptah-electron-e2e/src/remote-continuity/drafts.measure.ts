@@ -1,0 +1,130 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import {
+  launchIsolated,
+  pairRemoteClient,
+  rpc,
+  seedWorkspace,
+  type IsolatedElectronContext,
+  type PairedRemoteClient,
+  type SeededRemoteWorkspace,
+} from '../support/remote-client';
+
+/*
+ * Unsent text in a paired remote browser client survives a reload and a
+ * closed browser tab (TASK_2026_2715_1d49). Run only via
+ * `bash apps/ptah-electron-e2e/scripts/run-remote-continuity.sh drafts.measure.ts`.
+ * All data is invented; the host is loopback-only in a temporary profile and
+ * no model is called (nothing is sent).
+ */
+
+const SHOTS_DIR = path.resolve(
+  __dirname,
+  '../../../../.ptah/tmp/shots/remote-drafts',
+);
+const DRAFTS_KEY = 'ptah.remote.drafts.v1';
+const TEXT = 'Invented unsent note: ask about the release checklist.';
+const COMPOSER = '[data-testid="chat-composer"] textarea';
+
+let seed: SeededRemoteWorkspace | undefined;
+let host: IsolatedElectronContext | undefined;
+let client: PairedRemoteClient | undefined;
+
+test.afterAll(async () => {
+  await client?.browser.close().catch(() => undefined);
+  await host?.app.close().catch(() => undefined);
+  seed?.cleanup();
+});
+
+async function storedDrafts(page: Page): Promise<string | null> {
+  return page.evaluate((key) => window.localStorage.getItem(key), DRAFTS_KEY);
+}
+
+/** Leaves the first-run setup, then waits for a chat composer (`startChat` opens a new session first). */
+async function reachComposer(page: Page, startChat = false): Promise<void> {
+  const composer = page.locator(COMPOSER).first();
+  const button = (name: string | RegExp): Locator =>
+    page.getByRole('button', { name }).first();
+  const skip = button('Skip');
+  const create = button('Create');
+  const newSession = button(/New session/);
+  const visible = (target: Locator): Promise<boolean> =>
+    target.isVisible().catch(() => false);
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    if (await visible(composer)) return;
+    if (await visible(skip)) await skip.dispatchEvent('click');
+    else if (startChat && (await visible(create)))
+      await create.dispatchEvent('click');
+    else if (startChat && (await visible(newSession)))
+      await newSession.dispatchEvent('click');
+    else await page.waitForTimeout(500);
+  }
+  await page.screenshot({ path: path.join(SHOTS_DIR, 'no-composer.png') });
+  throw new Error('no chat composer became visible');
+}
+
+async function composerValue(page: Page): Promise<string> {
+  await reachComposer(page);
+  return page.locator(COMPOSER).first().inputValue();
+}
+
+test('unsent remote text survives reload and a closed tab, and leaves with sign-out', async () => {
+  fs.mkdirSync(SHOTS_DIR, { recursive: true });
+  seed = seedWorkspace();
+  host = await launchIsolated(seed);
+  client = await pairRemoteClient(host.win);
+  const { context, page } = client;
+
+  // Type, then wait past the debounce.
+  await reachComposer(page, true);
+  const composer = page.locator(COMPOSER).first();
+  await composer.fill(TEXT);
+  await expect
+    .poll(() => storedDrafts(page), { timeout: 5_000 })
+    .toContain('ask about the release checklist');
+
+  // Reload: the text is back, nothing was sent.
+  await page.reload();
+  await page.waitForSelector('ptah-electron-shell', { timeout: 90_000 });
+  expect(await composerValue(page)).toBe(TEXT);
+  await page.screenshot({ path: path.join(SHOTS_DIR, 'after-reload.png') });
+
+  // Closed browser tab, new tab in the same browser profile.
+  const origin = new URL(page.url()).origin;
+  await page.close();
+  const reopened = await context.newPage();
+  await reopened.goto(`${origin}/`);
+  await reopened.waitForSelector('ptah-electron-shell', { timeout: 90_000 });
+  expect(await composerValue(reopened)).toBe(TEXT);
+  await reopened.screenshot({
+    path: path.join(SHOTS_DIR, 'after-closed-tab.png'),
+  });
+
+  // The desktop app wrote nothing.
+  expect(await storedDrafts(host.win)).toBeNull();
+
+  // Clearing the text removes the stored draft, and a reload shows an empty composer.
+  await reopened.locator(COMPOSER).first().fill('');
+  await expect
+    .poll(async () => (await storedDrafts(reopened)) ?? '', { timeout: 5_000 })
+    .not.toContain('release checklist');
+  await reopened.reload();
+  await reopened.waitForSelector('ptah-electron-shell', { timeout: 90_000 });
+  expect(await composerValue(reopened)).toBe('');
+
+  // Sign-out removes the stored text.
+  await reopened.locator(COMPOSER).first().fill(TEXT);
+  await expect
+    .poll(() => storedDrafts(reopened), { timeout: 5_000 })
+    .toContain('release checklist');
+  const out = await rpc(host.win, 'remoteAccess:signOutAllDevices');
+  expect(out.success).toBe(true);
+  await expect
+    // The page leaves for the pairing page, so reads fail while it navigates.
+    .poll(() => storedDrafts(reopened).catch(() => 'navigating'), {
+      timeout: 30_000,
+    })
+    .toBeNull();
+});

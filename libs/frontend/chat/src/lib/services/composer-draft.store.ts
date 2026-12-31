@@ -1,6 +1,15 @@
 import { DestroyRef, Injectable, inject, signal } from '@angular/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
+import { VSCodeService } from '@ptah-extension/core';
 import type { ChatFile } from './file-picker.service';
+import {
+  REMOTE_DRAFT_DEBOUNCE_MS,
+  openDraftStorage,
+  pruneDrafts,
+  readDraft,
+  removeDraft,
+  writeDraft,
+} from './remote-draft-storage';
 
 export interface ComposerDraftImage {
   id: string;
@@ -33,16 +42,47 @@ export class ComposerDraftStore {
   private readonly liveComposers = new Set<
     (tabId: string) => ComposerDraft | null
   >();
+  /**
+   * Only a paired phone or browser stores its unsent text: the system can
+   * discard its page at any time. The desktop app keeps drafts in memory only.
+   */
+  private readonly isRemoteClient = inject(VSCodeService).isRemoteClient;
+  private readonly pendingPersists = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >();
+  /** Remote client only: the number of sends in flight per tab. */
+  private readonly sending = new Map<string, number>();
 
   constructor() {
     const unsubscribe = this.tabManager.onTabClosed(({ tabId }) => {
       this.clear(tabId);
     });
-    inject(DestroyRef).onDestroy(unsubscribe);
+    const destroyRef = inject(DestroyRef);
+    destroyRef.onDestroy(unsubscribe);
+    if (this.isRemoteClient) {
+      pruneDrafts(openDraftStorage());
+      this.persistBeforePageDiscard(destroyRef);
+    }
   }
 
   get(tabId: string): ComposerDraft | undefined {
     return this.drafts().get(tabId);
+  }
+
+  /**
+   * The draft to show in a composer that opens `tabId`. In the remote client,
+   * text stored before a reload fills in when no draft is in memory; a draft in
+   * memory is newer and always wins.
+   */
+  restoreFor(tabId: string): ComposerDraft | undefined {
+    const draft = this.get(tabId);
+    if (draft || !this.isRemoteClient) return draft;
+    const text = readDraft(openDraftStorage(), tabId);
+    if (text === undefined) return undefined;
+    const restored: ComposerDraft = { text, files: [], images: [] };
+    this.setDraft(tabId, restored);
+    return restored;
   }
 
   /**
@@ -77,11 +117,8 @@ export class ComposerDraftStore {
   }
 
   save(tabId: string, draft: ComposerDraft): void {
-    this.drafts.update((current) => {
-      const next = new Map(current);
-      next.set(tabId, draft);
-      return next;
-    });
+    this.setDraft(tabId, draft);
+    if (this.isRemoteClient) this.schedulePersist(tabId);
   }
 
   clear(tabId: string): void {
@@ -89,6 +126,89 @@ export class ComposerDraftStore {
       const next = new Map(current);
       next.delete(tabId);
       return next;
+    });
+    if (!this.isRemoteClient) return;
+    // A late write must not bring back a sent draft. A send in flight keeps its
+    // mark: its own `endSend` removes it.
+    this.cancelPersist(tabId);
+    removeDraft(openDraftStorage(), tabId);
+  }
+
+  /**
+   * A send can take many seconds, and a phone can discard the page before the
+   * reply. The submitted text must not return after a reload, or the user sends
+   * it twice. So nothing is stored for the tab until `endSend`.
+   */
+  beginSend(tabId: string): void {
+    if (!this.isRemoteClient) return;
+    this.sending.set(tabId, (this.sending.get(tabId) ?? 0) + 1);
+    this.cancelPersist(tabId);
+    removeDraft(openDraftStorage(), tabId);
+  }
+
+  /**
+   * Stores what is still unsent: a kept draft, or text typed during the send.
+   * At once, because the page can already be hidden and about to be discarded.
+   */
+  endSend(tabId: string): void {
+    if (!this.isRemoteClient) return;
+    const left = (this.sending.get(tabId) ?? 0) - 1;
+    if (left > 0) {
+      this.sending.set(tabId, left);
+      return;
+    }
+    this.sending.delete(tabId);
+    if (this.get(tabId)) this.persistNow(tabId);
+  }
+
+  private setDraft(tabId: string, draft: ComposerDraft): void {
+    this.drafts.update((current) => {
+      const next = new Map(current);
+      next.set(tabId, draft);
+      return next;
+    });
+  }
+
+  private schedulePersist(tabId: string): void {
+    this.cancelPersist(tabId);
+    this.pendingPersists.set(
+      tabId,
+      setTimeout(() => this.persistNow(tabId), REMOTE_DRAFT_DEBOUNCE_MS),
+    );
+  }
+
+  private cancelPersist(tabId: string): void {
+    clearTimeout(this.pendingPersists.get(tabId));
+    this.pendingPersists.delete(tabId);
+  }
+
+  /** Stores the current text, not the text at the time of the save. */
+  private persistNow(tabId: string): void {
+    this.cancelPersist(tabId);
+    if (this.sending.has(tabId)) return;
+    // Not `draftForClose`: with two composers on one tab, that is the value of
+    // the last one registered, not of the last one edited.
+    writeDraft(openDraftStorage(), tabId, this.get(tabId)?.text ?? '');
+  }
+
+  /** Phones discard hidden pages without `unload`, so store pending text first. */
+  private persistBeforePageDiscard(destroyRef: DestroyRef): void {
+    const flush = (): void => {
+      for (const tabId of [...this.pendingPersists.keys()]) {
+        this.persistNow(tabId);
+      }
+    };
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', flush);
+    destroyRef.onDestroy(() => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', flush);
+      for (const tabId of [...this.pendingPersists.keys()]) {
+        this.cancelPersist(tabId);
+      }
     });
   }
 }
