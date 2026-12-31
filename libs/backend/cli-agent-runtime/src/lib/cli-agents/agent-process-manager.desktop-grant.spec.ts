@@ -367,6 +367,7 @@ describe('AgentProcessManager desktop grant check at launch', () => {
           sdkHandle?: object;
           sdkAbortController?: AbortController;
           subprocessReleased?: boolean;
+          stopInProgress?: boolean;
           pendingMessages: Array<Record<string, unknown>>;
         }
       >;
@@ -454,6 +455,7 @@ describe('AgentProcessManager desktop grant check at launch', () => {
           sdkHandle?: object;
           sdkAbortController?: AbortController;
           subprocessReleased?: boolean;
+          stopInProgress?: boolean;
           pendingMessages: Array<Record<string, unknown>>;
         }
       >;
@@ -663,6 +665,71 @@ describe('AgentProcessManager desktop grant check at launch', () => {
     await jest.advanceTimersByTimeAsync(60 * 60 * 1000);
     expect(lane.tracked.subprocessReleased).toBeFalsy();
     expect(lane.tracked.pendingMessages).toHaveLength(1);
+  });
+
+  it('offers a message again after the idle window when its hold lost the redispatch', async () => {
+    const lane = idleLane();
+    lane.tracked.sdkAbortController = new AbortController();
+    lane.tracked.pendingMessages = [
+      { messageId: 'lost-1', cliSessionId: 's1', text: 'held text' },
+    ];
+    // The grant refuses `continue()` and ends while the flush still runs, so
+    // the flush of the hold finds the lane in `flushing` and does nothing.
+    lane.next.mockImplementationOnce(async () => {
+      desktopApprovalGuard.notifyGrantEnded();
+      throw lane.refusal;
+    });
+    await lane.internals.messageRouter.flushPending(
+      lane.ticket.agentId,
+      lane.tracked as never,
+      lane.manager,
+    );
+    await lane.microtasks();
+    expect(lane.next).toHaveBeenCalledTimes(1);
+    expect(lane.tracked.pendingMessages).toHaveLength(1);
+
+    // The idle window offers the held message again.
+    await jest.advanceTimersByTimeAsync(10 * 60 * 1000);
+    expect(lane.next.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('does not hold a refusal that arrives while the lane is being stopped', async () => {
+    const lane = idleLane();
+    await lane.internals.messageRouter.route(
+      lane.ticket.agentId,
+      lane.tracked as never,
+      'direct text',
+      lane.manager,
+      'queue',
+    );
+    lane.tracked.stopInProgress = true;
+    grantActive = true;
+    lane.turns[0]?.(lane.refusal);
+    await lane.microtasks();
+
+    expect(lane.held).not.toHaveBeenCalled();
+    expect(lane.tracked.pendingMessages).toHaveLength(0);
+  });
+
+  it('forgets a held message id when its queued entry is cancelled', async () => {
+    const lane = idleLane();
+    await lane.internals.messageRouter.route(
+      lane.ticket.agentId,
+      lane.tracked as never,
+      'direct text',
+      lane.manager,
+      'queue',
+    );
+    grantActive = true;
+    lane.turns[0]?.(lane.refusal);
+    await lane.microtasks();
+    const id = String(lane.tracked.pendingMessages[0]?.['messageId']);
+    expect(lane.manager.isTurnHeld(lane.ticket.agentId, id)).toBe(true);
+
+    expect(
+      lane.manager.cancelPendingAgentMessage(lane.ticket.agentId, id),
+    ).toBe(true);
+    expect(lane.manager.isTurnHeld(lane.ticket.agentId, id)).toBe(false);
   });
 
   it('lets a handle launch pass with no grant active', () => {

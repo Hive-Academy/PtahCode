@@ -4319,10 +4319,13 @@ export class AgentProcessManager {
   /** Cancel a queued message that a Pi chat sent; false when it is not queued. */
   cancelPendingAgentMessage(agentId: string, messageId: string): boolean {
     const tracked = this.agents.get(agentId);
-    return (
-      tracked !== undefined &&
-      this.messageRouter.cancelPending(agentId, tracked, messageId)
-    );
+    if (
+      tracked === undefined ||
+      !this.messageRouter.cancelPending(agentId, tracked, messageId)
+    )
+      return false;
+    this.pruneHeldMessageIds(tracked);
+    return true;
   }
 
   /** Read-only messaging view for the coordinator; the manager retains ownership. */
@@ -4618,7 +4621,8 @@ export class AgentProcessManager {
     } catch (error: unknown) {
       if (!this.isCurrentTurn(tracked, turn)) throw error;
       // A grant refused the continuation itself (a reopen that a skill lookup
-      // needs): the lane stays live and the message stays queued.
+      // needs): the lane stays live and the message goes back to the head of its
+      // queue.
       if (
         this.holdGrantRefusedTurn(
           agentId,
@@ -4695,11 +4699,9 @@ export class AgentProcessManager {
   }
 
   /**
-   * A grant refused a turn that had started: the turn ran nothing. The lane
-   * goes back to its record from before the turn, with no settlement and no
-   * completion signal, and the message is told to its envelope as held. The
-   * queue is offered again once per grant change, so a lane that keeps
-   * refusing cannot loop.
+   * Holds the turn when a grant refused it, from `continue()` or from `done`.
+   * False when the error is no grant refusal, the message cannot be held, or
+   * the lane is being stopped or released (a stop is not overwritten).
    */
   private holdGrantRefusedTurn(
     agentId: string,
@@ -4711,6 +4713,9 @@ export class AgentProcessManager {
     if (
       messageId === undefined ||
       !isDesktopGrantRefusal(error) ||
+      tracked.stopInProgress ||
+      tracked.subprocessReleased ||
+      tracked.info.status !== 'running' ||
       !this.messageRouter.holdRefusedTurn(agentId, tracked, messageId)
     )
       return false;
@@ -4723,13 +4728,31 @@ export class AgentProcessManager {
   }
 
   /**
-   * Whether a grant held the last turn of this message and it still waits in
-   * the queue. The dispatcher asks it before it records the message as started.
+   * Whether a grant held the last turn of this message and it has not started
+   * a turn since. The dispatcher asks it before it records the message as
+   * started. The id is dropped when the message starts a turn again and when
+   * its queue entry ends (cancel, discard, a failed flush).
    */
   isTurnHeld(agentId: string, messageId: string): boolean {
     return this.agents.get(agentId)?.heldMessageIds?.has(messageId) ?? false;
   }
 
+  /** Drops the held ids whose queue entry has ended. */
+  private pruneHeldMessageIds(tracked: TrackedAgent): void {
+    const held = tracked.heldMessageIds;
+    if (!held) return;
+    for (const id of held)
+      if (!tracked.pendingMessages.some((entry) => entry.messageId === id))
+        held.delete(id);
+  }
+
+  /**
+   * A grant refused a turn that had started: the turn ran nothing. The lane
+   * goes back to its record from before the turn, with no settlement and no
+   * completion signal, and the message is told to its envelope as held. The
+   * queue is offered again once per grant change, so a lane that keeps
+   * refusing cannot loop. The idle window offers it once more.
+   */
   private settleHeldTurn(
     agentId: string,
     tracked: TrackedAgent,
@@ -4841,6 +4864,7 @@ export class AgentProcessManager {
     this.clearInactivityTimers(tracked);
     const droppedIds = tracked.pendingMessages.map((entry) => entry.messageId);
     this.messageRouter.discardPending(agentId, tracked);
+    tracked.heldMessageIds = undefined;
     this.captureReportedSession(tracked);
     this.events.emit('agent:turn-settled', {
       ...tracked.info,
@@ -5233,6 +5257,14 @@ export class AgentProcessManager {
         if (this.agents.get(agentId) !== tracked) return;
         // Cancellation can remove the last held receipt without a settings event.
         if (this.holdsQueuedWork(agentId, tracked)) {
+          // A held message whose redispatch was lost (a flush was running when
+          // it was held) is offered once per idle window, with no grant active.
+          if (
+            !isLanePaused(tracked) &&
+            !desktopApprovalGuard.isGrantActive() &&
+            tracked.info.status !== 'running'
+          )
+            this.flushQueuedMessages(agentId, tracked);
           this.scheduleIdleRelease(agentId);
           return;
         }
@@ -5384,6 +5416,7 @@ export class AgentProcessManager {
     // the log rather than leaving entries that look pending forever.
     const droppedIds = tracked.pendingMessages.map((entry) => entry.messageId);
     this.messageRouter.discardPending(agentId, tracked);
+    tracked.heldMessageIds = undefined;
     this.events.emit('agent:queue-updated', {
       agentId,
       failures: droppedIds.map((messageId) => ({
@@ -5751,6 +5784,8 @@ export class AgentProcessManager {
     void this.messageRouter
       .flushPending(agentId, tracked, this)
       .then(() => {
+        // An entry that failed or was withdrawn left the queue without a turn.
+        this.pruneHeldMessageIds(tracked);
         const failures = queuedIds.flatMap((messageId) => {
           const status = this.messageRouter.messageStatus(
             agentId,
