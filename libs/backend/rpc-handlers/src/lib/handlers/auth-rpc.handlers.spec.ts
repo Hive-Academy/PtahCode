@@ -380,6 +380,7 @@ function makeHarness(
     };
     /** When true, `runAuthCommand` rejects instead of resolving. */
     authCommandThrows?: boolean;
+    connectionChecks?: ConnectionCheckRecorder;
     codexLogin?: ICodexLoginService;
     codexReadiness?: ICodexReadinessReader;
     providerSessionAuth?: import('../chat/provider-session-host/provider-session-auth-status').ProviderSessionAuthStatusProbe;
@@ -444,7 +445,7 @@ function makeHarness(
     // Draft verification is not exercised by this harness: every probe path
     // has its own coverage. Present only to keep the positional list aligned.
     {} as unknown as import('@ptah-extension/auth-providers').DraftVerificationService,
-    new ConnectionCheckRecorder(),
+    opts.connectionChecks ?? new ConnectionCheckRecorder(),
     new NativeApiKeyAccess(authSecrets as unknown as IAuthSecretsService),
     { forgetAmbientCredential: jest.fn() },
     webviewManager as unknown as import('@ptah-extension/vscode-core').WebviewManager,
@@ -617,15 +618,22 @@ describe('AuthRpcHandlers', () => {
       expect(await status()).toMatchObject({
         nativeApiKeyStatus: { 'codex-api': { status: 'missing', revision: 0 } },
       });
-      expect(await call(h, 'auth:setApiKey', {
-        provider: 'codex', apiKey: 'fake-codex-key', expectedKeyRevision: 0,
-      })).toEqual({ success: true });
+      expect(
+        await call(h, 'auth:setApiKey', {
+          provider: 'codex',
+          apiKey: 'fake-codex-key',
+          expectedKeyRevision: 0,
+        }),
+      ).toEqual({ success: true });
       expect(await status()).toMatchObject({
         nativeApiKeyStatus: { 'codex-api': { status: 'saved', revision: 1 } },
       });
-      expect(await call(h, 'auth:deleteStoredKey', {
-        providerId: 'codex', expectedKeyRevision: 1,
-      })).toEqual({ success: true });
+      expect(
+        await call(h, 'auth:deleteStoredKey', {
+          providerId: 'codex',
+          expectedKeyRevision: 1,
+        }),
+      ).toEqual({ success: true });
       expect(await status()).toMatchObject({
         nativeApiKeyStatus: { 'codex-api': { status: 'missing', revision: 2 } },
         codexHome: { revision: 1 },
@@ -1896,6 +1904,16 @@ describe('AuthRpcHandlers', () => {
         jest.restoreAllMocks();
       }
     });
+  });
+
+  it('drops the cached models and status when another handler saves a key', async () => {
+    const connectionChecks = new ConnectionCheckRecorder();
+    const h = makeHarness({ connectionChecks });
+    h.handlers.register();
+    const invalidate = jest.spyOn(h.handlers, 'invalidateAuthStatusCache');
+    connectionChecks.clear('my-gateway');
+    expect(h.providerModels.clearCache).toHaveBeenCalledWith('my-gateway');
+    expect(invalidate).toHaveBeenCalledTimes(1);
   });
 
   describe('auth:setApiKey error text (Batch 12b)', () => {

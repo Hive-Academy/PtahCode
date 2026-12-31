@@ -102,6 +102,9 @@
   const WAKE_WINDOW_MIN_GAP_MS = 15000;
   const SESSION_TIMEOUT_MS = 10000;
   const TOO_BIG_RELOAD_DELAY_MS = 2000;
+  /** A requested reload that has not replaced the page after this long needs a Reload button. */
+  const RELOAD_ASSIST_DELAY_MS = 5000;
+  const ACCESS_END_INTENT_TTL_MS = 30000;
   const CONNECTION_LOST = 'Remote connection lost';
   const MESSAGE_TOO_LARGE =
     'Message too large for a remote connection. Send fewer images.';
@@ -146,6 +149,11 @@
       body: 'Turn it on again in Ptah on your computer, then retry.',
       action: 'retry',
     },
+    'disabled-here': {
+      title: 'Remote access is now off',
+      body: 'You turned it off from this device. Turn it on again in Ptah on your computer, then pair this device again.',
+      action: 'pair',
+    },
     'too-many-tabs': {
       title: 'Too many open Ptah tabs for this device',
       body: 'Close other Ptah tabs on this device, then retry.',
@@ -164,6 +172,11 @@
     'message-too-large': {
       title: 'Message too large',
       body: 'That message was too large to send. Shorten it or attach less.',
+      action: 'reload',
+    },
+    'reload-needed': {
+      title: 'This page needs a reload',
+      body: 'Ptah asked the browser to reload this page and it has not happened. Select Reload to load it again. Text that you have not sent is lost.',
       action: 'reload',
     },
     'protocol-error': {
@@ -499,6 +512,9 @@
   let retryTimer = null;
   let retryDueAt = null;
   let reloadTimer = null;
+  /** Time of the last reload request and the timer that checks it (see reloadPage). */
+  let reloadRequestedAt = null;
+  let reloadAssistTimer = null;
   let countdownTimer = null;
   /** The ten-minute outage deadline across attempts (design 6.2, O4). */
   let outageTimer = null;
@@ -513,6 +529,7 @@
   let lastRttMs = null;
   let lastWakeAt = -Infinity;
   let fastReconnectCooldownUntil = -Infinity;
+  let accessEndIntent = null;
   const pendingCalls = new Set();
   const pushQueue = [];
 
@@ -533,6 +550,7 @@
   }
 
   function goToPair(reason) {
+    accessEndIntent = null;
     clearDeferredWake();
     stopped = true;
     stoppedByOutage = false;
@@ -562,7 +580,47 @@
     cancelSessionCheck();
     clearTimers();
     clearOutageTimer();
+    // Until the navigation commits the old document stays alive. Cut it off the
+    // way the freeze handler does, so no push reaches it and no call of it goes
+    // out: detach the socket (its listeners then ignore every frame and its
+    // close), clear authentication, drop queued pushes, fail pending calls and
+    // close the socket. Safe with no socket, with a closing one and on a second
+    // call. The host lets the fresh page take over the one live connection of
+    // this device, so the closed socket does not block it.
+    const ws = socket;
+    socket = null;
+    authed = false;
+    pushQueue.length = 0;
+    failPendingCalls();
+    if (ws) {
+      try {
+        ws.close(1000);
+      } catch {
+        // Already closed.
+      }
+    }
     window.location.reload();
+    // A blocked or ignored reload leaves this page stopped. If the document is
+    // still here after a short time, offer a Reload button. No automatic retry.
+    reloadRequestedAt = Date.now();
+    if (reloadAssistTimer !== null) clearTimeout(reloadAssistTimer);
+    reloadAssistTimer = setTimeout(showReloadNeeded, RELOAD_ASSIST_DELAY_MS);
+  }
+
+  function showReloadNeeded() {
+    if (reloadAssistTimer !== null) {
+      clearTimeout(reloadAssistTimer);
+      reloadAssistTimer = null;
+    }
+    // A state that already offers Reload keeps its own text.
+    if (
+      currentState &&
+      !currentState.noAction &&
+      STATES[currentState.id].action === 'reload'
+    ) {
+      return;
+    }
+    showOverlay('reload-needed');
   }
 
   function cancelSessionCheck() {
@@ -592,6 +650,9 @@
   }
 
   function failCall(correlationId, error) {
+    if (accessEndIntent && accessEndIntent.correlationId === correlationId) {
+      accessEndIntent = null;
+    }
     pendingCalls.delete(correlationId);
     dispatchToRenderer({
       type: FRAME_TYPES.rpcResponse,
@@ -622,6 +683,17 @@
 
   function postMessage(message) {
     const correlationId = rpcCorrelationId(message);
+    if (
+      correlationId &&
+      (message.payload.method === 'remoteAccess:signOutAllDevices' ||
+        message.payload.method === 'remoteAccess:disable')
+    ) {
+      accessEndIntent = {
+        method: message.payload.method,
+        correlationId: correlationId,
+        at: Date.now(),
+      };
+    }
     let serialized;
     try {
       serialized = JSON.stringify(message);
@@ -629,7 +701,10 @@
       if (correlationId) failCall(correlationId, CONNECTION_LOST);
       return;
     }
-    if (typeof serialized !== 'string') return;
+    if (typeof serialized !== 'string') {
+      if (correlationId) failCall(correlationId, CONNECTION_LOST);
+      return;
+    }
     if (byteLength(serialized) > MAX_PAYLOAD_BYTES) {
       // Fail the call locally so the host never closes the socket with 1009.
       if (correlationId) failCall(correlationId, MESSAGE_TOO_LARGE);
@@ -695,6 +770,12 @@
       frame.type === FRAME_TYPES.rpcResponse &&
       typeof frame.correlationId === 'string'
     ) {
+      if (
+        accessEndIntent &&
+        accessEndIntent.correlationId === frame.correlationId
+      ) {
+        accessEndIntent = null;
+      }
       pendingCalls.delete(frame.correlationId);
       dispatchToRenderer(frame);
       return;
@@ -707,9 +788,9 @@
       capabilities !== null &&
       typeof capabilities === 'object' &&
       !Array.isArray(capabilities) &&
-      capabilities.v === 1 &&
-      capabilities.permissionCeiling === 'auto-edit' &&
-      capabilities.alwaysAllow === false &&
+      capabilities.v === 2 &&
+      capabilities.permissionCeiling === 'yolo' &&
+      capabilities.alwaysAllow === true &&
       Array.isArray(capabilities.unavailable) &&
       capabilities.unavailable.every(function (entry) {
         return (
@@ -732,6 +813,31 @@
       permissionCeiling: 'auto-edit',
       alwaysAllow: false,
     });
+  }
+
+  /**
+   * A comparable form of a validated snapshot. The order of `unavailable`
+   * does not matter and the keys of each entry are sorted.
+   */
+  function capabilitiesKey(capabilities) {
+    if (!capabilities || capabilities.incomplete === true) return 'incomplete';
+    const entries = capabilities.unavailable
+      .map(function (entry) {
+        const sorted = {};
+        Object.keys(entry)
+          .sort()
+          .forEach(function (key) {
+            sorted[key] = entry[key];
+          });
+        return JSON.stringify(sorted);
+      })
+      .sort();
+    return JSON.stringify([
+      capabilities.v,
+      capabilities.permissionCeiling,
+      capabilities.alwaysAllow,
+      entries,
+    ]);
   }
 
   function buildConfig(config, capabilities) {
@@ -761,6 +867,25 @@
   }
 
   function onAuthOk(frame) {
+    const nextConfig = buildConfig(frame.config, frame.capabilities);
+    if (
+      modulesStarted &&
+      window.ptahConfig &&
+      capabilitiesKey(window.ptahConfig.remoteCapabilities) !==
+        capabilitiesKey(nextConfig.remoteCapabilities)
+    ) {
+      // Another permission snapshot means another host build or setting. The
+      // loaded renderer code and its mounted controls read the old one, so
+      // start clean. Nothing reaches the old page and no reconnect push goes to
+      // it. `stopped` (set by reloadPage) keeps this bridge from reconnecting.
+      // After the reload `modulesStarted` is false, so the reload cannot repeat.
+      cancelSessionCheck();
+      clearTimers();
+      resetRetryState();
+      clearHostQuit();
+      reloadPage();
+      return;
+    }
     authed = true;
     supportsPing =
       Array.isArray(frame.features) &&
@@ -774,7 +899,7 @@
       return;
     }
     hideOverlay();
-    window.ptahConfig = buildConfig(frame.config, frame.capabilities);
+    window.ptahConfig = nextConfig;
     if (modulesStarted) {
       // Re-synchronise in place: keep Angular state and ask the renderer to re-pull.
       deliverPush({
@@ -868,7 +993,7 @@
    * A 4401 close or a session 401 for `attemptedToken`. When another tab paired in the
    * meantime, the stored token differs: keep it and connect again with it (SEC-08).
    */
-  function onUnauthorized(reason, attemptedToken) {
+  function onUnauthorized(reason, attemptedToken, signedOutHere) {
     const current = readToken();
     if (current && current !== attemptedToken) {
       retryNow();
@@ -882,6 +1007,11 @@
       return;
     }
     if (current === attemptedToken) deleteToken();
+    if (exact === 'revoked' && signedOutHere) {
+      clearHostQuit();
+      goToPair('signed-out-here');
+      return;
+    }
     if (exact === 'revoked' && isLoopbackOrigin() && hostQuitSeen()) {
       // The desktop app restarted: it signs out the device paired on this computer. Say so
       // calmly, not as a security event.
@@ -900,6 +1030,13 @@
   }
 
   function onClose(code, reason, token, wasAuthed) {
+    const intent = accessEndIntent;
+    accessEndIntent = null;
+    const freshIntent =
+      intent &&
+      Date.now() - intent.at >= 0 &&
+      Date.now() - intent.at < ACCESS_END_INTENT_TTL_MS;
+
     authed = false;
     supportsPing = false;
     clearProbeState();
@@ -909,7 +1046,11 @@
     if (wasAuthed) failedUpgradesWithSession = 0;
     switch (code) {
       case REMOTE_CLOSE.UNAUTHORIZED:
-        onUnauthorized(reason, token);
+        onUnauthorized(
+          reason,
+          token,
+          freshIntent && intent.method === 'remoteAccess:signOutAllDevices',
+        );
         return;
       case REMOTE_CLOSE.PROTOCOL:
         if (
@@ -946,6 +1087,17 @@
           scheduleReconnect();
           return;
         }
+        if (
+          reason === 'disabled' &&
+          freshIntent &&
+          intent.method === 'remoteAccess:disable'
+        ) {
+          // Turning access off revokes every device: drop this credential, but
+          // not a newer one that another tab stored in the meantime.
+          if (readToken() === token) deleteToken();
+          stop('disabled-here');
+          return;
+        }
         stop('disabled');
         return;
       case REMOTE_CLOSE.TOO_MANY:
@@ -974,9 +1126,11 @@
   }
 
   function stop(stateId) {
+    accessEndIntent = null;
     clearDeferredWake();
     if (
       stateId === 'disabled' ||
+      stateId === 'disabled-here' ||
       stateId === 'too-many-tabs' ||
       stateId === 'opened-elsewhere'
     ) {
@@ -1496,6 +1650,14 @@
   function onWake(event) {
     if (document.visibilityState === 'hidden') markAway();
     if (!started || document.visibilityState === 'hidden') return;
+    if (reloadRequestedAt !== null) {
+      // The page waits for a reload: never reconnect the old renderer. When the
+      // reload is late, say so and offer the button.
+      if (Date.now() - reloadRequestedAt >= RELOAD_ASSIST_DELAY_MS) {
+        showReloadNeeded();
+      }
+      return;
+    }
     // A focus event counts as a wake only after the page was away; other events always count.
     const realWake = !event || event.type !== 'focus' || awayFlag;
     awayFlag = false;

@@ -226,53 +226,69 @@ describe('LanesTableComponent', () => {
     },
   );
 
-  it('disables remote instance edits while preserving system controls and readable details', async () => {
-    TestBed.overrideProvider(VSCodeService, {
-      useValue: {
-        isAvailableRemotely: (method: string) =>
+  it.each([true, false])(
+    'disables remote instance edits while gating Credentials on key-save capability (%s)',
+    async (canSaveCredentials) => {
+      const isAvailableRemotely = jest.fn(
+        (method: string) =>
           ![
             'ptahCli:create',
             'ptahCli:update',
             'ptahCli:delete',
             'agent:openCliSignIn',
             'agent:installCli',
-          ].includes(method),
-        isRemoteClient: true,
-      },
-    });
-    const { fixture, host } = await mount([
-      instance('a'),
-      system('codex'),
-      keylessCursor(),
-    ]);
-    const toggled = jest.fn();
-    const removed = jest.fn();
-    fixture.componentInstance.toggled.subscribe(toggled);
-    fixture.componentInstance.delete.subscribe(removed);
-    const control = host.querySelector<HTMLInputElement>(
-      '[data-testid="cli-matrix-toggle-a"]',
-    )!;
-    expect(control.disabled).toBe(true);
-    control.dispatchEvent(new Event('change'));
-    expect(toggled).not.toHaveBeenCalled();
-    expect(
-      host.querySelector<HTMLInputElement>('[aria-label="Codex enabled"]')
-        ?.disabled,
-    ).toBe(false);
-    expect(q(host, '[data-testid="lanes-sign-in"]')).toBeNull();
-    expand(fixture, host, 'cli-matrix-row-a');
-    for (const action of ['edit', 'delete', 'tiers']) {
-      const button = host.querySelector<HTMLButtonElement>(
-        `[data-testid="cli-matrix-${action}-a"]`,
+          ].includes(method) &&
+          (method !== 'agent:setConfig' || canSaveCredentials),
+      );
+      TestBed.overrideProvider(VSCodeService, {
+        useValue: {
+          isAvailableRemotely,
+          isRemoteClient: true,
+        },
+      });
+      const { fixture, host } = await mount([
+        instance('a'),
+        system('codex'),
+        keylessCursor(),
+      ]);
+      const toggled = jest.fn();
+      const removed = jest.fn();
+      fixture.componentInstance.toggled.subscribe(toggled);
+      fixture.componentInstance.delete.subscribe(removed);
+      const control = host.querySelector<HTMLInputElement>(
+        '[data-testid="cli-matrix-toggle-a"]',
       )!;
-      expect(button.disabled).toBe(true);
-      button.click();
-    }
-    expect(host.textContent).toContain('Local');
-    expect(removed).not.toHaveBeenCalled();
-    expand(fixture, host, 'cli-provider-card-cursor');
-    expect(q(host, '[data-popover-kind="credentials"]')).toBeNull();
-  });
+      expect(control.disabled).toBe(true);
+      control.dispatchEvent(new Event('change'));
+      expect(toggled).not.toHaveBeenCalled();
+      expect(
+        host.querySelector<HTMLInputElement>('[aria-label="Codex enabled"]')
+          ?.disabled,
+      ).toBe(!canSaveCredentials);
+      expect(q(host, '[data-testid="lanes-sign-in"]')).toBeNull();
+      expand(fixture, host, 'cli-matrix-row-a');
+      for (const action of ['edit', 'delete', 'tiers']) {
+        const button = host.querySelector<HTMLButtonElement>(
+          `[data-testid="cli-matrix-${action}-a"]`,
+        )!;
+        expect(button.disabled).toBe(true);
+        button.click();
+      }
+      expect(host.textContent).toContain('Local');
+      expect(removed).not.toHaveBeenCalled();
+      expand(fixture, host, 'cli-provider-card-cursor');
+      const credentials = host.querySelector<HTMLButtonElement>(
+        '[data-popover-kind="credentials"]',
+      );
+      expect(isAvailableRemotely).toHaveBeenCalledWith('agent:setConfig');
+      if (canSaveCredentials) {
+        expect(credentials?.textContent).toContain('Credentials');
+        expect(credentials?.disabled).toBe(false);
+      } else {
+        expect(credentials).toBeNull();
+      }
+    },
+  );
 
   it('resets a non-yolo built-in default immediately from details', async () => {
     const row = system('codex', { manifest: defaultManifest });

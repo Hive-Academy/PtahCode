@@ -1,28 +1,23 @@
 import {
   CODEX_SANDBOX_MODES,
   MESSAGE_TYPES,
+  REMOTE_READABLE_SETTING_KEYS,
+  REMOTE_WRITABLE_SETTING_KEYS,
   SUBAGENT_PROMPT_CACHE_TTL_SETTINGS,
   type AgentSetConfigParams,
 } from '@ptah-extension/shared';
 import { SAFE_ID_PATTERN } from '../remote-access.constants';
 
-export type RemoteParamRule = (params: unknown) =>
-  | { allow: true; params: unknown }
-  | { allow: false; error: string };
+export type RemoteParamRule = (
+  params: unknown,
+) => { allow: true; params: unknown } | { allow: false; error: string };
 
 /**
  * The only `agent:setConfig` fields a remote caller may send (D34). Every
  * other field, including one added to `AgentSetConfigParams` later, is
- * refused. Left out on purpose:
- * - credentials: `cursorApiKey`, `decisionModelJevApiKey`,
- *   `decisionModelCustomApiKey`, and `decisionModel` (a custom selection
- *   carries the base URL that the stored key and prompts are sent to);
- * - tool and skill opt-ins: `enabledClaudeBuiltinTools`,
- *   `enabledClaudeBuiltinSkills`, `disabledMcpNamespaces`;
- * - desktop security state: `codexAutoApprove`, `mcpExternalCallerAccess`,
- *   `browserAllowLocalhost`, `mcpPort`.
- * Lane permission fields stay allowed: the permission transition guard in
- * `agent:setConfig` refuses a remote move to yolo.
+ * refused. Permission controls use the same values as the desktop. Keys are
+ * write-only; a custom decision model key stays bound to its saved origin.
+ * The handler validates lane permission fields before writing them.
  */
 type FieldCheck = (value: unknown) => boolean;
 const isString: FieldCheck = (v) => typeof v === 'string';
@@ -43,6 +38,8 @@ const REMOTE_AGENT_CONFIG_FIELDS: Readonly<
   // The handler parses lane rows with a strict schema.
   cliLaneDefaults: isPlainObject,
   codexSandboxMode: isOneOf(CODEX_SANDBOX_MODES),
+  codexAutoApprove: isBoolean,
+  mcpExternalCallerAccess: isOneOf(['read-only', 'full']),
   preferredAgentOrder: isStringList,
   maxConcurrentAgents: (v) => Number.isInteger(v) && (v as number) > 0,
   disabledClis: isStringList,
@@ -63,6 +60,17 @@ const REMOTE_AGENT_CONFIG_FIELDS: Readonly<
   antigravityReasoningEffort: isString,
   piReasoningEffort: isString,
   claudeReasoningEffort: isString,
+  cursorApiKey: isString,
+  // The handler parses the selection with its schema before any write.
+  decisionModel: isPlainObject,
+  decisionModelJevApiKey: isString,
+  decisionModelCustomApiKey: isString,
+  enabledClaudeBuiltinTools: isStringList,
+  enabledClaudeBuiltinSkills: isStringList,
+  disabledMcpNamespaces: isStringList,
+  browserAllowLocalhost: isBoolean,
+  mcpPort: (v) =>
+    Number.isInteger(v) && (v as number) >= 1024 && (v as number) <= 65535,
 };
 
 function isRemoteAgentConfig(obj: object): boolean {
@@ -83,16 +91,7 @@ export const agentSetConfigRule: RemoteParamRule = (params) =>
     ? { allow: true, params }
     : { allow: false, error: 'This action is unavailable remotely.' };
 
-/**
- * The only `settings:get` keys a remote caller may read. The method stays
- * host-only for every other key, because settings values can hold secrets.
- * Each key here is a plain, non-secret preference that the remote renderer
- * needs to behave like the desktop one.
- */
-export const REMOTE_READABLE_SETTING_KEYS: readonly string[] = [
-  'canvas.maxRunningSessions',
-];
-
+/** Settings values can hold secrets, so only the listed keys can be read. */
 export const settingsGetRule: RemoteParamRule = (params) => {
   const refused = {
     allow: false,
@@ -107,6 +106,21 @@ export const settingsGetRule: RemoteParamRule = (params) => {
     : refused;
 };
 
+/** Passes on own properties only, for the same reason as `settingsGetRule`. */
+export const settingsSetRule: RemoteParamRule = (params) => {
+  const refused = {
+    allow: false,
+    error: 'This action is unavailable remotely.',
+  } as const;
+  if (!isParamsObject(params) || !Object.hasOwn(params, 'key')) return refused;
+  const own = { ...params };
+  const key = own['key'];
+  if (typeof key !== 'string') return refused;
+  return REMOTE_WRITABLE_SETTING_KEYS.includes(key)
+    ? { allow: true, params: own }
+    : refused;
+};
+
 export function isSafeRemoteId(value: unknown): value is string {
   return typeof value === 'string' && SAFE_ID_PATTERN.test(value);
 }
@@ -116,7 +130,6 @@ export const permissionResponseRule: RemoteParamRule = (params) => {
     return { allow: false, error: 'Invalid request.' };
   }
   const answer = { ...params };
-  if (answer['decision'] === 'always_allow') answer['decision'] = 'allow';
   return { allow: true, params: answer };
 };
 
@@ -125,8 +138,13 @@ export function normalizeRemotePromptAnswer(
   frame: Record<string, unknown>,
 ): unknown {
   if (type !== MESSAGE_TYPES.SDK_PERMISSION_RESPONSE) return frame;
-  const answer = frame['response'] ?? frame['payload'];
-  return isParamsObject(answer) && answer['decision'] === 'always_allow'
-    ? { ...answer, decision: 'allow' }
-    : answer;
+  return frame['response'] ?? frame['payload'];
 }
+
+/** Device management accepts no options, including store-recovery options. */
+export const remoteDeviceManagementRule: RemoteParamRule = (params) =>
+  isParamsObject(params) &&
+  !Object.hasOwn(params, 'resetUnreadableStore') &&
+  Reflect.ownKeys(params).length === 0
+    ? { allow: true, params: {} }
+    : { allow: false, error: 'This action is unavailable remotely.' };

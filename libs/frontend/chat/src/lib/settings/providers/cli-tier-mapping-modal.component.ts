@@ -145,8 +145,7 @@ export class CliTierMappingModalComponent {
   protected readonly retryingMappings = signal(false);
   /** The mapping read failed, or finished without this instance (deleted meanwhile): waiting will not load it. */
   protected readonly mappingsFailed = computed(() => {
-    // settings:get is refused per key; ptahCliAgents is not remotely readable.
-    if (this.vscode.isRemoteClient) return false;
+    if (!this.vscode.isAvailableRemotely('settings:get')) return false;
     const status = this.state.cliModels().status;
     return (
       !this.retryingMappings() && (status === 'error' || status === 'ready')
@@ -261,7 +260,7 @@ export class CliTierMappingModalComponent {
   }
 
   protected async retryMappings(): Promise<void> {
-    if (this.vscode.isRemoteClient) return;
+    if (!this.vscode.isAvailableRemotely('settings:get')) return;
     this.retryingMappings.set(true);
     try {
       await this.state.refreshCliModels();

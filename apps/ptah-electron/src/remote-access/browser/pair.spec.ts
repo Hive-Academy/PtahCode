@@ -195,6 +195,16 @@ describe('reason banners', () => {
     expect($('pair-open').hidden).toBe(true);
   });
 
+  it('explains a sign-out requested from this device', () => {
+    load({ search: '?reason=signed-out-here' });
+    expect(banner()?.textContent).toContain('You signed out this device');
+    expect(banner()?.textContent).toContain(
+      'All devices were signed out. Pair again from Ptah on your computer to keep using Ptah.',
+    );
+    expect(banner()?.getAttribute('role')).toBe('status');
+    expect($('pair-open').hidden).toBe(true);
+  });
+
   it('never echoes an unknown reason value', () => {
     load({ search: '?reason=%3Cimg%20src%3Dx%3Eevil' });
     expect(banner()?.textContent).toBe('This device is not paired.');

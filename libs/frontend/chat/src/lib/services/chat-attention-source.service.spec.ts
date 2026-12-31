@@ -214,35 +214,38 @@ describe('ChatAttentionSourceService', () => {
     );
   });
 
-  it('omits always allow for a remote client even when the session permits it', () => {
-    TestBed.overrideProvider(VSCodeService, {
-      useValue: {
-        ...vscode,
-        isRemoteClient: true,
-        alwaysAllowAvailable: false,
-      },
-    });
-    TestBed.inject(ChatAttentionSourceService);
-    permissions.set([
-      {
-        id: 'remote',
-        toolName: 'Write',
-        toolInput: {},
-        timestamp: 1,
-        timeoutAt: 0,
-        description: '',
-        tabId: 'tab-1',
-        sessionId: 'session-1',
-        canAlwaysAllow: true,
-      },
-    ]);
-    TestBed.tick();
-    const actions = upsert.mock.lastCall?.[0].actions.map(
-      (action) => action.id,
-    );
-    expect(actions).toContain('allow');
-    expect(actions).not.toContain('always_allow');
-  });
+  it.each([true, false])(
+    'uses the remote always-allow capability (%s) for session attention',
+    (available) => {
+      TestBed.overrideProvider(VSCodeService, {
+        useValue: {
+          ...vscode,
+          isRemoteClient: true,
+          alwaysAllowAvailable: available,
+        },
+      });
+      TestBed.inject(ChatAttentionSourceService);
+      permissions.set([
+        {
+          id: 'remote',
+          toolName: 'Write',
+          toolInput: {},
+          timestamp: 1,
+          timeoutAt: 0,
+          description: '',
+          tabId: 'tab-1',
+          sessionId: 'session-1',
+          canAlwaysAllow: true,
+        },
+      ]);
+      TestBed.tick();
+      const actions = upsert.mock.lastCall?.[0].actions.map(
+        (action) => action.id,
+      );
+      expect(actions).toContain('allow');
+      expect(actions?.includes('always_allow')).toBe(available);
+    },
+  );
 
   it('offers always allow only when the permission has a session and permits it', () => {
     TestBed.inject(ChatAttentionSourceService);

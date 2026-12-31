@@ -1,3 +1,7 @@
+import {
+  redactProviderBaseUrls,
+  redactProviderStatus,
+} from './remote-redactions';
 import 'reflect-metadata';
 
 // Mirror the RPC project's VS Code test environment. The unrelated AST
@@ -48,18 +52,43 @@ describe('auth:getAuthStatus', () => {
       ...status,
       apiKeyHint: '•••• abcd',
       nativeApiKeyStatus: {
-        'codex-api': { status: 'saved', keyHint: '•••• efgh' },
+        'codex-api': { status: 'saved', revision: 7, keyHint: '•••• efgh' },
         'gemini-api': { status: 'missing' },
       },
     } satisfies AuthGetAuthStatusResponse;
     expect(redactAuthStatus({ ...input, token: 'extra' })).toStrictEqual({
       ...status,
       nativeApiKeyStatus: {
-        'codex-api': { status: 'saved' },
+        'codex-api': { status: 'saved', revision: 7 },
         'gemini-api': { status: 'missing' },
       },
     });
     expect(input.nativeApiKeyStatus['codex-api'].keyHint).toBe('•••• efgh');
+  });
+
+  it.each([-1, 0.5])('rejects invalid key revision %s', (revision) => {
+    expect(() =>
+      redactAuthStatus({
+        ...status,
+        nativeApiKeyStatus: { 'codex-api': { status: 'missing', revision } },
+      }),
+    ).toThrow();
+  });
+
+  it('passes through the missing Codex home snapshot', () => {
+    const input = {
+      ...status,
+      codexHome: {
+        homeAccount: 'homeMissing',
+        reason: 'home-missing',
+        installed: true,
+        ptahActivated: false,
+        activeAccountConfirmed: false,
+        revision: 1,
+        busy: false,
+      },
+    } satisfies AuthGetAuthStatusResponse;
+    expect(redactAuthStatus(input)).toStrictEqual(input);
   });
 
   it('accepts absent native status', () => {
@@ -651,4 +680,37 @@ describe('agent:getQueuedMessageBody', () => {
   ])('rejects %s', (_, data) => {
     expect(() => redactQueuedMessageBody(data)).toThrow();
   });
+});
+
+it('redacts password and query credentials from both provider URL replies', () => {
+  const urls = [
+    'https://user:password-sentinel@example.test/v1',
+    'https://example.test/v1?token=query-sentinel',
+  ];
+  for (const baseUrl of urls) {
+    expect(
+      redactProviderBaseUrls({ baseUrl, defaultBaseUrl: baseUrl }),
+    ).toEqual({
+      baseUrl: 'https://example.test/v1',
+      defaultBaseUrl: 'https://example.test/v1',
+    });
+    expect(
+      redactProviderStatus({
+        defaultProvider: 'openrouter',
+        providers: [
+          {
+            name: 'openrouter',
+            displayName: 'OpenRouter',
+            hasApiKey: true,
+            isDefault: true,
+            authType: 'apiKey',
+            requiresProxy: false,
+            isLocal: false,
+            baseUrl,
+            baseUrlOverridden: true,
+          },
+        ],
+      }),
+    ).toMatchObject({ providers: [{ baseUrl: 'https://example.test/v1' }] });
+  }
 });

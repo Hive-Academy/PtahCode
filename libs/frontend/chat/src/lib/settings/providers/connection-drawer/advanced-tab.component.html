@@ -43,7 +43,7 @@
         Path Ptah uses to list this gateway's models. Leave it empty to use the
         default.
       </p>
-      @if (baseUrlChanged()) {
+      @if (needsKey()) {
         <ptah-field label="API key for the check">
           <input
             ptahInput
@@ -58,8 +58,13 @@
           />
         </ptah-field>
         <p class="text-xs text-base-content-muted">
-          The saved key can only be checked against the saved address. It is
-          used for this check only and is not saved.
+          @if (isRemoteClient) {
+            The saved key is not sent to a new address. Enter the API key again.
+            It is saved with the endpoint.
+          } @else {
+            The saved key can only be checked against the saved address. It is
+            used for this check only and is not saved.
+          }
         </p>
       }
       @if (!canPersist()) {

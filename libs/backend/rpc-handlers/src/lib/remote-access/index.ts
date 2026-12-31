@@ -1,5 +1,6 @@
 export * from './rpc-caller-context';
 export * from './permission-transition-guard';
+export * from './remote-address-change';
 export {
   introducesYolo,
   type PermissionFields,

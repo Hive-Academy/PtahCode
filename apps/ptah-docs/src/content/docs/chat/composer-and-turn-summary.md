@@ -66,7 +66,7 @@ Open **Settings > Search & Voice** on the desktop. Under **Voice**, write how yo
 
 Your next message uses these preferences in Command Center with **Hands-on** off and in chats with **Delegate first** on. They apply across workspaces on this computer. Child sessions and lanes do not use them. The built-in rules still apply.
 
-Messages from paired devices use the same preferences. You can only view or edit them on the desktop. To remove them, clear the field and save again.
+Messages from paired devices use the same preferences, and you can view and edit them there too. To remove them, clear the field and save again.
 
 ### What leaves your computer
 

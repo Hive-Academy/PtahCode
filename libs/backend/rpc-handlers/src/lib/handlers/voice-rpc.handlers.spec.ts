@@ -26,6 +26,7 @@ import type {
   ElevenLabsClient,
 } from '@ptah-extension/voice-providers';
 
+import { runWithRpcSource } from '../remote-access';
 import { VoiceRpcHandlers } from './voice-rpc.handlers';
 
 jest.mock('node:fs/promises', () => {
@@ -1437,6 +1438,32 @@ describe('VoiceRpcHandlers', () => {
 
       expect(response.data).toEqual({ ok: true });
       expect(secretStore.setKey).toHaveBeenCalledWith('elevenlabs', '');
+    });
+
+    it('gives a paired device no storage error text', async () => {
+      const { rpc, secretStore } = buildSuite();
+      const planted = 'sk-planted-key-0123456789';
+      (secretStore.setKey as jest.Mock).mockRejectedValue(
+        new Error('cannot store ' + planted),
+      );
+      const save = () =>
+        rpc.handleMessage({
+          method: 'voice:setApiKey',
+          params: { providerId: 'elevenlabs', apiKey: planted },
+          correlationId: 'sak-device',
+        });
+      const remote = await runWithRpcSource(
+        { kind: 'remote', deviceId: 'd', clientId: 'c' },
+        save,
+      );
+      expect(remote.data).toEqual({
+        ok: false,
+        error: 'Could not save the voice setting.',
+      });
+      expect((await save()).data).toEqual({
+        ok: false,
+        error: 'cannot store ' + planted,
+      });
     });
 
     it('rejects a non-cloud providerId without storing', async () => {

@@ -45,6 +45,46 @@ describe('PERMISSION_EVALUATORS completeness', () => {
 });
 
 describe('settings:set', () => {
+  it.each([
+    ['agentOrchestration.codexAutoApprove', true],
+    ['agentOrchestration.codexAutoApprove', false],
+  ])('accepts valid %s values', (key, value) => {
+    expect(() =>
+      PERMISSION_EVALUATORS['settings:set']({
+        workspace: workspace(),
+        key: key as string,
+        value,
+        capabilities,
+      }),
+    ).not.toThrow();
+  });
+  it.each([
+    ['mcp.externalCallerAccess', 'full'],
+    ['mcp.externalCallerAccess', 'read-only'],
+  ])('refuses a remote write of %s through settings:set', (key, value) => {
+    expect(() =>
+      PERMISSION_EVALUATORS['settings:set']({
+        workspace: workspace(),
+        key,
+        value,
+        capabilities,
+      }),
+    ).toThrow();
+  });
+  it.each([
+    ['agentOrchestration.codexAutoApprove', 'true'],
+    ['mcp.externalCallerAccess', 'invalid'],
+  ])('refuses malformed %s values', (key, value) => {
+    expect(() =>
+      PERMISSION_EVALUATORS['settings:set']({
+        workspace: workspace(),
+        key,
+        value,
+        capabilities,
+      }),
+    ).toThrow();
+  });
+
   const evaluate = PERMISSION_EVALUATORS['settings:set'];
 
   it('computes the saved transition of a permission setting', () => {
@@ -186,9 +226,9 @@ describe('config:autopilot-toggle', () => {
     expect(() => evaluate({ ...base, target: '' })).toThrow(
       'Invalid target session',
     );
-    expect(() =>
-      evaluate({ ...base, target: 7 as unknown as string }),
-    ).toThrow('Invalid target session');
+    expect(() => evaluate({ ...base, target: 7 as unknown as string })).toThrow(
+      'Invalid target session',
+    );
   });
 });
 
@@ -229,18 +269,16 @@ describe('agent:setConfig', () => {
       ).toThrow('Invalid agent config');
   });
 
-  it('refuses codexAutoApprove and mcpExternalCallerAccess in any form', () => {
-    for (const params of [
-      { codexAutoApprove: true },
-      { codexAutoApprove: false },
-      { codexAutoApprove: undefined },
-      { mcpExternalCallerAccess: 'read-only' },
-      { mcpExternalCallerAccess: undefined },
-      { codexSandboxMode: 'read-only', mcpExternalCallerAccess: 'full' },
-    ])
-      expect(() =>
-        evaluate({ params, prepared: undefined, capabilities }),
-      ).toThrow('Remote field refused');
+  it.each([
+    { codexAutoApprove: true },
+    { codexAutoApprove: false },
+    { mcpExternalCallerAccess: 'read-only' },
+    { mcpExternalCallerAccess: 'full' },
+  ])('accepts permission controls %j', (params) => {
+    expect(evaluate({ params, prepared: undefined, capabilities })).toEqual({
+      before: new Map(),
+      after: new Map(),
+    });
   });
 
   it('refuses a lane change without its prepared write and the reverse', () => {
@@ -290,7 +328,7 @@ describe('remote refusal through the guard', () => {
       sdkLevel: 'ask',
     }),
     'agent:setConfig': () => ({
-      params: { codexAutoApprove: true },
+      params: { codexAutoApprove: 'invalid' },
       prepared: undefined,
       capabilities,
     }),

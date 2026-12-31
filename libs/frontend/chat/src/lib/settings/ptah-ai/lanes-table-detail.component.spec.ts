@@ -7,7 +7,10 @@ import {
   NativePopoverComponent,
   PtahButtonDirective,
 } from '@ptah-extension/ui';
-import { ProvidersSettingsStateService } from '@ptah-extension/core';
+import {
+  VSCodeService,
+  ProvidersSettingsStateService,
+} from '@ptah-extension/core';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import type { SystemCliMatrixRow } from './cli-matrix-rows';
 import { LanesTableDetailComponent } from './lanes-table-detail.component';
@@ -84,6 +87,21 @@ describe('LanesTableDetailComponent', () => {
     fixture.detectChanges();
     return { fixture, host: fixture.nativeElement as HTMLElement };
   }
+
+  it('offers Cursor key entry on a device without host sign-in capability', () => {
+    const availability = jest
+      .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+      .mockImplementation((method) => method !== 'agent:openCliSignIn');
+    try {
+      const { host } = mount(row('cursor'));
+      expect(
+        host.querySelector('[data-popover-kind="credentials"]')?.textContent,
+      ).toContain('Credentials');
+      expect(availability).toHaveBeenCalledWith('agent:setConfig');
+    } finally {
+      availability.mockRestore();
+    }
+  });
 
   it('shows provider, executable and the native behavior inline (decision 13)', () => {
     const { host } = mount();

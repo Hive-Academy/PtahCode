@@ -408,6 +408,20 @@ describe('SettingsRpcHandlers', () => {
           call<T>(h, 'settings:get', { key }),
         );
 
+      it.each([
+        ['be brief', 'be brief'],
+        [undefined, ''],
+        [{ path: '/private/x' }, ''],
+      ])('answers voice preferences stored as %j', async (stored, value) => {
+        const h = makeHarness();
+        h.workspaceProvider.getConfiguration.mockReturnValue(stored);
+        h.handlers.register();
+        expect(await remote(h, 'voice.agentPreferences')).toEqual({
+          success: true,
+          value,
+        });
+      });
+
       it.each([0, 1, 15, 50])(
         'answers the valid whole number %d',
         async (n) => {
@@ -448,6 +462,55 @@ describe('SettingsRpcHandlers', () => {
           error: 'Could not read setting',
         });
         expect(JSON.stringify(result)).not.toContain('/home/');
+      });
+
+      it('answers a plain value of a listed key without a descriptor', async () => {
+        const h = makeHarness();
+        h.workspaceProvider.getConfiguration.mockReturnValueOnce('openrouter');
+        h.handlers.register();
+        const key = 'skills.enhancement.provider';
+        expect(await remote(h, key)).toEqual({
+          success: true,
+          value: 'openrouter',
+        });
+        h.workspaceProvider.getConfiguration.mockReturnValueOnce({
+          apiKey: 'x',
+        });
+        expect(await remote(h, key)).toEqual({ success: true });
+      });
+
+      it('answers only the model fields of the CLI agents', async () => {
+        const h = makeHarness();
+        h.workspaceProvider.getConfiguration.mockReturnValue([
+          { id: 'a1', name: 'A', selectedModel: 'm', apiKey: 'planted-key' },
+        ]);
+        h.handlers.register();
+        expect(await remote(h, 'ptahCliAgents')).toEqual({
+          success: true,
+          value: [{ id: 'a1', selectedModel: 'm' }],
+        });
+      });
+
+      it('writes a listed key and hides the raw write error', async () => {
+        const h = makeHarness();
+        h.handlers.register();
+        const write = () =>
+          runWithRpcSource(
+            { kind: 'remote', deviceId: 'd', clientId: 'c' },
+            () =>
+              call(h, 'settings:set', {
+                key: 'agentOrchestration.laneRotation',
+                value: false,
+              }),
+          );
+        expect(await write()).toEqual({ success: true });
+        h.workspaceProvider.setConfiguration.mockRejectedValueOnce(
+          new Error('/private/path planted-key'),
+        );
+        expect(await write()).toEqual({
+          success: false,
+          error: 'Could not save setting',
+        });
       });
 
       it('answers no value for a key that has no descriptor', async () => {

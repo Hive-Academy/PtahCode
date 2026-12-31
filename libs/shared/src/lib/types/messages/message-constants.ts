@@ -304,6 +304,13 @@ export const MESSAGE_TYPES = {
   PERMISSION_SESSION_CLEANUP: 'permission:session-cleanup',
   PERMISSION_PROMPT_CANCELLED: 'permission:prompt-cancelled',
   PLAN_MODE_CHANGED: 'session:plan-mode-changed',
+  /**
+   * Backend → Frontend: a `config:autopilot-toggle` succeeded. Carries at most
+   * the session it re-gated; the page re-reads the saved level and the live
+   * level of its sessions through `config:autopilot-get` and trusts no level
+   * in the push.
+   */
+  AUTOPILOT_CHANGED: 'config:autopilotChanged',
   AGENT_MONITOR_SPAWNED: 'agent-monitor:spawned',
   /**
    * Backend → Frontend: a kept handoff moved the listed lanes onto the

@@ -343,16 +343,25 @@ export type CustomProviderLane = (typeof CUSTOM_PROVIDER_LANES)[number];
  */
 export const CUSTOM_PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 
+/** Matches `NON_AUTH_PROVIDER_KEY_SLOT_IDS.cursorAgentKey` in platform-core. */
+const CURSOR_AGENT_KEY_SLOT_ID = 'cursor';
+
 /**
  * True when `id` names a provider that ships in Ptah's own source.
  *
  * A user-defined entry may never take one of these ids: a settings file that
  * could re-declare `openrouter` would silently repoint a shipped, audited tile
  * at an arbitrary host. Includes the virtual `anthropic` direct-auth id, which
- * is not in `ANTHROPIC_PROVIDERS` but is just as reserved.
+ * is not in `ANTHROPIC_PROVIDERS` but is just as reserved, and `cursor`, whose
+ * key slot holds the Cursor CLI key: an entry with that id would send the key
+ * to its own address.
  */
 export function isBuiltInProviderId(id: string): boolean {
-  if (id === ANTHROPIC_DIRECT_PROVIDER_ID || id === ANTHROPIC_API_LANE_ENTRY.id)
+  if (
+    id === ANTHROPIC_DIRECT_PROVIDER_ID ||
+    id === ANTHROPIC_API_LANE_ENTRY.id ||
+    id === CURSOR_AGENT_KEY_SLOT_ID
+  )
     return true;
   return ANTHROPIC_PROVIDERS.some((provider) => provider.id === id);
 }

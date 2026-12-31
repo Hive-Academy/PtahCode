@@ -199,7 +199,7 @@ function isSandboxMode(value: unknown): value is CodexSandboxMode {
                     "
                     [ptahBusyDisabled]="
                       busy() ||
-                      (vscode.isRemoteClient &&
+                      (!vscode.fullAutoAvailable &&
                         choice.value === fullAccess &&
                         saved() !== fullAccess)
                     "
@@ -386,7 +386,7 @@ export class CodexSandboxSettingComponent implements OnInit {
 
   /** A radio pick: full access opens the confirm; any other mode saves at once. */
   protected select(mode: CodexSandboxMode): void {
-    if (this.busy() || (this.vscode.isRemoteClient && mode === FULL_ACCESS))
+    if (this.busy() || (!this.vscode.fullAutoAvailable && mode === FULL_ACCESS))
       return;
     if (mode === FULL_ACCESS) {
       if (this.saved() === FULL_ACCESS) return;
@@ -403,7 +403,8 @@ export class CodexSandboxSettingComponent implements OnInit {
   }
 
   protected confirmFullAccess(): void {
-    if (this.vscode.isRemoteClient || !this.confirming() || this.busy()) return;
+    if (!this.vscode.fullAutoAvailable || !this.confirming() || this.busy())
+      return;
     this.confirming.set(false);
     void this.save(FULL_ACCESS);
   }
@@ -451,7 +452,7 @@ export class CodexSandboxSettingComponent implements OnInit {
    */
   private async write(mode: CodexSandboxMode): Promise<WriteResult> {
     if (
-      this.vscode.isRemoteClient &&
+      !this.vscode.fullAutoAvailable &&
       mode === FULL_ACCESS &&
       this.saved() !== FULL_ACCESS
     ) {

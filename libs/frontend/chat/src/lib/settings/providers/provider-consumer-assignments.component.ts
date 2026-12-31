@@ -850,14 +850,14 @@ const TIMEOUT_DEFAULT_SEC = 120;
           }
         }
         <!-- The seventh role (TASK_2026_646 Req 1): its own component, reading agent:getConfig. -->
-        @if (isRemoteClient) {
+        @if (!canChangeRoutingModel()) {
           <ptah-desktop-only-notice
             text="Change the routing model in the desktop app."
             data-testid="decision-model-desktop-only"
           />
         }
         <ptah-decision-model-row
-          [disabled]="disabled() || isRemoteClient"
+          [disabled]="disabled() || !canChangeRoutingModel()"
           [providers]="extraProviders()"
           (setupProviderRequested)="onSetupProvider($event)"
         />
@@ -907,7 +907,9 @@ export class ProviderConsumerAssignmentsComponent {
   private readonly appState = inject(AppStateManager);
   private readonly vscode = inject(VSCodeService);
   /** The host refuses the decision-model fields of `agent:setConfig`; the method list cannot say so. */
-  protected readonly isRemoteClient = this.vscode.isRemoteClient;
+  protected readonly canChangeRoutingModel = computed(() =>
+    this.vscode.isAvailableRemotely('agent:setConfig'),
+  );
   private readonly settingsAvailable = computed(() =>
     this.vscode.isAvailableRemotely('settings:set'),
   );

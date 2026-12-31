@@ -69,6 +69,7 @@ import type {
 } from '@ptah-extension/auth-providers';
 import {
   CODEX_PROXY_TOKEN_PLACEHOLDER,
+  MESSAGE_TYPES,
   type AuthEnv,
   type PermissionLevel,
 } from '@ptah-extension/shared';
@@ -245,6 +246,7 @@ function makeHarness(
       ) => void;
       capStartLevel: (sessionId: string, level: PermissionLevel) => () => void;
     } | null;
+    webviewManager?: { broadcastMessage: jest.Mock };
   } = {},
 ): Harness {
   const logger = createMockLogger();
@@ -309,6 +311,7 @@ function makeHarness(
     undefined,
     opts.botOwnershipGuard ?? null,
     opts.chatSession ?? null,
+    opts.webviewManager,
   );
 
   return {
@@ -664,6 +667,79 @@ describe('ConfigRpcHandlers', () => {
   // -------------------------------------------------------------------------
   // config:autopilot-toggle
   // -------------------------------------------------------------------------
+
+  describe('config:autopilot-toggle push to every client', () => {
+    function pushingHarness(): {
+      h: Harness;
+      broadcastMessage: jest.Mock;
+    } {
+      const broadcastMessage = jest.fn().mockResolvedValue(undefined);
+      const h = makeHarness({ webviewManager: { broadcastMessage } });
+      h.handlers.register();
+      return { h, broadcastMessage };
+    }
+
+    it('pushes the change with the re-gated session after a toggle', async () => {
+      const { h, broadcastMessage } = pushingHarness();
+      await call(h, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'yolo',
+        sessionId: 'sess-1',
+      });
+      expect(broadcastMessage).toHaveBeenCalledTimes(1);
+      expect(broadcastMessage).toHaveBeenCalledWith(
+        MESSAGE_TYPES.AUTOPILOT_CHANGED,
+        { sessionId: 'sess-1' },
+      );
+    });
+
+    it('pushes with no session when the toggle re-gates none', async () => {
+      const { h, broadcastMessage } = pushingHarness();
+      await call(h, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'auto-edit',
+        sessionId: null,
+      });
+      expect(broadcastMessage).toHaveBeenCalledWith(
+        MESSAGE_TYPES.AUTOPILOT_CHANGED,
+        {},
+      );
+    });
+
+    it('pushes nothing after a refused toggle', async () => {
+      const { h, broadcastMessage } = pushingHarness();
+      const response = await h.rpcHandler.handleMessage({
+        method: 'config:autopilot-toggle',
+        params: { enabled: true, permissionLevel: 'nuke' },
+        correlationId: 'corr',
+      });
+      expect(response.success).toBe(false);
+      expect(broadcastMessage).not.toHaveBeenCalled();
+    });
+
+    it('pushes nothing when the level cannot be saved', async () => {
+      const { h, broadcastMessage } = pushingHarness();
+      h.configManager.set.mockRejectedValue(new Error('disk full'));
+      const response = await h.rpcHandler.handleMessage({
+        method: 'config:autopilot-toggle',
+        params: { enabled: true, permissionLevel: 'yolo' },
+        correlationId: 'corr',
+      });
+      expect(response.success).toBe(false);
+      expect(broadcastMessage).not.toHaveBeenCalled();
+    });
+
+    it('keeps the toggle successful when the push cannot be delivered', async () => {
+      const { h, broadcastMessage } = pushingHarness();
+      broadcastMessage.mockRejectedValue(new Error('no window'));
+      const result = await call<{ enabled: boolean }>(
+        h,
+        'config:autopilot-toggle',
+        { enabled: true, permissionLevel: 'yolo' },
+      );
+      expect(result.enabled).toBe(true);
+    });
+  });
 
   describe('config:autopilot-toggle', () => {
     it('rejects an invalid permission level', async () => {

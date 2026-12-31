@@ -22,7 +22,7 @@ export class PiSettingsRpcHandlers {
     this.rpc.registerMethod<PiSettingsAction, PiSettingsResult>(
       'provider:piSettings',
       async (action) => {
-        if (currentRpcSource().kind !== 'desktop')
+        if (currentRpcSource().kind === 'internal')
           throw new Error('Pi settings require the desktop window.');
         const handle = this.settings();
         if (!handle)

@@ -71,6 +71,7 @@ import {
   VOICE_AGENT_PREFERENCES_LIMIT,
   voiceAgentPreferences,
   findAdvancedSetting,
+  REMOTE_READABLE_SETTING_KEYS,
   validateAdvancedSettingValue,
 } from '@ptah-extension/shared';
 import type { BackgroundRole, RpcMethodName } from '@ptah-extension/shared';
@@ -137,20 +138,39 @@ const SETTINGS_SET_DENIED_KEYS: ReadonlySet<string> = new Set([
 
 const REMOTE_SETTING_READ_ERROR = 'Could not read setting';
 
+/** The model fields of the saved CLI agents; every other field is left out. */
+const remoteCliAgents = z.array(
+  z.object({
+    id: z.string(),
+    selectedModel: z.string().optional(),
+    tierMappings: z
+      .object({
+        opus: z.string().optional(),
+        sonnet: z.string().optional(),
+        haiku: z.string().optional(),
+      })
+      .optional(),
+  }),
+);
+
 /**
- * The `settings:get` answer for a remote caller: the value only when the key's
- * descriptor accepts it (for `canvas.maxRunningSessions`, a whole number from
- * 0 to 50), otherwise no value. A key without a descriptor is never answered.
+ * The `settings:get` answer for a remote caller. Only a listed key is
+ * answered. The value is left out when the key's descriptor refuses it, or
+ * when a key without a descriptor holds anything but a plain value.
  */
 function remoteSettingAnswer(
   key: string,
   value: unknown,
 ): { success: true; value?: unknown } | { success: false; error: string } {
+  if (!REMOTE_READABLE_SETTING_KEYS.includes(key))
+    return { success: false, error: REMOTE_SETTING_READ_ERROR };
+  if (key === 'ptahCliAgents')
+    return { success: true, value: remoteCliAgents.parse(value ?? []) };
   const descriptor = findAdvancedSetting(key);
-  if (!descriptor) return { success: false, error: REMOTE_SETTING_READ_ERROR };
-  return validateAdvancedSettingValue(descriptor, value).ok
-    ? { success: true, value }
-    : { success: true };
+  const valid = descriptor
+    ? validateAdvancedSettingValue(descriptor, value).ok
+    : value === null || ['string', 'number', 'boolean'].includes(typeof value);
+  return valid ? { success: true, value } : { success: true };
 }
 
 @injectable()
@@ -274,7 +294,7 @@ export class SettingsRpcHandlers {
         if (params.key === BENCHMARK_SOURCES_KEY) {
           return validateBenchmarkSources(value);
         }
-        if (!remote && params.key === VOICE_AGENT_PREFERENCES_KEY) {
+        if (params.key === VOICE_AGENT_PREFERENCES_KEY) {
           return { success: true, value: voiceAgentPreferences(value) ?? '' };
         }
         return remote
@@ -421,7 +441,12 @@ export class SettingsRpcHandlers {
           } as unknown as Error);
           return {
             success: false,
-            error: error instanceof Error ? error.message : String(error),
+            error:
+              source.kind === 'remote'
+                ? 'Could not save setting'
+                : error instanceof Error
+                  ? error.message
+                  : String(error),
           };
         }
       };

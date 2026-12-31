@@ -11,6 +11,7 @@ import type {
   BackgroundEligibilityResult,
   ConfigGetScopesResult,
   RpcMethodName,
+  RpcMethodParams,
   ScopedSettingEntry,
   SetupPairState,
 } from '@ptah-extension/shared';
@@ -1426,6 +1427,130 @@ describe('ProvidersSettingsStateService', () => {
     ).toBe(false);
     expect(JSON.stringify(service.commit())).not.toContain('private-key');
   });
+  it('uses the projected override unchanged for a saved custom connection', async () => {
+    const stored = {
+      id: 'fixture-gateway',
+      name: 'Fixture gateway',
+      baseUrl: 'https://saved.test/v1',
+      lane: 'anthropic',
+    };
+    const baseUrl = 'https://override.test/';
+    handlers.set('provider:listCustomEntries', async () =>
+      success({ entries: [stored] }),
+    );
+    handlers.set('llm:getProviderBaseUrl', async () =>
+      success({ baseUrl, defaultBaseUrl: stored.baseUrl }),
+    );
+    await service.refreshConnections();
+    await service.refreshConnectionSetup(stored.id);
+    expect(service.connectionSetup().data).toMatchObject({
+      customName: stored.name,
+      baseUrl,
+    });
+  });
+
+  it('prefills custom entry tiers on edit, preserving explicit main-agent overrides', async () => {
+    let stored = {
+      id: 'fixture-gateway',
+      name: 'Fixture gateway',
+      baseUrl: 'https://saved.test/v1',
+      lane: 'anthropic' as const,
+      authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
+      keyPrefix: '',
+      helpUrl: '',
+      defaultTiers: {
+        sonnet: 'saved-everyday',
+        opus: 'saved-complex',
+        haiku: 'saved-fast',
+      },
+    };
+    handlers.set('provider:listCustomEntries', async () =>
+      success({ entries: [stored] }),
+    );
+    handlers.set('provider:getModelTiers', async () =>
+      success({ sonnet: null, opus: 'explicit-complex', haiku: null }),
+    );
+    const reviewed = await verifiedConnection();
+    await service.refreshConnections();
+    await service.refreshConnectionSetup(stored.id);
+    expect(service.connectionSetup().data).toEqual({
+      providerId: stored.id,
+      baseUrl: stored.baseUrl,
+      customName: stored.name,
+      customProtocol: stored.lane,
+      tiers: {
+        sonnet: 'saved-everyday',
+        opus: 'explicit-complex',
+        haiku: 'saved-fast',
+      },
+    });
+    handlers.set('provider:updateCustomEntry', async (params) => {
+      const { changes } =
+        params as RpcMethodParams<'provider:updateCustomEntry'>;
+      stored = {
+        ...stored,
+        name: changes.name ?? stored.name,
+        defaultTiers: changes.defaultTiers ?? stored.defaultTiers,
+      };
+      return success({ entry: stored });
+    });
+    await service.verifyDraft({
+      probeId: 'draft-check',
+      providerId: stored.id,
+      authMode: 'custom',
+    });
+    const rename = connectionDraft({
+      providerId: stored.id,
+      authMode: 'custom',
+      customIntent: 'edit',
+      customName: 'Renamed gateway',
+      customProtocol: 'anthropic',
+      credential: null,
+      baseUrl: null,
+      tiers: {
+        everyday: 'saved-everyday',
+        complex: 'explicit-complex',
+        fast: 'saved-fast',
+      },
+    });
+    call.mockClear();
+    await service.connectProvider(rename, reviewed);
+    expect(service.commit().status).toBe('saved');
+    expect(call).toHaveBeenCalledWith(
+      'provider:updateCustomEntry',
+      {
+        id: stored.id,
+        changes: { id: stored.id, name: 'Renamed gateway', lane: 'anthropic' },
+      },
+      undefined,
+    );
+    expect(stored.defaultTiers.opus).toBe('saved-complex');
+    await service.refreshConnectionSetup(stored.id);
+    expect(service.connectionSetup().data?.customName).toBe('Renamed gateway');
+    expect(service.connectionSetup().data?.tiers.opus).toBe('explicit-complex');
+
+    // Editing one default must not copy the unrelated main-agent override.
+    await service.connectProvider(
+      {
+        ...rename,
+        editedTiers: ['everyday'],
+        tiers: { ...rename.tiers, everyday: 'edited-everyday' },
+      },
+      reviewed,
+    );
+    expect(service.commit().status).toBe('saved');
+    expect(stored.defaultTiers).toEqual({
+      sonnet: 'edited-everyday',
+      opus: 'saved-complex',
+      haiku: 'saved-fast',
+    });
+    handlers.set('provider:getModelTiers', async () =>
+      success({ sonnet: null, opus: null, haiku: null }),
+    );
+    await service.refreshConnectionSetup(stored.id);
+    expect(service.connectionSetup().data?.tiers).toEqual(stored.defaultTiers);
+  });
+
   it('reads existing connection endpoint and models without returning credentials', async () => {
     await service.open();
     handlers.set('llm:getProviderBaseUrl', async () =>
@@ -1995,7 +2120,7 @@ describe('ProvidersSettingsStateService', () => {
     ).toBe(false);
   });
 
-  it('creates custom metadata separately from its credential without activating', async () => {
+  it('creates custom metadata and its credential in one write without activating', async () => {
     const reviewed = await verifiedConnection();
     await service.verifyDraft({
       probeId: 'draft-check',
@@ -2003,7 +2128,9 @@ describe('ProvidersSettingsStateService', () => {
       authMode: 'custom',
     });
     handlers.set('provider:addCustomEntry', async (params) =>
-      success({ entry: params }),
+      success({
+        entry: (params as RpcMethodParams<'provider:addCustomEntry'>).entry,
+      }),
     );
     call.mockClear();
     await service.connectProvider(
@@ -2022,7 +2149,16 @@ describe('ProvidersSettingsStateService', () => {
     expect(metadata).toMatchObject({
       entry: { id: 'my-endpoint', lane: 'openai', name: 'My endpoint' },
     });
-    expect(JSON.stringify(metadata)).not.toContain('private-key');
+    expect(metadata).toHaveProperty('apiKey', 'private-key');
+    expect(
+      JSON.stringify((metadata as { entry: unknown }).entry),
+    ).not.toContain('private-key');
+    expect(
+      call.mock.calls.some(
+        ([method]) =>
+          method === 'auth:setApiKey' || method === 'auth:saveSettings',
+      ),
+    ).toBe(false);
     expect(service.commit().status).toBe('saved');
   });
 

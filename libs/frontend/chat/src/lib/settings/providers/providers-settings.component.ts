@@ -793,7 +793,7 @@ function apiUsageRows(
             </section>
           }
         </div>
-        @if (accountsAvailable && !isRemoteClient) {
+        @if (accountsAvailable && embeddingKeyAvailable()) {
           @defer (on immediate) {
             <ptah-embedding-key class="block" data-glass-surface="content" />
           }
@@ -820,7 +820,7 @@ function apiUsageRows(
              Models & Tiers tab repeats that feedback inline (its focus trap is outside the page toast). -->
         <div class="relative z-[60]">
           <ptah-connection-detail-drawer
-            [piSettingsAvailable]="accountsAvailable && !isRemoteClient"
+            [piSettingsAvailable]="piSettingsAvailable()"
             [connection]="connection"
             [status]="drawerStatus(connection)"
             [lastCheck]="lastCheckOf(connection.id)"
@@ -874,7 +874,7 @@ function apiUsageRows(
       @defer (when wizardOpen(); prefetch on idle) {
         @for (session of [wizardSession()]; track session) {
           <ptah-provider-setup-wizard
-            [piSettingsAvailable]="accountsAvailable && !isRemoteClient"
+            [piSettingsAvailable]="piSettingsAvailable()"
             [open]="true"
             [deepLinkProviderId]="wizardProviderId()"
             [offeredProviderSessionIds]="offeredProviderSessionIds()"
@@ -887,6 +887,7 @@ function apiUsageRows(
             [defaultsResolvable]="wizardDefaults()"
             [providersWithDefaults]="providersWithDefaults()"
             [connectedProviderIds]="connectedProviderIds()"
+            [reservedCustomIds]="reservedCustomIds()"
             [connectionsStatus]="catalogStatus()"
             [saving]="saving()"
             (retryConnectionsRequested)="state.refreshConnections()"
@@ -989,8 +990,18 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   protected readonly accountsAvailable = inject(VSCodeService).isElectron;
   protected readonly piSetupHint = PI_UNCONFIGURED_STATUS.signInHint;
   /** embedder:settings is host-only: a paired browser never mounts the key card. */
-  protected readonly isRemoteClient = inject(VSCodeService).isRemoteClient;
   private readonly vscode = inject(VSCodeService);
+  protected readonly embeddingKeyAvailable = computed(() =>
+    this.vscode.isAvailableRemotely('embedder:key'),
+  );
+  protected readonly piSettingsAvailable = computed(
+    () =>
+      this.accountsAvailable &&
+      this.vscode.isAvailableRemotely('provider:piSettings'),
+  );
+  private readonly enhancementAvailable = computed(() =>
+    this.vscode.isAvailableRemotely('settings:get'),
+  );
   /** Setup always ends in a stored credential or endpoint; a paired phone may do neither. */
   protected readonly canConnect = computed(() =>
     this.vscode.isAvailableRemotely('auth:setApiKey'),
@@ -1224,7 +1235,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   });
   private readonly visibleConnections = computed(() => {
     const entries = this.state.connections().data ?? [];
-    return this.accountsAvailable && !this.isRemoteClient
+    return this.piSettingsAvailable()
       ? entries
       : entries.filter((entry) => entry.id !== 'ptah-pi');
   });
@@ -1249,6 +1260,14 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
       this.connections().filter(
         (entry) => entry.configured || entry.keyUnreadable,
       ).length,
+  );
+  protected readonly reservedCustomIds = computed(
+    () =>
+      new Set(
+        (this.state.connections().data ?? [])
+          .filter((entry) => entry.custom)
+          .map((entry) => entry.id),
+      ),
   );
   protected readonly connectedProviderIds = computed(() => {
     if (this.state.connections().status !== 'ready') return new Set<string>();
@@ -1371,12 +1390,12 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
             : null,
       curatorProvider:
         memory.status === 'ready' ? (memory.data?.curatorProvider ?? '') : null,
-      enhancementProvider: this.isRemoteClient
+      enhancementProvider: !this.enhancementAvailable()
         ? null
         : enhancement.status === 'ready'
           ? (enhancement.data?.provider ?? '')
           : null,
-      enhancementUnavailable: this.isRemoteClient,
+      enhancementUnavailable: !this.enhancementAvailable(),
       cliAgents: agents.status === 'ready' ? agents.data : null,
       codexHome: this.codexHome(),
       codexApiSaved:
@@ -1509,7 +1528,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     const sources = [
       this.state.route(),
       this.state.memory(),
-      ...(this.isRemoteClient ? [] : [this.state.enhancement()]),
+      ...(this.enhancementAvailable() ? [this.state.enhancement()] : []),
       this.state.cliAgents(),
       this.state.orchestration(),
     ];

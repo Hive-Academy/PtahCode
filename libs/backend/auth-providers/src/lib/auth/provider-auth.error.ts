@@ -36,6 +36,11 @@ export async function missingProviderKeyMessage(
   return `The address of ${name} changed, so its saved API key is not used. Enter the ${name} API key again for the new address in Settings.`;
 }
 
+/** Why a custom connection has no key: a key of the shell is never used for it. */
+export function missingCustomKeyMessage(providerName: string): string {
+  return `No API key configured for ${providerName}. Ptah does not send a key from your shell to a custom endpoint. Save the key in Settings. If the server ignores the key, save "local" as the key.`;
+}
+
 /** Fail-closed message for a provider id the registry does not know. */
 export function unavailableProviderMessage(providerId: string): string {
   return `Provider '${providerId}' is not available in this version of Ptah. Choose a provider in Settings.`;

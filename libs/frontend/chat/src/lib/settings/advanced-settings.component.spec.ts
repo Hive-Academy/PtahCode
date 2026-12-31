@@ -120,6 +120,7 @@ describe('AdvancedSettingsComponent', () => {
     isElectron: boolean,
     /** Methods the host refuses; set only for a remote client. */
     unavailable: readonly string[] = [],
+    isRemoteClient = unavailable.length > 0,
   ): Promise<void> {
     TestBed.configureTestingModule({
       imports: [AdvancedSettingsComponent],
@@ -130,7 +131,7 @@ describe('AdvancedSettingsComponent', () => {
           useValue: {
             isAvailableRemotely: (method: string) =>
               !unavailable.includes(method),
-            isRemoteClient: unavailable.length > 0,
+            isRemoteClient,
             isElectron,
           },
         },
@@ -172,6 +173,28 @@ describe('AdvancedSettingsComponent', () => {
     await fixture.whenStable();
     fixture.detectChanges();
   }
+
+  it.each([
+    { unavailable: [], available: true },
+    { unavailable: ['remoteAccess:disable'], available: false },
+    { unavailable: ['remoteAccess:signOutAllDevices'], available: false },
+    {
+      unavailable: ['remoteAccess:disable', 'remoteAccess:signOutAllDevices'],
+      available: false,
+    },
+  ])(
+    'renders paired-device controls only when both actions are available: $available',
+    async ({ unavailable, available }) => {
+      await render(true, unavailable, true);
+      expect(
+        !!element.querySelector('ptah-remote-access-device-controls'),
+      ).toBe(available);
+      expect(!!element.querySelector('ptah-remote-access-remote-hint')).toBe(
+        !available,
+      );
+      expect(element.querySelector('ptah-remote-access-setting')).toBeNull();
+    },
+  );
 
   const lm = () =>
     fixture.debugElement

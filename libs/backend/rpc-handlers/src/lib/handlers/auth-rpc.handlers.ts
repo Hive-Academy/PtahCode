@@ -330,6 +330,19 @@ export class AuthRpcHandlers {
       this.invalidateAuthStatusCache(),
     );
 
+    // A key can also be saved together with an address, outside this class.
+    this.connectionChecks.onClear((providerId) => {
+      this.invalidateAuthStatusCache();
+      try {
+        this.providerModels.clearCache(providerId);
+      } catch (error: unknown) {
+        // The key is already saved or deleted, so this must not fail the call.
+        this.logger.warn('Could not clear the model list of a connection', {
+          errorType: error instanceof Error ? error.name : 'unknown',
+        });
+      }
+    });
+
     this.logger.debug('Auth RPC handlers registered', {
       methods: AuthRpcHandlers.METHODS,
     });

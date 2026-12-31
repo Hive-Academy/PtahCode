@@ -104,11 +104,11 @@ describe('CursorCredentialPopoverComponent', () => {
     TestBed.resetTestingModule();
   });
 
-  it('keeps key status readable remotely, hides key actions and refuses direct writes', async () => {
+  it('keeps key status readable, hides key actions and refuses writes while the host does not allow them', async () => {
     fixture.destroy();
     jest
-      .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
-      .mockReturnValue(true);
+      .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+      .mockImplementation((method) => method !== 'agent:setConfig');
     fixture = TestBed.createComponent(CursorCredentialPopoverComponent);
     fixture.detectChanges();
     expect(keyInput()).toBeNull();
@@ -119,6 +119,16 @@ describe('CursorCredentialPopoverComponent', () => {
     await fixture.componentInstance['save']();
     await fixture.componentInstance['remove']();
     expect(state.saveCursorCredential).not.toHaveBeenCalled();
+  });
+
+  it('lets a paired device change the key', () => {
+    fixture.destroy();
+    const vscode = TestBed.inject(VSCodeService);
+    jest.spyOn(vscode, 'isRemoteClient', 'get').mockReturnValue(true);
+    jest.spyOn(vscode, 'isAvailableRemotely').mockReturnValue(true);
+    fixture = TestBed.createComponent(CursorCredentialPopoverComponent);
+    fixture.detectChanges();
+    expect(keyInput()).not.toBeNull();
   });
 
   it('is a titled dialog with the help copy and the stored-key status from cursorApiKeyStored (#64)', () => {

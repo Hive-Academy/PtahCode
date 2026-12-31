@@ -20,12 +20,14 @@ describe('CliLaneDefaultsStore remote permission transitions', () => {
   let store: CliLaneDefaultsStore;
   let request: SettingsSaveRequest;
   let remote: boolean;
+  let capable: boolean;
   let saveSettings: jest.Mock;
   let save: jest.Mock;
   const saved = signal<Choice | undefined>(full);
   const fullDefault = signal(true);
   beforeEach(() => {
     remote = true;
+    capable = false;
     saved.set(full);
     fullDefault.set(true);
     saveSettings = jest.fn(async () => true);
@@ -39,8 +41,8 @@ describe('CliLaneDefaultsStore remote permission transitions', () => {
         {
           provide: VSCodeService,
           useValue: {
-            get isRemoteClient() {
-              return remote;
+            get fullAutoAvailable() {
+              return !remote || capable;
             },
           },
         },
@@ -115,6 +117,14 @@ describe('CliLaneDefaultsStore remote permission transitions', () => {
     saved.set(lower);
     expect(await request.undo!()).toBe(false);
     expect(saveSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows full-access save and reset on a capable device', async () => {
+    capable = true;
+    saved.set(lower);
+    await store.save('codex', 'Codex', full);
+    await store.reset('codex', 'Codex');
+    expect(saveSettings).toHaveBeenCalledTimes(2);
   });
 
   it('preserves desktop Undo and reset behavior', async () => {

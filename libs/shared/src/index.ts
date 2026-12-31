@@ -88,6 +88,7 @@ export * from './lib/types/agent-turn-usage.types';
 export * from './lib/types/agent-action.types';
 export * from './lib/utils/agent-budget-policy';
 export * from './lib/types/advanced-settings.types';
+export * from './lib/types/remote-setting-keys';
 export * from './lib/type-guards/guards';
 export * from './lib/cli-version-label';
 export * from './lib/utils/message-normalizer';

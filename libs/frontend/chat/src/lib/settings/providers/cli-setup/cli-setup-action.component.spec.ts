@@ -14,7 +14,11 @@ describe('CliSetupActionComponent', () => {
     lines: [],
   };
   const available = signal(true);
+  const signInAvailable = signal(true);
   const service = {
+    get signInAvailable() {
+      return available() && signInAvailable();
+    },
     get available() {
       return available();
     },
@@ -39,6 +43,7 @@ describe('CliSetupActionComponent', () => {
   beforeEach(() => {
     state.set(null);
     available.set(true);
+    signInAvailable.set(true);
     jest.clearAllMocks();
     TestBed.configureTestingModule({
       imports: [CliSetupActionComponent],
@@ -56,6 +61,14 @@ describe('CliSetupActionComponent', () => {
     });
   });
 
+  it('hides terminal sign-in independently of installation', () => {
+    signInAvailable.set(false);
+    const { fixture, root, button } = render();
+    expect(button('Install')).toBeDefined();
+    fixture.componentRef.setInput('phase', 'signed-out');
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="cli-setup-sign-in"]')).toBeNull();
+  });
   it('offers one Install, shows progress and details, then Retry and a live result', async () => {
     const { fixture, root, button } = render();
     expect(root.querySelectorAll('button')).toHaveLength(1);
