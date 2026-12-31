@@ -25,12 +25,18 @@ export interface MemoryDisplay {
 /** The first 60 characters. A marker counts as one, so none is cut in half. */
 const TITLE_START_RE = /^(?:⟦U\+[0-9A-F]{4,6}⟧|[\s\S]){0,60}/u;
 
-/** Takes text that is already revealed. */
+/**
+ * The subject, or else the first words of the content. Only a single word
+ * longer than the limit is cut. Takes text that is already revealed.
+ */
 function memoryTitle(subject: string, content: string): string {
   if (subject.trim()) return subject.trim();
   const whole = content.trim();
+  if (whole === '') return 'No subject';
   const start = TITLE_START_RE.exec(whole)?.[0] ?? '';
-  return `No subject: ${start}${whole.length > start.length ? '…' : ''}`;
+  if (start.length === whole.length) return whole;
+  const endsInsideWord = /\S/.test(whole.charAt(start.length));
+  return `${endsInsideWord ? start.replace(/\s+\S*$/, '') : start.trimEnd()}…`;
 }
 
 /**

@@ -21,3 +21,16 @@ export function sourcesLabel(entry: { readonly sourceCount: number }): string {
 export function memoriesLabel(count: number): string {
   return `${count} ${count === 1 ? 'memory' : 'memories'}`;
 }
+
+/** "3 sources, 128 documents and 5 memories"; no memories are not named. */
+export function exportedLabel(receipt: {
+  readonly sourceCount: number;
+  readonly documentCount: number;
+  readonly memoryCount: number;
+}): string {
+  const sources = sourcesLabel(receipt);
+  const documents = documentsLabel(receipt);
+  return receipt.memoryCount > 0
+    ? `${sources}, ${documents} and ${memoriesLabel(receipt.memoryCount)}`
+    : `${sources} and ${documents}`;
+}

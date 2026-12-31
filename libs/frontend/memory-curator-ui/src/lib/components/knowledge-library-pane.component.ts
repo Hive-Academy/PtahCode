@@ -26,6 +26,7 @@ import { KnowledgeExportActionsComponent } from './knowledge-export-actions.comp
 import { KnowledgeImportedMemoriesPanelComponent } from './knowledge-imported-memories-panel.component';
 import {
   documentsLabel,
+  exportedLabel,
   memoriesLabel,
   sourcesLabel,
 } from './knowledge-labels';
@@ -133,12 +134,7 @@ const SOURCE_KINDS: readonly {
       @if (state.exportReceipt(); as receipt) {
         <ptah-alert tone="success" live="polite">
           <span data-testid="knowledge-export-receipt">
-            Exported {{ sourcesLabel(receipt) }} and
-            {{ documentsLabel(receipt) }}
-            @if (receipt.memoryCount > 0) {
-              and {{ memoriesLabel(receipt.memoryCount) }}
-            }
-            to {{ receipt.fileName }}.
+            Exported {{ exportedLabel(receipt) }} to {{ receipt.fileName }}.
           </span>
         </ptah-alert>
       }
@@ -566,6 +562,7 @@ export class KnowledgeLibraryPaneComponent implements OnInit, OnDestroy {
   protected readonly state = inject(KnowledgeStateService);
   protected readonly sourceKinds = SOURCE_KINDS;
   protected readonly documentsLabel = documentsLabel;
+  protected readonly exportedLabel = exportedLabel;
   protected readonly memoriesLabel = memoriesLabel;
   protected readonly sourcesLabel = sourcesLabel;
 

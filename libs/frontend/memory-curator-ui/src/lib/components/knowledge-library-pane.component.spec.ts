@@ -862,7 +862,7 @@ describe('KnowledgeLibraryPaneComponent', () => {
       render();
 
       expect(text('knowledge-export-receipt')).toBe(
-        'Exported 1 source and 4 documents and 3 memories to handbook.json.',
+        'Exported 1 source, 4 documents and 3 memories to handbook.json.',
       );
     });
 
@@ -1009,7 +1009,7 @@ describe('KnowledgeLibraryPaneComponent', () => {
 
       expect(
         query('knowledge-accept-memory-m1')?.getAttribute('aria-label'),
-      ).toBe('Accept: No subject: Use tabs.');
+      ).toBe('Accept: Use tabs.');
     });
 
     describe('hidden characters', () => {
@@ -1108,7 +1108,7 @@ describe('KnowledgeLibraryPaneComponent', () => {
 
         expect(
           query('knowledge-accept-memory-m1')?.getAttribute('aria-label'),
-        ).toBe(`Accept: No subject: ${'a'.repeat(59)}⟦U+E0049⟧…`);
+        ).toBe(`Accept: ${'a'.repeat(59)}⟦U+E0049⟧…`);
       });
     });
 
