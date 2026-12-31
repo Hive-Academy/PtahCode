@@ -3924,6 +3924,88 @@ describe('UsageAnalyticsService ledger valuation', () => {
     });
   });
 
+  it('leaves Codex usage before the first model unattributed and unpriced', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, CODEX_HOME: dir });
+    const timestamp = new Date(timestampMs).toISOString();
+    const date = timestamp.slice(0, 10);
+    const folder = join(dir, 'sessions', ...date.split('-'));
+    mkdirSync(folder, { recursive: true });
+    const count = {
+      timestamp,
+      type: 'event_msg',
+      payload: {
+        type: 'token_count',
+        info: { last_token_usage: { input_tokens: 10, output_tokens: 1 } },
+      },
+    };
+    for (const id of ['imported', 'legacy']) {
+      writeFileSync(
+        join(folder, `rollout-${date}T00-00-00-${id}.jsonl`),
+        [
+          { timestamp, type: 'session_meta', payload: { id } },
+          count,
+          { timestamp, type: 'turn_context', payload: { model: 'gpt-4' } },
+          count,
+        ]
+          .map((row) => `${JSON.stringify(row)}\n`)
+          .join(''),
+      );
+    }
+    const row = { ...usage, providerId: 'codex', cacheReadTokens: 0 };
+    for (const [eventKey, modelId, inputTokens] of [
+      ['before', UNATTRIBUTED_MODEL_ID, 10],
+      ['after', 'gpt-4', 20],
+    ] as const) {
+      await repository.recordUsage({
+        ...row,
+        sessionId: 'imported',
+        nativeThreadId: 'imported',
+        runId: 'imported',
+        producer: 'transcript-replay',
+        source: 'replay',
+        eventKey,
+        turnId: eventKey,
+        modelId,
+        inputTokens,
+      });
+    }
+    // A row that predates the rollout import, so only the lookup can withhold its model.
+    await repository.recordUsage({
+      ...row,
+      sessionId: 'legacy',
+      nativeThreadId: 'legacy',
+      modelId: UNATTRIBUTED_MODEL_ID,
+      inputTokens: 40,
+    });
+    const price = jest.fn(async () => ({
+      costUsd: 0.5,
+      cacheSavingsUsd: null,
+      costSource: 'model-priced' as const,
+      priceSource: 'openrouter' as const,
+    }));
+    const summary = await new UsageAnalyticsService(
+      { read: async () => empty },
+      { price },
+      { warn: jest.fn() },
+      repository,
+    ).summarize({ range: 7 }, workspace);
+    expect(price).toHaveBeenCalledTimes(1);
+    expect(
+      summary.facts.map((fact) => [
+        fact.modelId,
+        fact.costUsd,
+        fact.inputUncachedTokens,
+      ]),
+    ).toEqual(
+      expect.arrayContaining([
+        [UNATTRIBUTED_MODEL_ID, null, 10],
+        [UNATTRIBUTED_MODEL_ID, null, 40],
+        ['gpt-4', 0.5, 20],
+      ]),
+    );
+    expect(summary.facts).toHaveLength(3);
+  });
+
   it('prices known models and enriches legacy rows before a slow Codex spend scan finishes', async () => {
     await repository.recordUsage(usage);
     await repository.recordUsage({

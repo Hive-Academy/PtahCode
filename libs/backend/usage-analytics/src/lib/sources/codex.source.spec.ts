@@ -537,6 +537,70 @@ describe('CodexSource', () => {
     );
   });
 
+  it.each([
+    ['usage', { last_token_usage: { input_tokens: 10 } }, null],
+    [
+      'cumulative usage alone',
+      { total_token_usage: { input_tokens: 10, output_tokens: 1 } },
+      null,
+    ],
+    ['unreadable usage', { last_token_usage: { input_tokens: '10' } }, null],
+    ['rate limits alone', null, 'gpt-4'],
+    [
+      'a zero count',
+      { total_token_usage: { input_tokens: 0, output_tokens: 0 } },
+      'gpt-4',
+    ],
+  ])(
+    'reads the model of a thread that starts with %s',
+    async (_name, info, expected) => {
+      await fs.writeFile(
+        path.join(await rolloutFolder(), rolloutName('wanted')),
+        [
+          { type: 'session_meta', payload: { id: 'wanted' } },
+          { type: 'event_msg', payload: { type: 'token_count', info } },
+          { type: 'turn_context', payload: { model: 'gpt-4' } },
+        ]
+          .map((row) => `${JSON.stringify(row)}\n`)
+          .join(''),
+      );
+      expect(
+        await new CodexSource(home).readLedgerModels(
+          new Set(['wanted']),
+          new AbortController().signal,
+        ),
+      ).toEqual(new Map([['wanted', expected]]));
+    },
+  );
+
+  it('reads a same-size replacement that keeps the modification time', async () => {
+    const file = path.join(await rolloutFolder(), rolloutName('wanted'));
+    const next = path.join(home, 'next.jsonl');
+    const timestamp = '2026-10-20T00:00:00Z';
+    const rollout =
+      modelHead('wanted') + tokenCount(timestamp, { input_tokens: 5 }) + '\n';
+    const modified = new Date(timestamp);
+    await fs.writeFile(file, rollout);
+    await fs.utimes(file, modified, modified);
+    const source = new CodexSource(home);
+    const models = async () => [
+      (
+        await source.readLedgerModels(
+          new Set(['wanted']),
+          new AbortController().signal,
+        )
+      ).get('wanted'),
+      (await source.read('', +modified, +modified + 1)).contributions[0]
+        .modelId,
+    ];
+    expect(await models()).toEqual(['gpt-5', 'gpt-5']);
+
+    await fs.writeFile(next, rollout.replace('gpt-5', 'gpt-4'));
+    await fs.utimes(next, modified, modified);
+    await fs.rename(next, file);
+    expect(await models()).toEqual(['gpt-4', 'gpt-4']);
+  });
+
   it('reads a rollout larger than the bound once, up to the bound, and keeps the other rows', async () => {
     const folder = await rolloutFolder();
     const large = path.join(folder, rolloutName('large'));
@@ -1044,6 +1108,97 @@ describe('CodexSource', () => {
       { modelId: 'gpt-a', inputUncachedTokens: 1 },
       { modelId: expected, inputUncachedTokens: 2 },
     ]);
+  });
+
+  const padding = 'x'.repeat(1.1 * 1024 * 1024);
+  it.each([
+    [
+      'withdraws the model after an oversized turn_context',
+      JSON.stringify({
+        type: 'turn_context',
+        payload: { model: 'gpt-4', padding },
+      }),
+      '',
+    ],
+    [
+      'keeps the model after an oversized event_msg',
+      JSON.stringify({ type: 'event_msg', payload: { type: 'x', padding } }),
+      'gpt-5',
+    ],
+    [
+      'takes no usage from an oversized line that starts with a whole record',
+      tokenCount('2026-10-20T00:00:01Z', { input_tokens: 9 }).padEnd(
+        padding.length,
+      ),
+      'gpt-5',
+    ],
+  ])('%s', async (_name, oversized, expected) => {
+    await fs.writeFile(
+      path.join(await rolloutFolder(), rolloutName('wanted')),
+      [
+        modelHead('wanted').trimEnd(),
+        tokenCount('2026-10-20T00:00:01Z', { input_tokens: 1 }),
+        oversized,
+        tokenCount('2026-10-20T00:00:02Z', { input_tokens: 2 }),
+      ].join('\n'),
+    );
+    const result = await new CodexSource(home).read(
+      '',
+      Date.parse('2026-10-20T00:00:00Z'),
+      Date.parse('2026-10-21T00:00:00Z'),
+    );
+    expect(
+      result.contributions.map((fact) => [
+        fact.modelId,
+        fact.inputUncachedTokens,
+      ]),
+    ).toEqual([
+      ['gpt-5', 1],
+      [expected, 2],
+    ]);
+    expect(result.status.malformedRecords).toBe(1);
+  });
+
+  it.each([
+    [
+      'counts an unchanged cumulative snapshot once, under the first model',
+      { input_tokens: 10, output_tokens: 1 },
+      ['gpt-5'],
+    ],
+    [
+      'counts each record that carries only its last usage',
+      undefined,
+      ['gpt-5', 'gpt-4'],
+    ],
+  ])('%s', async (_name, total, expected) => {
+    const count = (second: number) =>
+      JSON.stringify({
+        timestamp: `2026-10-20T00:00:0${second}Z`,
+        type: 'event_msg',
+        payload: {
+          type: 'token_count',
+          info: {
+            total_token_usage: total,
+            last_token_usage: { input_tokens: 10, output_tokens: 1 },
+          },
+        },
+      });
+    await fs.writeFile(
+      path.join(await rolloutFolder(), rolloutName('wanted')),
+      [
+        modelHead('wanted').trimEnd(),
+        count(1),
+        JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-4' } }),
+        count(2),
+      ].join('\n'),
+    );
+    const result = await new CodexSource(home).read(
+      '',
+      Date.parse('2026-10-20T00:00:00Z'),
+      Date.parse('2026-10-21T00:00:00Z'),
+    );
+    expect(result.contributions.map((fact) => fact.modelId)).toEqual(expected);
+    expect(result.status.status).toBe('complete');
   });
 
   it('keeps a stable event key when a session is copied to another rollout file', async () => {

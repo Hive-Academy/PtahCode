@@ -19,6 +19,7 @@ import {
 import type { ReconciliationSources } from '../usage-reconciliation.types';
 import {
   FileFactsCache,
+  fileVersionKey,
   inRange,
   workspaceMatches,
   type ParsedFile,
@@ -32,6 +33,12 @@ const usage = z
     output_tokens: z.number().int().nonnegative().default(0),
   })
   .passthrough();
+/** Cumulative counters. Writes are left out: the same gross input cannot hold new tokens. */
+const totalsSchema = z.object({
+  input_tokens: z.number().nonnegative(),
+  cached_input_tokens: z.number().nonnegative().default(0),
+  output_tokens: z.number().nonnegative(),
+});
 const lineSchema = z
   .object({
     timestamp: z.string().optional(),
@@ -42,7 +49,12 @@ const lineSchema = z
 const payloadSchema = z
   .object({
     type: z.string().optional(),
-    info: z.object({ last_token_usage: usage.optional() }).optional(),
+    info: z
+      .object({
+        last_token_usage: usage.optional(),
+        total_token_usage: z.unknown().optional(),
+      })
+      .optional(),
     model: z.string().nullish(),
     cwd: z.string().optional(),
   })
@@ -374,11 +386,11 @@ export class CodexSource implements UsageSource {
     signal: AbortSignal,
   ) {
     // A resumed thread can append a model switch to a previously verified file.
-    const { size, mtimeMs } = await fs.stat(file);
-    const key = JSON.stringify([file, threadId, size, mtimeMs]);
+    const stat = await fs.stat(file);
+    const key = `${threadId}\0${fileVersionKey(file, stat)}`;
     const cached = this.ledgerModels.get(key);
     if (cached !== undefined) return cached;
-    const model = await readRolloutModel(file, threadId, signal, size);
+    const model = await readRolloutModel(file, threadId, signal, stat.size);
     if (model === undefined || signal.aborted) return model;
     if (this.ledgerModels.size >= MAX_CACHED_LEDGER_MODELS) {
       const oldest = this.ledgerModels.keys().next().value;
@@ -559,6 +571,7 @@ export class CodexSource implements UsageSource {
     let model = '';
     let cwd: string | undefined;
     let sessionId: string | undefined;
+    let totals: z.infer<typeof totalsSchema> | undefined;
     let lastYield = performance.now();
     for await (const line of lines) {
       if (performance.now() - lastYield >= 20) {
@@ -599,6 +612,15 @@ export class CodexSource implements UsageSource {
         if (meta.success) sessionId = meta.data.id;
       }
       if (type !== 'event_msg' || payload.data.type !== 'token_count') continue;
+      // Codex repeats a snapshot without a new request, for example after a model change.
+      const current = totalsSchema.safeParse(
+        payload.data.info?.total_token_usage,
+      );
+      if (current.success) {
+        const previous = JSON.stringify(totals);
+        totals = current.data;
+        if (previous === JSON.stringify(totals)) continue;
+      }
       const tokens = usage.safeParse(payload.data.info?.last_token_usage);
       if (!tokens.success) {
         malformed++;
@@ -641,10 +663,25 @@ export class CodexSource implements UsageSource {
   }
 }
 
+/** Whether a `token_count` payload counts tokens. Codex also writes it with rate limits alone. */
+function countsTokens(payload: Record<string, unknown> | undefined): boolean {
+  if (payload?.['type'] !== 'token_count' || !payload['info']) return false;
+  const info = payloadSchema.safeParse(payload).data?.info;
+  const counters = [
+    totalsSchema.safeParse(info?.total_token_usage).data,
+    info?.last_token_usage,
+  ].filter((value) => value !== undefined);
+  // Counters that cannot be read could hold usage.
+  return (
+    !counters.length ||
+    counters.some((value) => value.input_tokens > 0 || value.output_tokens > 0)
+  );
+}
+
 /**
  * Confirm the ID and the one model of a rollout head without projecting usage events.
  *
- * `null` means the head names a model but does not prove that it is the only one in it;
+ * `null` means the head names a model but does not prove that it covers all usage in it;
  * `undefined` means it holds no evidence for this thread. A model switch after the first
  * `MODEL_HEAD_BYTES` is not seen.
  */
@@ -668,16 +705,11 @@ async function readRolloutModel(
   const accept = (line: string): boolean => {
     if (!line.trim()) return true;
     let raw: unknown;
-    let readable = true;
+    // A malformed line withholds the model, so the ledger row stays visible as "Unattributed model".
     try {
       raw = JSON.parse(line);
     } catch {
-      readable = false;
-    }
-    // A malformed line withholds the model, so the ledger row stays visible as "Unattributed model".
-    if (!readable) {
       unproven = true;
-      return true;
     }
     const entry = lineSchema.safeParse(raw);
     if (!entry.success) {
@@ -696,6 +728,9 @@ async function readRolloutModel(
       if (usableModel(model)) models.add(model);
       else if (type === 'turn_context') unproven = true;
     }
+    // Usage before the first model has no proven model, so the head cannot speak for the thread.
+    if (type === 'event_msg' && !models.size && countsTokens(payload))
+      unproven = true;
     return true;
   };
   for await (const chunk of stream) {
