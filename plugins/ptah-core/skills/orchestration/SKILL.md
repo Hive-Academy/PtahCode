@@ -255,8 +255,9 @@ Every tool call in any agent or lane resends its whole thread, so cost is reques
    break a lane config or lose data; otherwise it becomes a named later task. Minor is fixed in the
    same round when the fix is local (one file, no contract or public API change); otherwise it is
    recorded. After the round, one short re-review scoped to the fixes.
-5. **Final PR review.** Before the first push: two independent whole-diff reviews at the current HEAD
-   (`git diff main...HEAD`), by two different reviewers. Fix confirmed defects, then re-review the fixes.
+5. **Final PR review.** Before the first push of a task that is pushed: two independent whole-diff
+   reviews at the current HEAD (`git diff <base>...HEAD`, where `<base>` is the target ref of the
+   PR, for example `origin/main`), by two different reviewers. Fix confirmed defects, then re-review the fixes.
    At least one reviewer's family differs from every family that wrote code in that diff; otherwise the
    same-family reviewer needs a specific reason and a weaker-evidence label. The reviews cover what phase
    reviews skip: fix-round commits, batches that change only types, tests or docs, and the callers of each

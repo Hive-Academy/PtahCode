@@ -69,6 +69,30 @@ test('a header with Phase and PR in another shape fails closed', () => {
   }
 });
 
+test('prose with the words phase and PR is not a header', () => {
+  for (const line of [
+    'Phase 1 | PR #12 is merged.',
+    'The PR | state is unclear',
+    'phase one | pr two | three',
+    'Each phase ships as a PR | see the plan',
+  ]) {
+    assert.deepEqual(phaseProblems(`${line}\n\nmore text\n`), [], line);
+  }
+});
+
+test('a header with a PR column and a state column, or a phase column, is reported', () => {
+  const headers = [
+    '| Delivery phase | PR | State | Batches |',
+    '| # | PR | State | Batches |',
+    '| Step | Pull requests | Status |',
+    '| Phases | PRs | Batches |',
+  ];
+  for (const header of headers) {
+    const md = `${header}\n|---|---|---|---|\n| A | #1 | open | 1 |\n`;
+    assert.match(phaseProblems(md)[0], /not in the canonical form/, header);
+  }
+});
+
 test('the canonical header may differ in case and marks', () => {
   const md =
     '| **phase** | `PR` | STATE | Batches |\n|---|---|---|---|\n| A | #1 | Merged | 1 |\n';
@@ -132,10 +156,47 @@ test('an unclosed fence fails, before or after the table', () => {
     phaseProblems(`${table('merged')}\n\`\`\`\ncode\n`).join(),
     /never closed/,
   );
-  // A fence opened on a list-item line is missed, so its closing fence opens
-  // one: the file fails instead of hiding the rest.
+});
+
+const LIST_FENCE = '- ```sh\n  x\n  ```\n\n';
+const listFenceCases = {
+  'a list fence before an open table': LIST_FENCE + table('open'),
+  'a list fence before and after an open table':
+    LIST_FENCE + table('open') + '\n' + LIST_FENCE,
+  'a list fence before an open table, a bare fence after it':
+    LIST_FENCE + table('open') + '\n```sh\ny\n```\n',
+  'a numbered list fence before an open table':
+    '1. ```sh\n   x\n   ```\n\n' + table('open'),
+};
+
+test('a fence in a list item is a fence: the open table after it is still read', () => {
+  for (const [name, md] of Object.entries(listFenceCases)) {
+    for (const text of [md, md.replace(/\n/g, '\r\n')]) {
+      const problems = phaseProblems(text);
+      assert.equal(problems.length, 1, name);
+      assert.match(problems[0], /is open/, name);
+    }
+  }
+  // A closed list fence before a merged table passes, and one after it too.
+  const closed = LIST_FENCE + table('merged') + '\n' + LIST_FENCE;
+  assert.deepEqual(phaseProblems(closed), []);
+  assert.deepEqual(phaseProblems(closed.replace(/\n/g, '\r\n')), []);
+  // A table inside a list fence is an example.
+  assert.deepEqual(
+    phaseProblems(
+      '- ```md\n' +
+        table('open')
+          .trimEnd()
+          .split('\n')
+          .map((line) => `  ${line}\n`)
+          .join('') +
+        '  ```\n',
+    ),
+    [],
+  );
+  // A list fence that is never closed fails.
   assert.match(
-    phaseProblems('- ```sh\n  x\n  ```\n\n' + table('open')).join(),
+    phaseProblems('- ```sh\n  x\n\n' + table('open')).join(),
     /never closed/,
   );
 });
@@ -311,6 +372,58 @@ test('the merged tree is checked: a base that opens a row fails, one that closes
   assert.equal(run(cwd, main, branch), 0, 'the branch head alone looks fine');
   assert.equal(run(cwd, main, merged), 1, 'the merged tree has an open row');
   assert.ok(fork);
+});
+
+test('the merged tree passes when the base closes the row that the branch left open', (t) => {
+  const out = silent(t);
+  const { cwd, git, commit } = repo(t);
+  commit({
+    'A/task.md': task('in_progress'),
+    'A/context.md': table('merged', 'in review'),
+  });
+  git('checkout', '--quiet', '-b', 'branch');
+  const branch = commit({ 'A/task.md': task('in_review') });
+  // Meanwhile main closes the open row. The two changes merge without a conflict.
+  git('checkout', '--quiet', 'main');
+  const main = commit({ 'A/context.md': table('merged', 'merged') });
+  git('merge', '--quiet', '--no-ff', '-m', 'merge', 'branch');
+  const merged = git('rev-parse', 'HEAD');
+  assert.equal(
+    run(cwd, main, branch),
+    1,
+    'the branch head alone has an open row',
+  );
+  assert.equal(
+    run(cwd, main, merged),
+    0,
+    'the merged tree has every row closed',
+  );
+  assert.match(out.logs.at(-1), /1 checked, 0 failures/);
+});
+
+test('a rename of context.md or of the folder is seen at its source', (t) => {
+  const out = silent(t);
+  const { cwd, git, commit } = repo(t);
+  const first = commit({
+    'A/task.md': task('in_review'),
+    'A/context.md': table('merged'),
+    'F/task.md': task('in_review'),
+    'F/context.md': table('open'),
+  });
+  // context.md moves to another name: the task has no context.md any more.
+  git('mv', '.ptah/specs/A/context.md', '.ptah/specs/A/archive.md');
+  git('commit', '--quiet', '-m', 'rename context');
+  const second = git('rev-parse', 'HEAD');
+  assert.deepEqual(changedTaskIds(cwd, first, second), ['A']);
+  assert.equal(run(cwd, first, second), 0);
+  assert.match(out.logs.join('\n'), /1 checked, 0 failures, 1 warnings/);
+  // The whole folder moves: the new folder is checked and its open row fails.
+  git('mv', '.ptah/specs/F', '.ptah/specs/G');
+  git('commit', '--quiet', '-m', 'rename folder');
+  const third = git('rev-parse', 'HEAD');
+  assert.deepEqual(changedTaskIds(cwd, second, third), ['F', 'G']);
+  assert.equal(run(cwd, second, third), 1);
+  assert.match(out.errors.join('\n'), /G\/task\.md/);
 });
 
 test('git errors end with exit 1, never with a pass', (t) => {

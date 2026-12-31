@@ -51,16 +51,20 @@ const plain = (cell) =>
     .trim()
     .toLowerCase();
 
-// A header line that names a phase table, in any shape.
+// A header line that names a phase table, in any shape. Whole column names
+// only: "Phase 1 | PR #12 is merged." is prose. A line is a header when it has a
+// phase column and a PR column, or a PR column and a state or status column.
+const PHASE_NAMES = new Set(['phase', 'phases']);
+const PR_NAMES = new Set(['pr', 'prs', 'pull request', 'pull requests']);
+const STATE_NAMES = new Set(['state', 'status']);
+
 function looksLikeHeader(line) {
   if (!line.includes('|')) return false;
   const names = cells(line.replace(/^[\s>]*([-*+]\s+|\d+[.)]\s+)?/, '')).map(
     plain,
   );
-  return (
-    names.some((name) => /^phases?\b/.test(name)) &&
-    names.some((name) => /^(prs?|pull requests?)\b/.test(name))
-  );
+  const has = (set) => names.some((name) => set.has(name));
+  return has(PR_NAMES) && (has(PHASE_NAMES) || has(STATE_NAMES));
 }
 
 const isCanonicalHeader = (line) =>
@@ -69,13 +73,30 @@ const isCanonicalHeader = (line) =>
 
 const isSeparator = (line) => /^\|(\s*:?-+:?\s*\|){4}\s*$/.test(line);
 
-// An opening fence, or null; a closing fence has the same character, at least
-// the same length and no info string.
+// An opening fence, or null. A fence may start after a list marker (`- ```sh`);
+// its content then sits at the column of the fence characters, and its closer is
+// indented by up to 3 spaces more than that. A closing fence has the same
+// character, at least the same length and no info string.
 function fenceOf(line) {
-  const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  const match =
+    /^ {0,3}(?:(?:[-*+]|\d{1,9}[.)]) {1,4})?(`{3,}|~{3,})(.*)$/.exec(line);
   if (!match || (match[1][0] === '`' && match[2].includes('`'))) return null;
-  return { char: match[1][0], length: match[1].length, info: match[2].trim() };
+  return {
+    char: match[1][0],
+    length: match[1].length,
+    info: match[2].trim(),
+    column: line.indexOf(match[1]),
+  };
 }
+
+// The closer of `fence`, at most 3 spaces deeper than the opener content.
+const closesFence = (fence, line) => {
+  const found = fenceOf(line);
+  if (!found || found.char !== fence.char) return false;
+  if (found.length < fence.length || found.info) return false;
+  if (/^\s*(?:[-*+]|\d{1,9}[.)])\s/.test(line)) return false;
+  return line.search(/\S/) <= fence.column + 3;
+};
 
 /** What is wrong with the phase tables of a context.md: a list of messages. */
 export function phaseProblems(contextMd) {
@@ -83,16 +104,11 @@ export function phaseProblems(contextMd) {
   const problems = [];
   let fence = null;
   for (let i = 0; i < lines.length; i++) {
-    const found = fenceOf(lines[i]);
     if (fence) {
-      const closes =
-        found &&
-        found.char === fence.char &&
-        found.length >= fence.length &&
-        !found.info;
-      if (closes) fence = null;
+      if (closesFence(fence, lines[i])) fence = null;
       continue;
     }
+    const found = fenceOf(lines[i]);
     if (found) {
       fence = found;
       continue;
@@ -172,6 +188,7 @@ export function changedTaskIds(cwd, base, head) {
   const names = git(
     cwd,
     'diff',
+    '--no-renames',
     '--name-only',
     '-z',
     base,

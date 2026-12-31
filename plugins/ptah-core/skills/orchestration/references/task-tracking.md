@@ -102,15 +102,26 @@ separator, and a code fence that is never closed all fail the check, so nothing 
 The task stays `in_progress` while any row is open, whatever the number of PRs. Until the task
 board and close-out know phases (they read a merged PR as the end of the task):
 
-1. The program task has no PR branch or session link of its own, so no merge closes it.
+1. The program task has no PR branch or session link of its own, so no phase PR closes it.
 2. Each PR is delivered by its own child task (`parent:` the program task), which is set to
-   `in_review` when its PR opens, as for any one-PR task.
-3. The session that merges a PR marks its row `merged` in the next change to the program task.
-4. After the last PR merges, a small docs PR marks the last row and sets the program task to
-   `in_review`. Its close-out ends the program task. Check the board before you rely on it.
+   `in_review` when its PR opens, as for any one-PR task. A child task links to the program
+   table and does not copy it: a copy with open rows of other phases would fail the check.
+3. A commit subject or PR title cites the child task ID, never the program ID. The board reads a
+   cited ID in an implementation subject or PR title as the end of that task, so a program ID there
+   shows the program as `done`. An ID in the body is weak evidence and is safe. Program-task edits
+   use a `docs(task-specs): ...` subject, which the board reads as status bookkeeping.
+4. The session that merges a PR marks its row `merged` in the next change to the program task.
+5. After the last phase PR merges, a small bookkeeping docs PR marks the last row `merged` and
+   sets the program task to `in_review`. It is not a phase row. After it merges, call
+   `ptah_task_close_out { taskId, workspaceRoot, branch, prNumber }` with the docs PR branch and
+   number (the program task has no link, so the call needs both), and check the run with
+   `ptah_task_close_out_status { runId }` until it is complete.
 
-Manual entry/retry is `ptah_task_close_out { taskId, workspaceRoot }` (task must be done with a
-merged PR); inspect its run with `ptah_task_close_out_status { runId }`. Skill-trajectory harvest
+## Close-out
+
+Manual entry/retry is `ptah_task_close_out { taskId, workspaceRoot }` for a task with a merged PR
+(status `in_progress`, `in_review` or `done`; a task with no session link needs `in_review` or
+`done`, and `branch` and `prNumber` as merge evidence); inspect its run with `ptah_task_close_out_status { runId }`. Skill-trajectory harvest
 no longer runs on Stop: it is the close-out learning step, or call `skillSynthesis:harvestSpecs`
 explicitly. An agent cleaning up a completed task calls
 `ptah_task_cleanup_completed { runId, taskId, workspaceRoot }`, which retries the journaled cleanup
