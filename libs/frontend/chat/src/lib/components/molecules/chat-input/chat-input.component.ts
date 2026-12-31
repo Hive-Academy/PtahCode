@@ -19,6 +19,7 @@ import { DOCUMENT } from '@angular/common';
 import {
   LucideAngularModule,
   ArrowUp,
+  Ellipsis,
   GitBranch,
   Square,
   ImageIcon,
@@ -64,6 +65,7 @@ import {
   CommandDiscoveryFacade,
   AppStateManager,
   LayoutBreakpointService,
+  PhoneWidthService,
   PtahCliStateService,
   SURFACE_ACTIVE,
   VSCodeService,
@@ -294,10 +296,11 @@ function folderName(root: string): string {
              fade there: the peer dialog is inline, and a faded ancestor would
              hide it. Only the voice toggle fades. -->
               @if (
-                workspaceName() ||
-                branchName() ||
-                voice.available ||
-                layoutCompact()
+                !isPhone() &&
+                (workspaceName() ||
+                  branchName() ||
+                  voice.available ||
+                  layoutCompact())
               ) {
                 <div
                   class="h-[38px] compact:min-h-11 flex items-center gap-3.5 px-3 min-w-0 border-b border-surface-border text-xs text-base-content-muted"
@@ -419,7 +422,7 @@ function folderName(root: string): string {
                   #inputElement
                   [id]="inputId"
                   style="field-sizing: content"
-                  class="ptah-fold-fade block w-full min-h-[60px] max-h-[calc(8lh+1rem)] compact:max-h-[clamp(60px,20dvh,96px)] overflow-y-auto resize-none bg-transparent border-0 px-3.5 pt-3 pb-1 text-[13px] compact:text-base leading-[1.6] text-base-content placeholder:text-base-content-muted outline-none focus:outline-none focus:ring-0"
+                  class="ptah-fold-fade block w-full min-h-[60px] max-h-[calc(8lh+1rem)] compact:max-h-[clamp(60px,20dvh,96px)] max-[479.98px]:min-h-[44px] max-[479.98px]:max-h-[clamp(44px,18dvh,120px)] overflow-y-auto resize-none bg-transparent border-0 px-3.5 pt-3 max-[479.98px]:pt-2.5 pb-1 text-[13px] compact:text-base leading-[1.6] text-base-content placeholder:text-base-content-muted outline-none focus:outline-none focus:ring-0"
                   [placeholder]="
                     commandCenterHeld()
                       ? 'Command Center voice owns this session — sends held'
@@ -482,7 +485,33 @@ function folderName(root: string): string {
              spacer -> model / effort group -> stop / send -->
               <div
                 class="ptah-composer-toolbar flex items-center gap-1 px-2 pr-2.5 pb-2 min-w-0 compact:min-[360px]:!flex-nowrap"
+                [attr.data-phone]="isPhone() ? '' : null"
+                [attr.data-options-open]="
+                  isPhone() && optionsOpen() ? '' : null
+                "
               >
+                <!-- Phone: one button folds every secondary control (attach,
+                     approval, delegate, model, effort, MCP, peer, auth, mic)
+                     into a tray under the row; Send stays on this row. -->
+                @if (isPhone()) {
+                  <button
+                    type="button"
+                    ptahIconButton
+                    class="ptah-composer-options-toggle flex-shrink-0 !min-h-10 !min-w-10"
+                    label="More options"
+                    selectedAs="none"
+                    [selected]="optionsOpen()"
+                    [attr.aria-expanded]="optionsOpen()"
+                    data-testid="composer-options-toggle"
+                    (click)="toggleOptions()"
+                  >
+                    <lucide-angular
+                      [img]="EllipsisIcon"
+                      class="w-4 h-4"
+                      aria-hidden="true"
+                    />
+                  </button>
+                }
                 <div
                   class="ptah-composer-toolbar-start flex items-center gap-1 min-w-0 flex-1"
                 >
@@ -540,7 +569,7 @@ function folderName(root: string): string {
                   <div
                     role="group"
                     aria-label="Model and effort"
-                    class="inline-flex items-center h-7 min-w-0 rounded-md text-xs text-base-content-muted compact:h-auto compact:[&_button]:min-h-11 compact:[&_button]:min-w-11"
+                    class="ptah-composer-model-group inline-flex items-center h-7 min-w-0 rounded-md text-xs text-base-content-muted compact:h-auto compact:[&_button]:min-h-11 compact:[&_button]:min-w-11"
                   >
                     <ptah-model-selector class="min-w-0" />
                     <span class="px-0.5" aria-hidden="true">·</span>
@@ -558,7 +587,7 @@ function folderName(root: string): string {
                  so a Stop left here keeps a layout box nothing can click. -->
                   @if (isActiveTabStreaming() && !isCompact()) {
                     <button
-                      class="inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-full compact:size-11 bg-error/15 text-error hover:bg-error/25 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+                      class="ptah-composer-action inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-full compact:size-11 bg-error/15 text-error hover:bg-error/25 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
                       (click)="handleStop()"
                       title="Stop generating"
                       aria-label="Stop generating"
@@ -576,7 +605,7 @@ function folderName(root: string): string {
                   <!-- Send Button (always functional - queues message during
                  streaming). Neutral inverse circle, design D1. -->
                   <button
-                    class="inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-full compact:size-11 bg-base-content text-base-100 transition-transform enabled:hover:scale-105 enabled:active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+                    class="ptah-composer-action inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-full compact:size-11 bg-base-content text-base-100 transition-transform enabled:hover:scale-105 enabled:active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
                     [disabled]="
                       !canSend() ||
                       attachedReadOnly() ||
@@ -596,6 +625,62 @@ function folderName(root: string): string {
                     />
                   </button>
                 </div>
+
+                @if (isPhone()) {
+                  <!-- Phone tray, last row: MCP, peer send, auth label, mic. -->
+                  <div
+                    class="ptah-composer-extras flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0 text-xs text-base-content-muted"
+                    data-testid="composer-options-extras"
+                  >
+                    <div class="flex items-center gap-0.5 min-w-0">
+                      <ptah-mcp-status-chip
+                        [sessionId]="tabSessionId()"
+                        [tabId]="mcpTabId()"
+                      />
+                      <ptah-peer-session-send />
+                    </div>
+                    @if (authMethodLabel(); as authLabel) {
+                      <span
+                        class="min-w-0 truncate"
+                        [title]="'Authenticated via ' + authLabel"
+                        data-testid="composer-auth-label"
+                        >{{ authLabel }}</span
+                      >
+                    }
+                    @if (voice.available) {
+                      <button
+                        type="button"
+                        ptahIconButton
+                        size="xs"
+                        class="flex-shrink-0 compact:!min-h-11 compact:!min-w-11"
+                        [class.ml-auto]="
+                          !(layoutCompact() && authMethodLabel())
+                        "
+                        [class.ptah-fold-fade]="layoutCompact()"
+                        [class.text-base-content-muted]="!voiceMode()"
+                        [style.color]="
+                          voiceMode() ? 'var(--ptah-state-you)' : null
+                        "
+                        [label]="voiceToggleLabel()"
+                        [selected]="voiceMode()"
+                        [attr.aria-disabled]="
+                          commandCenterHeld() ||
+                          (voiceStarting() && !voiceMode())
+                            ? 'true'
+                            : null
+                        "
+                        data-testid="chat-live-voice-toggle"
+                        (click)="toggleLiveVoice()"
+                      >
+                        <lucide-angular
+                          [img]="voiceToggleIcon()"
+                          class="w-4 h-4"
+                          aria-hidden="true"
+                        />
+                      </button>
+                    }
+                  </div>
+                }
               </div>
             </form>
 
@@ -1458,6 +1543,27 @@ export class ChatInputComponent implements OnInit, OnDestroy {
    */
   protected readonly layoutCompact = inject(LayoutBreakpointService).isCompact;
 
+  /**
+   * Phone width (below 480 px). The card top strip is not rendered; the
+   * toolbar keeps one row (options button, Stop, Send) and the secondary
+   * controls move into a tray under it.
+   */
+  protected readonly isPhone = inject(PhoneWidthService).isPhone;
+
+  /** The phone options tray is open. */
+  protected readonly optionsOpen = signal(false);
+
+  /**
+   * Open or close the phone options tray. A peer dialog is part of the tray,
+   * so closing the tray also closes it: a hidden dialog would still count as
+   * an open composer overlay.
+   */
+  protected toggleOptions(): void {
+    const open = !this.optionsOpen();
+    this.optionsOpen.set(open);
+    if (!open) this.peerSendState.isOpen.set(false);
+  }
+
   protected readonly compactStatusLabel = computed(() =>
     this.resolvedIsCompacting() ? 'Optimizing context…' : 'Ptah is working…',
   );
@@ -1568,6 +1674,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     'suggestionsDropdown',
   );
   readonly ArrowUpIcon = ArrowUp;
+  protected readonly EllipsisIcon = Ellipsis;
   readonly FolderHintIcon = FolderIcon;
   readonly GitBranchIcon = GitBranch;
   readonly SquareIcon = Square;
