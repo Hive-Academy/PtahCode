@@ -174,9 +174,10 @@ for (const appearance of ['ptah-glass', 'ptah-glass-light'] as const) {
       const composer = page.locator('textarea[role="combobox"]').first();
       await composer.click();
       await composer.pressSequentially('/');
-      await expect(page.getByText('rollover', { exact: false }).first())
-        .toBeVisible({ timeout: 10_000 })
-        .catch(() => undefined);
+      // Soft: a missing entry fails the review, but the other shots are taken.
+      await expect
+        .soft(page.getByRole('option').filter({ hasText: 'rollover' }))
+        .toBeVisible({ timeout: 10_000 });
       await shoot('b-slash');
       evidence['slashOptions'] = await page
         .locator('[role="option"]')
