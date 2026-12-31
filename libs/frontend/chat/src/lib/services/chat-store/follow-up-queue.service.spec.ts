@@ -3837,12 +3837,12 @@ describe('FollowUpQueueService', () => {
 
     describe('replaced by a rollover', () => {
       const NEXT = '66666666-6666-4666-8666-666666666666';
-      const rollOver = (): void => {
-        const { bot } = tab(TAB);
+      const rollOver = (from = TAB, to = NEXT): void => {
+        const { bot } = tab(from);
         tabs.update((all) => [
-          ...all.filter((t) => t.id !== TAB),
+          ...all.filter((t) => t.id !== from),
           makeTab({
-            id: NEXT as TabState['id'],
+            id: to as TabState['id'],
             claudeSessionId: null,
             status: 'loaded',
             bot,
@@ -3850,10 +3850,10 @@ describe('FollowUpQueueService', () => {
         ]);
         for (const listener of closedListeners)
           listener({
-            tabId: TAB,
+            tabId: from,
             sessionId: S1,
             kind: 'forceClose',
-            replacedByTabId: NEXT,
+            replacedByTabId: to,
           });
       };
 
@@ -4034,6 +4034,59 @@ describe('FollowUpQueueService', () => {
           restore.consumeAttachments(NEXT)?.files.map((file) => file.path),
         ).toEqual(['/ws/notes.md']);
         expect(store.forTab(NEXT)).toEqual([]);
+      });
+
+      it('returns input of a Stop to the last tab of two rollovers', async () => {
+        const LAST = '77777777-7777-4777-8777-777777777777';
+        openBot(S1);
+        const sent = await queue();
+        store.add({
+          clientMessageId: 'held-1',
+          tabId: TAB,
+          sessionId: S1,
+          content: 'not sent yet',
+          isCommand: false,
+          phase: 'held',
+        });
+        const reply = deferred<unknown>();
+        rpcCall.mockReturnValue(reply.promise);
+        const done = abortWithFollowUps(
+          service,
+          TestBed.inject(ClaudeRpcService),
+          TAB,
+          S1 as never,
+          'stop-button',
+        );
+        rollOver();
+        rollOver(NEXT, LAST);
+        reply.resolve({
+          success: true,
+          data: {
+            withdrawn: [{ clientMessageId: sent, tabId: TAB, content: 'next' }],
+          },
+        });
+        await done;
+
+        expect(restore.consume(LAST)).toBe('next\nnot sent yet');
+        expect(restore.consume(NEXT)).toBeNull();
+        expect(restore.consume(TAB)).toBeNull();
+      });
+
+      it('forgets the replacement tab when the restore after a Stop throws', () => {
+        openBot(S1);
+        service.beginStop(S1);
+        rollOver();
+        service.endStop(S1);
+        jest.spyOn(restore, 'restore').mockImplementationOnce(() => {
+          throw new Error('restore failed');
+        });
+        expect(() => service.restoreAfterStop(TAB, [], ['first'])).toThrow(
+          'restore failed',
+        );
+
+        openBot(S1);
+        service.restoreAfterStop(TAB, [], ['second']);
+        expect(restore.consume(TAB)).toBe('second');
       });
 
       it('returns a message withdrawn during the move to the new composer', async () => {

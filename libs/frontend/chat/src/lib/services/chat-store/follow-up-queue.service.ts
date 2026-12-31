@@ -1643,60 +1643,63 @@ export class FollowUpQueueService {
     withdrawn: unknown,
     heldTexts: readonly string[],
   ): void {
-    const snapshots = validSnapshots(withdrawn)
-      .filter(
-        (snapshot): snapshot is QueuedFollowUpSnapshot & { tabId: string } =>
-          typeof (snapshot as { tabId?: unknown }).tabId === 'string',
-      )
-      .filter((snapshot) => {
-        const advisory = [
-          ...this.stoppingBudgetAdvisories,
-          ...this.budgetAdvisories.values(),
-        ].find(
-          (entry) =>
-            entry.automatic &&
-            entry.clientMessageId === snapshot.clientMessageId,
+    try {
+      const snapshots = validSnapshots(withdrawn)
+        .filter(
+          (snapshot): snapshot is QueuedFollowUpSnapshot & { tabId: string } =>
+            typeof (snapshot as { tabId?: unknown }).tabId === 'string',
+        )
+        .filter((snapshot) => {
+          const advisory = [
+            ...this.stoppingBudgetAdvisories,
+            ...this.budgetAdvisories.values(),
+          ].find(
+            (entry) =>
+              entry.automatic &&
+              entry.clientMessageId === snapshot.clientMessageId,
+          );
+          if (!advisory) return !isAutomaticAdvisorySnapshot(snapshot);
+          this.settleBudgetAdvisory(advisory, 'stopped');
+          return false;
+        });
+      const withdrawnByTab = new Map<string, QueuedFollowUpEntry[]>();
+      for (const snapshot of snapshots) {
+        const settled = this.settleEntry(snapshot.clientMessageId, 'withdrawn');
+        const options: QueuedFollowUpOptions | undefined =
+          (settled?.options as QueuedFollowUpOptions | undefined) ??
+          this.stopWithdrawnOptions.get(snapshot.clientMessageId);
+        const ownerToken = settled?.ownerToken ?? options?.ownerToken;
+        this.stopWithdrawnOptions.delete(snapshot.clientMessageId);
+        const list = withdrawnByTab.get(snapshot.tabId) ?? [];
+        list.push({
+          clientMessageId: snapshot.clientMessageId,
+          tabId: snapshot.tabId,
+          sessionId: settled?.sessionId ?? null,
+          content: snapshot.content,
+          ...(options ? { options } : {}),
+          ...(ownerToken !== undefined ? { ownerToken } : {}),
+          isCommand: settled?.isCommand ?? false,
+          phase: 'queued',
+        });
+        withdrawnByTab.set(snapshot.tabId, list);
+      }
+      for (const [owner, entries] of withdrawnByTab) {
+        this.restoreEntriesToComposer(
+          this.stopReplacements.get(owner) ?? owner,
+          entries,
         );
-        if (!advisory) return !isAutomaticAdvisorySnapshot(snapshot);
-        this.settleBudgetAdvisory(advisory, 'stopped');
-        return false;
-      });
-    const withdrawnByTab = new Map<string, QueuedFollowUpEntry[]>();
-    for (const snapshot of snapshots) {
-      const settled = this.settleEntry(snapshot.clientMessageId, 'withdrawn');
-      const options: QueuedFollowUpOptions | undefined =
-        (settled?.options as QueuedFollowUpOptions | undefined) ??
-        this.stopWithdrawnOptions.get(snapshot.clientMessageId);
-      const ownerToken = settled?.ownerToken ?? options?.ownerToken;
-      this.stopWithdrawnOptions.delete(snapshot.clientMessageId);
-      const list = withdrawnByTab.get(snapshot.tabId) ?? [];
-      list.push({
-        clientMessageId: snapshot.clientMessageId,
-        tabId: snapshot.tabId,
-        sessionId: settled?.sessionId ?? null,
-        content: snapshot.content,
-        ...(options ? { options } : {}),
-        ...(ownerToken !== undefined ? { ownerToken } : {}),
-        isCommand: settled?.isCommand ?? false,
-        phase: 'queued',
-      });
-      withdrawnByTab.set(snapshot.tabId, list);
+      }
+      const heldEntries = this.stopHeldEntries.get(tabId);
+      this.stopHeldEntries.delete(tabId);
+      const targetTabId = this.stopReplacements.get(tabId) ?? tabId;
+      this.toComposer(targetTabId, heldTexts);
+      if (heldTexts.length > 0 && heldEntries?.length) {
+        this.restoreEntryAttachmentsToComposer(targetTabId, heldEntries);
+      }
+    } finally {
+      // `endStop` ran before this call; another session can still be stopping.
+      if (this.stopWithdrawals.size === 0) this.stopReplacements.clear();
     }
-    for (const [owner, entries] of withdrawnByTab) {
-      this.restoreEntriesToComposer(
-        this.stopReplacements.get(owner) ?? owner,
-        entries,
-      );
-    }
-    const heldEntries = this.stopHeldEntries.get(tabId);
-    this.stopHeldEntries.delete(tabId);
-    const targetTabId = this.stopReplacements.get(tabId) ?? tabId;
-    this.toComposer(targetTabId, heldTexts);
-    if (heldTexts.length > 0 && heldEntries?.length) {
-      this.restoreEntryAttachmentsToComposer(targetTabId, heldEntries);
-    }
-    // `endStop` ran before this call; another session can still be stopping.
-    if (this.stopWithdrawals.size === 0) this.stopReplacements.clear();
   }
 
   /**
