@@ -92,17 +92,20 @@ import {
           >
         }
         <span class="flex-1"></span>
-        <button
-          type="button"
-          ptahButton
-          variant="ghost"
-          size="xs"
-          [attr.aria-label]="'Edit bot ' + name()"
-          (click)="editBot()"
-          data-test="bot-tab-edit"
-        >
-          Edit bot
-        </button>
+        <!-- An archived bot keeps the action: the editor surface restores it. -->
+        @if (unavailable() !== 'deleted') {
+          <button
+            type="button"
+            ptahButton
+            variant="ghost"
+            size="xs"
+            [attr.aria-label]="'Edit bot ' + name()"
+            (click)="editBot()"
+            data-test="bot-tab-edit"
+          >
+            Edit bot
+          </button>
+        }
         <button
           type="button"
           ptahButton
@@ -146,7 +149,7 @@ import {
 
       @if (failure(); as message) {
         <p
-          class="border-t border-error/30 px-2 py-1 leading-snug text-error"
+          class="border-t border-error/30 px-2 py-1 leading-snug text-state-err"
           role="alert"
           data-test="bot-tab-rollover-failure"
         >
@@ -284,7 +287,7 @@ export class BotTabBannerComponent {
       this.snapshot()?.phase === 'idle',
   );
 
-  private readonly unavailable = computed(() =>
+  protected readonly unavailable = computed(() =>
     this.botState.unavailability({ bot: this.bot() }),
   );
 

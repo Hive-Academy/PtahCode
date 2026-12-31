@@ -464,9 +464,7 @@ function folderName(root: string): string {
                     botUnavailableReason() !== null ||
                     voiceSending()
                   "
-                  [class.opacity-60]="
-                    attachedReadOnly() || botUnavailableReason() !== null
-                  "
+                  [class.opacity-60]="attachedReadOnly()"
                   (input)="handleInput($event)"
                   (keydown)="composerInput.handleKeyDown($event)"
                   (paste)="composerInput.handlePaste($event)"
@@ -524,8 +522,10 @@ function folderName(root: string): string {
                 <div
                   class="ptah-composer-toolbar-start flex items-center gap-1 min-w-0 flex-1"
                 >
+                  <!-- The host has no box, so the dimming goes on the button. -->
                   <ptah-composer-attach-menu
-                    class="compact:[&_button]:min-h-11 compact:[&_button]:min-w-11"
+                    class="compact:[&_button]:min-h-11 compact:[&_button]:min-w-11 [&[inert]_button]:opacity-50"
+                    [attr.inert]="botUnavailableReason() !== null ? '' : null"
                     (pickFiles)="handleAttachFiles()"
                     (pickImages)="handleAttachImages()"
                   />

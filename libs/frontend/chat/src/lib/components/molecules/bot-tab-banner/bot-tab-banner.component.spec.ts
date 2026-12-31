@@ -139,6 +139,14 @@ describe('BotTabBannerComponent', () => {
     expect(find<HTMLButtonElement>('bot-tab-new-session')?.disabled).toBe(true);
   });
 
+  it('offers "Edit bot" for an archived bot, but not for a deleted one', () => {
+    show({ botState: 'archived' });
+    expect(find('bot-tab-edit')).not.toBeNull();
+    store.markUnavailable(BOT.conversationId, 'deleted');
+    fixture.detectChanges();
+    expect(find('bot-tab-edit')).toBeNull();
+  });
+
   it.each(['rolled-over', 'kept'] as const)(
     'applies the conversation of a "%s" reply',
     async (outcome) => {
