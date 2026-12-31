@@ -486,7 +486,9 @@ export class BotsPageComponent {
         this.store.list() === null ||
         (this.store.listError() &&
           !this.store.summaries().some((bot) => bot.id === link.id)) ||
-        this.busy()
+        this.busy() ||
+        // The end of an upload changes the draft, so a read must not overtake it.
+        this.store.avatarUpload()?.status === 'loading'
       )
         return;
       untracked(() => {
@@ -600,11 +602,25 @@ export class BotsPageComponent {
         return;
       }
       if (reload || id !== this.store.selected()?.id) {
-        await this.store.select(id);
+        const loaded = await this.store.select(id);
+        if (generation !== this.workspaceGeneration) return;
+        if (!loaded) {
+          // The open bot shows the error; a closed detail would hide it.
+          if (id === this.store.selected()?.id) this.detailOpen.set(true);
+          return;
+        }
       }
-      if (generation !== this.workspaceGeneration) return;
       const bot = this.store.selected();
       if (bot?.id !== id) return;
+      // The read also says whether bots can still run here.
+      if (!this.store.canTalk()) {
+        if (this.conversationStore.botId() !== id) {
+          this.conversationStore.clear();
+        }
+        this.detailMode.set('edit');
+        this.detailOpen.set(true);
+        return;
+      }
       this.detailMode.set('talk');
       this.detailOpen.set(true);
       const root = this.conversationWorkspaceRoot(bot);

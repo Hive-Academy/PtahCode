@@ -16,6 +16,7 @@ import { BehaviorSubject } from 'rxjs';
 import { BotConversationStore } from './bot-conversation.store';
 import { BotsClient } from './bots-client';
 import { BotsPageComponent } from './bots-page.component';
+import { BotsStore } from './bots.store';
 
 const record: BotRecord = {
   id: '00000000-0000-4000-8000-000000000001',
@@ -51,6 +52,7 @@ describe('Bots page Talk to bot integration', () => {
   const message = jest.fn();
   const stop = jest.fn();
   const setEnabled = jest.fn();
+  const uploadAvatar = jest.fn();
   const call = jest.fn();
   const folders = signal([{ path: '/work', name: 'Work' }]);
 
@@ -137,6 +139,7 @@ describe('Bots page Talk to bot integration', () => {
             message,
             stop,
             setEnabled,
+            uploadAvatar,
             rollover: jest.fn(),
           },
         },
@@ -255,6 +258,95 @@ describe('Bots page Talk to bot integration', () => {
         expect(get).toHaveBeenCalledTimes(reads);
       }
       expect(start).toHaveBeenCalledTimes(1);
+    });
+
+    async function settle() {
+      for (let i = 0; i < 4; i++) {
+        fixture.detectChanges();
+        await fixture.whenStable();
+      }
+    }
+    const answer = (changes: Partial<BotRecord>, executionAvailable = true) =>
+      new RpcResult(true, {
+        record: { ...record, ...changes },
+        diagnostics: [],
+        executionAvailable,
+      });
+
+    it('shows the changed record in the editor after a link to the open bot', async () => {
+      const { queryParamMap } = await openWith({ botId: record.id });
+      const title = () => root.querySelector('#bot-editor-title')?.textContent;
+      expect(title()).toContain('User helper');
+
+      get.mockResolvedValueOnce(answer({ name: 'Renamed helper' }));
+      queryParamMap.next(convertToParamMap({ botId: record.id }));
+      await settle();
+
+      expect(title()).toContain('Renamed helper');
+    });
+
+    it.each([{}, { mode: 'talk' }])(
+      'waits for an avatar upload before a link reads the open bot again (%j)',
+      async (mode) => {
+        const { queryParamMap } = await openWith({ botId: record.id });
+        const store = fixture.debugElement.injector.get(BotsStore);
+        const confirm = TestBed.inject(WORKSPACE_COORDINATOR)
+          .confirm as jest.Mock;
+        let finishUpload!: () => void;
+        uploadAvatar.mockReturnValueOnce(
+          new Promise((resolve) => {
+            finishUpload = () =>
+              resolve(new RpcResult(true, { imageId: 'a'.repeat(64) }));
+          }),
+        );
+        const uploading = store.uploadAvatar({
+          mediaType: 'image/png',
+          dataBase64: 'AA==',
+        });
+
+        queryParamMap.next(convertToParamMap({ botId: record.id, ...mode }));
+        await settle();
+        expect(get).toHaveBeenCalledTimes(1);
+
+        finishUpload();
+        await uploading;
+        await settle();
+
+        // Talk asks first and the user keeps the edit; the editor link keeps it.
+        expect(confirm).toHaveBeenCalledTimes('mode' in mode ? 1 : 0);
+        expect(get).toHaveBeenCalledTimes(1);
+        expect(start).not.toHaveBeenCalled();
+        expect(store.draft()?.definition.avatar).toEqual({
+          kind: 'image',
+          imageId: 'a'.repeat(64),
+        });
+      },
+    );
+
+    it('keeps the editor and the error when the read of the open bot fails', async () => {
+      const { queryParamMap } = await openWith({ botId: record.id });
+      get.mockResolvedValueOnce(
+        new RpcResult(false, undefined, 'Bot not found.', 'BOT_NOT_FOUND'),
+      );
+
+      queryParamMap.next(convertToParamMap({ botId: record.id, mode: 'talk' }));
+      await settle();
+
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(start).not.toHaveBeenCalled();
+      expect(root.querySelector('ptah-bot-conversation-panel')).toBeNull();
+      expect(root.querySelector('ptah-bot-editor')).not.toBeNull();
+      expect(root.textContent).toContain('This bot no longer exists.');
+    });
+
+    it('opens the editor when the read says that bots cannot run here', async () => {
+      get.mockResolvedValueOnce(answer({}, false));
+      await openWith({ botId: record.id, mode: 'talk' });
+
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(start).not.toHaveBeenCalled();
+      expect(root.querySelector('ptah-bot-conversation-panel')).toBeNull();
+      expect(root.querySelector('ptah-bot-editor')).not.toBeNull();
     });
 
     it('opens a second link while the page stays open', async () => {
