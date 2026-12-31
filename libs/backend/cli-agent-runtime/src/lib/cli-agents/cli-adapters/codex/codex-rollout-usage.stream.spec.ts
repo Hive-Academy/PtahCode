@@ -46,10 +46,11 @@ function count(
 const turnContext = (model: string): string =>
   JSON.stringify({ type: 'turn_context', payload: { model } });
 
-function fixture(lines: string[]) {
+function fixture(lines: string[], weakInode?: { ino: number | undefined }) {
   let bytes = new TextEncoder().encode(`${lines.join('\n')}\n`);
   let modified = 1;
-  let ino = 1;
+  let ino = weakInode ? weakInode.ino : 1;
+  let swap: { afterReads: number; apply: () => void } | null = null;
   const files = {
     lstat: jest.fn(async () => ({
       type: FileType.File,
@@ -59,11 +60,22 @@ function fixture(lines: string[]) {
       ino,
     })),
     readFileRangeNoFollow: jest.fn(
-      async (_path: string, offset: number, maxBytes: number) => ({
-        bytes: bytes.subarray(offset, offset + maxBytes),
-        truncated: offset + maxBytes < bytes.length,
-      }),
+      async (_path: string, offset: number, maxBytes: number) => {
+        if (swap && swap.afterReads-- === 0) {
+          swap.apply();
+          swap = null;
+        }
+        return {
+          bytes: bytes.subarray(offset, offset + maxBytes),
+          truncated: offset + maxBytes < bytes.length,
+        };
+      },
     ),
+  };
+  const rewrite = (lines: string[], { newFile }: { newFile: boolean }) => {
+    bytes = new TextEncoder().encode(`${lines.join('\n')}\n`);
+    modified++;
+    if (newFile && !weakInode) ino = (ino ?? 0) + 1;
   };
   return {
     collector: new CodexRolloutUsageCollector(files),
@@ -76,10 +88,10 @@ function fixture(lines: string[]) {
       bytes = joined;
       modified++;
     },
-    rewrite(lines: string[], { newFile }: { newFile: boolean }) {
-      bytes = new TextEncoder().encode(`${lines.join('\n')}\n`);
-      modified++;
-      if (newFile) ino++;
+    rewrite,
+    /** Another file takes the path once `afterReads` more ranges were read. */
+    swapAfter(afterReads: number, lines: string[]) {
+      swap = { afterReads, apply: () => rewrite(lines, { newFile: true }) };
     },
   };
 }
@@ -192,10 +204,10 @@ describe('CodexRolloutUsageCollector', () => {
       }),
       count(10, 2),
     ]);
-    const first = await replay.collector.collect(file, null, 4096);
+    const { cursor } = await collectAll(replay);
     replay.append([count(20, 4)]);
-    const second = await replay.collector.collect(file, first.next, 4096);
-    expect(second.events[0].models[0].modelId).toBe('gpt-5');
+    const second = await collectAll(replay, cursor, true);
+    expect(second.events).toMatchObject([billed('gpt-5')]);
 
     replay.append([
       JSON.stringify({
@@ -203,10 +215,10 @@ describe('CodexRolloutUsageCollector', () => {
         payload: { model: 'gpt-5-codex', text: 'x'.repeat(256 * 1024) },
       }),
     ]);
-    const context = await replay.collector.collect(file, second.next, 4096);
+    const context = await collectAll(replay, second.cursor, true);
     replay.append([count(30, 6)]);
-    const third = await replay.collector.collect(file, context.next, 4096);
-    expect(third.events[0].models[0].modelId).toBe('gpt-5-codex');
+    const third = await collectAll(replay, context.cursor, true);
+    expect(third.events).toMatchObject([billed('gpt-5-codex')]);
   });
 
   it('carries the model across a resumed read', async () => {
@@ -221,15 +233,11 @@ describe('CodexRolloutUsageCollector', () => {
       count(10, 2, 0, 0),
     ];
     replay.append([...prior, count(13, 4)]);
-    const second = await replay.collector.collect(
-      file,
-      {
-        ...first.next,
-        byteOffset:
-          first.next.byteOffset + Buffer.byteLength(`${prior.join('\n')}\n`),
-      },
-      4096,
-    );
+    const second = await collectAll(replay, {
+      ...first.next,
+      byteOffset:
+        first.next.byteOffset + Buffer.byteLength(`${prior.join('\n')}\n`),
+    });
     expect(second.events[0].models[0]).toMatchObject({
       modelId: 'gpt-5-codex',
       inputTokens: 3,
@@ -272,15 +280,17 @@ describe('CodexRolloutUsageCollector', () => {
   ) {
     const events = [];
     let more = true;
+    let collector = replay.collector;
+    let recovering = false;
     while (more) {
       // A new collector has no remembered state, as after a restart.
-      const collector = fresh
-        ? new CodexRolloutUsageCollector(replay.files)
-        : replay.collector;
+      if (fresh && !recovering)
+        collector = new CodexRolloutUsageCollector(replay.files);
       const result = await collector.collect(file, cursor, 256 * 1024);
       events.push(...result.events);
       cursor = result.next;
-      more = result.more;
+      recovering = result.incomplete ?? false;
+      more = result.more || recovering;
     }
     return { cursor, events };
   }
@@ -366,14 +376,21 @@ describe('CodexRolloutUsageCollector', () => {
     const unchanged = await restarted.collect(file, cursor, 256 * 1024);
     expect(unchanged).toMatchObject({ events: [], more: false, next: cursor });
     replay.append([count(20, 4)]);
-    const first = await restarted.collect(file, unchanged.next, 256 * 1024);
+    let first = await restarted.collect(file, unchanged.next, 256 * 1024);
+    while (first.incomplete) {
+      expect(first).toMatchObject({
+        events: [],
+        next: { byteOffset: cursor?.byteOffset },
+      });
+      first = await restarted.collect(file, first.next, 256 * 1024);
+    }
     expect(first.events).toMatchObject([billed(null)]);
     replay.append([count(30, 6)]);
     const second = await restarted.collect(file, first.next, 256 * 1024);
     expect(second.events).toMatchObject([billed(null)]);
   });
 
-  it('derives the totals again after a truncated rollout regrows behind the same prefix', async () => {
+  it('skips a rewritten rollout and bills later records against its totals', async () => {
     const replay = fixture([meta, turnContext('gpt-5'), count(100, 20)]);
     const first = await replay.collector.collect(file, null, 4096);
     // Records of equal length, so the old offset is still a record boundary.
@@ -384,14 +401,42 @@ describe('CodexRolloutUsageCollector', () => {
       first.next.byteOffset,
     );
     const second = await replay.collector.collect(file, first.next, 4096);
+    expect(second).toMatchObject({ events: [], more: false, incomplete: true });
     expect(second.next.fingerprint).toBe(first.next.fingerprint);
-    expect(second.events.map((event) => event.models[0])).toMatchObject([
-      { modelId: 'gpt-4', inputTokens: 500, outputTokens: 90 },
-      { modelId: 'gpt-4', inputTokens: 10, outputTokens: 2 },
-    ]);
+    // The skip was not committed: the old cursor must not import the new content either.
+    const repeated = await replay.collector.collect(file, first.next, 4096);
+    expect(repeated).toMatchObject({ events: [], incomplete: true });
+    expect(repeated.next).toEqual(second.next);
+    replay.append([count(520, 94)]);
+    const third = await replay.collector.collect(file, second.next, 4096);
+    expect(third.incomplete).toBeUndefined();
+    expect(third.events).toMatchObject([billed('gpt-4')]);
   });
 
-  it('does not reuse the state of a replaced file whose bytes before the offset are equal', async () => {
+  it.each([
+    ['is shorter than the cursor', [meta, count(5, 1)]],
+    [
+      'has another first line',
+      [
+        JSON.stringify({
+          type: 'session_meta',
+          payload: { id: thread, cwd: '/x' },
+        }),
+        turnContext('gpt-4'),
+        count(500, 90),
+        count(510, 92),
+      ],
+    ],
+  ])('does not replay a replaced rollout that %s', async (_name, lines) => {
+    const replay = fixture([meta, turnContext('gpt-5'), count(100, 20)]);
+    const { cursor } = await collectAll(replay);
+    replay.rewrite(lines, { newFile: true });
+    const restarted = new CodexRolloutUsageCollector(replay.files);
+    const result = await restarted.collect(file, cursor, 4096);
+    expect(result).toMatchObject({ events: [], more: false, incomplete: true });
+  });
+
+  it('drops the state of a replaced file of equal size and equal bytes before the offset', async () => {
     const lines = (model: string) => [
       meta,
       turnContext(model),
@@ -401,11 +446,134 @@ describe('CodexRolloutUsageCollector', () => {
     const replay = fixture(lines('gpt-5'));
     const { cursor } = await collectAll(replay);
     replay.rewrite(lines('gpt-4'), { newFile: true });
+    const swapped = await replay.collector.collect(file, cursor, 4096);
+    expect(swapped).toMatchObject({ events: [], incomplete: true });
+    expect(swapped.next.byteOffset).toBe(cursor?.byteOffset);
     replay.append([count(20, 4)]);
-    expect((await collectAll(replay, cursor)).events).toMatchObject([
-      billed('gpt-4'),
+    expect((await collectAll(replay, swapped.next)).events).toMatchObject([
       billed('gpt-4'),
     ]);
+  });
+
+  it.each([0, undefined])(
+    'does not keep the model of a replaced file when the inode is %s',
+    async (ino) => {
+      const lines = (model: string) => [
+        meta,
+        turnContext(model),
+        JSON.stringify({ type: 'response_item', text: 'x'.repeat(8192) }),
+        count(10, 2),
+      ];
+      const replay = fixture(lines('gpt-5'), { ino });
+      const { cursor } = await collectAll(replay);
+      replay.rewrite(lines('gpt-4'), { newFile: true });
+      replay.append([count(20, 4)]);
+      expect((await collectAll(replay, cursor)).events).toMatchObject([
+        billed('gpt-4'),
+      ]);
+    },
+  );
+
+  it.each([1, 2])(
+    'rejects a file that is swapped after %i range reads',
+    async (afterReads) => {
+      const rollout = (id: string) => [
+        JSON.stringify({ type: 'session_meta', payload: { id } }),
+        turnContext('gpt-5'),
+        // Longer than one range, so the records take more than one read.
+        JSON.stringify({ type: 'response_item', text: 'x'.repeat(300_000) }),
+        count(20, 4),
+      ];
+      const replay = fixture(rollout(thread));
+      replay.swapAfter(
+        afterReads,
+        rollout('22222222-2222-4222-8222-222222222222'),
+      );
+      await expect(
+        replay.collector.collect(file, null, 1024 * 1024),
+      ).rejects.toThrow('File changed');
+      // The retry reads one file and sees that another thread owns it.
+      expect(
+        (await replay.collector.collect(file, null, 1024 * 1024)).events,
+      ).toMatchObject([
+        { billable: false, missingReason: 'unmatched-provider-event' },
+      ]);
+    },
+  );
+
+  it('emits nothing until a budgeted recovery of the prior state finishes', async () => {
+    const budget = 4096;
+    const filler = JSON.stringify({
+      type: 'response_item',
+      payload: { text: 'x'.repeat(1000) },
+    });
+    const replay = fixture([
+      meta,
+      turnContext('gpt-5'),
+      ...Array<string>(40).fill(filler),
+      count(10, 2),
+    ]);
+    const { cursor } = await collectAll(replay);
+    replay.append([count(20, 4)]);
+    const restarted = new CodexRolloutUsageCollector(replay.files);
+    let consumed = 0;
+    let calls = 0;
+    let result = await restarted.collect(file, cursor, budget);
+    while (result.incomplete) {
+      expect(result).toMatchObject({ events: [], more: false });
+      expect(result.next.byteOffset).toBe(cursor?.byteOffset);
+      expect(result.consumedBytes).toBe(budget);
+      consumed += result.consumedBytes;
+      expect(++calls).toBeLessThan(20);
+      result = await restarted.collect(file, result.next, budget);
+    }
+    expect(consumed).toBeGreaterThan(36_000);
+    expect(result.events).toMatchObject([billed('gpt-5')]);
+    expect(result.more).toBe(false);
+  });
+
+  it('budgets the search for a cache-write baseline', async () => {
+    const filler = JSON.stringify({
+      type: 'response_item',
+      payload: { text: 'x'.repeat(1000) },
+    });
+    const replay = fixture([
+      meta,
+      count(100, 2, 0, 20),
+      ...Array<string>(20).fill(filler),
+      turnContext('gpt-5'),
+      count(150, 4),
+    ]);
+    const { cursor } = await collectAll(replay);
+    replay.append([count(160, 5), count(200, 6, 0, 25)]);
+    const restarted = new CodexRolloutUsageCollector(replay.files);
+    let result = await restarted.collect(file, cursor, 4096);
+    expect(result).toMatchObject({ events: [], incomplete: true });
+    for (let calls = 0; result.incomplete && calls < 20; calls++)
+      result = await restarted.collect(file, result.next, 4096);
+    expect(result.events.map((event) => event.models[0])).toMatchObject([
+      { modelId: 'gpt-5', inputTokens: 10, cacheCreationTokens: 0 },
+      { modelId: 'gpt-5', inputTokens: 35, cacheCreationTokens: 5 },
+    ]);
+  });
+
+  it('returns to the record start when the cursor points inside a record', async () => {
+    const before = [meta, turnContext('gpt-5')];
+    const replay = fixture([...before, count(10, 2)]);
+    const { cursor, events } = await collectAll(replay);
+    if (!cursor) throw new Error('Missing cursor');
+    const inside = {
+      ...cursor,
+      byteOffset: Buffer.byteLength(`${before.join('\n')}\n`) + 10,
+    };
+    replay.append([turnContext('gpt-4'), count(20, 4)]);
+    const resumed = await collectAll(replay, inside, true);
+    expect(resumed.events).toMatchObject([billed('gpt-5'), billed('gpt-4')]);
+    // The same key and revision, which the ledger ignores when it already holds the row.
+    expect(resumed.events[0]).toMatchObject({
+      eventKey: events[0].eventKey,
+      revision: events[0].revision,
+    });
   });
 
   it('resumes an appended thread without replaying old records', async () => {
