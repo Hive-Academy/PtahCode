@@ -30,7 +30,7 @@ describe('commandCenterPersonaFor', () => {
       'Open with the first spoken block; its first sentence gives the answer or what happens next.',
     );
     expect(persona).toContain(
-      'For a costly delegation, give the read-back once, in the opening spoken block, then proceed without waiting for a yes. Do not repeat it before later delegations or in the written reply.',
+      'For a costly delegation, give the read-back once, as one short sentence just before the first delegation call, then proceed without waiting for a yes. Do not repeat it before later delegations.',
     );
     expect(COMMAND_CENTER_ORCHESTRATOR_RULES).not.toContain(
       'Your first output must be ONE short',
@@ -81,7 +81,12 @@ describe('commandCenterPersonaFor', () => {
       'before your first tool call',
     );
     expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain('one closing block');
-    expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain('never repeats a block');
+    expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain(
+      'must not copy a block word for word',
+    );
+    expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain(
+      'Write no blocks when no live voice reminder',
+    );
     expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain(
       'If no tools are needed, write one block only',
     );
