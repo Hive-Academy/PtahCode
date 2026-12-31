@@ -34,6 +34,7 @@ import type {
 import { TavilySearchProvider } from './providers/tavily.provider';
 import { SerperSearchProvider } from './providers/serper.provider';
 import { ExaSearchProvider } from './providers/exa.provider';
+import { KeenableSearchProvider } from './providers/keenable.provider';
 
 export interface WebSearchDependencies {
   secretStorage: ISecretStorage;
@@ -67,7 +68,12 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_RESULTS = 5;
 
-const VALID_PROVIDERS: WebSearchProviderType[] = ['tavily', 'serper', 'exa'];
+const VALID_PROVIDERS: WebSearchProviderType[] = [
+  'tavily',
+  'serper',
+  'exa',
+  'keenable',
+];
 
 /**
  * Secret key pattern for storing provider API keys.
@@ -432,6 +438,8 @@ export class WebSearchService {
         return new TavilySearchProvider(apiKey);
       case 'serper':
         return new SerperSearchProvider(apiKey);
+      case 'keenable':
+        return new KeenableSearchProvider(apiKey);
       case 'exa':
         return new ExaSearchProvider(apiKey);
       default: {

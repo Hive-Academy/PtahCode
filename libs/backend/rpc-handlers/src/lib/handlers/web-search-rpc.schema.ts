@@ -27,6 +27,7 @@ export const VALID_PROVIDERS: ReadonlySet<string> = new Set([
   'tavily',
   'serper',
   'exa',
+  'keenable',
 ]);
 
 /**
@@ -35,7 +36,12 @@ export const VALID_PROVIDERS: ReadonlySet<string> = new Set([
  * Use `.safeParse()` at callsites that prefer structured validation errors
  * over the `throw new Error(...)` path the handler uses today.
  */
-export const WebSearchProviderSchema = z.enum(['tavily', 'serper', 'exa']);
+export const WebSearchProviderSchema = z.enum([
+  'tavily',
+  'serper',
+  'exa',
+  'keenable',
+]);
 
 /** Non-empty ordered selection of supported web search providers. */
 export const WebSearchProvidersSchema = z.array(WebSearchProviderSchema).min(1);

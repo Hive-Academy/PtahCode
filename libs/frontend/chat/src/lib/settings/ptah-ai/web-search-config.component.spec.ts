@@ -152,7 +152,7 @@ describe('WebSearchConfigComponent', () => {
 
   it('floats each provider key label and connects every rendered label to its control', async () => {
     await render();
-    for (const provider of ['tavily', 'serper', 'exa']) {
+    for (const provider of ['tavily', 'serper', 'exa', 'keenable']) {
       byTestId<HTMLButtonElement>(
         `settings-web-search-key-btn-${provider}`,
       ).click();
@@ -172,9 +172,12 @@ describe('WebSearchConfigComponent', () => {
       expect(label).not.toBeNull();
       expect(label?.textContent?.trim()).toBe('API key');
       expect(label?.htmlFor).toBe(control.id);
-      const providerLabel = { tavily: 'Tavily', serper: 'Serper', exa: 'Exa' }[
-        provider
-      ];
+      const providerLabel = {
+        tavily: 'Tavily',
+        serper: 'Serper',
+        exa: 'Exa',
+        keenable: 'Keenable',
+      }[provider];
       expect(control.getAttribute('aria-label')).toBe(
         `API key for ${providerLabel}`,
       );
@@ -193,7 +196,7 @@ describe('WebSearchConfigComponent', () => {
   it('floats the label when editing an already configured API key', async () => {
     responses['webSearch:getApiKeyStatus'] = () => ok({ configured: true });
     await render();
-    for (const provider of ['tavily', 'serper', 'exa']) {
+    for (const provider of ['tavily', 'serper', 'exa', 'keenable']) {
       byTestId<HTMLButtonElement>(
         `settings-web-search-key-btn-${provider}`,
       ).click();
@@ -219,8 +222,9 @@ describe('WebSearchConfigComponent', () => {
       { provider: 'tavily' },
       { provider: 'serper' },
       { provider: 'exa' },
+      { provider: 'keenable' },
     ]);
-    expect(element.querySelectorAll('[role="listitem"]')).toHaveLength(3);
+    expect(element.querySelectorAll('[role="listitem"]')).toHaveLength(4);
     const section = element.querySelector<HTMLElement>(
       'section[data-glass-surface]',
     );
@@ -233,7 +237,7 @@ describe('WebSearchConfigComponent', () => {
     expect(
       byTestId('settings-web-search-max-results').parentElement?.classList,
     ).not.toContain('rounded');
-    for (const id of ['tavily', 'serper', 'exa']) {
+    for (const id of ['tavily', 'serper', 'exa', 'keenable']) {
       expect(checkbox(id).type).toBe('checkbox');
       expect(
         byTestId(`settings-web-search-key-status-${id}`).textContent,
@@ -383,7 +387,7 @@ describe('WebSearchConfigComponent', () => {
 
   it('underlines the Get API key links persistently, not only on hover (D3, WCAG 1.4.1)', async () => {
     await render();
-    for (const id of ['tavily', 'serper', 'exa']) {
+    for (const id of ['tavily', 'serper', 'exa', 'keenable']) {
       const link = byTestId<HTMLAnchorElement>(
         `settings-web-search-signup-${id}`,
       );
@@ -965,7 +969,7 @@ describe('WebSearchConfigComponent', () => {
     expect(
       element.querySelectorAll('[data-testid="web-search-desktop-only"]'),
     ).toHaveLength(1);
-    for (const id of ['tavily', 'serper', 'exa']) {
+    for (const id of ['tavily', 'serper', 'exa', 'keenable']) {
       expect(
         byTestId(`settings-web-search-key-status-${id}`).textContent,
       ).toContain('Key set');

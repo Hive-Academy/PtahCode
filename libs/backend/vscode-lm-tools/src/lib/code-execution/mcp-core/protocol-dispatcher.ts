@@ -905,7 +905,7 @@ const WebSearchArgsSchema = z
   .object({
     query: z.string().min(1),
     providers: z
-      .array(z.enum(['tavily', 'serper', 'exa']))
+      .array(z.enum(['tavily', 'serper', 'exa', 'keenable']))
       .min(1)
       .optional(),
     maxResults: z.number().int().positive().optional(),

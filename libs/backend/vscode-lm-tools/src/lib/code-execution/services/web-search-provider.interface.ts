@@ -18,7 +18,7 @@ export interface WebSearchProviderResult {
   summary?: string;
 }
 
-export type WebSearchProviderType = 'tavily' | 'serper' | 'exa';
+export type WebSearchProviderType = 'tavily' | 'serper' | 'exa' | 'keenable';
 
 export interface IWebSearchProvider {
   readonly name: WebSearchProviderType;
@@ -31,9 +31,7 @@ export interface IWebSearchProvider {
  * transient and worth a retry; `provider-error` is anything the adapter threw.
  */
 export type WebSearchFailureReason =
-  | 'missing-api-key'
-  | 'timeout'
-  | 'provider-error';
+  'missing-api-key' | 'timeout' | 'provider-error';
 
 /**
  * Per-provider outcome. Present for EVERY selected provider, ok or not, so an

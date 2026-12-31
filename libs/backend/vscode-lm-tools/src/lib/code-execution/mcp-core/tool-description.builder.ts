@@ -1375,7 +1375,10 @@ export function buildWebSearchTool(): MCPToolDefinition {
         },
         providers: {
           type: 'array',
-          items: { type: 'string', enum: ['tavily', 'serper', 'exa'] },
+          items: {
+            type: 'string',
+            enum: ['tavily', 'serper', 'exa', 'keenable'],
+          },
           description:
             "Overrides the user's configured provider set for this one call. " +
             'When a previous call reported a failed provider in its Provider status section, ' +

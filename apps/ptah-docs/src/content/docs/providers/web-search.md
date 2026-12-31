@@ -1,13 +1,13 @@
 ---
 title: Web search
-description: Ground conversations with live web results from Tavily, Serper, or Exa.
+description: Ground conversations with live web results from Tavily, Serper, Exa, or Keenable.
 sidebar:
   order: 9
 ---
 
 # Web search
 
-Ptah gives agents the `ptah_web_search` tool, so they can use live web results. You can configure Tavily, Serper, and Exa. Ptah queries all selected providers in parallel and merges their results.
+Ptah gives agents the `ptah_web_search` tool, so they can use live web results. You can configure Tavily, Serper, Exa, and Keenable. Keenable is used only when you select it and save a key for it. Ptah queries all selected providers in parallel and merges their results.
 
 ## What you need
 
@@ -16,6 +16,7 @@ An API key for each provider that you want to use:
 - **Tavily** — [tavily.com](https://tavily.com/)
 - **Serper** — [serper.dev](https://serper.dev/) (Google Search API)
 - **Exa** — [exa.ai](https://exa.ai/)
+- **Keenable** — [docs.keenable.ai](https://docs.keenable.ai/api-keys)
 
 ## Configure
 
