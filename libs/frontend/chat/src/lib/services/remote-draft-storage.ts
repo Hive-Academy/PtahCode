@@ -29,7 +29,7 @@ export function openDraftStorage(
   try {
     return host.localStorage;
   } catch {
-    // Reading `localStorage` throws when site storage is blocked.
+    // degradation-audit: optional-capability — blocked site storage only means no stored drafts
     return null;
   }
 }
@@ -81,7 +81,7 @@ function isPaired(storage: DraftStorage | null): boolean {
   try {
     return Boolean(storage?.getItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY));
   } catch {
-    // Blocked storage: a write would fail too.
+    // degradation-audit: optional-capability — blocked storage: a write would fail too
     return false;
   }
 }
@@ -133,7 +133,7 @@ function store(
     }
     return true;
   } catch {
-    // Full or blocked storage: the draft stays in memory only.
+    // degradation-audit: optional-capability — full or blocked storage: the draft stays in memory only
     return false;
   }
 }
