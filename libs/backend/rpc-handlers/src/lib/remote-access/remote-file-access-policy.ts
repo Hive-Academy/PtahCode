@@ -507,7 +507,8 @@ async function resolveOrName(
  * can be out of date, so the host decides. An open folder that is missing on
  * disk is judged from its nearest existing parent. An open folder that cannot
  * be resolved is judged by its name, as given and below its nearest parent that
- * resolves, so it does not block the removal of other folders. A folder to remove that cannot be resolved counts as open.
+ * resolves, so it does not block the removal of other folders. A folder to
+ * remove that cannot be resolved counts as open.
  */
 export async function containsOpenFolder(
   folder: string,
