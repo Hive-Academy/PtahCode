@@ -440,6 +440,116 @@ describe('Bots page Talk to bot integration', () => {
       expect(root.textContent).toContain('This bot no longer exists.');
     });
 
+    it.each(['pending', 'failed'])(
+      'does not take a link into another workspace while the first list is %s',
+      async (state) => {
+        list.mockReturnValueOnce(
+          state === 'pending'
+            ? new Promise(() => undefined)
+            : Promise.resolve(new RpcResult(false, undefined, 'Offline')),
+        );
+        await openWith({ botId: record.id, mode: 'talk' });
+
+        folders.set([{ path: '/next', name: 'Next' }]);
+        try {
+          await settle();
+          expect(list.mock.calls.length).toBeGreaterThan(1);
+          expect(get).not.toHaveBeenCalled();
+          expect(start).not.toHaveBeenCalled();
+        } finally {
+          folders.set([{ path: '/work', name: 'Work' }]);
+        }
+      },
+    );
+
+    it('keeps a link while the first workspace is still unknown', async () => {
+      folders.set([]);
+      list.mockResolvedValueOnce(new RpcResult(false, undefined, 'No folder'));
+      try {
+        await openWith({ botId: record.id, mode: 'talk' });
+        expect(start).not.toHaveBeenCalled();
+      } finally {
+        folders.set([{ path: '/work', name: 'Work' }]);
+      }
+      await settle();
+
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits for the last list when another read overtakes the read of a link', async () => {
+      const newer = '44444444-4444-4444-8444-444444444444';
+      const { queryParamMap } = await openWith({ botId: record.id });
+      const store = fixture.debugElement.injector.get(BotsStore);
+      const before = store.list() as BotsListResult;
+      const after = new RpcResult(true, {
+        ...before,
+        summaries: [record, { ...record, id: newer }],
+      });
+      const finish: (() => void)[] = [];
+      for (let i = 0; i < 2; i++) {
+        list.mockReturnValueOnce(
+          new Promise((resolve) => finish.push(() => resolve(after))),
+        );
+      }
+      list.mockResolvedValue(after);
+      queryParamMap.next(convertToParamMap({ botId: newer }));
+      await settle();
+      // A finished save reads the list again.
+      void store.refresh();
+      finish[0]();
+      await settle();
+      finish[1]();
+      await settle();
+
+      expect(root.textContent).not.toContain('is not in this list');
+      expect(get).toHaveBeenLastCalledWith({ id: newer });
+    });
+
+    it('keeps unsaved edits when a link meets a held run and bots cannot run', async () => {
+      const { queryParamMap } = await openWith({
+        botId: record.id,
+        mode: 'talk',
+      });
+      const running = {
+        ...(await start.mock.results[0].value).data.conversation,
+        phase: 'working' as const,
+      };
+      status.mockResolvedValue(new RpcResult(true, { conversation: running }));
+      await fixture.debugElement.injector.get(BotConversationStore).refresh();
+      get.mockResolvedValue(answer({}, false));
+      queryParamMap.next(convertToParamMap({ botId: record.id, mode: 'talk' }));
+      await settle();
+      root
+        .querySelector<HTMLButtonElement>('[data-testid="bot-edit-btn"]')
+        ?.click();
+      await settle();
+      const store = fixture.debugElement.injector.get(BotsStore);
+      store.patchDraft({ name: 'Edited' });
+
+      queryParamMap.next(convertToParamMap({ botId: record.id, mode: 'talk' }));
+      await settle();
+
+      expect(
+        TestBed.inject(WORKSPACE_COORDINATOR).confirm,
+      ).not.toHaveBeenCalled();
+      expect(store.draft()?.definition.name).toBe('Edited');
+      expect(root.querySelector('ptah-bot-editor')).not.toBeNull();
+    });
+
+    it('does not repeat an editor error after Back', async () => {
+      const { queryParamMap } = await openWith({ botId: record.id });
+      get.mockResolvedValueOnce(
+        new RpcResult(false, undefined, 'Bot not found.', 'BOT_NOT_FOUND'),
+      );
+      queryParamMap.next(convertToParamMap({ botId: record.id }));
+      await settle();
+      expect(root.textContent).toContain('This bot no longer exists.');
+
+      fixture.componentInstance['back']();
+      await settle();
+      expect(root.textContent).not.toContain('This bot no longer exists.');
+    });
+
     it('opens a second link while the page stays open', async () => {
       const { queryParamMap } = await openWith({});
       expect(get).not.toHaveBeenCalled();
