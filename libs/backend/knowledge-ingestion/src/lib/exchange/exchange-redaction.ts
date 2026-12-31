@@ -1,0 +1,153 @@
+/**
+ * The redaction rules of the exchange file.
+ *
+ * The exporter applies them so nothing private leaves the machine. The importer
+ * applies them again, because a file is untrusted and may not come from our
+ * exporter.
+ */
+import { homedir } from 'node:os';
+import {
+  redactLocalPaths,
+  redactPath,
+  redactUrl,
+} from '../pipeline/display-redaction';
+import { scanSecrets, type SecretScanResult } from '../pipeline/quality-gate';
+import {
+  EXCHANGE_LIMITS,
+  IMPORTED_SOURCE_ROOT_PREFIX,
+} from './exchange-format';
+
+const PATH_MARKER = '[path]';
+
+/** A root that names a real place. A bare `/` or `C:` would match everything. */
+function isKnownRoot(root: string): boolean {
+  return (
+    root.startsWith(IMPORTED_SOURCE_ROOT_PREFIX) ||
+    /^(?:[\\/]{1,2}[^\\/]|[a-z]:[\\/][^\\/])/i.test(root)
+  );
+}
+
+/** The ways one root can be written: both slashes, escaped, or in a file URL. */
+function spellingsOf(root: string): readonly string[] {
+  const forward = root.replaceAll('\\', '/');
+  const backward = root.replaceAll('/', '\\');
+  return [
+    root,
+    forward,
+    backward,
+    backward.replaceAll('\\', '\\\\'),
+    encodeURI(forward),
+  ];
+}
+
+function rootMatcher(roots: readonly string[]): RegExp | null {
+  const spellings = roots
+    .map((root) => root.trim().replace(/[\\/]+$/, ''))
+    .filter(isKnownRoot)
+    .flatMap(spellingsOf);
+  if (spellings.length === 0) return null;
+  // Longest first, so a project inside the home folder goes as a whole.
+  const alternatives = [...new Set(spellings)]
+    .sort((a, b) => b.length - a.length)
+    .map((spelling) => spelling.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  // Case-insensitive because Windows and macOS paths are.
+  return new RegExp(alternatives.join('|'), 'gi');
+}
+
+export class ExchangeRedactor {
+  private readonly roots: RegExp | null;
+
+  /** The home folder is always a known root, whatever the caller passes. */
+  constructor(knownRoots: readonly string[] = []) {
+    this.roots = rootMatcher([...knownRoots, homedir()]);
+  }
+
+  private withoutRoots(text: string): string {
+    return this.roots ? text.replace(this.roots, PATH_MARKER) : text;
+  }
+
+  /**
+   * A document body. Only KNOWN roots are removed: the generic path rule would
+   * turn `/api/users` in a code sample into `[path]`.
+   */
+  body(text: string): SecretScanResult {
+    return scanSecrets(this.withoutRoots(text));
+  }
+
+  /** Short free text: a name, a title, a reason, a note. */
+  text(value: string, maxLength: number = EXCHANGE_LIMITS.label): string {
+    return scanSecrets(redactLocalPaths(this.withoutRoots(value))).text.slice(
+      0,
+      maxLength,
+    );
+  }
+
+  nullableText(value: string | null, maxLength?: number): string | null {
+    return value === null ? null : this.text(value, maxLength);
+  }
+
+  prose(value: string | null): string | null {
+    return this.nullableText(value, EXCHANGE_LIMITS.prose);
+  }
+
+  /** A web address without credentials, or `null`. A `file:` URL is a path. */
+  url(url: string | null): string | null {
+    if (url === null || !/^https?:\/\//i.test(url.trim())) return null;
+    const redacted = this.withoutRoots(redactUrl(url));
+    return URL.canParse(redacted) && redacted.length <= EXCHANGE_LIMITS.location
+      ? redacted
+      : null;
+  }
+
+  /**
+   * A commit id is a long hex run, which the secret scan would replace. Only
+   * that exact shape skips the scan.
+   */
+  revision(value: string): string {
+    return /^[0-9a-f]{7,64}$/i.test(value) ? value : this.text(value);
+  }
+
+  /**
+   * The display rule for a relative path: an absolute path, or one with a `..`
+   * segment, keeps only its last segment.
+   */
+  relativePath(path: string): string {
+    const normalized = path.trim().replaceAll('\\', '/');
+    const segments = normalized
+      .split('/')
+      .filter((part) => part !== '' && part !== '.' && part !== '..');
+    const isRelative =
+      !/^(?:\/|~|[a-z]+:)/i.test(normalized) &&
+      !normalized.split('/').includes('..');
+    const kept = isRelative ? segments : segments.slice(-1);
+    return (
+      redactPath(kept.join('/').replace(/^[a-z]+:/i, '')) || 'document'
+    ).slice(-EXCHANGE_LIMITS.location);
+  }
+}
+
+/**
+ * Makes a value unique and records it. Redaction can give two documents the
+ * same path, and the store would merge them into one.
+ *
+ * `used` maps a taken value to the next suffix to try, so a file full of equal
+ * names does not make the search quadratic.
+ */
+export function uniqueName(value: string, used: Map<string, number>): string {
+  const next = used.get(value);
+  if (next === undefined) {
+    used.set(value, 2);
+    return value;
+  }
+  const dot = value.lastIndexOf('.');
+  const split = dot > value.lastIndexOf('/') + 1 ? dot : value.length;
+  let suffix = next;
+  let candidate: string;
+  do {
+    candidate = `${value.slice(0, split)} (${suffix})${value.slice(split)}`;
+    suffix += 1;
+  } while (used.has(candidate));
+  used.set(value, suffix);
+  used.set(candidate, 2);
+  return candidate;
+}

@@ -29,9 +29,11 @@ export type {
   KnowledgeChunkInsert,
   KnowledgeChunkRow,
   KnowledgeConceptInsert,
+  KnowledgeConceptRow,
   KnowledgeDeletionCounts,
   KnowledgeDocumentRow,
   KnowledgeLinkInsert,
+  KnowledgeLinkRow,
   KnowledgeSourceRow,
   KnowledgeStageCursorRow,
 } from './lib/store/knowledge-rows';
@@ -57,7 +59,36 @@ export {
 } from './lib/pipeline/fs-source-reader';
 export type { FsReaderReport } from './lib/pipeline/fs-source-reader';
 /** Display redaction, shared so the wire and the store apply the same rules. */
-export { redactPath, redactUrl } from './lib/pipeline/display-redaction';
+export {
+  redactLocalPaths,
+  redactPath,
+  redactUrl,
+} from './lib/pipeline/display-redaction';
+
+// -- export and import ------------------------------------------------------
+export {
+  IMPORTED_SOURCE_ROOT_PREFIX,
+  KNOWLEDGE_EXCHANGE_FORMAT,
+  KNOWLEDGE_EXCHANGE_VERSION,
+  KnowledgeExchangeError,
+  MAX_EXCHANGE_FILE_BYTES,
+  isImportedSourceRoot,
+  parseKnowledgeExport,
+} from './lib/exchange/exchange-format';
+export type {
+  KnowledgeExchangeErrorCode,
+  KnowledgeExportFile,
+} from './lib/exchange/exchange-format';
+export { buildKnowledgeExport } from './lib/exchange/knowledge-exporter';
+export type {
+  KnowledgeExportOptions,
+  KnowledgeExportResult,
+} from './lib/exchange/knowledge-exporter';
+export { importKnowledgeExport } from './lib/exchange/knowledge-importer';
+export type {
+  KnowledgeImportDeps,
+  KnowledgeImportResult,
+} from './lib/exchange/knowledge-importer';
 
 // -- retrieval --------------------------------------------------------------
 export {

@@ -1,0 +1,293 @@
+/**
+ * Turns an exchange file into a NEW knowledge base that waits for review.
+ *
+ * The file is never trusted as reviewed. Its text goes through this machine's
+ * own secret scan, quality gate, dedup, chunker and classifier, and the run
+ * stops at the review step. Nothing is embedded, no link is confirmed and no
+ * project gets the base until the user acts.
+ */
+import { setImmediate as yieldToHost } from 'node:timers/promises';
+import type { KnowledgePipelineStage } from '@ptah-extension/knowledge-contracts';
+import { sha256 } from '../pipeline/extractors';
+import type { KnowledgePipeline } from '../pipeline/knowledge-pipeline';
+import { judgeQuality } from '../pipeline/quality-gate';
+import type { KnowledgeStore } from '../store/knowledge.store';
+import {
+  IMPORTED_SOURCE_ROOT_PREFIX,
+  type ExportedConcept,
+  type ExportedDocument,
+  type ExportedLink,
+  type ExportedSource,
+  type KnowledgeExportFile,
+} from './exchange-format';
+import { ExchangeRedactor, uniqueName } from './exchange-redaction';
+
+export interface KnowledgeImportDeps {
+  readonly store: KnowledgeStore;
+  readonly pipeline: Pick<KnowledgePipeline, 'prepare'>;
+}
+
+export interface KnowledgeImportResult {
+  readonly baseId: string;
+  readonly sourceCount: number;
+  readonly documentCount: number;
+  /** Links whose target does not exist in the new base. */
+  readonly droppedLinkCount: number;
+  /** `true` when the name was taken and a suffix was added. */
+  readonly renamed: boolean;
+}
+
+/** Marked done by the import, so the pipeline never asks its reader for files. */
+const IMPORTED_STAGES = [
+  'discover',
+  'extract',
+  'quality',
+] as const satisfies readonly KnowledgePipelineStage[];
+
+/** Documents prepared before the main process gets a turn. */
+const DOCUMENTS_PER_TURN = 20;
+
+type DocumentWrite = Omit<
+  Parameters<KnowledgeStore['upsertDocument']>[0],
+  'sourceId'
+>;
+
+interface PreparedDocument {
+  readonly ref: string;
+  readonly write: DocumentWrite;
+  readonly reason: string | null;
+}
+
+/** Where the refs of one file source ended up in the new base. */
+interface ImportedSource {
+  readonly sourceId: string;
+  readonly documentIds: ReadonlyMap<string, string>;
+}
+
+function availableName(
+  store: KnowledgeStore,
+  wanted: string,
+): { readonly name: string; readonly renamed: boolean } {
+  const taken = new Set(store.listBases().map((base) => base.name));
+  if (!taken.has(wanted)) return { name: wanted, renamed: false };
+  let name = `${wanted} (imported)`;
+  for (let n = 2; taken.has(name); n += 1) name = `${wanted} (imported ${n})`;
+  return { name, renamed: true };
+}
+
+class BaseImporter {
+  private readonly imported = new Map<string, ImportedSource>();
+
+  constructor(
+    private readonly deps: KnowledgeImportDeps,
+    private readonly redact: ExchangeRedactor,
+    private readonly baseId: string,
+  ) {}
+
+  async source(source: ExportedSource, position: number): Promise<void> {
+    const { store, pipeline } = this.deps;
+    const sourceId = store.addSource({
+      baseId: this.baseId,
+      kind: source.kind,
+      title: this.redact.text(source.title),
+      rootPath: `${IMPORTED_SOURCE_ROOT_PREFIX}${this.baseId}:${position}`,
+      sourceUrl: this.redact.url(source.sourceUrl),
+      capturedDate: source.capturedDate,
+      revision:
+        source.revision === null ? null : this.redact.revision(source.revision),
+    }).id;
+    const documents = await this.prepareDocuments(source.documents);
+    const documentIds = new Map<string, string>();
+    store.inTransaction(() => {
+      for (const document of documents) {
+        documentIds.set(document.ref, this.writeDocument(sourceId, document));
+      }
+      for (const stage of IMPORTED_STAGES) {
+        store.setStageCursor({
+          sourceId,
+          stage,
+          completed: documents.length,
+          total: documents.length,
+          state: 'done',
+        });
+      }
+    });
+    this.imported.set(source.ref, { sourceId, documentIds });
+    await pipeline.prepare(sourceId, { stopAtReview: true });
+  }
+
+  private async prepareDocuments(
+    documents: readonly ExportedDocument[],
+  ): Promise<readonly PreparedDocument[]> {
+    const paths = new Map<string, number>();
+    const prepared: PreparedDocument[] = [];
+    for (const document of documents) {
+      prepared.push(this.prepareDocument(document, paths));
+      if (prepared.length % DOCUMENTS_PER_TURN === 0) await yieldToHost();
+    }
+    return prepared;
+  }
+
+  private prepareDocument(
+    document: ExportedDocument,
+    paths: Map<string, number>,
+  ): PreparedDocument {
+    const scanned = this.redact.body(document.text);
+    const contentHash = sha256(scanned.text);
+    const title = this.redact.text(document.title);
+    const sourceUrl = this.redact.url(document.sourceUrl);
+    const docVersion = this.redact.nullableText(document.docVersion);
+    const verdict = judgeQuality(
+      {
+        text: scanned.text,
+        title,
+        contentHash,
+        sourceUrl,
+        docDate: document.docDate,
+        docVersion,
+        origin: document.origin,
+        hadInvalidBytes: false,
+        hadUnterminatedFence: false,
+        removedControlCharacters: 0,
+      },
+      scanned.redactedCount,
+    );
+    return {
+      ref: document.ref,
+      reason: this.redact.prose(document.review.reason),
+      write: {
+        relativePath: uniqueName(
+          this.redact.relativePath(document.relativePath),
+          paths,
+        ),
+        title,
+        sourceUrl,
+        contentHash,
+        extractedText: scanned.text,
+        language: 'en',
+        origin: document.origin,
+        docDate: document.docDate,
+        docVersion,
+        qualityStatus: verdict.status,
+        qualityReason: verdict.message,
+      },
+    };
+  }
+
+  private writeDocument(sourceId: string, prepared: PreparedDocument): string {
+    const { store } = this.deps;
+    const { document } = store.upsertDocument({ sourceId, ...prepared.write });
+    // The sender's `keep` must not lift a rejection by the local quality gate.
+    if (document.qualityStatus !== 'rejected') {
+      store.setReviewDecision({
+        sourceId,
+        documentId: document.id,
+        decision: 'keep',
+        reason: prepared.reason,
+        decidedBy: 'import',
+      });
+    }
+    return document.id;
+  }
+
+  /** Writes the concepts and returns how many links did not resolve. */
+  concepts(concepts: readonly ExportedConcept[]): number {
+    const slugs = new Map<string, number>();
+    let dropped = 0;
+    this.deps.store.inTransaction(() => {
+      for (const concept of concepts) dropped += this.concept(concept, slugs);
+    });
+    return dropped;
+  }
+
+  private concept(
+    concept: ExportedConcept,
+    slugs: Map<string, number>,
+  ): number {
+    const { store } = this.deps;
+    const links = concept.links.flatMap((link) => this.resolve(link) ?? []);
+    // The store removes a concept that lost its last link, so one that never
+    // had a link is not written.
+    if (links.length > 0) {
+      const conceptId = store.insertConcept({
+        baseId: this.baseId,
+        slug: uniqueName(this.redact.text(concept.slug), slugs),
+        concept: this.redact.text(concept.concept),
+        capability: this.redact.text(concept.capability),
+        binding: concept.binding,
+        whenNotToUse: this.redact.prose(concept.whenNotToUse),
+        agreement: concept.agreement,
+        agreementNote: this.redact.prose(concept.agreementNote),
+      });
+      // No confirmation status is passed: every link starts `pending`.
+      for (const link of links) store.insertLink({ conceptId, ...link });
+    }
+    return concept.links.length - links.length;
+  }
+
+  private resolve(
+    link: ExportedLink,
+  ): Omit<Parameters<KnowledgeStore['insertLink']>[0], 'conceptId'> | null {
+    const source = this.imported.get(link.sourceRef);
+    if (!source) return null;
+    const { sourceId } = source;
+    const conditions = this.redact.prose(link.conditions);
+    if (link.role === 'implements') {
+      return {
+        role: link.role,
+        sourceId,
+        filePath: this.redact.relativePath(link.filePath),
+        lineStart: link.lineStart,
+        lineEnd: link.lineEnd,
+        commitSha: this.redact.revision(link.commitSha),
+        codeLanguage: this.redact.nullableText(link.codeLanguage) ?? undefined,
+        conditions,
+      };
+    }
+    const documentId = source.documentIds.get(link.documentRef);
+    if (documentId === undefined) return null;
+    const chunkId = this.deps.store.findChunkByAnchor(documentId, link.anchor);
+    if (chunkId === null) return null;
+    return { role: link.role, sourceId, documentId, chunkId, conditions };
+  }
+}
+
+/**
+ * Imports a file that {@link parseKnowledgeExport} accepted.
+ *
+ * `file.memories` is ignored; the caller passes it to the library that owns it.
+ *
+ * Always creates a new base. A failure after that point removes the new base
+ * again, so the user never finds half of an import.
+ */
+export async function importKnowledgeExport(
+  deps: KnowledgeImportDeps,
+  file: KnowledgeExportFile,
+): Promise<KnowledgeImportResult> {
+  const { store } = deps;
+  const redact = new ExchangeRedactor();
+  const { name, renamed } = availableName(store, redact.text(file.base.name));
+  const baseId = store.createBase({
+    name,
+    description: redact.prose(file.base.description) ?? undefined,
+  }).id;
+  try {
+    const importer = new BaseImporter(deps, redact, baseId);
+    for (const [index, source] of file.base.sources.entries()) {
+      await importer.source(source, index + 1);
+    }
+    return {
+      baseId,
+      sourceCount: file.base.sources.length,
+      documentCount: file.base.sources.reduce(
+        (total, source) => total + source.documents.length,
+        0,
+      ),
+      droppedLinkCount: importer.concepts(file.base.concepts),
+      renamed,
+    };
+  } catch (error) {
+    store.deleteBase(baseId);
+    throw error;
+  }
+}

@@ -1,0 +1,802 @@
+/**
+ * Export and import of a knowledge base on a real migrated database.
+ *
+ * The privacy tests seed hostile data and search the whole exported text, so
+ * a new field that leaks is caught without a test of its own. "Did not embed"
+ * is proven by counting the calls of the fake embedder.
+ */
+import 'reflect-metadata';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import {
+  MIGRATIONS,
+  SqliteMigrationRunner,
+  type SqliteDatabase,
+} from '@ptah-extension/persistence-sqlite';
+import {
+  KnowledgePipeline,
+  type LocalKnowledgeEmbedder,
+} from '../pipeline/knowledge-pipeline';
+import { redactLocalPaths } from '../pipeline/display-redaction';
+import { KnowledgeStore } from '../store/knowledge.store';
+import {
+  EXCHANGE_LIMITS,
+  KnowledgeExchangeError,
+  MAX_EXCHANGE_FILE_BYTES,
+  digestOfContent,
+  isImportedSourceRoot,
+  parseKnowledgeExport,
+  type KnowledgeExchangeErrorCode,
+  type KnowledgeExportFile,
+} from './exchange-format';
+import { ExchangeRedactor, uniqueName } from './exchange-redaction';
+import { buildKnowledgeExport } from './knowledge-exporter';
+import { importKnowledgeExport } from './knowledge-importer';
+
+type DatabaseConstructor = new (file: string) => SqliteDatabase;
+
+/** better-sqlite3 is a native module; skip rather than fail where it is absent. */
+function loadSqlite(): DatabaseConstructor | null {
+  try {
+    const Database: DatabaseConstructor = require('better-sqlite3');
+    new Database(':memory:').close();
+    return Database;
+  } catch {
+    return null;
+  }
+}
+const Database = loadSqlite();
+const maybe = Database ? describe : describe.skip;
+
+const HOME = os.homedir();
+const ROOT = '/srv/fixture-person/docs-root';
+const WORKSPACE = '/srv/fixture-person/workspace-root';
+const EXTRA = 'C:\\Users\\dev';
+// Assembled at run time, so no scanner sees a credential in this file.
+const SECRET = ['ghp', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('_');
+const COMMIT = '0123456789abcdef0123456789abcdef01234567';
+const PROSE =
+  'The feed endpoint returns at most fifty entries for each page, and it does not ' +
+  'return a partial page when the cursor is missing from the request.';
+const NOW = () => new Date('2026-05-04T23:30:00Z');
+
+interface World {
+  readonly db: SqliteDatabase;
+  readonly store: KnowledgeStore;
+  readonly pipeline: KnowledgePipeline;
+  readonly embedded: string[];
+}
+
+interface Seeded {
+  readonly baseId: string;
+  readonly sourceId: string;
+  readonly document: (relativePath: string) => string;
+}
+
+function codeOf(run: () => unknown): KnowledgeExchangeErrorCode | null {
+  try {
+    run();
+    return null;
+  } catch (error) {
+    if (error instanceof KnowledgeExchangeError) return error.code;
+    throw error;
+  }
+}
+
+describe('redactLocalPaths', () => {
+  it('replaces absolute paths and keeps URLs and relative paths', () => {
+    expect(redactLocalPaths('see /srv/a/b.md and C:\\x\\y')).toBe(
+      'see [path] and [path]',
+    );
+    expect(redactLocalPaths('https://example.test/a and guides/a.md')).toBe(
+      'https://example.test/a and guides/a.md',
+    );
+  });
+});
+
+describe('the exchange redactor', () => {
+  const redact = new ExchangeRedactor([ROOT, WORKSPACE, EXTRA, '/', 'docs']);
+
+  it('removes every spelling of a known root from a body, and no route', () => {
+    const { text } = redact.body(
+      `GET /api/users in docs, ${ROOT}/a, file://${ROOT}/b, ` +
+        'C:/Users/dev/c, C:\\\\Users\\\\dev\\\\d',
+    );
+    expect(text).toBe(
+      'GET /api/users in docs, [path]/a, file://[path]/b, [path]/c, [path]\\\\d',
+    );
+  });
+
+  it('reduces unsafe relative paths and keeps safe ones', () => {
+    expect(redact.relativePath('guides/./a.md')).toBe('guides/a.md');
+    expect(redact.relativePath('../../etc/a.md')).toBe('a.md');
+    expect(redact.relativePath('/srv/x/a.md')).toBe('a.md');
+    expect(redact.relativePath('C:\\x\\a.md')).toBe('a.md');
+    expect(redact.relativePath('..')).toBe('document');
+  });
+
+  it('keeps only web addresses, without credentials', () => {
+    expect(redact.url('https://u:p@example.test/a?sig=1#x')).toBe(
+      'https://example.test/a',
+    );
+    expect(redact.url('file:///srv/x/a.md')).toBeNull();
+    expect(redact.url('/srv/x/a.md')).toBeNull();
+  });
+
+  it('keeps a commit id and makes repeated names unique', () => {
+    expect(redact.revision(COMMIT)).toBe(COMMIT);
+    expect(redact.revision(SECRET)).not.toContain(SECRET);
+    const used = new Map<string, number>();
+    const names = ['g/a.md', 'g/a (2).md', 'g/a.md', 'g/a.md', '.env', '.env'];
+    expect(names.map((name) => uniqueName(name, used))).toEqual([
+      'g/a.md',
+      'g/a (2).md',
+      'g/a (3).md',
+      'g/a (4).md',
+      '.env',
+      '.env (2)',
+    ]);
+  });
+});
+
+maybe('the knowledge exchange file', () => {
+  let folder: string;
+  let worlds: World[];
+  let sender: World;
+  let receiver: World;
+
+  beforeEach(async () => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-exchange-'));
+    worlds = [];
+    sender = await createWorld();
+    receiver = await createWorld();
+  });
+
+  afterEach(() => {
+    for (const world of worlds) world.db.close();
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+
+  async function createWorld(): Promise<World> {
+    const db = new (Database as DatabaseConstructor)(':memory:');
+    db.pragma('foreign_keys = ON');
+    const logger = {
+      info: jest.fn(),
+      warn: jest.fn(),
+      debug: jest.fn(),
+      error: jest.fn(),
+    };
+    await new SqliteMigrationRunner(
+      db,
+      logger as never,
+      undefined,
+      folder,
+    ).applyAll(MIGRATIONS, { vecExtensionLoaded: false });
+    const store = new KnowledgeStore({ db });
+    const embedded: string[] = [];
+    const embedder: LocalKnowledgeEmbedder = {
+      embed: async (texts) => {
+        embedded.push(...texts);
+        return texts.map(() => Float32Array.from([0.1, 0.2]));
+      },
+    };
+    const pipeline = new KnowledgePipeline({
+      store,
+      reader: {
+        walk: async () => {
+          throw new Error('an exchange test must never walk a folder');
+        },
+      },
+      embedder,
+      vectors: { write: async () => undefined },
+    });
+    const world = { db, store, pipeline, embedded };
+    worlds.push(world);
+    return world;
+  }
+
+  function addDocument(
+    world: World,
+    sourceId: string,
+    relativePath: string,
+    text: string,
+    extra: Partial<Parameters<KnowledgeStore['upsertDocument']>[0]> = {},
+  ): string {
+    return world.store.upsertDocument({
+      sourceId,
+      relativePath,
+      title: relativePath,
+      contentHash: `hash-${relativePath}`,
+      extractedText: text,
+      language: 'en',
+      origin: 'user-authored',
+      qualityStatus: 'pass',
+      ...extra,
+    }).document.id;
+  }
+
+  function addSource(world: World, baseId: string, rootPath: string): string {
+    return world.store.addSource({
+      baseId,
+      kind: 'markdown-folder',
+      title: 'Docs',
+      rootPath,
+      capturedDate: '2026-01-02',
+      revision: COMMIT,
+      workspaceRoot: WORKSPACE,
+    }).id;
+  }
+
+  async function commit(world: World, sourceId: string): Promise<void> {
+    for (const stage of ['discover', 'extract', 'quality'] as const) {
+      world.store.setStageCursor({ sourceId, stage, state: 'done' });
+    }
+    await world.pipeline.prepare(sourceId);
+  }
+
+  /** A stored base with a clean document, a hostile one and confirmed links. */
+  async function seed(world: World = sender): Promise<Seeded> {
+    const { store } = world;
+    const baseId = store.createBase({
+      name: 'Widget handbook',
+      description: `Copied from ${ROOT}/readme`,
+      workspaceRoot: WORKSPACE,
+    }).id;
+    const sourceId = addSource(world, baseId, ROOT);
+    const ids = new Map<string, string>();
+    ids.set(
+      'guides/a.md',
+      addDocument(
+        world,
+        sourceId,
+        'guides/a.md',
+        `# Paging\n\n${PROSE}\n\n## Cursor Rules\n\nCall GET /api/users with a cursor.`,
+        { docDate: '2026-01-01', docVersion: '1.2' },
+      ),
+    );
+    ids.set(
+      'hostile.md',
+      addDocument(
+        world,
+        sourceId,
+        'hostile.md',
+        `# Notes from ${ROOT}/x\n\n${PROSE}\n\nKept in ${HOME}/notes and ${WORKSPACE}/src ` +
+          `and ${EXTRA}\\notes with ${SECRET} inside.`,
+        {
+          title: `Notes ${HOME}/n ${SECRET}`,
+          sourceUrl: `file://${ROOT}/hostile.html`,
+          docVersion: SECRET,
+        },
+      ),
+    );
+    store.setReviewDecision({
+      sourceId,
+      documentId: ids.get('hostile.md'),
+      decision: 'keep',
+      reason: `Checked in ${ROOT}`,
+    });
+    await commit(world, sourceId);
+    return { baseId, sourceId, document: (name) => ids.get(name) as string };
+  }
+
+  function link(
+    world: World,
+    base: Seeded,
+    slug: string,
+    options: {
+      readonly anchor?: string;
+      readonly filePath?: string;
+      readonly confirm?: boolean;
+      readonly documentPath?: string;
+    } = {},
+  ): void {
+    const { store } = world;
+    const conceptId = store.insertConcept({
+      baseId: base.baseId,
+      slug,
+      concept: `Concept ${slug}`,
+      whenNotToUse: `Not under ${HOME}/work`,
+      agreement: 'agree',
+      binding: 'class-bound',
+    });
+    const documentId = base.document(options.documentPath ?? 'guides/a.md');
+    const chunkId = store.findChunkByAnchor(
+      documentId,
+      options.anchor ?? 'cursor-rules',
+    );
+    if (options.filePath === undefined && chunkId === null) {
+      throw new Error('the seeded chunk is missing');
+    }
+    const id = store.insertLink(
+      options.filePath === undefined
+        ? {
+            conceptId,
+            sourceId: base.sourceId,
+            role: 'explains',
+            documentId,
+            chunkId: chunkId ?? undefined,
+          }
+        : {
+            conceptId,
+            sourceId: base.sourceId,
+            role: 'implements',
+            filePath: options.filePath,
+            lineStart: 3,
+            lineEnd: 9,
+            commitSha: COMMIT,
+          },
+    );
+    if (options.confirm !== false) store.setLinkConfirmation(id, 'confirmed');
+  }
+
+  function exportFile(
+    baseId: string,
+    world: World = sender,
+  ): KnowledgeExportFile {
+    return parseKnowledgeExport(
+      buildKnowledgeExport(world.store, baseId, {
+        extraLocalRoots: [EXTRA],
+        now: NOW,
+      }).json,
+    );
+  }
+
+  /** Changes a file and signs it again, as a hostile author would. */
+  function forge(
+    file: KnowledgeExportFile,
+    change: (base: KnowledgeExportFile['base']) => void,
+  ): KnowledgeExportFile {
+    const copy = structuredClone(file);
+    change(copy.base);
+    copy.integrity.digest = digestOfContent(copy);
+    return copy;
+  }
+
+  function dump(world: World, baseId: string): string {
+    const rows = [
+      'SELECT * FROM knowledge_base WHERE id = ?',
+      'SELECT * FROM knowledge_source WHERE base_id = ? ORDER BY id',
+      'SELECT * FROM knowledge_chunk WHERE base_id = ? ORDER BY id',
+      'SELECT * FROM knowledge_concept WHERE base_id = ? ORDER BY id',
+      ...['document', 'review_decision', 'stage_cursor', 'concept_link'].map(
+        (table) =>
+          `SELECT * FROM knowledge_${table} WHERE source_id IN
+             (SELECT id FROM knowledge_source WHERE base_id = ?)`,
+      ),
+    ].map((sql) => world.db.prepare(sql).all(baseId));
+    return JSON.stringify(rows);
+  }
+
+  function storedTexts(world: World, baseId: string): readonly string[] {
+    return world.store
+      .listSources(baseId)
+      .flatMap((source) => world.store.listDocuments(source.id))
+      .map((document) => document.extractedText);
+  }
+
+  function rowCount(world: World, table: string): number {
+    const row = world.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get();
+    return (row as { n: number }).n;
+  }
+
+  describe('export', () => {
+    it('holds no path, home, workspace root, secret or database id', async () => {
+      const base = await seed();
+      link(sender, base, 'cursor');
+      link(sender, base, 'hostile', {
+        documentPath: 'hostile.md',
+        anchor: 'notes-from-srvfixture-persondocs-rootx',
+      });
+      const { json } = buildKnowledgeExport(sender.store, base.baseId, {
+        extraLocalRoots: [EXTRA],
+        now: NOW,
+      });
+
+      for (const secret of [
+        HOME,
+        ROOT,
+        WORKSPACE,
+        'fixture-person',
+        SECRET,
+        'file:',
+        '23:30',
+      ]) {
+        expect(json).not.toContain(secret);
+      }
+      expect(json).not.toMatch(/\b[0-9A-HJKMNP-TV-Z]{26}\b/);
+      // The generic path rule must not reach a body.
+      expect(json).toContain('GET /api/users');
+      const file = parseKnowledgeExport(json);
+      expect(file.exportedAt).toBe('2026-05-04');
+      expect(file.base.concepts[1].links).toEqual([
+        expect.objectContaining({ anchor: 'notes-from-pathx' }),
+      ]);
+    });
+
+    it('leaves out what was not kept, stored or confirmed', async () => {
+      const base = await seed();
+      const { store } = sender;
+      const excluded = addDocument(
+        sender,
+        base.sourceId,
+        'no.md',
+        `NO-1 ${PROSE}`,
+      );
+      store.setReviewDecision({
+        sourceId: base.sourceId,
+        documentId: excluded,
+        decision: 'exclude',
+      });
+      addDocument(sender, base.sourceId, 'bad.md', `NO-2 ${PROSE}`, {
+        qualityStatus: 'rejected',
+      });
+      const waiting = addSource(sender, base.baseId, '/srv/other');
+      addDocument(sender, waiting, 'wait.md', `NO-3 ${PROSE}`);
+      store.setSourceState(waiting, 'review');
+      link(sender, base, 'pending-one', { confirm: false });
+      link(sender, base, 'unsafe-one', { filePath: '/srv/x/a.ts' });
+
+      const result = buildKnowledgeExport(store, base.baseId);
+      expect(result).toMatchObject({ sourceCount: 1, documentCount: 2 });
+      expect(result.byteSize).toBe(Buffer.byteLength(result.json));
+      expect(result.json).not.toMatch(/NO-[123]|pending-one|unsafe-one/);
+    });
+
+    it('follows a source-wide verdict unless a document has its own', async () => {
+      const base = await seed();
+      sender.store.setReviewDecision({
+        sourceId: base.sourceId,
+        decision: 'exclude',
+      });
+      const [source] = exportFile(base.baseId).base.sources;
+      expect(source.documents.map((d) => d.relativePath)).toEqual([
+        'hostile.md',
+      ]);
+      expect(source.documents[0].review.reason).toBe('Checked in [path]');
+    });
+
+    it('keeps two documents apart when redaction gives them one path', async () => {
+      const base = await seed();
+      addDocument(sender, base.sourceId, '../one/same.md', PROSE);
+      addDocument(sender, base.sourceId, '../two/same.md', `${PROSE} Two.`);
+      const [source] = exportFile(base.baseId).base.sources;
+      const paths = source.documents.map((document) => document.relativePath);
+      expect(paths).toEqual(expect.arrayContaining(['same.md', 'same (2).md']));
+    });
+
+    it('refuses an empty base and one above a cap', async () => {
+      const { store } = sender;
+      const empty = store.createBase({ name: 'Empty' }).id;
+      expect(codeOf(() => buildKnowledgeExport(store, empty))).toBe(
+        'nothing-to-export',
+      );
+      const base = await seed();
+      addDocument(
+        sender,
+        base.sourceId,
+        'big.md',
+        'word '.repeat(EXCHANGE_LIMITS.documentTextBytes / 5 + 1),
+      );
+      expect(codeOf(() => buildKnowledgeExport(store, base.baseId))).toBe(
+        'too-large',
+      );
+    });
+  });
+
+  describe('parse', () => {
+    async function rawFile(): Promise<Record<string, unknown>> {
+      return structuredClone(exportFile((await seed()).baseId));
+    }
+
+    it('names an unknown version before it checks the schema', async () => {
+      const raw = { ...(await rawFile()), formatVersion: 7, future: true };
+      const run = () => parseKnowledgeExport(JSON.stringify(raw));
+      expect(codeOf(run)).toBe('unsupported-version');
+      expect(run).toThrow(
+        'This file uses format version 7. This Ptah reads version 1. Update Ptah to import it.',
+      );
+      expect(
+        codeOf(() =>
+          parseKnowledgeExport(JSON.stringify({ ...raw, formatVersion: 'x' })),
+        ),
+      ).toBe('invalid');
+    });
+
+    it.each(['{"format":"other"}', '[]', 'null', 'not json', '{"format":'])(
+      'refuses %s as no knowledge file',
+      (raw) => {
+        const run = () => parseKnowledgeExport(raw);
+        expect(codeOf(run)).toBe('not-a-knowledge-file');
+        expect(run).toThrow('This is not a Ptah knowledge base file.');
+      },
+    );
+
+    it('refuses bytes that are not UTF-8', () => {
+      expect(
+        codeOf(() => parseKnowledgeExport(Uint8Array.from([0x7b, 0xff]))),
+      ).toBe('not-a-knowledge-file');
+    });
+
+    it('refuses a raw input above the size cap before it reads it', () => {
+      expect(
+        codeOf(() =>
+          parseKnowledgeExport(new Uint8Array(MAX_EXCHANGE_FILE_BYTES + 1)),
+        ),
+      ).toBe('too-large');
+    });
+
+    it('refuses a file that breaks the schema, even with a valid digest', async () => {
+      const base = await seed();
+      link(sender, base, 'cursor');
+      link(sender, base, 'code', { filePath: 'src/feed.ts' });
+      const file = exportFile(base.baseId);
+      const code = file.base.concepts.findIndex((c) => c.slug === 'code');
+      type Loose = (target: KnowledgeExportFile['base']) => void;
+      const changes: Readonly<Record<string, Loose>> = {
+        'unknown key': (b) => Object.assign(b, { trusted: true }),
+        'nested unknown key': (b) =>
+          Object.assign(b.sources[0].documents[0], { vector: [1] }),
+        'bad enum': (b) => Object.assign(b.sources[0], { kind: 'web' }),
+        'exclude verdict': (b) =>
+          Object.assign(b.sources[0].documents[0].review, {
+            decision: 'exclude',
+          }),
+        'oversize document': (b) =>
+          Object.assign(b.sources[0].documents[0], {
+            text: 'x'.repeat(EXCHANGE_LIMITS.documentTextBytes + 1),
+          }),
+        'too many sources': (b) =>
+          Object.assign(b, {
+            sources: Array.from({ length: 201 }, (_, index) => ({
+              ...b.sources[0],
+              ref: `s${index + 1}`,
+            })),
+          }),
+        'repeated ref': (b) => void b.sources.push(b.sources[0]),
+        'absolute code path': (b) =>
+          Object.assign(b.concepts[code].links[0], { filePath: '/etc/x' }),
+        'escaping code path': (b) =>
+          Object.assign(b.concepts[code].links[0], { filePath: 'a\\..\\x' }),
+        'reversed line range': (b) =>
+          Object.assign(b.concepts[code].links[0], { lineEnd: 1 }),
+      };
+      expect(code).toBeGreaterThanOrEqual(0);
+      for (const [name, change] of Object.entries(changes)) {
+        const raw = JSON.stringify(forge(file, change));
+        expect([name, codeOf(() => parseKnowledgeExport(raw))]).toEqual([
+          name,
+          'invalid',
+        ]);
+      }
+    });
+
+    it('detects a changed base, whatever the key order', async () => {
+      const file = exportFile((await seed()).baseId);
+      const reordered = {
+        ...file,
+        base: Object.fromEntries(Object.entries(file.base).reverse()),
+      };
+      expect(parseKnowledgeExport(JSON.stringify(reordered))).toEqual(file);
+
+      const changed = structuredClone(file);
+      changed.base.sources[0].documents[0].text += ' More.';
+      expect(codeOf(() => parseKnowledgeExport(JSON.stringify(changed)))).toBe(
+        'integrity',
+      );
+    });
+  });
+
+  describe('the memories section', () => {
+    it('is carried as it is, covered by the digest, and not imported', async () => {
+      const base = await seed();
+      const memoriesSection = {
+        version: 1,
+        items: [{ text: 'a', gone: undefined }],
+      };
+      const result = buildKnowledgeExport(sender.store, base.baseId, {
+        memoriesSection,
+      });
+      expect(result).toMatchObject({ sourceCount: 1, documentCount: 2 });
+      const file = parseKnowledgeExport(result.json);
+      expect(file.memories).toEqual({ version: 1, items: [{ text: 'a' }] });
+      await expect(
+        importKnowledgeExport(receiver, file),
+      ).resolves.toMatchObject({
+        documentCount: 2,
+      });
+
+      let nested: unknown = 1;
+      for (let depth = 0; depth < 5_000; depth += 1) nested = [nested];
+      const { memories, ...without } = file;
+      const codes = [
+        { ...without, memories: { version: 1, items: [{ text: 'b' }] } },
+        { ...without, memories: null },
+        without,
+        { ...without, memories: nested },
+      ].map((changed) =>
+        codeOf(() => parseKnowledgeExport(JSON.stringify(changed))),
+      );
+      expect(memories).toBeDefined();
+      expect(codes).toEqual(['integrity', 'integrity', 'integrity', 'invalid']);
+    });
+
+    it('is optional: a file without it still round-trips', async () => {
+      const file = exportFile((await seed()).baseId);
+      expect(file).not.toHaveProperty('memories');
+      expect(parseKnowledgeExport(JSON.stringify(file))).toEqual(file);
+      const added = JSON.stringify({ ...file, memories: { items: [] } });
+      expect(codeOf(() => parseKnowledgeExport(added))).toBe('integrity');
+      const result = await importKnowledgeExport(receiver, file);
+      expect(storedTexts(receiver, result.baseId)).toEqual(
+        file.base.sources[0].documents.map((document) => document.text),
+      );
+    });
+  });
+
+  describe('import', () => {
+    it('makes a new base that waits for review, and embeds on commit', async () => {
+      const base = await seed();
+      link(sender, base, 'cursor');
+      link(sender, base, 'code', { filePath: 'src/feed.ts' });
+      const file = exportFile(base.baseId);
+
+      const result = await importKnowledgeExport(receiver, file);
+      expect(result).toEqual({
+        baseId: expect.any(String),
+        sourceCount: 1,
+        documentCount: 2,
+        droppedLinkCount: 0,
+        renamed: false,
+      });
+      const { store } = receiver;
+      expect(store.getBase(result.baseId)?.name).toBe('Widget handbook');
+      const [source] = store.listSources(result.baseId);
+      expect(source.syncState).toBe('review');
+      expect(isImportedSourceRoot(source.rootPath)).toBe(true);
+      expect(source.revision).toBe(COMMIT);
+      expect(receiver.embedded).toEqual([]);
+      expect(rowCount(receiver, 'knowledge_project_binding')).toBe(0);
+
+      const texts = store.listDocuments(source.id).map((d) => d.extractedText);
+      expect(texts).toEqual(file.base.sources[0].documents.map((d) => d.text));
+      const deciders = receiver.db
+        .prepare(
+          'SELECT DISTINCT decided_by AS by FROM knowledge_review_decision',
+        )
+        .all();
+      expect(deciders).toEqual([{ by: 'import' }]);
+
+      const links = store
+        .listConcepts(result.baseId)
+        .flatMap((concept) => store.listLinks(concept.id));
+      expect(links.map((entry) => entry.confirmationStatus)).toEqual([
+        'pending',
+        'pending',
+      ]);
+      expect(links.find((l) => l.role === 'explains')?.chunkHeading).toBe(
+        'Cursor Rules',
+      );
+      expect(links.find((l) => l.role === 'implements')).toMatchObject({
+        filePath: 'src/feed.ts',
+        lineStart: 3,
+        lineEnd: 9,
+        commitSha: COMMIT,
+      });
+
+      // The user stores the source: only now does the embedder run.
+      await receiver.pipeline.prepare(source.id);
+      expect(store.getSource(source.id)?.syncState).toBe('ready');
+      expect(receiver.embedded).toHaveLength(store.countChunks(source.id));
+      expect(receiver.embedded.length).toBeGreaterThan(0);
+    });
+
+    it('renames on a collision and leaves the existing base as it was', async () => {
+      const base = await seed();
+      link(sender, base, 'cursor');
+      const file = exportFile(base.baseId);
+      const before = dump(sender, base.baseId);
+      const embeddedBefore = sender.embedded.length;
+
+      const names: (string | undefined)[] = [];
+      for (let run = 0; run < 3; run += 1) {
+        const result = await importKnowledgeExport(sender, file);
+        expect(result.renamed).toBe(true);
+        expect(result.baseId).not.toBe(base.baseId);
+        names.push(sender.store.getBase(result.baseId)?.name);
+      }
+      expect(names).toEqual([
+        'Widget handbook (imported)',
+        'Widget handbook (imported 2)',
+        'Widget handbook (imported 3)',
+      ]);
+      expect(dump(sender, base.baseId)).toBe(before);
+      expect(sender.embedded).toHaveLength(embeddedBefore);
+    });
+
+    it('cleans hostile text again and never lifts a local rejection', async () => {
+      const file = forge(exportFile((await seed()).baseId), (base) => {
+        base.name = `Base ${HOME}/b`;
+        const [first, second] = base.sources[0].documents;
+        first.text = `${PROSE} Use ${SECRET} from ${HOME}/keys.`;
+        first.title = `T /srv/other-person/x ${SECRET}`;
+        first.relativePath = '../../up/evil.md';
+        first.sourceUrl = `https://u:${SECRET}@example.test/p?t=${SECRET}`;
+        second.relativePath = '/srv/x/evil.md';
+        second.text = 'short';
+      });
+      const { baseId } = await importKnowledgeExport(
+        receiver,
+        parseKnowledgeExport(JSON.stringify(file)),
+      );
+      const stored = dump(receiver, baseId);
+      expect(stored).not.toContain(SECRET);
+      expect(stored).not.toContain(HOME);
+      expect(stored).not.toContain('other-person');
+
+      const { store } = receiver;
+      const [source] = store.listSources(baseId);
+      const documents = store.listDocuments(source.id);
+      expect(documents.map((d) => [d.relativePath, d.qualityStatus])).toEqual([
+        ['evil (2).md', 'rejected'],
+        ['evil.md', 'flagged'],
+      ]);
+      expect(documents[1].sourceUrl).toBe('https://example.test/p');
+      expect(store.effectiveDecision(source.id, documents[0].id)).toBeNull();
+
+      await receiver.pipeline.prepare(source.id);
+      expect(receiver.embedded.join()).not.toContain('short');
+      expect(store.documentIdsWithChunks(source.id)).toEqual(
+        new Set([documents[1].id]),
+      );
+    });
+
+    it('drops and counts a link that has no target here', async () => {
+      const base = await seed();
+      link(sender, base, 'cursor');
+      const file = forge(exportFile(base.baseId), ({ concepts }) => {
+        const [good] = concepts[0].links;
+        concepts[0].links.push(
+          Object.assign({}, good, { anchor: 'no-such-heading' }),
+          Object.assign({}, good, { documentRef: 'd99' }),
+        );
+        concepts.push({
+          ...concepts[0],
+          slug: 'lost',
+          links: [Object.assign({}, good, { sourceRef: 's99' })],
+        });
+      });
+      const result = await importKnowledgeExport(receiver, file);
+      expect(result.droppedLinkCount).toBe(3);
+      const concepts = receiver.store.listConcepts(result.baseId);
+      expect(concepts.map((concept) => concept.slug)).toEqual(['cursor']);
+      expect(receiver.store.listLinks(concepts[0].id)).toHaveLength(1);
+    });
+
+    it('removes the half-built base when a later source fails', async () => {
+      const file = forge(exportFile((await seed()).baseId), ({ sources }) => {
+        sources.push({ ...sources[0], ref: 's2' });
+      });
+      const other = await seed(receiver);
+      const before = dump(receiver, other.baseId);
+      let runs = 0;
+      const pipeline: Pick<KnowledgePipeline, 'prepare'> = {
+        prepare: (sourceId, options) => {
+          runs += 1;
+          if (runs === 2) return Promise.reject(new Error('disk full'));
+          return receiver.pipeline.prepare(sourceId, options);
+        },
+      };
+      await expect(
+        importKnowledgeExport({ store: receiver.store, pipeline }, file),
+      ).rejects.toThrow('disk full');
+      expect(runs).toBe(2);
+      expect(receiver.store.listBases().map((b) => b.id)).toEqual([
+        other.baseId,
+      ]);
+      expect(rowCount(receiver, 'knowledge_source')).toBe(1);
+      expect(rowCount(receiver, 'knowledge_document')).toBe(2);
+      expect(dump(receiver, other.baseId)).toBe(before);
+    });
+  });
+});

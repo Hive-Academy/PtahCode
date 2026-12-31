@@ -42,15 +42,19 @@ import {
   num,
   releaseBranchOf,
   toBase,
+  toConcept,
   toCursor,
   toDocument,
+  toLink,
   toSource,
   type KnowledgeBaseRow,
   type KnowledgeChunkInsert,
   type KnowledgeConceptInsert,
+  type KnowledgeConceptRow,
   type KnowledgeDeletionCounts,
   type KnowledgeDocumentRow,
   type KnowledgeLinkInsert,
+  type KnowledgeLinkRow,
   type KnowledgeSourceRow,
   type KnowledgeStageCursorRow,
   type Row,
@@ -79,6 +83,11 @@ export class KnowledgeStore {
 
   private get db(): SqliteDatabase {
     return this.connection.db;
+  }
+
+  /** Runs synchronous writes as one transaction. A throw rolls all of them back. */
+  inTransaction(write: () => void): void {
+    this.db.transaction(write)();
   }
 
   // -- bases ---------------------------------------------------------------
@@ -130,6 +139,17 @@ export class KnowledgeStore {
         `UPDATE knowledge_base SET embedding_namespace_id = ?, updated_at = ? WHERE id = ?`,
       )
       .run(namespaceId, this.now(), baseId);
+  }
+
+  /**
+   * Deletes a base. Its sources, documents, chunks, concepts, links, verdicts,
+   * cursors and project bindings go with it through `ON DELETE CASCADE`.
+   */
+  deleteBase(baseId: string): boolean {
+    return (
+      this.db.prepare(`DELETE FROM knowledge_base WHERE id = ?`).run(baseId)
+        .changes > 0
+    );
   }
 
   // -- sources -------------------------------------------------------------
@@ -189,6 +209,17 @@ export class KnowledgeStore {
         )
         .all(baseId) as Row[]
     ).map(toSource);
+  }
+
+  /** The workspace roots recorded on the sources of a base. */
+  listSourceWorkspaceRoots(baseId: string): readonly string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT workspace_root FROM knowledge_source
+          WHERE base_id = ? AND workspace_root IS NOT NULL`,
+      )
+      .all(baseId) as Row[];
+    return rows.map((row) => String(row['workspace_root']));
   }
 
   setSourceState(
@@ -518,6 +549,17 @@ export class KnowledgeStore {
     }));
   }
 
+  /** The first chunk under a heading anchor, or `null` when none matches. */
+  findChunkByAnchor(documentId: string, anchor: string): string | null {
+    const row = this.db
+      .prepare(
+        `SELECT id FROM knowledge_chunk
+          WHERE document_id = ? AND anchor = ? ORDER BY ord LIMIT 1`,
+      )
+      .get(documentId, anchor) as Row | undefined;
+    return row ? String(row['id']) : null;
+  }
+
   // -- concepts and links --------------------------------------------------
 
   insertConcept(input: KnowledgeConceptInsert): string {
@@ -560,6 +602,30 @@ export class KnowledgeStore {
       )
       .get(input.baseId, input.slug) as Row | undefined;
     return row ? String(row['id']) : id;
+  }
+
+  listConcepts(baseId: string): readonly KnowledgeConceptRow[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT * FROM knowledge_concept WHERE base_id = ? ORDER BY slug`,
+        )
+        .all(baseId) as Row[]
+    ).map(toConcept);
+  }
+
+  /** Every link of a concept, whatever its confirmation status. */
+  listLinks(conceptId: string): readonly KnowledgeLinkRow[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT l.*, c.heading AS chunk_heading
+             FROM knowledge_concept_link l
+             LEFT JOIN knowledge_chunk c ON c.id = l.chunk_id
+            WHERE l.concept_id = ? ORDER BY l.created_at, l.rowid`,
+        )
+        .all(conceptId) as Row[]
+    ).map(toLink);
   }
 
   insertLink(input: KnowledgeLinkInsert): string {
@@ -713,6 +779,18 @@ export class KnowledgeStore {
       )
       .get(sourceId) as Row | undefined;
     return wide ? (String(wide['decision']) as KnowledgeReviewDecision) : null;
+  }
+
+  /** The reason stored with the verdict that {@link effectiveDecision} returns. */
+  effectiveReviewReason(sourceId: string, documentId: string): string | null {
+    const row = this.db
+      .prepare(
+        `SELECT reason FROM knowledge_review_decision
+          WHERE source_id = ? AND (document_id = ? OR document_id IS NULL)
+          ORDER BY document_id IS NULL LIMIT 1`,
+      )
+      .get(sourceId, documentId) as Row | undefined;
+    return typeof row?.['reason'] === 'string' ? row['reason'] : null;
   }
 
   // -- stage cursor --------------------------------------------------------
