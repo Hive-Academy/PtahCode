@@ -23,7 +23,9 @@ import {
 import { QUEUED_STREAMING_STATE } from '@ptah-extension/chat-streaming';
 import { CaptureError, PcmCapture } from '@ptah-extension/live-voice';
 import { ChatStore } from '../chat.store';
+import { BotTabSyncService } from '../bot-tab-sync.service';
 import { ComposerDraftStore } from '../composer-draft.store';
+import { ComposerRestoreService } from '../composer-restore.service';
 import { SessionFolderUnavailableStore } from '../message-sender.service';
 import {
   type ChatVoiceComposer,
@@ -411,6 +413,115 @@ describe('ChatVoiceRegistry', () => {
         'spoken',
         expect.objectContaining({ voice: true }),
       ]);
+    });
+
+    describe('replaced by a rollover while its message is on the way', () => {
+      const files = [{ path: '/ws/a.ts', name: 'a.ts' }] as never[];
+      const images = [
+        { id: 'i', name: 'a.png', data: 'x', mediaType: 'image/png' },
+      ] as never[];
+
+      /** Speaks a message, moves the bot to tab `next`, then runs `settle`. */
+      async function rollOver(
+        settle: (reply: {
+          resolve: (value: unknown) => void;
+          reject: (error: Error) => void;
+        }) => void,
+        words = 'spoken',
+      ) {
+        const harness = setup();
+        const { tabs, chat, rpc, registry, drafts } = harness;
+        Object.assign(tabs, {
+          activeTabId: () => 'b',
+          activeWorkspacePath: '/ws',
+          findBotTabByConversation: () =>
+            tabs.tabs().find((tab) => 'bot' in tab) ?? null,
+          rebindBotTab: ({ newTabId }: { newTabId: string }) => {
+            tabs.tabs.update((all) =>
+              all.map((tab) => ('bot' in tab ? { ...tab, id: newTabId } : tab)),
+            );
+            tabs.close('a');
+            return true;
+          },
+        });
+        Object.assign(harness.appState, { requestCanvasTab: jest.fn() });
+        tabs.tabs.update((all) =>
+          all.map((tab) => (tab.id === 'a' ? { ...tab, bot } : tab)),
+        );
+        drafts.save('a', { text: '', files, images });
+        await registry.turnOn('a', () => '');
+        const session = registry.activeFor('a');
+        if (!session) throw new Error('live voice is off');
+        await speakClip(session);
+        rpc.transcriptions[0](words);
+        await flush();
+        let endSend: () => void = () => undefined;
+        chat.sendOrQueueMessage.mockReturnValueOnce(
+          new Promise((resolve, reject) => {
+            endSend = () => settle({ resolve, reject });
+          }),
+        );
+        const finished = session.loop.finishDraft();
+        await flush();
+        expect(chat.sendOrQueueMessage).toHaveBeenCalledWith(
+          words,
+          expect.objectContaining({
+            files: [expect.anything()],
+            images: [expect.anything()],
+          }),
+        );
+        TestBed.inject(BotTabSyncService).apply({
+          id: bot.conversationId,
+          activeLink: { tabId: 'next', sessionId: 'sn' },
+          phase: 'idle',
+        } as never);
+        await flush();
+        expect(tabs.findTabByIdAcrossWorkspaces('a')).toBeNull();
+        endSend();
+        await finished;
+        await flush();
+        const restore = TestBed.inject(ComposerRestoreService);
+        return {
+          draft: drafts.get('next'),
+          text: restore.pendingFor('next'),
+          attachments: restore.pendingAttachmentsFor('next'),
+        };
+      }
+
+      it('leaves nothing in the new tab when the message was accepted', async () => {
+        expect(
+          await rollOver(({ resolve }) => resolve({ success: true })),
+        ).toEqual({ draft: undefined, text: null, attachments: null });
+      });
+
+      it('returns the words and attachments of a refused message to the new tab', async () => {
+        expect(
+          await rollOver(({ resolve }) => resolve({ success: false })),
+        ).toEqual({
+          draft: undefined,
+          text: 'spoken',
+          attachments: { files, images },
+        });
+      });
+
+      it('returns them too when the send throws', async () => {
+        expect(
+          await rollOver(({ reject }) => reject(new Error('no host'))),
+        ).toEqual({
+          draft: undefined,
+          text: 'spoken',
+          attachments: { files, images },
+        });
+      });
+
+      it('does not return a refused /rollover', async () => {
+        expect(
+          await rollOver(
+            ({ resolve }) => resolve({ success: false }),
+            '/rollover',
+          ),
+        ).toEqual({ draft: undefined, text: null, attachments: null });
+      });
     });
 
     it('keeps the draft when the host refuses the message', async () => {

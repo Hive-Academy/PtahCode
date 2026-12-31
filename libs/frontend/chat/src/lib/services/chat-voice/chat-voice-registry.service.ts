@@ -35,14 +35,22 @@ import {
   voiceReplySource,
 } from '@ptah-extension/live-voice';
 import { stripSpokenBlock } from '@ptah-extension/shared';
-import type { StreamingState } from '@ptah-extension/chat-types';
+import type {
+  BotTabBinding,
+  StreamingState,
+  TabState,
+} from '@ptah-extension/chat-types';
 import { ChatStore } from '../chat.store';
 import { fileForSend, imageForSend } from '../composer-attachments.service';
 import {
   type ComposerDraft,
   ComposerDraftStore,
 } from '../composer-draft.store';
-import { SessionFolderUnavailableStore } from '../message-sender.service';
+import { ComposerRestoreService } from '../composer-restore.service';
+import {
+  BOT_ROLLOVER_COMMAND,
+  SessionFolderUnavailableStore,
+} from '../message-sender.service';
 import { CloudSpeechConsentService } from './cloud-speech-consent.service';
 import { ChatVoiceSession } from './chat-voice-session';
 
@@ -86,6 +94,7 @@ export class ChatVoiceRegistry {
   private readonly voiceOwner = inject(VoiceOwnerService);
   private readonly sendLock = inject(CommandCenterSendLockService);
   private readonly drafts = inject(ComposerDraftStore);
+  private readonly restore = inject(ComposerRestoreService);
   private readonly consent = inject(CloudSpeechConsentService);
   private readonly folders = inject(SessionFolderUnavailableStore);
   private readonly botState = inject(BotTabStateStore);
@@ -703,6 +712,33 @@ export class ChatVoiceRegistry {
     if (this.folders.forTab(tabId) !== null) return false;
     if (this.botState.unavailability(tab) !== null) return false;
     const stored = this.drafts.get(tabId);
+    if (!tab.bot) return this.deliverStored(tab, text, source, stored);
+    // A rollover can replace the tab while the message is on its way. The new
+    // tab must not get the stored draft then: its attachments are being sent.
+    const endSubmit = stored && this.botState.beginSubmit(tabId, stored);
+    let sent = false;
+    try {
+      sent = await this.deliverStored(tab, text, source, stored);
+      return sent;
+    } finally {
+      endSubmit?.();
+      if (!sent)
+        this.returnDraftToReplacedBotTab(tab.bot, tabId, {
+          text,
+          files: stored?.files ?? [],
+          images: stored?.images ?? [],
+        });
+    }
+  }
+
+  /** False: the message was refused and its draft must be kept. */
+  private async deliverStored(
+    tab: TabState,
+    text: string,
+    source: DraftSource,
+    stored: ComposerDraft | undefined,
+  ): Promise<boolean> {
+    const tabId = tab.id;
     const outcome = await this.chat.sendOrQueueMessage(text, {
       tabId,
       files: stored?.files.length ? stored.files.map(fileForSend) : undefined,
@@ -724,6 +760,24 @@ export class ChatVoiceRegistry {
       for (const composer of this.composers.get(tabId) ?? [])
         composer.dropAttachments(stored);
     return true;
+  }
+
+  /**
+   * A refused message whose tab a rollover replaced: the voice session ended
+   * with the old tab, so the text goes to the new one. A refused `/rollover`
+   * has nothing left to do there.
+   */
+  private returnDraftToReplacedBotTab(
+    bot: BotTabBinding,
+    sentFromTabId: string,
+    draft: ComposerDraft,
+  ): void {
+    if (this.tabs.findTabByIdAcrossWorkspaces(sentFromTabId)) return;
+    if (draft.text.trim() === BOT_ROLLOVER_COMMAND) return;
+    const tab = this.tabs.findBotTabByConversation(bot.conversationId);
+    if (!tab) return;
+    this.restore.restore(tab.id, [draft.text]);
+    this.restore.restoreAttachments(tab.id, draft.files, draft.images);
   }
 
   /** The approval or question that waits in a tab. `answer` exists when speech can answer it. */
