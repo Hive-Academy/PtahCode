@@ -2447,6 +2447,40 @@ describe('CodexAppServerLaneAdapter', () => {
     handle.abort.abort();
   });
 
+  it('keeps a budget warning for the next turn when a grant refuses the turn', async () => {
+    const g = grantCheck();
+    const h = harness();
+    h.runtime.openFallback = jest.fn(async (profile, identity, ...rest) => {
+      const options = rest.at(-1) as { beforeSpawn?: () => void };
+      options.beforeSpawn?.();
+      return new FakeContext(profile, identity);
+    });
+    const handle = await h.adapter.runSdk(
+      options({ checkLaunch: g.checkLaunch }),
+    );
+    await terminal(h.context);
+    await handle.done;
+    handle.queueForNextTurn?.('Budget warning: prepare a handoff.');
+    // The turn needs a spawn (a fallback open), which the grant refuses.
+    g.grant.active = true;
+    jest
+      .spyOn(h.context, 'startTurn')
+      .mockRejectedValueOnce(
+        new CodexUnsupportedMethodError('turn/start', '0.170.0', 'installed'),
+      );
+    const refused = await handle.continue?.('held work');
+    await expect(refused?.done).rejects.toBe(g.refusal);
+
+    g.grant.active = false;
+    const next = await handle.continue?.('held work');
+    expect(h.context.inputs.at(-1)?.text).toContain(
+      'Budget warning: prepare a handoff.',
+    );
+    await terminal(h.context, 'turn-2');
+    await expect(next?.done).resolves.toBe(0);
+    handle.abort.abort();
+  });
+
   it('closes the opened context once when startup aborts in the open race', async () => {
     jest.useFakeTimers();
     try {

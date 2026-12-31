@@ -1357,15 +1357,10 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       if (active || starting)
         return Promise.reject(new Error('Codex lane turn is already active'));
       starting = true;
-      if (nextTurnWarnings.length > 0) {
-        this.logger.debug(
-          '[CodexAppServerLaneAdapter] Budget warning injected',
-          {
-            warningId: 'agent-budget-warning',
-          },
-        );
-        text = `${nextTurnWarnings.splice(0).join('\n\n')}\n\n${text}`;
-      }
+      // The warnings leave the queue only once the turn has started: a turn
+      // that a grant refuses keeps them for the next try.
+      const injected = nextTurnWarnings.length;
+      if (injected > 0) text = `${nextTurnWarnings.join('\n\n')}\n\n${text}`;
       return new Promise<number>((resolve, reject) => {
         const start = async (): Promise<void> => {
           try {
@@ -1424,6 +1419,13 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
             }
             hasTurnHistory = true;
             launched = true;
+            if (injected > 0) {
+              nextTurnWarnings.splice(0, injected);
+              this.logger.debug(
+                '[CodexAppServerLaneAdapter] Budget warning injected',
+                { warningId: 'agent-budget-warning' },
+              );
+            }
             // Cleared in the same synchronous step that registers the turn.
             starting = false;
             if (closed) {
