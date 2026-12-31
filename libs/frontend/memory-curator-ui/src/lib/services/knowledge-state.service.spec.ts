@@ -40,6 +40,7 @@ const source = (id: string, baseId = 'b1') => ({
   title: `Source ${id}`,
   rootPath: '/tmp/fixture/docs',
   imported: false,
+  importing: false,
   sourceUrl: null,
   capturedDate: '2026-01-02',
   revision: null,
@@ -620,6 +621,34 @@ describe('KnowledgeStateService', () => {
 
       expect(service.sources()[0].syncState).toBe('review');
       expect(service.progress()).toBeNull();
+      expect(service.error()).toBeNull();
+    });
+
+    it('keeps reading while a base is imported, then shows its review', async () => {
+      await openWithRunning();
+      const importing = {
+        ...source('s1'),
+        syncState: 'running' as const,
+        imported: true,
+        importing: true,
+      };
+      rpc.listSources.mockResolvedValue({ sources: [importing] });
+      const reads = rpc.listSources.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(3000);
+      expect(rpc.listSources.mock.calls.length).toBe(reads + 2);
+      expect(service.sources()).toEqual([importing]);
+
+      const done = {
+        ...importing,
+        syncState: 'review' as const,
+        importing: false,
+      };
+      rpc.listSources.mockResolvedValue({ sources: [done] });
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(service.sources()).toEqual([done]);
+
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(rpc.listSources.mock.calls.length).toBe(reads + 3);
       expect(service.error()).toBeNull();
     });
 

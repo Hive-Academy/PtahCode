@@ -517,20 +517,20 @@ export class KnowledgeRpcHandlers {
   }
 
   /**
-   * The state the renderer acts on. An imported source cannot be prepared
-   * again, so a failed run, or a `running` left over from a closed app, is
-   * shown as `review`: the step that still works. A source of an import that
-   * still runs stays `running`.
+   * The state the renderer acts on. A source of an import that still runs is
+   * `running` whatever its stored state, because nothing can be done with it
+   * until the import ends. An imported source cannot be prepared again, so a
+   * failed run, or a `running` left over from a closed app, is shown as
+   * `review`: the step that still works.
    */
   private wireSyncState(
     source: KnowledgeSourceRow,
   ): KnowledgeSourceRow['syncState'] {
+    if (this.exchange.isImporting(source.id)) return 'running';
     if (!isImportedSourceRoot(source.rootPath)) return source.syncState;
     const stuck =
       source.syncState === 'error' ||
-      (source.syncState === 'running' &&
-        !this.runs.has(source.id) &&
-        !this.exchange.isImporting(source.id));
+      (source.syncState === 'running' && !this.runs.has(source.id));
     return stuck ? 'review' : source.syncState;
   }
 
@@ -550,6 +550,7 @@ export class KnowledgeRpcHandlers {
       enabled: source.enabled,
       syncState: this.wireSyncState(source),
       imported,
+      importing: this.exchange.isImporting(source.id),
       lastError: source.lastError
         ? imported
           ? storingFailed(source.lastError)

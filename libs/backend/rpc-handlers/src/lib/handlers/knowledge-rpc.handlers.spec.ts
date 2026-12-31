@@ -9,6 +9,7 @@ import 'reflect-metadata';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import {
   KNOWLEDGE_CHAT_MODEL_DISCLOSURE,
   type IKnowledgeSearch,
@@ -726,6 +727,35 @@ describe('KnowledgeRpcHandlers', () => {
       return baseId;
     }
 
+    /** A stored base with `count` documents in each of its sources. */
+    function seedLargeBase(titles: readonly string[], count: number): string {
+      const baseId = seedBase('Large Handbook');
+      for (const title of titles) {
+        const sourceId = store.addSource({
+          baseId,
+          kind: 'markdown-folder',
+          title,
+          rootPath: `${PRIVATE_PATH}/${title}`,
+          capturedDate: '2026-01-01',
+        }).id;
+        for (let n = 0; n < count; n += 1) {
+          const relativePath = `${title}-${n}.md`;
+          store.upsertDocument({
+            sourceId,
+            relativePath,
+            title: relativePath,
+            contentHash: `hash-${relativePath}`,
+            extractedText: `# Notes on ${relativePath}\n\n${PROSE}`,
+            language: 'en',
+            origin: 'user-authored',
+            qualityStatus: 'pass',
+          });
+        }
+        store.setSourceState(sourceId, 'ready');
+      }
+      return baseId;
+    }
+
     /** Writes a file into the temporary folder and lets the dialog return it. */
     function chooseFile(content: string | Uint8Array): string {
       const file = path.join(dir, 'shared.ptahkb.json');
@@ -1436,6 +1466,106 @@ describe('KnowledgeRpcHandlers', () => {
         ]);
       });
 
+      it('lists every source as running until the whole import ends', async () => {
+        const DOCUMENTS = 60;
+        const { store: received } = receiver;
+        const pipeline = new KnowledgePipeline({
+          store: received,
+          reader: { walk: async () => [] },
+          embedder: { embed: async () => [] },
+          vectors: { write: async () => undefined },
+        });
+        receiverPrepare.mockImplementation(
+          (...args: Parameters<KnowledgePipeline['prepare']>) =>
+            pipeline.prepare(...args),
+        );
+        await remember(memories, 'Ships on Monday.');
+        const { json } = await exportWith({
+          baseId: seedLargeBase(['Docs', 'Guides'], DOCUMENTS),
+          includeMemories: true,
+          workspaceRoot: ROOT,
+        });
+        chooseFile(json);
+
+        // Holds the import after its sources, before its memories.
+        let release: () => void = () => undefined;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const insert =
+          receiverMemories.insertMemoryWithChunks.bind(receiverMemories);
+        const insertMemory = jest
+          .spyOn(receiverMemories, 'insertMemoryWithChunks')
+          .mockImplementationOnce(async (...args) => {
+            await gate;
+            return insert(...args);
+          });
+
+        let settled = false;
+        const importing = importInto().finally(() => {
+          settled = true;
+        });
+        const stored = () =>
+          received.listBases().flatMap((base) => received.listSources(base.id));
+        const until = async (reached: () => boolean) => {
+          while (!settled && !reached()) await nextTurn();
+          expect(settled).toBe(false);
+        };
+        const expectBusy = async () => {
+          const sources = stored();
+          expect(
+            await call(
+              'knowledge:listSources',
+              { baseId: sources[0].baseId },
+              receiving,
+            ),
+          ).toMatchObject({
+            sources: sources.map(({ id }) => ({
+              id,
+              syncState: 'running',
+              imported: true,
+              importing: true,
+            })),
+          });
+          for (const { id: sourceId } of sources) {
+            expect(
+              await failure(
+                call('knowledge:commitSource', { sourceId }, receiving),
+              ),
+            ).toMatchObject(
+              invalid(expect.stringContaining('still being imported')),
+            );
+          }
+        };
+
+        // The first source is finished, the second one is still prepared.
+        await until(() => stored().length === 2);
+        expect(
+          stored()
+            .map((s) => s.syncState)
+            .sort(),
+        ).toEqual(['idle', 'review']);
+        await expectBusy();
+
+        // Both sources are finished, the memories are not stored yet.
+        await until(() => insertMemory.mock.calls.length > 0);
+        expect(stored().map((s) => s.syncState)).toEqual(['review', 'review']);
+        await expectBusy();
+
+        release();
+        const { base, documentCount } = await importing;
+        expect(documentCount).toBe(2 * DOCUMENTS);
+        const { sources } = (await call(
+          'knowledge:listSources',
+          { baseId: base?.id },
+          receiving,
+        )) as KnowledgeListSourcesResult;
+        expect(sources).toMatchObject([
+          { syncState: 'review', importing: false },
+          { syncState: 'review', importing: false },
+        ]);
+      });
+
       it('lists the full text of imported memories and of no other row', async () => {
         const long = `${'A long memory. '.repeat(40)}The end.`;
         const id = await remember(
@@ -1667,7 +1797,9 @@ describe('KnowledgeRpcHandlers', () => {
           await failure(call('knowledge:commitSource', { sourceId })),
         ).toMatchObject(invalid(expect.stringContaining('already running')));
         expect(await call('knowledge:listSources', { baseId })).toMatchObject({
-          sources: [{ syncState: 'running', lastError: null }],
+          sources: [
+            { syncState: 'running', importing: false, lastError: null },
+          ],
         });
         finish({ cancelled: false });
         await first;

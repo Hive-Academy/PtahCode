@@ -388,7 +388,8 @@ const SOURCE_KINDS: readonly {
                         {{ wasPrepared(source) ? 'Prepare again' : 'Prepare' }}
                       </button>
                     }
-                    @if (source.syncState === 'running') {
+                    <!-- An import has no run of its own that Stop could end. -->
+                    @if (source.syncState === 'running' && !source.importing) {
                       <button
                         type="button"
                         ptahButton

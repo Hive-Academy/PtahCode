@@ -126,6 +126,8 @@ export interface KnowledgeSourceEntry {
   readonly rootPath: string;
   /** It came from a knowledge base file: no folder, so it cannot be prepared. */
   readonly imported: boolean;
+  /** `true` while the import that created the source still runs. */
+  readonly importing: boolean;
   readonly sourceUrl: string | null;
   /** The date the user states the material was captured, `YYYY-MM-DD`. */
   readonly capturedDate: string;

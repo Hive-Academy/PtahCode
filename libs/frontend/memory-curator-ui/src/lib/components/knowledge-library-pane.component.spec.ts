@@ -49,6 +49,7 @@ const sourceEntry = (
   title: 'Handbook',
   rootPath: '/tmp/fixture/handbook',
   imported: false,
+  importing: false,
   sourceUrl: null,
   capturedDate: '2026-01-02',
   revision: null,
@@ -442,6 +443,25 @@ describe('KnowledgeLibraryPaneComponent', () => {
 
     expect(state.cancelPrepare).toHaveBeenCalledWith('s1');
   });
+
+  it.each([
+    ['a source that is still being imported', true, true, false],
+    ['an imported source that is being stored', true, false, true],
+    ['a source with a folder', false, false, true],
+  ])(
+    'offers Stop only for a run it can end: %s',
+    (_what, imported, importing, stop) => {
+      state.selectedBaseId.set('b1');
+      state.sources.set([
+        sourceEntry({ syncState: 'running', imported, importing }),
+      ]);
+      render();
+
+      expect(query('knowledge-source-row-s1')).not.toBeNull();
+      expect(query('knowledge-cancel-s1') !== null).toBe(stop);
+      expect(query('knowledge-review-s1')).toBeNull();
+    },
+  );
 
   it('offers Review only once the run is waiting for it', () => {
     state.bases.set([baseEntry()]);
