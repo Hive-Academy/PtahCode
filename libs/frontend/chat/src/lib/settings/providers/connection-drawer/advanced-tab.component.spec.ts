@@ -209,6 +209,32 @@ describe('AdvancedTabComponent', () => {
     );
   });
 
+  it('omits a hidden key draft after verifying with the stored key', async () => {
+    remote.set(true);
+    readOnly.set(false);
+    fixture = TestBed.createComponent(AdvancedTabComponent);
+    element = fixture.nativeElement as HTMLElement;
+    fixture.componentRef.setInput('verifyDraftConnection', probe.verify);
+    fixture.componentRef.setInput('cancelDraftVerification', probe.cancel);
+    fixture.componentRef.setInput('connection', SOVEREIGNEG());
+    fixture.detectChanges();
+    type('advanced-models-endpoint', '/v2/models');
+    type('advanced-check-key', 'unused-key');
+    type('advanced-models-endpoint', '');
+    query('advanced-check')?.click();
+    expect(probe.calls[0].credential).toEqual({ kind: 'stored' });
+    probe.settle();
+    await flush();
+    query('advanced-save-endpoint')?.click();
+    await flush();
+    expect(state.updateCustomEntryEndpoint).toHaveBeenCalledWith(
+      'sovereigneg',
+      { modelsEndpoint: null },
+      probe.calls[0].probeId,
+      CONTEXT,
+    );
+  });
+
   it('checks and cancels remote draft endpoints but refuses all persistence', async () => {
     remote.set(true);
     type('advanced-base-url', 'https://new.example/v1');

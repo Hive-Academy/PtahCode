@@ -857,6 +857,72 @@ describe('custom entry address from a paired device', () => {
     expect(s.secrets.deleteProviderKey).not.toHaveBeenCalled();
   });
 
+  it('requires a new key to replace a legacy override with the original URL', async () => {
+    const s = buildSuite();
+    const setting = `provider.${id}.baseUrl`;
+    let override = ' https://override.example.test/v1 ';
+    s.configManager.get.mockImplementation((key) =>
+      key === setting ? override : undefined,
+    );
+    s.configManager.set.mockImplementation(async (key, value) => {
+      if (key === setting) override = value;
+    });
+    await s.secrets.setProviderKey(id, 'saved-key');
+    const list = getHandler(s.rpc, 'provider:listCustomEntries');
+    expect(await asDevice(() => list({}))).toMatchObject({
+      entries: [{ baseUrl: override.trim() }],
+    });
+    const update = getHandler(s.rpc, 'provider:updateCustomEntry');
+    const changes = { baseUrl: VALID_ENTRY.baseUrl };
+    await expect(asDevice(() => update({ id, changes }))).rejects.toThrow(
+      'Enter the API key again',
+    );
+    expect(s.configManager.set).not.toHaveBeenCalled();
+    expect(s.store.update).not.toHaveBeenCalled();
+    await asDevice(() => update({ id, changes, apiKey: 'new-key' }));
+    expect(s.configManager.set).toHaveBeenCalledWith(setting, '');
+    expect(await s.secrets.getProviderKey(id)).toBe('new-key');
+  });
+
+  it('leaves an invalid override out of the answers and lets a device replace it', async () => {
+    const s = buildSuite();
+    s.configManager.get.mockReturnValue('localhost:1234/v1');
+    await s.secrets.setProviderKey(id, 'saved-key');
+    const list = getHandler(s.rpc, 'provider:listCustomEntries');
+    expect(await asDevice(() => list({}))).toMatchObject({
+      entries: [{ baseUrl: VALID_ENTRY.baseUrl }],
+    });
+    const update = getHandler(s.rpc, 'provider:updateCustomEntry');
+    expect(
+      await asDevice(() => update({ id, changes: { name: 'Renamed' } })),
+    ).toMatchObject({ entry: { baseUrl: VALID_ENTRY.baseUrl } });
+    const changes = { baseUrl: VALID_ENTRY.baseUrl };
+    await expect(asDevice(() => update({ id, changes }))).rejects.toThrow(
+      'Enter the API key again',
+    );
+    await asDevice(() => update({ id, changes, apiKey: 'new-key' }));
+    expect(s.configManager.set).toHaveBeenCalledWith(
+      `provider.${id}.baseUrl`,
+      '',
+    );
+  });
+
+  it('retains the effective base URL on a models-only edit', async () => {
+    const s = buildSuite();
+    const baseUrl = 'https://override.example.test/v1';
+    s.configManager.get.mockReturnValue(baseUrl);
+    const update = getHandler(s.rpc, 'provider:updateCustomEntry');
+    const result = await asDevice(() =>
+      update({
+        id,
+        changes: { modelsEndpoint: '/new/models' },
+        apiKey: 'new-key',
+      }),
+    );
+    expect(result).toMatchObject({ entry: { baseUrl } });
+    expect(s.configManager.set).not.toHaveBeenCalled();
+  });
+
   it('drops the saved key first, then stores the new one', async () => {
     const s = buildSuite();
     await asDevice(() =>

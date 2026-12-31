@@ -9,9 +9,6 @@ export const REMOTE_REWIND_REFUSAL_MESSAGE =
 export const REMOTE_REWIND_UNAVAILABLE_MESSAGE =
   'This rewind is not possible. Check the host for details.';
 
-export const REMOTE_REWIND_CONFLICT_MESSAGE =
-  'Files changed since the agent edited them.';
-
 async function isAvailable(
   file: string,
   registeredFolders: readonly string[],

@@ -10,7 +10,7 @@ type Drive = (
   register: Family,
   branch: unknown,
   params?: unknown,
-) => LeakFixture;
+) => Extract<LeakFixture, { drive: unknown }>;
 
 /** The parts of the main fixture file that the settings and key methods use. */
 export interface SettingsFixtureKit {
@@ -198,15 +198,40 @@ export function settingsLeakFixtures(kit: SettingsFixtureKit) {
     expectedProfileRevision: 1,
   };
   const agentParams = { id: kit.agentId };
-  const embedder = {
-    noHostSecret: {
-      producers: [
-        'libs/backend/rpc-handlers/src/lib/handlers/embedder-rpc.handlers.ts',
-        'libs/shared/src/lib/types/rpc/rpc-persistence.types.ts',
-      ],
-      reason: 'The reply type has a hasKey flag and no key.',
-    },
+  const slot = {
+    providerId: 'openai-compat',
+    endpoint: 'https://example.invalid/v1',
   };
+  const config = { ...slot, model: 'embed', dimension: 512 };
+  const snapshot = { config, hasKey: true };
+  const embedder: Family = (h) =>
+    h.register(
+      handlers.EmbedderRpcHandlers,
+      {},
+      kit.workspace,
+      { db: {} },
+      { enabled: true },
+      undefined,
+      writable.get(kit.secrets),
+    );
+  function embeddingWrite(params: object, expected: object): LeakFixture {
+    return {
+      ...drive(embedder, expected),
+      async drive(h) {
+        embedder(h);
+        const settings = await h.rpc.handleMessage({
+          method: 'embedder:settings',
+          params: {},
+          correlationId: 'settings',
+        });
+        if (!settings.success) throw new Error('Missing embedding settings');
+        const { workspaceRevision } = settings.data as {
+          workspaceRevision: string;
+        };
+        return h.call({ ...params, workspaceRevision });
+      },
+    };
+  }
   const reviewSettings = {
     repositories: [],
     maintainerLogins: ['maintainer'],
@@ -268,9 +293,15 @@ export function settingsLeakFixtures(kit: SettingsFixtureKit) {
       },
     ),
     'config:clearScopeOverride': drive(scopes, success, { key: 'authMethod' }),
-    'embedder:configure': embedder,
-    'embedder:key': embedder,
-    'embedder:settings': embedder,
+    'embedder:configure': embeddingWrite(
+      { config, expectedRevision: 1, allowHosted: false },
+      snapshot,
+    ),
+    'embedder:key': embeddingWrite(
+      { ...slot, action: 'set', value: key },
+      { hasKey: true },
+    ),
+    'embedder:settings': drive(embedder, snapshot),
     'llm:setApiKey': drive(writes(kit.llm), success, {
       provider: providerId,
       apiKey: key,
@@ -432,9 +463,9 @@ export function settingsLeakFixtures(kit: SettingsFixtureKit) {
     'agent:installCli': drive(
       (h) =>
         h.register(handlers.CliSetupRpcHandlers, {
-          install: async () => ({ ok: true }),
+          start: async () => ({ ok: true }),
         }),
-      {},
+      { ok: true },
       { providerId: 'openai-codex' },
     ),
     'ptahCli:create': drive(writes(kit.ptahCli), success, {

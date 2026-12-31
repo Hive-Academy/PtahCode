@@ -310,6 +310,210 @@ describe('GitInfoService paths (real git)', () => {
     );
   });
 
+  it.each([
+    ['true', 'new.txt'],
+    ['true', 'old.txt'],
+    ['false', 'new.txt'],
+    ['false', 'old.txt'],
+    ['copies', 'new.txt'],
+    ['copies', 'old.txt'],
+  ])(
+    'unstages both sides of a rename with status.renames=%s when only %s is selected',
+    async (renames, selected) => {
+      const repo = repoWithModified('old.txt');
+      git(repo, 'config', 'status.renames', renames);
+      git(repo, 'mv', 'old.txt', 'new.txt');
+      const result = await service.unstageFiles(
+        repo,
+        [selected],
+        denyProtected,
+      );
+      expect(result.success).toBe(true);
+      expect(git(repo, 'diff', '--cached', '--name-only')).toBe('');
+    },
+  );
+
+  it.each([
+    ['a.txt', 'D\told.txt\nA\tb.txt\n'],
+    ['b.txt', 'A\ta.txt\n'],
+  ])(
+    'keeps the pairs that Git reports for a copy next to a rename: %s',
+    async (selected, stagedAfter) => {
+      const repo = repoWithModified('old.txt');
+      git(repo, 'commit', '-qam', 'settled');
+      git(repo, 'config', 'status.renames', 'copies');
+      git(repo, 'mv', 'old.txt', 'b.txt');
+      fs.copyFileSync(path.join(repo, 'b.txt'), path.join(repo, 'a.txt'));
+      git(repo, 'add', '.');
+      expect(git(repo, 'status', '--porcelain')).toBe(
+        'C  old.txt -> a.txt\nR  old.txt -> b.txt\n',
+      );
+      const result = await service.unstageFiles(
+        repo,
+        [selected],
+        denyProtected,
+      );
+      expect(result.success).toBe(true);
+      const staged = git(
+        repo,
+        'diff',
+        '--cached',
+        '--name-status',
+        '--no-renames',
+      );
+      expect(staged.split('\n').sort()).toEqual(stagedAfter.split('\n').sort());
+    },
+  );
+
+  it.each(['.env', 'app.txt'])(
+    'does not unstage config/%s through the old name of a rename',
+    async (below) => {
+      const repo = repoWithModified('config');
+      git(repo, 'commit', '-qam', 'settled');
+      git(repo, 'mv', 'config', 'settings.txt');
+      fs.mkdirSync(path.join(repo, 'config'));
+      fs.writeFileSync(path.join(repo, 'config', below), 'only copy');
+      git(repo, 'add', '.');
+      fs.rmSync(path.join(repo, 'config'), { recursive: true });
+      const before = git(repo, 'ls-files', '--stage');
+      const result = await service.unstageFiles(
+        repo,
+        ['settings.txt'],
+        denyProtected,
+      );
+      expect(result.success).toBe(false);
+      expect(git(repo, 'ls-files', '--stage')).toBe(before);
+    },
+  );
+
+  it('does not drop a staged file that took the name of the old folder', async () => {
+    const repo = makeRepo();
+    fs.mkdirSync(path.join(repo, 'config'));
+    fs.writeFileSync(path.join(repo, 'config', 'item'), 'one\ntwo\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'init');
+    git(repo, 'mv', 'config/item', 'settings.txt');
+    fs.rmSync(path.join(repo, 'config'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(repo, 'config'), 'only copy');
+    git(repo, 'add', '.');
+    fs.rmSync(path.join(repo, 'config'));
+    const before = git(repo, 'ls-files', '--stage');
+    for (const selected of ['settings.txt', 'config/item']) {
+      expect(
+        await service.unstageFiles(repo, [selected], denyProtected),
+      ).toMatchObject({ success: false });
+      expect(git(repo, 'ls-files', '--stage')).toBe(before);
+    }
+  });
+
+  it('refuses a rename whose old name is the open folder', async () => {
+    const repo = repoWithModified('config');
+    git(repo, 'commit', '-qam', 'settled');
+    git(repo, 'mv', 'config', 'moved');
+    fs.mkdirSync(path.join(repo, 'config', 'sub'), { recursive: true });
+    git(repo, 'mv', 'moved', 'config/sub/app');
+    const before = git(repo, 'ls-files', '--stage');
+    for (const [folder, selected] of [
+      ['config', 'sub/app'],
+      ['config/sub', 'app'],
+    ]) {
+      expect(
+        await service.unstageFiles(
+          path.join(repo, folder),
+          [selected],
+          denyProtected,
+        ),
+      ).toMatchObject({ success: false });
+      expect(git(repo, 'ls-files', '--stage')).toBe(before);
+    }
+  });
+
+  // Only Linux keeps a file name that is not valid UTF-8.
+  (process.platform === 'linux' ? it : it.skip)(
+    'refuses a rename whose old name is not valid UTF-8',
+    async () => {
+      const repo = makeRepo();
+      const odd = Buffer.concat([
+        Buffer.from(repo + path.sep),
+        Buffer.from([0xff]),
+      ]);
+      fs.writeFileSync(odd, 'one\ntwo\n');
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-qm', 'init');
+      fs.renameSync(odd, path.join(repo, 'settings.txt'));
+      git(repo, 'add', '.');
+      const before = git(repo, 'ls-files', '--stage');
+      expect(
+        await service.unstageFiles(repo, ['settings.txt'], denyProtected),
+      ).toMatchObject({ success: false });
+      expect(git(repo, 'ls-files', '--stage')).toBe(before);
+    },
+  );
+
+  it('unstages a new file in a folder that replaced a deleted file', async () => {
+    const repo = repoWithModified('config');
+    git(repo, 'commit', '-qam', 'settled');
+    git(repo, 'rm', '-q', 'config');
+    fs.mkdirSync(path.join(repo, 'config'));
+    fs.writeFileSync(path.join(repo, 'config', 'app.txt'), 'something else');
+    git(repo, 'add', '.');
+    expect(
+      await service.unstageFiles(repo, ['config/app.txt'], denyProtected),
+    ).toMatchObject({ success: true });
+    expect(git(repo, 'diff', '--cached', '--name-status')).toBe('D\tconfig\n');
+  });
+
+  it('refuses a protected rename that a copy hides, not the source of the copy', async () => {
+    const repo = makeRepo();
+    const lines = Array.from({ length: 40 }, (_, i) => `line ${i}\n`).join('');
+    fs.writeFileSync(path.join(repo, 'template.txt'), lines);
+    fs.writeFileSync(path.join(repo, '.env'), `${lines}extra\n`);
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'init');
+    git(repo, 'config', 'status.renames', 'copies');
+    git(repo, 'mv', '.env', 'safe.txt');
+    fs.writeFileSync(path.join(repo, 'safe.txt'), lines);
+    fs.appendFileSync(path.join(repo, 'template.txt'), 'changed\n');
+    git(repo, 'add', '.');
+    const before = git(repo, 'status', '--porcelain');
+    expect(before).toContain('C  template.txt -> safe.txt');
+    const result = await service.unstageFiles(
+      repo,
+      ['safe.txt'],
+      denyProtected,
+    );
+    expect(result.success).toBe(false);
+    expect(git(repo, 'status', '--porcelain')).toBe(before);
+
+    expect(
+      await service.unstageFiles(repo, ['template.txt'], denyProtected),
+    ).toMatchObject({ success: true });
+    expect(git(repo, 'diff', '--cached', '--name-status', '--no-renames')).toBe(
+      'D\t.env\nA\tsafe.txt\n',
+    );
+  });
+
+  it.each([
+    ['source.txt', 'copy.txt'],
+    ['copy.txt', 'source.txt'],
+  ])('unstages only %s of a staged copy', async (selected, kept) => {
+    const repo = makeRepo();
+    const lines = Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n');
+    fs.writeFileSync(path.join(repo, 'source.txt'), lines);
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'init');
+    git(repo, 'config', 'status.renames', 'copies');
+    fs.writeFileSync(path.join(repo, 'copy.txt'), lines);
+    fs.writeFileSync(path.join(repo, 'source.txt'), `${lines}\nmore`);
+    git(repo, 'add', '.');
+    expect(git(repo, 'status', '--porcelain')).toContain(
+      'C  source.txt -> copy.txt',
+    );
+    const result = await service.unstageFiles(repo, [selected], denyProtected);
+    expect(result.success).toBe(true);
+    expect(git(repo, 'diff', '--cached', '--name-only').trim()).toBe(kept);
+  });
+
   it('stages and unstages both sides of an edited staged rename', async () => {
     const repo = repoWithModified('old.txt');
     git(repo, 'commit', '-qam', 'settled');
@@ -399,6 +603,42 @@ describe('GitInfoService paths (real git)', () => {
       expect(git(repo, 'diff', '--name-only')).toBe('');
     },
   );
+
+  it('reports the staged hunk even when the final read fails', async () => {
+    const name = 'file.txt';
+    const repo = repoWithModified(name);
+    const options = {
+      literalPathspecs: true,
+      acceptPath: () => true,
+      readWorktreeFile: async (file: string) => {
+        if (git(repo, 'diff', '--cached', '--name-only').trim() === name)
+          throw new Error('Cannot read file.txt');
+        return fsp.readFile(file);
+      },
+    };
+    const request = { path: name, comparison: 'worktree' } as const;
+    const preview = await service.diffFile(repo, request, fileReader, options);
+    const result = await service.applyHunks(
+      repo,
+      {
+        ...request,
+        operation: 'stage',
+        hunkIndices: [0],
+        snapshotToken: preview.snapshotToken ?? '',
+      },
+      {
+        ...fileReader,
+        writeFileBytes: (file, bytes) => fsp.writeFile(file, bytes),
+      },
+      denyProtected,
+      options,
+    );
+    expect(git(repo, 'diff', '--cached', '--name-only').trim()).toBe(name);
+    expect(result).toEqual({
+      success: true,
+      message: 'Changes applied. Refresh the diff before continuing.',
+    });
+  });
 
   it('refuses a hunk when the name only matches another file as a pattern', async () => {
     const repo = repoWithModified('pagei.txt');

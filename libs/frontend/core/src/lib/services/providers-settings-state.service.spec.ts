@@ -1427,6 +1427,28 @@ describe('ProvidersSettingsStateService', () => {
     ).toBe(false);
     expect(JSON.stringify(service.commit())).not.toContain('private-key');
   });
+  it('uses the projected override unchanged for a saved custom connection', async () => {
+    const stored = {
+      id: 'fixture-gateway',
+      name: 'Fixture gateway',
+      baseUrl: 'https://saved.test/v1',
+      lane: 'anthropic',
+    };
+    const baseUrl = 'https://override.test/';
+    handlers.set('provider:listCustomEntries', async () =>
+      success({ entries: [stored] }),
+    );
+    handlers.set('llm:getProviderBaseUrl', async () =>
+      success({ baseUrl, defaultBaseUrl: stored.baseUrl }),
+    );
+    await service.refreshConnections();
+    await service.refreshConnectionSetup(stored.id);
+    expect(service.connectionSetup().data).toMatchObject({
+      customName: stored.name,
+      baseUrl,
+    });
+  });
+
   it('prefills custom entry tiers on edit, preserving explicit main-agent overrides', async () => {
     let stored = {
       id: 'fixture-gateway',

@@ -295,6 +295,7 @@ export class ChatViewComponent implements OnDestroy {
   private readonly sessionHistoryReplayer = inject(SessionHistoryReplayer);
   private readonly historyPaging = inject(HistoryPagingService);
   private readonly _claudeRpc = inject(ClaudeRpcService);
+  private readonly _isRemoteClient = inject(VSCodeService).isRemoteClient;
   private readonly _confirmDialog = inject(ConfirmationDialogService);
   private readonly _authState = inject(AuthStateService);
   protected readonly codexSignIn = inject(CodexSignInService);
@@ -2189,12 +2190,12 @@ export class ChatViewComponent implements OnDestroy {
       );
       if (!commit.isSuccess()) {
         const errMsg = commit.error ?? 'unknown error';
-        if (pi || this.isHardRewindFailure(errMsg)) {
+        if (pi || this._isRemoteClient || this.isHardRewindFailure(errMsg)) {
           this.showActionError(`Rewind failed: ${errMsg}`);
           return;
         }
         rollbackSuffix = `file rollback skipped: ${errMsg}`;
-      } else if (pi && !commit.data.canRewind) {
+      } else if ((pi || this._isRemoteClient) && !commit.data.canRewind) {
         this.showActionError(
           `Rewind failed: ${commit.data.error ?? 'files changed'}`,
         );

@@ -212,7 +212,7 @@ describe('GitCommitRunner', () => {
     });
   });
 
-  it('returns HOOK_FAILED for a shortened output when the hook removed itself', async () => {
+  it('keeps shortened output separate from the Git error when no hook is found', async () => {
     const ws = tempDir('runner-gone-');
     const long = `token="${'.'.repeat(HOOK_OUTPUT_TAIL_BYTES)}\ncanary"\n`;
     const runner = new GitCommitRunner({
@@ -237,7 +237,7 @@ describe('GitCommitRunner', () => {
     const result = await runner.run(ws, 'feat: something');
 
     expect(result).toMatchObject({
-      code: 'HOOK_FAILED',
+      code: 'GIT_ERROR',
       hookOutput: expect.stringContaining(HOOK_OUTPUT_TRUNCATED_NOTE),
       error: expect.not.stringContaining('canary'),
     });

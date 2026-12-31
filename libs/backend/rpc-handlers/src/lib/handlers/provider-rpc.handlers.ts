@@ -113,9 +113,11 @@ import {
   isBuiltInProviderId,
   isNativeApiKeySlot,
   CUSTOM_PROVIDER_ID_PATTERN,
+  validateProviderBaseUrl,
 } from '@ptah-extension/shared';
 import type {
   BackgroundEligibilityResult,
+  CustomProviderEntry,
   ModelListFailureReason,
   ProviderGetBackgroundEligibilityParams,
   RuntimeHostCapabilities,
@@ -987,7 +989,12 @@ export class ProviderRpcHandlers {
           { dropped: dropped.map((entry) => entry.id) },
         );
       }
-      return { entries: [...entries] };
+      return {
+        entries:
+          currentRpcSource().kind === 'remote'
+            ? entries.map((entry) => this.customEntryForDevice(entry))
+            : [...entries],
+      };
     });
   }
 
@@ -1067,7 +1074,11 @@ export class ProviderRpcHandlers {
         }
         const current = this.customProviders.get(validated.id);
         const addressChanged =
-          !!current && customEntryAddressChanged(current, validated.changes);
+          !!current &&
+          customEntryAddressChanged(
+            this.withCustomProviderOverride(current),
+            validated.changes,
+          );
         const dropSavedKey =
           addressChanged &&
           (await this.checkAddress(validated.id, validated.apiKey));
@@ -1075,7 +1086,7 @@ export class ProviderRpcHandlers {
           // First, so that a failed save never leaves it with the new address.
           if (dropSavedKey)
             await this.authSecretsService.deleteProviderKey(validated.id);
-          if (addressChanged)
+          if (addressChanged && validated.changes.baseUrl !== undefined)
             await this.clearCustomProviderOverride(validated.id);
           const entry = await this.customProviders.update(
             validated.id,
@@ -1087,7 +1098,12 @@ export class ProviderRpcHandlers {
             changedKeys: Object.keys(validated.changes),
             hasApiKey: !!validated.apiKey,
           });
-          return { entry };
+          return {
+            entry:
+              currentRpcSource().kind === 'remote'
+                ? this.customEntryForDevice(entry)
+                : entry,
+          };
         } catch (error: unknown) {
           throw this.describeCustomEntryFailure('updateCustomEntry', error);
         } finally {
@@ -1145,6 +1161,29 @@ export class ProviderRpcHandlers {
         }
       });
     });
+  }
+
+  // Older custom connections can still have an override that takes precedence at runtime.
+  private withCustomProviderOverride(
+    entry: CustomProviderEntry,
+  ): CustomProviderEntry {
+    const override = this.configManager.get<string>(
+      `provider.${entry.id}.baseUrl`,
+    );
+    return typeof override === 'string' && override.trim()
+      ? { ...entry, baseUrl: override.trim() }
+      : entry;
+  }
+
+  /**
+   * The entry with the address in use. A hand-edited override that is not a
+   * valid address stays out: one bad value would fail the whole answer.
+   */
+  private customEntryForDevice(
+    entry: CustomProviderEntry,
+  ): CustomProviderEntry {
+    const effective = this.withCustomProviderOverride(entry);
+    return validateProviderBaseUrl(effective.baseUrl).ok ? effective : entry;
   }
 
   private async clearCustomProviderOverride(id: string): Promise<void> {

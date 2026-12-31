@@ -35,6 +35,7 @@ import type {
 } from '../auth-strategy.types';
 import { AUTH_PROVIDERS_TOKENS } from '../../di/tokens';
 import {
+  missingCustomKeyMessage,
   missingProviderKeyMessage,
   unavailableProviderMessage,
 } from '../provider-auth.error';
@@ -381,9 +382,11 @@ export class ApiKeyStrategy implements IAuthStrategy {
       return {
         configured: false,
         details: [],
-        errorMessage: isOpenCodeProviderId(providerId)
-          ? `No ${providerName} API key configured. Add one in Settings.`
-          : `No ${providerName} API key configured. Add one in Settings, or choose a different provider.`,
+        errorMessage: provider?.isCustom
+          ? missingCustomKeyMessage(providerName)
+          : isOpenCodeProviderId(providerId)
+            ? `No ${providerName} API key configured. Add one in Settings.`
+            : `No ${providerName} API key configured. Add one in Settings, or choose a different provider.`,
       };
     }
 
@@ -627,9 +630,11 @@ export class ApiKeyStrategy implements IAuthStrategy {
 
     if (
       !providerKey?.trim() &&
-      (authEnvVar === 'ANTHROPIC_API_KEY' ||
+      (provider.isCustom ||
+        authEnvVar === 'ANTHROPIC_API_KEY' ||
         providerId === UNSLOTH_PROVIDER_ENTRY.id)
     ) {
+      // A custom destination must never receive a token from the host shell.
       // No env fallback for a provider whose key lives in ANTHROPIC_API_KEY.
       // That variable is the direct-Anthropic credential every
       // developer shell already carries, so a value found there cannot be
@@ -643,7 +648,9 @@ export class ApiKeyStrategy implements IAuthStrategy {
       return {
         configured: false,
         details: [],
-        errorMessage: `No API key configured for ${providerName}. Add one in Settings, or choose a different provider.`,
+        errorMessage: provider.isCustom
+          ? missingCustomKeyMessage(providerName)
+          : `No API key configured for ${providerName}. Add one in Settings, or choose a different provider.`,
       };
     }
 

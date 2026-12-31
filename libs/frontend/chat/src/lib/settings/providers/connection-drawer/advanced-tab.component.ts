@@ -350,7 +350,7 @@ export class AdvancedTabComponent {
           changes,
           probeId,
           context,
-          ...(this.isRemoteClient ? [this.keyDraft()] : []),
+          ...(this.isRemoteClient && this.needsKey() ? [this.keyDraft()] : []),
         ),
       () => {
         this.baseUrlDraft.set(null);

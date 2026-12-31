@@ -52,18 +52,43 @@ describe('auth:getAuthStatus', () => {
       ...status,
       apiKeyHint: '•••• abcd',
       nativeApiKeyStatus: {
-        'codex-api': { status: 'saved', keyHint: '•••• efgh' },
+        'codex-api': { status: 'saved', revision: 7, keyHint: '•••• efgh' },
         'gemini-api': { status: 'missing' },
       },
     } satisfies AuthGetAuthStatusResponse;
     expect(redactAuthStatus({ ...input, token: 'extra' })).toStrictEqual({
       ...status,
       nativeApiKeyStatus: {
-        'codex-api': { status: 'saved' },
+        'codex-api': { status: 'saved', revision: 7 },
         'gemini-api': { status: 'missing' },
       },
     });
     expect(input.nativeApiKeyStatus['codex-api'].keyHint).toBe('•••• efgh');
+  });
+
+  it.each([-1, 0.5])('rejects invalid key revision %s', (revision) => {
+    expect(() =>
+      redactAuthStatus({
+        ...status,
+        nativeApiKeyStatus: { 'codex-api': { status: 'missing', revision } },
+      }),
+    ).toThrow();
+  });
+
+  it('passes through the missing Codex home snapshot', () => {
+    const input = {
+      ...status,
+      codexHome: {
+        homeAccount: 'homeMissing',
+        reason: 'home-missing',
+        installed: true,
+        ptahActivated: false,
+        activeAccountConfirmed: false,
+        revision: 1,
+        busy: false,
+      },
+    } satisfies AuthGetAuthStatusResponse;
+    expect(redactAuthStatus(input)).toStrictEqual(input);
   });
 
   it('accepts absent native status', () => {

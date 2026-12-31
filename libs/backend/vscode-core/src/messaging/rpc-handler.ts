@@ -119,6 +119,20 @@ function isPrivateMethod(method: string): boolean {
   return method.startsWith(SPACE_PREFIX);
 }
 
+/** Only fixed messages may cross the redacted rewind boundary. */
+export class RemoteRewindRefusal extends RpcUserError {
+  constructor(reason: 'inactive' | 'conflict') {
+    super(
+      reason === 'inactive'
+        ? 'session-not-active: This rewind is not possible. Check the host for details.'
+        : 'Files changed since the agent edited them.',
+      reason === 'inactive'
+        ? 'PROVIDER_SESSION_UNAVAILABLE'
+        : 'PROVIDER_SESSION_RUNTIME_FAILED',
+    );
+  }
+}
+
 /** Keep the call site without forwarding the message, cause or custom fields. */
 function remoteHandlerError(error: Error, method: string): Error {
   const safe = new Error(`Remote RPC handler failed: ${method}`);
@@ -333,7 +347,11 @@ export class RpcHandler {
           success: false,
           error: isPrivate
             ? 'RPC refused'
-            : redacted && !(error instanceof RemoteCallerRefusal)
+            : redacted &&
+                !(
+                  error instanceof RemoteCallerRefusal ||
+                  error instanceof RemoteRewindRefusal
+                )
               ? 'Remote RPC refused'
               : error.message,
           errorCode: error.errorCode,

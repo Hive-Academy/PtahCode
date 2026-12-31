@@ -183,6 +183,51 @@ const STATUS_Z = ['status', '--porcelain=v2', '-z'] as const;
 const STATUS_ARGS = [...STATUS_Z, '--branch', '--untracked-files=all'];
 
 /**
+ * Whether a pathspec can name this file. It cannot when the name is not valid
+ * UTF-8, because the decoded name is another one, or when the open folder has
+ * the old name of the file, because `.` and `..` name whole folders.
+ */
+function namesOneFile(file: string, fromFolder: string): boolean {
+  return !file.includes('\uFFFD') && !/(^|\/)\.{0,2}$/.test(fromFolder);
+}
+
+/** Whether a parent folder of `file` is one of `paths`. */
+function hasParentIn(file: string, paths: ReadonlySet<string>): boolean {
+  let end = file.lastIndexOf('/');
+  while (end > 0) {
+    if (paths.has(file.slice(0, end))) return true;
+    end = file.lastIndexOf('/', end - 1);
+  }
+  return false;
+}
+
+/**
+ * Whether an unstage of `selected` also changes an index entry outside of it.
+ * A file and a folder cannot have the same name in the index. The old name of
+ * a rename therefore also selects the files of a staged folder that took this
+ * name, and its return removes a staged file that took the name of a parent.
+ */
+function resetsOutside(
+  selected: ReadonlySet<string>,
+  changed: readonly GitFileStatus[],
+): boolean {
+  const others = changed.filter((file) => !selected.has(file.path));
+  const staged = new Set(
+    others
+      .filter((file) => !(file.staged && file.status === 'D'))
+      .map((file) => file.path),
+  );
+  return (
+    others.some((file) => hasParentIn(file.path, selected)) ||
+    changed.some(
+      ({ origPath }) =>
+        origPath && !selected.has(origPath) && hasParentIn(origPath, selected),
+    ) ||
+    [...selected].some((file) => hasParentIn(file, staged))
+  );
+}
+
+/**
  * After a status read for a root timed out, watcher-driven refreshes for
  * that root are skipped for this long. On the stalled host that produced the
  * timeouts, an immediate retry only queues more git children behind the
@@ -1454,16 +1499,35 @@ export class GitInfoService {
       selected.add(file.path);
       if (file.origPath && side === 'index') selected.add(file.origPath);
     }
-    const all = await this.execGit(
-      [...STATUS_Z, '--untracked-files=no'],
-      workspacePath,
-    );
-    if (all.exitCode !== 0) throw new Error('Cannot determine affected files.');
-    for (const file of parseStatusV2Z(all.stdout).files) {
-      if (
-        file.origPath &&
-        (checked.has(file.path) || checked.has(file.origPath))
-      ) {
+    const { changed, shown, forced } =
+      await this.readRenamePairs(workspacePath);
+    if (side === 'index') {
+      // Only a rename is one change of two paths. The source of a copy can
+      // have its own staged change, which the caller did not select.
+      const requested = new Set(selected);
+      for (const file of shown.length > 0 ? shown : forced) {
+        if (
+          file.staged &&
+          file.status === 'R' &&
+          (requested.has(file.path) || requested.has(file.origPath))
+        ) {
+          selected.add(file.path);
+          selected.add(file.origPath);
+        }
+      }
+    }
+    if (
+      side === 'index' &&
+      (resetsOutside(selected, changed) ||
+        [...selected].some((file) => !namesOneFile(file, fromFolder(file))))
+    ) {
+      throw new Error('Cannot determine affected files.');
+    }
+    // Fixed before the loop: a pair must not pull in the pair of another file.
+    const affected = new Set([...checked, ...selected]);
+    for (const file of affected) checked.add(file);
+    for (const file of [...shown, ...forced]) {
+      if (affected.has(file.path) || affected.has(file.origPath)) {
         checked.add(file.path);
         checked.add(file.origPath);
       }
@@ -1476,6 +1540,36 @@ export class GitInfoService {
     );
     await authorize([...checked].map(fromFolder), [...gitlinks]);
     return [...selected].map(fromFolder);
+  }
+
+  /**
+   * The rename and copy pairs of the whole status: `shown` as the user's
+   * `status.renames` reports them, and `forced` with rename detection on. The
+   * user's setting can hide the source of a rename, because it is off or
+   * because a copy of another file wins, so the policy must see both lists.
+   * `changed` holds every changed file.
+   */
+  private async readRenamePairs(workspacePath: string) {
+    const read = async (...extra: string[]) => {
+      const all = await this.execGit(
+        [...STATUS_Z, ...extra, '--untracked-files=no'],
+        workspacePath,
+      );
+      if (all.exitCode !== 0) {
+        throw new Error('Cannot determine affected files.');
+      }
+      return parseStatusV2Z(all.stdout).files;
+    };
+    const pairs = (files: GitFileStatus[]) =>
+      files.flatMap((file) =>
+        file.origPath ? [{ ...file, origPath: file.origPath }] : [],
+      );
+    const changed = await read();
+    return {
+      changed,
+      shown: pairs(changed),
+      forced: pairs(await read('--renames')),
+    };
   }
 
   /**
@@ -3041,7 +3135,10 @@ export class GitInfoService {
         },
         fileSystem,
         diffOptions,
-      );
+      ).catch(() => {
+        this.logger.warn('[GitInfoService] Could not refresh diff after apply');
+        return undefined;
+      });
 
       // [R-1] Enough to reconstruct exactly what was applied, to which
       // snapshot, and what git said about it.
@@ -3054,7 +3151,7 @@ export class GitInfoService {
         hunkIndices: selection,
         hunkCount: before.hunks.length,
         snapshotToken: request.snapshotToken,
-        nextSnapshotToken: after.snapshotToken,
+        nextSnapshotToken: after?.snapshotToken,
         patchSha256: createHash('sha256').update(patch, 'utf8').digest('hex'),
         patchByteLength: Buffer.byteLength(patch, 'utf8'),
         exitCode: applied.exitCode,
@@ -3062,6 +3159,11 @@ export class GitInfoService {
         stderr: applied.stderr,
       });
 
+      if (!after)
+        return {
+          success: true,
+          message: 'Changes applied. Refresh the diff before continuing.',
+        };
       return { success: true, snapshotToken: after.snapshotToken };
     } catch (error: unknown) {
       if (error instanceof IndexLockedError) {
