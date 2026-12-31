@@ -929,7 +929,6 @@ export { decideRemoteEdit } from './lib/permission/prompt-settlement';
 export type {
   Admission as RemoteEngineAdmission,
   Answer as RemoteEngineAnswer,
-  Emit as RemoteEngineEmit,
   EngineHandle as RemoteEngineHandle,
   EngineItem as RemoteEngineItem,
   EnginePort as RemoteEnginePort,

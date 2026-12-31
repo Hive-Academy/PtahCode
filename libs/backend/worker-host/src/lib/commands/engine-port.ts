@@ -47,6 +47,14 @@ export interface WorkerDefaults {
   effectivePermissionLevel(): Picked['mode'];
 }
 
+type Prompts = ReturnType<RemoteEngineDeps['permissions']['openRemotePrompts']>;
+
+interface OpenTurn {
+  readonly prompts: Prompts;
+  /** Questions that the host refused while it received them. */
+  readonly refused: Set<Card['requestId']>;
+}
+
 export interface RemoteEngineDeps {
   readonly chat: WorkerTurnOpener;
   readonly defaults: WorkerDefaults;
@@ -122,14 +130,6 @@ export async function buildRemoteEngine(
   };
 
   // The prompts of the open work items, so an overflow can settle its card.
-  type Prompts = ReturnType<
-    RemoteEngineDeps['permissions']['openRemotePrompts']
-  >;
-  interface OpenTurn {
-    readonly prompts: Prompts;
-    /** Questions that the host refused while it received them. */
-    readonly refused: Set<Card['requestId']>;
-  }
   const open = new Map<string, OpenTurn>();
   /** A late cleanup must not remove the prompts of a later turn on the tab. */
   const release = (tabId: string, turn: OpenTurn | undefined): void => {

@@ -215,6 +215,12 @@ export interface HostEngine {
   port: EnginePort;
   catalog(workspaceId: Id): Promise<Catalog>;
   legacySettings(workspaceId: Id): Promise<Picked>;
+  /**
+   * Refuse one card whose request ID the worker cannot hold. Call it
+   * synchronously, before the emit promise of that card resolves. A late call
+   * leaves the ID in `refused`, and the question hangs until the next delivery
+   * of that card, which then fails.
+   */
   denyOverflow(input: Admission, card: Card): void;
 }
 
