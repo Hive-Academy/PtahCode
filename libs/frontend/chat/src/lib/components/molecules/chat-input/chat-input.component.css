@@ -150,8 +150,11 @@
   order: 3;
 }
 /* The mic is a Ptah icon button, whose own rule sets its display with an id
-   in the selector; only !important hides and shows it here. */
-.ptah-composer-toolbar[data-phone]
+   in the selector, so only !important can hide it. One rule hides it, and only
+   while the tray is closed and live voice is off. No other rule uses
+   !important on it, so the open tray and the voice-on state show the mic with
+   its own display and no two rules compete on specificity. */
+.ptah-composer-toolbar[data-phone]:not([data-options-open]):not([data-voice-on])
   .ptah-composer-extras
   > .ptah-composer-voice {
   display: none !important;
@@ -179,13 +182,9 @@
   .ptah-composer-extras-auth {
   display: block;
 }
-.ptah-composer-toolbar[data-phone][data-options-open] .ptah-composer-voice {
-  display: inline-flex !important;
-}
 /* Live voice on, tray closed: the off switch sits on the first row. */
 .ptah-composer-toolbar[data-phone][data-voice-on]:not([data-options-open])
   .ptah-composer-voice {
-  display: inline-flex !important;
   order: 1;
   margin-left: 0;
 }
