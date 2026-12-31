@@ -15,6 +15,7 @@ import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { AppStateManager } from '@ptah-extension/core';
 import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import { KnowledgeLibraryPaneComponent } from '../components/knowledge-library-pane.component';
 import { KnowledgeRpcService } from './knowledge-rpc.service';
 import {
   KnowledgeStateService,
@@ -771,6 +772,132 @@ describe('KnowledgeStateService', () => {
 
     expect(service.reviewState()).toBe('error');
     expect(service.error()).toBe('No prepared run');
+  });
+
+  describe('a review that another read replaced', () => {
+    const reads: Array<{
+      readonly succeed: (documentId: string) => void;
+      readonly fail: (message: string) => void;
+    }> = [];
+    const shownDocuments = () => service.reviewDocuments().map((d) => d.id);
+    const openReady = async (sourceId: string) => {
+      const opening = service.openReview(sourceId, 'b1');
+      reads[reads.length - 1].succeed(`doc-of-${sourceId}`);
+      await opening;
+    };
+
+    beforeEach(async () => {
+      reads.length = 0;
+      rpc.listBases.mockResolvedValue({ bases: [base('b1'), base('b2')] });
+      rpc.listSources.mockImplementation((baseId: string) =>
+        Promise.resolve({
+          sources:
+            baseId === 'b1'
+              ? [source('s1'), source('s2')]
+              : [source('s3', 'b2')],
+        }),
+      );
+      rpc.getReview.mockImplementation(
+        (sourceId: string) =>
+          new Promise((resolve, reject) => {
+            reads.push({
+              succeed: (documentId) =>
+                resolve({
+                  sourceId,
+                  syncState: 'review',
+                  documents: [reviewDoc(documentId)],
+                  rejectedCount: 0,
+                  flaggedCount: 0,
+                  pendingChunkCount: 0,
+                }),
+              fail: (message) => reject(new Error(message)),
+            });
+          }),
+      );
+      await service.refreshBases();
+    });
+
+    const storeButton = async () => {
+      const fixture = TestBed.createComponent(KnowledgeLibraryPaneComponent);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const button = (
+        fixture.nativeElement as HTMLElement
+      ).querySelector<HTMLButtonElement>('[data-testid="knowledge-commit"]');
+      if (button === null) throw new Error('Store button missing');
+      return button;
+    };
+
+    it('shows no documents of s2 while s1 loads, and Store is off', async () => {
+      await openReady('s2');
+      expect(service.keptCount()).toBe(1);
+
+      const opening = service.openReview('s1', 'b1');
+
+      expect(service.reviewSourceId()).toBe('s1');
+      expect(service.reviewState()).toBe('loading');
+      expect(shownDocuments()).toEqual([]);
+      expect(service.keptCount()).toBe(0);
+      expect((await storeButton()).disabled).toBe(true);
+      reads[1].succeed('doc-of-s1');
+      await opening;
+      expect(shownDocuments()).toEqual(['doc-of-s1']);
+    });
+
+    it('shows no documents of s2 after the read of s1 failed, and Store is off', async () => {
+      await openReady('s2');
+
+      const opening = service.openReview('s1', 'b1');
+      reads[1].fail('The read timed out');
+      await opening;
+
+      expect(service.reviewSourceId()).toBe('s1');
+      expect(service.reviewState()).toBe('error');
+      expect(service.error()).toBe('The read timed out');
+      expect(shownDocuments()).toEqual([]);
+      expect(service.keptCount()).toBe(0);
+      expect((await storeButton()).disabled).toBe(true);
+    });
+
+    it('ignores an older read of the same source that fails later', async () => {
+      const older = service.openReview('s1', 'b1');
+      service.closeReview();
+      const newer = service.openReview('s1', 'b1');
+      reads[1].succeed('d1');
+      await newer;
+      reads[0].fail('The older read failed');
+      await older;
+
+      expect(service.reviewState()).toBe('ready');
+      expect(service.error()).toBeNull();
+      expect(shownDocuments()).toEqual(['d1']);
+    });
+
+    it('keeps a verdict when an older read of the same source ends later', async () => {
+      const older = service.openReview('s1', 'b1');
+      service.closeReview();
+      const newer = service.openReview('s1', 'b1');
+      reads[1].succeed('d1');
+      await newer;
+      await service.setDecision('d1', 'exclude');
+      reads[0].succeed('d1');
+      await older;
+
+      expect(service.reviewDocuments()[0].decision).toBe('exclude');
+    });
+
+    it('clears the error of a failed read when the next one succeeds', async () => {
+      const failing = service.openReview('s1', 'b1');
+      reads[0].fail('The read timed out');
+      await failing;
+      expect(service.error()).toBe('The read timed out');
+
+      await openReady('s1');
+
+      expect(service.reviewState()).toBe('ready');
+      expect(service.error()).toBeNull();
+    });
   });
 
   // -------------------------------------------------------------------------

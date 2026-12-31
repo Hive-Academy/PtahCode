@@ -121,6 +121,12 @@ export class KnowledgeStateService implements MessageHandler {
   private readonly _reviewFlaggedCount = signal(0);
   private readonly _reviewPendingChunkCount = signal(0);
   private readonly _reviewState = signal<KnowledgeLoadState>('idle');
+  /**
+   * Numbers each review that was opened or closed. A late result belongs to
+   * the review on screen only while this has not changed: the source id cannot
+   * tell two reads of the same source apart.
+   */
+  private reviewSeq = 0;
 
   private sourceWatch: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -746,39 +752,44 @@ export class KnowledgeStateService implements MessageHandler {
    * that arrives after another base was selected is dropped.
    */
   public async openReview(sourceId: string, baseId?: string): Promise<void> {
+    // Store acts on the new source at once, so the documents of the review
+    // that was open must not stay under it.
+    this.closeReview();
+    const seq = this.reviewSeq;
     this._reviewSourceId.set(sourceId);
     this._reviewState.set('loading');
     try {
       const review = await this.rpc.getReview(sourceId);
-      // The read can end after the user chose another base. A review of the
-      // first base must not show under the second.
+      // The review was closed or opened again while it was read.
+      if (seq !== this.reviewSeq) return;
+      // A review of one base must not show under another.
       const selected = this._selectedBaseId();
       if (baseId !== undefined && selected !== null && selected !== baseId) {
-        if (this._reviewSourceId() === sourceId) this.closeReview();
+        this.closeReview();
         return;
       }
-      // The user can also close the review while it is read.
-      if (this._reviewSourceId() !== sourceId) return;
       this._reviewDocuments.set(review.documents);
       this._reviewSyncState.set(review.syncState);
       this._reviewRejectedCount.set(review.rejectedCount);
       this._reviewFlaggedCount.set(review.flaggedCount);
       this._reviewPendingChunkCount.set(review.pendingChunkCount);
       this._reviewState.set('ready');
+      this._error.set(null);
     } catch (error: unknown) {
-      // A failure the user has left behind is not shown: another base was
-      // chosen, or the review no longer points at this source.
+      // A failure the user has left behind is not shown: the review was closed
+      // or opened again, or it is for a base that is not selected.
+      if (seq !== this.reviewSeq) return;
       const selected = this._selectedBaseId();
       if (baseId !== undefined && selected !== null && selected !== baseId) {
         return;
       }
-      if (this._reviewSourceId() !== sourceId) return;
       this._reviewState.set('error');
       this._error.set(messageOf(error, 'The review could not be read.'));
     }
   }
 
   public closeReview(): void {
+    this.reviewSeq += 1;
     this._reviewSourceId.set(null);
     this._reviewDocuments.set([]);
     this._reviewSyncState.set(null);
