@@ -15,6 +15,7 @@ import {
   type CodexAppServerHandlers,
 } from './codex-app-server-process';
 import { normalizeCodexHomeKey } from './codex-home-path';
+import { isCodexSpawnRefusal } from './codex-spawn-gate';
 import { CodexExecutableUnavailableError } from './select-codex-executable';
 import type { CodexRequestResult } from './codex-protocol-validator';
 import type {
@@ -44,6 +45,11 @@ type CodexAccountProbeBody =
       readonly status: 'unavailable';
       readonly stage: 'start' | 'home' | 'request';
       readonly missingExecutable?: true;
+      /**
+       * `stage: 'start'` only: the host spawn gate refused the process. This is
+       * the error it threw, so the caller can keep its code.
+       */
+      readonly refusal?: Error;
       /**
        * `stage: 'home'` only: the Codex home directory itself does not exist
        * (first run, nothing configured yet) rather than existing but failing
@@ -361,6 +367,7 @@ export class CodexAccountProbe {
     return this.result({
       status: 'unavailable',
       stage: homeMismatch ? 'home' : 'start',
+      ...(isCodexSpawnRefusal(error) ? { refusal: error } : {}),
       ...(error instanceof CodexExecutableUnavailableError ||
       (error instanceof Error && 'code' in error && error.code === 'ENOENT')
         ? { missingExecutable: true as const }

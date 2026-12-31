@@ -131,11 +131,21 @@ describe('Codex spawn gate sites', () => {
         logger: logger(),
       }).probe(home, { refresh: true });
 
-    it('never spawns while the check refuses', async () => {
+    it('never spawns while the check refuses, and reports the refusal as its own', async () => {
       const spawn = spawner();
       refuse();
-      await probe(spawn);
+      const result = await probe(spawn);
       expect(spawn.spawnProcess).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ status: 'unavailable', stage: 'start' });
+      expect(result).toHaveProperty('refusal', refusal);
+    });
+
+    it('does not report a refusal for another start failure', async () => {
+      const spawn = spawner();
+      allow();
+      const result = await probe(spawn);
+      expect(result).toMatchObject({ status: 'unavailable', stage: 'start' });
+      expect(result).not.toHaveProperty('refusal');
     });
 
     it('spawns when the check passes', async () => {

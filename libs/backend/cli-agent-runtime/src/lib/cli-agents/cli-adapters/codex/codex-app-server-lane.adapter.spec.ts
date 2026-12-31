@@ -803,6 +803,23 @@ describe('explicit Codex provider binding', () => {
       },
     );
 
+    it.each(['openai-codex'] as const)(
+      'keeps the refusal of the account probe of a %s lane that the gate stops',
+      async (provider) => {
+        const { h, adapter } = setup(provider);
+        const refusal = hostRefusal();
+        h.runtime.probeAccount = jest.fn(async () => ({
+          source: 'provider-cli' as const,
+          checkedAt: 1,
+          status: 'unavailable' as const,
+          stage: 'start' as const,
+          refusal,
+        }));
+        await expect(adapter.runSdk(options())).rejects.toBe(refusal);
+        expect(h.runtime.open).not.toHaveBeenCalled();
+      },
+    );
+
     it.each(['openai-codex', 'codex-api'] as const)(
       'keeps the refusal of a %s stopped-lane catalog read',
       async (provider) => {

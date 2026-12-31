@@ -567,10 +567,13 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     let result: CodexAccountProbeResult;
     try {
       result = await this.runtime.probeAccount(binaryPath, home, selection);
-    } catch {
+    } catch (error: unknown) {
       // degradation-audit: reported - never expose native probe errors to the lane.
+      if (isCodexSpawnRefusal(error)) throw error;
       throw new Error('Codex lane account unavailable.');
     }
+    // The host gate refused the probe process: a grant, not an account problem.
+    if (result.status === 'unavailable' && result.refusal) throw result.refusal;
     if (result.status === 'signed-out')
       throw new Error(
         'Codex is not signed in. Sign in to Codex before starting a lane.',
