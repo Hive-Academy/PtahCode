@@ -1036,6 +1036,36 @@ describe('ChatInputComponent live voice', () => {
         });
       }
 
+      it('forgets a shortcut whose Space keyup never came when the page is left', async () => {
+        micMode.set('hands-free');
+        configure();
+        await create();
+        await toggle();
+        field().focus();
+        // Space is let go after Cmd: the page sees no keyup of Space.
+        expect(
+          key(field(), { ...bareSpace, ctrlKey: true, shiftKey: true })
+            .defaultPrevented,
+        ).toBe(true);
+        pageActive.set(false);
+        await settle();
+        const button = document.createElement('button');
+        document.body.appendChild(button);
+        try {
+          button.focus();
+          key(button, bareSpace);
+          const up = new KeyboardEvent('keyup', {
+            ...bareSpace,
+            bubbles: true,
+            cancelable: true,
+          });
+          button.dispatchEvent(up);
+          expect(up.defaultPrevented).toBe(false);
+        } finally {
+          button.remove();
+        }
+      });
+
       it('still holds push-to-talk with the full shortcut from the field', async () => {
         await on('ptt');
         field().focus();

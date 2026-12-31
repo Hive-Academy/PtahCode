@@ -1190,6 +1190,9 @@ export class ChatInputComponent implements OnInit, OnDestroy {
 
   /** The voice shortcuts work anywhere on the page that shows the owning session. */
   private onVoiceKeydown(event: KeyboardEvent): void {
+    // A new press of Space ends the old shortcut, even when the checks below ignore it
+    // (macOS sends no Space keyup when Cmd is let go first).
+    if (event.code === 'Space' && !event.repeat) this.shortcutSpace = false;
     const session = this.voiceSession();
     const field = this.textareaRef()?.nativeElement;
     if (!session || !field || event.defaultPrevented) return;
