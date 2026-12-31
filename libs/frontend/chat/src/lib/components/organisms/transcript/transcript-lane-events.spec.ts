@@ -431,12 +431,14 @@ describe('staleLaneRows', () => {
     task: string,
     status = verdict === 'failed' ? 'failed' : 'completed',
     session = `session-${agentId}`,
+    duration = '10s',
   ): ExecutionChatMessage =>
     createExecutionChatMessage({
       id,
       role: 'user',
-      timestamp: Number(id.replace(/\D/g, '')) || 1,
-      rawContent: `<agent-lane-completed agent-id="${agentId}" agent="Agent ${agentId}" cli="codex" status="${status}" verdict="${verdict}">Lane Agent ${agentId} finished: ${status} (exit code 0) after 10s.\nTask: ${task}\nCLI Session ID: ${session}</agent-lane-completed>`,
+      // m2 lands at 200 s, m4 at 400 s, so a 10 s lane that ends at m4 started after m2 ended.
+      timestamp: (Number(id.replace(/\D/g, '')) || 1) * 100_000,
+      rawContent: `<agent-lane-completed agent-id="${agentId}" agent="Agent ${agentId}" cli="codex" status="${status}" verdict="${verdict}">Lane Agent ${agentId} finished: ${status} (exit code 0) after ${duration}.\nTask: ${task}\nCLI Session ID: ${session}</agent-lane-completed>`,
       inboundPeer: { label: 'codex · Agent' },
     });
   const userPrompt = (id: string): ExecutionChatMessage =>
@@ -493,6 +495,40 @@ describe('staleLaneRows', () => {
         completion('m2', 'a', 'failed', 'Review G4'),
         completion('m3', 'b', 'failed', 'Review G4'),
         completion('m4', 'c', 'stopped', 'Review G4', 'stopped'),
+      ]),
+    ).toEqual({});
+  });
+
+  it('keeps a failure red when a parallel lane with the same task line finished', () => {
+    // b started at 50 s and ended at 300 s, so it was running while a failed at 200 s.
+    expect(
+      staleOf([
+        userPrompt('m1'),
+        completion('m2', 'a', 'failed', 'Review the diff'),
+        completion('m3', 'b', 'delivered', 'Review the diff', 'completed', 'session-b', '250s'),
+      ]),
+    ).toEqual({});
+  });
+
+  it('does not match on a truncated or missing task headline', () => {
+    const long = `${'Review the whole change set and report. '.repeat(3).slice(0, 120)}…`;
+    expect(
+      staleOf([
+        userPrompt('m1'),
+        completion('m2', 'a', 'failed', long),
+        completion('m3', 'b', 'failed', '(no task headline)'),
+        completion('m4', 'c', 'delivered', long),
+        completion('m5', 'd', 'delivered', '(no task headline)'),
+      ]),
+    ).toEqual({});
+  });
+
+  it('does not count a handed-off child session as finishing the work', () => {
+    expect(
+      staleOf([
+        userPrompt('m1'),
+        completion('m2', 'a', 'failed', 'Review G4', 'failed', 'shared'),
+        completion('m3', 'b', 'unverified', 'Review G4', 'handed-off', 'shared'),
       ]),
     ).toEqual({});
   });

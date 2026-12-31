@@ -172,25 +172,29 @@ export async function checkLaneDeliverable(
   let path = candidates[0];
   try {
     // A lane runs in its working directory, so a path it was told to write
-    // as `.ptah/tmp/x.md` lands there, not under the task folder. The first
-    // candidate that exists is the lane's file; when none exists the
-    // preferred (task folder) path is the one reported as missing.
-    let found: string | undefined;
+    // as `.ptah/tmp/x.md` lands there, not under the task folder. Every
+    // existing candidate is read, because an empty or old file in one place
+    // must not hide a fresh file in the other: prefer a non-empty file written
+    // after the spawn, else the first that exists (task folder first). When
+    // none exists the preferred (task folder) path is reported as missing.
+    const found: { path: string; size: number; mtime: number }[] = [];
     for (const candidate of candidates) {
-      if (await fileSystem.exists(candidate)) {
-        found = candidate;
-        break;
-      }
+      path = candidate;
+      if (!(await fileSystem.exists(candidate))) continue;
+      const stat = await fileSystem.stat(candidate);
+      found.push({ path: candidate, size: stat.size, mtime: stat.mtime });
     }
-    if (found === undefined) return { path, exists: false };
-    path = found;
-    const stat = await fileSystem.stat(path);
+    path = candidates[0];
+    if (found.length === 0) return { path, exists: false };
+    const fresh = (file: { size: number; mtime: number }) =>
+      file.size > 0 && (!Number.isFinite(startedMs) || file.mtime >= startedMs);
+    const chosen = found.find(fresh) ?? found[0];
     return {
-      path,
+      path: chosen.path,
       exists: true,
-      bytes: stat.size,
+      bytes: chosen.size,
       ...(Number.isFinite(startedMs)
-        ? { writtenAfterSpawn: stat.mtime >= startedMs }
+        ? { writtenAfterSpawn: chosen.mtime >= startedMs }
         : {}),
     };
   } catch (error: unknown) {

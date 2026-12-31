@@ -1,5 +1,6 @@
 import {
   deriveLaneEventPresentation,
+  laneRowOutcome,
   parseLaneCompletion,
 } from './lane-event-row.presentation';
 import { Check, FileText, TriangleAlert } from 'lucide-angular';
@@ -391,6 +392,24 @@ describe('deriveLaneEventPresentation', () => {
     const earlier = deriveLaneEventPresentation(failing, null, false, null, 'earlier-turn');
     expect(earlier.chip).toMatchObject({ label, tone: 'neutral' });
     expect(earlier.chip.title).toContain('earlier turn');
+  });
+
+  it('keeps the first Task and CLI Session ID line when a recap repeats the prefixes', () => {
+    const result = parseLaneCompletion(
+      `${envelope(['Recap of the child:', 'Task: a different task'])}\nCLI Session ID: session-other`,
+    );
+    expect(result.task).toBe('Read alpha.md and report the first line.');
+    expect(result.cliSessionId).toBe('session-42');
+  });
+
+  it('does not read a handed-off child session as finished well', () => {
+    const handedOff = row({
+      events: [
+        { kind: 'completed', status: 'handed-off', verdict: 'unverified', body: envelope(), timestamp: 2, key: 'c', messageId: 'c' },
+      ],
+    });
+    expect(laneRowOutcome(handedOff).finishedWell).toBe(false);
+    expect(laneRowOutcome(row()).finishedWell).toBe(true);
   });
 
   it('leaves a delivered card alone when a stale reason is passed', () => {

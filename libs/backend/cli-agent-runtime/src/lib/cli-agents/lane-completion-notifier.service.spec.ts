@@ -771,6 +771,54 @@ describe('LaneCompletionNotifier.signal', () => {
       expect(h.envelope()).not.toContain('MISSING');
     });
 
+    it('prefers a fresh working-directory file over an empty task-folder file', async () => {
+      const h = createHarness({
+        files: {
+          '/ws/.ptah/specs/TASK_1/.ptah/tmp/x-report.md': 0,
+          '/ws/.ptah/tmp/x-report.md': 9,
+        },
+      });
+
+      const result = await h.notifier.signal(
+        createInfo({
+          taskFolder: '.ptah/specs/TASK_1',
+          deliverables: ['.ptah/tmp/x-report.md'],
+        }),
+      );
+
+      expect(result.signal?.verdict).toBe('delivered');
+      expect(result.signal?.deliverables).toEqual([
+        expect.objectContaining({
+          path: p('/ws/.ptah/tmp/x-report.md'),
+          exists: true,
+          bytes: 9,
+        }),
+      ]);
+    });
+
+    it('keeps the task-folder result when no candidate is fresh and non-empty', async () => {
+      const h = createHarness({
+        files: {
+          '/ws/.ptah/specs/TASK_1/.ptah/tmp/x-report.md': 0,
+          '/ws/.ptah/tmp/x-report.md': 0,
+        },
+      });
+
+      const result = await h.notifier.signal(
+        createInfo({
+          taskFolder: '.ptah/specs/TASK_1',
+          deliverables: ['.ptah/tmp/x-report.md'],
+        }),
+      );
+
+      expect(result.signal?.verdict).toBe('no-deliverable');
+      expect(result.signal?.deliverables[0]).toMatchObject({
+        path: p('/ws/.ptah/specs/TASK_1/.ptah/tmp/x-report.md'),
+        exists: true,
+        bytes: 0,
+      });
+    });
+
     it('still reports the task folder path as MISSING when neither location has the file', async () => {
       const h = createHarness({ files: {} });
 

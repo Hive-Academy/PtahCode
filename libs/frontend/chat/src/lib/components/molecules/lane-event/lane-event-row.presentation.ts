@@ -67,7 +67,8 @@ export function parseLaneCompletion(body: string): LaneCompletionDetails {
       inDeliverables = false;
       continue;
     }
-    if (line.startsWith('Task: ')) { task = line.slice(6); inDeliverables = false; continue; }
+    // The first match wins: a child recap further down can repeat these prefixes.
+    if (line.startsWith('Task: ')) { task ??= line.slice(6); inDeliverables = false; continue; }
     if (line.startsWith('Deliverables: none were declared at spawn')) {
       deliverables = null;
       inDeliverables = false;
@@ -88,7 +89,7 @@ export function parseLaneCompletion(body: string): LaneCompletionDetails {
     const count = /^Reports sent by this lane before it ended: (\d+)\.$/.exec(line);
     if (count) { reports = Number(count[1]); continue; }
     const session = /^CLI Session ID: (.+?)(?: — pass it as resume_session_id.*)?$/.exec(line);
-    if (session) { cliSessionId = session[1]; continue; }
+    if (session) { cliSessionId ??= session[1]; continue; }
     const delivery = /^Report delivery: \d+ sent; (\d+) failed\.$/.exec(line);
     if (delivery) reportsFailed = Number(delivery[1]);
     // The failed-report recovery step must stay visible; other Next lines are prompts for the parent.
@@ -138,7 +139,7 @@ export function laneRowOutcome(row: LaneEventRow): LaneRowOutcome {
   // The producer says a no-deliverable lane is NOT done (lane-completion-envelope.ts).
   const noDeliverable = verdict === 'no-deliverable';
   const needsAttention = timedOut || (!budgetStop && (failed || (Boolean(completed) && !stopped && noDeliverable)));
-  const finishedWell = Boolean(completed) && !timedOut && !stopped && !failed && !noDeliverable;
+  const finishedWell = Boolean(completed) && !timedOut && !stopped && !failed && !noDeliverable && status !== 'handed-off';
   return { completed, completion, timedOut, stopped, budgetStop, failed, unverified, noDeliverable, needsAttention, finishedWell };
 }
 
