@@ -37,10 +37,7 @@ import {
   type CodexExecutableSelection,
   type CodexSelection,
 } from './select-codex-executable';
-import {
-  assertCodexSpawnAllowed,
-  isCodexSpawnRefusal,
-} from './codex-spawn-gate';
+import { isCodexSpawnRefusal } from './codex-spawn-gate';
 import type { IProcessSpawner } from './codex-runtime-ports';
 import type {
   CodexApiLaunchCredentialPort,
@@ -287,17 +284,9 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
   private readonly options: RuntimeOptions;
 
   constructor(options: RuntimeOptions) {
-    // Every process of this runtime spawns through the host gate: a lane open,
-    // a catalog read, a history read and a respawn.
-    this.options = {
-      ...options,
-      spawner: {
-        spawnProcess: (request) => {
-          assertCodexSpawnAllowed();
-          return options.spawner.spawnProcess(request);
-        },
-      },
-    };
+    // The host spawn gate runs inside `CodexAppServerProcess`, so every process
+    // of this runtime (open, catalog, history, respawn) is gated there once.
+    this.options = options;
   }
 
   async readHistory(
