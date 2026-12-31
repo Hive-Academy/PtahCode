@@ -94,15 +94,19 @@ export class RemoteDraftStorage {
 
   /**
    * Removes expired and invalid entries, for chats that nobody opens again, and
-   * every entry that does not belong to this pairing.
+   * every entry that does not belong to this pairing. The pairing is checked
+   * again for each key: a new one can land meanwhile, and its drafts must stay.
    */
   prune(): void {
-    this.whilePaired((storage, ownPrefix) => {
-      for (const key of draftKeys(storage, REMOTE_DRAFTS_KEY_PREFIX)) {
+    const keys = this.whilePaired((storage) =>
+      draftKeys(storage, REMOTE_DRAFTS_KEY_PREFIX),
+    );
+    for (const key of keys ?? []) {
+      this.whilePaired((storage, ownPrefix) => {
         if (key.startsWith(ownPrefix)) readEntry(storage, key);
         else storage.removeItem(key);
-      }
-    });
+      });
+    }
   }
 
   private whilePaired<T>(

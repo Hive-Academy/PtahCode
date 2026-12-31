@@ -530,6 +530,48 @@ describe('ChatVoiceRegistry', () => {
       });
 
       it.each([
+        ['after the send', false],
+        ['during the send', true],
+      ])(
+        'a newer text when live voice is turned off %s',
+        async (_name, during) => {
+          const { registry, drafts, finish, settle } = await sending();
+          const sent = finish();
+          await flush();
+          drafts.save('a', { text: 'newer', files: [], images: [] });
+          if (during) await registry.turnOff();
+          settle({ success: true });
+          await sent;
+          await flush();
+          if (!during) await registry.turnOff();
+          expect(registry.sessionFor('a')).toBeNull();
+          expect(drafts.get('a')?.text).toBe('newer');
+          expect(reloaded()?.text).toBe('newer');
+        },
+      );
+
+      it('nothing of a newer text that a composer took over and the user cancelled', async () => {
+        const { registry, drafts, session, finish, settle } = await sending();
+        const sent = finish();
+        await flush();
+        drafts.save('a', { text: 'newer', files: [], images: [] });
+        settle({ success: true });
+        await sent;
+        const unbind = registry.bindComposer('a', {
+          send: jest.fn(),
+          takeDraft: jest.fn(),
+          reportLostWords: jest.fn(),
+          dropAttachments: jest.fn(),
+        });
+        session.loop.editDraft('newer', { restored: true });
+        session.loop.cancelDraft();
+        unbind();
+        await registry.turnOff();
+        expect(drafts.get('a')).toBeUndefined();
+        expect(reloaded()).toBeUndefined();
+      });
+
+      it.each([
         ['an unchanged draft', undefined],
         ['a newer text', 'newer'],
       ])('nothing on the desktop: %s', async (_name, newer) => {

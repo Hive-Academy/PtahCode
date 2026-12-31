@@ -985,6 +985,52 @@ describe('ChatInputComponent live voice', () => {
       expect(attachments.files()).toEqual([]);
     });
 
+    it.each([
+      ['the same text', ''],
+      ['a newer text', 'newer'],
+    ])(
+      'drops recreated sent files and keeps a running upload when the user is back with %s',
+      async (_name, edit) => {
+        configure();
+        await create();
+        const attachments = fixture.debugElement.injector.get(
+          ComposerAttachmentsService,
+        );
+        const file = (path: string) => ({ path, name: path }) as never;
+        const image = (id: string) =>
+          ({ id, name: id, data: 'x', mediaType: 'image/png' }) as never;
+        attachments.files.set([file('/ws/a.ts')]);
+        attachments.images.set([image('img-1')]);
+        let accept: () => void = () => undefined;
+        chat.sendOrQueueMessage.mockReturnValueOnce(
+          new Promise<void>((resolve) => (accept = resolve)),
+        );
+        await toggle();
+        await speakClip(session());
+        byId('chat-send-btn')?.click();
+        await settle();
+        activeTabId.set('b');
+        await settle();
+        rpc.transcriptions[0]('look');
+        await settle();
+        activeTabId.set('a');
+        await settle();
+        const aborted = jest.spyOn(
+          attachments as unknown as { abortPendingPicks(): void },
+          'abortPendingPicks',
+        );
+        attachments.files.set([file('/ws/a.ts'), file('/ws/b.ts')]);
+        attachments.images.set([image('img-1'), image('img-2')]);
+        if (edit) type(edit);
+        accept();
+        await settle();
+        expect(aborted).not.toHaveBeenCalled();
+        expect(attachments.files()).toEqual([file('/ws/b.ts')]);
+        expect(attachments.images()).toEqual([image('img-2')]);
+        expect(field().value).toBe(edit);
+      },
+    );
+
     it('says when speech was lost after live voice was turned off', async () => {
       configure();
       await create();

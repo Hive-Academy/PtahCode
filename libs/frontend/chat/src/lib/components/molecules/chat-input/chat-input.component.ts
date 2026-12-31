@@ -1378,11 +1378,18 @@ export class ChatInputComponent implements OnInit, OnDestroy {
           this.showComposerError(
             'Some of your speech could not be transcribed. Say it again or type it.',
           ),
-        dropAttachments: ({ files, images }) =>
-          this.attachments.restore(
-            this._selectedFiles().filter((file) => !files.includes(file)),
-            this._pastedImages().filter((image) => !images.includes(image)),
-          ),
+        dropAttachments: (sent) => {
+          const paths = new Set(sent.files.map((file) => file.path));
+          const ids = new Set(sent.images.map((image) => image.id));
+          const files = this._selectedFiles();
+          const images = this._pastedImages();
+          // Not `restore()`: that aborts an upload that still runs. A new list
+          // without a change would only save the draft again.
+          if (files.some((file) => paths.has(file.path)))
+            this._selectedFiles.set(files.filter((f) => !paths.has(f.path)));
+          if (images.some((image) => ids.has(image.id)))
+            this._pastedImages.set(images.filter((i) => !ids.has(i.id)));
+        },
       };
       onCleanup(this.voice.bindComposer(tabId, composer));
     });
@@ -1786,11 +1793,11 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       }
       // A failed send also clears: the sender keeps the prompt as the user's
       // bubble, so a kept draft would duplicate it on retry.
-      // Only what was sent goes, from the draft of the sending tab and from the
-      // composer while it shows that tab: a newer edit or attachment stays.
+      // Only what was sent goes, from the draft of the sending tab and from
+      // every composer that shows that tab: a newer edit or attachment stays.
+      if (this.draftTabId === sendingTabId) this.dropSentDraft(submitted);
       if (sendingTabId)
         this.draftStore.settleSend(sendingTabId, submitted, revision);
-      if (this.draftTabId === sendingTabId) this.dropSentDraft(submitted);
       // The emptied `[value]` binding plus `field-sizing: content` shrink the
       // textarea back to its resting height — no manual height reset.
       return true;
@@ -1873,9 +1880,12 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     this.setupCompactComposer();
     this.draftTabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
     if (this.draftTabId) this.restoreDraft(this.draftTabId);
-    const releaseDraftFlush = this.draftStore.registerLiveComposer((tabId) =>
-      this.liveDraftFor(tabId),
-    );
+    const releaseDraftFlush = this.draftStore.registerLiveComposer({
+      read: (tabId) => this.liveDraftFor(tabId),
+      dropSent: (tabId, submitted) => {
+        if (tabId === this.draftTabId) this.dropSentDraft(submitted);
+      },
+    });
     inject(DestroyRef).onDestroy(releaseDraftFlush);
     effect(() => {
       const tabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
@@ -2017,12 +2027,21 @@ ${current}`
     };
     const left = draftLeftAfterSend(shown, submitted);
     if (left === shown) return;
+    // The store must judge the latest edit of this composer, not an older one.
+    this.saveDraft();
     this._currentMessage.set('');
     if (left) {
       // Not `restore()`: that aborts an upload that still runs.
       this._selectedFiles.set(left.files);
       this._pastedImages.set(left.images);
     } else this.attachments.clear();
+    // The store settles this draft itself, and it can hold a newer edit of
+    // another composer, so the next automatic save must not replace it.
+    this.lastDraft = {
+      text: '',
+      files: this._selectedFiles(),
+      images: this._pastedImages(),
+    };
     this.composerInput.resetTriggers();
   }
 

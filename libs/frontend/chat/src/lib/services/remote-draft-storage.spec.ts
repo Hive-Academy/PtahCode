@@ -129,6 +129,23 @@ describe('RemoteDraftStorage', () => {
       expect(storage.getItem(`${OWN}a`)).toBeNull();
     });
 
+    it('and a prune that overlaps a new pairing keeps the new drafts', () => {
+      const oldPage = openPage(storage);
+      storage.put('a', entry('old pairing'));
+      const newKey = `${PREFIX}id-2.a`;
+      const key = storage.key.bind(storage);
+      // The new pairing lands while the old page lists the keys.
+      jest.spyOn(storage, 'key').mockImplementationOnce((index) => {
+        storage.setItem(ID_KEY, 'id-2');
+        storage.setItem(TOKEN_KEY, 'pairing-2');
+        storage.setItem(newKey, JSON.stringify(entry('new pairing')));
+        return key(index);
+      });
+      oldPage.prune();
+      expect(storage.getItem(newKey)).not.toBeNull();
+      expect(openPage(storage).read('a')).toBe('new pairing');
+    });
+
     it('and never writes the token into a draft', () => {
       openPage(storage).write('a', 'text');
       expect(storage.getItem(`${OWN}a`)).not.toContain('pairing-1');

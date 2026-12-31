@@ -1,7 +1,11 @@
 import { TestBed } from '@angular/core/testing';
 import { VSCodeService } from '@ptah-extension/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
-import { ComposerDraftStore, type ComposerDraft } from './composer-draft.store';
+import {
+  ComposerDraftStore,
+  type ComposerDraft,
+  type LiveComposer,
+} from './composer-draft.store';
 import {
   REMOTE_DEVICE_TOKEN_STORAGE_KEY,
   REMOTE_DRAFT_DEBOUNCE_MS,
@@ -15,6 +19,10 @@ const draft = (text: string): ComposerDraft => ({
   text,
   files: [],
   images: [],
+});
+const showing = (shown: ComposerDraft): LiveComposer => ({
+  read: () => shown,
+  dropSent: () => undefined,
 });
 
 describe('ComposerDraftStore', () => {
@@ -281,8 +289,8 @@ describe('ComposerDraftStore', () => {
 
     it('stores the last edit, not the value of another composer on the tab', () => {
       const store = create(true);
-      store.registerLiveComposer(() => draft('hello'));
-      store.registerLiveComposer(() => draft(''));
+      store.registerLiveComposer(showing(draft('hello')));
+      store.registerLiveComposer(showing(draft('')));
       store.save('a', draft('hello'));
       jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
       expect(stored('a')).toBe('hello');
@@ -353,7 +361,7 @@ describe('ComposerDraftStore', () => {
       expect(stored('a')).toBe('sent');
       store.save('a', draft('sent!'));
       // The composer still shows the sent text for a moment.
-      store.registerLiveComposer(() => draft('sent!'));
+      store.registerLiveComposer(showing(draft('sent!')));
       store.clear('a');
       expect(stored('a')).toBeUndefined();
 

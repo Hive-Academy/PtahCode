@@ -43,6 +43,14 @@ export function draftLeftAfterSend(
     : null;
 }
 
+/** A mounted composer. Each call is ignored when it shows another tab. */
+export interface LiveComposer {
+  /** The draft it shows for `tabId`, or `null` when it shows another tab. */
+  read(tabId: string): ComposerDraft | null;
+  /** `submitted` was accepted for `tabId`: drops what `draftLeftAfterSend` drops. */
+  dropSent(tabId: string, submitted: ComposerDraft): void;
+}
+
 @Injectable({ providedIn: 'root' })
 export class ComposerDraftStore {
   private readonly tabManager = inject(TabManagerService);
@@ -50,14 +58,11 @@ export class ComposerDraftStore {
     new Map(),
   );
   /**
-   * Mounted composers that can report their live value on demand. Several
-   * composers can mount at once (the main view and one per canvas tile), so
-   * this is a set of callbacks, not one entry per tab: each callback decides
-   * from its current context whether it shows the requested tab.
+   * Mounted composers. Several can mount at once (the main view and one per
+   * canvas tile), so this is a set, not one entry per tab: each composer
+   * decides from its current context whether it shows the requested tab.
    */
-  private readonly liveComposers = new Set<
-    (tabId: string) => ComposerDraft | null
-  >();
+  private readonly liveComposers = new Set<LiveComposer>();
   /**
    * Only a paired phone or browser stores its unsent text: the system can
    * discard its page at any time. The desktop app keeps drafts in memory only.
@@ -106,15 +111,12 @@ export class ComposerDraftStore {
   }
 
   /**
-   * A mounted composer offers its live value: the draft it shows for `tabId`,
-   * or `null` when it shows another tab. Returns the release, which the
-   * composer calls when it is destroyed.
+   * Registers a mounted composer. Returns the release, which the composer calls
+   * when it is destroyed.
    */
-  registerLiveComposer(
-    read: (tabId: string) => ComposerDraft | null,
-  ): () => void {
-    this.liveComposers.add(read);
-    return () => this.liveComposers.delete(read);
+  registerLiveComposer(composer: LiveComposer): () => void {
+    this.liveComposers.add(composer);
+    return () => this.liveComposers.delete(composer);
   }
 
   /**
@@ -129,8 +131,8 @@ export class ComposerDraftStore {
    */
   draftForClose(tabId: string): ComposerDraft | undefined {
     let draft = this.drafts().get(tabId);
-    for (const read of this.liveComposers) {
-      const live = read(tabId);
+    for (const composer of this.liveComposers) {
+      const live = composer.read(tabId);
       if (live !== null) draft = live;
     }
     return draft;
@@ -160,9 +162,13 @@ export class ComposerDraftStore {
 
   /**
    * `submitted` was accepted. `revision` is the one from the start of the send:
-   * without a later save the draft is the sent one, whatever it holds.
+   * without a later save the draft is the sent one, whatever it holds. Every
+   * composer on the tab drops the sent draft, too, or its next save would bring
+   * it back.
    */
   settleSend(tabId: string, submitted: ComposerDraft, revision: number): void {
+    for (const composer of this.liveComposers)
+      composer.dropSent(tabId, submitted);
     const current = this.get(tabId);
     if (!current) return this.forgetStored(tabId);
     const left =
@@ -178,16 +184,16 @@ export class ComposerDraftStore {
    * `text` has gone out by voice, but a composer still holds it until the next
    * render. Its stored copy goes now; the memory stays. `revision` is the one
    * from the start of the send: a later save with other text is a newer edit,
-   * which stays stored.
+   * which stays stored. Returns whether there is such an edit.
    */
-  retireStored(tabId: string, text: string, revision: number): void {
+  retireStored(tabId: string, text: string, revision: number): boolean {
     const left = this.get(tabId)?.text.trim() ?? '';
-    if (
-      !left ||
-      this.revisionOf(tabId) === revision ||
-      left === text.trim() // The composer saved the sent words meanwhile.
-    )
-      this.forgetStored(tabId);
+    const newer =
+      left !== '' &&
+      this.revisionOf(tabId) !== revision &&
+      left !== text.trim(); // Equal: the composer saved the sent words meanwhile.
+    if (!newer) this.forgetStored(tabId);
+    return newer;
   }
 
   /**

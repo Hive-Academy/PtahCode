@@ -835,6 +835,119 @@ describe('ChatInputComponent', () => {
       expect(new RemoteDraftStorage().read('tile-A')).toBe('Newer');
       expect(reload()).toBe('Newer');
     });
+
+    it('keeps a file added in the same turn as the reply', async () => {
+      type('Sent');
+      TestBed.tick();
+      const sending = component.handleSend();
+      // No TestBed.tick(): the save effect has not seen the file.
+      fields()._selectedFiles.set([{ path: '/ws/b.ts' }]);
+      await sending;
+      TestBed.tick();
+      const left = TestBed.inject(ComposerDraftStore).get('tile-A');
+      expect(left?.text).toBe('');
+      expect(left?.files.map((file) => file.path)).toEqual(['/ws/b.ts']);
+    });
+
+    it('keeps nothing when an edit is undone in the same turn as the reply', async () => {
+      type('Sent');
+      TestBed.tick();
+      let accept: (value: SendOutcome) => void = () => undefined;
+      mockChatStore.sendOrQueueMessage.mockReturnValueOnce(
+        new Promise<SendOutcome>((resolve) => (accept = resolve)),
+      );
+      const sending = component.handleSend();
+      type('Sent more');
+      TestBed.tick();
+      // No TestBed.tick(): the store still holds the longer text.
+      type('Sent');
+      accept({ success: true });
+      await sending;
+      TestBed.tick();
+      expect(TestBed.inject(ComposerDraftStore).get('tile-A')).toBeUndefined();
+      expect(reload()).toBe('');
+    });
+
+    describe('with a second composer on the same tab', () => {
+      /** A composer with its own attachments, as each canvas tile has. */
+      function mount() {
+        const injector = createEnvironmentInjector(
+          [
+            ComposerCompactStore,
+            PeerSessionSendState,
+            ComposerAttachmentsService,
+            ComposerInputController,
+          ],
+          TestBed.inject(EnvironmentInjector),
+        );
+        const composer = runInInjectionContext(
+          injector,
+          () => new ChatInputComponent(),
+        );
+        return {
+          composer,
+          files: (composer as unknown as Attachments)._selectedFiles,
+          type(value: string) {
+            composer.handleInput({ target: { value } } as unknown as Event);
+            TestBed.tick();
+          },
+          destroy() {
+            composer.ngOnDestroy();
+            injector.destroy();
+          },
+        };
+      }
+      const text = () =>
+        TestBed.inject(ComposerDraftStore).get('tile-A')?.text ?? '';
+
+      it.each([
+        ['stays mounted', false],
+        ['is destroyed during the send', true],
+      ])(
+        'does not bring back the sent text when the sender %s',
+        async (_name, destroyed) => {
+          const sender = mount();
+          sender.type('Sent');
+          let accept: (value: SendOutcome) => void = () => undefined;
+          mockChatStore.sendOrQueueMessage.mockReturnValueOnce(
+            new Promise<SendOutcome>((resolve) => (accept = resolve)),
+          );
+          const sending = sender.composer.handleSend();
+          if (destroyed) sender.destroy();
+          const other = mount();
+          TestBed.tick();
+          expect(other.composer.currentMessage()).toBe('Sent');
+          accept({ success: true });
+          await sending;
+          expect(other.composer.currentMessage()).toBe('');
+
+          other.files.set([{ path: '/ws/late.ts' }]);
+          TestBed.tick();
+          expect(text()).toBe('');
+          expect(reload()).toBe('');
+        },
+      );
+
+      it('keeps a newer text of the other composer', async () => {
+        const sender = mount();
+        const other = mount();
+        sender.type('Sent');
+        let accept: (value: SendOutcome) => void = () => undefined;
+        mockChatStore.sendOrQueueMessage.mockReturnValueOnce(
+          new Promise<SendOutcome>((resolve) => (accept = resolve)),
+        );
+        const sending = sender.composer.handleSend();
+        other.type('Newer');
+        accept({ success: true });
+        await sending;
+        TestBed.tick();
+        sender.destroy();
+        expect(sender.composer.currentMessage()).toBe('');
+        expect(other.composer.currentMessage()).toBe('Newer');
+        expect(text()).toBe('Newer');
+        expect(reload()).toBe('Newer');
+      });
+    });
   });
 
   it('dispatches an unchanged draft once when Send fires twice while it is pending', async () => {

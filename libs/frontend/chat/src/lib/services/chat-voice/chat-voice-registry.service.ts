@@ -96,6 +96,11 @@ export class ChatVoiceRegistry {
   private readonly composers = new Map<string, ChatVoiceComposer[]>();
   /** Bumped when a composer comes or goes; the map itself is not reactive. */
   private readonly composerRevision = signal(0);
+  /**
+   * The revision of a newer text that the stored draft kept through a send
+   * without a composer. The voice draft never held it.
+   */
+  private readonly newerStored = new WeakMap<ChatVoiceSession, number>();
   /** Tabs whose lost words no composer has reported yet. */
   private readonly lostWords = new Set<string>();
   /** Streamed spoken chunks already handled per tab; outlives a session so no sentence repeats. */
@@ -318,7 +323,11 @@ export class ChatVoiceRegistry {
     if (this.lostWords.delete(tabId)) composer.reportLostWords();
     // The caller is an effect: it must not depend on the voice state.
     const session = untracked(() => this.sessionFor(tabId));
-    if (session) session.shown = true;
+    if (session) {
+      session.shown = true;
+      // From here on the voice draft follows the text on screen.
+      this.newerStored.delete(session);
+    }
     this.composerRevision.update((revision) => revision + 1);
     return () => {
       const rest = (this.composers.get(tabId) ?? []).filter(
@@ -607,6 +616,12 @@ export class ChatVoiceRegistry {
       if (session.lostWords) composers.at(-1)?.reportLostWords();
       return;
     }
+    // The voice draft went out; an empty one must not erase what was typed since.
+    if (
+      !text &&
+      this.newerStored.get(session) === this.drafts.revisionOf(tabId)
+    )
+      return;
     this.storeText(tabId, text);
   }
 
@@ -675,7 +690,11 @@ export class ChatVoiceRegistry {
     if (session.store.micMode() === 'hands-free')
       session.textBeforeCapture.set('');
     session.dropUndo();
-    this.drafts.retireStored(session.tabId, text, revision);
+    const { tabId } = session;
+    const newer = this.drafts.retireStored(tabId, text, revision);
+    if (newer && !this.composers.has(tabId))
+      this.newerStored.set(session, this.drafts.revisionOf(tabId));
+    else this.newerStored.delete(session);
   }
 
   /** Sends for a tab whose composer is not on screen, with its stored attachments. */
