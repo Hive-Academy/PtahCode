@@ -312,6 +312,7 @@ describe('KnowledgeRpcService', () => {
       fileName: 'handbook.json',
       sourceCount: 1,
       documentCount: 4,
+      memoryCount: 0,
       byteSize: 2048,
     };
     rpcCall.mockResolvedValue(okResult(payload));
@@ -332,6 +333,8 @@ describe('KnowledgeRpcService', () => {
       documentCount: 0,
       droppedLinkCount: 0,
       renamed: false,
+      memoriesImported: 0,
+      memoryDuplicateCount: 0,
     };
     rpcCall.mockResolvedValue(okResult(payload));
 
@@ -340,6 +343,66 @@ describe('KnowledgeRpcService', () => {
       'knowledge:importBase',
       {},
       { timeout: 600_000 },
+    );
+  });
+
+  it.each([['/tmp/fixture/project'], [null]])(
+    'exportBase() forwards the memory choice with the scope %s',
+    async (workspaceRoot) => {
+      rpcCall.mockResolvedValue(okResult({ saved: false }));
+
+      await service.exportBase('b1', { includeMemories: true, workspaceRoot });
+
+      expect(rpcCall).toHaveBeenCalledWith(
+        'knowledge:exportBase',
+        { baseId: 'b1', includeMemories: true, workspaceRoot },
+        { timeout: 300_000 },
+      );
+    },
+  );
+
+  it('listImportedMemories() returns the held memories', async () => {
+    const payload = { items: [], total: 0 };
+    rpcCall.mockResolvedValue(okResult(payload));
+
+    expect(await service.listImportedMemories()).toEqual(payload);
+    expect(rpcCall).toHaveBeenCalledWith(
+      'knowledge:listImportedMemories',
+      {},
+      { timeout: 10_000 },
+    );
+  });
+
+  it('acceptImportedMemories() restores exactly the given unscoped ids', async () => {
+    rpcCall.mockResolvedValue(okResult({ restored: 2 }));
+
+    expect(await service.acceptImportedMemories(['m1', 'm2'])).toEqual({
+      restored: 2,
+    });
+    expect(rpcCall).toHaveBeenCalledWith(
+      'memory:restoreQuarantined',
+      { workspaceRoot: null, ids: ['m1', 'm2'] },
+      { timeout: 8_000 },
+    );
+  });
+
+  it('discardImportedMemory() forgets one id', async () => {
+    rpcCall.mockResolvedValue(okResult({ success: true }));
+
+    await service.discardImportedMemory('m1');
+
+    expect(rpcCall).toHaveBeenCalledWith(
+      'memory:forget',
+      { id: 'm1' },
+      { timeout: 8_000 },
+    );
+  });
+
+  it('discardImportedMemory() throws when the host reports success: false', async () => {
+    rpcCall.mockResolvedValue(okResult({ success: false }));
+
+    await expect(service.discardImportedMemory('m1')).rejects.toThrow(
+      'The memory was not discarded.',
     );
   });
 
@@ -382,6 +445,9 @@ describe('KnowledgeRpcService', () => {
     ['coverage', () => service.coverage('b1')],
     ['exportBase', () => service.exportBase('b1')],
     ['importBase', () => service.importBase()],
+    ['listImportedMemories', () => service.listImportedMemories()],
+    ['acceptImportedMemories', () => service.acceptImportedMemories(['m1'])],
+    ['discardImportedMemory', () => service.discardImportedMemory('m1')],
   ])('%s() throws the RPC error string on failure', async (name, invoke) => {
     rpcCall.mockResolvedValue(errResult(`knowledge:${name} exploded`));
 
@@ -423,6 +489,7 @@ describe('KnowledgeRpcService', () => {
     await service.coverage('b1');
     await service.exportBase('b1');
     await service.importBase();
+    await service.listImportedMemories();
 
     const called = rpcCall.mock.calls.map(([method]) => method as string);
     expect([...called].sort()).toEqual([...KNOWLEDGE_RPC_METHOD_NAMES].sort());

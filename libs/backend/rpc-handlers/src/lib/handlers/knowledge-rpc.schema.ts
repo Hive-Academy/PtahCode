@@ -82,5 +82,9 @@ export const KnowledgeSearchParamsSchema = z.strictObject({
 });
 export const KnowledgeCoverageParamsSchema = base;
 
-export const KnowledgeExportBaseParamsSchema = base;
+export const KnowledgeExportBaseParamsSchema = base.extend({
+  includeMemories: z.boolean().optional(),
+  workspaceRoot: scope.workspaceRoot,
+});
 export const KnowledgeImportBaseParamsSchema = z.strictObject({});
+export const KnowledgeListImportedMemoriesParamsSchema = z.strictObject({});

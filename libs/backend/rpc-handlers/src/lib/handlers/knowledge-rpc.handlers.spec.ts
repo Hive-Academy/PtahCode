@@ -26,9 +26,15 @@ import {
   type ScopeDecisionsAdapter,
 } from '@ptah-extension/knowledge-ingestion';
 import {
+  MEMORY_IMPORT_QUARANTINE_REASON,
+  MemoryStore,
+} from '@ptah-extension/memory-curator';
+import {
   MIGRATIONS,
   SqliteMigrationRunner,
+  type IEmbedder,
   type SqliteDatabase,
+  type VecStatusService,
 } from '@ptah-extension/persistence-sqlite';
 import type {
   IFileDialog,
@@ -37,6 +43,7 @@ import type {
 import type {
   KnowledgeExportBaseResult,
   KnowledgeImportBaseResult,
+  KnowledgeListImportedMemoriesResult,
 } from '@ptah-extension/shared';
 import {
   ALLOWED_METHOD_PREFIXES,
@@ -60,6 +67,8 @@ interface HandlerOptions {
   /** `null` stands for a host without the dialog. */
   readonly saveDialog?: ISaveDialogProvider | null;
   readonly fileDialog?: IFileDialog | null;
+  /** Absent stands for a host without memories. */
+  readonly memoryStore?: MemoryStore;
 }
 
 describe('KnowledgeRpcHandlers', () => {
@@ -145,6 +154,7 @@ describe('KnowledgeRpcHandlers', () => {
       null,
       saveDialog,
       fileDialog,
+      options.memoryStore,
     ).register();
     return registered;
   }
@@ -757,6 +767,7 @@ describe('KnowledgeRpcHandlers', () => {
           fileName: 'x.ptahkb.json',
           sourceCount: 1,
           documentCount: 2,
+          memoryCount: 0,
           byteSize: options.content.byteLength,
         });
         expect(JSON.stringify(result)).not.toContain('/srv/private');
@@ -834,6 +845,8 @@ describe('KnowledgeRpcHandlers', () => {
           documentCount: 0,
           droppedLinkCount: 0,
           renamed: false,
+          memoriesImported: 0,
+          memoryDuplicateCount: 0,
         });
         expect(receiver.store.listBases()).toEqual([]);
         expect(receiverPrepare).not.toHaveBeenCalled();
@@ -985,6 +998,335 @@ describe('KnowledgeRpcHandlers', () => {
         });
         expect(receiver.store.listBases()).toEqual([]);
         expect(logger.error).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe('memories', () => {
+      const ROOT = '/home/dev/projects/shop';
+      const OTHER_ROOT = '/home/dev/projects/bank';
+      const BOT = '00000000-0000-4000-8000-00000000000a';
+      const PENDING = {
+        workspaceRoot: null,
+        reason: MEMORY_IMPORT_QUARANTINE_REASON,
+      };
+
+      let memories: MemoryStore;
+      let receiverMemories: MemoryStore;
+      let sending: Methods;
+      let receiving: Methods;
+
+      beforeEach(() => {
+        memories = memoryStoreOn(db);
+        receiverMemories = memoryStoreOn(receiver.db);
+        sending = registerHandler({
+          db,
+          store,
+          prepare,
+          memoryStore: memories,
+        });
+        receiving = registerHandler({
+          ...receiver,
+          prepare: receiverPrepare,
+          memoryStore: receiverMemories,
+        });
+      });
+
+      function memoryStoreOn(database: SqliteDatabase): MemoryStore {
+        return new MemoryStore(
+          logger as unknown as Logger,
+          {
+            db: database,
+            vecExtensionLoaded: false,
+            handleFatalWriteError: () => false,
+          },
+          {
+            dim: 384,
+            modelId: 'test-model',
+            embed: async () => [],
+          } as unknown as IEmbedder,
+          {
+            available: false,
+            getStatus: () => ({ available: false }),
+          } as unknown as VecStatusService,
+        );
+      }
+
+      function remember(
+        on: MemoryStore,
+        content: string,
+        extra: Partial<
+          Parameters<MemoryStore['insertMemoryWithChunks']>[0]
+        > = {},
+        passages: readonly string[] = [content],
+      ) {
+        return on.insertMemoryWithChunks(
+          {
+            tier: 'core',
+            kind: 'preference',
+            content,
+            workspaceRoot: ROOT,
+            ...extra,
+          },
+          passages.map((text, ord) => ({ ord, text, tokenCount: 1 })),
+        );
+      }
+
+      /** Two memories of ROOT, one of another root, one of a bot at ROOT. */
+      async function seedMemories(): Promise<void> {
+        await remember(
+          memories,
+          `Uses tabs in ${ROOT}/src and ${HOME}/notes.`,
+          { subject: 'indent' },
+          ['Uses tabs.', 'Never spaces.'],
+        );
+        await remember(memories, 'Ships on Monday.', {
+          tier: 'recall',
+          kind: 'fact',
+        });
+        await remember(memories, 'The bank memory.', {
+          workspaceRoot: OTHER_ROOT,
+        });
+        db.prepare(
+          `INSERT INTO bots (id, schema_version, revision, definition_json,
+             scope_kind, workspace_root, name, enabled, created_at, updated_at)
+           VALUES (?, 1, 1, '{}', 'user', NULL, 'helper', 1, 1, 1)`,
+        ).run(BOT);
+        db.prepare(
+          `INSERT INTO memories (id, workspace_root, tier, kind, content,
+             created_at, updated_at, last_used_at, owner_bot_id)
+           VALUES ('bot-memory', ?, 'core', 'fact', 'The bot memory.', 1, 1, 1, ?)`,
+        ).run(ROOT, BOT);
+      }
+
+      async function exportWith(
+        params: Record<string, unknown>,
+        on = sending,
+      ): Promise<{ result: KnowledgeExportBaseResult; json: string }> {
+        showSaveAndWrite.mockResolvedValue('/srv/private/out/x.ptahkb.json');
+        const result = (await call(
+          'knowledge:exportBase',
+          { baseId: seedStoredBase(), ...params },
+          on,
+        )) as KnowledgeExportBaseResult;
+        const [options] = showSaveAndWrite.mock.calls[0];
+        return { result, json: options.content.toString('utf8') };
+      }
+
+      async function chooseFileWithMemories(): Promise<void> {
+        await seedMemories();
+        const { json } = await exportWith({
+          includeMemories: true,
+          workspaceRoot: ROOT,
+        });
+        chooseFile(json);
+      }
+
+      function importInto(on = receiving): Promise<KnowledgeImportBaseResult> {
+        return call(
+          'knowledge:importBase',
+          {},
+          on,
+        ) as Promise<KnowledgeImportBaseResult>;
+      }
+
+      function listImported(
+        on = receiving,
+      ): Promise<KnowledgeListImportedMemoriesResult> {
+        return call(
+          'knowledge:listImportedMemories',
+          {},
+          on,
+        ) as Promise<KnowledgeListImportedMemoriesResult>;
+      }
+
+      it.each([
+        ['not asked for', { workspaceRoot: ROOT }],
+        [
+          'asked for in a workspace that has none',
+          { includeMemories: true, workspaceRoot: '/home/dev/projects/empty' },
+        ],
+        ['asked for without a workspace', { includeMemories: true }],
+      ])('writes no memories key when they are %s', async (_what, params) => {
+        await seedMemories();
+        const { result, json } = await exportWith(params);
+        expect(result.memoryCount).toBe(0);
+        expect(JSON.parse(json)).not.toHaveProperty('memories');
+      });
+
+      it('writes only the ordinary memories of the requested workspace', async () => {
+        await seedMemories();
+        const { result, json } = await exportWith({
+          includeMemories: true,
+          workspaceRoot: ROOT,
+        });
+        expect(result.memoryCount).toBe(2);
+        const section = parseKnowledgeExport(Buffer.from(json)).memories;
+        expect(section).toMatchObject({
+          scope: 'workspace',
+          items: [
+            { tier: 'core', kind: 'preference', subject: 'indent' },
+            { tier: 'recall', kind: 'fact', content: 'Ships on Monday.' },
+          ],
+        });
+        for (const absent of [
+          'The bank memory.',
+          'The bot memory.',
+          ROOT,
+          OTHER_ROOT,
+          HOME,
+        ]) {
+          expect(json).not.toContain(absent);
+        }
+      });
+
+      it('refuses to export memories on a host without them', async () => {
+        const baseId = seedStoredBase();
+        expect(
+          await failure(
+            call('knowledge:exportBase', { baseId, includeMemories: true }),
+          ),
+        ).toMatchObject(
+          invalid('Exporting memories is not available on this host'),
+        );
+        expect(showSaveAndWrite).not.toHaveBeenCalled();
+      });
+
+      it('passes on the fixed message of a memory over the size limit', async () => {
+        const baseId = seedStoredBase();
+        await remember(memories, 'x'.repeat(64 * 1024 + 1), {}, ['x']);
+        expect(
+          await failure(
+            call(
+              'knowledge:exportBase',
+              { baseId, includeMemories: true, workspaceRoot: ROOT },
+              sending,
+            ),
+          ),
+        ).toMatchObject(invalid(expect.stringContaining('64 KiB')));
+        expect(showSaveAndWrite).not.toHaveBeenCalled();
+      });
+
+      it('imports memories only as rows that are held for review', async () => {
+        await chooseFileWithMemories();
+        const result = await importInto();
+        expect(result).toMatchObject({
+          imported: true,
+          memoriesImported: 2,
+          memoryDuplicateCount: 0,
+        });
+        const [source] = receiver.store.listSources(result.base?.id ?? '');
+        expect(source.syncState).toBe('review');
+
+        expect(receiverMemories.list({}).memories).toEqual([]);
+        const held = receiverMemories.listQuarantined(PENDING);
+        expect(held.total).toBe(2);
+        expect(held.rows.map((row) => row.reason)).toEqual([
+          'import:pending-review',
+          'import:pending-review',
+        ]);
+        expect(receiverMemories.all()).toHaveLength(2);
+      });
+
+      it('counts the memories of a file that is imported again', async () => {
+        await chooseFileWithMemories();
+        await importInto();
+        expect(await importInto()).toMatchObject({
+          imported: true,
+          renamed: true,
+          memoriesImported: 0,
+          memoryDuplicateCount: 2,
+        });
+        expect(receiverMemories.all()).toHaveLength(2);
+      });
+
+      it('writes nothing on a host that cannot import memories', async () => {
+        await chooseFileWithMemories();
+        expect(await failure(importInto(receiverMethods))).toMatchObject(
+          invalid('This file holds memories, and this host cannot import them'),
+        );
+        expect(receiver.store.listBases()).toEqual([]);
+        expect(receiverPrepare).not.toHaveBeenCalled();
+      });
+
+      it('writes nothing when the memory section is not valid', async () => {
+        chooseFile(
+          buildKnowledgeExport(store, seedStoredBase(), {
+            memoriesSection: {
+              scope: 'workspace',
+              items: [{ content: PRIVATE_PATH, reviewed: true }],
+            },
+          }).json,
+        );
+        expect(await failure(importInto())).toMatchObject(
+          invalid(
+            'The memories in this file are not valid, so they cannot be imported.',
+          ),
+        );
+        expect(receiver.store.listBases()).toEqual([]);
+        expect(receiverMemories.all()).toEqual([]);
+      });
+
+      it('says that the base is there when storing its memories fails', async () => {
+        await chooseFileWithMemories();
+        const insert =
+          receiverMemories.insertMemoryWithChunks.bind(receiverMemories);
+        jest
+          .spyOn(receiverMemories, 'insertMemoryWithChunks')
+          .mockImplementationOnce(insert)
+          .mockRejectedValueOnce(new Error(`disk full at ${dir}/receiver.db`));
+        expect(await failure(importInto())).toMatchObject({
+          name: 'RpcUserError',
+          errorCode: 'PERSISTENCE_UNAVAILABLE',
+          message:
+            'The base was imported, but its memories could not be stored. Memories already stored stay held for review.',
+        });
+        expect(receiver.store.listBases()).toHaveLength(1);
+        expect(receiverMemories.list({}).memories).toEqual([]);
+        expect(receiverMemories.listQuarantined(PENDING).total).toBe(1);
+        expect(logger.error.mock.calls).toEqual([
+          ['[knowledge] Storing imported memories failed'],
+        ]);
+      });
+
+      it('lists the full text of imported memories and of no other row', async () => {
+        const long = `${'A long memory. '.repeat(40)}The end.`;
+        const id = await remember(
+          receiverMemories,
+          long,
+          {
+            workspaceRoot: null,
+            subject: 'long',
+            files: ['src/a.ts'],
+            quarantine: { reason: MEMORY_IMPORT_QUARANTINE_REASON },
+          },
+          ['first passage', 'second passage'],
+        );
+        await remember(receiverMemories, 'Held for another reason.', {
+          workspaceRoot: null,
+          quarantine: { reason: 'poisoned' },
+        });
+        await remember(receiverMemories, 'Active.', { workspaceRoot: null });
+
+        expect(await listImported()).toEqual({
+          items: [
+            {
+              id,
+              tier: 'core',
+              kind: 'preference',
+              subject: 'long',
+              content: long,
+              passages: ['first passage', 'second passage'],
+            },
+          ],
+          total: 1,
+        });
+      });
+
+      it('lists nothing on a host without memories', async () => {
+        expect(await listImported(receiverMethods)).toEqual({
+          items: [],
+          total: 0,
+        });
       });
     });
 

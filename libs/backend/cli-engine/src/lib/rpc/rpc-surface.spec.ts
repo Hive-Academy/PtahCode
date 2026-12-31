@@ -133,6 +133,7 @@ const EXPECTED_ABSENT_METHOD_NAMES: readonly string[] = [
   'knowledge:search',
   'knowledge:setBinding',
   'knowledge:listDecisionStates',
+  'knowledge:listImportedMemories',
   'knowledge:setDecisionState',
   'knowledge:setReviewDecision',
   // Remote machines (TASK_2026_858) — `remoteMachines` capability is

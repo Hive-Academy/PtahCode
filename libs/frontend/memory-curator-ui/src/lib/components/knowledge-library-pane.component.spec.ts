@@ -10,6 +10,7 @@ import type { ComponentFixture } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import type {
   KnowledgeBaseEntry,
+  KnowledgeImportedMemoryWire,
   KnowledgeProgressPayload,
   KnowledgeReviewDocument,
   KnowledgeSourceEntry,
@@ -19,6 +20,8 @@ import {
   KnowledgeStateService,
   type KnowledgeExportReceipt,
   type KnowledgeImportReceipt,
+  type KnowledgeMemoryAction,
+  type KnowledgeMemoryReviewReceipt,
 } from '../services/knowledge-state.service';
 import { KnowledgeLibraryPaneComponent } from './knowledge-library-pane.component';
 
@@ -76,6 +79,18 @@ const reviewDoc = (
   ...overrides,
 });
 
+const heldMemory = (
+  overrides: Partial<KnowledgeImportedMemoryWire> = {},
+): KnowledgeImportedMemoryWire => ({
+  id: 'm1',
+  tier: 'core',
+  kind: 'preference',
+  subject: 'Commit style',
+  content: 'Use short subjects.\n  Wrap the body.',
+  passages: ['Use short subjects.', 'Wrap the body.'],
+  ...overrides,
+});
+
 /** A stub with the same signal surface the pane reads. */
 function makeStateStub() {
   const bases = signal<readonly KnowledgeBaseEntry[]>([]);
@@ -110,6 +125,18 @@ function makeStateStub() {
     importReceipt: signal<KnowledgeImportReceipt | null>(null),
     exportBusy: signal(false),
     importBusy: signal(false),
+    hasWorkspace: signal(true),
+    includeMemories: signal(false),
+    importedMemories: signal<readonly KnowledgeImportedMemoryWire[]>([]),
+    importedMemoriesTotal: signal(0),
+    memoryAction: signal<KnowledgeMemoryAction | null>(null),
+    memoryReviewReceipt: signal<KnowledgeMemoryReviewReceipt | null>(null),
+    setIncludeMemories: jest.fn(),
+    refreshImportedMemories: jest.fn().mockResolvedValue(undefined),
+    acceptImportedMemories: jest.fn().mockResolvedValue(undefined),
+    acceptAllImportedMemories: jest.fn().mockResolvedValue(undefined),
+    discardImportedMemory: jest.fn().mockResolvedValue(undefined),
+    discardAllImportedMemories: jest.fn().mockResolvedValue(undefined),
     boundBaseId: signal<string | null>(null),
     bindingEnabled: signal(false),
     disclosureAckAt: signal<number | null>(null),
@@ -155,6 +182,11 @@ describe('KnowledgeLibraryPaneComponent', () => {
     );
   }
 
+  /** The visible text of an element, with the template's line breaks folded. */
+  function text(testId: string): string {
+    return (query(testId)?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  }
+
   beforeEach(() => {
     state = makeStateStub();
     TestBed.configureTestingModule({
@@ -163,11 +195,12 @@ describe('KnowledgeLibraryPaneComponent', () => {
     });
   });
 
-  it('reads the bases and the project binding on init', () => {
+  it('reads the bases, the project binding and the held memories on init', () => {
     render();
 
     expect(state.refreshBases).toHaveBeenCalledTimes(1);
     expect(state.refreshBinding).toHaveBeenCalledTimes(1);
+    expect(state.refreshImportedMemories).toHaveBeenCalledTimes(1);
   });
 
   it('starts the source watch on init and stops it on destroy', () => {
@@ -645,6 +678,7 @@ describe('KnowledgeLibraryPaneComponent', () => {
         fileName: 'handbook.json',
         sourceCount: 1,
         documentCount: 4,
+        memoryCount: 0,
       });
       render();
 
@@ -662,6 +696,8 @@ describe('KnowledgeLibraryPaneComponent', () => {
         documentCount: 1,
         droppedLinkCount: 0,
         renamed: false,
+        memoriesImported: 0,
+        memoryDuplicateCount: 0,
       });
       render();
 
@@ -681,6 +717,8 @@ describe('KnowledgeLibraryPaneComponent', () => {
         documentCount: 1,
         droppedLinkCount: 3,
         renamed: true,
+        memoriesImported: 0,
+        memoryDuplicateCount: 0,
       });
       render();
 
@@ -690,6 +728,215 @@ describe('KnowledgeLibraryPaneComponent', () => {
       expect(text).toContain('The name was already in use');
       expect(text).toContain(
         '3 links did not match any passage and were left out.',
+      );
+    });
+
+    it('offers memories unchecked, with the privacy hint', () => {
+      openBase('ready');
+      render();
+
+      const box = query<HTMLInputElement>('knowledge-export-include-memories');
+      const hint = query('knowledge-export-memories-hint');
+      if (box === null) throw new Error('memory checkbox missing');
+      expect(box.checked).toBe(false);
+      expect(box.closest('label')?.textContent?.trim()).toBe(
+        'Include my memories from this workspace',
+      );
+      expect(box.getAttribute('aria-describedby')).toBe(hint?.id);
+      expect(hint?.textContent).toContain('private notes');
+      expect(hint?.textContent).not.toContain('No workspace is open');
+
+      box.click();
+
+      expect(state.setIncludeMemories).toHaveBeenCalledWith(true);
+    });
+
+    it('says which memories are meant when no workspace is open', () => {
+      openBase('ready');
+      state.hasWorkspace.set(false);
+      render();
+
+      expect(query('knowledge-export-memories-hint')?.textContent).toContain(
+        'No workspace is open',
+      );
+    });
+
+    it('adds the memories to the export receipt', () => {
+      state.exportReceipt.set({
+        fileName: 'handbook.json',
+        sourceCount: 1,
+        documentCount: 4,
+        memoryCount: 3,
+      });
+      render();
+
+      expect(text('knowledge-export-receipt')).toBe(
+        'Exported 1 source and 4 documents and 3 memories to handbook.json.',
+      );
+    });
+
+    it.each([
+      [
+        3,
+        '3 memories are held for review and are not active until you accept them.',
+      ],
+      [1, '1 memory is held for review and is not active until you accept it.'],
+    ])('says that %i imported memories are held', (count, expected) => {
+      state.importReceipt.set({
+        baseName: 'Handbook',
+        sourceCount: 1,
+        documentCount: 1,
+        droppedLinkCount: 0,
+        renamed: false,
+        memoriesImported: count,
+        memoryDuplicateCount: 2,
+      });
+      render();
+
+      expect(text('knowledge-import-receipt')).toContain(expected);
+      expect(text('knowledge-import-receipt')).toContain('2 already existed.');
+    });
+  });
+
+  describe('imported memories', () => {
+    function hold(memories: readonly KnowledgeImportedMemoryWire[]): void {
+      state.importedMemories.set(memories);
+      state.importedMemoriesTotal.set(memories.length);
+    }
+
+    it('shows no panel while nothing is held', () => {
+      render();
+
+      expect(query('knowledge-imported-memories')).toBeNull();
+    });
+
+    it('shows the badges, the full content and every passage', () => {
+      const content = `First line\n  second line\n${'long '.repeat(400)}end`;
+      hold([heldMemory({ content })]);
+      render();
+
+      const row = query('knowledge-imported-memory-m1');
+      expect(row?.querySelector('summary')?.textContent).toContain('core');
+      expect(row?.querySelector('summary')?.textContent).toContain(
+        'preference',
+      );
+      expect(row?.querySelector('summary')?.textContent).toContain(
+        'Commit style',
+      );
+      expect(query('knowledge-memory-content-m1')?.textContent).toBe(content);
+      expect(
+        Array.from(
+          query('knowledge-memory-passages-m1')?.querySelectorAll('li') ?? [],
+          (item) => item.textContent,
+        ),
+      ).toEqual(['Use short subjects.', 'Wrap the body.']);
+      expect(query('knowledge-imported-memories-truncated')).toBeNull();
+    });
+
+    it('shows imported markup as text', () => {
+      hold([heldMemory({ content: '<img src=x>' })]);
+      const host = render();
+
+      expect(query('knowledge-memory-content-m1')?.textContent).toBe(
+        '<img src=x>',
+      );
+      expect(host.querySelector('img')).toBeNull();
+    });
+
+    it('names a memory without a subject by its content', () => {
+      hold([heldMemory({ subject: null, content: 'Use tabs.' })]);
+      render();
+
+      expect(
+        query('knowledge-accept-memory-m1')?.getAttribute('aria-label'),
+      ).toBe('Accept: No subject: Use tabs.');
+    });
+
+    it('accepts and discards one row, and accepts all', () => {
+      hold([heldMemory(), heldMemory({ id: 'm2' })]);
+      render();
+      expect(state.acceptImportedMemories).not.toHaveBeenCalled();
+
+      query<HTMLButtonElement>('knowledge-accept-memory-m1')?.click();
+      query<HTMLButtonElement>('knowledge-discard-memory-m2')?.click();
+      query<HTMLButtonElement>('knowledge-accept-all-memories')?.click();
+
+      expect(state.acceptImportedMemories).toHaveBeenCalledWith(['m1']);
+      expect(state.discardImportedMemory).toHaveBeenCalledWith('m2');
+      expect(state.acceptAllImportedMemories).toHaveBeenCalledTimes(1);
+    });
+
+    it('discards all only on a second, separate click', () => {
+      hold([heldMemory(), heldMemory({ id: 'm2' })]);
+      render();
+      const button = query<HTMLButtonElement>('knowledge-discard-all-memories');
+
+      button?.click();
+      fixture.detectChanges();
+      expect(state.discardAllImportedMemories).not.toHaveBeenCalled();
+      expect(button?.textContent).toContain('Confirm: discard 2 memories');
+      expect(text('knowledge-discard-all-prompt')).toContain(
+        'cannot be undone',
+      );
+
+      // The second half of a double-click does not confirm.
+      button?.dispatchEvent(new MouseEvent('click', { detail: 2 }));
+      expect(state.discardAllImportedMemories).not.toHaveBeenCalled();
+
+      button?.click();
+      expect(state.discardAllImportedMemories).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks again after Cancel or after the list changed', () => {
+      hold([heldMemory()]);
+      render();
+      const button = query<HTMLButtonElement>('knowledge-discard-all-memories');
+
+      button?.click();
+      fixture.detectChanges();
+      query<HTMLButtonElement>('knowledge-discard-all-cancel')?.click();
+      fixture.detectChanges();
+      expect(button?.textContent?.trim()).toBe('Discard all');
+
+      button?.click();
+      hold([heldMemory(), heldMemory({ id: 'm2' })]);
+      fixture.detectChanges();
+      expect(button?.textContent?.trim()).toBe('Discard all');
+      expect(state.discardAllImportedMemories).not.toHaveBeenCalled();
+    });
+
+    it('blocks every action while one runs and marks that one', () => {
+      hold([heldMemory()]);
+      state.memoryAction.set({ kind: 'accept', memoryId: 'm1' });
+      render();
+
+      const accept = query<HTMLButtonElement>('knowledge-accept-memory-m1');
+      const discard = query<HTMLButtonElement>('knowledge-discard-memory-m1');
+      expect(accept?.disabled).toBe(true);
+      expect(accept?.getAttribute('aria-busy')).toBe('true');
+      expect(discard?.disabled).toBe(true);
+      expect(discard?.getAttribute('aria-busy')).toBeNull();
+      expect(
+        query<HTMLButtonElement>('knowledge-accept-all-memories')?.disabled,
+      ).toBe(true);
+    });
+
+    it('says when the list is cut', () => {
+      hold([heldMemory()]);
+      state.importedMemoriesTotal.set(140);
+      render();
+
+      expect(text('knowledge-imported-memories-truncated')).toContain(
+        'Showing the first 1 of 140.',
+      );
+    });
+
+    it('announces the result of a review action', () => {
+      state.memoryReviewReceipt.set({ kind: 'discard', count: 1 });
+      render();
+
+      expect(text('knowledge-memory-review-receipt')).toBe(
+        'Discarded 1 memory.',
       );
     });
   });

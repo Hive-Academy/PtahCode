@@ -12,6 +12,7 @@ import { AppStateManager, type MessageHandler } from '@ptah-extension/core';
 import {
   MESSAGE_TYPES,
   type KnowledgeBaseEntry,
+  type KnowledgeImportedMemoryWire,
   type KnowledgeProgressPayload,
   type KnowledgeDecisionStateWire,
   type KnowledgeReleaseBranchWire,
@@ -53,15 +54,30 @@ export interface KnowledgeExportReceipt {
   readonly fileName: string;
   readonly sourceCount: number;
   readonly documentCount: number;
+  readonly memoryCount: number;
 }
 
-/** What an import read. Its sources still wait for the user's review. */
+/** What an import read. All of it still waits for the user's review. */
 export interface KnowledgeImportReceipt {
   readonly baseName: string;
   readonly sourceCount: number;
   readonly documentCount: number;
   readonly droppedLinkCount: number;
   readonly renamed: boolean;
+  readonly memoriesImported: number;
+  readonly memoryDuplicateCount: number;
+}
+
+/** The review action that is running. `memoryId: null` is the whole list. */
+export interface KnowledgeMemoryAction {
+  readonly kind: 'accept' | 'discard';
+  readonly memoryId: string | null;
+}
+
+/** How many imported memories the last review action accepted or discarded. */
+export interface KnowledgeMemoryReviewReceipt {
+  readonly kind: 'accept' | 'discard';
+  readonly count: number;
 }
 
 /**
@@ -96,8 +112,10 @@ export function knowledgeStageLabel(stage: string): string {
  * `MESSAGE_HANDLERS` route the indexing panel uses. Registration lives in
  * `apps/ptah-extension-webview/src/app/app.config.ts`.
  *
- * Knowledge is NOT session memory. Nothing here reads or writes the `memories`
- * tables; a base is the user's own documents and repositories (D15).
+ * Knowledge is NOT session memory; a base is the user's own documents and
+ * repositories (D15). The one place they meet is the exchange file: it can
+ * carry memories, and the ones an import brought are held here for review.
+ * Only an explicit accept makes one active; nothing here accepts by itself.
  */
 @Injectable({ providedIn: 'root' })
 export class KnowledgeStateService implements MessageHandler {
@@ -179,6 +197,20 @@ export class KnowledgeStateService implements MessageHandler {
   private readonly _exportBusy = signal(false);
   private readonly _importBusy = signal(false);
 
+  private readonly _importedMemories = signal<
+    readonly KnowledgeImportedMemoryWire[]
+  >([]);
+  private readonly _importedMemoriesTotal = signal(0);
+  private readonly _memoryAction = signal<KnowledgeMemoryAction | null>(null);
+  private readonly _memoryReviewReceipt =
+    signal<KnowledgeMemoryReviewReceipt | null>(null);
+  /**
+   * Numbers each read of the held memories and each local removal from them.
+   * Only the newest read may write, so an older one cannot bring back a memory
+   * that was accepted since: Discard on that row would delete an active memory.
+   */
+  private memoryReadSeq = 0;
+
   /**
    * The open workspace, or `null`.
    *
@@ -195,6 +227,8 @@ export class KnowledgeStateService implements MessageHandler {
   private readonly _boundBaseId = this.perProject<string | null>(null);
   private readonly _bindingEnabled = this.perProject(false);
   private readonly _disclosureAckAt = this.perProject<number | null>(null);
+  /** Consent to share the memories of ONE project, so a switch withdraws it. */
+  private readonly _includeMemories = this.perProject(false);
   private readonly _decisionBranch =
     this.perProject<KnowledgeReleaseBranchWire | null>(null);
   private readonly _decisionAreas = this.perProject<readonly string[]>([]);
@@ -245,6 +279,16 @@ export class KnowledgeStateService implements MessageHandler {
   public readonly exportBusy = this._exportBusy.asReadonly();
   /** True from the click until the file dialog closed and the file is read. */
   public readonly importBusy = this._importBusy.asReadonly();
+  /** Whether the next export also writes this project's memories. */
+  public readonly includeMemories = this._includeMemories.asReadonly();
+  /** Imported memories held for review. Capped by the host; see the total. */
+  public readonly importedMemories = this._importedMemories.asReadonly();
+  /** All held memories, which can exceed `importedMemories().length`. */
+  public readonly importedMemoriesTotal =
+    this._importedMemoriesTotal.asReadonly();
+  /** The accept or discard that is running; one at a time. */
+  public readonly memoryAction = this._memoryAction.asReadonly();
+  public readonly memoryReviewReceipt = this._memoryReviewReceipt.asReadonly();
   public readonly boundBaseId = this._boundBaseId.asReadonly();
   public readonly bindingEnabled = this._bindingEnabled.asReadonly();
   public readonly disclosureAckAt = this._disclosureAckAt.asReadonly();
@@ -374,6 +418,7 @@ export class KnowledgeStateService implements MessageHandler {
     this._deletionReceipt.set(null);
     this._exportReceipt.set(null);
     this._importReceipt.set(null);
+    this._memoryReviewReceipt.set(null);
   }
 
   // -------------------------------------------------------------------------
@@ -480,6 +525,10 @@ export class KnowledgeStateService implements MessageHandler {
   // Export and import
   // -------------------------------------------------------------------------
 
+  public setIncludeMemories(include: boolean): void {
+    this._includeMemories.set(include);
+  }
+
   /**
    * Writes the selected base to a file the user picks in the host's dialog.
    * A closed dialog is a choice, not a failure: it leaves no message.
@@ -495,12 +544,20 @@ export class KnowledgeStateService implements MessageHandler {
     this._error.set(null);
     this.dismissReceipts();
     try {
-      const result = await this.rpc.exportBase(baseId);
+      const result = this._includeMemories()
+        ? await this.rpc.exportBase(baseId, {
+            includeMemories: true,
+            workspaceRoot: this.workspaceRoot(),
+          })
+        : await this.rpc.exportBase(baseId);
       if (!result.saved) return;
+      // Sharing memories is a choice for one file, not a standing setting.
+      this._includeMemories.set(false);
       this._exportReceipt.set({
         fileName: result.fileName ?? 'the file',
         sourceCount: result.sourceCount,
         documentCount: result.documentCount,
+        memoryCount: result.memoryCount,
       });
     } catch (error: unknown) {
       this._error.set(messageOf(error, 'The knowledge base was not exported.'));
@@ -530,13 +587,139 @@ export class KnowledgeStateService implements MessageHandler {
         documentCount: result.documentCount,
         droppedLinkCount: result.droppedLinkCount,
         renamed: result.renamed,
+        memoriesImported: result.memoriesImported,
+        memoryDuplicateCount: result.memoryDuplicateCount,
       });
+      if (result.memoriesImported > 0) void this.refreshImportedMemories();
       await this.adoptBase(result.base);
     } catch (error: unknown) {
       this._error.set(messageOf(error, 'The knowledge base was not imported.'));
+      // The host stores the base first and then the memories, so a failure can
+      // leave a new base and some held memories behind. Show what is there.
+      void this.reloadBaseTotals();
+      void this.refreshImportedMemories();
     } finally {
       this._importBusy.set(false);
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Imported memories
+  // -------------------------------------------------------------------------
+
+  /** Reads the memories that wait for review. It never accepts one. */
+  public async refreshImportedMemories(): Promise<void> {
+    const seq = ++this.memoryReadSeq;
+    try {
+      const { items, total } = await this.rpc.listImportedMemories();
+      if (seq !== this.memoryReadSeq) return;
+      this._importedMemories.set(items);
+      this._importedMemoriesTotal.set(total);
+    } catch (error: unknown) {
+      // Never replace the message of the action that asked for this read.
+      if (seq === this.memoryReadSeq && this._error() === null) {
+        this._error.set(
+          messageOf(error, 'The imported memories could not be read.'),
+        );
+      }
+    }
+  }
+
+  public async acceptImportedMemories(ids: readonly string[]): Promise<void> {
+    await this.acceptMemories(ids, ids.length === 1 ? ids[0] : null);
+  }
+
+  /** Accepts the memories that are listed now, not the ones beyond the cap. */
+  public async acceptAllImportedMemories(): Promise<void> {
+    await this.acceptMemories(this.listedMemoryIds(), null);
+  }
+
+  public async discardImportedMemory(id: string): Promise<void> {
+    await this.discardMemories([id], id);
+  }
+
+  /** Discards the memories that are listed now, not the ones beyond the cap. */
+  public async discardAllImportedMemories(): Promise<void> {
+    await this.discardMemories(this.listedMemoryIds(), null);
+  }
+
+  private async acceptMemories(
+    requested: readonly string[],
+    memoryId: string | null,
+  ): Promise<void> {
+    const ids = this.onlyListed(requested);
+    if (ids.length === 0 || this._memoryAction() !== null) return;
+    this.startMemoryAction({ kind: 'accept', memoryId });
+    try {
+      const { restored } = await this.rpc.acceptImportedMemories(ids);
+      this.dropImportedMemories(ids);
+      if (restored > 0) {
+        this._memoryReviewReceipt.set({ kind: 'accept', count: restored });
+      }
+      if (restored < ids.length) {
+        this._error.set(
+          `Accepted ${restored} of ${ids.length}. The rest are no longer held for review.`,
+        );
+      }
+    } catch (error: unknown) {
+      this._error.set(messageOf(error, 'The memories were not accepted.'));
+    }
+    await this.endMemoryAction();
+  }
+
+  /** One call per memory. It stops at the first failure and keeps the rest. */
+  private async discardMemories(
+    requested: readonly string[],
+    memoryId: string | null,
+  ): Promise<void> {
+    const ids = this.onlyListed(requested);
+    if (ids.length === 0 || this._memoryAction() !== null) return;
+    this.startMemoryAction({ kind: 'discard', memoryId });
+    let count = 0;
+    try {
+      for (const id of ids) {
+        await this.rpc.discardImportedMemory(id);
+        this.dropImportedMemories([id]);
+        count += 1;
+      }
+    } catch (error: unknown) {
+      this._error.set(messageOf(error, 'The memories were not discarded.'));
+    }
+    if (count > 0) this._memoryReviewReceipt.set({ kind: 'discard', count });
+    await this.endMemoryAction();
+  }
+
+  private startMemoryAction(action: KnowledgeMemoryAction): void {
+    this._memoryAction.set(action);
+    this._error.set(null);
+    this.dismissReceipts();
+  }
+
+  private async endMemoryAction(): Promise<void> {
+    await this.refreshImportedMemories();
+    this._memoryAction.set(null);
+  }
+
+  private listedMemoryIds(): readonly string[] {
+    return this._importedMemories().map((memory) => memory.id);
+  }
+
+  /** Discard deletes ANY memory by id, so only listed ids may reach the host. */
+  private onlyListed(ids: readonly string[]): readonly string[] {
+    const listed = new Set(this.listedMemoryIds());
+    return ids.filter((id) => listed.has(id));
+  }
+
+  /** Takes settled rows off the screen even when the next read fails. */
+  private dropImportedMemories(ids: readonly string[]): void {
+    this.memoryReadSeq += 1;
+    const settled = new Set(ids);
+    const before = this._importedMemories();
+    const after = before.filter((memory) => !settled.has(memory.id));
+    this._importedMemories.set(after);
+    this._importedMemoriesTotal.update((total) =>
+      Math.max(after.length, total - (before.length - after.length)),
+    );
   }
 
   // -------------------------------------------------------------------------

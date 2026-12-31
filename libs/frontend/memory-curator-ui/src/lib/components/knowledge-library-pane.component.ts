@@ -5,12 +5,14 @@ import {
   OnInit,
   computed,
   inject,
+  linkedSignal,
   signal,
 } from '@angular/core';
 import {
   PtahAlertComponent,
   PtahBadgeDirective,
   PtahButtonDirective,
+  PtahCheckboxDirective,
   PtahInputDirective,
   PtahMeterComponent,
   PtahSectionHeaderComponent,
@@ -18,6 +20,7 @@ import {
   PtahStatePanelComponent,
 } from '@ptah-extension/ui';
 import type {
+  KnowledgeImportedMemoryWire,
   KnowledgeSourceEntry,
   KnowledgeSourceKindWire,
 } from '@ptah-extension/shared';
@@ -49,6 +52,9 @@ const SOURCE_KINDS: readonly {
  *     embedding provider (U8).
  *   - English Markdown, HTML and code only in version 1 (U3).
  *
+ * An imported file can also carry memories. They are held for review and shown
+ * here with their full text, because accepting is what makes them active.
+ *
  * Turning a base ON for a project lives in the Setup Hub, not here: that
  * control carries the U8 disclosure about retrieved passages reaching the chat
  * model. This pane only reports whether one is on.
@@ -61,6 +67,7 @@ const SOURCE_KINDS: readonly {
     PtahAlertComponent,
     PtahBadgeDirective,
     PtahButtonDirective,
+    PtahCheckboxDirective,
     PtahInputDirective,
     PtahMeterComponent,
     PtahSectionHeaderComponent,
@@ -122,7 +129,11 @@ const SOURCE_KINDS: readonly {
         <ptah-alert tone="success" live="polite">
           <span data-testid="knowledge-export-receipt">
             Exported {{ sourcesLabel(receipt) }} and
-            {{ documentsLabel(receipt) }} to {{ receipt.fileName }}.
+            {{ documentsLabel(receipt) }}
+            @if (receipt.memoryCount > 0) {
+              and {{ memoriesLabel(receipt.memoryCount) }}
+            }
+            to {{ receipt.fileName }}.
           </span>
         </ptah-alert>
       }
@@ -142,6 +153,27 @@ const SOURCE_KINDS: readonly {
               match any passage and
               {{ receipt.droppedLinkCount === 1 ? 'was' : 'were' }} left out.
             }
+            @if (receipt.memoriesImported === 1) {
+              1 memory is held for review and is not active until you accept it.
+            } @else if (receipt.memoriesImported > 1) {
+              {{ receipt.memoriesImported }} memories are held for review and
+              are not active until you accept them.
+            }
+            @if (receipt.memoryDuplicateCount > 0) {
+              {{ receipt.memoryDuplicateCount }} already existed.
+            }
+          </span>
+        </ptah-alert>
+      }
+
+      @if (state.memoryReviewReceipt(); as receipt) {
+        <ptah-alert
+          [tone]="receipt.kind === 'accept' ? 'success' : 'info'"
+          live="polite"
+        >
+          <span data-testid="knowledge-memory-review-receipt">
+            {{ receipt.kind === 'accept' ? 'Accepted' : 'Discarded' }}
+            {{ memoriesLabel(receipt.count) }}.
           </span>
         </ptah-alert>
       }
@@ -223,6 +255,34 @@ const SOURCE_KINDS: readonly {
                 >
               }
             </div>
+            <div class="space-y-1">
+              <label class="flex w-fit cursor-pointer items-center gap-2">
+                <input
+                  ptahCheckbox
+                  type="checkbox"
+                  [checked]="state.includeMemories()"
+                  [disabled]="exchangeBusy()"
+                  aria-describedby="knowledge-export-memories-hint"
+                  data-testid="knowledge-export-include-memories"
+                  (change)="onIncludeMemories($event)"
+                />
+                <span class="text-sm"
+                  >Include my memories from this workspace</span
+                >
+              </label>
+              <p
+                id="knowledge-export-memories-hint"
+                class="text-xs text-base-content-muted"
+                data-testid="knowledge-export-memories-hint"
+              >
+                Memories can hold private notes. Whoever imports the file
+                reviews each one before it is used.
+                @if (!state.hasWorkspace()) {
+                  No workspace is open, so this adds the memories that belong to
+                  none.
+                }
+              </p>
+            </div>
           }
         }
 
@@ -276,6 +336,164 @@ const SOURCE_KINDS: readonly {
           Vectors are rebuilt on this machine when you store an imported source.
         </p>
       </section>
+
+      <!-- Imported memories ------------------------------------------- -->
+      @if (state.importedMemoriesTotal() > 0) {
+        <section
+          class="space-y-3"
+          aria-labelledby="knowledge-imported-memories-heading"
+          data-testid="knowledge-imported-memories"
+        >
+          <ptah-section-header
+            heading="Imported memories — held for review"
+            headingId="knowledge-imported-memories-heading"
+            size="group"
+            description="Open each one and read it. A memory is not used until you accept it."
+          >
+            <div actions class="flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                ptahButton
+                variant="secondary"
+                size="xs"
+                [disabled]="memoryActionsBlocked()"
+                [busy]="isMemoryBusy('accept', null)"
+                data-testid="knowledge-accept-all-memories"
+                (click)="state.acceptAllImportedMemories()"
+              >
+                Accept all
+              </button>
+              <button
+                type="button"
+                ptahButton
+                variant="outline"
+                size="xs"
+                [disabled]="memoryActionsBlocked()"
+                [busy]="isMemoryBusy('discard', null)"
+                data-testid="knowledge-discard-all-memories"
+                (click)="onDiscardAll($event)"
+              >
+                {{
+                  confirmingDiscardAll()
+                    ? 'Confirm: discard ' +
+                      memoriesLabel(state.importedMemories().length)
+                    : 'Discard all'
+                }}
+              </button>
+              @if (confirmingDiscardAll()) {
+                <button
+                  type="button"
+                  ptahButton
+                  variant="ghost"
+                  size="xs"
+                  data-testid="knowledge-discard-all-cancel"
+                  (click)="confirmingDiscardAll.set(false)"
+                >
+                  Cancel
+                </button>
+              }
+            </div>
+          </ptah-section-header>
+          <p
+            class="text-xs text-base-content-muted"
+            aria-live="polite"
+            data-testid="knowledge-discard-all-prompt"
+          >
+            @if (confirmingDiscardAll()) {
+              This cannot be undone. Press the button again to confirm.
+            }
+          </p>
+          @if (
+            state.importedMemoriesTotal() > state.importedMemories().length
+          ) {
+            <p
+              class="text-xs text-base-content-muted"
+              data-testid="knowledge-imported-memories-truncated"
+            >
+              Showing the first {{ state.importedMemories().length }} of
+              {{ state.importedMemoriesTotal() }}. Accept all and Discard all
+              act only on the ones shown.
+            </p>
+          }
+          <ul class="divide-y divide-base-300">
+            @for (memory of state.importedMemories(); track memory.id) {
+              <li
+                class="flex items-start justify-between gap-4 py-3"
+                [attr.data-testid]="'knowledge-imported-memory-' + memory.id"
+              >
+                <details class="min-w-0 flex-1">
+                  <summary class="cursor-pointer text-sm">
+                    <span ptahBadge size="xs" tone="info">{{
+                      memory.tier
+                    }}</span>
+                    <span ptahBadge size="xs" class="ml-1">{{
+                      memory.kind
+                    }}</span>
+                    <span class="ml-2 break-words font-medium">{{
+                      memoryTitle(memory)
+                    }}</span>
+                  </summary>
+                  <div class="mt-2 space-y-2 text-sm">
+                    <p
+                      class="whitespace-pre-wrap break-words"
+                      [attr.data-testid]="
+                        'knowledge-memory-content-' + memory.id
+                      "
+                      [textContent]="memory.content"
+                    ></p>
+                    @if (memory.passages.length > 0) {
+                      <p class="text-xs text-base-content-muted">
+                        Passages used in search
+                      </p>
+                      <ol
+                        class="list-decimal space-y-1 pl-5 text-xs"
+                        [attr.data-testid]="
+                          'knowledge-memory-passages-' + memory.id
+                        "
+                      >
+                        @for (passage of memory.passages; track $index) {
+                          <li
+                            class="whitespace-pre-wrap break-words"
+                            [textContent]="passage"
+                          ></li>
+                        }
+                      </ol>
+                    }
+                  </div>
+                </details>
+                <div class="flex shrink-0 flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    ptahButton
+                    variant="secondary"
+                    size="xs"
+                    [disabled]="memoryActionsBlocked()"
+                    [busy]="isMemoryBusy('accept', memory.id)"
+                    [attr.aria-label]="'Accept: ' + memoryTitle(memory)"
+                    [attr.data-testid]="'knowledge-accept-memory-' + memory.id"
+                    (click)="state.acceptImportedMemories([memory.id])"
+                  >
+                    Accept
+                  </button>
+                  <button
+                    type="button"
+                    ptahButton
+                    variant="ghost"
+                    size="xs"
+                    [disabled]="memoryActionsBlocked()"
+                    [busy]="isMemoryBusy('discard', memory.id)"
+                    [attr.aria-label]="'Discard: ' + memoryTitle(memory)"
+                    [attr.data-testid]="'knowledge-discard-memory-' + memory.id"
+                    (click)="state.discardImportedMemory(memory.id)"
+                  >
+                    Discard
+                  </button>
+                </div>
+              </li>
+            }
+          </ul>
+        </section>
+      }
 
       <!-- Sources ----------------------------------------------------- -->
       @if (state.selectedBaseId() !== null) {
@@ -556,6 +774,19 @@ export class KnowledgeLibraryPaneComponent implements OnInit, OnDestroy {
     () => this.state.exportBusy() || this.state.importBusy(),
   );
 
+  /** One review action at a time, and nothing to act on in an empty list. */
+  protected readonly memoryActionsBlocked = computed(
+    () =>
+      this.state.memoryAction() !== null ||
+      this.state.importedMemories().length === 0,
+  );
+
+  /** Armed by the first click. A list that changed must be confirmed anew. */
+  protected readonly confirmingDiscardAll = linkedSignal({
+    source: this.state.importedMemories,
+    computation: () => false,
+  });
+
   /** An export holds stored sources only, so without one there is no file. */
   protected readonly hasStoredSource = computed(() =>
     this.state.sources().some((source) => source.syncState === 'ready'),
@@ -581,6 +812,7 @@ export class KnowledgeLibraryPaneComponent implements OnInit, OnDestroy {
     this.state.startWatching();
     void this.state.refreshBases();
     void this.state.refreshBinding();
+    void this.state.refreshImportedMemories();
   }
 
   public ngOnDestroy(): void {
@@ -621,6 +853,40 @@ export class KnowledgeLibraryPaneComponent implements OnInit, OnDestroy {
     this.newTitle.set('');
     this.newRootPath.set('');
     void this.state.addSource(input);
+  }
+
+  protected onIncludeMemories(event: Event): void {
+    this.state.setIncludeMemories((event.target as HTMLInputElement).checked);
+  }
+
+  protected onDiscardAll(event: MouseEvent): void {
+    // The second half of a double-click is not a confirmation.
+    if (event.detail > 1) return;
+    if (!this.confirmingDiscardAll()) {
+      this.confirmingDiscardAll.set(true);
+      return;
+    }
+    this.confirmingDiscardAll.set(false);
+    void this.state.discardAllImportedMemories();
+  }
+
+  protected isMemoryBusy(
+    kind: 'accept' | 'discard',
+    memoryId: string | null,
+  ): boolean {
+    const action = this.state.memoryAction();
+    return action?.kind === kind && action.memoryId === memoryId;
+  }
+
+  protected memoryTitle(memory: KnowledgeImportedMemoryWire): string {
+    const subject = memory.subject?.trim();
+    if (subject) return subject;
+    const start = memory.content.trim().slice(0, 60);
+    return `No subject: ${start}${memory.content.trim().length > 60 ? '…' : ''}`;
+  }
+
+  protected memoriesLabel(count: number): string {
+    return `${count} ${count === 1 ? 'memory' : 'memories'}`;
   }
 
   protected onVerdict(verdict: KnowledgeReviewVerdict): void {

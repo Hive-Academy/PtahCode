@@ -66,6 +66,15 @@ const reviewDoc = (id: string, decision: 'keep' | 'exclude' | null = null) => ({
   preview: 'A short extract.',
 });
 
+const memory = (id: string) => ({
+  id,
+  tier: 'core' as const,
+  kind: 'preference' as const,
+  subject: `Subject ${id}`,
+  content: `Content ${id}`,
+  passages: [`Content ${id}`],
+});
+
 const progressTick = (overrides: Record<string, unknown> = {}) => ({
   runId: 'r1',
   sourceId: 's1',
@@ -99,6 +108,9 @@ describe('KnowledgeStateService', () => {
     coverage: jest.Mock;
     exportBase: jest.Mock;
     importBase: jest.Mock;
+    listImportedMemories: jest.Mock;
+    acceptImportedMemories: jest.Mock;
+    discardImportedMemory: jest.Mock;
   };
   const workspaceInfo = signal<{ path: string } | null>({
     path: '/tmp/fixture/project',
@@ -138,6 +150,11 @@ describe('KnowledgeStateService', () => {
       coverage: jest.fn(),
       exportBase: jest.fn(),
       importBase: jest.fn(),
+      listImportedMemories: jest
+        .fn()
+        .mockResolvedValue({ items: [], total: 0 }),
+      acceptImportedMemories: jest.fn(),
+      discardImportedMemory: jest.fn().mockResolvedValue(undefined),
     };
     workspaceInfo.set({ path: '/tmp/fixture/project' });
 
@@ -1159,6 +1176,7 @@ describe('KnowledgeStateService', () => {
       fileName: 'handbook.json',
       sourceCount: 1,
       documentCount: 4,
+      memoryCount: 0,
       byteSize: 2048,
     };
     const imported = {
@@ -1168,6 +1186,8 @@ describe('KnowledgeStateService', () => {
       documentCount: 9,
       droppedLinkCount: 3,
       renamed: true,
+      memoriesImported: 0,
+      memoryDuplicateCount: 0,
     };
 
     beforeEach(async () => {
@@ -1186,6 +1206,7 @@ describe('KnowledgeStateService', () => {
         fileName: 'handbook.json',
         sourceCount: 1,
         documentCount: 4,
+        memoryCount: 0,
       });
       expect(service.exportBusy()).toBe(false);
     });
@@ -1259,8 +1280,83 @@ describe('KnowledgeStateService', () => {
         documentCount: 9,
         droppedLinkCount: 3,
         renamed: true,
+        memoriesImported: 0,
+        memoryDuplicateCount: 0,
       });
+      expect(rpc.listImportedMemories).not.toHaveBeenCalled();
       expect(service.importBusy()).toBe(false);
+    });
+
+    it('exports memories only when asked, for this project and for one file', async () => {
+      rpc.exportBase.mockResolvedValue({ ...saved, memoryCount: 7 });
+      expect(service.includeMemories()).toBe(false);
+      service.setIncludeMemories(true);
+
+      await service.exportBase();
+
+      expect(rpc.exportBase).toHaveBeenCalledWith('b1', {
+        includeMemories: true,
+        workspaceRoot: '/tmp/fixture/project',
+      });
+      expect(service.exportReceipt()?.memoryCount).toBe(7);
+      expect(service.includeMemories()).toBe(false);
+    });
+
+    it('keeps the memory choice when the save dialog is closed', async () => {
+      rpc.exportBase.mockResolvedValue({ ...saved, saved: false });
+      service.setIncludeMemories(true);
+
+      await service.exportBase();
+
+      expect(service.includeMemories()).toBe(true);
+    });
+
+    it('withdraws the memory choice when the project changes', () => {
+      service.setIncludeMemories(true);
+
+      workspaceInfo.set({ path: '/tmp/fixture/other' });
+
+      expect(service.includeMemories()).toBe(false);
+    });
+
+    it('loads the held memories after an import and accepts none', async () => {
+      rpc.importBase.mockResolvedValue({
+        ...imported,
+        memoriesImported: 2,
+        memoryDuplicateCount: 1,
+      });
+      rpc.listImportedMemories.mockResolvedValue({
+        items: [memory('m1'), memory('m2')],
+        total: 2,
+      });
+
+      await service.importBase();
+
+      expect(service.importReceipt()).toMatchObject({
+        memoriesImported: 2,
+        memoryDuplicateCount: 1,
+      });
+      expect(service.importedMemories().map((m) => m.id)).toEqual(['m1', 'm2']);
+      expect(service.importedMemoriesTotal()).toBe(2);
+      expect(rpc.acceptImportedMemories).not.toHaveBeenCalled();
+    });
+
+    it('shows what a half-finished import left behind, with its error', async () => {
+      rpc.importBase.mockRejectedValue(
+        new Error('The memories were not stored'),
+      );
+      rpc.listBases.mockResolvedValue({ bases: [base('b1'), imported.base] });
+      rpc.listImportedMemories.mockResolvedValue({
+        items: [memory('m1')],
+        total: 1,
+      });
+
+      await service.importBase();
+      await Promise.resolve();
+
+      expect(service.error()).toBe('The memories were not stored');
+      expect(service.bases().map((entry) => entry.id)).toEqual(['b1', 'b2']);
+      expect(service.importedMemoriesTotal()).toBe(1);
     });
 
     it('reports a failure of either one and ends the busy state', async () => {
@@ -1323,6 +1419,153 @@ describe('KnowledgeStateService', () => {
       await service.importBase();
       service.dismissReceipts();
       expect(service.importReceipt()).toBeNull();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Imported memories
+  // -------------------------------------------------------------------------
+
+  describe('imported memories', () => {
+    const held = (...ids: string[]) => ({
+      items: ids.map(memory),
+      total: ids.length,
+    });
+    const listed = () => service.importedMemories().map((m) => m.id);
+
+    beforeEach(async () => {
+      rpc.listImportedMemories.mockResolvedValue(held('m1', 'm2', 'm3'));
+      await service.refreshImportedMemories();
+    });
+
+    it('accepts one, reports it and reads the list again', async () => {
+      rpc.acceptImportedMemories.mockResolvedValue({ restored: 1 });
+      rpc.listImportedMemories.mockResolvedValue(held('m2', 'm3'));
+
+      const done = service.acceptImportedMemories(['m1']);
+      expect(service.memoryAction()).toEqual({
+        kind: 'accept',
+        memoryId: 'm1',
+      });
+      // One action at a time.
+      await service.discardImportedMemory('m2');
+      await done;
+
+      expect(rpc.acceptImportedMemories).toHaveBeenCalledWith(['m1']);
+      expect(rpc.discardImportedMemory).not.toHaveBeenCalled();
+      expect(listed()).toEqual(['m2', 'm3']);
+      expect(service.memoryReviewReceipt()).toEqual({
+        kind: 'accept',
+        count: 1,
+      });
+      expect(service.memoryAction()).toBeNull();
+    });
+
+    it('accepts all the listed ids only, not the ones beyond the cap', async () => {
+      rpc.listImportedMemories.mockResolvedValue({
+        ...held('m1', 'm2'),
+        total: 9,
+      });
+      await service.refreshImportedMemories();
+      rpc.acceptImportedMemories.mockResolvedValue({ restored: 2 });
+
+      const done = service.acceptAllImportedMemories();
+      expect(service.memoryAction()).toEqual({
+        kind: 'accept',
+        memoryId: null,
+      });
+      await done;
+
+      expect(rpc.acceptImportedMemories).toHaveBeenCalledWith(['m1', 'm2']);
+    });
+
+    it('says so when the host accepted fewer than asked', async () => {
+      rpc.acceptImportedMemories.mockResolvedValue({ restored: 2 });
+
+      await service.acceptAllImportedMemories();
+
+      expect(service.memoryReviewReceipt()?.count).toBe(2);
+      expect(service.error()).toContain('Accepted 2 of 3');
+    });
+
+    it('keeps the rows and shows the message when accepting fails', async () => {
+      rpc.acceptImportedMemories.mockRejectedValue(
+        new Error('Store is locked'),
+      );
+
+      await service.acceptImportedMemories(['m1']);
+
+      expect(service.error()).toBe('Store is locked');
+      expect(listed()).toEqual(['m1', 'm2', 'm3']);
+      expect(service.memoryReviewReceipt()).toBeNull();
+      expect(service.memoryAction()).toBeNull();
+    });
+
+    it('an accepted row leaves the screen even when the next read fails', async () => {
+      // Discard on that row would delete a memory that is now active.
+      rpc.acceptImportedMemories.mockResolvedValue({ restored: 1 });
+      rpc.listImportedMemories.mockRejectedValue(new Error('Read failed'));
+
+      await service.acceptImportedMemories(['m1']);
+
+      expect(listed()).toEqual(['m2', 'm3']);
+      expect(service.importedMemoriesTotal()).toBe(2);
+      expect(service.error()).toBe('Read failed');
+    });
+
+    it('an older read cannot bring back an accepted row', async () => {
+      let answer: (value: ReturnType<typeof held>) => void = () => undefined;
+      rpc.listImportedMemories.mockReturnValueOnce(
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+      );
+      const old = service.refreshImportedMemories();
+      rpc.acceptImportedMemories.mockResolvedValue({ restored: 1 });
+      rpc.listImportedMemories.mockResolvedValue(held('m2', 'm3'));
+      await service.acceptImportedMemories(['m1']);
+
+      answer(held('m1', 'm2', 'm3'));
+      await old;
+
+      expect(listed()).toEqual(['m2', 'm3']);
+    });
+
+    it('discards one, and never an id that is not held for review', async () => {
+      rpc.listImportedMemories.mockResolvedValue(held('m1', 'm3'));
+      await service.discardImportedMemory('active-memory');
+      expect(rpc.discardImportedMemory).not.toHaveBeenCalled();
+
+      await service.discardImportedMemory('m2');
+
+      expect(rpc.discardImportedMemory).toHaveBeenCalledWith('m2');
+      expect(listed()).toEqual(['m1', 'm3']);
+      expect(service.memoryReviewReceipt()).toEqual({
+        kind: 'discard',
+        count: 1,
+      });
+    });
+
+    it('discard all stops at the first failure and reports both parts', async () => {
+      rpc.discardImportedMemory
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error('Store is locked'));
+      rpc.listImportedMemories.mockResolvedValue(held('m2', 'm3'));
+
+      await service.discardAllImportedMemories();
+
+      expect(rpc.discardImportedMemory).toHaveBeenCalledTimes(2);
+      expect(service.memoryReviewReceipt()?.count).toBe(1);
+      expect(service.error()).toBe('Store is locked');
+      expect(listed()).toEqual(['m2', 'm3']);
+    });
+
+    it('reports a list that cannot be read', async () => {
+      rpc.listImportedMemories.mockRejectedValue(new Error('Read failed'));
+
+      await service.refreshImportedMemories();
+
+      expect(service.error()).toBe('Read failed');
     });
   });
 

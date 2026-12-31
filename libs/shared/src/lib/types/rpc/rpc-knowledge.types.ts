@@ -28,6 +28,7 @@
  *   - `knowledge:coverage`          — the coverage table of a base
  *   - `knowledge:exportBase`        — write one base to a file the user shares
  *   - `knowledge:importBase`        — read such a file into a NEW base
+ *   - `knowledge:listImportedMemories` — memories an import holds for review
  *
  * **Wire vocabulary.** `libs/shared` is `scope:shared` and may not import from
  * `scope:extension`, so the unions below are declared here and mirrored by
@@ -473,6 +474,17 @@ export interface KnowledgeCoverageResult {
  */
 export interface KnowledgeExportBaseParams {
   readonly baseId: string;
+  /**
+   * Also write this machine's memories of one scope into the file. Off when
+   * absent. Every imported memory is held back for review on the other side.
+   */
+  readonly includeMemories?: boolean;
+  /**
+   * The scope the memories come from: a workspace root, or `null` for the
+   * unscoped memories. Memories of other workspaces are never exported.
+   * Ignored unless `includeMemories` is set.
+   */
+  readonly workspaceRoot?: string | null;
 }
 
 export interface KnowledgeExportBaseResult {
@@ -482,6 +494,8 @@ export interface KnowledgeExportBaseResult {
   readonly fileName: string | null;
   readonly sourceCount: number;
   readonly documentCount: number;
+  /** Memories written to the file; `0` when they were not asked for. */
+  readonly memoryCount: number;
   readonly byteSize: number;
 }
 
@@ -502,6 +516,37 @@ export interface KnowledgeImportBaseResult {
   readonly droppedLinkCount: number;
   /** `true` when the base name was taken and a suffix was added. */
   readonly renamed: boolean;
+  /**
+   * Memories written as held back for review. They are not active, not
+   * listed and not searched until the user accepts them.
+   */
+  readonly memoriesImported: number;
+  /** Memories in the file that this machine already had. */
+  readonly memoryDuplicateCount: number;
+}
+
+/**
+ * `knowledge:listImportedMemories`. The memories an import is holding for
+ * review, with the FULL text the user is asked to accept, not an excerpt:
+ * what is searched later is the content and its passages, so both are shown.
+ * Accepting uses `memory:restoreQuarantined`, discarding `memory:forget`.
+ */
+export type KnowledgeListImportedMemoriesParams = Record<string, never>;
+
+export interface KnowledgeImportedMemoryWire {
+  readonly id: string;
+  readonly tier: 'core' | 'recall' | 'archival';
+  readonly kind: 'fact' | 'preference' | 'event' | 'entity';
+  readonly subject: string | null;
+  readonly content: string;
+  /** The passages that would be searched, in order. */
+  readonly passages: readonly string[];
+}
+
+export interface KnowledgeListImportedMemoriesResult {
+  readonly items: readonly KnowledgeImportedMemoryWire[];
+  /** All memories held for review, which can exceed `items.length`. */
+  readonly total: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -598,6 +643,10 @@ export interface KnowledgeRpcMethodRegistry {
   'knowledge:importBase': {
     params: KnowledgeImportBaseParams;
     result: KnowledgeImportBaseResult;
+  };
+  'knowledge:listImportedMemories': {
+    params: KnowledgeListImportedMemoriesParams;
+    result: KnowledgeListImportedMemoriesResult;
   };
 }
 
@@ -696,6 +745,7 @@ export const KNOWLEDGE_RPC_METHOD_NAMES = [
   'knowledge:coverage',
   'knowledge:exportBase',
   'knowledge:importBase',
+  'knowledge:listImportedMemories',
 ] as const;
 
 export type KnowledgeRpcMethodName =

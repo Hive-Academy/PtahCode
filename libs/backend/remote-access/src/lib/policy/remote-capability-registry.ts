@@ -548,6 +548,7 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'knowledge:coverage': HOST_ONLY,
   'knowledge:exportBase': HOST_ONLY,
   'knowledge:importBase': HOST_ONLY,
+  'knowledge:listImportedMemories': HOST_ONLY,
   'llm:getDefaultProvider': SHARED,
   'llm:getProviderBaseUrl': redacted(redactProviderBaseUrls),
   'llm:getProviderStatus': redacted(redactProviderStatus),
