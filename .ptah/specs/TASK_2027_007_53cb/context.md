@@ -23,9 +23,9 @@ sessions the call already returns at once and the message waits in the child's F
 
 Steer into the running turn (Codex and provider sessions). It needs the peer label of a steered
 message in the chat (`handleConsumedPrompt`, `session-history-replayer`) and an Electron check in
-both themes. The draft is kept on the local branch `fix/session-steer-into-turn-2-steer`.
+both themes. It is left to a follow-up task.
 
-## Input for the open-work design
+## Input for a separate goal that tracks work without an owner
 
 Held messages are in memory only: a restart loses them without a notice.
 

@@ -4703,4 +4703,75 @@ describe('ProviderSessionChatAdapter peer messages during a turn', () => {
     expect(live.steer).not.toHaveBeenCalled();
     end();
   });
+
+  const origin = {
+    kind: 'peer' as const,
+    from: 'ptah-session:parent',
+    name: 'parent session',
+  };
+
+  it('does not report a peer message to an idle session as held', async () => {
+    const h = setup();
+    const { id, live } = await startCompleted(h);
+    const onQueued = jest.fn();
+    await h.adapter.sendMessageToSession(id, 'new facts', { origin, onQueued });
+    await promptedTurn(live, 2);
+    expect(onQueued).not.toHaveBeenCalled();
+    live.emit({
+      type: 'terminal',
+      status: 'completed',
+      disposition: 'reusable',
+    });
+  });
+
+  it('rejects a held peer message when the session ends after the report', async () => {
+    const h = setup();
+    const events = collect(
+      await h.adapter.startChatSession({ tabId: 'tab', prompt: 'first' }),
+    );
+    const live = h.lives[0];
+    await promptedTurn(live);
+    const id = h.resolved.mock.calls[0][1] as SessionId;
+    const onQueued = jest.fn();
+    const held = expectCode(
+      h.adapter.sendMessageToSession(id, 'new facts', { origin, onQueued }),
+      'unavailable',
+    );
+    expect(onQueued).toHaveBeenCalledTimes(1);
+    h.adapter.endSession(id);
+    await held;
+    expect(onQueued).toHaveBeenCalledTimes(1);
+    expect(live.turns).toBe(1);
+    live.exit();
+    await events;
+  });
+
+  it('keeps a held peer message when its onQueued callback throws', async () => {
+    const h = setup();
+    const events = collect(
+      await h.adapter.startChatSession({ tabId: 'tab', prompt: 'first' }),
+    );
+    const live = h.lives[0];
+    await promptedTurn(live);
+    const id = h.resolved.mock.calls[0][1] as SessionId;
+    const end = () =>
+      live.emit({
+        type: 'terminal',
+        status: 'completed',
+        disposition: 'reusable',
+      });
+    const onQueued = jest.fn(() => {
+      throw new Error('callback failed');
+    });
+    const held = h.adapter.sendMessageToSession(id, 'new facts', {
+      origin,
+      onQueued,
+    });
+    expect(onQueued).toHaveBeenCalledTimes(1);
+    end();
+    await events;
+    await promptedTurn(live, 2);
+    await expect(held).resolves.toBeUndefined();
+    end();
+  });
 });

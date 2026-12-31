@@ -166,7 +166,15 @@ export class CodexChatPeerQueue {
     if (!this.queued.get(session)?.includes(entry)) return;
     const onQueued = entry.onQueued;
     entry.onQueued = undefined;
-    onQueued?.();
+    try {
+      onQueued?.();
+    } catch (error: unknown) {
+      // degradation-audit: reported - a failing callback must not reject or lose
+      // the held message.
+      this.logger.warn('[CodexChatAdapter] onQueued callback failed', {
+        error: error instanceof Error ? error.message : 'unknown',
+      });
+    }
   }
 
   onIdle(session: QueueSession): void {

@@ -60,7 +60,7 @@ The result states what happened, or the refusal reason:
 - `started-turn`: the child was idle and the message started a turn.
 - `held-until-turn-end`: the message is held and starts a turn after the running one ends.
 
-The call returns as soon as the message is held; it does not wait for the turn to end. Held messages live in memory only. If the app restarts before the turn ends, they are lost and you get no notice. If a held message cannot be delivered while the app runs, the host sends the parent session a notice, provided the parent is live.
+The call returns as soon as the message is held; it does not wait for the turn to end. Held messages live in memory only. If the app restarts before the turn ends, they are lost and you get no notice. If a held message for a Codex or provider-session child cannot be delivered while the app runs, the host sends the parent session a notice. The notice is dropped, with only a log entry, when the parent is not live or the child record is already cleared. Claude chat children give no loss notice.
 
 ### `ptah_session_status`
 

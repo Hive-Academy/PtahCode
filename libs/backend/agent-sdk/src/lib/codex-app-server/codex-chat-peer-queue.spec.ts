@@ -346,4 +346,42 @@ describe('CodexChatPeerQueue', () => {
     expect(run).toHaveBeenCalledTimes(2);
     expect(onQueued).toHaveBeenCalledTimes(1);
   });
+
+  it('runs two peers held behind a busy turn in the order sent', async () => {
+    const { queue, session } = setup();
+    session.busy = true;
+    const started: string[] = [];
+    const send = (name: string) => queue.send(session, async () => {
+      started.push(name);
+      session.busy = true;
+    });
+    const first = send('first');
+    const second = send('second');
+    expect(started).toEqual([]);
+
+    session.busy = false;
+    queue.onIdle(session);
+    await first;
+    expect(started).toEqual(['first']);
+
+    session.busy = false;
+    queue.onIdle(session);
+    await second;
+    expect(started).toEqual(['first', 'second']);
+  });
+
+  it('keeps a held peer when its onQueued callback throws', async () => {
+    const { queue, session } = setup();
+    session.busy = true;
+    const onQueued = jest.fn(() => { throw new Error('callback failed'); });
+    const run = jest.fn(async () => undefined);
+    const send = queue.send(session, run, undefined, onQueued);
+    expect(onQueued).toHaveBeenCalledTimes(1);
+    expect(queue.pendingCount(session)).toBe(1);
+
+    session.busy = false;
+    queue.onIdle(session);
+    await expect(send).resolves.toBeUndefined();
+    expect(run).toHaveBeenCalledTimes(1);
+  });
 });

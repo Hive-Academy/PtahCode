@@ -155,7 +155,16 @@ export class ProviderSessionFollowUpQueue {
   ): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       this.enqueue(session, { ...item, waiter: { resolve, reject } });
-      onQueued?.();
+      try {
+        onQueued?.();
+      } catch (error: unknown) {
+        // degradation-audit: reported - a failing callback must not reject or
+        // lose the held message.
+        this.deps.logger.warn(
+          '[ProviderSessionChatAdapter] onQueued callback failed',
+          { error: error instanceof Error ? error.message : 'unknown' },
+        );
+      }
     });
   }
 

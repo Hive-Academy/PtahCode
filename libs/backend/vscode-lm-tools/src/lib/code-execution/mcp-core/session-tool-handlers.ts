@@ -423,8 +423,6 @@ const SEND_EFFECTS: Readonly<
   'started-turn': 'the child was idle; the message started a turn',
   'held-until-turn-end':
     'the child is mid-turn; the message is held and starts its next turn',
-  'interrupted-and-started':
-    'the turn in flight was interrupted and the message started a new turn',
 };
 
 export function sessionSendReply(
