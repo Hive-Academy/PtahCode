@@ -667,6 +667,65 @@ describe('MachineChat', () => {
     });
   });
 
+  it('detaches the session when a reopened view cannot attach', async () => {
+    const { box, attach, detach, detached } = await setup();
+    const refuseAttach = () => {
+      throw new Profile2CallError({ code: 'NOT_FOUND', reason: 'Gone.' });
+    };
+    await attach('tab', 'lease-1');
+    await attach('list', 'lease-2');
+    box.answers.set('session.attach', refuseAttach);
+    await expect(attach('tab', 'lease-3')).resolves.toMatchObject(
+      refused('NOT_FOUND'),
+    );
+    // The other view still uses the subscription.
+    expect(detached()).toBe(0);
+    await expect(attach('list', 'lease-4')).resolves.toMatchObject(
+      refused('NOT_FOUND'),
+    );
+    expect(detached()).toBe(1);
+    await detach('list', 'lease-4');
+    expect(detached()).toBe(1);
+  });
+
+  it('detaches a replaced attach that the worker accepted', async () => {
+    const { box, attach, detached } = await setup();
+    let answer: (value: unknown) => void = () => undefined;
+    box.answers.set(
+      'session.attach',
+      () => new Promise((resolve) => (answer = resolve)),
+    );
+    const older = attach('tab', 'lease-1');
+    await new Promise((resolve) => setImmediate(resolve));
+    const newer = attach('tab', 'lease-1');
+    box.answers.set('session.attach', () => {
+      throw new Profile2CallError({ code: 'NOT_FOUND', reason: 'Gone.' });
+    });
+    answer(attached);
+    await expect(older).resolves.toMatchObject(refused('STALE'));
+    await expect(newer).resolves.toMatchObject(refused('NOT_FOUND'));
+    expect(detached()).toBe(1);
+  });
+
+  it('keeps the subscription of a reopened view when the old attach ends', async () => {
+    const { box, attach, detach, detached } = await setup();
+    let refuseOlder: (error: Error) => void = () => undefined;
+    box.answers.set(
+      'session.attach',
+      () => new Promise((_resolve, reject) => (refuseOlder = reject)),
+    );
+    const older = attach('tab', 'lease-1');
+    await new Promise((resolve) => setImmediate(resolve));
+    box.answers.delete('session.attach');
+    await expect(attach('tab', 'lease-2')).resolves.toMatchObject({
+      response: { ok: true },
+    });
+    refuseOlder(new Profile2CallError({ code: 'NOT_FOUND', reason: 'Gone.' }));
+    await expect(older).resolves.toMatchObject(refused('NOT_FOUND'));
+    await detach('tab', 'lease-2');
+    expect(detached()).toBe(1);
+  });
+
   it('never repeats a generation after a reconnect or a new binding', async () => {
     const { chat, box, input, state, timers, target } = await setup();
     const first = input(list);

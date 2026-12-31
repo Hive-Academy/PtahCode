@@ -1164,7 +1164,8 @@ export class ChatConnection {
       previous.inFlightBufferOverflowed = false;
       previous.inFlightAttemptGeneration = null;
       previous.gapReattachFrom = undefined;
-      this.wireRefs.get(target.sessionId)?.delete(key);
+      // The new owner keeps the wire reference of the old one. The worker is
+      // still subscribed, so the last detach must reach it.
     }
 
     const owner: ViewOwnerState = {
@@ -1302,6 +1303,7 @@ export class ChatConnection {
     const sessionRefs = this.getOrCreateWireRefs(owner.sessionId);
     const hadRef = sessionRefs.has(owner.key);
     sessionRefs.add(owner.key);
+    let subscribed = false;
 
     try {
       let attachResult: ChatAttachResult;
@@ -1335,6 +1337,7 @@ export class ChatConnection {
         }
         attachResult = { profile: 1, result };
       }
+      subscribed = true;
 
       // Fence stale sockets and superseded owner generations before committing.
       if (
@@ -1343,7 +1346,6 @@ export class ChatConnection {
         owner.disposed ||
         owner.generation !== targetGen
       ) {
-        if (!hadRef) sessionRefs.delete(owner.key);
         throw new WorkerClientError('NOT_CONNECTED');
       }
 
@@ -1428,9 +1430,20 @@ export class ChatConnection {
         owner.inFlightBufferOverflowed = false;
         owner.inFlightAttemptGeneration = null;
       }
-      if (!hadRef && !owner.attached) {
+      // A fenced attach that the worker accepted keeps its reference for the
+      // next attach or detach. A replaced owner has passed its reference on.
+      if (
+        !hadRef &&
+        !subscribed &&
+        !owner.attached &&
+        this.owners.get(owner.key) === owner
+      ) {
         sessionRefs.delete(owner.key);
-        if (sessionRefs.size === 0) this.wireRefs.delete(owner.sessionId);
+        if (
+          sessionRefs.size === 0 &&
+          this.wireRefs.get(owner.sessionId) === sessionRefs
+        )
+          this.wireRefs.delete(owner.sessionId);
       }
       if (isHistoryFailureError(error)) {
         owner.attached = false;
