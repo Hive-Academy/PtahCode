@@ -126,6 +126,50 @@ describe('GitInfoService paths (real git)', () => {
     },
   );
 
+  it.each(['worktree', 'index', 'rename'] as const)(
+    'a forced switch asks for each locally changed file first (%s)',
+    async (change) => {
+      const repo = makeRepo();
+      const folder = path.join(repo, 'folder');
+      fs.mkdirSync(folder);
+      fs.writeFileSync(path.join(folder, 'same'), 'base');
+      fs.writeFileSync(path.join(repo, 'protected'), 'base');
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-qm', 'base');
+      git(repo, 'branch', 'other');
+      // The result must cover the repository, also with this configuration.
+      git(repo, 'config', 'diff.relative', 'true');
+      if (change === 'rename') git(repo, 'mv', 'protected', 'moved');
+      else fs.writeFileSync(path.join(repo, 'protected'), 'local');
+      if (change === 'index') {
+        git(repo, 'add', 'protected');
+        fs.writeFileSync(path.join(repo, 'protected'), 'base');
+      }
+      const before = git(repo, 'status', '--porcelain');
+      const refuse = jest.fn(async () => {
+        throw new Error('refused');
+      });
+
+      expect(
+        await service.checkout(folder, 'other', false, true, {
+          authorizeDiscard: refuse,
+        }),
+      ).toMatchObject({ success: false, error: 'refused' });
+      expect(refuse).toHaveBeenCalledWith(
+        change === 'rename' ? ['../moved', '../protected'] : ['../protected'],
+      );
+      expect(git(repo, 'branch', '--show-current').trim()).toBe('main');
+      expect(git(repo, 'status', '--porcelain')).toBe(before);
+
+      expect(
+        await service.checkout(folder, 'other', false, true, {
+          authorizeDiscard: async () => undefined,
+        }),
+      ).toMatchObject({ success: true });
+      expect(git(repo, 'status', '--porcelain')).toBe('');
+    },
+  );
+
   it.each(['stageFiles', 'unstageFiles'] as const)(
     '%s gives one answer for present and missing files that the caller may not know',
     async (method) => {

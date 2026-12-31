@@ -3728,6 +3728,8 @@ export class GitInfoService {
    *   (no `status --porcelain` pre-check). A refusal is reported as
    *   `{ dirty: true, conflictingPaths }` parsed from git's own list.
    * - `force`: `switch --discard-changes` (takes precedence over `stash`).
+   *   `options.authorizeDiscard` first gets each file with a local change,
+   *   and an error from it stops the switch.
    * - `options.stash`: `stash push --include-untracked`, then switch. On
    *   success the entry's SHA is returned as `stashRef`; if the switch fails
    *   the entry is popped back, and if that pop fails too both errors are
@@ -3745,7 +3747,9 @@ export class GitInfoService {
     branch: string,
     createNew?: boolean,
     force?: boolean,
-    options: Pick<GitCheckoutParams, 'stash' | 'track'> = {},
+    options: Pick<GitCheckoutParams, 'stash' | 'track'> & {
+      authorizeDiscard?: AuthorizeGitPaths;
+    } = {},
   ): Promise<GitCheckoutResult> {
     try {
       try {
@@ -3768,6 +3772,11 @@ export class GitInfoService {
           };
         }
         if (force) {
+          if (options.authorizeDiscard) {
+            await options.authorizeDiscard(
+              await this.locallyChangedPaths(workspacePath),
+            );
+          }
           return this.runSwitch(
             workspacePath,
             ['switch', '--discard-changes', ...target],
@@ -3788,6 +3797,37 @@ export class GitInfoService {
       } as unknown as Error);
       return outcome;
     }
+  }
+
+  /**
+   * Tracked files of the whole repository whose staged or worktree content
+   * differs from HEAD, relative to the open folder. Renames count as both
+   * files. A switch does not change files inside a submodule.
+   */
+  private async locallyChangedPaths(workspacePath: string): Promise<string[]> {
+    const changed = new Set<string>();
+    for (const side of [[], ['--cached']]) {
+      const result = await this.execGit(
+        [
+          'diff',
+          ...side,
+          '--name-only',
+          '-z',
+          '--no-renames',
+          '--no-relative',
+          '--no-ext-diff',
+          '--ignore-submodules=all',
+          'HEAD',
+          '--',
+        ],
+        workspacePath,
+      );
+      if (result.exitCode !== 0)
+        throw new Error('Cannot determine affected files.');
+      for (const file of result.stdout.split('\0')) if (file) changed.add(file);
+    }
+    const fromFolder = await this.folderRelativePaths(workspacePath);
+    return [...changed].map(fromFolder);
   }
 
   /**

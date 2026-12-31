@@ -1494,7 +1494,13 @@ export class GitRpcHandlers {
           params.branch,
           params.createNew,
           params.force,
-          { stash: params.stash, track: params.track },
+          {
+            stash: params.stash,
+            track: params.track,
+            ...(isRemoteCaller()
+              ? { authorizeDiscard: this.remoteWritePolicy(wsRoot)[0] }
+              : {}),
+          },
         );
       },
     );
