@@ -43,8 +43,20 @@ A grant can start only when all of these are on main with tests:
 3. The state and stop RPCs, so the user can end a grant (PR-C).
 4. A real backend (phase P3).
 
-PR-B has no RPC handler or other caller of the grant challenge methods, and the Electron host
-binds a null backend, so nothing can start a grant until PR-C and a backend land.
+Nothing can start a grant before PR-C is on main. Three places keep it off in PR-B:
+
+- No RPC handler, renderer call or other code calls `requestChallenge` or `answerChallenge` of
+  `DesktopGrantService`, the only way into the grant state machine. The approval guard lists
+  `desktopControl:grant`, `desktopControl:revoke` and the others in its policy, but nothing
+  registers a handler for them.
+- `DesktopControlService` (`FORBIDDEN_PORT_KEYS`) keeps the challenge, revoke and handoff methods
+  off the port that the desktop tools use.
+- `selectDesktopBackend` in `apps/ptah-electron/src/services/electron-desktop-control.ts` returns
+  `NullDesktopBackend` on every platform, so no capture or input exists before P3.
+
+The user setting `desktopControl.enabled` defaults to `false` and only opts the tools in; it does
+not start a grant. PR-C must not add a caller of the challenge methods before its stop RPC and
+its visual check are in place.
 
 ## Phase table
 
@@ -53,6 +65,6 @@ binds a null backend, so nothing can start a grant until PR-C and a backend land
 | plan | none | done | none |
 | PR-A | #2204 | merged | none |
 | PR-B | `feat/desktop-control-redaction-4` | complete locally, not pushed; waits for the push word | none |
-| PR-C | none yet | open: RPCs from `3309b663f3` on `feat/desktop-control-state-rpc`, renderer not started | none |
-| PR-D | none yet | open: handoff from `e34ec707e7` on `feat/desktop-control-state-rpc`, after PR-C | none |
+| PR-C | none yet | open: start from `origin/main` after PR-B, cherry-pick `3309b663f3` (`desktopControl:getState` and `desktopControl:revoke` RPCs, host port) from branch `feat/desktop-control-state-rpc`, then add the renderer consent prompt and the visible Stop control; needs the Electron visual check in both themes | none |
+| PR-D | none yet | open: user handoff for `ptah_desktop_type_text`, cherry-pick `e34ec707e7` from branch `feat/desktop-control-state-rpc` after PR-C, with a fresh check against the PR-B hardening (handoff restore, timer failure, window text) | none |
 | final | each pull request | visual check and CI per pull request; PR-C needs the visual check | none |
