@@ -1459,6 +1459,96 @@ describe('ChatInputComponent live voice', () => {
         await settle();
         expect(session().store.draft().text).toBe('typed dictated again');
       });
+
+      describe('a tap on the orb before the send ends', () => {
+        const orb = async () => {
+          byId('orb-button')?.click();
+          await settle();
+        };
+
+        it('opens no microphone while the send runs, however often it is tapped', async () => {
+          await returnedDuringSend();
+          await orb();
+          await orb();
+          // The shortcut is the same tap.
+          space('keydown');
+          space('keyup');
+          await settle();
+          expect(devices.start).toHaveBeenCalledTimes(1);
+          expect(session().store.captureOpen()).toBe(false);
+          expect(session().store.micState()).toBe('hands-free-paused');
+          expect(session().store.toast()?.message).toBe(
+            'Ptah listens when the message is sent.',
+          );
+        });
+
+        it('listens once, with an empty draft, when the send is accepted', async () => {
+          await returnedDuringSend();
+          await orb();
+          await orb();
+          accept({ success: true });
+          await settle();
+          expect(devices.start).toHaveBeenCalledTimes(2);
+          expect(session().store.micState()).toBe('hands-free-listening');
+          expect(session().store.draft().text).toBe('');
+          expect(field().value).toBe('');
+          expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not listen when the send fails, and gives the text back', async () => {
+          await returnedDuringSend();
+          await orb();
+          accept({
+            success: false,
+            errorCode: SESSION_FOLDER_UNAVAILABLE_CODE,
+          });
+          await settle();
+          expect(devices.start).toHaveBeenCalledTimes(1);
+          expect(session().store.captureOpen()).toBe(false);
+          expect(field().value).toBe('typed dictated');
+        });
+
+        it('does not listen after a retry that the user starts later', async () => {
+          await returnedDuringSend();
+          await orb();
+          accept({
+            success: false,
+            errorCode: SESSION_FOLDER_UNAVAILABLE_CODE,
+          });
+          await settle();
+          byId('chat-voice-alert-action')?.click();
+          await settle();
+          expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(2);
+          expect(devices.start).toHaveBeenCalledTimes(1);
+          expect(session().store.captureOpen()).toBe(false);
+        });
+
+        it('does not listen when voice is turned off before the send ends', async () => {
+          await returnedDuringSend();
+          await orb();
+          await toggle();
+          accept({ success: true });
+          await settle();
+          expect(devices.start).toHaveBeenCalledTimes(1);
+          expect(TestBed.inject(ChatVoiceRegistry).activeFor('a')).toBeNull();
+        });
+
+        it('forgets the tap when the user leaves again before the send ends', async () => {
+          await returnedDuringSend();
+          await orb();
+          activeTabId.set('b');
+          await settle();
+          activeTabId.set('a');
+          await settle();
+          accept({ success: true });
+          await settle();
+          expect(devices.start).toHaveBeenCalledTimes(1);
+          expect(session().store.captureOpen()).toBe(false);
+          // A new tap now listens at once.
+          await orb();
+          expect(devices.start).toHaveBeenCalledTimes(2);
+        });
+      });
     });
 
     it('says why a mode change is refused and keeps the failed part', async () => {

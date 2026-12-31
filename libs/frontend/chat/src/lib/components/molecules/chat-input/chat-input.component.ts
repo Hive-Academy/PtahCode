@@ -1074,7 +1074,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       case 'retryMic':
         store.setToast(null);
         store.setVoiceError(null);
-        void loop.start();
+        this.voice.startListening(session);
         return;
       case 'finish':
       case 'retrySend':
