@@ -187,6 +187,14 @@ test('an open table is reported whatever stands around it: fences, lists, quotes
     assert.equal(problems.length, 1, md);
     assert.match(problems[0], /is open/, md);
   }
+  // A quoted table, and a setext heading over a separator, are read like the
+  // others: the first is reported, the second is prose.
+  const quoted =
+    '> | Phase | PR | State | Batches |\n> |---|---|---|---|\n> | A | #1 | open | 1 |\n';
+  for (const md of both(quoted)) {
+    assert.match(phaseProblems(md)[0], /not in the canonical form/);
+  }
+  assert.deepEqual(phaseProblems('Phase 1 | PR #12 is merged\n---\n'), []);
   // A phase table inside a fence counts too: do not put an example in context.md.
   for (const md of both('```md\n' + open + '```\n')) {
     assert.match(phaseProblems(md).join('\n'), /is open/);

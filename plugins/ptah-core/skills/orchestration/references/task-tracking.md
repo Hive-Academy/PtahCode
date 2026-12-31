@@ -99,9 +99,10 @@ state is open (use `not started`, `in progress` or `in review`).
 
 The check finds a phase table by its separator row: a line with pipes, then a separator row, with a
 column that has the word phase and a column that starts with PR or pull request. Such a table in
-another shape, a row with the wrong number of cells, a missing separator, and text right below the
-table fail the check, so nothing passes silently. A table with no phase column (for example a list
-of related PRs) is not a phase table. The check does not know code fences, so a phase table in a
+another shape, a row with the wrong number of cells, a missing separator below the canonical
+header, and text right below the table fail the check. Any table with both columns counts, also a
+list of related PRs that has a phase column (give that column another name). A table with no phase
+column is not a phase table. The check does not know code fences, so a phase table in a
 fence counts: do not put an example phase table in `context.md`; link to this section instead.
 
 The task stays `in_progress` while any row is open, whatever the number of PRs. Until the task
@@ -127,7 +128,8 @@ board and close-out know phases (they read a merged PR as the end of the task):
 
 Manual entry/retry is `ptah_task_close_out { taskId, workspaceRoot }` for a task with a merged PR
 (status `in_progress`, `in_review` or `done`; a task with no session link needs `in_review` or
-`done`, and `branch` as merge evidence, `prNumber` as a cross-check); inspect its run with `ptah_task_close_out_status { runId }`. Skill-trajectory harvest
+`done`, and `branch` as merge evidence, `prNumber` as a cross-check); inspect its run with
+`ptah_task_close_out_status { runId }`. Skill-trajectory harvest
 no longer runs on Stop: it is the close-out learning step, or call `skillSynthesis:harvestSpecs`
 explicitly. An agent cleaning up a completed task calls
 `ptah_task_cleanup_completed { runId, taskId, workspaceRoot }`, which retries the journaled cleanup

@@ -180,7 +180,8 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   its `context.md` from the planning step on, in this one form (the PR check reads only this
   form; see `references/task-tracking.md` of the orchestration skill):
   `| Phase | PR | State | Batches |`, a separator line, one row per line, not in a quote or a
-  list (do not copy an example phase table into `context.md`; link to the skill). A phase table means `in_progress` until every row is `merged`, `cancelled` or
+  list (do not copy an example phase table into `context.md`; link to the skill). A phase table
+  means `in_progress` until every row is `merged`, `cancelled` or
   `dropped`, whatever the number of PRs. A changed `task.md` that says `in_review` fails the PR
   check while a row is open or a phase table is not in that form. The task board and close-out
   read a merged PR as the end of the task, so until they know phases (a follow-up) use this
@@ -192,7 +193,8 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   the last phase PR merges, a small bookkeeping docs PR (subject `docs(task-specs): ...`, not a
   phase row) marks the last row and sets the program task to `in_review`. After that PR merges,
   update local `main` and call `ptah_task_close_out { taskId, workspaceRoot, branch, prNumber }`
-  with its branch (merge evidence) and number (cross-check), and check the run with `ptah_task_close_out_status { runId }`. After review and merge,
+  with its branch (merge evidence) and number (cross-check), and check the run with
+  `ptah_task_close_out_status { runId }`. After review and merge,
   the host shows
   the task as `done` from the close-out store without rewriting the carrier, and starts close-out in the background: task memory curation, learning,
   and cleanup evaluation. Skill-trajectory harvest no longer runs on Stop. It runs as the
