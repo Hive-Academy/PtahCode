@@ -89,6 +89,7 @@ describe('ComposerDraftStore', () => {
     store.save('a', draft('text'));
     expect(jest.getTimerCount()).toBe(0);
     expect(store.restoreFor('a')).toEqual(draft('text'));
+    store.replaceText('a', draft('text'));
     store.beginSend('a');
     store.endSend('a');
     store.retireStored('a', 'text', store.revisionOf('a'));
@@ -169,6 +170,23 @@ describe('ComposerDraftStore', () => {
       expect(stored('new')).toBe('text of the new pairing');
       // The page itself keeps working from memory.
       expect(store.restoreFor('kept')?.text).toBe('kept');
+    });
+
+    it('replaces text: the old copy goes at once, the new one follows the pause', () => {
+      const store = create(true);
+      store.save('a', draft('run the tests'));
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      store.replaceText('a', draft('run'));
+      expect(store.get('a')?.text).toBe('run');
+      expect(stored('a')).toBeUndefined();
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS - 1);
+      expect(stored('a')).toBeUndefined();
+      jest.advanceTimersByTime(1);
+      expect(stored('a')).toBe('run');
+
+      store.replaceText('a', draft('ru'));
+      window.dispatchEvent(new Event('pagehide'));
+      expect(stored('a')).toBe('ru');
     });
 
     it('removes the stored text at once when only attachments are left', () => {

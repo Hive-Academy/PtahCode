@@ -188,6 +188,7 @@ describe('ChatInputComponent streaming fold', () => {
           useValue: {
             get: (id: string) => draft.get(id),
             restoreFor: (id: string) => draft.get(id),
+            revisionOf: () => 0,
             save: (
               id: string,
               value: { text: string; files: never[]; images: never[] },

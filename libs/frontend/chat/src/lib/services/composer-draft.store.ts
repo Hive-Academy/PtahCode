@@ -145,6 +145,15 @@ export class ComposerDraftStore {
     } else this.forgetStored(tabId);
   }
 
+  /**
+   * The user withdrew words (or took that back): saves `draft` and removes the
+   * stored copy now. The usual delayed write then stores the new text.
+   */
+  replaceText(tabId: string, draft: ComposerDraft): void {
+    this.forgetStored(tabId);
+    this.save(tabId, draft);
+  }
+
   clear(tabId: string): void {
     this.drafts.update((current) => {
       const next = new Map(current);
@@ -161,12 +170,17 @@ export class ComposerDraftStore {
   }
 
   /**
-   * `submitted` was accepted. `revision` is the one from the start of the send:
-   * without a later save the draft is the sent one, whatever it holds. Every
-   * composer on the tab drops the sent draft, too, or its next save would bring
-   * it back.
+   * `submitted` was accepted. `revision` is the save it was sent from: the
+   * sender's own last one, or `null` when it has none. While that is still the
+   * last save, the draft is the sent one, whatever it holds. After any other
+   * save, also one before the send, only the content decides. Every composer on
+   * the tab drops the sent draft, too, or its next save would bring it back.
    */
-  settleSend(tabId: string, submitted: ComposerDraft, revision: number): void {
+  settleSend(
+    tabId: string,
+    submitted: ComposerDraft,
+    revision: number | null,
+  ): void {
     for (const composer of this.liveComposers)
       composer.dropSent(tabId, submitted);
     const current = this.get(tabId);

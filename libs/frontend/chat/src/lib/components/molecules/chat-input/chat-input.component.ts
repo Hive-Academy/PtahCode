@@ -1155,6 +1155,8 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     if (kept.trim()) session.loop.editDraft(kept, { restored: true });
     if (text !== kept) {
       session.cancelledText = text;
+      this.syncVoiceDraft();
+      this.replaceDraft();
       if (kept.trim())
         session.store.setToast({
           message: 'New words discarded.',
@@ -1187,6 +1189,9 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     } else if (this._currentMessage() !== kept) return;
     session.loop.editDraft(session.cancelledText, { restored: true });
     session.store.setToast(null);
+    // Words come back: a plain save keeps the stored copy until the new write.
+    this.syncVoiceDraft();
+    this.saveDraft();
   }
 
   /** The voice shortcuts work anywhere on the page that shows the owning session. */
@@ -1619,6 +1624,11 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     files: ChatFile[];
     images: ComposerImage[];
   } | null = null;
+  /**
+   * The store revision of `draftTabId` that this composer last wrote or loaded.
+   * A higher one in the store means that another composer has saved since.
+   */
+  private syncedRevision = 0;
   readonly imageAttachmentError = this.attachments.error.asReadonly();
   readonly currentMessage = this._currentMessage.asReadonly();
   readonly selectedFiles = this._selectedFiles.asReadonly();
@@ -1756,9 +1766,8 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       files: this._selectedFiles(),
       images,
     };
-    const revision = sendingTabId
-      ? this.draftStore.revisionOf(sendingTabId)
-      : 0;
+    const revision =
+      this.draftTabId === sendingTabId ? this.syncedRevision : null;
     // A double click, or Enter then a click, re-submits the unchanged draft
     // while its send is pending. An edited or other-tab draft still sends.
     for (const pending of this.sendsInFlight) {
@@ -1961,7 +1970,16 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     };
   }
 
-  private saveDraft(): void {
+  /** Saves after Cancel or Undo: the stored copy of the old words goes now. */
+  private replaceDraft(): void {
+    this.lastDraft = null;
+    this.saveDraft((tabId, draft) => this.draftStore.replaceText(tabId, draft));
+  }
+
+  private saveDraft(
+    write = (tabId: string, draft: ComposerDraft) =>
+      this.draftStore.save(tabId, draft),
+  ): void {
     if (!this.draftTabId) return;
     if (!this.tabManager.findTabByIdAcrossWorkspaces(this.draftTabId)) return;
     const text = this._currentMessage();
@@ -1974,15 +1992,10 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     )
       return;
     this.lastDraft = { text, files, images };
-    if (!text && files.length === 0 && images.length === 0) {
+    if (!text && files.length === 0 && images.length === 0)
       this.draftStore.clear(this.draftTabId);
-      return;
-    }
-    this.draftStore.save(this.draftTabId, {
-      text,
-      files,
-      images,
-    });
+    else write(this.draftTabId, { text, files, images });
+    this.syncedRevision = this.draftStore.revisionOf(this.draftTabId);
   }
 
   /**
@@ -2009,6 +2022,7 @@ ${current}`
 
   private restoreDraft(tabId: string): void {
     const draft = this.draftStore.restoreFor(tabId);
+    this.syncedRevision = this.draftStore.revisionOf(tabId);
     this._currentMessage.set(draft?.text ?? '');
     this.attachments.restore(draft?.files ?? [], draft?.images ?? []);
     this.lastDraft = {
@@ -2027,21 +2041,24 @@ ${current}`
     };
     const left = draftLeftAfterSend(shown, submitted);
     if (left === shown) return;
-    // The store must judge the latest edit of this composer, not an older one.
-    this.saveDraft();
+    const ownsStored =
+      this.draftTabId !== null &&
+      this.draftStore.revisionOf(this.draftTabId) === this.syncedRevision;
     this._currentMessage.set('');
     if (left) {
       // Not `restore()`: that aborts an upload that still runs.
       this._selectedFiles.set(left.files);
       this._pastedImages.set(left.images);
     } else this.attachments.clear();
-    // The store settles this draft itself, and it can hold a newer edit of
-    // another composer, so the next automatic save must not replace it.
-    this.lastDraft = {
-      text: '',
-      files: this._selectedFiles(),
-      images: this._pastedImages(),
-    };
+    // The stored draft is this composer's own: store what is left of it. Else
+    // it is a newer edit of another composer, which no save may replace now.
+    if (ownsStored) this.saveDraft();
+    else
+      this.lastDraft = {
+        text: '',
+        files: this._selectedFiles(),
+        images: this._pastedImages(),
+      };
     this.composerInput.resetTriggers();
   }
 

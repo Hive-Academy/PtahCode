@@ -870,9 +870,10 @@ describe('ChatInputComponent', () => {
 
     describe('with a second composer on the same tab', () => {
       /** A composer with its own attachments, as each canvas tile has. */
-      function mount() {
+      function mount(tab = signal<string | null>('tile-A')) {
         const injector = createEnvironmentInjector(
           [
+            { provide: SESSION_CONTEXT, useValue: tab },
             ComposerCompactStore,
             PeerSessionSendState,
             ComposerAttachmentsService,
@@ -946,6 +947,76 @@ describe('ChatInputComponent', () => {
         expect(other.composer.currentMessage()).toBe('Newer');
         expect(text()).toBe('Newer');
         expect(reload()).toBe('Newer');
+      });
+
+      describe.each(['before the send starts', 'during the send'])(
+        'keeps a text that the other composer saved %s',
+        (when) => {
+          it.each([
+            'stays',
+            'attaches a file just before the reply',
+            'shows another tab',
+            'is destroyed',
+          ])('when the sender %s', async (then) => {
+            tabsSignal.update((tabs) => [
+              ...tabs,
+              { id: 'tile-B', status: 'loaded' },
+            ]);
+            const senderTab = signal<string | null>('tile-A');
+            const sender = mount(senderTab);
+            const other = mount();
+            sender.type('Sent');
+            if (when === 'before the send starts') other.type('Newer');
+            let accept: (value: SendOutcome) => void = () => undefined;
+            mockChatStore.sendOrQueueMessage.mockClear();
+            mockChatStore.sendOrQueueMessage.mockReturnValueOnce(
+              new Promise<SendOutcome>((resolve) => (accept = resolve)),
+            );
+            const sending = sender.composer.handleSend();
+            expect(mockChatStore.sendOrQueueMessage.mock.calls[0][0]).toBe(
+              'Sent',
+            );
+            if (when === 'during the send') other.type('Newer');
+            expect(text()).toBe('Newer');
+            if (then === 'shows another tab') senderTab.set('tile-B');
+            if (then === 'is destroyed') sender.destroy();
+            TestBed.tick();
+            // No TestBed.tick(): the save effect has not seen the file.
+            if (then === 'attaches a file just before the reply')
+              sender.files.set([{ path: '/ws/late.ts' }]);
+            accept({ success: true });
+            await sending;
+            // The emptied fields of the sender must not clear the newer text.
+            TestBed.tick();
+            expect(text()).toBe('Newer');
+            if (then !== 'is destroyed') sender.destroy();
+
+            expect(sender.composer.currentMessage()).toBe('');
+            expect(other.composer.currentMessage()).toBe('Newer');
+            expect(text()).toBe('Newer');
+            expect(new RemoteDraftStorage().read('tile-A')).toBe('Newer');
+            expect(new RemoteDraftStorage().read('tile-B')).toBeUndefined();
+            expect(reload()).toBe('Newer');
+          });
+        },
+      );
+
+      it('forgets a file that was added during the send and goes out with the next one', async () => {
+        const sender = mount();
+        sender.type('Sent');
+        const first = sender.composer.handleSend();
+        sender.files.set([{ path: '/ws/b.ts' }]);
+        await first;
+        // No TestBed.tick(): the save effect has not run between the sends.
+        sender.composer.handleInput({
+          target: { value: 'Next' },
+        } as unknown as Event);
+        await sender.composer.handleSend();
+        TestBed.tick();
+        expect(sender.composer.selectedFiles()).toEqual([]);
+        expect(
+          TestBed.inject(ComposerDraftStore).get('tile-A'),
+        ).toBeUndefined();
       });
     });
   });

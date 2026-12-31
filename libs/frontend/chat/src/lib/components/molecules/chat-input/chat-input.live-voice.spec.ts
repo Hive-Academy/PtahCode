@@ -55,6 +55,8 @@ import { PeerSessionSendState } from '../peer-session-send/peer-session-send-sta
 import { ComposerDraftStore } from '../../../services/composer-draft.store';
 import {
   REMOTE_DEVICE_TOKEN_STORAGE_KEY,
+  REMOTE_DRAFT_DEBOUNCE_MS,
+  REMOTE_DRAFTS_KEY_PREFIX,
   RemoteDraftStorage,
 } from '../../../services/remote-draft-storage';
 import { ComposerRestoreService } from '../../../services/composer-restore.service';
@@ -900,6 +902,132 @@ describe('ChatInputComponent live voice', () => {
       expect(chat.handleQuestionResponse).toHaveBeenCalledTimes(1);
       expect(chat.sendOrQueueMessage).not.toHaveBeenCalled();
       expectNothingKept();
+    });
+  });
+
+  describe('what a paired browser keeps of cancelled words', () => {
+    const DEBOUNCE_OVER_MS = REMOTE_DRAFT_DEBOUNCE_MS + 50;
+
+    beforeEach(() => {
+      vscode.isRemoteClient = true;
+      window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test');
+      chat.questionRequests.set([]);
+    });
+    afterEach(() => window.localStorage.clear());
+
+    const pagehide = () => window.dispatchEvent(new Event('pagehide'));
+    /** Stores pending text, but keeps live voice on, which `pagehide` ends. */
+    function hide(): void {
+      const hidden = jest
+        .spyOn(document, 'visibilityState', 'get')
+        .mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      hidden.mockRestore();
+    }
+    /** What a new page finds. Without `pagehide()` first, the old one was killed. */
+    const stored = () => new RemoteDraftStorage().read('a');
+    const reloaded = () =>
+      TestBed.runInInjectionContext(() => new ComposerDraftStore()).restoreFor(
+        'a',
+      )?.text;
+    const pause = () =>
+      new Promise<void>((resolve) => setTimeout(resolve, DEBOUNCE_OVER_MS));
+
+    const escape = () =>
+      field().dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+
+    /** Dictates "the tests" after `typed` and presses Escape, without a render. */
+    async function cancel(typed: string): Promise<void> {
+      configure();
+      await create();
+      type(typed);
+      await toggle();
+      await speakClip(session());
+      rpc.transcriptions[0]('the tests');
+      await settle();
+      hide();
+      expect(stored()).toBe(`${typed} the tests`.trim());
+      escape();
+    }
+
+    it.each(['run', ''])(
+      'none of them when the page is killed at once (typed: "%s")',
+      async (typed) => {
+        await cancel(typed);
+        expect(stored()).toBeUndefined();
+        expect(reloaded()).toBeUndefined();
+      },
+    );
+
+    it.each([
+      ['run', 'run'],
+      ['', undefined],
+    ])(
+      'only the typed text "%s" when the page is hidden at once',
+      async (typed, left) => {
+        await cancel(typed);
+        pagehide();
+        expect(stored()).toBe(left);
+        expect(reloaded()).toBe(left);
+      },
+    );
+
+    it('the typed text after the pause, and all words again after Undo', async () => {
+      await cancel('run');
+      await settle();
+      await pause();
+      expect(field().value).toBe('run');
+      expect(stored()).toBe('run');
+
+      byId('chat-voice-alert-action')?.click();
+      // No render: the words are back in the draft at once.
+      hide();
+      expect(stored()).toBe('run the tests');
+      await settle();
+      await pause();
+      expect(field().value).toBe('run the tests');
+      expect(TestBed.inject(ComposerDraftStore).get('a')?.text).toBe(
+        'run the tests',
+      );
+      expect(reloaded()).toBe('run the tests');
+    });
+
+    it('all words again after Undo when nothing was typed', async () => {
+      await cancel('');
+      await settle();
+      expect(field().value).toBe('');
+      byId('chat-voice-alert-action')?.click();
+      await settle();
+      await pause();
+      expect(field().value).toBe('the tests');
+      expect(reloaded()).toBe('the tests');
+    });
+
+    it('nothing on the desktop', async () => {
+      vscode.isRemoteClient = false;
+      const setItem = jest.spyOn(Storage.prototype, 'setItem');
+      configure();
+      await create();
+      type('run');
+      await toggle();
+      await speakClip(session());
+      rpc.transcriptions[0]('the tests');
+      await settle();
+      escape();
+      await settle();
+      expect(field().value).toBe('run');
+      pagehide();
+      expect(
+        setItem.mock.calls.filter(([key]) =>
+          key.startsWith(REMOTE_DRAFTS_KEY_PREFIX),
+        ),
+      ).toEqual([]);
     });
   });
 
