@@ -35,3 +35,12 @@
 ## Check
 
 `apps/ptah-electron-e2e/src/remote-continuity/drafts.measure.ts` (run with `run-remote-continuity.sh drafts.measure.ts`): real paired browser, no model.
+
+## Follow-ups (same loss on main and on the mic-modes branch, so not part of this PR)
+
+Found by running one probe spec on main (fbe0204e61), the mic-modes head (b68715dc91) and this branch. Each case asserts the wanted result, so a loss fails the test.
+
+- Two composers on one chat (main view and a canvas tile): the second saves "Newer", then the sender's attachment list changes just before its send is accepted. The sender saves its old text over "Newer". Test idea: after acceptance, "Newer" is in the store and in the other composer after a remount.
+- Same setup, but "Newer" is saved just before the sender starts its send. After the send the sender's emptied fields clear the store. Test idea: "Newer" stays after acceptance.
+- Voice send for a chat with no composer: a newer text is kept, then a composer returns while voice stays on. The empty voice draft replaces the text. Test idea: the returning composer shows "Newer" and the store keeps it.
+- Voice Cancel keeps part of the dictated words: until the next render the store holds the cancelled words (memory only on main).
