@@ -965,9 +965,8 @@ describe('AutopilotStateService', () => {
       expect(service.stateFor(sessionId).permissionLevel).toBe('yolo');
     });
 
-    it('does not let a read from during a toggle undo it, for the default', async () => {
+    it('holds a read of the default back until the toggle ends', async () => {
       const { service, settle } = await ready();
-      const lateAnswer = holdNext('default', { enabled: false, level: 'ask' });
       let finishToggle = (): void => undefined;
       rpc.call.mockImplementationOnce(
         () =>
@@ -978,29 +977,27 @@ describe('AutopilotStateService', () => {
       const toggle = service.setPermissionLevel('yolo');
       // No caller reads the default while a toggle is pending today (a push
       // waits); this keeps the rule for a caller that does.
-      const read = (
+      const before = reads().length;
+      await (
         service as unknown as { refreshDefault(): Promise<void> }
       ).refreshDefault();
+      expect(reads().length).toBe(before);
+      expect(service.permissionLevel()).toBe('yolo');
+
+      host.permissionLevel = 'yolo';
       finishToggle();
       await toggle;
-      rpc.call.mockResolvedValue(rpcError('timeout'));
-      service.handleMessage({ type: MESSAGE_TYPES.AUTOPILOT_CHANGED });
       await settle();
-
-      lateAnswer();
-      await read;
-      await settle();
+      expect(reads().slice(before)).toEqual([{}]);
       expect(service.permissionLevel()).toBe('yolo');
     });
 
-    it('does not let a read from during a toggle undo it, for a session', async () => {
+    it('holds a read of the toggled session back until the toggle ends', async () => {
       const { service, settle } = await ready({ enabled: true });
       const sessionId = SessionId.create();
-      const lateAnswer = holdNext(sessionId, {
-        enabled: true,
-        level: 'ask',
-        live: 'ask',
-      });
+      const otherSession = SessionId.create();
+      host.sessions.set(sessionId, 'ask');
+      host.sessions.set(otherSession, 'auto-edit');
       let finishToggle = (): void => undefined;
       rpc.call.mockImplementationOnce(
         () =>
@@ -1009,16 +1006,24 @@ describe('AutopilotStateService', () => {
           }),
       );
       const toggle = service.setPermissionLevel('yolo', sessionId);
-      const read = service.refreshSession(sessionId);
+      const before = reads().length;
+
+      // The host still answers with the level from before the toggle.
+      await service.refreshSession(sessionId);
+      expect(reads().length).toBe(before);
+      expect(service.stateFor(sessionId).permissionLevel).toBe('yolo');
+      // Another session is not held back.
+      await service.refreshSession(otherSession);
+      expect(reads().slice(before)).toEqual([{ sessionId: otherSession }]);
+
+      host.sessions.set(sessionId, 'yolo');
       finishToggle();
       await toggle;
-      rpc.call.mockResolvedValue(rpcError('timeout'));
-      service.handleMessage({ type: MESSAGE_TYPES.AUTOPILOT_CHANGED });
       await settle();
-
-      lateAnswer();
-      await read;
-      await settle();
+      expect(reads().slice(before)).toEqual([
+        { sessionId: otherSession },
+        { sessionId },
+      ]);
       expect(service.stateFor(sessionId).permissionLevel).toBe('yolo');
     });
 

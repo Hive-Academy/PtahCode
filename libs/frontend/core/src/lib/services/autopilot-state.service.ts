@@ -131,6 +131,8 @@ export class AutopilotStateService implements MessageHandler {
   private readonly staleSessions = new Set<SessionId>();
   /** The host changed the saved default while a toggle was in progress. */
   private defaultStale = false;
+  /** The session the toggle in progress re-gates, if any. */
+  private pendingSession: SessionId | null = null;
   /**
    * Autopilot enabled state (the saved default for new and resumed sessions)
    * Read-only signal, updates reactively when toggled
@@ -213,6 +215,12 @@ export class AutopilotStateService implements MessageHandler {
    */
   async refreshSession(sessionId: SessionId): Promise<void> {
     this.boundSessions.add(sessionId);
+    // A read during a toggle of this session may carry the level from before
+    // it. It waits until the toggle ends; other sessions stay free.
+    if (this._isPending() && sessionId === this.pendingSession) {
+      this.staleSessions.add(sessionId);
+      return;
+    }
     const seq = this.nextSeq(sessionId);
     const result = await this.rpc.call('config:autopilot-get', { sessionId });
     if (!result.isSuccess() || !result.data || !this.accept(sessionId, seq)) {
@@ -308,6 +316,7 @@ export class AutopilotStateService implements MessageHandler {
       return;
     }
     this._isPending.set(true);
+    this.pendingSession = sessionId;
     this.cutOff(DEFAULT_SCOPE);
     if (sessionId) {
       this.boundSessions.add(sessionId);
@@ -346,10 +355,7 @@ export class AutopilotStateService implements MessageHandler {
       }
     } finally {
       this._isPending.set(false);
-      // A read that started during the toggle may carry the level from before
-      // it. Only reads that start from here on can show the level after it.
-      this.cutOff(DEFAULT_SCOPE);
-      if (sessionId) this.cutOff(sessionId);
+      this.pendingSession = null;
       if (this.defaultStale) void this.refreshDefault();
       this.defaultStale = false;
       for (const id of this.staleSessions) void this.refreshSession(id);
@@ -443,11 +449,15 @@ export class AutopilotStateService implements MessageHandler {
    * cannot undo them.
    */
   private async refreshDefault(): Promise<void> {
+    if (this._isPending()) {
+      this.defaultStale = true;
+      return;
+    }
     const seq = this.nextSeq(DEFAULT_SCOPE);
     const result = await this.rpc.call('config:autopilot-get', {});
 
     if (result.isSuccess() && result.data) {
-      if (this._isPending() || !this.accept(DEFAULT_SCOPE, seq)) return;
+      if (!this.accept(DEFAULT_SCOPE, seq)) return;
       const { enabled, permissionLevel } = result.data;
       this._enabled.set(enabled);
       if (isPermissionLevel(permissionLevel)) {
