@@ -91,7 +91,8 @@ export type CoordinatorManager = Pick<
   | 'getMessageRoutableAgent'
   | 'sendToAgent'
   | 'getAgentMessageStatus'
->;
+> &
+  Partial<Pick<AgentProcessManager, 'isTurnHeld'>>;
 export type CoordinatorEnvelopeStore = Pick<
   AgentMessageEnvelopeStore,
   | 'ready'

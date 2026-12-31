@@ -16,9 +16,8 @@ describe('AgentMessageDispatcher with a turn that a grant held', () => {
   function heldDirectSend() {
     const h = harness();
     const held = new Set<string>();
-    Object.assign(h.manager, {
-      isTurnHeld: (_agentId: string, messageId: string) => held.has(messageId),
-    });
+    h.manager.isTurnHeld = (_agentId: string, messageId: string) =>
+      held.has(messageId);
     h.setInfo({ status: 'completed' });
     h.sendToAgent.mockImplementationOnce(
       async (
@@ -66,7 +65,7 @@ describe('AgentMessageDispatcher with a turn that a grant held', () => {
 
   it('records a turn as started when it was not held', async () => {
     const h = harness();
-    Object.assign(h.manager, { isTurnHeld: () => false });
+    h.manager.isTurnHeld = () => false;
     h.setInfo({ status: 'running' });
     h.sendToAgent.mockResolvedValueOnce({ mode: 'start-turn' });
     const outcome = await h.coordinator.send(
