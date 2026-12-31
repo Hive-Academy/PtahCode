@@ -921,7 +921,13 @@ describe('explicit Codex provider binding', () => {
       },
     );
 
-    it('opens a lane with a pending reopen again for /compact instead of closing it', async () => {
+    /**
+     * A launched lane whose reopen after a failed turn start a grant refused,
+     * so the next operation has to open the thread again first.
+     */
+    async function pendingReopenLane(
+      onReopen?: (context: FakeContext) => void,
+    ) {
       const g = grantCheck();
       const { h, adapter } = setup('openai-codex');
       let reopened: FakeContext | undefined;
@@ -932,6 +938,7 @@ describe('explicit Codex provider binding', () => {
         if (calls === 1) g.grant.active = true;
         options.beforeSpawn?.();
         reopened = new FakeContext(profile, identity);
+        onReopen?.(reopened);
         return reopened;
       });
       const handle = await adapter.runSdk(
@@ -946,6 +953,15 @@ describe('explicit Codex provider binding', () => {
         );
       const held = await handle.continue?.('held');
       await expect(held?.done).rejects.toBe(g.refusal);
+      const reopenedContext = (): FakeContext => {
+        if (!reopened) throw new Error('The thread was not reopened');
+        return reopened;
+      };
+      return { g, h, handle, reopenedContext, opens: () => calls };
+    }
+
+    it('opens a lane with a pending reopen again for /compact instead of closing it', async () => {
+      const { g, handle, reopenedContext } = await pendingReopenLane();
 
       // The reopen is still refused: /compact keeps the lane, as a turn does.
       const refused = await handle.continue?.('/compact');
@@ -956,9 +972,59 @@ describe('explicit Codex provider binding', () => {
       g.grant.active = false;
       const compacted = await handle.continue?.('/compact');
       await expect(compacted?.done).resolves.toBe(0);
-      if (!reopened) throw new Error('The thread was not reopened');
-      expect(reopened.close).not.toHaveBeenCalled();
+      expect(reopenedContext().close).not.toHaveBeenCalled();
       expect(handle.supportsContinuation?.()).toBe(true);
+    });
+
+    it('opens a lane with a pending reopen again for a skill command', async () => {
+      const skill = {
+        type: 'skill',
+        name: 'session-handoff',
+        path: '/skills/session-handoff/SKILL.md',
+      } as const;
+      const { g, handle, reopenedContext } = await pendingReopenLane(
+        (context) => context.resolveSkillCommand.mockResolvedValue(skill),
+      );
+      // The lookup that needs the reopen is refused by `continue()` itself.
+      await expect(handle.continue?.('/session-handoff go')).rejects.toBe(
+        g.refusal,
+      );
+      expect(handle.supportsContinuation?.()).toBe(true);
+
+      g.grant.active = false;
+      await handle.continue?.('/session-handoff go');
+      expect(reopenedContext().resolveSkillCommand).toHaveBeenCalled();
+      expect(reopenedContext().inputs.at(-1)).toMatchObject({ skill });
+    });
+
+    it('opens a lane with a pending reopen again for a model or effort change', async () => {
+      const { g, handle, reopenedContext } = await pendingReopenLane();
+      await expect(
+        handle.applyTurnSettings?.({ model: 'gpt-x' }),
+      ).rejects.toMatchObject({ field: 'model' });
+      expect(handle.supportsContinuation?.()).toBe(true);
+
+      g.grant.active = false;
+      const update = jest.spyOn(FakeContext.prototype, 'updateNextTurn');
+      await expect(
+        handle.applyTurnSettings?.({ model: 'gpt-x' }),
+      ).resolves.toMatchObject({ model: 'gpt-x', appliesAt: 'next-turn' });
+      expect(update).toHaveBeenCalledWith({ model: 'gpt-x' });
+      expect(reopenedContext()).toBeDefined();
+      update.mockRestore();
+    });
+
+    it('opens a lane with a pending reopen again for the turn options', async () => {
+      const { g, handle, opens } = await pendingReopenLane();
+      await expect(handle.listTurnOptions?.()).rejects.toBe(g.refusal);
+      expect(handle.supportsContinuation?.()).toBe(true);
+      const attempts = opens();
+
+      g.grant.active = false;
+      await expect(handle.listTurnOptions?.()).resolves.toMatchObject({
+        commands: expect.any(Array),
+      });
+      expect(opens()).toBe(attempts + 1);
     });
   });
 
