@@ -24,6 +24,7 @@ import {
   type MachinesRpcMethodName,
 } from '@ptah-extension/shared';
 import { WorkerClientError } from '@ptah-extension/worker-protocol';
+import { unavailableChat } from './chat-ipc';
 import { SshHostTrustError } from './ssh-host-trust';
 import type { TunnelKeyCleanup } from './ssh-tunnel-key';
 import { SshWorkerCommandError } from './ssh-worker-commands';
@@ -301,6 +302,10 @@ export class MachinesRpcHandlers {
           ...(p.reason ? { reason: p.reason } : {}),
         });
       }
+      case 'machines:chat':
+        return unavailableChat(
+          MACHINES_RPC_PARAMS_SCHEMAS[method].parse(params),
+        );
       case 'machines:draft.create':
         return MachineDraftSchema.parse(
           await this.machines.draftCreate(

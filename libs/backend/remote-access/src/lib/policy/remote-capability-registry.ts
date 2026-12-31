@@ -330,6 +330,7 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'gateway:listBindings': HOST_ONLY,
   'gateway:listDiscordGuilds': HOST_ONLY,
   'machines:inventory': HOST_ONLY,
+  'machines:chat': HOST_ONLY,
   'machines:retry': HOST_ONLY,
   'machines:add': HOST_ONLY,
   'machines:pair': HOST_ONLY,

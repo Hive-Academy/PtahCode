@@ -29,6 +29,7 @@ import {
   MachineSecurityProfileSchema,
   resolveMachineSecurityProfile,
 } from './machine-security-profile';
+import type { ChatIPC, ChatReply, PublicMethod } from './remote-chat.types';
 
 // ---------------------------------------------------------------------------
 // Limits (kept equal to the worker's own bounds)
@@ -39,6 +40,12 @@ export const MACHINE_ID_MAX_LENGTH = 256;
 
 /** Max length of a prompt sent to a remote session. */
 export const MACHINE_PROMPT_MAX_LENGTH = 200_000;
+
+/** Max length of an event-log epoch in a `machines:chat` cursor. */
+export const MACHINE_CHAT_EPOCH_MAX_LENGTH = 64;
+
+/** Longest hook wait a `machines:chat` turn may ask for. */
+export const MACHINE_CHAT_HOOK_WAIT_MAX_MS = 3_570_000;
 
 /** Max length of typed pairing-code input (separators and spaces included). */
 export const MACHINE_PAIRING_CODE_INPUT_MAX_LENGTH = 32;
@@ -72,6 +79,7 @@ export const MACHINES_RPC_METHOD_NAMES = [
   'machines:session.continue',
   'machines:session.stop',
   'machines:permission.respond',
+  'machines:chat',
   'machines:draft.create',
   'machines:draft.update',
   'machines:draft.cancel',
@@ -262,6 +270,120 @@ export const MachinesPermissionRespondParamsSchema = z.strictObject({
   reason: z.string().max(2048).optional(),
 });
 
+// `machines:chat` params restate the public chat calls of the worker protocol.
+// Every object is strict: a renderer cannot supply `controllerId`, a protocol
+// profile or a credential, and `controller.bind` and the admin methods are not
+// members. Electron main adds what the worker needs.
+const ChatCounterSchema = z.int().nonnegative();
+const ChatEpochSchema = z.string().min(1).max(MACHINE_CHAT_EPOCH_MAX_LENGTH);
+const ChatScopeSchema = z.strictObject({ workspaceId: IdSchema });
+const ChatSessionSchema = ChatScopeSchema.extend({ sessionId: IdSchema });
+const ChatRefSchema = ChatScopeSchema.extend({
+  workId: IdSchema,
+  generation: ChatCounterSchema,
+});
+const ChatModeSchema = z.enum(['ask', 'auto-edit', 'plan', 'yolo']);
+const ChatQuestionMsSchema = z.int().positive().nullable();
+const ChatCommandSchema = z.strictObject({ operationId: IdSchema });
+const ChatWorkCommandSchema = ChatCommandSchema.extend(ChatRefSchema.shape);
+const ChatPageSchema = z.strictObject({ cursor: IdSchema.optional() });
+const ChatTurnSchema = ChatCommandSchema.extend({
+  ...ChatScopeSchema.shape,
+  prompt: PromptSchema,
+  wait: z.strictObject({
+    questionMs: ChatQuestionMsSchema,
+    hookMs: z.int().positive().max(MACHINE_CHAT_HOOK_WAIT_MAX_MS),
+  }),
+  settings: z.strictObject({
+    mode: ChatModeSchema,
+    model: z.string().min(1),
+    effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).nullable(),
+    catalogRevision: ChatCounterSchema,
+  }),
+});
+function chatCall<Method extends PublicMethod, Params extends z.ZodType>(
+  method: Method,
+  params: Params,
+) {
+  return z.strictObject({ method: z.literal(method), params });
+}
+const ChatViewCallSchema = z.discriminatedUnion('method', [
+  chatCall(
+    'session.attach',
+    ChatSessionSchema.extend({
+      ...ChatPageSchema.shape,
+      cursorPosition: z
+        .strictObject({ epoch: ChatEpochSchema, afterSeq: ChatCounterSchema })
+        .optional(),
+    }),
+  ),
+  chatCall('session.detach', ChatSessionSchema),
+]);
+const ChatPlainCallSchema = z.discriminatedUnion('method', [
+  chatCall('session.start', ChatTurnSchema),
+  chatCall('session.continue', ChatTurnSchema.extend(ChatSessionSchema.shape)),
+  chatCall('models.list', ChatScopeSchema),
+  chatCall(
+    'session.mode.set',
+    ChatCommandSchema.extend({
+      target: z.union([ChatRefSchema, ChatSessionSchema]),
+      revision: ChatCounterSchema,
+      mode: ChatModeSchema,
+    }),
+  ),
+  chatCall(
+    'operation.get',
+    ChatCommandSchema.extend({ workspaceId: IdSchema.nullable() }),
+  ),
+  chatCall('work.list', ChatPageSchema),
+  chatCall(
+    'work.watch',
+    z.strictObject({ epoch: ChatEpochSchema, revision: ChatCounterSchema }),
+  ),
+  chatCall('work.get', ChatRefSchema),
+  chatCall(
+    'work.policy.set',
+    ChatWorkCommandSchema.extend({ questionMs: ChatQuestionMsSchema }),
+  ),
+  chatCall('work.stop', ChatWorkCommandSchema),
+  chatCall(
+    'permission.respond',
+    ChatWorkCommandSchema.extend({
+      requestId: IdSchema,
+      value: z.discriminatedUnion('decision', [
+        z.strictObject({ decision: z.enum(['allow', 'always']) }),
+        z.strictObject({
+          decision: z.literal('deny'),
+          reason: z.string().optional(),
+        }),
+      ]),
+    }),
+  ),
+  chatCall(
+    'question.respond',
+    ChatWorkCommandSchema.extend({
+      requestId: IdSchema,
+      answers: z.record(z.string(), z.string()),
+    }),
+  ),
+  chatCall('capacity.get', EmptyParamsSchema),
+  chatCall(
+    'capacity.set',
+    ChatCommandSchema.extend({ limit: ChatCounterSchema }),
+  ),
+]);
+const ChatConnectionSchema = MachineParamsSchema.extend({
+  workerId: IdSchema,
+  connectionGeneration: ChatCounterSchema,
+});
+export const MachinesChatParamsSchema = z.union([
+  ChatConnectionSchema.extend({
+    call: ChatViewCallSchema,
+    view: z.strictObject({ ownerId: IdSchema, leaseId: IdSchema }),
+  }),
+  ChatConnectionSchema.extend({ call: ChatPlainCallSchema }),
+]);
+
 export type MachinesListParams = z.infer<typeof MachinesListParamsSchema>;
 export type MachinesSshAliasesParams = z.infer<
   typeof MachinesSshAliasesParamsSchema
@@ -450,6 +572,7 @@ export interface MachinesRpcMethodRegistry {
     params: MachinesPermissionRespondParams;
     result: MachinesPermissionRespondResult;
   };
+  'machines:chat': { params: ChatIPC; result: ChatReply };
   'machines:draft.create': {
     params: z.infer<typeof MachinesDraftCreateParamsSchema>;
     result: MachineDraft;
@@ -1099,6 +1222,7 @@ export const MACHINES_RPC_PARAMS_SCHEMAS = {
   'machines:session.continue': MachinesSessionContinueParamsSchema,
   'machines:session.stop': MachinesSessionStopParamsSchema,
   'machines:permission.respond': MachinesPermissionRespondParamsSchema,
+  'machines:chat': MachinesChatParamsSchema,
   'machines:draft.create': MachinesDraftCreateParamsSchema,
   'machines:draft.update': MachinesDraftUpdateParamsSchema,
   'machines:draft.cancel': MachinesDraftCancelParamsSchema,

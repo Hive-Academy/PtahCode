@@ -103,6 +103,14 @@ describe('remote capability registry', () => {
     }
   });
 
+  it('denies machines:chat to a remote browser', () => {
+    expect(remotePolicyOf('machines:chat')).toEqual({ policy: 'host-only' });
+    expect(checkRemoteRpc('machines:chat', {})).toMatchObject({
+      allow: false,
+      errorCode: 'HOST_ONLY',
+    });
+  });
+
   it('contains exactly the shared RPC catalog and is frozen', () => {
     expect(Object.keys(REMOTE_METHOD_POLICIES).sort()).toEqual(
       [...RPC_METHOD_NAMES].sort(),
