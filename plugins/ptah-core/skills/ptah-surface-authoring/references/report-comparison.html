@@ -187,7 +187,8 @@ details > .tablewrap { margin-bottom: 12px; }
 <main class="wrap" id="kit-main"></main>
 <footer class="foot"><div class="wrap" id="kit-footer"></div></footer>
 <script>
-/* Edit only DATA. Plain text only (no markup). Do not write "</script" in a text.
+/* Edit only DATA. Plain text only (no markup). In a text write each "<" as \u003c;
+   a closing script tag there breaks the page (write \u003c/script).
    Leave out a part that you do not have; the page skips it (Risks always shows). null = unknown, never 0.
    kind: 'status' | 'review' | 'comparison' | 'plan'
    title, headline: string (headline = the conclusion as one sentence); asOf: string | null
@@ -260,7 +261,19 @@ const DATA = {
     for (const [name, value] of Object.entries(map)) node.setAttribute(name, value);
     return node;
   };
-  const list = (value) => (Array.isArray(value) ? value.filter((item) => item !== null && item !== undefined) : []);
+  // A missing list is empty. A present value of the wrong shape is a visible fault, never "nothing to report".
+  const list = (value, name) => {
+    if (value === null || value === undefined) return [];
+    if (!Array.isArray(value)) throw new Error(`${name} must be a list`);
+    return value;
+  };
+  const objects = (value, name) => {
+    list(value, name).forEach((item, i) => {
+      if (item === null || typeof item !== 'object' || Array.isArray(item)) throw new Error(`${name}[${i}] must be an object`);
+    });
+    return list(value, name);
+  };
+  const strings = (value, name) => list(value, name).filter((item) => typeof item === 'string' && item.trim());
   const str = (value) => (value === null || value === undefined ? '' : String(value));
   const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
   const fmt = (n) => n.toLocaleString('en-US', { maximumFractionDigits: 2 });
@@ -274,28 +287,31 @@ const DATA = {
     skipped: ['\u2013', 'Skipped', 'idle'], unknown: ['?', 'Unknown', 'idle'],
     ok: ['\u2713', 'OK', 'done'], warn: ['!', 'Warning', 'warn'], error: ['\u2715', 'Problem', 'err'],
   };
+  const UNKNOWN = STATES.unknown;
+  // Listed in sort order. An unrecognized key is unknown and comes first.
   const SEVERITIES = {
+    unknown: UNKNOWN,
     blocking: ['\u2715', 'Blocking', 'err'], fix: ['!', 'Should fix', 'warn'],
     note: ['\u25CB', 'Note', 'idle'], passed: ['\u2713', 'Passed', 'done'],
   };
-  const LEVELS = { high: ['\u25B2', 'High', 'err'], medium: ['\u25C6', 'Medium', 'warn'], low: ['\u25BD', 'Low', 'idle'] };
+  const LEVELS = { unknown: UNKNOWN, high: ['\u25B2', 'High', 'err'], medium: ['\u25C6', 'Medium', 'warn'], low: ['\u25BD', 'Low', 'idle'] };
   const NEED_ORDER = ['blocked', 'failed', 'error', 'review', 'warn'];
-  const pickFrom = (map, key, fallback) => (Object.hasOwn(map, str(key)) ? map[key] : map[fallback]);
-  const stateOf = (key) => pickFrom(STATES, key, 'unknown');
+  const keyIn = (map, key) => (Object.hasOwn(map, str(key)) ? str(key) : 'unknown');
+  const stateOf = (key) => STATES[keyIn(STATES, key)];
   const hidden = (text) => el('span', 'sr', text);
   const tag = ([glyph, word, tone], text) => {
     const shown = str(text) || word;
-    const same = shown.toLowerCase().includes(word.toLowerCase());
-    return el('span', 'st t-' + tone, attrs(el('i', '', glyph), { 'aria-hidden': 'true' }), shown, same ? null : hidden(` (${word})`));
+    const same = !word || shown.toLowerCase() === word.toLowerCase();
+    return el('span', 'st t-' + tone + (word === UNKNOWN[1] ? ' chip' : ''), attrs(el('i', '', glyph), { 'aria-hidden': 'true' }), shown, same ? null : hidden(` (${word})`));
   };
-  const orderOf = (map, key, fallback) => Object.keys(map).indexOf(Object.hasOwn(map, str(key)) ? key : fallback);
+  const orderOf = (map, key) => Object.keys(map).indexOf(keyIn(map, key));
   const needRank = (state) => (NEED_ORDER.indexOf(state) + NEED_ORDER.length + 1) % (NEED_ORDER.length + 1);
 
   // Missing or uncertain values become a dashed chip, never 0.
   const HONEST = /\(estimate\)|\b(?:unknown|not run|not measured|unavailable)\b/gi;
   const honest = (value) => {
     if (typeof value === 'number') return num(value) === null ? [el('span', 'chip', 'unknown')] : [fmt(value)];
-    const text = str(value);
+    const text = typeof value === 'string' ? value.trim() : '';
     if (!text) return [el('span', 'chip', 'unknown')];
     const out = [];
     let from = 0;
@@ -310,9 +326,9 @@ const DATA = {
   const cellNodes = (cell) => (cell !== null && typeof cell === 'object' && cell.state
     ? [tag(stateOf(cell.state), cell.text)] : honest(cell !== null && typeof cell === 'object' ? cell.text : cell));
   const NUMERIC = /^[-+~<>\u2264\u2265\u2212$\u20AC\u00A3]?\s?\d[\d,.]*(?:\s?[-\u2013]\s?\d[\d,.]*)?\s?(?:%|[A-Za-z]{1,7})?$/;
-  const table = (name, columns, rows, pick) => {
-    const heads = list(columns);
-    const body = list(rows).map((row) => (Array.isArray(row) ? row : [row]));
+  const table = (name, where, columns, rows, pick) => {
+    const heads = list(columns, `${where}.columns`);
+    const body = list(rows, `${where}.rows`).map((row, i) => list(row ?? '', `${where}.rows[${i}]`));
     const width = Math.max(heads.length, ...body.map((row) => row.length));
     const cols = Array.from({ length: width }, (_, i) => i);
     const right = cols.map((i) => {
@@ -333,7 +349,7 @@ const DATA = {
       el('tbody', '', body.map(rowNode)))), { tabindex: '0', role: 'region', 'aria-label': name });
   };
   const dataTable = (title, columns, rows) =>
-    el('details', 'data', el('summary', '', 'Data table'), table(`${title}: data table`, columns, rows));
+    el('details', 'data', el('summary', '', 'Data table'), table(`${title}: data table`, 'data table', columns, rows));
 
   let ids = 0;
   const section = (title, cls, ...kids) => {
@@ -348,12 +364,12 @@ const DATA = {
 
   const VISUALS = {
     segments(v) {
-      const parts = list(v.parts);
-      const known = parts.filter((part) => num(part.value) !== null);
+      const parts = objects(v.parts, 'DATA.visual.parts').map((part) => ({ ...part, value: num(part.value) >= 0 ? num(part.value) : null }));
+      const known = parts.filter((part) => part.value !== null);
       const total = known.reduce((sum, part) => sum + part.value, 0);
       const missing = parts.length - known.length;
       const shown = known.filter((part) => part.value > 0);
-      const summary = `Total ${fmt(total)}${missing ? `, without ${plural(missing, 'part')} of unknown size` : ''}.`;
+      const summary = total ? `Total ${fmt(total)}${missing ? `, without ${plural(missing, 'part')} of unknown size` : ''}.` : 'Total unknown.';
       const bar = el('div', 'seg', shown.map((part) => {
         const piece = el('span', 't-' + stateOf(part.state)[2], el('b', '', fmt(part.value)));
         piece.style.flexGrow = String((part.value / total) * 100);
@@ -361,17 +377,19 @@ const DATA = {
       }));
       attrs(bar, { role: 'img', 'aria-label': `${v.title}: ${known.map((part) => `${part.label} ${fmt(part.value)}`).join(', ')}` });
       return [el('p', 'summary', summary), shown.length ? bar : null,
-        el('ul', 'legend', parts.map((part) => el('li', '', tag(stateOf(part.state), part.label), ' ', el('b', '', honest(num(part.value)))))),
+        el('ul', 'legend', parts.map((part) => el('li', '', tag(stateOf(part.state), part.label), ' ', el('b', '', honest(part.value))))),
         dataTable(v.title, ['Part', 'State', 'Count', 'Share'], parts.map((part) => [str(part.label), { text: '', state: part.state || 'unknown' },
-          num(part.value), num(part.value) === null || !total ? null : fmt(Math.round((part.value / total) * 1000) / 10) + '%']))];
+          part.value, part.value === null || !total ? null : fmt(Math.round((part.value / total) * 1000) / 10) + '%']))];
     },
     bars(v) {
-      const rows = list(v.rows).slice().sort((a, b) =>
+      const rows = objects(v.rows, 'DATA.visual.rows').slice().sort((a, b) =>
         (num(b.value) ?? -Infinity) - (num(a.value) ?? -Infinity) || needRank(a.state) - needRank(b.state));
       const known = rows.filter((row) => num(row.value) !== null);
       const max = Math.max(0, ...known.map((row) => row.value));
       const top = known[0];
-      return [top ? el('p', 'summary', `Highest: ${top.label}, ${withUnit(top.value, v.unit)}. ${plural(rows.length, 'row')}, highest first.`) : null,
+      const clear = top && top.value > 0 && top.value !== known[1]?.value;
+      return [el('p', 'summary', clear ? `Highest: ${str(top.label)}, ${withUnit(top.value, v.unit)}. ${plural(rows.length, 'row')}, highest first.`
+        : `No highest value. ${plural(rows.length, 'row')}.`),
         el('ul', 'bars', rows.map((row) => {
           const value = num(row.value);
           return el('li', '',
@@ -383,7 +401,7 @@ const DATA = {
           [str(row.label), num(row.value), row.state ? { text: '', state: row.state } : '\u2013', str(row.note) || '\u2013']))];
     },
     line(v) {
-      const points = list(v.points);
+      const points = objects(v.points, 'DATA.visual.points');
       const known = points.map((p, i) => ({ x: str(p.x), y: num(p.y), i })).filter((p) => p.y !== null);
       const base = v.baseline ? num(v.baseline.value) : null;
       const baseLabel = base === null ? '' : str(v.baseline.label) || 'Baseline';
@@ -441,14 +459,15 @@ const DATA = {
         data];
     },
     steps(v) {
-      const steps = list(v.steps);
+      const steps = objects(v.steps, 'DATA.visual.steps');
+      if (!steps.length) return null;
       const current = steps.findIndex((step) => step.state === 'running');
-      const counts = Object.keys(STATES).map((key) => [key, steps.filter((step) => (Object.hasOwn(STATES, str(step.state)) ? step.state : 'unknown') === key).length])
+      const counts = Object.keys(STATES).map((key) => [key, steps.filter((step) => keyIn(STATES, step.state) === key).length])
         .filter(([, n]) => n > 0).map(([key, n]) => `${n} ${STATES[key][1].toLowerCase()}`);
       return [el('p', 'summary', `${plural(steps.length, 'step')}: ${counts.join(', ')}.`),
         el('ol', 'steps' + (steps.length <= 6 ? ' across' : ''), steps.map((step, i) => {
           const [glyph, word, tone] = stateOf(step.state);
-          const percent = num(step.percent);
+          const percent = num(step.percent) === null ? null : Math.max(0, Math.min(100, step.percent));
           const item = el('li', '', attrs(el('div', 'mark t-' + tone, el('i', '', glyph)), { 'aria-hidden': 'true' }),
             el('div', '', el('h3', '', str(step.label)),
               el('p', 'st t-' + tone, word + (percent === null ? '' : `, ${fmt(percent)}%`)),
@@ -458,20 +477,20 @@ const DATA = {
         }))];
     },
     findings(v) {
-      const rank = (item) => orderOf(SEVERITIES, item.severity, 'note');
-      const items = list(v.items).slice().sort((a, b) => rank(a) - rank(b));
+      const rank = (item) => orderOf(SEVERITIES, item.severity);
+      const items = objects(v.items, 'DATA.visual.items').slice().sort((a, b) => rank(a) - rank(b));
       const counts = Object.keys(SEVERITIES).map((key, i) => [SEVERITIES[key][1].toLowerCase(), items.filter((item) => rank(item) === i).length])
         .filter(([, n]) => n > 0).map(([word, n]) => `${n} ${word}`);
       const [glyph, , tone] = stateOf(v.verdict?.state);
       return [el('div', 'verdict', tag([glyph, '', tone], str(v.verdict?.label) || 'No verdict given'),
         el('span', 'muted', counts.length ? counts.join(', ') : 'No findings listed')),
-      el('ul', 'rows', items.map((item) => el('li', '', el('div', '', tag(pickFrom(SEVERITIES, item.severity, 'note'))),
+      el('ul', 'rows', items.map((item) => el('li', '', el('div', '', tag(SEVERITIES[keyIn(SEVERITIES, item.severity)])),
         el('div', '', el('p', '', str(item.text)), item.location ? el('p', 'loc', str(item.location)) : null))))];
     },
     compare(v) {
-      const pick = Number.isInteger(v.pick) && v.pick >= 0 && v.pick < list(v.rows).length ? v.pick : -1;
-      return [table(v.title, v.columns, v.rows, pick),
-        pick >= 0 && v.pickWhy ? el('p', 'why', el('b', '', `Why ${cellText([].concat(list(v.rows)[pick])[0])}: `), str(v.pickWhy)) : null];
+      const pick = Number.isInteger(v.pick) && v.pick >= 0 && v.pick < list(v.rows, 'DATA.visual.rows').length ? v.pick : -1;
+      return [table(v.title, 'DATA.visual', v.columns, v.rows, pick),
+        pick >= 0 && v.pickWhy ? el('p', 'why', el('b', '', `Why ${cellText(v.rows[pick][0])}: `), str(v.pickWhy)) : null];
     },
   };
 
@@ -483,7 +502,7 @@ const DATA = {
   const needs = (items) => section('Needs you', 'needs',
     el('p', '', `${plural(items.length, 'decision')} for you. Answer in the chat.`),
     el('ol', '', items.map((item, i) => {
-      const options = list(item.options);
+      const options = objects(item.options, `DATA.needs[${i}].options`);
       const best = options.find((option) => option.recommended);
       return el('li', 'need', el('span', 'n', String(i + 1)), el('div', '', el('h3', '', str(item.title)),
         item.why ? el('p', '', str(item.why)) : null,
@@ -492,18 +511,19 @@ const DATA = {
     })));
 
   const risks = (items) => {
-    const rank = (risk) => orderOf(LEVELS, risk.level, 'medium');
+    const rank = (risk) => orderOf(LEVELS, risk.level);
     return section('Risks', '', items.length
       ? el('ul', 'rows', items.slice().sort((a, b) => rank(a) - rank(b)).map((risk) => el('li', '',
-        el('div', '', tag(pickFrom(LEVELS, risk.level, 'medium')), hidden(' risk')),
+        el('div', '', tag(LEVELS[keyIn(LEVELS, risk.level)]), hidden(' risk')),
         el('div', '', el('p', '', el('b', '', str(risk.text))), risk.detail ? el('p', 'muted', str(risk.detail)) : null))))
       : el('p', 'muted', 'No risk named.'));
   };
 
-  const details = (items) => section('Details', '', items.map((item) => {
-    const count = list(item.rows).length;
+  const details = (items) => section('Details', '', items.map((item, i) => {
+    const where = `DATA.details[${i}]`;
+    const count = list(item.rows, `${where}.rows`).length;
     const node = el('details', '', el('summary', '', str(item.title), ' ', el('span', 'muted', `(${plural(count, 'row')})`)),
-      table(str(item.title), item.columns, item.rows));
+      table(str(item.title), where, item.columns, item.rows));
     node.open = count <= 12 && item.open !== false;
     return node;
   }));
@@ -515,7 +535,7 @@ const DATA = {
       target.append(...[build()].flat().filter(Boolean));
     } catch (cause) {
       console.error(`page kit: ${name}`, cause);
-      target.append(el('p', 'st t-err', `This part could not be drawn. Check ${name}.`));
+      target.append(el('p', 'st t-err', `This part could not be drawn. Check ${name}. ${cause.message}.`));
     }
   };
   const report = typeof DATA === 'object' && DATA !== null ? DATA : null;
@@ -525,23 +545,30 @@ const DATA = {
     const kinds = { status: 'Status report', review: 'Review report', comparison: 'Comparison', plan: 'Plan' };
     if (report.title) document.title = str(report.title);
     draw('DATA.title', document.getElementById('kit-header'), () => [
-      el('p', 'eyebrow', pickFrom({ ...kinds, other: 'Report' }, report.kind, 'other')),
+      el('p', 'eyebrow', Object.hasOwn(kinds, str(report.kind)) ? kinds[report.kind] : 'Report'),
       el('h1', '', str(report.title)), el('p', 'headline', str(report.headline))]);
-    if (list(report.tiles).length) draw('DATA.tiles', main, () => attrs(el('section', '', tiles(list(report.tiles))), { 'aria-label': 'Key numbers' }));
-    for (const visual of [report.visual].flat().filter(Boolean)) {
+    // Draws a list of objects and leaves the part out when the list is empty.
+    const part = (key, build) => draw(`DATA.${key}`, main, () => {
+      const items = objects(report[key], `DATA.${key}`);
+      return items.length ? build(items) : null;
+    });
+    part('tiles', (items) => attrs(el('section', '', tiles(items)), { 'aria-label': 'Key numbers' }));
+    for (const visual of [report.visual ?? []].flat()) {
       draw('DATA.visual', main, () => {
-        if (!Object.hasOwn(VISUALS, str(visual.type))) throw new Error(`unknown visual type: ${visual.type}`);
+        if (!Object.hasOwn(VISUALS, str(visual?.type))) throw new Error(`unknown visual type: ${visual?.type}`);
         const named = { ...visual, title: str(visual.title) || 'Overview' };
-        return section(named.title, '', VISUALS[visual.type](named));
+        const body = VISUALS[visual.type](named);
+        return body && section(named.title, '', body);
       });
     }
-    if (list(report.needs).length) draw('DATA.needs', main, () => needs(list(report.needs)));
-    draw('DATA.risks', main, () => risks(list(report.risks)));
-    if (list(report.details).length) draw('DATA.details', main, () => details(list(report.details)));
-    draw('DATA.sources', document.getElementById('kit-footer'), () => [
-      el('p', '', report.asOf ? [el('b', '', 'As of '), str(report.asOf)] : [el('b', '', 'Data time: '), el('span', 'chip', 'unknown')]),
-      el('p', '', el('b', '', 'Sources: '), list(report.sources).join('; ') || 'none named'),
-      el('p', '', el('b', '', 'Not checked: '), list(report.notChecked).join('; ') || 'nothing named')]);
+    part('needs', needs);
+    draw('DATA.risks', main, () => risks(objects(report.risks, 'DATA.risks')));
+    part('details', details);
+    const footer = document.getElementById('kit-footer');
+    draw('DATA.asOf', footer, () =>
+      el('p', '', report.asOf ? [el('b', '', 'As of '), str(report.asOf)] : [el('b', '', 'Data time: '), el('span', 'chip', 'unknown')]));
+    draw('DATA.sources', footer, () => el('p', '', el('b', '', 'Sources: '), strings(report.sources, 'DATA.sources').join('; ') || 'none named'));
+    draw('DATA.notChecked', footer, () => el('p', '', el('b', '', 'Not checked: '), strings(report.notChecked, 'DATA.notChecked').join('; ') || 'nothing named'));
   }
 })();
 

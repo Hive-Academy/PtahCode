@@ -46,14 +46,17 @@ function region(html: string, name: 'css' | 'js' | 'data'): string {
   return html.slice(html.indexOf(start) + start.length, html.indexOf(end));
 }
 
-/** Loads a page and runs its scripts, optionally with another DATA object. */
+/** Loads a page and runs its scripts, optionally with another DATA object or source. */
 function render(
   file: string,
   data?: unknown,
 ): { document: Document; errors: unknown[]; text: string } {
   let html = readPage(file);
   if (data !== undefined) {
-    const source = `\nconst DATA = ${JSON.stringify(data)};\n`;
+    const source =
+      typeof data === 'string'
+        ? data
+        : `\nconst DATA = ${JSON.stringify(data)};\n`;
     html = html.replace(region(html, 'data'), () => source);
   }
   // Each page gets its own window, as it does in the host's frame.
@@ -357,5 +360,168 @@ describe('page kit rendering', () => {
     expect(errors).toHaveLength(1);
     expect(text).toContain('could not be drawn. Check DATA.visual.');
     expect(sectionOf(document, 'Risks')).toBeTruthy();
+  });
+
+  it('draws a closing script tag that is written with \\u003c', () => {
+    const sample = 'Sample: one key dependency has no owner.';
+    const source = region(readPage('report-status.html'), 'data');
+    expect(source).toContain(sample);
+    const { document, errors } = render(
+      'report-status.html',
+      source.replace(sample, () => '\\u003c/script>\\u003cimg src=x>'),
+    );
+    expect(errors).toEqual([]);
+    expect(sectionOf(document, 'Risks').textContent).toContain(
+      '</script><img src=x>',
+    );
+    expect(document.querySelectorAll('img')).toHaveLength(0);
+  });
+
+  it('puts an unknown severity or level first and names it', () => {
+    const { document } = render('page-kit.html', {
+      ...base,
+      visual: {
+        type: 'findings',
+        title: 'Findings',
+        verdict: { state: 'warn', label: 'Check first' },
+        items: [
+          { severity: 'blocking', text: 'b' },
+          { severity: 'critical', text: 'a' },
+        ],
+      },
+      risks: [
+        { level: 'high', text: 'b' },
+        { level: 'severe', text: 'a' },
+      ],
+    });
+    const findings = sectionOf(document, 'Findings');
+    expect(texts(findings, 'li p:first-child')).toEqual(['a', 'b']);
+    expect(texts(findings, 'li .chip')).toEqual(['?Unknown']);
+    expect(texts(findings, '.verdict .muted')).toEqual([
+      '1 unknown, 1 blocking',
+    ]);
+    const risks = sectionOf(document, 'Risks');
+    expect(texts(risks, 'li b')).toEqual(['a', 'b']);
+    expect(texts(risks, 'li .chip')).toEqual(['?Unknown']);
+  });
+
+  it.each([
+    [{ risks: 'one risk' }, 'DATA.risks must be a list'],
+    [{ risks: ['text'] }, 'DATA.risks[0] must be an object'],
+    [{ needs: { title: 'x' } }, 'DATA.needs must be a list'],
+    [{ tiles: 'x' }, 'DATA.tiles must be a list'],
+    [{ sources: 'x' }, 'DATA.sources must be a list'],
+    [
+      { details: [{ title: 'x', columns: ['a'], rows: ['b'] }] },
+      'DATA.details[0].rows[0] must be a list',
+    ],
+    [
+      { visual: { type: 'findings', title: 'x', items: 'y' } },
+      'DATA.visual.items must be a list',
+    ],
+  ])('shows a visible line for wrong DATA %j', (wrong, message) => {
+    const { text } = render('page-kit.html', { ...base, ...wrong });
+    expect(text).toContain(message);
+    expect(text.includes('No risk named.')).toBe(!('risks' in wrong));
+    expect(text).toContain('Data time: unknown');
+  });
+
+  it('draws a line with one point', () => {
+    const { document, errors } = render('page-kit.html', {
+      ...base,
+      visual: { type: 'line', title: 'Line', points: [{ x: 'a', y: 9 }] },
+    });
+    const line = sectionOf(document, 'Line');
+    expect(errors).toEqual([]);
+    expect(texts(line, '.summary')[0]).toMatch(/^Latest: 9 \(a\)\./);
+    expect(line.querySelectorAll('.dot')).toHaveLength(1);
+    expect(line.innerHTML).not.toMatch(/NaN|Infinity/);
+  });
+
+  it.each([
+    [0, 0],
+    [4, 4],
+  ])('names no highest bar for the values %d and %d', (a, b) => {
+    const { document } = render('page-kit.html', {
+      ...base,
+      visual: {
+        type: 'bars',
+        title: 'Bars',
+        rows: [
+          { label: 'x', value: a },
+          { label: 'y', value: b },
+        ],
+      },
+    });
+    expect(texts(sectionOf(document, 'Bars'), '.summary')).toEqual([
+      'No highest value. 2 rows.',
+    ]);
+  });
+
+  it('gives no total when each part is unknown', () => {
+    const { document } = render('page-kit.html', {
+      ...base,
+      visual: {
+        type: 'segments',
+        title: 'Parts',
+        parts: [
+          { label: 'x', value: -1, state: 'done' },
+          { label: 'y', value: '5', state: 'done' },
+          { label: 'z', value: null, state: 'done' },
+        ],
+      },
+    });
+    const parts = sectionOf(document, 'Parts');
+    expect(texts(parts, '.summary')).toEqual(['Total unknown.']);
+    expect(texts(parts, '.legend b')).toEqual(Array(3).fill('unknown'));
+  });
+
+  it('clamps the percent of a step in the text and in the bar', () => {
+    const { document } = render('page-kit.html', {
+      ...base,
+      visual: {
+        type: 'steps',
+        title: 'Steps',
+        steps: [
+          { label: 'a', state: 'done', percent: 140 },
+          { label: 'b', state: 'running', percent: -5 },
+        ],
+      },
+    });
+    const steps = sectionOf(document, 'Steps');
+    expect(texts(steps, 'li .st')).toEqual(['Done, 100%', 'Running, 0%']);
+    const widths = [...steps.querySelectorAll<HTMLElement>('.track > i')].map(
+      (fill) => fill.style.width,
+    );
+    expect(widths).toEqual(['100%', '0%']);
+  });
+
+  it('omits a steps visual without steps', () => {
+    const { document } = render('page-kit.html', {
+      ...base,
+      visual: { type: 'steps', title: 'Steps', steps: [] },
+    });
+    expect(texts(document, 'main h2')).toEqual(['Risks']);
+  });
+
+  it('keeps the state word unless the text is exactly that word', () => {
+    const { document, text } = render('page-kit.html', {
+      ...base,
+      tiles: [{ label: 'Flag', value: false }],
+      sources: ['Sample source', 7, { a: 1 }],
+      details: [
+        {
+          title: 'States',
+          columns: ['State'],
+          rows: [
+            [{ text: 'Token', state: 'ok' }],
+            [{ text: 'ok', state: 'ok' }],
+          ],
+        },
+      ],
+    });
+    expect(texts(document, 'tbody th .sr')).toEqual([' (OK)']);
+    expect(texts(document, '.tile .val')).toEqual(['unknown']);
+    expect(text).toContain('Sources: Sample sourceNot checked');
   });
 });

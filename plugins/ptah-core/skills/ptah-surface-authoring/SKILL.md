@@ -159,7 +159,7 @@ Do not write a report page from nothing. Copy a template, replace its one `const
 | What is the plan and where are we in it? | [report-plan.html](references/report-plan.html) | `steps` |
 
 2. `cp` the template to `.ptah/tmp/<name>.html` in the workspace. Do not read the whole file: use the Edit tool on the `const DATA` object only. [page-kit.html](references/page-kit.html) shows every component and the full `DATA` shape (`tiles`, one `visual`, `needs`, `risks`, `details`, `sources`, `notChecked`, `asOf`); `line` charts exist only there.
-3. Fill `DATA` with verified values. A value you do not know is `null` (shown as "unknown"), never `0`. Write "(estimate)" in the text of an estimate. Set `asOf` to the time of the data. List what you did not check in `notChecked`.
+3. Fill `DATA` with verified values. A value you do not know is `null` (shown as "unknown"), never `0`. Write "(estimate)" in the text of an estimate. Set `asOf` to the time of the data. List what you did not check in `notChecked`. Inside a text, write each `<` as `\u003c` (so a closing script tag starts with `\u003c/script`); a literal closing script tag breaks the page.
 4. Keep the order the kit gives: headline, key numbers, one main visual, Needs you, Risks, details, footer. Risks are always visible. A needed decision goes in `needs` with one recommended option.
 5. Do not edit the CSS or the script between the `ptah-page-kit` markers; the five files carry the same text there. Change it only when no template fits, and then follow the design rules in the switch text (one accent, light and dark, 360 px, keyboard, reduced motion).
 6. Publish with `ptah_artifact_publish { title, path }`, then describe the page in at most three lines. A new publish is a new page.
