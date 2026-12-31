@@ -226,6 +226,42 @@ export function chatVoiceOrb(
           </span>
         </ptah-alert>
       }
+      @if (delegateOffer()) {
+        <ptah-alert
+          class="w-full"
+          tone="info"
+          [compact]="true"
+          data-testid="chat-voice-delegate-hint"
+        >
+          <span
+            >Voice works best when Ptah answers first and hands longer work to a
+            helper. Turn on Delegate first?</span
+          >
+          <span alertAction class="flex gap-1">
+            <button
+              type="button"
+              ptahButton
+              variant="outline"
+              size="sm"
+              data-testid="chat-voice-delegate-hint-enable"
+              (click)="delegateEnable.emit()"
+            >
+              Turn on
+            </button>
+            <button
+              type="button"
+              ptahButton
+              variant="ghost"
+              size="sm"
+              aria-label="Dismiss the Delegate first hint"
+              data-testid="chat-voice-delegate-hint-dismiss"
+              (click)="delegateDismiss.emit()"
+            >
+              Not now
+            </button>
+          </span>
+        </ptah-alert>
+      }
       @if (alert(); as row) {
         <ptah-alert
           class="w-full"
@@ -263,6 +299,8 @@ export class ChatVoiceStageComponent {
   public readonly answersQuestion = input(false);
   /** The model writes no spoken block, so Ptah reads the reply itself. */
   public readonly readsWrittenReply = input(false);
+  /** Offers the Delegate first switch once; the composer decides when. */
+  public readonly delegateOffer = input(false);
   /** The id of the text field that holds the draft. */
   public readonly draftId = input.required<string>();
 
@@ -275,6 +313,8 @@ export class ChatVoiceStageComponent {
   public readonly announce = input(true);
 
   public readonly action = output<ChatVoiceStageAction>();
+  public readonly delegateEnable = output<void>();
+  public readonly delegateDismiss = output<void>();
   public readonly modeChange = output<VoiceMicMode>();
   public readonly retryClip = output<ClipSlotId>();
   public readonly removeClip = output<ClipSlotId>();

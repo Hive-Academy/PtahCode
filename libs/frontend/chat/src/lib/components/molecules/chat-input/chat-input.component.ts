@@ -72,6 +72,7 @@ import {
   type ChatVoiceComposer,
   ChatVoiceRegistry,
 } from '../../../services/chat-voice/chat-voice-registry.service';
+import { DelegateFirstHintService } from '../../../services/chat-voice/delegate-first-hint.service';
 import {
   SessionGitStatsStore,
   sessionBranch,
@@ -395,11 +396,14 @@ function folderName(root: string): string {
                   [store]="session.store"
                   [answersQuestion]="voice.answersQuestion()"
                   [readsWrittenReply]="session.blocklessReplies() >= 3"
+                  [delegateOffer]="delegateHintOffer()"
                   [draftId]="inputId"
                   [keptText]="session.textBeforeCapture()"
                   [showModes]="voice.micModesAvailable"
                   [announce]="!isCompact()"
                   (action)="onVoiceAction($event)"
+                  (delegateEnable)="onDelegateHintEnable()"
+                  (delegateDismiss)="delegateHint.dismiss()"
                   (modeChange)="onVoiceModeChange($event)"
                   (retryClip)="onFailedClip($event, true)"
                   (removeClip)="onFailedClip($event, false)"
@@ -954,6 +958,22 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   protected readonly delegateFirstEnabled = computed(
     () => this.resolvedTab()?.delegateFirst === true,
   );
+
+  protected readonly delegateHint = inject(DelegateFirstHintService);
+
+  /** The one-time offer of Delegate first while live voice runs in this chat. */
+  protected readonly delegateHintOffer = computed(() =>
+    this.delegateHint.offerFor(
+      this.resolvedTab(),
+      this.knownDelegateFirstProvider(),
+    ),
+  );
+
+  protected onDelegateHintEnable(): void {
+    const tabId = this.composerTabId();
+    if (tabId) this.tabManager.setDelegateFirst(tabId, true);
+    this.delegateHint.dismiss();
+  }
 
   protected onDelegateFirstChange(event: Event): void {
     if (

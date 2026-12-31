@@ -64,6 +64,7 @@ describe('ChatInputComponent live voice', () => {
   const activeTabId = signal<string | null>('a');
   const held = signal<string | null>(null);
   const pageActive = signal(true);
+  const setDelegateFirst = jest.fn();
   let tabs: ReturnType<typeof voiceTabs>;
   let rpc: ReturnType<typeof voiceRpc>;
   let devices: ReturnType<typeof stubVoiceDevices>;
@@ -118,6 +119,7 @@ describe('ChatInputComponent live voice', () => {
           useValue: {
             ...tabs,
             activeTabId,
+            setDelegateFirst,
             activeTabQueuedContent: signal(null),
           },
         },
@@ -412,6 +414,69 @@ describe('ChatInputComponent live voice', () => {
     await settle();
     expect(byId('caption-strip')?.textContent).toContain('Three tests fail.');
     expect(byId('caption-strip')?.getAttribute('aria-hidden')).toBe('true');
+  });
+
+  describe('the Delegate first hint', () => {
+    const KEY = 'ptah.voice.delegateFirstHint.dismissed';
+    const hint = () => byId('chat-voice-delegate-hint');
+
+    beforeEach(() => {
+      localStorage.removeItem(KEY);
+      setDelegateFirst.mockClear();
+    });
+    afterAll(() => localStorage.removeItem(KEY));
+
+    it('offers the switch once voice starts and changes nothing by itself', async () => {
+      configure();
+      await create();
+      expect(hint()).toBeNull();
+      await toggle();
+      expect(hint()?.textContent).toContain('Delegate first');
+      expect(setDelegateFirst).not.toHaveBeenCalled();
+    });
+
+    it('turns the switch on from the hint and does not come back', async () => {
+      configure();
+      await create();
+      await toggle();
+      byId('chat-voice-delegate-hint-enable')?.click();
+      await settle();
+      expect(setDelegateFirst).toHaveBeenCalledWith('a', true);
+      expect(hint()).toBeNull();
+      await toggle();
+      await toggle();
+      expect(hint()).toBeNull();
+    });
+
+    it('stays away after a dismissal, when voice starts again', async () => {
+      configure();
+      await create();
+      await toggle();
+      byId('chat-voice-delegate-hint-dismiss')?.click();
+      await settle();
+      expect(hint()).toBeNull();
+      expect(setDelegateFirst).not.toHaveBeenCalled();
+      await toggle();
+      await toggle();
+      expect(hint()).toBeNull();
+    });
+
+    it('does not show when the switch is on or the provider has none', async () => {
+      tabs.tabs.set([
+        { id: 'a', status: 'loaded', delegateFirst: true },
+        { id: 'b', status: 'loaded', providerId: 'ptah-cli' },
+      ]);
+      configure();
+      await create();
+      await toggle();
+      expect(hint()).toBeNull();
+      await toggle();
+      activeTabId.set('b');
+      await settle();
+      await toggle();
+      expect(byId('chat-voice-stage')).not.toBeNull();
+      expect(hint()).toBeNull();
+    });
   });
 
   it('says where speech goes before the user turns it on', async () => {
