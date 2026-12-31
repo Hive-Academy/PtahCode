@@ -1015,7 +1015,7 @@ export class AgentMessageRouter {
       // A grant-held entry: its envelope is back at `not-started` first, then
       // `dispatching` is written again. A cancel that won in between throws
       // `AgentMessageDispatchWithdrawnError` below, so nothing is sent.
-      await entry.heldWrite;
+      if (entry.heldWrite) await entry.heldWrite;
       await this.journal.markDispatching(entry.messageId);
       return 'ok';
     } catch (error: unknown) {
