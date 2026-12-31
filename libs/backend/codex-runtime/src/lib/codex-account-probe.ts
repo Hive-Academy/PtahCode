@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname } from 'node:path';
-import { buildCodexExecutionProfile, type CodexExecutionProfileInput } from './codex-execution-profile';
+import {
+  buildCodexExecutionProfile,
+  type CodexExecutionProfileInput,
+} from './codex-execution-profile';
 import type { CodexHomeAuthEvent } from './codex-home-auth-reader';
 import { usageResult } from './codex-account-usage-client';
 import type { CodexAccountUsageResult } from './codex-account-usage.types';
@@ -108,7 +111,10 @@ export class CodexAccountProbe {
   private readonly homes = new Map<string, HomeState>();
   private readonly active = new Set<Promise<CodexAccountProbeResult>>();
   private closed = false;
-  private readonly listeners = new Map<string, Set<(event: CodexHomeAuthEvent) => void>>();
+  private readonly listeners = new Map<
+    string,
+    Set<(event: CodexHomeAuthEvent) => void>
+  >();
   private generation = 0;
 
   watch(home: string, listener: (event: CodexHomeAuthEvent) => void) {
@@ -128,7 +134,11 @@ export class CodexAccountProbe {
   accountUpdated(home: string): void {
     const key = normalizeCodexHomeKey(home, process.platform);
     this.clearCache(key);
-    const event: CodexHomeAuthEvent = { home: key, generation: ++this.generation, kind: 'changed' };
+    const event: CodexHomeAuthEvent = {
+      home: key,
+      generation: ++this.generation,
+      kind: 'changed',
+    };
     for (const listener of this.listeners.get(key) ?? []) {
       try {
         listener(event);
@@ -491,7 +501,9 @@ function pathEntry(
   }
 }
 
-export function buildCodexAccountProbeProfile(home: string): CodexExecutionProfile {
+export function buildCodexAccountProbeProfile(
+  home: string,
+): CodexExecutionProfile {
   const cwd = realPath(tmpdir());
   const paths: CodexExecutionProfileInput['paths'] = {
     platform: process.platform === 'win32' ? 'win32' : 'posix',
