@@ -365,6 +365,29 @@ describe('GitInfoService paths (real git)', () => {
     },
   );
 
+  it('refuses to unstage a protected rename that a copy hides', async () => {
+    const repo = makeRepo();
+    const lines = Array.from({ length: 40 }, (_, i) => `line ${i}\n`).join('');
+    fs.writeFileSync(path.join(repo, 'template.txt'), lines);
+    fs.writeFileSync(path.join(repo, '.env'), `${lines}extra\n`);
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'init');
+    git(repo, 'config', 'status.renames', 'copies');
+    git(repo, 'mv', '.env', 'safe.txt');
+    fs.writeFileSync(path.join(repo, 'safe.txt'), lines);
+    fs.appendFileSync(path.join(repo, 'template.txt'), 'changed\n');
+    git(repo, 'add', '.');
+    const before = git(repo, 'status', '--porcelain');
+    expect(before).toContain('C  template.txt -> safe.txt');
+    const result = await service.unstageFiles(
+      repo,
+      ['safe.txt'],
+      denyProtected,
+    );
+    expect(result.success).toBe(false);
+    expect(git(repo, 'status', '--porcelain')).toBe(before);
+  });
+
   it.each([
     ['source.txt', 'copy.txt'],
     ['copy.txt', 'source.txt'],
