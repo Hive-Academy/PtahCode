@@ -19,6 +19,7 @@ import {
   type SessionTurnState,
   type TurnStallNotice,
 } from '@ptah-extension/shared';
+import type { Target } from './chat-target';
 
 /**
  * Options for sending a message (options bag pattern).
@@ -617,6 +618,15 @@ export interface TabState {
 
   /** Real Claude CLI session UUID (null if draft) */
   claudeSessionId: SessionId | null;
+
+  /**
+   * Where this tab's chat runs. Absent on every record written before remote
+   * chat, which is a local tab. Read it through `readTabTarget` in chat-state:
+   * a stored value is external input. `claudeSessionId` stays null on a remote
+   * tab.
+   */
+  target?: Target;
+
   /** Stored canonical provider for the bound session, when known. */
   providerId?: string;
 
