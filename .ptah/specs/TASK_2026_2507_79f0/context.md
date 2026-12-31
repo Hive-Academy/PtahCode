@@ -13,7 +13,7 @@ Phase P2 of epic TASK_2026_2505_6fb7. P1 is on main (PR #2082). The requirements
   It adds no RPC, no renderer and no real backend, so nothing can start a grant.
 - **PR-C** (open): the `desktopControl:getState` and `desktopControl:revoke` RPCs with their host
   port, the renderer consent prompt and the stop control. The two RPCs exist as commit
-  `3309b663f3` on the unpushed branch `feat/desktop-control-state-rpc`; the renderer part is
+  `3309b663f3` on the branch `feat/desktop-control-state-rpc`; the renderer part is
   not started.
 - **PR-D** (open): the user handoff for `ptah_desktop_type_text`. It exists as commit
   `e34ec707e7` on the same branch, and it builds on PR-C.
