@@ -11,8 +11,6 @@ import type {
 } from '@ptah-extension/memory-contracts';
 import {
   PLATFORM_TOKENS,
-  resolveMcpSessionWiring,
-  type IMcpServerStatus,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import type { IBackgroundTargetResolver } from '../auth/background-target-resolver.port';
@@ -33,9 +31,18 @@ import {
   MEMORY_CURATOR_QUERY_LANE,
   USER_ACTION_QUERY_LANE,
 } from '../internal-query/internal-query-concurrency-gate';
-import { buildExtractUserPrompt, EXTRACT_SYSTEM_PROMPT } from './extract-prompt';
-import { ExtractedDraftSchema, ExtractedResponseSchema } from './extract.schema';
-import { buildResolveUserPrompt, RESOLVE_SYSTEM_PROMPT } from './resolve-prompt';
+import {
+  buildExtractUserPrompt,
+  EXTRACT_SYSTEM_PROMPT,
+} from './extract-prompt';
+import {
+  ExtractedDraftSchema,
+  ExtractedResponseSchema,
+} from './extract.schema';
+import {
+  buildResolveUserPrompt,
+  RESOLVE_SYSTEM_PROMPT,
+} from './resolve-prompt';
 import { ResolvedDraftSchema, ResolvedResponseSchema } from './resolve.schema';
 import { CuratorLlmQueryError } from './curator-llm-query.error';
 import type { ModelDispatchRoute } from './model-dispatch-provenance';
@@ -58,12 +65,20 @@ const NATIVE_SIBLING: Readonly<Record<string, string>> = {
 };
 
 // Input schemas describe the JSON before the curator normalizes individual drafts.
-const extractSchema = z.toJSONSchema(ExtractedResponseSchema.extend({
-  memories: z.array(ExtractedDraftSchema),
-}), { io: 'input', unrepresentable: 'any' });
-const resolveSchema = z.toJSONSchema(ResolvedResponseSchema.extend({
-  memories: z.array(z.intersection(ExtractedDraftSchema, ResolvedDraftSchema)),
-}), { io: 'input', unrepresentable: 'any' });
+const extractSchema = z.toJSONSchema(
+  ExtractedResponseSchema.extend({
+    memories: z.array(ExtractedDraftSchema),
+  }),
+  { io: 'input', unrepresentable: 'any' },
+);
+const resolveSchema = z.toJSONSchema(
+  ResolvedResponseSchema.extend({
+    memories: z.array(
+      z.intersection(ExtractedDraftSchema, ResolvedDraftSchema),
+    ),
+  }),
+  { io: 'input', unrepresentable: 'any' },
+);
 
 const CALLS = {
   extract: { systemPrompt: EXTRACT_SYSTEM_PROMPT, outputSchema: extractSchema },
@@ -76,12 +91,15 @@ type Stalled = Extract<CuratorExtraction, { status: 'stalled' }> & {
   readonly retryAfterMs?: number;
 };
 type NoOutput = Extract<CuratorExtraction, { status: 'no-output' }>;
-type CuratorQueryOutcome = Stalled | NoOutput | {
-  readonly status: 'answered';
-  readonly json: unknown;
-  readonly runtime: BackgroundRunResult['runtime'];
-  readonly toolCalls: BackgroundRunResult['toolCalls'];
-};
+type CuratorQueryOutcome =
+  | Stalled
+  | NoOutput
+  | {
+      readonly status: 'answered';
+      readonly json: unknown;
+      readonly runtime: BackgroundRunResult['runtime'];
+      readonly toolCalls: BackgroundRunResult['toolCalls'];
+    };
 
 /** Keep the SDK model as a tier alias so its one-shot resolver applies the selected auth environment. */
 export const CURATOR_DEFAULT_MODEL_TIER = 'haiku';
@@ -96,11 +114,15 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
     private readonly workspace: IWorkspaceProvider,
     @inject(SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER)
-    private readonly targetResolver: Pick<IBackgroundTargetResolver, 'resolveTarget' | 'resolveFallbackTarget'>,
+    private readonly targetResolver: Pick<
+      IBackgroundTargetResolver,
+      'resolveTarget' | 'resolveFallbackTarget'
+    >,
     @inject(BackgroundEligibilityService)
-    private readonly eligibility: Pick<BackgroundEligibilityService, 'decideCell'>,
-    @inject(PLATFORM_TOKENS.MCP_SERVER_STATUS, { isOptional: true })
-    private readonly mcpServerStatus: IMcpServerStatus | null = null,
+    private readonly eligibility: Pick<
+      BackgroundEligibilityService,
+      'decideCell'
+    >,
   ) {}
 
   async extract(
@@ -108,7 +130,12 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
     signal?: AbortSignal,
     options: CuratorCallOptions = {},
   ): Promise<CuratorExtraction> {
-    const outcome = await this.runQuery('extract', buildExtractUserPrompt(transcript), signal, options);
+    const outcome = await this.runQuery(
+      'extract',
+      buildExtractUserPrompt(transcript),
+      signal,
+      options,
+    );
     if (outcome.status !== 'answered') return outcome;
 
     const drafts = this.parseDrafts(outcome.json, outcome.runtime);
@@ -124,9 +151,15 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
     options: CuratorCallOptions = {},
   ): Promise<readonly ResolvedMemoryDraft[]> {
     if (drafts.length === 0) return [];
-    if (related.length === 0) return drafts.map((draft) => ({ ...draft, mergeTargetId: null }));
+    if (related.length === 0)
+      return drafts.map((draft) => ({ ...draft, mergeTargetId: null }));
 
-    const outcome = await this.runQuery('resolve', buildResolveUserPrompt(drafts, related), signal, options);
+    const outcome = await this.runQuery(
+      'resolve',
+      buildResolveUserPrompt(drafts, related),
+      signal,
+      options,
+    );
     return outcome.status === 'answered'
       ? this.parseResolved(outcome.json, drafts)
       : drafts.map((draft) => ({ ...draft, mergeTargetId: null }));
@@ -134,11 +167,17 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
 
   private configuredModel(): string {
     try {
-      const model = this.workspace.getConfiguration<string>(CURATOR_MODEL_SECTION, CURATOR_MODEL_KEY, '');
+      const model = this.workspace.getConfiguration<string>(
+        CURATOR_MODEL_SECTION,
+        CURATOR_MODEL_KEY,
+        '',
+      );
       return typeof model === 'string' ? model.trim() : '';
     } catch {
       // degradation-audit: reported - logged below; the run continues on the provider default.
-      this.logger.warn('[memory-curator] curator model resolution failed; using the provider default');
+      this.logger.warn(
+        '[memory-curator] curator model resolution failed; using the provider default',
+      );
       return '';
     }
   }
@@ -151,16 +190,24 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
   ): Promise<CuratorQueryOutcome> {
     let providerId: string;
     try {
-      const pin = this.workspace.getConfiguration<string>(CURATOR_MODEL_SECTION, CURATOR_PROVIDER_KEY, '');
+      const pin = this.workspace.getConfiguration<string>(
+        CURATOR_MODEL_SECTION,
+        CURATOR_PROVIDER_KEY,
+        '',
+      );
       providerId = typeof pin === 'string' ? pin.trim() : '';
     } catch {
-      throw new CuratorLlmQueryError('The memory curator could not read its provider setting.');
+      throw new CuratorLlmQueryError(
+        'The memory curator could not read its provider setting.',
+      );
     }
     const model = this.configuredModel();
     const root = options.workspaceRoot;
     const workspaceRoot = typeof root === 'string' && root.trim() ? root : '';
-    const lane = options.userInitiated === true ? USER_ACTION_QUERY_LANE : MEMORY_CURATOR_QUERY_LANE;
-    const mcp = resolveMcpSessionWiring(this.mcpServerStatus);
+    const lane =
+      options.userInitiated === true
+        ? USER_ACTION_QUERY_LANE
+        : MEMORY_CURATOR_QUERY_LANE;
     const request = {
       role: 'memory-curator',
       scope: 'mainAgent',
@@ -170,9 +217,9 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
       cwd: workspaceRoot || os.homedir(),
       prompt,
       ...CALLS[callKind],
-      toolPolicy: 'default',
-      ptahMcp: mcp.mcpServerRunning ? 'optional' : 'off',
-      mcp: { running: mcp.mcpServerRunning, port: mcp.mcpPort },
+      // Curation works only from the text in the prompt.
+      toolPolicy: 'none',
+      ptahMcp: 'off',
       maxTurns: CURATOR_MAX_TURNS,
       timeoutMs: CURATOR_BACKGROUND_TIMEOUT_MS,
       maxToolEvents: CURATOR_MAX_TOOL_EVENTS,
@@ -190,18 +237,33 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
       try {
         result = await this.dispatch(request, null);
       } catch (error) {
-        if (!providerId || !isBackgroundRunError(error) || error.cause !== 'auth' ||
-            error.code === 'active-provider-changed') throw error;
+        if (
+          !providerId ||
+          !isBackgroundRunError(error) ||
+          error.cause !== 'auth' ||
+          error.code === 'active-provider-changed'
+        )
+          throw error;
         originalPin = providerId;
         try {
-          result = await this.dispatch({ ...request, providerId: '', model: '' }, providerId);
+          result = await this.dispatch(
+            { ...request, providerId: '', model: '' },
+            providerId,
+          );
         } catch (fallbackError) {
-          if (isBackgroundRunError(fallbackError) &&
-              (fallbackError.cause === 'cancelled' || fallbackError.code === 'queue-slot-timeout' ||
-                fallbackError.code === 'sdk-query-failed')) {
+          if (
+            isBackgroundRunError(fallbackError) &&
+            (fallbackError.cause === 'cancelled' ||
+              fallbackError.code === 'queue-slot-timeout' ||
+              fallbackError.code === 'sdk-query-failed')
+          ) {
             throw fallbackError;
           }
-          throw new BackgroundRunError('auth', { providerId, code: error.code, jobId: error.jobId });
+          throw new BackgroundRunError('auth', {
+            providerId,
+            code: error.code,
+            jobId: error.jobId,
+          });
         }
       }
     } catch (error) {
@@ -215,7 +277,9 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
         {
           maxTurns: request.maxTurns,
           toolUses: toolCalls.length,
-          toolNames: [...new Set(toolCalls.map(({ name }) => name).filter(Boolean))],
+          toolNames: [
+            ...new Set(toolCalls.map(({ name }) => name).filter(Boolean)),
+          ],
         },
       );
     }
@@ -231,7 +295,12 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
     const { runtime } = result;
     const json = runtime === 'claude-sdk' ? undefined : result.json;
     return json !== undefined || text.length
-      ? { status: 'answered', json: json === undefined ? this.extractJsonObject(text) : json, runtime, toolCalls }
+      ? {
+          status: 'answered',
+          json: json === undefined ? this.extractJsonObject(text) : json,
+          runtime,
+          toolCalls,
+        }
       : this.noOutput(toolCalls);
   }
 
@@ -256,9 +325,16 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
 
       // The SDK's existing text response and provenance are part of its curator config.
       launch.outputSchema = undefined;
-      const route = { component: 'memory-curator', laneId: request.lane } as const;
+      const route = {
+        component: 'memory-curator',
+        laneId: request.lane,
+      } as const;
       launch.dispatch = target.auth
-        ? { ...route, providerSource: 'override', overrideProviderId: target.providerId }
+        ? {
+            ...route,
+            providerSource: 'override',
+            overrideProviderId: target.providerId,
+          }
         : { ...route, providerSource: 'ride-active' };
       if (fallback) return target;
 
@@ -275,44 +351,76 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
     pinnedProviderId: string,
     signal: AbortSignal,
   ): Promise<BackgroundRunTarget> {
-    const target = await this.targetResolver.resolveFallbackTarget(request.role, request.workspaceRoot, signal);
+    const target = await this.targetResolver.resolveFallbackTarget(
+      request.role,
+      request.workspaceRoot,
+      signal,
+    );
     signal.throwIfAborted();
     // The caller reports the original pinned auth failure for this refusal.
     if (NATIVE_SIBLING[pinnedProviderId] === target.providerId) {
       throw new BackgroundRunError('auth', { providerId: pinnedProviderId });
     }
-    const admission = await this.eligibility.decideCell('memory-curator', target.providerId, {
-      workspaceRoot: request.workspaceRoot,
-      signal,
-    });
+    const admission = await this.eligibility.decideCell(
+      'memory-curator',
+      target.providerId,
+      {
+        workspaceRoot: request.workspaceRoot,
+        signal,
+      },
+    );
     // Admission permits only authenticated and checked-on-open providers. The latter
     // carries this disclosure on every dispatchable decision.
-    if (!admission.dispatchable || admission.disclosures.includes('checked-on-open')) {
+    if (
+      !admission.dispatchable ||
+      admission.disclosures.includes('checked-on-open')
+    ) {
       throw new BackgroundRunError('auth', { providerId: target.providerId });
     }
     return target;
   }
 
-  private failure(error: unknown, callKind: CallKind, originalPin?: string): CuratorQueryOutcome {
+  private failure(
+    error: unknown,
+    callKind: CallKind,
+    originalPin?: string,
+  ): CuratorQueryOutcome {
     if (!isBackgroundRunError(error) || error.code === 'sdk-query-failed') {
-      throw new CuratorLlmQueryError('The memory curator could not complete its language-model query.');
+      throw new CuratorLlmQueryError(
+        'The memory curator could not complete its language-model query.',
+      );
     }
     const { cause, providerId, retryAfterMs } = error;
-    if (cause === 'cancelled') throw new DOMException('Memory curation was cancelled.', 'AbortError');
+    if (cause === 'cancelled')
+      throw new DOMException('Memory curation was cancelled.', 'AbortError');
     if (error.code === 'queue-slot-timeout') {
       // CuratorWindowRunner recognizes this name in the error chain across package boundaries.
-      const queueTimeout = new Error('Internal query timed out waiting for a concurrency slot.');
+      const queueTimeout = new Error(
+        'Internal query timed out waiting for a concurrency slot.',
+      );
       queueTimeout.name = 'InternalQueryQueueTimeoutError';
-      throw new CuratorLlmQueryError('The memory curator could not complete its language-model query.', {
-        cause: queueTimeout,
-      });
+      throw new CuratorLlmQueryError(
+        'The memory curator could not complete its language-model query.',
+        {
+          cause: queueTimeout,
+        },
+      );
     }
     if (cause === 'bad-output') return this.noOutput([]);
 
     this.logger.warn('[memory-curator] background query stalled', {
-      callKind, originalPin, providerId, reasonKey: cause, retryAfterMs, code: error.code,
+      callKind,
+      originalPin,
+      providerId,
+      reasonKey: cause,
+      retryAfterMs,
+      code: error.code,
     });
-    const stalled = { status: 'stalled', providerId, reasonKey: cause } as const;
+    const stalled = {
+      status: 'stalled',
+      providerId,
+      reasonKey: cause,
+    } as const;
     switch (cause) {
       case 'quota':
         return { ...stalled, reason: 'provider-cooling-down', retryAfterMs };
@@ -331,18 +439,27 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
   }
 
   private noOutput(toolCalls: BackgroundRunResult['toolCalls']): NoOutput {
-    const toolNames = [...new Set(toolCalls.map(({ name }) => name).filter(Boolean))];
+    const toolNames = [
+      ...new Set(toolCalls.map(({ name }) => name).filter(Boolean)),
+    ];
     if (toolCalls.length) {
-      this.logger.info('[memory-curator] curator pass worked through tools and returned no usable JSON', {
-        toolUses: toolCalls.length, toolNames,
-      });
+      this.logger.info(
+        '[memory-curator] curator pass worked through tools and returned no usable JSON',
+        {
+          toolUses: toolCalls.length,
+          toolNames,
+        },
+      );
     } else {
       this.logger.warn('[memory-curator] curator pass produced no usable JSON');
     }
     return { status: 'no-output', usedTools: toolCalls.length > 0, toolNames };
   }
 
-  private parseDrafts(json: unknown, runtime: BackgroundRunResult['runtime']): readonly ExtractedMemoryDraft[] | null {
+  private parseDrafts(
+    json: unknown,
+    runtime: BackgroundRunResult['runtime'],
+  ): readonly ExtractedMemoryDraft[] | null {
     if (!json || typeof json !== 'object' || !('memories' in json)) return null;
     const env = ExtractedResponseSchema.safeParse(json);
     if (!env.success) return null;
@@ -351,7 +468,11 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
       const parsed = ExtractedDraftSchema.safeParse(item);
       if (parsed.success && parsed.data) out.push(parsed.data);
     }
-    return runtime !== 'claude-sdk' && env.data.memories.length > 0 && out.length === 0 ? null : out;
+    return runtime !== 'claude-sdk' &&
+      env.data.memories.length > 0 &&
+      out.length === 0
+      ? null
+      : out;
   }
 
   private parseResolved(

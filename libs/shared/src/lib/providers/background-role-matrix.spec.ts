@@ -71,7 +71,7 @@ describe('Phase 1 background role matrix', () => {
     (role) => {
       const cell = getBackgroundRoleCell(role, 'gemini-api');
       expect(cell).toEqual(getBackgroundRoleCell(role, 'antigravity-cli'));
-      if (role === 'setup-tools' || role === 'memory-curator') {
+      if (role === 'setup-tools') {
         expect(cell?.status).toBe('supported');
       }
     },
@@ -84,6 +84,7 @@ describe('Phase 1 background role matrix', () => {
 
       const toolsOff =
         roleCell === 'setup-tools-off' ||
+        roleCell === 'memory-curator' ||
         roleCell === 'enhancement' ||
         roleCell === 'voice-refiner';
       expect(providers['openai-codex']?.disclosures).toEqual(
@@ -109,26 +110,28 @@ describe('Phase 1 background role matrix', () => {
     },
   );
 
-  it.each(['setup-tools-off', 'enhancement', 'voice-refiner'] as const)(
-    'records plan-mode workspace access for %s',
-    (role) => {
-      const cells = BACKGROUND_ROLE_MATRIX[role];
-      for (const providerId of ['kimi-cli', 'antigravity-cli', 'gemini-api']) {
-        expect(cells[providerId]).toMatchObject({
-          status: 'supported-with-difference',
-          differenceRef: 'tools-off-reads-workspace',
-          disclosures: ['vendor-retains-history', 'tools-off-reads-workspace'],
-        });
-      }
-      expect(cells['copilot-cli']?.disclosures).toEqual(
-        expect.arrayContaining([
-          'vendor-retains-history',
-          'not-verified',
-          'tools-off-reads-workspace',
-        ]),
-      );
-    },
-  );
+  it.each([
+    'setup-tools-off',
+    'memory-curator',
+    'enhancement',
+    'voice-refiner',
+  ] as const)('records plan-mode workspace access for %s', (role) => {
+    const cells = BACKGROUND_ROLE_MATRIX[role];
+    for (const providerId of ['kimi-cli', 'antigravity-cli', 'gemini-api']) {
+      expect(cells[providerId]).toMatchObject({
+        status: 'supported-with-difference',
+        differenceRef: 'tools-off-reads-workspace',
+        disclosures: ['vendor-retains-history', 'tools-off-reads-workspace'],
+      });
+    }
+    expect(cells['copilot-cli']?.disclosures).toEqual(
+      expect.arrayContaining([
+        'vendor-retains-history',
+        'not-verified',
+        'tools-off-reads-workspace',
+      ]),
+    );
+  });
 
   it('resolves a registered custom provider through the SDK class', () => {
     const providerId = 'test-background-sdk';

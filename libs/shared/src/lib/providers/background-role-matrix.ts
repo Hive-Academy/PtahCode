@@ -183,27 +183,33 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
     'opencode-cli': DEFERRED_CELL,
     'ptah-pi': DEFERRED_CELL,
   },
+  // Tools off, like enhancement: the prompt carries chat text.
   'memory-curator': {
     ...SDK_CELLS,
     ...codexCells({
       status: 'supported',
-      evidence: ['Q2', 'P2', 'P5a', 'P5b'],
-      observation: 'observed',
-      disclosures: CODEX_DISCLOSURES,
+      evidence: ['P3b', 'P4'],
+      observation: 'inferred',
     }),
     'kimi-cli': {
-      status: 'supported',
-      evidence: ['Q8', 'P1', 'P2', 'P5a', 'P5b'],
+      status: 'supported-with-difference',
+      evidence: ['P3', 'P4'],
       observation: 'observed',
-      disclosures: ACP_DISCLOSURES,
+      differenceRef: 'tools-off-reads-workspace',
+      disclosures: ACP_TOOLS_OFF_DISCLOSURES,
     },
     ...geminiCells({
-      status: 'supported',
-      evidence: ['Q8', 'P1', 'P2', 'P5a', 'P5b'],
+      status: 'supported-with-difference',
+      evidence: ['P3', 'P4'],
       observation: 'observed',
-      disclosures: ACP_DISCLOSURES,
+      differenceRef: 'tools-off-reads-workspace',
+      disclosures: ACP_TOOLS_OFF_DISCLOSURES,
     }),
-    'copilot-cli': COPILOT_CELL,
+    'copilot-cli': {
+      ...COPILOT_CELL,
+      differenceRef: 'tools-off-reads-workspace',
+      disclosures: [...ACP_TOOLS_OFF_DISCLOSURES, 'not-verified'],
+    },
     'grok-cli': DEFERRED_CELL,
     'opencode-cli': DEFERRED_CELL,
     'ptah-pi': DEFERRED_CELL,
@@ -243,7 +249,7 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
   // getBackgroundRoleCell's SDK_CELL fallback regardless of this entry. The
   // native-CLI cells below carry the same host-capability findings as the
   // existing roles: that capability is per-CLI, not per-role. `intern` runs
-  // tools, like memory-curator; `voice-refiner` is a tools-off one-shot,
+  // tools, like setup-tools; `voice-refiner` is a tools-off one-shot,
   // like enhancement.
   intern: {
     ...SDK_CELLS,
