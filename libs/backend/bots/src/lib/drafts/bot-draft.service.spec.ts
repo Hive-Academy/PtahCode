@@ -1129,6 +1129,49 @@ describe('BotDraftService', () => {
       expect(bots.bots.get(botId)?.toolRequirements.deny).toEqual(deny);
     });
 
+    it('tells the agent only about new tool grants of an update', async () => {
+      const { service, bots, caller } = createHarness();
+      const botId = makeUuid(52);
+      const saved = ['mcp__example__deploy', 'gone_tool'];
+      bots.bots.set(
+        botId,
+        makeBotRecord(botId, {
+          revision: 2,
+          toolRequirements: { allow: saved, deny: [] },
+        }),
+      );
+      const toolWarnings = async (
+        clientKey: string,
+        changes: Record<string, unknown>,
+      ) =>
+        (
+          await service.proposeUpdate(
+            {
+              botId,
+              expectedRevision: 2,
+              changes,
+              rationale: 'Clearer text',
+              clientKey,
+            },
+            caller,
+          )
+        ).diagnostics
+          .filter(({ code }) => code === 'TOOL_UNRESOLVED')
+          .map(({ message }) => message);
+      const description = { description: 'A new description' };
+      expect(await toolWarnings('same', description)).toEqual([]);
+      // The same key again reads the stored draft.
+      expect(await toolWarnings('same', description)).toEqual([]);
+      expect(
+        await toolWarnings('new', {
+          toolRequirements: {
+            allow: [...saved, 'mcp__example__new'],
+            deny: [],
+          },
+        }),
+      ).toEqual([expect.stringContaining('mcp__example__new')]);
+    });
+
     it('does not block an update on a saved allowed tool that the catalog no longer lists', async () => {
       const { service, bots, caller, viewer } = createHarness(10_000);
       const targetId = makeUuid(52);

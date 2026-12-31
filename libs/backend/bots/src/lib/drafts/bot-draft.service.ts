@@ -282,6 +282,7 @@ export class BotDraftService {
       rationale: cleanedRationale,
       hints,
       suggested: computeSuggested(cleaned, current),
+      savedAllow: target.toolRequirements.allow,
       clientKey: args.clientKey,
       now,
     });
@@ -622,6 +623,8 @@ export class BotDraftService {
     rationale: string | null;
     hints: BotDraftHint[];
     suggested: BotDraftView['suggested'];
+    /** Tools that the target bot already allows. */
+    savedAllow?: readonly string[];
     clientKey?: string;
     now: number;
   }): Promise<BotProposeToolResult> {
@@ -653,6 +656,7 @@ export class BotDraftService {
           rationale: input.rationale,
           hints: input.hints,
           suggested: input.suggested,
+          savedAllow: input.savedAllow,
           now: input.now,
         });
       }
@@ -679,6 +683,7 @@ export class BotDraftService {
       input.boundWorkspaceRoot,
       input.targetBotId,
       'warning',
+      input.savedAllow,
     );
     const draftId = this.newId();
     const row = buildInitialDraftRow({
@@ -743,6 +748,7 @@ export class BotDraftService {
     rationale: string | null;
     hints: BotDraftHint[];
     suggested: BotDraftView['suggested'];
+    savedAllow?: readonly string[];
     now: number;
   }): Promise<BotProposeToolResult> {
     const { existing, now } = input;
@@ -792,6 +798,7 @@ export class BotDraftService {
       existing.workspaceRoot,
       existing.targetBotId,
       'warning',
+      input.savedAllow,
     );
     if (existing.proposedHash === input.proposedHash) {
       return {
