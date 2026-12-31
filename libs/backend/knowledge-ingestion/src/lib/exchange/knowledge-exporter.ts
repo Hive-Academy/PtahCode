@@ -19,6 +19,7 @@ import {
   KNOWLEDGE_EXCHANGE_VERSION,
   KnowledgeExchangeError,
   MAX_EXCHANGE_FILE_BYTES,
+  calendarDateOrNull,
   digestOfContent,
   exchangeLinkSchema,
   isSafeRelativePath,
@@ -51,6 +52,9 @@ export interface KnowledgeExportResult {
 
 /** Below the label cap, so a suffix for a repeated slug still fits. */
 const SLUG_LENGTH = EXCHANGE_LIMITS.label - 20;
+
+const INVALID_EXPORT_MESSAGE =
+  'The knowledge base could not be exported because it holds invalid data.';
 
 /** Maps database ids to file-local refs. */
 interface ExportedRefs {
@@ -145,7 +149,7 @@ class BaseExporter {
       title: this.redact.text(row.title),
       sourceUrl: this.redact.url(row.sourceUrl),
       origin: row.origin,
-      docDate: row.docDate,
+      docDate: calendarDateOrNull(row.docDate),
       docVersion: this.redact.nullableText(row.docVersion),
       text,
       review: {
@@ -270,14 +274,17 @@ function serialize(
   const content = memories === undefined ? { base } : { base, memories };
   // The exporter obeys the schema the importer enforces, so a file that is
   // written can always be read.
-  const file = validateExchangeFile({
-    format: KNOWLEDGE_EXCHANGE_FORMAT,
-    formatVersion: KNOWLEDGE_EXCHANGE_VERSION,
-    exportedAt: now.toISOString().slice(0, 10),
-    integrity: { algorithm: 'sha256', digest: digestOfContent(content) },
-    embedding: { policy: 'reembed-locally' },
-    ...content,
-  });
+  const file = validateExchangeFile(
+    {
+      format: KNOWLEDGE_EXCHANGE_FORMAT,
+      formatVersion: KNOWLEDGE_EXCHANGE_VERSION,
+      exportedAt: now.toISOString().slice(0, 10),
+      integrity: { algorithm: 'sha256', digest: digestOfContent(content) },
+      embedding: { policy: 'reembed-locally' },
+      ...content,
+    },
+    INVALID_EXPORT_MESSAGE,
+  );
   return JSON.stringify(file, null, 2);
 }
 

@@ -96,6 +96,14 @@ export function isSafeRelativePath(path: string): boolean {
   );
 }
 
+const calendarDate = z.iso.date();
+
+/** The date when it exists in the calendar, else `null`. Year 0 does not. */
+export function calendarDateOrNull(value: string | null): string | null {
+  if (value === null || value.startsWith('0000')) return null;
+  return calendarDate.safeParse(value).success ? value : null;
+}
+
 const label = z.string().max(EXCHANGE_LIMITS.label);
 const requiredLabel = label.refine((value) => value.trim().length > 0);
 const prose = z.string().max(EXCHANGE_LIMITS.prose);
@@ -110,7 +118,7 @@ const documentSchema = z.strictObject({
   title: label,
   sourceUrl: location.nullable(),
   origin: z.enum(KNOWLEDGE_ORIGINS),
-  docDate: z.iso.date().nullable(),
+  docDate: calendarDate.nullable(),
   docVersion: label.nullable(),
   text: z
     .string()
@@ -129,7 +137,7 @@ const sourceSchema = z.strictObject({
   kind: z.enum(KNOWLEDGE_SOURCE_KINDS),
   title: label,
   sourceUrl: location.nullable(),
-  capturedDate: z.iso.date(),
+  capturedDate: calendarDate,
   revision: label.nullable(),
   documents: z.array(documentSchema).min(1).max(EXCHANGE_LIMITS.documents),
 });
@@ -209,7 +217,7 @@ const baseSchema = z
 const fileSchema = z.strictObject({
   format: z.literal(KNOWLEDGE_EXCHANGE_FORMAT),
   formatVersion: z.literal(KNOWLEDGE_EXCHANGE_VERSION),
-  exportedAt: z.iso.date(),
+  exportedAt: calendarDate,
   integrity: z.strictObject({
     algorithm: z.literal('sha256'),
     digest: z.string().regex(/^[0-9a-f]{64}$/),
@@ -263,11 +271,17 @@ export function digestOfContent(
   return createHash('sha256').update(canonicalJson(covered)).digest('hex');
 }
 
-/** Checks a file against the full schema. Reports no detail, by design. */
-export function validateExchangeFile(value: unknown): KnowledgeExportFile {
+/**
+ * Checks a file against the full schema. Reports no detail, by design. The
+ * exporter passes its own fixed `message`; the default one is about an import.
+ */
+export function validateExchangeFile(
+  value: unknown,
+  message?: string,
+): KnowledgeExportFile {
   const parsed = fileSchema.safeParse(value);
   // The zod issues can quote file content, so they are dropped here.
-  if (!parsed.success) throw new KnowledgeExchangeError('invalid');
+  if (!parsed.success) throw new KnowledgeExchangeError('invalid', message);
   return parsed.data;
 }
 

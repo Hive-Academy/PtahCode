@@ -465,6 +465,37 @@ maybe('the knowledge exchange file', () => {
       expect(paths).toEqual(expect.arrayContaining(['same.md', 'same (2).md']));
     });
 
+    it.each([
+      ['2024-02-28', '2024-02-28'],
+      ['2024-02-29', '2024-02-29'],
+      ['2023-02-29', null],
+      ['2024-02-30', null],
+      ['0000-00-00', null],
+      ['0000-01-01', null],
+    ])('writes the document date %s as %s', async (docDate, expected) => {
+      const base = await seed();
+      addDocument(sender, base.sourceId, 'dated.md', PROSE, { docDate });
+
+      const [source] = exportFile(base.baseId).base.sources;
+      expect(
+        source.documents.find((d) => d.relativePath === 'dated.md')?.docDate,
+      ).toBe(expected);
+    });
+
+    it('reports invalid stored data as a failed export, not a failed import', async () => {
+      const base = await seed();
+      // The capture date is required, so it has no `null` to fall back to.
+      sender.db
+        .prepare('UPDATE knowledge_source SET captured_date = ? WHERE id = ?')
+        .run('2024-02-30', base.sourceId);
+
+      const run = () => buildKnowledgeExport(sender.store, base.baseId);
+      expect(codeOf(run)).toBe('invalid');
+      expect(run).toThrow(
+        'The knowledge base could not be exported because it holds invalid data.',
+      );
+    });
+
     it('refuses an empty base and one above a cap', async () => {
       const { store } = sender;
       const empty = store.createBase({ name: 'Empty' }).id;
