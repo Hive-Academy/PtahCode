@@ -157,6 +157,7 @@ describe('GitInfoService paths (real git)', () => {
       ).toMatchObject({ success: false, error: 'refused' });
       expect(refuse).toHaveBeenCalledWith(
         change === 'rename' ? ['../moved', '../protected'] : ['../protected'],
+        [],
       );
       expect(git(repo, 'branch', '--show-current').trim()).toBe('main');
       expect(git(repo, 'status', '--porcelain')).toBe(before);
@@ -169,6 +170,49 @@ describe('GitInfoService paths (real git)', () => {
       expect(git(repo, 'status', '--porcelain')).toBe('');
     },
   );
+
+  it('an authorized forced switch keeps edits inside a submodule', async () => {
+    const library = makeRepo();
+    fs.writeFileSync(path.join(library, 'protected'), 'base');
+    git(library, 'add', '.');
+    git(library, 'commit', '-qm', 'first');
+    const repo = makeRepo();
+    git(
+      repo,
+      '-c',
+      'protocol.file.allow=always',
+      'submodule',
+      'add',
+      '-q',
+      library,
+      'sub',
+    );
+    git(repo, 'commit', '-qm', 'base');
+    git(repo, 'branch', 'other');
+    git(repo, 'config', 'submodule.recurse', 'true');
+    const inner = path.join(repo, 'sub', 'protected');
+    fs.writeFileSync(inner, 'local');
+    const authorize = jest.fn(async () => undefined);
+
+    expect(
+      await service.checkout(repo, 'other', false, true, {
+        authorizeDiscard: authorize,
+      }),
+    ).toMatchObject({ success: true });
+    expect(authorize).toHaveBeenLastCalledWith([], []);
+    expect(fs.readFileSync(inner, 'utf8')).toBe('local');
+
+    const sub = path.join(repo, 'sub');
+    git(sub, 'config', 'user.email', 'test@example.com');
+    git(sub, 'config', 'user.name', 'Ptah Test');
+    git(sub, 'config', 'commit.gpgsign', 'false');
+    git(sub, 'commit', '-qam', 'second');
+    git(repo, 'add', 'sub');
+    await service.checkout(repo, 'main', false, true, {
+      authorizeDiscard: authorize,
+    });
+    expect(authorize).toHaveBeenLastCalledWith(['sub'], ['sub']);
+  });
 
   it.each(['stageFiles', 'unstageFiles'] as const)(
     '%s gives one answer for present and missing files that the caller may not know',

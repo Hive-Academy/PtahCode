@@ -3772,14 +3772,16 @@ export class GitInfoService {
           };
         }
         if (force) {
+          const mode = ['--discard-changes'];
           if (options.authorizeDiscard) {
-            await options.authorizeDiscard(
-              await this.locallyChangedPaths(workspacePath),
-            );
+            const local = await this.locallyChangedPaths(workspacePath);
+            await options.authorizeDiscard(local.files, local.gitlinks);
+            // `submodule.recurse` would also discard edits inside submodules.
+            mode.push('--no-recurse-submodules');
           }
           return this.runSwitch(
             workspacePath,
-            ['switch', '--discard-changes', ...target],
+            ['switch', ...mode, ...target],
             true,
           );
         }
@@ -3802,21 +3804,28 @@ export class GitInfoService {
   /**
    * Tracked files of the whole repository whose staged or worktree content
    * differs from HEAD, relative to the open folder. Renames count as both
-   * files. A switch does not change files inside a submodule.
+   * files. Changes inside a submodule are not listed: an authorized switch
+   * does not enter submodules. A staged submodule commit is listed.
    */
-  private async locallyChangedPaths(workspacePath: string): Promise<string[]> {
-    const changed = new Set<string>();
-    for (const side of [[], ['--cached']]) {
+  private async locallyChangedPaths(
+    workspacePath: string,
+  ): Promise<{ files: string[]; gitlinks: string[] }> {
+    const files = new Set<string>();
+    const gitlinks = new Set<string>();
+    const fromFolder = await this.folderRelativePaths(workspacePath);
+    for (const side of [
+      ['--ignore-submodules=all'],
+      ['--cached', '--ignore-submodules=dirty'],
+    ]) {
       const result = await this.execGit(
         [
           'diff',
           ...side,
-          '--name-only',
+          '--raw',
           '-z',
           '--no-renames',
           '--no-relative',
           '--no-ext-diff',
-          '--ignore-submodules=all',
           'HEAD',
           '--',
         ],
@@ -3824,10 +3833,15 @@ export class GitInfoService {
       );
       if (result.exitCode !== 0)
         throw new Error('Cannot determine affected files.');
-      for (const file of result.stdout.split('\0')) if (file) changed.add(file);
+      // Without renames each entry is `:<modes> <hashes> <status>`, then a path.
+      const fields = result.stdout.split('\0');
+      for (let at = 0; at + 1 < fields.length; at += 2) {
+        const file = fromFolder(fields[at + 1]);
+        files.add(file);
+        if (/^:(160000 |\d+ 160000 )/.test(fields[at])) gitlinks.add(file);
+      }
     }
-    const fromFolder = await this.folderRelativePaths(workspacePath);
-    return [...changed].map(fromFolder);
+    return { files: [...files], gitlinks: [...gitlinks] };
   }
 
   /**
