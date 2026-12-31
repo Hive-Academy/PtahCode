@@ -183,6 +183,26 @@ const STATUS_Z = ['status', '--porcelain=v2', '-z'] as const;
 const STATUS_ARGS = [...STATUS_Z, '--branch', '--untracked-files=all'];
 
 /**
+ * Whether a write that names `selected` also changes a path outside of it. Git
+ * reads a file name as a folder too, so the old name of a rename also selects
+ * the files of a folder that took this name.
+ */
+function reachesBelow(
+  selected: ReadonlySet<string>,
+  changed: readonly string[],
+): boolean {
+  return changed.some((file) => {
+    if (selected.has(file)) return false;
+    let end = file.lastIndexOf('/');
+    while (end > 0) {
+      if (selected.has(file.slice(0, end))) return true;
+      end = file.lastIndexOf('/', end - 1);
+    }
+    return false;
+  });
+}
+
+/**
  * After a status read for a root timed out, watcher-driven refreshes for
  * that root are skipped for this long. On the stalled host that produced the
  * timeouts, an immediate retry only queues more git children behind the
@@ -1454,7 +1474,8 @@ export class GitInfoService {
       selected.add(file.path);
       if (file.origPath && side === 'index') selected.add(file.origPath);
     }
-    const { shown, forced } = await this.readRenamePairs(workspacePath);
+    const { changed, shown, forced } =
+      await this.readRenamePairs(workspacePath);
     if (side === 'index') {
       // Only a rename is one change of two paths. The source of a copy can
       // have its own staged change, which the caller did not select.
@@ -1469,6 +1490,9 @@ export class GitInfoService {
           selected.add(file.origPath);
         }
       }
+    }
+    if (side === 'index' && reachesBelow(selected, changed)) {
+      throw new Error('Cannot determine affected files.');
     }
     // Fixed before the loop: a pair must not pull in the pair of another file.
     const affected = new Set([...checked, ...selected]);
@@ -1494,6 +1518,7 @@ export class GitInfoService {
    * `status.renames` reports them, and `forced` with rename detection on. The
    * user's setting can hide the source of a rename, because it is off or
    * because a copy of another file wins, so the policy must see both lists.
+   * `changed` holds every changed path, the sources included.
    */
   private async readRenamePairs(workspacePath: string) {
     const read = async (...extra: string[]) => {
@@ -1504,11 +1529,22 @@ export class GitInfoService {
       if (all.exitCode !== 0) {
         throw new Error('Cannot determine affected files.');
       }
-      return parseStatusV2Z(all.stdout).files.flatMap((file) =>
+      return parseStatusV2Z(all.stdout).files;
+    };
+    const pairs = (files: GitFileStatus[]) =>
+      files.flatMap((file) =>
         file.origPath ? [{ ...file, origPath: file.origPath }] : [],
       );
+    const files = await read();
+    const shown = pairs(files);
+    return {
+      changed: [
+        ...files.map((file) => file.path),
+        ...shown.map((file) => file.origPath),
+      ],
+      shown,
+      forced: pairs(await read('--renames')),
     };
-    return { shown: await read(), forced: await read('--renames') };
   }
 
   /**

@@ -365,6 +365,27 @@ describe('GitInfoService paths (real git)', () => {
     },
   );
 
+  it.each(['.env', 'app.txt'])(
+    'does not unstage config/%s through the old name of a rename',
+    async (below) => {
+      const repo = repoWithModified('config');
+      git(repo, 'commit', '-qam', 'settled');
+      git(repo, 'mv', 'config', 'settings.txt');
+      fs.mkdirSync(path.join(repo, 'config'));
+      fs.writeFileSync(path.join(repo, 'config', below), 'only copy');
+      git(repo, 'add', '.');
+      fs.rmSync(path.join(repo, 'config'), { recursive: true });
+      const before = git(repo, 'ls-files', '--stage');
+      const result = await service.unstageFiles(
+        repo,
+        ['settings.txt'],
+        denyProtected,
+      );
+      expect(result.success).toBe(false);
+      expect(git(repo, 'ls-files', '--stage')).toBe(before);
+    },
+  );
+
   it('refuses a protected rename that a copy hides, not the source of the copy', async () => {
     const repo = makeRepo();
     const lines = Array.from({ length: 40 }, (_, i) => `line ${i}\n`).join('');
