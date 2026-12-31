@@ -1914,6 +1914,10 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         return false;
       }
     }
+    // The tray and the peer dialog as the send started: a result that comes
+    // back late must not close what the user opened after it.
+    const trayOpenAtSend = this.optionsOpen();
+    const peerOpenAtSend = this.peerSendState.isOpen();
     const inFlight = { tabId: sendingTabId, draft: submitted };
     this.sendsInFlight.add(inFlight);
 
@@ -1962,9 +1966,21 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       }
       // The emptied `[value]` binding plus `field-sizing: content` shrink the
       // textarea back to its resting height — no manual height reset.
-      // Phone: the tray closes after a send, so the next message starts from
-      // the one-row toolbar.
-      if (this.isPhone() && this.optionsOpen()) this.closeOptions();
+      // Phone: the tray closes after a send that went through, so the next
+      // message starts from the one-row toolbar. A failed result keeps it
+      // open, and so does a result for another tab or one that arrives after
+      // the user opened the peer dialog.
+      if (
+        this.isPhone() &&
+        outcome?.success !== false &&
+        trayOpenAtSend &&
+        this.optionsOpen() &&
+        this.peerSendState.isOpen() === peerOpenAtSend &&
+        (this._sessionContext?.() ?? this.tabManager.activeTabId()) ===
+          sendingTabId
+      ) {
+        this.closeOptions();
+      }
       return true;
     } catch (error) {
       console.error('[ChatInputComponent] Failed to send message:', error);

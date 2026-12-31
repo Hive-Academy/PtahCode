@@ -31,6 +31,7 @@ import {
   SessionMcpStatusRegistry,
   TabManagerService,
 } from '@ptah-extension/chat-state';
+import type { SessionMcpServerEntry } from '@ptah-extension/shared';
 import { ChatInputComponent } from './chat-input.component';
 import { ChatStore } from '../../../services/chat.store';
 import { ComposerDraftStore } from '../../../services/composer-draft.store';
@@ -202,8 +203,8 @@ describe('ChatInputComponent phone options tray', () => {
             ComposerCompactBarComponent,
             ComposerTypeToExpandDirective,
             UnifiedSuggestionsDropdownComponent,
-            // Real toolbar controls: the glass guard and the output wiring
-            // below need their rendered markup.
+            // The attach menu renders for real; the other toolbar controls
+            // stay unknown elements under the custom-elements schema.
             ComposerAttachMenuComponent,
             PtahIconButtonDirective,
           ],
@@ -266,7 +267,7 @@ describe('ChatInputComponent phone options tray', () => {
   it('keeps Send on the first row, outside the tray', async () => {
     fixture.detectChanges();
     await fixture.whenStable();
-    const send = root().querySelector('[data-testid="chat-send-btn"]')!;
+    const send = button('chat-send-btn');
     expect(send.classList.contains('ptah-composer-action')).toBe(true);
     expect(send.closest('.ptah-composer-extras')).toBeNull();
     expect(send.closest('.ptah-composer-toolbar-start')).toBeNull();
@@ -285,13 +286,14 @@ describe('ChatInputComponent phone options tray', () => {
     fixture.detectChanges();
     expect(peer.isOpen()).toBe(false);
   });
+
   describe('MCP attention mark', () => {
     const mark = (): HTMLElement | null =>
       root().querySelector('[data-testid="composer-options-attention"]');
 
-    function recordServers(status: string): void {
+    function recordServers(status: SessionMcpServerEntry['status']): void {
       TestBed.inject(SessionMcpStatusRegistry).record('tab-1', {
-        servers: [{ name: 'docs', status }] as never,
+        servers: [{ name: 'docs', status }],
         notices: [],
       });
     }
@@ -324,6 +326,7 @@ describe('ChatInputComponent phone options tray', () => {
       expect(optionsToggle()?.getAttribute('aria-label')).toBe('More options');
     });
   });
+
   describe('after a send', () => {
     async function settle(): Promise<void> {
       fixture.detectChanges();
@@ -353,6 +356,107 @@ describe('ChatInputComponent phone options tray', () => {
       expect(chatStoreStub.sendOrQueueMessage).toHaveBeenCalled();
       expect(toolbar().hasAttribute('data-options-open')).toBe(false);
       expect(peer.isOpen()).toBe(false);
+    });
+
+    async function openTrayWithText(): Promise<void> {
+      await settle();
+      optionsToggle()!.click();
+      fixture.detectChanges();
+      expect(toolbar().hasAttribute('data-options-open')).toBe(true);
+    }
+
+    it('keeps the tray open when the outcome keeps the draft', async () => {
+      chatStoreStub.sendOrQueueMessage.mockResolvedValueOnce({
+        success: false,
+        keepDraft: true,
+      });
+      await openTrayWithText();
+      await typeAndSend();
+      expect(toolbar().hasAttribute('data-options-open')).toBe(true);
+    });
+
+    it('keeps the tray open when the send reports success: false', async () => {
+      chatStoreStub.sendOrQueueMessage.mockResolvedValueOnce({
+        success: false,
+      });
+      await openTrayWithText();
+      await typeAndSend();
+      expect(toolbar().hasAttribute('data-options-open')).toBe(true);
+    });
+
+    it('keeps the tray open when the send rejects', async () => {
+      const logged = jest
+        .spyOn(console, 'error')
+        .mockImplementation(() => undefined);
+      chatStoreStub.sendOrQueueMessage.mockRejectedValueOnce(
+        new Error('offline'),
+      );
+      await openTrayWithText();
+      await typeAndSend();
+      expect(toolbar().hasAttribute('data-options-open')).toBe(true);
+      logged.mockRestore();
+    });
+
+    /** A send that stays pending until `finish` runs. */
+    function pendingSend(): { finish: () => Promise<void> } {
+      let resolveSend: (outcome: { success: boolean }) => void = () =>
+        undefined;
+      chatStoreStub.sendOrQueueMessage.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveSend = resolve;
+        }),
+      );
+      const field = textarea();
+      field.value = 'hello';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      fixture.detectChanges();
+      button('chat-send-btn').click();
+      return {
+        finish: async () => {
+          resolveSend({ success: true });
+          await settle();
+          fixture.detectChanges();
+        },
+      };
+    }
+
+    it('keeps the tray and the dialog the user opened while the send was pending', async () => {
+      const peer = TestBed.inject(PeerSessionSendState);
+      await settle();
+      const send = pendingSend();
+      // The tray was closed when the send started; the user opens it, then Peer.
+      optionsToggle()!.click();
+      peer.isOpen.set(true);
+      fixture.detectChanges();
+
+      await send.finish();
+
+      expect(toolbar().hasAttribute('data-options-open')).toBe(true);
+      expect(peer.isOpen()).toBe(true);
+    });
+
+    it('keeps the tray open when the user opens the peer dialog during an open-tray send', async () => {
+      const peer = TestBed.inject(PeerSessionSendState);
+      await openTrayWithText();
+      const send = pendingSend();
+      peer.isOpen.set(true);
+      fixture.detectChanges();
+
+      await send.finish();
+
+      expect(toolbar().hasAttribute('data-options-open')).toBe(true);
+      expect(peer.isOpen()).toBe(true);
+    });
+
+    it('leaves the tray open when the active tab changed during the send', async () => {
+      await openTrayWithText();
+      const send = pendingSend();
+      activeTabId.set('tab-2');
+      fixture.detectChanges();
+
+      await send.finish();
+
+      expect(toolbar().hasAttribute('data-options-open')).toBe(true);
     });
 
     it('leaves the peer dialog alone when the viewport is not a phone', async () => {
