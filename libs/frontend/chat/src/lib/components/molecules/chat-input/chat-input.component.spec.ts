@@ -523,6 +523,42 @@ describe('ChatInputComponent', () => {
     },
   );
 
+  it.each([
+    ['', false],
+    [' ', false],
+    ['', true],
+  ])(
+    'removes the stored text in the input event that leaves "%s" (another edit in the same turn: %s)',
+    (blank, editFirst) => {
+      mockIsRemoteClient = true;
+      window.localStorage.setItem(
+        REMOTE_DEVICE_TOKEN_STORAGE_KEY,
+        'test-token',
+      );
+      const type = (value: string) =>
+        component.handleInput({ target: { value } } as unknown as Event);
+      const read = () => new RemoteDraftStorage().read('tile-A');
+      try {
+        createComponent({ sessionContextTabId: 'tile-A' });
+        tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
+        type('Erase me');
+        TestBed.tick();
+        window.dispatchEvent(new Event('pagehide'));
+        expect(read()).toBe('Erase me');
+
+        // No TestBed.tick() from here: the save effect has not run.
+        if (editFirst) type('Erase me now');
+        type(blank);
+        expect(read()).toBeUndefined();
+        window.dispatchEvent(new Event('pagehide'));
+        expect(read()).toBeUndefined();
+      } finally {
+        mockIsRemoteClient = false;
+        window.localStorage.clear();
+      }
+    },
+  );
+
   it('removes the stored text at once when the user erases it beside an attachment', () => {
     mockIsRemoteClient = true;
     window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test-token');

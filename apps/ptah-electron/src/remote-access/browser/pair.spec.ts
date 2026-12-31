@@ -491,20 +491,29 @@ describe('response map', () => {
     expect(env.text()).not.toContain(DUMMY_CODE);
   });
 
-  it.each([
-    ['removes the unsent text of the earlier pairing', false, 0],
-    ['still opens the app when that text cannot be removed', true, 4],
-  ])('200 %s', async (_name, removeItemThrows, draftsAfter) => {
+  it('200 removes the unsent text of the earlier pairing', async () => {
     seedStorage();
-    const env = load({ removeItemThrows });
+    const env = load();
     expect(draftCount()).toBe(4);
     env.fetch.mockResolvedValue(makeResponse(200, { token: DUMMY_TOKEN }));
     submit();
     await flush();
-    expect(draftCount()).toBe(draftsAfter);
+    expect(draftCount()).toBe(0);
     expectOtherKeysKept();
     expect(window.localStorage.getItem(TOKEN_KEY)).toBe(DUMMY_TOKEN);
     expect(env.location.replace).toHaveBeenCalledWith('/');
+  });
+
+  it('200 does not pair when the earlier unsent text cannot be removed', async () => {
+    seedStorage();
+    const env = load({ removeItemThrows: true });
+    env.fetch.mockResolvedValue(makeResponse(200, { token: DUMMY_TOKEN }));
+    submit();
+    await flush();
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
+    expect(banner()?.textContent).toContain('did not save the sign-in');
+    expect(env.location.replace).not.toHaveBeenCalled();
+    expect(codeInput().disabled).toBe(false);
   });
 
   it('a failed token write shows F15 and does not navigate', async () => {

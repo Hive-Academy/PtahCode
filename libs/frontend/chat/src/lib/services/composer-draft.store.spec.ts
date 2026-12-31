@@ -79,6 +79,7 @@ describe('ComposerDraftStore', () => {
     expect(store.restoreFor('a')).toEqual(draft('text'));
     store.beginSend('a');
     store.endSend('a');
+    store.retireStored('a', 'text');
     expect(jest.getTimerCount()).toBe(0);
     store.clear('a');
 
@@ -164,6 +165,34 @@ describe('ComposerDraftStore', () => {
       expect(stored('a')).toBeUndefined();
       expect(jest.getTimerCount()).toBe(0);
       expect(store.get('a')?.files).toBe(files);
+    });
+
+    it('retires the stored copy of text that went out, and no newer edit', () => {
+      const store = create(true);
+      const files = [{ path: '/ws/a.ts' }] as unknown as ComposerDraft['files'];
+      const sent = { text: 'use ', files, images: [] };
+      store.save('a', sent);
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      store.save('a', sent);
+      store.retireStored('a', 'use');
+      expect(stored('a')).toBeUndefined();
+      expect(jest.getTimerCount()).toBe(0);
+      expect(store.get('a')).toBe(sent);
+
+      store.save('a', draft('newer'));
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      store.retireStored('a', 'use');
+      expect(stored('a')).toBe('newer');
+    });
+
+    it('retires the stored copy when the memory holds an older, shorter version of the sent words', () => {
+      const store = create(true);
+      store.save('a', draft('run'));
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      expect(stored('a')).toBe('run');
+      store.retireStored('a', 'run the tests');
+      expect(stored('a')).toBeUndefined();
+      expect(jest.getTimerCount()).toBe(0);
     });
 
     it('stores the last edit, not the value of another composer on the tab', () => {

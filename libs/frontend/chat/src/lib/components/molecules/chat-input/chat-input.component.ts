@@ -1615,7 +1615,10 @@ export class ChatInputComponent implements OnInit, OnDestroy {
    * and trigger detection lives in the directives.
    */
   handleInput(event: Event): void {
-    this._currentMessage.set((event.target as HTMLTextAreaElement).value);
+    const { value } = event.target as HTMLTextAreaElement;
+    this._currentMessage.set(value);
+    // Erased text leaves the browser storage now, not on the next render.
+    if (!value.trim()) this.saveDraft();
     this.syncVoiceDraft();
   }
 

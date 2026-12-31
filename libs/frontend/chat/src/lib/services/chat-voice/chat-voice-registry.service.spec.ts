@@ -508,6 +508,75 @@ describe('ChatVoiceRegistry', () => {
       expectMarkReleased(drafts);
     });
 
+    describe('with a composer on screen, before it renders', () => {
+      const read = () => new RemoteDraftStorage().read('a');
+
+      /** Voice text `use`, stored, with a composer that shows the tab. */
+      async function shown(onSend?: (drafts: ComposerDraftStore) => void) {
+        const harness = setup({ isRemoteClient: true });
+        const { registry, drafts, rpc } = harness;
+        const files = [{ path: '/ws/a.ts', name: 'a.ts' } as never];
+        registry.bindComposer('a', {
+          send: async () => {
+            onSend?.(drafts);
+            return true;
+          },
+          takeDraft: jest.fn(),
+          reportLostWords: jest.fn(),
+          dropAttachments: jest.fn(),
+        });
+        await registry.turnOn('a', () => '');
+        const session = registry.activeFor('a');
+        if (!session) throw new Error('live voice is off');
+        await speakClip(session);
+        rpc.transcriptions[0]('use');
+        await flush();
+        drafts.save('a', { text: 'use', files, images: [] });
+        expect(stored()).toBe('use');
+        // An unchanged save, so that a timer waits when the text goes out.
+        drafts.save('a', { text: 'use', files, images: [] });
+        return { ...harness, session, files };
+      }
+      const question = {
+        id: 'q1',
+        tabId: 'a',
+        questions: [{ question: 'Which branch?', options: [] }],
+      };
+
+      it.each([
+        ['an accepted answer', 'answered'],
+        ['a send', 'sent'],
+      ])('nothing after %s', async (_name, result) => {
+        const { questions, session, drafts, files } = await shown();
+        if (result === 'answered') questions.set([question]);
+        expect(await session.loop.finishDraft()).toBe(result);
+        expect(read()).toBeUndefined();
+        window.dispatchEvent(new Event('pagehide'));
+        expect(read()).toBeUndefined();
+        expect(drafts.get('a')?.files).toBe(files);
+      });
+
+      it('nothing already when the answer call returns', async () => {
+        const { questions, session, chat } = await shown();
+        questions.set([question]);
+        let afterAnswer: string | undefined = 'not read';
+        chat.handleQuestionResponse.mockImplementationOnce(() => {
+          queueMicrotask(() => (afterAnswer = read()));
+        });
+        await session.loop.finishDraft();
+        expect(afterAnswer).toBeUndefined();
+      });
+
+      it('a newer edit', async () => {
+        const edit = (drafts: ComposerDraftStore) =>
+          drafts.save('a', { text: 'newer', files: [], images: [] });
+        const sent = await shown(edit);
+        expect(await sent.session.loop.finishDraft()).toBe('sent');
+        window.dispatchEvent(new Event('pagehide'));
+        expect(read()).toBe('newer');
+      });
+    });
+
     it('no text, but the attachments in memory, after a spoken answer', async () => {
       const harness = await sending();
       const { registry, questions, rpc, session, drafts, files } = harness;

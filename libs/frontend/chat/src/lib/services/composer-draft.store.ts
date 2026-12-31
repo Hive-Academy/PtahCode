@@ -132,6 +132,16 @@ export class ComposerDraftStore {
   }
 
   /**
+   * `text` has gone out by voice, but a composer still holds it until the next
+   * render. Its stored copy goes now; the memory and a newer edit stay.
+   */
+  retireStored(tabId: string, text: string): void {
+    const left = this.get(tabId)?.text.trim() ?? '';
+    // The memory can hold an older, shorter version of the words that went out.
+    if (text.trim().startsWith(left)) this.forgetStored(tabId);
+  }
+
+  /**
    * A send can take many seconds, and a phone can discard the page before the
    * reply. The submitted text must not return after a reload, or the user sends
    * it twice. So nothing is stored for the tab until `endSend`.

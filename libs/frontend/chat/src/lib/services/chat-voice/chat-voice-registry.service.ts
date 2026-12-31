@@ -625,7 +625,7 @@ export class ChatVoiceRegistry {
     if (pending && source === 'voice') {
       if (pending.answer) {
         pending.answer(text);
-        this.forgetSentText(session);
+        this.forgetSentText(session, text);
         return 'answered';
       }
       store.setSendError(pending.kind);
@@ -645,7 +645,7 @@ export class ChatVoiceRegistry {
       store.setSendError('failed');
       return 'failed';
     }
-    this.forgetSentText(session);
+    this.forgetSentText(session, text);
     this.silenceSpeech(tabId);
     return 'sent';
   }
@@ -655,11 +655,13 @@ export class ChatVoiceRegistry {
    * hands-free capture spans many sends, so its kept text goes, too. A composer
    * on screen follows the voice draft; without one, the stored text is stale.
    */
-  private forgetSentText(session: ChatVoiceSession): void {
+  private forgetSentText(session: ChatVoiceSession, text: string): void {
     if (session.store.micMode() === 'hands-free')
       session.textBeforeCapture.set('');
     session.dropUndo();
-    if (!this.composers.has(session.tabId)) this.storeText(session.tabId, '');
+    if (this.composers.has(session.tabId))
+      this.drafts.retireStored(session.tabId, text);
+    else this.storeText(session.tabId, '');
   }
 
   /** Sends for a tab whose composer is not on screen, with its stored attachments. */

@@ -220,14 +220,8 @@
         return;
       }
       try {
-        window.localStorage.setItem(STORAGE_KEYS.token, token);
-      } catch {
-        finish();
-        showBanner('err', 'alert', COPY.notSaved, null, true);
-        return;
-      }
-      try {
-        // A new pairing must not show the unsent text of the earlier one.
+        // A new pairing must not show the unsent text of the earlier one, so the
+        // old text goes first. If it cannot be removed, the device is not paired.
         // From the end: a removal moves the keys after it.
         for (let i = window.localStorage.length - 1; i >= 0; i -= 1) {
           const key = window.localStorage.key(i);
@@ -235,8 +229,11 @@
             window.localStorage.removeItem(key);
           }
         }
+        window.localStorage.setItem(STORAGE_KEYS.token, token);
       } catch {
-        // The device is paired; text that stays here expires after 7 days.
+        finish();
+        showBanner('err', 'alert', COPY.notSaved, null, true);
+        return;
       }
       els.title.textContent = COPY.paired;
       els.status.textContent = '';
