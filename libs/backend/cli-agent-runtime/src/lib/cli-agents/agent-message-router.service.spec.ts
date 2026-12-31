@@ -22,6 +22,7 @@ jest.mock('@ptah-extension/vscode-core', () => ({
   },
   Logger: class {},
   desktopApprovalGuard: {
+    isGrantActive: () => mockGrant.active,
     assertAtLaunch: () => {
       if (mockGrant.active)
         throw new Error('An agent controls the desktop, so Ptah refused this.');
@@ -1137,6 +1138,78 @@ describe('AgentMessageRouter durable flush (dispatch journal)', () => {
     expect(router.messageStatus(AGENT_ID, tracked, 'env-1')).toEqual({
       status: 'failed',
       reason: 'continuation_rejected',
+    });
+  });
+
+  describe('while an agent controls the desktop', () => {
+    afterEach(() => {
+      mockGrant.active = false;
+    });
+
+    it('keeps every queued message pending with its body, and delivers them after the grant', async () => {
+      const router = new AgentMessageRouter(logger, createDetection());
+      const tracked = continuableRecord();
+      await queue(router, tracked, 'first', 'env-1');
+      await queue(router, tracked, 'second', 'env-2');
+      await queue(router, tracked, 'third', 'env-3');
+      const dispatcher = createDispatcher();
+
+      mockGrant.active = true;
+      await router.flushPending(AGENT_ID, tracked, dispatcher);
+      await router.flushPending(AGENT_ID, tracked, dispatcher);
+
+      expect(dispatcher.continueConversation).not.toHaveBeenCalled();
+      expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual([
+        'first',
+        'second',
+        'third',
+      ]);
+      for (const id of ['env-1', 'env-2', 'env-3']) {
+        expect(router.messageStatus(AGENT_ID, tracked, id)).toEqual({
+          status: 'pending',
+        });
+      }
+
+      mockGrant.active = false;
+      for (let i = 0; i < 3; i++) {
+        await router.flushPending(AGENT_ID, tracked, dispatcher);
+      }
+      expect(
+        dispatcher.continueConversation.mock.calls.map((call) => call[1]),
+      ).toEqual(['first', 'second', 'third']);
+      expect(tracked.pendingMessages).toEqual([]);
+      for (const id of ['env-1', 'env-2', 'env-3']) {
+        expect(router.messageStatus(AGENT_ID, tracked, id)).toEqual({
+          status: 'delivered',
+        });
+      }
+    });
+
+    it('puts the entry back, undelivered, when a grant starts after the check', async () => {
+      const router = new AgentMessageRouter(logger, createDetection());
+      const tracked = continuableRecord();
+      await queue(router, tracked, 'first', 'env-1');
+      await queue(router, tracked, 'second', 'env-2');
+      const refusal = Object.assign(new Error('refused'), {
+        errorCode: 'DESKTOP_GRANT_ACTIVE',
+      });
+      const dispatcher = createDispatcher(() => {
+        mockGrant.active = true;
+        return Promise.reject(refusal);
+      });
+
+      await router.flushPending(AGENT_ID, tracked, dispatcher);
+
+      expect(dispatcher.continueConversation).toHaveBeenCalledTimes(1);
+      expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual([
+        'first',
+        'second',
+      ]);
+      for (const id of ['env-1', 'env-2']) {
+        expect(router.messageStatus(AGENT_ID, tracked, id)).toEqual({
+          status: 'pending',
+        });
+      }
     });
   });
 

@@ -77,6 +77,15 @@ export const MAX_PENDING_MESSAGES = 8;
 export const DELIVERABLE_REPORT_QUEUE_DETAIL =
   'Queued: this lane is writing a deliverable report; interrupting would discard it.';
 
+/** True for the refusal of the host while an agent controls the desktop. */
+function isDesktopGrantRefusal(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    'errorCode' in error &&
+    error.errorCode === 'DESKTOP_GRANT_ACTIVE'
+  );
+}
+
 /** Record states that no messaging mechanism can serve. */
 export type AgentMessageErrorCode = 'not_found' | 'restored' | 'not_running';
 
@@ -754,6 +763,10 @@ export class AgentMessageRouter {
       return;
     // Held while paused; the manager releases the queue when the pause clears.
     if (isLanePaused(tracked)) return;
+    // Held while an agent controls the desktop: nothing is taken from the
+    // queue, so each message stays pending with its body. The manager drains
+    // it when the grant ends.
+    if (desktopApprovalGuard.isGrantActive()) return;
 
     if (tracked.subprocessReleased) {
       const dropped = tracked.pendingMessages.length;
@@ -835,13 +848,19 @@ export class AgentMessageRouter {
         });
       }
     } catch (error: unknown) {
-      if (error instanceof AgentLanePausedError) {
+      if (
+        error instanceof AgentLanePausedError ||
+        isDesktopGrantRefusal(error)
+      ) {
+        // A grant that started after the check above holds the entry like a
+        // pause does: it goes back to the head, with its body, undelivered.
         if (
           this.terminal.get(`${agentId}:${next.messageId}`)?.status !== 'failed'
         ) {
           tracked.pendingMessages.unshift({ ...next, dispatchReserved: true });
           // Settings can release the hold before the continuation's rejection reaches us.
-          offerNext = !isLanePaused(tracked);
+          offerNext =
+            !isLanePaused(tracked) && !desktopApprovalGuard.isGrantActive();
         }
       } else {
         const detail = classifyContinuationFailureDetail(error);

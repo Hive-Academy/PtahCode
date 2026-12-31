@@ -39,7 +39,7 @@ export interface ElectronDesktopControlOptions {
   readonly backend?: DesktopBackend;
   readonly approvalGuard: Pick<
     DesktopApprovalGuard,
-    'isReady' | 'bindGrantActivity' | 'onRefused'
+    'isReady' | 'bindGrantActivity' | 'onRefused' | 'notifyGrantEnded'
   >;
   readonly auditLog: DesktopAuditWriter;
 }
@@ -83,6 +83,24 @@ export function approvalRefusalReason(
     : 'grant-active';
 }
 
+/**
+ * Tells the approval guard when a refusing state changes to one that does not
+ * (the grant, consent request or handoff ended), so held work starts again.
+ * Returns the unsubscribe function.
+ */
+export function notifyApprovalGuardOnGrantEnd(
+  grant: Pick<DesktopGrantService, 'onStateChange'>,
+  guard: Pick<DesktopApprovalGuard, 'notifyGrantEnded'>,
+): () => void {
+  let refusing = false;
+  return grant.onStateChange((state) => {
+    const refuses = refusesApprovals(state.status);
+    const ended = refusing && !refuses;
+    refusing = refuses;
+    if (ended) guard.notifyGrantEnded();
+  });
+}
+
 function selectDesktopBackend(_platform: DesktopPlatform): DesktopBackend {
   // No live capture or input backend exists on any platform before P3.
   return new NullDesktopBackend();
@@ -113,6 +131,7 @@ export function createElectronDesktopControl(
     () => approvalRefusalReason(grant.getState()),
   );
   approvalGuard.onRefused((kind) => grant.noteWaitingApproval(kind));
+  notifyApprovalGuardOnGrantEnd(grant, approvalGuard);
 
   return {
     port: new CapabilityFirstDesktopPort(service),

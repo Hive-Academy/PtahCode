@@ -324,6 +324,38 @@ describe('AgentProcessManager desktop grant check at launch', () => {
     ).rejects.toMatchObject({ code: 'not_found' });
   });
 
+  it('drains the queue of an idle lane when the grant ends, and leaves a running lane to its own settle', () => {
+    const { manager } = makeHarness();
+    const ticket = manager.beginSpawn(request);
+    const tracked = (
+      manager as unknown as {
+        agents: Map<
+          string,
+          { info: { status: string }; pendingMessages: unknown[] }
+        >;
+      }
+    ).agents.get(ticket.agentId);
+    if (!tracked) throw new Error('the lane is not tracked');
+    tracked.pendingMessages = [{ messageId: 'queued-1', text: 'queued text' }];
+    const flush = jest
+      .spyOn(AgentMessageRouter.prototype, 'flushPending')
+      .mockResolvedValue(undefined);
+
+    tracked.info.status = 'running';
+    desktopApprovalGuard.notifyGrantEnded();
+    expect(flush).not.toHaveBeenCalled();
+
+    tracked.info.status = 'completed';
+    desktopApprovalGuard.notifyGrantEnded();
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(flush.mock.calls[0]?.[0]).toBe(ticket.agentId);
+
+    tracked.pendingMessages = [];
+    desktopApprovalGuard.notifyGrantEnded();
+    expect(flush).toHaveBeenCalledTimes(1);
+    flush.mockRestore();
+  });
+
   it('lets a handle launch pass with no grant active', () => {
     const { manager } = makeHarness();
     const ticket = manager.beginSpawn(request);

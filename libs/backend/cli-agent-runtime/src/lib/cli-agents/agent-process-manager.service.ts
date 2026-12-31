@@ -735,6 +735,8 @@ export class AgentProcessManager {
   private disposing = false;
   private readonly laneNoticeRetryTimers = new Set<NodeJS.Timeout>();
   private readonly budgetSettingsSubscription?: { dispose(): void };
+  /** Unsubscribes from the end of a desktop grant. */
+  private readonly grantEndSubscription?: () => void;
   /** Counter for in-flight spawn operations (not yet in agents map) */
   private spawning = 0;
   /** Promise-based mutex to serialize spawn operations and prevent TOCTOU race in concurrent limit check */
@@ -857,6 +859,10 @@ export class AgentProcessManager {
         ),
     );
     this.events.on('agent:exited', () => this.memoryGate.wake());
+    // A queue that the grant held starts to drain again when the grant ends.
+    this.grantEndSubscription = desktopApprovalGuard.onGrantEnded(() =>
+      this.drainQueuesAfterGrant(),
+    );
     this.budgetTelemetry = new LaneBudgetTelemetry(
       this.logger,
       (agentId, notice) => this.publishLaneNotice(agentId, 'budget', notice),
@@ -4784,6 +4790,7 @@ export class AgentProcessManager {
   async disposeAll(): Promise<void> {
     this.disposing = true;
     this.budgetSettingsSubscription?.dispose();
+    this.grantEndSubscription?.();
     for (const timer of this.laneNoticeRetryTimers) clearTimeout(timer);
     this.laneNoticeRetryTimers.clear();
     const entries = Array.from(this.agents.entries());
@@ -5607,6 +5614,25 @@ export class AgentProcessManager {
     // starts settles again and drains the next. A paused lane holds its queue
     // here (the router refuses to flush); `releaseHeldWork` drains it later.
     this.flushQueuedMessages(agentId, tracked);
+  }
+
+  /**
+   * The router holds each queue while a grant is active. When the grant
+   * ends, an idle lane has no turn whose settle would drain its queue, so
+   * each idle lane with queued messages drains one entry here. A running
+   * lane drains at its own settle.
+   */
+  private drainQueuesAfterGrant(): void {
+    if (this.disposing) return;
+    for (const [agentId, tracked] of this.agents) {
+      if (tracked.pendingMessages.length === 0) continue;
+      if (
+        tracked.info.status === 'running' ||
+        tracked.info.status === 'starting'
+      )
+        continue;
+      this.flushQueuedMessages(agentId, tracked);
+    }
   }
 
   /** Deliver one queued message and report the queue's failures. */

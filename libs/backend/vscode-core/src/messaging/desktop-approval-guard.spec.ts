@@ -782,3 +782,22 @@ describe('DesktopApprovalGuard.guardRpcParams', () => {
     expect(activeGuard().guardRpcParams('chat:abort', params)).toBe(params);
   });
 });
+
+describe('the end of a grant', () => {
+  it('calls each listener once per notice, also after another one throws', () => {
+    const guard = new DesktopApprovalGuard();
+    const calls: string[] = [];
+    guard.onGrantEnded(() => {
+      calls.push('first');
+      throw new Error('listener failure');
+    });
+    const release = guard.onGrantEnded(() => calls.push('second'));
+
+    guard.notifyGrantEnded();
+    expect(calls).toEqual(['first', 'second']);
+
+    release();
+    guard.notifyGrantEnded();
+    expect(calls).toEqual(['first', 'second', 'first']);
+  });
+});

@@ -6,6 +6,7 @@ import type {
   DesktopBackend,
   DesktopControlPort,
   DesktopOperation,
+  DesktopGrantStatus,
   DesktopPlatform,
   Result,
 } from '@ptah-extension/desktop-control-contracts';
@@ -19,6 +20,7 @@ import {
 import {
   approvalRefusalReason,
   createElectronDesktopControl as createControl,
+  notifyApprovalGuardOnGrantEnd,
   refusesApprovals,
   type ElectronDesktopControl,
 } from './electron-desktop-control';
@@ -108,6 +110,7 @@ function createControlWithFakes(
         return () => undefined;
       },
       onRefused: () => () => undefined,
+      notifyGrantEnded: () => undefined,
     },
     auditLog: { append: async () => undefined },
   });
@@ -319,5 +322,43 @@ describe('approvalRefusalReason', () => {
 
   it('binds the reason with the grant activity', () => {
     expect(createControlWithFakes().refusalReason()).toBe('grant-active');
+  });
+});
+
+describe('notifyApprovalGuardOnGrantEnd', () => {
+  function setup() {
+    let listener: ((state: { status: DesktopGrantStatus }) => void) | undefined;
+    const notifyGrantEnded = jest.fn();
+    const unsubscribe = jest.fn();
+    notifyApprovalGuardOnGrantEnd(
+      {
+        onStateChange: (next) => {
+          listener = next as typeof listener;
+          return unsubscribe;
+        },
+      },
+      { notifyGrantEnded },
+    );
+    return {
+      emit: (status: DesktopGrantStatus) => listener?.({ status }),
+      notifyGrantEnded,
+    };
+  }
+
+  it('notifies once when a refusing state changes to idle', () => {
+    const { emit, notifyGrantEnded } = setup();
+    emit('challenge');
+    emit('granted');
+    expect(notifyGrantEnded).not.toHaveBeenCalled();
+    emit('idle');
+    expect(notifyGrantEnded).toHaveBeenCalledTimes(1);
+    emit('idle');
+    expect(notifyGrantEnded).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not notify for a state that never refused', () => {
+    const { emit, notifyGrantEnded } = setup();
+    emit('idle');
+    expect(notifyGrantEnded).not.toHaveBeenCalled();
   });
 });

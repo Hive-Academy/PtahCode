@@ -359,6 +359,7 @@ export class DesktopApprovalGuard {
   private readonly refusalListeners = new Set<
     (kind: DesktopControlWaitingApproval) => void
   >();
+  private readonly grantEndListeners = new Set<() => void>();
   private isActive: (() => boolean) | undefined;
   private refusalReason: (() => DesktopApprovalRefusalReason) | undefined;
 
@@ -413,6 +414,30 @@ export class DesktopApprovalGuard {
       // degradation-audit: reported - fails closed: an unknown grant state
       // refuses each approval, and the caller gets DESKTOP_GRANT_ACTIVE.
       return 'grant-active';
+    }
+  }
+
+  /**
+   * Calls `listener` after the host reports that the grant ended and
+   * approvals pass again. A holder of work that the grant stopped (a queue of
+   * messages) takes it up again there.
+   */
+  onGrantEnded(listener: () => void): () => void {
+    this.grantEndListeners.add(listener);
+    return () => {
+      this.grantEndListeners.delete(listener);
+    };
+  }
+
+  /** The host calls this when a refusing state changed to one that does not. */
+  notifyGrantEnded(): void {
+    for (const listener of Array.from(this.grantEndListeners)) {
+      try {
+        listener();
+      } catch {
+        // degradation-audit: optional-capability - a listener only takes up
+        // held work again. A failing one never blocks the others or the stop.
+      }
     }
   }
 

@@ -84,6 +84,8 @@ jest.mock('@ptah-extension/vscode-core', () => ({
   desktopApprovalGuard: {
     assert: () => undefined,
     assertAtLaunch: () => undefined,
+    isGrantActive: () => false,
+    onGrantEnded: () => () => undefined,
   },
 }));
 
