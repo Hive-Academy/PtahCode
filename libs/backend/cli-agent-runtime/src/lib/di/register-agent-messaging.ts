@@ -103,6 +103,9 @@ export function registerAgentMessageJournal(
       async markDispatching(messageId: string): Promise<void> {
         await envelopeStore(c).markDispatching(messageId);
       },
+      async markHeld(messageId: string, turnSeq?: number): Promise<void> {
+        await envelopeStore(c).markHeld(messageId, turnSeq);
+      },
     })),
   });
 }

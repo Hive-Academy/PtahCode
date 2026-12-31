@@ -289,6 +289,27 @@ function isPreTurnRefusal(error: unknown): boolean {
 }
 
 /**
+ * The queue-failure entry of a message dropped by a stop or a release. A
+ * message that a grant held ends for good (`held_stopped`): nothing resends it
+ * to a new process; the user can retry it. Any other message keeps the reason
+ * of the teardown, which the reconciler may recover.
+ */
+function stoppedQueueFailure(
+  messageId: string,
+  heldIds: ReadonlySet<string> | undefined,
+  reason: string,
+): { messageId: string; reason: string; lastError?: string } {
+  return heldIds?.has(messageId)
+    ? {
+        messageId,
+        reason: 'held_stopped',
+        lastError:
+          'The agent was stopped while a desktop grant held this message.',
+      }
+    : { messageId, reason };
+}
+
+/**
  * Refuses a lane launch while a desktop grant is active or pending. It asks
  * the same guard and class (`ptah_agent_spawn`) as the entry check of the
  * spawn tools, so a spawn accepted before the grant does not start during it.
@@ -4326,7 +4347,7 @@ export class AgentProcessManager {
       !this.messageRouter.cancelPending(agentId, tracked, messageId)
     )
       return false;
-    this.pruneHeldMessageIds(tracked);
+    tracked.heldMessageIds?.delete(messageId);
     return true;
   }
 
@@ -4535,6 +4556,10 @@ export class AgentProcessManager {
           'Lane was replaced while preparing the turn.',
         );
       this.assertLaneAdmitsTurn(agentId, tracked);
+      // The pre-flight above awaits. A grant that began meanwhile refuses the
+      // turn here, before the record turns `running`; nothing awaits between
+      // this check and `continue()` below.
+      assertNoDesktopGrantAtMessage();
       checkPiMessage?.(message);
     } catch (error) {
       if (error instanceof LaneTurnInputRefusal)
@@ -4718,7 +4743,12 @@ export class AgentProcessManager {
       tracked.stopInProgress ||
       tracked.subprocessReleased ||
       tracked.info.status !== 'running' ||
-      !this.messageRouter.holdRefusedTurn(agentId, tracked, messageId)
+      !this.messageRouter.holdRefusedTurn(
+        agentId,
+        tracked,
+        messageId,
+        tracked.info.turnSeq,
+      )
     )
       return false;
     this.logger.info(
@@ -4751,9 +4781,10 @@ export class AgentProcessManager {
   /**
    * A grant refused a turn that had started: the turn ran nothing. The lane
    * goes back to its record from before the turn, with no settlement and no
-   * completion signal, and the message is told to its envelope as held. The
-   * queue is offered again once per grant change, so a lane that keeps
-   * refusing cannot loop. The idle window offers it once more.
+   * completion signal. The router already put the message back and returned
+   * its envelope to `not-started`. The queue is offered again once per grant
+   * change, so a lane that keeps refusing cannot loop. Each idle window
+   * offers it again.
    */
   private settleHeldTurn(
     agentId: string,
@@ -4761,7 +4792,6 @@ export class AgentProcessManager {
     before: AgentProcessInfo,
     messageId: string,
   ): void {
-    const heldTurnSeq = tracked.info.turnSeq;
     (tracked.heldMessageIds ??= new Set()).add(messageId);
     tracked.hasExited = true;
     clearTimeout(tracked.budgetTimer);
@@ -4770,11 +4800,6 @@ export class AgentProcessManager {
     tracked.info = { ...before };
     tracked.turnAdapterStdoutTail = undefined;
     this.events.emit('agent:spawned', tracked.info);
-    this.events.emit('agent:turn-held', {
-      agentId,
-      messageId,
-      turnSeq: heldTurnSeq,
-    });
     clearLaneAdmission(tracked, 'inactivity');
     this.outputBuffer.discard(agentId);
     this.scheduleCleanup(agentId);
@@ -4865,6 +4890,7 @@ export class AgentProcessManager {
     tracked.stopInProgress = true;
     this.clearInactivityTimers(tracked);
     const droppedIds = tracked.pendingMessages.map((entry) => entry.messageId);
+    const heldIds = tracked.heldMessageIds;
     this.messageRouter.discardPending(agentId, tracked);
     tracked.heldMessageIds = undefined;
     this.captureReportedSession(tracked);
@@ -4874,10 +4900,9 @@ export class AgentProcessManager {
     });
     this.events.emit('agent:queue-updated', {
       agentId,
-      failures: droppedIds.map((messageId) => ({
-        messageId,
-        reason: 'agent_stopped',
-      })),
+      failures: droppedIds.map((messageId) =>
+        stoppedQueueFailure(messageId, heldIds, 'agent_stopped'),
+      ),
     });
     this.releaseLaneCounter(agentId);
     this.signalLaneCompletion(tracked);
@@ -5417,14 +5442,16 @@ export class AgentProcessManager {
     // Nothing can deliver a queued message once the process is gone. Say so in
     // the log rather than leaving entries that look pending forever.
     const droppedIds = tracked.pendingMessages.map((entry) => entry.messageId);
+    // An explicit Stop ends the messages that a grant held; an idle release
+    // or a process exit keeps them recoverable.
+    const heldIds = reason === 'stopped' ? tracked.heldMessageIds : undefined;
     this.messageRouter.discardPending(agentId, tracked);
     tracked.heldMessageIds = undefined;
     this.events.emit('agent:queue-updated', {
       agentId,
-      failures: droppedIds.map((messageId) => ({
-        messageId,
-        reason: 'subprocess_released',
-      })),
+      failures: droppedIds.map((messageId) =>
+        stoppedQueueFailure(messageId, heldIds, 'subprocess_released'),
+      ),
     });
 
     const idleMs = tracked.idleSince ? Date.now() - tracked.idleSince : 0;

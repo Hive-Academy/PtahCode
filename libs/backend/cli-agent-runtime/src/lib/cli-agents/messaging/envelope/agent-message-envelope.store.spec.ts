@@ -687,6 +687,84 @@ describe('AgentMessageEnvelopeStore', () => {
     });
   });
 
+  describe('markHeld', () => {
+    it('returns a dispatching envelope to not-started', async () => {
+      const envelopes = store();
+      const { envelope } = await envelopes.put(input(), 'body');
+      await envelopes.markDispatching(envelope.id);
+
+      await envelopes.markHeld(envelope.id);
+
+      await expect(envelopes.get(envelope.id)).resolves.toMatchObject({
+        state: 'not-started',
+        maybeDelivered: undefined,
+      });
+      // A redelivery journals dispatching again from not-started.
+      await expect(
+        envelopes.markDispatching(envelope.id),
+      ).resolves.toMatchObject({
+        state: 'dispatching',
+        attemptCount: 2,
+      });
+    });
+
+    it('returns a started envelope of the same turn, and leaves another turn alone', async () => {
+      const envelopes = store();
+      const { envelope } = await envelopes.put(input(), 'body');
+      await envelopes.markDispatching(envelope.id);
+      await envelopes.transition(envelope.id, {
+        state: 'started',
+        turnSeq: 2,
+        maybeDelivered: true,
+      });
+
+      await envelopes.markHeld(envelope.id, 1);
+      await expect(envelopes.get(envelope.id)).resolves.toMatchObject({
+        state: 'started',
+        turnSeq: 2,
+      });
+      await envelopes.markHeld(envelope.id);
+      await expect(envelopes.get(envelope.id)).resolves.toMatchObject({
+        state: 'started',
+        turnSeq: 2,
+      });
+
+      await envelopes.markHeld(envelope.id, 2);
+      const held = await envelopes.get(envelope.id);
+      expect(held).toMatchObject({ state: 'not-started' });
+      expect(held?.turnSeq).toBeUndefined();
+    });
+
+    it('leaves a decision made elsewhere alone', async () => {
+      const envelopes = store();
+      const { envelope } = await envelopes.put(input(), 'body');
+      await envelopes.transition(envelope.id, {
+        state: 'cancelled',
+        reason: 'cancelled-by-user',
+      });
+
+      await envelopes.markHeld(envelope.id);
+
+      await expect(envelopes.get(envelope.id)).resolves.toMatchObject({
+        state: 'cancelled',
+      });
+    });
+
+    it('rejects when the write fails and keeps the dispatching envelope', async () => {
+      const envelopes = store();
+      const { envelope } = await envelopes.put(input(), 'body');
+      await envelopes.markDispatching(envelope.id);
+      storage.failIndexWrites = 1;
+
+      await expect(envelopes.markHeld(envelope.id)).rejects.toBeInstanceOf(
+        AgentMessageStorageError,
+      );
+      await expect(envelopes.get(envelope.id)).resolves.toMatchObject({
+        state: 'dispatching',
+      });
+    });
+  });
+
   it('returns no body when the body record names another envelope or target', async () => {
     const envelopes = store();
     const { envelope } = await envelopes.put(input(), 'body');

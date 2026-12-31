@@ -496,22 +496,21 @@ export class AgentMessageDispatcher {
         .getMessageRoutableAgent(laneId)
         ?.pendingMessages.some((entry) => entry.messageId === envelope.id) ??
       false;
-    // A transition that finds another state (the reconciler already returned a
-    // held envelope to `not-started`) falls back to the stored envelope.
-    const next =
-      (parked
-        ? await this.deps.store.transition(
-            envelope.id,
-            {
-              state: 'not-started',
-              mode: 'queue-next-turn',
-              route: 'live',
-              everDispatched: envelope.everDispatched ?? false,
-              attemptCount: envelope.attemptCount,
-            },
-            ['dispatching'],
-          )
-        : undefined) ?? (await this.deps.store.get(envelope.id));
+    // `transition` returns the stored envelope when the router already
+    // returned a held one to `not-started`.
+    const next = parked
+      ? await this.deps.store.transition(
+          envelope.id,
+          {
+            state: 'not-started',
+            mode: 'queue-next-turn',
+            route: 'live',
+            everDispatched: envelope.everDispatched ?? false,
+            attemptCount: envelope.attemptCount,
+          },
+          ['dispatching'],
+        )
+      : undefined;
     return this.outcome(
       attempt,
       'queue-next-turn',

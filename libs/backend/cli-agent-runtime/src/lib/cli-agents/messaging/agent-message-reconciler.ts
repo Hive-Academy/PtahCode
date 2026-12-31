@@ -49,13 +49,6 @@ export interface AgentMessageReconcilerDeps {
   readonly bootAt: number;
 }
 
-/** A turn that a desktop grant refused after it started; see `onTurnHeld`. */
-interface TurnHeld {
-  readonly agentId: string;
-  readonly messageId: string;
-  readonly turnSeq: number | undefined;
-}
-
 interface QueueUpdate {
   readonly agentId: string;
   /** `lastError`: the refusal text of a settings or turn-input refusal, kept on the envelope. */
@@ -138,9 +131,6 @@ export class AgentMessageReconciler {
         const laneId = AgentId.safeParse(info.agentId);
         if (laneId) this.deps.scheduler.onLaneSettled(laneId);
       }),
-    );
-    this.listen('agent:turn-held', (held: TurnHeld) =>
-      this.onLane(held.agentId, () => this.onTurnHeld(held)),
     );
     this.listen('agent:exited', (info: AgentProcessInfo) =>
       this.onLane(info.agentId, () => this.onExited(info)),
@@ -248,30 +238,6 @@ export class AgentMessageReconciler {
     }
     const root = await this.deps.aliases.rootOf(laneId);
     await this.deps.serial.run(root, task);
-  }
-
-  /**
-   * A grant refused the turn of this message after it started, and the lane
-   * ran nothing. The message is queued again, so its envelope goes back to
-   * `not-started`: a redelivery then starts it, and a failure then reports.
-   */
-  private async onTurnHeld({ messageId, turnSeq }: TurnHeld): Promise<void> {
-    const envelope = await this.deps.store.get(messageId);
-    // A refusal of `continue()` itself held the turn before it started, so no
-    // `turn-started` ever moved the envelope past `dispatching`.
-    const held =
-      envelope?.state === 'dispatching' ||
-      (envelope?.state === 'started' && envelope.turnSeq === turnSeq);
-    if (!envelope || !held) return;
-    await this.deps.store.transition(
-      envelope.id,
-      {
-        state: 'not-started',
-        turnSeq: undefined,
-        maybeDelivered: undefined,
-      },
-      ['started', 'dispatching'],
-    );
   }
 
   private async onTurnStarted(

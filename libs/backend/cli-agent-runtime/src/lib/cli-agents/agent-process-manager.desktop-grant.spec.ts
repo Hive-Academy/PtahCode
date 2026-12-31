@@ -478,9 +478,7 @@ describe('AgentProcessManager desktop grant check at launch', () => {
     Object.assign(tracked.info, { status: 'completed', cliSessionId: 's1' });
     tracked.sdkHandle = handle;
     const settled = jest.fn();
-    const held = jest.fn();
     manager.events.on('agent:turn-settled', settled);
-    manager.events.on('agent:turn-held', held);
     const completion = jest.spyOn(internals, 'signalLaneCompletion');
     const refusal = Object.assign(new Error(REFUSAL), {
       errorCode: 'DESKTOP_GRANT_ACTIVE',
@@ -497,7 +495,6 @@ describe('AgentProcessManager desktop grant check at launch', () => {
       turns,
       handle,
       settled,
-      held,
       completion,
       refusal,
       microtasks,
@@ -547,10 +544,7 @@ describe('AgentProcessManager desktop grant check at launch', () => {
     lane.turns[0]?.(lane.refusal);
     await lane.microtasks();
 
-    expect(lane.held).toHaveBeenCalledTimes(1);
-    expect(lane.held).toHaveBeenCalledWith(
-      expect.objectContaining({ messageId: 'held-2' }),
-    );
+    expect(lane.manager.isTurnHeld(lane.ticket.agentId, 'held-2')).toBe(true);
     expect(lane.settled).not.toHaveBeenCalled();
     expect(lane.completion).not.toHaveBeenCalled();
     expect(lane.tracked.info['status']).toBe('completed');
@@ -687,11 +681,50 @@ describe('AgentProcessManager desktop grant check at launch', () => {
     expect(lane.tracked.pendingMessages).toHaveLength(1);
 
     // The idle window offers the held message again.
-    await jest.advanceTimersByTimeAsync(10 * 60 * 1000);
-    expect(lane.next.mock.calls.length).toBeGreaterThanOrEqual(2);
+    await jest.advanceTimersByTimeAsync(6 * 60 * 1000);
+    expect(lane.next).toHaveBeenCalledTimes(2);
   });
 
-  it('does not hold a refusal that arrives while the lane is being stopped', async () => {
+  it.each([
+    [
+      'being stopped',
+      (tracked: { stopInProgress?: boolean }) => {
+        tracked.stopInProgress = true;
+      },
+    ],
+    [
+      'released',
+      (tracked: { subprocessReleased?: boolean }) => {
+        tracked.subprocessReleased = true;
+      },
+    ],
+    [
+      'no longer running',
+      (tracked: { info: Record<string, unknown> }) => {
+        tracked.info['status'] = 'stopped';
+      },
+    ],
+  ])(
+    'does not hold a refusal that arrives while the lane is %s',
+    async (_state, apply) => {
+      const lane = idleLane();
+      await lane.internals.messageRouter.route(
+        lane.ticket.agentId,
+        lane.tracked as never,
+        'direct text',
+        lane.manager,
+        'queue',
+      );
+      apply(lane.tracked as never);
+      grantActive = true;
+      lane.turns[0]?.(lane.refusal);
+      await lane.microtasks();
+
+      expect(lane.tracked.pendingMessages).toHaveLength(0);
+    },
+  );
+
+  it('ends a message that a grant held when the lane is stopped, and keeps the others recoverable', async () => {
     const lane = idleLane();
     await lane.internals.messageRouter.route(
       lane.ticket.agentId,
@@ -700,13 +733,95 @@ describe('AgentProcessManager desktop grant check at launch', () => {
       lane.manager,
       'queue',
     );
-    lane.tracked.stopInProgress = true;
     grantActive = true;
     lane.turns[0]?.(lane.refusal);
     await lane.microtasks();
+    const heldId = String(lane.tracked.pendingMessages[0]?.['messageId']);
+    lane.tracked.pendingMessages.push({
+      messageId: 'plain-1',
+      cliSessionId: 's1',
+      text: 'queued text',
+    });
+    const failures: Array<{ messageId: string; reason: string }> = [];
+    lane.manager.events.on(
+      'agent:queue-updated',
+      (update: { failures?: typeof failures }) =>
+        failures.push(...(update.failures ?? [])),
+    );
 
-    expect(lane.held).not.toHaveBeenCalled();
-    expect(lane.tracked.pendingMessages).toHaveLength(0);
+    await lane.manager.stop(lane.ticket.agentId);
+
+    expect(failures).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ messageId: heldId, reason: 'held_stopped' }),
+        expect.objectContaining({
+          messageId: 'plain-1',
+          reason: 'subprocess_released',
+        }),
+      ]),
+    );
+  });
+
+  it('keeps a held message recoverable when only the idle release drops it', async () => {
+    const lane = idleLane();
+    await lane.internals.messageRouter.route(
+      lane.ticket.agentId,
+      lane.tracked as never,
+      'direct text',
+      lane.manager,
+      'queue',
+    );
+    grantActive = true;
+    lane.turns[0]?.(lane.refusal);
+    await lane.microtasks();
+    const heldId = String(lane.tracked.pendingMessages[0]?.['messageId']);
+    const failures: Array<{ messageId: string; reason: string }> = [];
+    lane.manager.events.on(
+      'agent:queue-updated',
+      (update: { failures?: typeof failures }) =>
+        failures.push(...(update.failures ?? [])),
+    );
+
+    await (
+      lane.internals as unknown as {
+        releaseSubprocess: (
+          agentId: string,
+          tracked: unknown,
+          reason: string,
+        ) => Promise<void>;
+      }
+    ).releaseSubprocess(lane.ticket.agentId, lane.tracked, 'idle');
+
+    expect(failures).toEqual([
+      expect.objectContaining({
+        messageId: heldId,
+        reason: 'subprocess_released',
+      }),
+    ]);
+  });
+
+  it('holds a direct message when a grant began during the turn pre-flight', async () => {
+    const lane = idleLane();
+    Object.assign(lane.handle, {
+      prepareContinuation: async () => {
+        // The pre-flight awaits, and a grant starts meanwhile.
+        grantActive = true;
+        return () => ({ done: new Promise<number>(() => undefined) });
+      },
+    });
+    const outcome = await lane.internals.messageRouter.route(
+      lane.ticket.agentId,
+      lane.tracked as never,
+      'direct text',
+      lane.manager,
+      'queue',
+    );
+
+    expect(outcome).toMatchObject({ mode: 'queue-next-turn' });
+    expect(outcome.detail).toContain(REFUSAL);
+    expect(lane.tracked.pendingMessages).toHaveLength(1);
+    expect(lane.next).not.toHaveBeenCalled();
+    expect(lane.tracked.info['status']).toBe('completed');
   });
 
   it('forgets a held message id when its queued entry is cancelled', async () => {

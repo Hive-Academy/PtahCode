@@ -391,6 +391,34 @@ export class AgentMessageEnvelopeStore {
     });
   }
 
+  /**
+   * A desktop grant refused the turn of this message and the lane ran nothing:
+   * back to `not-started`. Only a `dispatching` envelope, or a `started` one of
+   * `turnSeq`, goes back; a decision made elsewhere (cancel, settle, a newer
+   * attempt) is left alone. It runs in call order under the store lock, so a
+   * `markDispatching` called after it sees `not-started`.
+   */
+  async markHeld(id: string, turnSeq?: number): Promise<void> {
+    await this.ready;
+    await this.serialize(async () => {
+      const existing = this.envelopes.get(id);
+      const held =
+        existing?.state === 'dispatching' ||
+        (existing?.state === 'started' &&
+          turnSeq !== undefined &&
+          existing.turnSeq === turnSeq);
+      if (!existing || !held) return;
+      const next = await this.transitionLocked(
+        id,
+        { state: 'not-started', turnSeq: undefined, maybeDelivered: undefined },
+        [existing.state],
+        true,
+      );
+      if (!next || next.state !== 'not-started')
+        throw new AgentMessageStorageError('storage-unavailable');
+    });
+  }
+
   async list(filter: {
     targetAgentId?: AgentId;
     parentSessionId?: string;

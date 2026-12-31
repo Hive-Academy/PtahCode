@@ -63,6 +63,43 @@ describe('AgentMessageDispatcher with a turn that a grant held', () => {
     expect(outcome.detail).not.toContain('NEW turn');
   });
 
+  it('keeps the interrupt statement in the detail of a held interrupt-resume', async () => {
+    const h = harness();
+    const held = new Set<string>();
+    h.manager.isTurnHeld = (_agentId: string, messageId: string) =>
+      held.has(messageId);
+    h.setInfo({ status: 'running' });
+    h.sendToAgent.mockImplementationOnce(
+      async (
+        _id: string,
+        text: string,
+        _delivery?: string,
+        messageId?: string,
+      ): Promise<AgentMessageOutcome> => {
+        if (!messageId) throw new Error('a direct send carries an id');
+        held.add(messageId);
+        h.tracked.pendingMessages.unshift({
+          messageId,
+          cliSessionId: 'session',
+          text,
+          journaled: true,
+        });
+        return {
+          mode: 'interrupt-resume',
+          messageId,
+          detail: "The aborted turn's partial work is DISCARDED.",
+        };
+      },
+    );
+    const outcome = await h.coordinator.send(
+      { agentId: h.agentId, message: 'now', delivery: 'now' },
+      anonymousParent,
+    );
+    expect(outcome.mode).toBe('queue-next-turn');
+    expect(outcome.detail).toContain('Queued: an agent controls the desktop');
+    expect(outcome.detail).toContain('DISCARDED');
+  });
+
   it('records a turn as started when it was not held', async () => {
     const h = harness();
     h.manager.isTurnHeld = () => false;

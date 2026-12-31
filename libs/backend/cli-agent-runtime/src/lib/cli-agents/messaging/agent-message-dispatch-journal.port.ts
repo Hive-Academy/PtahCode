@@ -14,6 +14,15 @@ export interface AgentMessageDispatchJournal {
    * other rejection is a storage failure.
    */
   markDispatching(messageId: string): Promise<void>;
+  /**
+   * A desktop grant refused the turn of this message and the lane ran nothing:
+   * the message is queued again, so its envelope goes back to `not-started`.
+   * Applies to a `dispatching` envelope, or to a `started` one whose turn is
+   * `turnSeq`; any other state was decided elsewhere and is left alone. The
+   * store runs it in call order, so a `markDispatching` that the router calls
+   * after it sees `not-started`. Rejects on a storage failure only.
+   */
+  markHeld?(messageId: string, turnSeq?: number): Promise<void>;
 }
 
 /**
