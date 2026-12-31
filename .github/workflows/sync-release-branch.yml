@@ -320,13 +320,22 @@ jobs:
           if [ "$BRANCH" = "release/electron" ]; then
             GUARD="chore(release): resync $BRANCH"
             PUBLISH_YML="$(git show "$SYNC_SHA:.github/workflows/publish-electron.yml")"
-            if ! grep -qF -- "!contains(github.event.head_commit.message, '$GUARD" <<<"$PUBLISH_YML"; then
+            # Whole lines, so a comment, a longer text, or a lost "!" or ")"
+            # does not pass. Both lines are the `if` of the prepare job.
+            LINE_A="      (!startsWith(github.event.head_commit.message, 'chore(release):') &&"
+            LINE_B="      !contains(github.event.head_commit.message, '$GUARD'))"
+            if ! grep -qxF -- "$LINE_A" <<<"$PUBLISH_YML" || ! grep -qxF -- "$LINE_B" <<<"$PUBLISH_YML"; then
               echo "::error::publish-electron.yml in $SYNC_SHA does not skip a push whose message contains '$GUARD'. Merging the sync pull request would start a publish run. Nothing was pushed or opened."
               exit 1
             fi
             echo "publish-electron.yml in $SYNC_SHA skips a push whose message contains '$GUARD'."
           fi
 
+          # Create only: a name that already exists on the remote is never moved.
+          if git ls-remote --exit-code --heads origin "refs/heads/$SYNC_BRANCH" >/dev/null 2>&1; then
+            echo "::error::$SYNC_BRANCH already exists on the remote. Nothing was pushed."
+            exit 1
+          fi
           if ! git push origin "$SYNC_SHA:refs/heads/$SYNC_BRANCH"; then
             echo "::error::Could not push $SYNC_BRANCH. If the message above mentions the workflows permission, the proposed commit changes files under .github/workflows and GITHUB_TOKEN may not push those. Nothing was pushed. A project owner decides whether to give this push a token that may."
             exit 1
@@ -361,35 +370,6 @@ jobs:
       # has not opened its PR yet. Closing deletes the superseded throwaway
       # branch too. Runs even when nothing needs syncing, because then every
       # older sync PR is moot.
-      - name: Close superseded sync pull requests for release/${{ inputs.target }}
-        id: close
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BRANCH: release/${{ inputs.target }}
-          TARGET: ${{ inputs.target }}
-          CURRENT: ${{ steps.sync.outputs.sync_branch }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          # Only the exact form this workflow generates, so a hand-made branch
-          # with a similar name is never closed or deleted.
-          PATTERN="^sync/release-${TARGET}-[0-9]+-[0-9]+\$"
-          STALE="$(gh pr list --base "$BRANCH" --state open --limit 100 --json number,headRefName,isCrossRepository \
-            | jq -r --arg p "$PATTERN" --arg c "$CURRENT" '.[] | select((.isCrossRepository | not) and (.headRefName | test($p)) and .headRefName != $c) | .number')"
-          FAILED=""
-          for NUM in $STALE; do
-            echo "Closing superseded sync pull request #$NUM."
-            if ! gh pr close "$NUM" --delete-branch --comment "Superseded by a newer run of the Sync Release Branch workflow: $RUN_URL. Merging an older sync pull request could move $BRANCH back to older content."; then
-              FAILED="$FAILED #$NUM"
-            fi
-          done
-          # Fail before a new PR opens: two open sync PRs are the state this
-          # step exists to prevent.
-          if [ -n "$FAILED" ]; then
-            echo "::error::Could not close the superseded sync pull request(s):$FAILED. Close them by hand, then run this workflow again."
-            exit 1
-          fi
-
       # Creates the PR with the default GITHUB_TOKEN (the repository allows
       # Actions to create pull requests). Nothing in this workflow merges it.
       - name: Open the sync pull request into release/${{ inputs.target }}
@@ -406,10 +386,8 @@ jobs:
         run: |
           set -euo pipefail
           SUBJECT="chore(release): resync $BRANCH with main @ ${MAIN_SHA:0:10}"
-          PR_NUMBER="$(gh pr list --head "$SYNC_BRANCH" --base "$BRANCH" --state open --json number --jq '.[0].number // empty')"
-          if [ -z "$PR_NUMBER" ]; then
-            BODY_FILE="$RUNNER_TEMP/sync-pr.md"
-            cat > "$BODY_FILE" <<EOF
+          BODY_FILE="$RUNNER_TEMP/sync-pr.md"
+          cat > "$BODY_FILE" <<EOF
           Automated resync of $BRANCH to main at $MAIN_SHA, built by the
           [Sync Release Branch]($RUN_URL) workflow.
 
@@ -422,27 +400,79 @@ jobs:
           **What merging this pull request starts:**
           - release/docs and release/landing deploy on every push: merging is
             the deploy.
-          - release/electron: the push does not start a publish run, because
-            the Publish Electron workflow skips a merge whose message contains
-            \`chore(release): resync release/electron\` (the title of this
-            pull request). Keep that text if you edit the merge title. Start
-            the Publish Electron workflow by hand after the merge. A push
-            runs the workflow file of the pushed commit, and this merge
-            carries main's tree, so the guard comes with the merge itself;
-            this run checked that the guard is in the proposed commit.
+          - release/electron: the push does not start a publish run while the
+            merge message keeps the text \`chore(release): resync release/electron\`
+            (the title of this pull request; GitHub puts it in the default
+            merge message). Keep that text if you edit the merge title. If the
+            text is removed from the merge message, a second check in the
+            Publish Electron workflow refuses the run, because the push comes
+            from a merged sync pull request. Start Publish Electron by hand
+            after the merge.
+          - A push runs the workflow file of the pushed commit, and this merge
+            carries main's tree, so the skip comes with the merge itself; this
+            run checked that the proposed commit contains it.
 
-          A newer run closes this pull request if it is superseded; do not merge
-          an older sync pull request after a newer one exists.
+          If $BRANCH changed after this pull request was opened, close it and
+          run the workflow again: the check covers the head of this pull
+          request, not the later merge result. A newer run closes this pull
+          request if it is superseded; do not merge an older sync pull
+          request after a newer one exists.
 
           Do not edit this branch by hand; $SYNC_BRANCH is a throwaway sync branch.
           Delete it after the merge (the repository does not delete merged branches).
           EOF
-            PR_URL="$(gh pr create --base "$BRANCH" --head "$SYNC_BRANCH" --title "$SUBJECT" --body-file "$BODY_FILE")"
-            PR_NUMBER="${PR_URL##*/}"
-          fi
+          PR_URL="$(gh pr create --base "$BRANCH" --head "$SYNC_BRANCH" --title "$SUBJECT" --body-file "$BODY_FILE")"
+          PR_NUMBER="${PR_URL##*/}"
           echo "number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
           echo "subject=$SUBJECT" >> "$GITHUB_OUTPUT"
-          echo "Pull request #$PR_NUMBER: $(gh pr view "$PR_NUMBER" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Pull request #$PR_NUMBER: $PR_URL" >> "$GITHUB_STEP_SUMMARY"
+
+      # Runs after the new PR exists, so a failure to open it never leaves the
+      # release branch without a proposal. Also runs when there is nothing to
+      # sync, because then every older sync PR is moot.
+      - name: Close superseded sync pull requests for release/${{ inputs.target }}
+        id: close
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: release/${{ inputs.target }}
+          TARGET: ${{ inputs.target }}
+          REPO: ${{ github.repository }}
+          CURRENT: ${{ steps.sync.outputs.sync_branch }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # Close only what this workflow made itself: a pull request of this
+          # repository (not a fork), opened by the Actions bot, from a branch
+          # of the exact generated form for this target. The branch name alone
+          # is not trusted, and no editable text (title, body, label) is read.
+          PATTERN="^sync/release-${TARGET}-[0-9]+-[0-9]+\$"
+          OPEN="$(gh api --paginate "repos/$REPO/pulls?state=open&base=$BRANCH&per_page=100" \
+            | jq -c --arg p "$PATTERN" --arg c "$CURRENT" --arg repo "$REPO" '
+                select(type == "array") | .[]
+                | select(.head.repo.full_name == $repo and (.head.ref | test($p)) and .head.ref != $c)
+                | {number, bot: (.user.login == "github-actions[bot]")}')"
+          # A pull request with a generated-looking branch name that this
+          # workflow did not open is left alone, and the run stops: it cannot
+          # be told apart from a sync PR, and two open sync PRs are unsafe.
+          FOREIGN="$(jq -r 'select(.bot | not) | .number' <<<"$OPEN")"
+          if [ -n "$FOREIGN" ]; then
+            echo "::error::Pull request(s) $(echo $FOREIGN) use a sync branch name but were not opened by this workflow. Nothing was closed. Close or rename them by hand, then run this workflow again."
+            exit 1
+          fi
+          STALE="$(jq -r 'select(.bot) | .number' <<<"$OPEN")"
+          FAILED=""
+          for NUM in $STALE; do
+            echo "Closing superseded sync pull request #$NUM."
+            if ! gh pr close "$NUM" --delete-branch --comment "Superseded by a newer run of the Sync Release Branch workflow: $RUN_URL. Merging an older sync pull request could move $BRANCH back to older content."; then
+              FAILED="$FAILED #$NUM"
+            fi
+          done
+          # Fail before a new PR opens: two open sync PRs are the state this
+          # step exists to prevent.
+          if [ -n "$FAILED" ]; then
+            echo "::error::Could not close the superseded sync pull request(s):$FAILED. Close them by hand, then run this workflow again."
+            exit 1
+          fi
 
       - name: Report the open pull request
         if: steps.pr.outputs.number != ''

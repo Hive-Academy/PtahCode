@@ -95,8 +95,10 @@ on:
 
 concurrency:
   # Must match Resolve release mode: a schedule event or a dry-run input of
-  # 'true' is dry-run.
-  group: publish-electron-${{ (github.event_name == 'schedule' || github.event.inputs.dry-run == 'true') && 'dry-run' || 'publish' }}
+  # 'true' is dry-run. A push that the prepare job skips (a version-bump commit
+  # or a merged sync pull request) gets its own group, so a skipped run can not
+  # take the pending place of a real release in the publish group.
+  group: "publish-electron-${{ (github.event_name == 'schedule' || github.event.inputs.dry-run == 'true') && 'dry-run' || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'chore(release):') || contains(github.event.head_commit.message, 'chore(release): resync release/electron'))) && 'skipped' || 'publish' }}"
   cancel-in-progress: false
 
 # Read-only by default, so a dry run never holds a token that can push, tag or
@@ -125,6 +127,11 @@ jobs:
       github.event_name == 'schedule' ||
       (!startsWith(github.event.head_commit.message, 'chore(release):') &&
       !contains(github.event.head_commit.message, 'chore(release): resync release/electron'))
+    # pull-requests: read is for the first step only (look up the merged pull
+    # request of a pushed commit). The token has no write scope here.
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       version: ${{ steps.bump.outputs.new_version }}
       tag: ${{ steps.bump.outputs.tag }}
@@ -132,6 +139,31 @@ jobs:
       # Every paid/outward step must positively require publish; missing means no signing/release.
       release_mode: ${{ steps.mode.outputs.release_mode }}
     steps:
+      # Second check for the merge of a Sync Release Branch pull request. The
+      # `if` above skips the run by the marker text in the commit message; this
+      # step covers a merge message that lost the text. It runs before anything
+      # that holds RELEASE_TOKEN. A push whose commit belongs to a merged pull
+      # request from a same-repository sync branch fails here: start Publish
+      # Electron by hand after such a merge. A failed lookup fails the run too
+      # (a push never publishes on a guess).
+      - name: Refuse a merged sync pull request
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if ! PRS="$(gh api "repos/$REPO/commits/$SHA/pulls" --paginate \
+            --jq '.[] | select(.merged_at != null and .head.repo.full_name == "'"$REPO"'" and (.head.ref | test("^sync/release-[a-z]+-[0-9]+-[0-9]+$"))) | .number')"; then
+            echo "::error::Could not look up the pull request of $SHA. Nothing was published. Start Publish Electron by hand if this push is a release."
+            exit 1
+          fi
+          if [ -n "$PRS" ]; then
+            echo "::error::$SHA is the merge of Sync Release Branch pull request(s) $(echo $PRS | tr '\n' ' '). A sync merge never publishes by itself. Start Publish Electron by hand."
+            exit 1
+          fi
+
       - name: Resolve release mode
         id: mode
         env:

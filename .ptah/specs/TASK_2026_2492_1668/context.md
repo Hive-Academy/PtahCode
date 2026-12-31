@@ -1,6 +1,5 @@
 # TASK_2026_2492_1668 - Sync release branches through a pull request
 
-Worktree: `F:\My Apps\PtahCode\.claude-worktrees\sync-release-branch-pr`
 Branch: `ci/sync-release-branch-pr` (from `main` @ 678d8d6f6b)
 Type: DEVOPS
 Issue: #1668 - ci(sync-release-branch): open a PR into release/* instead of pushing
@@ -16,12 +15,13 @@ is rejected with GH013 ("Changes must be made through a pull request") - run
 
 ## Scope
 
-Restructure only `.github/workflows/sync-release-branch.yml`:
+Restructure `.github/workflows/sync-release-branch.yml` (and teach the `prepare` job of
+`publish-electron.yml` to skip the merge of a sync PR, see item 3):
 
 1. Push the built commit (or main itself for a fast-forward) to a throwaway
    `sync/release-<target>-<run_id>-<run_attempt>` branch instead of `release/<target>`.
 2. Open a PR into `release/<target>` titled
-   `chore(release): resync release/<target> with main`.
+   `chore(release): resync release/<target> with main @ <10-char main SHA>`.
 3. Stop there: the workflow only OPENS the pull request. It never merges (no
    administrator bypass, no auto-merge, no merge step), never pushes to `release/*`, and
    never dispatches `publish-electron`, `deploy-docs`, `deploy-landing` or any store
@@ -29,11 +29,14 @@ Restructure only `.github/workflows/sync-release-branch.yml`:
    starts the Publish Electron workflow by hand. Merging does not start a publish run:
    `publish-electron.yml` (job `prepare`) skips a push whose message contains
    `chore(release): resync release/electron`, and this workflow refuses to push when the
-   proposed commit's publish workflow lacks that text. The `trigger_pipeline` and `bump` inputs are removed.
+   proposed commit's publish workflow lacks that text. A second check (first step of `prepare`)
+   fails a push whose commit belongs to a merged sync PR, if the text was edited away. The `trigger_pipeline` and `bump` inputs are removed.
 4. Keep the fail-closed / discard semantics of #1662 and the pinned-main-SHA
    verification of #1665.
-5. Close superseded sync PRs of the same target (exact generated branch names; a failed
-   close fails the run) and delete their branches before opening a new one, so an older sync PR cannot be merged after a newer one.
+5. Close superseded sync PRs of the same target and delete their branches after opening the
+   new one, only those this workflow opened itself (same repository, opened by the Actions
+   bot, exact generated branch form; a look-alike from anyone else stops the run, and a
+   failed close fails the run), so an older sync PR cannot be merged after a newer one.
 6. Least privilege: checkout and the sync-branch push use the default `GITHUB_TOKEN`
    with `persist-credentials: false`; the PR is created with the same token and no
    repository secret is read. The job carries `contents: write` and `pull-requests: write` only,
