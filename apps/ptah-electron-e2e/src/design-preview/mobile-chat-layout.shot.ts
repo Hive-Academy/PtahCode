@@ -18,6 +18,7 @@ import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../support/fixtures';
+import { visibleNewSessionTrigger } from '../support/new-session-trigger';
 import type { ElectronView } from '../support/ui-driver';
 
 const ROOT = resolve(__dirname, '../../../..');
@@ -619,4 +620,170 @@ test('captures the phone header, agent dock and composer tray', async ({
     }
   }
   console.log(`mobile-chat-layout ${PREFIX} phone ${JSON.stringify(metrics)}`);
+});
+
+/**
+ * Round two checks for the phone chrome: the dock stays unfolded at a 500 px
+ * viewport and folds at 390 and 360 px; a failed MCP server marks the closed
+ * options button; the tray closes after a send. Shots:
+ * <prefix>-r2-<width>-<theme>-{closed,tray,sent}.png.
+ */
+test('round two: dock line, MCP mark and tray after send', async ({
+  ui,
+  mainWindow: page,
+}) => {
+  test.setTimeout(290_000);
+  mkdirSync(OUT, { recursive: true });
+  const cdp = await page.context().newCDPSession(page);
+  const resize = async (size: {
+    width: number;
+    height: number;
+  }): Promise<void> => {
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      ...size,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await expect
+      .poll(() => page.evaluate(() => window.innerWidth))
+      .toBe(size.width);
+    await settled(page);
+  };
+
+  await ui.mockRpc({
+    'workspace:getInfo': {
+      folders: ['C:\\demo-workspace'],
+      root: 'C:\\demo-workspace',
+      activeFolder: 'C:\\demo-workspace',
+      name: 'demo-workspace',
+    },
+  });
+  await ui.prepare();
+  await resize(WIDE);
+  await ui.goto('canvas');
+  await page.locator('[data-testid="canvas-hero-new-session"]').click();
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await expect(
+    page
+      .locator('ptah-canvas-rail-board:visible')
+      .first()
+      .locator('[data-rail-card]'),
+  ).toHaveCount(1);
+
+  /** A new session with 24 agents and one failed MCP server. Wide layout only. */
+  const freshSession = async (): Promise<void> => {
+    await resize(WIDE);
+    await (await visibleNewSessionTrigger(page)).click();
+    await page.getByRole('button', { name: 'Create', exact: true }).click();
+    await settled(page);
+    const tabId = await page.evaluate(() => {
+      const { ng } = window as unknown as {
+        ng?: { getComponent(element: Element): unknown };
+      };
+      if (!ng)
+        throw new Error('Use copy-renderer-dev for Angular component access');
+      for (const host of Array.from(
+        document.querySelectorAll('ptah-canvas-lane-tabs'),
+      )) {
+        const lane = ng.getComponent(host) as {
+          roster?: {
+            tabManager?: {
+              activeTabId(): string | null;
+              attachSession(tabId: string, sessionId: string): void;
+            };
+            background?: { onStarted(event: object): void };
+          };
+        };
+        const store = lane?.roster?.background;
+        const tabs = lane?.roster?.tabManager;
+        const id = tabs?.activeTabId();
+        if (!store || !tabs || !id) continue;
+        const sessionId = crypto.randomUUID();
+        tabs.attachSession(id, sessionId);
+        const now = Date.now();
+        for (let index = 0; index < 24; index++) {
+          store.onStarted({
+            eventType: 'background_agent_started',
+            toolCallId: `${sessionId}-tc-${index}`,
+            agentId: `agent${index}-${sessionId.slice(0, 4)}`,
+            agentType: 'Explore',
+            teammateName: `agent-${index}`,
+            sessionId,
+            timestamp: now - (30 - index) * 1000,
+          });
+        }
+        return id;
+      }
+      return null;
+    });
+    if (!tabId) throw new Error('No lane tabs to seed');
+    await ui.pushEvent({
+      type: 'session:mcpStatus',
+      payload: {
+        sessionId: tabId,
+        servers: [
+          { name: 'docs', status: 'connected' },
+          { name: 'broken', status: 'failed' },
+        ],
+        notices: [],
+      },
+    });
+  };
+
+  const metrics: Record<string, unknown> = {};
+  const views = [
+    { width: 500, height: 900 },
+    { width: 390, height: 844 },
+    { width: 360, height: 780 },
+  ] as const;
+  for (const theme of ['light', 'dark'] as const) {
+    await resize(WIDE);
+    await setTheme(page, theme);
+    for (const size of views) {
+      await freshSession();
+      await resize(size);
+      const sheet = page.locator('[data-compact-sheet]');
+      if ((await sheet.count()) > 0) {
+        await sheet
+          .getByRole('button', { name: /close|collapse/i })
+          .first()
+          .click();
+        await expect(sheet).toHaveCount(0);
+      }
+      await settled(page);
+      const tag = `${PREFIX}-r2-${size.width}-${theme}`;
+      const mark = page.locator('[data-testid="composer-options-attention"]');
+      const toggle = page.locator('[data-testid="composer-options-toggle"]');
+      const row: Record<string, unknown> = {
+        dockChips: await page
+          .locator('ptah-canvas-lane-tabs:visible [role="tab"]')
+          .count(),
+        optionsToggle: await toggle.count(),
+        attentionMark: await mark.count(),
+        attentionLabel:
+          (await toggle.count()) > 0
+            ? await toggle.first().getAttribute('aria-label')
+            : null,
+      };
+      await page.screenshot({ ...png, path: join(OUT, `${tag}-closed.png`) });
+      if ((await toggle.count()) > 0) {
+        await toggle.click();
+        await settled(page);
+        row['markWhileOpen'] = await mark.count();
+        row['trayOpenBeforeSend'] = await page
+          .locator('.ptah-composer-toolbar[data-options-open]')
+          .count();
+        await page.screenshot({ ...png, path: join(OUT, `${tag}-tray.png`) });
+        await page.locator('.ptah-composer textarea').fill('hello');
+        await page.locator('[data-testid="chat-send-btn"]').click();
+        await settled(page);
+        row['trayOpenAfterSend'] = await page
+          .locator('.ptah-composer-toolbar[data-options-open]')
+          .count();
+        await page.screenshot({ ...png, path: join(OUT, `${tag}-sent.png`) });
+      }
+      metrics[`${size.width}-${theme}`] = row;
+    }
+  }
+  console.log(`mobile-chat-layout ${PREFIX} r2 ${JSON.stringify(metrics)}`);
 });
