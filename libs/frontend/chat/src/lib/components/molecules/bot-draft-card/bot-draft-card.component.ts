@@ -803,6 +803,14 @@ export class BotDraftCardComponent {
     this.acceptError.set(null);
     this.desktopControlBlocked.set(false);
     const result = await this.client.enable(d.draftId);
+    // The bot was edited or deleted elsewhere: load its new state, because
+    // this action can no longer succeed.
+    if (
+      result.errorCode === 'REVISION_CONFLICT' ||
+      result.errorCode === 'NOT_FOUND'
+    ) {
+      await this.client.get(d.draftId);
+    }
     this.submitting.set(false);
     if (this.destroyRef.destroyed || this.draftId() !== d.draftId) return;
     if (result.isSuccess()) {
@@ -812,7 +820,10 @@ export class BotDraftCardComponent {
     if (result.errorCode === 'DESKTOP_CONTROL_ACTIVE') {
       this.desktopControlBlocked.set(true);
     } else {
-      this.acceptError.set(result.error ?? 'Ptah could not turn on the bot.');
+      const now = this.draft()?.result;
+      // A reloaded card already says that the bot was changed or deleted.
+      if (!now?.changedSinceAccept && !now?.removed)
+        this.acceptError.set(result.error ?? 'Ptah could not turn on the bot.');
     }
     this.restoreFocus(pressed);
   }

@@ -1528,6 +1528,52 @@ describe('BotDraftCardComponent', () => {
     expect(buttonByText(fixture, 'Talk to bot')).toBeTruthy();
   });
 
+  it.each([
+    [
+      'REVISION_CONFLICT',
+      { revision: 2, changedSinceAccept: true },
+      'turn it on in Bots.',
+      false,
+    ],
+    ['NOT_FOUND', { revision: 1, removed: true }, 'You deleted', false],
+    ['REVISION_CONFLICT', null, 'Turn on failed.', true],
+  ] as const)(
+    'reloads the card when turning on fails with %s (%j)',
+    async (code, change, expected, canRetry) => {
+      const created = makeDraft({
+        status: 'created',
+        result: { botId: BOT_ID, revision: 1, enabled: false },
+      });
+      const fixture = await mountCard(created);
+      const talk = jest.fn();
+      fixture.componentInstance.talkToBot.subscribe(talk);
+      rpcMock.call.mockResolvedValueOnce(
+        new RpcResult(false, undefined, 'Host refused.', code),
+      );
+      rpcMock.call.mockResolvedValueOnce(
+        change
+          ? new RpcResult(true, {
+              draft: {
+                ...created,
+                result: { botId: BOT_ID, enabled: false, ...change },
+              },
+            })
+          : new RpcResult(false, undefined, 'Offline'),
+      );
+      buttonByText(fixture, 'Turn on and talk').click();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      const text = el(fixture).textContent;
+      expect(rpcMock.call).toHaveBeenLastCalledWith('bots:draft-get', {
+        draftId: DRAFT_ID,
+      });
+      expect(text).toContain(expected);
+      expect(text?.includes('Host refused.')).toBe(canRetry);
+      expect(text?.includes('Turn on and talk')).toBe(canRetry);
+      expect(talk).not.toHaveBeenCalled();
+    },
+  );
+
   it('blocks a user-wide bot with workspace memory', async () => {
     const fixture = await mountCard();
     for (const [id, value] of [
