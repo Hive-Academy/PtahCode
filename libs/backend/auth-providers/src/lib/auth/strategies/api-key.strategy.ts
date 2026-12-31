@@ -35,6 +35,7 @@ import type {
 } from '../auth-strategy.types';
 import { AUTH_PROVIDERS_TOKENS } from '../../di/tokens';
 import {
+  missingCustomKeyMessage,
   missingProviderKeyMessage,
   unavailableProviderMessage,
 } from '../provider-auth.error';
@@ -381,9 +382,11 @@ export class ApiKeyStrategy implements IAuthStrategy {
       return {
         configured: false,
         details: [],
-        errorMessage: isOpenCodeProviderId(providerId)
-          ? `No ${providerName} API key configured. Add one in Settings.`
-          : `No ${providerName} API key configured. Add one in Settings, or choose a different provider.`,
+        errorMessage: provider?.isCustom
+          ? missingCustomKeyMessage(providerName)
+          : isOpenCodeProviderId(providerId)
+            ? `No ${providerName} API key configured. Add one in Settings.`
+            : `No ${providerName} API key configured. Add one in Settings, or choose a different provider.`,
       };
     }
 
@@ -646,7 +649,7 @@ export class ApiKeyStrategy implements IAuthStrategy {
         configured: false,
         details: [],
         errorMessage: provider.isCustom
-          ? `No API key configured for ${providerName}. Ptah does not send a key from your shell to a custom endpoint. Save the key in Settings; if the server needs no key, save any text.`
+          ? missingCustomKeyMessage(providerName)
           : `No API key configured for ${providerName}. Add one in Settings, or choose a different provider.`,
       };
     }

@@ -59,6 +59,7 @@ import {
 } from '@ptah-extension/vscode-core/testing';
 
 import { ApiKeyStrategy } from './api-key.strategy';
+import { missingCustomKeyMessage } from '../provider-auth.error';
 import type { AuthConfigureContext } from '../auth-strategy.types';
 import type { ITranslationProxy } from '../../translation';
 import type { ProviderModelsService } from '../../provider-models.service';
@@ -924,7 +925,9 @@ describe('ApiKeyStrategy', () => {
         }),
       );
       expect(result.configured).toBe(false);
-      expect(result.errorMessage).toContain('Save the key in Settings');
+      expect(result.errorMessage).toBe(
+        missingCustomKeyMessage('Custom Models'),
+      );
       expect(result.providerEnv).toBeUndefined();
       expect(
         harness.providerModels.switchActiveProvider,
@@ -1388,9 +1391,12 @@ describe('ApiKeyStrategy', () => {
       defineVllm();
       const harness = makeStrategy({ providerKeys: {} });
 
-      const result = await harness.strategy.configure(makeContext(VLLM_ID));
+      const result = await harness.strategy.configure(
+        makeContext(VLLM_ID, { ANTHROPIC_AUTH_TOKEN: 'shell-token' }),
+      );
 
       expect(result.configured).toBe(false);
+      expect(result.errorMessage).toMatch(/^No API key .* shell .*"local"/);
       expect(customProxyFor(VLLM_ID).start).not.toHaveBeenCalled();
     });
 
