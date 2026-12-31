@@ -10,6 +10,7 @@ import {
   BotDraftClientKeySchema,
   BotDraftInputSchema,
   BotDraftSavedValuesSchema,
+  newBotToolGrants,
   BotDraftViewSchema,
   BotDraftsRpcSchemas,
   BotListToolArgsSchema,
@@ -492,3 +493,37 @@ it('accepts unrestricted saved values while keeping agent changes and creates bo
     BotDraftChangesSchema.safeParse({ description: saved.description }).success,
   ).toBe(false);
 });
+
+it.each([
+  ['a new tool', { allow: ['A'], deny: [] }, ['A', 'B'], [], ['B']],
+  ['a kept deny', { allow: ['A'], deny: ['A'] }, ['A'], ['A'], []],
+  ['a removed deny', { allow: ['A'], deny: ['A'] }, ['A'], [], ['A']],
+  ['an added deny', { allow: ['A'], deny: [] }, ['A'], ['A'], []],
+  [
+    'a removed deny under its short name',
+    { allow: ['mcp__ptah__ptah_grep'], deny: ['ptah_grep'] },
+    ['mcp__ptah__ptah_grep'],
+    [],
+    ['mcp__ptah__ptah_grep'],
+  ],
+  [
+    'a deny kept under its full name',
+    { allow: ['ptah_grep'], deny: ['ptah_grep'] },
+    ['ptah_grep'],
+    ['mcp__ptah__ptah_grep'],
+    [],
+  ],
+  [
+    'Task and Agent',
+    { allow: ['Task'], deny: ['Agent'] },
+    ['Task'],
+    [],
+    ['Task'],
+  ],
+  ['no saved bot', null, ['A'], ['A'], ['A']],
+])(
+  'finds the new tool grants for %s',
+  (_name, saved, allow, deny, expected) => {
+    expect(newBotToolGrants(saved, { allow, deny })).toEqual(expected);
+  },
+);

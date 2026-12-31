@@ -822,6 +822,65 @@ describe('BotDraftCardComponent', () => {
     },
   );
 
+  it.each([
+    ['mcp__example__deploy', 'warning', 'Ptah cannot check the tool'],
+    ['gone_tool', 'error', 'Tool gone_tool is unavailable. Select Edit'],
+  ] as const)(
+    'treats %s as new only while its saved deny is removed',
+    async (tool, severity, expected) => {
+      const saved = { allow: [tool], deny: [tool] };
+      const lifted = { allow: [tool], deny: [] };
+      const base = makeDraft().proposed;
+      const mount = (proposed: { allow: string[]; deny: string[] }) =>
+        mountCard(
+          makeDraft({
+            operation: 'update',
+            target: {
+              botId: BOT_ID,
+              baseRevision: 1,
+              enabled: true,
+              current: { ...base, toolRequirements: saved },
+            },
+            proposed: { ...base, toolRequirements: proposed },
+            diagnostics:
+              proposed.deny.length === 0
+                ? [
+                    {
+                      code: 'TOOL_UNRESOLVED',
+                      severity,
+                      field: 'toolRequirements',
+                      message:
+                        severity === 'error'
+                          ? `Tool ${tool} is unavailable.`
+                          : `Ptah cannot check the tool ${tool}. Check the name before you allow it.`,
+                    },
+                  ]
+                : [],
+          }),
+        );
+      const fixture = await mount(lifted);
+      review(fixture);
+      expect(el(fixture).textContent).toContain(expected);
+      buttonByText(fixture, 'Remove wider tools').click();
+      fixture.detectChanges();
+      expect(el(fixture).textContent).not.toContain(expected);
+      expect(buttonByText(fixture, 'Save changes').disabled).toBe(false);
+      TestBed.resetTestingModule();
+
+      if (severity === 'error') return;
+      // The user removes the deny in the card; the host has not seen it yet.
+      const edited = await mount(saved);
+      review(edited);
+      expect(el(edited).textContent).not.toContain(expected);
+      edited.componentInstance['workingDefinition'].update((def) => ({
+        ...def,
+        toolRequirements: lifted,
+      }));
+      edited.detectChanges();
+      expect(el(edited).textContent).toContain(expected);
+    },
+  );
+
   it('requires confirmation for a dangerous tool added by an edit to an old create draft', async () => {
     const fixture = await mountCard();
     const component = fixture.componentInstance;

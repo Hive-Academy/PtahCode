@@ -619,6 +619,30 @@ export function requiresBotDraftToolConfirmation(id: string): boolean {
   return BOT_DRAFT_DANGEROUS_TOOLS.includes(id) || isBotDraftMcpTool(id);
 }
 
+/** `Task` is `Agent`, and `ptah_x` is `mcp__ptah__ptah_x`, as in the bot run policy. */
+function botToolKey(id: string): string {
+  if (id === 'Task') return 'Agent';
+  return id.replace(/^mcp__ptah__/, '');
+}
+
+/**
+ * The allowed tools of `next` that the saved bot does not grant yet. A saved
+ * tool whose deny `next` removes counts as new, because it takes effect now.
+ */
+export function newBotToolGrants(
+  saved: BotDraftInput['toolRequirements'] | null | undefined,
+  next: BotDraftInput['toolRequirements'],
+): string[] {
+  if (!saved) return [...next.allow];
+  const nextDeny = new Set(next.deny.map(botToolKey));
+  const liftedDeny = new Set(
+    saved.deny.map(botToolKey).filter((key) => !nextDeny.has(key)),
+  );
+  return next.allow.filter(
+    (id) => !saved.allow.includes(id) || liftedDeny.has(botToolKey(id)),
+  );
+}
+
 export function uncheckedBotDraftToolWarning(id: string): string {
   return `Ptah cannot check the tool ${id}. Check the name before you allow it.`;
 }

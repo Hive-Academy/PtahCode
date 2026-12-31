@@ -455,11 +455,11 @@ export function isRpcTimeout(error: string | undefined): boolean {
 
 /**
  * Host errors that make every accept fail. A tool error counts only while the
- * reviewed definition still names that tool, so an edit can clear it.
+ * reviewed definition still grants that tool anew, so an edit can clear it.
  */
 export function computeDiagnosticBlockers(
   diagnostics: readonly BotDiagnostic[],
-  tools: BotDraftInput['toolRequirements'],
+  newGrants: readonly string[],
   revisionConflict: boolean,
 ): readonly CardBlocker[] {
   const errors = diagnostics.filter((diag) => diag.severity === 'error');
@@ -486,7 +486,7 @@ export function computeDiagnosticBlockers(
     const toolId = unavailableToolId(diag);
     if (!toolId) {
       list.push({ kind: 'tools', message: reveal(diag.message) });
-    } else if (tools.allow.includes(toolId)) {
+    } else if (newGrants.includes(toolId)) {
       list.push({
         kind: 'tools',
         message: `Tool ${reveal(toolId)} is unavailable. Select Edit and remove it to continue.`,

@@ -1,6 +1,7 @@
 import { AppStateManager } from '@ptah-extension/core';
 import {
   isBotDraftMcpTool,
+  newBotToolGrants,
   requiresBotDraftToolConfirmation,
   uncheckedBotDraftToolWarning,
 } from '@ptah-extension/shared';
@@ -285,11 +286,18 @@ export class BotDraftCardComponent {
         .filter((d) => d.code === 'TOOL_UNRESOLVED' && d.severity === 'warning')
         .map((d) => d.message),
     );
-    return [...new Set(this.toolWidening().addedAllow)]
+    if (!draft) return [];
+    const saved = draft.target?.current.toolRequirements;
+    const proposed = newBotToolGrants(saved, draft.proposed.toolRequirements);
+    return [
+      ...new Set(
+        newBotToolGrants(saved, this.workingDefinition().toolRequirements),
+      ),
+    ]
       .filter(isBotDraftMcpTool)
       .filter(
         (id) =>
-          !draft?.proposed.toolRequirements.allow.includes(id) ||
+          !proposed.includes(id) ||
           warnings.has(uncheckedBotDraftToolWarning(id)),
       )
       .map(uncheckedBotDraftToolWarning);
@@ -355,7 +363,10 @@ export class BotDraftCardComponent {
       operation: this.operation(),
       diagnosticBlockers: h.computeDiagnosticBlockers(
         d.diagnostics,
-        this.workingDefinition().toolRequirements,
+        newBotToolGrants(
+          d.target?.current.toolRequirements,
+          this.workingDefinition().toolRequirements,
+        ),
         this.revisionConflict(),
       ),
     });

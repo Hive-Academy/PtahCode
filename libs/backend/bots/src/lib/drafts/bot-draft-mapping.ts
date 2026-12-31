@@ -4,6 +4,7 @@ import {
   BOT_FATAL_RUNTIME_DIAGNOSTIC_CODES,
   BOT_DRAFT_LIMITS,
   isBotDraftMcpTool,
+  newBotToolGrants,
   requiresBotDraftToolConfirmation,
   uncheckedBotDraftToolWarning,
   BotDraftFieldNameSchema,
@@ -184,19 +185,16 @@ export function mapUpdateConfirmations(
 }
 
 /** Maps a validated draft input and bound workspace root into a BotEditable. */
-/**
- * The tools that the saved bot already allows. A tool whose deny the
- * definition removes is left out: it takes effect now, so it is a new grant.
- */
+/** The tools of the definition that the saved bot already grants. */
 export function savedToolGrants(
   targetBot: Pick<BotRecord, 'toolRequirements'> | null | undefined,
   definition: Pick<BotDraftInput, 'toolRequirements'>,
 ): readonly string[] {
-  if (!targetBot) return [];
-  const { allow, deny } = targetBot.toolRequirements;
-  return allow.filter(
-    (id) => !deny.includes(id) || definition.toolRequirements.deny.includes(id),
+  const added = newBotToolGrants(
+    targetBot?.toolRequirements,
+    definition.toolRequirements,
   );
+  return definition.toolRequirements.allow.filter((id) => !added.includes(id));
 }
 
 export function toBotEditable(
