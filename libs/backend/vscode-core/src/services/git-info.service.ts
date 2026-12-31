@@ -182,6 +182,15 @@ function parseDiffGitHeader(
 const STATUS_Z = ['status', '--porcelain=v2', '-z'] as const;
 const STATUS_ARGS = [...STATUS_Z, '--branch', '--untracked-files=all'];
 
+/**
+ * Whether a pathspec can name this file. It cannot when the name is not valid
+ * UTF-8, because the decoded name is another one, or when the open folder has
+ * the old name of the file, because `.` and `..` name whole folders.
+ */
+function namesOneFile(file: string, fromFolder: string): boolean {
+  return !file.includes('\uFFFD') && !/(^|\/)\.{0,2}$/.test(fromFolder);
+}
+
 /** Whether a parent folder of `file` is one of `paths`. */
 function hasParentIn(file: string, paths: ReadonlySet<string>): boolean {
   let end = file.lastIndexOf('/');
@@ -1507,7 +1516,11 @@ export class GitInfoService {
         }
       }
     }
-    if (side === 'index' && resetsOutside(selected, changed)) {
+    if (
+      side === 'index' &&
+      (resetsOutside(selected, changed) ||
+        [...selected].some((file) => !namesOneFile(file, fromFolder(file))))
+    ) {
       throw new Error('Cannot determine affected files.');
     }
     // Fixed before the loop: a pair must not pull in the pair of another file.
