@@ -1135,6 +1135,12 @@ export interface LaneCompletionSignal {
    * reports the resolved path, which can differ between runs of one declared file.
    */
   readonly declaredDeliverables?: readonly string[];
+  /**
+   * Every place each declared deliverable may live (the task folder and the working directory
+   * resolution), parallel to `declaredDeliverables`. It tells two runs of one declared name apart
+   * when their folders differ.
+   */
+  readonly deliverableCandidates?: readonly (readonly string[])[];
   readonly verdict: LaneCompletionVerdict;
   /**
    * How many `ptah_agent_report` bodies this lane delivered before it exited.

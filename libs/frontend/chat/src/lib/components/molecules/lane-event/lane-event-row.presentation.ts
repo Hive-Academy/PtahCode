@@ -153,9 +153,24 @@ export function laneCompletionOutcome(completed: LaneEventRow['events'][number] 
   return { completed, completion, timedOut, stopped, budgetStop, failed, unverified, noDeliverable, needsAttention, finishedWell };
 }
 
-/** The outcome the card shows: its newest completion by arrival (the display order). */
+/**
+ * The outcome the card shows: its newest completion. When every completion carries the host's
+ * completion time, the latest time wins and, on a tie, the one that needs attention; a late
+ * notice of an older run must not turn a newer failure green. Without times, the last by arrival.
+ */
 export function laneRowOutcome(row: LaneEventRow): LaneRowOutcome {
-  return laneCompletionOutcome(row.events.filter(event => event.kind === 'completed').at(-1));
+  const completions = row.events.filter(event => event.kind === 'completed');
+  if (completions.length > 1 && completions.every(event => event.completedAt !== undefined)) {
+    const outcomes = completions.map(event => laneCompletionOutcome(event));
+    let best = 0;
+    for (let i = 1; i < outcomes.length; i++) {
+      const at = completions[i].completedAt as number;
+      const bestAt = completions[best].completedAt as number;
+      if (at > bestAt || (at === bestAt && outcomes[i].needsAttention && !outcomes[best].needsAttention)) best = i;
+    }
+    return outcomes[best];
+  }
+  return laneCompletionOutcome(completions.at(-1));
 }
 
 /** A superseded failure keeps its words but loses its alarm tone: it is history, not a task for the user. */

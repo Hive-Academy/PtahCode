@@ -429,7 +429,7 @@ describe('staleLaneRows', () => {
     at?: number;
     session?: string;
     /** Declared deliverables and what the disk check found. */
-    checks?: [string, 'written' | 'missing' | 'empty' | 'stale'][];
+    checks?: [string, 'written' | 'missing' | 'empty' | 'stale', string[]?][];
     status?: string;
     /** Text appended to the body, as a lane's own quoted report would be. */
     quoted?: string;
@@ -448,7 +448,17 @@ describe('staleLaneRows', () => {
       ...(facts.session ? [`cli-session-id="${facts.session}"`] : []),
       ...(facts.at !== undefined ? [`completed-at="${isoAt(facts.at)}"`] : []),
       ...(facts.checks
-        ? [`deliverable-checks="${attr(JSON.stringify(facts.checks))}"`]
+        ? [
+            `deliverable-checks="${attr(
+              JSON.stringify(
+                facts.checks.map(([declared, state, where]) => [
+                  declared,
+                  state,
+                  where ?? [declared.startsWith('/') ? declared : `/ws/${declared}`],
+                ]),
+              ),
+            )}"`,
+          ]
         : []),
     ].join(' ');
     return createExecutionChatMessage({
@@ -516,13 +526,20 @@ describe('staleLaneRows', () => {
   });
 
   it('compares completions that merge into one card by their completion time', () => {
-    // The same lane, two notices in a row: one card, showing the newest arrival.
+    // The same lane, two notices in a row: one card, showing the newest completion by its time,
+    // whatever arrives last. A late notice of an older run must not turn a newer failure green.
     expect(
       staleOf([
         finish('m1', 'a', 'delivered', { at: 40 }),
         finish('m2', 'a', 'failed', { at: 30 }),
       ]),
-    ).toEqual({ m1: 'superseded' });
+    ).toEqual({});
+    expect(
+      staleOf([
+        finish('m1', 'a', 'failed', { at: 40 }),
+        finish('m2', 'a', 'delivered', { at: 30 }),
+      ]),
+    ).toEqual({});
     expect(
       staleOf([
         finish('m1', 'a', 'delivered', { at: 20 }),
@@ -569,14 +586,69 @@ describe('staleLaneRows', () => {
         ['notes.md', 'written'],
       ],
     });
-    const retry = (checks: [string, 'written' | 'missing' | 'empty' | 'stale'][] | undefined) =>
+    const retry = (checks: [string, 'written' | 'missing' | 'empty' | 'stale', string[]?][] | undefined) =>
       finish('m3', 'b', checks ? 'delivered' : 'unverified', { at: 20, session: 's', ...(checks ? { checks } : {}) });
     // A resume with no checks, or one that wrote a different file, proves nothing about report.md.
     expect(staleOf([incomplete, reply('m2'), retry(undefined)])).toEqual({});
     expect(staleOf([incomplete, reply('m2'), retry([['other.md', 'written']])])).toEqual({});
-    expect(staleOf([incomplete, reply('m2'), retry([['/ws/report.md', 'written']])])).toEqual({});
+    // The same file spelled with an absolute path is the same file: its identity is where the host looked.
+    expect(staleOf([incomplete, reply('m2'), retry([['/ws/report.md', 'written']])])).toEqual({ m1: 'superseded' });
     // The retry that writes the lacking file clears it.
     expect(staleOf([incomplete, reply('m2'), retry([['report.md', 'written']])])).toEqual({ m1: 'superseded' });
+  });
+
+  it('keeps a card when the same declared name was checked in other folders', () => {
+    const incomplete = finish('m1', 'a', 'no-deliverable', {
+      at: 10,
+      session: 's',
+      checks: [['review.md', 'missing', ['/t1/review.md', '/ws/review.md']]],
+    });
+    const retry = (where: string[]) =>
+      finish('m3', 'b', 'delivered', { at: 20, session: 's', checks: [['review.md', 'written', where]] });
+    // A resume with another task folder or another working directory wrote another file.
+    expect(staleOf([incomplete, reply('m2'), retry(['/t2/review.md', '/ws/review.md'])])).toEqual({});
+    expect(staleOf([incomplete, reply('m2'), retry(['/t1/review.md', '/other/review.md'])])).toEqual({});
+    expect(staleOf([incomplete, reply('m2'), retry(['/t1/review.md', '/ws/review.md'])])).toEqual({ m1: 'superseded' });
+  });
+
+  it('needs every lacking path of an incomplete card written, not one of them', () => {
+    const incomplete = finish('m1', 'a', 'no-deliverable', {
+      at: 10,
+      session: 's',
+      checks: [
+        ['a.md', 'missing'],
+        ['b.md', 'empty'],
+      ],
+    });
+    const retry = (checks: [string, 'written'][]) =>
+      finish('m3', 'b', 'delivered', { at: 20, session: 's', checks });
+    expect(staleOf([incomplete, reply('m2'), retry([['a.md', 'written']])])).toEqual({});
+    expect(staleOf([incomplete, reply('m2'), retry([['a.md', 'written'], ['b.md', 'written']])])).toEqual({ m1: 'superseded' });
+  });
+
+  it('keeps a crash that lacked a file until a later run wrote that file', () => {
+    for (const verdict of ['failed', 'timeout'] as const) {
+      const crash = finish('m1', 'a', 'failed', {
+        at: 10,
+        session: 's',
+        status: verdict,
+        checks: [['report.md', 'missing']],
+      });
+      expect(staleOf([crash, reply('m2'), finish('m3', 'b', 'unverified', { at: 20, session: 's' })])).toEqual({});
+      expect(
+        staleOf([crash, reply('m2'), finish('m3', 'b', 'delivered', { at: 20, session: 's', checks: [['other.md', 'written']] })]),
+      ).toEqual({});
+      expect(
+        staleOf([crash, reply('m2'), finish('m3', 'b', 'delivered', { at: 20, session: 's', checks: [['report.md', 'written']] })]),
+      ).toEqual({ m1: 'superseded' });
+    }
+  });
+
+  it('accepts a finish only when its tag says completed with a known good verdict', () => {
+    const crash = finish('m1', 'a', 'failed', { at: 10, session: 's' });
+    expect(staleOf([crash, reply('m2'), finish('m3', 'b', '', { at: 20, session: 's' })])).toEqual({});
+    expect(staleOf([crash, reply('m2'), finish('m3', 'b', 'mystery', { at: 20, session: 's' })])).toEqual({});
+    expect(staleOf([crash, reply('m2'), finish('m3', 'b', 'delivered', { at: 20, session: 's', status: 'weird' })])).toEqual({});
   });
 
   it('keeps an incomplete card that has no per-path facts', () => {

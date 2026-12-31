@@ -37,7 +37,7 @@ function notice(
       ? '- report.md — 812 bytes'
       : '- report.md — MISSING';
   return [
-    `<agent-lane-completed agent-id="${agentId}" agent="${agent}" cli="codex" status="${status}" verdict="${verdict}" cli-session-id="session-${agentId}" completed-at="${completedAt}" deliverable-checks="[[&quot;report.md&quot;,&quot;${state}&quot;]]">`,
+    `<agent-lane-completed agent-id="${agentId}" agent="${agent}" cli="codex" status="${status}" verdict="${verdict}" cli-session-id="session-${agentId}" completed-at="${completedAt}" deliverable-checks="[[&quot;report.md&quot;,&quot;${state}&quot;,[&quot;/ws/report.md&quot;]]]">`,
     `Lane ${agent} finished: ${status} (exit code ${status === 'failed' ? 1 : 0}) after 2m 5s.`,
     `Task: ${task}`,
     'Deliverables:',

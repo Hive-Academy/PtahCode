@@ -10,8 +10,10 @@
  * recognises a peer turn by this envelope. The webview uses the same parse to
  * render a compact header instead of the raw tags.
  *
- * Every value here is display text. The attributes are self-reported by the
- * sender and must never be used as an identity or to authorize anything.
+ * Every value here is display text or a self-reported label. The attributes are
+ * written by the sender and must never authorize anything. The host facts of a
+ * completion tag (`cli-session-id`, `completed-at`, `deliverable-checks`) may drive
+ * only the "Superseded" label of a card, nothing more.
  */
 
 import {
@@ -46,11 +48,13 @@ export type LaneDeliverableState = 'written' | 'missing' | 'empty' | 'stale';
 export interface LaneDeliverableCheckFact {
   readonly declared: string;
   readonly state: LaneDeliverableState;
+  /** Every place the host looked for it; two facts name the same file only when these are equal. */
+  readonly candidates: readonly string[];
 }
 
 const DELIVERABLE_STATES: readonly string[] = ['written', 'missing', 'empty', 'stale'];
 
-/** The `deliverable-checks` attribute: a JSON array of `[declared, state]`; `undefined` when absent or malformed. */
+/** The `deliverable-checks` attribute: a JSON array of `[declared, state, candidates]`; `undefined` when absent or malformed. */
 function parseDeliverableChecks(value: string | undefined): readonly LaneDeliverableCheckFact[] | undefined {
   if (!value) return undefined;
   try {
@@ -60,7 +64,11 @@ function parseDeliverableChecks(value: string | undefined): readonly LaneDeliver
     for (const item of parsed) {
       if (!Array.isArray(item) || typeof item[0] !== 'string' || typeof item[1] !== 'string') return undefined;
       if (!DELIVERABLE_STATES.includes(item[1])) return undefined;
-      facts.push({ declared: item[0], state: item[1] as LaneDeliverableState });
+      const candidates: unknown = item[2];
+      if (!Array.isArray(candidates) || candidates.length === 0 || !candidates.every((c) => typeof c === 'string')) {
+        return undefined;
+      }
+      facts.push({ declared: item[0], state: item[1] as LaneDeliverableState, candidates: candidates as string[] });
     }
     return facts;
   } catch {
@@ -84,11 +92,11 @@ export interface LaneEnvelope {
   readonly verdict?: string;
   readonly stopReason?: LaneStopReason;
   /**
-   * Facts the host wrote into the opening tag of a completion envelope. They are the only
-   * source for deciding that a later run replaced an earlier one; the body text is for display.
-   * Absent in envelopes from older builds, which are then never matched with another run.
+   * `cli-session-id` attribute: the CLI-native session the lane ran in. With `completedAt` and
+   * `deliverableChecks` it is a fact the host wrote into the opening tag of a completion envelope.
+   * They are the only source for deciding that a later run replaced an earlier one; the body text
+   * is for display. Absent in envelopes from older builds, which are then never matched.
    */
-  /** `cli-session-id` attribute: the CLI-native session the lane ran in. */
   readonly cliSessionId?: string;
   /** `completed-at` attribute: the host's completion time, epoch ms. */
   readonly completedAt?: number;

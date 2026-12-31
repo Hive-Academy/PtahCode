@@ -1607,6 +1607,17 @@ export class LaneCompletionNotifier {
       taskHeadline: headline(info.task),
       deliverables,
       declaredDeliverables: info.deliverables ?? [],
+      deliverableCandidates: (info.deliverables ?? []).map((entry) => [
+        ...deliverableCandidates(
+          {
+            deliverables: info.deliverables ?? [],
+            taskFolder: info.taskFolder,
+            workingDirectory: info.workingDirectory,
+            id: info.agentId,
+          },
+          entry,
+        ),
+      ]),
       verdict: LaneCompletionNotifier.verdictOf(
         info.status,
         info.stopReason,

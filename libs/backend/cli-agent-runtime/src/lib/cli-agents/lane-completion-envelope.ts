@@ -38,16 +38,25 @@ function deliverableState(check: LaneDeliverableCheck): string {
  */
 function factAttributes(signal: LaneCompletionSignal): string[] {
   const declared = signal.declaredDeliverables;
+  const candidates = signal.deliverableCandidates;
   return [
     ...(signal.cliSessionId
       ? [`cli-session-id="${escape(signal.cliSessionId)}"`]
       : []),
     `completed-at="${escape(signal.completedAt)}"`,
-    ...(declared && declared.length === signal.deliverables.length && declared.length > 0
+    ...(declared &&
+    candidates &&
+    declared.length === signal.deliverables.length &&
+    declared.length === candidates.length &&
+    declared.length > 0
       ? [
           `deliverable-checks="${escape(
             JSON.stringify(
-              signal.deliverables.map((check, index) => [declared[index], deliverableState(check)]),
+              signal.deliverables.map((check, index) => [
+                declared[index],
+                deliverableState(check),
+                candidates[index],
+              ]),
             ),
           )}"`,
         ]

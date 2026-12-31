@@ -337,6 +337,28 @@ describe('deriveLaneEventPresentation', () => {
     ).toBe(false);
   });
 
+  it('shows the newest completion by its time when every completion has one, else the last arrival', () => {
+    const completion = (key: string, status: string, verdict: string, completedAt?: number) => ({
+      kind: 'completed' as const,
+      status,
+      verdict,
+      body: envelope(),
+      timestamp: 2,
+      key,
+      messageId: key,
+      ...(completedAt !== undefined ? { completedAt } : {}),
+    });
+    const chip = (events: LaneEventRow['events']) => deriveLaneEventPresentation(row({ events })).chip.label;
+    // A late notice of an older success does not hide the newer failure, in both arrival orders.
+    expect(chip([completion('c1', 'failed', 'failed', 30), completion('c2', 'completed', 'delivered', 20)])).toBe('Failed');
+    expect(chip([completion('c1', 'completed', 'delivered', 20), completion('c2', 'failed', 'failed', 30)])).toBe('Failed');
+    expect(chip([completion('c1', 'completed', 'delivered', 40), completion('c2', 'failed', 'failed', 30)])).toBe('Completed');
+    // Equal times prefer the one that needs attention.
+    expect(chip([completion('c1', 'failed', 'failed', 30), completion('c2', 'completed', 'delivered', 30)])).toBe('Failed');
+    // One completion without a time: the arrival order decides, as before.
+    expect(chip([completion('c1', 'failed', 'failed', 30), completion('c2', 'completed', 'delivered')])).toBe('Completed');
+  });
+
   it('keeps no-deliverable incomplete with the warning tone', () => {
     const result = deriveLaneEventPresentation(
       row({

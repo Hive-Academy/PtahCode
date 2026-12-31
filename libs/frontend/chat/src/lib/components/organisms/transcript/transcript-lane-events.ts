@@ -3,6 +3,7 @@ import {
   parseJoinedLaneBatch,
   parseLaneEnvelope,
   type ExecutionChatMessage,
+  type LaneDeliverableCheckFact,
   type LaneEnvelope,
 } from '@ptah-extension/shared';
 import type {
@@ -214,10 +215,15 @@ function workKeys(agentId: string, event: LaneEventItem): string[] {
   return [`agent:${agentId}`, ...(event.cliSessionId ? [`session:${event.cliSessionId}`] : [])];
 }
 
-/** The declared deliverables a completion found written. */
+/** The file a check is about: where the host looked for it, not how the spawn spelled it. */
+function fileIdentity(fact: LaneDeliverableCheckFact): string {
+  return fact.candidates.join('\n');
+}
+
+/** The deliverables a completion found written, by file identity. */
 function writtenPaths(event: LaneEventItem): ReadonlySet<string> {
   return new Set(
-    (event.deliverableChecks ?? []).filter((fact) => fact.state === 'written').map((fact) => fact.declared.trim()),
+    (event.deliverableChecks ?? []).filter((fact) => fact.state === 'written').map(fileIdentity),
   );
 }
 
@@ -241,6 +247,8 @@ export function staleLaneRows(
   for (const row of rows) {
     for (const event of row.events) {
       if (event.kind !== 'completed' || event.completedAt === undefined) continue;
+      // The tag itself must say the run completed with a known good verdict.
+      if (event.status !== 'completed' || (event.verdict !== 'delivered' && event.verdict !== 'unverified')) continue;
       if (!laneCompletionOutcome(event).finishedWell) continue;
       finishes.push({ keys: workKeys(row.agentId, event), at: event.completedAt, written: writtenPaths(event) });
     }
@@ -251,15 +259,16 @@ export function staleLaneRows(
     const card = outcome.completed;
     if (!outcome.needsAttention || !card || card.completedAt === undefined) continue;
     const incomplete = outcome.noDeliverable && !outcome.failed && !outcome.timedOut;
-    const lacking = (card.deliverableChecks ?? []).filter((fact) => fact.state !== 'written').map((fact) => fact.declared.trim());
-    // An incomplete card with no per-path facts cannot be proven replaced.
+    const lacking = (card.deliverableChecks ?? []).filter((fact) => fact.state !== 'written').map(fileIdentity);
+    // An incomplete card with no lacking path cannot be proven replaced. A card of any kind that
+    // lacks a file is replaced only by a run that wrote that same file.
     if (incomplete && lacking.length === 0) continue;
     const keys = workKeys(row.agentId, card);
     const replaced = finishes.some(
       (finish) =>
         finish.at > (card.completedAt as number) &&
         finish.keys.some((key) => keys.includes(key)) &&
-        (!incomplete || lacking.every((path) => finish.written.has(path))),
+        lacking.every((path) => finish.written.has(path)),
     );
     if (replaced) stale.set(row.rowKey, 'superseded');
   }

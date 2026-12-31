@@ -13,21 +13,25 @@ describe('parseLaneEnvelope', () => {
     const tag = (extra: string) =>
       `<agent-lane-completed agent-id="a" agent="w" cli="claude" status="completed" verdict="no-deliverable" ${extra}>\nbody\n</agent-lane-completed>`;
     const good = tag(
-      'cli-session-id="s1" completed-at="2026-11-08T00:00:01.000Z" deliverable-checks="[[&quot;a.md&quot;,&quot;written&quot;],[&quot;b.md&quot;,&quot;missing&quot;]]"',
+      'cli-session-id="s1" completed-at="2026-11-08T00:00:01.000Z" deliverable-checks="[[&quot;a.md&quot;,&quot;written&quot;,[&quot;/ws/a.md&quot;]],[&quot;b.md&quot;,&quot;missing&quot;,[&quot;/t/b.md&quot;,&quot;/ws/b.md&quot;]]]"',
     );
     expect(parseLaneEnvelope(good)).toMatchObject({
       cliSessionId: 's1',
       completedAt: Date.parse('2026-11-08T00:00:01.000Z'),
       deliverableChecks: [
-        { declared: 'a.md', state: 'written' },
-        { declared: 'b.md', state: 'missing' },
+        { declared: 'a.md', state: 'written', candidates: ['/ws/a.md'] },
+        { declared: 'b.md', state: 'missing', candidates: ['/t/b.md', '/ws/b.md'] },
       ],
     });
     for (const bad of [
       'deliverable-checks="not json"',
       'deliverable-checks="{}"',
-      'deliverable-checks="[[&quot;a.md&quot;,&quot;fine&quot;]]"',
-      'deliverable-checks="[[1,&quot;written&quot;]]"',
+      'deliverable-checks="[[&quot;a.md&quot;,&quot;fine&quot;,[&quot;/a.md&quot;]]]"',
+      'deliverable-checks="[[1,&quot;written&quot;,[&quot;/a.md&quot;]]]"',
+      // Without the places the host looked, a fact cannot name a file.
+      'deliverable-checks="[[&quot;a.md&quot;,&quot;written&quot;]]"',
+      'deliverable-checks="[[&quot;a.md&quot;,&quot;written&quot;,[]]]"',
+      'deliverable-checks="[[&quot;a.md&quot;,&quot;written&quot;,[1]]]"',
       'completed-at="yesterday"',
     ]) {
       const parsed = parseLaneEnvelope(tag(bad));

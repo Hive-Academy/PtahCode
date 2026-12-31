@@ -897,9 +897,27 @@ describe('LaneCompletionNotifier.signal', () => {
       const tag = (h.envelope() ?? '').split('\n', 1)[0];
       expect(tag).toContain('cli-session-id="cli-session-1"');
       expect(tag).toContain(`completed-at="${COMPLETED_AT}"`);
-      expect(tag).toContain(
-        'deliverable-checks="[[&quot;a.md&quot;,&quot;written&quot;],[&quot;b.md&quot;,&quot;empty&quot;],[&quot;c.md&quot;,&quot;missing&quot;]]"',
+      const expected = JSON.stringify([
+        ['a.md', 'written', [p('/ws/a.md')]],
+        ['b.md', 'empty', [p('/ws/b.md')]],
+        ['c.md', 'missing', [p('/ws/c.md')]],
+      ]).replace(/"/g, '&quot;');
+      expect(tag).toContain(`deliverable-checks="${expected}"`);
+    });
+
+    it('names every place a relative deliverable was looked for, so two folders are two files', async () => {
+      const h = createHarness({ files: {} });
+      await h.notifier.signal(
+        createInfo({ taskFolder: '.ptah/specs/T1', deliverables: ['r.md'] }),
       );
+      const parsed = parseLaneEnvelope(h.envelope() ?? '');
+      expect(parsed?.deliverableChecks).toEqual([
+        {
+          declared: 'r.md',
+          state: 'missing',
+          candidates: [p('/ws/.ptah/specs/T1/r.md'), p('/ws/r.md')],
+        },
+      ]);
     });
 
     it('keeps the task-folder result when no candidate is fresh and non-empty', async () => {
