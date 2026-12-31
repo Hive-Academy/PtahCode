@@ -840,6 +840,42 @@ describe('explicit Codex provider binding', () => {
       },
     );
 
+    it('shows the real open error after a held turn, and does not hold the message again', async () => {
+      const g = grantCheck();
+      const { h, adapter } = setup('openai-codex');
+      h.runtime.openFallback = jest.fn(async () => {
+        throw new Error('bundled Codex is missing');
+      });
+      const handle = await adapter.runSdk(
+        options({ checkLaunch: g.checkLaunch }),
+      );
+      await terminal(h.context);
+      await handle.done;
+      const unsupported = () =>
+        new CodexUnsupportedMethodError('turn/start', '0.170.0', 'installed');
+      jest
+        .spyOn(h.context, 'startTurn')
+        .mockImplementationOnce(async () => {
+          g.grant.active = true;
+          throw unsupported();
+        })
+        .mockRejectedValueOnce(unsupported());
+      const held = await handle.continue?.('held');
+      await expect(held?.done).rejects.toBe(g.refusal);
+      expect(h.runtime.openFallback).not.toHaveBeenCalled();
+
+      // The grant ends. The open now fails for its own reason, and that reason
+      // reaches the caller instead of the old refusal.
+      g.grant.active = false;
+      const next = await handle.continue?.('held');
+      await expect(next?.done).rejects.toThrow('bundled Codex is missing');
+      expect(h.runtime.openFallback).toHaveBeenCalledTimes(1);
+      // A real failure is not a held turn: no reopen waits for the next turn.
+      const after = await handle.continue?.('again').catch(() => undefined);
+      await after?.done.catch(() => undefined);
+      expect(h.runtime.openFallback).toHaveBeenCalledTimes(1);
+    });
+
     it.each(['openai-codex', 'codex-api'] as const)(
       'keeps a launched %s lane usable when the grant starts during the reopen of a later turn',
       async (provider) => {

@@ -975,6 +975,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       // (executable selection, admission) after this check, so it calls
       // `beforeSpawn` right before the process spawns, and the check before
       // the first dispatch covers the rest.
+      // A refusal of an earlier open is not the cause of this open's error.
+      launchRefusal = undefined;
       checkLaunch();
       const opening =
         fallbackMethod && this.runtime.openFallback
