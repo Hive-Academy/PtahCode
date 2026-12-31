@@ -12,11 +12,14 @@ import {
   dockAlertOf,
   failedClipsOf,
   isMicOpen,
+  ORB_SHORTCUT,
   type OrbAction,
   orbInkVar,
   orbStateOf,
   type OrbView,
   VoiceCaptionStripComponent,
+  VoiceMicControlsComponent,
+  type VoiceMicMode,
   VoiceOrbComponent,
   VoiceOutputControlsComponent,
   type VoiceSurfaceStore,
@@ -36,6 +39,10 @@ export type ChatVoiceStageAction =
   | 'toggleMute'
   | 'retrySpeech'
   | 'undoCancel'
+  | 'cancelDraft'
+  | 'pttStart'
+  | 'pttEnd'
+  | 'pttCancel'
   | 'focusDraft';
 
 interface StageAlert {
@@ -51,7 +58,7 @@ export function chatVoiceOrb(
   answersQuestion: boolean,
 ): OrbView {
   const draft = store.draft();
-  return orbStateOf({
+  const view = orbStateOf({
     micMode: store.micMode(),
     micState: store.micState(),
     voiceOutputState: store.voiceOutputState(),
@@ -65,6 +72,11 @@ export function chatVoiceOrb(
     followUp: false,
     agents: 0,
   });
+  // A bare Space belongs to the text field here, unlike in the Command Center.
+  return {
+    ...view,
+    detail: view.detail.replace('orb or Space', `orb or ${ORB_SHORTCUT}`),
+  };
 }
 
 /**
@@ -81,6 +93,7 @@ export function chatVoiceOrb(
     PtahButtonDirective,
     PtahIconButtonDirective,
     VoiceCaptionStripComponent,
+    VoiceMicControlsComponent,
     VoiceOrbComponent,
     VoiceOutputControlsComponent,
   ],
@@ -104,6 +117,9 @@ export function chatVoiceOrb(
         [view]="orb()"
         [inputLevel]="store().inputLevel()"
         (activate)="onOrb()"
+        (holdStart)="action.emit('pttStart')"
+        (holdEnd)="action.emit('pttEnd')"
+        (holdCancel)="action.emit('pttCancel')"
       />
       <p
         class="m-0 text-xs"
@@ -128,7 +144,7 @@ export function chatVoiceOrb(
         </p>
       }
       <div
-        class="ptah-voice-stage-controls flex w-full items-center justify-between gap-2"
+        class="ptah-voice-stage-controls flex w-full flex-wrap items-center justify-between gap-x-2 gap-y-1"
       >
         <ptah-voice-output-controls
           [state]="store().voiceOutputState()"
@@ -137,6 +153,26 @@ export function chatVoiceOrb(
           (skip)="action.emit('skip')"
           (toggleMute)="action.emit('toggleMute')"
         />
+        @if (showModes()) {
+          <ptah-voice-mic-controls
+            [mode]="store().micMode()"
+            [state]="store().micState()"
+            [hasDraft]="modeLocked()"
+            (modeChange)="modeChange.emit($event)"
+          />
+        }
+        @if (canCancel()) {
+          <button
+            type="button"
+            ptahButton
+            variant="outline"
+            size="sm"
+            data-testid="chat-voice-cancel-draft"
+            (click)="action.emit('cancelDraft')"
+          >
+            Cancel
+          </button>
+        }
         <button
           type="button"
           ptahIconButton
@@ -227,10 +263,16 @@ export class ChatVoiceStageComponent {
   /** The id of the text field that holds the draft. */
   public readonly draftId = input.required<string>();
 
+  /** The text that Cancel keeps; only something newer locks the mode. */
+  public readonly keptText = input('');
+  /** False on a client that has tap only. */
+  public readonly showModes = input(true);
+
   /** False while the composer is folded: its bar then announces the state. */
   public readonly announce = input(true);
 
   public readonly action = output<ChatVoiceStageAction>();
+  public readonly modeChange = output<VoiceMicMode>();
   public readonly retryClip = output<ClipSlotId>();
   public readonly removeClip = output<ClipSlotId>();
 
@@ -244,6 +286,31 @@ export class ChatVoiceStageComponent {
   protected readonly ink = computed(() => orbInkVar(this.orb().ink));
   protected readonly micOpen = computed(() =>
     isMicOpen(this.store().micState(), this.store().micMode()),
+  );
+  /**
+   * Hands-free puts the words in the draft and sends them in one step, so Cancel
+   * is there while Ptah listens, not only when the draft shows something.
+   */
+  protected readonly canCancel = computed(
+    () => this.store().micState() === 'hands-free-listening',
+  );
+  /** The draft holds words, or parts without text, that a pause will send. */
+  private readonly hasNewWords = computed(() => {
+    const draft = this.store().draft();
+    return (
+      this.canCancel() &&
+      (draft.pendingClips > 0 || draft.text !== this.keptText())
+    );
+  });
+  /**
+   * Hands-free: a mode change would drop clips without text; plain text
+   * survives it. In the other modes the registry refuses the change.
+   */
+  protected readonly modeLocked = computed(
+    () =>
+      this.hasNewWords() ||
+      this.store().draft().pendingClips > 0 ||
+      this.failedClips().length > 0,
   );
   /** The user's own words are already in the draft, so only Ptah's line shows. */
   protected readonly spokenCaption = computed(() => {
@@ -260,10 +327,12 @@ export class ChatVoiceStageComponent {
     );
     if (alert) return alert;
     const toast = store.toast();
-    // The row of the failed clip already says it and offers Retry.
+    // The row of the failed clip already says its error and offers Retry.
     if (
       !toast ||
-      (store.voiceError()?.kind === 'stt' && this.failedClips().length)
+      (toast.tone === 'error' &&
+        store.voiceError()?.kind === 'stt' &&
+        this.failedClips().length)
     )
       return null;
     const [action, actionLabel]: [ChatVoiceStageAction | null, string] =

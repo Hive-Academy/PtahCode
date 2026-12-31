@@ -1,5 +1,10 @@
 import { signal } from '@angular/core';
-import type { ClaudeRpcService } from '@ptah-extension/core';
+import {
+  type ClaudeRpcService,
+  type CommandHandsFreePreset,
+  DEFAULT_COMMAND_ENDPOINT_MS,
+  MIN_COMMAND_ENDPOINT_MS,
+} from '@ptah-extension/core';
 import {
   type VoiceSurfacePort,
   VoiceSessionLoop,
@@ -25,16 +30,27 @@ export class ChatVoiceSession {
   public announcedRequestId: string | null = null;
   /** Replies in a row whose model wrote no spoken block. */
   public readonly blocklessReplies = signal(0);
-  /** The draft at the moment the microphone opened; Escape goes back to it. */
-  public textBeforeCapture = '';
+  /**
+   * The text that Cancel and Escape keep: the draft when the microphone opened
+   * and, in hands-free, every later edit of the user.
+   */
+  public readonly textBeforeCapture = signal('');
   /** The draft that Escape removed, for Undo. */
   public cancelledText = '';
   /** The user asked to stop the running turn. */
   public stopped = false;
+  /** A composer has shown this session, so its microphone closes when none does. */
+  public shown = false;
+  /** The tracks were stopped under the loop, so its open capture hears nothing. */
+  public microphoneStopped = false;
+  private microphone: MediaStream | null = null;
+  private microphoneRequest = 0;
   /** The openings that were already written when this session began are never spoken. */
   public openingsBaselined = false;
   /** The turn ended, but its background work still runs. */
   waitsForBackground = false;
+  /** The loop has the waits of hands-free. */
+  private handsFreeWaits = false;
   /** The turn the loop awaits; a chat turn is armed only when its reply is complete. */
   private turnToken: number | null = null;
 
@@ -47,6 +63,10 @@ export class ChatVoiceSession {
     this.loop = new VoiceSessionLoop(
       {
         ...port(this),
+        captureFactories: {
+          audioContext: () => new AudioContext(),
+          getUserMedia: (constraints) => this.openMicrophone(constraints),
+        },
         state: this.store,
         onVoiceSend: (token) => (this.turnToken = token),
         onTurnsAbandoned: () => (this.turnToken = null),
@@ -56,7 +76,54 @@ export class ChatVoiceSession {
       },
       rpc,
     );
-    if (text) this.loop.editDraft(text);
+    // Hands-free must not send typed text on its own: it waits for new speech.
+    if (text) this.loop.editDraft(text, { restored: true });
+  }
+
+  /**
+   * Hands-free uses the Voice settings, as the Command Center does. The other
+   * modes keep the timing of the loop. Reads the mode signal.
+   */
+  public syncWaits(preset: CommandHandsFreePreset | undefined): void {
+    if (this.store.micMode() === 'hands-free') {
+      this.handsFreeWaits = true;
+      this.loop.setEndpointMs(MIN_COMMAND_ENDPOINT_MS);
+      if (preset) this.loop.setHandsFreePreset(preset);
+    } else if (this.handsFreeWaits) {
+      this.handsFreeWaits = false;
+      this.loop.setEndpointMs(DEFAULT_COMMAND_ENDPOINT_MS);
+    }
+  }
+
+  /**
+   * Turns the device off without the loop. In tap and push-to-talk the loop
+   * keeps it open until the last words have their text, but no longer listens.
+   * `stop()` fires no `ended` event, so the send goes on.
+   */
+  public stopMicrophone(): void {
+    if (!this.microphone) return;
+    for (const track of this.microphone.getTracks()) track.stop();
+    this.microphone = null;
+    this.microphoneStopped = true;
+  }
+
+  /** Keeps the stream of the newest start; the loop closes the stream of an older one. */
+  private async openMicrophone(
+    constraints: MediaStreamConstraints,
+  ): Promise<MediaStream> {
+    const request = ++this.microphoneRequest;
+    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    if (request === this.microphoneRequest) {
+      this.microphone = stream;
+      this.microphoneStopped = false;
+    }
+    return stream;
+  }
+
+  /** The cancelled words can no longer come back: the text moved on without them. */
+  public dropUndo(): void {
+    this.cancelledText = '';
+    if (this.store.toast()?.action === 'undo') this.store.setToast(null);
   }
 
   /** A send or a transcription still runs, so the draft can still change. */

@@ -108,6 +108,28 @@ export async function speakClip(session: ChatVoiceSession): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+/**
+ * Speech, then silence, through the real voice detection. Ends when the audio
+ * of the still open utterance is in transcription; the test mocks its snapshot.
+ */
+export async function speakThenPause(
+  session: ChatVoiceSession,
+  rpc: ReturnType<typeof voiceRpc>,
+): Promise<void> {
+  const loop = session.loop as unknown as {
+    onFrame(samples: Float32Array, timeMs: number): void;
+  };
+  const pauseAt = performance.now();
+  for (let ms = 1_000; ms > 0; ms -= 20)
+    loop.onFrame(new Float32Array(128).fill(0.1), pauseAt - ms);
+  loop.onFrame(new Float32Array(128), pauseAt);
+  const before = rpc.transcriptions.length;
+  for (let tries = 0; rpc.transcriptions.length === before; tries++) {
+    if (tries === 100) throw new Error('the pause was not transcribed');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
 export interface VoiceTab {
   id: string;
   status: string;

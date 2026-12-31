@@ -51,11 +51,19 @@ Live voice lets you speak to a session and hear its replies. It is in the deskto
 4. Click the large round control, or press **Enter**, to send the message.
 5. Click the round control again to speak the next message.
 
+Three small buttons in the voice controls set how the microphone works:
+
+- **Tap to narrate**: click the round control, speak, and click it again to send.
+- **Push to talk**: hold the round control while you speak. Release it to send.
+- **Hands-free**: Ptah listens all the time, and a pause sends your words. While Ptah listens, click **Cancel** before the pause ends to remove them, also when the text field does not show them yet. To change the wait, use **Hands-free speed** in the Voice settings.
+
+Ptah remembers the choice for chats. The Command Center has its own choice. The microphone never opens by itself: you turn on live voice each time. The microphone closes when you go to a different session or page. Words that you are still speaking at that moment are not kept. In hands-free, click the round control to listen again. In the other modes, turn on live voice again.
+
 To turn live voice off, click the icon at the top right of the composer again. Your text stays in the composer.
 
 - **Pause** and **Skip** control the reply that Ptah speaks.
 - **Mute** stops spoken replies. You can still dictate. The setting stays on for all chat sessions until you close the app.
-- **Esc** closes the microphone and removes the words you spoke since it opened. Click **Undo** to get them back.
+- **Esc** removes the words you spoke since the microphone opened. It also closes the microphone, but in hands-free Ptah listens on and keeps the text you typed. Click **Undo** to get the words back.
 - If a part of your speech has no transcript, click **Retry** or **Remove**.
 
 A voice icon marks the session in the Sessions rail. When a different session or page is open, the control in the title bar shows the session. Use it to open the session, to mute it, or to stop live voice. The dictate button of agent lanes does not work while live voice is on.

@@ -16,10 +16,11 @@ import {
 import {
   AppStateManager,
   ClaudeRpcService,
+  type CommandMicMode,
   VSCodeService,
 } from '@ptah-extension/core';
 import { QUEUED_STREAMING_STATE } from '@ptah-extension/chat-streaming';
-import { CaptureError } from '@ptah-extension/live-voice';
+import { CaptureError, PcmCapture } from '@ptah-extension/live-voice';
 import { ChatStore } from '../chat.store';
 import { ComposerDraftStore } from '../composer-draft.store';
 import {
@@ -27,7 +28,10 @@ import {
   RemoteDraftStorage,
 } from '../remote-draft-storage';
 import { SessionFolderUnavailableStore } from '../message-sender.service';
-import { ChatVoiceRegistry } from './chat-voice-registry.service';
+import {
+  type ChatVoiceComposer,
+  ChatVoiceRegistry,
+} from './chat-voice-registry.service';
 import {
   speakClip,
   stubVoiceDevices,
@@ -43,7 +47,11 @@ const flush = async () => {
 };
 
 function setup(
-  options: { isElectron?: boolean; isRemoteClient?: boolean } = {},
+  options: {
+    isElectron?: boolean;
+    isRemoteClient?: boolean;
+    micMode?: CommandMicMode;
+  } = {},
 ) {
   const devices = stubVoiceDevices();
   const rpc = voiceRpc();
@@ -63,6 +71,17 @@ function setup(
   const dialogs = new ConfirmationDialogService();
   const confirm = jest.spyOn(dialogs, 'confirm').mockResolvedValue(true);
   const setCurrentView = jest.fn();
+  const micMode = signal<CommandMicMode>(options.micMode ?? 'tap');
+  const preset = signal<'fast' | 'normal' | 'patient'>('normal');
+  const appState = {
+    setCurrentView,
+    chatMicMode: micMode.asReadonly(),
+    setChatMicMode: jest.fn((mode: CommandMicMode) => {
+      micMode.set(mode);
+      return true;
+    }),
+    commandCenterHandsFreePreset: preset.asReadonly(),
+  };
   const folder = { forTab: jest.fn((): string | null => null) };
   // The chat layer holds back the state of a tab nobody sees; this is its queue.
   const queuedRevision = signal(0);
@@ -84,7 +103,7 @@ function setup(
       { provide: ChatStore, useValue: chat },
       { provide: ClaudeRpcService, useValue: rpc },
       { provide: ConfirmationDialogService, useValue: dialogs },
-      { provide: AppStateManager, useValue: { setCurrentView } },
+      { provide: AppStateManager, useValue: appState },
       {
         provide: CommandCenterSendLockService,
         useValue: { isHeld: (id: string) => held() === id },
@@ -121,6 +140,8 @@ function setup(
     confirm,
     dialogs,
     setCurrentView,
+    appState,
+    preset,
     devices,
     spoken,
   };
@@ -1071,6 +1092,398 @@ describe('ChatVoiceRegistry', () => {
     registry.bindComposer('a', composer)();
     registry.bindComposer('a', composer);
     expect(composer.reportLostWords).toHaveBeenCalledTimes(1);
+  });
+
+  describe('microphone modes', () => {
+    const MODES: CommandMicMode[] = ['tap', 'ptt', 'hands-free'];
+
+    function composer(visible = signal(true)) {
+      const entry: ChatVoiceComposer = {
+        send: jest.fn(async () => true),
+        takeDraft: jest.fn(),
+        reportLostWords: jest.fn(),
+        dropAttachments: jest.fn(),
+        visible: () => visible(),
+      };
+      return { entry, visible };
+    }
+
+    /** Live voice on tab `a` in `mode`, with its microphone open. */
+    async function listening(mode: CommandMicMode, prepare?: () => void) {
+      const harness = setup({ micMode: mode });
+      prepare?.();
+      const shown = composer();
+      const unbind = harness.registry.bindComposer('a', shown.entry);
+      await harness.registry.turnOn('a', () => 'typed');
+      const session = harness.registry.activeFor('a');
+      if (!session) throw new Error('live voice is off');
+      if (mode === 'ptt') await session.loop.startPtt();
+      await flush();
+      expect(session.store.captureOpen()).toBe(true);
+      return { ...harness, ...shown, session, unbind };
+    }
+
+    it('opens the microphone in a saved hands-free mode only when voice is turned on', async () => {
+      const { registry, devices, tabs } = setup({ micMode: 'hands-free' });
+      const { entry, visible } = composer();
+      const unbind = registry.bindComposer('a', entry);
+      await flush();
+      visible.set(false);
+      await flush();
+      visible.set(true);
+      unbind();
+      registry.bindComposer('b', entry);
+      tabs.tabs.update((all) => [...all]);
+      await flush();
+      expect(await registry.setMicMode('hands-free')).toBe(false);
+      expect(devices.start).not.toHaveBeenCalled();
+
+      await registry.turnOn('b', () => '');
+      expect(devices.start).toHaveBeenCalledTimes(1);
+      expect(registry.activeFor('b')?.store.micState()).toBe(
+        'hands-free-listening',
+      );
+    });
+
+    it('turns on in a saved push-to-talk mode without the microphone', async () => {
+      const { registry, devices } = setup({ micMode: 'ptt' });
+      expect(await registry.turnOn('a', () => '')).toBe('on');
+      await flush();
+      expect(devices.start).not.toHaveBeenCalled();
+      expect(registry.activeFor('a')?.store.micMode()).toBe('ptt');
+      expect(registry.activeFor('a')?.store.micState()).toBe('idle');
+    });
+
+    it('remembers a mode change and never opens the microphone for it', async () => {
+      const { registry, devices, appState } = setup();
+      await registry.turnOn('a', () => 'kept');
+      expect(await registry.setMicMode('ptt')).toBe(false);
+      expect(appState.setChatMicMode).not.toHaveBeenCalled();
+      const session = registry.activeFor('a');
+      await session?.loop.finishDraft();
+      for (const mode of ['ptt', 'hands-free', 'tap'] as const) {
+        expect(await registry.setMicMode(mode)).toBe(true);
+        await flush();
+        expect(appState.setChatMicMode).toHaveBeenLastCalledWith(mode);
+        expect(session?.store.micMode()).toBe(mode);
+        expect(session?.store.captureOpen()).toBe(false);
+      }
+      expect(devices.start).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['tap', 'ptt'] as const)(
+      'ends voice and keeps the draft when the tab is left in %s',
+      async (mode) => {
+        const { registry, session, visible, entry, owner, devices } =
+          await listening(mode);
+        visible.set(false);
+        await flush();
+        expect(session.store.captureOpen()).toBe(false);
+        expect(registry.activeFor('a')).toBeNull();
+        expect(owner.owner()).toBeNull();
+        expect(entry.takeDraft).toHaveBeenCalledWith('typed');
+        expect(entry.send).not.toHaveBeenCalled();
+        visible.set(true);
+        await flush();
+        expect(devices.start).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    describe('left while the last words still get their text', () => {
+      const mediaDevices = Object.getOwnPropertyDescriptor(
+        navigator,
+        'mediaDevices',
+      );
+      afterEach(() => {
+        if (mediaDevices)
+          Object.defineProperty(navigator, 'mediaDevices', mediaDevices);
+        else Reflect.deleteProperty(navigator, 'mediaDevices');
+      });
+
+      /** The user finished in `mode` and left; the clip is in transcription. */
+      async function leftWhileSending(mode: 'tap' | 'ptt') {
+        const stop = jest.fn();
+        Object.defineProperty(navigator, 'mediaDevices', {
+          configurable: true,
+          value: {
+            getUserMedia: async () => ({ getTracks: () => [{ stop }] }),
+          },
+        });
+        // The device stub skips the factories, and with them the stream.
+        const harness = await listening(mode, () =>
+          jest
+            .spyOn(PcmCapture.prototype, 'start')
+            .mockImplementation(async function (this: PcmCapture) {
+              await (
+                this as unknown as {
+                  factories: {
+                    getUserMedia(
+                      c: MediaStreamConstraints,
+                    ): Promise<MediaStream>;
+                  };
+                }
+              ).factories.getUserMedia({ audio: true });
+            }),
+        );
+        await speakClip(harness.session);
+        void harness.session.loop.finishDraft();
+        await flush();
+        expect(harness.session.store.micState()).toBe('sending');
+        expect(stop).not.toHaveBeenCalled();
+        harness.visible.set(false);
+        await flush();
+        return { ...harness, stop };
+      }
+
+      it.each(['tap', 'ptt'] as const)(
+        'stops the device and still sends the message in %s',
+        async (mode) => {
+          const { registry, session, rpc, entry, stop } =
+            await leftWhileSending(mode);
+          expect(stop).toHaveBeenCalledTimes(1);
+          expect(session.store.micState()).toBe('sending');
+          expect(registry.activeFor('a')).toBe(session);
+          rpc.transcriptions[0]('and spoken');
+          await flush();
+          expect(entry.send).toHaveBeenCalledWith('typed and spoken');
+          expect(session.store.captureOpen()).toBe(false);
+          expect(session.store.voiceError()).toBeNull();
+        },
+      );
+
+      it('ends voice and keeps the draft when the words get no text', async () => {
+        const { registry, rpc, entry, visible, owner } =
+          await leftWhileSending('tap');
+        visible.set(true);
+        await flush();
+        rpc.transcriptions[0](null);
+        await flush();
+        expect(registry.activeFor('a')).toBeNull();
+        expect(owner.owner()).toBeNull();
+        expect(entry.send).not.toHaveBeenCalled();
+        expect(entry.takeDraft).toHaveBeenCalledWith('typed');
+        expect(entry.reportLostWords).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it('does not open the microphone after a send when the tab was left meanwhile', async () => {
+      const { registry, devices, session, visible, entry } =
+        await listening('tap');
+      let accept: (sent: boolean) => void = () => undefined;
+      jest
+        .mocked(entry.send)
+        .mockReturnValueOnce(new Promise((resolve) => (accept = resolve)));
+      void session.loop.finishDraft();
+      await flush();
+      await registry.turnOff();
+      expect(await registry.turnOn('a', () => '')).toBe('on');
+      visible.set(false);
+      await flush();
+      visible.set(true);
+      await flush();
+      accept(true);
+      await flush();
+      expect(registry.activeFor('a')).toBe(session);
+      expect(devices.start).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses a mode change that would delete a part without text', async () => {
+      const { registry, session, rpc, appState } = await listening('ptt');
+      await speakClip(session);
+      void session.loop.finishDraft();
+      rpc.transcriptions[0](null);
+      await flush();
+      expect(session.store.micState()).toBe('idle');
+      expect(session.lostWords).toBe(true);
+      expect(await registry.setMicMode('tap')).toBe(false);
+      expect(session.lostWords).toBe(true);
+      expect(session.store.micMode()).toBe('ptt');
+      expect(session.store.toast()).toEqual({
+        message: 'Retry or remove the last part first.',
+        tone: 'info',
+      });
+      expect(appState.setChatMicMode).not.toHaveBeenCalled();
+
+      const [clip] = session.store
+        .draft()
+        .segments.filter((segment) => segment.kind === 'clip');
+      session.loop.removeClip(clip.id);
+      expect(await registry.setMicMode('tap')).toBe(true);
+    });
+
+    it.each(['tap', 'hands-free'] as const)(
+      'takes back the Undo of cancelled words after a send in %s',
+      async (mode) => {
+        const { session } = await listening(mode);
+        session.cancelledText = 'typed noise';
+        session.store.setToast({
+          message: 'New words discarded.',
+          tone: 'info',
+          action: 'undo',
+        });
+        expect(await session.loop.finishDraft()).toBe('sent');
+        expect(session.cancelledText).toBe('');
+        expect(session.store.toast()).toBeNull();
+      },
+    );
+
+    it('keeps tap on a paired phone', async () => {
+      const { registry, appState } = setup({
+        isRemoteClient: true,
+        micMode: 'hands-free',
+      });
+      expect(registry.micModesAvailable).toBe(false);
+      await registry.turnOn('a', () => 'text');
+      const session = registry.activeFor('a');
+      expect(session?.store.micMode()).toBe('tap');
+      expect(session?.store.micState()).toBe('narrating');
+      await session?.loop.finishDraft();
+      expect(await registry.setMicMode('ptt')).toBe(false);
+      expect(session?.store.micMode()).toBe('tap');
+      expect(appState.setChatMicMode).not.toHaveBeenCalled();
+    });
+
+    it('pauses hands-free when the tab is left, and does not resume by itself', async () => {
+      const { registry, session, visible, devices } =
+        await listening('hands-free');
+      visible.set(false);
+      await flush();
+      expect(session.store.captureOpen()).toBe(false);
+      expect(session.store.micState()).toBe('hands-free-paused');
+      expect(session.store.voiceActive()).toBe(true);
+      expect(await session.loop.start()).toBe(false);
+      visible.set(true);
+      await flush();
+      expect(registry.activeFor('a')).toBe(session);
+      expect(devices.start).toHaveBeenCalledTimes(1);
+      expect(await session.loop.start()).toBe(true);
+    });
+
+    it.each(MODES)(
+      'closes the microphone when the composer goes away in %s',
+      async (mode) => {
+        const { session, unbind } = await listening(mode);
+        unbind();
+        await flush();
+        expect(session.store.captureOpen()).toBe(false);
+      },
+    );
+
+    it('keeps listening while another composer still shows the tab', async () => {
+      const { registry, session, visible } = await listening('tap');
+      registry.bindComposer('a', composer().entry);
+      visible.set(false);
+      await flush();
+      expect(session.store.captureOpen()).toBe(true);
+    });
+
+    it('does not turn on when the user leaves the tab during the checks', async () => {
+      const { registry, devices } = setup({ micMode: 'hands-free' });
+      const unbind = registry.bindComposer('a', composer().entry);
+      const on = registry.turnOn('a', () => '');
+      unbind();
+      expect(await on).toBe('cancelled');
+      expect(registry.activeFor('a')).toBeNull();
+      expect(devices.start).not.toHaveBeenCalled();
+    });
+
+    it('opens nothing when the user leaves while the microphone still opens', async () => {
+      const { registry, devices } = setup();
+      const { entry, visible } = composer();
+      registry.bindComposer('a', entry);
+      let open: () => void = () => undefined;
+      devices.start.mockReturnValueOnce(
+        new Promise<void>((resolve) => (open = resolve)),
+      );
+      const on = registry.turnOn('a', () => '');
+      await flush();
+      visible.set(false);
+      await flush();
+      open();
+      await on;
+      await flush();
+      expect(registry.activeFor('a')?.store.captureOpen()).toBe(false);
+    });
+
+    it.each(MODES)(
+      'closes it on turn off and tab close in %s',
+      async (mode) => {
+        const first = await listening(mode);
+        await first.registry.turnOff();
+        expect(first.session.store.captureOpen()).toBe(false);
+        expect(first.owner.owner()).toBeNull();
+        TestBed.resetTestingModule();
+
+        const second = await listening(mode);
+        second.tabs.close('a');
+        await flush();
+        expect(second.session.store.captureOpen()).toBe(false);
+        expect(second.registry.sessionFor('a')).toBeNull();
+      },
+    );
+
+    it.each(MODES)('has one owner in the whole app in %s', async (mode) => {
+      const { registry, session, owner } = await listening(mode);
+      await registry.turnOn('b', () => '');
+      await flush();
+      expect(session.store.captureOpen()).toBe(false);
+      expect(registry.activeFor('a')).toBeNull();
+      const other = registry.activeFor('b');
+      if (mode === 'ptt') await other?.loop.startPtt();
+      expect(owner.owner()?.tabId).toBe('b');
+
+      await owner.claim('command-center', 'cc', {
+        toggleMute: jest.fn(),
+        release: jest.fn(async () => undefined),
+      });
+      await flush();
+      expect(other?.store.captureOpen()).toBe(false);
+      expect(registry.activeFor('b')).toBeNull();
+    });
+
+    it('uses the Voice settings for the waits in hands-free only', async () => {
+      const { registry, preset } = setup();
+      await registry.turnOn('a', () => 'text');
+      const loop = registry.activeFor('a')?.loop;
+      if (!loop) throw new Error('live voice is off');
+      const endpoint = jest.spyOn(loop, 'setEndpointMs');
+      const speed = jest.spyOn(loop, 'setHandsFreePreset');
+      await loop.finishDraft();
+      await flush();
+      expect(endpoint).not.toHaveBeenCalled();
+
+      await registry.setMicMode('hands-free');
+      await flush();
+      expect(endpoint).toHaveBeenLastCalledWith(1000);
+      expect(speed).toHaveBeenLastCalledWith('normal');
+      preset.set('patient');
+      await flush();
+      expect(speed).toHaveBeenLastCalledWith('patient');
+
+      await registry.setMicMode('tap');
+      await flush();
+      expect(endpoint).toHaveBeenLastCalledWith(1300);
+    });
+
+    it('asks for cloud speech consent before hands-free listens', async () => {
+      const { registry, rpc, confirm, devices } = setup({
+        micMode: 'hands-free',
+      });
+      rpc.state.stt = 'elevenlabs';
+      confirm.mockResolvedValueOnce(false);
+      expect(await registry.turnOn('a', () => '')).toBe('cancelled');
+      expect(devices.start).not.toHaveBeenCalled();
+
+      rpc.state.stt = 'local';
+      await registry.turnOn('a', () => '');
+      const loop = registry.activeFor('a')?.loop;
+      await loop?.pauseListening();
+      rpc.state.stt = 'elevenlabs';
+      confirm.mockResolvedValueOnce(false);
+      expect(await loop?.start()).toBe(false);
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(devices.start).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('with cloud speech-to-text', () => {

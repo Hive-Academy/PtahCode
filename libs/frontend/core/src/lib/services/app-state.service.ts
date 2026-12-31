@@ -143,6 +143,9 @@ export const DEFAULT_COMMAND_MIC_MODE: CommandMicMode = 'tap';
 /** `localStorage` key that persists the Command Center mic mode per app profile. */
 export const COMMAND_CENTER_MIC_MODE_KEY = 'ptah-command-center-mic-mode';
 
+/** `localStorage` key that persists the mic mode of live voice in chats; independent of the Command Center. */
+export const CHAT_MIC_MODE_KEY = 'ptah-chat-mic-mode';
+
 /**
  * Hands-free voice: how long the user must be silent before an utterance ends and
  * its clip goes to transcription. 1.3 s lets a natural pause pass without cutting a
@@ -649,6 +652,14 @@ export class AppStateManager implements MessageHandler {
   );
 
   /**
+   * Mic mode of live voice in chats, restored from {@link CHAT_MIC_MODE_KEY}.
+   * A missing, invalid or unreadable value falls back to Tap.
+   */
+  private readonly _chatMicMode = signal<CommandMicMode>(
+    DEFAULT_COMMAND_MIC_MODE,
+  );
+
+  /**
    * Hands-free endpoint in ms, restored from {@link COMMAND_CENTER_ENDPOINT_MS_KEY}.
    * A missing, invalid or unreadable value falls back to the default.
    */
@@ -909,6 +920,8 @@ export class AppStateManager implements MessageHandler {
   readonly thothFirstRunDismissed = this._thothFirstRunDismissed.asReadonly();
   /** The Command Center mic mode for this app profile. */
   readonly commandCenterMicMode = this._commandCenterMicMode.asReadonly();
+  /** The mic mode of live voice in chats for this app profile. */
+  readonly chatMicMode = this._chatMicMode.asReadonly();
   /** Silence in ms that ends a hands-free utterance. */
   readonly commandCenterEndpointMs = this._commandCenterEndpointMs.asReadonly();
   /** Total silence, in ms, that Command Center waits before a hands-free send. */
@@ -984,6 +997,7 @@ export class AppStateManager implements MessageHandler {
     }
 
     this._commandCenterMicMode.set(this.readCommandCenterMicMode());
+    this._chatMicMode.set(this.readChatMicMode());
     this._commandCenterEndpointMs.set(this.readCommandCenterEndpointMs());
     this._commandCenterSendWaitMs.set(this.readCommandCenterSendWaitMs());
     this._commandCenterHandsFreePreset.set(
@@ -1019,6 +1033,16 @@ export class AppStateManager implements MessageHandler {
   private readCommandCenterMicMode(): CommandMicMode {
     try {
       const stored = localStorage.getItem(COMMAND_CENTER_MIC_MODE_KEY);
+      return isCommandMicMode(stored) ? stored : DEFAULT_COMMAND_MIC_MODE;
+    } catch {
+      return DEFAULT_COMMAND_MIC_MODE;
+    }
+  }
+
+  /** Storage can throw (disabled or sandboxed); a failed read means the default. */
+  private readChatMicMode(): CommandMicMode {
+    try {
+      const stored = localStorage.getItem(CHAT_MIC_MODE_KEY);
       return isCommandMicMode(stored) ? stored : DEFAULT_COMMAND_MIC_MODE;
     } catch {
       return DEFAULT_COMMAND_MIC_MODE;
@@ -1474,6 +1498,23 @@ export class AppStateManager implements MessageHandler {
     this._commandCenterMicMode.set(mode);
     try {
       localStorage.setItem(COMMAND_CENTER_MIC_MODE_KEY, mode);
+      return true;
+    } catch {
+      // degradation-audit: optional-capability - persisting the mode is optional; it
+      // still applies for this session and the caller gets false.
+      return false;
+    }
+  }
+
+  /**
+   * Apply a mic mode for live voice in chats and persist it. Same contract as
+   * {@link setCommandCenterMicMode}; neither changes the other's mode.
+   */
+  setChatMicMode(mode: CommandMicMode): boolean {
+    if (!isCommandMicMode(mode)) return false;
+    this._chatMicMode.set(mode);
+    try {
+      localStorage.setItem(CHAT_MIC_MODE_KEY, mode);
       return true;
     } catch {
       // degradation-audit: optional-capability - persisting the mode is optional; it
