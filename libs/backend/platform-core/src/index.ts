@@ -249,6 +249,8 @@ export type {
   IPlatformCommands,
   IPlatformAuthProvider,
   ISaveDialogProvider,
+  SaveFileOptions,
+  SaveFileResult,
   IModelDiscovery,
   IFileDialog,
 } from './interfaces/platform-abstractions.interface';

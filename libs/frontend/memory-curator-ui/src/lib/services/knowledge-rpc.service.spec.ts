@@ -309,6 +309,7 @@ describe('KnowledgeRpcService', () => {
   it('exportBase() sends the base id and waits for the save dialog', async () => {
     const payload = {
       saved: true,
+      failed: false,
       fileName: 'handbook.json',
       sourceCount: 1,
       documentCount: 4,
@@ -349,7 +350,7 @@ describe('KnowledgeRpcService', () => {
   it.each([['/tmp/fixture/project'], [null]])(
     'exportBase() forwards the memory choice with the scope %s',
     async (workspaceRoot) => {
-      rpcCall.mockResolvedValue(okResult({ saved: false }));
+      rpcCall.mockResolvedValue(okResult({ saved: false, failed: false }));
 
       await service.exportBase('b1', { includeMemories: true, workspaceRoot });
 

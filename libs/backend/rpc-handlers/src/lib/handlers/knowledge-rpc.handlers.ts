@@ -24,6 +24,8 @@ import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type {
   IFileDialog,
   ISaveDialogProvider,
+  SaveFileOptions,
+  SaveFileResult,
   IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import {
@@ -581,21 +583,36 @@ export class KnowledgeRpcHandlers {
           : {}),
       }),
     );
-    const savedPath = await this.saveDialog.showSaveAndWrite({
+    const outcome = await this.saveToFile(this.saveDialog, {
       defaultFilename: exportFileName(base.name),
       filters: EXCHANGE_FILE_FILTERS,
       title: 'Export knowledge base',
       content: Buffer.from(built.json, 'utf8'),
     });
+    if (outcome.status === 'failed') {
+      this.logger.error('[knowledge] The export file could not be written');
+    }
     return {
-      saved: savedPath !== null,
+      saved: outcome.status === 'saved',
+      failed: outcome.status === 'failed',
       // The folder the user chose stays on the host.
-      fileName: savedPath === null ? null : nodePath.basename(savedPath),
+      fileName:
+        outcome.status === 'saved' ? nodePath.basename(outcome.path) : null,
       sourceCount: built.sourceCount,
       documentCount: built.documentCount,
       memoryCount: memories?.count ?? 0,
       byteSize: built.byteSize,
     };
+  }
+
+  /** A host without `saveFile` reports every unsaved file as cancelled. */
+  private async saveToFile(
+    saveDialog: ISaveDialogProvider,
+    options: SaveFileOptions,
+  ): Promise<SaveFileResult> {
+    if (saveDialog.saveFile) return saveDialog.saveFile(options);
+    const path = await saveDialog.showSaveAndWrite(options);
+    return path === null ? { status: 'cancelled' } : { status: 'saved', path };
   }
 
   private memorySection(

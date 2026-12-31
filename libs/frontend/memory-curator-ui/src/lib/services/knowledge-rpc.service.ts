@@ -254,7 +254,7 @@ export class KnowledgeRpcService {
     throw new Error(result.error || 'knowledge:coverage failed');
   }
 
-  /** The host opens the save dialog; `saved: false` means the user closed it. */
+  /** The host opens the save dialog; `failed` tells a write error from a closed dialog. */
   public async exportBase(
     baseId: string,
     options: {

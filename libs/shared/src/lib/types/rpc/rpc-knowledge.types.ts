@@ -488,8 +488,13 @@ export interface KnowledgeExportBaseParams {
 }
 
 export interface KnowledgeExportBaseResult {
-  /** `false` when the user closed the save dialog. */
+  /** `false` when the user closed the save dialog or the write failed. */
   readonly saved: boolean;
+  /**
+   * `true` only when the host could not write the file; `saved` is then
+   * `false`. A closed dialog is not a failure.
+   */
+  readonly failed: boolean;
   /** The file name only, never the folder. `null` when nothing was saved. */
   readonly fileName: string | null;
   readonly sourceCount: number;

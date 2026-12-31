@@ -2,25 +2,30 @@
  * Electron Save Dialog Provider Implementation
  *
  * Implements ISaveDialogProvider using Electron dialog API + Node fs:
- * - showSaveAndWrite: dialog.showSaveDialog() + fs.writeFile()
+ * - saveFile: dialog.showSaveDialog() + fs.writeFile()
+ * - showSaveAndWrite: the same, with null for a cancelled or failed save
  */
 
 import { injectable, inject } from 'tsyringe';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import type { Logger } from '@ptah-extension/vscode-core';
-import type { ISaveDialogProvider } from '@ptah-extension/rpc-handlers';
+import type {
+  ISaveDialogProvider,
+  SaveFileOptions,
+  SaveFileResult,
+} from '@ptah-extension/platform-core';
 import * as fs from 'fs/promises';
 
 @injectable()
 export class ElectronSaveDialog implements ISaveDialogProvider {
   constructor(@inject(TOKENS.LOGGER) private readonly logger: Logger) {}
 
-  async showSaveAndWrite(options: {
-    defaultFilename: string;
-    filters: Record<string, string[]>;
-    title: string;
-    content: Buffer;
-  }): Promise<string | null> {
+  async showSaveAndWrite(options: SaveFileOptions): Promise<string | null> {
+    const result = await this.saveFile(options);
+    return result.status === 'saved' ? result.path : null;
+  }
+
+  async saveFile(options: SaveFileOptions): Promise<SaveFileResult> {
     try {
       const { dialog } = await import('electron');
       const electronFilters = Object.entries(options.filters).map(
@@ -37,7 +42,7 @@ export class ElectronSaveDialog implements ISaveDialogProvider {
       });
 
       if (result.canceled || !result.filePath) {
-        return null;
+        return { status: 'cancelled' };
       }
 
       await fs.writeFile(result.filePath, options.content);
@@ -46,12 +51,12 @@ export class ElectronSaveDialog implements ISaveDialogProvider {
         filePath: result.filePath,
       });
 
-      return result.filePath;
+      return { status: 'saved', path: result.filePath };
     } catch (error) {
       this.logger.error('[ElectronSaveDialog] Failed to save file', {
         error: error instanceof Error ? error.message : String(error),
       });
-      return null;
+      return { status: 'failed' };
     }
   }
 }

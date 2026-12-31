@@ -1173,6 +1173,7 @@ describe('KnowledgeStateService', () => {
   describe('export and import', () => {
     const saved = {
       saved: true,
+      failed: false,
       fileName: 'handbook.json',
       sourceCount: 1,
       documentCount: 4,
@@ -1261,6 +1262,23 @@ describe('KnowledgeStateService', () => {
       expect(service.error()).toBeNull();
       expect(service.selectedBaseId()).toBe('b1');
       expect(service.importBusy()).toBe(false);
+    });
+
+    it('a failed write sets the error and leaves no receipt', async () => {
+      rpc.exportBase.mockResolvedValue({
+        ...saved,
+        saved: false,
+        failed: true,
+        fileName: null,
+      });
+
+      await service.exportBase();
+
+      expect(service.error()).toBe(
+        'The file could not be saved. Check the folder and the free space, then try again.',
+      );
+      expect(service.exportReceipt()).toBeNull();
+      expect(service.exportBusy()).toBe(false);
     });
 
     it('importBase() lists and selects the new base and loads its sources', async () => {

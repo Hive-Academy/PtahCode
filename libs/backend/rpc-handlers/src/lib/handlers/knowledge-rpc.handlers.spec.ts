@@ -39,6 +39,7 @@ import {
 import type {
   IFileDialog,
   ISaveDialogProvider,
+  SaveFileResult,
   IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import type {
@@ -770,6 +771,7 @@ describe('KnowledgeRpcHandlers', () => {
 
         expect(result).toEqual({
           saved: true,
+          failed: false,
           fileName: 'x.ptahkb.json',
           sourceCount: 1,
           documentCount: 2,
@@ -794,9 +796,57 @@ describe('KnowledgeRpcHandlers', () => {
         showSaveAndWrite.mockResolvedValue(null);
         expect(await call('knowledge:exportBase', { baseId })).toMatchObject({
           saved: false,
+          failed: false,
           fileName: null,
         });
       });
+
+      it.each([
+        [
+          'saved',
+          { status: 'saved', path: '/home/dev/out/x.ptahkb.json' },
+          { saved: true, failed: false, fileName: 'x.ptahkb.json' },
+        ],
+        [
+          'cancelled',
+          { status: 'cancelled' },
+          { saved: false, failed: false, fileName: null },
+        ],
+        [
+          'failed',
+          { status: 'failed' },
+          { saved: false, failed: true, fileName: null },
+        ],
+      ] satisfies [
+        string,
+        SaveFileResult,
+        Partial<KnowledgeExportBaseResult>,
+      ][])(
+        'maps a %s file of a host with saveFile',
+        async (status, outcome, expected) => {
+          const baseId = seedStoredBase();
+          const saveFile = jest.fn().mockResolvedValue(outcome);
+          const host = registerHandler({
+            db,
+            store,
+            prepare,
+            saveDialog: { showSaveAndWrite, saveFile },
+          });
+
+          const result = await call('knowledge:exportBase', { baseId }, host);
+
+          expect(result).toMatchObject(expected);
+          expect(JSON.stringify(result)).not.toContain('/home/dev');
+          expect(saveFile).toHaveBeenCalledTimes(1);
+          expect(showSaveAndWrite).not.toHaveBeenCalled();
+          // Exact arguments: the log line carries no path.
+          expect(logger.error.mock.calls).toEqual(
+            status === 'failed'
+              ? [['[knowledge] The export file could not be written']]
+              : [],
+          );
+        },
+      );
 
       it('says that a host without a save dialog cannot export', async () => {
         const baseId = seedStoredBase();

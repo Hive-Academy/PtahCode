@@ -535,7 +535,8 @@ export class KnowledgeStateService implements MessageHandler {
 
   /**
    * Writes the selected base to a file the user picks in the host's dialog.
-   * A closed dialog is a choice, not a failure: it leaves no message.
+   * A closed dialog is a choice, not a failure: it leaves no message. A file
+   * the host could not write is a failure and says so.
    */
   public async exportBase(): Promise<void> {
     if (this._exportBusy() || this._importBusy()) return;
@@ -554,6 +555,12 @@ export class KnowledgeStateService implements MessageHandler {
             workspaceRoot: this.workspaceRoot(),
           })
         : await this.rpc.exportBase(baseId);
+      if (result.failed) {
+        this._error.set(
+          'The file could not be saved. Check the folder and the free space, then try again.',
+        );
+        return;
+      }
       if (!result.saved) return;
       // Sharing memories is a choice for one file, not a standing setting.
       this._includeMemories.set(false);
