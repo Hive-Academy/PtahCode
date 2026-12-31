@@ -75,6 +75,21 @@ describe('BotTabHistoryService', () => {
     expect(switchSession.mock.calls).toEqual([[SESSION, { targetTabId: TAB }]]);
   });
 
+  it('loads the history again when the tab is closed and opened again', async () => {
+    open();
+    await Promise.resolve();
+    expect(switchSession).toHaveBeenCalledTimes(1);
+
+    tabs.forceCloseTab(TAB);
+    TestBed.tick();
+    open();
+
+    expect(switchSession.mock.calls).toEqual([
+      [SESSION, { targetTabId: TAB }],
+      [SESSION, { targetTabId: TAB }],
+    ]);
+  });
+
   it('skips a bot tab without a session', () => {
     open(null);
     expect(switchSession).not.toHaveBeenCalled();

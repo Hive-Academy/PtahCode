@@ -1,4 +1,5 @@
 import {
+  DestroyRef,
   Injectable,
   Injector,
   computed,
@@ -50,6 +51,13 @@ export class BotTabHistoryService {
     return `${tab.id}|${tab.claudeSessionId}`;
   });
 
+  constructor() {
+    const stopListening = this.tabManager.onTabClosed(({ tabId }) =>
+      this.forgetTab(tabId),
+    );
+    inject(DestroyRef).onDestroy(stopListening);
+  }
+
   /** Idempotent; called once from bootstrap. */
   start(): void {
     if (this.started) return;
@@ -65,6 +73,14 @@ export class BotTabHistoryService {
       },
       { injector: this.injector },
     );
+  }
+
+  /** A bot tab opens again with the same ids and no messages, so it loads again. */
+  private forgetTab(tabId: string): void {
+    this.failed.delete(tabId);
+    for (const key of this.requested) {
+      if (key.startsWith(`${tabId}|`)) this.requested.delete(key);
+    }
   }
 
   private allowRetryOfOtherTabs(activeTabId: string | null): void {
