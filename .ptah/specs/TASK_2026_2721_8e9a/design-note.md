@@ -202,6 +202,8 @@ been visually checked in this run.
 
 ## 7. Rules added after review
 
+- The importer sets the origin of every document to `third-party`. The `origin` in the file is the
+  sender's view, so a text marked `user-authored` was not written by the user who imports it.
 - A bulk restore never accepts an imported memory. Neither `all: true` nor the `reason` selector
   lifts one (`memory.store.ts`); only explicit ids accept one, so the user always chooses each item.
 - A failed store of an imported source returns it to `review` with the reason kept. The source has

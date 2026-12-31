@@ -820,6 +820,28 @@ maybe('the knowledge exchange file', () => {
       expect(shown).not.toContain('A1b2C3d4');
     });
 
+    it('labels every document and passage as third-party, whatever the file says', async () => {
+      const file = forge(exportFile((await seed()).baseId), (base) => {
+        base.sources[0].documents[0].origin = 'user-authored';
+        base.sources[0].documents[1].origin = 'unknown';
+      });
+      const { baseId } = await importKnowledgeExport(
+        receiver,
+        parseKnowledgeExport(JSON.stringify(file)),
+      );
+      const { store } = receiver;
+      const [source] = store.listSources(baseId);
+      expect(store.listDocuments(source.id).map((d) => d.origin)).toEqual([
+        'third-party',
+        'third-party',
+      ]);
+      expect(
+        receiver.db
+          .prepare('SELECT DISTINCT origin FROM knowledge_chunk')
+          .all(),
+      ).toEqual([{ origin: 'third-party' }]);
+    });
+
     it('drops and counts a link that has no target here', async () => {
       const base = await seed();
       link(sender, base, 'cursor');

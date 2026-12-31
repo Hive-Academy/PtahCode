@@ -7,7 +7,10 @@
  * project gets the base until the user acts.
  */
 import { setImmediate as yieldToHost } from 'node:timers/promises';
-import type { KnowledgePipelineStage } from '@ptah-extension/knowledge-contracts';
+import type {
+  KnowledgeOrigin,
+  KnowledgePipelineStage,
+} from '@ptah-extension/knowledge-contracts';
 import { sha256 } from '../pipeline/extractors';
 import type { KnowledgePipeline } from '../pipeline/knowledge-pipeline';
 import { judgeQuality } from '../pipeline/quality-gate';
@@ -45,6 +48,12 @@ const IMPORTED_STAGES = [
   'extract',
   'quality',
 ] as const satisfies readonly KnowledgePipelineStage[];
+
+/**
+ * The origin of every imported document. The file states its sender's view: a
+ * text the sender wrote is not `user-authored` for the user who imports it.
+ */
+const IMPORTED_ORIGIN: KnowledgeOrigin = 'third-party';
 
 /** Documents prepared before the main process gets a turn. */
 const DOCUMENTS_PER_TURN = 20;
@@ -148,7 +157,7 @@ class BaseImporter {
         sourceUrl,
         docDate: document.docDate,
         docVersion,
-        origin: document.origin,
+        origin: IMPORTED_ORIGIN,
         hadInvalidBytes: false,
         hadUnterminatedFence: false,
         removedControlCharacters: scanned.removedControlCharacters,
@@ -168,7 +177,7 @@ class BaseImporter {
         contentHash,
         extractedText: scanned.text,
         language: 'en',
-        origin: document.origin,
+        origin: IMPORTED_ORIGIN,
         docDate: document.docDate,
         docVersion,
         qualityStatus: verdict.status,
