@@ -29,8 +29,7 @@
   pairing; nobody reads that entry, and the next page start removes it. Eviction at 51 entries can drop a chat that another tab updated at the same moment.
 - The token and the pairing id are read when the draft store is created, not when the bridge connects.
 - If the page dies during a send, text typed meanwhile is lost.
-- Cancel with kept speech: the cancelled words can stay in storage until the next render plus 300 ms (review 7, F2).
-- Newer text typed in a second composer of the same chat while another one sends (same turn), or kept by a voice send and then shown by a composer that returns while voice stays on, can be lost (review 8, F1/F3). Sent text never returns; only the newer edit is lost.
+- Newer text kept by a voice send, then shown by a composer that returns while voice stays on, is replaced by the empty voice draft (same on main; see follow-ups).
 
 ## Check
 
@@ -43,4 +42,6 @@ Found by running one probe spec on main (fbe0204e61), the mic-modes head (b68715
 - Two composers on one chat (main view and a canvas tile): the second saves "Newer", then the sender's attachment list changes just before its send is accepted. The sender saves its old text over "Newer". Test idea: after acceptance, "Newer" is in the store and in the other composer after a remount.
 - Same setup, but "Newer" is saved just before the sender starts its send. After the send the sender's emptied fields clear the store. Test idea: "Newer" stays after acceptance.
 - Voice send for a chat with no composer: a newer text is kept, then a composer returns while voice stays on. The empty voice draft replaces the text. Test idea: the returning composer shows "Newer" and the store keeps it.
-- Voice Cancel keeps part of the dictated words: until the next render the store holds the cancelled words (memory only on main).
+- Voice Cancel keeps part of the dictated words: until the next render the in-memory store holds the cancelled words (same on main). On disk they are removed at once (`replaceText`).
+
+Fixed here because main did not have them (the branch caused them): a send settles by the sender's own last save, so a second composer's newer text stays; Cancel removes the stored cancelled words at once.
