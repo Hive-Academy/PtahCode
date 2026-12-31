@@ -45,3 +45,4 @@ Found by running one probe spec on main (fbe0204e61), the mic-modes head (b68715
 - Voice Cancel keeps part of the dictated words: until the next render the in-memory store holds the cancelled words (same on main). On disk they are removed at once (`replaceText`).
 
 Fixed here because main did not have them (the branch caused them): a send settles by the sender's own last save, so a second composer's newer text stays; Cancel removes the stored cancelled words at once.
+- Undo after a Cancel that kept no typed text: the restored words reach the voice loop, and the composer saves them only on the next render. A hidden-page flush before that render finds nothing to write (same early return on the mic-modes head). Test idea: hide the page right after Undo, before settling.
