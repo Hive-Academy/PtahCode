@@ -32,6 +32,7 @@ import type {
   VoiceInfoDto,
   VoiceProviderConfigDto,
 } from '@ptah-extension/shared';
+import { VoiceAgentPreferencesComponent } from './voice-agent-preferences.component';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directive';
 import {
@@ -126,6 +127,7 @@ const SAVE_PROVIDER_FAILED: Record<VoiceDirection, string> = {
   imports: [
     LucideAngularModule,
     VoiceDetailsDrawerComponent,
+    VoiceAgentPreferencesComponent,
     VoiceElevenlabsSummaryComponent,
     PtahAlertComponent,
     PtahButtonDirective,
@@ -339,6 +341,7 @@ const SAVE_PROVIDER_FAILED: Record<VoiceDirection, string> = {
             </ul>
           </div>
         }
+        <ptah-voice-agent-preferences />
       </ptah-form-section>
     </section>
     @if (config(); as cfg) {

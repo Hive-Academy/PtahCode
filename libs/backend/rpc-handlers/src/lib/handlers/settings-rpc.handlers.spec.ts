@@ -324,6 +324,42 @@ describe('SettingsRpcHandlers', () => {
   // settings:get / settings:set
   // -------------------------------------------------------------------------
 
+  it('keeps storage failures private when loading voice preferences', async () => {
+    const h = makeHarness();
+    h.handlers.register();
+    h.workspaceProvider.getConfiguration.mockImplementation(() => {
+      throw new Error('Unexpected private preference value');
+    });
+    expect(
+      await call(h, 'settings:get', { key: 'voice.agentPreferences' }),
+    ).toEqual({
+      success: false,
+      error: 'Could not read voice agent preferences',
+    });
+  });
+
+  it('bounds voice preferences before stripping controls and preserves tabs and lines', async () => {
+    const h = makeHarness();
+    h.handlers.register();
+    const key = 'voice.agentPreferences';
+    for (const value of [42, 'a'.repeat(2000) + '\0']) {
+      expect(await call(h, 'settings:set', { key, value })).toMatchObject({
+        success: false,
+      });
+    }
+    expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+    for (const value of ['a'.repeat(2000), 'a\0\tb\r\nc\u007f\u009f', '']) {
+      expect(await call(h, 'settings:set', { key, value })).toEqual({
+        success: true,
+      });
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenLastCalledWith(
+        'ptah',
+        key,
+        value.startsWith('a\0') ? 'a\tb\r\nc' : value,
+      );
+    }
+  });
+
   it('sets and clears the optional compaction threshold', async () => {
     const h = makeHarness();
     h.handlers.register();

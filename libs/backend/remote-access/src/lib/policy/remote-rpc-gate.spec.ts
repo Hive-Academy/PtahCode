@@ -389,6 +389,7 @@ it.each([
 it('refuses settings:set for any key, including the auto-approval key', () => {
   for (const params of [
     { key: 'agentOrchestration.codexAutoApprove', value: false },
+    { key: 'voice.agentPreferences', value: 'brief replies' },
     { key: 'ptahCliAgents', value: [] },
     null,
   ])
@@ -563,6 +564,7 @@ describe('settings:get from a remote caller', () => {
   it.each([
     { key: 'apiKey' },
     { key: 'provider.openrouter.apiKey' },
+    { key: 'voice.agentPreferences' },
     { key: 'canvas.maxRunningSessions.x' },
     { key: 7 },
     { key: undefined },

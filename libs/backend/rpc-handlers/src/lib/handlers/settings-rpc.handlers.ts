@@ -67,6 +67,9 @@ import type {
   IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import {
+  VOICE_AGENT_PREFERENCES_KEY,
+  VOICE_AGENT_PREFERENCES_LIMIT,
+  voiceAgentPreferences,
   findAdvancedSetting,
   validateAdvancedSettingValue,
 } from '@ptah-extension/shared';
@@ -271,12 +274,21 @@ export class SettingsRpcHandlers {
         if (params.key === BENCHMARK_SOURCES_KEY) {
           return validateBenchmarkSources(value);
         }
+        if (!remote && params.key === VOICE_AGENT_PREFERENCES_KEY) {
+          return { success: true, value: voiceAgentPreferences(value) ?? '' };
+        }
         return remote
           ? remoteSettingAnswer(params.key, value)
           : { success: true, value };
       } catch (error: unknown) {
         if (params.key === BENCHMARK_SOURCES_KEY) {
           return { success: false, error: 'Could not read benchmark sources' };
+        }
+        if (params.key === VOICE_AGENT_PREFERENCES_KEY) {
+          return {
+            success: false,
+            error: 'Could not read voice agent preferences',
+          };
         }
         this.logger.error('[RPC] settings:get failed', {
           key: params.key,
@@ -335,6 +347,15 @@ export class SettingsRpcHandlers {
         if (!checked.success) return checked;
         value = checked.value;
       }
+      if (params.key === VOICE_AGENT_PREFERENCES_KEY) {
+        value = voiceAgentPreferences(value);
+        if (value === null) {
+          return {
+            success: false,
+            error: `Expected text up to ${VOICE_AGENT_PREFERENCES_LIMIT} characters`,
+          };
+        }
+      }
       const setting = findAdvancedSetting(params.key);
       if (setting) {
         const checked = validateAdvancedSettingValue(setting, params.value);
@@ -382,6 +403,12 @@ export class SettingsRpcHandlers {
             return {
               success: false,
               error: 'Could not save benchmark sources',
+            };
+          }
+          if (params.key === VOICE_AGENT_PREFERENCES_KEY) {
+            return {
+              success: false,
+              error: 'Could not save voice agent preferences',
             };
           }
           if (error instanceof BackgroundPinNotSaveableError) throw error;

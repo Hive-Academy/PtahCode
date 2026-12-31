@@ -145,6 +145,9 @@ import {
   hasConsistentPiSessionPair,
   selectHistoryPage,
   providerRuntimeFor,
+  VOICE_AGENT_PREFERENCES_HEADING,
+  VOICE_AGENT_PREFERENCES_KEY,
+  voiceAgentPreferences,
   CHAT_DELEGATE_FIRST_PERSONA,
   delegateFirstProviderSupported,
 } from '@ptah-extension/shared';
@@ -158,6 +161,7 @@ import {
   type ResolvedChatExecution,
 } from './chat-runtime-profile.service';
 import { providerSessionFailure } from './provider-session-failure';
+import { redactPersonaError } from './redact-persona-error';
 import { CHAT_TOKENS } from '../tokens';
 import type { ChatSdkContextService } from './chat-sdk-context.service';
 import type { ChatPtahCliService } from '../ptah-cli/chat-ptah-cli.service';
@@ -377,6 +381,7 @@ interface SdkSessionLaunch {
   readonly preparationProviderId?: string;
   readonly admissionTiming?: ChatAdmissionTiming;
   readonly mainChat?: true;
+  readonly delegateFirst?: ChatStartParams['delegateFirst'];
   readonly phase?: PhaseDispatchV1;
   /** Label in the launch log lines (`chat:start` keeps its existing text). */
   readonly logLabel: string;
@@ -858,26 +863,52 @@ export class ChatSessionService {
     return (requested === 'page') !== (record.config?.questionCards === 'page');
   }
 
-  /**
-   * True when an ordinary chat turn asks for a different delegate-first
-   * persona state than the live query was built with. Child sessions never
-   * restart for delegate-first differences.
-   */
+  /** Compose only from the original persona, never from a previous query's config. */
+  private voicePersona(
+    prompt: string | undefined,
+    context: {
+      sessionRole?: ChatSessionRole;
+      delegateFirst?: ChatContinueParams['delegateFirst'];
+    },
+  ): string | undefined {
+    if (
+      !prompt?.trim() ||
+      (context.sessionRole !== 'command-center' &&
+        context.delegateFirst !== 'delegate-first')
+    )
+      return prompt;
+    try {
+      const text = voiceAgentPreferences(
+        this.workspaceProvider.getConfiguration(
+          'ptah',
+          VOICE_AGENT_PREFERENCES_KEY,
+        ),
+      )?.trim();
+      return text
+        ? `${prompt}\n\n${VOICE_AGENT_PREFERENCES_HEADING}\n${text}`
+        : prompt;
+    } catch {
+      // An unavailable setting must not prevent a turn or expose a provider error.
+      return prompt;
+    }
+  }
+
+  /** Compare the effective SDK instructions, including a change or removal of preferences. */
   private needsDelegateFirstPromptRestart(
     sessionId: SessionId,
     params: AutoResumePreflight,
+    systemPrompt: string | undefined,
     metadata?: { readonly isChildSession?: boolean } | null,
   ): boolean {
-    if (params.delegateFirst === undefined || params.sessionRole) return false;
-    if (this.isDelegateFirstChildSession(sessionId, params.tabId, metadata)) {
+    if (
+      params.delegateFirst === undefined &&
+      !(params.sessionRole && systemPrompt)
+    )
       return false;
-    }
+    if (this.isDelegateFirstChildSession(sessionId, params.tabId, metadata))
+      return false;
     const record = this.handoffLifecycle?.find(sessionId);
-    if (!record) return false;
-    return (
-      (record.config?.systemPrompt ?? undefined) !==
-      (params.systemPrompt ?? undefined)
-    );
+    return !!record && record.config?.systemPrompt !== systemPrompt;
   }
 
   private readonly pendingLineage = new Map<
@@ -2223,7 +2254,7 @@ export class ChatSessionService {
         params.mcpToolProfile === 'apps' ||
         carried?.isChild
           ? {}
-          : { mainChat: true }),
+          : { mainChat: true, delegateFirst }),
         tabId,
         workspaceId: workspacePath,
         projectPath: workspacePath,
@@ -3901,7 +3932,9 @@ export class ChatSessionService {
             tabId,
             workspaceId,
             model: currentModel,
-            systemPrompt: options?.systemPrompt,
+            systemPrompt: input.mainChat
+              ? this.voicePersona(options?.systemPrompt, input)
+              : options?.systemPrompt,
             projectPath,
             ...(input.pluginConfigAncestorRoots !== undefined
               ? { pluginConfigAncestorRoots: input.pluginConfigAncestorRoots }
@@ -4234,7 +4267,7 @@ export class ChatSessionService {
     } catch (error) {
       this.appliedRoles.delete(tabId);
       this.pendingLineage.delete(tabId);
-      throw error;
+      throw redactPersonaError(error);
     }
   }
 
@@ -4696,13 +4729,29 @@ export class ChatSessionService {
           slashLineage
             ? {
                 ...params,
+                ...(params.systemPrompt &&
+                !slashChildSession &&
+                !params.surfaceMode &&
+                params.mcpToolProfile !== 'apps'
+                  ? {
+                      systemPrompt: this.voicePersona(
+                        params.systemPrompt,
+                        params,
+                      ),
+                    }
+                  : {}),
                 pluginConfigAncestorRoots: slashLineage.roots,
                 ...(slashLevel
                   ? { resolvePermissionLevel: slashLevel.resolve }
                   : {}),
                 ...(slashChildSession ? { isChildSession: true } : {}),
                 ...(slashDerivedPersona
-                  ? { derivedSystemPrompt: slashDerivedPersona }
+                  ? {
+                      derivedSystemPrompt: this.voicePersona(
+                        slashDerivedPersona,
+                        { delegateFirst: 'delegate-first' },
+                      ),
+                    }
                   : {}),
                 ...(readHandoffBlocker
                   ? {
@@ -6613,11 +6662,27 @@ export class ChatSessionService {
     const live = this.hasLiveSessionStream(sessionId, tabId);
     const role = this.appliedRole(sessionId, tabId);
     let childMetadata = options.knownChildMetadata;
+    // Rewind has no mode field. Use the bound session's mode when no override is sent.
+    const mode =
+      params.delegateFirst ??
+      (!params.sessionRole && params.systemPrompt
+        ? this.delegateFirst?.sessionState({ sessionId, tabId })?.mode
+        : undefined);
+    const systemPrompt =
+      params.botId ||
+      params.surfaceMode ||
+      params.mcpToolProfile === 'apps' ||
+      this.isDelegateFirstChildSession(sessionId, tabId, childMetadata)
+        ? params.systemPrompt
+        : this.voicePersona(params.systemPrompt, {
+            sessionRole: params.sessionRole,
+            delegateFirst: mode,
+          });
     if (
       live &&
       options.deliversFollowUp &&
       childMetadata === undefined &&
-      this.needsDelegateFirstPromptRestart(sessionId, params)
+      this.needsDelegateFirstPromptRestart(sessionId, params, systemPrompt)
     ) {
       childMetadata = await this.resolveDelegateFirstChildMetadata(
         sessionId,
@@ -6632,6 +6697,7 @@ export class ChatSessionService {
           !this.needsDelegateFirstPromptRestart(
             sessionId,
             params,
+            systemPrompt,
             childMetadata,
           )) ||
         !this.canRestartQuery(sessionId))
@@ -6881,7 +6947,9 @@ export class ChatSessionService {
               prompt,
               ...outputStyle,
               ...(params.systemPrompt
-                ? { systemPrompt: params.systemPrompt }
+                ? {
+                    systemPrompt: mainChat ? systemPrompt : params.systemPrompt,
+                  }
                 : {}),
               ...(params.sessionRole
                 ? { sessionRole: params.sessionRole }
@@ -7001,7 +7069,13 @@ export class ChatSessionService {
       };
       const resumeConfig: AgentSessionResumeConfig = {
         ...config,
-        ...(derivedSystemPrompt ? { systemPrompt: derivedSystemPrompt } : {}),
+        ...(derivedSystemPrompt
+          ? {
+              systemPrompt: this.voicePersona(derivedSystemPrompt, {
+                delegateFirst: 'delegate-first',
+              }),
+            }
+          : {}),
         ...(params.botId ? { botId: params.botId } : {}),
         ...(knownSessionChild ? { knownSessionChild: true } : {}),
         ...(execution.runtime === 'claude-sdk'
@@ -7216,7 +7290,8 @@ export class ChatSessionService {
         ...(resumedSessionToken !== null ? { resumedSessionToken } : {}),
         ...(reusedExistingStream ? { reusedExistingStream: true } : {}),
       };
-    } catch (resumeError) {
+    } catch (cause) {
+      const resumeError = redactPersonaError(cause);
       const neverAdmitted = !filesDelivered
         ? { attachmentsNeverAdmitted: true as const }
         : {};

@@ -70,6 +70,7 @@ import {
 } from './chat-runtime-profile.service';
 import { applyLiveTurnSettings } from './live-turn-settings';
 import { providerSessionFailure } from './provider-session-failure';
+import { redactPersonaError } from './redact-persona-error';
 import { CHAT_TOKENS } from '../tokens';
 import type { ChatSdkContextService } from './chat-sdk-context.service';
 import type {
@@ -691,7 +692,8 @@ export class ChatSlashCommandRouterService {
             ? { sessionRoleEnforced: execution.runtime === 'claude-sdk' }
             : {}),
         };
-      } catch (slashError) {
+      } catch (cause) {
+        const slashError = redactPersonaError(cause);
         if (
           antigravity &&
           ProviderSessionChatAdapter.isCompactCoalesced(slashError)
