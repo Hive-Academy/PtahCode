@@ -20,24 +20,12 @@ import type {
   Picked,
   Scope,
 } from '@ptah-extension/worker-protocol';
-import type {
-  EnginePort,
-  WorkspaceRegistry,
-} from '@ptah-extension/worker-runtime';
+import type { WorkspaceRegistry } from '@ptah-extension/worker-runtime';
 import type { DependencyContainer } from 'tsyringe';
 import type { HostEngine } from './work-watch';
 
-export type ComposeEngine = (
-  prepare: EnginePort['prepare'],
-  recover: EnginePort['recover'],
-) => EnginePort;
 /** The real models of one workspace. A client can pick only from these. */
 export type Models = (scope: Scope) => Promise<Catalog>;
-
-export const composeEngine: ComposeEngine = (prepare, recover) => ({
-  prepare,
-  recover,
-});
 
 /** The part of the chat session service that opens a worker turn. */
 export interface WorkerTurnOpener {
@@ -212,10 +200,7 @@ export async function buildRemoteEngine(
   });
 
   return {
-    port: composeEngine(
-      (input, emit) => admission.prepare(input, emit),
-      (owner) => admission.recover(owner),
-    ),
+    port: admission,
     catalog: (workspaceId) => models({ workspaceId }),
     legacySettings,
     denyOverflow: (input, card) => {
