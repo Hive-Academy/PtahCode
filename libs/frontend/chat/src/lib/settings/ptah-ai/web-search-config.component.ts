@@ -58,6 +58,14 @@ const PROVIDER_OPTIONS: readonly ProviderOption[] = [
     freeTier: 'Free tier: 1,000 searches/month.',
     signupUrl: 'https://exa.ai',
   },
+  {
+    value: 'keenable',
+    label: 'Keenable',
+    summary: 'Web search for agents, returning ranked pages with snippets.',
+    freeTier:
+      'Used only with a saved key, when you select it or a tool call names it.',
+    signupUrl: 'https://docs.keenable.ai/api-keys',
+  },
 ] as const;
 
 /** One fixed sentence per action (F1): no host or transport text reaches the alert, popover or toast. */
@@ -294,6 +302,7 @@ export class WebSearchConfigComponent implements OnInit {
     tavily: false,
     serper: false,
     exa: false,
+    keenable: false,
   });
   readonly activeKeyProvider = signal<ProviderId | null>(null);
   readonly apiKeyInput = signal('');
@@ -329,7 +338,7 @@ export class WebSearchConfigComponent implements OnInit {
             : loading
               ? { value: 'Loading', tone: 'idle' }
               : {
-                  value: `${ready} of 3 ready`,
+                  value: `${ready} of ${this.providerOptions.length} ready`,
                   meta: missing
                     ? `${missing.label} needs a key`
                     : 'All selected have keys',

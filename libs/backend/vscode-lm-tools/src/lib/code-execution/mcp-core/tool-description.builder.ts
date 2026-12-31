@@ -37,6 +37,7 @@ import {
   TASK_LIST_DEFAULT_LIMIT,
   TASK_LIST_MAX_LIMIT,
 } from '../namespace-builders/tasks-namespace.builder';
+import { WEB_SEARCH_PROVIDER_IDS } from '../services/web-search-provider.interface';
 import { LANE_SENDER_RATE_LIMIT } from '@ptah-extension/cli-agent-runtime';
 import {
   AGENT_LANE_MESSAGE_MAX_CHARS,
@@ -1355,13 +1356,13 @@ export function buildAgentStopTool(): MCPToolDefinition {
 
 /**
  * Build the ptah_web_search tool definition
- * Multi-provider web search (Tavily, Serper, Exa)
+ * Multi-provider web search (Tavily, Serper, Exa, Keenable)
  */
 export function buildWebSearchTool(): MCPToolDefinition {
   return {
     name: 'ptah_web_search',
     description:
-      'Search the web for current information using your configured search providers (Tavily, Serper, Exa). ' +
+      'Search the web for current information using your configured search providers (Tavily, Serper, Exa, Keenable). ' +
       'Every configured provider runs in parallel and the results are merged and de-duplicated. ' +
       'Returns structured results with titles, URLs, snippets and the providers that returned each one, ' +
       'plus a narrative summary and a Provider status section naming any provider that failed and why. ' +
@@ -1375,7 +1376,10 @@ export function buildWebSearchTool(): MCPToolDefinition {
         },
         providers: {
           type: 'array',
-          items: { type: 'string', enum: ['tavily', 'serper', 'exa'] },
+          items: {
+            type: 'string',
+            enum: [...WEB_SEARCH_PROVIDER_IDS],
+          },
           description:
             "Overrides the user's configured provider set for this one call. " +
             'When a previous call reported a failed provider in its Provider status section, ' +

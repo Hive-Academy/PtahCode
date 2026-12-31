@@ -38,9 +38,12 @@ describe('web-search-rpc.schema', () => {
   });
 
   describe('VALID_PROVIDERS', () => {
-    it.each(['tavily', 'serper', 'exa'])('accepts provider "%s"', (name) => {
-      expect(VALID_PROVIDERS.has(name)).toBe(true);
-    });
+    it.each(['tavily', 'serper', 'exa', 'keenable'])(
+      'accepts provider "%s"',
+      (name) => {
+        expect(VALID_PROVIDERS.has(name)).toBe(true);
+      },
+    );
 
     it.each([
       'Tavily', // wrong case — Set is case-sensitive
@@ -55,18 +58,18 @@ describe('web-search-rpc.schema', () => {
       expect(VALID_PROVIDERS.has(name)).toBe(false);
     });
 
-    it('contains exactly the three documented providers', () => {
+    it('contains exactly the four documented providers', () => {
       // Guards against accidental additions — a new provider requires
       // handler/spec updates together (createProviderAdapter switch must
       // also be extended).
       expect(Array.from(VALID_PROVIDERS).sort()).toEqual(
-        ['exa', 'serper', 'tavily'].sort(),
+        ['exa', 'keenable', 'serper', 'tavily'].sort(),
       );
     });
   });
 
   describe('WebSearchProviderSchema', () => {
-    it.each(['tavily', 'serper', 'exa'] as const)(
+    it.each(['tavily', 'serper', 'exa', 'keenable'] as const)(
       'parses provider "%s" as typed enum member',
       (name) => {
         const result = WebSearchProviderSchema.safeParse(name);
