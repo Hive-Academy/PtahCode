@@ -87,6 +87,7 @@
                   "
                   [laterCompleted]="laneRowsBeforeCompletion().has(row.rowKey)"
                   [isSessionActive]="vm().isSessionActive"
+                  [historyActions]="historyActions()"
                   (branchRequested)="branchRequested.emit($event)"
                   (rewindRequested)="rewindRequested.emit($event)"
                 />
@@ -109,6 +110,7 @@
                 [isStreaming]="i >= vm().streamingBoundary"
                 [isFinalizing]="motionSuppressed()"
                 [isSessionActive]="vm().isSessionActive"
+                [historyActions]="historyActions()"
                 [turn]="turn"
                 [viewMode]="viewMode()"
                 [logOpen]="logOpenFor(turn)"

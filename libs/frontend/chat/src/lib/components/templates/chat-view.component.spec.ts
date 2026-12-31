@@ -4075,6 +4075,21 @@ describe('ChatViewComponent — bot tab', () => {
     expect(h.component.sessionAgents()).toEqual([]);
   });
 
+  it('offers branch and rewind on an ordinary tab but not on a bot tab', () => {
+    const h = makeHarness({ renderCompactTemplate: true });
+    const found = signal<{ tab: { bot?: typeof bot } }>({ tab: {} });
+    h.findTabByIdAcrossWorkspacesMock.mockImplementation(() => found());
+    h.fixture.detectChanges();
+    const transcript = h.fixture.nativeElement.querySelector(
+      'ptah-chat-transcript',
+    );
+    expect(transcript.historyActions).toBe(true);
+
+    found.set({ tab: { bot } });
+    h.fixture.detectChanges();
+    expect(transcript.historyActions).toBe(false);
+  });
+
   it('shows the provider-switch banner on an ordinary tab but not on a bot tab', () => {
     const h = makeHarness();
     const tab = signal<Record<string, unknown>>({ ...h.activeTabMock() });

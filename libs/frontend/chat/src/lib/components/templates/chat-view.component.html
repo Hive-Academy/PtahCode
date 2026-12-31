@@ -91,6 +91,7 @@
               [overlapping]="tabId === leavingTabId() && enteringTabId() === resolvedTabId()"
             [active]="tabId === resolvedTabId() && mainPanelShowing()"
             [isSessionActive]="resolvedSessionIsActive()"
+            [historyActions]="!isBotTab(tabId)"
             [historyReplaying]="isHistoryReplaying(tabId)"
             [hasOlderHistory]="hasOlderHistory(tabId)"
             [olderHistoryLoading]="isOlderHistoryLoading(tabId)"

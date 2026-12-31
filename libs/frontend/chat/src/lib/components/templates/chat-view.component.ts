@@ -453,6 +453,10 @@ export class ChatViewComponent implements OnDestroy {
     return typeof tab?.olderHistoryCursor === 'string';
   }
 
+  protected isBotTab(tabId: string): boolean {
+    return !!this._tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.bot;
+  }
+
   protected isOlderHistoryLoading(tabId: string): boolean {
     return this.historyPaging.loadingTabIds().has(tabId);
   }

@@ -80,6 +80,32 @@ describe('ChatTranscriptComponent — lane event slots', () => {
     ).toBeNull();
   });
 
+  it('passes the history actions setting to bubbles and lane rows', () => {
+    const h = makeHarness(signal(true));
+    h.messagesSig.set([
+      createExecutionChatMessage({ id: 'u1', role: 'user', rawContent: 'hi' }),
+      createExecutionChatMessage({
+        id: 'm2',
+        role: 'user',
+        inboundPeer: { label: 'codex · Glm' },
+        rawContent:
+          '<agent-report agent-id="lane-1" agent="Glm" cli="codex">Body</agent-report>',
+      }),
+    ]);
+    h.fixture.detectChanges();
+    const laneBranch = () =>
+      h.fixture.nativeElement.querySelector(
+        '[data-testid="lane-event-branch"]',
+      );
+    expect(h.bubbleComponents()[0].historyActions).toBe(true);
+    expect(laneBranch()).not.toBeNull();
+
+    h.fixture.componentRef.setInput('historyActions', false);
+    h.fixture.detectChanges();
+    expect(h.bubbleComponents()[0].historyActions).toBe(false);
+    expect(laneBranch()).toBeNull();
+  });
+
   it('renders a joined notice batch as lane rows with its carried note, and a broken batch as a message', () => {
     const h = makeHarness(signal(true));
     const batch = [

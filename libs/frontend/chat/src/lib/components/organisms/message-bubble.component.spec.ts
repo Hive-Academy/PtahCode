@@ -350,6 +350,25 @@ describe('MessageBubbleComponent — branch/rewind action buttons', () => {
     );
   });
 
+  it('hides branch and rewind on a user message without history actions', () => {
+    setMessage(
+      createExecutionChatMessage({
+        id: 'msg-user-bot',
+        role: 'user',
+        rawContent: 'hello',
+      }),
+    );
+    fixture.componentRef.setInput('historyActions', false);
+    fixture.detectChanges();
+
+    expect(
+      fixture.nativeElement.querySelector(
+        '[data-testid="user-branch-button"], [data-testid="user-rewind-button"]',
+      ),
+    ).toBeNull();
+    expect(fixture.nativeElement.textContent).toContain('hello');
+  });
+
   it('does NOT render branch/rewind buttons for assistant role messages', () => {
     setMessage(
       createExecutionChatMessage({
