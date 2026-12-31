@@ -43,7 +43,7 @@ const payloadSchema = z
   .object({
     type: z.string().optional(),
     info: z.object({ last_token_usage: usage.optional() }).optional(),
-    model: z.string().optional(),
+    model: z.string().nullish(),
     cwd: z.string().optional(),
   })
   .passthrough();
@@ -51,8 +51,9 @@ const rolloutThread =
   /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.jsonl$/;
 const sessionMeta = z.object({ id: z.string().min(1) });
 const modelContext = z.object({ model: z.string().optional() });
-const MODEL_HEAD_BYTES = 256 * 1024;
-const MODEL_CHUNK_BYTES = 16 * 1024;
+const MODEL_CHUNK_BYTES = 256 * 1024;
+/** Bounds the memory one unterminated record can hold. */
+const MAX_MODEL_LINE_CHARS = 32 * 1024 * 1024;
 const MAX_CACHED_LEDGER_MODELS = 20_000;
 
 const importRootSchema = z
@@ -183,7 +184,7 @@ export function codexModelKey(
 export class CodexSource implements UsageSource {
   private readonly cache = new FileFactsCache();
   // The host's singleton analytics service owns this cache across requests.
-  private readonly ledgerModels = new Map<string, string>();
+  private readonly ledgerModels = new Map<string, string | null>();
   constructor(
     private readonly homes:
       string | Pick<ReconciliationSources, 'listCodexRoots'> = ambientHome(),
@@ -298,17 +299,8 @@ export class CodexSource implements UsageSource {
         ).root
       : resolved.root;
     const entry = { ...resolved, root };
-    const cacheKey = (id: string) =>
-      JSON.stringify([root, resolved.accountRef, id]);
-    const missing = new Set<string>();
-    for (const id of threadIds) {
-      const cached = this.ledgerModels.get(cacheKey(id));
-      if (cached) models.set(id, cached);
-      else missing.add(id);
-    }
-    if (signal.aborted || !missing.size) return models;
+    if (signal.aborted || !threadIds.size) return models;
 
-    const unreadableIds = new Set<string>();
     for await (const folder of rolloutFolders(entry, signal)) {
       let names: Awaited<ReturnType<typeof readRolloutDirectory>>;
       try {
@@ -323,12 +315,12 @@ export class CodexSource implements UsageSource {
       for (const name of names) {
         if (signal.aborted) return models;
         const threadId = rolloutThread.exec(name.name)?.[1];
-        if (!threadId || !missing.has(threadId) || !name.isFile()) continue;
+        if (!threadId || !threadIds.has(threadId) || !name.isFile()) continue;
         try {
           // The path check belongs inside this block: one unreadable rollout must not discard the
           // model evidence that other threads of the same account already produced.
           const file = await checkedPath(entry, path.join(folder, name.name));
-          const model = await readRolloutModel(file, threadId, signal);
+          const model = await this.rolloutModel(file, threadId, signal);
           if (model === undefined) continue;
           models.set(
             threadId,
@@ -346,22 +338,30 @@ export class CodexSource implements UsageSource {
             throw error;
           if (signal.aborted) return models;
           // A rollout can disappear or be unreadable while Codex is writing it.
-          unreadableIds.add(threadId);
         }
-      }
-    }
-    if (!signal.aborted) {
-      for (const id of missing) {
-        const model = models.get(id);
-        if (!model || unreadableIds.has(id)) continue;
-        if (this.ledgerModels.size >= MAX_CACHED_LEDGER_MODELS) {
-          const oldest = this.ledgerModels.keys().next().value;
-          if (oldest !== undefined) this.ledgerModels.delete(oldest);
-        }
-        this.ledgerModels.set(cacheKey(id), model);
       }
     }
     return models;
+  }
+
+  private async rolloutModel(
+    file: string,
+    threadId: string,
+    signal: AbortSignal,
+  ) {
+    // A resumed thread can append a model switch to a previously verified file.
+    const { size, mtimeMs } = await fs.stat(file);
+    const key = JSON.stringify([file, threadId, size, mtimeMs]);
+    const cached = this.ledgerModels.get(key);
+    if (cached !== undefined) return cached;
+    const model = await readRolloutModel(file, threadId, signal, size);
+    if (model === undefined || signal.aborted) return model;
+    if (this.ledgerModels.size >= MAX_CACHED_LEDGER_MODELS) {
+      const oldest = this.ledgerModels.keys().next().value;
+      if (oldest !== undefined) this.ledgerModels.delete(oldest);
+    }
+    this.ledgerModels.set(key, model);
+    return model;
   }
 
   async read(
@@ -587,6 +587,11 @@ export class CodexSource implements UsageSource {
         malformed++;
         continue;
       }
+      // Clamp writes to the gross input remaining after reads. An inconsistent
+      // cache breakdown cannot increase the provider's reported input.
+      const remaining =
+        tokens.data.input_tokens - tokens.data.cached_input_tokens;
+      const writes = Math.min(remaining, tokens.data.cache_write_input_tokens);
       const eventId = createHash('sha256')
         .update(JSON.stringify([entry.data.timestamp, model, tokens.data]))
         .digest('hex');
@@ -598,15 +603,10 @@ export class CodexSource implements UsageSource {
           'Session ' + (sessionId ?? path.basename(file)).slice(0, 8),
         providerId: 'openai-codex',
         modelId: model,
-        workspaceRoot: cwd, // Gross input holds the cache reads and the cache writes; keep each in one bucket only.
-        inputUncachedTokens: Math.max(
-          0,
-          tokens.data.input_tokens -
-            tokens.data.cached_input_tokens -
-            tokens.data.cache_write_input_tokens,
-        ),
+        workspaceRoot: cwd,
+        inputUncachedTokens: remaining - writes,
         cacheReadTokens: tokens.data.cached_input_tokens,
-        cacheWriteTokens: tokens.data.cache_write_input_tokens,
+        cacheWriteTokens: writes,
         outputTokens: tokens.data.output_tokens,
         sourceId: 'codex',
         requestCount: 1,
@@ -616,32 +616,44 @@ export class CodexSource implements UsageSource {
   }
 }
 
-/** Confirm the ID and model from the rollout head without projecting usage events. */
+/**
+ * Confirm the ID and the one model of a whole rollout without projecting usage events.
+ *
+ * `null` means the rollout names a model but does not prove that it is the only one;
+ * `undefined` means it holds no evidence for this thread.
+ */
 async function readRolloutModel(
   file: string,
   threadId: string,
   signal: AbortSignal,
+  size: number,
 ): Promise<string | null | undefined> {
   const stream = createReadStream(file, {
     encoding: 'utf8',
-    end: MODEL_HEAD_BYTES - 1,
     highWaterMark: MODEL_CHUNK_BYTES,
     signal,
   });
   let pending = '';
   let verified = false;
+  // Any record that cannot be read could be a model switch.
+  let unproven = false;
   const models = new Set<string>();
   const accept = (line: string): boolean => {
+    if (!line.trim()) return true;
     let raw: unknown;
-    // degradation-audit: reported - a malformed head line is skipped; without model evidence the
-    // ledger row stays visible as "Unattributed model" and is retried on the next lookup.
+    // degradation-audit: reported - a malformed line withholds the model, so the ledger row stays
+    // visible as "Unattributed model".
     try {
       raw = JSON.parse(line);
     } catch {
+      unproven = true;
       return true;
     }
     const entry = lineSchema.safeParse(raw);
-    if (!entry.success) return true;
+    if (!entry.success) {
+      unproven = true;
+      return true;
+    }
     const { type, payload } = entry.data;
     if (type === 'session_meta') {
       const meta = sessionMeta.safeParse(payload);
@@ -653,21 +665,28 @@ async function readRolloutModel(
       const model = context.success ? context.data.model : undefined;
       if (model && model !== 'unknown' && !isUsageSentinelModelId(model))
         models.add(model);
+      else if (type === 'turn_context') unproven = true;
     }
     return true;
   };
   for await (const chunk of stream) {
-    const lines = (pending + chunk).split('\n');
+    pending += chunk;
+    if (!chunk.includes('\n')) {
+      if (pending.length <= MAX_MODEL_LINE_CHARS) continue;
+      unproven = true;
+      break;
+    }
+    const lines = pending.split('\n');
     pending = lines.pop() ?? '';
     // Check all complete records already read for contradictory evidence.
     for (const line of lines) if (!accept(line)) return undefined;
-    if (verified && models.size)
-      return models.size === 1 ? [...models][0] : null;
+    if (verified && models.size > 1) return null;
   }
-  if (pending && stream.bytesRead < MODEL_HEAD_BYTES && !accept(pending))
-    return undefined;
-  if (verified && models.size) return models.size === 1 ? [...models][0] : null;
-  return undefined;
+  if (!verified || !models.size) return undefined;
+  // Codex ends every record with a newline. A torn last record, or bytes written since the
+  // size was taken, could hold a model switch.
+  if (unproven || pending || stream.bytesRead !== size) return null;
+  return models.size === 1 ? [...models][0] : null;
 }
 
 async function readRolloutDirectory(folder: string) {

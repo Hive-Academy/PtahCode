@@ -3736,7 +3736,7 @@ describe('UsageAnalyticsService ledger valuation', () => {
       ];
       writeFileSync(
         join(folder, `rollout-${date}T00-00-00-shared.jsonl`),
-        records.map((row) => JSON.stringify(row)).join('\n'),
+        records.map((row) => `${JSON.stringify(row)}\n`).join(''),
       );
     }
     return new UsageAnalyticsService(
@@ -3867,7 +3867,7 @@ describe('UsageAnalyticsService ledger valuation', () => {
       ];
       writeFileSync(
         join(folder, `rollout-${date}T00-00-00-${filenameId}.jsonl`),
-        records.map((row) => JSON.stringify(row)).join('\n'),
+        records.map((row) => `${JSON.stringify(row)}\n`).join(''),
       );
     };
     rollout('native-codex', 'native-codex', ['gpt-5.5']);

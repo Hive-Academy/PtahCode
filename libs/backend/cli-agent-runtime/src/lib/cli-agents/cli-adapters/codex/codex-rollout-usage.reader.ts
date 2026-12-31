@@ -72,8 +72,10 @@ const ROLLOUT_RE =
   /^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 const MAX_RANGE = 256 * 1024;
 const MAX_PARTIAL_LINE = 1024 * 1024;
-/** How far back from the cursor a resumed read looks for the model once it has the totals. */
-const MODEL_SEARCH_BYTES = 4 * 1024 * 1024;
+/** Current Codex versions write a `session_meta` line of about 20-30 KB. */
+const FIRST_LINE_CHUNK = 64 * 1024;
+/** Prefix of the first line that the stored cursor fingerprints cover. */
+const FINGERPRINT_BYTES = 4096;
 const number = z.number().finite().nonnegative();
 const totalsSchema = z.object({
   input_tokens: number,
@@ -89,7 +91,7 @@ const replayRecordSchema = z.object({
       type: z.string().optional(),
       id: z.string().optional(),
       cwd: z.string().optional(),
-      model: z.string().optional(),
+      model: z.string().nullish(),
       info: z
         .object({ total_token_usage: totalsSchema.optional() })
         .nullable()
@@ -98,6 +100,33 @@ const replayRecordSchema = z.object({
     .optional(),
 });
 type Totals = z.infer<typeof totalsSchema>;
+/** Enough of an unreadable record to reach its `type`, which Codex writes before the payload. */
+const RECORD_HEAD_BYTES = 1024;
+/** The first top-level `type`, after scalar fields only. */
+const RECORD_TYPE_RE =
+  /^\s*\{(?:\s*"[^"\\]+"\s*:\s*(?:"(?:[^"\\]|\\.)*"|[-+\d.eE]+|true|false|null)\s*,)*?\s*"type"\s*:\s*"([^"\\]*)"/;
+/** An unescaped model record, for example one appended to a torn line. */
+const MODEL_RECORD_RE = /"type"\s*:\s*"(?:turn_context|session_meta)"/;
+/** Resume states kept in memory. Only files that grow while the process runs need one. */
+const MAX_RESUME_STATES = 256;
+
+/** What a read needs to know about the records before its offset. */
+interface ReplayState {
+  readonly totals: Totals | null;
+  readonly model: string | null;
+  /** The offset is inside an oversized record, so the bytes up to the next newline are its tail. */
+  readonly midRecord: boolean;
+}
+
+function resetBetween(older: Totals, newer: Totals): boolean {
+  return (
+    newer.input_tokens < older.input_tokens ||
+    newer.output_tokens < older.output_tokens ||
+    (newer.cached_input_tokens ?? 0) < (older.cached_input_tokens ?? 0) ||
+    (newer.cache_write_input_tokens !== undefined &&
+      newer.cache_write_input_tokens < (older.cache_write_input_tokens ?? 0))
+  );
+}
 
 /** The one Codex sessions tree selected by the current host environment. */
 export function selectedCodexUsageRoots(): readonly string[] {
@@ -128,6 +157,11 @@ export async function* listCodexRolloutFiles(
 /** Bounded, append-safe replay of Codex's cumulative token_count records. */
 export class CodexRolloutUsageCollector implements UsageCollector {
   readonly sourceId = 'codex-rollout' as const;
+  /** The state each recent read ended in, so the next one does not search backwards for it. */
+  private readonly resumeStates = new Map<
+    string,
+    ReplayState & { readonly offset: number; readonly fingerprint: string }
+  >();
 
   constructor(
     private readonly files: Pick<
@@ -154,26 +188,21 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     // Only the ledger's original ambient home keeps the unscoped replay keys.
     const prefix = accountRef === 'ambient' ? 'codex' : `codex:${accountRef}`;
     const stat = await this.files.lstat(file);
-    const head = await this.files.readFileRangeNoFollow(
-      file,
-      0,
-      Math.min(4096, Math.max(1, stat.size)),
-    );
-    const headEnd = head.bytes.indexOf(10);
+    const firstLine = await this.firstLine(file, stat.size);
+    // Hash only the prefix. A wider hash would invalidate every stored cursor and replay its file.
     const fingerprint = createHash('sha256')
-      .update(headEnd < 0 ? head.bytes : head.bytes.subarray(0, headEnd))
+      .update(firstLine.bytes.subarray(0, FINGERPRINT_BYTES))
       .digest('hex')
       .slice(0, 32);
-    const meta =
-      headEnd < 0
-        ? null
-        : parseReplayLine(
-            new TextDecoder().decode(head.bytes.subarray(0, headEnd)),
-          );
+    const meta = firstLine.complete
+      ? parseReplayLine(new TextDecoder().decode(firstLine.bytes))
+      : null;
+    // An unfinished or unreadable first line can name another thread, so it proves no ownership.
     const nativeMatch =
-      meta?.type !== 'session_meta' ||
-      !meta.payload?.id ||
-      meta.payload.id.toLowerCase() === threadId;
+      meta !== null &&
+      (meta.type !== 'session_meta' ||
+        !meta.payload?.id ||
+        meta.payload.id.toLowerCase() === threadId);
     const worktreePath =
       meta?.type === 'session_meta' &&
       meta.payload?.cwd &&
@@ -187,7 +216,15 @@ export class CodexRolloutUsageCollector implements UsageCollector {
         ? cursor.byteOffset
         : 0;
     const originalOffset = offset;
-    const previous = offset > 0 ? await this.previousState(file, offset) : null;
+    // An unchanged file has nothing to attribute, so it needs no state.
+    const hasUnread = offset < stat.size;
+    const resume = this.resumeStates.get(file);
+    const previous =
+      offset === 0 || !hasUnread
+        ? null
+        : resume?.offset === offset && resume.fingerprint === fingerprint
+          ? resume
+          : await this.previousState(file, offset);
     let totals = previous?.totals ?? null;
     let model = previous?.model ?? null;
     const events: SessionUsageContribution[] = [];
@@ -195,7 +232,7 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     const started = Date.now();
     let readOffset = offset;
     let pending = new Uint8Array(0);
-    let discardLine = false;
+    let discardLine = previous?.midRecord ?? false;
     let readBytes = 0;
     const limit = Math.min(Math.max(1, budgetBytes), 1024 * 1024);
     // The budget and the time slice end a call only after the cursor advanced, so a record
@@ -223,34 +260,50 @@ export class CodexRolloutUsageCollector implements UsageCollector {
         if (joined[i] !== 10) continue;
         const lineOffset = baseOffset + i + 1;
         if (!discardLine) {
-          const record = parseReplayLine(
-            decoder.decode(joined.subarray(start, i)),
-          );
-          model = usableModel(record) ?? model;
+          const line = decoder.decode(joined.subarray(start, i));
+          const record = parseReplayLine(line);
+          const change = record ? modelChange(record) : unreadableChange(line);
+          if (change !== undefined) model = change;
           if (
             record?.type === 'event_msg' &&
             record.payload?.type === 'token_count'
           ) {
             const current = record.payload.info?.total_token_usage;
             if (current) {
-              const reset =
-                totals !== null &&
-                (current.input_tokens < totals.input_tokens ||
-                  current.output_tokens < totals.output_tokens ||
-                  (current.cached_input_tokens ?? 0) <
-                    (totals.cached_input_tokens ?? 0) ||
-                  (current.cache_write_input_tokens ?? 0) <
-                    (totals.cache_write_input_tokens ?? 0));
-              if (reset) totals = null;
+              // Most rollouts never report writes. Only search older records
+              // when a reported count actually needs an omitted baseline.
+              if (
+                totals &&
+                totals.cache_write_input_tokens === undefined &&
+                current.cache_write_input_tokens !== undefined
+              ) {
+                const prior = await this.previousState(
+                  file,
+                  originalOffset,
+                  true,
+                );
+                totals.cache_write_input_tokens =
+                  prior.totals?.cache_write_input_tokens ?? 0;
+              }
+              if (totals && resetBetween(totals, current)) totals = null;
+              current.cache_write_input_tokens ??= totals
+                ? totals.cache_write_input_tokens
+                : 0;
               const input = current.input_tokens - (totals?.input_tokens ?? 0);
               const output =
                 current.output_tokens - (totals?.output_tokens ?? 0);
-              const cache =
+              // Gross input bounds both buckets. Clamp reads first, then writes
+              // to the remainder, keeping the raw totals for the next delta.
+              const cache = Math.min(
+                input,
                 (current.cached_input_tokens ?? 0) -
-                (totals?.cached_input_tokens ?? 0);
-              const cacheWrite =
+                  (totals?.cached_input_tokens ?? 0),
+              );
+              const cacheWrite = Math.min(
+                input - cache,
                 (current.cache_write_input_tokens ?? 0) -
-                (totals?.cache_write_input_tokens ?? 0);
+                  (totals?.cache_write_input_tokens ?? 0),
+              );
               totals = current;
               if (
                 input !== 0 ||
@@ -282,7 +335,7 @@ export class CodexRolloutUsageCollector implements UsageCollector {
                   models: [
                     {
                       modelId: model,
-                      inputTokens: Math.max(0, input - cache - cacheWrite),
+                      inputTokens: input - cache - cacheWrite,
                       // A rollout that reports no cache writes means zero, not unknown: the
                       // valuation filter skips a row whose cache-write count is NULL.
                       outputTokens: output,
@@ -314,6 +367,10 @@ export class CodexRolloutUsageCollector implements UsageCollector {
       pending = joined.slice(start);
       if (pending.length >= MAX_PARTIAL_LINE) {
         // An oversized JSONL line has no trustworthy usage.
+        if (!discardLine) {
+          const head = decoder.decode(pending.subarray(0, RECORD_HEAD_BYTES));
+          if (unreadableChange(head) === null) model = null;
+        }
         pending = new Uint8Array(0);
         discardLine = true;
         offset = readOffset;
@@ -321,6 +378,14 @@ export class CodexRolloutUsageCollector implements UsageCollector {
       if (Date.now() - started >= 20)
         await new Promise<void>((resolve) => setImmediate(resolve));
     }
+    if (hasUnread)
+      this.rememberState(file, {
+        totals,
+        model,
+        midRecord: discardLine,
+        offset,
+        fingerprint,
+      });
     return {
       events,
       next: {
@@ -335,17 +400,60 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     };
   }
 
+  private rememberState(
+    file: string,
+    state: ReplayState & { offset: number; fingerprint: string },
+  ): void {
+    this.resumeStates.delete(file);
+    this.resumeStates.set(file, state);
+    if (this.resumeStates.size <= MAX_RESUME_STATES) return;
+    const oldest = this.resumeStates.keys().next().value;
+    if (oldest !== undefined) this.resumeStates.delete(oldest);
+  }
+
+  /** The first line without its newline; incomplete when none ends it within the size or the cap. */
+  private async firstLine(
+    file: string,
+    size: number,
+  ): Promise<{ bytes: Uint8Array; complete: boolean }> {
+    if (!this.files.readFileRangeNoFollow)
+      throw new Error('Bounded range read is unavailable');
+    const cap = Math.min(size, MAX_PARTIAL_LINE);
+    const parts: Uint8Array[] = [];
+    let length = 0;
+    let complete = false;
+    while (!complete && length < cap) {
+      const { bytes } = await this.files.readFileRangeNoFollow(
+        file,
+        length,
+        Math.min(FIRST_LINE_CHUNK, cap - length),
+      );
+      if (bytes.length === 0) break;
+      const end = bytes.indexOf(10);
+      complete = end >= 0;
+      const part = complete ? bytes.subarray(0, end) : bytes;
+      parts.push(part);
+      length += part.length;
+    }
+    return { bytes: Buffer.concat(parts, length), complete };
+  }
+
   /** Cumulative totals and model in force just before `offset`, found by reading backwards. */
   private async previousState(
     file: string,
     offset: number,
-  ): Promise<{ totals: Totals | null; model: string | null }> {
+    requireWrites = false,
+  ): Promise<ReplayState> {
     if (!this.files.readFileRangeNoFollow)
       throw new Error('Bounded range read is unavailable');
     let totals: Totals | null = null;
-    let model: string | null = null;
+    let newer: Totals | null = null;
+    // Undefined until a record decides it; null once a record withdrew the model.
+    let model: string | null | undefined;
+    let midRecord = false;
     let end = offset;
     let suffix = new Uint8Array(0);
+    let discardLine = false;
     while (end > 0) {
       const start = Math.max(0, end - MAX_RANGE);
       const part = await this.files.readFileRangeNoFollow(
@@ -353,43 +461,85 @@ export class CodexRolloutUsageCollector implements UsageCollector {
         start,
         end - start,
       );
+      if (end === offset) midRecord = part.bytes.at(-1) !== 10;
       const bytes = new Uint8Array(part.bytes.length + suffix.length);
       bytes.set(part.bytes);
       bytes.set(suffix, part.bytes.length);
-      let lineEnd = bytes.length - 1;
-      for (let i = lineEnd - 1; i >= 0; i--) {
-        if (bytes[i] !== 10) continue;
-        const record = parseReplayLine(
-          new TextDecoder().decode(bytes.subarray(i + 1, lineEnd)),
-        );
+      // The suffix already excludes its newline. Treat byte zero of the
+      // file as a record boundary even without a preceding newline.
+      let lineEnd = bytes.length;
+      for (let i = lineEnd - 1; i >= (start === 0 ? -1 : 0); i--) {
+        if (i >= 0 && bytes[i] !== 10) continue;
+        if (discardLine || i + 1 === lineEnd) {
+          if (discardLine && model === undefined) {
+            const head = await this.files.readFileRangeNoFollow(
+              file,
+              start + i + 1,
+              RECORD_HEAD_BYTES,
+            );
+            model = unreadableChange(new TextDecoder().decode(head.bytes));
+          }
+          discardLine = false;
+          lineEnd = i;
+          continue;
+        }
+        const line = new TextDecoder().decode(bytes.subarray(i + 1, lineEnd));
+        const record = parseReplayLine(line);
         const found =
           record?.type === 'event_msg' && record.payload?.type === 'token_count'
             ? record.payload.info?.total_token_usage
             : null;
-        totals ??= found ?? null;
-        model ??= usableModel(record);
-        if (totals && model) return { totals, model };
+        if (found && totals?.cache_write_input_tokens === undefined) {
+          totals ??= found;
+          // An omitted counter inherits only within the same cumulative epoch.
+          totals.cache_write_input_tokens =
+            newer && resetBetween(found, newer)
+              ? 0
+              : found.cache_write_input_tokens;
+          newer = found;
+        }
+        if (model === undefined)
+          model = record ? modelChange(record) : unreadableChange(line);
+        if (
+          totals &&
+          (requireWrites
+            ? totals.cache_write_input_tokens !== undefined
+            : model !== undefined)
+        )
+          return { totals, model: model ?? null, midRecord };
         lineEnd = i;
       }
-      suffix = bytes.subarray(0, lineEnd).slice();
-      if (suffix.length > MAX_PARTIAL_LINE) suffix = new Uint8Array(0);
+      if (start === 0) break;
+      discardLine ||= lineEnd > MAX_PARTIAL_LINE;
+      suffix = discardLine ? new Uint8Array(0) : bytes.slice(0, lineEnd);
       end = start;
-      // The totals fix the delta; the model is a best effort, so its search is bounded.
-      if (totals && offset - end > MODEL_SEARCH_BYTES) break;
     }
-    return { totals, model };
+    return { totals, model: model ?? null, midRecord };
   }
 }
 
-/** The model a `turn_context` or `session_meta` record names, when it names a real one. */
-function usableModel(
-  record: z.infer<typeof replayRecordSchema> | null,
-): string | null {
-  if (record?.type !== 'turn_context' && record?.type !== 'session_meta')
-    return null;
+/**
+ * What a record does to the model in force: a string sets it, null withdraws it and undefined
+ * leaves it. A `turn_context` that names no real model starts a turn whose model is unknown, so
+ * the model of an earlier turn must not carry over.
+ */
+function modelChange(
+  record: z.infer<typeof replayRecordSchema>,
+): string | null | undefined {
+  if (record.type !== 'turn_context' && record.type !== 'session_meta')
+    return undefined;
   const model = record.payload?.model;
-  return model && model !== 'unknown' && !isUsageSentinelModelId(model)
-    ? model
+  if (model && model !== 'unknown' && !isUsageSentinelModelId(model))
+    return model;
+  return record.type === 'turn_context' ? null : undefined;
+}
+
+/** `modelChange` for a malformed or oversized record: withdraws unless it cannot name a model. */
+function unreadableChange(text: string): null | undefined {
+  if (!text.trim()) return undefined;
+  return RECORD_TYPE_RE.test(text.slice(0, RECORD_HEAD_BYTES)) &&
+    !MODEL_RECORD_RE.test(text)
+    ? undefined
     : null;
 }
 

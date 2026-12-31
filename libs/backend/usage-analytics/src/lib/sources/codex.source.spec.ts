@@ -156,7 +156,8 @@ describe('CodexSource', () => {
             type: 'token_count',
             info: { last_token_usage: { input_tokens: 5 } },
           },
-        }),
+        }) +
+        '\n',
     );
     const owner = {
       root: path.join(home, 'sessions'),
@@ -530,7 +531,80 @@ describe('CodexSource', () => {
     expect(result.status.status).toBe('complete');
   });
 
-  it('reads only a matching rollout head on a cold lookup and caches the confirmed model', async () => {
+  it('withholds a stale head model after a switch and large tool output', async () => {
+    const file = path.join(await rolloutFolder(), rolloutName('wanted'));
+    await fs.writeFile(file, modelHead('wanted'));
+    const source = new CodexSource(home);
+    const ids = new Set(['wanted']);
+    const signal = new AbortController().signal;
+    expect((await source.readLedgerModels(ids, signal)).get('wanted')).toBe(
+      'gpt-5',
+    );
+    const switched = JSON.stringify({
+      type: 'turn_context',
+      payload: { model: 'gpt-5-codex' },
+    });
+    const output = (bytes: number) =>
+      JSON.stringify({ type: 'response_item', text: 'x'.repeat(bytes) });
+    await fs.appendFile(file, [output(20 * 1024), switched, ''].join('\n'));
+    expect(await source.readLedgerModels(ids, signal)).toEqual(
+      new Map([['wanted', null]]),
+    );
+    await fs.writeFile(
+      file,
+      modelHead('wanted') + [output(5 * 1024 * 1024), switched, ''].join('\n'),
+    );
+    const cold = new CodexSource(home);
+    expect(await cold.readLedgerModels(ids, signal)).toEqual(
+      new Map([['wanted', null]]),
+    );
+  });
+
+  it('resolves a large rollout whose every turn names one model', async () => {
+    const file = path.join(await rolloutFolder(), rolloutName('wanted'));
+    const output = JSON.stringify({
+      type: 'response_item',
+      text: 'é'.repeat(1024 * 1024),
+    });
+    const turn = JSON.stringify({
+      type: 'turn_context',
+      payload: { model: 'gpt-5' },
+    });
+    await fs.writeFile(
+      file,
+      modelHead('wanted') + [output, turn, output, ''].join('\n'),
+    );
+    const signal = new AbortController().signal;
+    expect(
+      await new CodexSource(home).readLedgerModels(new Set(['wanted']), signal),
+    ).toEqual(new Map([['wanted', 'gpt-5']]));
+  });
+
+  it.each([
+    [
+      'a torn last record',
+      '{"type":"turn_context","payload":{"model":"gpt-5-c',
+    ],
+    ['a last record without a newline', '{"type":"response_item"}'],
+    ['a last record that does not parse', '{"type":"turn_context","pay\n'],
+    ['a turn without a model', '{"type":"turn_context","payload":{}}\n'],
+  ])('leaves the model unproven after %s', async (_name, tail) => {
+    const file = path.join(await rolloutFolder(), rolloutName('wanted'));
+    await fs.writeFile(file, modelHead('wanted') + tail);
+    const source = new CodexSource(home);
+    const ids = new Set(['wanted']);
+    const signal = new AbortController().signal;
+    expect(await source.readLedgerModels(ids, signal)).toEqual(
+      new Map([['wanted', null]]),
+    );
+    // The record Codex completes later restores the proof.
+    await fs.writeFile(file, modelHead('wanted'));
+    expect(await source.readLedgerModels(ids, signal)).toEqual(
+      new Map([['wanted', 'gpt-5']]),
+    );
+  });
+
+  it('reads only a matching rollout on a cold lookup and caches the confirmed model', async () => {
     const folder = await rolloutFolder();
     for (let i = 0; i < 512; i += 32) {
       await Promise.all(
@@ -544,7 +618,6 @@ describe('CodexSource', () => {
     }
     const file = path.join(folder, rolloutName('wanted'));
     await fs.writeFile(file, modelHead('wanted'));
-    await fs.truncate(file, 256 * 1024 + 4096);
     const source = new CodexSource(home);
     const ids = new Set(['wanted']);
     const signal = AbortSignal.timeout(5_000);
@@ -640,7 +713,7 @@ describe('CodexSource', () => {
     }
   });
 
-  it('caps head bytes and retries an ID whose rollout has no model evidence', async () => {
+  it('reads the whole rollout and retries an ID whose rollout has no model evidence', async () => {
     const folder = await rolloutFolder();
     const file = path.join(folder, rolloutName('wanted'));
     await fs.writeFile(
@@ -655,7 +728,7 @@ describe('CodexSource', () => {
 
     expect(await source.readLedgerModels(ids, signal)).toEqual(new Map());
     expect(jest.mocked(createReadStream).mock.results[0].value.bytesRead).toBe(
-      256 * 1024,
+      512 * 1024,
     );
     await fs.writeFile(file, modelHead('wanted'));
     expect(await source.readLedgerModels(ids, signal)).toEqual(
@@ -879,6 +952,38 @@ describe('CodexSource', () => {
         (fact.cacheReadTokens ?? 0) +
         (fact.cacheWriteTokens ?? 0),
     ).toBe(100);
+  });
+
+  it('caps cache writes at the gross input left after reads', async () => {
+    const timestamp = '2026-10-20T00:00:01Z';
+    await fs.writeFile(
+      path.join(await rolloutFolder(), rolloutName('wanted')),
+      JSON.stringify({
+        timestamp,
+        type: 'event_msg',
+        payload: {
+          type: 'token_count',
+          info: {
+            last_token_usage: {
+              input_tokens: 100,
+              cached_input_tokens: 90,
+              cache_write_input_tokens: 20,
+              output_tokens: 3,
+            },
+          },
+        },
+      }),
+    );
+    const result = await new CodexSource(home).read(
+      '',
+      0,
+      Date.parse(timestamp) + 1,
+    );
+    expect(result.contributions[0]).toMatchObject({
+      inputUncachedTokens: 0,
+      cacheReadTokens: 90,
+      cacheWriteTokens: 10,
+    });
   });
 
   it('records no model id, not the literal "unknown", before the model is learned', async () => {
