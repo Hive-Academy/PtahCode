@@ -122,6 +122,49 @@ describe('recorded tree', () => {
     expect(h.table.has(12)).toBe(true);
   });
 
+  it('never adopts a reused PID after the first read failed', async () => {
+    const h = setup();
+    const child = h.child();
+    h.put(10, 1, 100);
+    jest.mocked(h.host.processes).mockRejectedValueOnce(new Error('busy'));
+    await expect(h.ownership.assign(child)).rejects.toThrow('busy');
+    Object.assign(child, { exitObserved: true });
+    h.put(10, 1, 900); // another process took the PID
+    h.put(11, 10, 910);
+    await expect(h.ownership.record()).rejects.toThrow('no proven identity');
+    expect(await h.ownership.terminate()).toBe('unknown');
+    expect(h.signals).toEqual([]);
+    expect(h.items).toEqual([]);
+    expect([...h.table.keys()]).toEqual([10, 11]);
+  });
+
+  it('never adopts a PID whose start time was unreadable at first', async () => {
+    const h = setup();
+    h.put(10, 1, null);
+    await expect(h.ownership.assign(h.child())).rejects.toThrow(
+      'no readable start time',
+    );
+    h.put(10, 1, 900);
+    expect(await h.ownership.terminate()).toBe('unknown');
+    expect(h.signals).toEqual([]);
+  });
+
+  it('does not adopt the PID of a child that exits during the first read', async () => {
+    const h = setup();
+    const child = h.child();
+    jest.mocked(h.host.processes).mockImplementationOnce(async () => {
+      Object.assign(child, { exitObserved: true });
+      h.put(10, 1, 900); // another process took the PID
+      return [...h.table.values()];
+    });
+    await expect(h.ownership.assign(child)).rejects.toThrow(
+      'no proven identity',
+    );
+    expect(await h.ownership.terminate()).toBe('unknown');
+    expect(h.signals).toEqual([]);
+    expect(h.items).toEqual([{ kind: 'ownership', form: 'tree' }]);
+  });
+
   it('does not own an older process whose parent PID was reused', async () => {
     const h = setup();
     h.put(10, 1, 100);

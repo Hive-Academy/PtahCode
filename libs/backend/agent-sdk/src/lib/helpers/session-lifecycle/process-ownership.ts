@@ -123,7 +123,8 @@ function processKey({ pid, startedAt }: OwnedProcess): string {
 /** The processes of one owner that still run, with their descendants. */
 class ProcessTree {
   private readonly tracked = new Map<string, OwnedProcess>();
-  private rootPid: number | null = null;
+  private seeded: { readonly pid: number; readonly child: OwnedChild } | null =
+    null;
 
   constructor(
     private readonly host: ProcessHost,
@@ -132,9 +133,12 @@ class ProcessTree {
     for (const record of records) this.add(record);
   }
 
-  /** The next read finds the start time of this freshly spawned process. */
-  seed(pid: number): void {
-    this.rootPid = pid;
+  /**
+   * The next read finds the start time of this freshly spawned process. Only
+   * that one read can prove the PID: it can name another process later.
+   */
+  seed(pid: number, child: OwnedChild): void {
+    this.seeded = { pid, child };
   }
 
   /**
@@ -142,7 +146,15 @@ class ProcessTree {
    * and its identity never comes back, so it is dropped here.
    */
   async refresh(): Promise<readonly OwnedProcess[]> {
-    const rows = await this.host.processes();
+    let rows: readonly ProcessRow[];
+    try {
+      rows = await this.host.processes();
+    } catch (error) {
+      this.seeded = null;
+      throw error;
+    }
+    const { seeded } = this;
+    this.seeded = null;
     const byPid = new Map(rows.map((row) => [row.pid, row]));
     for (const [key, known] of this.tracked) {
       const row = byPid.get(known.pid);
@@ -150,13 +162,13 @@ class ProcessTree {
         throw new Error('An owned process has no readable start time');
       if (row?.startedAt !== known.startedAt) this.tracked.delete(key);
     }
-    if (this.rootPid !== null) {
-      const root = byPid.get(this.rootPid);
+    // After the exit of the child, its PID can already name another process.
+    if (seeded && !seeded.child.exitObserved) {
+      const root = byPid.get(seeded.pid);
       if (root && root.startedAt === null)
         throw new Error('The engine process has no readable start time');
       if (root?.startedAt != null)
         this.add({ pid: root.pid, startedAt: root.startedAt });
-      this.rootPid = null;
     }
     this.addDescendants(rows);
     return [...this.tracked.values()];
@@ -283,6 +295,7 @@ export function createProcessOwnership(
   let scopes: ScopeManager | null = null;
   let child: OwnedChild | null = null;
   let form: OwnershipForm | null = null;
+  /** The journal holds an identity of the engine process. */
   let recorded = false;
   let synced = true;
   let tail: Promise<void> = Promise.resolve();
@@ -299,7 +312,10 @@ export function createProcessOwnership(
 
   const snapshot = async (): Promise<void> => {
     const records = await tree.refresh();
-    if (records.length === 0) return;
+    if (records.length === 0) {
+      if (recorded) return;
+      throw new Error('The engine process has no proven identity');
+    }
     await publish({ kind: 'processes', records });
     recorded = true;
   };
@@ -352,14 +368,12 @@ export function createProcessOwnership(
       child = owned;
       const pid = await spawnedChildPid(owned);
       if (pid === null) throw new Error('The engine process did not start');
-      tree.seed(pid);
+      tree.seed(pid, owned);
       // Read the tree first: finding the form can take seconds.
       await tree.refresh();
       form = await detectForm(owned);
       await publish({ kind: 'ownership', form });
       await record();
-      if (!recorded)
-        throw new Error('The engine process ended before it was recorded');
     },
     record,
     async terminate() {
