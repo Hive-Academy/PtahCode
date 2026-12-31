@@ -371,20 +371,23 @@ const SOURCE_KINDS: readonly {
                     }
                   </div>
                   <div class="flex shrink-0 flex-wrap justify-end gap-2">
-                    <button
-                      type="button"
-                      ptahButton
-                      variant="secondary"
-                      size="xs"
-                      [disabled]="state.busySourceId() === source.id"
-                      [busy]="state.busySourceId() === source.id"
-                      [attr.data-testid]="'knowledge-prepare-' + source.id"
-                      (click)="
-                        state.prepareSource(source.id, wasPrepared(source))
-                      "
-                    >
-                      {{ wasPrepared(source) ? 'Prepare again' : 'Prepare' }}
-                    </button>
+                    <!-- An imported source has no folder to prepare again. -->
+                    @if (!source.imported) {
+                      <button
+                        type="button"
+                        ptahButton
+                        variant="secondary"
+                        size="xs"
+                        [disabled]="state.busySourceId() === source.id"
+                        [busy]="state.busySourceId() === source.id"
+                        [attr.data-testid]="'knowledge-prepare-' + source.id"
+                        (click)="
+                          state.prepareSource(source.id, wasPrepared(source))
+                        "
+                      >
+                        {{ wasPrepared(source) ? 'Prepare again' : 'Prepare' }}
+                      </button>
+                    }
                     @if (source.syncState === 'running') {
                       <button
                         type="button"

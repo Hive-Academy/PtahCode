@@ -459,6 +459,25 @@ describe('KnowledgeLibraryPaneComponent', () => {
     expect(state.openReview).toHaveBeenCalledWith('s1');
   });
 
+  it('offers Review and no Prepare for an imported source', () => {
+    state.selectedBaseId.set('b1');
+    state.sources.set([
+      sourceEntry({
+        syncState: 'review',
+        imported: true,
+        lastError: 'Storing failed: no model',
+      }),
+    ]);
+    render();
+
+    expect(query('knowledge-prepare-s1')).toBeNull();
+    expect(text('knowledge-source-row-s1')).toContain(
+      'Storing failed: no model',
+    );
+    query<HTMLButtonElement>('knowledge-review-s1')?.click();
+    expect(state.openReview).toHaveBeenCalledWith('s1');
+  });
+
   it('shows the live progress bar and the file in flight', () => {
     state.bases.set([baseEntry()]);
     state.selectedBaseId.set('b1');

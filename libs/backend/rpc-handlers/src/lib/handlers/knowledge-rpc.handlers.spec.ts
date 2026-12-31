@@ -16,13 +16,13 @@ import {
 import {
   IMPORTED_SOURCE_ROOT_PREFIX,
   KnowledgeEmbedderUnavailableError,
+  KnowledgePipeline,
   KnowledgeStore,
   MAX_EXCHANGE_FILE_BYTES,
   buildKnowledgeExport,
   isImportedSourceRoot,
   parseKnowledgeExport,
   type FsKnowledgeSourceReader,
-  type KnowledgePipeline,
   type ScopeDecisionsAdapter,
 } from '@ptah-extension/knowledge-ingestion';
 import {
@@ -50,6 +50,7 @@ import type {
   KnowledgeImportBaseResult,
   KnowledgeListImportedMemoriesParams,
   KnowledgeListImportedMemoriesResult,
+  KnowledgeListSourcesResult,
 } from '@ptah-extension/shared';
 import {
   ALLOWED_METHOD_PREFIXES,
@@ -63,6 +64,12 @@ const Database = require('better-sqlite3') as new (
 ) => SqliteDatabase;
 
 const PRIVATE_PATH = '/srv/private/handbook';
+
+const OPEN_FOLDERS = [
+  '/home/dev/projects/received',
+  '/home/dev/projects/shop',
+  '/home/dev/projects/empty',
+];
 
 type Methods = Map<string, (params: unknown) => Promise<unknown>>;
 
@@ -158,7 +165,7 @@ describe('KnowledgeRpcHandlers', () => {
       { resolve: recordResolve } as unknown as ScopeDecisionsAdapter,
       { db: options.db },
       {
-        getWorkspaceFolders: () => ['/home/dev/projects/received'],
+        getWorkspaceFolders: () => OPEN_FOLDERS,
       } as unknown as IWorkspaceProvider,
       null,
       saveDialog,
@@ -1304,7 +1311,7 @@ describe('KnowledgeRpcHandlers', () => {
           total: 2,
         });
         for (const params of [
-          { workspaceRoot: OTHER_ROOT },
+          { workspaceRoot: ROOT },
           { workspaceRoot: null },
           {},
         ]) {
@@ -1315,16 +1322,57 @@ describe('KnowledgeRpcHandlers', () => {
         }
       });
 
-      it('refuses a receiving workspace that is not open, before the dialog', async () => {
-        await chooseFileWithMemories();
-        expect(
-          await failure(importInto(receiving, { workspaceRoot: OTHER_ROOT })),
-        ).toMatchObject({
+      describe.each([
+        ['a workspace that is not open', OTHER_ROOT],
+        ['a child of an open folder', `${ROOT}/packages/api`],
+      ])('for %s', (_what, workspaceRoot) => {
+        const UNAUTHORIZED = {
           name: 'RpcUserError',
           errorCode: 'UNAUTHORIZED_WORKSPACE',
+        };
+
+        it('refuses an import before the dialog', async () => {
+          await chooseFileWithMemories();
+          expect(
+            await failure(importInto(receiving, { workspaceRoot })),
+          ).toMatchObject(UNAUTHORIZED);
+          expect(openFiles).not.toHaveBeenCalled();
+          expect(receiver.store.listBases()).toEqual([]);
         });
-        expect(openFiles).not.toHaveBeenCalled();
-        expect(receiver.store.listBases()).toEqual([]);
+
+        it('refuses an export with memories before the dialog', async () => {
+          const baseId = seedStoredBase();
+          const run = call(
+            'knowledge:exportBase',
+            { baseId, includeMemories: true, workspaceRoot },
+            sending,
+          );
+          expect(await failure(run)).toMatchObject(UNAUTHORIZED);
+          expect(showSaveAndWrite).not.toHaveBeenCalled();
+        });
+
+        it('refuses to list the imported memories', async () => {
+          expect(
+            await failure(listImported(receiving, { workspaceRoot })),
+          ).toMatchObject(UNAUTHORIZED);
+        });
+      });
+
+      it('uses the spelling of the open folder, not the one of the request', async () => {
+        await seedMemories();
+        const { result, json } = await exportWith({
+          includeMemories: true,
+          workspaceRoot: `${ROOT}/`,
+        });
+        expect(result.memoryCount).toBe(2);
+        chooseFile(json);
+        await importInto(receiving, { workspaceRoot: `${ROOT}/` });
+        expect(
+          receiverMemories.all().map((memory) => memory.workspaceRoot),
+        ).toEqual([ROOT, ROOT]);
+        expect(
+          await listImported(receiving, { workspaceRoot: `${ROOT}/` }),
+        ).toMatchObject({ total: 2 });
       });
 
       it('counts the memories of a file that is imported again', async () => {
@@ -1494,6 +1542,135 @@ describe('KnowledgeRpcHandlers', () => {
           items: [],
           total: 0,
         });
+      });
+    });
+
+    describe('an imported source that could not be stored', () => {
+      it('goes back to review with the reason, and can be stored again', async () => {
+        const embed = jest.fn(async (texts: readonly string[]) =>
+          texts.map(() => Float32Array.from([0.1, 0.2])),
+        );
+        const pipeline = new KnowledgePipeline({
+          store: receiver.store,
+          reader: { walk: async () => [] },
+          embedder: { embed },
+          vectors: { write: async () => undefined },
+        });
+        receiverPrepare.mockImplementation(
+          (...args: Parameters<KnowledgePipeline['prepare']>) =>
+            pipeline.prepare(...args),
+        );
+        chooseExportedFile();
+        const baseId = (await importOnReceiver()).base?.id ?? '';
+        const [{ id: sourceId }] = receiver.store.listSources(baseId);
+        const onReceiver = (name: string, params: unknown) =>
+          call(name, params, receiverMethods);
+
+        embed.mockRejectedValueOnce(
+          new Error(
+            `cannot open ${PRIVATE_PATH}/model.onnx ${'x'.repeat(999)}`,
+          ),
+        );
+        expect(
+          await failure(onReceiver('knowledge:commitSource', { sourceId })),
+        ).toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
+
+        const listed = (await onReceiver('knowledge:listSources', {
+          baseId,
+        })) as KnowledgeListSourcesResult;
+        expect(listed.sources).toMatchObject([
+          {
+            syncState: 'review',
+            imported: true,
+            lastError: expect.stringMatching(
+              /^Storing failed: cannot open \[path\] x+$/,
+            ),
+          },
+        ]);
+        expect(listed.sources[0].lastError?.length).toBeLessThan(250);
+        expect(receiver.store.getSource(sourceId)?.syncState).toBe('review');
+        expect(
+          await onReceiver('knowledge:getReview', { sourceId }),
+        ).toMatchObject({ syncState: 'review', documents: [{}, {}] });
+
+        expect(
+          await onReceiver('knowledge:commitSource', { sourceId }),
+        ).toMatchObject({ storedDocumentCount: 2 });
+        expect(
+          await onReceiver('knowledge:listSources', { baseId }),
+        ).toMatchObject({ sources: [{ syncState: 'ready', lastError: null }] });
+      });
+
+      it.each([
+        ['running', null, null],
+        ['error', 'no model', 'Storing failed: no model'],
+      ] as const)(
+        'is listed as review when it was left as %s, unlike a source with a folder',
+        async (state, stored, shown) => {
+          const baseId = seedBase();
+          for (const rootPath of [
+            `${IMPORTED_SOURCE_ROOT_PREFIX}base:1`,
+            PRIVATE_PATH,
+          ]) {
+            const { id } = store.addSource({
+              baseId,
+              kind: 'markdown-folder',
+              title: rootPath === PRIVATE_PATH ? 'Folder' : 'Imported',
+              rootPath,
+              capturedDate: '2026-01-01',
+            });
+            store.setSourceState(id, state, stored);
+          }
+          const { sources } = (await call('knowledge:listSources', {
+            baseId,
+          })) as KnowledgeListSourcesResult;
+          expect(sources).toHaveLength(2);
+          expect(sources.find((s) => s.title === 'Imported')).toMatchObject({
+            syncState: 'review',
+            imported: true,
+            lastError: shown,
+          });
+          expect(sources.find((s) => s.title === 'Folder')).toMatchObject({
+            syncState: state,
+            imported: false,
+            lastError: stored && 'Source preparation failed',
+          });
+        },
+      );
+
+      it('stays running while its run is live, also when stored twice', async () => {
+        const baseId = seedBase();
+        const { id: sourceId } = store.addSource({
+          baseId,
+          kind: 'markdown-folder',
+          title: 'Imported',
+          rootPath: `${IMPORTED_SOURCE_ROOT_PREFIX}base:1`,
+          capturedDate: '2026-01-01',
+        });
+        store.setStageCursor({
+          sourceId,
+          stage: 'extract',
+          completed: 1,
+          total: 1,
+          state: 'done',
+          cursor: null,
+        });
+        let finish: (outcome: unknown) => void = () => undefined;
+        prepare.mockImplementation((id: string) => {
+          store.setSourceState(id, 'running');
+          return new Promise((resolve) => {
+            finish = resolve;
+          });
+        });
+        const first = call('knowledge:commitSource', { sourceId });
+        expect(
+          await failure(call('knowledge:commitSource', { sourceId })),
+        ).toMatchObject(invalid(expect.stringContaining('already running')));
+        expect(await call('knowledge:listSources', { baseId })).toMatchObject({
+          sources: [{ syncState: 'running', lastError: null }],
+        });
+        finish({ cancelled: false });
+        await first;
       });
     });
 

@@ -34,7 +34,7 @@ import type {
   KnowledgeImportBaseResult,
   KnowledgeListImportedMemoriesResult,
 } from '@ptah-extension/shared';
-import { isAuthorizedWorkspace } from '../utils/workspace-authorization';
+import { findOpenWorkspaceRoot } from '../utils/workspace-authorization';
 
 /** A file name for the save dialog: lower case, letters, digits and dashes. */
 function exportFileName(baseName: string): string {
@@ -70,6 +70,23 @@ export class KnowledgeExchangeRpc {
     private readonly fileDialog?: IFileDialog | null,
     private readonly memoryStore?: MemoryStore | null,
   ) {}
+
+  /**
+   * The open folder that `requested` names, in its original spelling. `null`
+   * means no workspace. A child of an open folder is refused as well: memories
+   * belong to a workspace root, so nothing would be found under a child.
+   */
+  private openRoot(requested: string | null): string | null {
+    if (requested === null) return null;
+    const root = findOpenWorkspaceRoot(requested, this.workspaceProvider);
+    if (root === undefined) {
+      throw new RpcUserError(
+        'Workspace not authorized',
+        'UNAUTHORIZED_WORKSPACE',
+      );
+    }
+    return root;
+  }
 
   /**
    * Turns the exchange libraries' fixed, user-readable errors into RPC errors.
@@ -118,7 +135,10 @@ export class KnowledgeExchangeRpc {
     // The home folder is removed from document and memory text as well.
     const extraLocalRoots = [os.homedir()];
     const memories = includeMemories
-      ? this.memorySection(workspaceRoot ?? null, extraLocalRoots)
+      ? this.memorySection(
+          this.openRoot(workspaceRoot ?? null),
+          extraLocalRoots,
+        )
       : null;
     const built = this.exchange(() =>
       buildKnowledgeExport(this.store, baseId, {
@@ -178,7 +198,7 @@ export class KnowledgeExchangeRpc {
   }
 
   async importBase(
-    workspaceRoot: string | null,
+    requestedRoot: string | null,
   ): Promise<KnowledgeImportBaseResult> {
     if (!this.fileDialog) {
       throw new RpcUserError(
@@ -186,17 +206,9 @@ export class KnowledgeExchangeRpc {
         'INVALID_PARAMS',
       );
     }
-    // `memory:restoreQuarantined` has the same rule, so a memory held in any
-    // other root could not be accepted.
-    if (
-      workspaceRoot !== null &&
-      !isAuthorizedWorkspace(workspaceRoot, this.workspaceProvider)
-    ) {
-      throw new RpcUserError(
-        'Workspace not authorized',
-        'UNAUTHORIZED_WORKSPACE',
-      );
-    }
+    // `memory:restoreQuarantined` refuses a root that is not open, so a memory
+    // held there could not be accepted.
+    const workspaceRoot = this.openRoot(requestedRoot);
     if (this.importing) {
       throw new RpcUserError('An import is already running', 'INVALID_PARAMS');
     }
@@ -286,8 +298,9 @@ export class KnowledgeExchangeRpc {
 
   /** The full text of the memories an import holds in one scope, for review. */
   listImportedMemories(
-    workspaceRoot: string | null,
+    requestedRoot: string | null,
   ): KnowledgeListImportedMemoriesResult {
+    const workspaceRoot = this.openRoot(requestedRoot);
     const { memoryStore } = this;
     if (!memoryStore) return { items: [], total: 0 };
     const page = memoryStore.listQuarantined({

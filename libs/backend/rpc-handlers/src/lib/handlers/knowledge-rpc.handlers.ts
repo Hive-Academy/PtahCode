@@ -81,6 +81,11 @@ function scopeKey({
   return workspaceRoot ?? (sessionId ? 'session:' + sessionId : 'global');
 }
 
+/** Why storing an imported source failed: redacted first, then cut. */
+function storingFailed(error: string): string {
+  return `Storing failed: ${display(error).slice(0, 200)}`;
+}
+
 @injectable()
 export class KnowledgeRpcHandlers {
   static readonly METHODS =
@@ -103,6 +108,8 @@ export class KnowledgeRpcHandlers {
     private readonly decisions: ScopeDecisionsAdapter,
     @inject(PERSISTENCE_TOKENS.SQLITE_CONNECTION)
     private readonly connection: KnowledgeDbProvider,
+    // Required on every host: the export and import checks use it. A host that
+    // does not register it fails at start, not at the first call.
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
     workspaceProvider: IWorkspaceProvider,
     // The resolver that host injection and `ptah_knowledge_search` use. A host
@@ -299,7 +306,7 @@ export class KnowledgeRpcHandlers {
         // a resume would read and embed them with no second review. Refuse
         // instead: a new preparation resumes the extraction and stops at the
         // review again.
-        this.requireSource(sourceId);
+        const source = this.requireSource(sourceId);
         if (this.store.getStageCursor(sourceId, 'extract')?.state !== 'done') {
           throw new RpcUserError(
             'Extraction did not finish, so some files are not in the review. Prepare the source again, review all documents, and then store them.',
@@ -308,7 +315,21 @@ export class KnowledgeRpcHandlers {
         }
         // Resumes at the review stop instead of restarting: the local stages
         // are already committed, so storing only has to embed what was kept.
-        const outcome = await this.start(sourceId, false, false).completion;
+        // `start` refuses a second run here, before the catch below, so a run
+        // that is still going keeps its state.
+        const { completion } = this.start(sourceId, false, false);
+        const outcome = await completion.catch((error: unknown) => {
+          // An imported source has no folder to prepare again, so `error` would
+          // be a dead end. Its data is still in review; the reason is kept.
+          if (isImportedSourceRoot(source.rootPath)) {
+            this.store.setSourceState(
+              sourceId,
+              'review',
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+          throw error;
+        });
         if (outcome.cancelled)
           throw new RpcUserError('Commit cancelled', 'INVALID_PARAMS');
         return {
@@ -488,9 +509,25 @@ export class KnowledgeRpcHandlers {
     };
   }
 
+  /**
+   * The state the renderer acts on. An imported source cannot be prepared
+   * again, so a failed run, or a `running` left over from a closed app, is
+   * shown as `review`: the step that still works.
+   */
+  private wireSyncState(
+    source: KnowledgeSourceRow,
+  ): KnowledgeSourceRow['syncState'] {
+    if (!isImportedSourceRoot(source.rootPath)) return source.syncState;
+    const stuck =
+      source.syncState === 'error' ||
+      (source.syncState === 'running' && !this.runs.has(source.id));
+    return stuck ? 'review' : source.syncState;
+  }
+
   private toWireSource(source: KnowledgeSourceRow): KnowledgeSourceEntry {
     const { documentCount, chunkCount } = this.store.countDerived(source.id);
     const title = display(source.title);
+    const imported = isImportedSourceRoot(source.rootPath);
     return {
       id: source.id,
       baseId: source.baseId,
@@ -501,8 +538,13 @@ export class KnowledgeRpcHandlers {
       capturedDate: source.capturedDate,
       revision: source.revision,
       enabled: source.enabled,
-      syncState: source.syncState,
-      lastError: source.lastError ? 'Source preparation failed' : null,
+      syncState: this.wireSyncState(source),
+      imported,
+      lastError: source.lastError
+        ? imported
+          ? storingFailed(source.lastError)
+          : 'Source preparation failed'
+        : null,
       lastSyncedAt: source.lastSyncedAt,
       documentCount,
       excludedDocumentCount: this.store.countExcludedDocuments(source.id),
@@ -543,7 +585,7 @@ export class KnowledgeRpcHandlers {
     }));
     return {
       sourceId,
-      syncState: source.syncState,
+      syncState: this.wireSyncState(source),
       documents,
       rejectedCount: documents.filter((doc) => doc.qualityStatus === 'rejected')
         .length,
