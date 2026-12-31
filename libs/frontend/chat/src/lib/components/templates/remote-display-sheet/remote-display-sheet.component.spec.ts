@@ -1,5 +1,9 @@
 import { Component, input, output, signal } from '@angular/core';
-import { TestBed, type ComponentFixture } from '@angular/core/testing';
+import {
+  DeferBlockState,
+  TestBed,
+  type ComponentFixture,
+} from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import type { DisplayFileItem } from '@ptah-extension/chat-ui';
 import {
@@ -237,6 +241,93 @@ describe('RemoteDisplaySheetComponent', () => {
     find('[data-testid="remote-display-show-others"]')?.click();
     await settle();
     expect(panel()?.selectedKey()).toBe('id:chart');
+  });
+
+  it('keeps the current view when the user pins it', async () => {
+    dock.openSurface('tab-1', 'id:chart');
+    await settle();
+    const pin = find('[data-testid="remote-display-pin"]');
+    expect(pin?.textContent?.trim()).toBe('Keep current view');
+    expect(pin?.getAttribute('aria-pressed')).toBe('false');
+
+    pin?.click();
+    await settle();
+    expect(pin?.getAttribute('aria-pressed')).toBe('true');
+    dock.requestAutoOpen('tab-1', 'turn-1', 'id:other');
+    await settle();
+    expect(panel()?.selectedKey()).toBe('id:chart');
+
+    pin?.click();
+    await settle();
+    expect(pin?.getAttribute('aria-pressed')).toBe('false');
+    dock.requestAutoOpen('tab-1', 'turn-1', 'id:other');
+    await settle();
+    expect(panel()?.selectedKey()).toBe('id:other');
+  });
+
+  it('says how to recover when the panel does not load', async () => {
+    dock.openSurface('tab-1', 'id:chart');
+    await settle();
+    const [block] = await fixture.getDeferBlocks();
+    await block.render(DeferBlockState.Error);
+    expect(find('[role="alert"]')?.textContent?.trim()).toBe(
+      'Display failed to load. Reload the page to try again.',
+    );
+  });
+
+  it.each([
+    ['cover', true],
+    ['column', false],
+  ])(
+    'moves the focus to Close after "Show other displays" (%s)',
+    async (_name, overlay) => {
+      artifacts = [artifact];
+      fixture.componentInstance.overlay.set(overlay);
+      dock.openArtifact('tab-1', artifact.id);
+      await settle();
+      const others = find('[data-testid="remote-display-show-others"]');
+      others?.focus();
+      expect(document.activeElement).toBe(others);
+      others?.click();
+      // Already before the button goes away, so the focus never drops.
+      expect(document.activeElement).toBe(closeButton());
+      await settle();
+      expect(panel()).toBeDefined();
+      expect(document.activeElement).toBe(closeButton());
+    },
+  );
+
+  it('moves the focus to Close when an agent display removes the focused button', async () => {
+    artifacts = [artifact];
+    dock.openArtifact('tab-1', artifact.id);
+    await settle();
+    const others = find('[data-testid="remote-display-show-others"]');
+    others?.focus();
+    expect(document.activeElement).toBe(others);
+    dock.requestAutoOpen('tab-1', 'turn-1', 'id:chart');
+    await settle();
+    expect(others?.isConnected).toBe(false);
+    expect(document.activeElement).toBe(closeButton());
+  });
+
+  it('never takes the focus from another pane', async () => {
+    const other = document.createElement('textarea');
+    document.body.appendChild(other);
+    try {
+      other.focus();
+      dock.openSurface('tab-1', 'id:chart');
+      await settle();
+      expect(panel()).toBeDefined();
+      expect(document.activeElement).toBe(other);
+
+      fixture.componentInstance.overlay.set(false);
+      await settle();
+      fixture.componentInstance.overlay.set(true);
+      await settle();
+      expect(document.activeElement).toBe(other);
+    } finally {
+      other.remove();
+    }
   });
 
   it('takes the focus as a sheet, closes on Escape and returns the focus', async () => {

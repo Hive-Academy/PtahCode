@@ -206,6 +206,44 @@ describe('DisplayWindowSync', () => {
     expect(call).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['closed', { type: DISPLAY_WINDOW_PUSH_TYPES.closed }],
+    [
+      'attach',
+      {
+        type: DISPLAY_WINDOW_PUSH_TYPES.action,
+        payload: { tabId: 'tab-1', action: { type: 'attach' } },
+      },
+    ],
+    [
+      'select',
+      {
+        type: DISPLAY_WINDOW_PUSH_TYPES.action,
+        payload: { tabId: 'tab-1', action: { type: 'select', key: 'id:b' } },
+      },
+    ],
+  ])(
+    'ignores a %s push of the desktop window on a remote client',
+    async (_name, message) => {
+      available = false;
+      replies['displayWindow:close'] = { success: false, error: 'HOST_ONLY' };
+      const { dock, sync } = setup();
+      dock.openSurface('tab-1', 'id:chart');
+      await flushFrame();
+      sync.handleMessage(message);
+      await settle();
+      expect(dock.tab('tab-1')).toMatchObject({
+        open: true,
+        selection: { kind: 'surface', surfaceKey: 'id:chart' },
+      });
+      expect(call).not.toHaveBeenCalled();
+      expect(sync.error()).toBeNull();
+      expect(
+        TestBed.inject(ActionBannerService).showError,
+      ).not.toHaveBeenCalled();
+    },
+  );
+
   it('routes a background-tab display without changing the active chat tab', async () => {
     const { dock, tabId } = setup();
     dock.openFile('tab-2', {
@@ -650,7 +688,10 @@ describe('DisplayWindowSync', () => {
       providers: [
         { provide: ActionBannerService, useValue: { showError: jest.fn() } },
         { provide: ClaudeRpcService, useValue: { call } },
-        { provide: VSCodeService, useValue: { isElectron: false } },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron: false, isAvailableRemotely: () => true },
+        },
         {
           provide: ThemeService,
           useValue: { currentTheme: theme, isDarkMode: () => true },

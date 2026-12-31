@@ -35,7 +35,9 @@ const LINK_ERROR_MS = 5000;
  * the right. The parent mounts it only while the dock is open.
  *
  * Artifact content has no remote transport yet, so an artifact shows a note
- * instead of its frame and the panel gets no artifacts.
+ * instead of its frame and the panel gets no artifacts. The link error and its
+ * timer, the fullscreen handler and the artifact reload are reachable only once
+ * reports can load on a paired browser; they wait for the report PR.
  */
 @Component({
   selector: 'ptah-remote-display-sheet',
@@ -56,6 +58,18 @@ const LINK_ERROR_MS = 5000;
       class="flex shrink-0 items-center gap-2 border-b border-base-content/10 px-3 py-1"
     >
       <h2 class="m-0 min-w-0 flex-1 truncate text-sm font-semibold">Display</h2>
+      <button
+        type="button"
+        ptahButton
+        variant="ghost"
+        size="sm"
+        class="!min-h-11 !min-w-11"
+        data-testid="remote-display-pin"
+        [selected]="view().pinned"
+        (click)="togglePin()"
+      >
+        Keep current view
+      </button>
       <button
         #closeButton
         type="button"
@@ -91,7 +105,7 @@ const LINK_ERROR_MS = 5000;
             size="sm"
             class="!min-h-11"
             data-testid="remote-display-show-others"
-            (click)="select(key)"
+            (click)="showOthers(key)"
           >
             Show other displays
           </button>
@@ -118,7 +132,7 @@ const LINK_ERROR_MS = 5000;
         <p class="p-3 text-xs text-base-content-muted">Loading display…</p>
       } @error {
         <p class="p-3 text-xs text-error" role="alert">
-          Display failed to load.
+          Display failed to load. Reload the page to try again.
         </p>
       }
     }
@@ -162,12 +176,19 @@ export class RemoteDisplaySheetComponent {
     const host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
     let opener = this.document.activeElement;
     // Covering makes the chat inert, so the focus moves in: on mount and when
-    // a column turns into a cover. A column leaves the focus where it is.
+    // a column turns into a cover. A column leaves the focus where it is, and
+    // focus outside this chat view (another pane) is never taken.
     afterRenderEffect(() => {
       if (!this.overlay()) return;
+      // A change of these removes the focused button or panel: check again.
+      this.artifactOnly();
+      this.otherKey();
       const active = this.document.activeElement;
       if (host.contains(active)) return;
-      if (active !== null && active !== this.document.body) opener = active;
+      if (active !== null && active !== this.document.body) {
+        if (!host.parentElement?.contains(active)) return;
+        opener = active;
+      }
       this.closeButton().nativeElement.focus();
     });
     inject(DestroyRef).onDestroy(() => {
@@ -192,6 +213,19 @@ export class RemoteDisplaySheetComponent {
 
   protected select(key: string): void {
     this.sync.applyAction(this.dock(), this.tabId(), { type: 'select', key });
+  }
+
+  /** The clicked button goes away with the note, so the focus moves first. */
+  protected showOthers(key: string): void {
+    this.closeButton().nativeElement.focus();
+    this.select(key);
+  }
+
+  protected togglePin(): void {
+    this.sync.applyAction(this.dock(), this.tabId(), {
+      type: 'pin',
+      pinned: !this.view().pinned,
+    });
   }
 
   protected onFullscreenChange(active: boolean): void {

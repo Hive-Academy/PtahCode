@@ -94,6 +94,7 @@ import {
   NotificationService,
   PlanLimitsStore,
   ElectronLayoutService,
+  ThemeService,
   type PlanLimitsSurfaceScope,
 } from '@ptah-extension/core';
 import { DisplayDockState } from '../../services/display-dock/display-dock.state';
@@ -215,6 +216,8 @@ function makeHarness(
     renderCompactTemplate?: boolean;
     /** With `renderCompactTemplate`: render the real remote sheet, without its panel. */
     renderRemoteSheet?: boolean;
+    /** Wire the real `DisplayWindowSync`, so its RPC calls reach `rpcCallMock`. */
+    realDisplayWindowSync?: boolean;
     /** Render the production auth banner with its real child components. */
     renderAuthBannerTemplate?: boolean;
     /** Initial `activeTabViewMode` stub value. Defaults to 'full'. */
@@ -708,7 +711,14 @@ function makeHarness(
       },
       provideSurfaceActiveTesting(),
       { provide: ElectronLayoutService, useValue: layoutStub },
-      { provide: DisplayWindowSync, useValue: displayWindowStub },
+      ...(opts.realDisplayWindowSync
+        ? [
+            {
+              provide: ThemeService,
+              useValue: { currentTheme: () => 'x', isDarkMode: () => true },
+            },
+          ]
+        : [{ provide: DisplayWindowSync, useValue: displayWindowStub }]),
       { provide: ChatStore, useValue: chatStoreStub },
       { provide: VSCodeService, useValue: vscodeStub },
       { provide: ClaudeRpcService, useValue: rpcStub },
@@ -4171,6 +4181,8 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
       isRemoteClient: boolean;
       hostDock?: DisplayDockState;
       activeTabViewMode?: 'full' | 'compact';
+      realDisplayWindowSync?: boolean;
+      sessionContextTabId?: string;
     }) {
       const h = makeHarness({
         activeTabViewMode: options.activeTabViewMode ?? 'full',
@@ -4178,6 +4190,8 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
         isElectron: true,
         isRemoteClient: options.isRemoteClient,
         hostDock: options.hostDock,
+        realDisplayWindowSync: options.realDisplayWindowSync,
+        sessionContextTabId: options.sessionContextTabId,
       });
       h.fixture.detectChanges();
       const dock = h.fixture.debugElement.injector.get(DisplayDockState);
@@ -4188,21 +4202,44 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
       return { h, dock, sheet };
     }
 
-    it('shows the sheet while the dock is open, without a displayWindow RPC', () => {
-      const { h, dock, sheet } = openDisplay({ isRemoteClient: true });
-      expect(sheet()).not.toBeNull();
-      expect(
-        h.rpcCallMock.mock.calls.filter(([method]) =>
-          method.startsWith('displayWindow:'),
-        ),
-      ).toEqual([]);
+    // The product shows chat views as embeds, which have a session context.
+    describe.each([
+      ['main view', undefined],
+      ['session embed', 'tab-abc'],
+    ])('with the real window sync, in a %s', (_name, sessionContextTabId) => {
+      function openWithSync(isRemoteClient: boolean) {
+        const opened = openDisplay({
+          isRemoteClient,
+          realDisplayWindowSync: true,
+          sessionContextTabId,
+        });
+        TestBed.tick();
+        const windowCalls = () =>
+          opened.h.rpcCallMock.mock.calls
+            .map(([method]) => method)
+            .filter((method) => method.startsWith('displayWindow:'));
+        return { ...opened, windowCalls };
+      }
 
-      dock.close('tab-abc');
-      h.fixture.detectChanges();
-      expect(sheet()).toBeNull();
-      expect(
-        h.fixture.nativeElement.querySelector('.cs-shell > [inert]'),
-      ).toBeNull();
+      it('shows the sheet while the dock is open, without a displayWindow RPC', () => {
+        const { h, dock, sheet, windowCalls } = openWithSync(true);
+        expect(sheet()).not.toBeNull();
+
+        dock.close('tab-abc');
+        h.fixture.detectChanges();
+        TestBed.tick();
+        expect(sheet()).toBeNull();
+        expect(
+          h.fixture.nativeElement.querySelector('.cs-shell > [inert]'),
+        ).toBeNull();
+        expect(windowCalls()).toEqual([]);
+      });
+
+      it('opens the Display window on the desktop instead', () => {
+        const { sheet, windowCalls } = openWithSync(false);
+        expect(sheet()).toBeNull();
+        expect(windowCalls()).toContain('displayWindow:open');
+      });
     });
 
     it('shows no sheet on the desktop, which has the Display window', () => {
@@ -4225,9 +4262,11 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
           isElectron: true,
           isRemoteClient: true,
         });
-        (
-          h.component as unknown as { _hostWidth: WritableSignal<number> }
-        )._hostWidth.set(hostWidth);
+        const resize = (width: number): void =>
+          (
+            h.component as unknown as { _hostWidth: WritableSignal<number> }
+          )._hostWidth.set(width);
+        resize(hostWidth);
         h.fixture.detectChanges();
         const dock = h.fixture.debugElement.injector.get(DisplayDockState);
         const query = (selector: string): Element | null => {
@@ -4236,6 +4275,7 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
         };
         return {
           dock,
+          resize,
           sheet: () => query('ptah-remote-display-sheet'),
           inertChat: () => query('.cs-shell > [inert]'),
         };
@@ -4287,6 +4327,26 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
         dock.requestAutoOpen('tab-abc', 'turn-1', 'id:chart');
         expect(sheet()).not.toBeNull();
         expect(inertChat()).toBeNull();
+      });
+
+      it('hides an agent-opened column when the chat becomes narrow', () => {
+        const { dock, resize, sheet, inertChat } = view(1200);
+        dock.requestAutoOpen('tab-abc', 'turn-1', 'id:chart');
+        expect(sheet()).not.toBeNull();
+        resize(390);
+        expect(sheet()).toBeNull();
+        expect(inertChat()).toBeNull();
+        expect(dock.tab('tab-abc').open).toBe(true);
+      });
+
+      it('keeps a user-opened column as a cover when the chat becomes narrow', () => {
+        const { dock, resize, sheet, inertChat } = view(1200);
+        dock.openSurface('tab-abc', 'id:chart');
+        expect(sheet()).not.toBeNull();
+        expect(inertChat()).toBeNull();
+        resize(390);
+        expect(sheet()).not.toBeNull();
+        expect(inertChat()).not.toBeNull();
       });
     });
 

@@ -287,6 +287,8 @@ export class DisplayWindowSync implements MessageHandler {
   }
 
   handleMessage(message: { type: string; payload?: unknown }): void {
+    // The window belongs to the desktop, but its pushes reach remote clients.
+    if (!this.available) return;
     if (message.type === DISPLAY_WINDOW_PUSH_TYPES.closed) {
       this.markAttached();
       return;
