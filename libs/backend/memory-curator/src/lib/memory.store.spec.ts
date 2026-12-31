@@ -17,6 +17,7 @@ import {
 } from '@ptah-extension/persistence-sqlite';
 import type { IEmbedder } from '@ptah-extension/persistence-sqlite';
 import { MemoryOwnershipError } from '@ptah-extension/memory-contracts';
+import { MEMORY_IMPORT_QUARANTINE_REASON } from './exchange/memory-import-quarantine';
 import { MemoryStore } from './memory.store';
 import type { MemoryInsert } from './memory.types';
 import { memoryId } from './memory.types';
@@ -2344,6 +2345,38 @@ describe('MemoryStore quarantine (TASK_2026_563)', () => {
       expect(withoutQuarantine(after)).toEqual(withoutQuarantine(row));
       expect(chunkCount(id)).toBe(2);
     }
+  });
+
+  it('accepts an imported row by id only, never by all or by its reason', () => {
+    for (const id of ['ruled', 'no-reason', 'import']) {
+      seedMemory(t.raw, { id, workspaceRoot: '/ws/A' });
+      quarantine(id);
+    }
+    quarantine('import', MEMORY_IMPORT_QUARANTINE_REASON);
+    t.raw
+      .prepare('UPDATE memories SET quarantine_reason = NULL WHERE id = ?')
+      .run('no-reason');
+
+    expect(store.restoreQuarantined({ all: true }, '/ws/A')).toEqual({
+      restored: 2,
+    });
+    expect(rowOf('ruled')?.['quarantined_at']).toBeNull();
+    expect(rowOf('no-reason')?.['quarantined_at']).toBeNull();
+    expect(
+      store.restoreQuarantined(
+        { reason: MEMORY_IMPORT_QUARANTINE_REASON },
+        '/ws/A',
+      ),
+    ).toEqual({ restored: 0 });
+    expect(rowOf('import')).toMatchObject({
+      quarantined_at: 1_000,
+      quarantine_reason: MEMORY_IMPORT_QUARANTINE_REASON,
+    });
+
+    expect(store.restoreQuarantined({ ids: ['import'] }, '/ws/A')).toEqual({
+      restored: 1,
+    });
+    expect(rowOf('import')?.['quarantined_at']).toBeNull();
   });
 
   it('keeps NULL-scope and named-scope restores isolated in both directions', () => {

@@ -276,9 +276,16 @@ function buildHandlersWithStore<TStore extends object>(
       role,
       providerId,
       {
-        'memory-curator': agreement.mixedRoleMatrix['memory-curator'][toBackgroundMatrixProviderId(providerId)],
+        'memory-curator':
+          agreement.mixedRoleMatrix['memory-curator'][
+            toBackgroundMatrixProviderId(providerId)
+          ],
       },
-      { connection: agreement.connections[0], auth: agreement.authStates[1], stale: agreement.staleStates[0] },
+      {
+        connection: agreement.connections[0],
+        auth: agreement.authStates[1],
+        stale: agreement.staleStates[0],
+      },
       { 'memory-curator': agreement.hosts[0] },
       false,
     ),
@@ -1245,38 +1252,60 @@ describe('MemoryRpcHandlers — memory:getTriggers', () => {
 
   it('refuses a non-saveable curator pin before changing any settings', async () => {
     const { rpcHandler, workspaceProvider, logger } = buildHandlers();
-    workspaceProvider.__state.config.set('ptah.memory.curatorProvider', agreement.providers.codex);
-    const serializer = new RpcHandler(logger as unknown as Logger, undefined, undefined);
+    workspaceProvider.__state.config.set(
+      'ptah.memory.curatorProvider',
+      agreement.providers.codex,
+    );
+    const serializer = new RpcHandler(
+      logger as unknown as Logger,
+      undefined,
+      undefined,
+    );
     const method = 'memory:setTriggers';
-    serializer.registerMethod(method, (params) => rpcHandler.call(method, params));
+    serializer.registerMethod(method, (params) =>
+      rpcHandler.call(method, params),
+    );
 
-    await expect(serializer.handleMessage({
-      method,
-      params: {
-        triggers: { curatorProvider: agreement.providers.grok, idleMs: 20_000 },
-        enabled: false,
-      },
-      correlationId: 'curator-pin',
-    })).resolves.toStrictEqual({
+    await expect(
+      serializer.handleMessage({
+        method,
+        params: {
+          triggers: {
+            curatorProvider: agreement.providers.grok,
+            idleMs: 20_000,
+          },
+          enabled: false,
+        },
+        correlationId: 'curator-pin',
+      }),
+    ).resolves.toStrictEqual({
       success: false,
-      error: 'The background provider cannot be saved (memory-curator: deferred-provider).',
+      error:
+        'The background provider cannot be saved (memory-curator: deferred-provider).',
       errorCode: 'MODEL_NOT_AVAILABLE',
       cause: 'deferred-provider',
       blockingCell: 'memory-curator',
       correlationId: 'curator-pin',
     });
     expect(workspaceProvider.setConfiguration).not.toHaveBeenCalled();
-    expect(workspaceProvider.getConfiguration('ptah', 'memory.curatorProvider')).toBe(agreement.providers.codex);
+    expect(
+      workspaceProvider.getConfiguration('ptah', 'memory.curatorProvider'),
+    ).toBe(agreement.providers.codex);
   });
 
   it('updates unrelated triggers without rechecking a stored ineligible pin', async () => {
     const { rpcHandler, workspaceProvider, decideRole } = buildHandlers();
-    workspaceProvider.__state.config.set('ptah.memory.curatorProvider', 'kimi-code');
+    workspaceProvider.__state.config.set(
+      'ptah.memory.curatorProvider',
+      'kimi-code',
+    );
 
-    await expect(rpcHandler.call('memory:setTriggers', {
-      triggers: { idleMs: 20_000 },
-      enabled: false,
-    })).resolves.toMatchObject({
+    await expect(
+      rpcHandler.call('memory:setTriggers', {
+        triggers: { idleMs: 20_000 },
+        enabled: false,
+      }),
+    ).resolves.toMatchObject({
       triggers: { curatorProvider: 'kimi-code', idleMs: 20_000 },
       enabled: false,
     });
@@ -2170,6 +2199,29 @@ describe('MemoryRpcHandlers — quarantine surface against a real store', () => 
     });
   });
 
+  it('an all restore leaves an imported memory for an explicit id', async () => {
+    const { raw, rpcHandler } = buildRealStoreHandlers([WS]);
+    seedScopes(raw);
+    raw
+      .prepare('UPDATE memories SET quarantine_reason = ? WHERE id = ?')
+      .run('import:pending-review', 'q-named');
+
+    expect(
+      await rpcHandler.call('memory:restoreQuarantined', {
+        workspaceRoot: WS,
+        all: true,
+      }),
+    ).toEqual({ restored: 0 });
+    expect(quarantineState(raw, 'q-named').quarantined_at).toBe(5000);
+
+    expect(
+      await rpcHandler.call('memory:restoreQuarantined', {
+        workspaceRoot: WS,
+        ids: ['q-named'],
+      }),
+    ).toEqual({ restored: 1 });
+  });
+
   it('lists by scope tri-state with workspaceRoot on every item', async () => {
     const { raw, rpcHandler } = buildRealStoreHandlers([WS]);
     seedScopes(raw);
@@ -2431,7 +2483,8 @@ describe('MemoryRpcHandlers — memory:runNow outcome, reason and sentence', () 
   });
 
   it('saves an eligible native pin and carries a successful native run to the caller', async () => {
-    const { rpcHandler, curator, workspaceProvider, logger, decideRole } = buildHandlers();
+    const { rpcHandler, curator, workspaceProvider, logger, decideRole } =
+      buildHandlers();
     const providerId = agreement.providers.codex;
     const target = {
       providerId,
@@ -2448,19 +2501,25 @@ describe('MemoryRpcHandlers — memory:runNow outcome, reason and sentence', () 
       resolveWorkspaceTarget: jest.fn(),
       assertTargetDispatchable: jest.fn(),
     } satisfies IBackgroundTargetResolver;
-    const registry = new BackgroundNativeRunnerRegistry(logger as unknown as Logger);
-    const nativeRun = jest.fn(async (
-      _request: BackgroundRunRequest, resolvedTarget: BackgroundRunTarget, owner: BackgroundRunOwner,
-    ) => ({
-      jobId: owner.jobId,
-      text: '{"memories":[]}',
-      target: toBackgroundRunResultTarget(resolvedTarget),
-      providerId: resolvedTarget.providerId,
-      runtime: resolvedTarget.runtime,
-      model: resolvedTarget.model,
-      modelConfirmation: 'exact' as const,
-      toolCalls: [],
-    }));
+    const registry = new BackgroundNativeRunnerRegistry(
+      logger as unknown as Logger,
+    );
+    const nativeRun = jest.fn(
+      async (
+        _request: BackgroundRunRequest,
+        resolvedTarget: BackgroundRunTarget,
+        owner: BackgroundRunOwner,
+      ) => ({
+        jobId: owner.jobId,
+        text: '{"memories":[]}',
+        target: toBackgroundRunResultTarget(resolvedTarget),
+        providerId: resolvedTarget.providerId,
+        runtime: resolvedTarget.runtime,
+        model: resolvedTarget.model,
+        modelConfirmation: 'exact' as const,
+        toolCalls: [],
+      }),
+    );
     registry.register({
       kind: target.runtime,
       availability: () => agreement.hosts[0].availability,
@@ -2469,19 +2528,36 @@ describe('MemoryRpcHandlers — memory:runNow outcome, reason and sentence', () 
     });
     const eligibility = new BackgroundEligibilityService(
       registry,
-      { readProviderFacts: async () => new Map([[providerId, {
-        connection: agreement.connections[0],
-        authenticated: true,
-        stale: agreement.staleStates[0],
-      }]]) },
+      {
+        readProviderFacts: async () =>
+          new Map([
+            [
+              providerId,
+              {
+                connection: agreement.connections[0],
+                authenticated: true,
+                stale: agreement.staleStates[0],
+              },
+            ],
+          ]),
+      },
       { resolveInheritedTarget: async () => null },
     );
     const sdk = { run: jest.fn() };
-    const router = new BackgroundModelRouter(registry, resolver, eligibility, sdk);
+    const router = new BackgroundModelRouter(
+      registry,
+      resolver,
+      eligibility,
+      sdk,
+    );
     decideRole.mockImplementation(eligibility.decideRole.bind(eligibility));
     curator.curate.mockImplementation(async ({ workspaceRoot }) => {
       const result = await router.run({
-        providerId: workspaceProvider.getConfiguration<string>('ptah', 'memory.curatorProvider') ?? '',
+        providerId:
+          workspaceProvider.getConfiguration<string>(
+            'ptah',
+            'memory.curatorProvider',
+          ) ?? '',
         model: '',
         role: 'memory-curator',
         scope: 'mainAgent',
@@ -2496,18 +2572,30 @@ describe('MemoryRpcHandlers — memory:runNow outcome, reason and sentence', () 
         timeoutMs: 5_000,
         signal: new AbortController().signal,
       });
-      expect(result).toMatchObject({ text: '{"memories":[]}', providerId, runtime: target.runtime });
+      expect(result).toMatchObject({
+        text: '{"memories":[]}',
+        providerId,
+        runtime: target.runtime,
+      });
       return { outcome: 'ran', ...zero };
     });
 
-    await expect(rpcHandler.call('memory:setTriggers', {
-      triggers: { curatorProvider: providerId },
-    })).resolves.toMatchObject({ triggers: { curatorProvider: providerId } });
-    await expect(rpcHandler.call('memory:runNow', params)).resolves.toMatchObject({
+    await expect(
+      rpcHandler.call('memory:setTriggers', {
+        triggers: { curatorProvider: providerId },
+      }),
+    ).resolves.toMatchObject({ triggers: { curatorProvider: providerId } });
+    await expect(
+      rpcHandler.call('memory:runNow', params),
+    ).resolves.toMatchObject({
       success: true,
       outcome: 'ran',
     });
-    expect(nativeRun).toHaveBeenCalledWith(expect.objectContaining({ providerId }), target, expect.anything());
+    expect(nativeRun).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId }),
+      target,
+      expect.anything(),
+    );
     expect(sdk.run).not.toHaveBeenCalled();
   });
 

@@ -16,9 +16,9 @@ import {
   type MemoryExportSection,
 } from './memory-exchange-format';
 import { MemoryExchangeRedactor } from './memory-exchange-redaction';
+import { MEMORY_IMPORT_QUARANTINE_REASON } from './memory-import-quarantine';
 
-/** The quarantine reason of an imported memory that waits for the user. */
-export const MEMORY_IMPORT_QUARANTINE_REASON = 'import:pending-review';
+export { MEMORY_IMPORT_QUARANTINE_REASON };
 
 const ITEMS_PER_TURN = 50;
 

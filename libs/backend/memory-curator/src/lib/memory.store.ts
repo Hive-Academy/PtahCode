@@ -15,6 +15,7 @@ import { resolveMemoryGraphParams, buildMemoryGraph } from './memory-graph';
  */
 import { inject, injectable } from 'tsyringe';
 import { MEMORY_TOKENS } from './di/tokens';
+import { MEMORY_IMPORT_QUARANTINE_REASON } from './exchange/memory-import-quarantine';
 import type { ISqliteSearchWorker } from './search-worker.port';
 import { ulid } from 'ulid';
 import { blankToNull } from '@ptah-extension/shared';
@@ -1544,6 +1545,9 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
    * all-workspaces form). Only the two quarantine columns are cleared, so every
    * other field, the chunks, FTS and vectors come back exactly as they were.
    * Restoring an active row matches nothing, so the call is idempotent.
+   *
+   * An imported memory is another person's text, so only `ids` accepts it: the
+   * `reason` and `all` selectors leave it quarantined.
    */
   restoreQuarantined(
     selector:
@@ -1579,10 +1583,12 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       selectorSql = 'AND id IN (SELECT value FROM json_each(?))';
       params.push(JSON.stringify(ids));
     } else if ('reason' in selector) {
-      selectorSql = 'AND quarantine_reason = ?';
-      params.push(selector.reason);
+      selectorSql = 'AND quarantine_reason = ? AND quarantine_reason <> ?';
+      params.push(selector.reason, MEMORY_IMPORT_QUARANTINE_REASON);
     } else {
-      selectorSql = '';
+      // `IS NOT` also matches a row without a reason.
+      selectorSql = 'AND quarantine_reason IS NOT ?';
+      params.push(MEMORY_IMPORT_QUARANTINE_REASON);
     }
     const db = this.connection.db;
     const statement = db.prepare(

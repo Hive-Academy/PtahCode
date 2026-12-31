@@ -444,7 +444,7 @@ describe('memory exchange', () => {
           importedCount: 0,
           duplicateCount: 1,
         });
-        store.restoreQuarantined({ all: true }, null);
+        store.restoreQuarantined({ ids: imported().map((r) => r.id) }, null);
         // Now it is active.
         expect(await importMemoryExportSection(store, section)).toEqual({
           importedCount: 0,
@@ -517,7 +517,16 @@ describe('memory exchange', () => {
       expect(await importInto(null)).toEqual(added);
       // Held rows count, and so do accepted ones.
       expect(await importInto(FIXTURE_ROOT_W1)).toEqual(skipped);
-      store.restoreQuarantined({ all: true }, FIXTURE_ROOT_W2);
+      const held = store.listQuarantined({
+        ...PENDING,
+        workspaceRoot: FIXTURE_ROOT_W2,
+      }).rows;
+      expect(
+        store.restoreQuarantined(
+          { ids: held.map((r) => r.id) },
+          FIXTURE_ROOT_W2,
+        ),
+      ).toEqual({ restored: 1 });
       expect(await importInto(FIXTURE_ROOT_W2)).toEqual(skipped);
       expect(await importInto(null)).toEqual(skipped);
     });
