@@ -1427,11 +1427,12 @@ export class FollowUpQueueService {
         clientMessageId: entry.clientMessageId,
       });
       if (!result.success || result.data?.withdrawn !== true) return false;
-      const settled = this.settleEntry(entry.clientMessageId, 'withdrawn');
+      const settled =
+        this.settleEntry(entry.clientMessageId, 'withdrawn') ?? entry;
       if (options.restore) {
-        this.restoreEntriesToComposer(entry.tabId, [settled ?? entry]);
+        this.restoreEntriesToComposer(settled.tabId, [settled]);
       }
-      this.pump(entry.tabId);
+      this.pump(settled.tabId);
       return true;
     } catch (error: unknown) {
       // degradation-audit: reported - logged at warn here; false keeps the
@@ -1979,8 +1980,9 @@ export class FollowUpQueueService {
         options: submitOptions,
       });
       const data = result.data;
-      if (data?.queuedMessageId && this.findTab(tabId)?.bot)
-        this.rememberBotRun(tabId, data.queuedMessageId, clientMessageId);
+      const queuedTabId = this.currentTabId(entry);
+      if (data?.queuedMessageId && this.findTab(queuedTabId)?.bot)
+        this.rememberBotRun(queuedTabId, data.queuedMessageId, clientMessageId);
       if (
         result.success &&
         data?.success !== false &&
@@ -2041,7 +2043,9 @@ export class FollowUpQueueService {
     if (outcome === 'failed' && uncertain && this.store.get(clientMessageId)) {
       const cancelAtTimeout =
         this.cancelledSubmits.get(clientMessageId) ??
-        (this.stoppingTabs.has(tabId) ? { mode: 'stop' as const } : undefined);
+        (this.stoppingTabs.has(this.currentTabId(entry))
+          ? { mode: 'stop' as const }
+          : undefined);
       abandonAttempted = Boolean(cancelAtTimeout);
       const receipt = await this.lookupReceipt(
         sessionId,
@@ -2060,9 +2064,13 @@ export class FollowUpQueueService {
         reason = safeFailureReason(receipt.errorCode, false, false);
       }
     }
+    // A rollover can have replaced the tab while the requests were in flight.
+    const currentTabId = this.currentTabId(entry);
     const cancelInfo =
       this.cancelledSubmits.get(clientMessageId) ??
-      (this.stoppingTabs.has(tabId) ? { mode: 'stop' as const } : undefined);
+      (this.stoppingTabs.has(currentTabId)
+        ? { mode: 'stop' as const }
+        : undefined);
     this.cancelledSubmits.delete(clientMessageId);
     // A push may have settled it while the RPC was in flight.
     const current = this.store.get(clientMessageId);
@@ -2076,8 +2084,11 @@ export class FollowUpQueueService {
         this.clearBusyRetry(clientMessageId);
         // The session was idle, so the message started a turn at once. Status
         // only: the turn's own turn_state (or its hidden status copy) ends it.
-        if (startedTurn && this.findTab(tabId)?.claudeSessionId === sessionId) {
-          this.tabManager.markStreaming(tabId);
+        if (
+          startedTurn &&
+          this.findTab(currentTabId)?.claudeSessionId === sessionId
+        ) {
+          this.tabManager.markStreaming(currentTabId);
         }
         this.deliver(clientMessageId, admittedOutcome);
       } else if (current.phase === 'submitting') {
@@ -2096,7 +2107,7 @@ export class FollowUpQueueService {
         } else if (cancelInfo) {
           this.clearBusyRetry(clientMessageId);
           this.settleCancelledSubmit(clientMessageId, cancelInfo);
-        } else if (busyRefusal && this.holdForBusyRetry(entry, tabId)) {
+        } else if (busyRefusal && this.holdForBusyRetry(entry, currentTabId)) {
           // Keep held at head until turn end or bounded backoff retry.
         } else {
           this.clearBusyRetry(clientMessageId);
@@ -2105,7 +2116,12 @@ export class FollowUpQueueService {
       }
     }
     this.sending.delete(tabId);
-    this.pump(tabId);
+    this.pump(currentTabId);
+  }
+
+  /** The tab an entry is in now; a bot rollover can move it to a new tab. */
+  private currentTabId(entry: QueuedFollowUpEntry): string {
+    return this.store.get(entry.clientMessageId)?.tabId ?? entry.tabId;
   }
 
   private async settleCancelledUncertainSubmit(
@@ -2231,10 +2247,15 @@ export class FollowUpQueueService {
   }
 
   private scheduleReceiptRecheck(
-    entry: QueuedFollowUpEntry,
-    sessionId: SessionId,
+    submitted: QueuedFollowUpEntry,
+    submittedTo: SessionId,
   ): void {
-    const id = entry.clientMessageId;
+    const id = submitted.clientMessageId;
+    // After a rollover, ask about the entry in the tab and session it has now.
+    const current = this.store.get(id);
+    const moved = current && current.tabId !== submitted.tabId ? current : null;
+    const entry = moved ?? submitted;
+    const sessionId = (moved && this.sessionForEntry(moved)) ?? submittedTo;
     const check = this.receiptChecks.get(id) ?? {
       cancelled: false,
       attempt: 0,
@@ -2644,6 +2665,9 @@ export class FollowUpQueueService {
         this.stopUnboundAdvisory(entry);
     }
     this.heldHandoffTabs.delete(event.tabId);
+    // First, so the cleanup below finds only what stays with the old tab.
+    if (event.replacedByTabId)
+      this.moveToReplacement(event.tabId, event.replacedByTabId);
     this.forgetBotRuns(event.tabId);
     this.cancelTabReceiptChecks(event.tabId);
     this.stopHeldEntries.delete(event.tabId);
@@ -2654,8 +2678,6 @@ export class FollowUpQueueService {
       this.draftHeld(event.tabId);
       return;
     }
-    if (event.replacedByTabId)
-      this.moveUnsentTo(event.tabId, event.replacedByTabId);
     for (const entry of this.store.forTab(event.tabId)) {
       this.stopWithdrawnOptions.delete(entry.clientMessageId);
       this.cancelledSubmits.delete(entry.clientMessageId);
@@ -2670,9 +2692,10 @@ export class FollowUpQueueService {
 
   /**
    * A rollover replaced a bot tab. What the host never got goes to the
-   * composer of the new tab; what it got stays with the host.
+   * composer of the new tab. What it got or is getting runs in the new
+   * session, so its entry moves there.
    */
-  private moveUnsentTo(tabId: string, newTabId: string): void {
+  private moveToReplacement(tabId: string, newTabId: string): void {
     const waiting = this.composerRestore.consume(tabId);
     if (waiting !== null) this.composerRestore.restore(newTabId, [waiting]);
     const attachments = this.composerRestore.consumeAttachments(tabId);
@@ -2685,12 +2708,37 @@ export class FollowUpQueueService {
     }
     const settled: RestorableFollowUpEntry[] = [];
     for (const entry of this.store.forTab(tabId)) {
-      if (entry.phase !== 'held') continue;
+      if (entry.phase !== 'held') {
+        // A command in flight is the `/rollover` that replaced the tab.
+        if (!entry.isCommand) this.moveEntry(entry, newTabId);
+        continue;
+      }
       this.clearBusyRetry(entry.clientMessageId);
       const removed = this.settleEntry(entry.clientMessageId, 'withdrawn');
       if (removed) settled.push(removed);
     }
     this.restoreEntriesToComposer(newTabId, settled);
+  }
+
+  /**
+   * Keeps the client message id, and with it all state keyed by that id. No
+   * session, so the first one of the new tab can settle the entry.
+   */
+  private moveEntry(entry: QueuedFollowUpEntry, newTabId: string): void {
+    const { clientMessageId } = entry;
+    const oldSession = this.sessionForEntry(entry);
+    // The store never re-targets an entry: listeners of the closed tab hear
+    // `withdrawn`, as for any closed tab.
+    this.store.settle(clientMessageId, 'withdrawn');
+    this.store.add({ ...entry, tabId: newTabId, sessionId: null });
+    for (const [runId, run] of this.botRunMessages) {
+      if (run.clientMessageId === clientMessageId)
+        this.botRunMessages.set(runId, { ...run, tabId: newTabId });
+    }
+    if (this.receiptChecks.has(clientMessageId)) {
+      this.cancelReceiptCheck(clientMessageId);
+      if (oldSession) this.scheduleReceiptRecheck(entry, oldSession);
+    }
   }
 
   private forgetRemovedTabs(): void {
