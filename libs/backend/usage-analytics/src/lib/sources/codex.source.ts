@@ -668,11 +668,14 @@ async function readRolloutModel(
   const accept = (line: string): boolean => {
     if (!line.trim()) return true;
     let raw: unknown;
-    // degradation-audit: reported - a malformed line withholds the model, so the ledger row stays
-    // visible as "Unattributed model".
+    let readable = true;
     try {
       raw = JSON.parse(line);
     } catch {
+      readable = false;
+    }
+    // A malformed line withholds the model, so the ledger row stays visible as "Unattributed model".
+    if (!readable) {
       unproven = true;
       return true;
     }
