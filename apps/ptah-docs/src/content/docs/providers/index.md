@@ -40,7 +40,7 @@ Ptah does not send a key from your shell environment, such as `ANTHROPIC_AUTH_TO
 
 Ptah checks a new custom connection with an Anthropic Messages request before it saves it. A server that answers only OpenAI requests does not pass this check yet.
 
-The connection IDs `cursor`, `codex`, and `antigravity` are reserved, because Ptah keeps the keys of these tools under them. An earlier version could give one of these IDs to a custom connection with that name. Ptah no longer lists a custom connection with the ID `cursor`: add the connection again. You cannot edit a custom connection with the ID `codex` or `antigravity`: remove it and add it again. This also deletes the key that it shares with the built-in provider, so enter that key again.
+The connection IDs `cursor`, `codex`, and `antigravity` are reserved, because Ptah keeps the keys of these tools under them. An earlier version could give one of these IDs to a custom connection with that name. Ptah no longer lists a custom connection with the ID `cursor`: add the connection again. You cannot edit a custom connection with the ID `codex` or `antigravity`: remove it and add it again. This also deletes the key that it shares with the built-in provider. Enter the key of your endpoint when you add the connection again. If you also use the built-in provider, save its own key there again.
 
 ## Connect a provider
 

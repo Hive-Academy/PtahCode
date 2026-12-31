@@ -1145,7 +1145,7 @@ describe('custom entry recovery regressions', () => {
           changes: { name: 'Renamed' },
         }),
       ).rejects.toThrow(
-        'Remove the connection and add it again with another name. This also deletes the shared key.',
+        'To change the connection, remove it and add it again. This also deletes the shared key.',
       );
       expect(store.update).not.toHaveBeenCalled();
     },
