@@ -60,7 +60,8 @@ One UTF-8 JSON file, extension `.ptahkb.json`.
 
 What the file never holds: absolute paths, `root_path`, `workspace_root`, the home folder, database
 ids (ULIDs carry a timestamp), `last_error`, timestamps of the machine, project bindings, decision
-states, link confirmations, session memories, memory tables, code-index rows, chunks, vectors.
+states, link confirmations, memory tables, code-index rows, chunks, vectors. Memories are the
+one exception, and only when the user asks for them: see `design-note-memories.md`.
 
 What it holds and why:
 
@@ -163,12 +164,17 @@ refresh, the user imports a newer file.
 
 New methods, host-only like the others (no remote access):
 
-- `knowledge:exportBase { baseId }` → opens a save dialog (`ISaveDialogProvider`), writes the
-  file, returns `{ saved, fileName, sourceCount, documentCount, byteSize }`. Cancel returns
-  `saved: false`.
-- `knowledge:importBase {}` → opens a file dialog (`IFileDialog`), stats, reads, imports,
-  returns `{ imported, base, sourceCount, documentCount, droppedLinkCount, renamed }`. Cancel
-  returns `imported: false`. The path never goes over the wire; the renderer never reads files.
+- `knowledge:exportBase { baseId, includeMemories?, workspaceRoot? }` → opens a save dialog
+  (`ISaveDialogProvider`, `saveFile` when the host has it), writes the file, returns
+  `{ saved, failed, fileName, sourceCount, documentCount, memoryCount, byteSize }`. A cancel
+  returns `saved: false, failed: false`; a failed write returns `failed: true` and the pane shows
+  an error.
+- `knowledge:importBase { workspaceRoot? }` → opens a file dialog (`IFileDialog`), stats, reads,
+  imports, returns `{ imported, base, sourceCount, documentCount, droppedLinkCount, renamed,
+  memoriesImported, memoryDuplicateCount }`. Cancel returns `imported: false`. The path never goes
+  over the wire; the renderer never reads files. `workspaceRoot` must be an open workspace.
+- `knowledge:listImportedMemories { workspaceRoot? }` → the memories an import holds for review,
+  with every stored text field (see `design-note-memories.md`).
 
 UI, in the Knowledge library pane: an **Export** button in the base header (disabled while the
 base has no stored source, with the reason as a tooltip) and an **Import** button beside **Create

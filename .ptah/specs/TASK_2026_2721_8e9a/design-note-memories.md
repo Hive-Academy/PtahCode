@@ -122,7 +122,7 @@ quarantined, so nothing active is created by a partial import.
 
 ## Result and UI
 
-`knowledge:importBase` returns the memory counts too (`memoriesImported`, `memoryDuplicates`);
+`knowledge:importBase` returns the memory counts too (`memoriesImported`, `memoryDuplicateCount`);
 `knowledge:exportBase` takes `includeMemories` and the active workspace root, and returns
 `memoryCount`. The pane adds the checkbox and the "Imported memories" review panel. Both
 `knowledge:importBase` and `knowledge:listImportedMemories` take the receiving `workspaceRoot`:
