@@ -15,10 +15,9 @@
 #
 # Workflow:
 #   1. Push to release/electron (release-only branch, fed by a single PR from
-#      main) OR trigger manually with a bump type. A push whose message starts
-#      with `chore(release):` or contains the title of a Sync Release Branch
-#      pull request (`chore(release): resync release/electron`) is skipped:
-#      after such a merge the release is started by hand on release/electron.
+#      main) OR trigger manually with a bump type. A push that is the merge of
+#      a pull request made by the Sync Release Branch workflow publishes
+#      nothing (see the `gate` job); start Publish Electron by hand after it.
 #   2. Auto-bumps the version (computed in prepare, patched locally in build jobs)
 #   3. Checks if the version tag already exists (prevents duplicate releases)
 #   4. Builds for all 3 platforms in parallel
@@ -93,12 +92,20 @@ on:
   schedule:
     - cron: '23 4 * * 1'
 
+# KNOWN LIMIT: a run that the `gate` job ends without publishing (the merge of
+# a sync pull request) is still a run of this workflow, so it takes the pending
+# place of an older pending release run in the same group (GitHub keeps at most
+# one pending run per group and cancels the older one). A job-level group does
+# not move this: the run itself is already queued. `queue: max` is documented
+# for the `concurrency` key (up to 100 pending runs, first in first out), but
+# the documentation does not say which plans have it or whether a skipped job
+# takes part, and it would change how releases queue; it is not set here.
+# If a release run is pending behind a running one, start the release again by
+# hand after a sync merge.
 concurrency:
   # Must match Resolve release mode: a schedule event or a dry-run input of
-  # 'true' is dry-run. A push that the prepare job skips (a version-bump commit
-  # or a merged sync pull request) gets its own group, so a skipped run can not
-  # take the pending place of a real release in the publish group.
-  group: "publish-electron-${{ (github.event_name == 'schedule' || github.event.inputs.dry-run == 'true') && 'dry-run' || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'chore(release):') || contains(github.event.head_commit.message, 'chore(release): resync release/electron'))) && 'skipped' || 'publish' }}"
+  # 'true' is dry-run.
+  group: publish-electron-${{ (github.event_name == 'schedule' || github.event.inputs.dry-run == 'true') && 'dry-run' || 'publish' }}
   cancel-in-progress: false
 
 # Read-only by default, so a dry run never holds a token that can push, tag or
@@ -113,25 +120,107 @@ env:
   NX_PARALLEL: 2
 
 jobs:
-  prepare:
+  # Decides, for a push, whether the pushed commit may publish. Every other job
+  # depends on this one through `prepare`, so a decision other than "proceed"
+  # (an end without publishing, or an error) stops the whole run.
+  #
+  # The decision never reads the commit message. It reads the pull request that
+  # the pushed commit merged (read-only, GITHUB_TOKEN with pull-requests: read,
+  # no checkout and no other secret):
+  #   * exactly one merged pull request, from a branch of THIS repository named
+  #     like a sync branch (`sync/release-electron-<digits>-<digits>`) into
+  #     release/electron: the run ends here without publishing and says so;
+  #   * exactly one other merged pull request: publishing goes on;
+  #   * a failed lookup, no pull request or several, even after short retries:
+  #     the job fails. Nothing is published. Start Publish Electron by hand if
+  #     the push is a release. Never publish on doubt.
+  # A manual start and the weekly schedule skip the lookup, as before. A commit
+  # that starts with `chore(release):` (the version bump) is skipped as before.
+  gate:
     runs-on: ubuntu-latest
-    # Skip version-bump commits to prevent infinite loop. A merge commit of the
-    # Sync Release Branch pull request has the default title "Merge pull request
-    # #N from ..." and carries the PR title only as its body, so that case is
-    # matched by the PR title text too: merging a sync PR never starts a publish
-    # run by itself; Publish Electron is started by hand. The text must stay equal
-    # to the title that sync-release-branch.yml gives its pull request, and that
-    # workflow refuses to open the PR when this file does not contain it.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'schedule' ||
-      (!startsWith(github.event.head_commit.message, 'chore(release):') &&
-      !contains(github.event.head_commit.message, 'chore(release): resync release/electron'))
-    # pull-requests: read is for the first step only (look up the merged pull
-    # request of a pushed commit). The token has no write scope here.
+      !startsWith(github.event.head_commit.message, 'chore(release):')
     permissions:
       contents: read
       pull-requests: read
+    outputs:
+      proceed: ${{ steps.lookup.outputs.proceed }}
+    steps:
+      - name: Decide whether this push may publish
+        id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          # The sync workflow names its branch
+          # sync/release-<target>-<run_id>-<run_attempt>; keep both in step.
+          SYNC_HEAD_PATTERN: '^sync/release-electron-[0-9]+-[0-9]+$'
+          BASE_BRANCH: release/electron
+          LOOKUP_ATTEMPTS: '4'
+          LOOKUP_SLEEP_SECONDS: '5'
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "push" ]; then
+            echo "proceed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          stop() {
+            echo "::error::$1 Nothing was published. Start Publish Electron by hand if this push is a release."
+            {
+              echo "### :x: Publish Electron stopped before any build"
+              echo
+              echo "$1 Nothing was published. Start Publish Electron by hand if this push is a release."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+          ATTEMPT=1
+          while true; do
+            REASON=""
+            if PULLS="$(gh api --paginate "repos/$REPO/commits/$SHA/pulls?per_page=100" \
+              | jq -c --arg sha "$SHA" '
+                  select(type == "array") | .[]
+                  | select(.merged_at != null and .merge_commit_sha == $sha)
+                  | {number, repo: .head.repo.full_name, head: .head.ref, base: .base.ref}')"; then
+              COUNT="$(printf '%s' "$PULLS" | grep -c . || true)"
+              if [ "$COUNT" = "1" ]; then
+                break
+              fi
+              REASON="found $COUNT merged pull requests for $SHA, expected exactly one."
+            else
+              REASON="Could not look up the pull request of $SHA."
+            fi
+            if [ "$ATTEMPT" -ge "$LOOKUP_ATTEMPTS" ]; then
+              stop "$REASON"
+            fi
+            ATTEMPT=$((ATTEMPT + 1))
+            sleep "$LOOKUP_SLEEP_SECONDS"
+          done
+
+          NUMBER="$(jq -r '.number' <<<"$PULLS")"
+          if jq -e --arg repo "$REPO" --arg base "$BASE_BRANCH" --arg p "$SYNC_HEAD_PATTERN" \
+            '.repo == $repo and .base == $base and (.head | test($p))' <<<"$PULLS" >/dev/null; then
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### :information_source: No publish run for a sync merge"
+              echo
+              echo "$SHA is the merge of pull request #$NUMBER, made by the Sync Release Branch workflow. Nothing was published. Start Publish Electron by hand when a release is wanted."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "proceed=true" >> "$GITHUB_OUTPUT"
+            echo "$SHA is the merge of pull request #$NUMBER, which is not a sync pull request. Publishing goes on." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  prepare:
+    needs: gate
+    runs-on: ubuntu-latest
+    # Skipped, with every job after it, when the gate skipped (version-bump
+    # commit), failed, or decided not to proceed.
+    if: needs.gate.outputs.proceed == 'true'
     outputs:
       version: ${{ steps.bump.outputs.new_version }}
       tag: ${{ steps.bump.outputs.tag }}
@@ -139,31 +228,6 @@ jobs:
       # Every paid/outward step must positively require publish; missing means no signing/release.
       release_mode: ${{ steps.mode.outputs.release_mode }}
     steps:
-      # Second check for the merge of a Sync Release Branch pull request. The
-      # `if` above skips the run by the marker text in the commit message; this
-      # step covers a merge message that lost the text. It runs before anything
-      # that holds RELEASE_TOKEN. A push whose commit belongs to a merged pull
-      # request from a same-repository sync branch fails here: start Publish
-      # Electron by hand after such a merge. A failed lookup fails the run too.
-      # An empty answer passes, so a direct push is not blocked.
-      - name: Refuse a merged sync pull request
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          if ! PRS="$(gh api "repos/$REPO/commits/$SHA/pulls" --paginate \
-            --jq '.[] | select(.merged_at != null and .head.repo.full_name == "'"$REPO"'" and (.head.ref | test("^sync/release-[a-z]+-[0-9]+-[0-9]+$"))) | .number')"; then
-            echo "::error::Could not look up the pull request of $SHA. Nothing was published. Start Publish Electron by hand if this push is a release."
-            exit 1
-          fi
-          if [ -n "$PRS" ]; then
-            echo "::error::$SHA is the merge of Sync Release Branch pull request(s) $(echo $PRS | tr '\n' ' '). A sync merge never publishes by itself. Start Publish Electron by hand."
-            exit 1
-          fi
-
       - name: Resolve release mode
         id: mode
         env:

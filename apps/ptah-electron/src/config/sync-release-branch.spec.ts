@@ -35,6 +35,7 @@ interface Step {
   name?: string;
   id?: string;
   if?: string;
+  'continue-on-error'?: boolean;
   uses?: string;
   env?: Record<string, string>;
   with?: Record<string, unknown>;
@@ -46,54 +47,37 @@ interface Workflow {
   jobs: { sync: { permissions: Record<string, string>; steps: Step[] } };
 }
 
-/** The `if` of the `prepare` job of a publish-electron.yml file. */
-const prepareCondition = (file: string): string =>
-  (
-    parseYaml(readFileSync(file, 'utf8')) as {
-      jobs: { prepare: { if: string } };
-    }
-  ).jobs.prepare.if;
-const SKIP =
-  "!contains(github.event.head_commit.message, 'chore(release): resync release/electron')";
-
+interface PublishJob {
+  needs?: string | string[];
+  if?: string;
+  permissions?: Record<string, string>;
+  outputs?: Record<string, string>;
+  steps?: Step[];
+}
 interface PublishWorkflow {
   concurrency: { group: string };
-  jobs: {
-    prepare: {
-      if: string;
-      permissions: Record<string, string>;
-      steps: Step[];
-    };
-  };
+  jobs: Record<string, PublishJob>;
 }
-const PUBLISH = parseYaml(read('publish-electron.yml')) as PublishWorkflow;
+const PUBLISH_RAW = read('publish-electron.yml');
+const PUBLISH = parseYaml(PUBLISH_RAW) as PublishWorkflow;
 
-/**
- * Evaluates a GitHub expression for the few functions and contexts that the
- * publish workflow uses here. It is a test double, not GitHub.
- */
+/** A GitHub expression for the few functions and contexts used by `if` here. */
 const evaluate = (
   expression: string,
-  ctx: { message: string; event: string; dryRun?: string },
-): unknown => {
+  ctx: { message: string; event: string },
+): boolean => {
   const js = expression
     .replace(/\s+/g, ' ')
     .replace(/(?<![=!])==/g, '===')
     .replace(/github\.event\.head_commit\.message/g, 'message')
-    .replace(/github\.event\.inputs\.dry-run/g, 'dryRun')
     .replace(/github\.event_name/g, 'eventName');
-  const contains = (a: string, b: string) =>
-    a.toLowerCase().includes(b.toLowerCase());
   const startsWith = (a: string, b: string) =>
     a.toLowerCase().startsWith(b.toLowerCase());
-  return new Function(
-    'message',
-    'eventName',
-    'dryRun',
-    'contains',
-    'startsWith',
-    `return (${js});`,
-  )(ctx.message, ctx.event, ctx.dryRun ?? '', contains, startsWith);
+  return new Function('message', 'eventName', 'startsWith', `return (${js});`)(
+    ctx.message,
+    ctx.event,
+    startsWith,
+  ) as boolean;
 };
 
 const RAW = read('sync-release-branch.yml');
@@ -175,6 +159,27 @@ describe('sync-release-branch workflow: what it may do', () => {
     for (const id of ['pr', 'close']) {
       expect(step(id).env?.['GH_TOKEN']).toBe('${{ secrets.GITHUB_TOKEN }}');
     }
+    // The values that decide which branch and which tree are proposed.
+    expect(step('sync').env?.['SYNC_BRANCH']).toBe(
+      'sync/release-${{ inputs.target }}-${{ github.run_id }}-${{ github.run_attempt }}',
+    );
+    expect(step('sync').env?.['DISCARD_RELEASE_ONLY_CHANGES']).toBe(
+      '${{ inputs.discard_release_only_changes }}',
+    );
+    expect(step('pr').env?.['DISCARD']).toBe(
+      '${{ inputs.discard_release_only_changes }}',
+    );
+    expect(step('pr').env?.['SYNC_BRANCH']).toBe(
+      '${{ steps.sync.outputs.sync_branch }}',
+    );
+    expect(step('close').env?.['CURRENT']).toBe(
+      '${{ steps.sync.outputs.sync_branch }}',
+    );
+    // No step is switched off or allowed to fail.
+    for (const x of STEPS) {
+      expect(x.if ?? '').not.toMatch(/^\s*(false|0)\s*$/);
+      expect(x['continue-on-error']).toBeUndefined();
+    }
   });
 
   it('names the PR like a release commit and says what merging starts', () => {
@@ -182,14 +187,12 @@ describe('sync-release-branch workflow: what it may do', () => {
     expect(open.run).toContain('SUBJECT="chore(release): resync');
     expect(open.run).toContain('What merging this pull request starts');
     const report = STEPS.find((s) => s.name === 'Report the open pull request');
-    expect(report?.run).toContain('does not start a publish run');
+    expect(report?.run).toContain('gate ends that push without publishing');
     expect(report?.run).toContain('deploys on every push');
   });
 
   it('matches the push triggers that make that text true', () => {
-    expect(read('publish-electron.yml')).toMatch(
-      /push:\s+branches:\s+- 'release\/electron'/,
-    );
+    expect(PUBLISH_RAW).toMatch(/push:\s+branches:\s+- 'release\/electron'/);
     expect(read('deploy-docs.yml')).toMatch(
       /push:\s+branches:\s+- release\/docs/,
     );
@@ -197,216 +200,281 @@ describe('sync-release-branch workflow: what it may do', () => {
       /push:\s+branches:\s+- release\/landing/,
     );
   });
+});
 
-  describe('merging the sync PR does not start a publish run', () => {
-    // The `prepare` job of publish-electron.yml gates every other job. Evaluate
-    // its `if` for the commit messages GitHub writes for a push to
-    // release/electron (the repository default for a merge commit is
-    // "Merge pull request #N from <head>" with the PR title as body).
-    const prepareIf = PUBLISH.jobs.prepare.if;
-    const runsFor = (message: string, event = 'push'): boolean =>
-      evaluate(prepareIf, { message, event }) as boolean;
-    const subject =
-      'chore(release): resync release/electron with main @ 0123456789';
+describe('publish-electron gate: a merged sync pull request publishes nothing', () => {
+  const SHA = '0123456789abcdef0123456789abcdef01234567';
+  const REPO = 'Hive-Academy/PtahCode';
+  const GATE = PUBLISH.jobs['gate'];
+  const lookup = GATE.steps?.[0] as Step;
 
-    it('skips the default merge message of a sync PR', () => {
-      expect(
-        runsFor(
-          `Merge pull request #2300 from Hive-Academy/sync/release-electron-1-1\n\n${subject}`,
+  interface Pull {
+    number?: number;
+    merged?: boolean;
+    sha?: string;
+    repo?: string;
+    head?: string;
+    base?: string;
+    title?: string;
+  }
+  const page = (pulls: Pull[]) =>
+    JSON.stringify(
+      pulls.map((p) => ({
+        number: p.number ?? 77,
+        title: p.title ?? 'x',
+        merged_at: p.merged === false ? null : '2026-01-01T00:00:00Z',
+        merge_commit_sha: p.sha ?? SHA,
+        head: {
+          ref: p.head ?? 'feat/something',
+          repo: { full_name: p.repo ?? REPO },
+        },
+        base: { ref: p.base ?? 'release/electron' },
+      })),
+    );
+
+  /**
+   * Runs the real lookup step. `gh` is a stub that answers each call from the
+   * list of responses (the last one repeats); `error` makes a call fail.
+   */
+  const run = (
+    responses: Array<Pull[] | 'error'>,
+    event = 'push',
+    attempts = '3',
+  ) => {
+    const dir = mkdtempSync(join(tmpdir(), 'publish-gate-spec-'));
+    try {
+      const bin = join(dir, 'bin');
+      mkdirSync(bin);
+      responses.forEach((r, n) =>
+        writeFileSync(
+          join(dir, `resp-${n}`),
+          r === 'error' ? 'ERROR' : page(r),
         ),
-      ).toBe(false);
-    });
+      );
+      writeFileSync(join(dir, 'calls'), '0');
+      writeFileSync(
+        join(bin, 'gh'),
+        `#!/bin/bash
+[ "$1" = "api" ] || { echo "unexpected gh call: $*" >&2; exit 2; }
+echo "$*" >> "${dir}/urls"
+N=$(cat "${dir}/calls"); echo $((N + 1)) > "${dir}/calls"
+LAST=$(( ${responses.length} - 1 ))
+I=$(( N > LAST ? LAST : N ))
+[ "$(cat "${dir}/resp-$I")" = "ERROR" ] && exit 1
+cat "${dir}/resp-$I"
+`,
+        { mode: 0o755 },
+      );
+      const out = join(dir, 'out.txt');
+      const summary = join(dir, 'summary.md');
+      writeFileSync(out, '');
+      writeFileSync(summary, '');
+      const result = spawnSync('bash', ['-c', lookup.run as string], {
+        encoding: 'utf8',
+        env: {
+          PATH: `${bin}:${process.env['PATH']}`,
+          HOME: dir,
+          GH_TOKEN: 'unused',
+          EVENT_NAME: event,
+          REPO,
+          SHA,
+          SYNC_HEAD_PATTERN: lookup.env?.['SYNC_HEAD_PATTERN'] ?? '',
+          BASE_BRANCH: lookup.env?.['BASE_BRANCH'] ?? '',
+          LOOKUP_ATTEMPTS: attempts,
+          LOOKUP_SLEEP_SECONDS: '0',
+          GITHUB_OUTPUT: out,
+          GITHUB_STEP_SUMMARY: summary,
+        },
+      });
+      return {
+        status: result.status,
+        out: result.stdout + result.stderr,
+        output: readFileSync(out, 'utf8'),
+        summary: readFileSync(summary, 'utf8'),
+        calls: Number(readFileSync(join(dir, 'calls'), 'utf8')),
+        url: existsSync(join(dir, 'urls'))
+          ? readFileSync(join(dir, 'urls'), 'utf8')
+          : '',
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const SYNC = { head: 'sync/release-electron-123-1' };
 
-    it('skips a hand-typed chore(release) title as before', () => {
-      expect(runsFor('chore(release): publish Electron v2.2.0 (#2242)')).toBe(
-        false,
+  it('ends without publishing for the merge of a sync pull request', () => {
+    const result = run([[SYNC]]);
+    expect(result.status).toBe(0);
+    expect(result.output).toContain('proceed=false');
+    expect(result.summary).toContain('Nothing was published');
+    expect(result.url).toContain(`commits/${SHA}/pulls`);
+  });
+
+  it('does not read the commit message, so an edited title or body changes nothing', () => {
+    expect(JSON.stringify(GATE.steps)).not.toMatch(
+      /head_commit|\.title|\.body/,
+    );
+    // Whatever the pull request is called, the head of the pull request decides.
+    const result = run([[{ ...SYNC, title: 'a release: publish 3.0.0' }]]);
+    expect(result.output).toContain('proceed=false');
+  });
+
+  it('lets an ordinary release pull request publish', () => {
+    const result = run([[{ head: 'feat/something' }]]);
+    expect(result.status).toBe(0);
+    expect(result.output).toContain('proceed=true');
+  });
+
+  it('lets a pull request from a fork with a sync name publish (not trusted as a sync PR)', () => {
+    const result = run([[{ ...SYNC, repo: 'someone/fork' }]]);
+    expect(result.output).toContain('proceed=true');
+  });
+
+  it('treats another name form, another base and another target as ordinary', () => {
+    expect(run([[{ head: 'sync/release-electron-my-fix' }]]).output).toContain(
+      'proceed=true',
+    );
+    expect(run([[{ head: 'sync/release-docs-123-1' }]]).output).toContain(
+      'proceed=true',
+    );
+    expect(run([[{ ...SYNC, base: 'main' }]]).output).toContain('proceed=true');
+  });
+
+  it('stops with an error, after retries, when no pull request is found', () => {
+    const result = run([[]], 'push', '3');
+    expect(result.status).not.toBe(0);
+    expect(result.calls).toBe(3);
+    expect(result.out).toContain('Start Publish Electron by hand');
+    expect(result.output).not.toContain('proceed=true');
+  });
+
+  it('stops with an error when several pull requests match', () => {
+    const result = run([[{ number: 1 }, { number: 2, head: 'x' }]]);
+    expect(result.status).not.toBe(0);
+    expect(result.out).toContain('expected exactly one');
+    expect(result.output).not.toContain('proceed=true');
+  });
+
+  it('stops with an error when the lookup fails, and never publishes on it', () => {
+    const result = run(['error']);
+    expect(result.status).not.toBe(0);
+    expect(result.out).toContain('Could not look up');
+    expect(result.output).not.toContain('proceed');
+  });
+
+  it('ignores a pull request that was not merged or merged another commit', () => {
+    expect(run([[{ merged: false }]]).status).not.toBe(0);
+    expect(run([[{ sha: 'f'.repeat(40) }]]).status).not.toBe(0);
+  });
+
+  it('retries a short moment: a later answer is used', () => {
+    const result = run([[], [SYNC]]);
+    expect(result.status).toBe(0);
+    expect(result.output).toContain('proceed=false');
+    expect(result.calls).toBe(2);
+  });
+
+  it('does not look anything up for a manual start or the weekly schedule', () => {
+    for (const event of ['workflow_dispatch', 'schedule']) {
+      const result = run(['error'], event);
+      expect(result.status).toBe(0);
+      expect(result.output).toContain('proceed=true');
+      expect(result.calls).toBe(0);
+    }
+  });
+
+  it('is read only: the token, the scopes and no checkout or secret', () => {
+    expect(GATE.permissions).toEqual({
+      contents: 'read',
+      'pull-requests': 'read',
+    });
+    expect(GATE.steps).toHaveLength(1);
+    expect(lookup.env?.['GH_TOKEN']).toBe('${{ github.token }}');
+    expect(JSON.stringify(GATE)).not.toContain('secrets.');
+  });
+
+  it('uses the branch form that the sync workflow generates', () => {
+    const pattern = new RegExp(lookup.env?.['SYNC_HEAD_PATTERN'] ?? '(');
+    const generated = (step('sync').env?.['SYNC_BRANCH'] as string)
+      .replace('${{ inputs.target }}', 'electron')
+      .replace('${{ github.run_id }}', '52997680921')
+      .replace('${{ github.run_attempt }}', '2');
+    expect(generated).toBe('sync/release-electron-52997680921-2');
+    expect(pattern.test(generated)).toBe(true);
+    expect(pattern.test(generated.replace('electron', 'docs'))).toBe(false);
+    expect(lookup.env?.['BASE_BRANCH']).toBe('release/electron');
+  });
+
+  describe('every later job depends on the decision', () => {
+    const needsOf = (name: string): string[] => {
+      const n = PUBLISH.jobs[name].needs ?? [];
+      return Array.isArray(n) ? n : [n];
+    };
+    const reaches = (
+      name: string,
+      target: string,
+      seen = new Set<string>(),
+    ): boolean => {
+      if (seen.has(name)) return false;
+      seen.add(name);
+      return needsOf(name).some(
+        (d) => d === target || reaches(d, target, seen),
+      );
+    };
+
+    it('lists the jobs, and every job except the gate needs it, directly or not', () => {
+      expect(Object.keys(PUBLISH.jobs)).toEqual([
+        'gate',
+        'prepare',
+        'build',
+        'release',
+        'store',
+      ]);
+      for (const name of Object.keys(PUBLISH.jobs).filter(
+        (n) => n !== 'gate',
+      )) {
+        expect(reaches(name, 'gate')).toBe(true);
+      }
+      expect(needsOf('prepare')).toEqual(['gate']);
+      expect(PUBLISH.jobs['prepare'].if).toBe(
+        "needs.gate.outputs.proceed == 'true'",
       );
     });
 
-    it('still runs for another merge, and for a manual start', () => {
-      expect(
-        runsFor(
-          'Merge pull request #2080 from Hive-Academy/main\n\nrelease: publish Electron v2.1.5',
-        ),
-      ).toBe(true);
-      expect(runsFor(subject, 'workflow_dispatch')).toBe(true);
-    });
-
-    it('still runs for a release merge whose body only mentions a resync', () => {
-      expect(
-        runsFor(
-          'Merge pull request #2400 from Hive-Academy/main\n\nrelease: publish Electron v2.3.0 after a resync of the release branch',
-        ),
-      ).toBe(true);
-      expect(
-        runsFor(
-          'Merge pull request #2401 from Hive-Academy/main\n\nrelease: publish Electron v2.3.1 (chore(release): resync release/docs was done before)',
-        ),
-      ).toBe(true);
-    });
-
-    it('uses the same title text as the sync workflow', () => {
-      const created = /SUBJECT="([^"]+)"/.exec(step('pr').run ?? '');
-      expect(created).not.toBeNull();
-      const title = (created?.[1] ?? '')
-        .replace('$BRANCH', 'release/electron')
-        .replace(/ @ .*$/, '');
-      expect(title).toBe('chore(release): resync release/electron with main');
-      const literal =
-        /contains\(github\.event\.head_commit\.message, '([^']+)'\)/.exec(
-          prepareIf,
+    it('lets no job run when its needed job was skipped or failed', () => {
+      for (const job of Object.values(PUBLISH.jobs)) {
+        expect(job.if ?? '').not.toMatch(
+          /always\(\)|cancelled\(\)|failure\(\)|success\(\)/,
         );
-      expect(literal?.[1]).toBeDefined();
-      expect(title.startsWith(literal?.[1] ?? 'missing')).toBe(true);
-      expect(literal?.[1]).toBe('chore(release): resync release/electron');
-    });
-
-    it('skips a release whose message only quotes the marker (fail safe: start it by hand)', () => {
-      // A genuine release that quotes the title of a sync PR is skipped. This
-      // is accepted: a skipped run publishes nothing, and the release is
-      // started by hand.
-      expect(
-        runsFor(
-          'Merge pull request #2402 from Hive-Academy/main\n\nrelease: publish v2.3.2, see chore(release): resync release/electron',
-        ),
-      ).toBe(false);
-    });
-
-    it('does not start a scheduled or manual run less than before', () => {
-      expect(
-        runsFor('chore(release): resync release/electron', 'schedule'),
-      ).toBe(true);
-    });
-  });
-
-  describe('a skipped push does not take the place of a release', () => {
-    const group = (ctx: {
-      message: string;
-      event: string;
-      dryRun?: string;
-    }) => {
-      const expr = /\$\{\{(.*)\}\}/s.exec(PUBLISH.concurrency.group)?.[1] ?? '';
-      return evaluate(expr, ctx);
-    };
-    const subject =
-      'chore(release): resync release/electron with main @ 0123456789';
-
-    it('puts a skipped push in its own group', () => {
-      expect(
-        group({
-          event: 'push',
-          message: `Merge pull request #1 from Hive-Academy/sync/release-electron-1-1\n\n${subject}`,
-        }),
-      ).toBe('skipped');
-      expect(
-        group({ event: 'push', message: 'chore(release): bump to 2.3.0' }),
-      ).toBe('skipped');
-    });
-
-    it('keeps the group of a real release, a dry run and a schedule', () => {
-      expect(
-        group({
-          event: 'push',
-          message: 'Merge pull request #2 from x/main\n\nrelease',
-        }),
-      ).toBe('publish');
-      expect(
-        group({ event: 'workflow_dispatch', message: '', dryRun: 'false' }),
-      ).toBe('publish');
-      expect(
-        group({ event: 'workflow_dispatch', message: '', dryRun: 'true' }),
-      ).toBe('dry-run');
-      expect(group({ event: 'schedule', message: '' })).toBe('dry-run');
-    });
-  });
-
-  describe('the second check for a merged sync pull request', () => {
-    const SHA = '0123456789abcdef0123456789abcdef01234567';
-    const REPO = 'Hive-Academy/PtahCode';
-    const refuse = PUBLISH.jobs.prepare.steps[0];
-    const pull = (
-      ref: string,
-      opts: { merged?: boolean; repo?: string } = {},
-    ) => ({
-      number: 77,
-      merged_at: opts.merged === false ? null : '2026-01-01T00:00:00Z',
-      head: { ref, repo: { full_name: opts.repo ?? REPO } },
-    });
-    // A stub `gh api` that runs the real --jq filter with jq on a fixture.
-    const run = (pulls: unknown[], failLookup = false) => {
-      const dir = mkdtempSync(join(tmpdir(), 'publish-refuse-spec-'));
-      try {
-        const bin = join(dir, 'bin');
-        mkdirSync(bin);
-        writeFileSync(join(dir, 'pulls.json'), JSON.stringify(pulls));
-        writeFileSync(
-          join(bin, 'gh'),
-          `#!/bin/bash
-[ "$1" = "api" ] || exit 2
-${failLookup ? 'exit 1' : ''}
-EXPR=""
-while [ $# -gt 0 ]; do
-  if [ "$1" = "--jq" ]; then shift; EXPR="$1"; fi
-  shift
-done
-jq -r "$EXPR" "${join(dir, 'pulls.json')}"
-`,
-          { mode: 0o755 },
-        );
-        const result = spawnSync('bash', ['-c', refuse.run as string], {
-          encoding: 'utf8',
-          env: {
-            PATH: `${bin}:${process.env['PATH']}`,
-            HOME: dir,
-            GH_TOKEN: 'unused',
-            REPO,
-            SHA,
-          },
-        });
-        return { status: result.status, out: result.stdout + result.stderr };
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
       }
-    };
-
-    it('is the first step, only for push events, with read-only scopes', () => {
-      expect(refuse.name).toBe('Refuse a merged sync pull request');
-      expect(refuse.if).toBe("github.event_name == 'push'");
-      expect(PUBLISH.jobs.prepare.permissions).toEqual({
-        contents: 'read',
-        'pull-requests': 'read',
-      });
-      expect(refuse.env?.['GH_TOKEN']).toBe('${{ github.token }}');
-      expect(JSON.stringify(refuse)).not.toContain('RELEASE_TOKEN');
+      expect(PUBLISH.jobs['build'].if).toBeUndefined();
+      for (const name of ['build', 'release', 'store']) {
+        expect(needsOf(name)).toContain('prepare');
+      }
     });
+  });
 
-    it('fails for the merge of a same-repository sync pull request', () => {
-      const result = run([pull('sync/release-electron-123-1')]);
-      expect(result.status).not.toBe(0);
-      expect(result.out).toContain('Start Publish Electron by hand');
-    });
+  it('skips the version-bump commit, a manual start and the schedule as before', () => {
+    const gateIf = GATE.if as string;
+    const runs = (message: string, event = 'push') =>
+      evaluate(gateIf, { message, event });
+    expect(runs('chore(release): bump version to 2.3.0')).toBe(false);
+    expect(runs('Merge pull request #2 from x/y\n\nrelease: publish')).toBe(
+      true,
+    );
+    expect(runs('chore(release): bump', 'workflow_dispatch')).toBe(true);
+    expect(runs('', 'schedule')).toBe(true);
+  });
 
-    it('passes for an ordinary release pull request', () => {
-      expect(run([pull('feat/something')]).status).toBe(0);
-      expect(run([]).status).toBe(0);
-    });
+  it('does not decide by commit message text any more', () => {
+    expect(PUBLISH_RAW).not.toContain('resync release/electron');
+  });
 
-    it('passes for a fork branch, an unmerged pull request and another name form', () => {
-      expect(
-        run([pull('sync/release-electron-123-1', { repo: 'someone/fork' })])
-          .status,
-      ).toBe(0);
-      expect(
-        run([pull('sync/release-electron-123-1', { merged: false })]).status,
-      ).toBe(0);
-      expect(run([pull('sync/release-electron-my-fix')]).status).toBe(0);
-    });
-
-    it('fails closed when the lookup fails', () => {
-      const result = run([], true);
-      expect(result.status).not.toBe(0);
-      expect(result.out).toContain('Could not look up');
-    });
+  it('keeps the concurrency group of main and says the known limit', () => {
+    expect(PUBLISH.concurrency.group).toBe(
+      "publish-electron-${{ (github.event_name == 'schedule' || github.event.inputs.dry-run == 'true') && 'dry-run' || 'publish' }}",
+    );
+    expect(PUBLISH_RAW).toContain('KNOWN LIMIT');
   });
 });
 
@@ -428,7 +496,7 @@ BODY=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --base|--head|--title) echo "$1=$2" >> "${calls}"; shift 2 ;;
-    --body-file) BODY="$2"; echo "body-has-marker=$(grep -c 'chore(release): resync release/electron' "$BODY")" >> "${calls}"; shift 2 ;;
+    --body-file) BODY="$2"; echo "body-names-gate=$(grep -c 'gate. job of Publish Electron' "$BODY")" >> "${calls}"; shift 2 ;;
     *) echo "unexpected arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -481,7 +549,7 @@ echo "https://github.com/Hive-Academy/PtahCode/pull/4242"
       '--base=release/electron',
       '--head=sync/release-electron-9-1',
       '--title=chore(release): resync release/electron with main @ 0123456789',
-      'body-has-marker=1',
+      'body-names-gate=1',
     ]);
     expect(result.outputs).toContain('number=4242');
     expect(result.summary).toContain(
@@ -496,13 +564,20 @@ describe('sync-release-branch workflow: closing superseded pull requests', () =>
     ref: string;
     repo?: string;
     user?: string;
+    base?: string;
   }
   const REPO = 'Hive-Academy/PtahCode';
   // A stub `gh` that answers the REST list and records closes.
   const run = (
     pulls: Pull[],
     failFor = '',
-  ): { status: number | null; closed: string[]; out: string; api: string } => {
+  ): {
+    status: number | null;
+    closed: string[];
+    out: string;
+    api: string;
+    summary: string;
+  } => {
     const dir = mkdtempSync(join(tmpdir(), 'sync-close-spec-'));
     try {
       const bin = join(dir, 'bin');
@@ -513,6 +588,7 @@ describe('sync-release-branch workflow: closing superseded pull requests', () =>
         pulls.map((p) => ({
           number: p.number,
           head: { ref: p.ref, repo: { full_name: p.repo ?? REPO } },
+          base: { ref: p.base ?? 'release/electron' },
           user: { login: p.user ?? 'github-actions[bot]' },
         })),
       );
@@ -522,7 +598,7 @@ describe('sync-release-branch workflow: closing superseded pull requests', () =>
 if [ "$1" = "api" ]; then echo "$*" > "${log}.api"; echo '${list}'; exit 0; fi
 if [ "$1 $2" = "pr close" ]; then
   echo "$3" >> "${log}"
-  case "$*" in *"--delete-branch"*) ;; *) echo "close without --delete-branch" >&2; exit 3 ;; esac
+  case "$*" in *"--delete-branch"*|*" -d"*) echo "a branch must not be deleted" >&2; exit 3 ;; esac
   [ "$3" = "${failFor}" ] && exit 1
   exit 0
 fi
@@ -530,6 +606,8 @@ exit 2
 `,
         { mode: 0o755 },
       );
+      const summaryFile = join(dir, 'summary.md');
+      writeFileSync(summaryFile, '');
       const result = spawnSync('bash', ['-c', step('close').run as string], {
         encoding: 'utf8',
         env: {
@@ -541,9 +619,11 @@ exit 2
           REPO,
           CURRENT: 'sync/release-electron-200-1',
           RUN_URL: 'https://example.invalid/run',
+          GITHUB_STEP_SUMMARY: summaryFile,
         },
       });
       return {
+        summary: readFileSync(summaryFile, 'utf8'),
         status: result.status,
         closed: readFileSync(log, 'utf8').split('\n').filter(Boolean),
         out: result.stdout + result.stderr,
@@ -565,12 +645,17 @@ exit 2
       { number: 15, ref: 'sync/release-docs-100-1' },
       // A fork's branch is never touched.
       { number: 14, ref: 'sync/release-electron-300-1', repo: 'someone/fork' },
+      // Another base branch is not this release branch.
+      { number: 17, ref: 'sync/release-electron-400-1', base: 'main' },
     ]);
     expect(result).toMatchObject({ status: 0, closed: ['11'] });
     // The list is limited to open pull requests into the release branch.
     expect(result.api).toContain('--paginate');
     expect(result.api).toContain('state=open');
     expect(result.api).toContain('base=release/electron');
+    // A close never deletes the branch; the branch is listed in the summary.
+    expect(result.summary).toContain('sync/release-electron-100-1');
+    expect(result.summary).toContain('#11');
   });
 
   it("stops without closing anything when a look-alike PR is not the bot's", () => {
@@ -583,8 +668,17 @@ exit 2
     expect(result.out).toContain('were not opened by this workflow');
   });
 
-  it('fails the run when a close fails', () => {
-    expect(run([own], '11').status).not.toBe(0);
+  it('fails the run when a close fails, names the number and reports it', () => {
+    const result = run(
+      [own, { number: 18, ref: 'sync/release-electron-102-1' }],
+      '11',
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.out).toContain('#11');
+    expect(result.out).toContain('already open');
+    // The other superseded pull request is still closed.
+    expect(result.closed).toEqual(['11', '18']);
+    expect(result.summary).toContain('#11');
   });
 });
 
@@ -677,12 +771,6 @@ describe('sync-release-branch workflow: the sync step on real git', () => {
     git(dir, 'init', '--bare', '-b', 'main', origin);
     git(dir, 'clone', origin, clone);
     git(clone, 'checkout', '-b', 'main');
-    mkdirSync(join(clone, '.github', 'workflows'), { recursive: true });
-    writeFileSync(
-      join(clone, '.github', 'workflows', 'publish-electron.yml'),
-      read('publish-electron.yml'),
-    );
-    git(clone, 'add', '.github');
     commit('a.txt', 'a\n', 'A');
     git(clone, 'push', 'origin', 'main');
     git(clone, 'push', 'origin', 'main:refs/heads/release/electron');
@@ -783,94 +871,6 @@ describe('sync-release-branch workflow: the sync step on real git', () => {
     );
     expect(git(origin, 'rev-parse', `${synced}^1`)).toBe(releaseBefore);
     expect(originRef('refs/heads/release/electron')).toBe(releaseBefore);
-  });
-
-  it('pushes a proposed commit whose publish workflow has the skip text', () => {
-    const main = commit('b.txt', 'b\n', 'B');
-    git(clone, 'push', 'origin', 'main');
-    const run = runSync();
-    expect(run.status).toBe(0);
-    expect(originRef('refs/heads/sync/release-electron-1-1')).toBe(main);
-  });
-
-  it('pushes nothing when the publish workflow in the proposed commit lacks the skip text', () => {
-    // Main drops the skip condition, for example a rename of one side only.
-    const file = join(clone, '.github', 'workflows', 'publish-electron.yml');
-    const original = readFileSync(file, 'utf8');
-    writeFileSync(
-      file,
-      original.split('resync release/electron').join('resync'),
-    );
-    expect(prepareCondition(file)).not.toContain('resync release/electron');
-    expect(original).not.toBe(readFileSync(file, 'utf8'));
-    git(clone, 'add', '.github');
-    git(clone, 'commit', '-m', 'rename one side');
-    git(clone, 'push', 'origin', 'main');
-
-    const run = runSync();
-
-    expect(run.status).not.toBe(0);
-    expect(run.stdout).toContain('Nothing was pushed or opened');
-    expect(originHas('refs/heads/sync/release-electron-1-1')).toBe(false);
-  });
-
-  it('pushes nothing when the negation of the skip condition is lost', () => {
-    const file = join(clone, '.github', 'workflows', 'publish-electron.yml');
-    // The real condition has the skip text; the fixture must change exactly it.
-    expect(prepareCondition(file)).toContain(SKIP);
-    writeFileSync(
-      file,
-      readFileSync(file, 'utf8').replace(
-        "(!startsWith(github.event.head_commit.message, 'chore(release):') &&\n      !contains(",
-        "(!startsWith(github.event.head_commit.message, 'chore(release):') &&\n      contains(",
-      ),
-    );
-    expect(prepareCondition(file)).not.toContain(SKIP);
-    git(clone, 'add', '.github');
-    git(clone, 'commit', '-m', 'lose the negation');
-    git(clone, 'push', 'origin', 'main');
-
-    const run = runSync();
-
-    expect(run.status).not.toBe(0);
-    expect(run.stdout).toContain('Nothing was pushed or opened');
-    expect(originHas('refs/heads/sync/release-electron-1-1')).toBe(false);
-  });
-
-  it.each([
-    [
-      'a positive contains',
-      "!contains(github.event.head_commit.message, 'chore(release): resync release/electron'))",
-      "contains(github.event.head_commit.message, 'chore(release): resync release/electron'))",
-    ],
-    [
-      'a longer literal',
-      "      !contains(github.event.head_commit.message, 'chore(release): resync release/electron'))",
-      "      !contains(github.event.head_commit.message, 'chore(release): resync release/electron with main'))",
-    ],
-    [
-      'a commented-out condition',
-      "      !contains(github.event.head_commit.message, 'chore(release): resync release/electron'))",
-      "      # !contains(github.event.head_commit.message, 'chore(release): resync release/electron'))",
-    ],
-  ])('pushes nothing for %s', (_name, from, to) => {
-    const file = join(clone, '.github', 'workflows', 'publish-electron.yml');
-    const before = readFileSync(file, 'utf8');
-    expect(before).toContain(from);
-    const condition = prepareCondition(file);
-    writeFileSync(file, before.replace(from, to));
-    expect(readFileSync(file, 'utf8')).not.toBe(before);
-    // The fixture must change the condition of the prepare job itself.
-    expect(prepareCondition(file)).not.toBe(condition);
-    git(clone, 'add', '.github');
-    git(clone, 'commit', '-m', 'weaken the skip');
-    git(clone, 'push', 'origin', 'main');
-
-    const run = runSync();
-
-    expect(run.status).not.toBe(0);
-    expect(run.stdout).toContain('Nothing was pushed or opened');
-    expect(originHas('refs/heads/sync/release-electron-1-1')).toBe(false);
   });
 
   it('never overwrites an existing sync branch', () => {

@@ -16,7 +16,7 @@ is rejected with GH013 ("Changes must be made through a pull request") - run
 ## Scope
 
 Restructure `.github/workflows/sync-release-branch.yml` (and teach the `prepare` job of
-`publish-electron.yml` to skip the merge of a sync PR, see item 3):
+`publish-electron.yml` to decide a push by its merged pull request, see item 3):
 
 1. Push the built commit (or main itself for a fast-forward) to a throwaway
    `sync/release-<target>-<run_id>-<run_attempt>` branch instead of `release/<target>`.
@@ -27,14 +27,15 @@ Restructure `.github/workflows/sync-release-branch.yml` (and teach the `prepare`
    never dispatches `publish-electron`, `deploy-docs`, `deploy-landing` or any store
    workflow. A person merges the PR by hand after review and
    starts the Publish Electron workflow by hand. Merging does not start a publish run:
-   `publish-electron.yml` (job `prepare`) skips a push whose message contains
-   `chore(release): resync release/electron`, and this workflow refuses to push when the
-   proposed commit's publish workflow lacks that text. A second check (first step of `prepare`)
-   fails a push whose commit belongs to a merged sync PR, if the text was edited away. The `trigger_pipeline` and `bump` inputs are removed.
+   the new `gate` job of `publish-electron.yml` looks up the pull request of the pushed
+   commit and ends the run without publishing for a merge of a sync PR (this repository,
+   base `release/electron`, head `sync/release-electron-<n>-<n>`). It never reads the commit
+   message. A failed or unclear lookup stops the run with an error. The `trigger_pipeline`
+   and `bump` inputs are removed.
 4. Keep the fail-closed / discard semantics of #1662 and the pinned-main-SHA
    verification of #1665.
-5. Close superseded sync PRs of the same target and delete their branches after opening the
-   new one, only those this workflow opened itself (same repository, opened by the Actions
+5. Close superseded sync PRs of the same target and close them after opening the
+   new one (branches are left and listed in the summary), only those this workflow opened itself (same repository, opened by the Actions
    bot, exact generated branch form; a look-alike from anyone else stops the run, and a
    failed close fails the run), so an older sync PR cannot be merged after a newer one.
 6. Least privilege: checkout and the sync-branch push use the default `GITHUB_TOKEN`
@@ -56,10 +57,16 @@ in `tools/ci/whole-tree-specs.mjs`.
   main, same tree with different history, release-only drift (fail closed), discard
   rebuild, real conflict (fail closed), identical trees after both sides changed.
 - `apps/ptah-electron/src/config/sync-release-branch.spec.ts` (a whole-tree spec) runs the
-  sync step on real git repositories, the closing step against a stub `gh`, and evaluates
-  the real publish `if` for four kinds of commit message.
+  sync step on real git repositories, the closing step and the PR creation against stub
+  `gh` commands, and the real `gate` lookup step against a stub `gh` with real `jq`
+  (sync PR, ordinary PR, no PR, several, API error, fork with a sync name, edited
+  title, retry), and checks that every later job needs the gate.
 
 ## What only a real dispatch can verify
+
+- The `gate` lookup itself: that `commits/{sha}/pulls` returns the merged sync PR for the
+  merge commit of a real push to `release/electron`. Read-only calls for past merges
+  (#2242, #1667) returned exactly their own PR with `merge_commit_sha` equal to the commit.
 
 - That `GITHUB_TOKEN` can create a pull request into `release/*` (the repository setting is
   on; no workflow runs on such a PR).
