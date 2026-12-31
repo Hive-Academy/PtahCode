@@ -1,28 +1,31 @@
 # Context: unsent text drafts in the remote browser client
 
 ## Design notes
-- Scope: only the remote browser client (`VSCodeService.isRemoteClient`). The desktop app writes nothing new.
-- Storage: one localStorage key `ptah.remote.drafts.v1` (per origin, so per paired host). Entries by tab id: `{ text, at }`.
-  Tab ids are persisted with the tab set, so they are stable over a reload.
-- Text only. Debounced write (300 ms), plus flush on `visibilitychange` (hidden) and `pagehide`.
-  The write reads the current value at write time, so a late timer cannot bring back a sent draft.
-- Restore: when a composer shows a tab that has no draft in memory. Never sent automatically.
-- Removed on send, on clear, on tab close, and by the bridge when the device token is deleted
-  (unpair, sign-out, revoked, expired, access turned off).
-- Limits: 7 days, 20 000 characters per draft (above: memory only), 50 drafts (oldest out).
-- Two browser tabs: last write wins; each write re-reads the stored map, so other drafts are kept.
 
-## Decisions and limits
-- Drafts are removed when the device token is removed (bridge) and when a new pairing stores a token (pair page).
-- A send in flight (composer and voice send) stops the stored copy until the send ends, so a discarded page cannot bring back sent text.
-  If the page dies during a send, text typed meanwhile is lost; this is accepted.
-- Writes need the device token in storage, so a late flush after sign-out writes nothing.
-- Accepted limits: removing a workspace folder leaves its drafts until they expire (7 days); turning access off from the desktop
-  keeps the token until the next connect (the drafts go with it); closing a chat that was not opened since a reload removes its
-  draft without a warning; text typed while no chat tab exists is not stored.
-- The e2e scenario is `apps/ptah-electron-e2e/src/remote-continuity/drafts.measure.ts` (run with `run-remote-continuity.sh drafts.measure.ts`).
-- Accepted (Codex review, final code): (1) with two browser tabs on one origin, a tab that was paired earlier and finishes a send after another
-  tab paired again can store its old text under the new pairing (the guard checks that a token exists, not which one);
-  (2) the stored map is read and written in two steps, so another tab's write between them can bring back a removed entry of a
-  different chat. Both need exact timing across tabs and stay inside one browser of the same user. Follow-up: a non-secret pairing id
-  set at pairing and checked on every read and write, and one write per entry.
+- Scope: only the remote browser client (`VSCodeService.isRemoteClient`). The desktop app writes nothing new.
+- Storage: one localStorage entry per chat, key `ptah.remote.drafts.v1.` plus the tab id, value `{ text, updatedAt }`.
+  Tab ids are stored with the tab set, so they are stable over a reload. localStorage is per origin, so drafts are separate per host.
+- Text only. Debounced write (300 ms), plus a flush on `visibilitychange` (hidden) and `pagehide`.
+  The write reads the draft in memory at write time, so a late timer cannot bring back a sent draft.
+- Restore: when a composer shows a tab that has no draft in memory. Never sent automatically.
+- Limits: 7 days, 20 000 characters (above: memory only), 50 drafts (oldest out). Expired and invalid entries are removed when the app starts.
+- Pairing: a page reads the device token once at start (memory only, never stored or logged) and uses storage only while the browser still
+  holds the same token. After a new pairing or a sign-out in another tab, that page stores, restores and removes nothing more.
+- Removal: send (also a send in flight, text and voice), clear or blank text, tab close, the bridge when the device token is removed
+  (sign-out, revoked, expired, access turned off from this browser), and the pair page on a new pairing: both remove every key with the prefix and no other key.
+- Two browser tabs on one chat: last write wins. A write or removal touches only its own chat.
+
+## Accepted limits
+
+- Removing a workspace folder leaves its drafts until they expire (7 days).
+- Turning access off from the desktop keeps the token until the next connect; the drafts go with it. Text of a chat that was not opened since a reload
+  is removed without a warning when that chat is closed. Text typed while no chat tab exists is not stored.
+- Cross-tab micro races (review by Codex): the token check and the storage call are two steps, so a pairing rotation in another tab exactly between them,
+  or a failing cleanup on the pair page, can let an old page touch a new pairing's draft of the same chat; eviction at 51 entries can drop a chat that
+  another tab updated at the same moment. Each needs exact timing across tabs of one user in one browser. Follow-up: a non-secret pairing generation in the keys.
+- The token is read when the draft store is created, not when the bridge connects.
+- If the page dies during a send, text typed meanwhile is lost.
+
+## Check
+
+`apps/ptah-electron-e2e/src/remote-continuity/drafts.measure.ts` (run with `run-remote-continuity.sh drafts.measure.ts`): real paired browser, no model.
