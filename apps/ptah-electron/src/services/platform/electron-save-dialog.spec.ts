@@ -1,52 +1,93 @@
 /**
  * ElectronSaveDialog — `saveFile` tells a cancelled dialog from a failed write;
- * `showSaveAndWrite` keeps its older contract of a path or null.
+ * `showSaveAndWrite` keeps its older contract of a path or null. Each test
+ * writes into its own temporary folder.
  */
 jest.mock('electron', () => ({
   dialog: { showSaveDialog: jest.fn() },
 }));
-jest.mock('fs/promises', () => ({ writeFile: jest.fn() }));
+jest.mock('fs/promises', () => {
+  const actual =
+    jest.requireActual<typeof import('fs/promises')>('fs/promises');
+  return {
+    ...actual,
+    open: jest.fn(actual.open),
+    writeFile: jest.fn(actual.writeFile),
+  };
+});
 
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { dialog } from 'electron';
-import * as fs from 'fs/promises';
+import * as fsPromises from 'fs/promises';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { ElectronSaveDialog } from './electron-save-dialog';
 
+const actual = jest.requireActual<typeof import('fs/promises')>('fs/promises');
 const showSaveDialog = dialog.showSaveDialog as unknown as jest.Mock;
-const writeFile = fs.writeFile as unknown as jest.Mock;
+const open = jest.mocked(fsPromises.open);
+const writeFile = jest.mocked(fsPromises.writeFile);
 
-const FILE_PATH = '/home/dev/out/handbook.json';
 const OPTIONS = {
   defaultFilename: 'handbook.json',
   filters: { JSON: ['json'] },
   title: 'Export',
-  content: Buffer.from('{}', 'utf8'),
+  content: Buffer.from('{"author":"dev"}', 'utf8'),
 };
 
 describe('ElectronSaveDialog', () => {
+  let folder: string;
+  let target: string;
   let logger: { info: jest.Mock; error: jest.Mock };
   let provider: ElectronSaveDialog;
 
   beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'electron-save-dialog-'));
+    target = path.join(folder, OPTIONS.defaultFilename);
     showSaveDialog
       .mockReset()
-      .mockResolvedValue({ canceled: false, filePath: FILE_PATH });
-    writeFile.mockReset().mockResolvedValue(undefined);
+      .mockResolvedValue({ canceled: false, filePath: target });
+    open.mockReset().mockImplementation(actual.open);
+    writeFile.mockReset().mockImplementation(actual.writeFile);
     logger = { info: jest.fn(), error: jest.fn() };
     provider = new ElectronSaveDialog(logger as unknown as Logger);
   });
 
+  afterEach(() => {
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+
+  /** Two bytes reach the disk, then the write throws `failure`. */
+  function failWriteHalfway(failure: Error): void {
+    open.mockImplementationOnce(async (...args) => {
+      const handle = await actual.open(...args);
+      handle.writeFile = async () => {
+        await handle.write(OPTIONS.content, 0, 2);
+        throw failure;
+      };
+      return handle;
+    });
+    writeFile.mockImplementationOnce(async (file) => {
+      await actual.writeFile(file, OPTIONS.content.subarray(0, 2));
+      throw failure;
+    });
+  }
+
   it('writes the content to the chosen path and reports it as saved', async () => {
+    fs.writeFileSync(target, 'the previous file');
+
     expect(await provider.saveFile(OPTIONS)).toEqual({
       status: 'saved',
-      path: FILE_PATH,
+      path: target,
     });
     expect(showSaveDialog).toHaveBeenCalledWith({
       title: 'Export',
       defaultPath: 'handbook.json',
       filters: [{ name: 'JSON', extensions: ['json'] }],
     });
-    expect(writeFile).toHaveBeenCalledWith(FILE_PATH, OPTIONS.content);
+    expect(fs.readFileSync(target)).toEqual(OPTIONS.content);
+    expect(fs.readdirSync(folder)).toEqual(['handbook.json']);
     expect(logger.error).not.toHaveBeenCalled();
   });
 
@@ -57,12 +98,24 @@ describe('ElectronSaveDialog', () => {
     showSaveDialog.mockResolvedValue(answer);
 
     expect(await provider.saveFile(OPTIONS)).toEqual({ status: 'cancelled' });
+    expect(fs.readdirSync(folder)).toEqual([]);
+    expect(open).not.toHaveBeenCalled();
     expect(writeFile).not.toHaveBeenCalled();
     expect(logger.error).not.toHaveBeenCalled();
   });
 
+  it('keeps the previous file when the write fails halfway', async () => {
+    fs.writeFileSync(target, 'the previous file');
+    failWriteHalfway(new Error('ENOSPC: no space left on device'));
+
+    expect(await provider.saveFile(OPTIONS)).toEqual({ status: 'failed' });
+
+    expect(fs.readFileSync(target, 'utf8')).toBe('the previous file');
+    expect(fs.readdirSync(folder)).toEqual(['handbook.json']);
+  });
+
   it('reports a write error as failed and logs it once', async () => {
-    writeFile.mockRejectedValue(new Error('ENOSPC: no space left on device'));
+    failWriteHalfway(new Error('ENOSPC: no space left on device'));
 
     expect(await provider.saveFile(OPTIONS)).toEqual({ status: 'failed' });
     expect(logger.info).not.toHaveBeenCalled();
@@ -74,7 +127,7 @@ describe('ElectronSaveDialog', () => {
   });
 
   it('showSaveAndWrite returns the path of a saved file', async () => {
-    expect(await provider.showSaveAndWrite(OPTIONS)).toBe(FILE_PATH);
+    expect(await provider.showSaveAndWrite(OPTIONS)).toBe(target);
   });
 
   it('showSaveAndWrite returns null for a cancelled dialog and a failed write', async () => {
@@ -82,7 +135,7 @@ describe('ElectronSaveDialog', () => {
     expect(await provider.showSaveAndWrite(OPTIONS)).toBeNull();
     expect(logger.error).not.toHaveBeenCalled();
 
-    writeFile.mockRejectedValue(new Error('EACCES'));
+    failWriteHalfway(new Error('EACCES'));
     expect(await provider.showSaveAndWrite(OPTIONS)).toBeNull();
     expect(logger.error).toHaveBeenCalledTimes(1);
   });

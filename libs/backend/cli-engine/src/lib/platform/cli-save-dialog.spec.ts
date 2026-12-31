@@ -5,7 +5,21 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as fsPromises from 'fs/promises';
 import { CliSaveDialog } from './cli-save-dialog';
+
+jest.mock('fs/promises', () => {
+  const actual =
+    jest.requireActual<typeof import('fs/promises')>('fs/promises');
+  return {
+    ...actual,
+    open: jest.fn(actual.open),
+    writeFile: jest.fn(actual.writeFile),
+  };
+});
+
+const actual = jest.requireActual<typeof import('fs/promises')>('fs/promises');
+const itOnPosix = process.platform === 'win32' ? it.skip : it;
 
 const OPTIONS = {
   defaultFilename: 'handbook.json',
@@ -24,6 +38,11 @@ describe('CliSaveDialog', () => {
     folder = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-save-dialog-'));
     target = path.join(folder, OPTIONS.defaultFilename);
     jest.spyOn(process, 'cwd').mockReturnValue(folder);
+    jest.mocked(fsPromises.open).mockReset().mockImplementation(actual.open);
+    jest
+      .mocked(fsPromises.writeFile)
+      .mockReset()
+      .mockImplementation(actual.writeFile);
     logger = { error: jest.fn() };
     provider = new CliSaveDialog(logger);
   });
@@ -36,6 +55,23 @@ describe('CliSaveDialog', () => {
   /** A folder at the target path fails the write on every system and user. */
   function blockTarget(): void {
     fs.mkdirSync(target);
+  }
+
+  /** Two bytes reach the disk, then the disk is full. */
+  function failWriteHalfway(): void {
+    const failure = Object.assign(new Error('no space'), { code: 'ENOSPC' });
+    jest.mocked(fsPromises.open).mockImplementationOnce(async (...args) => {
+      const handle = await actual.open(...args);
+      handle.writeFile = async () => {
+        await handle.write(OPTIONS.content, 0, 2);
+        throw failure;
+      };
+      return handle;
+    });
+    jest.mocked(fsPromises.writeFile).mockImplementationOnce(async (file) => {
+      await actual.writeFile(file, OPTIONS.content.subarray(0, 2));
+      throw failure;
+    });
   }
 
   it('writes the content to the working directory and reports it as saved', async () => {
@@ -67,6 +103,31 @@ describe('CliSaveDialog', () => {
       { code: expect.any(String), errorName: expect.any(String) },
     );
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain(folder);
+  });
+
+  it('keeps the previous file when the write fails halfway', async () => {
+    fs.writeFileSync(target, 'the previous file');
+    failWriteHalfway();
+
+    expect(await provider.saveFile(OPTIONS)).toEqual({ status: 'failed' });
+
+    expect(fs.readFileSync(target, 'utf8')).toBe('the previous file');
+    expect(fs.readdirSync(folder)).toEqual(['handbook.json']);
+  });
+
+  itOnPosix('replaces a symlink and leaves its target file as is', async () => {
+    const linked = path.join(folder, 'linked.txt');
+    fs.writeFileSync(linked, 'the linked file');
+    fs.symlinkSync(linked, target);
+
+    expect(await provider.saveFile(OPTIONS)).toEqual({
+      status: 'saved',
+      path: target,
+    });
+
+    expect(fs.readFileSync(linked, 'utf8')).toBe('the linked file');
+    expect(fs.lstatSync(target).isFile()).toBe(true);
+    expect(fs.readFileSync(target)).toEqual(OPTIONS.content);
   });
 
   it.each(['', '..'])(

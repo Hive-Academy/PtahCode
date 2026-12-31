@@ -1,20 +1,20 @@
 /**
  * Electron Save Dialog Provider Implementation
  *
- * Implements ISaveDialogProvider using Electron dialog API + Node fs:
- * - saveFile: dialog.showSaveDialog() + fs.writeFile()
+ * Implements ISaveDialogProvider using Electron dialog API:
+ * - saveFile: dialog.showSaveDialog() + writeFileReplacing()
  * - showSaveAndWrite: the same, with null for a cancelled or failed save
  */
 
 import { injectable, inject } from 'tsyringe';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import type { Logger } from '@ptah-extension/vscode-core';
+import { writeFileReplacing } from '@ptah-extension/platform-core';
 import type {
   ISaveDialogProvider,
   SaveFileOptions,
   SaveFileResult,
 } from '@ptah-extension/platform-core';
-import * as fs from 'fs/promises';
 
 @injectable()
 export class ElectronSaveDialog implements ISaveDialogProvider {
@@ -45,7 +45,7 @@ export class ElectronSaveDialog implements ISaveDialogProvider {
         return { status: 'cancelled' };
       }
 
-      await fs.writeFile(result.filePath, options.content);
+      await writeFileReplacing(result.filePath, options.content);
 
       this.logger.info('[ElectronSaveDialog] File saved successfully', {
         filePath: result.filePath,

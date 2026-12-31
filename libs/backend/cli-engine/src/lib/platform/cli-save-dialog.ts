@@ -8,8 +8,8 @@
  * - showSaveAndWrite: the same, with null for a failed save.
  */
 
-import * as fs from 'fs/promises';
 import * as path from 'path';
+import { writeFileReplacing } from '@ptah-extension/platform-core';
 import type {
   ISaveDialogProvider,
   SaveFileOptions,
@@ -36,7 +36,7 @@ export class CliSaveDialog implements ISaveDialogProvider {
         return { status: 'failed' };
       }
 
-      await fs.writeFile(filePath, options.content);
+      await writeFileReplacing(filePath, options.content);
 
       return { status: 'saved', path: filePath };
     } catch (error: unknown) {

@@ -423,6 +423,7 @@ export type {
 } from './workspace-watch/workspace-watch-protocol';
 export { normalizeWorkspaceRoot } from './utils/normalize-workspace-root';
 export { formatSourceHash } from './utils/source-hash';
+export { writeFileReplacing } from './utils/write-file-replacing';
 export {
   PROCESS_TREE_KILL_GRACE_MS,
   killProcessTree,
