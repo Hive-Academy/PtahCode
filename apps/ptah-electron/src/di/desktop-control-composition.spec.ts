@@ -1,5 +1,7 @@
 import 'reflect-metadata';
-jest.mock('electron', () => ({ app: { getPath: () => '/ptah-test/logs' } }));
+jest.mock('electron', () => ({
+  app: { getPath: () => '/ptah-test/logs', once: jest.fn() },
+}));
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -17,7 +19,10 @@ import {
   DESKTOP_CAPABILITIES_TOKEN,
   type IDesktopCapabilities,
 } from '@ptah-extension/vscode-lm-tools';
-import { registerDesktopControl } from './desktop-control-composition';
+import {
+  registerDesktopControl,
+  releaseDesktopControlSpawnGate,
+} from './desktop-control-composition';
 
 const WORKSPACE_ROOT = path.resolve(__dirname, '../../../..');
 
@@ -165,6 +170,20 @@ describe('desktop-control DI composition', () => {
       expect(() => assertCodexSpawnAllowed()).toThrow(
         expect.objectContaining({ errorCode: 'DESKTOP_GRANT_ACTIVE' }),
       );
+    } finally {
+      release();
+    }
+  });
+
+  it('stops gating the Codex spawn when the host tears the gate down', () => {
+    registerDesktopControl(createContainer(), createMockLogger(), 'linux');
+    const release = desktopApprovalGuard.bindGrantActivity(() => true);
+    try {
+      expect(() => assertCodexSpawnAllowed()).toThrow();
+      releaseDesktopControlSpawnGate();
+      expect(() => assertCodexSpawnAllowed()).not.toThrow();
+      // A second call, as at quit after a manual release, does nothing.
+      expect(() => releaseDesktopControlSpawnGate()).not.toThrow();
     } finally {
       release();
     }

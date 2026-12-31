@@ -26,6 +26,15 @@ import {
 } from '@ptah-extension/vscode-lm-tools';
 import { createElectronDesktopControl } from '../services/electron-desktop-control';
 
+/** Unbinds the Codex spawn gate of the host. Set by `registerDesktopControl`. */
+let releaseSpawnGate: (() => void) | undefined;
+
+/** Teardown of the host: the Codex spawn gate stops checking. Safe to call twice. */
+export function releaseDesktopControlSpawnGate(): void {
+  releaseSpawnGate?.();
+  releaseSpawnGate = undefined;
+}
+
 export function registerDesktopControl(
   container: DependencyContainer,
   logger: Logger,
@@ -52,9 +61,11 @@ export function registerDesktopControl(
     // No Codex App Server process starts while a grant is active: a lane open,
     // a catalog read, a history read or a respawn. The class is the one of a
     // spawn, as for the other lane launches.
-    bindCodexSpawnGate(() =>
+    releaseDesktopControlSpawnGate();
+    releaseSpawnGate = bindCodexSpawnGate(() =>
       desktopApprovalGuard.assertAtLaunch('ptah_agent_spawn'),
     );
+    app.once('will-quit', releaseDesktopControlSpawnGate);
     container.register<IDesktopCapabilities>(DESKTOP_CAPABILITIES_TOKEN, {
       useValue: port,
     });

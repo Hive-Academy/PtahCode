@@ -13,6 +13,7 @@ import type {
 import {
   DESKTOP_OPERATIONS,
   CapabilityFirstDesktopPort,
+  DesktopGrantService,
   NullDesktopBackend,
   formatUnsupportedReason,
   toSessionHandle,
@@ -95,7 +96,10 @@ function createControlWithFakes(
 ): ElectronDesktopControl & {
   readonly grantActive: () => boolean;
   readonly refusalReason: () => string | undefined;
+  /** Records each `notifyGrantEnded` call of the fake approval guard. */
+  readonly notifyGrantEnded: jest.Mock;
 } {
+  const notifyGrantEnded = jest.fn();
   let isActive: () => boolean = () => false;
   let reason: (() => string) | undefined;
   const control = createControl({
@@ -110,7 +114,7 @@ function createControlWithFakes(
         return () => undefined;
       },
       onRefused: () => () => undefined,
-      notifyGrantEnded: () => undefined,
+      notifyGrantEnded,
     },
     auditLog: { append: async () => undefined },
   });
@@ -118,6 +122,7 @@ function createControlWithFakes(
     ...control,
     grantActive: () => isActive(),
     refusalReason: () => reason?.(),
+    notifyGrantEnded,
   };
 }
 
@@ -294,6 +299,28 @@ describe('ElectronDesktopControl', () => {
     expect(control.getState()).toMatchObject({ status: 'idle', classes: [] });
     expect(control.getState().challengeId).toBeUndefined();
     expect(control.grantActive()).toBe(false);
+  });
+});
+
+describe('createElectronDesktopControl grant end', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('tells the approval guard when a grant created by the adapter ends', () => {
+    let listener: ((state: { status: DesktopGrantStatus }) => void) | undefined;
+    jest
+      .spyOn(DesktopGrantService.prototype, 'onStateChange')
+      .mockImplementation((next) => {
+        listener = next as typeof listener;
+        return () => undefined;
+      });
+    const control = createControlWithFakes({ platform: 'linux' });
+    // The adapter subscribes to the grant it created.
+    expect(listener).toBeDefined();
+    listener?.({ status: 'challenge' });
+    listener?.({ status: 'granted' });
+    expect(control.notifyGrantEnded).not.toHaveBeenCalled();
+    listener?.({ status: 'idle' });
+    expect(control.notifyGrantEnded).toHaveBeenCalledTimes(1);
   });
 });
 

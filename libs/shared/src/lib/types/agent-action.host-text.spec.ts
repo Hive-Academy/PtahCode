@@ -53,18 +53,33 @@ function notice(reason: AgentActionReason, value: unknown): AgentActionNotice {
 
 describe('host budget notice text', () => {
   it.each(Object.keys(REASONS) as AgentActionReason[])(
-    'carries no text of the notice fields for %s',
+    'carries no text of the notice number fields for %s',
     (reason) => {
       for (const value of [HOSTILE, { toString: () => HOSTILE }, NaN]) {
         const forLane = formatBudgetAskReadOnly(notice(reason, value));
         const general = formatAgentActionNotice(notice(reason, value));
         expect(forLane).not.toContain(HOSTILE);
         expect(general).not.toContain(HOSTILE);
-        // Only a rounded count of a finite number can appear in the text.
+        // A value that is not a finite number leaves no trace in the text.
         expect(forLane).toBe(
           formatBudgetAskReadOnly(notice(reason, undefined)),
+        );
+        expect(general).toBe(
+          formatAgentActionNotice(notice(reason, undefined)),
         );
       }
     },
   );
+
+  it.each(Object.keys(REASONS) as AgentActionReason[])(
+    'shows a finite number as a rounded count for %s',
+    (reason) => {
+      const text = formatAgentActionNotice(notice(reason, 1234.6));
+      expect(text).not.toContain('1234.6');
+    },
+  );
+
+  // The context fields (id, tool, pointer, notesPath, operation) are trusted
+  // values that the host fills in. This spec does not cover them: their
+  // sources must never take text from an agent.
 });
