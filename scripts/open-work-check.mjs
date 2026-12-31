@@ -9,7 +9,13 @@
 //   --all         also list items that look owned, recent or merged
 //   --public      counts only: no branch, task or folder names (safe to paste in public text)
 import { execFile, spawn } from 'node:child_process';
-import { readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
+import {
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  statSync,
+} from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -154,29 +160,43 @@ export function liveWorktrees(worktreePaths, cwds) {
   return live;
 }
 
-/** The pid of this process and of its parents (npm, the shell): their cwd is the caller's. */
-function selfAndAncestors() {
+const statFields = (pid) => {
+  const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+  return stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+};
+
+/**
+ * The pid of this process and of its parents (npm, the shell), and the members of its process
+ * group (a pipe partner such as `| tee`): their cwd is the caller's, not an owner's.
+ */
+function callerPids() {
   const out = new Set([process.pid]);
+  let group = null;
+  try {
+    group = statFields('self')[2];
+  } catch {
+    /* no /proc: processCwds reports unknown */
+  }
   let pid = process.ppid;
   for (let n = 0; pid > 1 && n < 64; n++) {
     out.add(pid);
     try {
-      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-      pid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+      pid = Number(statFields(pid)[1]);
     } catch {
       break;
     }
   }
-  return out;
+  return { pids: out, group };
 }
 
 function processCwds() {
   try {
-    const skip = selfAndAncestors();
+    const { pids, group } = callerPids();
     const cwds = [];
     for (const pid of readdirSync('/proc')) {
-      if (!/^\d+$/.test(pid) || skip.has(Number(pid))) continue;
+      if (!/^\d+$/.test(pid) || pids.has(Number(pid))) continue;
       try {
+        if (group !== null && statFields(pid)[2] === group) continue;
         cwds.push(readlinkSync(`/proc/${pid}/cwd`));
       } catch {
         /* process gone or not ours */
@@ -292,34 +312,32 @@ const countOf = (lines, text) =>
         : 0;
 
 /**
- * Counts changed code lines (trimmed, at least MIN_LINE characters, outside .ptah/) of a patch
- * made with DIFF_SAFE. `baseLines(file)` and `oldLines(file)` return the lines of the file on the
- * base and on the old side of the patch (a Map of line to count, or a Set), or null when the file
- * does not exist there. `added`/`present`: added lines and how many of them exist verbatim in the
- * same file on the base. `removedOnBase`: removed lines whose removal the base does not have (the
- * base keeps more copies than the old side minus the removed ones). This proves "merged in
- * another form" by content: patch ids (git cherry) miss reworked or squashed changes.
+ * Walks a patch made with DIFF_SAFE. `---`/`+++` are headers only between `diff --git` and the
+ * first `@@` of a file: inside a hunk, a removed `-- x` line reads `--- x` and is a change.
+ * Calls `onFile(side, path)` for headers and `onLine(sign, path, text)` for each changed code
+ * line (trimmed, at least MIN_LINE characters, outside .ptah/).
  */
-export function addedLineShare(patch, baseLines, oldLines = () => null) {
+const ignore = () => undefined;
+
+function walkPatch(patch, onLine, onFile = ignore) {
+  let header = false;
   let oldFile = null;
   let file = null;
-  let added = 0;
-  let present = 0;
-  let removedOnBase = 0;
-  const newFiles = new Set();
-  const removed = new Map();
-  const readded = new Map();
   for (const line of patch.split('\n')) {
     if (line.startsWith('diff --git ')) {
+      header = true;
       oldFile = file = null;
       continue;
     }
-    if (line.startsWith('--- ')) {
-      oldFile = headerPath(line, 'a/');
-      continue;
-    }
-    if (line.startsWith('+++ ')) {
-      file = headerPath(line, 'b/');
+    if (header) {
+      if (line.startsWith('@@')) header = false;
+      else if (line.startsWith('--- ')) {
+        oldFile = headerPath(line, 'a/');
+        if (oldFile) onFile('-', oldFile);
+      } else if (line.startsWith('+++ ')) {
+        file = headerPath(line, 'b/');
+        if (file) onFile('+', file);
+      }
       continue;
     }
     const sign = line[0];
@@ -327,29 +345,47 @@ export function addedLineShare(patch, baseLines, oldLines = () => null) {
     const target = sign === '+' ? file : oldFile;
     if (!target || target.startsWith('.ptah/')) continue;
     const text = line.slice(1).trim();
-    if (text.length < MIN_LINE) continue;
-    if (sign === '-') {
-      const key = `${target}\0${text}`;
-      removed.set(key, (removed.get(key) ?? 0) + 1);
-      continue;
-    }
-    const key = `${target}\0${text}`;
-    readded.set(key, (readded.get(key) ?? 0) + 1);
-    const lines = baseLines(target);
-    added++;
-    if (lines === null) newFiles.add(target);
-    else if (lines.has(text)) present++;
+    if (text.length >= MIN_LINE) onLine(sign, target, text);
   }
-  for (const [key, all] of removed) {
-    // A line removed and added back in the same file is a move or a reformat, not a deletion.
-    const k = all - (readded.get(key) ?? 0);
-    if (k <= 0) continue;
+}
+
+/**
+ * Counts changed code lines of a patch. `baseLines(file)` and `oldLines(file)` return the lines
+ * of the file on the base and on the old side of the patch (a Map of line to count, or a Set), or
+ * null when the file does not exist there.
+ * - `added`/`present`: added lines, and how many of them the base has. A line is present only
+ *   while the base has as many copies as the new side, so a second copy of an existing line is
+ *   new work.
+ * - `removedOnBase`: removed lines whose removal the base lacks (the base keeps more copies than
+ *   the new side). A line removed and added back in the same file is a move, not a removal.
+ * This proves "merged in another form" by content: patch ids (git cherry) miss reworked or
+ * squashed changes.
+ */
+export function addedLineShare(patch, baseLines, oldLines = () => null) {
+  const adds = new Map();
+  const removes = new Map();
+  const bump = (m, k) => m.set(k, (m.get(k) ?? 0) + 1);
+  walkPatch(patch, (sign, target, text) =>
+    bump(sign === '+' ? adds : removes, `${target}\0${text}`),
+  );
+  let added = 0;
+  let present = 0;
+  let removedOnBase = 0;
+  const newFiles = new Set();
+  for (const key of new Set([...adds.keys(), ...removes.keys()])) {
     const [target, text] = key.split('\0');
-    const onBase = countOf(baseLines(target), text);
+    const a = adds.get(key) ?? 0;
+    const r = removes.get(key) ?? 0;
+    const base = baseLines(target);
+    if (a > 0 && base === null) newFiles.add(target);
     const old = oldLines(target);
-    // Without the old side, any copy on the base counts as a removal that the base lacks.
-    const left = old ? Math.max(0, countOf(old, text) - k) : 0;
-    removedOnBase += Math.min(k, Math.max(0, onBase - left));
+    // Without the old side, the new side holds the added copies only.
+    const newSide = old ? Math.max(0, countOf(old, text) + a - r) : a;
+    const onBase = countOf(base, text);
+    added += a;
+    if (a > 0) present += Math.max(0, Math.min(a, a - (newSide - onBase)));
+    const net = r - a;
+    if (net > 0) removedOnBase += Math.min(net, Math.max(0, onBase - newSide));
   }
   return { added, present, removedOnBase, newFiles: newFiles.size };
 }
@@ -357,15 +393,15 @@ export function addedLineShare(patch, baseLines, oldLines = () => null) {
 /** The files a patch touches (both sides), for reading them on the base. */
 export function patchFiles(patch) {
   const out = new Set();
-  for (const line of patch.split('\n')) {
-    const f = line.startsWith('--- ')
-      ? headerPath(line, 'a/')
-      : line.startsWith('+++ ')
-        ? headerPath(line, 'b/')
-        : null;
-    if (f) out.add(f);
-  }
+  walkPatch(patch, ignore, (_side, f) => out.add(f));
   return [...out];
+}
+
+/** Files of a patch with at least one counted code line, so their change is proved by lines. */
+export function countedFiles(patch) {
+  const out = new Set();
+  walkPatch(patch, (_sign, target) => out.add(target));
+  return out;
 }
 
 /**
@@ -375,6 +411,11 @@ export function patchFiles(patch) {
 export function branchStem(branch) {
   return (branch ?? '').replace(/-(v?\d{1,2}|pr\d{0,2}|final)$/, '');
 }
+
+// A live rework must touch the same task or file; a name alone is not enough.
+const sharesWork = (a, b) =>
+  (a.tasks ?? []).some((t) => (b.tasks ?? []).includes(t)) ||
+  (a.files ?? []).some((f) => (b.files ?? []).includes(f));
 
 const changedAfter = (when, item) =>
   Number.isFinite(when) && when > (item.lastChangeMs || Infinity);
@@ -394,7 +435,8 @@ export function replacementFor(item, others, prs, base = 'main') {
       o.branch !== base &&
       branchStem(o.branch) === stem &&
       (o.state === 'owned' || o.state === 'recent') &&
-      changedAfter(o.lastChangeMs, item),
+      changedAfter(o.lastChangeMs, item) &&
+      sharesWork(item, o),
   );
   const merged =
     prs === 'unknown'
@@ -428,6 +470,7 @@ export function refineByLines(item, base) {
     };
   if (!item.lines) return { reason: `${item.reason}; line share unknown` };
   const { added, present, removedOnBase } = item.lines;
+  const unproved = item.lines.unproved ?? 0;
   const untracked = item.untrackedCode ?? 0;
   const pct = added ? Math.round((100 * present) / added) : 0;
   const newFiles = item.lines.newFiles ?? 0;
@@ -442,6 +485,7 @@ export function refineByLines(item, base) {
       ? `${removedOnBase} removed lines that ${base} still has`
       : '',
     newFiles ? `${newFiles} files that ${base} does not have` : '',
+    unproved ? `${unproved} changed files with no long line to compare` : '',
     untracked ? `${untracked} new untracked files` : '',
   ].filter(Boolean);
   if (
@@ -449,6 +493,7 @@ export function refineByLines(item, base) {
     present / added >= LIKELY_MERGED_SHARE &&
     dirtyOk &&
     removedOnBase === 0 &&
+    unproved === 0 &&
     untracked === 0 &&
     newFiles === 0
   )
@@ -693,45 +738,43 @@ const chunks = (list) => {
 };
 
 async function filesStillDifferent(cwd, base, ref, files) {
-  let n = 0;
+  const out = [];
   for (const part of chunks(files)) {
     const r = await run(
       'git',
-      [
-        'diff',
-        '--name-only',
-        '-z',
-        ...DIFF_SAFE,
-        base,
-        ...(ref ? [ref] : []),
-        '--',
-        ...part,
-      ],
+      ['diff', '--name-only', '-z', ...DIFF_SAFE, base, ref, '--', ...part],
       cwd,
     );
-    n += r.ok ? nulList(r.out).length : part.length;
+    out.push(...(r.ok ? nulList(r.out) : part));
   }
-  return n;
+  return out;
 }
 
 /**
- * Work-tree files whose content differs from the base, by content hash (`hash-object` without
- * -w writes nothing, and no index is read or refreshed). A missing file differs when the base
- * still has it.
+ * Work-tree files whose content or mode differs from the base, by content hash (`hash-object`
+ * without -w and with --no-filters writes nothing, and no index is read or refreshed). A missing
+ * file differs when the base still has it. A folder, a symlink or anything else that is not a
+ * regular file always differs: it cannot be proved equal.
  */
 async function workStillDifferent(cwd, base, files) {
   const out = [];
   for (const part of chunks(files)) {
-    const exists = part.filter((f) => {
+    const kind = new Map();
+    for (const f of part) {
       try {
-        return statSync(join(cwd, f)).isFile();
-      } catch {
-        return false;
+        const st = lstatSync(join(cwd, f));
+        kind.set(
+          f,
+          st.isFile() ? (st.mode & 0o111 ? '100755' : '100644') : 'other',
+        );
+      } catch (e) {
+        kind.set(f, e?.code === 'ENOENT' ? 'missing' : 'other');
       }
-    });
+    }
+    const regular = part.filter((f) => kind.get(f).startsWith('100'));
     const [h, t] = await Promise.all([
-      exists.length
-        ? run('git', ['hash-object', '--', ...exists], cwd)
+      regular.length
+        ? run('git', ['hash-object', '--no-filters', '--', ...regular], cwd)
         : { ok: true, out: '' },
       run('git', ['ls-tree', '-z', base, '--', ...part], cwd),
     ]);
@@ -739,18 +782,26 @@ async function workStillDifferent(cwd, base, files) {
       out.push(...part);
       continue;
     }
+    // ls-tree -z: "<mode> <type> <hash>\t<path>"
     const onBase = new Map(
-      nulList(t.out).map((l) => [
-        l.slice(l.indexOf('\t') + 1),
-        l.split(' ')[2],
-      ]),
+      nulList(t.out).map((l) => {
+        const tab = l.indexOf('\t');
+        const [mode, , hash] = l.slice(0, tab).split(' ');
+        return [l.slice(tab + 1), { mode, hash }];
+      }),
     );
     const hashes = lines(h.out);
-    const hash = new Map(exists.map((f, k) => [f, hashes[k]]));
+    const hash = new Map(regular.map((f, k) => [f, hashes[k]]));
+    // Windows has no executable bit, so the mode is compared only elsewhere.
+    const sameMode = (f) =>
+      process.platform === 'win32' || onBase.get(f)?.mode === kind.get(f);
     out.push(
-      ...part.filter((f) =>
-        hash.has(f) ? onBase.get(f) !== hash.get(f) : onBase.has(f),
-      ),
+      ...part.filter((f) => {
+        const k = kind.get(f);
+        if (k === 'missing') return onBase.has(f);
+        if (k === 'other') return true;
+        return onBase.get(f)?.hash !== hash.get(f) || !sameMode(f);
+      }),
     );
   }
   return out;
@@ -866,11 +917,20 @@ async function lineShare(root, item, cache) {
   const a = await share(committed, from);
   const b = await share(dirty, item.ref);
   if (a === undefined || b === undefined) return null;
+  // A changed code file that still differs from the base but has no counted line (binary, or
+  // only short lines) is not proved merged by lines.
+  const code = (f) => !f.startsWith('.ptah/');
+  const provedC = countedFiles(committed);
+  const provedD = countedFiles(dirty);
+  const unproved = new Set([
+    ...(item.differentFiles ?? []).filter((f) => code(f) && !provedC.has(f)),
+    ...(item.dirtyDifferent ?? []).filter((f) => !provedD.has(f)),
+  ]).size;
   const zero = { added: 0, present: 0, removedOnBase: 0, newFiles: 0 };
   const total = Object.fromEntries(
     Object.keys(zero).map((k) => [k, (a ?? zero)[k] + (b ?? zero)[k]]),
   );
-  return { total, dirty: b };
+  return { total: { ...total, unproved }, dirty: b };
 }
 
 async function inspectRef(root, base, ref, pr, baseName) {
@@ -902,12 +962,13 @@ async function inspectRef(root, base, ref, pr, baseName) {
     if (!d.ok) item.refUnknown = true;
     item.files = d.ok ? nulList(d.out) : [];
     item.filesChanged = item.files.length;
-    item.filesStillDifferent = await filesStillDifferent(
+    item.differentFiles = await filesStillDifferent(
       root,
       base,
       ref,
       item.files,
     );
+    item.filesStillDifferent = item.differentFiles.length;
   }
   if (pr && pr !== 'unknown' && mergedInto(pr, baseName)) {
     // Merged means the head is part of the merged PR head; a later commit is open work.
@@ -1032,7 +1093,8 @@ export async function collect(opts, cwd = process.cwd()) {
       };
     const st = await run(
       'git',
-      ['status', '--porcelain=v1', '-z', '-uall'],
+      // --no-renames: a rename is a delete plus an add, so the old path stays visible.
+      ['status', '--porcelain=v1', '-z', '-uall', '--no-renames'],
       w.path,
       20_000,
     );
@@ -1075,6 +1137,7 @@ export async function collect(opts, cwd = process.cwd()) {
       dirty: st.ok ? dirtyFiles.length : 0,
       statusUnknown: !st.ok,
       dirtyStillDifferent: dt.length + du.length,
+      dirtyDifferent: dt.filter((f) => !f.startsWith('.ptah/')),
       untrackedCode,
       codeFiles,
       lastChangeMs: newest,

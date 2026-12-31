@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -8,6 +9,7 @@ import {
   statSync,
   unlinkSync,
   utimesSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -243,14 +245,19 @@ test('classify: unknown facts never read as fine', () => {
 
 test('addedLineShare counts long added code lines found on the base', () => {
   const patch = [
+    'diff --git a/src/a.ts b/src/a.ts',
     '+++ b/src/a.ts',
     '@@ -1 +1,3 @@',
     '+export const alreadyOnMain = 1;',
     '+export const brandNewLine = 2;',
     '+}',
+    'diff --git a/.ptah/specs/T/task.md b/.ptah/specs/T/task.md',
     '+++ b/.ptah/specs/T/task.md',
+    '@@ -1 +1 @@',
     '+status: in_progress and more text',
+    'diff --git a/gone.ts b/gone.ts',
     '+++ /dev/null',
+    '@@ -1 +0,0 @@',
     '+ignored because the file was deleted',
   ].join('\n');
   const base = { 'src/a.ts': new Set(['export const alreadyOnMain = 1;']) };
@@ -258,7 +265,8 @@ test('addedLineShare counts long added code lines found on the base', () => {
     addedLineShare(patch, (f) => base[f] ?? null),
     { added: 2, present: 1, removedOnBase: 0, newFiles: 0 },
   );
-  const onlyNew = '+++ b/src/new.ts\n+export const onlyInBranch = 3;';
+  const onlyNew =
+    'diff --git a/src/new.ts b/src/new.ts\n+++ b/src/new.ts\n@@ -0,0 +1 @@\n+export const onlyInBranch = 3;';
   assert.deepEqual(
     addedLineShare(onlyNew, () => null),
     { added: 1, present: 0, removedOnBase: 0, newFiles: 1 },
@@ -270,11 +278,13 @@ test('addedLineShare counts removed lines that the base still has', () => {
     'diff --git a/src/guard.ts b/src/guard.ts',
     '--- a/src/guard.ts',
     '+++ b/src/guard.ts',
+    '@@ -1 +1 @@',
     '-  if (value > LIMIT) throw new Error();',
     '+  if (value < LIMIT) throw new Error();',
     'diff --git a/src/del.ts b/src/del.ts',
     '--- a/src/del.ts',
     '+++ /dev/null',
+    '@@ -1 +0,0 @@',
     '-export function securityCheck() {}',
   ].join('\n');
   const onBase = {
@@ -292,8 +302,10 @@ test('addedLineShare counts removed lines that the base still has', () => {
 
 test('addedLineShare ignores moved lines and removals that the base also has', () => {
   const patch = [
+    'diff --git a/src/a.ts b/src/a.ts',
     '--- a/src/a.ts',
     '+++ b/src/a.ts',
+    '@@ -1,3 +1 @@',
     '-  const result = await scanAll();',
     '+  const result = await scanAll();',
     '-  logger.debug(removedDebugLine);',
@@ -324,6 +336,50 @@ test('addedLineShare ignores moved lines and removals that the base also has', (
       () => kept,
       () => old,
     ).removedOnBase,
+    1,
+  );
+});
+
+test('addedLineShare reads "-- x" and "++ x" lines inside a hunk as changes', () => {
+  const patch = [
+    'diff --git a/db/policy.sql b/db/policy.sql',
+    '--- a/db/policy.sql',
+    '+++ b/db/policy.sql',
+    '@@ -11,2 +10,0 @@',
+    '--- enforce row level security on users',
+    '-ALTER TABLE users ENABLE ROW LEVEL SECURITY;',
+  ].join('\n');
+  const onBase = new Set([
+    '-- enforce row level security on users',
+    'ALTER TABLE users ENABLE ROW LEVEL SECURITY;',
+  ]);
+  assert.equal(addedLineShare(patch, () => onBase).removedOnBase, 2);
+});
+
+test('addedLineShare counts a second copy of an existing line as new work', () => {
+  const patch = [
+    'diff --git a/src/a.ts b/src/a.ts',
+    '--- a/src/a.ts',
+    '+++ b/src/a.ts',
+    '@@ -1 +1,2 @@',
+    '+  return computeTheTotal(items);',
+  ].join('\n');
+  const one = new Map([['return computeTheTotal(items);', 1]]);
+  assert.equal(
+    addedLineShare(
+      patch,
+      () => one,
+      () => one,
+    ).present,
+    0,
+  );
+  const two = new Map([['return computeTheTotal(items);', 2]]);
+  assert.equal(
+    addedLineShare(
+      patch,
+      () => two,
+      () => one,
+    ).present,
     1,
   );
 });
@@ -445,6 +501,13 @@ test('refineByLines separates likely merged, task files only and real work', () 
     ).state,
     undefined,
   );
+  // A changed file with no long line (binary, short lines) is not proved by lines.
+  const unproved = refineByLines(
+    { ...item, lines: lines(100, 95, { unproved: 1 }) },
+    'main',
+  );
+  assert.equal(unproved.state, undefined);
+  assert.match(unproved.reason, /1 changed files with no long line to compare/);
   // Only task files: decided by the changed paths, not by the line count.
   assert.equal(
     refineByLines({ ...item, codeFiles: 0, lines: lines(0, 0) }, 'main').state,
@@ -512,7 +575,18 @@ test('replacementFor needs a later rework of the same branch and a clean item', 
   );
   // Uncommitted work is never replaced by a name alone.
   assert.deepEqual(replacementFor({ ...old, dirty: 2 }, [], pr()), {});
-  const liveLater = { branch: 'fix/a-2', state: 'owned', lastChangeMs: NOW };
+  const liveLater = {
+    branch: 'fix/a-2',
+    state: 'owned',
+    lastChangeMs: NOW,
+    files: ['src/a.ts'],
+  };
+  // A live branch with the same name but other work does not replace it.
+  assert.deepEqual(
+    replacementFor({ ...old, files: ['src/b.ts'] }, [liveLater], []),
+    {},
+  );
+  old.files = ['src/a.ts'];
   assert.equal(replacementFor(old, [liveLater], []).state, 'likely-replaced');
   assert.deepEqual(
     replacementFor(old, [{ ...liveLater, lastChangeMs: NOW - 9 * DAY }], []),
@@ -727,10 +801,31 @@ test(
         join(dir, 'repo', 'c.txt'),
         'export const reworked = 1;\n// reviewed\nexport const other = 2;\n',
       );
+      // A worktree behind main whose uncommitted file equals main's later version.
+      const behind = join(repo, 'wt-behind');
+      git(['worktree', 'add', '-q', '-b', 'fix/behind', behind]);
+      const mode = join(repo, 'wt-mode');
+      git(['worktree', 'add', '-q', '-b', 'fix/mode', mode]);
+      const link = join(repo, 'wt-link');
+      git(['worktree', 'add', '-q', '-b', 'fix/link', link]);
       // Stage only c.txt: `add .` would record the nested worktrees as gitlinks.
       git(['add', 'c.txt']);
       git(['commit', '-qm', 'second form']);
       writeFileSync(join(dir, 'repo', 'notes.txt'), 'main checkout work\n');
+      writeFileSync(
+        join(behind, 'c.txt'),
+        'export const reworked = 1;\n// reviewed\nexport const other = 2;\n',
+      );
+      const posix = process.platform !== 'win32';
+      if (posix) {
+        chmodSync(join(mode, 'lib.ts'), 0o755);
+        symlinkSync('nowhere', join(link, 'link.ts'));
+      }
+      for (const [wt, f] of [
+        [behind, 'c.txt'],
+        [mode, 'lib.ts'],
+      ])
+        utimesSync(join(wt, f), new Date(old), new Date(old));
       git(['config', 'diff.noprefix', 'true']);
       git(['config', 'diff.mnemonicPrefix', 'true']);
       git(['config', 'core.quotePath', 'true']);
@@ -793,6 +888,21 @@ test(
         /1 removed lines that main still has/,
       );
       assert.equal(byBranch['fix/busy'].state, 'recent');
+      assert.equal(
+        byBranch['fix/behind'].state,
+        'content-on-main',
+        byBranch['fix/behind'].reason,
+      );
+      if (posix) {
+        assert.equal(
+          byBranch['fix/mode'].state,
+          'no-owner',
+          byBranch['fix/mode'].reason,
+        );
+        // A dangling symlink cannot be proved equal; its mtime is now, so it is recent work.
+        assert.notEqual(byBranch['fix/link'].state, 'content-on-main');
+        assert.ok(byBranch['fix/link'].dirtyStillDifferent > 0);
+      }
       assert.equal(
         byBranch['fix/quiet'].state,
         'no-owner',
