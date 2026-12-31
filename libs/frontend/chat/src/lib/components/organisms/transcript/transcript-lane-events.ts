@@ -10,7 +10,12 @@ import type {
   LaneEventRow,
   LaneSlot,
 } from '../../molecules/lane-event/lane-event-row.types';
-import type { LaneEventMetrics } from '../../molecules/lane-event/lane-event-row.presentation';
+import {
+  laneRowOutcome,
+  type LaneEventMetrics,
+  type LaneRowOutcome,
+  type LaneStaleReason,
+} from '../../molecules/lane-event/lane-event-row.presentation';
 
 export interface LaneMonitorSnapshot extends LaneEventMetrics {
   readonly agentId: string;
@@ -199,6 +204,54 @@ export function newestLaneRowKeys(
     for (const row of laneSlotRows(slot)) keys.set(row.agentId, row.rowKey);
   }
   return keys;
+}
+
+/** What ties two lane rows to the same work: the lane, its CLI session (a resume), or its task line. */
+function laneWorkKeys(row: LaneEventRow, outcome: LaneRowOutcome): string[] {
+  const task = outcome.completion?.task?.replace(/\s+/g, ' ').trim().toLowerCase();
+  const session = outcome.completion?.cliSessionId?.trim();
+  return [
+    `agent:${row.agentId}`,
+    ...(session ? [`session:${session}`] : []),
+    ...(task ? [`task:${task}`] : []),
+  ];
+}
+
+/**
+ * Failure cards that are history, by row key. A card that reads as failed, timed out or
+ * incomplete (no deliverable) is stale when:
+ *  1. `superseded`: a LATER row finished well (completed, not failed, stopped or without
+ *     deliverable) for the same work: same lane, same CLI session (resumed), or same task line; or
+ *  2. `earlier-turn`: a real user message follows it, so the turn it belonged to is over.
+ * A failure of the newest turn that nothing finished afterwards stays current. Stops
+ * and budget stops are not failures and are never marked.
+ */
+export function staleLaneRows(
+  messages: readonly ExecutionChatMessage[],
+  slots: ReadonlyMap<string, LaneSlot>,
+): ReadonlyMap<string, LaneStaleReason> {
+  const turnOf = new Map<string, number>();
+  let turn = 0;
+  for (const message of messages) {
+    if (message.role === 'user' && !message.inboundPeer) turn++;
+    turnOf.set(message.id, turn);
+  }
+  const stale = new Map<string, LaneStaleReason>();
+  const finishedWork = new Set<string>();
+  const rows = [...slots.values()].flatMap(laneSlotRows);
+  for (const row of rows.reverse()) {
+    const outcome = laneRowOutcome(row);
+    const keys = laneWorkKeys(row, outcome);
+    if (outcome.finishedWell) {
+      for (const key of keys) finishedWork.add(key);
+    } else if (outcome.needsAttention) {
+      if (keys.some((key) => finishedWork.has(key))) stale.set(row.rowKey, 'superseded');
+      else if ((turnOf.get(row.events[0]?.messageId ?? '') ?? turn) < turn) {
+        stale.set(row.rowKey, 'earlier-turn');
+      }
+    }
+  }
+  return stale;
 }
 
 /** Report rows only become historical once a later row for that agent completes. */

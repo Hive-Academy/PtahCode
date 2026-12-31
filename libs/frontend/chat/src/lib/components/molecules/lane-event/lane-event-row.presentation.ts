@@ -101,15 +101,29 @@ export function parseLaneCompletion(body: string): LaneCompletionDetails {
   return { status, duration, exitCode, reports, reportsFailed, deliverables, task, cliSessionId, extra };
 }
 
-export function deriveLaneEventPresentation(row: LaneEventRow, metrics: LaneEventMetrics | null = null, laterCompleted = false, monitorStatus: string | null = null): {
-  readonly chip: LaneEventChip;
-  readonly files: readonly string[];
-  readonly images: number;
-  readonly stats: readonly LaneEventStat[];
-  readonly summary: string;
+/**
+ * Why a failure card no longer reads as current: a later lane finished the same work
+ * (`superseded`), or the conversation moved on to a later user message (`earlier-turn`).
+ */
+export type LaneStaleReason = 'superseded' | 'earlier-turn';
+
+/** How a row's newest completion ended, as the chip and the stale rule both read it. */
+export interface LaneRowOutcome {
+  readonly completed: LaneEventRow['events'][number] | undefined;
   readonly completion: LaneCompletionDetails | null;
-  readonly peerTitle: string | null;
-} {
+  readonly timedOut: boolean;
+  readonly stopped: boolean;
+  readonly budgetStop: boolean;
+  readonly failed: boolean;
+  readonly unverified: boolean;
+  readonly noDeliverable: boolean;
+  /** The card reads as a failure or as incomplete work (red or amber), not as a stop or a finish. */
+  readonly needsAttention: boolean;
+  /** The lane finished and nothing about it is a failure, a stop or a missing deliverable. */
+  readonly finishedWell: boolean;
+}
+
+export function laneRowOutcome(row: LaneEventRow): LaneRowOutcome {
   const completed = row.events.filter(event => event.kind === 'completed').at(-1);
   const completion = completed ? parseLaneCompletion(completed.body) : null;
   const status = (completed?.status ?? completion?.status ?? '').toLowerCase();
@@ -123,7 +137,29 @@ export function deriveLaneEventPresentation(row: LaneEventRow, metrics: LaneEven
   const unverified = verdict === 'unverified';
   // The producer says a no-deliverable lane is NOT done (lane-completion-envelope.ts).
   const noDeliverable = verdict === 'no-deliverable';
-  const chip: LaneEventChip = timedOut
+  const needsAttention = timedOut || (!budgetStop && (failed || (Boolean(completed) && !stopped && noDeliverable)));
+  const finishedWell = Boolean(completed) && !timedOut && !stopped && !failed && !noDeliverable;
+  return { completed, completion, timedOut, stopped, budgetStop, failed, unverified, noDeliverable, needsAttention, finishedWell };
+}
+
+/** A stale failure keeps its words but loses its alarm tone: it is history, not a task for the user. */
+function staleChip(chip: LaneEventChip, stale: LaneStaleReason): LaneEventChip {
+  return stale === 'superseded'
+    ? { label: 'Superseded', tone: 'neutral', icon: FileText, title: `${chip.label}: a later lane finished this work` }
+    : { ...chip, tone: 'neutral', title: `${chip.label}: from an earlier turn` };
+}
+
+export function deriveLaneEventPresentation(row: LaneEventRow, metrics: LaneEventMetrics | null = null, laterCompleted = false, monitorStatus: string | null = null, stale: LaneStaleReason | null = null): {
+  readonly chip: LaneEventChip;
+  readonly files: readonly string[];
+  readonly images: number;
+  readonly stats: readonly LaneEventStat[];
+  readonly summary: string;
+  readonly completion: LaneCompletionDetails | null;
+  readonly peerTitle: string | null;
+} {
+  const { completed, completion, timedOut, stopped, budgetStop, failed, unverified, noDeliverable, needsAttention } = laneRowOutcome(row);
+  const liveChip: LaneEventChip = timedOut
     ? { label: 'Timed out', tone: 'err', icon: TriangleAlert }
     : budgetStop ? { label: 'Budget stop', tone: 'need', icon: TriangleAlert }
     : failed ? { label: 'Failed', tone: 'err', icon: X }
@@ -134,6 +170,7 @@ export function deriveLaneEventPresentation(row: LaneEventRow, metrics: LaneEven
     : monitorStatus === 'running' && !laterCompleted
       ? { label: 'Running', tone: 'run', icon: LoaderCircle }
       : { label: 'Report', tone: 'neutral', icon: FileText };
+  const chip = stale && needsAttention ? staleChip(liveChip, stale) : liveChip;
 
   const stats: LaneEventStat[] = [];
   // First, because the collapsed card truncates the end of the stat line.

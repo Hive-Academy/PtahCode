@@ -363,6 +363,42 @@ describe('deriveLaneEventPresentation', () => {
     ).toBe(false);
   });
 
+  it.each([
+    ['failed', 'failed', 'Failed'],
+    ['no-deliverable', 'completed', 'Incomplete · no deliverable'],
+  ])('mutes a %s card that is stale instead of alarming', (verdict, status, label) => {
+    const failing = row({
+      events: [
+        {
+          kind: 'completed',
+          status,
+          verdict,
+          body: envelope(),
+          timestamp: 2,
+          key: 'c',
+          messageId: 'c',
+        },
+      ],
+    });
+    const current = deriveLaneEventPresentation(failing);
+    expect(current.chip.label).toBe(label);
+    expect(['err', 'need']).toContain(current.chip.tone);
+
+    const superseded = deriveLaneEventPresentation(failing, null, false, null, 'superseded');
+    expect(superseded.chip).toMatchObject({ label: 'Superseded', tone: 'neutral' });
+    expect(superseded.chip.title).toContain('a later lane finished this work');
+
+    const earlier = deriveLaneEventPresentation(failing, null, false, null, 'earlier-turn');
+    expect(earlier.chip).toMatchObject({ label, tone: 'neutral' });
+    expect(earlier.chip.title).toContain('earlier turn');
+  });
+
+  it('leaves a delivered card alone when a stale reason is passed', () => {
+    const result = deriveLaneEventPresentation(row(), null, false, null, 'superseded');
+    expect(result.chip.label).toBe('Completed');
+    expect(result.chip.tone).toBe('done');
+  });
+
   it('shows concise failure and timeout status with only nonzero exit', () => {
     const failure = deriveLaneEventPresentation(
       row({

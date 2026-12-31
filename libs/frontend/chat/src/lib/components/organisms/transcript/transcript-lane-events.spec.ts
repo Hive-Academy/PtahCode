@@ -10,6 +10,7 @@ import {
   laneRowsBeforeCompletion,
   newestLaneRowKeys,
   sameLaneMonitorSnapshot,
+  staleLaneRows,
 } from './transcript-lane-events';
 
 const envelope = (
@@ -419,5 +420,103 @@ describe('groupLaneEvents with a joined notice batch', () => {
     );
     expect(live.size).toBe(1);
     expect(live).toEqual(replay);
+  });
+});
+
+describe('staleLaneRows', () => {
+  const completion = (
+    id: string,
+    agentId: string,
+    verdict: string,
+    task: string,
+    status = verdict === 'failed' ? 'failed' : 'completed',
+    session = `session-${agentId}`,
+  ): ExecutionChatMessage =>
+    createExecutionChatMessage({
+      id,
+      role: 'user',
+      timestamp: Number(id.replace(/\D/g, '')) || 1,
+      rawContent: `<agent-lane-completed agent-id="${agentId}" agent="Agent ${agentId}" cli="codex" status="${status}" verdict="${verdict}">Lane Agent ${agentId} finished: ${status} (exit code 0) after 10s.\nTask: ${task}\nCLI Session ID: ${session}</agent-lane-completed>`,
+      inboundPeer: { label: 'codex · Agent' },
+    });
+  const userPrompt = (id: string): ExecutionChatMessage =>
+    createExecutionChatMessage({ id, role: 'user', timestamp: Number(id.replace(/\D/g, '')) || 1, rawContent: 'Go on' });
+  const staleOf = (messages: readonly ExecutionChatMessage[]) =>
+    Object.fromEntries(staleLaneRows(messages, groupLaneEvents(messages, new Set())));
+
+  it('keeps a failure of the current turn that nothing finished afterwards', () => {
+    expect(
+      staleOf([
+        userPrompt('m1'),
+        completion('m2', 'a', 'failed', 'Review G4'),
+        completion('m3', 'b', 'no-deliverable', 'Review G9'),
+      ]),
+    ).toEqual({});
+  });
+
+  it('marks a failure superseded when a later lane finished the same task line', () => {
+    expect(
+      staleOf([
+        userPrompt('m1'),
+        completion('m2', 'a', 'failed', 'Review G4'),
+        completion('m3', 'b', 'no-deliverable', 'Review G9'),
+        completion('m4', 'c', 'delivered', '  review g4 '),
+      ]),
+    ).toEqual({ m2: 'superseded' });
+  });
+
+  it('marks a failure superseded when a later lane resumed the same CLI session', () => {
+    expect(
+      staleOf([
+        userPrompt('m1'),
+        completion('m2', 'a', 'no-deliverable', 'Review G4', 'completed', 'shared'),
+        completion('m3', 'b', 'delivered', 'Continue', 'completed', 'shared'),
+      ]),
+    ).toEqual({ m2: 'superseded' });
+  });
+
+  it('does not let an earlier finish or another task supersede a later failure', () => {
+    expect(
+      staleOf([
+        userPrompt('m1'),
+        completion('m2', 'a', 'delivered', 'Review G4'),
+        completion('m3', 'b', 'failed', 'Review G4'),
+        completion('m4', 'c', 'delivered', 'Review G9'),
+      ]),
+    ).toEqual({});
+  });
+
+  it('does not count a failed or stopped later lane as finishing the work', () => {
+    expect(
+      staleOf([
+        userPrompt('m1'),
+        completion('m2', 'a', 'failed', 'Review G4'),
+        completion('m3', 'b', 'failed', 'Review G4'),
+        completion('m4', 'c', 'stopped', 'Review G4', 'stopped'),
+      ]),
+    ).toEqual({});
+  });
+
+  it('marks failures of a finished turn once a later user message begins another turn', () => {
+    expect(
+      staleOf([
+        userPrompt('m1'),
+        completion('m2', 'a', 'failed', 'Review G4'),
+        completion('m3', 'b', 'delivered', 'Review G9'),
+        userPrompt('m4'),
+        completion('m5', 'c', 'failed', 'Review G12'),
+      ]),
+    ).toEqual({ m2: 'earlier-turn' });
+  });
+
+  it('never marks a stop or a delivered lane', () => {
+    expect(
+      staleOf([
+        userPrompt('m1'),
+        completion('m2', 'a', 'stopped', 'Review G4', 'stopped'),
+        completion('m3', 'b', 'delivered', 'Review G9'),
+        userPrompt('m4'),
+      ]),
+    ).toEqual({});
   });
 });

@@ -748,6 +748,48 @@ describe('LaneCompletionNotifier.signal', () => {
       expect(h.exists).toHaveBeenCalledWith(expect.stringContaining('out.md'));
     });
 
+    it('finds a relative deliverable the lane wrote under its working directory, though a task folder was given', async () => {
+      // The lane's prompt lists `.ptah/tmp/x.md` verbatim; the lane writes it
+      // relative to its own working directory, not under the task folder.
+      const h = createHarness({ files: { '/ws/.ptah/tmp/x-report.md': 9 } });
+
+      const result = await h.notifier.signal(
+        createInfo({
+          taskFolder: '.ptah/specs/TASK_1',
+          deliverables: ['.ptah/tmp/x-report.md'],
+        }),
+      );
+
+      expect(result.signal?.verdict).toBe('delivered');
+      expect(result.signal?.deliverables).toEqual([
+        expect.objectContaining({
+          path: p('/ws/.ptah/tmp/x-report.md'),
+          exists: true,
+          bytes: 9,
+        }),
+      ]);
+      expect(h.envelope()).not.toContain('MISSING');
+    });
+
+    it('still reports the task folder path as MISSING when neither location has the file', async () => {
+      const h = createHarness({ files: {} });
+
+      const result = await h.notifier.signal(
+        createInfo({
+          taskFolder: '.ptah/specs/TASK_1',
+          deliverables: ['.ptah/tmp/x-report.md'],
+        }),
+      );
+
+      expect(result.signal?.verdict).toBe('no-deliverable');
+      expect(result.signal?.deliverables).toEqual([
+        {
+          path: p('/ws/.ptah/specs/TASK_1/.ptah/tmp/x-report.md'),
+          exists: false,
+        },
+      ]);
+    });
+
     it('reports `unverified` and asks for deliverables when none were declared', async () => {
       const h = createHarness();
 

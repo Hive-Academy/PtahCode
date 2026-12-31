@@ -168,9 +168,22 @@ export async function checkLaneDeliverable(
   startedMs: number,
   onError: (path: string, error: unknown) => void,
 ): Promise<LaneDeliverableCheck> {
-  const path = resolveDeliverablePath(target, entry);
+  const candidates = deliverableCandidates(target, entry);
+  let path = candidates[0];
   try {
-    if (!(await fileSystem.exists(path))) return { path, exists: false };
+    // A lane runs in its working directory, so a path it was told to write
+    // as `.ptah/tmp/x.md` lands there, not under the task folder. The first
+    // candidate that exists is the lane's file; when none exists the
+    // preferred (task folder) path is the one reported as missing.
+    let found: string | undefined;
+    for (const candidate of candidates) {
+      if (await fileSystem.exists(candidate)) {
+        found = candidate;
+        break;
+      }
+    }
+    if (found === undefined) return { path, exists: false };
+    path = found;
     const stat = await fileSystem.stat(path);
     return {
       path,
@@ -186,17 +199,28 @@ export async function checkLaneDeliverable(
   }
 }
 
-function resolveDeliverablePath(
+/**
+ * Where a declared deliverable may live, preferred path first. An absolute
+ * entry has one place. A relative entry resolves under the task folder when
+ * one was given, and also under the lane's working directory: the lane's
+ * prompt lists the entry verbatim and the lane writes relative to its own
+ * working directory, so `.ptah/tmp/x.md` is there, not under the task folder.
+ */
+function deliverableCandidates(
   target: DeliverableTarget,
   entry: string,
-): string {
-  if (isAbsolute(entry)) return resolve(entry);
+): readonly [string, ...string[]] {
+  if (isAbsolute(entry)) return [resolve(entry)];
   const { taskFolder, workingDirectory } = target;
-  if (!taskFolder) return resolve(workingDirectory, entry);
+  const fromWorkingDirectory = resolve(workingDirectory, entry);
+  if (!taskFolder) return [fromWorkingDirectory];
   const base = isAbsolute(taskFolder)
     ? taskFolder
     : resolve(workingDirectory, taskFolder);
-  return resolve(base, entry);
+  const fromTaskFolder = resolve(base, entry);
+  return fromTaskFolder === fromWorkingDirectory
+    ? [fromTaskFolder]
+    : [fromTaskFolder, fromWorkingDirectory];
 }
 
 /** One rendered deliverable line: `- {path} — MISSING | EMPTY | N bytes [(NOT written by this run)]`. */
