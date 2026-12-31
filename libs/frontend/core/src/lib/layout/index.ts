@@ -7,3 +7,4 @@ export {
   NavigationDrawerService,
   type NavigationDrawerCloseOptions,
 } from './navigation-drawer.service';
+export { PHONE_WIDTH_QUERY, PhoneWidthService } from './phone-width.service';
