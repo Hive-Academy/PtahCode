@@ -3,6 +3,7 @@ import {
   laneEnvelopePeerLabel,
   parseJoinedLaneNotices,
   type ExecutionChatMessage,
+  type ExecutionNode,
 } from '@ptah-extension/shared';
 import {
   groupLaneEvents,
@@ -26,8 +27,10 @@ const envelope = (
     rawContent: `<agent-${kind === 'report' ? 'report' : 'lane-completed'} agent-id="${agentId}" agent="Agent ${agentId}" cli="codex">Body ${id}</agent-${kind === 'report' ? 'report' : 'lane-completed'}>`,
     ...(peer ? { inboundPeer: { label: 'codex · Agent' } } : {}),
   });
+// A model reply carries an execution tree; a local notice does not.
+const replyTree = { id: 'tree' } as unknown as ExecutionNode;
 const assistant = (id: string): ExecutionChatMessage =>
-  createExecutionChatMessage({ id, role: 'assistant', timestamp: 10 });
+  createExecutionChatMessage({ id, role: 'assistant', timestamp: 10, streamingState: replyTree });
 const sdkEnvelope = (
   id: string,
   from = 'ad589f82c811f90e5',
@@ -573,6 +576,25 @@ describe('staleLaneRows', () => {
       userPrompt('m3'),
     ];
     expect(staleOf(settled)).toEqual({});
+  });
+
+  it('does not take a local notice for a reply that started a turn', () => {
+    // A failed send appends an assistant bubble with no execution tree after the prompt.
+    const notice = createExecutionChatMessage({
+      id: 'local1',
+      role: 'assistant',
+      timestamp: 9,
+      rawContent: 'Message delivery failed.',
+    });
+    expect(
+      staleOf([
+        userPrompt('m1'),
+        assistant('reply1'),
+        completion('m2', 'a', 'failed', 'Review G4'),
+        userPrompt('m3'),
+        notice,
+      ]),
+    ).toEqual({});
   });
 
   it('keeps an old failure neutral while a later turn streams', () => {

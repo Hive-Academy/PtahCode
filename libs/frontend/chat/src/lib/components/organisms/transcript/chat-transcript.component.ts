@@ -135,6 +135,7 @@ import {
   type LaneMonitorSnapshot,
 } from './transcript-lane-events';
 import type { LaneSlot } from '../../molecules/lane-event/lane-event-row.types';
+import type { LaneStaleReason } from '../../molecules/lane-event/lane-event-row.presentation';
 import { LaneEventRowComponent } from '../../molecules/lane-event/lane-event-row.component';
 
 import { PtahButtonDirective } from '@ptah-extension/ui';
@@ -777,9 +778,17 @@ export class ChatTranscriptComponent {
   protected readonly laneRowsBeforeCompletion = computed(() =>
     laneRowsBeforeCompletion(this.laneSlots()),
   );
-  protected readonly staleLaneRows = computed(() =>
-    staleLaneRows(this.turnMessages(), this.laneSlots(), this.finalizedMessageIds()),
-  );
+  private _frozenStaleLaneRows: ReadonlyMap<string, LaneStaleReason> = new Map();
+  /** Gated like `turnMessages` and `laneSlots`: a hidden pane must not flip a card on a frozen view. */
+  protected readonly staleLaneRows = computed(() => {
+    if (!this.workActive()) return this._frozenStaleLaneRows;
+    this._frozenStaleLaneRows = staleLaneRows(
+      this.turnMessages(),
+      this.laneSlots(),
+      this.finalizedMessageIds(),
+    );
+    return this._frozenStaleLaneRows;
+  });
   private monitorSnapshots = new Map<string, LaneMonitorSnapshot>();
   protected readonly laneMetricsForRow = laneMetricsForRow;
   protected readonly laneSlotRows = laneSlotRows;

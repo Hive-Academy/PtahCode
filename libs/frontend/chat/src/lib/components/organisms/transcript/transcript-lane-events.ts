@@ -217,6 +217,11 @@ function laneWorkKeys(row: LaneEventRow, outcome: LaneRowOutcome): string[] {
   return [`agent:${row.agentId}`, ...(session ? [`session:${session}`] : [])];
 }
 
+/** A reply from the model: it has an execution tree or was interrupted, unlike a local notice. */
+function isModelReply(message: ExecutionChatMessage): boolean {
+  return Boolean(message.streamingState) || message.isInterrupted === true;
+}
+
 /**
  * Failure cards that are history, by row key. A card that reads as failed, timed out or
  * incomplete (no deliverable) is stale when:
@@ -231,7 +236,8 @@ function laneWorkKeys(row: LaneEventRow, outcome: LaneRowOutcome): string[] {
  *     a streaming reply proves nothing, because the transcript orders a queued prompt, a new
  *     notice and the streaming reply unreliably ([notice, prompt, reply], then [notice, reply,
  *     prompt] once it settles), and a trailing prompt that nothing answered has not started.
- *     The compaction continuation summary is not a prompt.
+ *     A local notice (a failed send, a blocked-command warning) is no reply: a reply has an
+ *     execution tree or was interrupted. The compaction continuation summary is not a prompt.
  * A failure of the newest turn that nothing finished afterwards stays current. Stops
  * and budget stops are not failures and are never marked.
  */
@@ -242,7 +248,7 @@ export function staleLaneRows(
 ): ReadonlyMap<string, LaneStaleReason> {
   let lastAssistant = -1;
   messages.forEach((message, index) => {
-    if (message.role === 'assistant' && settledIds.has(message.id)) lastAssistant = index;
+    if (message.role === 'assistant' && settledIds.has(message.id) && isModelReply(message)) lastAssistant = index;
   });
   const turnOf = new Map<string, number>();
   let turn = 0;

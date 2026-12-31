@@ -119,8 +119,15 @@ describe('ChatTranscriptComponent — lane event slots', () => {
     const prompt = (id: string, at: number) =>
       createExecutionChatMessage({ id, role: 'user', timestamp: at, rawContent: 'Go on' });
     const reply = (id: string, at: number) =>
-      createExecutionChatMessage({ id, role: 'assistant', timestamp: at });
+      createExecutionChatMessage({
+        id,
+        role: 'assistant',
+        timestamp: at,
+        streamingState: createExecutionNode({ id, type: 'message', status: 'complete' }),
+      });
     const h = makeHarness(signal(true));
+    // The old rule keyed on this input (a live SDK query, true for most live tabs).
+    h.fixture.componentRef.setInput('isSessionActive', true);
     const alarming = (messages: ReturnType<typeof failed>[]) => {
       h.messagesSig.set(messages);
       h.fixture.detectChanges();
@@ -132,6 +139,16 @@ describe('ChatTranscriptComponent — lane event slots', () => {
     expect(
       alarming([prompt('m0', 0), failed('m1'), prompt('m2', 2), reply('m3', 3)]),
     ).toBe(false);
+    // A failed send is a local notice, not a reply: no turn started, so the failure stays red.
+    const localNotice = createExecutionChatMessage({
+      id: 'm4',
+      role: 'assistant',
+      timestamp: 4,
+      rawContent: 'Message delivery failed.',
+    });
+    expect(
+      alarming([failed('m1'), prompt('m2', 2), localNotice]),
+    ).toBe(true);
   });
 
   it('renders a joined notice batch as lane rows with its carried note, and a broken batch as a message', () => {
