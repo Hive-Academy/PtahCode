@@ -391,6 +391,7 @@ describe('settings:set from a remote caller', () => {
     { key: 'canvas.maxRunningSessions', value: 3 },
     { key: 'sessionBudget.enabled', value: true },
     { key: 'skills.enhancement.provider', value: 'openrouter' },
+    { key: 'voice.agentPreferences', value: 'brief replies' },
     {
       key: 'agentOrchestration.benchmarkSources',
       value: {},
@@ -560,6 +561,15 @@ describe('settings:get from a remote caller', () => {
       allow: true,
       method: 'settings:get',
       params: { key: 'canvas.maxRunningSessions' },
+    });
+  });
+
+  it('allows the voice agent preferences key', () => {
+    const params = { key: 'voice.agentPreferences' };
+    expect(checkRemoteRpc('settings:get', params)).toEqual({
+      allow: true,
+      method: 'settings:get',
+      params,
     });
   });
 

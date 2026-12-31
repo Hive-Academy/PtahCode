@@ -1,3 +1,4 @@
+import { VOICE_AGENT_PREFERENCES_KEY } from '../constants/chat-persona.constants';
 import { ADVANCED_SETTINGS } from './advanced-settings.types';
 import { SESSION_BUDGET_SETTINGS } from './session-budget.types';
 
@@ -42,6 +43,7 @@ export const REMOTE_WRITABLE_SETTING_KEYS: readonly string[] = [
   'training.intern.model',
   'voice.refiner.provider',
   'voice.refiner.model',
+  VOICE_AGENT_PREFERENCES_KEY,
   'diff.renderSideBySide',
   'editorLauncher.lastTarget',
 ];

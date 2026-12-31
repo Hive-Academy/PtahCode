@@ -44,6 +44,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { redactPersonaError } from '../session/redact-persona-error';
 import { injectable, inject } from 'tsyringe';
 import {
   Logger,
@@ -303,6 +304,7 @@ export class ChatStreamBroadcaster {
     stream: AsyncIterable<FlatStreamEventUnion>,
     tabId: string,
     surfaceMode?: boolean,
+    preferences?: string,
   ): Promise<void> {
     this.logger.info(
       `[RPC] streamExecutionNodesToWebview STARTED for session ${sessionId}, tabId ${tabId}`,
@@ -634,7 +636,8 @@ export class ChatStreamBroadcaster {
         notifyHandoffFlushed();
       }
       streamExitedNormally = true;
-    } catch (error) {
+    } catch (cause) {
+      const error = redactPersonaError(cause, preferences);
       // Deliver whatever arrived before the failure. These chunks are real
       // output the user already paid for, and the error message reads as a
       // non-sequitur without them.
@@ -643,7 +646,7 @@ export class ChatStreamBroadcaster {
         error instanceof Error ? error.message : String(error);
       const lowerMessage = errorMessage.toLowerCase();
       const providerFailure =
-        error instanceof ProviderTurnEndError ? error : null;
+        cause instanceof ProviderTurnEndError ? cause : null;
       const isUserAbort =
         !providerFailure &&
         (lowerMessage.includes('abort') ||

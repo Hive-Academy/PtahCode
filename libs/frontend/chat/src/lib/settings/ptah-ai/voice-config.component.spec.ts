@@ -183,6 +183,43 @@ describe('VoiceConfigComponent', () => {
     await settle();
   }
 
+  it('keeps a failed preferences draft through a config refresh and retries the save', async () => {
+    responses['settings:get'] = () => ok({ success: true, value: 'Original' });
+    responses['settings:set'] = () => ok({ success: false });
+    await render();
+    const field = byTestId<HTMLTextAreaElement>('voice-agent-preferences');
+    expect(field.value).toBe('Original');
+    expect(field.maxLength).toBe(2000);
+    expect(field.labels?.[0]?.textContent).toContain(
+      'Your preferences for the voice agent',
+    );
+    const description = () =>
+      element.querySelector('#' + field.getAttribute('aria-describedby'))
+        ?.textContent;
+    expect(description()).toContain(
+      'Changes apply when you send a message while the chat is idle. For Ptah CLI, start or resume a session.',
+    );
+    expect(element.textContent).toContain('8 / 2000');
+    field.value = 'Be brief.';
+    field.dispatchEvent(new Event('input'));
+    await settle();
+    const save = byTestId<HTMLButtonElement>('voice-agent-save');
+    save.click();
+    await settle();
+    await component.reloadConfig();
+    await settle();
+    expect(field.value).toBe('Be brief.');
+    expect(description()).toContain('Could not save preferences');
+    responses['settings:set'] = () => ok({ success: true });
+    save.click();
+    await settle();
+    expect(calls('settings:set')).toEqual(
+      Array(2).fill({ key: 'voice.agentPreferences', value: 'Be brief.' }),
+    );
+    expect(element.textContent).toContain('Saved');
+    expect(save.disabled).toBe(true);
+  });
+
   it('shows loading, then one matrix row per direction with the V9 copy', async () => {
     let finish: () => void = () => undefined;
     responses['voice:getProviderConfig'] = () =>

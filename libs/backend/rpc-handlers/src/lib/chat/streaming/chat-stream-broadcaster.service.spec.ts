@@ -685,6 +685,34 @@ describe('ChatStreamBroadcaster zero-event failures', () => {
     },
   );
 
+  it('redacts a partial preference echo before logging or broadcasting a failed start', async () => {
+    const h = makeHarness();
+    const echo = '01234567890123456789';
+    await h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      failingStream('Invalid ' + echo),
+      SESSION_ID,
+      undefined,
+      'before ' + echo + ' after',
+    );
+    expect(broadcastsFor(h, 'chat:error')).toEqual([
+      expect.objectContaining({
+        error:
+          'The session could not start: The provider rejected the session instructions.',
+      }),
+    ]);
+    expect(
+      JSON.stringify(
+        [
+          h.logger.error.mock.calls,
+          h.logger.warn.mock.calls,
+          jest.mocked(h.sentryService.captureException).mock.calls,
+        ],
+        (_key, item) => (item instanceof Error ? item.message : item),
+      ),
+    ).not.toContain(echo);
+  });
+
   it('reports a failed start with the original error', async () => {
     const h = makeHarness();
 

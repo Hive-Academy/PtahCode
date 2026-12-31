@@ -70,6 +70,7 @@ import {
 } from './chat-runtime-profile.service';
 import { applyLiveTurnSettings } from './live-turn-settings';
 import { providerSessionFailure } from './provider-session-failure';
+import { personaPreferences, redactPersonaError } from './redact-persona-error';
 import { CHAT_TOKENS } from '../tokens';
 import type { ChatSdkContextService } from './chat-sdk-context.service';
 import type {
@@ -494,6 +495,8 @@ export class ChatSlashCommandRouterService {
             sessionId,
             stream,
             tabId,
+            undefined,
+            personaPreferences(params.systemPrompt),
           );
           return { success: true, sessionId, startedQuery: true };
         }
@@ -681,7 +684,13 @@ export class ChatSlashCommandRouterService {
               : {}),
           } satisfies Parameters<SdkAgentAdapter['executeSlashCommand']>[2],
         );
-        this.streamBroadcaster.streamEventsToWebview(sessionId, stream, tabId);
+        this.streamBroadcaster.streamEventsToWebview(
+          sessionId,
+          stream,
+          tabId,
+          undefined,
+          personaPreferences(effectiveSystemPrompt),
+        );
 
         return {
           success: true,
@@ -691,7 +700,11 @@ export class ChatSlashCommandRouterService {
             ? { sessionRoleEnforced: execution.runtime === 'claude-sdk' }
             : {}),
         };
-      } catch (slashError) {
+      } catch (cause) {
+        const slashError = redactPersonaError(
+          cause,
+          personaPreferences(params.systemPrompt || params.derivedSystemPrompt),
+        );
         if (
           antigravity &&
           ProviderSessionChatAdapter.isCompactCoalesced(slashError)

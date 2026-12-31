@@ -532,4 +532,6 @@
   font-size: var(--ptah-text-label-size);
   line-height: var(--ptah-text-label-leading);
   font-variant-numeric: tabular-nums;
+  flex: none;
+  white-space: nowrap;
 }
