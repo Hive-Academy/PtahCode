@@ -7,7 +7,28 @@
  * <prefix>-states-<width>-<theme>-<state>.png. A browser cannot switch live
  * voice on without a microphone, so that state sets the toolbar attribute the
  * template sets, and the shot shows what the CSS does with it.
+ *
+ *   node scripts/verify.mjs --exec --task mobile-states -- node node_modules/@playwright/test/cli.js test \
+ *     --config apps/ptah-electron-e2e/design-preview.config.ts mobile-chat-states.shot
  */
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Locator } from '@playwright/test';
+import { test, expect } from '../support/fixtures';
+import {
+  NARROW,
+  OUT,
+  PREFIX,
+  TINY,
+  WIDE,
+  closeSheet,
+  freshSession,
+  openDemoSession,
+  png,
+  setTheme,
+  settled,
+} from './mobile-chat-layout.fixtures';
+
 for (const theme of ['light', 'dark'] as const) {
   test(`checks the phone chrome states in the ${theme} theme`, async ({
     ui,
@@ -25,6 +46,7 @@ for (const theme of ['light', 'dark'] as const) {
       { width: 500, height: 900 },
     ] as const;
     const log: Record<string, unknown> = {};
+    const trayLog: Record<string, unknown> = {};
 
     for (const size of sizes) {
       const isPhone = size.width < 480;
@@ -61,6 +83,11 @@ for (const theme of ['light', 'dark'] as const) {
         await expect(attach).toBeHidden();
         await expect(model).toBeHidden();
         await sameRow(toggle, send, 'options button and Send');
+        // Voice off: the mic stays out of the closed tray.
+        await expect(
+          page.locator('[data-testid="chat-live-voice-toggle"]:visible'),
+          `${key}/${theme}: no mic with the tray closed and voice off`,
+        ).toHaveCount(0);
       } else {
         await expect(toggle).toHaveCount(0);
         await expect(attach).toBeVisible();
@@ -77,6 +104,83 @@ for (const theme of ['light', 'dark'] as const) {
           page.locator('.ptah-composer-extras ptah-mcp-status-chip button'),
         ).toBeVisible();
         await expect(send).toBeVisible();
+        // Every control the open tray must hold is visible and inside the
+        // card. The live voice toggle is also a 44 px touch target.
+        const card = await page
+          .locator('[data-testid="chat-composer-form"]:visible')
+          .first()
+          .boundingBox();
+        if (!card) throw new Error('No box for the composer card');
+        const trayControls: Record<string, Locator> = {
+          attach,
+          permission: page.locator(
+            '.ptah-composer-toolbar ptah-autopilot-popover button',
+          ),
+          delegate: page.locator(
+            '[data-testid="composer-delegate-first-switch"]',
+          ),
+          mcp: page.locator(
+            '.ptah-composer-extras ptah-mcp-status-chip button',
+          ),
+          peer: page.locator(
+            '.ptah-composer-extras ptah-peer-session-send button',
+          ),
+          auth: page.locator(
+            '.ptah-composer-extras [data-testid="composer-auth-label"]',
+          ),
+          voice: page.locator(
+            '.ptah-composer-extras [data-testid="chat-live-voice-toggle"]',
+          ),
+          model: page.locator(
+            '.ptah-composer-model-group ptah-model-selector button',
+          ),
+          effort: page.locator(
+            '.ptah-composer-model-group ptah-effort-selector button',
+          ),
+        };
+        for (const [name, control] of Object.entries(trayControls)) {
+          const target = control.first();
+          await expect(
+            target,
+            `${key}/${theme}: ${name} in the open tray`,
+          ).toBeVisible();
+          const box = await target.boundingBox();
+          if (!box) throw new Error(`No box for the ${name} control`);
+          expect(
+            box.x,
+            `${key}/${theme}: ${name} left edge in the card`,
+          ).toBeGreaterThanOrEqual(card.x - 1);
+          expect(
+            box.x + box.width,
+            `${key}/${theme}: ${name} right edge in the card`,
+          ).toBeLessThanOrEqual(card.x + card.width + 1);
+          expect(
+            box.y,
+            `${key}/${theme}: ${name} top edge in the card`,
+          ).toBeGreaterThanOrEqual(card.y - 1);
+          expect(
+            box.y + box.height,
+            `${key}/${theme}: ${name} bottom edge in the card`,
+          ).toBeLessThanOrEqual(card.y + card.height + 1);
+          if (name === 'voice') {
+            expect(
+              box.width,
+              `${key}/${theme}: voice toggle width`,
+            ).toBeGreaterThanOrEqual(44);
+            expect(
+              box.height,
+              `${key}/${theme}: voice toggle height`,
+            ).toBeGreaterThanOrEqual(44);
+          }
+        }
+        const authBox = await trayControls['auth'].first().boundingBox();
+        const voiceBox = await trayControls['voice'].first().boundingBox();
+        trayLog[key] = {
+          voiceOwnRow:
+            !!authBox &&
+            !!voiceBox &&
+            voiceBox.y >= authBox.y + authBox.height - 2,
+        };
         await shot('tray');
       }
 
@@ -213,7 +317,7 @@ for (const theme of ['light', 'dark'] as const) {
       }
     }
     console.log(
-      `mobile-chat-layout ${PREFIX} states-${theme} ${JSON.stringify(log)}`,
+      `mobile-chat-layout ${PREFIX} states-${theme} ${JSON.stringify(log)} tray ${JSON.stringify(trayLog)}`,
     );
   });
 }
