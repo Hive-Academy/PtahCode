@@ -1329,6 +1329,53 @@ describe('ChatVoiceRegistry', () => {
       expect(await session.loop.start()).toBe(true);
     });
 
+    it('ends push-to-talk voice that never opened the microphone when the tab is left', async () => {
+      const { registry, owner, devices } = setup({ micMode: 'ptt' });
+      const { entry, visible } = composer();
+      registry.bindComposer('a', entry);
+      await registry.turnOn('a', () => 'typed');
+      await flush();
+      const session = registry.activeFor('a');
+      expect(session?.store.micState()).toBe('idle');
+      expect(session?.store.captureOpen()).toBe(false);
+      visible.set(false);
+      await flush();
+      expect(registry.activeFor('a')).toBeNull();
+      expect(owner.owner()).toBeNull();
+      expect(entry.takeDraft).toHaveBeenCalledWith('typed');
+      expect(entry.send).not.toHaveBeenCalled();
+      expect(devices.start).not.toHaveBeenCalled();
+    });
+
+    it('keeps the mode and the draft locked while a hands-free send runs after the tab was left', async () => {
+      const { registry, session, visible, entry, appState } =
+        await listening('hands-free');
+      let accept: (sent: boolean) => void = () => undefined;
+      jest
+        .mocked(entry.send)
+        .mockReturnValueOnce(new Promise((resolve) => (accept = resolve)));
+      const sending = session.loop.finishDraft();
+      await flush();
+      expect(session.store.micState()).toBe('sending');
+      visible.set(false);
+      await flush();
+      // The microphone stopped and the loop left 'sending', but the send has not ended.
+      expect(session.store.captureOpen()).toBe(false);
+      expect(session.store.micState()).toBe('hands-free-paused');
+      expect(session.isSettling).toBe(true);
+      expect(await registry.setMicMode('tap')).toBe(false);
+      expect(session.store.micMode()).toBe('hands-free');
+      expect(appState.setChatMicMode).not.toHaveBeenCalled();
+      expect(session.store.draft().text).toBe('typed');
+
+      accept(true);
+      expect(await sending).toBe('sent');
+      await flush();
+      expect(entry.send).toHaveBeenCalledTimes(1);
+      expect(session.isSettling).toBe(false);
+      expect(await registry.setMicMode('tap')).toBe(true);
+    });
+
     it.each(MODES)(
       'closes the microphone when the composer goes away in %s',
       async (mode) => {
