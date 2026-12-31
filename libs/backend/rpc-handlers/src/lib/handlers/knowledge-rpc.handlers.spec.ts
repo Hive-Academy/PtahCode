@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
+import { inspect } from 'node:util';
 import {
   KNOWLEDGE_CHAT_MODEL_DISCLOSURE,
   type IKnowledgeSearch,
@@ -904,16 +905,44 @@ describe('KnowledgeRpcHandlers', () => {
 
       it('hides the path of a failed write from the caller and the log', async () => {
         const baseId = seedStoredBase();
-        showSaveAndWrite.mockRejectedValue(
-          new Error(`EACCES: permission denied, open '${dir}/x.ptahkb.json'`),
+        const error = new Error(
+          `EACCES: permission denied, open '${PRIVATE_PATH}/x.ptahkb.json'`,
         );
-        expect(
-          await failure(call('knowledge:exportBase', { baseId })),
-        ).toMatchObject({
+        const saveFile = jest.fn();
+        const host = registerHandler({
+          db,
+          store,
+          prepare,
+          saveDialog: { showSaveAndWrite, saveFile },
+        });
+
+        // A host that reports the failure, with a detail the contract omits.
+        saveFile.mockResolvedValueOnce({ status: 'failed', error });
+        const result = await call('knowledge:exportBase', { baseId }, host);
+        expect(result).toMatchObject({
+          saved: false,
+          failed: true,
+          fileName: null,
+        });
+        // `inspect` also prints the message of an Error, which JSON drops.
+        expect(inspect(result, { depth: null })).not.toContain(PRIVATE_PATH);
+
+        // A host that breaks the contract and throws.
+        saveFile.mockRejectedValueOnce(error);
+        const thrown = await failure(
+          call('knowledge:exportBase', { baseId }, host),
+        );
+        expect(thrown).toMatchObject({
           message: 'Knowledge request failed',
           errorCode: 'PERSISTENCE_UNAVAILABLE',
         });
-        expect(logger.error).toHaveBeenCalledTimes(1);
+        expect(inspect(thrown, { depth: null })).not.toContain(PRIVATE_PATH);
+
+        expect(saveFile).toHaveBeenCalledTimes(2);
+        expect(showSaveAndWrite).not.toHaveBeenCalled();
+        expect(logger.error).toHaveBeenCalledTimes(2);
+        const logged = Object.values(logger).flatMap((log) => log.mock.calls);
+        expect(inspect(logged, { depth: null })).not.toContain(PRIVATE_PATH);
       });
     });
 

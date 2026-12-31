@@ -19,6 +19,7 @@ jest.mock('fs/promises', () => {
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { inspect } from 'node:util';
 import { dialog } from 'electron';
 import * as fsPromises from 'fs/promises';
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -114,16 +115,43 @@ describe('ElectronSaveDialog', () => {
     expect(fs.readdirSync(folder)).toEqual(['handbook.json']);
   });
 
-  it('reports a write error as failed and logs it once', async () => {
-    failWriteHalfway(new Error('ENOSPC: no space left on device'));
+  /** `inspect` also prints the message of an Error, which JSON drops. */
+  function logged(): string {
+    return inspect([logger.info.mock.calls, logger.error.mock.calls], {
+      depth: null,
+    });
+  }
+
+  it('reports a write error as failed and logs its code once, without the path', async () => {
+    failWriteHalfway(
+      Object.assign(new Error(`EACCES: permission denied, open '${target}'`), {
+        code: 'EACCES',
+      }),
+    );
 
     expect(await provider.saveFile(OPTIONS)).toEqual({ status: 'failed' });
+    expect(logged()).not.toContain(path.basename(folder));
     expect(logger.info).not.toHaveBeenCalled();
-    expect(logger.error).toHaveBeenCalledTimes(1);
-    expect(logger.error).toHaveBeenCalledWith(
-      '[ElectronSaveDialog] Failed to save file',
-      { error: 'ENOSPC: no space left on device' },
-    );
+    expect(logger.error.mock.calls).toEqual([
+      ['[ElectronSaveDialog] Failed to save file', { code: 'EACCES' }],
+    ]);
+  });
+
+  it('logs no code for an error whose code is not a string', async () => {
+    failWriteHalfway(Object.assign(new Error('failed'), { code: { target } }));
+
+    expect(await provider.saveFile(OPTIONS)).toEqual({ status: 'failed' });
+    expect(logger.error.mock.calls).toEqual([
+      ['[ElectronSaveDialog] Failed to save file', { code: undefined }],
+    ]);
+  });
+
+  it('logs a saved file without its path', async () => {
+    expect((await provider.saveFile(OPTIONS)).status).toBe('saved');
+
+    expect(logger.info).toHaveBeenCalledTimes(1);
+    expect(logged()).not.toContain(path.basename(folder));
+    expect(logged()).not.toContain(OPTIONS.defaultFilename);
   });
 
   it('showSaveAndWrite returns the path of a saved file', async () => {

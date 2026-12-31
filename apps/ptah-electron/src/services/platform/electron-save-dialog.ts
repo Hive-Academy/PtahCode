@@ -47,14 +47,14 @@ export class ElectronSaveDialog implements ISaveDialogProvider {
 
       await writeFileReplacing(result.filePath, options.content);
 
-      this.logger.info('[ElectronSaveDialog] File saved successfully', {
-        filePath: result.filePath,
-      });
+      this.logger.info('[ElectronSaveDialog] File saved successfully');
 
       return { status: 'saved', path: result.filePath };
-    } catch (error) {
+    } catch (error: unknown) {
+      // The message of a filesystem error can hold the chosen path.
+      const code = (error as NodeJS.ErrnoException | null)?.code;
       this.logger.error('[ElectronSaveDialog] Failed to save file', {
-        error: error instanceof Error ? error.message : String(error),
+        code: typeof code === 'string' ? code : undefined,
       });
       return { status: 'failed' };
     }
