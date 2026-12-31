@@ -83,6 +83,32 @@ function render(
   return { document: page, errors, text: body.textContent ?? '' };
 }
 
+/** Sends the host's theme message and checks that the page takes the theme. */
+function bridgeWorks(page: Document): boolean {
+  const target = page.defaultView;
+  if (!target) return false;
+  // jsdom has no layout, so the height calculation needs a range with a box.
+  Object.assign(Object.getPrototypeOf(page.createRange()), {
+    getBoundingClientRect: () => ({ bottom: 0 }),
+  });
+  const heights: unknown[] = [];
+  const listen = jest
+    .spyOn(window, 'postMessage')
+    .mockImplementation((message: unknown) => void heights.push(message));
+  const event = page.createEvent('MessageEvent');
+  Object.defineProperty(event, 'source', { value: window });
+  Object.defineProperty(event, 'data', {
+    value: { type: 'theme', mode: 'dark', nonce: 'n1', vars: {} },
+  });
+  event.initEvent('message', false, false);
+  target.dispatchEvent(event);
+  listen.mockRestore();
+  return (
+    page.documentElement.dataset['theme'] === 'dark' &&
+    JSON.stringify(heights).includes('"height"')
+  );
+}
+
 const texts = (root: ParentNode, selector: string): string[] =>
   [...root.querySelectorAll(selector)].map((node) => node.textContent ?? '');
 
@@ -228,7 +254,12 @@ describe('page kit rendering', () => {
     });
     const needs = sectionOf(document, 'Needs you');
     expect(texts(needs, '.need > .n')).toEqual(['1', '2']);
-    expect(texts(needs, '.rec')).toEqual(['Recommended']);
+    const marks = [...needs.querySelectorAll('.need')].map(
+      (need) => texts(need, '.rec').length,
+    );
+    expect(marks).toEqual([1, 0]);
+    const first = needs.querySelector('.need .opts li');
+    expect(first?.querySelector('.rec')?.textContent).toBe('Recommended');
   });
 
   it('writes DATA as text and never as markup', () => {
@@ -439,9 +470,12 @@ describe('page kit rendering', () => {
   });
 
   it.each([
-    [0, 0],
-    [4, 4],
-  ])('names no highest bar for the values %d and %d', (a, b) => {
+    [0, 0, 'No value above 0. 2 rows.'],
+    [-2, -50, 'No value above 0. 2 rows.'],
+    [4, 4, 'Highest: x and 1 more, 4. 2 rows, highest first.'],
+    [-2, 3, 'Highest: y, 3. 2 rows, highest first.'],
+    [null, null, 'No known value. 2 rows.'],
+  ])('sums up bars with the values %j and %j', (a, b, summary) => {
     const { document } = render('page-kit.html', {
       ...base,
       visual: {
@@ -453,9 +487,7 @@ describe('page kit rendering', () => {
         ],
       },
     });
-    expect(texts(sectionOf(document, 'Bars'), '.summary')).toEqual([
-      'No highest value. 2 rows.',
-    ]);
+    expect(texts(sectionOf(document, 'Bars'), '.summary')).toEqual([summary]);
   });
 
   it('gives no total when each part is unknown', () => {
@@ -466,7 +498,7 @@ describe('page kit rendering', () => {
         title: 'Parts',
         parts: [
           { label: 'x', value: -1, state: 'done' },
-          { label: 'y', value: '5', state: 'done' },
+          { label: 'y', value: 'five', state: 'done' },
           { label: 'z', value: null, state: 'done' },
         ],
       },
@@ -508,7 +540,7 @@ describe('page kit rendering', () => {
     const { document, text } = render('page-kit.html', {
       ...base,
       tiles: [{ label: 'Flag', value: false }],
-      sources: ['Sample source', 7, { a: 1 }],
+      sources: ['Sample source', 7],
       details: [
         {
           title: 'States',
@@ -522,6 +554,320 @@ describe('page kit rendering', () => {
     });
     expect(texts(document, 'tbody th .sr')).toEqual([' (OK)']);
     expect(texts(document, '.tile .val')).toEqual(['unknown']);
-    expect(text).toContain('Sources: Sample sourceNot checked');
+    expect(text).toContain('Sources: Sample source; 7Not checked');
+  });
+
+  const view = (visual: Record<string, unknown>) => {
+    const page = render('page-kit.html', {
+      ...base,
+      visual: { title: 'Visual', ...visual },
+    });
+    return { ...page, visual: sectionOf(page.document, 'Visual') };
+  };
+
+  it.each(['ok', 'done', 'running'])(
+    'never shows an uncertain value with the state %s',
+    (state) => {
+      const { document } = render('page-kit.html', {
+        ...base,
+        tiles: [
+          { label: 'a', value: null, state },
+          { label: 'b', value: 'not run', state },
+        ],
+        details: [
+          {
+            title: 'Cells',
+            columns: ['Check', 'Result'],
+            rows: [
+              'not run',
+              'Unknown',
+              'unavailable',
+              'not measured',
+              '',
+              null,
+            ].map((text) => ['x', { text, state }]),
+          },
+        ],
+      });
+      expect(document.querySelectorAll('.st, td .sr')).toHaveLength(0);
+      expect(texts(document, '.tile .chip')).toEqual(['unknown', 'not run']);
+      expect(texts(document, 'td .chip')).toEqual([
+        'not run',
+        'Unknown',
+        'unavailable',
+        'not measured',
+        'unknown',
+        'unknown',
+      ]);
+      const parts = view({
+        type: 'segments',
+        parts: [
+          { label: 'x', value: null, state },
+          { label: 'y', value: 2, state },
+        ],
+      });
+      expect(texts(parts.visual, '.legend .st')).toHaveLength(1);
+      const bars = view({
+        type: 'bars',
+        rows: [{ label: 'x', value: null, state }],
+      });
+      expect(bars.visual.querySelectorAll('.st')).toHaveLength(0);
+    },
+  );
+
+  it('keeps the estimate chip in a cell that has a state', () => {
+    const { document } = render('page-kit.html', {
+      ...base,
+      tiles: [{ label: 'a', value: '3 days (estimate)', state: 'ok' }],
+      details: [
+        {
+          title: 'Cells',
+          columns: ['Time'],
+          rows: [[{ text: '3 days (estimate)', state: 'warn' }]],
+        },
+      ],
+    });
+    expect(texts(document, 'tbody .chip')).toEqual(['estimate']);
+    expect(texts(document, 'tbody .sr')).toEqual([' (Warning)']);
+    expect(texts(document, '.tile .chip')).toEqual(['estimate']);
+  });
+
+  it.each(['sources', 'notChecked'])('shows a bad item of %s', (key) => {
+    const { document, text } = render('page-kit.html', {
+      ...base,
+      [key]: ['Kept', 7, { text: 'Load' }, null],
+    });
+    expect(text).toContain('Kept; 7');
+    const faults = texts(document, '#kit-footer .fault');
+    expect(faults).toHaveLength(2);
+    expect(faults[0]).toContain(`DATA.${key}[2]`);
+    expect(faults[1]).toContain(`DATA.${key}[3]`);
+  });
+
+  it.each([
+    ['an unquoted word', "const DATA = { title: 'x', tiles: [done] };"],
+    ['a type fault', 'const DATA = { title: null.x };'],
+    ['a syntax fault', "const DATA = { title: 'x' tiles: [] };"],
+    ['a list', 'const DATA = [];'],
+  ])('reports %s in DATA and still starts the bridge', (_name, source) => {
+    const { document, text } = render('page-kit.html', source);
+    expect(text).toContain('DATA could not be read.');
+    expect(bridgeWorks(document)).toBe(true);
+  });
+
+  it('survives a text that cannot become a string', () => {
+    const { document, text } = render('page-kit.html', {
+      ...base,
+      title: { toString: null },
+      risks: [{ level: 'high', text: 'Data loss' }],
+    });
+    expect(texts(document, '#kit-header .fault')).toHaveLength(1);
+    expect(texts(document, '.headline')).toEqual(['Sample headline']);
+    expect(text).toContain('Data loss');
+    expect(bridgeWorks(document)).toBe(true);
+  });
+
+  it('keeps the good items beside a bad one in each list', () => {
+    const bad = { toString: null };
+    const { document } = render('page-kit.html', {
+      ...base,
+      tiles: [{ value: 3 }, { label: 'Good tile', value: 1 }],
+      visual: {
+        type: 'findings',
+        title: 'Findings',
+        verdict: 'Do not merge yet',
+        items: [
+          { severity: 'fix' },
+          { severity: 'fix', text: 'Good finding' },
+          { severity: 'note', text: 'x', location: bad },
+        ],
+      },
+      needs: [
+        { why: 'x' },
+        {
+          title: 'Good need',
+          options: [{ why: 'x' }, { label: 'Good option' }],
+        },
+      ],
+      risks: [null, { level: 'high', title: 'x' }, { text: 'Good risk' }],
+      details: [
+        { title: 'x', columns: ['a'], rows: 'y' },
+        { title: 'Good table', columns: ['a'], rows: [['Good row'], 'bad'] },
+      ],
+    });
+    const faults = texts(document, '.fault').join('\n');
+    for (const name of [
+      'DATA.tiles[0].label is missing',
+      'DATA.visual.verdict must be an object',
+      'DATA.visual.items[0].text is missing',
+      'Check DATA.visual.items[2].',
+      'DATA.needs[0].title is missing',
+      'DATA.needs[1].options[0].label is missing',
+      'Check DATA.risks[0].',
+      'DATA.risks[1].text is missing',
+      'DATA.details[0].rows must be a list',
+      'DATA.details[1].rows[1] must be a list',
+    ]) {
+      expect(faults).toContain(name);
+    }
+    expect(texts(document, '.fault')).toHaveLength(10);
+    expect(texts(document, '.tile dt')).toEqual(['Good tile']);
+    const findings = sectionOf(document, 'Findings');
+    expect(texts(findings, 'li p')).toEqual(['Good finding']);
+    expect(findings.textContent).not.toContain('No verdict given');
+    expect(texts(document, '.need h3')).toEqual(['Good need']);
+    expect(texts(document, '.opts b')).toEqual(['Good option']);
+    expect(texts(sectionOf(document, 'Risks'), 'li b')).toEqual(['Good risk']);
+    expect(texts(document, 'tbody th')).toEqual(['Good row']);
+  });
+
+  it('keeps the good steps beside a bad one', () => {
+    const { visual } = view({
+      type: 'steps',
+      steps: [{ state: 'done' }, { label: 'b', state: 'done' }, null],
+    });
+    expect(texts(visual, 'h3')).toEqual(['b']);
+    expect(texts(visual, '.fault')).toHaveLength(2);
+    expect(texts(visual, '.summary')).toEqual([
+      '3 steps: 1 done, 2 not readable.',
+    ]);
+  });
+
+  it('never rounds a value to 0', () => {
+    const { document } = render('page-kit.html', {
+      ...base,
+      tiles: [0.004, -0.001, 0.0012345, -0, 1.239].map((value) => ({
+        label: 'x',
+        value: Object.is(value, -0) ? 0 : value,
+      })),
+    });
+    expect(texts(document, '.val')).toEqual([
+      '0.004',
+      '-0.001',
+      '0.00123',
+      '0',
+      '1.24',
+    ]);
+    const { visual } = view({
+      type: 'line',
+      points: [
+        { x: 'a', y: 0.001 },
+        { x: 'b', y: 0.004 },
+      ],
+    });
+    expect(texts(visual, '.summary')).toEqual([
+      'Latest: 0.004 (b), up 0.003 from a.',
+    ]);
+  });
+
+  it('gives the total 0 when each part is 0', () => {
+    const { visual } = view({
+      type: 'segments',
+      parts: [{ label: 'x', value: 0, state: 'queued' }],
+    });
+    expect(texts(visual, '.summary')).toEqual(['Total 0.']);
+  });
+
+  it('reads numeric texts and estimates in each chart', () => {
+    const values = ['7', '42 (estimate)', 'many'];
+    const bars = view({
+      type: 'bars',
+      rows: values.map((value) => ({ label: value, value })),
+    });
+    expect(texts(bars.visual, '.num')).toEqual(['42 estimate', '7', 'unknown']);
+    expect(texts(bars.visual, 'tbody td:nth-child(2)')).toEqual([
+      '42 estimate',
+      '7',
+      'unknown',
+    ]);
+    const parts = view({
+      type: 'segments',
+      parts: values.map((value) => ({ label: 'x', value, state: 'queued' })),
+    });
+    expect(texts(parts.visual, '.legend b')).toEqual([
+      '7',
+      '42 estimate',
+      'unknown',
+    ]);
+    expect(texts(parts.visual, '.summary')).toEqual([
+      'Total 49 (estimate), without 1 part of unknown size.',
+    ]);
+    const line = view({
+      type: 'line',
+      baseline: { label: 'Target', value: '20' },
+      points: values.map((y, i) => ({ x: `p${i}`, y })),
+    });
+    expect(texts(line.visual, 'tbody td')).toEqual([
+      '7',
+      '42 estimate',
+      'unknown',
+      '20',
+    ]);
+    expect(line.visual.querySelector('.baseline')).not.toBeNull();
+  });
+
+  it('shows a negative bar as text with no length', () => {
+    const { visual } = view({
+      type: 'bars',
+      rows: [
+        { label: 'x', value: -2 },
+        { label: 'y', value: 4 },
+      ],
+    });
+    expect(texts(visual, '.num')).toEqual(['4', '-2']);
+    const widths = [...visual.querySelectorAll<HTMLElement>('.track > i')].map(
+      (fill) => fill.style.width,
+    );
+    expect(widths).toEqual(['100%', '0%']);
+  });
+
+  it('gives a change in percent as points', () => {
+    const { visual } = view({
+      type: 'line',
+      unit: '%',
+      points: [
+        { x: 'a', y: 40 },
+        { x: 'b', y: 60 },
+      ],
+    });
+    expect(texts(visual, '.summary')).toEqual([
+      'Latest: 60% (b), up 20 points from a. The axis starts at 40, not at 0.',
+    ]);
+  });
+
+  it.each([2, -1, 0.5, '0'])('shows a fault for the pick %j', (pick) => {
+    const { visual } = view({
+      type: 'compare',
+      columns: ['Option'],
+      rows: [['A'], ['B']],
+      pick,
+      pickWhy: 'Because',
+    });
+    expect(texts(visual, 'tbody th')).toEqual(['A', 'B']);
+    expect(texts(visual, '.fault').join()).toContain('DATA.visual.pick');
+    expect(visual.querySelector('.rec')).toBeNull();
+  });
+
+  it.each([
+    ['error', 'Error', 'Do not merge yet'],
+    ['error', 'Errors found', 'Do not merge yet'],
+    ['warn', 'ERROR: retry', 'Fix first'],
+    ['ok', 'No errors', 'Ready to merge'],
+  ])('rewords the %s verdict "%s"', (state, label, words) => {
+    const { visual } = view({
+      type: 'findings',
+      verdict: { state, label },
+      items: [],
+    });
+    expect(texts(visual, '.verdict .st')[0].slice(1)).toBe(words);
+    expect(visual.textContent).not.toMatch(/error/i);
+  });
+
+  it('lets a segment shrink below the width of its count', () => {
+    const css = region(readPage('page-kit.html'), 'css');
+    const rules = css.match(/\.seg[^{}]*\{[^}]*\}/g)?.join('\n') ?? '';
+    expect(rules).not.toContain('max-content');
+    expect(rules).toMatch(/\.seg \{[^}]*overflow: hidden/);
+    expect(rules).toMatch(/\.seg > span \{[^}]*min-width: 3px/);
   });
 });

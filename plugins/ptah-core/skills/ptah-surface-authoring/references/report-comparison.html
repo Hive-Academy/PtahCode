@@ -61,6 +61,9 @@ h2 { font-size: 16px; font-weight: 600; line-height: 1.3; margin-bottom: 12px; }
 .chip { display: inline-block; padding: 0 6px; border: 1px dashed var(--bcm); border-radius: 4px;
   color: var(--bcm); font-size: 12px; font-weight: 500; line-height: 1.5; letter-spacing: 0; vertical-align: middle; }
 
+.chip .chip { padding: 0; border: 0; }
+.fault { margin: 4px 0; }
+
 /* Key numbers */
 .tiles { display: flex; flex-wrap: wrap; gap: 12px; }
 .tile { flex: 1 1 140px; min-width: 0; padding: 12px 16px; background: var(--b2);
@@ -72,15 +75,19 @@ h2 { font-size: 16px; font-weight: 600; line-height: 1.3; margin-bottom: 12px; }
 .tile .more { font-size: 12px; }
 
 /* Segmented bar */
-.seg { display: flex; gap: 2px; min-height: 36px; }
-.seg > span { display: grid; place-items: center; flex-basis: 0; min-width: max-content; padding: 0 8px;
+.seg { display: flex; gap: 2px; height: 36px; min-width: 0; overflow: hidden; }
+/* A count that does not fit wraps below the visible 36px as a whole, so no cut number shows;
+   the legend and the data table always have it. */
+.seg > span { display: flex; flex-wrap: wrap; justify-content: center; flex: 0 1 0; min-width: 3px; overflow: hidden;
   background: currentColor; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.seg > span > b { color: var(--b1); }
+.seg > span::before { content: ""; width: 0; height: 36px; }
+.seg > span > b { color: var(--b1); padding: 0 6px; line-height: 36px; white-space: nowrap; }
 .seg > .t-idle { background: var(--b3); }
 .seg > .t-idle > b { color: var(--bc); }
 .seg > span:first-child { border-radius: 6px 0 0 6px; } .seg > span:last-child { border-radius: 0 6px 6px 0; }
 .seg > span:only-child { border-radius: 6px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 12px; }
+.legend li { min-width: 0; }
 .legend b { font-variant-numeric: tabular-nums; }
 
 /* Horizontal bars */
@@ -193,6 +200,8 @@ details > .tablewrap { margin-bottom: 12px; }
    kind: 'status' | 'review' | 'comparison' | 'plan'
    title, headline: string (headline = the conclusion as one sentence); asOf: string | null
    sources, notChecked: string[]
+   Required: title, headline, each label, risks[].text, needs[].title, details[].title, items[].text.
+   A wrong shape shows a fault line on the page. Chart values (value, y): number, '42', '42 (estimate)' or null.
    tiles (3-5): { label, value: string | number | null, note?, state?, key? }   one tile may have key: true
    visual, ONE of:
      { type: 'segments', title, parts: [{ label, value, state }] }
@@ -205,7 +214,7 @@ details > .tablewrap { margin-bottom: 12px; }
    needs: [{ title, why?, options: [{ label, why?, recommended? }] }]
    risks: [{ level: 'high' | 'medium' | 'low', text, detail? }]
    details: [{ title, columns: [], rows: [[cell]], open?: boolean }]   more than 12 rows always start closed
-   cell: string | { text, state }. Put the rows that need the user first.
+   cell: string | { text, state }. An unknown or missing text hides ok, done and running. Put the rows that need the user first.
    state: done running queued review blocked failed skipped unknown, or ok warn error
    The words (estimate), unknown, not run, not measured, unavailable get a dashed chip in values and cells. */
 /* ptah-page-kit:data:start */
@@ -261,24 +270,70 @@ const DATA = {
     for (const [name, value] of Object.entries(map)) node.setAttribute(name, value);
     return node;
   };
-  // A missing list is empty. A present value of the wrong shape is a visible fault, never "nothing to report".
+  const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const isMissing = (value) => value === null || value === undefined;
+  // An object in place of a text is a fault, never "[object Object]".
+  const str = (value) => {
+    if (isMissing(value)) return '';
+    if (typeof value === 'object' || typeof value === 'function') throw new Error('An object stands where a text belongs');
+    return String(value);
+  };
+
+  // A wrong part of DATA becomes a visible line, never "nothing to report".
+  const fault = (cause, name, tag = 'p') => {
+    const why = typeof cause?.message === 'string' ? cause.message : 'unexpected fault';
+    console.error(`page kit: ${name}`, cause);
+    return el(tag, 'fault st t-err', `This part could not be drawn. Check ${name}. ${why}.`);
+  };
   const list = (value, name) => {
-    if (value === null || value === undefined) return [];
+    if (isMissing(value)) return [];
     if (!Array.isArray(value)) throw new Error(`${name} must be a list`);
     return value;
   };
-  const objects = (value, name) => {
-    list(value, name).forEach((item, i) => {
-      if (item === null || typeof item !== 'object' || Array.isArray(item)) throw new Error(`${name}[${i}] must be an object`);
-    });
-    return list(value, name);
+  const need = (item, name, keys) => {
+    if (!isObject(item)) throw new Error(`${name} must be an object`);
+    for (const key of keys) if (!str(item[key]).trim()) throw new Error(`${name}.${key} is missing`);
+    return item;
   };
-  const strings = (value, name) => list(value, name).filter((item) => typeof item === 'string' && item.trim());
-  const str = (value) => (value === null || value === undefined ? '' : String(value));
-  const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
-  const fmt = (n) => n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  // Splits a list of objects: one bad item gives one fault line and does not hide the others.
+  const sift = (value, name, keys) => {
+    const good = [];
+    const faults = [];
+    try {
+      list(value, name).forEach((item, i) => {
+        const where = `${name}[${i}]`;
+        try {
+          good.push({ ...need(item, where, keys), i, where });
+        } catch (cause) {
+          faults.push(fault(cause, where));
+        }
+      });
+    } catch (cause) {
+      faults.push(fault(cause, name));
+    }
+    return { good, faults, total: good.length + faults.length };
+  };
+  const build = (items, faults, make) => items.flatMap((item, k) => {
+    try {
+      return [make(item, k)];
+    } catch (cause) {
+      faults.push(fault(cause, item.where));
+      return [];
+    }
+  });
+
+  // At most 2 decimals, but a small value keeps 3 digits: a nonzero value never reads 0.
+  const fmt = (n) => (n === 0 ? '0' : n.toLocaleString('en-US',
+    Math.abs(n) < 0.01 ? { maximumSignificantDigits: 3 } : { maximumFractionDigits: 2 }));
   const plural = (n, word) => `${fmt(n)} ${word}${n === 1 ? '' : 's'}`;
-  const withUnit = (n, unit) => (n === null ? 'unknown' : fmt(n) + (unit ? (unit === '%' ? '%' : ' ' + unit) : ''));
+  // Reads a chart value: a number, or a text such as '42' or '42 (estimate)'. All else is unknown (n is null).
+  const read = (value) => {
+    if (typeof value === 'number') return { n: Number.isFinite(value) ? value : null, est: false };
+    const hit = typeof value === 'string' ? /^\s*([-+]?(?:\d+(?:\.\d+)?|\.\d+))\s*(\(estimate\))?\s*$/i.exec(value) : null;
+    return { n: hit ? Number(hit[1]) : null, est: Boolean(hit?.[2]) };
+  };
+  const withUnit = (n, unit) => fmt(n) + (unit ? (unit === '%' ? '%' : ' ' + unit) : '');
+  const about = ({ n, est }, unit) => (n === null ? 'unknown' : withUnit(n, unit) + (est ? ' (estimate)' : ''));
 
   // state: [glyph, word, tone]
   const STATES = {
@@ -296,22 +351,19 @@ const DATA = {
   };
   const LEVELS = { unknown: UNKNOWN, high: ['\u25B2', 'High', 'err'], medium: ['\u25C6', 'Medium', 'warn'], low: ['\u25BD', 'Low', 'idle'] };
   const NEED_ORDER = ['blocked', 'failed', 'error', 'review', 'warn'];
-  const keyIn = (map, key) => (Object.hasOwn(map, str(key)) ? str(key) : 'unknown');
+  const keyIn = (map, key) => (typeof key === 'string' && Object.hasOwn(map, key) ? key : 'unknown');
   const stateOf = (key) => STATES[keyIn(STATES, key)];
-  const hidden = (text) => el('span', 'sr', text);
-  const tag = ([glyph, word, tone], text) => {
-    const shown = str(text) || word;
-    const same = !word || shown.toLowerCase() === word.toLowerCase();
-    return el('span', 'st t-' + tone + (word === UNKNOWN[1] ? ' chip' : ''), attrs(el('i', '', glyph), { 'aria-hidden': 'true' }), shown, same ? null : hidden(` (${word})`));
-  };
   const orderOf = (map, key) => Object.keys(map).indexOf(keyIn(map, key));
   const needRank = (state) => (NEED_ORDER.indexOf(state) + NEED_ORDER.length + 1) % (NEED_ORDER.length + 1);
 
   // Missing or uncertain values become a dashed chip, never 0.
   const HONEST = /\(estimate\)|\b(?:unknown|not run|not measured|unavailable)\b/gi;
+  const UNSURE = /\b(?:unknown|not run|not measured|unavailable)\b/i;
+  const isUnsure = (value) => (typeof value === 'number' ? !Number.isFinite(value)
+    : typeof value !== 'string' || !value.trim() || UNSURE.test(value));
   const honest = (value) => {
-    if (typeof value === 'number') return num(value) === null ? [el('span', 'chip', 'unknown')] : [fmt(value)];
-    const text = typeof value === 'string' ? value.trim() : '';
+    if (typeof value === 'number' && Number.isFinite(value)) return [fmt(value)];
+    const text = typeof value === 'number' || typeof value === 'boolean' ? '' : str(value).trim();
     if (!text) return [el('span', 'chip', 'unknown')];
     const out = [];
     let from = 0;
@@ -322,28 +374,54 @@ const DATA = {
     return [...out, text.slice(from)];
   };
 
-  const cellText = (cell) => (cell !== null && typeof cell === 'object' ? str(cell.text) : str(cell));
-  const cellNodes = (cell) => (cell !== null && typeof cell === 'object' && cell.state
-    ? [tag(stateOf(cell.state), cell.text)] : honest(cell !== null && typeof cell === 'object' ? cell.text : cell));
+  const tag = ([glyph, word, tone], text) => {
+    const same = text === undefined || !word || str(text).trim().toLowerCase() === word.toLowerCase();
+    return el('span', 'st t-' + tone + (word === UNKNOWN[1] ? ' chip' : ''), attrs(el('i', '', glyph), { 'aria-hidden': 'true' }),
+      ...(text === undefined ? [word] : honest(text)), same ? null : el('span', 'sr', ` (${word})`));
+  };
+  // A missing or uncertain text never looks like a success.
+  const CLAIMS = ['ok', 'done', 'running', 'unknown'];
+  const hides = (state, text) => isUnsure(text) && CLAIMS.includes(keyIn(STATES, state));
+  const stated = (state, text) => (hides(state, text) ? honest(text) : [tag(stateOf(state), text)]);
+  const stateCell = (state) => ({ text: stateOf(state)[1], state });
+
+  const cellNodes = (cell) => {
+    if (!isObject(cell)) return honest(cell);
+    if (!('text' in cell) && !('state' in cell)) throw new Error('A cell object needs text');
+    return cell.state ? stated(cell.state, cell.text) : honest(cell.text);
+  };
+  const cellText = (cell) => {
+    const text = isObject(cell) ? cell.text : cell;
+    return typeof text === 'string' || typeof text === 'number' ? String(text) : '';
+  };
   const NUMERIC = /^[-+~<>\u2264\u2265\u2212$\u20AC\u00A3]?\s?\d[\d,.]*(?:\s?[-\u2013]\s?\d[\d,.]*)?\s?(?:%|[A-Za-z]{1,7})?$/;
   const table = (name, where, columns, rows, pick) => {
     const heads = list(columns, `${where}.columns`);
-    const body = list(rows, `${where}.rows`).map((row, i) => list(row ?? '', `${where}.rows[${i}]`));
-    const width = Math.max(heads.length, ...body.map((row) => row.length));
+    const body = list(rows, `${where}.rows`);
+    const valid = body.filter(Array.isArray);
+    const width = Math.max(1, heads.length, ...valid.map((row) => row.length));
     const cols = Array.from({ length: width }, (_, i) => i);
     const right = cols.map((i) => {
-      const texts = body.map((row) => cellText(row[i]).replace(HONEST, '').trim()).filter(Boolean);
+      const texts = valid.map((row) => cellText(row[i]).replace(HONEST, '').trim()).filter(Boolean);
       return i > 0 && texts.length > 0 && texts.every((text) => NUMERIC.test(text));
     });
     const cell = (node, i, scope) => {
       if (right[i]) node.className = 'r';
       return scope ? attrs(node, { scope }) : node;
     };
-    const rowNode = (row, r) => el('tr', r === pick ? 'pick' : '', cols.map((i) => {
-      const kids = cellNodes(row[i]);
-      if (i === 0 && r === pick) kids.push(' ', el('span', 'rec', 'Recommended'));
-      return cell(el(i ? 'td' : 'th', '', kids), i, i ? '' : 'row');
-    }));
+    const rowNode = (row, r) => {
+      const at = `${where}.rows[${r}]`;
+      try {
+        if (!Array.isArray(row)) throw new Error(`${at} must be a list`);
+        return el('tr', r === pick ? 'pick' : '', cols.map((i) => {
+          const kids = cellNodes(row[i]);
+          if (i === 0 && r === pick) kids.push(' ', el('span', 'rec', 'Recommended'));
+          return cell(el(i ? 'td' : 'th', '', kids), i, i ? '' : 'row');
+        }));
+      } catch (cause) {
+        return el('tr', '', attrs(fault(cause, at, 'td'), { colspan: width }));
+      }
+    };
     return attrs(el('div', 'tablewrap', el('table', '',
       el('thead', '', el('tr', '', cols.map((i) => cell(el('th', '', str(heads[i])), i, 'col')))),
       el('tbody', '', body.map(rowNode)))), { tabindex: '0', role: 'region', 'aria-label': name });
@@ -361,75 +439,99 @@ const DATA = {
     fill.style.width = Math.max(0, Math.min(100, share)) + '%';
     return attrs(el('div', 'track ' + (tone ? 't-' + tone : 'plain'), fill), { 'aria-hidden': 'true' });
   };
+  // "2 done, 1 not readable" for the keys of a map, in the order of the map.
+  const tally = (map, keys, faults) => Object.keys(map)
+    .map((key) => [map[key][1].toLowerCase(), keys.filter((k) => keyIn(map, k) === key).length])
+    .concat([['not readable', faults.length]])
+    .filter(([, n]) => n > 0).map(([word, n]) => `${n} ${word}`).join(', ');
 
+  const VERDICTS = { done: 'Ready to merge', warn: 'Fix first', err: 'Do not merge yet' };
   const VISUALS = {
     segments(v) {
-      const parts = objects(v.parts, 'DATA.visual.parts').map((part) => ({ ...part, value: num(part.value) >= 0 ? num(part.value) : null }));
-      const known = parts.filter((part) => part.value !== null);
-      const total = known.reduce((sum, part) => sum + part.value, 0);
-      const missing = parts.length - known.length;
-      const shown = known.filter((part) => part.value > 0);
-      const summary = total ? `Total ${fmt(total)}${missing ? `, without ${plural(missing, 'part')} of unknown size` : ''}.` : 'Total unknown.';
+      const { good, faults, total: all } = sift(v.parts, 'DATA.visual.parts', ['label']);
+      const parts = good.map((part) => {
+        const value = read(part.value);
+        return { ...part, value: value.n < 0 ? { n: null, est: false } : value };
+      });
+      const known = parts.filter((part) => part.value.n !== null);
+      const total = known.reduce((sum, part) => sum + part.value.n, 0);
+      const missing = all - known.length;
+      const guess = known.some((part) => part.value.est) ? ' (estimate)' : '';
+      const shown = known.filter((part) => part.value.n > 0);
       const bar = el('div', 'seg', shown.map((part) => {
-        const piece = el('span', 't-' + stateOf(part.state)[2], el('b', '', fmt(part.value)));
-        piece.style.flexGrow = String((part.value / total) * 100);
+        const piece = el('span', 't-' + stateOf(part.state)[2], el('b', '', fmt(part.value.n)));
+        piece.style.flexGrow = String((part.value.n / total) * 100);
         return piece;
       }));
-      attrs(bar, { role: 'img', 'aria-label': `${v.title}: ${known.map((part) => `${part.label} ${fmt(part.value)}`).join(', ')}` });
-      return [el('p', 'summary', summary), shown.length ? bar : null,
-        el('ul', 'legend', parts.map((part) => el('li', '', tag(stateOf(part.state), part.label), ' ', el('b', '', honest(part.value))))),
-        dataTable(v.title, ['Part', 'State', 'Count', 'Share'], parts.map((part) => [str(part.label), { text: '', state: part.state || 'unknown' },
-          part.value, part.value === null || !total ? null : fmt(Math.round((part.value / total) * 1000) / 10) + '%']))];
+      attrs(bar, { role: 'img', 'aria-label': `${v.title}: ${parts.map((part) => `${part.label} ${about(part.value)}`).join(', ')}` });
+      const share = (n) => fmt(n / total >= 0.001 ? Math.round((n / total) * 1000) / 10 : (n / total) * 100) + '%';
+      return [el('p', 'summary', !known.length ? 'Total unknown.'
+        : `Total ${fmt(total)}${guess}${missing ? `, without ${plural(missing, 'part')} of unknown size` : ''}.`),
+      ...faults, shown.length ? bar : null,
+      el('ul', 'legend', parts.map((part) => el('li', '',
+        hides(part.state, about(part.value)) ? part.label : tag(stateOf(part.state), part.label), ' ', el('b', '', honest(about(part.value)))))),
+      dataTable(v.title, ['Part', 'State', 'Count', 'Share'], parts.map((part) => [str(part.label),
+        hides(part.state, about(part.value)) ? null : stateCell(part.state), about(part.value),
+        part.value.n === null || !total ? null : share(part.value.n)]))];
     },
     bars(v) {
-      const rows = objects(v.rows, 'DATA.visual.rows').slice().sort((a, b) =>
-        (num(b.value) ?? -Infinity) - (num(a.value) ?? -Infinity) || needRank(a.state) - needRank(b.state));
-      const known = rows.filter((row) => num(row.value) !== null);
-      const max = Math.max(0, ...known.map((row) => row.value));
-      const top = known[0];
-      const clear = top && top.value > 0 && top.value !== known[1]?.value;
-      return [el('p', 'summary', clear ? `Highest: ${str(top.label)}, ${withUnit(top.value, v.unit)}. ${plural(rows.length, 'row')}, highest first.`
-        : `No highest value. ${plural(rows.length, 'row')}.`),
-        el('ul', 'bars', rows.map((row) => {
-          const value = num(row.value);
-          return el('li', '',
-            el('div', '', str(row.label), row.state ? [' ', tag(stateOf(row.state))] : null, row.note ? el('p', 'more muted', honest(row.note)) : null),
-            value === null ? el('div', 'track') : track(max ? (value / max) * 100 : 0, row.state ? stateOf(row.state)[2] : ''),
-            el('div', 'num', honest(withUnit(value, v.unit))));
-        })),
+      const { good, faults, total } = sift(v.rows, 'DATA.visual.rows', ['label']);
+      const rows = good.map((row) => {
+        const value = read(row.value);
+        return { ...row, value, state: row.state && !hides(row.state, about(value)) ? row.state : null };
+      }).sort((a, b) => (a.value.n === null) - (b.value.n === null) || b.value.n - a.value.n || needRank(a.state) - needRank(b.state));
+      const known = rows.filter((row) => row.value.n !== null);
+      const max = Math.max(0, ...known.map((row) => row.value.n));
+      const ties = known.filter((row) => row.value.n === max).length - 1;
+      const summary = max > 0 ? `Highest: ${str(known[0].label)}${ties ? ` and ${ties} more` : ''}, ${about(known[0].value, v.unit)}. ${plural(total, 'row')}, highest first.`
+        : `${known.length ? 'No value above 0' : 'No known value'}. ${plural(total, 'row')}.`;
+      const bars = build(rows, faults, (row) => el('li', '',
+        el('div', '', str(row.label), row.state ? [' ', tag(stateOf(row.state))] : null, row.note ? el('p', 'more muted', honest(row.note)) : null),
+        row.value.n === null ? el('div', 'track') : track(max ? (row.value.n / max) * 100 : 0, row.state ? stateOf(row.state)[2] : ''),
+        el('div', 'num', honest(about(row.value, v.unit)))));
+      return [el('p', 'summary', summary), ...faults, el('ul', 'bars', bars),
         dataTable(v.title, ['Item', v.unit ? `Value (${v.unit})` : 'Value', 'State', 'Note'], rows.map((row) =>
-          [str(row.label), num(row.value), row.state ? { text: '', state: row.state } : '\u2013', str(row.note) || '\u2013']))];
+          [str(row.label), about(row.value), row.state ? stateCell(row.state) : '\u2013', row.note || '\u2013']))];
     },
     line(v) {
-      const points = objects(v.points, 'DATA.visual.points');
-      const known = points.map((p, i) => ({ x: str(p.x), y: num(p.y), i })).filter((p) => p.y !== null);
-      const base = v.baseline ? num(v.baseline.value) : null;
-      const baseLabel = base === null ? '' : str(v.baseline.label) || 'Baseline';
-      const rows = points.map((p) => [str(p.x), num(p.y)]);
-      const data = dataTable(v.title, ['Point', v.unit ? `Value (${v.unit})` : 'Value'], base === null ? rows : [...rows, [baseLabel, base]]);
-      if (!known.length) return [el('p', 'summary', 'Values: ', honest(null)), data];
+      const { good, faults, total } = sift(v.points, 'DATA.visual.points', ['x']);
+      // A point that is not readable stays a gap in the line.
+      const slots = Array.isArray(v.points) ? v.points.length : total;
+      const points = Array.from({ length: slots }, (_, i) => ({ i, x: '?', ...read(null) }));
+      for (const p of good) points[p.i] = { i: p.i, x: str(p.x), ...read(p.y) };
+      const known = points.filter((p) => p.n !== null);
+      const base = isMissing(v.baseline) ? null : read(need(v.baseline, 'DATA.visual.baseline', []).value);
+      const baseLabel = base ? str(v.baseline.label) || 'Baseline' : '';
+      const level = base && base.n;
+      const rows = points.map((p) => [p.x, about(p)]);
+      const data = dataTable(v.title, ['Point', v.unit ? `Value (${v.unit})` : 'Value'], base ? [...rows, [baseLabel, about(base)]] : rows);
+      if (!known.length) return [el('p', 'summary', 'Values: ', honest(null)), ...faults, data];
 
-      const values = known.map((p) => p.y).concat(base === null ? [] : [base]);
+      const values = known.map((p) => p.n).concat(level === null ? [] : [level]);
       let lo = Math.min(...values);
       const hi = Math.max(...values);
       if (lo > 0 && lo <= hi * 0.6) lo = 0;
       const rough = (hi - lo || Math.abs(hi) || 1) / 4;
       const power = 10 ** Math.floor(Math.log10(rough));
       const step = [1, 2, 2.5, 5, 10].map((m) => m * power).find((s) => s >= rough * 0.999);
-      const from = Math.floor(lo / step) * step;
+      const start = Math.floor(lo / step);
+      const from = start * step;
       const count = Math.max(1, Math.ceil((hi - from) / step - 1e-9));
       const yOf = (y) => 100 - ((y - from) / (count * step)) * 100;
       const xOf = (i) => (points.length > 1 ? (i / (points.length - 1)) * 100 : 50);
-      const ticks = Array.from({ length: count + 1 }, (_, i) => Number((from + i * step).toPrecision(12)));
+      const ticks = Array.from({ length: count + 1 }, (_, i) => Number(((start + i) * step).toPrecision(12)));
 
       const first = known[0];
       const last = known[known.length - 1];
-      const change = last.y - first.y;
-      const side = base === null ? '' : last.y === base ? ` It is equal to ${baseLabel} (${withUnit(base, v.unit)}).`
-        : ` It is ${last.y > base ? 'above' : 'below'} ${baseLabel} (${withUnit(base, v.unit)}).`;
+      // Rounding relative to the values removes noise such as 0.1 + 0.2 - 0.3.
+      const size = Math.max(Math.abs(first.n), Math.abs(last.n)) || 1;
+      const change = Number(((last.n - first.n) / size).toFixed(12)) * size;
+      const amount = v.unit === '%' ? plural(Math.abs(change), 'point') : withUnit(Math.abs(change), v.unit);
+      const side = level === null ? '' : last.n === level ? ` It is equal to ${baseLabel} (${about(base, v.unit)}).`
+        : ` It is ${last.n > level ? 'above' : 'below'} ${baseLabel} (${about(base, v.unit)}).`;
       const gaps = points.length - known.length;
-      const text = `Latest: ${withUnit(last.y, v.unit)} (${last.x})`
-        + (known.length > 1 ? `, ${change === 0 ? 'the same as' : `${change > 0 ? 'up' : 'down'} ${withUnit(Math.abs(change), v.unit)} from`} ${first.x}.` : '.')
+      const text = `Latest: ${about(last, v.unit)} (${last.x})`
+        + (known.length > 1 ? `, ${change === 0 ? 'the same as' : `${change > 0 ? 'up' : 'down'} ${amount} from`} ${first.x}.` : '.')
         + side + (gaps ? ` ${plural(gaps, 'point')} unknown.` : '')
         + (ticks[0] > 0 ? ` The axis starts at ${fmt(ticks[0])}, not at 0.` : '');
 
@@ -437,21 +539,20 @@ const DATA = {
       const svg = attrs(document.createElementNS(NS, 'svg'), { viewBox: '0 0 100 100', preserveAspectRatio: 'none', role: 'img', 'aria-label': `${v.title}. ${text}` });
       const path = (cls, d) => svg.append(attrs(document.createElementNS(NS, 'path'), { class: cls, d }));
       for (const t of ticks) path('grid', `M0 ${yOf(t)}H100`);
-      if (base !== null) path('baseline', `M0 ${yOf(base)}H100`);
-      // A gap in the data stays a gap in the line.
-      path('series', known.map((p, k) => `${k && known[k - 1].i === p.i - 1 ? 'L' : 'M'}${xOf(p.i)} ${yOf(p.y)}`).join(''));
+      if (level !== null) path('baseline', `M0 ${yOf(level)}H100`);
+      path('series', known.map((p, k) => `${k && known[k - 1].i === p.i - 1 ? 'L' : 'M'}${xOf(p.i)} ${yOf(p.n)}`).join(''));
       const at = (node, left, y) => {
         if (left !== null) node.style.left = left + '%';
         node.style.top = yOf(y) + '%';
         return node;
       };
-      const dots = known.filter((p) => points.length <= 24 || p === last).map((p) => at(el('span', 'dot'), xOf(p.i), p.y));
-      const names = points.map((p) => str(p.x));
+      const dots = known.filter((p) => points.length <= 24 || p === last).map((p) => at(el('span', 'dot'), xOf(p.i), p.n));
+      const names = points.map((p) => p.x);
       const ends = names.length > 4 ? [names[0], names.length % 2 ? names[(names.length - 1) / 2] : null, names[names.length - 1]] : names;
       const quiet = { 'aria-hidden': 'true' };
-      return [el('p', 'summary', text),
+      return [el('p', 'summary', text), ...faults,
         el('div', 'keys', el('span', '', el('i'), v.unit ? `Value in ${v.unit}` : 'Value'),
-          base === null ? null : el('span', '', el('i', 'base'), `${baseLabel}: ${withUnit(base, v.unit)}`)),
+          base ? el('span', '', level === null ? null : el('i', 'base'), `${baseLabel}: `, honest(about(base, v.unit))) : null),
         el('div', 'plot',
           attrs(el('div', 'yax', ticks.map((t) => [el('span', '', fmt(t)), at(el('b', '', fmt(t)), null, t)]).flat()), quiet),
           el('div', 'area', svg, dots.map((dot) => attrs(dot, quiet))),
@@ -459,116 +560,162 @@ const DATA = {
         data];
     },
     steps(v) {
-      const steps = objects(v.steps, 'DATA.visual.steps');
-      if (!steps.length) return null;
-      const current = steps.findIndex((step) => step.state === 'running');
-      const counts = Object.keys(STATES).map((key) => [key, steps.filter((step) => keyIn(STATES, step.state) === key).length])
-        .filter(([, n]) => n > 0).map(([key, n]) => `${n} ${STATES[key][1].toLowerCase()}`);
-      return [el('p', 'summary', `${plural(steps.length, 'step')}: ${counts.join(', ')}.`),
-        el('ol', 'steps' + (steps.length <= 6 ? ' across' : ''), steps.map((step, i) => {
-          const [glyph, word, tone] = stateOf(step.state);
-          const percent = num(step.percent) === null ? null : Math.max(0, Math.min(100, step.percent));
-          const item = el('li', '', attrs(el('div', 'mark t-' + tone, el('i', '', glyph)), { 'aria-hidden': 'true' }),
-            el('div', '', el('h3', '', str(step.label)),
-              el('p', 'st t-' + tone, word + (percent === null ? '' : `, ${fmt(percent)}%`)),
-              percent === null ? null : track(percent, tone),
-              step.note ? el('p', 'more muted', honest(step.note)) : null));
-          return i === current ? attrs(item, { 'aria-current': 'step' }) : item;
-        }))];
+      const { good, faults, total } = sift(v.steps, 'DATA.visual.steps', ['label']);
+      if (!total) return null;
+      const current = good.findIndex((step) => step.state === 'running');
+      const nodes = build(good, faults, (step, k) => {
+        const [glyph, word, tone] = stateOf(step.state);
+        const { n } = read(step.percent);
+        const percent = n === null ? null : Math.max(0, Math.min(100, n));
+        const item = el('li', '', attrs(el('div', 'mark t-' + tone, el('i', '', glyph)), { 'aria-hidden': 'true' }),
+          el('div', '', el('h3', '', str(step.label)),
+            el('p', 'st t-' + tone, word + (percent === null ? '' : `, ${fmt(percent)}%`)),
+            percent === null ? null : track(percent, tone),
+            step.note ? el('p', 'more muted', honest(step.note)) : null));
+        return k === current ? attrs(item, { 'aria-current': 'step' }) : item;
+      });
+      return [el('p', 'summary', `${plural(total, 'step')}: ${tally(STATES, good.map((step) => step.state), faults)}.`),
+        ...faults, el('ol', 'steps' + (good.length <= 6 ? ' across' : ''), nodes)];
     },
     findings(v) {
+      const { good, faults } = sift(v.items, 'DATA.visual.items', ['text']);
       const rank = (item) => orderOf(SEVERITIES, item.severity);
-      const items = objects(v.items, 'DATA.visual.items').slice().sort((a, b) => rank(a) - rank(b));
-      const counts = Object.keys(SEVERITIES).map((key, i) => [SEVERITIES[key][1].toLowerCase(), items.filter((item) => rank(item) === i).length])
-        .filter(([, n]) => n > 0).map(([word, n]) => `${n} ${word}`);
-      const [glyph, , tone] = stateOf(v.verdict?.state);
-      return [el('div', 'verdict', tag([glyph, '', tone], str(v.verdict?.label) || 'No verdict given'),
-        el('span', 'muted', counts.length ? counts.join(', ') : 'No findings listed')),
-      el('ul', 'rows', items.map((item) => el('li', '', el('div', '', tag(SEVERITIES[keyIn(SEVERITIES, item.severity)])),
-        el('div', '', el('p', '', str(item.text)), item.location ? el('p', 'loc', str(item.location)) : null))))];
+      const nodes = build(good.sort((a, b) => rank(a) - rank(b)), faults, (item) => el('li', '',
+        el('div', '', tag(SEVERITIES[keyIn(SEVERITIES, item.severity)])),
+        el('div', '', el('p', '', str(item.text)), item.location ? el('p', 'loc', str(item.location)) : null)));
+      let verdict;
+      try {
+        const { state, label } = need(v.verdict, 'DATA.visual.verdict', ['label']);
+        const [glyph, , tone] = stateOf(state);
+        // "Error" means that something in Ptah failed, so a verdict never says it.
+        const words = /\berrors?\b/i.test(label) ? VERDICTS[tone] || 'No verdict' : label;
+        verdict = hides(state, words) ? el('span', 'st', honest(words)) : tag([glyph, '', tone], words);
+      } catch (cause) {
+        verdict = fault(cause, 'DATA.visual.verdict');
+      }
+      return [el('div', 'verdict', verdict,
+        el('span', 'muted', tally(SEVERITIES, good.map((item) => item.severity), faults) || 'No findings listed')),
+      ...faults, el('ul', 'rows', nodes)];
     },
     compare(v) {
-      const pick = Number.isInteger(v.pick) && v.pick >= 0 && v.pick < list(v.rows, 'DATA.visual.rows').length ? v.pick : -1;
-      return [table(v.title, 'DATA.visual', v.columns, v.rows, pick),
-        pick >= 0 && v.pickWhy ? el('p', 'why', el('b', '', `Why ${cellText(v.rows[pick][0])}: `), str(v.pickWhy)) : null];
+      const rows = list(v.rows, 'DATA.visual.rows');
+      const valid = Number.isInteger(v.pick) && v.pick >= 0 && v.pick < rows.length;
+      const why = str(v.pickWhy);
+      let after = null;
+      if (valid && why) after = el('p', 'why', el('b', '', `Why ${cellText([].concat(rows[v.pick])[0]) || 'this option'}: `), why);
+      if (!valid && !(isMissing(v.pick) && !why)) {
+        after = fault(new Error(`It must be a row index from 0 to ${Math.max(0, rows.length - 1)}`), 'DATA.visual.pick');
+      }
+      return [table(v.title, 'DATA.visual', v.columns, rows, valid ? v.pick : -1), after];
     },
   };
 
-  const tiles = (items) => el('dl', 'tiles', items.map((tile) => el('div', 'tile' + (tile === items.find((t) => t.key) ? ' key' : ''),
-    el('dt', '', str(tile.label)), el('dd', 'val', honest(tile.value)),
-    tile.state ? el('dd', 'more', tag(stateOf(tile.state))) : null,
-    tile.note ? el('dd', 'more muted', honest(tile.note)) : null)));
-
-  const needs = (items) => section('Needs you', 'needs',
-    el('p', '', `${plural(items.length, 'decision')} for you. Answer in the chat.`),
-    el('ol', '', items.map((item, i) => {
-      const options = objects(item.options, `DATA.needs[${i}].options`);
-      const best = options.find((option) => option.recommended);
-      return el('li', 'need', el('span', 'n', String(i + 1)), el('div', '', el('h3', '', str(item.title)),
-        item.why ? el('p', '', str(item.why)) : null,
-        options.length ? el('ul', 'opts', options.map((option) => el('li', '', el('b', '', str(option.label)),
-          option === best ? el('span', 'rec', 'Recommended') : null, option.why ? el('p', 'muted', str(option.why)) : null))) : null));
-    })));
-
-  const risks = (items) => {
-    const rank = (risk) => orderOf(LEVELS, risk.level);
-    return section('Risks', '', items.length
-      ? el('ul', 'rows', items.slice().sort((a, b) => rank(a) - rank(b)).map((risk) => el('li', '',
-        el('div', '', tag(LEVELS[keyIn(LEVELS, risk.level)]), hidden(' risk')),
-        el('div', '', el('p', '', el('b', '', str(risk.text))), risk.detail ? el('p', 'muted', str(risk.detail)) : null))))
-      : el('p', 'muted', 'No risk named.'));
+  const tiles = ({ good, faults }) => {
+    const key = good.find((tile) => tile.key);
+    const nodes = build(good, faults, (tile) => el('div', 'tile' + (tile === key ? ' key' : ''),
+      el('dt', '', str(tile.label)), el('dd', 'val', honest(tile.value)),
+      tile.state && !hides(tile.state, tile.value) ? el('dd', 'more', tag(stateOf(tile.state))) : null,
+      tile.note ? el('dd', 'more muted', honest(tile.note)) : null));
+    return attrs(el('section', '', ...faults, el('dl', 'tiles', nodes)), { 'aria-label': 'Key numbers' });
   };
 
-  const details = (items) => section('Details', '', items.map((item, i) => {
-    const where = `DATA.details[${i}]`;
-    const count = list(item.rows, `${where}.rows`).length;
-    const node = el('details', '', el('summary', '', str(item.title), ' ', el('span', 'muted', `(${plural(count, 'row')})`)),
-      table(str(item.title), where, item.columns, item.rows));
-    node.open = count <= 12 && item.open !== false;
-    return node;
-  }));
+  const options = (item) => {
+    const { good, faults, total } = sift(item.options, `${item.where}.options`, ['label']);
+    const best = good.find((option) => option.recommended);
+    const nodes = build(good, faults, (option) => el('li', '', el('b', '', str(option.label)),
+      option === best ? el('span', 'rec', 'Recommended') : null, option.why ? el('p', 'muted', str(option.why)) : null));
+    return total ? [...faults, el('ul', 'opts', nodes)] : [];
+  };
+  const needs = ({ good, faults, total }) => {
+    const nodes = build(good, faults, (item) => el('li', 'need', el('span', 'n', String(item.i + 1)),
+      el('div', '', el('h3', '', str(item.title)), item.why ? el('p', '', str(item.why)) : null, ...options(item))));
+    return section('Needs you', 'needs', el('p', '', `${plural(total, 'decision')} for you. Answer in the chat.`), ...faults, el('ol', '', nodes));
+  };
+
+  const risks = ({ good, faults, total }) => {
+    const rank = (risk) => orderOf(LEVELS, risk.level);
+    const nodes = build(good.sort((a, b) => rank(a) - rank(b)), faults, (risk) => el('li', '',
+      el('div', '', tag(LEVELS[keyIn(LEVELS, risk.level)]), el('span', 'sr', ' risk')),
+      el('div', '', el('p', '', el('b', '', str(risk.text))), risk.detail ? el('p', 'muted', str(risk.detail)) : null)));
+    return section('Risks', '', ...faults, total ? el('ul', 'rows', nodes) : el('p', 'muted', 'No risk named.'));
+  };
+
+  const details = ({ good, faults }) => {
+    const nodes = build(good, faults, (item) => {
+      const count = list(item.rows, `${item.where}.rows`).length;
+      const node = el('details', '', el('summary', '', str(item.title), ' ', el('span', 'muted', `(${plural(count, 'row')})`)),
+        table(str(item.title), item.where, item.columns, item.rows));
+      node.open = count <= 12 && item.open !== false;
+      return node;
+    });
+    return section('Details', '', ...faults, nodes);
+  };
 
   const main = document.getElementById('kit-main');
-  // One wrong section shows a notice and does not remove the others.
-  const draw = (name, target, build) => {
+  const draw = (name, target, make) => {
     try {
-      target.append(...[build()].flat().filter(Boolean));
+      target.append(...[make()].flat().filter(Boolean));
     } catch (cause) {
-      console.error(`page kit: ${name}`, cause);
-      target.append(el('p', 'st t-err', `This part could not be drawn. Check ${name}. ${cause.message}.`));
+      target.append(fault(cause, name));
     }
   };
-  const report = typeof DATA === 'object' && DATA !== null ? DATA : null;
-  if (!report) {
-    draw('the DATA object', main, () => { throw new Error('DATA is missing or is not valid JavaScript'); });
-  } else {
+  const drawAll = (report) => {
     const kinds = { status: 'Status report', review: 'Review report', comparison: 'Comparison', plan: 'Plan' };
-    if (report.title) document.title = str(report.title);
-    draw('DATA.title', document.getElementById('kit-header'), () => [
-      el('p', 'eyebrow', Object.hasOwn(kinds, str(report.kind)) ? kinds[report.kind] : 'Report'),
-      el('h1', '', str(report.title)), el('p', 'headline', str(report.headline))]);
-    // Draws a list of objects and leaves the part out when the list is empty.
-    const part = (key, build) => draw(`DATA.${key}`, main, () => {
-      const items = objects(report[key], `DATA.${key}`);
-      return items.length ? build(items) : null;
+    const header = document.getElementById('kit-header');
+    const footer = document.getElementById('kit-footer');
+    draw('DATA.kind', header, () => el('p', 'eyebrow', Object.hasOwn(kinds, str(report.kind)) ? kinds[report.kind] : 'Report'));
+    draw('DATA.title', header, () => {
+      need(report, 'DATA', ['title']);
+      document.title = str(report.title);
+      return el('h1', '', document.title);
     });
-    part('tiles', (items) => attrs(el('section', '', tiles(items)), { 'aria-label': 'Key numbers' }));
+    draw('DATA.headline', header, () => el('p', 'headline', str(need(report, 'DATA', ['headline']).headline)));
+
+    // Draws a list of objects and leaves the part out when the list is empty.
+    const part = (key, keys, make, always) => draw(`DATA.${key}`, main, () => {
+      const items = sift(report[key], `DATA.${key}`, keys);
+      return items.total || always ? make(items) : null;
+    });
+    part('tiles', ['label'], tiles);
     for (const visual of [report.visual ?? []].flat()) {
       draw('DATA.visual', main, () => {
-        if (!Object.hasOwn(VISUALS, str(visual?.type))) throw new Error(`unknown visual type: ${visual?.type}`);
-        const named = { ...visual, title: str(visual.title) || 'Overview' };
+        if (!isObject(visual) || !Object.hasOwn(VISUALS, str(visual.type))) throw new Error('The visual type is unknown');
+        const named = { ...visual, title: str(visual.title) || 'Overview', unit: str(visual.unit).trim() };
         const body = VISUALS[visual.type](named);
         return body && section(named.title, '', body);
       });
     }
-    part('needs', needs);
-    draw('DATA.risks', main, () => risks(objects(report.risks, 'DATA.risks')));
-    part('details', details);
-    const footer = document.getElementById('kit-footer');
+    part('needs', ['title'], needs);
+    part('risks', ['text'], risks, true);
+    part('details', ['title'], details);
+
     draw('DATA.asOf', footer, () =>
       el('p', '', report.asOf ? [el('b', '', 'As of '), str(report.asOf)] : [el('b', '', 'Data time: '), el('span', 'chip', 'unknown')]));
-    draw('DATA.sources', footer, () => el('p', '', el('b', '', 'Sources: '), strings(report.sources, 'DATA.sources').join('; ') || 'none named'));
-    draw('DATA.notChecked', footer, () => el('p', '', el('b', '', 'Not checked: '), strings(report.notChecked, 'DATA.notChecked').join('; ') || 'nothing named'));
+    const texts = (key, label, none) => draw(`DATA.${key}`, footer, () => {
+      const faults = [];
+      const good = list(report[key], `DATA.${key}`).filter((item, i) => {
+        const fits = typeof item === 'string' ? item.trim() : Number.isFinite(item);
+        if (!fits) faults.push(fault(new Error('It must be a text'), `DATA.${key}[${i}]`));
+        return fits;
+      });
+      return [el('p', '', el('b', '', `${label}: `), good.join('; ') || (faults.length ? 'not readable' : none)), ...faults];
+    });
+    texts('sources', 'Sources', 'none named');
+    texts('notChecked', 'Not checked', 'nothing named');
+  };
+
+  // The bridge below must start in every case, so nothing may leave this block.
+  try {
+    let report = null;
+    try {
+      report = DATA;
+    } catch (cause) {
+      console.error('page kit: DATA', cause);
+    }
+    if (isObject(report)) drawAll(report);
+    else main.append(el('p', 'fault st t-err', 'DATA could not be read. Check it for a word without quotes, a missing comma or a closing script tag in a text.'));
+  } catch (cause) {
+    main.append(fault(cause, 'DATA'));
   }
 })();
 
