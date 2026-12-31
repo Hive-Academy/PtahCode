@@ -14,7 +14,8 @@ describe('CHAT_SPOKEN_FORMAT', () => {
   it('asks for an opening block before the first tool call and a closing block with the result', () => {
     expect(CHAT_SPOKEN_FORMAT.full).toContain('<!-- spoken: ... -->');
     expect(CHAT_SPOKEN_FORMAT.full).toContain('before your first tool call');
-    expect(CHAT_SPOKEN_FORMAT.full).toContain('one more block');
+    expect(CHAT_SPOKEN_FORMAT.full).toContain('one closing block');
+    expect(CHAT_SPOKEN_FORMAT.full).toContain('never repeats a block');
     expect(CHAT_SPOKEN_FORMAT.full).toContain(
       'If no tools are needed, write one block only',
     );
