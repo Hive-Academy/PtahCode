@@ -468,6 +468,8 @@ describe('KnowledgeStateService', () => {
       expect(service.selectedBaseId()).toBe('b2');
       expect(service.error()).toBeNull();
       expect(service.reviewState()).not.toBe('error');
+      expect(service.reviewSourceId()).toBeNull();
+      expect(service.reviewDocuments()).toEqual([]);
     });
 
     it('opens the review of a source that is missing from the list', async () => {
