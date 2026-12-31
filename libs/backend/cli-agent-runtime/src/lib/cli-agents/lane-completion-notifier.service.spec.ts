@@ -108,6 +108,8 @@ function createHarness(
     files?: Record<string, number>;
     /** Modification time reported for every existing file. */
     mtime?: number;
+    /** Modification time of single files, by absolute path; overrides `mtime`. */
+    mtimes?: Record<string, number>;
     sessionActive?: boolean;
     withAdapter?: boolean;
     sendImpl?: () => Promise<void>;
@@ -120,6 +122,9 @@ function createHarness(
   const files = new Map(
     Object.entries(options.files ?? {}).map(([key, size]) => [p(key), size]),
   );
+  const mtimes = new Map(
+    Object.entries(options.mtimes ?? {}).map(([key, at]) => [p(key), at]),
+  );
   const logger = createLogger();
 
   const exists = jest.fn(async (path: string) => files.has(path));
@@ -128,7 +133,7 @@ function createHarness(
     return {
       type: FileType.File,
       ctime: Date.parse(STARTED_AT),
-      mtime: options.mtime ?? Date.parse(COMPLETED_AT),
+      mtime: mtimes.get(path) ?? options.mtime ?? Date.parse(COMPLETED_AT),
       size: files.get(path) ?? 0,
     };
   });
@@ -794,6 +799,53 @@ describe('LaneCompletionNotifier.signal', () => {
           bytes: 9,
         }),
       ]);
+    });
+
+    it('prefers a fresh working-directory file over an old non-empty task-folder file', async () => {
+      const h = createHarness({
+        files: {
+          '/ws/.ptah/specs/TASK_1/.ptah/tmp/x-report.md': 9,
+          '/ws/.ptah/tmp/x-report.md': 9,
+        },
+        mtimes: {
+          '/ws/.ptah/specs/TASK_1/.ptah/tmp/x-report.md':
+            Date.parse(STARTED_AT) - 60_000,
+        },
+      });
+
+      const result = await h.notifier.signal(
+        createInfo({
+          taskFolder: '.ptah/specs/TASK_1',
+          deliverables: ['.ptah/tmp/x-report.md'],
+        }),
+      );
+
+      expect(result.signal?.verdict).toBe('delivered');
+      expect(result.signal?.deliverables[0]).toMatchObject({
+        path: p('/ws/.ptah/tmp/x-report.md'),
+        writtenAfterSpawn: true,
+      });
+    });
+
+    it('reports an old working-directory file as not written by this run', async () => {
+      const h = createHarness({
+        files: { '/ws/.ptah/tmp/x-report.md': 9 },
+        mtimes: { '/ws/.ptah/tmp/x-report.md': Date.parse(STARTED_AT) - 60_000 },
+      });
+
+      const result = await h.notifier.signal(
+        createInfo({
+          taskFolder: '.ptah/specs/TASK_1',
+          deliverables: ['.ptah/tmp/x-report.md'],
+        }),
+      );
+
+      expect(result.signal?.verdict).toBe('no-deliverable');
+      expect(result.signal?.deliverables[0]).toMatchObject({
+        path: p('/ws/.ptah/tmp/x-report.md'),
+        exists: true,
+        writtenAfterSpawn: false,
+      });
     });
 
     it('keeps the task-folder result when no candidate is fresh and non-empty', async () => {

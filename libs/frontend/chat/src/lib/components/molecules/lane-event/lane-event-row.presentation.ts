@@ -57,8 +57,12 @@ export function parseLaneCompletion(body: string): LaneCompletionDetails {
   let cliSessionId: string | undefined;
   const extra: string[] = [];
   let inDeliverables = false;
+  // The producer appends the lane's own report after this line; it is quoted text, never fields.
+  let inClosingReport = false;
   for (const line of body.split(/\r?\n/)) {
     if (!line.trim()) continue;
+    if (inClosingReport) { extra.push(line); continue; }
+    if (line === 'Closing report:') { inClosingReport = true; inDeliverables = false; extra.push(line); continue; }
     const first = /^Lane [^\r\n]+ finished: (.+?)(?: \(exit code (-?\d+)\))? after (\d+(?:ms|s)|\d+m \d+s)\.$/.exec(line);
     if (first && duration === undefined) {
       status = first[1];
@@ -128,6 +132,8 @@ export interface LaneRowOutcome {
   readonly needsAttention: boolean;
   /** The lane finished and nothing about it is a failure, a stop or a missing deliverable. */
   readonly finishedWell: boolean;
+  /** The producer checked the deliverables on disk and found every one written. */
+  readonly delivered: boolean;
 }
 
 export function laneRowOutcome(row: LaneEventRow): LaneRowOutcome {
@@ -146,7 +152,8 @@ export function laneRowOutcome(row: LaneEventRow): LaneRowOutcome {
   const noDeliverable = verdict === 'no-deliverable';
   const needsAttention = timedOut || (!budgetStop && (failed || (Boolean(completed) && !stopped && noDeliverable)));
   const finishedWell = Boolean(completed) && !timedOut && !stopped && !failed && !noDeliverable && status !== 'handed-off';
-  return { completed, completion, timedOut, stopped, budgetStop, failed, unverified, noDeliverable, needsAttention, finishedWell };
+  const delivered = finishedWell && verdict === 'delivered';
+  return { completed, completion, timedOut, stopped, budgetStop, failed, unverified, noDeliverable, needsAttention, finishedWell, delivered };
 }
 
 /** A stale failure keeps its words but loses its alarm tone: it is history, not a task for the user. */

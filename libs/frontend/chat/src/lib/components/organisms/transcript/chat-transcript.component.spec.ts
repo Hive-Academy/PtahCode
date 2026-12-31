@@ -80,6 +80,33 @@ describe('ChatTranscriptComponent — lane event slots', () => {
     ).toBeNull();
   });
 
+  it('renders a failed lane card as superseded once the same lane finished later', () => {
+    const h = makeHarness(signal(true));
+    const notice = (id: string, verdict: string) =>
+      createExecutionChatMessage({
+        id,
+        role: 'user',
+        timestamp: Number(id.slice(1)),
+        inboundPeer: { label: 'codex · Glm' },
+        rawContent: `<agent-lane-completed agent-id="lane-1" agent="Glm" cli="codex" status="${verdict === 'failed' ? 'failed' : 'completed'}" verdict="${verdict}">Body</agent-lane-completed>`,
+      });
+    h.messagesSig.set([
+      notice('m1', 'failed'),
+      createExecutionChatMessage({ id: 'm2', role: 'assistant', timestamp: 2 }),
+      notice('m3', 'delivered'),
+    ]);
+    h.fixture.detectChanges();
+    const chips = [
+      ...(h.fixture.nativeElement as HTMLElement).querySelectorAll(
+        '[data-testid="lane-event-chip"]',
+      ),
+    ].map((chip) => chip.textContent?.trim());
+    expect(chips).toEqual([
+      expect.stringContaining('Superseded'),
+      expect.stringContaining('Completed'),
+    ]);
+  });
+
   it('renders a joined notice batch as lane rows with its carried note, and a broken batch as a message', () => {
     const h = makeHarness(signal(true));
     const batch = [

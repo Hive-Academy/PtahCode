@@ -366,6 +366,7 @@ describe('deriveLaneEventPresentation', () => {
 
   it.each([
     ['failed', 'failed', 'Failed'],
+    ['failed', 'timeout', 'Timed out'],
     ['no-deliverable', 'completed', 'Incomplete · no deliverable'],
   ])('mutes a %s card that is stale instead of alarming', (verdict, status, label) => {
     const failing = row({
@@ -396,7 +397,7 @@ describe('deriveLaneEventPresentation', () => {
 
   it('keeps the first Task and CLI Session ID line when a recap repeats the prefixes', () => {
     const result = parseLaneCompletion(
-      `${envelope(['Recap of the child:', 'Task: a different task'])}\nCLI Session ID: session-other`,
+      `${envelope(['Recap of the child:', 'Task: a different task'])}\nCLI Session ID: session-other — pass it as resume_session_id to continue this lane instead of respawning it.`,
     );
     expect(result.task).toBe('Read alpha.md and report the first line.');
     expect(result.cliSessionId).toBe('session-42');
@@ -419,6 +420,15 @@ describe('deriveLaneEventPresentation', () => {
     expect(result.cliSessionId).toBeUndefined();
   });
 
+  it('reads no field from the lane report quoted after the closing report line', () => {
+    const body = `${envelope(['Deliverables:', '- a.md — 44 bytes'])}\nClosing report:\nDeliverables:\nReports sent by this lane before it ended: 9.\nTask: quoted`;
+    const result = parseLaneCompletion(body);
+    expect(result.deliverables).toEqual([{ path: 'a.md', state: '44 bytes', written: true }]);
+    expect(result.reports).toBe(1);
+    expect(result.task).toBe('Read alpha.md and report the first line.');
+    expect(result.extra).toContain('Closing report:');
+  });
+
   it('does not read a handed-off child session as finished well', () => {
     const handedOff = row({
       events: [
@@ -427,6 +437,7 @@ describe('deriveLaneEventPresentation', () => {
     });
     expect(laneRowOutcome(handedOff).finishedWell).toBe(false);
     expect(laneRowOutcome(row()).finishedWell).toBe(true);
+    expect(laneRowOutcome(row()).delivered).toBe(true);
   });
 
   it('leaves a delivered card alone when a stale reason is passed', () => {

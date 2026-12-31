@@ -216,12 +216,24 @@ function laneWorkKeys(row: LaneEventRow, outcome: LaneRowOutcome): string[] {
   return [`agent:${row.agentId}`, ...(session ? [`session:${session}`] : [])];
 }
 
+/** The SDK-made first message of a compacted session: it is in the transcript, but the user did not type it. */
+function isContinuationSummary(message: ExecutionChatMessage): boolean {
+  return /^this session is being continued/i.test((message.rawContent ?? '').trim());
+}
+
 /**
  * Failure cards that are history, by row key. A card that reads as failed, timed out or
  * incomplete (no deliverable) is stale when:
- *  1. `superseded`: a LATER row finished well (completed, not failed, stopped, handed off or
- *     without deliverable) for the same work: the same lane, or the same CLI session (resumed); or
- *  2. `earlier-turn`: a real user message follows it, so the turn it belonged to is over.
+ *  1. `superseded`: a LATER row finished well (completed, not failed, stopped or handed off)
+ *     for the same work: the same lane, or the same CLI session (resumed). An incomplete card
+ *     (no deliverable) needs the later row to have its deliverables checked and written
+ *     (verdict `delivered`): a resume without declared deliverables ends `unverified` and
+ *     proves nothing about the missing file. A task line is not used: two lanes can share a
+ *     first line, and a notice's arrival time does not say when its lane ran; or
+ *  2. `earlier-turn`: a later real user message STARTED a turn after it, so its turn is over.
+ *     A user message counts only when an assistant message follows it: a prompt still queued
+ *     at the tail has not started (a new notice is placed before it), and the compaction
+ *     continuation summary is not a prompt.
  * A failure of the newest turn that nothing finished afterwards stays current. Stops
  * and budget stops are not failures and are never marked.
  */
@@ -229,22 +241,37 @@ export function staleLaneRows(
   messages: readonly ExecutionChatMessage[],
   slots: ReadonlyMap<string, LaneSlot>,
 ): ReadonlyMap<string, LaneStaleReason> {
+  let lastAssistant = -1;
+  messages.forEach((message, index) => {
+    if (message.role === 'assistant') lastAssistant = index;
+  });
   const turnOf = new Map<string, number>();
   let turn = 0;
-  for (const message of messages) {
-    if (message.role === 'user' && !message.inboundPeer) turn++;
+  messages.forEach((message, index) => {
+    if (
+      index < lastAssistant &&
+      message.role === 'user' &&
+      !message.inboundPeer &&
+      !isContinuationSummary(message)
+    ) {
+      turn++;
+    }
     turnOf.set(message.id, turn);
-  }
+  });
   const stale = new Map<string, LaneStaleReason>();
   const finishedWork = new Set<string>();
+  const deliveredWork = new Set<string>();
   const rows = [...slots.values()].flatMap(laneSlotRows);
   for (const row of rows.reverse()) {
     const outcome = laneRowOutcome(row);
     const keys = laneWorkKeys(row, outcome);
     if (outcome.finishedWell) {
       for (const key of keys) finishedWork.add(key);
+      if (outcome.delivered) for (const key of keys) deliveredWork.add(key);
     } else if (outcome.needsAttention) {
-      if (keys.some((key) => finishedWork.has(key))) stale.set(row.rowKey, 'superseded');
+      const incomplete = outcome.noDeliverable && !outcome.failed && !outcome.timedOut;
+      const proof = incomplete ? deliveredWork : finishedWork;
+      if (keys.some((key) => proof.has(key))) stale.set(row.rowKey, 'superseded');
       else if ((turnOf.get(row.events[0]?.messageId ?? '') ?? turn) < turn) {
         stale.set(row.rowKey, 'earlier-turn');
       }

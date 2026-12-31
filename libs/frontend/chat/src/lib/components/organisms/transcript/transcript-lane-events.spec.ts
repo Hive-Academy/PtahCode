@@ -541,9 +541,63 @@ describe('staleLaneRows', () => {
         completion('m2', 'a', 'failed', 'Review G4'),
         completion('m3', 'b', 'delivered', 'Review G9'),
         userPrompt('m4'),
+        assistant('reply4'),
         completion('m5', 'c', 'failed', 'Review G12'),
       ]),
     ).toEqual({ m2: 'earlier-turn' });
+  });
+
+  it('does not end the turn of a failure for a prompt that is still queued behind it', () => {
+    // A notice is placed BEFORE a queued prompt, and that prompt has not started a turn.
+    expect(
+      staleOf([
+        userPrompt('m1'),
+        assistant('reply1'),
+        completion('m2', 'a', 'failed', 'Review G4'),
+        userPrompt('m3'),
+      ]),
+    ).toEqual({});
+  });
+
+  it('does not count the compaction continuation summary as a new turn', () => {
+    const summary = createExecutionChatMessage({
+      id: 'm3',
+      role: 'user',
+      timestamp: 3,
+      rawContent: 'This session is being continued from a previous conversation that ran out of context.',
+    });
+    expect(
+      staleOf([
+        userPrompt('m1'),
+        assistant('reply1'),
+        completion('m2', 'a', 'failed', 'Review G4'),
+        summary,
+        assistant('reply3'),
+      ]),
+    ).toEqual({});
+  });
+
+  it('keeps an incomplete card current when the resume is unverified, and clears it when delivered', () => {
+    const base = [
+      userPrompt('m1'),
+      completion('m2', 'a', 'no-deliverable', 'Review G4', 'completed', 'shared'),
+    ];
+    expect(
+      staleOf([...base, completion('m3', 'b', 'unverified', 'Continue', 'completed', 'shared')]),
+    ).toEqual({});
+    expect(
+      staleOf([...base, completion('m3', 'b', 'delivered', 'Continue', 'completed', 'shared')]),
+    ).toEqual({ m2: 'superseded' });
+  });
+
+  it('lets an unverified resume clear a crash', () => {
+    expect(
+      staleOf([
+        userPrompt('m1'),
+        completion('m2', 'a', 'failed', 'Review G4', 'failed', 'shared'),
+        completion('m3', 'b', 'unverified', 'Continue', 'completed', 'shared'),
+      ]),
+    ).toEqual({ m2: 'superseded' });
   });
 
   it('never marks a stop or a delivered lane', () => {
