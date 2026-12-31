@@ -1206,9 +1206,13 @@ export class MessageSenderService {
       console.warn(
         `[MessageSender] Invalid message content: ${validation.reason}`,
       );
+      // Nothing was written: no bubble holds the text, so the composer keeps
+      // the draft and its attachments for the user to correct.
       return {
         success: false,
         error: validation.reason ?? 'Invalid message content',
+        keepDraft: true,
+        attachmentsNeverAdmitted: true,
       };
     }
     const targetTabId = options?.tabId;
@@ -1339,7 +1343,12 @@ export class MessageSenderService {
     const queued = bridge.enqueue(tabId, content, options, placement);
     return queued
       ? { success: true, queued }
-      : { success: false, error: 'Invalid message content' };
+      : {
+          success: false,
+          error: 'Invalid message content',
+          keepDraft: true,
+          attachmentsNeverAdmitted: true,
+        };
   }
 
   /**

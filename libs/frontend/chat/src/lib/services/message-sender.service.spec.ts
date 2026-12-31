@@ -429,11 +429,18 @@ describe('MessageSenderService', () => {
   describe('send', () => {
     it('warns and skips on invalid content', async () => {
       validator.validate.mockReturnValue({ valid: false, reason: 'empty' });
-      await service.send('');
+      const outcome = await service.send('');
       expect(consoleWarn).toHaveBeenCalledWith(
         expect.stringContaining('Invalid message content'),
       );
       expect(rpcCall).not.toHaveBeenCalled();
+      // No bubble holds the text: the composer must keep the draft.
+      expect(outcome).toEqual({
+        success: false,
+        error: 'empty',
+        keepDraft: true,
+        attachmentsNeverAdmitted: true,
+      });
     });
 
     it('routes to startNewConversation when no session exists', async () => {

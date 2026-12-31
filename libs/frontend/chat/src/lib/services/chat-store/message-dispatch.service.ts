@@ -199,7 +199,12 @@ export class MessageDispatchService {
     // The renderer saw the tab idle but the backend turn still runs: the
     // idle-only send was refused with nothing sent, so queue it like any
     // other mid-turn message.
-    if ((outcome?.turnInFlight === true || isHandoffWorkBlocker(content, outcome)) && resolvedTabId != null && sendView) {
+    if (
+      (outcome?.turnInFlight === true ||
+        isHandoffWorkBlocker(content, outcome)) &&
+      resolvedTabId != null &&
+      sendView
+    ) {
       return (
         this.viewMovedOn(sendView, content, options) ??
         this.queue(resolvedTabId, content, options)
@@ -320,9 +325,16 @@ export class MessageDispatchService {
     options?: SendMessageOptions & { ownerToken?: string },
   ): SendOutcome {
     const queued = this.followUps.enqueue(tabId, content, options);
-    return queued
-      ? { success: true, queued }
-      : { success: false, error: 'Invalid message content' };
+    if (queued) return { success: true, queued };
+    // No queue card exists, so the composer keeps the draft: say why.
+    const error = 'Invalid message content';
+    this.actionBanner.showInfo(error, tabId, CARRY_OVER_NOTICE_MS);
+    return {
+      success: false,
+      error,
+      keepDraft: true,
+      attachmentsNeverAdmitted: true,
+    };
   }
 
   private restoreCancelledSend(
