@@ -999,9 +999,9 @@ describe('explicit Codex provider binding', () => {
 
     it('opens a lane with a pending reopen again for a model or effort change', async () => {
       const { g, handle, reopenedContext } = await pendingReopenLane();
-      await expect(
-        handle.applyTurnSettings?.({ model: 'gpt-x' }),
-      ).rejects.toMatchObject({ field: 'model' });
+      await expect(handle.applyTurnSettings?.({ model: 'gpt-x' })).rejects.toBe(
+        g.refusal,
+      );
       expect(handle.supportsContinuation?.()).toBe(true);
 
       g.grant.active = false;

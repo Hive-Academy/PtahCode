@@ -1651,14 +1651,9 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       const { model, reasoningEffort: effort } = settings;
       if (closed)
         throw new LaneTurnSettingRefusal(field, 'The Codex lane has ended.');
-      try {
-        if (pendingReopen) await ensureOpen();
-      } catch (error: unknown) {
-        // A grant refusal says why the lane cannot take the setting now.
-        if (isLaunchRefusal(error) && error instanceof Error)
-          throw new LaneTurnSettingRefusal(field, error.message);
-        throw error;
-      }
+      // A grant refusal of the reopen keeps its identity: the host can hold
+      // the message that carries the setting instead of failing it.
+      if (pendingReopen) await ensureOpen();
       if (!context)
         throw new LaneTurnSettingRefusal(field, 'The Codex lane has ended.');
       if (effort !== undefined && validatedEffort(effort) === undefined)

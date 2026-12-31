@@ -4269,6 +4269,8 @@ export class AgentProcessManager {
           ...(effort !== undefined ? { reasoningEffort: effort } : {}),
         });
       } catch (error: unknown) {
+        // A grant refusal keeps its code, so the router holds the message.
+        if (isDesktopGrantRefusal(error)) throw error;
         const reason =
           error instanceof LaneTurnSettingRefusal
             ? error.reason

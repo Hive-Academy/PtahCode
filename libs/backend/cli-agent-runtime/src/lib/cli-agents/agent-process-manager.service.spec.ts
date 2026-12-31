@@ -9308,6 +9308,25 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         expect(continuableControls.continueCallCount()).toBe(0);
       });
 
+      it('keeps a grant refusal of a settings change unchanged, so the message can be held', async () => {
+        const agentId = await idleLane();
+        const handle = continuableControls.handle as {
+          -readonly [K in keyof SdkHandle]: SdkHandle[K];
+        };
+        const refusal = Object.assign(new Error('desktop grant active'), {
+          errorCode: 'DESKTOP_GRANT_ACTIVE',
+        });
+        handle.applyTurnSettings = jest.fn(async () => {
+          throw refusal;
+        });
+        await expect(
+          manager.continueConversation(agentId, 'go', undefined, {
+            model: 'gpt-x',
+          }),
+        ).rejects.toBe(refusal);
+        expect(continuableControls.continueCallCount()).toBe(0);
+      });
+
       it('refuses a second concurrent settings change on one lane as busy', async () => {
         const agentId = await idleLane();
         const handle = continuableControls.handle as {
