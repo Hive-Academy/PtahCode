@@ -40,3 +40,17 @@ claim; a host rule later).
   PR text states the trade-off (no notification from a hidden page after a drop).
 - Public static files (sw.js, manifest, icons): no names, host versions or chat data.
 - Real browser check: display-repro measure only, phone and desktop size, under the verify lock.
+
+## G16-PR2 plan additions (front desk, 31 Dec; no code before the user agrees)
+
+- The ticket URL answers only a request from the app's own iframe: `Sec-Fetch-Dest: iframe` and
+  `Sec-Fetch-Site: same-origin`; anything else gets 404. A leaked link opened in its own tab has no parent
+  frame-src, so the report could navigate away carrying data.
+- A real-browser test shows that a report cannot send data out, including by navigating itself.
+- Scope stays HTML reports only; reports of a session that is not live are not in this PR.
+
+## G16-PR1 follow-ups (named in the PR text)
+
+- L4: a column the agent opened disappears on a narrow resize even after the user worked in it.
+- L5: a question or permission request can wait unseen under the sheet (own task).
+- L7 / m4: the strip pills of the shared display panel are 28 px high on a phone (libs/frontend/chat-ui).
