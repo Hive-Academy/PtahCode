@@ -105,11 +105,15 @@ describe('RendererMessageDispatcher during a desktop grant', () => {
         desktop,
       );
       expect(handleResponse).toHaveBeenCalledTimes(1);
-      expect(handleResponse).toHaveBeenCalledWith('p1', {
-        id: 'p1',
-        decision: 'deny',
-        reason: expect.stringContaining('An agent controls the desktop'),
-      });
+      expect(handleResponse).toHaveBeenCalledWith(
+        'p1',
+        {
+          id: 'p1',
+          decision: 'deny',
+          reason: expect.stringContaining('An agent controls the desktop'),
+        },
+        'host',
+      );
       expectWarningsWithoutPayload();
     },
   );
@@ -128,11 +132,15 @@ describe('RendererMessageDispatcher during a desktop grant', () => {
       },
       desktop,
     );
-    expect(handleResponse).toHaveBeenCalledWith('p1', {
-      id: 'p1',
-      decision: 'deny',
-      reason: GRANT_TEXT,
-    });
+    expect(handleResponse).toHaveBeenCalledWith(
+      'p1',
+      {
+        id: 'p1',
+        decision: 'deny',
+        reason: GRANT_TEXT,
+      },
+      'host',
+    );
     await d.dispatchFireAndForget(
       MESSAGE_TYPES.SDK_PERMISSION_CLOSE,
       { payload: { id: 'p2', kind: 'expired' } },
@@ -269,7 +277,7 @@ describe('RendererMessageDispatcher during a desktop grant', () => {
       { payload: { id: 'q1', answers: {} } },
       desktop,
     );
-    expect(handleResponse).toHaveBeenCalledWith('p1', allow);
+    expect(handleResponse).toHaveBeenCalledWith('p1', allow, 'host');
     expect(handleQuestionResponse).toHaveBeenCalledTimes(1);
     expect(declineQuestion).not.toHaveBeenCalled();
     expect(log.warn).not.toHaveBeenCalled();

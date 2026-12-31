@@ -59,6 +59,8 @@ const POLICY: { readonly [M in RpcMethodName]: DesktopGrantRpcClass } = {
   'agent:retryParentDelivery': 'approval',
   'agent:sendMessage': 'approval',
   'bots:message': 'approval',
+  // Opens a bot session. The host calls it; the renderer never does.
+  'bots:open': 'approval',
   'bots:rollover': 'approval',
   'bots:start': 'approval',
   'chat:carry-over': 'approval',
@@ -77,6 +79,9 @@ const POLICY: { readonly [M in RpcMethodName]: DesktopGrantRpcClass } = {
   'harness:generate-document': 'approval',
   'harness:generate-skills': 'approval',
   'harness:skill-draft-accept': 'skill-draft',
+  // Refused. Accepting or enabling a bot draft makes a bot or gives it power.
+  'bots:draft-accept': 'bot-draft',
+  'bots:draft-enable': 'bot-draft',
   'harness:start-new-project': 'approval',
   'harness:suggest-config': 'approval',
   'machines:session.continue': 'approval',
@@ -120,6 +125,8 @@ const POLICY: { readonly [M in RpcMethodName]: DesktopGrantRpcClass } = {
   'harness:save-preset': 'approval',
   'harness:set-skill-selection': 'approval',
   'mcpDirectory:install': 'approval',
+  // It records MCP servers of the user's CLIs as Ptah install intents.
+  'mcpDirectory:importCliServers': 'approval',
   'mcpDirectory:makeGlobal': 'settings',
   'mcpDirectory:setStdioApproval': 'settings',
   'plugins:add-marketplace': 'approval',
@@ -211,6 +218,7 @@ const POLICY: { readonly [M in RpcMethodName]: DesktopGrantRpcClass } = {
   'outputStyle:activate': 'settings',
   'outputStyle:delete': 'settings',
   'outputStyle:save': 'settings',
+  'outputStyle:setVisualReports': 'settings',
   'provider:clearModelTier': 'settings',
   'provider:piSettings': 'settings',
   'provider:setModelTier': 'settings',
@@ -485,6 +493,12 @@ const POLICY: { readonly [M in RpcMethodName]: DesktopGrantRpcClass } = {
   'harness:remove': 'allowed',
   'harness:search-skills': 'allowed',
   // Discarding a draft removes it; listing drafts only reads.
+  'bots:draft-check-name': 'allowed',
+  'bots:draft-get': 'allowed',
+  // Lowers the risk: it removes a draft.
+  'bots:draft-reject': 'allowed',
+  // Creates a new pending draft that needs a full review again.
+  'bots:draft-renew': 'allowed',
   'harness:skill-draft-discard': 'allowed',
   'harness:skill-drafts-list': 'allowed',
   'harness:workflow-prompt': 'allowed',
@@ -528,6 +542,7 @@ const POLICY: { readonly [M in RpcMethodName]: DesktopGrantRpcClass } = {
   'mcpDirectory:listOAuthConnected': 'allowed',
   'mcpDirectory:oauthStatus': 'allowed',
   'mcpDirectory:probeOAuthDiscovery': 'allowed',
+  'mcpDirectory:scanImportSources': 'allowed',
   'mcpDirectory:search': 'allowed',
   'mcpDirectory:uninstall': 'allowed',
   'mem:getObservations': 'allowed',

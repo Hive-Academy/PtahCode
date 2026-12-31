@@ -1,4 +1,8 @@
-import { MESSAGE_TYPES, RPC_METHOD_NAMES } from '@ptah-extension/shared';
+import {
+  MESSAGE_TYPES,
+  RPC_METHOD_NAMES,
+  type RpcMethodName,
+} from '@ptah-extension/shared';
 import {
   DESKTOP_APPROVAL_GUARD_SITES,
   DESKTOP_GRANT_APPROVAL_METHODS,
@@ -291,9 +295,6 @@ describe('desktop approval guard registry', () => {
 
   it('keeps the names of the drafts features and of the desktop consent', () => {
     expect(Object.keys(PENDING_APPROVAL_METHOD_NAMES).sort()).toEqual([
-      'bots:draft-accept',
-      'bots:draft-enable',
-      'bots:open',
       'desktopControl:grant',
       'desktopControl:setEnabled',
     ]);
@@ -306,13 +307,26 @@ describe('desktop approval guard registry', () => {
     expect(DESKTOP_GRANT_RPC_POLICY['harness:skill-drafts-list']).toBe(
       'allowed',
     );
+    for (const name of ['bots:draft-accept', 'bots:draft-enable']) {
+      expect(DESKTOP_GRANT_RPC_POLICY[name as RpcMethodName]).toBe('bot-draft');
+    }
+    expect(DESKTOP_GRANT_RPC_POLICY['bots:open']).toBe('approval');
+    expect(DESKTOP_GRANT_RPC_POLICY['mcpDirectory:importCliServers']).toBe(
+      'approval',
+    );
+    expect(DESKTOP_GRANT_RPC_POLICY['mcpDirectory:scanImportSources']).toBe(
+      'allowed',
+    );
+    expect(DESKTOP_GRANT_RPC_POLICY['outputStyle:setVisualReports']).toBe(
+      'settings',
+    );
     for (const name of [
       'bots:draft-get',
       'bots:draft-check-name',
       'bots:draft-reject',
       'bots:draft-renew',
     ]) {
-      expect(NON_APPROVAL_METHOD_NAMES[name]).toBeDefined();
+      expect(DESKTOP_GRANT_RPC_POLICY[name as RpcMethodName]).toBe('allowed');
     }
   });
 

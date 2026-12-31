@@ -103,10 +103,6 @@ export const DESKTOP_GRANT_APPROVAL_METHODS: Readonly<
 export const PENDING_APPROVAL_METHOD_NAMES: Readonly<
   Record<string, DesktopControlWaitingApproval>
 > = Object.freeze({
-  'bots:draft-accept': 'bot-draft',
-  'bots:draft-enable': 'bot-draft',
-  // Opens a bot session. The host calls it; the renderer never does.
-  'bots:open': 'approval',
   'desktopControl:setEnabled': 'settings',
   'desktopControl:grant': 'approval',
 });
@@ -119,11 +115,6 @@ export const NON_APPROVAL_METHOD_NAMES: Readonly<Record<string, string>> =
   Object.freeze({
     [MESSAGE_TYPES.SDK_PERMISSION_CLOSE]:
       'Only denies: it closes an expired or unroutable request.',
-    'bots:draft-get': 'Read only.',
-    'bots:draft-check-name': 'Read only.',
-    'bots:draft-reject': 'Lowers the risk: it removes a draft.',
-    'bots:draft-renew':
-      'Creates a new pending draft that needs a full review again.',
     'desktopControl:revoke': 'Stop only lowers the risk.',
     'desktopControl:getState': 'Read only.',
     'desktopControl:resume':

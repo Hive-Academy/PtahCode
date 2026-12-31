@@ -195,6 +195,7 @@ describe('SdkPermissionHandler deny during a desktop grant', () => {
         {
           pendingRequests: new Map([['p1', { resolve }]]),
           pendingRequestContext: new Map(),
+          hostOnlyRequestIds: new Set<string>(),
           permissionRuleScope: () => undefined,
           logger: logger(),
         },
