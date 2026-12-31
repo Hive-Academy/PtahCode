@@ -8,6 +8,39 @@ const invalid = (body: string) =>
   expect(parse(body)).toMatchObject({ ok: false });
 
 describe('parsePtahUi', () => {
+  it.each([
+    ['warning', 'warn'],
+    ['success', 'ok'],
+    ['information', 'info'],
+  ])('normalizes note tone %s', (input, tone) => {
+    expect(parse(`note ${input} Check this`)).toMatchObject({
+      ok: true,
+      doc: { elements: [{ kind: 'note', tone, text: 'Check this' }] },
+    });
+  });
+  it.each([
+    ['{}', 1],
+    ['[]', 1],
+    ['\n  {"title": "Checks"}', 2],
+  ])('explains JSON input %j with its line', (body, line) => {
+    expect(parse(body)).toMatchObject({
+      ok: false,
+      failure: {
+        message: `ptah-ui is a line format, not JSON (line ${line})`,
+        line,
+      },
+    });
+  });
+  it('keeps ambiguous note tones invalid with allowed values', () => {
+    expect(parse('note caution Check this')).toMatchObject({
+      ok: false,
+      failure: {
+        message:
+          'note needs a tone (info, ok, warn or error) and text (line 1)',
+        line: 1,
+      },
+    });
+  });
   it('parses every implemented production in a document', () => {
     const result = parse(
       'title Session\nstats\n  Files | $diff.files\ntable\n  Name | Value\n  A | 1\ntable $diff\n  cols path | status\nlist\n  - First\nlist $tests\nchart bar Bundle\n  main | 412\n',
@@ -718,13 +751,15 @@ describe('parsePtahUi R3 nesting delta', () => {
 
 describe('catalog/4 leaderboard and meter grammar', () => {
   it('decodes titles, group headers and cells and accepts omitted values', () => {
-    expect(parse(String.raw`leaderboard Results \$5
+    expect(
+      parse(String.raw`leaderboard Results \$5
   - First | 100
   group skill Build \| test
   - Test\\case | 0.5 | | owner \$x
 meter
   Free \| reserved | 2.5 | | muted
-`)).toEqual({
+`),
+    ).toEqual({
       ok: true,
       doc: {
         elements: [
@@ -736,11 +771,16 @@ meter
               {
                 title: 'Build | test',
                 icon: 'skill',
-                entries: [{ label: 'Test\\case', share: 0.5, detail: 'owner $x' }],
+                entries: [
+                  { label: 'Test\\case', share: 0.5, detail: 'owner $x' },
+                ],
               },
             ],
           },
-          { kind: 'meter', segments: [{ label: 'Free | reserved', amount: 2.5, muted: true }] },
+          {
+            kind: 'meter',
+            segments: [{ label: 'Free | reserved', amount: 2.5, muted: true }],
+          },
         ],
       },
     });
@@ -750,7 +790,9 @@ meter
     valid('leaderboard\n' + '  - A | 0\n'.repeat(50));
     invalid('leaderboard\n' + '  - A | 0\n'.repeat(51));
     valid('leaderboard\n' + '  group skill A\n  - A | 0\n'.repeat(8));
-    invalid('leaderboard\n  - A | 0\n' + '  group skill A\n  - A | 0\n'.repeat(8));
+    invalid(
+      'leaderboard\n  - A | 0\n' + '  group skill A\n  - A | 0\n'.repeat(8),
+    );
     valid('meter\n' + '  A | 0\n'.repeat(12));
     invalid('meter\n' + '  A | 0\n'.repeat(13));
   });

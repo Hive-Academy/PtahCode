@@ -58,6 +58,12 @@ const MAX_LINES = 200;
 /** Spaces per depth level (`IND(d)` = 2·d spaces). */
 const INDENT = 2;
 const NOTE_TONES: readonly PtahUiNoteTone[] = ['info', 'ok', 'warn', 'error'];
+/** Long forms with exactly one possible tone; anything else stays an error. */
+const NOTE_TONE_SYNONYMS: ReadonlyMap<string, PtahUiNoteTone> = new Map([
+  ['warning', 'warn'],
+  ['success', 'ok'],
+  ['information', 'info'],
+]);
 const TONES: readonly PtahUiTone[] = ['neutral', ...NOTE_TONES];
 
 /**
@@ -74,6 +80,14 @@ export function parsePtahUi(body: string): PtahUiParseResult {
     return failure('too-many-lines', 'ptah-ui body exceeds 200 lines');
   if (lines.some((line) => hasControlCharacter(line)))
     return failure('syntax', 'control character in ptah-ui body');
+
+  const firstContent = lines.findIndex((line) => line.trim() !== '');
+  if (/^[{[]/.test(lines[firstContent]?.trimStart() ?? ''))
+    return failureAt(
+      'syntax',
+      'ptah-ui is a line format, not JSON',
+      firstContent + 1,
+    );
 
   const state: State = {
     lines,
@@ -518,7 +532,11 @@ function parseChart(state: State, depth: number, content: string): ItemResult {
   return { ok: true, value: chart };
 }
 
-function parseLeaderboard(state: State, depth: number, content: string): ItemResult {
+function parseLeaderboard(
+  state: State,
+  depth: number,
+  content: string,
+): ItemResult {
   const title = headerText(content, 'leaderboard');
   if (content !== 'leaderboard' && !title)
     return failureAt('syntax', 'invalid leaderboard title', state.index + 1);
@@ -535,35 +553,72 @@ function parseLeaderboard(state: State, depth: number, content: string): ItemRes
       const header = keywordWordAndText(body.value, 'group');
       const groupTitle = decodeText(header?.text ?? '');
       if (!header || !includes(SURFACE_ICON_TOKENS, header.word) || !groupTitle)
-        return failureAt('syntax', 'group needs an allowed icon and title', line);
+        return failureAt(
+          'syntax',
+          'group needs an allowed icon and title',
+          line,
+        );
       if (groups.length > 0 && entries.length === 0)
         return failureAt('syntax', 'leaderboard group needs an entry', line);
       if (groups.length >= SURFACE_LEADERBOARD_MAX_GROUPS)
-        return limitFailureAt('maxLeaderboardGroups', SURFACE_LEADERBOARD_MAX_GROUPS, line);
+        return limitFailureAt(
+          'maxLeaderboardGroups',
+          SURFACE_LEADERBOARD_MAX_GROUPS,
+          line,
+        );
       entries = [];
       groups.push({ title: groupTitle, icon: header.word, entries });
     } else {
       if (!body.value.startsWith('- '))
-        return failureAt('syntax', 'leaderboard entry must start with "- "', line);
+        return failureAt(
+          'syntax',
+          'leaderboard entry must start with "- "',
+          line,
+        );
       const cells = parseCells(body.value.slice(2));
       if (!cells.ok) return failureAt('syntax', cells.message, line);
       const [label, rawShare, value, detail] = cells.value;
       const share = Number(rawShare);
-      if (!label || !isUnsignedDecimal(rawShare ?? '') || share > 100 || cells.value.length > 4)
-        return failureAt('syntax', 'entry needs a label and a share from 0 to 100', line);
+      if (
+        !label ||
+        !isUnsignedDecimal(rawShare ?? '') ||
+        share > 100 ||
+        cells.value.length > 4
+      )
+        return failureAt(
+          'syntax',
+          'entry needs a label and a share from 0 to 100',
+          line,
+        );
       if (entryCount >= SURFACE_LEADERBOARD_MAX_ENTRIES)
-        return limitFailureAt('maxLeaderboardEntries', SURFACE_LEADERBOARD_MAX_ENTRIES, line);
+        return limitFailureAt(
+          'maxLeaderboardEntries',
+          SURFACE_LEADERBOARD_MAX_ENTRIES,
+          line,
+        );
       if (groups.length === 0) groups.push({ entries });
-      entries.push({ label, share, ...(value ? { value } : {}), ...(detail ? { detail } : {}) });
+      entries.push({
+        label,
+        share,
+        ...(value ? { value } : {}),
+        ...(detail ? { detail } : {}),
+      });
       entryCount += 1;
     }
     state.index += 1;
   }
   if (entries.length === 0)
-    return failureAt('syntax', 'leaderboard needs an entry in each group', state.index + 1);
+    return failureAt(
+      'syntax',
+      'leaderboard needs an entry in each group',
+      state.index + 1,
+    );
   const counted = countComponents(state, 1);
   if (!counted.ok) return counted;
-  return { ok: true, value: { kind: 'leaderboard', ...(title ? { title } : {}), groups } };
+  return {
+    ok: true,
+    value: { kind: 'leaderboard', ...(title ? { title } : {}), groups },
+  };
 }
 
 function parseMeter(state: State, depth: number, content: string): ItemResult {
@@ -581,26 +636,52 @@ function parseMeter(state: State, depth: number, content: string): ItemResult {
     if (!cells.ok) return failureAt('syntax', cells.message, line);
     const [label, rawAmount, value, flag] = cells.value;
     const amount = Number(rawAmount);
-    if (!label || !isUnsignedDecimal(rawAmount ?? '') || !Number.isFinite(amount)
-        || cells.value.length > 4 || (flag !== undefined && flag !== 'muted'))
-      return failureAt('syntax', 'segment needs a label, a nonnegative amount and optional value and muted flag', line);
+    if (
+      !label ||
+      !isUnsignedDecimal(rawAmount ?? '') ||
+      !Number.isFinite(amount) ||
+      cells.value.length > 4 ||
+      (flag !== undefined && flag !== 'muted')
+    )
+      return failureAt(
+        'syntax',
+        'segment needs a label, a nonnegative amount and optional value and muted flag',
+        line,
+      );
     if (segments.length >= SURFACE_METER_MAX_SEGMENTS)
-      return limitFailureAt('maxMeterSegments', SURFACE_METER_MAX_SEGMENTS, line);
-    segments.push({ label, amount, ...(value ? { value } : {}), ...(flag ? { muted: true } : {}) });
+      return limitFailureAt(
+        'maxMeterSegments',
+        SURFACE_METER_MAX_SEGMENTS,
+        line,
+      );
+    segments.push({
+      label,
+      amount,
+      ...(value ? { value } : {}),
+      ...(flag ? { muted: true } : {}),
+    });
     state.index += 1;
   }
   if (segments.length === 0)
-    return failureAt('syntax', 'meter needs at least one segment', state.index + 1);
+    return failureAt(
+      'syntax',
+      'meter needs at least one segment',
+      state.index + 1,
+    );
   const counted = countComponents(state, 1);
   if (!counted.ok) return counted;
-  return { ok: true, value: { kind: 'meter', ...(title ? { title } : {}), segments } };
+  return {
+    ok: true,
+    value: { kind: 'meter', ...(title ? { title } : {}), segments },
+  };
 }
 
 /** `note = "note" SPS ntone SPS text`; an unescaped pipe in text is literal. */
 function parseNote(state: State, content: string): ItemResult {
   const line = state.index + 1;
   const match = keywordWordAndText(content, 'note');
-  const tone = match?.word ?? '';
+  const word = match?.word ?? '';
+  const tone = NOTE_TONE_SYNONYMS.get(word) ?? word;
   if (match === null || !includes(NOTE_TONES, tone))
     return failureAt(
       'syntax',

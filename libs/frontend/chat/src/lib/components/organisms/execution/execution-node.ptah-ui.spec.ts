@@ -336,7 +336,9 @@ describe('MessageBubbleComponent + ExecutionNodeComponent — ptah-ui on Electro
     expect(blockCount(fixture)).toBe(1);
     expect(el(fixture).querySelector('ptah-surface-renderer')).toBeNull();
     const reason = el(fixture).querySelector('[data-ptah-ui-reason]');
-    expect(reason?.textContent?.trim()).toMatch(/^Not rendered: \S/);
+    expect(reason?.textContent?.trim()).toMatch(
+      /^This block could not be shown: \S/,
+    );
     expect(reason?.closest('code, markdown')).toBeNull();
     expect(el(fixture).querySelector('markdown code')?.textContent).toContain(
       'not a directive at all',
@@ -677,9 +679,18 @@ describe('execution agent tile mode', () => {
 
 describe('execution markdown bidi styles', () => {
   it('keeps Mermaid controls out of automatic direction and isolates code controls', () => {
-    const source = readFileSync(join(__dirname, 'execution-node.component.ts'), 'utf8');
-    expect(source).toMatch(/@else if \(mermaidHost\(\)\) \{\s*<div\s+class="[^"]*exec-text-branch"\s*>/);
-    expect(source).toMatch(/th, td, \.code-block-note\) \{\s*unicode-bidi: plaintext;/);
-    expect(source).toMatch(/\.code-block-container \{\s*direction: ltr;\s*unicode-bidi: isolate;/);
+    const source = readFileSync(
+      join(__dirname, 'execution-node.component.ts'),
+      'utf8',
+    );
+    expect(source).toMatch(
+      /@else if \(mermaidHost\(\)\) \{\s*<div\s+class="[^"]*exec-text-branch"\s*>/,
+    );
+    expect(source).toMatch(
+      /th, td, \.code-block-note\) \{\s*unicode-bidi: plaintext;/,
+    );
+    expect(source).toMatch(
+      /\.code-block-container \{\s*direction: ltr;\s*unicode-bidi: isolate;/,
+    );
   });
 });
