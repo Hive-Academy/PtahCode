@@ -457,6 +457,8 @@ export function makeMemoryPageMocks(
       },
     },
     'memory:getTriggers': { triggers, enabled: true },
+    // The Health tab lists quarantined rows; a shot that needs rows overrides this.
+    'memory:listQuarantined': { items: [], total: 0 },
     'memory:diagnostics': {
       lastRunAt: MEMORY_NOW - 3 * 3_600_000,
       lastRunStats: { outcome: 'ran', inserted: 4, merged: 2 },

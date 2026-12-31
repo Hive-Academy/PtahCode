@@ -196,6 +196,7 @@ test('captures the quarantine list on the Memory Health tab', async ({
   await resize(1920, 1080);
   await ui.mockRpc({ 'memory:listQuarantined': { items: [], total: 0 } });
   await ui.openTab('memory');
+  await setTheme(page, 'dark');
   await page
     .locator('[data-testid="thoth-section-memory"] [data-tab-id="graph"]')
     .click();

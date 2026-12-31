@@ -50,10 +50,23 @@ describe('MemoryQuarantinePanelComponent', () => {
       ],
     });
     const fixture = TestBed.createComponent(MemoryQuarantinePanelComponent);
+    // Attached, so focus can be observed.
+    document.body.appendChild(fixture.nativeElement);
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
     return fixture.nativeElement as HTMLElement & { _f?: unknown };
+  }
+
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 5; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      TestBed.tick();
+    }
   }
 
   it('shows the empty state when nothing is quarantined', async () => {
@@ -96,5 +109,36 @@ describe('MemoryQuarantinePanelComponent', () => {
       '[data-testid="memory-quarantine-restore-selected"]',
     ) as HTMLButtonElement;
     expect(bulk.disabled).toBe(true);
+  });
+
+  it('moves focus to the heading when the restored row leaves the list, also when nothing was restored', async () => {
+    const root = await setup([row('a')]);
+    const button = root.querySelector(
+      '[data-testid="memory-quarantine-restore"]',
+    ) as HTMLButtonElement;
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    // The host restored nothing, but the row is gone from the re-read list.
+    restoreQuarantined.mockResolvedValue({ restored: 0 });
+    listQuarantined.mockResolvedValue({ items: [], total: 0 });
+    button.click();
+    await settle();
+    expect(document.activeElement).toBe(
+      root.querySelector('#memory-quarantine-heading'),
+    );
+  });
+
+  it('leaves focus alone while the clicked button is still on the page', async () => {
+    const root = await setup([row('a')]);
+    const button = root.querySelector(
+      '[data-testid="memory-quarantine-restore"]',
+    ) as HTMLButtonElement;
+    button.focus();
+    restoreQuarantined.mockResolvedValue({ restored: 0 });
+    button.click();
+    await settle();
+    expect(document.activeElement).toBe(
+      root.querySelector('[data-testid="memory-quarantine-restore"]'),
+    );
   });
 });

@@ -2,13 +2,15 @@ import {
   ChangeDetectionStrategy,
   Component,
   ElementRef,
+  Injector,
+  afterNextRender,
   computed,
   effect,
   inject,
   untracked,
   viewChild,
 } from '@angular/core';
-import { DatePipe } from '@angular/common';
+import { DOCUMENT, DatePipe } from '@angular/common';
 import { AppStateManager } from '@ptah-extension/core';
 import {
   PtahButtonDirective,
@@ -219,6 +221,8 @@ export class MemoryQuarantinePanelComponent {
   protected readonly state = inject(MemoryQuarantineStateService);
   private readonly memory = inject(MemoryStateService);
   private readonly appState = inject(AppStateManager);
+  private readonly injector = inject(Injector);
+  private readonly document = inject(DOCUMENT);
 
   protected readonly showWorkspace = computed(
     () => this.memory.scopeFilter() === 'all',
@@ -240,15 +244,28 @@ export class MemoryQuarantinePanelComponent {
   }
 
   protected async onRestoreOne(id: string): Promise<void> {
-    if (await this.state.restoreOne(id)) this.keepFocus();
+    await this.state.restoreOne(id);
+    this.recoverFocus();
   }
 
   protected async onRestoreSelected(): Promise<void> {
-    if (await this.state.restoreSelected()) this.keepFocus();
+    await this.state.restoreSelected();
+    this.recoverFocus();
   }
 
-  /** The clicked button leaves the page with its row: focus the heading. */
-  private keepFocus(): void {
-    this.heading()?.nativeElement.focus();
+  /**
+   * The clicked button can leave the page with its row, whatever the count that
+   * came back. After the next render, focus the heading if focus was lost.
+   */
+  private recoverFocus(): void {
+    afterNextRender(
+      () => {
+        const active = this.document.activeElement;
+        if (!active || active === this.document.body) {
+          this.heading()?.nativeElement.focus();
+        }
+      },
+      { injector: this.injector },
+    );
   }
 }

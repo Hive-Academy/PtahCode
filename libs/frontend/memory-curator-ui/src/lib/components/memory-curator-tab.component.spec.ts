@@ -14,6 +14,7 @@ import {
 } from '../services/memory-state.service';
 import { MemoryGraphStateService } from '../services/memory-graph-state.service';
 import { MemoryRpcService } from '../services/memory-rpc.service';
+import { MemoryQuarantineStateService } from '../services/memory-quarantine-state.service';
 import { MemoryDiagnosticsStateService } from '../services/memory-diagnostics-state.service';
 import { TimelineStateService } from '../services/timeline-state.service';
 import { VecEmbedderRecoveryService } from '../services/vec-embedder-recovery.service';
@@ -665,6 +666,9 @@ describe('MemoryCuratorTabComponent — purge toolbar', () => {
   it('sets the info banner and refreshes state on successful purge', async () => {
     setupTestBed();
     rpcMock.purgeBySubjectPattern.mockResolvedValue({ deleted: 4 });
+    const reloadQuarantine = jest
+      .spyOn(TestBed.inject(MemoryQuarantineStateService), 'load')
+      .mockResolvedValue(true);
     const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
     fixture.detectChanges();
     gotoMaintenance(fixture.nativeElement as HTMLElement);
@@ -677,6 +681,8 @@ describe('MemoryCuratorTabComponent — purge toolbar', () => {
 
     const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(true);
     try {
+      // The quarantine panel loads once when it opens.
+      const loadsBefore = reloadQuarantine.mock.calls.length;
       const btn = getPurgeButton(fixture.nativeElement as HTMLElement);
       btn.click();
       // flush microtasks for the async runPurge chain
@@ -694,6 +700,8 @@ describe('MemoryCuratorTabComponent — purge toolbar', () => {
       expect(text).toContain('Deleted 4 entries.');
       expect(stateMock.refresh).toHaveBeenCalled();
       expect(stateMock.loadStats).toHaveBeenCalled();
+      // A purge can delete quarantined rows, so the quarantine list reloads.
+      expect(reloadQuarantine).toHaveBeenCalledTimes(loadsBefore + 1);
     } finally {
       confirmSpy.mockRestore();
     }

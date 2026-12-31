@@ -7,8 +7,9 @@ import { MemoryStateService } from './memory-state.service';
 /** Rows per page of the quarantine list. */
 export const QUARANTINE_PAGE_SIZE = 50;
 
-/** The restore call takes at most this many ids. */
+/** The restore call takes at most this many ids; the list call returns at most this many rows. */
 const RESTORE_CHUNK = 500;
+const MAX_PAGE = 500;
 
 export type QuarantineLoadStatus = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -66,6 +67,9 @@ export class MemoryQuarantineStateService {
   private readonly _restoring = signal(false);
   private readonly _notice = signal<string | null>(null);
   private loadSeq = 0;
+  /** Rows the host sent so far (before de-duplication): the offset of the next page. */
+  private fetched = 0;
+  private readonly _exhausted = signal(false);
   /** Bumped when the request context changes; a restore of an old context stays silent. */
   private contextEpoch = 0;
 
@@ -80,7 +84,7 @@ export class MemoryQuarantineStateService {
 
   public readonly selectedCount = computed(() => this._selected().size);
   public readonly hasMore = computed(
-    () => this._items().length < this._total(),
+    () => !this._exhausted() && this._items().length < this._total(),
   );
   public readonly allSelected = computed(
     () =>
@@ -89,20 +93,31 @@ export class MemoryQuarantineStateService {
   );
 
   /**
-   * Load the first page for the current scope and workspace.
+   * Load the first page for the current scope and workspace. Resolves false when
+   * the read failed.
    *
    * By default the old rows, ticks and messages go at once, so rows of another
    * scope never stay on screen under the new request. After a restore the list
-   * is re-read in place (`keepContext`): the messages stay and ticks stay for
-   * the rows that are still listed.
+   * is re-read in place (`keepContext`): it asks for as many rows as are loaded
+   * (at most one page of 500), the messages and the rows stay if the read fails,
+   * and ticks stay for the rows that are still listed.
    */
-  public async load(options?: { keepContext?: boolean }): Promise<void> {
+  public async load(options?: { keepContext?: boolean }): Promise<boolean> {
     const keep = options?.keepContext === true;
-    const request = this.buildRequest(0);
+    const loaded = this._items().length;
+    const request = this.buildRequest(
+      0,
+      keep
+        ? Math.min(Math.max(loaded, QUARANTINE_PAGE_SIZE), MAX_PAGE)
+        : undefined,
+    );
     const seq = ++this.loadSeq;
+    const previousStatus = this._status();
     this._loadingMore.set(false);
     if (!keep) {
       this.contextEpoch++;
+      this.fetched = 0;
+      this._exhausted.set(false);
       this._items.set([]);
       this._total.set(0);
       this._selected.set(new Set());
@@ -115,30 +130,38 @@ export class MemoryQuarantineStateService {
       this._selected.set(new Set());
       this._status.set('error');
       this._error.set(QUARANTINE_MESSAGES.noWorkspace);
-      return;
+      return false;
     }
     this._status.set('loading');
-    if (!keep) this._error.set(null);
     try {
       const page = await this.rpc.listQuarantined(request);
-      if (seq !== this.loadSeq) return;
+      if (seq !== this.loadSeq) return true;
       this._items.set(page.items);
       this._total.set(page.total);
+      this.fetched = page.items.length;
+      this._exhausted.set(page.items.length < request.limit);
       const listed = new Set(page.items.map((item) => item.id));
       this._selected.update(
         (current) => new Set([...current].filter((id) => listed.has(id))),
       );
       this._status.set('ready');
+      return true;
     } catch (err: unknown) {
-      // degradation-audit: reported - shown to the user through _error; a
-      // stale response's error is dropped.
-      if (seq !== this.loadSeq) return;
+      // degradation-audit: reported - the caller shows the failure; a stale
+      // response's error is dropped.
+      if (seq !== this.loadSeq) return false;
       console.warn('[memory-quarantine] list failed', err);
+      if (keep) {
+        // Keep what is on screen; the caller reports the failed read.
+        this._status.set(previousStatus);
+        return false;
+      }
       this._items.set([]);
       this._total.set(0);
       this._selected.set(new Set());
       this._status.set('error');
       this._error.set(QUARANTINE_MESSAGES.loadFailed);
+      return false;
     }
   }
 
@@ -147,7 +170,7 @@ export class MemoryQuarantineStateService {
     if (this._status() !== 'ready' || this._loadingMore() || !this.hasMore()) {
       return;
     }
-    const request = this.buildRequest(this._items().length);
+    const request = this.buildRequest(this.fetched);
     if (request === null) return;
     const seq = this.loadSeq;
     this._loadingMore.set(true);
@@ -155,11 +178,15 @@ export class MemoryQuarantineStateService {
       const page = await this.rpc.listQuarantined(request);
       if (seq !== this.loadSeq) return;
       const known = new Set(this._items().map((item) => item.id));
-      this._items.update((items) => [
-        ...items,
-        ...page.items.filter((item) => !known.has(item.id)),
-      ]);
+      const fresh = page.items.filter((item) => !known.has(item.id));
+      this._items.update((items) => [...items, ...fresh]);
       this._total.set(page.total);
+      this.fetched += page.items.length;
+      // A short page, or a page with nothing new (rows shifted by a new
+      // quarantine), ends the paging: it must not repeat the same request.
+      this._exhausted.set(
+        page.items.length < request.limit || fresh.length === 0,
+      );
       this._error.set(null);
     } catch (err: unknown) {
       // degradation-audit: reported - shown to the user through _error.
@@ -234,16 +261,17 @@ export class MemoryQuarantineStateService {
     }
     try {
       // The list is re-read, not patched: rows may have changed meanwhile.
-      await this.load({ keepContext: true });
-      // Stay silent when the scope changed meanwhile, and keep a load error
-      // that the reload itself produced.
-      if (epoch === this.contextEpoch && this._status() === 'ready') {
+      const read = await this.load({ keepContext: true });
+      // Stay silent when the scope changed meanwhile. The restore outcome is
+      // always shown, also when the re-read failed; that failure is shown next to it.
+      if (epoch === this.contextEpoch) {
         if (failed > 0 && restored === 0) {
           this._error.set(QUARANTINE_MESSAGES.restoreFailed);
         } else {
           this._notice.set(
             quarantineRestoredMessage(restored, rows.length, failed),
           );
+          if (!read) this._error.set(QUARANTINE_MESSAGES.loadFailed);
         }
       }
       if (restored > 0) {
@@ -256,21 +284,24 @@ export class MemoryQuarantineStateService {
     return restored > 0;
   }
 
-  private buildRequest(offset: number): {
+  private buildRequest(
+    offset: number,
+    limit = QUARANTINE_PAGE_SIZE,
+  ): {
     scope: 'all' | 'workspace';
     workspaceRoot?: string;
     limit: number;
     offset: number;
   } | null {
     if (this.memory.scopeFilter() === 'all') {
-      return { scope: 'all', limit: QUARANTINE_PAGE_SIZE, offset };
+      return { scope: 'all', limit, offset };
     }
     const root = this.appState.workspaceInfo()?.path ?? null;
     if (root === null) return null;
     return {
       scope: 'workspace',
       workspaceRoot: root,
-      limit: QUARANTINE_PAGE_SIZE,
+      limit,
       offset,
     };
   }
