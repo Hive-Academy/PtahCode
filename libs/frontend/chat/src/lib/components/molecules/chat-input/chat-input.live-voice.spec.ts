@@ -1004,6 +1004,38 @@ describe('ChatInputComponent live voice', () => {
         });
       }
 
+      for (const mode of ['tap', 'ptt', 'hands-free'] as const) {
+        it(`takes the repeats and the release of the shortcut in ${mode} mode`, async () => {
+          micMode.set(mode);
+          configure();
+          await create();
+          await toggle();
+          field().focus();
+          const chord = { ...bareSpace, ctrlKey: true, shiftKey: true };
+          expect(key(field(), chord).defaultPrevented).toBe(true);
+          // A held key repeats; the user may let go of the modifiers first.
+          expect(
+            key(field(), { ...chord, repeat: true }).defaultPrevented,
+          ).toBe(true);
+          expect(
+            key(field(), { ...bareSpace, repeat: true }).defaultPrevented,
+          ).toBe(true);
+          const up = new KeyboardEvent('keyup', {
+            ...bareSpace,
+            bubbles: true,
+            cancelable: true,
+          });
+          field().dispatchEvent(up);
+          expect(up.defaultPrevented).toBe(true);
+          await settle();
+          // The next plain Space is typing again.
+          expect(key(field(), bareSpace).defaultPrevented).toBe(false);
+          expect(
+            key(field(), { ...bareSpace, repeat: true }).defaultPrevented,
+          ).toBe(false);
+        });
+      }
+
       it('still holds push-to-talk with the full shortcut from the field', async () => {
         await on('ptt');
         field().focus();
