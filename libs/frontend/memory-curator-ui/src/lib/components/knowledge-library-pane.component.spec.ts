@@ -15,7 +15,11 @@ import type {
   KnowledgeSourceEntry,
 } from '@ptah-extension/shared';
 
-import { KnowledgeStateService } from '../services/knowledge-state.service';
+import {
+  KnowledgeStateService,
+  type KnowledgeExportReceipt,
+  type KnowledgeImportReceipt,
+} from '../services/knowledge-state.service';
 import { KnowledgeLibraryPaneComponent } from './knowledge-library-pane.component';
 
 const baseEntry = (
@@ -102,6 +106,10 @@ function makeStateStub() {
     error,
     commitReceipt: signal<Record<string, unknown> | null>(null),
     deletionReceipt: signal<Record<string, unknown> | null>(null),
+    exportReceipt: signal<KnowledgeExportReceipt | null>(null),
+    importReceipt: signal<KnowledgeImportReceipt | null>(null),
+    exportBusy: signal(false),
+    importBusy: signal(false),
     boundBaseId: signal<string | null>(null),
     bindingEnabled: signal(false),
     disclosureAckAt: signal<number | null>(null),
@@ -114,6 +122,8 @@ function makeStateStub() {
     refreshSources: jest.fn().mockResolvedValue(undefined),
     createBase: jest.fn().mockResolvedValue(undefined),
     selectBase: jest.fn().mockResolvedValue(undefined),
+    exportBase: jest.fn().mockResolvedValue(undefined),
+    importBase: jest.fn().mockResolvedValue(undefined),
     addSource: jest.fn().mockResolvedValue(undefined),
     prepareSource: jest.fn().mockResolvedValue(undefined),
     cancelPrepare: jest.fn().mockResolvedValue(undefined),
@@ -553,5 +563,134 @@ describe('KnowledgeLibraryPaneComponent', () => {
     const receipt = query('knowledge-deletion-receipt');
     expect(receipt?.textContent).toContain('Deleted everything from Handbook');
     expect(receipt?.textContent).toContain('40 index');
+  });
+
+  describe('export and import', () => {
+    function openBase(syncState: KnowledgeSourceEntry['syncState']): void {
+      state.bases.set([baseEntry()]);
+      state.selectedBaseId.set('b1');
+      state.selectedBase.set(baseEntry());
+      state.sources.set([sourceEntry({ syncState })]);
+    }
+
+    it('exports the selected base when a source is stored', () => {
+      openBase('ready');
+      render();
+
+      const button = query<HTMLButtonElement>('knowledge-export-base');
+      expect(button?.textContent).toContain('Export base');
+      expect(button?.disabled).toBe(false);
+      expect(query('knowledge-export-hint')).toBeNull();
+      button?.click();
+
+      expect(state.exportBase).toHaveBeenCalledTimes(1);
+    });
+
+    it('disables Export and says why while no source is stored', () => {
+      openBase('review');
+      render();
+
+      const button = query<HTMLButtonElement>('knowledge-export-base');
+      const hint = query('knowledge-export-hint');
+      expect(button?.disabled).toBe(true);
+      expect(hint?.textContent).toContain('Store at least one source');
+      expect(button?.getAttribute('aria-describedby')).toBe(hint?.id);
+    });
+
+    it('gives no reason before the sources are read', () => {
+      openBase('ready');
+      state.sources.set([]);
+      state.sourcesState.set('loading');
+      render();
+
+      expect(query<HTMLButtonElement>('knowledge-export-base')?.disabled).toBe(
+        true,
+      );
+      expect(query('knowledge-export-hint')).toBeNull();
+    });
+
+    it('offers Import with no base yet, and does not submit the form', () => {
+      render();
+
+      expect(query('knowledge-export-base')).toBeNull();
+      query<HTMLButtonElement>('knowledge-import-base')?.click();
+
+      expect(state.importBase).toHaveBeenCalledTimes(1);
+      expect(state.createBase).not.toHaveBeenCalled();
+    });
+
+    it('blocks both buttons and marks the busy one', () => {
+      openBase('ready');
+      state.importBusy.set(true);
+      render();
+
+      const exportButton = query<HTMLButtonElement>('knowledge-export-base');
+      const importButton = query<HTMLButtonElement>('knowledge-import-base');
+      expect(exportButton?.disabled).toBe(true);
+      expect(exportButton?.getAttribute('aria-busy')).toBeNull();
+      expect(importButton?.disabled).toBe(true);
+      expect(importButton?.getAttribute('aria-busy')).toBe('true');
+    });
+
+    it('says what the file holds', () => {
+      render();
+
+      expect(query('knowledge-exchange-note')?.textContent).toContain(
+        'not the search vectors',
+      );
+    });
+
+    it('reports what an export wrote', () => {
+      state.exportReceipt.set({
+        fileName: 'handbook.json',
+        sourceCount: 1,
+        documentCount: 4,
+      });
+      render();
+
+      expect(
+        query('knowledge-export-receipt')
+          ?.textContent?.replace(/\s+/g, ' ')
+          .trim(),
+      ).toBe('Exported 1 source and 4 documents to handbook.json.');
+    });
+
+    it('reports an import and what is left to do', () => {
+      state.importReceipt.set({
+        baseName: 'Handbook',
+        sourceCount: 2,
+        documentCount: 1,
+        droppedLinkCount: 0,
+        renamed: false,
+      });
+      render();
+
+      const text = (
+        query('knowledge-import-receipt')?.textContent ?? ''
+      ).replace(/\s+/g, ' ');
+      expect(text).toContain('Imported Handbook: 2 sources, 1 document.');
+      expect(text).toContain('Nothing is searchable until you do.');
+      expect(text).not.toContain('already in use');
+      expect(text).not.toContain('left out');
+    });
+
+    it('adds the rename and the dropped links to the import receipt', () => {
+      state.importReceipt.set({
+        baseName: 'Handbook (2)',
+        sourceCount: 1,
+        documentCount: 1,
+        droppedLinkCount: 3,
+        renamed: true,
+      });
+      render();
+
+      const text = (
+        query('knowledge-import-receipt')?.textContent ?? ''
+      ).replace(/\s+/g, ' ');
+      expect(text).toContain('The name was already in use');
+      expect(text).toContain(
+        '3 links did not match any passage and were left out.',
+      );
+    });
   });
 });

@@ -9,7 +9,7 @@
  *     base, and opens the review when the run reaches the `review` stage.
  *   - Review decisions are optimistic and roll back on refusal.
  *   - `setBinding` sends the U8 acknowledgement only when enabling (U8).
- *   - Commit and delete produce receipts the user can check.
+ *   - Commit, delete, export and import produce receipts the user can check.
  */
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
@@ -97,6 +97,8 @@ describe('KnowledgeStateService', () => {
     setDecisionState: jest.Mock;
     search: jest.Mock;
     coverage: jest.Mock;
+    exportBase: jest.Mock;
+    importBase: jest.Mock;
   };
   const workspaceInfo = signal<{ path: string } | null>({
     path: '/tmp/fixture/project',
@@ -134,6 +136,8 @@ describe('KnowledgeStateService', () => {
         .mockResolvedValue({ areas: AREAS, states: [] }),
       search: jest.fn(),
       coverage: jest.fn(),
+      exportBase: jest.fn(),
+      importBase: jest.fn(),
     };
     workspaceInfo.set({ path: '/tmp/fixture/project' });
 
@@ -1143,6 +1147,183 @@ describe('KnowledgeStateService', () => {
     await service.deleteSource('s1');
 
     expect(service.reviewSourceId()).toBeNull();
+  });
+
+  // -------------------------------------------------------------------------
+  // Export and import
+  // -------------------------------------------------------------------------
+
+  describe('export and import', () => {
+    const saved = {
+      saved: true,
+      fileName: 'handbook.json',
+      sourceCount: 1,
+      documentCount: 4,
+      byteSize: 2048,
+    };
+    const imported = {
+      imported: true,
+      base: base('b2', 'Handbook (2)'),
+      sourceCount: 2,
+      documentCount: 9,
+      droppedLinkCount: 3,
+      renamed: true,
+    };
+
+    beforeEach(async () => {
+      rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+      rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+      await service.refreshBases();
+    });
+
+    it('exportBase() exports the selected base and records what was written', async () => {
+      rpc.exportBase.mockResolvedValue(saved);
+
+      await service.exportBase();
+
+      expect(rpc.exportBase).toHaveBeenCalledWith('b1');
+      expect(service.exportReceipt()).toEqual({
+        fileName: 'handbook.json',
+        sourceCount: 1,
+        documentCount: 4,
+      });
+      expect(service.exportBusy()).toBe(false);
+    });
+
+    it('exportBase() refuses without a selected base', async () => {
+      rpc.listBases.mockResolvedValue({ bases: [] });
+      await service.refreshBases();
+
+      await service.exportBase();
+
+      expect(rpc.exportBase).not.toHaveBeenCalled();
+      expect(service.error()).toBe('Choose a knowledge base first.');
+    });
+
+    it('opens one dialog at a time', async () => {
+      let close: (value: typeof saved) => void = () => undefined;
+      rpc.exportBase.mockReturnValue(
+        new Promise<typeof saved>((resolve) => {
+          close = resolve;
+        }),
+      );
+
+      const first = service.exportBase();
+      expect(service.exportBusy()).toBe(true);
+      await service.exportBase();
+      await service.importBase();
+
+      expect(rpc.exportBase).toHaveBeenCalledTimes(1);
+      expect(rpc.importBase).not.toHaveBeenCalled();
+      close(saved);
+      await first;
+      expect(service.exportBusy()).toBe(false);
+    });
+
+    it('a cancelled dialog leaves no receipt, no error and the same base', async () => {
+      rpc.exportBase.mockResolvedValue({
+        ...saved,
+        saved: false,
+        fileName: null,
+      });
+      rpc.importBase.mockResolvedValue({
+        ...imported,
+        imported: false,
+        base: null,
+      });
+
+      await service.exportBase();
+      await service.importBase();
+
+      expect(service.exportReceipt()).toBeNull();
+      expect(service.importReceipt()).toBeNull();
+      expect(service.error()).toBeNull();
+      expect(service.selectedBaseId()).toBe('b1');
+      expect(service.importBusy()).toBe(false);
+    });
+
+    it('importBase() lists and selects the new base and loads its sources', async () => {
+      rpc.importBase.mockResolvedValue(imported);
+      rpc.listBases.mockResolvedValue({ bases: [base('b1'), imported.base] });
+      rpc.listSources.mockResolvedValue({ sources: [source('s9', 'b2')] });
+
+      await service.importBase();
+
+      expect(service.bases().map((entry) => entry.id)).toEqual(['b1', 'b2']);
+      expect(service.selectedBaseId()).toBe('b2');
+      expect(rpc.listSources).toHaveBeenLastCalledWith('b2');
+      expect(service.sources().map((entry) => entry.id)).toEqual(['s9']);
+      expect(service.importReceipt()).toEqual({
+        baseName: 'Handbook (2)',
+        sourceCount: 2,
+        documentCount: 9,
+        droppedLinkCount: 3,
+        renamed: true,
+      });
+      expect(service.importBusy()).toBe(false);
+    });
+
+    it('reports a failure of either one and ends the busy state', async () => {
+      rpc.exportBase.mockRejectedValue(new Error('The disk is full'));
+      await service.exportBase();
+      expect(service.error()).toBe('The disk is full');
+      expect(service.exportBusy()).toBe(false);
+
+      rpc.importBase.mockRejectedValue(new Error('  '));
+      await service.importBase();
+      expect(service.error()).toBe('The knowledge base was not imported.');
+      expect(service.importBusy()).toBe(false);
+      expect(service.selectedBaseId()).toBe('b1');
+    });
+
+    it('reports an import that names no base', async () => {
+      rpc.importBase.mockResolvedValue({ ...imported, base: null });
+
+      await service.importBase();
+
+      expect(service.importReceipt()).toBeNull();
+      expect(service.error()).toBe(
+        'The host did not return the imported base.',
+      );
+    });
+
+    it('drops the import receipt once a source is stored', async () => {
+      rpc.importBase.mockResolvedValue(imported);
+      rpc.listBases.mockResolvedValue({ bases: [base('b1'), imported.base] });
+      await service.importBase();
+      rpc.getReview.mockResolvedValue({
+        sourceId: 's1',
+        syncState: 'review',
+        documents: [reviewDoc('d1')],
+        rejectedCount: 0,
+        flaggedCount: 0,
+        pendingChunkCount: 0,
+      });
+      await service.openReview('s1');
+      rpc.commitSource.mockResolvedValue({
+        storedDocumentCount: 1,
+        storedChunkCount: 4,
+        conceptCount: 1,
+        excludedDocumentCount: 0,
+      });
+
+      await service.commitSource();
+
+      expect(service.importReceipt()).toBeNull();
+      expect(service.commitReceipt()).not.toBeNull();
+    });
+
+    it('dismissReceipts() clears both receipts', async () => {
+      rpc.exportBase.mockResolvedValue(saved);
+      await service.exportBase();
+      service.dismissReceipts();
+      expect(service.exportReceipt()).toBeNull();
+
+      rpc.importBase.mockResolvedValue(imported);
+      await service.importBase();
+      service.dismissReceipts();
+      expect(service.importReceipt()).toBeNull();
+    });
   });
 
   // -------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 /**
  * KnowledgeRpcService — RPC roundtrip tests.
  *
- * Stubs `ClaudeRpcService.call` to verify, for each of the fourteen
+ * Stubs `ClaudeRpcService.call` to verify, for each of the
  * `knowledge:*` methods:
  *   1. The RPC name is the one the host registry declares.
  *   2. The parameters are forwarded unchanged, with a timeout option.
@@ -99,7 +99,11 @@ describe('KnowledgeRpcService', () => {
 
     await service.addSource(params);
 
-    expect(rpcCall).toHaveBeenCalledWith('knowledge:addSource', params, anyTimeout);
+    expect(rpcCall).toHaveBeenCalledWith(
+      'knowledge:addSource',
+      params,
+      anyTimeout,
+    );
   });
 
   it('listSources() calls knowledge:listSources with the base id', async () => {
@@ -228,7 +232,11 @@ describe('KnowledgeRpcService', () => {
 
     const result = await service.getBinding();
 
-    expect(rpcCall).toHaveBeenCalledWith('knowledge:getBinding', {}, anyTimeout);
+    expect(rpcCall).toHaveBeenCalledWith(
+      'knowledge:getBinding',
+      {},
+      anyTimeout,
+    );
     // baseId null means no base is on here: the normal state, never an error.
     expect(result.baseId).toBeNull();
   });
@@ -258,16 +266,28 @@ describe('KnowledgeRpcService', () => {
 
     await service.setBinding(params);
 
-    expect(rpcCall).toHaveBeenCalledWith('knowledge:setBinding', params, anyTimeout);
+    expect(rpcCall).toHaveBeenCalledWith(
+      'knowledge:setBinding',
+      params,
+      anyTimeout,
+    );
   });
 
   it('search() forwards the query parameters unchanged', async () => {
-    const payload = { cards: [], branch: 'open' as const, outcome: 'ok' as const };
+    const payload = {
+      cards: [],
+      branch: 'open' as const,
+      outcome: 'ok' as const,
+    };
     rpcCall.mockResolvedValue(okResult(payload));
     const params = { baseId: 'b1', query: 'webhook retries', limit: 5 };
 
     expect(await service.search(params)).toEqual(payload);
-    expect(rpcCall).toHaveBeenCalledWith('knowledge:search', params, anyTimeout);
+    expect(rpcCall).toHaveBeenCalledWith(
+      'knowledge:search',
+      params,
+      anyTimeout,
+    );
   });
 
   it('coverage() calls knowledge:coverage with the base id', async () => {
@@ -283,26 +303,85 @@ describe('KnowledgeRpcService', () => {
   });
 
   // -------------------------------------------------------------------------
+  // Export and import
+  // -------------------------------------------------------------------------
+
+  it('exportBase() sends the base id and waits for the save dialog', async () => {
+    const payload = {
+      saved: true,
+      fileName: 'handbook.json',
+      sourceCount: 1,
+      documentCount: 4,
+      byteSize: 2048,
+    };
+    rpcCall.mockResolvedValue(okResult(payload));
+
+    expect(await service.exportBase('b1')).toEqual(payload);
+    expect(rpcCall).toHaveBeenCalledWith(
+      'knowledge:exportBase',
+      { baseId: 'b1' },
+      { timeout: 300_000 },
+    );
+  });
+
+  it('importBase() sends no parameters and waits for the file dialog', async () => {
+    const payload = {
+      imported: false,
+      base: null,
+      sourceCount: 0,
+      documentCount: 0,
+      droppedLinkCount: 0,
+      renamed: false,
+    };
+    rpcCall.mockResolvedValue(okResult(payload));
+
+    expect(await service.importBase()).toEqual(payload);
+    expect(rpcCall).toHaveBeenCalledWith(
+      'knowledge:importBase',
+      {},
+      { timeout: 600_000 },
+    );
+  });
+
+  // -------------------------------------------------------------------------
   // Failure path and registry parity
   // -------------------------------------------------------------------------
 
   it.each([
     ['listBases', () => service.listBases()],
     ['createBase', () => service.createBase('n')],
-    ['addSource', () => service.addSource({ baseId: 'b1', kind: 'markdown-folder', title: 't', rootPath: '/tmp/x', capturedDate: '2026-01-02' })],
+    [
+      'addSource',
+      () =>
+        service.addSource({
+          baseId: 'b1',
+          kind: 'markdown-folder',
+          title: 't',
+          rootPath: '/tmp/x',
+          capturedDate: '2026-01-02',
+        }),
+    ],
     ['listSources', () => service.listSources('b1')],
     ['prepareSource', () => service.prepareSource('s1')],
     ['cancelPrepare', () => service.cancelPrepare('s1')],
     ['getReview', () => service.getReview('s1')],
-    ['setReviewDecision', () => service.setReviewDecision({ sourceId: 's1', decision: 'keep' })],
+    [
+      'setReviewDecision',
+      () => service.setReviewDecision({ sourceId: 's1', decision: 'keep' }),
+    ],
     ['commitSource', () => service.commitSource('s1')],
     ['deleteSource', () => service.deleteSource('s1')],
     ['getBinding', () => service.getBinding()],
     ['setBinding', () => service.setBinding({ baseId: 'b1', enabled: false })],
     ['listDecisionStates', () => service.listDecisionStates()],
-    ['setDecisionState', () => service.setDecisionState({ area: 'authentication', branch: null })],
+    [
+      'setDecisionState',
+      () => service.setDecisionState({ area: 'authentication', branch: null }),
+    ],
     ['search', () => service.search({ baseId: 'b1', query: 'q' })],
     ['coverage', () => service.coverage('b1')],
+    ['exportBase', () => service.exportBase('b1')],
+    ['importBase', () => service.importBase()],
   ])('%s() throws the RPC error string on failure', async (name, invoke) => {
     rpcCall.mockResolvedValue(errResult(`knowledge:${name} exploded`));
 
@@ -312,7 +391,9 @@ describe('KnowledgeRpcService', () => {
   it('throws a named fallback when the host returns no error text', async () => {
     rpcCall.mockResolvedValue({ success: false, isSuccess: () => false });
 
-    await expect(service.listBases()).rejects.toThrow('knowledge:listBases failed');
+    await expect(service.listBases()).rejects.toThrow(
+      'knowledge:listBases failed',
+    );
   });
 
   it('covers every method the host registry declares', async () => {
@@ -340,6 +421,8 @@ describe('KnowledgeRpcService', () => {
     await service.setDecisionState({ area: 'authentication', branch: null });
     await service.search({ baseId: 'b1', query: 'q' });
     await service.coverage('b1');
+    await service.exportBase('b1');
+    await service.importBase();
 
     const called = rpcCall.mock.calls.map(([method]) => method as string);
     expect([...called].sort()).toEqual([...KNOWLEDGE_RPC_METHOD_NAMES].sort());

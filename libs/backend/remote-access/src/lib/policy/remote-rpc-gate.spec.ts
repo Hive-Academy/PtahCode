@@ -231,7 +231,9 @@ it('classifies every catalog method once and preserves the expected totals', () 
     // chat tab link on the host, the six host-only bot draft methods and the
     // two host-only MCP import methods.
     // Minus the 23 chat work methods and the 45 settings and key methods.
-    HOST_ONLY: 162,
+    // Plus knowledge:exportBase and knowledge:importBase: both open a native
+    // file dialog on the host and read or write the user's own files.
+    HOST_ONLY: 164,
     // Every remoteAccess method except the two device-management ones.
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length - 2,
   });

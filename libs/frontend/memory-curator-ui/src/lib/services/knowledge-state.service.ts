@@ -48,6 +48,22 @@ export interface KnowledgeCommitReceipt {
   readonly excludedDocumentCount: number;
 }
 
+/** What an export wrote. The file name only: the folder never reaches the UI. */
+export interface KnowledgeExportReceipt {
+  readonly fileName: string;
+  readonly sourceCount: number;
+  readonly documentCount: number;
+}
+
+/** What an import read. Its sources still wait for the user's review. */
+export interface KnowledgeImportReceipt {
+  readonly baseName: string;
+  readonly sourceCount: number;
+  readonly documentCount: number;
+  readonly droppedLinkCount: number;
+  readonly renamed: boolean;
+}
+
 /**
  * The nine pipeline stages in the order the host runs them, with the words the
  * user reads. `review` is the stage that stops and waits for them.
@@ -158,6 +174,10 @@ export class KnowledgeStateService implements MessageHandler {
   private readonly _deletionReceipt = signal<KnowledgeDeletionReceipt | null>(
     null,
   );
+  private readonly _exportReceipt = signal<KnowledgeExportReceipt | null>(null);
+  private readonly _importReceipt = signal<KnowledgeImportReceipt | null>(null);
+  private readonly _exportBusy = signal(false);
+  private readonly _importBusy = signal(false);
 
   /**
    * The open workspace, or `null`.
@@ -219,6 +239,12 @@ export class KnowledgeStateService implements MessageHandler {
   public readonly error = this._error.asReadonly();
   public readonly commitReceipt = this._commitReceipt.asReadonly();
   public readonly deletionReceipt = this._deletionReceipt.asReadonly();
+  public readonly exportReceipt = this._exportReceipt.asReadonly();
+  public readonly importReceipt = this._importReceipt.asReadonly();
+  /** True from the click until the save dialog closed and the file is written. */
+  public readonly exportBusy = this._exportBusy.asReadonly();
+  /** True from the click until the file dialog closed and the file is read. */
+  public readonly importBusy = this._importBusy.asReadonly();
   public readonly boundBaseId = this._boundBaseId.asReadonly();
   public readonly bindingEnabled = this._bindingEnabled.asReadonly();
   public readonly disclosureAckAt = this._disclosureAckAt.asReadonly();
@@ -346,6 +372,8 @@ export class KnowledgeStateService implements MessageHandler {
   public dismissReceipts(): void {
     this._commitReceipt.set(null);
     this._deletionReceipt.set(null);
+    this._exportReceipt.set(null);
+    this._importReceipt.set(null);
   }
 
   // -------------------------------------------------------------------------
@@ -416,21 +444,26 @@ export class KnowledgeStateService implements MessageHandler {
         trimmed,
         description?.trim() || undefined,
       );
-      // A read that began before this change would hide the new base.
-      this.baseReadSeq += 1;
-      this.baseLoadSeq += 1;
-      // A read that answered after the host made the base may hold it already.
-      this._bases.update((bases) =>
-        bases.some((entry) => entry.id === base.id) ? bases : [...bases, base],
-      );
-      this._basesState.set('ready');
-      // The read that was dropped above may have held other bases: read the
-      // list again so the new base does not stand alone.
-      void this.reloadBaseTotals();
-      await this.selectBase(base.id);
+      await this.adoptBase(base);
     } catch (error: unknown) {
       this._error.set(messageOf(error, 'The knowledge base was not created.'));
     }
+  }
+
+  /** Lists a base the host has just made, and selects it. */
+  private async adoptBase(base: KnowledgeBaseEntry): Promise<void> {
+    // A read that began before this change would hide the new base.
+    this.baseReadSeq += 1;
+    this.baseLoadSeq += 1;
+    // A read that answered after the host made the base may hold it already.
+    this._bases.update((bases) =>
+      bases.some((entry) => entry.id === base.id) ? bases : [...bases, base],
+    );
+    this._basesState.set('ready');
+    // The read that was dropped above may have held other bases: read the
+    // list again so the new base does not stand alone.
+    void this.reloadBaseTotals();
+    await this.selectBase(base.id);
   }
 
   public async selectBase(baseId: string): Promise<void> {
@@ -441,6 +474,69 @@ export class KnowledgeStateService implements MessageHandler {
     this.closeReview();
     this._progress.set(null);
     await this.refreshSources();
+  }
+
+  // -------------------------------------------------------------------------
+  // Export and import
+  // -------------------------------------------------------------------------
+
+  /**
+   * Writes the selected base to a file the user picks in the host's dialog.
+   * A closed dialog is a choice, not a failure: it leaves no message.
+   */
+  public async exportBase(): Promise<void> {
+    if (this._exportBusy() || this._importBusy()) return;
+    const baseId = this._selectedBaseId();
+    if (baseId === null) {
+      this._error.set('Choose a knowledge base first.');
+      return;
+    }
+    this._exportBusy.set(true);
+    this._error.set(null);
+    this.dismissReceipts();
+    try {
+      const result = await this.rpc.exportBase(baseId);
+      if (!result.saved) return;
+      this._exportReceipt.set({
+        fileName: result.fileName ?? 'the file',
+        sourceCount: result.sourceCount,
+        documentCount: result.documentCount,
+      });
+    } catch (error: unknown) {
+      this._error.set(messageOf(error, 'The knowledge base was not exported.'));
+    } finally {
+      this._exportBusy.set(false);
+    }
+  }
+
+  /**
+   * Reads a file the user picks in the host's dialog into a NEW base, and
+   * selects it so its sources are on screen for review.
+   */
+  public async importBase(): Promise<void> {
+    if (this._exportBusy() || this._importBusy()) return;
+    this._importBusy.set(true);
+    this._error.set(null);
+    this.dismissReceipts();
+    try {
+      const result = await this.rpc.importBase();
+      if (!result.imported) return;
+      if (result.base === null) {
+        throw new Error('The host did not return the imported base.');
+      }
+      this._importReceipt.set({
+        baseName: result.base.name,
+        sourceCount: result.sourceCount,
+        documentCount: result.documentCount,
+        droppedLinkCount: result.droppedLinkCount,
+        renamed: result.renamed,
+      });
+      await this.adoptBase(result.base);
+    } catch (error: unknown) {
+      this._error.set(messageOf(error, 'The knowledge base was not imported.'));
+    } finally {
+      this._importBusy.set(false);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -738,6 +834,8 @@ export class KnowledgeStateService implements MessageHandler {
     try {
       const stored = await this.rpc.commitSource(sourceId);
       this._commitReceipt.set({ sourceTitle: title, ...stored });
+      // It says nothing is searchable yet, which this commit made untrue.
+      this._importReceipt.set(null);
       // Storing runs the embed stage, which publishes progress ticks. Leaving
       // the last one on screen would say "Building the local index" under a
       // receipt that says the work is done.

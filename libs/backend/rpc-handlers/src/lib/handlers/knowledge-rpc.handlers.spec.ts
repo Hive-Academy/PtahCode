@@ -14,8 +14,13 @@ import {
   type IKnowledgeSearch,
 } from '@ptah-extension/knowledge-contracts';
 import {
+  IMPORTED_SOURCE_ROOT_PREFIX,
   KnowledgeEmbedderUnavailableError,
   KnowledgeStore,
+  MAX_EXCHANGE_FILE_BYTES,
+  buildKnowledgeExport,
+  isImportedSourceRoot,
+  parseKnowledgeExport,
   type FsKnowledgeSourceReader,
   type KnowledgePipeline,
   type ScopeDecisionsAdapter,
@@ -25,6 +30,14 @@ import {
   SqliteMigrationRunner,
   type SqliteDatabase,
 } from '@ptah-extension/persistence-sqlite';
+import type {
+  IFileDialog,
+  ISaveDialogProvider,
+} from '@ptah-extension/platform-core';
+import type {
+  KnowledgeExportBaseResult,
+  KnowledgeImportBaseResult,
+} from '@ptah-extension/shared';
 import {
   ALLOWED_METHOD_PREFIXES,
   type Logger,
@@ -38,34 +51,40 @@ const Database = require('better-sqlite3') as new (
 
 const PRIVATE_PATH = '/srv/private/handbook';
 
+type Methods = Map<string, (params: unknown) => Promise<unknown>>;
+
+interface HandlerOptions {
+  readonly db: SqliteDatabase;
+  readonly store: KnowledgeStore;
+  readonly prepare: jest.Mock;
+  /** `null` stands for a host without the dialog. */
+  readonly saveDialog?: ISaveDialogProvider | null;
+  readonly fileDialog?: IFileDialog | null;
+}
+
 describe('KnowledgeRpcHandlers', () => {
   let dir: string;
   let db: SqliteDatabase;
   let store: KnowledgeStore;
-  let methods: Map<string, (params: unknown) => Promise<unknown>>;
+  let methods: Methods;
   let search: jest.Mock;
   let prepare: jest.Mock;
   let recordResolve: jest.Mock;
+  let showSaveAndWrite: jest.MockedFunction<
+    ISaveDialogProvider['showSaveAndWrite']
+  >;
+  let openFiles: jest.MockedFunction<IFileDialog['openFiles']>;
   let logger: Record<'info' | 'warn' | 'error' | 'debug', jest.Mock>;
 
   beforeEach(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-rpc-'));
-    db = new Database(path.join(dir, 'test.db'));
-    db.pragma('foreign_keys = ON');
     logger = {
       info: jest.fn(),
       warn: jest.fn(),
       error: jest.fn(),
       debug: jest.fn(),
     };
-    await new SqliteMigrationRunner(
-      db,
-      logger as never,
-      undefined,
-      dir,
-    ).applyAll(MIGRATIONS, { vecExtensionLoaded: false });
-    store = new KnowledgeStore({ db });
-    methods = new Map();
+    ({ db, store } = await createStore('test.db'));
     search = jest.fn();
     prepare = jest.fn();
     recordResolve = jest.fn().mockResolvedValue({
@@ -79,23 +98,9 @@ describe('KnowledgeRpcHandlers', () => {
         provenance: 'fallback',
       },
     });
-    new KnowledgeRpcHandlers(
-      logger as unknown as Logger,
-      {
-        registerMethod: (
-          name: string,
-          handler: (params: unknown) => Promise<unknown>,
-        ) => methods.set(name, handler),
-      } as unknown as RpcHandler,
-      store,
-      { prepare } as unknown as KnowledgePipeline,
-      { search } satisfies IKnowledgeSearch,
-      {
-        report: () => ({ oversized: [], skippedSymlinks: [] }),
-      } as unknown as FsKnowledgeSourceReader,
-      { resolve: recordResolve } as unknown as ScopeDecisionsAdapter,
-      { db },
-    ).register();
+    showSaveAndWrite = jest.fn();
+    openFiles = jest.fn();
+    methods = registerHandler({ db, store, prepare });
   });
 
   afterEach(() => {
@@ -103,8 +108,53 @@ describe('KnowledgeRpcHandlers', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  async function call(name: string, params?: unknown): Promise<unknown> {
-    const method = methods.get(name);
+  async function createStore(
+    fileName: string,
+  ): Promise<{ db: SqliteDatabase; store: KnowledgeStore }> {
+    const database = new Database(path.join(dir, fileName));
+    database.pragma('foreign_keys = ON');
+    await new SqliteMigrationRunner(
+      database,
+      logger as never,
+      undefined,
+      dir,
+    ).applyAll(MIGRATIONS, { vecExtensionLoaded: false });
+    return { db: database, store: new KnowledgeStore({ db: database }) };
+  }
+
+  function registerHandler(options: HandlerOptions): Methods {
+    const registered: Methods = new Map();
+    const { saveDialog = { showSaveAndWrite }, fileDialog = { openFiles } } =
+      options;
+    new KnowledgeRpcHandlers(
+      logger as unknown as Logger,
+      {
+        registerMethod: (
+          name: string,
+          handler: (params: unknown) => Promise<unknown>,
+        ) => registered.set(name, handler),
+      } as unknown as RpcHandler,
+      options.store,
+      { prepare: options.prepare } as unknown as KnowledgePipeline,
+      { search } satisfies IKnowledgeSearch,
+      {
+        report: () => ({ oversized: [], skippedSymlinks: [] }),
+      } as unknown as FsKnowledgeSourceReader,
+      { resolve: recordResolve } as unknown as ScopeDecisionsAdapter,
+      { db: options.db },
+      null,
+      saveDialog,
+      fileDialog,
+    ).register();
+    return registered;
+  }
+
+  async function call(
+    name: string,
+    params?: unknown,
+    on: Methods = methods,
+  ): Promise<unknown> {
+    const method = on.get(name);
     if (!method) throw new Error(`No handler registered for ${name}`);
     return method(params);
   }
@@ -519,6 +569,459 @@ describe('KnowledgeRpcHandlers', () => {
         sourceId,
         expect.objectContaining({ stopAtReview: false }),
       );
+    });
+  });
+
+  describe('export and import', () => {
+    const HOME = os.homedir();
+    const PROSE =
+      'The feed endpoint returns at most fifty entries for each page, and it does ' +
+      'not return a partial page when the cursor is missing from the request.';
+    const UNREADABLE = 'The file could not be read';
+
+    let receiver: { db: SqliteDatabase; store: KnowledgeStore };
+    let receiverPrepare: jest.Mock;
+    let receiverMethods: Methods;
+    /** Every message a caller received, for the path check in `afterEach`. */
+    let messages: string[];
+
+    beforeEach(async () => {
+      messages = [];
+      receiver = await createStore('receiver.db');
+      receiverPrepare = jest.fn(async (sourceId: string) => {
+        receiver.store.setSourceState(sourceId, 'review');
+        return { cancelled: false };
+      });
+      receiverMethods = registerHandler({
+        ...receiver,
+        prepare: receiverPrepare,
+      });
+      // The migration runner logs through the same fake.
+      for (const log of Object.values(logger)) log.mockClear();
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+      receiver.db.close();
+      const logged = Object.values(logger).flatMap((log) => log.mock.calls);
+      const seen = JSON.stringify([messages, logged]);
+      expect(seen).not.toContain(dir);
+      expect(seen).not.toContain('/srv/private');
+    });
+
+    /** The rejection of a call. Fails when the call succeeds. */
+    async function failure(run: Promise<unknown>): Promise<unknown> {
+      const error = await run.then(
+        () => {
+          throw new Error('expected the call to be rejected');
+        },
+        (reason: unknown) => reason,
+      );
+      messages.push(error instanceof Error ? error.message : String(error));
+      return error;
+    }
+
+    function invalid(message: unknown = expect.any(String)) {
+      return { name: 'RpcUserError', errorCode: 'INVALID_PARAMS', message };
+    }
+
+    function importOnReceiver(): Promise<KnowledgeImportBaseResult> {
+      return call(
+        'knowledge:importBase',
+        {},
+        receiverMethods,
+      ) as Promise<KnowledgeImportBaseResult>;
+    }
+
+    /** A stored base: 2 documents and a concept with 2 confirmed links. */
+    function seedStoredBase(name = 'Team Handbook'): string {
+      const baseId = seedBase(name);
+      const sourceId = store.addSource({
+        baseId,
+        kind: 'markdown-folder',
+        title: 'Docs',
+        rootPath: PRIVATE_PATH,
+        capturedDate: '2026-01-01',
+      }).id;
+      const [documentId] = ['paging.md', 'cursors.md'].map(
+        (relativePath) =>
+          store.upsertDocument({
+            sourceId,
+            relativePath,
+            title: relativePath,
+            contentHash: `hash-${relativePath}`,
+            extractedText:
+              `# Notes on ${relativePath}\n\n${PROSE}\n\n` +
+              `Kept in ${PRIVATE_PATH}/a.md and ${HOME}/notes.`,
+            language: 'en',
+            origin: 'user-authored',
+            qualityStatus: 'pass',
+          }).document.id,
+      );
+      const [chunkId] = store.insertChunks([
+        {
+          documentId,
+          sourceId,
+          baseId,
+          ord: 0,
+          sectionPath: 'Paging',
+          heading: 'Paging',
+          anchor: 'paging',
+          text: PROSE,
+          tokenCount: 30,
+        },
+      ]);
+      const conceptId = store.insertConcept({
+        baseId,
+        slug: 'paging',
+        concept: 'Paging',
+      });
+      for (const linkId of [
+        store.insertLink({
+          conceptId,
+          sourceId,
+          role: 'explains',
+          documentId,
+          chunkId,
+        }),
+        store.insertLink({
+          conceptId,
+          sourceId,
+          role: 'implements',
+          filePath: 'src/paging.ts',
+          lineStart: 3,
+          lineEnd: 9,
+          commitSha: '0123456789abcdef0123456789abcdef01234567',
+        }),
+      ]) {
+        store.setLinkConfirmation(linkId, 'confirmed');
+      }
+      store.setSourceState(sourceId, 'ready');
+      return baseId;
+    }
+
+    /** Writes a file into the temporary folder and lets the dialog return it. */
+    function chooseFile(content: string | Uint8Array): string {
+      const file = path.join(dir, 'shared.ptahkb.json');
+      fs.writeFileSync(file, content);
+      openFiles.mockResolvedValue([file]);
+      return file;
+    }
+
+    function chooseExportedFile(): void {
+      chooseFile(buildKnowledgeExport(store, seedStoredBase()).json);
+    }
+
+    describe('exportBase', () => {
+      it('rejects an unknown base', async () => {
+        expect(
+          await failure(call('knowledge:exportBase', { baseId: 'missing' })),
+        ).toMatchObject(invalid('Unknown knowledge base'));
+        expect(showSaveAndWrite).not.toHaveBeenCalled();
+      });
+
+      it('refuses a base whose sources are not stored', async () => {
+        const baseId = seedBase();
+        await addSource(baseId);
+        expect(
+          await failure(call('knowledge:exportBase', { baseId })),
+        ).toMatchObject(
+          invalid(
+            'This knowledge base has no stored source with a kept document, so there is nothing to export.',
+          ),
+        );
+        expect(showSaveAndWrite).not.toHaveBeenCalled();
+      });
+
+      it('writes a valid file and returns the file name without its folder', async () => {
+        const baseId = seedStoredBase();
+        showSaveAndWrite.mockResolvedValue('/srv/private/out/x.ptahkb.json');
+        const result = (await call('knowledge:exportBase', {
+          baseId,
+        })) as KnowledgeExportBaseResult;
+
+        expect(showSaveAndWrite).toHaveBeenCalledTimes(1);
+        const [options] = showSaveAndWrite.mock.calls[0];
+        expect(options).toMatchObject({
+          defaultFilename: 'team-handbook.ptahkb.json',
+          filters: { 'Ptah knowledge base': ['json'] },
+        });
+        expect(Buffer.isBuffer(options.content)).toBe(true);
+        const file = parseKnowledgeExport(options.content);
+        expect(file.base.name).toBe('Team Handbook');
+        expect(file.base.sources[0].documents).toHaveLength(2);
+        expect(file.base.concepts[0].links).toHaveLength(2);
+
+        expect(result).toEqual({
+          saved: true,
+          fileName: 'x.ptahkb.json',
+          sourceCount: 1,
+          documentCount: 2,
+          byteSize: options.content.byteLength,
+        });
+        expect(JSON.stringify(result)).not.toContain('/srv/private');
+      });
+
+      it('leaves the source folder and the home folder out of the file', async () => {
+        const baseId = seedStoredBase();
+        showSaveAndWrite.mockResolvedValue('/srv/private/out/x.ptahkb.json');
+        await call('knowledge:exportBase', { baseId });
+        const json = showSaveAndWrite.mock.calls[0][0].content.toString('utf8');
+        expect(json).toContain('The feed endpoint returns');
+        expect(json).not.toContain(PRIVATE_PATH);
+        expect(json).not.toContain(HOME);
+      });
+
+      it('reports a cancelled dialog as not saved', async () => {
+        const baseId = seedStoredBase();
+        showSaveAndWrite.mockResolvedValue(null);
+        expect(await call('knowledge:exportBase', { baseId })).toMatchObject({
+          saved: false,
+          fileName: null,
+        });
+      });
+
+      it('says that a host without a save dialog cannot export', async () => {
+        const baseId = seedStoredBase();
+        const headless = registerHandler({
+          db,
+          store,
+          prepare,
+          saveDialog: null,
+        });
+        expect(
+          await failure(call('knowledge:exportBase', { baseId }, headless)),
+        ).toMatchObject(
+          invalid('Exporting a knowledge base is not available on this host'),
+        );
+      });
+
+      it('hides the path of a failed write from the caller and the log', async () => {
+        const baseId = seedStoredBase();
+        showSaveAndWrite.mockRejectedValue(
+          new Error(`EACCES: permission denied, open '${dir}/x.ptahkb.json'`),
+        );
+        expect(
+          await failure(call('knowledge:exportBase', { baseId })),
+        ).toMatchObject({
+          message: 'Knowledge request failed',
+          errorCode: 'PERSISTENCE_UNAVAILABLE',
+        });
+        expect(logger.error).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe('importBase', () => {
+      it('says that a host without a file dialog cannot import', async () => {
+        const headless = registerHandler({
+          ...receiver,
+          prepare: receiverPrepare,
+          fileDialog: null,
+        });
+        expect(
+          await failure(call('knowledge:importBase', {}, headless)),
+        ).toMatchObject(
+          invalid('Importing a knowledge base is not available on this host'),
+        );
+      });
+
+      it('creates nothing when the dialog is cancelled', async () => {
+        openFiles.mockResolvedValue([]);
+        expect(await importOnReceiver()).toEqual({
+          imported: false,
+          base: null,
+          sourceCount: 0,
+          documentCount: 0,
+          droppedLinkCount: 0,
+          renamed: false,
+        });
+        expect(receiver.store.listBases()).toEqual([]);
+        expect(receiverPrepare).not.toHaveBeenCalled();
+      });
+
+      it('imports an exported file as a new base that waits for review', async () => {
+        const existing = receiver.store.createBase({ name: 'Existing' });
+        const file = path.join(dir, 'round-trip.ptahkb.json');
+        showSaveAndWrite.mockImplementation(async ({ content }) => {
+          fs.writeFileSync(file, content);
+          return file;
+        });
+        const sentBaseId = seedStoredBase();
+        const exported = await call('knowledge:exportBase', {
+          baseId: sentBaseId,
+        });
+        openFiles.mockResolvedValue([file]);
+        const result = await importOnReceiver();
+
+        expect(openFiles).toHaveBeenCalledWith(
+          expect.objectContaining({
+            multiple: false,
+            filters: { 'Ptah knowledge base': ['json'] },
+          }),
+        );
+        // The fake pipeline writes no chunk, so the link to a passage is
+        // dropped and the link to code stays.
+        expect(result).toMatchObject({
+          imported: true,
+          base: {
+            name: 'Team Handbook',
+            sourceCount: 1,
+            documentCount: 2,
+            chunkCount: 0,
+            conceptCount: 1,
+          },
+          sourceCount: 1,
+          documentCount: 2,
+          droppedLinkCount: 1,
+          renamed: false,
+        });
+        const importedId = result.base?.id ?? '';
+        expect([existing.id, sentBaseId]).not.toContain(importedId);
+        expect(receiver.store.listBases()).toHaveLength(2);
+        const [source] = receiver.store.listSources(importedId);
+        expect(source.syncState).toBe('review');
+        expect(isImportedSourceRoot(source.rootPath)).toBe(true);
+        expect(receiverPrepare).toHaveBeenCalledTimes(1);
+        expect(receiverPrepare).toHaveBeenCalledWith(source.id, {
+          stopAtReview: true,
+        });
+
+        expect(receiver.store.getBase(existing.id)).toEqual(existing);
+        expect(receiver.store.listSources(existing.id)).toEqual([]);
+        expect(JSON.stringify([exported, result])).not.toContain(dir);
+      });
+
+      it('renames the new base when the name is taken', async () => {
+        const existing = receiver.store.createBase({ name: 'Team Handbook' });
+        chooseExportedFile();
+        expect(await importOnReceiver()).toMatchObject({
+          imported: true,
+          renamed: true,
+          base: { name: 'Team Handbook (imported)' },
+        });
+        expect(receiver.store.getBase(existing.id)).toEqual(existing);
+      });
+
+      it('refuses a file above the size limit without reading it', async () => {
+        const readFile = jest.spyOn(fs.promises, 'readFile');
+        // A sparse file: it has the size and uses no disk space.
+        fs.truncateSync(chooseFile(''), MAX_EXCHANGE_FILE_BYTES + 1);
+        expect(await failure(importOnReceiver())).toMatchObject(
+          invalid(
+            'This file is larger than the limit for a knowledge base file',
+          ),
+        );
+        expect(readFile).not.toHaveBeenCalled();
+      });
+
+      it('names no path when the file does not exist', async () => {
+        openFiles.mockResolvedValue([path.join(dir, 'missing.ptahkb.json')]);
+        expect(await failure(importOnReceiver())).toMatchObject(
+          invalid(UNREADABLE),
+        );
+      });
+
+      it('names no path when the file has a size but cannot be read', async () => {
+        // `stat` accepts a folder and `readFile` fails with EISDIR.
+        openFiles.mockResolvedValue([dir]);
+        expect(await failure(importOnReceiver())).toMatchObject(
+          invalid(UNREADABLE),
+        );
+      });
+
+      it('tells the user about a newer format version', async () => {
+        const built = buildKnowledgeExport(store, seedStoredBase());
+        chooseFile(
+          JSON.stringify({ ...JSON.parse(built.json), formatVersion: 99 }),
+        );
+        expect(await failure(importOnReceiver())).toMatchObject(
+          invalid(expect.stringContaining('format version 99')),
+        );
+        expect(receiver.store.listBases()).toEqual([]);
+      });
+
+      it.each([
+        ['text that is not JSON', `notes from ${PRIVATE_PATH}`],
+        ['JSON of another tool', JSON.stringify({ from: PRIVATE_PATH })],
+      ])('refuses %s with a fixed message', async (_what, content) => {
+        chooseFile(content);
+        expect(await failure(importOnReceiver())).toMatchObject(
+          invalid('This is not a Ptah knowledge base file.'),
+        );
+        expect(receiver.store.listBases()).toEqual([]);
+      });
+
+      it('runs one import at a time and accepts the next one after it', async () => {
+        let choose: (files: readonly string[]) => void = () => undefined;
+        openFiles.mockReturnValueOnce(
+          new Promise((resolve) => {
+            choose = resolve;
+          }),
+        );
+        const first = importOnReceiver();
+        expect(await failure(importOnReceiver())).toMatchObject(
+          invalid('An import is already running'),
+        );
+        expect(openFiles).toHaveBeenCalledTimes(1);
+        choose([]);
+        await expect(first).resolves.toMatchObject({ imported: false });
+
+        openFiles.mockResolvedValue([path.join(dir, 'missing.ptahkb.json')]);
+        expect(await failure(importOnReceiver())).toMatchObject(
+          invalid(UNREADABLE),
+        );
+        chooseExportedFile();
+        await expect(importOnReceiver()).resolves.toMatchObject({
+          imported: true,
+        });
+      });
+
+      it('removes the new base and hides the cause when preparation fails', async () => {
+        chooseExportedFile();
+        receiverPrepare.mockRejectedValue(new Error(`cannot open ${dir}/x`));
+        expect(await failure(importOnReceiver())).toMatchObject({
+          message: 'Knowledge request failed',
+          errorCode: 'PERSISTENCE_UNAVAILABLE',
+        });
+        expect(receiver.store.listBases()).toEqual([]);
+        expect(logger.error).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe('prepareSource', () => {
+      function sourceAt(rootPath: string): string {
+        return store.addSource({
+          baseId: seedBase(),
+          kind: 'markdown-folder',
+          title: 'Docs',
+          rootPath,
+          capturedDate: '2026-01-01',
+        }).id;
+      }
+
+      it('refuses an imported source, which has no folder', async () => {
+        const sourceId = sourceAt(`${IMPORTED_SOURCE_ROOT_PREFIX}base:1`);
+        for (const restart of [false, true]) {
+          expect(
+            await failure(
+              call('knowledge:prepareSource', { sourceId, restart }),
+            ),
+          ).toMatchObject(
+            invalid(expect.stringContaining('no folder to read')),
+          );
+        }
+        expect(prepare).not.toHaveBeenCalled();
+      });
+
+      it('still prepares a source that has a folder', async () => {
+        const sourceId = sourceAt(PRIVATE_PATH);
+        prepare.mockResolvedValue({ cancelled: false });
+        await call('knowledge:prepareSource', { sourceId });
+        expect(prepare).toHaveBeenCalledWith(
+          sourceId,
+          expect.objectContaining({ stopAtReview: true }),
+        );
+      });
     });
   });
 });

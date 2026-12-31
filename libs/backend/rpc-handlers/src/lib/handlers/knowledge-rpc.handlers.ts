@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import * as fsp from 'node:fs/promises';
+import * as os from 'node:os';
+import * as nodePath from 'node:path';
 import { inject, injectable } from 'tsyringe';
 import type { z } from 'zod';
 import {
@@ -8,6 +11,11 @@ import {
   type RpcHandler,
 } from '@ptah-extension/vscode-core';
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import type {
+  IFileDialog,
+  ISaveDialogProvider,
+} from '@ptah-extension/platform-core';
 import {
   KNOWLEDGE_CHAT_MODEL_DISCLOSURE,
   KNOWLEDGE_CONTRACT_TOKENS,
@@ -23,6 +31,13 @@ import {
 } from '@ptah-extension/knowledge-contracts';
 import {
   FsKnowledgeSourceReader,
+  KnowledgeExchangeError,
+  MAX_EXCHANGE_FILE_BYTES,
+  buildKnowledgeExport,
+  importKnowledgeExport,
+  isImportedSourceRoot,
+  parseKnowledgeExport,
+  redactLocalPaths,
   KnowledgeDecisionGate,
   KnowledgeDecisionResolver,
   KnowledgeEmbedderUnavailableError,
@@ -45,6 +60,8 @@ import {
   type KnowledgeConceptCardWire,
   type KnowledgeCoverageRow,
   type KnowledgeDecisionStateWire,
+  type KnowledgeExportBaseResult,
+  type KnowledgeImportBaseResult,
   type KnowledgeGetBindingParams,
   type KnowledgeListDecisionStatesParams,
   type KnowledgeListDecisionStatesResult,
@@ -71,12 +88,22 @@ function scopeKey({
 }
 
 // Free text can include local paths even when the row's root field is omitted.
-function display(text: string): string {
-  return text.replace(
-    /(^|[\s("'\x60=<>[{;,]|:(?!\/\/))(?:file:\/+|[a-z]:[\\/]|[\\/])\S*/gi,
-    '$1[path]',
-  );
+// The matcher lives in knowledge-ingestion so the export file uses the same rule.
+const display = redactLocalPaths;
+
+/** A file name for the save dialog: lower case, letters, digits and dashes. */
+function exportFileName(baseName: string): string {
+  const slug = baseName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+  return `${slug || 'knowledge-base'}.ptahkb.json`;
 }
+
+const EXCHANGE_FILE_FILTERS: Record<string, string[]> = {
+  'Ptah knowledge base': ['json'],
+};
 
 function relativePath(path: string): string {
   const normalized = path.trim().replaceAll('\\', '/');
@@ -195,6 +222,12 @@ export class KnowledgeRpcHandlers {
       isOptional: true,
     })
     decisionResolver?: IKnowledgeDecisionResolver | null,
+    // The export and import dialogs. A host without them still serves every
+    // other `knowledge:*` method and refuses these two with a clear message.
+    @inject(TOKENS.SAVE_DIALOG_PROVIDER, { isOptional: true })
+    private readonly saveDialog?: ISaveDialogProvider | null,
+    @inject(PLATFORM_TOKENS.FILE_DIALOG, { isOptional: true })
+    private readonly fileDialog?: IFileDialog | null,
   ) {
     this.decisionResolver =
       decisionResolver ??
@@ -293,6 +326,14 @@ export class KnowledgeRpcHandlers {
       'knowledge:prepareSource',
       schemas.KnowledgePrepareSourceParamsSchema,
       (p) => {
+        // An imported source has no folder. A run would find no files and
+        // remove every document, so it is refused. Storing it (commit) works.
+        if (isImportedSourceRoot(this.requireSource(p.sourceId).rootPath)) {
+          throw new RpcUserError(
+            'An imported source has no folder to read. Import the file again to refresh it.',
+            'INVALID_PARAMS',
+          );
+        }
         const { runId, startedAt, completion } = this.start(
           p.sourceId,
           p.restart,
@@ -443,6 +484,147 @@ export class KnowledgeRpcHandlers {
         return { rows: this.coverage(baseId) };
       },
     );
+    this.method(
+      'knowledge:exportBase',
+      schemas.KnowledgeExportBaseParamsSchema,
+      ({ baseId }) => this.exportBase(baseId),
+    );
+    this.method(
+      'knowledge:importBase',
+      schemas.KnowledgeImportBaseParamsSchema,
+      () => this.importBase(),
+    );
+  }
+
+  /**
+   * Turns the exchange library's fixed, user-readable errors into RPC errors.
+   * Anything else falls through to the generic failure in `method`, because a
+   * filesystem or database error can carry an absolute path.
+   */
+  private exchange<T>(run: () => T): T {
+    try {
+      return run();
+    } catch (error) {
+      if (error instanceof KnowledgeExchangeError) {
+        throw new RpcUserError(error.message, 'INVALID_PARAMS');
+      }
+      throw error;
+    }
+  }
+
+  private async exchangeAsync<T>(run: () => Promise<T>): Promise<T> {
+    try {
+      return await run();
+    } catch (error) {
+      if (error instanceof KnowledgeExchangeError) {
+        throw new RpcUserError(error.message, 'INVALID_PARAMS');
+      }
+      throw error;
+    }
+  }
+
+  private async exportBase(baseId: string): Promise<KnowledgeExportBaseResult> {
+    const base = this.store.getBase(baseId);
+    if (!base)
+      throw new RpcUserError('Unknown knowledge base', 'INVALID_PARAMS');
+    if (!this.saveDialog) {
+      throw new RpcUserError(
+        'Exporting a knowledge base is not available on this host',
+        'INVALID_PARAMS',
+      );
+    }
+    const built = this.exchange(() =>
+      buildKnowledgeExport(this.store, baseId, {
+        // The home folder is removed from document text as well.
+        extraLocalRoots: [os.homedir()],
+      }),
+    );
+    const savedPath = await this.saveDialog.showSaveAndWrite({
+      defaultFilename: exportFileName(base.name),
+      filters: EXCHANGE_FILE_FILTERS,
+      title: 'Export knowledge base',
+      content: Buffer.from(built.json, 'utf8'),
+    });
+    return {
+      saved: savedPath !== null,
+      // The folder the user chose stays on the host.
+      fileName: savedPath === null ? null : nodePath.basename(savedPath),
+      sourceCount: built.sourceCount,
+      documentCount: built.documentCount,
+      byteSize: built.byteSize,
+    };
+  }
+
+  private importing = false;
+
+  private async importBase(): Promise<KnowledgeImportBaseResult> {
+    if (!this.fileDialog) {
+      throw new RpcUserError(
+        'Importing a knowledge base is not available on this host',
+        'INVALID_PARAMS',
+      );
+    }
+    if (this.importing) {
+      throw new RpcUserError('An import is already running', 'INVALID_PARAMS');
+    }
+    this.importing = true;
+    try {
+      const [file] = await this.fileDialog.openFiles({
+        multiple: false,
+        title: 'Import knowledge base',
+        filters: EXCHANGE_FILE_FILTERS,
+      });
+      if (file === undefined) {
+        return {
+          imported: false,
+          base: null,
+          sourceCount: 0,
+          documentCount: 0,
+          droppedLinkCount: 0,
+          renamed: false,
+        };
+      }
+      const raw = await this.readExchangeFile(file);
+      const parsed = this.exchange(() => parseKnowledgeExport(raw));
+      const result = await this.exchangeAsync(() =>
+        importKnowledgeExport(
+          { store: this.store, pipeline: this.pipeline },
+          parsed,
+        ),
+      );
+      const base = this.store.getBase(result.baseId);
+      return {
+        imported: true,
+        base: base ? this.toWireBase(base) : null,
+        sourceCount: result.sourceCount,
+        documentCount: result.documentCount,
+        droppedLinkCount: result.droppedLinkCount,
+        renamed: result.renamed,
+      };
+    } finally {
+      this.importing = false;
+    }
+  }
+
+  /** Reads the chosen file; the size limit is applied before any byte is read. */
+  private async readExchangeFile(file: string): Promise<Uint8Array> {
+    let size: number;
+    try {
+      size = (await fsp.stat(file)).size;
+    } catch {
+      throw new RpcUserError('The file could not be read', 'INVALID_PARAMS');
+    }
+    if (size > MAX_EXCHANGE_FILE_BYTES) {
+      throw new RpcUserError(
+        'This file is larger than the limit for a knowledge base file',
+        'INVALID_PARAMS',
+      );
+    }
+    try {
+      return await fsp.readFile(file);
+    } catch {
+      throw new RpcUserError('The file could not be read', 'INVALID_PARAMS');
+    }
   }
 
   private requireBase(id: string): void {

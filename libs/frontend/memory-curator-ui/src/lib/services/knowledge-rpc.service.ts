@@ -8,9 +8,11 @@ import type {
   KnowledgeCoverageResult,
   KnowledgeCreateBaseResult,
   KnowledgeDeleteSourceResult,
+  KnowledgeExportBaseResult,
   KnowledgeGetBindingParams,
   KnowledgeGetBindingResult,
   KnowledgeGetReviewResult,
+  KnowledgeImportBaseResult,
   KnowledgeListBasesResult,
   KnowledgeListDecisionStatesParams,
   KnowledgeListDecisionStatesResult,
@@ -40,6 +42,11 @@ import type {
  *   whole job, and on a large source it is the longest call in the namespace.
  *   A tighter budget would time the UI out on work that is still succeeding.
  * - `DELETE_MS` — a cascade across five tables in one transaction.
+ * - `EXPORT_DIALOG_MS` — the host opens a save dialog inside the call, so the
+ *   clock also runs while the user picks a folder. A normal budget would report
+ *   a failure for a dialog that is still open.
+ * - `IMPORT_DIALOG_MS` — the same for the file dialog, plus the work after it:
+ *   the host validates the file and splits every document into passages.
  */
 const KNOWLEDGE_RPC_TIMEOUTS = {
   LIST_MS: 10_000,
@@ -48,10 +55,12 @@ const KNOWLEDGE_RPC_TIMEOUTS = {
   PREPARE_MS: 30_000,
   COMMIT_MS: 600_000,
   DELETE_MS: 60_000,
+  EXPORT_DIALOG_MS: 300_000,
+  IMPORT_DIALOG_MS: 600_000,
 } as const;
 
 /**
- * Thin facade over the fourteen `knowledge:` RPC methods.
+ * Thin facade over the `knowledge:` RPC methods.
  *
  * Mirrors `MemoryRpcService`: every method returns the typed `result.data` on
  * success and throws with the RPC error string on failure, so a caller never
@@ -204,11 +213,9 @@ export class KnowledgeRpcService {
   public async listDecisionStates(
     params: KnowledgeListDecisionStatesParams = {},
   ): Promise<KnowledgeListDecisionStatesResult> {
-    const result = await this.rpc.call(
-      'knowledge:listDecisionStates',
-      params,
-      { timeout: KNOWLEDGE_RPC_TIMEOUTS.LIST_MS },
-    );
+    const result = await this.rpc.call('knowledge:listDecisionStates', params, {
+      timeout: KNOWLEDGE_RPC_TIMEOUTS.LIST_MS,
+    });
     if (result.isSuccess() && result.data) return result.data;
     throw new Error(result.error || 'knowledge:listDecisionStates failed');
   }
@@ -242,5 +249,27 @@ export class KnowledgeRpcService {
     );
     if (result.isSuccess() && result.data) return result.data;
     throw new Error(result.error || 'knowledge:coverage failed');
+  }
+
+  /** The host opens the save dialog; `saved: false` means the user closed it. */
+  public async exportBase(baseId: string): Promise<KnowledgeExportBaseResult> {
+    const result = await this.rpc.call(
+      'knowledge:exportBase',
+      { baseId },
+      { timeout: KNOWLEDGE_RPC_TIMEOUTS.EXPORT_DIALOG_MS },
+    );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:exportBase failed');
+  }
+
+  /** The host opens the file dialog; `imported: false` means the user closed it. */
+  public async importBase(): Promise<KnowledgeImportBaseResult> {
+    const result = await this.rpc.call(
+      'knowledge:importBase',
+      {},
+      { timeout: KNOWLEDGE_RPC_TIMEOUTS.IMPORT_DIALOG_MS },
+    );
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:importBase failed');
   }
 }

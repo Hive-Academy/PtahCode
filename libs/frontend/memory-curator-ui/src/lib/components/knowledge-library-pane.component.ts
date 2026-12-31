@@ -118,6 +118,34 @@ const SOURCE_KINDS: readonly {
         </ptah-alert>
       }
 
+      @if (state.exportReceipt(); as receipt) {
+        <ptah-alert tone="success" live="polite">
+          <span data-testid="knowledge-export-receipt">
+            Exported {{ sourcesLabel(receipt) }} and
+            {{ documentsLabel(receipt) }} to {{ receipt.fileName }}.
+          </span>
+        </ptah-alert>
+      }
+
+      @if (state.importReceipt(); as receipt) {
+        <ptah-alert tone="success" live="polite">
+          <span data-testid="knowledge-import-receipt">
+            Imported {{ receipt.baseName }}: {{ sourcesLabel(receipt) }},
+            {{ documentsLabel(receipt) }}. Review each source, then store it.
+            Nothing is searchable until you do.
+            @if (receipt.renamed) {
+              The name was already in use, so this base has a new one.
+            }
+            @if (receipt.droppedLinkCount > 0) {
+              {{ receipt.droppedLinkCount }}
+              {{ receipt.droppedLinkCount === 1 ? 'link' : 'links' }} did not
+              match any passage and
+              {{ receipt.droppedLinkCount === 1 ? 'was' : 'were' }} left out.
+            }
+          </span>
+        </ptah-alert>
+      }
+
       <!-- Bases ------------------------------------------------------- -->
       <section class="space-y-3">
         @if (state.basesState() === 'loading' && state.bases().length === 0) {
@@ -163,15 +191,38 @@ const SOURCE_KINDS: readonly {
             }
           </div>
           @if (state.selectedBase(); as base) {
-            <p
-              class="text-xs text-base-content-muted"
-              data-testid="knowledge-base-counts"
-            >
-              {{ base.sourceCount }}
-              {{ base.sourceCount === 1 ? 'source' : 'sources' }} ·
-              {{ documentsLabel(base) }} · {{ base.chunkCount }} passages ·
-              {{ base.conceptCount }} topics
-            </p>
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <p
+                class="text-xs text-base-content-muted"
+                data-testid="knowledge-base-counts"
+              >
+                {{ sourcesLabel(base) }} · {{ documentsLabel(base) }} ·
+                {{ base.chunkCount }} passages · {{ base.conceptCount }} topics
+              </p>
+              <button
+                type="button"
+                ptahButton
+                variant="outline"
+                size="xs"
+                [disabled]="exchangeBusy() || !hasStoredSource()"
+                [busy]="state.exportBusy()"
+                [attr.aria-describedby]="
+                  showExportHint() ? 'knowledge-export-hint' : null
+                "
+                data-testid="knowledge-export-base"
+                (click)="state.exportBase()"
+              >
+                Export base
+              </button>
+              @if (showExportHint()) {
+                <span
+                  id="knowledge-export-hint"
+                  class="text-xs text-base-content-muted"
+                  data-testid="knowledge-export-hint"
+                  >Store at least one source to export this base.</span
+                >
+              }
+            </div>
           }
         }
 
@@ -202,7 +253,28 @@ const SOURCE_KINDS: readonly {
           >
             Create base
           </button>
+          <button
+            type="button"
+            ptahButton
+            variant="outline"
+            size="sm"
+            [disabled]="exchangeBusy()"
+            [busy]="state.importBusy()"
+            aria-describedby="knowledge-exchange-note"
+            data-testid="knowledge-import-base"
+            (click)="state.importBase()"
+          >
+            Import base
+          </button>
         </form>
+        <p
+          id="knowledge-exchange-note"
+          class="text-xs text-base-content-muted"
+          data-testid="knowledge-exchange-note"
+        >
+          An export file holds the document text, not the search vectors.
+          Vectors are rebuilt on this machine when you store an imported source.
+        </p>
       </section>
 
       <!-- Sources ----------------------------------------------------- -->
@@ -479,6 +551,24 @@ export class KnowledgeLibraryPaneComponent implements OnInit, OnDestroy {
     () => this.newTitle().trim() !== '' && this.newRootPath().trim() !== '',
   );
 
+  /** One host dialog at a time, so either one blocks both buttons. */
+  protected readonly exchangeBusy = computed(
+    () => this.state.exportBusy() || this.state.importBusy(),
+  );
+
+  /** An export holds stored sources only, so without one there is no file. */
+  protected readonly hasStoredSource = computed(() =>
+    this.state.sources().some((source) => source.syncState === 'ready'),
+  );
+
+  /** Silent until the sources are read: before that the reason is not known. */
+  protected readonly showExportHint = computed(
+    () =>
+      !this.hasStoredSource() &&
+      (this.state.sources().length > 0 ||
+        this.state.sourcesState() === 'ready'),
+  );
+
   protected readonly reviewDescription = computed(() => {
     const excluded = this.state.excludedCount();
     const base = 'Nothing is stored or indexed until you store it.';
@@ -582,6 +672,10 @@ export class KnowledgeLibraryPaneComponent implements OnInit, OnDestroy {
     return excluded > 0
       ? `${entry.documentCount} ${noun} (${excluded} excluded)`
       : `${entry.documentCount} ${noun}`;
+  }
+
+  protected sourcesLabel(entry: { readonly sourceCount: number }): string {
+    return `${entry.sourceCount} ${entry.sourceCount === 1 ? 'source' : 'sources'}`;
   }
 
   protected syncLabel(source: KnowledgeSourceEntry): string {

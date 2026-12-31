@@ -26,6 +26,8 @@
  *   - `knowledge:setBinding`        — turn one on or off (U8 disclosure gated)
  *   - `knowledge:search`            — concept cards with citations
  *   - `knowledge:coverage`          — the coverage table of a base
+ *   - `knowledge:exportBase`        — write one base to a file the user shares
+ *   - `knowledge:importBase`        — read such a file into a NEW base
  *
  * **Wire vocabulary.** `libs/shared` is `scope:shared` and may not import from
  * `scope:extension`, so the unions below are declared here and mirrored by
@@ -36,36 +38,21 @@
  */
 
 export type KnowledgeSourceKindWire =
-  | 'markdown-folder'
-  | 'html-folder'
-  | 'local-repo';
+  'markdown-folder' | 'html-folder' | 'local-repo';
 
 export type KnowledgeSyncStateWire =
-  | 'idle'
-  | 'running'
-  | 'review'
-  | 'ready'
-  | 'error';
+  'idle' | 'running' | 'review' | 'ready' | 'error';
 
 export type KnowledgeQualityStatusWire = 'pass' | 'rejected' | 'flagged';
 
 export type KnowledgeOriginWire =
-  | 'user-authored'
-  | 'third-party'
-  | 'ai-generated'
-  | 'unknown';
+  'user-authored' | 'third-party' | 'ai-generated' | 'unknown';
 
 export type KnowledgeBindingWire =
-  | 'neutral'
-  | 'class-bound'
-  | 'vendor-specific'
-  | 'mixed';
+  'neutral' | 'class-bound' | 'vendor-specific' | 'mixed';
 
 export type KnowledgeCoverageStateWire =
-  | 'both'
-  | 'document-only'
-  | 'code-only'
-  | 'neither';
+  'both' | 'document-only' | 'code-only' | 'neither';
 
 export type KnowledgeReviewDecisionWire = 'keep' | 'exclude';
 
@@ -77,10 +64,7 @@ export type KnowledgeReviewDecisionWire = 'keep' | 'exclude';
  * `KNOWLEDGE_RELEASE_BRANCHES` in `knowledge-contracts`.
  */
 export type KnowledgeReleaseBranchWire =
-  | 'open'
-  | 'proposed'
-  | 'class-accepted'
-  | 'product-accepted';
+  'open' | 'proposed' | 'class-accepted' | 'product-accepted';
 
 export type KnowledgePipelineStageWire =
   | 'discover'
@@ -480,6 +464,47 @@ export interface KnowledgeCoverageResult {
 }
 
 // ---------------------------------------------------------------------------
+// Export and import
+// ---------------------------------------------------------------------------
+
+/**
+ * `knowledge:exportBase`. The host opens the save dialog, so the renderer never
+ * sees or sends a file path.
+ */
+export interface KnowledgeExportBaseParams {
+  readonly baseId: string;
+}
+
+export interface KnowledgeExportBaseResult {
+  /** `false` when the user closed the save dialog. */
+  readonly saved: boolean;
+  /** The file name only, never the folder. `null` when nothing was saved. */
+  readonly fileName: string | null;
+  readonly sourceCount: number;
+  readonly documentCount: number;
+  readonly byteSize: number;
+}
+
+/**
+ * `knowledge:importBase`. The host opens the file dialog, reads the file and
+ * validates it. The import always creates a NEW base and always stops at the
+ * review step: nothing is embedded until the user stores each source.
+ */
+export type KnowledgeImportBaseParams = Record<string, never>;
+
+export interface KnowledgeImportBaseResult {
+  /** `false` when the user closed the file dialog. */
+  readonly imported: boolean;
+  readonly base: KnowledgeBaseEntry | null;
+  readonly sourceCount: number;
+  readonly documentCount: number;
+  /** Links in the file that no passage on this machine matched. */
+  readonly droppedLinkCount: number;
+  /** `true` when the base name was taken and a suffix was added. */
+  readonly renamed: boolean;
+}
+
+// ---------------------------------------------------------------------------
 // The method registry
 // ---------------------------------------------------------------------------
 
@@ -565,6 +590,14 @@ export interface KnowledgeRpcMethodRegistry {
   'knowledge:coverage': {
     params: KnowledgeCoverageParams;
     result: KnowledgeCoverageResult;
+  };
+  'knowledge:exportBase': {
+    params: KnowledgeExportBaseParams;
+    result: KnowledgeExportBaseResult;
+  };
+  'knowledge:importBase': {
+    params: KnowledgeImportBaseParams;
+    result: KnowledgeImportBaseResult;
   };
 }
 
@@ -661,6 +694,8 @@ export const KNOWLEDGE_RPC_METHOD_NAMES = [
   'knowledge:setDecisionState',
   'knowledge:search',
   'knowledge:coverage',
+  'knowledge:exportBase',
+  'knowledge:importBase',
 ] as const;
 
 export type KnowledgeRpcMethodName =

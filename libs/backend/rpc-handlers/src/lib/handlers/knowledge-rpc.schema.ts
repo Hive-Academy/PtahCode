@@ -81,3 +81,6 @@ export const KnowledgeSearchParamsSchema = z.strictObject({
   limit: z.int().positive().optional(),
 });
 export const KnowledgeCoverageParamsSchema = base;
+
+export const KnowledgeExportBaseParamsSchema = base;
+export const KnowledgeImportBaseParamsSchema = z.strictObject({});
