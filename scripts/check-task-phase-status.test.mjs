@@ -80,11 +80,9 @@ test('prose with the words phase and PR is not a header', () => {
   }
 });
 
-test('a header with a PR column and a state column, or a phase column, is reported', () => {
+test('a header with the word phase and a PR column is reported, whatever else it holds', () => {
   const headers = [
     '| Delivery phase | PR | State | Batches |',
-    '| # | PR | State | Batches |',
-    '| Step | Pull requests | Status |',
     '| Phases | PRs | Batches |',
     '| Phase | PR # | State | Batches |',
     '| Phase | PR link | State | Batches |',
@@ -92,12 +90,25 @@ test('a header with a PR column and a state column, or a phase column, is report
     '| Phase | PR (link) | State |',
     '| Phase | PR/branch | State |',
     '| Phase name | PR | Merged? |',
+  ];
+  for (const header of headers) {
+    const md = `${header}\n|---|---|---|---|\n| A | #1 | open | 1 |\n`;
+    assert.match(phaseProblems(md)[0], /not in the canonical form/, header);
+  }
+});
+
+test('a table of PRs with no phase column is not a phase table', () => {
+  // Before the redesign a PR plus State or Status header failed an in_review
+  // task. A list of related PRs is no phase table, so it passes now.
+  const headers = [
+    '| # | PR | State | Batches |',
+    '| Step | Pull requests | Status |',
     '| PR | State |',
     '| PR | Title | Status |',
   ];
   for (const header of headers) {
     const md = `${header}\n|---|---|---|---|\n| A | #1 | open | 1 |\n`;
-    assert.match(phaseProblems(md)[0], /not in the canonical form/, header);
+    assert.deepEqual(phaseProblems(md), [], header);
   }
 });
 
@@ -149,126 +160,42 @@ test('a CRLF file and a byte order mark are read', () => {
   assert.match(phaseProblems(md)[0], /is open/);
 });
 
-test('a table in a closed fence is an example and is not read', () => {
-  const md = `\`\`\`md\n${table('open')}\`\`\`\n\n~~~\n${table('open')}~~~\n`;
-  assert.deepEqual(phaseProblems(md), []);
-  const longer = `\`\`\`\`md\n\`\`\`\n${table('open')}\`\`\`\`\n`;
-  assert.deepEqual(phaseProblems(longer), []);
-});
-
-test('an unclosed fence fails, before or after the table', () => {
-  assert.deepEqual(phaseProblems(`\`\`\`\ncode\n\n${table('open')}`), [
-    'a code fence is never closed',
-  ]);
-  assert.match(
-    phaseProblems(`${table('merged')}\n\`\`\`\ncode\n`).join(),
-    /never closed/,
-  );
-});
-
-const LIST_FENCE = '- ```sh\n  x\n  ```\n\n';
-const listFenceCases = {
-  'a list fence before an open table': LIST_FENCE + table('open'),
-  'a list fence before and after an open table':
-    LIST_FENCE + table('open') + '\n' + LIST_FENCE,
-  'a list fence before an open table, a bare fence after it':
-    LIST_FENCE + table('open') + '\n```sh\ny\n```\n',
-  'a numbered list fence before an open table':
-    '1. ```sh\n   x\n   ```\n\n' + table('open'),
-};
-
-test('a fence in a list item is a fence: the open table after it is still read', () => {
-  for (const [name, md] of Object.entries(listFenceCases)) {
-    for (const text of [md, md.replace(/\n/g, '\r\n')]) {
-      const problems = phaseProblems(text);
-      assert.equal(problems.length, 1, name);
-      assert.match(problems[0], /is open/, name);
-    }
-  }
-  // A closed list fence before a merged table passes, and one after it too.
-  const closed = LIST_FENCE + table('merged') + '\n' + LIST_FENCE;
-  assert.deepEqual(phaseProblems(closed), []);
-  assert.deepEqual(phaseProblems(closed.replace(/\n/g, '\r\n')), []);
-  // A table inside a list fence is an example.
-  assert.deepEqual(
-    phaseProblems(
-      '- ```md\n' +
-        table('open')
-          .trimEnd()
-          .split('\n')
-          .map((line) => `  ${line}\n`)
-          .join('') +
-        '  ```\n',
-    ),
-    [],
-  );
-});
-
 const both = (md) => [md, md.replace(/\n/g, '\r\n')];
 
-test('a list fence that ends by dedent, without a closer, is reported and the table after it is read', () => {
-  const cases = [
-    '- ```sh\n  x\n\n' + table('open'),
-    // The probe: no closer, an open table, then another list fence.
-    '- ```sh\n  x\n\n' + table('open') + '\n- ```sh\n  y\n  ```\n',
-    '1. ```sh\n   x\n\n' + table('open') + '\n```sh\ny\n```\n',
+test('an open table is reported whatever stands around it: fences, lists, quotes', () => {
+  const open = table('open');
+  const fences = [
+    '```sh\nx\n```\n',
+    '~~~\nx\n~~~\n',
+    '```sh\nx\n',
+    '- ```sh\n  x\n  ```\n',
+    '- ```sh\n  x\n',
+    '- a\n  - ```sh\n    x\n    ```\n',
+    '10. ```sh\n    x\n    ```\n',
+    '1. a\n   - ~~~\n     x\n     ~~~\n',
+    '- ```\n',
+    '```inline``` text\n',
   ];
-  for (const md of cases.flatMap(both)) {
-    const problems = phaseProblems(md);
-    assert.match(problems.join('\n'), /without a closing fence/, md);
-    assert.match(problems.join('\n'), /is open/, md);
+  const cases = [];
+  for (const fence of fences) {
+    cases.push(fence + '\n' + open); // before
+    cases.push(open + '\n' + fence); // after
+    cases.push(fence + '\n' + open + '\n' + fence); // between
   }
-  // A list fence that reaches the end of the file is never closed.
-  assert.match(phaseProblems('- ```sh\n  x\n  y\n').join(), /never closed/);
-});
-
-test('a nested or numbered list fence has its own closer, 4 or more spaces deep', () => {
-  const later = '\n```sh\ny\n```\n';
-  const open = [
-    '- a\n  - ```sh\n    x\n    ```\n\n' + table('open') + later,
-    '10. ```sh\n    x\n    ```\n\n' + table('open') + later,
-    '1. a\n   - ```sh\n     x\n     ```\n\n' + table('open') + later,
-    '- a\n  - ~~~\n    x\n    ~~~\n\n' + table('open') + later,
-  ];
-  for (const md of open.flatMap(both)) {
+  for (const md of cases.flatMap(both)) {
     const problems = phaseProblems(md);
     assert.equal(problems.length, 1, md);
     assert.match(problems[0], /is open/, md);
   }
-  // The same fences before a merged table and no later fence pass.
-  const merged = '- a\n  - ```sh\n    x\n    ```\n\n' + table('merged');
-  for (const md of both(merged)) assert.deepEqual(phaseProblems(md), []);
-});
-
-test('only a real closer ends a fence: a list marker or a deep indent does not', () => {
-  // `- ``` ` inside a plain fence is text.
-  assert.deepEqual(
-    phaseProblems('```sh\n- ```\n' + table('open') + '```\n'),
-    [],
-  );
-  assert.match(
-    phaseProblems('```sh\n- ```\nx\n```\n\n' + table('open'))[0],
-    /is open/,
-  );
-  // A closer more than 3 spaces deeper than the content column is text.
-  const deep = '- ```sh\n  x\n          ```\n  y\n  ```\n\n' + table('open');
-  const problems = phaseProblems(deep);
-  assert.equal(problems.length, 1);
-  assert.match(problems[0], /is open/);
-});
-
-test('a fence with a backtick in its info string is inline code, not a fence', () => {
-  assert.match(
-    phaseProblems(`\`\`\`inline\`\`\` text\n\n${table('open')}`)[0],
-    /is open/,
-  );
-});
-
-test('a closed fence directly below the table fails: a blank line must follow', () => {
-  assert.match(
-    phaseProblems(`${table('merged')}\`\`\`\ncode\n\`\`\`\n`)[0],
-    /blank line/,
-  );
+  // A phase table inside a fence counts too: do not put an example in context.md.
+  for (const md of both('```md\n' + open + '```\n')) {
+    assert.match(phaseProblems(md).join('\n'), /is open/);
+  }
+  // The same surroundings with a merged table pass.
+  for (const fence of fences) {
+    const md = fence + '\n' + table('merged') + '\n' + fence;
+    for (const text of both(md)) assert.deepEqual(phaseProblems(text), [], md);
+  }
 });
 
 test('taskProblem gates only in_review, and shows the right form', () => {

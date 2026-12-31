@@ -179,10 +179,10 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   `in_review` when that PR opens. A task with more than one pull request has a phase table in
   its `context.md` from the planning step on, in this one form (the PR check reads only this
   form; see `references/task-tracking.md` of the orchestration skill):
-  `| Phase | PR | State | Batches |`, a separator line, one row per line, no quote, list or
-  code block. A phase table means `in_progress` until every row is `merged`, `cancelled` or
+  `| Phase | PR | State | Batches |`, a separator line, one row per line, not in a quote or a
+  list (do not copy an example phase table into `context.md`; link to the skill). A phase table means `in_progress` until every row is `merged`, `cancelled` or
   `dropped`, whatever the number of PRs. A changed `task.md` that says `in_review` fails the PR
-  check while a row is open or a phase table (a PR column with a Phase, State or Status column) is not in that form. The task board and close-out
+  check while a row is open or a phase table is not in that form. The task board and close-out
   read a merged PR as the end of the task, so until they know phases (a follow-up) use this
   procedure: the program task has no PR branch or session link of its own; each PR is delivered
   by its own child task (`parent:` the program task), which links to the program table and does

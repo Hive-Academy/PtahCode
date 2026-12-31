@@ -10,16 +10,16 @@
 //   | PR 1 | #12 | merged | 3 |
 //
 // A row is closed when its State is `merged`, `cancelled` or `dropped`
-// (emphasis marks, links and case are ignored). This is not a Markdown parser.
-// It reads only that form and fails closed on anything that looks like a phase
-// table but is not: a header with a PR column and a Phase, State or Status
-// column in another shape (no outer pipes, other columns, in a quote or a list;
-// a list of other PRs needs other column names or a code fence), a header with
-// no separator,
-// a row with the wrong number of cells, a table with no rows, a table that is
-// not followed by a blank line, and a code fence that is never closed (a fence
-// in a list item also ends where the list item ends). Text in a closed code
-// fence is not read, so examples go in a fence. Prose has no effect.
+// (emphasis marks, links and case are ignored). This is not a Markdown parser
+// and it does not know code fences. A phase table is a line with pipes whose
+// next line is a table separator row, with a column that has the word phase and
+// a column that starts with PR or pull request. Prose has no separator row, so
+// it cannot match. The header of a phase table must be the canonical one, at
+// column 0 (not in a quote or a list), with its separator, and every row needs
+// four cells, a blank line must follow the table. Anything else fails closed.
+// A phase table inside a code fence counts too, so do not put an example phase
+// table in context.md: link to the skill instead. A PR and State table with no
+// phase column is not a phase table.
 //
 // `status:` is read with parseTaskFile, the reader of the task carrier gate.
 // A gated task with no context.md gives a warning (a one-PR task needs none).
@@ -53,28 +53,21 @@ const plain = (cell) =>
     .trim()
     .toLowerCase();
 
-// A header line that names a phase table, in any shape. A line is a header when
-// it has a PR column and a Phase, State or Status column. Whole column names
-// are compared, so "Phase 1 | PR #12 is merged." is prose. The line below a real
-// header is a separator row, and prose has none: with a separator the names may
-// continue ("PR #", "PR link", "Phase name").
-const PHASE_NAMES = new Set(['phase', 'phases']);
-const PR_NAMES = new Set(['pr', 'prs', 'pull request', 'pull requests']);
-const STATE_NAMES = new Set(['state', 'status']);
+// A line that starts a phase table in any shape: it has pipes, the next line is
+// a table separator row (a quote or list prefix is ignored on both), and it has
+// a column with the word phase and a column that starts with PR or pull request.
+const PREFIX = /^(?:\s*>)*\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)?/;
 const isSeparatorRow = (line) =>
-  line.includes('|') && /^[\s>|:-]*-[\s>|:-]*$/.test(line);
+  line.includes('|') && /^[\s|:-]*-[\s|:-]*$/.test(line.replace(PREFIX, ''));
 
 function looksLikeHeader(line, next) {
-  if (!line.includes('|')) return false;
-  const names = cells(line.replace(/^[\s>]*([-*+]\s+|\d+[.)]\s+)?/, '')).map(
-    plain,
+  const bare = line.replace(PREFIX, '');
+  if (!bare.includes('|') || !isSeparatorRow(next ?? '')) return false;
+  const names = cells(bare).map(plain);
+  return (
+    names.some((name) => /\bphases?\b/.test(name)) &&
+    names.some((name) => /^(prs?|pull requests?)\b/.test(name))
   );
-  const has = (set, prefix) =>
-    names.some((name) => set.has(name) || (prefix && prefix.test(name)));
-  const loose = isSeparatorRow(next ?? '');
-  const pr = has(PR_NAMES, loose ? /^(prs?|pull requests?)\b/ : null);
-  const phase = has(PHASE_NAMES, loose ? /^phases?\b/ : null);
-  return pr && (phase || has(STATE_NAMES));
 }
 
 const isCanonicalHeader = (line) =>
@@ -83,61 +76,17 @@ const isCanonicalHeader = (line) =>
 
 const isSeparator = (line) => /^\|(\s*:?-+:?\s*\|){4}\s*$/.test(line);
 
-// An opening fence, or null. A fence may start after a list marker (`- ```sh`,
-// also nested); its content then sits at the column of the fence characters. A
-// closing fence has the same character, at least the same length and no info
-// string, and is indented by at most 3 spaces (a list fence: 3 more than its
-// column). A non-blank line left of the column of a list fence ends the list
-// item, and with it the fence.
-function fenceOf(line) {
-  const match = /^( *)((?:[-*+]|\d{1,9}[.)]) {1,4})?(`{3,}|~{3,})(.*)$/.exec(
-    line,
-  );
-  if (!match || (!match[2] && match[1].length > 3)) return null;
-  if (match[3][0] === '`' && match[4].includes('`')) return null;
-  return {
-    char: match[3][0],
-    length: match[3].length,
-    list: Boolean(match[2]),
-    column: match[1].length + (match[2] ?? '').length,
-  };
-}
-
-function closesFence(fence, line) {
-  const match = /^( *)(`{3,}|~{3,})[ \t]*$/.exec(line);
-  if (!match || match[2][0] !== fence.char) return false;
-  const limit = fence.list ? fence.column + 3 : 3;
-  return match[2].length >= fence.length && match[1].length <= limit;
-}
-
 /** What is wrong with the phase tables of a context.md: a list of messages. */
 export function phaseProblems(contextMd) {
   const lines = contextMd.replace(/^\uFEFF/, '').split(/\r?\n/);
   const problems = [];
-  let fence = null;
   for (let i = 0; i < lines.length; i++) {
-    if (fence) {
-      if (closesFence(fence, lines[i])) {
-        fence = null;
-        continue;
-      }
-      const indent = lines[i].search(/\S/);
-      if (!fence.list || indent < 0 || indent >= fence.column) continue;
-      problems.push(
-        `line ${i + 1}: a code fence in a list item ends here without a closing fence`,
-      );
-      fence = null;
-    }
-    const found = fenceOf(lines[i]);
-    if (found) {
-      fence = found;
-      continue;
-    }
-    if (!looksLikeHeader(lines[i], lines[i + 1])) continue;
+    const named = looksLikeHeader(lines[i], lines[i + 1]);
+    if (!named && !isCanonicalHeader(lines[i])) continue;
     const at = `line ${i + 1}`;
     if (!isCanonicalHeader(lines[i])) {
       problems.push(
-        `${at}: this looks like a phase table (a PR column with a Phase, State or Status column) but is not in the canonical form`,
+        `${at}: this looks like a phase table but is not in the canonical form`,
       );
       continue;
     }
@@ -162,7 +111,6 @@ export function phaseProblems(contextMd) {
     }
     i = j - 1;
   }
-  if (fence) problems.push('a code fence is never closed');
   return problems;
 }
 
@@ -176,7 +124,7 @@ export function taskProblem(taskMd, contextMd) {
   if (contextMd == null || !isInReview(taskMd)) return null;
   const problems = phaseProblems(contextMd);
   if (!problems.length) return null;
-  return `status is in_review but ${problems.join('; ')}. Set status to in_progress until every row is merged, cancelled or dropped. Phase table form:\n${FORM}`;
+  return `status is in_review but ${problems.join('; ')}. Set status to in_progress until every row is merged, cancelled or dropped. Phase table form:\n${FORM}\nDo not put an example phase table in context.md; link to the skill instead.`;
 }
 
 /** A warning for a gated task with no context.md, or null. */

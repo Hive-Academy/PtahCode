@@ -94,12 +94,15 @@ the planning step. It has one form, because the PR check reads only this form:
 ```
 
 Outer pipes, one row per line, four cells in every row, a blank line after the table, and not in a
-quote, a list or a code block. A row is closed when its State is `merged`, `cancelled` or
-`dropped`; any other state is open (use `not started`, `in progress` or `in review`). A header
-with a PR column and a Phase, State or Status column in another shape (a list of other PRs needs
-other column names, or a code fence), a row with the wrong number of cells, a missing separator,
-and a code fence that is never closed (a fence in a list item also ends with its list item) all
-fail the check, so nothing passes silently.
+quote or a list. A row is closed when its State is `merged`, `cancelled` or `dropped`; any other
+state is open (use `not started`, `in progress` or `in review`).
+
+The check finds a phase table by its separator row: a line with pipes, then a separator row, with a
+column that has the word phase and a column that starts with PR or pull request. Such a table in
+another shape, a row with the wrong number of cells, a missing separator, and text right below the
+table fail the check, so nothing passes silently. A table with no phase column (for example a list
+of related PRs) is not a phase table. The check does not know code fences, so a phase table in a
+fence counts: do not put an example phase table in `context.md`; link to this section instead.
 
 The task stays `in_progress` while any row is open, whatever the number of PRs. Until the task
 board and close-out know phases (they read a merged PR as the end of the task):
