@@ -493,7 +493,8 @@ export class BotsPageComponent {
       if (
         !link ||
         this.store.list() === null ||
-        (this.store.listError() &&
+        // An unknown bot waits for the newest list, and after an error for Retry.
+        ((this.store.listError() || this.store.loading()) &&
           !this.store.summaries().some((bot) => bot.id === link.id)) ||
         this.busy() ||
         // The end of an upload changes the draft, so a read must not overtake it.
@@ -659,6 +660,7 @@ export class BotsPageComponent {
   /** Handles a deep link once: the query goes away before the bot opens. */
   private async takeLink(id: string, talk: boolean): Promise<void> {
     const sequence = ++this.linkSequence;
+    this.pendingLink.set(null);
     await this.router.navigate([], {
       relativeTo: this.route,
       queryParams: {},

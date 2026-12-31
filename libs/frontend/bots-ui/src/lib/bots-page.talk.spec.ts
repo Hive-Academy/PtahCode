@@ -498,11 +498,43 @@ describe('Bots page Talk to bot integration', () => {
       void store.refresh();
       finish[0]();
       await settle();
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(list).toHaveBeenCalledTimes(3);
       finish[1]();
       await settle();
 
+      expect(list).toHaveBeenCalledTimes(3);
       expect(root.textContent).not.toContain('is not in this list');
       expect(get).toHaveBeenLastCalledWith({ id: newer });
+    });
+
+    it('drops a queued link as soon as a newer one arrives', async () => {
+      const { navigate, queryParamMap } = await openWith({ botId: record.id });
+      const store = fixture.debugElement.injector.get(BotsStore);
+      let finishUpload!: () => void;
+      uploadAvatar.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishUpload = () =>
+            resolve(new RpcResult(false, undefined, 'Upload failed'));
+        }),
+      );
+      const uploading = store.uploadAvatar({
+        mediaType: 'image/png',
+        dataBase64: 'AA==',
+      });
+      queryParamMap.next(convertToParamMap({ botId: record.id, mode: 'talk' }));
+      await settle();
+
+      // The router still clears the address of the newer link.
+      navigate.mockReturnValueOnce(new Promise(() => undefined));
+      queryParamMap.next(convertToParamMap({ botId: record.id }));
+      await settle();
+      finishUpload();
+      await uploading;
+      await settle();
+
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(start).not.toHaveBeenCalled();
     });
 
     it('keeps unsaved edits when a link meets a held run and bots cannot run', async () => {
