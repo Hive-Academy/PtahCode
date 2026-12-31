@@ -597,6 +597,44 @@ describe('staleLaneRows', () => {
     ).toEqual({});
   });
 
+  it('does not count a prompt that only got a local notice as a started turn', () => {
+    const notice = createExecutionChatMessage({
+      id: 'local1',
+      role: 'assistant',
+      timestamp: 9,
+      rawContent: 'The /cost command is not available here.',
+    });
+    // The reply after the notice answers the failure itself, not the blocked command.
+    expect(
+      staleOf([
+        userPrompt('m1'),
+        completion('m2', 'a', 'failed', 'Review G4'),
+        userPrompt('m3'),
+        notice,
+        assistant('reply1'),
+      ]),
+    ).toEqual({});
+  });
+
+  it('does not take an interrupted local notice for a reply', () => {
+    const interruptedNotice = createExecutionChatMessage({
+      id: 'local2',
+      role: 'assistant',
+      timestamp: 9,
+      rawContent: 'Message delivery failed.',
+      isInterrupted: true,
+    });
+    expect(
+      staleOf([
+        userPrompt('m1'),
+        assistant('reply1'),
+        completion('m2', 'a', 'failed', 'Review G4'),
+        userPrompt('m3'),
+        interruptedNotice,
+      ]),
+    ).toEqual({});
+  });
+
   it('keeps an old failure neutral while a later turn streams', () => {
     expect(
       staleOf(

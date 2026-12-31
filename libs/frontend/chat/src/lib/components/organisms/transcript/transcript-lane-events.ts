@@ -219,7 +219,13 @@ function laneWorkKeys(row: LaneEventRow, outcome: LaneRowOutcome): string[] {
 
 /** A reply from the model: it has an execution tree or was interrupted, unlike a local notice. */
 function isModelReply(message: ExecutionChatMessage): boolean {
-  return Boolean(message.streamingState) || message.isInterrupted === true;
+  // The interrupted placeholder has no text; a Stop can also tag a local notice, which has.
+  return Boolean(message.streamingState) || (message.isInterrupted === true && !message.rawContent);
+}
+
+/** A local bubble (failed send, blocked command): the prompt before it never reached the model. */
+function isLocalNotice(message: ExecutionChatMessage | undefined): boolean {
+  return message?.role === 'assistant' && !message.streamingState && Boolean(message.rawContent);
 }
 
 /**
@@ -257,6 +263,7 @@ export function staleLaneRows(
       index < lastAssistant &&
       message.role === 'user' &&
       !message.inboundPeer &&
+      !isLocalNotice(messages[index + 1]) &&
       !isCompactionContinuationMessage(message)
     ) {
       turn++;

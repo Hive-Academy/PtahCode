@@ -151,6 +151,39 @@ describe('ChatTranscriptComponent — lane event slots', () => {
     ).toBe(true);
   });
 
+  it('freezes the stale marks while the pane is hidden', () => {
+    const surface = signal(true);
+    const h = makeHarness(surface);
+    const failed = createExecutionChatMessage({
+      id: 'm1',
+      role: 'user',
+      timestamp: 1,
+      inboundPeer: { label: 'codex · Glm' },
+      rawContent: `<agent-lane-completed agent-id="lane-1" agent="Glm" cli="codex" status="failed" verdict="failed">Body</agent-lane-completed>`,
+    });
+    const prompt = createExecutionChatMessage({ id: 'm2', role: 'user', timestamp: 2, rawContent: 'Go on' });
+    const reply = createExecutionChatMessage({
+      id: 'm3',
+      role: 'assistant',
+      timestamp: 3,
+      streamingState: createExecutionNode({ id: 'm3', type: 'message', status: 'complete' }),
+    });
+    const red = () =>
+      (h.fixture.nativeElement as HTMLElement)
+        .querySelector('[data-testid="lane-event-chip"]')!
+        .classList.contains('text-state-err');
+    h.messagesSig.set([failed, prompt]);
+    h.fixture.detectChanges();
+    expect(red()).toBe(true);
+    surface.set(false);
+    h.messagesSig.set([failed, prompt, reply]);
+    h.fixture.detectChanges();
+    expect(red()).toBe(true);
+    surface.set(true);
+    h.fixture.detectChanges();
+    expect(red()).toBe(false);
+  });
+
   it('renders a joined notice batch as lane rows with its carried note, and a broken batch as a message', () => {
     const h = makeHarness(signal(true));
     const batch = [
