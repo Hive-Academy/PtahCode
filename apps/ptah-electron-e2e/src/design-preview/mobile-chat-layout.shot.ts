@@ -7,6 +7,8 @@
  * The narrow shots show the one-row header, the compact composer and the
  * status line. The audit sweep takes a 390 px shot of the other routed
  * surfaces. RPC is mocked as in `plan-limits-rail.shot.ts`.
+ * The last two tests capture the phone chrome (top bar, agent dock, composer
+ * tray) at 390 x 844 and 360 x 780, light and dark, plus a 500 px dock check.
  *
  *   node scripts/verify.mjs --exec --task mobile-shots -- node node_modules/@playwright/test/cli.js test \
  *     --config apps/ptah-electron-e2e/design-preview.config.ts mobile-chat-layout.shot
