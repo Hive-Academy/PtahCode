@@ -406,6 +406,50 @@ describe('GitInfoService paths (real git)', () => {
     }
   });
 
+  it('refuses a rename whose old name is the open folder', async () => {
+    const repo = repoWithModified('config');
+    git(repo, 'commit', '-qam', 'settled');
+    git(repo, 'mv', 'config', 'moved');
+    fs.mkdirSync(path.join(repo, 'config', 'sub'), { recursive: true });
+    git(repo, 'mv', 'moved', 'config/sub/app');
+    const before = git(repo, 'ls-files', '--stage');
+    for (const [folder, selected] of [
+      ['config', 'sub/app'],
+      ['config/sub', 'app'],
+    ]) {
+      expect(
+        await service.unstageFiles(
+          path.join(repo, folder),
+          [selected],
+          denyProtected,
+        ),
+      ).toMatchObject({ success: false });
+      expect(git(repo, 'ls-files', '--stage')).toBe(before);
+    }
+  });
+
+  // Only Linux keeps a file name that is not valid UTF-8.
+  (process.platform === 'linux' ? it : it.skip)(
+    'refuses a rename whose old name is not valid UTF-8',
+    async () => {
+      const repo = makeRepo();
+      const odd = Buffer.concat([
+        Buffer.from(repo + path.sep),
+        Buffer.from([0xff]),
+      ]);
+      fs.writeFileSync(odd, 'one\ntwo\n');
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-qm', 'init');
+      fs.renameSync(odd, path.join(repo, 'settings.txt'));
+      git(repo, 'add', '.');
+      const before = git(repo, 'ls-files', '--stage');
+      expect(
+        await service.unstageFiles(repo, ['settings.txt'], denyProtected),
+      ).toMatchObject({ success: false });
+      expect(git(repo, 'ls-files', '--stage')).toBe(before);
+    },
+  );
+
   it('unstages a new file in a folder that replaced a deleted file', async () => {
     const repo = repoWithModified('config');
     git(repo, 'commit', '-qam', 'settled');
