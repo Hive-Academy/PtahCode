@@ -5540,6 +5540,34 @@ describe('VoiceSessionLoop', () => {
         expect(synthesizedTexts(h)).toEqual([WRITTEN]);
       });
 
+      it('is not read again when one chunk joined two sentences with a closing quote', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        const token = armUserTurn(h);
+        const first = 'The page now says "Deployment done."';
+        const second = 'All checks passed on it.';
+        // The ledger can hand the chunk over with a space inside the quote.
+        h.loop.speakStreamChunk(
+          'm1:0',
+          'The page now says "Deployment done. " All checks passed on it.',
+          false,
+          token,
+        );
+        await flush();
+        await flush();
+        h.loop.onTurnBoundary(
+          `${WRITTEN}\n\n<!-- spoken: ${first} ${second} More details follow.`,
+          token,
+          true,
+          { blocks: [], heardAny: true },
+        );
+        await flush();
+        await flush();
+        expect(
+          synthesizedTexts(h).filter((text) => text.includes(WRITTEN)),
+        ).toEqual([]);
+      });
+
       it('still reads the visible text when the played block was a finished opening of an earlier message', async () => {
         const h = createHarness('hands-free');
         await h.loop.start();

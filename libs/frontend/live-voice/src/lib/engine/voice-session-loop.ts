@@ -142,7 +142,7 @@ interface StreamBlockEntry {
   readonly epoch: number;
   cut: boolean;
   closed: boolean;
-  /** The first chunk of this block that went into the playback queue (so it was really offered to the speaker). */
+  /** The first sentence of this block that was queued for playback. */
   spoke?: string;
 }
 
@@ -1543,8 +1543,9 @@ export class VoiceSessionLoop {
       if (closesBlock) entry.closed = true;
       return 'dropped';
     }
-    entry.spoke ??= text;
     const added = this.takeEnqueuedSentences(text);
+    // The first sentence, as the queue holds it: a whole chunk can join sentences.
+    entry.spoke ??= added[0]?.text;
     const existing = this.replies.get(entry.group.attempt);
     const sentences = existing ? [...existing.sentences, ...added] : added;
     this.replies.set(entry.group.attempt, {
@@ -1642,7 +1643,7 @@ export class VoiceSessionLoop {
       // is never read aloud. The caption keeps it from being lost.
       const missed =
         authored.length > 0 ? ignoredSpokenBlock(assistantText) : '';
-      if (missed) this.showReplyCaption(missed);
+      if (missed && group) this.showReplyCaption(missed);
     } else {
       this.applyPendingBump();
     }

@@ -15,7 +15,7 @@ Changes on this branch:
   follows prose on its line. Both full formats and the reminder say so. A block that does
   follow prose is never read aloud (a quoted example must not be); the stage shows it as a
   caption so the result is not lost.
-- A block that never closes is read once. The loop records which streamed blocks reached
+- A block that never closes is read once in the common case (see the limits below). The loop records which streamed blocks reached
   playback, and the visible text is not read again after one of them did.
 - `withoutNarration` also removes the instruction that sits before a Command Center status
   block.
@@ -32,6 +32,10 @@ until it is clear. Code: execution-node.component.ts (streaming source) and
 streaming-markdown-renderer.ts.
 
 Known and accepted:
+- An unclosed one-sentence closing block after a valid opening block is not read and not
+  captioned (as before this branch). When the budget monitor pauses speech inside an unclosed
+  block, its cleaned text can differ from what played, and the visible text is read too. A
+  quoted example after the only valid block can show as a caption.
 - A second new Command Center tab that sends its first turn while the claim is still unbound
   also gets the full instruction, because the claim does not name its tab. The effect is small:
   that tab writes hidden blocks and gets a stop line on its next turn. Command Center has one
