@@ -134,4 +134,15 @@ describe('CanvasLaneTabsComponent phone dock', () => {
     const more = root.querySelector('[aria-haspopup="menu"]');
     expect(more?.getAttribute('aria-label')).toContain('4 more agents');
   });
+
+  it('caps the selected agent pill below 360 px, so "+N" stays on the dock row', () => {
+    phone.set(true);
+    const root = mount(272);
+    const selected = root.querySelector('[role="tab"][aria-selected="true"]');
+    expect(selected).not.toBeNull();
+    const classes = selected?.className ?? '';
+    // 272 px dock (320 px viewport) minus orchestrator, gaps and "+N" leaves 184 px.
+    expect(classes).toContain('max-w-[190px]');
+    expect(classes).toContain('max-[359.98px]:max-w-[160px]');
+  });
 });

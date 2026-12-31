@@ -204,7 +204,7 @@ interface DockLayout {
             type="button"
             role="tab"
             [id]="chip.tabDomId"
-            class="inline-flex h-8 max-w-[190px] shrink-0 items-center gap-1.5 rounded-full border border-secondary pl-0.5 pr-2 text-xs text-base-content compact:min-h-11 compact:min-w-11 max-[479.98px]:!min-h-9 max-[479.98px]:gap-1 max-[479.98px]:text-[11px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+            class="inline-flex h-8 max-w-[190px] max-[359.98px]:max-w-[160px] shrink-0 items-center gap-1.5 rounded-full border border-secondary pl-0.5 pr-2 text-xs text-base-content compact:min-h-11 compact:min-w-11 max-[479.98px]:!min-h-9 max-[479.98px]:gap-1 max-[479.98px]:text-[11px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
             [attr.aria-selected]="chip.selected"
             [attr.aria-controls]="panelId()"
             [attr.aria-label]="chip.label"
