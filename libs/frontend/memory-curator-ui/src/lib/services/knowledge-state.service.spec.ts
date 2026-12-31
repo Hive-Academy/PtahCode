@@ -423,6 +423,55 @@ describe('KnowledgeStateService', () => {
       expect(rpc.getReview).toHaveBeenCalledWith('s1');
       expect(service.reviewSourceId()).toBe('s1');
     });
+
+    it('opens the review when the read of the sources fails', async () => {
+      rpc.listBases.mockResolvedValue({ bases: [] });
+      rpc.listSources.mockRejectedValue(new Error('offline'));
+      await service.refreshBases();
+      rpc.getReview.mockResolvedValue({
+        sourceId: 's1',
+        syncState: 'review',
+        documents: [reviewDoc('d1')],
+        rejectedCount: 0,
+        flaggedCount: 0,
+        pendingChunkCount: 0,
+      });
+
+      reviewReached();
+      await settle();
+
+      expect(rpc.getReview).toHaveBeenCalledWith('s1');
+    });
+
+    it('does not open a review under a base chosen while it was read', async () => {
+      rpc.listBases.mockResolvedValue({ bases: [base('b1'), base('b2')] });
+      let releaseFirst: () => void = () => undefined;
+      let hold = false;
+      rpc.listSources.mockImplementation((baseId: string) => {
+        if (baseId === 'b1' && hold) {
+          hold = false;
+          return new Promise((resolve) => {
+            releaseFirst = () => resolve({ sources: [source('s1', 'b1')] });
+          });
+        }
+        return Promise.resolve({
+          sources: [source(baseId === 'b1' ? 's1' : 's2', baseId)],
+        });
+      });
+      await service.refreshBases();
+      expect(service.selectedBaseId()).toBe('b1');
+      hold = true;
+
+      reviewReached();
+      await settle();
+      await service.selectBase('b2');
+      releaseFirst();
+      await settle();
+
+      expect(service.selectedBaseId()).toBe('b2');
+      expect(rpc.getReview).not.toHaveBeenCalled();
+      expect(service.reviewSourceId()).toBeNull();
+    });
   });
 
   // -------------------------------------------------------------------------

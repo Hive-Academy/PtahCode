@@ -335,6 +335,10 @@ export class KnowledgeStateService implements MessageHandler {
     // now would only lead to that refusal. The refreshed list shows the source
     // as running, and the pane polls until the import is over.
     if (await this.isImporting(sourceId, baseId)) return;
+    // The read above can finish after the user chose another base. A review
+    // for the first base must not open under the second.
+    const selected = this._selectedBaseId();
+    if (selected !== null && selected !== baseId) return;
     await this.openReview(sourceId);
   }
 
