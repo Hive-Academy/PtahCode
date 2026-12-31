@@ -527,8 +527,9 @@ describe('KnowledgeStateService', () => {
 
     it('drops a review that is read after another base was chosen', async () => {
       rpc.listBases.mockResolvedValue({ bases: [base('b1'), base('b2')] });
-      // s1 stays in the list of b2, so only the base comparison can drop
-      // the late review of b1.
+      // Choosing b2 closes the review, so the review number or the base
+      // comparison can drop this late read. The spec "opened again after b2
+      // was chosen" is the one that tests the base comparison alone.
       rpc.listSources.mockImplementation((baseId: string) =>
         Promise.resolve({
           sources:
@@ -952,6 +953,40 @@ describe('KnowledgeStateService', () => {
 
       expect(service.commitReceipt()?.sourceTitle).toBe('Source s1');
       expect(service.reviewSourceId()).toBe('s2');
+      expect(shownDocuments()).toEqual(['doc-of-s2']);
+    });
+
+    // Nothing closes the review here, so only the base comparison can drop it.
+    it('shows no error for a failed review of a base that is not selected', async () => {
+      await service.selectBase('b2');
+
+      const opening = service.openReview('s1', 'b1');
+      reads[0].fail('The read timed out');
+      await opening;
+
+      expect(service.reviewState()).not.toBe('error');
+      expect(service.error()).toBeNull();
+    });
+
+    // The base stays selected here, so only the review number can drop it.
+    it('shows no error for a review that failed after the user closed it', async () => {
+      const opening = service.openReview('s1', 'b1');
+      service.closeReview();
+      reads[0].fail('The read timed out');
+      await opening;
+
+      expect(service.reviewState()).toBe('idle');
+      expect(service.error()).toBeNull();
+    });
+
+    it('keeps the review of s2 when the read of s1 fails late', async () => {
+      const first = service.openReview('s1', 'b1');
+      await openReady('s2');
+      reads[0].fail('The read timed out');
+      await first;
+
+      expect(service.reviewState()).toBe('ready');
+      expect(service.error()).toBeNull();
       expect(shownDocuments()).toEqual(['doc-of-s2']);
     });
 
