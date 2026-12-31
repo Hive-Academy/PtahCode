@@ -444,6 +444,32 @@ describe('KnowledgeStateService', () => {
       expect(service.reviewSourceId()).toBe('s1');
     });
 
+    it('shows no error for a review that failed after another base was chosen', async () => {
+      rpc.listBases.mockResolvedValue({ bases: [base('b1'), base('b2')] });
+      rpc.listSources.mockImplementation((baseId: string) =>
+        Promise.resolve({
+          sources: [source(baseId === 'b1' ? 's1' : 's2', baseId)],
+        }),
+      );
+      await service.refreshBases();
+      let failReview: () => void = () => undefined;
+      rpc.getReview.mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            failReview = () => reject(new Error('The review is gone'));
+          }),
+      );
+
+      const opening = service.openReview('s1', 'b1');
+      await service.selectBase('b2');
+      failReview();
+      await opening;
+
+      expect(service.selectedBaseId()).toBe('b2');
+      expect(service.error()).toBeNull();
+      expect(service.reviewState()).not.toBe('error');
+    });
+
     it('opens the review of a source that is missing from the list', async () => {
       rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
       rpc.listSources.mockRejectedValue(new Error('offline'));

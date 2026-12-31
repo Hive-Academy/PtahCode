@@ -764,6 +764,13 @@ export class KnowledgeStateService implements MessageHandler {
       this._reviewPendingChunkCount.set(review.pendingChunkCount);
       this._reviewState.set('ready');
     } catch (error: unknown) {
+      // A failure the user has left behind is not shown: another base was
+      // chosen, or the review no longer points at this source.
+      const selected = this._selectedBaseId();
+      if (baseId !== undefined && selected !== null && selected !== baseId) {
+        return;
+      }
+      if (this._reviewSourceId() !== sourceId) return;
       this._reviewState.set('error');
       this._error.set(messageOf(error, 'The review could not be read.'));
     }
