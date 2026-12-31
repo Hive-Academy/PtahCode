@@ -504,6 +504,8 @@
   border: 1px solid var(--surface-border, oklch(var(--b3)));
   background: oklch(var(--b3));
   font-size: 0.71875rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .bd-tools-list {
@@ -583,6 +585,7 @@
   flex-direction: column;
   gap: 0.1875rem;
   font-size: 0.75rem;
+  overflow-wrap: anywhere;
   color: var(--state-ink-err, oklch(var(--er)));
 }
 
