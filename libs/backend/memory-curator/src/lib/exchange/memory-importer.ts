@@ -1,0 +1,157 @@
+/**
+ * Reads the memory section of an export file and stores its items for review.
+ *
+ * Every item is inserted quarantined and unscoped. It becomes active only when
+ * the user restores it.
+ */
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
+import { blankToNull } from '@ptah-extension/shared';
+import type { MemoryStore } from '../memory.store';
+import { sha256Hex } from '../memory-writer.adapter';
+import {
+  MEMORY_KINDS,
+  MEMORY_TIERS,
+  validateMemoryExportSection,
+  type MemoryExportItem,
+  type MemoryExportSection,
+} from './memory-exchange-format';
+import { MemoryExchangeRedactor } from './memory-exchange-redaction';
+
+/** The quarantine reason of an imported memory that waits for the user. */
+export const MEMORY_IMPORT_QUARANTINE_REASON = 'import:pending-review';
+
+const ITEMS_PER_TURN = 50;
+
+type DuplicateIdentity = Pick<
+  MemoryExportItem,
+  'tier' | 'kind' | 'subject' | 'content'
+>;
+
+/** Same tier, kind, subject (any case) and content (any whitespace). */
+function duplicateKey(item: DuplicateIdentity): string {
+  return JSON.stringify([
+    item.tier,
+    item.kind,
+    (item.subject ?? '').trim().toLowerCase(),
+    sha256Hex(item.content.replace(/\s+/g, ' ').trim()),
+  ]);
+}
+
+/** The keys of the unscoped memories, active or not, an item may duplicate. */
+function existingKeys(
+  store: MemoryStore,
+  items: readonly MemoryExportItem[],
+  redactor: MemoryExchangeRedactor,
+): Set<string> {
+  const keys = new Set<string>();
+  for (const tier of MEMORY_TIERS) {
+    for (const kind of MEMORY_KINDS) {
+      const subjects = new Set(
+        items
+          .filter((item) => item.tier === tier && item.kind === kind)
+          .map((item) => blankToNull(item.subject)),
+      );
+      if (subjects.size === 0) continue;
+      const rows = store.listUnscopedForDuplicateCheck({
+        tier,
+        kind,
+        subjects: [...subjects],
+      });
+      for (const row of rows) {
+        // The file holds redacted text, so the stored text is compared the
+        // same way. Otherwise an own export would not match its source.
+        keys.add(
+          duplicateKey({
+            tier,
+            kind,
+            subject: row.subject,
+            content: redactor.text(row.content),
+          }),
+        );
+      }
+    }
+  }
+  return keys;
+}
+
+function clampToUnit(value: number): number {
+  return Math.max(0, Math.min(1, value));
+}
+
+/** The same estimate that the curator stores. */
+function estimateTokens(text: string): number {
+  return Math.max(1, Math.ceil(text.length / 4));
+}
+
+async function insertForReview(
+  store: MemoryStore,
+  item: MemoryExportItem,
+): Promise<void> {
+  const chunks =
+    item.chunks.length > 0 ? item.chunks : [{ ord: 0, text: item.content }];
+  await store.insertMemoryWithChunks(
+    {
+      tier: item.tier,
+      kind: item.kind,
+      type: item.type,
+      subject: item.subject,
+      content: item.content,
+      salience: clampToUnit(item.salience),
+      decayRate: clampToUnit(item.decayRate),
+      request: item.request,
+      investigated: item.investigated,
+      learned: item.learned,
+      completed: item.completed,
+      nextSteps: item.nextSteps,
+      concepts: item.concepts,
+      files: item.files,
+      pinned: false,
+      workspaceRoot: null,
+      sessionId: null,
+      quarantine: { reason: MEMORY_IMPORT_QUARANTINE_REASON },
+    },
+    chunks.map(({ ord, text }) => ({
+      ord,
+      text,
+      tokenCount: estimateTokens(text),
+    })),
+  );
+}
+
+/** Validates an untrusted section and redacts it as the exporter does. */
+export function parseMemoryExportSection(raw: unknown): MemoryExportSection {
+  const section = validateMemoryExportSection(raw);
+  const redactor = new MemoryExchangeRedactor();
+  return {
+    scope: section.scope,
+    items: section.items.map((item) => redactor.item(item)),
+  };
+}
+
+/**
+ * Inserts each item that is not an exact duplicate. The section is checked as
+ * a whole before the first write. If a write fails, the rows already written
+ * stay quarantined.
+ */
+export async function importMemoryExportSection(
+  store: MemoryStore,
+  section: MemoryExportSection,
+): Promise<{ importedCount: number; duplicateCount: number }> {
+  const { items } = parseMemoryExportSection(section);
+  const known = existingKeys(store, items, new MemoryExchangeRedactor());
+  let importedCount = 0;
+  let duplicateCount = 0;
+  for (const [index, item] of items.entries()) {
+    // The database writes are synchronous; a large file must not block the host.
+    if (index > 0 && index % ITEMS_PER_TURN === 0) await yieldToEventLoop();
+    const key = duplicateKey(item);
+    if (known.has(key)) {
+      duplicateCount += 1;
+      continue;
+    }
+    await insertForReview(store, item);
+    known.add(key);
+    importedCount += 1;
+  }
+  return { importedCount, duplicateCount };
+}

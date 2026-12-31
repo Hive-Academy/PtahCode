@@ -651,6 +651,10 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       concepts_json: JSON.stringify(conceptsArr),
       files_json: JSON.stringify(filesArr),
     };
+    if (insert.quarantine) {
+      params['quarantined_at'] = now;
+      params['quarantine_reason'] = insert.quarantine.reason;
+    }
     return {
       id,
       now,
@@ -707,17 +711,19 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     embeddings: ChunkEmbeddings,
   ): void {
     const db = this.connection.db;
+    // One statement, so a quarantined row is never active, not even briefly.
+    const quarantined = 'quarantined_at' in row.params;
     db.prepare(
       `INSERT INTO memories (id, owner_bot_id, session_id, workspace_root, tier, kind, subject, content,
          source_message_ids, salience, decay_rate, hits, pinned,
          created_at, updated_at, last_used_at, archived_at, expires_at,
          request, investigated, learned, completed, next_steps,
-         type, concepts_json, files_json)
+         type, concepts_json, files_json${quarantined ? ', quarantined_at, quarantine_reason' : ''})
        VALUES (@id, @owner_bot_id, @session_id, @workspace_root, @tier, @kind, @subject, @content,
          @source_message_ids, @salience, @decay_rate, @hits, @pinned,
          @created_at, @updated_at, @last_used_at, @archived_at, @expires_at,
          @request, @investigated, @learned, @completed, @next_steps,
-         @type, @concepts_json, @files_json)`,
+         @type, @concepts_json, @files_json${quarantined ? ', @quarantined_at, @quarantine_reason' : ''})`,
     ).run(row.params);
     const insertConceptStmt = db.prepare(
       `INSERT INTO memory_concepts_fts(memory_id, concept) VALUES (?, ?)`,
@@ -900,6 +906,35 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       )
       .all(subject, tier, ...pred.params) as MemoryRow[];
     return rows.map(rowToMemory);
+  }
+
+  /**
+   * The unscoped, unowned rows of one tier and kind that an import may
+   * duplicate, active or quarantined. A `null` subject matches rows without
+   * one; text matches trimmed and without ASCII case.
+   */
+  listUnscopedForDuplicateCheck(filter: {
+    readonly tier: MemoryTier;
+    readonly kind: MemoryKind;
+    readonly subjects: readonly (string | null)[];
+  }): ReadonlyArray<{ id: string; subject: string | null; content: string }> {
+    const pred = partitionPredicate(unowned(null), 'exact', '');
+    const named = filter.subjects.filter((s) => s !== null);
+    return this.connection.db
+      .prepare(
+        `SELECT id, subject, content FROM memories
+          WHERE tier = ? AND kind = ? AND (${pred.sql})
+            AND ((? AND subject IS NULL)
+              OR TRIM(LOWER(subject)) IN
+                 (SELECT TRIM(LOWER(value)) FROM json_each(?)))`,
+      )
+      .all(
+        filter.tier,
+        filter.kind,
+        ...pred.params,
+        named.length < filter.subjects.length ? 1 : 0,
+        JSON.stringify(named),
+      ) as Array<{ id: string; subject: string | null; content: string }>;
   }
 
   /**
@@ -1364,8 +1399,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
         owner === null ? 0 : 1,
       );
       const existingRow = readSourceIdsStmt.get(id) as
-        | { source_message_ids: string | null }
-        | undefined;
+        { source_message_ids: string | null } | undefined;
       const mergedSourceIds = mergeSourceMessageIds(
         existingRow?.source_message_ids ?? null,
         opts.sourceMessageIds ?? [],
