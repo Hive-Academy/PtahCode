@@ -122,8 +122,10 @@ export class BotDraftCardComponent {
   protected readonly editBuffer = signal<BotDraftInput>(h.EMPTY_DRAFT_INPUT);
   protected readonly editError = computed(() => {
     const { whyBot, instructions } = this.editBuffer();
-    if (!whyBot.trim()) return 'Why a bot is required.';
-    if (!instructions.trim()) return 'Instructions are required.';
+    if (!whyBot.trim())
+      return { field: 'whyBot', message: 'Why a bot is required.' };
+    if (!instructions.trim())
+      return { field: 'instructions', message: 'Instructions are required.' };
     return null;
   });
   protected readonly editAllowToolsText = signal('');
@@ -233,9 +235,16 @@ export class BotDraftCardComponent {
     diagnostics: BotDraftView['diagnostics'];
     runtime: BotDraftInput['runtime'];
   } | null>(null);
-  private readonly diagnostics = computed(
-    () => this.workingCheck()?.diagnostics ?? this.draft()?.diagnostics ?? [],
-  );
+  private readonly diagnostics = computed(() => {
+    const stored = this.draft()?.diagnostics ?? [];
+    const local = this.workingCheck()?.diagnostics;
+    if (!local) return stored;
+    // A newer bot blocks the draft whatever the user selected in the card.
+    const code = 'REVISION_CONFLICT';
+    return local.some((item) => item.code === code)
+      ? local
+      : [...local, ...stored.filter((item) => item.code === code)];
+  });
   protected readonly missingSkillIds = computed(() => {
     const missing = h.extractUnresolvedSkillDiagnostics(this.diagnostics());
     return [...new Set(this.workingDefinition().skills)].filter((id) =>

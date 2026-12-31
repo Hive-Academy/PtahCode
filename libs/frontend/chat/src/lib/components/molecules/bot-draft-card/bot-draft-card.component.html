@@ -809,6 +809,12 @@
                 [id]="'bd-edit-why-' + instanceId"
                 [value]="editBuffer().whyBot"
                 maxlength="500"
+                [invalid]="editError()?.field === 'whyBot'"
+                [attr.aria-describedby]="
+                  editError()?.field === 'whyBot'
+                    ? 'bd-edit-error-' + instanceId
+                    : null
+                "
                 required
                 (input)="updateEditField('whyBot', inputValue($event))"
               ></textarea>
@@ -838,6 +844,12 @@
                 dir="auto"
                 [id]="'bd-edit-instr-' + instanceId"
                 [value]="editBuffer().instructions"
+                [invalid]="editError()?.field === 'instructions'"
+                [attr.aria-describedby]="
+                  editError()?.field === 'instructions'
+                    ? 'bd-edit-error-' + instanceId
+                    : null
+                "
                 required
                 (input)="updateEditField('instructions', inputValue($event))"
               ></textarea>
@@ -870,7 +882,13 @@
             </div>
           </div>
           @if (editError(); as error) {
-            <p class="bd-issue bd-issue-err" role="alert">{{ error }}</p>
+            <p
+              class="bd-issue bd-issue-err"
+              role="alert"
+              [id]="'bd-edit-error-' + instanceId"
+            >
+              {{ error.message }}
+            </p>
           }
           <div class="bd-edit-actions">
             <div class="bd-actions">

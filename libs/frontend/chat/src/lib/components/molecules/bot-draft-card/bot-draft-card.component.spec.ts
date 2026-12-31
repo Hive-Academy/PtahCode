@@ -1350,6 +1350,22 @@ describe('BotDraftCardComponent', () => {
     await flushMicrotasks();
     fixture.detectChanges();
     expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
+    // A later conflict of the stored draft counts next to the local check.
+    currentDraft = {
+      ...currentDraft,
+      diagnostics: [
+        {
+          code: 'REVISION_CONFLICT',
+          message: 'Bot revision changed.',
+          severity: 'error',
+        },
+      ],
+    };
+    await TestBed.inject(BotDraftClient).get(DRAFT_ID);
+    fixture.detectChanges();
+    expect(blockerText(fixture)).toContain(
+      'Bot changed after this draft was made.',
+    );
   });
 
   it.each([
@@ -1513,6 +1529,16 @@ describe('BotDraftCardComponent', () => {
       fixture.detectChanges();
       expect(el(fixture).textContent).toContain(message);
       expect(buttonByText(fixture, 'Save draft edits').disabled).toBe(true);
+      expect(area.getAttribute('aria-invalid')).toBe('true');
+      expect(
+        requireEl(el(fixture), '#' + area.getAttribute('aria-describedby'))
+          .textContent,
+      ).toContain(message);
+      area.value = 'Filled in';
+      area.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(area.getAttribute('aria-invalid')).not.toBe('true');
+      expect(area.hasAttribute('aria-describedby')).toBe(false);
     },
   );
 

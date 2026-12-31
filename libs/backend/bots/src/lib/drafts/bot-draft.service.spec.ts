@@ -1306,6 +1306,33 @@ describe('BotDraftService', () => {
       expect(updated.status).toBe('updated');
     });
 
+    it('does not renew an expired update whose bot changed since the proposal', async () => {
+      const { service, bots, caller, viewer, advance } = createHarness(10_000);
+      const targetId = makeUuid(51);
+      bots.bots.set(targetId, makeBotRecord(targetId, { revision: 2 }));
+      const { draftId } = await service.proposeUpdate(
+        {
+          botId: targetId,
+          expectedRevision: 2,
+          changes: { instructions: 'Updated instructions' },
+          rationale: 'Tighten checks',
+        },
+        caller,
+      );
+      advance(BOT_DRAFT_LIMITS.idleTtlMs + 1);
+      const expired = await service.view(draftId, viewer);
+      expect(expired.status).toBe('expired');
+      expect(expired.cannotRenew).toBeUndefined();
+
+      bots.bots.set(targetId, makeBotRecord(targetId, { revision: 3 }));
+      expect((await service.view(draftId, viewer)).cannotRenew).toBe(true);
+      await expectDraftError(
+        service.renew({ draftId }, viewer),
+        'REVISION_CONFLICT',
+      );
+      expect((await service.view(draftId, viewer)).status).toBe('expired');
+    });
+
     it('expires update drafts lazily when target bot is archived or deleted, and supports expireDue/expireSession', async () => {
       const { service, bots, caller, viewer, advance } = createHarness(10_000);
       const targetId = makeUuid(50);
@@ -2357,8 +2384,14 @@ describe('BotDraftService', () => {
 
   describe('enable and change notifications', () => {
     it('enables a created disabled bot without editing its body, is idempotent if already enabled, and enforces checks', async () => {
-      const { service, bots, caller, viewer, setDesktopControlActive } =
-        createHarness();
+      const {
+        service,
+        bots,
+        caller,
+        viewer,
+        setDesktopControlActive,
+        onChanged,
+      } = createHarness();
 
       const proposed = await service.propose(
         {
@@ -2392,6 +2425,7 @@ describe('BotDraftService', () => {
         viewer,
       );
       expect(accepted.enabled).toBe(false);
+      onChanged.mockClear();
 
       // Viewer without workspace -> NOT_FOUND
       await expectDraftError(
@@ -2498,6 +2532,8 @@ describe('BotDraftService', () => {
       bots.bots.delete(accepted.botId);
       expect(await shown()).toMatchObject({ enabled: false, removed: true });
       bots.bots.set(accepted.botId, enabledBot);
+
+      expect(onChanged.mock.calls).toEqual([[[proposed.draftId]]]);
 
       // Already enabled -> returns unchanged without another setEnabled call
       const alreadyEnabled = await service.enable(

@@ -436,7 +436,8 @@ export class BotDraftService {
         row.status === 'expired' &&
         (this.now() >= row.absoluteExpiresAt ||
           row.draftRevision >= BOT_DRAFT_LIMITS.revisionsMax ||
-          (row.operation === 'update' && !targetView)),
+          (row.operation === 'update' &&
+            (!targetView || targetBot?.revision !== targetView.baseRevision))),
     });
   }
 
@@ -513,6 +514,7 @@ export class BotDraftService {
       expectedRevision: bot.revision,
       enabled: true,
     });
+    this.notifyChanged([row.draftId]);
     return {
       botId: updated.id,
       revision: updated.revision,
@@ -597,6 +599,10 @@ export class BotDraftService {
       const target = await this.deps.bots.get(row.targetBotId);
       if (!target || target.archivedAt !== null) {
         throw new BotDraftError('NOT_FOUND', 'Target bot no longer exists.');
+      }
+      // An accept of this draft can never pass, so a renewal has no use.
+      if (row.baseRevision !== null && target.revision !== row.baseRevision) {
+        throw new BotDraftError('REVISION_CONFLICT');
       }
     }
     this.limits.enforcePendingLimits(
