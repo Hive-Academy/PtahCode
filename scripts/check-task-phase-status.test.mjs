@@ -86,6 +86,14 @@ test('a header with a PR column and a state column, or a phase column, is report
     '| # | PR | State | Batches |',
     '| Step | Pull requests | Status |',
     '| Phases | PRs | Batches |',
+    '| Phase | PR # | State | Batches |',
+    '| Phase | PR link | State | Batches |',
+    '| Phase | PR number | State | Batches |',
+    '| Phase | PR (link) | State |',
+    '| Phase | PR/branch | State |',
+    '| Phase name | PR | Merged? |',
+    '| PR | State |',
+    '| PR | Title | Status |',
   ];
   for (const header of headers) {
     const md = `${header}\n|---|---|---|---|\n| A | #1 | open | 1 |\n`;
@@ -194,11 +202,59 @@ test('a fence in a list item is a fence: the open table after it is still read',
     ),
     [],
   );
-  // A list fence that is never closed fails.
-  assert.match(
-    phaseProblems('- ```sh\n  x\n\n' + table('open')).join(),
-    /never closed/,
+});
+
+const both = (md) => [md, md.replace(/\n/g, '\r\n')];
+
+test('a list fence that ends by dedent, without a closer, is reported and the table after it is read', () => {
+  const cases = [
+    '- ```sh\n  x\n\n' + table('open'),
+    // The probe: no closer, an open table, then another list fence.
+    '- ```sh\n  x\n\n' + table('open') + '\n- ```sh\n  y\n  ```\n',
+    '1. ```sh\n   x\n\n' + table('open') + '\n```sh\ny\n```\n',
+  ];
+  for (const md of cases.flatMap(both)) {
+    const problems = phaseProblems(md);
+    assert.match(problems.join('\n'), /without a closing fence/, md);
+    assert.match(problems.join('\n'), /is open/, md);
+  }
+  // A list fence that reaches the end of the file is never closed.
+  assert.match(phaseProblems('- ```sh\n  x\n  y\n').join(), /never closed/);
+});
+
+test('a nested or numbered list fence has its own closer, 4 or more spaces deep', () => {
+  const later = '\n```sh\ny\n```\n';
+  const open = [
+    '- a\n  - ```sh\n    x\n    ```\n\n' + table('open') + later,
+    '10. ```sh\n    x\n    ```\n\n' + table('open') + later,
+    '1. a\n   - ```sh\n     x\n     ```\n\n' + table('open') + later,
+    '- a\n  - ~~~\n    x\n    ~~~\n\n' + table('open') + later,
+  ];
+  for (const md of open.flatMap(both)) {
+    const problems = phaseProblems(md);
+    assert.equal(problems.length, 1, md);
+    assert.match(problems[0], /is open/, md);
+  }
+  // The same fences before a merged table and no later fence pass.
+  const merged = '- a\n  - ```sh\n    x\n    ```\n\n' + table('merged');
+  for (const md of both(merged)) assert.deepEqual(phaseProblems(md), []);
+});
+
+test('only a real closer ends a fence: a list marker or a deep indent does not', () => {
+  // `- ``` ` inside a plain fence is text.
+  assert.deepEqual(
+    phaseProblems('```sh\n- ```\n' + table('open') + '```\n'),
+    [],
   );
+  assert.match(
+    phaseProblems('```sh\n- ```\nx\n```\n\n' + table('open'))[0],
+    /is open/,
+  );
+  // A closer more than 3 spaces deeper than the content column is text.
+  const deep = '- ```sh\n  x\n          ```\n  y\n  ```\n\n' + table('open');
+  const problems = phaseProblems(deep);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /is open/);
 });
 
 test('a fence with a backtick in its info string is inline code, not a fence', () => {

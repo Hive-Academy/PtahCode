@@ -12,12 +12,14 @@
 // A row is closed when its State is `merged`, `cancelled` or `dropped`
 // (emphasis marks, links and case are ignored). This is not a Markdown parser.
 // It reads only that form and fails closed on anything that looks like a phase
-// table but is not: a header with a Phase and a PR column in another shape (no
-// outer pipes, other columns, in a quote or a list), a header with no separator,
+// table but is not: a header with a PR column and a Phase, State or Status
+// column in another shape (no outer pipes, other columns, in a quote or a list;
+// a list of other PRs needs other column names or a code fence), a header with
+// no separator,
 // a row with the wrong number of cells, a table with no rows, a table that is
-// not followed by a blank line, and a code fence that is never closed. Text in
-// a closed code fence is not read, so examples go in a fence. Prose has no
-// effect.
+// not followed by a blank line, and a code fence that is never closed (a fence
+// in a list item also ends where the list item ends). Text in a closed code
+// fence is not read, so examples go in a fence. Prose has no effect.
 //
 // `status:` is read with parseTaskFile, the reader of the task carrier gate.
 // A gated task with no context.md gives a warning (a one-PR task needs none).
@@ -51,20 +53,28 @@ const plain = (cell) =>
     .trim()
     .toLowerCase();
 
-// A header line that names a phase table, in any shape. Whole column names
-// only: "Phase 1 | PR #12 is merged." is prose. A line is a header when it has a
-// phase column and a PR column, or a PR column and a state or status column.
+// A header line that names a phase table, in any shape. A line is a header when
+// it has a PR column and a Phase, State or Status column. Whole column names
+// are compared, so "Phase 1 | PR #12 is merged." is prose. The line below a real
+// header is a separator row, and prose has none: with a separator the names may
+// continue ("PR #", "PR link", "Phase name").
 const PHASE_NAMES = new Set(['phase', 'phases']);
 const PR_NAMES = new Set(['pr', 'prs', 'pull request', 'pull requests']);
 const STATE_NAMES = new Set(['state', 'status']);
+const isSeparatorRow = (line) =>
+  line.includes('|') && /^[\s>|:-]*-[\s>|:-]*$/.test(line);
 
-function looksLikeHeader(line) {
+function looksLikeHeader(line, next) {
   if (!line.includes('|')) return false;
   const names = cells(line.replace(/^[\s>]*([-*+]\s+|\d+[.)]\s+)?/, '')).map(
     plain,
   );
-  const has = (set) => names.some((name) => set.has(name));
-  return has(PR_NAMES) && (has(PHASE_NAMES) || has(STATE_NAMES));
+  const has = (set, prefix) =>
+    names.some((name) => set.has(name) || (prefix && prefix.test(name)));
+  const loose = isSeparatorRow(next ?? '');
+  const pr = has(PR_NAMES, loose ? /^(prs?|pull requests?)\b/ : null);
+  const phase = has(PHASE_NAMES, loose ? /^phases?\b/ : null);
+  return pr && (phase || has(STATE_NAMES));
 }
 
 const isCanonicalHeader = (line) =>
@@ -73,30 +83,32 @@ const isCanonicalHeader = (line) =>
 
 const isSeparator = (line) => /^\|(\s*:?-+:?\s*\|){4}\s*$/.test(line);
 
-// An opening fence, or null. A fence may start after a list marker (`- ```sh`);
-// its content then sits at the column of the fence characters, and its closer is
-// indented by up to 3 spaces more than that. A closing fence has the same
-// character, at least the same length and no info string.
+// An opening fence, or null. A fence may start after a list marker (`- ```sh`,
+// also nested); its content then sits at the column of the fence characters. A
+// closing fence has the same character, at least the same length and no info
+// string, and is indented by at most 3 spaces (a list fence: 3 more than its
+// column). A non-blank line left of the column of a list fence ends the list
+// item, and with it the fence.
 function fenceOf(line) {
-  const match =
-    /^ {0,3}(?:(?:[-*+]|\d{1,9}[.)]) {1,4})?(`{3,}|~{3,})(.*)$/.exec(line);
-  if (!match || (match[1][0] === '`' && match[2].includes('`'))) return null;
+  const match = /^( *)((?:[-*+]|\d{1,9}[.)]) {1,4})?(`{3,}|~{3,})(.*)$/.exec(
+    line,
+  );
+  if (!match || (!match[2] && match[1].length > 3)) return null;
+  if (match[3][0] === '`' && match[4].includes('`')) return null;
   return {
-    char: match[1][0],
-    length: match[1].length,
-    info: match[2].trim(),
-    column: line.indexOf(match[1]),
+    char: match[3][0],
+    length: match[3].length,
+    list: Boolean(match[2]),
+    column: match[1].length + (match[2] ?? '').length,
   };
 }
 
-// The closer of `fence`, at most 3 spaces deeper than the opener content.
-const closesFence = (fence, line) => {
-  const found = fenceOf(line);
-  if (!found || found.char !== fence.char) return false;
-  if (found.length < fence.length || found.info) return false;
-  if (/^\s*(?:[-*+]|\d{1,9}[.)])\s/.test(line)) return false;
-  return line.search(/\S/) <= fence.column + 3;
-};
+function closesFence(fence, line) {
+  const match = /^( *)(`{3,}|~{3,})[ \t]*$/.exec(line);
+  if (!match || match[2][0] !== fence.char) return false;
+  const limit = fence.list ? fence.column + 3 : 3;
+  return match[2].length >= fence.length && match[1].length <= limit;
+}
 
 /** What is wrong with the phase tables of a context.md: a list of messages. */
 export function phaseProblems(contextMd) {
@@ -105,18 +117,28 @@ export function phaseProblems(contextMd) {
   let fence = null;
   for (let i = 0; i < lines.length; i++) {
     if (fence) {
-      if (closesFence(fence, lines[i])) fence = null;
-      continue;
+      if (closesFence(fence, lines[i])) {
+        fence = null;
+        continue;
+      }
+      const indent = lines[i].search(/\S/);
+      if (!fence.list || indent < 0 || indent >= fence.column) continue;
+      problems.push(
+        `line ${i + 1}: a code fence in a list item ends here without a closing fence`,
+      );
+      fence = null;
     }
     const found = fenceOf(lines[i]);
     if (found) {
       fence = found;
       continue;
     }
-    if (!looksLikeHeader(lines[i])) continue;
+    if (!looksLikeHeader(lines[i], lines[i + 1])) continue;
     const at = `line ${i + 1}`;
     if (!isCanonicalHeader(lines[i])) {
-      problems.push(`${at}: a phase table header is not in the canonical form`);
+      problems.push(
+        `${at}: this looks like a phase table (a PR column with a Phase, State or Status column) but is not in the canonical form`,
+      );
       continue;
     }
     if (!isSeparator(lines[i + 1] ?? '')) {

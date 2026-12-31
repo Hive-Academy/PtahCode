@@ -182,7 +182,7 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   `| Phase | PR | State | Batches |`, a separator line, one row per line, no quote, list or
   code block. A phase table means `in_progress` until every row is `merged`, `cancelled` or
   `dropped`, whatever the number of PRs. A changed `task.md` that says `in_review` fails the PR
-  check while a row is open or a phase table is not in that form. The task board and close-out
+  check while a row is open or a phase table (a PR column with a Phase, State or Status column) is not in that form. The task board and close-out
   read a merged PR as the end of the task, so until they know phases (a follow-up) use this
   procedure: the program task has no PR branch or session link of its own; each PR is delivered
   by its own child task (`parent:` the program task), which links to the program table and does
@@ -191,16 +191,16 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   session that merges a PR marks its row `merged` in the next change to the program task. After
   the last phase PR merges, a small bookkeeping docs PR (subject `docs(task-specs): ...`, not a
   phase row) marks the last row and sets the program task to `in_review`. After that PR merges,
-  call `ptah_task_close_out { taskId, workspaceRoot, branch, prNumber }` with its branch and
-  number, and check the run with `ptah_task_close_out_status { runId }`. After review and merge,
+  update local `main` and call `ptah_task_close_out { taskId, workspaceRoot, branch, prNumber }`
+  with its branch (merge evidence) and number (cross-check), and check the run with `ptah_task_close_out_status { runId }`. After review and merge,
   the host shows
   the task as `done` from the close-out store without rewriting the carrier, and starts close-out in the background: task memory curation, learning,
   and cleanup evaluation. Skill-trajectory harvest no longer runs on Stop. It runs as the
   close-out learning step, or explicitly through `skillSynthesis:harvestSpecs`.
   To start or retry close-out by hand for a task with a merged PR
   (status in_progress, in_review or done; without a session link, in_review or done, and pass
-  `branch` and `prNumber` as merge evidence), call
-  `ptah_task_close_out { taskId, workspaceRoot }` and read it with
+  `branch` as merge evidence, `prNumber` as a cross-check), call
+  `ptah_task_close_out { taskId, workspaceRoot, branch?, prNumber? }` and read it with
   `ptah_task_close_out_status { runId }`. The manual cleanup hook
   `ptah_task_cleanup_completed { runId, taskId, workspaceRoot }` retries the cleanup steps; it
   returns `pending-user-approval` unless the opt-in setting below allows removal.

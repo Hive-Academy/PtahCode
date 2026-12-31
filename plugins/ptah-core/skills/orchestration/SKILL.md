@@ -264,7 +264,7 @@ Every tool call in any agent or lane resends its whole thread, so cost is reques
    changed export outside the diff (found with `ptah_lsp_references`; `ptah_get_dependents` only widens the
    candidate files). Fixes follow rule 4's severity rules and the revise cap of agent-lanes §6, which the
    review does not reset. Defects still open after that go to the user before any push. Both reviews run on
-   every task, also when the run had one phase.
+   every pushed task, also when the run had one phase.
 6. **Short updates.** Keep orchestrator messages brief; no status message per notification.
 
 ## References — load on demand, never all at once
