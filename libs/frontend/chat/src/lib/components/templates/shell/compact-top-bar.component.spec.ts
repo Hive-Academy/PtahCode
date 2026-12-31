@@ -171,7 +171,9 @@ describe('CompactTopBarComponent', () => {
 
     const full = el.querySelector('.max-\\[479\\.98px\\]\\:hidden');
     expect(full?.textContent).toBe('PtahCode - Claude (subscription)');
-    const short = el.querySelector('span[aria-hidden="true"].hidden');
+    const short = el.querySelector(
+      '[aria-hidden="true"] > .hidden.max-\\[479\\.98px\\]\\:inline',
+    );
     expect(short?.textContent).toBe('PtahCode - Claude');
   });
 

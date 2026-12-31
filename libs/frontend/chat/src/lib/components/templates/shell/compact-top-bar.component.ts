@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -22,6 +23,7 @@ import { ShellMoreMenuComponent } from './shell-more-menu.component';
   imports: [
     CommandCenterVoiceIndicatorComponent,
     LucideAngularModule,
+    NgTemplateOutlet,
     NotificationCenterComponent,
     PtahIconButtonDirective,
     ShellMoreMenuComponent,
@@ -107,6 +109,30 @@ import { ShellMoreMenuComponent } from './shell-more-menu.component';
         </button>
       }
 
+      <!-- Title and subtitle, shared by both headings below. The sighted
+           subtitle is aria-hidden (full or short text by width); a visually
+           hidden copy of the full subtitle is what a screen reader reads, so
+           the short text never replaces it. -->
+      <ng-template #titleLines>
+        <span
+          class="truncate text-sm font-semibold leading-tight text-base-content max-[479.98px]:text-[13px]"
+          >{{ title() }}</span
+        >
+        @if (subtitle(); as sub) {
+          <span
+            class="truncate text-[11px] leading-tight text-base-content-muted max-[479.98px]:text-[10px]"
+            aria-hidden="true"
+            ><span class="max-[479.98px]:hidden">{{ sub }}</span
+            ><span class="hidden max-[479.98px]:inline">{{
+              shortSubtitle()
+            }}</span></span
+          >
+          <span class="sr-only" data-testid="compact-top-bar-subtitle">{{
+            sub
+          }}</span>
+        }
+      </ng-template>
+
       <div class="min-w-0 flex-1">
         @if (titleOpensDrawer() && !showBack()) {
           <h1 class="min-w-0">
@@ -117,47 +143,14 @@ import { ShellMoreMenuComponent } from './shell-more-menu.component';
               [attr.aria-label]="accessibleTitle()"
               (click)="openNavigation()"
             >
-              <span
-                class="truncate text-sm font-semibold leading-tight text-base-content max-[479.98px]:text-[13px]"
-                >{{ title() }}</span
-              >
-              @if (subtitle(); as sub) {
-                <span
-                  class="truncate text-[11px] leading-tight text-base-content-muted max-[479.98px]:text-[10px]"
-                  ><span class="max-[479.98px]:hidden">{{ sub }}</span
-                  ><span
-                    class="hidden max-[479.98px]:inline"
-                    aria-hidden="true"
-                    >{{ shortSubtitle() }}</span
-                  ></span
-                >
-              }
+              <ng-container [ngTemplateOutlet]="titleLines" />
             </button>
           </h1>
         } @else {
           <h1
             class="flex min-h-[44px] min-w-0 flex-col justify-center px-1.5 max-[479.98px]:min-h-10"
           >
-            <span
-              class="truncate text-sm font-semibold leading-tight text-base-content max-[479.98px]:text-[13px]"
-              >{{ title() }}</span
-            >
-            @if (subtitle(); as sub) {
-              <!-- Sighted text: the full or the short subtitle by width. A
-                   screen reader gets the full text from the copy below at
-                   every width, so the short text never replaces it. -->
-              <span
-                class="truncate text-[11px] leading-tight text-base-content-muted max-[479.98px]:text-[10px]"
-                aria-hidden="true"
-                ><span class="max-[479.98px]:hidden">{{ sub }}</span
-                ><span class="hidden max-[479.98px]:inline">{{
-                  shortSubtitle()
-                }}</span></span
-              >
-              <span class="sr-only" data-testid="compact-top-bar-subtitle">{{
-                sub
-              }}</span>
-            }
+            <ng-container [ngTemplateOutlet]="titleLines" />
           </h1>
         }
       </div>
