@@ -29,6 +29,7 @@ import {
   type Admission,
   type Answer,
   type Card,
+  type ChangeOutcome,
   type EditFence,
   type EngineHandle,
   type EngineItem,
@@ -43,6 +44,7 @@ import {
   type RemoteQueryBinding,
   type RemoteSession,
   type Respondent,
+  type SettleChange,
 } from './remote-admission.types';
 import type {
   HookInput,
@@ -208,8 +210,11 @@ export function createEditFence(
   let onDrained: (() => void) | null = null;
   let closed = false;
   // Set when a setter gave no answer: the CLI can then run in either mode, so
-  // edits are denied until a later change is acknowledged.
+  // edits are denied until that answer comes or a later change is acknowledged.
   let uncertain = false;
+  // The newest change that the CLI acknowledged or left without an answer. A
+  // late answer counts only while its own change is still this one.
+  let latest: symbol | null = null;
   let tail: Promise<void> = Promise.resolve();
 
   const drain = async (): Promise<void> => {
@@ -222,7 +227,10 @@ export function createEditFence(
     }
   };
 
-  const applyBehindGate = async (apply: () => Promise<void>): Promise<void> => {
+  const applyBehindGate = async (
+    send: () => Promise<void>,
+    settle?: SettleChange,
+  ): Promise<void> => {
     if (closed) throw new RemoteAdmissionError('The work was stopped');
     let open = (): void => undefined;
     const held = new Promise<void>((resolve) => (open = resolve));
@@ -230,13 +238,35 @@ export function createEditFence(
     try {
       await drain();
       if (closed) throw new RemoteAdmissionError('The work was stopped');
+      const change = Symbol('permission change');
+      const wasCertain = !uncertain;
+      const sent = send();
       try {
-        await bounded(apply(), ackMs, 'The permission change');
-        uncertain = false;
+        await bounded(sent, ackMs, 'The permission change');
       } catch (error) {
-        if (error instanceof TimeoutError) uncertain = true;
+        if (error instanceof TimeoutError) {
+          uncertain = true;
+          latest = change;
+          // On the tail, so that a change that already runs ends first.
+          const settleLate = (outcome: ChangeOutcome): void => {
+            tail = tail.then(() => {
+              if (closed || latest !== change) return;
+              // A refusal proves the earlier mode only when that was certain.
+              if (outcome === 'refused' && !wasCertain) return;
+              uncertain = false;
+              settle?.(outcome, true);
+            });
+          };
+          void sent.then(
+            () => settleLate('acknowledged'),
+            () => settleLate('refused'),
+          );
+        } else settle?.('refused', false);
         throw error;
       }
+      latest = change;
+      uncertain = false;
+      settle?.('acknowledged', false);
     } finally {
       gate = null;
       open();
@@ -259,8 +289,8 @@ export function createEditFence(
     settle(toolUseId) {
       if (released.delete(toolUseId) && released.size === 0) onDrained?.();
     },
-    change(apply) {
-      const next = tail.then(() => applyBehindGate(apply));
+    change(send, settle) {
+      const next = tail.then(() => applyBehindGate(send, settle));
       // The caller gets this rejection; it must not block the next change.
       tail = next.then(
         () => undefined,
@@ -569,7 +599,8 @@ class RemoteWork implements EngineHandle {
       },
       spawn: (options, onStderr) => this.spawn(options, onStderr),
       permissionReached: (toolUseId) => this.fence.settle(toolUseId),
-      changeLevel: (level, apply) => this.changeLevel(level, apply),
+      changeLevel: (level, send, settle) =>
+        this.changeLevel(level, send, settle),
       attachQuery: (query) => (this.query = query),
       observe: (message) => this.observe(message),
       streamEnded: () => {
@@ -602,16 +633,22 @@ class RemoteWork implements EngineHandle {
 
   private async changeLevel(
     level: PermissionLevel,
-    apply: () => Promise<void>,
+    send: () => Promise<void>,
+    settle?: (outcome: ChangeOutcome) => void,
   ): Promise<void> {
     const own = this.changing;
-    await this.fence.change(async () => {
-      await apply();
-      if (this.live) this.confirmMode(level, own);
-      else this.mode = level;
+    await this.fence.change(send, (outcome, late) => {
+      settle?.(outcome);
+      if (outcome === 'refused') return;
+      if (!this.live) {
+        this.mode = level;
+        return;
+      }
+      const live = this.confirmMode(level, own);
+      // The worker publishes the change that it asked for, with its author. It
+      // was told that a late one failed, so that one is published here.
+      if (late || !own) this.notify(live);
     });
-    // The worker publishes the change that it asked for, with its author.
-    if (!own && this.live) this.notify(this.live);
   }
 
   private async holdEdit(

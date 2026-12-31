@@ -3,6 +3,7 @@ import type {
   AISessionConfig,
   AuthEnv,
   ISdkPermissionHandler,
+  PermissionLevel,
   SessionId,
 } from '@ptah-extension/shared';
 import type {
@@ -33,9 +34,10 @@ function makeBinding() {
     hooks: { PreToolUse: [{ matcher: 'Edit', hooks: [jest.fn()] }] },
     spawn: jest.fn(),
     permissionReached: jest.fn(),
-    changeLevel: jest.fn((_level: string, apply: () => Promise<void>) =>
-      fence.change(apply),
-    ),
+    changeLevel: jest.fn<
+      Promise<void>,
+      Parameters<RemoteQueryBinding['changeLevel']>
+    >((_level, send, settle) => fence.change(send, settle)),
     attachQuery: jest.fn(),
     observe: jest.fn(),
     streamEnded: jest.fn(),
@@ -158,6 +160,69 @@ describe('permission level of a session', () => {
       expect(h.rec.permissionLevel).toBe('auto-edit');
     },
   );
+});
+
+describe('permission level of a remote session without an answer in time', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  async function late(from: PermissionLevel, to: PermissionLevel) {
+    const h = withRecord(true);
+    h.rec.permissionLevel = from;
+    let answer = (_error?: Error): void => undefined;
+    h.query.setPermissionMode.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve, reject) => {
+          answer = (error) => (error ? reject(error) : resolve(undefined));
+        }),
+    );
+    const change = h.control.setSessionPermissionLevel(TAB, to);
+    const rejected = expect(change).rejects.toThrow('in time');
+    await jest.advanceTimersByTimeAsync(0);
+    const pending = h.rec.permissionLevel;
+    await jest.advanceTimersByTimeAsync(10_000);
+    await rejected;
+    return {
+      ...h,
+      pending,
+      answer: async (error?: Error) => {
+        answer(error);
+        await jest.advanceTimersByTimeAsync(0);
+      },
+    };
+  }
+
+  it.each([
+    ['ask', 'yolo', 'ask'],
+    ['ask', 'auto-edit', 'ask'],
+    ['plan', 'ask', 'plan'],
+    ['yolo', 'ask', 'ask'],
+    ['auto-edit', 'plan', 'plan'],
+  ] as const)(
+    'keeps the stricter level from %s to %s until the answer',
+    async (from, to, stricter) => {
+      const h = await late(from, to);
+      expect(h.pending).toBe(stricter);
+      expect(h.rec.permissionLevel).toBe(stricter);
+      await h.answer();
+      expect(h.rec.permissionLevel).toBe(to);
+    },
+  );
+
+  it('goes back to the earlier level after a late refusal', async () => {
+    const h = await late('yolo', 'ask');
+    await h.answer(new Error('rejected'));
+    expect(h.rec.permissionLevel).toBe('yolo');
+  });
+
+  it('keeps the stricter level when the next change is refused', async () => {
+    const h = await late('yolo', 'ask');
+    h.query.setPermissionMode.mockRejectedValueOnce(new Error('rejected'));
+    await expect(
+      h.control.setSessionPermissionLevel(TAB, 'auto-edit'),
+    ).rejects.toThrow('rejected');
+    expect(h.rec.permissionLevel).toBe('ask');
+  });
 });
 
 describe('effort of a session', () => {

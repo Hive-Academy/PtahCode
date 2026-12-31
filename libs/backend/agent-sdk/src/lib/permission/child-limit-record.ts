@@ -145,6 +145,14 @@ const LEVEL_RANK: Record<ChildSessionLevel, number> = {
 
 /** The stricter of two levels. A missing level is ignored. */
 export function narrowerChildLevel(
+  a: ChildSessionLevel,
+  b: ChildSessionLevel,
+): ChildSessionLevel;
+export function narrowerChildLevel(
+  a: ChildSessionLevel | undefined,
+  b: ChildSessionLevel | undefined,
+): ChildSessionLevel | undefined;
+export function narrowerChildLevel(
   a: ChildSessionLevel | undefined,
   b: ChildSessionLevel | undefined,
 ): ChildSessionLevel | undefined {

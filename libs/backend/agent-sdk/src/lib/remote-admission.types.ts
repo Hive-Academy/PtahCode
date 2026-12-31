@@ -203,15 +203,24 @@ export interface RemoteQueryBinding {
   ): PtahSpawnedProcess;
   /** The permission callback of a tool call began. */
   permissionReached(toolUseId: string): void;
-  /** Runs a permission change behind the edit fence. */
+  /**
+   * Runs a permission change behind the edit fence. `settle` runs when the
+   * outcome is known, which can be after this call rejected for a timeout.
+   */
   changeLevel(
     level: PermissionLevel,
-    apply: () => Promise<void>,
+    send: () => Promise<void>,
+    settle?: (outcome: ChangeOutcome) => void,
   ): Promise<void>;
   attachQuery(query: { interrupt(): Promise<unknown> }): void;
   observe(message: SDKMessage): void;
   streamEnded(): void;
 }
+
+/** `refused` means that the mode before the change still applies. */
+export type ChangeOutcome = 'acknowledged' | 'refused';
+/** `late` means that the change was already rejected for its timeout. */
+export type SettleChange = (outcome: ChangeOutcome, late: boolean) => void;
 
 /**
  * Orders edits against permission changes. The CLI reads the mode after
@@ -225,8 +234,11 @@ export interface EditFence {
   enter(toolUseId: string, signal?: AbortSignal): Promise<boolean>;
   /** The edit reached its permission callback or has a result. */
   settle(toolUseId: string): void;
-  /** `apply` calls the setter and commits the level after the acknowledgment. */
-  change(apply: () => Promise<void>): Promise<void>;
+  /**
+   * `send` calls the setter. `settle` commits or undoes the level once the
+   * outcome is known. It never runs for a change that a newer one replaced.
+   */
+  change(send: () => Promise<void>, settle?: SettleChange): Promise<void>;
   /** Denies held and later edits and refuses later changes. */
   close(): void;
 }

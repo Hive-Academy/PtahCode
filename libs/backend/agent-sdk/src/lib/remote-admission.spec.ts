@@ -72,7 +72,7 @@ function setup(over: Partial<RemoteAdmissionWiring> = {}) {
   const setter = jest.fn(async (mode: Mode) => {
     trace.push(`setter:${mode}`);
   });
-  const committed: Mode[] = [];
+  const settled: string[] = [];
   const query = {
     interrupt: async () => {
       trace.push('interrupt');
@@ -106,10 +106,11 @@ function setup(over: Partial<RemoteAdmissionWiring> = {}) {
   const session = {
     send,
     setMode: (mode: Mode) =>
-      required(binding).changeLevel(mode, async () => {
-        await setter(mode);
-        committed.push(mode);
-      }),
+      required(binding).changeLevel(
+        mode,
+        () => setter(mode),
+        (outcome) => settled.push(`${mode}:${outcome}`),
+      ),
     abort: jest.fn(() => {
       trace.push('abort');
     }),
@@ -162,7 +163,7 @@ function setup(over: Partial<RemoteAdmissionWiring> = {}) {
     trace,
     table,
     setter,
-    committed,
+    settled,
     query,
     session,
     spawner,
@@ -276,7 +277,7 @@ describe('permission changes', () => {
     await expect(h.handle.change('yolo', id('op2'))).rejects.toThrow(
       'sdk refused',
     );
-    expect(h.committed).toEqual(['ask']);
+    expect(h.settled).toEqual(['ask:acknowledged', 'yolo:refused']);
     expect(
       await h.hook('PreToolUse', { tool_name: 'Edit', tool_use_id: 'e' }),
     ).toEqual({ systemMessage: 'ask' });
@@ -357,6 +358,140 @@ describe('permission changes', () => {
       confirmed: { mode: 'plan' },
       changedBy: null,
     });
+  });
+});
+
+describe('a permission change without an answer in time', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  /** Sends a change whose setter answers only when the test says so. */
+  async function late(
+    h: Awaited<ReturnType<typeof running>>,
+    mode: Mode,
+    by: 'worker' | 'host' = 'worker',
+  ) {
+    let answer = (_error?: Error): void => undefined;
+    h.setter.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          answer = (error) => (error ? reject(error) : resolve());
+        }),
+    );
+    let failure: unknown;
+    const change =
+      by === 'worker'
+        ? h.handle.change(mode, id('op'))
+        : h.session.setMode(mode);
+    void Promise.resolve(change).catch((error: unknown) => (failure = error));
+    await jest.advanceTimersByTimeAsync(9_999);
+    expect(failure).toBeUndefined();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(failure).toEqual(
+      expect.objectContaining({
+        message: 'The permission change did not finish in time',
+      }),
+    );
+    return async (error?: Error) => {
+      answer(error);
+      await flush();
+    };
+  }
+  const edit = (h: ReturnType<typeof setup>, tool_use_id: string) =>
+    h.hook('PreToolUse', { tool_name: 'Edit', tool_use_id });
+  const denied = { hookSpecificOutput: { permissionDecision: 'deny' } };
+  const lives = (h: ReturnType<typeof setup>) =>
+    h.items.filter((item) => !('kind' in item));
+
+  it.each([
+    ['worker', { mine: false }],
+    ['host', null],
+  ] as const)(
+    'publishes the mode when the answer of a %s change comes late',
+    async (by, changedBy) => {
+      const h = await running();
+      const answer = await late(h, 'yolo', by);
+      expect(h.settled).toEqual([]);
+      expect(lives(h)).toEqual([]);
+      expect(await edit(h, 'a')).toMatchObject(denied);
+
+      await answer();
+      expect(h.settled).toEqual(['yolo:acknowledged']);
+      expect(lives(h)).toEqual([
+        expect.objectContaining({
+          revision: 2,
+          confirmed: expect.objectContaining({ mode: 'yolo' }),
+          changedBy: changedBy && expect.objectContaining(changedBy),
+        }),
+      ]);
+      expect(await edit(h, 'b')).toEqual({ systemMessage: 'yolo' });
+      h.bound().permissionReached('b');
+      expect(await h.handle.change('ask', id('next'))).toMatchObject({
+        revision: 3,
+      });
+    },
+  );
+
+  it('ignores the late answer after a newer change was confirmed', async () => {
+    const h = await running();
+    const answer = await late(h, 'yolo');
+    await h.handle.change('ask', id('next'));
+    await answer();
+    expect(h.settled).toEqual(['ask:acknowledged']);
+    expect(lives(h)).toEqual([]);
+    expect(await edit(h, 'a')).toEqual({ systemMessage: 'ask' });
+  });
+
+  it('ignores the late answer after a newer change got no answer', async () => {
+    const h = await running();
+    const first = await late(h, 'yolo');
+    const second = await late(h, 'ask');
+    await first();
+    expect(h.settled).toEqual([]);
+    expect(await edit(h, 'a')).toMatchObject(denied);
+    await second();
+    expect(h.settled).toEqual(['ask:acknowledged']);
+    expect(lives(h)).toHaveLength(1);
+  });
+
+  it('publishes the late answer after a newer change was refused', async () => {
+    const h = await running();
+    const answer = await late(h, 'yolo');
+    h.setter.mockRejectedValueOnce(new Error('sdk refused'));
+    await expect(h.handle.change('ask', id('next'))).rejects.toThrow(
+      'sdk refused',
+    );
+    expect(await edit(h, 'a')).toMatchObject(denied);
+    await answer();
+    expect(h.settled).toEqual(['ask:refused', 'yolo:acknowledged']);
+    expect(lives(h)).toHaveLength(1);
+  });
+
+  it('keeps the earlier mode after a late refusal', async () => {
+    const h = await running();
+    const answer = await late(h, 'yolo');
+    await answer(new Error('sdk refused'));
+    expect(h.settled).toEqual(['yolo:refused']);
+    expect(lives(h)).toEqual([]);
+    expect(await edit(h, 'a')).toEqual({ systemMessage: 'auto-edit' });
+  });
+
+  it('proves nothing with a late refusal while an earlier change is open', async () => {
+    const h = await running();
+    await late(h, 'yolo');
+    const second = await late(h, 'ask');
+    await second(new Error('sdk refused'));
+    expect(h.settled).toEqual([]);
+    expect(await edit(h, 'a')).toMatchObject(denied);
+  });
+
+  it('ignores an answer after the stop', async () => {
+    const h = await running();
+    const answer = await late(h, 'yolo');
+    await h.handle.stop();
+    await answer();
+    expect(h.settled).toEqual([]);
+    expect(lives(h)).toEqual([]);
   });
 });
 

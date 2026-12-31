@@ -14,6 +14,7 @@
  * eagerly by the facade.
  */
 
+import { narrowerChildLevel } from '../../permission/child-limit-record';
 import { resolveSdkPermissionMode } from '../../permission/sdk-permission-mode';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SubagentRegistryService } from '@ptah-extension/vscode-core';
@@ -926,13 +927,26 @@ export class SessionControl {
     // frontend naming), so a live toggle re-gates THIS session only. It changes
     // only after the SDK acknowledged the mode: a rejection keeps the previous
     // level, and Ptah and the CLI never disagree.
-    const change = async (): Promise<void> => {
-      await query.setPermissionMode(sdkMode);
-      session.permissionLevel = applied;
-    };
-
     try {
-      await (remoteQuery ? remoteQuery.changeLevel(applied, change) : change());
+      if (remoteQuery) {
+        // The answer can be late. Until it comes, the stricter level applies.
+        let previous = session.permissionLevel;
+        await remoteQuery.changeLevel(
+          applied,
+          async () => {
+            previous = session.permissionLevel;
+            session.permissionLevel = narrowerChildLevel(previous, applied);
+            await query.setPermissionMode(sdkMode);
+          },
+          (outcome) => {
+            session.permissionLevel =
+              outcome === 'acknowledged' ? applied : previous;
+          },
+        );
+      } else {
+        await query.setPermissionMode(sdkMode);
+        session.permissionLevel = applied;
+      }
       this.logger.info(
         `[SessionLifecycle] Permission level set for ${sessionId}`,
       );
