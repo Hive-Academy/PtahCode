@@ -13698,7 +13698,10 @@ describe('bot draft tools (ptah_bot_*)', () => {
     expect(botTools.map((t) => t.name)).toEqual([...BOT_DRAFT_TOOL_NAMES]);
     for (const tool of botTools) {
       expect(tool._meta?.['anthropic/alwaysLoad']).toBeUndefined();
-      expect(tool._meta?.['anthropic/maxResultSizeChars']).toBe(8000);
+      // The chat card parses the reply of the two propose tools.
+      expect(tool._meta?.['anthropic/maxResultSizeChars']).toBe(
+        tool.name.startsWith('ptah_bot_propose') ? 16_000 : 8000,
+      );
     }
 
     const childDeps = buildDeps({
