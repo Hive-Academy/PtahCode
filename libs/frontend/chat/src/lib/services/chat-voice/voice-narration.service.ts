@@ -50,9 +50,12 @@ const NO_STAMP: NarrationStamp = {
 const MAX_QUEUED_STAMPS = 100;
 
 /**
- * Asks the model of the chat session that owns live voice for a spoken block.
- * No chat runtime takes a new system prompt inside a session, so the request
- * travels with the message in a `<system-reminder>` block.
+ * Asks the model of the chat session that owns live voice for invisible
+ * spoken blocks: an opening block before the first tool call and a closing
+ * block with the result. A first message gets the full instruction, later
+ * messages a short reminder, and the first message after voice ends a stop
+ * line. No chat runtime takes a new system prompt inside a session, so each
+ * request travels with the message in a `<system-reminder>` block.
  */
 @Injectable({ providedIn: 'root' })
 export class VoiceNarrationService {
