@@ -19,6 +19,8 @@ import {
   type LocalKnowledgeEmbedder,
 } from '../pipeline/knowledge-pipeline';
 import { redactLocalPaths } from '../pipeline/display-redaction';
+import { extractMarkdown } from '../pipeline/extractors';
+import { judgeQuality } from '../pipeline/quality-gate';
 import { KnowledgeStore } from '../store/knowledge.store';
 import {
   EXCHANGE_LIMITS,
@@ -780,6 +782,42 @@ maybe('the knowledge exchange file', () => {
       expect(store.documentIdsWithChunks(source.id)).toEqual(
         new Set([documents[1].id]),
       );
+    });
+
+    it('judges a text with control characters as a local file is judged', async () => {
+      const bells = '\u0007'.repeat(100);
+      const damaged = PROSE.replace('fifty', `fi${bells}fty`);
+      const split = `${SECRET.slice(0, 12)}\u0007${SECRET.slice(12)}`;
+      const file = forge(exportFile((await seed()).baseId), (base) => {
+        const [first, second] = base.sources[0].documents;
+        first.text = damaged;
+        second.text = `${PROSE} Use ${split} here.`;
+        second.title = `Bell ${split}`;
+      });
+      const { baseId } = await importKnowledgeExport(
+        receiver,
+        parseKnowledgeExport(JSON.stringify(file)),
+      );
+
+      const local = extractMarkdown(Buffer.from(damaged), 'a.md');
+      expect(local.removedControlCharacters).toBe(100);
+      const verdict = judgeQuality(local, 0);
+      expect(verdict.reason).toBe('damaged-encoding');
+
+      const { store } = receiver;
+      const [source] = store.listSources(baseId);
+      const [first, second] = store.listDocuments(source.id);
+      expect(first).toMatchObject({
+        extractedText: local.text,
+        qualityStatus: verdict.status,
+        qualityReason: verdict.message,
+      });
+      expect(store.effectiveDecision(source.id, first.id)).toBeNull();
+      // One stray character is no damage, but it must not hide a credential.
+      expect(second.qualityStatus).toBe('flagged');
+      const shown = `${second.title} ${second.extractedText}`;
+      expect(shown).not.toContain('\u0007');
+      expect(shown).not.toContain('A1b2C3d4');
     });
 
     it('drops and counts a link that has no target here', async () => {

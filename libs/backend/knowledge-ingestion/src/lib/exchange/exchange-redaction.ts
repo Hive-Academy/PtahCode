@@ -11,6 +11,7 @@ import {
   redactPath,
   redactUrl,
 } from '../pipeline/display-redaction';
+import { stripControlCharacters } from '../pipeline/extractors';
 import { scanSecrets, type SecretScanResult } from '../pipeline/quality-gate';
 import {
   EXCHANGE_LIMITS,
@@ -54,6 +55,14 @@ function rootMatcher(roots: readonly string[]): RegExp | null {
   return new RegExp(alternatives.join('|'), 'gi');
 }
 
+export interface RedactedBody extends SecretScanResult {
+  readonly removedControlCharacters: number;
+}
+
+/**
+ * Control characters go first in every rule: one inside a credential or a path
+ * would hide it from the rules that follow.
+ */
 export class ExchangeRedactor {
   private readonly roots: RegExp | null;
 
@@ -70,13 +79,18 @@ export class ExchangeRedactor {
    * A document body. Only KNOWN roots are removed: the generic path rule would
    * turn `/api/users` in a code sample into `[path]`.
    */
-  body(text: string): SecretScanResult {
-    return scanSecrets(this.withoutRoots(text));
+  body(text: string): RedactedBody {
+    const stripped = stripControlCharacters(text);
+    return {
+      ...scanSecrets(this.withoutRoots(stripped.text)),
+      removedControlCharacters: stripped.removed,
+    };
   }
 
   /** Short free text: a name, a title, a reason, a note. */
   text(value: string, maxLength: number = EXCHANGE_LIMITS.label): string {
-    return scanSecrets(redactLocalPaths(this.withoutRoots(value))).text.slice(
+    const { text } = stripControlCharacters(value);
+    return scanSecrets(redactLocalPaths(this.withoutRoots(text))).text.slice(
       0,
       maxLength,
     );
@@ -112,7 +126,9 @@ export class ExchangeRedactor {
    * segment, keeps only its last segment.
    */
   relativePath(path: string): string {
-    const normalized = path.trim().replaceAll('\\', '/');
+    const normalized = stripControlCharacters(path)
+      .text.trim()
+      .replaceAll('\\', '/');
     const segments = normalized
       .split('/')
       .filter((part) => part !== '' && part !== '.' && part !== '..');

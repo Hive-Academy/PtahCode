@@ -151,7 +151,7 @@ class BaseImporter {
         origin: document.origin,
         hadInvalidBytes: false,
         hadUnterminatedFence: false,
-        removedControlCharacters: 0,
+        removedControlCharacters: scanned.removedControlCharacters,
       },
       scanned.redactedCount,
     );

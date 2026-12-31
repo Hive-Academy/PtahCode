@@ -21,6 +21,7 @@ import {
   KNOWLEDGE_ORIGINS,
   KNOWLEDGE_SOURCE_KINDS,
 } from '@ptah-extension/knowledge-contracts';
+import { stripControlCharacters } from '../pipeline/extractors';
 
 export const KNOWLEDGE_EXCHANGE_FORMAT = 'ptah-knowledge-base';
 export const KNOWLEDGE_EXCHANGE_VERSION = 1;
@@ -105,7 +106,9 @@ export function calendarDateOrNull(value: string | null): string | null {
 }
 
 const label = z.string().max(EXCHANGE_LIMITS.label);
-const requiredLabel = label.refine((value) => value.trim().length > 0);
+const requiredLabel = label.refine(
+  (value) => stripControlCharacters(value).text.trim().length > 0,
+);
 const prose = z.string().max(EXCHANGE_LIMITS.prose);
 const location = z.string().min(1).max(EXCHANGE_LIMITS.location);
 const sourceRef = z.string().regex(/^s\d{1,6}$/);
