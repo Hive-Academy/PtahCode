@@ -15,8 +15,8 @@ is rejected with GH013 ("Changes must be made through a pull request") - run
 
 ## Scope
 
-Restructure `.github/workflows/sync-release-branch.yml` (and teach the `prepare` job of
-`publish-electron.yml` to decide a push by its merged pull request, see item 3):
+Restructure `.github/workflows/sync-release-branch.yml` (and add a `gate` job to
+`publish-electron.yml` that decides a push by its merged pull request, see item 3):
 
 1. Push the built commit (or main itself for a fast-forward) to a throwaway
    `sync/release-<target>-<run_id>-<run_attempt>` branch instead of `release/<target>`.

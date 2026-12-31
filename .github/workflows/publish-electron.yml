@@ -136,6 +136,11 @@ jobs:
   #     the push is a release. Never publish on doubt.
   # A manual start and the weekly schedule skip the lookup, as before. A commit
   # that starts with `chore(release):` (the version bump) is skipped as before.
+  # Any other event fails the job. Note: GitHub counts an open pull request as
+  # merged when its head becomes part of the base, so while a sync pull request
+  # is open, merge or close it before a release pull request is merged. Two
+  # matches fail the gate, and a direct push that completes the open sync pull
+  # request is judged as that sync pull request.
   gate:
     runs-on: ubuntu-latest
     if: >-
@@ -163,11 +168,6 @@ jobs:
           LOOKUP_SLEEP_SECONDS: '5'
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" != "push" ]; then
-            echo "proceed=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
           stop() {
             echo "::error::$1 Nothing was published. Start Publish Electron by hand if this push is a release."
             {
@@ -177,6 +177,15 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           }
+
+          case "$EVENT_NAME" in
+            push) ;;
+            workflow_dispatch | schedule)
+              echo "proceed=true" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+            *) stop "Unexpected event '$EVENT_NAME'." ;;
+          esac
 
           ATTEMPT=1
           while true; do
@@ -202,17 +211,21 @@ jobs:
           done
 
           NUMBER="$(jq -r '.number' <<<"$PULLS")"
-          if jq -e --arg repo "$REPO" --arg base "$BASE_BRANCH" --arg p "$SYNC_HEAD_PATTERN" \
-            '.repo == $repo and .base == $base and (.head | test($p))' <<<"$PULLS" >/dev/null; then
+          IS_SYNC=0
+          jq -e --arg repo "$REPO" --arg base "$BASE_BRANCH" --arg p "$SYNC_HEAD_PATTERN" \
+            '.repo == $repo and .base == $base and (.head | test($p))' <<<"$PULLS" >/dev/null || IS_SYNC=$?
+          if [ "$IS_SYNC" -eq 0 ]; then
             echo "proceed=false" >> "$GITHUB_OUTPUT"
             {
               echo "### :information_source: No publish run for a sync merge"
               echo
               echo "$SHA is the merge of pull request #$NUMBER, made by the Sync Release Branch workflow. Nothing was published. Start Publish Electron by hand when a release is wanted."
             } >> "$GITHUB_STEP_SUMMARY"
-          else
+          elif [ "$IS_SYNC" -eq 1 ]; then
             echo "proceed=true" >> "$GITHUB_OUTPUT"
             echo "$SHA is the merge of pull request #$NUMBER, which is not a sync pull request. Publishing goes on." >> "$GITHUB_STEP_SUMMARY"
+          else
+            stop "Could not tell whether pull request #$NUMBER is a sync pull request (jq exit $IS_SYNC)."
           fi
 
   prepare:

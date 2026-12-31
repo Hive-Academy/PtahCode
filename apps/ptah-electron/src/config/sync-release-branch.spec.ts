@@ -213,7 +213,7 @@ describe('publish-electron gate: a merged sync pull request publishes nothing', 
     merged?: boolean;
     sha?: string;
     repo?: string;
-    head?: string;
+    head?: string | null;
     base?: string;
     title?: string;
   }
@@ -225,7 +225,7 @@ describe('publish-electron gate: a merged sync pull request publishes nothing', 
         merged_at: p.merged === false ? null : '2026-01-01T00:00:00Z',
         merge_commit_sha: p.sha ?? SHA,
         head: {
-          ref: p.head ?? 'feat/something',
+          ref: p.head === null ? null : (p.head ?? 'feat/something'),
           repo: { full_name: p.repo ?? REPO },
         },
         base: { ref: p.base ?? 'release/electron' },
@@ -381,6 +381,25 @@ cat "${dir}/resp-$I"
       expect(result.output).toContain('proceed=true');
       expect(result.calls).toBe(0);
     }
+  });
+
+  it('takes its inputs from the event: the exact expressions', () => {
+    expect(lookup.env?.['EVENT_NAME']).toBe('${{ github.event_name }}');
+    expect(lookup.env?.['SHA']).toBe('${{ github.sha }}');
+    expect(lookup.env?.['REPO']).toBe('${{ github.repository }}');
+    expect(GATE.outputs?.['proceed']).toBe(
+      '${{ steps.lookup.outputs.proceed }}',
+    );
+  });
+
+  it('stops on an event it does not know, and on a jq error in the decision', () => {
+    const odd = run([[SYNC]], 'pull_request');
+    expect(odd.status).not.toBe(0);
+    expect(odd.output).not.toContain('proceed');
+    // A pull request without a head name makes the final jq test fail.
+    const broken = run([[{ head: null }]]);
+    expect(broken.status).not.toBe(0);
+    expect(broken.output).not.toContain('proceed=true');
   });
 
   it('is read only: the token, the scopes and no checkout or secret', () => {
