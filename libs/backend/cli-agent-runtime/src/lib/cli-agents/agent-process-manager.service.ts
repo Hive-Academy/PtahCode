@@ -4545,6 +4545,8 @@ export class AgentProcessManager {
 
     const turn = Symbol('lane-turn');
     this.turns.set(tracked, turn);
+    // This message starts a turn again: it is no longer a held one.
+    if (messageId !== undefined) tracked.heldMessageIds?.delete(messageId);
     tracked.rawCommandTurn = isRawCommandDelivery(message, rawBody);
 
     // The continuation is the reason the subprocess was kept alive — stand the
@@ -4615,6 +4617,18 @@ export class AgentProcessManager {
           : await sdkHandle.continue(message);
     } catch (error: unknown) {
       if (!this.isCurrentTurn(tracked, turn)) throw error;
+      // A grant refused the continuation itself (a reopen that a skill lookup
+      // needs): the lane stays live and the message stays queued.
+      if (
+        this.holdGrantRefusedTurn(
+          agentId,
+          tracked,
+          infoBeforeTurn,
+          messageId,
+          error,
+        )
+      )
+        return;
       if (checkPiMessage && error instanceof AgentContinueError) {
         this.handleExit(agentId, 1, null);
         throw error;
@@ -4647,17 +4661,15 @@ export class AgentProcessManager {
         // A grant refused the turn after it started: the lane stays live, and
         // the queued message goes back to the head of its queue.
         if (
-          messageId !== undefined &&
-          isDesktopGrantRefusal(error) &&
-          this.messageRouter.holdRefusedTurn(agentId, tracked, messageId)
-        ) {
-          this.logger.info(
-            '[AgentProcessManager] Turn held by a desktop grant; message kept pending',
-            { agentId },
-          );
-          this.settleHeldTurn(agentId, tracked, infoBeforeTurn, messageId);
+          this.holdGrantRefusedTurn(
+            agentId,
+            tracked,
+            infoBeforeTurn,
+            messageId,
+            error,
+          )
+        )
           return;
-        }
         const errorMessage =
           error instanceof Error ? error.message : String(error);
         this.logger.error('[AgentProcessManager] continued turn error', {
@@ -4689,6 +4701,35 @@ export class AgentProcessManager {
    * queue is offered again once per grant change, so a lane that keeps
    * refusing cannot loop.
    */
+  private holdGrantRefusedTurn(
+    agentId: string,
+    tracked: TrackedAgent,
+    before: AgentProcessInfo,
+    messageId: string | undefined,
+    error: unknown,
+  ): boolean {
+    if (
+      messageId === undefined ||
+      !isDesktopGrantRefusal(error) ||
+      !this.messageRouter.holdRefusedTurn(agentId, tracked, messageId)
+    )
+      return false;
+    this.logger.info(
+      '[AgentProcessManager] Turn held by a desktop grant; message kept pending',
+      { agentId },
+    );
+    this.settleHeldTurn(agentId, tracked, before, messageId);
+    return true;
+  }
+
+  /**
+   * Whether a grant held the last turn of this message and it still waits in
+   * the queue. The dispatcher asks it before it records the message as started.
+   */
+  isTurnHeld(agentId: string, messageId: string): boolean {
+    return this.agents.get(agentId)?.heldMessageIds?.has(messageId) ?? false;
+  }
+
   private settleHeldTurn(
     agentId: string,
     tracked: TrackedAgent,
@@ -4696,6 +4737,7 @@ export class AgentProcessManager {
     messageId: string,
   ): void {
     const heldTurnSeq = tracked.info.turnSeq;
+    (tracked.heldMessageIds ??= new Set()).add(messageId);
     tracked.hasExited = true;
     clearTimeout(tracked.budgetTimer);
     this.flushDelta(agentId);
@@ -5205,11 +5247,21 @@ export class AgentProcessManager {
     );
   }
 
+  /**
+   * Queued work that keeps the subprocess alive: a paused lane with pending
+   * messages, and messages that wait for a desktop grant to end (held by a
+   * refused turn, or left queued while a grant was active). Releasing the
+   * process would drop them, or hand them to a cold resume that a grant
+   * refuses.
+   */
   private holdsQueuedWork(agentId: string, tracked: TrackedAgent): boolean {
-    return (
-      isLanePaused(tracked) &&
-      this.messageRouter.hasPendingWork(agentId, tracked)
-    );
+    const waiting =
+      isLanePaused(tracked) ||
+      desktopApprovalGuard.isGrantActive() ||
+      [...(tracked.heldMessageIds ?? [])].some((id) =>
+        tracked.pendingMessages.some((entry) => entry.messageId === id),
+      );
+    return waiting && this.messageRouter.hasPendingWork(agentId, tracked);
   }
 
   private clearIdleRelease(tracked: TrackedAgent): void {

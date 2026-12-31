@@ -577,6 +577,90 @@ describe('AgentProcessManager desktop grant check at launch', () => {
     expect(lane.next).toHaveBeenCalledTimes(3);
   });
 
+  it('holds a message whose continuation a grant refused, instead of failing the lane', async () => {
+    const lane = idleLane();
+    // The grant starts after the launch check, and `continue()` itself is
+    // refused, as for a skill lookup that needs a reopen: not the turn it
+    // returns.
+    lane.next.mockImplementationOnce(async () => {
+      grantActive = true;
+      throw lane.refusal;
+    });
+    const outcome = await lane.internals.messageRouter.route(
+      lane.ticket.agentId,
+      lane.tracked as never,
+      '/skill do it',
+      lane.manager,
+      'queue',
+    );
+    await lane.microtasks();
+
+    expect(outcome.mode).not.toBe('unsupported');
+    expect(lane.tracked.pendingMessages).toMatchObject([
+      { text: '/skill do it', cliSessionId: 's1' },
+    ]);
+    const id = String(lane.tracked.pendingMessages[0]?.['messageId']);
+    expect(lane.manager.getAgentMessageStatus(lane.ticket.agentId, id)).toEqual(
+      { status: 'pending' },
+    );
+    expect(lane.tracked.info['status']).toBe('completed');
+    expect(lane.handle.abort.signal.aborted).toBe(false);
+    expect(lane.settled).not.toHaveBeenCalled();
+    expect(lane.manager.isTurnHeld(lane.ticket.agentId, id)).toBe(true);
+  });
+
+  it('keeps a held message alive past the idle release and delivers it when the grant ends', async () => {
+    const lane = idleLane();
+    lane.tracked.sdkAbortController = new AbortController();
+    const outcome = await lane.internals.messageRouter.route(
+      lane.ticket.agentId,
+      lane.tracked as never,
+      'direct text',
+      lane.manager,
+      'queue',
+    );
+    expect(outcome).toMatchObject({ mode: 'start-turn' });
+    grantActive = true;
+    lane.turns[0]?.(lane.refusal);
+    await lane.microtasks();
+    expect(lane.tracked.pendingMessages).toHaveLength(1);
+
+    // The idle window passes while the grant is still active.
+    await jest.advanceTimersByTimeAsync(60 * 60 * 1000);
+    expect(lane.tracked.subprocessReleased).toBeFalsy();
+    expect(lane.tracked.pendingMessages).toHaveLength(1);
+    expect(lane.handle.abort.signal.aborted).toBe(false);
+
+    // The grant ends: the held message goes out on the same live lane.
+    grantActive = false;
+    desktopApprovalGuard.notifyGrantEnded();
+    await lane.microtasks();
+    expect(lane.next).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a message that a flush left queued during a grant past the idle release', async () => {
+    const lane = idleLane();
+    lane.tracked.sdkAbortController = new AbortController();
+    lane.tracked.pendingMessages = [
+      { messageId: 'wait-1', cliSessionId: 's1', text: 'wait for the grant' },
+    ];
+    grantActive = true;
+    await lane.internals.messageRouter.flushPending(
+      lane.ticket.agentId,
+      lane.tracked as never,
+      lane.manager,
+    );
+    expect(lane.next).not.toHaveBeenCalled();
+    (
+      lane.internals as unknown as {
+        scheduleIdleRelease: (agentId: string) => void;
+      }
+    ).scheduleIdleRelease(lane.ticket.agentId);
+    await jest.advanceTimersByTimeAsync(60 * 60 * 1000);
+    expect(lane.tracked.subprocessReleased).toBeFalsy();
+    expect(lane.tracked.pendingMessages).toHaveLength(1);
+  });
+
   it('lets a handle launch pass with no grant active', () => {
     const { manager } = makeHarness();
     const ticket = manager.beginSpawn(request);

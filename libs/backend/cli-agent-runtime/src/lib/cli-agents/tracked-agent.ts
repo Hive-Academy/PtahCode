@@ -87,6 +87,11 @@ export interface TrackedAgent {
   hasExited: boolean;
   /** The grant epoch of the last redispatch after a held turn; one per grant change. */
   heldRedispatchEpoch?: number;
+  /**
+   * Messages whose turn a desktop grant refused and that wait in the queue.
+   * Cleared when the message starts a turn again.
+   */
+  heldMessageIds?: Set<string>;
   /** Cleanup timer handle for TTL-based removal from map */
   cleanupHandle?: NodeJS.Timeout;
   /** Deferred `agent:exited` emit timer (GRACEFUL_EXIT_DELAY); cleared if the

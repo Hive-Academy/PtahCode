@@ -1,0 +1,70 @@
+/**
+ * A turn that a desktop grant held is never recorded as started or completed:
+ * the message waits in the queue and a later delivery starts it.
+ */
+import type { AgentMessageOutcome } from '@ptah-extension/shared';
+import {
+  harness,
+  idOf,
+  settleEvents,
+} from './__fixtures__/agent-message-harness';
+
+const anonymousParent = { kind: 'parent' } as const;
+
+describe('AgentMessageDispatcher with a turn that a grant held', () => {
+  /** The router accepted a direct send, then the grant refused its turn. */
+  function heldDirectSend() {
+    const h = harness();
+    const held = new Set<string>();
+    Object.assign(h.manager, {
+      isTurnHeld: (_agentId: string, messageId: string) => held.has(messageId),
+    });
+    h.setInfo({ status: 'completed' });
+    h.sendToAgent.mockImplementationOnce(
+      async (
+        _id: string,
+        text: string,
+        _delivery?: string,
+        messageId?: string,
+      ): Promise<AgentMessageOutcome> => {
+        if (!messageId) throw new Error('a direct send carries an id');
+        // The refusal came back before the dispatcher wrote `started`: the
+        // message is queued again and the lane record is as before the turn.
+        held.add(messageId);
+        h.tracked.pendingMessages.unshift({
+          messageId,
+          cliSessionId: 'session',
+          text,
+          journaled: true,
+        });
+        return { mode: 'start-turn', messageId };
+      },
+    );
+    return h;
+  }
+
+  it('leaves a direct send queued, not started and not completed', async () => {
+    const h = heldDirectSend();
+    const outcome = await h.coordinator.send(
+      { agentId: h.agentId, message: 'direct' },
+      anonymousParent,
+    );
+    await settleEvents();
+    const id = idOf(outcome);
+    expect(await h.store.get(id)).toMatchObject({ state: 'not-started' });
+    expect(outcome.receipt).toMatchObject({ state: 'accepted' });
+    expect(h.tracked.pendingMessages).toHaveLength(1);
+  });
+
+  it('records a turn as started when it was not held', async () => {
+    const h = harness();
+    Object.assign(h.manager, { isTurnHeld: () => false });
+    h.setInfo({ status: 'running' });
+    h.sendToAgent.mockResolvedValueOnce({ mode: 'start-turn' });
+    const outcome = await h.coordinator.send(
+      { agentId: h.agentId, message: 'direct' },
+      anonymousParent,
+    );
+    expect(outcome.receipt).toMatchObject({ state: 'started' });
+  });
+});

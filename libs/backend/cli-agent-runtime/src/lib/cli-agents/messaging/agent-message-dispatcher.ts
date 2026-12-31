@@ -46,7 +46,7 @@ export type DispatchManager = Pick<
   AgentProcessManager,
   'findAgentInfo' | 'getMessageRoutableAgent' | 'sendToAgent'
 > &
-  Partial<Pick<AgentProcessManager, 'recordAgentNote'>>;
+  Partial<Pick<AgentProcessManager, 'recordAgentNote' | 'isTurnHeld'>>;
 export type DispatchEnvelopeStore = Pick<
   AgentMessageEnvelopeStore,
   'get' | 'transition' | 'markDispatching' | 'toReceipt'
@@ -450,6 +450,10 @@ export class AgentMessageDispatcher {
     }
     if (result.mode === 'queue-next-turn')
       return this.parked(attempt, dispatching, result);
+    // A grant refused the turn before this write: it ran nothing, and the
+    // message is queued again, so it is not started.
+    if (this.deps.manager.isTurnHeld?.(laneId, envelope.id))
+      return this.parked(attempt, dispatching, result);
     const current = this.deps.manager.findAgentInfo(laneId);
     const started = await this.deps.store.transition(
       envelope.id,
@@ -463,7 +467,10 @@ export class AgentMessageDispatcher {
       },
       ['dispatching'],
     );
-    await this.settleIfFinished(laneId);
+    // A turn that a grant held after the write is not finished: the lane's
+    // record went back to before the turn, and settling it would complete it.
+    if (!this.deps.manager.isTurnHeld?.(laneId, envelope.id))
+      await this.settleIfFinished(laneId);
     const latest =
       (await this.deps.store.get(envelope.id)) ?? started ?? dispatching;
     return this.outcome(attempt, result.mode, latest, result.detail);
