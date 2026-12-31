@@ -56,7 +56,7 @@
   };
   /** Unsent chat text that the renderer keeps in this browser, one key per chat. */
   const DRAFTS_KEY_PREFIX = 'ptah.remote.drafts.v1.';
-  /** The random id of the pairing that pair.js or the renderer puts in these keys. */
+  /** The random id that only pair.js writes; the renderer derives the draft key prefix from it and the token. */
   const PAIRING_ID_KEY = 'ptah.remote.pairingId.v1';
   const PROTOCOL_VERSION = 1;
   const FRAME_TYPES = {

@@ -148,12 +148,15 @@ const AGENT_CAPTION_LINGER_MS = 1200;
 const USER_CAPTION_LINGER_MS = 800;
 /** A final clip arrives from the worklet after endUtterance(); give it this long. */
 const FINAL_CLIP_TIMEOUT_MS = 1500;
+const LATE_CLIP_MESSAGE =
+  'The last words did not arrive in time and were left out.';
 const UNDO_WINDOW_MS = 6000;
 const PTT_MIN_HOLD_MS = 250;
 /** Hands-free clips shorter than the legacy 250 ms bar drop known STT cough/thud hallucinations. */
 const SHORT_CLIP_HALLUCINATION_MAX_MS = LEGACY_MIN_UTTERANCE_MS;
 
-type DroppedReason = 'short' | 'noise' | 'echo' | 'control' | 'acknowledgement';
+type DroppedReason =
+  'short' | 'noise' | 'echo' | 'control' | 'acknowledgement' | 'late';
 
 interface OverGroupInfo {
   readonly group: SpeechGroup | null;
@@ -914,7 +917,9 @@ export class VoiceSessionLoop {
 
   /** Speech that is still open, or whose clip has not reached the draft yet. */
   public get hasUnfinishedSpeech(): boolean {
-    return this.utteranceOpen || this.clipPending;
+    return (
+      this.utteranceOpen || this.clipPending || this.finalClipWaiter !== null
+    );
   }
 
   /** True when a finished reply will be spoken aloud rather than only shown. */
@@ -2744,7 +2749,9 @@ export class VoiceSessionLoop {
             ? `Stopped. Say it again to send "${controlWord}".`
             : reason === 'acknowledgement'
               ? 'Ignored a short acknowledgement over playback.'
-              : 'No speech heard; clip was ignored.';
+              : reason === 'late'
+                ? LATE_CLIP_MESSAGE
+                : 'No speech heard; clip was ignored.';
     this.port.state.setToast({ message, tone: 'info' });
     if (reason === 'control') this.controlNotice = this.port.state.toast();
   }
@@ -2938,8 +2945,10 @@ export class VoiceSessionLoop {
     const arrived = new Promise<void>((resolve) => {
       this.finalClipWaiter = resolve;
       timer = setTimeout(() => {
-        if (this.finalClipWaiter === resolve) this.abandonClosingClip();
-        else resolve();
+        if (this.finalClipWaiter === resolve) {
+          this.abandonClosingClip();
+          this.notifyDroppedClip('late');
+        } else resolve();
       }, FINAL_CLIP_TIMEOUT_MS);
     });
     if (ending) capture.endUtterance();
@@ -3052,7 +3061,12 @@ export class VoiceSessionLoop {
     const text = snapshot.text.trim();
     if (!text) {
       const toast = this.port.state.toast();
-      if (!auto && (toast === null || toast !== this.controlNotice))
+      // The notice of words left out explains the empty draft better.
+      if (
+        !auto &&
+        toast?.message !== LATE_CLIP_MESSAGE &&
+        (toast === null || toast !== this.controlNotice)
+      )
         this.port.state.setToast({
           message: 'Nothing to send yet.',
           tone: 'info',

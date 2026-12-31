@@ -1,6 +1,7 @@
 import { v5 as uuidv5 } from 'uuid';
 import {
   REMOTE_DEVICE_TOKEN_STORAGE_KEY as TOKEN_KEY,
+  REMOTE_DRAFT_CLOCK_SKEW_MS,
   REMOTE_DRAFT_MAX_CHARS,
   REMOTE_DRAFT_TTL_MS,
   REMOTE_DRAFTS_KEY_PREFIX as PREFIX,
@@ -240,7 +241,10 @@ describe('RemoteDraftStorage', () => {
     ['no time', '{"text":"x"}'],
     ['wrong text', `{"text":7,"updatedAt":${NOW}}`],
     ['wrong time', '{"text":"x","updatedAt":"today"}'],
-    ['a future time', JSON.stringify(entry('x', NOW + 1))],
+    [
+      'a time far in the future',
+      JSON.stringify(entry('x', NOW + REMOTE_DRAFT_CLOCK_SKEW_MS + 1)),
+    ],
     ['blank text', JSON.stringify(entry('  '))],
     [
       'too long text',
@@ -250,6 +254,13 @@ describe('RemoteDraftStorage', () => {
     storage.setItem(`${OWN}a`, raw);
     expect(openPage(storage).read('a')).toBeUndefined();
     expect(storage.tabIds()).toEqual([]);
+  });
+
+  it('keeps a draft after the phone clock was set back a little', () => {
+    const page = openPage(storage);
+    page.write('a', 'kept');
+    jest.setSystemTime(NOW - REMOTE_DRAFT_CLOCK_SKEW_MS);
+    expect(page.read('a')).toBe('kept');
   });
 
   it('expires a draft after 7 days', () => {

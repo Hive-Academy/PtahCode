@@ -20,6 +20,8 @@ export const REMOTE_DRAFTS_KEY_PREFIX = 'ptah.remote.drafts.v1.';
 export const REMOTE_DEVICE_TOKEN_STORAGE_KEY = 'ptah.remote.deviceToken.v1';
 /** The random, non-secret id of the pairing, from `remote-access/pair.js`. */
 export const REMOTE_PAIRING_ID_STORAGE_KEY = 'ptah.remote.pairingId.v1';
+/** A phone clock set back by this much does not make a stored draft invalid. */
+export const REMOTE_DRAFT_CLOCK_SKEW_MS = 24 * 60 * 60 * 1000;
 export const REMOTE_DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const REMOTE_DRAFT_MAX_CHARS = 20_000;
 export const REMOTE_DRAFTS_MAX = 50;
@@ -197,7 +199,7 @@ function isStoredDraft(value: unknown): value is StoredDraft {
     typeof text === 'string' &&
     isStorableText(text) &&
     typeof updatedAt === 'number' &&
-    updatedAt <= now &&
+    updatedAt <= now + REMOTE_DRAFT_CLOCK_SKEW_MS &&
     now - updatedAt < REMOTE_DRAFT_TTL_MS
   );
 }

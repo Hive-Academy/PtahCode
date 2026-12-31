@@ -22,7 +22,7 @@
   };
   /** Unsent chat text of the renderer. bridge.js removes it on sign-out. */
   const DRAFTS_KEY_PREFIX = 'ptah.remote.drafts.v1.';
-  /** A random, non-secret id per pairing; the renderer puts it in the draft keys. */
+  /** A random, non-secret id per pairing. Only this page writes it; the renderer derives its draft key prefix from it and the device token. */
   const PAIRING_ID_KEY = 'ptah.remote.pairingId.v1';
   /** Set by bridge.js after the desktop app restarted; not a server reason. */
   const RESTARTED_REASON = 'restarted';

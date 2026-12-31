@@ -3,7 +3,7 @@
 ## Design notes
 
 - Scope: only the remote browser client (`VSCodeService.isRemoteClient`). The desktop app writes nothing new.
-- Storage: one localStorage entry per chat, key `ptah.remote.drafts.v1.<pairingId>.<tabId>`, value `{ text, updatedAt }`.
+- Storage: one localStorage entry per chat, key `ptah.remote.drafts.v1.<uuid>.<tabId>`, where `<uuid>` is a UUIDv5 of `[pairingId, token]`, value `{ text, updatedAt }`.
   Tab ids are stored with the tab set, so they are stable over a reload. localStorage is per origin, so drafts are separate per host.
 - Text only. Debounced write (300 ms), plus a flush on `visibilitychange` (hidden) and `pagehide`.
   The write reads the draft in memory at write time, so a late timer cannot bring back a sent draft.
@@ -11,7 +11,7 @@
 - Limits: 7 days, 20 000 characters (above: memory only), 50 drafts (oldest out). Expired and invalid entries are removed when the app starts.
 - Pairing id: the pair page stores a random, non-secret id (`ptah.remote.pairingId.v1`, 32 hex characters) for each pairing. A page of an older pairing
   can only write under its own id, which a newer page never reads and removes at its start.
-- Legacy pairing: a device that was paired before the id existed has a token only. It gets its id on first use, from the first page that needs it.
+- Legacy pairing: a device that was paired before the id existed has a token only. Its pages derive the prefix from `[null, token]`, so they agree without a write. Only `pair.js` writes an id.
   Drafts typed before that do not exist (the feature is unreleased).
 - Pairing: a page reads the device token and the pairing id once at start (the token in memory only, never stored or logged) and uses storage only while the browser still
   holds both. After a new pairing or a sign-out in another tab, that page stores, restores and removes nothing more.
