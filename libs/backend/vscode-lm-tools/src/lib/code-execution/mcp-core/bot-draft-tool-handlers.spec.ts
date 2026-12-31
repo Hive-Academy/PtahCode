@@ -1,4 +1,6 @@
+import { tmpdir } from 'node:os';
 import {
+  BotProposeToolResultSchema,
   BOT_DRAFT_TOOL_ERROR_CODES,
   BOT_DRAFT_TOOL_NAMES,
   BOT_GET_DATA_NOTE,
@@ -27,6 +29,7 @@ import {
   BOT_PROPOSE_TOOL_NAME,
   BOT_PROPOSE_UPDATE_TOOL_NAME,
 } from './bot-draft-tools';
+import { applyToolResultBudget } from './tool-result-budget';
 
 function createMockPort(): jest.Mocked<BotDraftToolsPort> {
   const listResult: BotListToolResult = {
@@ -648,6 +651,77 @@ describe('bot-draft-tool-handlers', () => {
         ).mock.results.at(-1)?.value;
         expect(JSON.parse(reply.text)).toEqual(expectedResult);
       }
+    });
+
+    describe.each([
+      [BOT_PROPOSE_TOOL_NAME, 'propose'],
+      [BOT_PROPOSE_UPDATE_TOOL_NAME, 'proposeUpdate'],
+    ] as const)('%s with many long diagnostics', (toolName, method) => {
+      const replyFor = async (
+        id: (index: number) => string,
+        count: number,
+      ): Promise<string> => {
+        const port = createMockPort();
+        const base = await port.propose({}, {} as BotDraftCaller);
+        port[method].mockResolvedValue({
+          ...base,
+          changedFields: ['skills', 'toolRequirements'],
+          diagnostics: Array.from({ length: count }, (_, i) => ({
+            code: 'TOOL_UNRESOLVED',
+            message: `Tool ${id(i)} is unavailable.`,
+            field: 'toolRequirements',
+            severity: 'warning' as const,
+          })),
+        });
+        const reply = await handleBotDraftToolCall(
+          toolName,
+          {},
+          PRIVILEGED_SESSION,
+          {
+            botDraftTools: port,
+            botSessionProbe: createProbe(false),
+            isChildCaller: () => false,
+            getParentSessionId: () => null,
+          },
+        );
+        expect(reply.isError).toBe(false);
+        const budgeted = await applyToolResultBudget({
+          toolName,
+          text: reply.text,
+          requestId: 1,
+          spoolRoot: tmpdir(),
+        });
+        expect(budgeted.text).toBe(reply.text);
+        return budgeted.text;
+      };
+
+      it.each([
+        ['unpaired surrogates', (i: number) => `${i}`.padEnd(200, '\uD800')],
+        [
+          'rare characters',
+          (i: number) => String.fromCharCode(0x3400 + i).repeat(200),
+        ],
+        [
+          'plain ids',
+          (i: number) => `mcp__server__tool_${i}_`.padEnd(200, 'x7'),
+        ],
+      ])('keeps the reply whole with %s', async (_name, id) => {
+        const parsed = JSON.parse(await replyFor(id, 76));
+        expect(parsed.draftId).toBe('22222222-2222-4222-8222-222222222222');
+        const omitted = 76 - parsed.diagnostics.length;
+        expect(omitted).toBeGreaterThan(0);
+        expect(parsed.diagnostics.length).toBeGreaterThan(0);
+        expect(parsed.message).toContain(
+          `${omitted} more diagnostics are shown in the review card.`,
+        );
+        expect(BotProposeToolResultSchema.safeParse(parsed).success).toBe(true);
+      });
+
+      it('leaves an ordinary reply unchanged', async () => {
+        const parsed = JSON.parse(await replyFor((i) => `Tool${i}`, 64));
+        expect(parsed.diagnostics).toHaveLength(64);
+        expect(parsed.message).not.toContain('more diagnostics');
+      });
     });
 
     it('passes workspaceRoot: null when session workspace is unknown or blank', async () => {

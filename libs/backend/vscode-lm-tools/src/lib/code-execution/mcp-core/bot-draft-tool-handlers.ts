@@ -22,6 +22,7 @@ import {
   BOT_PROPOSE_UPDATE_TOOL_NAME,
   isBotDraftTool,
 } from './bot-draft-tools';
+import { BOT_PROPOSE_RESULT_BUDGET } from './tool-result-budget';
 
 /** Caller identity passed from the host-bound MCP context to `BotDraftToolsPort`. */
 export interface BotDraftCaller {
@@ -176,6 +177,27 @@ export async function canListBotDraftTools(
 }
 
 /**
+ * The chat card parses this reply to find the saved draft, so the text must
+ * stay whole. The last diagnostics are left out when it would be too long; the
+ * card shows them all.
+ */
+function proposalReply(result: BotProposeToolResult): BotDraftToolReply {
+  let text = JSON.stringify(result);
+  for (
+    let kept = result.diagnostics.length - 1;
+    kept >= 0 && text.length > BOT_PROPOSE_RESULT_BUDGET.chars;
+    kept--
+  ) {
+    text = JSON.stringify({
+      ...result,
+      diagnostics: result.diagnostics.slice(0, kept),
+      message: `${result.message} ${result.diagnostics.length - kept} more diagnostics are shown in the review card.`,
+    });
+  }
+  return { text, isError: false };
+}
+
+/**
  * Execute one `ptah_bot_*` MCP tool call with fail-closed caller gating,
  * optional host port checks, minimal object argument guard, and contract
  * error mapping.
@@ -238,11 +260,11 @@ export async function handleBotDraftToolCall(
         result = await deps.botDraftTools.get(args, caller);
         break;
       case BOT_PROPOSE_TOOL_NAME:
-        result = await deps.botDraftTools.propose(args, caller);
-        break;
+        return proposalReply(await deps.botDraftTools.propose(args, caller));
       case BOT_PROPOSE_UPDATE_TOOL_NAME:
-        result = await deps.botDraftTools.proposeUpdate(args, caller);
-        break;
+        return proposalReply(
+          await deps.botDraftTools.proposeUpdate(args, caller),
+        );
       case BOT_DRAFT_STATUS_TOOL_NAME:
         result = await deps.botDraftTools.status(args, caller);
         break;

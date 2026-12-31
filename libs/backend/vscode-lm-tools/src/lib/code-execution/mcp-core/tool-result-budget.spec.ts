@@ -130,27 +130,6 @@ describe('budget tables', () => {
     });
   });
 
-  it.each(['ptah_bot_propose', 'ptah_bot_propose_update'])(
-    'keeps the largest reply of %s whole, because the chat card parses it',
-    (tool) => {
-      const reply = JSON.stringify({
-        draftId: '00000000-0000-4000-8000-000000000001',
-        status: 'pending-review',
-        draftRevision: 20,
-        diagnostics: Array.from({ length: 12 + 32 + 32 + 4 }, (_, i) => ({
-          code: 'TOOL_UNRESOLVED',
-          message: `${i} mcp__sérver-9f3a__tööl_x7 `.padEnd(300, 'q7_Zé-'),
-          field: 'toolRequirements',
-          severity: 'warning',
-        })),
-      });
-      const budget = getToolResultBudget(tool);
-      expect(reply.length).toBeGreaterThan(DEFAULT_TOOL_RESULT_BUDGET_CHARS);
-      expect(reply.length).toBeLessThan(budget.chars);
-      expect(budget.tokens).toBeGreaterThanOrEqual(budget.chars);
-    },
-  );
-
   it('overrides only the tools whose description documents a bound', () => {
     expect(Object.keys(TOOL_RESULT_BUDGET_OVERRIDES).sort()).toEqual([
       'ptah_bot_propose',
