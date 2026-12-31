@@ -40,7 +40,7 @@ The desktop app shows that the device is paired.
 
 The browser opens PtahCode. The work runs on the computer, not on the phone.
 
-The browser keeps unsent message text for up to 7 days, and removes it when you send or clear the text, close the chat, or sign out or pair the device again.
+The browser keeps unsent message text so that a reload does not lose it. It removes the text when you send or clear it, close the chat, sign out in that browser, or pair the device again. Text older than 7 days is not restored, and it is deleted the next time you open PtahCode in that browser. If you turn off remote access on the computer, the text can stay in the browser until then.
 
 ## Sign out and disable
 
