@@ -348,21 +348,26 @@ describe('WebSearchConfigComponent', () => {
     await render();
     const summary = TestBed.inject(SearchVoiceSummaryStore);
     expect(summary.segments()[0]).toMatchObject({
-      value: '0 of 3 ready',
+      value: '0 of 4 ready',
       meta: 'Tavily needs a key',
       tone: 'error',
     });
-    component.apiKeyConfigured.set({ tavily: true, serper: false, exa: false });
+    component.apiKeyConfigured.set({
+      tavily: true,
+      serper: false,
+      exa: false,
+      keenable: false,
+    });
     await settle();
     expect(summary.segments()[0]).toMatchObject({
-      value: '1 of 3 ready',
+      value: '1 of 4 ready',
       meta: 'All selected have keys',
       tone: 'ok',
     });
     component.selectedProviders.set(new Set(['tavily', 'serper']));
     await settle();
     expect(summary.segments()[0]).toMatchObject({
-      value: '1 of 3 ready',
+      value: '1 of 4 ready',
       meta: 'Serper needs a key',
       tone: 'warn',
     });

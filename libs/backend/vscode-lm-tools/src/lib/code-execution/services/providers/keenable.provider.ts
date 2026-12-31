@@ -9,7 +9,8 @@
  * Body: { query: string, max_results: number }
  * Response: { results: Array<{ title, url, snippet, ... }>, ... }
  *
- * Keenable is only used when the user selects it and saves a key for it.
+ * Keenable is only used with a saved key, when the user selects it or a tool
+ * call names it.
  * It is never part of the default provider list.
  */
 

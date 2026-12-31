@@ -129,6 +129,7 @@ import {
   renderSymbolSearchText,
   toSymbolSearchWireAnswer,
 } from './symbol-search-answer';
+import { WEB_SEARCH_PROVIDER_IDS } from '../services/web-search-provider.interface';
 import { FileNotInGraphError } from '../namespace-builders/analysis-namespace.builders';
 import { readOnlyCronNamespace } from '../namespace-builders/cron-namespace.builder';
 import { AgentMessageControlIdentityError } from '../namespace-builders/agent-message-control-actor';
@@ -904,10 +905,7 @@ const SQLITE_EAGER_TOOLS: readonly string[] = [
 const WebSearchArgsSchema = z
   .object({
     query: z.string().min(1),
-    providers: z
-      .array(z.enum(['tavily', 'serper', 'exa', 'keenable']))
-      .min(1)
-      .optional(),
+    providers: z.array(z.enum(WEB_SEARCH_PROVIDER_IDS)).min(1).optional(),
     maxResults: z.number().int().positive().optional(),
     timeout: z.number().int().positive().optional(),
   })
@@ -2680,11 +2678,9 @@ async function handleIndividualTool(
             request,
             `Error: invalid ptah_web_search arguments — ${describeZodIssues(
               parsed.error,
-            )}. "providers" must be an array of ${JSON.stringify([
-              'tavily',
-              'serper',
-              'exa',
-            ])}.`,
+            )}. "providers" must be an array of ${JSON.stringify(
+              WEB_SEARCH_PROVIDER_IDS,
+            )}.`,
           );
         }
         const { query, maxResults, timeout, providers } = parsed.data;

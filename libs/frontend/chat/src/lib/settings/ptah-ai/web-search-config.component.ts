@@ -62,7 +62,8 @@ const PROVIDER_OPTIONS: readonly ProviderOption[] = [
     value: 'keenable',
     label: 'Keenable',
     summary: 'Web search for agents, returning ranked pages with snippets.',
-    freeTier: 'Used only when you select it and save a key.',
+    freeTier:
+      'Used only with a saved key, when you select it or a tool call names it.',
     signupUrl: 'https://docs.keenable.ai/api-keys',
   },
 ] as const;
@@ -337,7 +338,7 @@ export class WebSearchConfigComponent implements OnInit {
             : loading
               ? { value: 'Loading', tone: 'idle' }
               : {
-                  value: `${ready} of 3 ready`,
+                  value: `${ready} of ${this.providerOptions.length} ready`,
                   meta: missing
                     ? `${missing.label} needs a key`
                     : 'All selected have keys',

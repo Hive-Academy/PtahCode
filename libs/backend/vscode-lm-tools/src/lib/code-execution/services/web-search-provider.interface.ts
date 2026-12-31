@@ -1,9 +1,9 @@
 /**
  * Web Search Provider Interface
  *
- * Common adapter interface for all web search providers (Tavily, Serper, Exa).
- * Providers implement this interface to normalize search results into a
- * consistent format consumed by WebSearchService.
+ * Common adapter interface for all web search providers (Tavily, Serper, Exa,
+ * Keenable). Providers implement this interface to normalize search results
+ * into a consistent format consumed by WebSearchService.
  */
 
 export interface WebSearchResultItem {
@@ -18,7 +18,15 @@ export interface WebSearchProviderResult {
   summary?: string;
 }
 
-export type WebSearchProviderType = 'tavily' | 'serper' | 'exa' | 'keenable';
+/** Every supported provider id, in the order shown to agents. */
+export const WEB_SEARCH_PROVIDER_IDS = [
+  'tavily',
+  'serper',
+  'exa',
+  'keenable',
+] as const;
+
+export type WebSearchProviderType = (typeof WEB_SEARCH_PROVIDER_IDS)[number];
 
 export interface IWebSearchProvider {
   readonly name: WebSearchProviderType;

@@ -7,7 +7,7 @@ sidebar:
 
 # Web search
 
-Ptah gives agents the `ptah_web_search` tool, so they can use live web results. You can configure Tavily, Serper, Exa, and Keenable. Keenable is used only when you select it and save a key for it. Ptah queries all selected providers in parallel and merges their results.
+Ptah gives agents the `ptah_web_search` tool, so they can use live web results. You can configure Tavily, Serper, Exa, and Keenable. Keenable is used only with a saved key, when you select it or a tool call names it. Ptah queries all selected providers in parallel and merges their results.
 
 ## What you need
 

@@ -33,6 +33,7 @@ import type {
 import { TavilySearchProvider } from './providers/tavily.provider';
 import { SerperSearchProvider } from './providers/serper.provider';
 import { ExaSearchProvider } from './providers/exa.provider';
+import { KeenableSearchProvider } from './providers/keenable.provider';
 
 // ---------------------------------------------------------------------------
 // Mock provider SDKs so `new TavilySearchProvider(apiKey)` etc. do not hit the
@@ -42,6 +43,7 @@ import { ExaSearchProvider } from './providers/exa.provider';
 jest.mock('./providers/tavily.provider');
 jest.mock('./providers/serper.provider');
 jest.mock('./providers/exa.provider');
+jest.mock('./providers/keenable.provider');
 
 const MockedTavily = TavilySearchProvider as jest.MockedClass<
   typeof TavilySearchProvider
@@ -52,11 +54,15 @@ const MockedSerper = SerperSearchProvider as jest.MockedClass<
 const MockedExa = ExaSearchProvider as jest.MockedClass<
   typeof ExaSearchProvider
 >;
+const MockedKeenable = KeenableSearchProvider as jest.MockedClass<
+  typeof KeenableSearchProvider
+>;
 
 type MockedProviderClass = jest.MockedClass<
   | typeof TavilySearchProvider
   | typeof SerperSearchProvider
   | typeof ExaSearchProvider
+  | typeof KeenableSearchProvider
 >;
 
 /** A provider stub outcome: a payload, a rejection, or "never resolves". */
@@ -418,6 +424,69 @@ describe('WebSearchService', () => {
       );
       expect(MockedSerper).not.toHaveBeenCalled();
     });
+
+    it('builds the keenable adapter with its stored key and searches with it', async () => {
+      const keenableSearch = stubProvider(MockedKeenable, 'keenable', {
+        results: [{ title: 'K', url: 'https://k', snippet: 's' }],
+      });
+      const secretStorage = createSecretStorage({
+        'ptah.webSearch.apiKey.keenable': 'keenable-key',
+      });
+      const { service } = buildService({ secretStorage });
+
+      const result = await service.search('q', { providers: ['keenable'] });
+
+      expect(MockedKeenable).toHaveBeenCalledTimes(1);
+      expect(MockedKeenable).toHaveBeenCalledWith('keenable-key');
+      expect(keenableSearch).toHaveBeenCalledWith('q', 5);
+      expect(result.status).toBe('ok');
+      expect(result.results[0].sources).toEqual(['keenable']);
+    });
+
+    it.each([
+      ['missing', undefined],
+      ['empty', ''],
+    ])(
+      'sends no keenable request when its key is %s',
+      async (_label, storedKey) => {
+        // The real adapter runs here, so a lost key check would reach fetch.
+        const actual = jest.requireActual<
+          typeof import('./providers/keenable.provider')
+        >('./providers/keenable.provider');
+        MockedKeenable.mockImplementation(
+          (apiKey) => new actual.KeenableSearchProvider(apiKey),
+        );
+        stubProvider(MockedTavily, 'tavily', { results: [] });
+        const fetchSpy = jest
+          .spyOn(globalThis, 'fetch')
+          .mockRejectedValue(new Error('network is blocked in this spec'));
+        try {
+          const secretStorage = createSecretStorage({
+            'ptah.webSearch.apiKey.tavily': 'tavily-key',
+            'ptah.webSearch.apiKey.keenable': storedKey,
+          });
+          const { service } = buildService({ secretStorage });
+
+          // Tavily succeeds, so the call resolves and exposes the outcomes.
+          const result = await service.search('q', {
+            providers: ['tavily', 'keenable'],
+          });
+
+          expect(result.outcomes[1]).toMatchObject({
+            provider: 'keenable',
+            status: 'failed',
+            reason: 'missing-api-key',
+          });
+          await expect(
+            service.search('q', { providers: ['keenable'] }),
+          ).rejects.toThrow(/keenable \(missing-api-key:/);
+          expect(MockedKeenable).not.toHaveBeenCalled();
+          expect(fetchSpy).not.toHaveBeenCalled();
+        } finally {
+          fetchSpy.mockRestore();
+        }
+      },
+    );
   });
 
   describe('maxResults resolution', () => {

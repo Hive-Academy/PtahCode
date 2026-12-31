@@ -1,9 +1,10 @@
 /**
  * WebSearchService - Parallel Multi-Provider Web Search
  *
- * Queries EVERY selected provider (Tavily, Serper, Exa) in parallel and merges
- * the results. Providers are isolated: one failing never affects another, and a
- * missing API key is that provider's own failure rather than a thrown error.
+ * Queries EVERY selected provider (Tavily, Serper, Exa, Keenable) in parallel
+ * and merges the results. Providers are isolated: one failing never affects
+ * another, and a missing API key is that provider's own failure rather than a
+ * thrown error.
  * The call throws only when every selected provider failed.
  *
  * Reads provider configuration from IWorkspaceProvider and API keys from
