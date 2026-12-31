@@ -97,16 +97,17 @@ export function isPermissionResult(value: unknown): value is PermissionResult {
 
 /**
  * Decides an edit of a remote work item under the confirmed mode, ahead of the
- * CLI. Under Ask it forces the permission callback, because a subagent pinned to
- * `acceptEdits` would otherwise edit with no prompt. Every other mode leaves the
- * call to the CLI and the callback; the callback refuses edits under Plan.
+ * CLI. Under Ask and Plan it forces the permission callback: a subagent pinned to
+ * `acceptEdits` or an explicit allow rule would otherwise edit without it. Under
+ * Plan the callback refuses the edit until the user approved a plan, then it
+ * prompts as under Ask. Auto-edit and Full Auto leave the call to the CLI.
  */
 export async function decideRemoteEdit(
   mode: Mode,
   input: HookInput,
 ): Promise<HookJSONOutput> {
   if (
-    mode !== 'ask' ||
+    (mode !== 'ask' && mode !== 'plan') ||
     input.hook_event_name !== 'PreToolUse' ||
     !AUTO_EDIT_TOOLS.includes(input.tool_name)
   )
@@ -115,7 +116,7 @@ export async function decideRemoteEdit(
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: 'ask',
-      permissionDecisionReason: 'This chat asks before each edit.',
+      permissionDecisionReason: 'This chat checks each edit before it runs.',
     },
   };
 }

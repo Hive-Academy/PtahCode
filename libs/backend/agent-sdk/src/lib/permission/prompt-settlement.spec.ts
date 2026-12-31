@@ -886,6 +886,39 @@ describe('remote edits', () => {
     await expect(h.outcome({ mode: 'plan' })).resolves.toBe('denied');
   });
 
+  describe.each<[string, Partial<FakeCall>]>([
+    [
+      'a child pinned to acceptEdits',
+      { agentId: 'pinned', mode: 'acceptEdits' },
+    ],
+    ['an explicit allow rule', { mode: 'plan', allowRule: true }],
+  ])('Plan with %s', (_name, bypass) => {
+    it('refuses before the approval and reaches the callback after it', async () => {
+      const h = await edits();
+      h.state.level = 'plan';
+      await expect(h.outcome(bypass)).resolves.toBe('denied');
+      const plan = h.run('ExitPlanMode', { plan: 'Do it' });
+      await flush();
+      await h.prompts.answer(h.last().requestId, { decision: 'allow' }, by);
+      await plan;
+      await expect(h.outcome(bypass)).resolves.toBe('asks');
+      const run = h.call(bypass);
+      await flush();
+      await h.prompts.answer(h.last().requestId, { decision: 'allow' }, by);
+      await expect(run).resolves.toBe(1);
+    });
+
+    it('refuses after a live change from Auto-edit', async () => {
+      const h = await edits();
+      h.state.level = 'auto-edit';
+      h.handler.remoteLevelChanged(TAB);
+      await expect(h.outcome(bypass)).resolves.toBe('runs');
+      h.state.level = 'plan';
+      h.handler.remoteLevelChanged(TAB);
+      await expect(h.outcome(bypass)).resolves.toBe('denied');
+    });
+  });
+
   it.each([
     [
       'the level changed and came back without a tool call',
