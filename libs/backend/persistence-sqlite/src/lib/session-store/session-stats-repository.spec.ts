@@ -420,6 +420,49 @@ describe('SessionStatsRepository', () => {
     }
   });
 
+  it('values a Codex replay row that carries a model and a zero cache-write count', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const codexReplay = {
+        ...contribution,
+        sessionId: 'codex-thread',
+        producer: 'transcript-replay',
+        providerId: 'codex',
+        source: 'replay' as const,
+        workspaceKey: '/work/a',
+        knownCostMicroUsd: null,
+        costAuthority: 'unpriced' as const,
+        cacheWriteTokens: 0,
+      };
+      await repository.recordUsage({
+        ...codexReplay,
+        eventKey: 'with-model',
+        modelId: 'gpt-5',
+      });
+      // The rollout collector stored this shape before the fix: no cache-write count.
+      await repository.recordUsage({
+        ...codexReplay,
+        eventKey: 'null-cache-write',
+        modelId: 'gpt-5-null-write',
+        cacheWriteTokens: null,
+      });
+      const rows = await repository.getAnalyticsValuationRows(
+        '/work/a',
+        0,
+        172_800_000,
+      );
+      expect(
+        rows.map((row) => ({
+          modelId: row.modelId,
+          needsPrice: row.needsPrice,
+        })),
+      ).toEqual([{ modelId: 'gpt-5', needsPrice: 1 }]);
+    } finally {
+      store.close();
+    }
+  });
+
   it.each(['replay first', 'live first'])(
     'deduplicates mismatched provider ids with %s',
     async (arrivalOrder) => {
