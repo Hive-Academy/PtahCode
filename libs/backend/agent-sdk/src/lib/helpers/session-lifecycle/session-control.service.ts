@@ -81,8 +81,12 @@ function authWorkspaceOf(rec: SessionRecord): string | undefined {
   return rec.config.workspaceId?.trim() || rec.config.projectPath;
 }
 
-/** The shared port, and the option the end of a handed-over tab needs. */
+/**
+ * The shared port, the option the end of a handed-over tab needs, and the
+ * notice of a confirmed level change of a remote session.
+ */
 type SessionPermissionHandler = ISdkPermissionHandler & {
+  remoteLevelChanged?(tabId: string): void;
   cleanupPendingPermissions(
     sessionId?: string,
     options?: { readonly keepPlanMode?: boolean },
@@ -941,6 +945,8 @@ export class SessionControl {
           (outcome) => {
             session.permissionLevel =
               outcome === 'acknowledged' ? applied : previous;
+            if (outcome === 'acknowledged')
+              this.permissionHandler.remoteLevelChanged?.(session.tabId);
           },
         );
       } else {

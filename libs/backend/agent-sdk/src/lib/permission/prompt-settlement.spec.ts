@@ -853,6 +853,41 @@ describe('remote edits', () => {
     await expect(h.outcome({ mode: 'plan' })).resolves.toBe('denied');
   });
 
+  it.each([
+    [
+      'the level changed and came back without a tool call',
+      async (h: Awaited<ReturnType<typeof edits>>) => {
+        h.state.level = 'ask';
+        h.handler.remoteLevelChanged(TAB);
+        h.state.level = 'plan';
+        h.handler.remoteLevelChanged(TAB);
+      },
+    ],
+    [
+      'the agent entered plan mode again',
+      async (h: Awaited<ReturnType<typeof edits>>) => {
+        await expect(h.run('EnterPlanMode', {})).resolves.toMatchObject({
+          behavior: 'allow',
+        });
+      },
+    ],
+  ])('needs a new approval after %s', async (_name, replan) => {
+    const h = await edits();
+    h.state.level = 'plan';
+    const approve = async () => {
+      const plan = h.run('ExitPlanMode', { plan: 'Do it' });
+      await flush();
+      await h.prompts.answer(h.last().requestId, { decision: 'allow' }, by);
+      await plan;
+    };
+    await approve();
+    await expect(h.outcome()).resolves.toBe('asks');
+    await replan(h);
+    await expect(h.outcome({ mode: 'plan' })).resolves.toBe('denied');
+    await approve();
+    await expect(h.outcome()).resolves.toBe('asks');
+  });
+
   it('runs under Full Auto and Auto-edit, with a prompt for cron', async () => {
     const h = await edits();
     h.state.level = 'yolo';

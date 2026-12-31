@@ -53,8 +53,10 @@ function setup(remote: boolean) {
     trace: jest.fn(),
   } as unknown as Logger;
   const registry = new SessionRegistry(logger);
+  const remoteLevelChanged = jest.fn();
   const permissionHandler = {
     cleanupPendingPermissions: jest.fn(),
+    remoteLevelChanged,
     getPermissionLevel: jest.fn(() => 'ask'),
     getPendingPermissionCount: () => 0,
   } as unknown as ISdkPermissionHandler;
@@ -92,6 +94,7 @@ function setup(remote: boolean) {
     logger,
     registry,
     permissionHandler,
+    remoteLevelChanged,
     messageFactory,
     pump,
     control,
@@ -158,6 +161,27 @@ describe('permission level of a session', () => {
         h.control.setSessionPermissionLevel(TAB, target),
       ).rejects.toThrow('rejected');
       expect(h.rec.permissionLevel).toBe('auto-edit');
+    },
+  );
+});
+
+describe('the plan approval of a session', () => {
+  it.each([
+    [true, 1],
+    [false, 0],
+  ])(
+    'ends with a confirmed level change only (remote: %s)',
+    async (remote, calls) => {
+      const h = withRecord(remote);
+      h.query.setPermissionMode.mockRejectedValueOnce(new Error('rejected'));
+      await expect(
+        h.control.setSessionPermissionLevel(TAB, 'plan'),
+      ).rejects.toThrow('rejected');
+      expect(h.remoteLevelChanged).not.toHaveBeenCalled();
+      await h.control.setSessionPermissionLevel(TAB, 'plan');
+      expect(h.remoteLevelChanged.mock.calls).toEqual(
+        Array.from({ length: calls }, () => [TAB]),
+      );
     },
   );
 });

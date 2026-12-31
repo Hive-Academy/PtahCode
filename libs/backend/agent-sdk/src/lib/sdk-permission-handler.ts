@@ -536,6 +536,12 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     return this.remotePrompts.find(tabId) !== undefined;
   }
 
+  /** The user chose a level for a remote chat: an approved plan ends with it. */
+  remoteLevelChanged(tabId: string): void {
+    const work = this.remotePrompts.find(tabId);
+    if (work) work.planApproved = false;
+  }
+
   setPermissionLevel(level: PermissionLevel): void {
     const previous = this._permissionLevel;
     this._permissionLevel = level;
@@ -1187,6 +1193,8 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       }
 
       if (SAFE_TOOLS.includes(toolName)) {
+        // A new plan needs its own approval.
+        if (toolName === 'EnterPlanMode' && remote) remote.planApproved = false;
         // The signal names no session, so a remote chat does not send it.
         if (toolName === 'EnterPlanMode' && !remote) {
           this.logger.debug(`[SdkPermissionHandler] Agent entered plan mode`);
