@@ -1,0 +1,297 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  input,
+  linkedSignal,
+} from '@angular/core';
+import { ClaudeRpcService, SurfaceRouterService } from '@ptah-extension/core';
+import { BotTabStateStore } from '@ptah-extension/chat-state';
+import type { BotTabBinding } from '@ptah-extension/chat-types';
+import {
+  PtahBadgeDirective,
+  PtahButtonDirective,
+  type PtahBadgeTone,
+} from '@ptah-extension/ui';
+import { BotTabSyncService } from '../../../services/bot-tab-sync.service';
+import {
+  botApprovalLabel,
+  botRolloverErrorMessage,
+  botStateLabel,
+} from './bot-tab-labels';
+
+/**
+ * Longer than the host's own rollover budget (180 s, which includes writing
+ * the handoff summary), so the host answers before the renderer gives up.
+ */
+const ROLLOVER_RPC_TIMEOUT_MS = 210_000;
+
+/**
+ * Header band of a bot tab: which bot answers, its state and run settings,
+ * the advice to start a new session, and the actions "Edit bot" and
+ * "New session".
+ *
+ * The live state comes only from `BotTabStateStore`. The reply to a rollover
+ * goes there through `BotTabSyncService`, like the host's push, and either one
+ * moves the tab to the new session.
+ */
+@Component({
+  selector: 'ptah-bot-tab-banner',
+  imports: [PtahBadgeDirective, PtahButtonDirective],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <section
+      class="rounded border-b border-base-content/10 bg-base-300/30 text-[11px] text-base-content-muted"
+      [attr.aria-label]="'Bot ' + name()"
+      data-test="bot-tab-banner"
+    >
+      <!-- Wraps in a narrow pane; the actions then take their own line. -->
+      <div
+        class="flex min-h-7 flex-wrap items-center gap-x-1.5 gap-y-0.5 px-2 py-0.5"
+      >
+        <span
+          class="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-primary/15 text-[11px] font-semibold text-base-content"
+          aria-hidden="true"
+          data-test="bot-tab-avatar"
+          >{{ initial() }}</span
+        >
+        <span
+          class="min-w-0 max-w-full truncate font-semibold text-base-content"
+          [title]="name()"
+          data-test="bot-tab-name"
+          >{{ name() }}</span
+        >
+        <span role="status" data-test="bot-tab-state">
+          @if (stateLabel(); as state) {
+            <span ptahBadge size="xs" [tone]="stateTone()">{{ state }}</span>
+          }
+        </span>
+        <span class="flex-shrink-0" data-test="bot-tab-memory">Bot memory</span>
+        @if (config(); as run) {
+          <span class="flex-shrink-0" data-test="bot-tab-approval"
+            >Approval: {{ approvalLabel() }}</span
+          >
+          <span
+            class="min-w-0 max-w-40 truncate font-mono"
+            [title]="run.model"
+            data-test="bot-tab-model"
+            >{{ run.model }}</span
+          >
+        }
+        <span class="flex-1"></span>
+        <button
+          type="button"
+          ptahButton
+          variant="ghost"
+          size="xs"
+          [attr.aria-label]="'Edit bot ' + name()"
+          (click)="editBot()"
+          data-test="bot-tab-edit"
+        >
+          Edit bot
+        </button>
+        <button
+          type="button"
+          ptahButton
+          variant="ghost"
+          size="xs"
+          [disabled]="!canRollover()"
+          (click)="startNewSession()"
+          data-test="bot-tab-new-session"
+        >
+          New session
+        </button>
+      </div>
+
+      @if (rolloverAdvice(); as advice) {
+        <div
+          class="flex flex-wrap items-center gap-2 border-t border-warning/40 bg-warning/10 px-2 py-1 text-base-content"
+          role="status"
+          data-test="bot-tab-rollover-advice"
+        >
+          <p class="min-w-0 flex-1 leading-snug">
+            This session has used {{ advice.used }} of
+            {{ advice.limit }} tokens. A new session keeps a summary of the
+            work.
+          </p>
+          <button
+            type="button"
+            ptahButton
+            variant="primary"
+            size="xs"
+            [disabled]="!canRollover()"
+            (click)="startNewSession()"
+            data-test="bot-tab-rollover-start"
+          >
+            Start new session
+          </button>
+        </div>
+      }
+
+      @if (failure(); as message) {
+        <p
+          class="border-t border-error/30 px-2 py-1 leading-snug text-error"
+          role="alert"
+          data-test="bot-tab-rollover-failure"
+        >
+          {{ message }}
+        </p>
+      } @else if (newSessionStarted()) {
+        <p
+          class="border-t border-base-content/10 px-2 py-1 leading-snug"
+          role="status"
+          data-test="bot-tab-new-session-note"
+        >
+          New session started.
+        </p>
+      }
+    </section>
+  `,
+})
+export class BotTabBannerComponent {
+  private readonly rpc = inject(ClaudeRpcService);
+  private readonly surfaces = inject(SurfaceRouterService);
+  private readonly botState = inject(BotTabStateStore);
+  private readonly sync = inject(BotTabSyncService);
+
+  /** The bot conversation of the shown tab. */
+  readonly bot = input.required<BotTabBinding>();
+  /** The tab shows no messages: a rollover left it with an empty transcript. */
+  readonly transcriptEmpty = input(false);
+
+  private readonly conversationId = computed(() => this.bot().conversationId);
+
+  /**
+   * The main panel reuses this instance across tabs, so what one conversation
+   * started or failed at must not show on another one.
+   */
+  private readonly pending = linkedSignal({
+    source: this.conversationId,
+    computation: () => false,
+  });
+  private readonly requestFailure = linkedSignal<string, string | null>({
+    source: this.conversationId,
+    computation: () => null,
+  });
+
+  private readonly snapshot = computed(() =>
+    this.botState.snapshotForTab({ bot: this.bot() }),
+  );
+
+  /** The snapshot follows a rename; the binding keeps the name at open. */
+  protected readonly name = computed(
+    () => this.snapshot()?.botName ?? this.bot().botName,
+  );
+  protected readonly initial = computed(() =>
+    (Array.from(this.name().trim())[0] ?? '?').toUpperCase(),
+  );
+
+  protected readonly stateLabel = computed(() =>
+    botStateLabel(this.snapshot(), this.pending(), this.unavailable()),
+  );
+  protected readonly stateTone = computed((): PtahBadgeTone => {
+    const snapshot = this.snapshot();
+    if (this.unavailable()) return 'warn';
+    return this.pending() || (snapshot !== null && snapshot.phase !== 'idle')
+      ? 'info'
+      : 'neutral';
+  });
+
+  /** Known only while a run is active: the host resolves it per run. */
+  protected readonly config = computed(
+    () => this.snapshot()?.activeRun?.config ?? null,
+  );
+  protected readonly approvalLabel = computed(() => {
+    const config = this.config();
+    return config ? botApprovalLabel(config.policy.mode) : '';
+  });
+
+  protected readonly rolloverAdvice = computed(() => {
+    const prompt = this.snapshot()?.rolloverPrompt;
+    if (!prompt) return null;
+    return {
+      used: prompt.usedTokens.toLocaleString(),
+      limit: prompt.limitTokens.toLocaleString(),
+    };
+  });
+
+  protected readonly failure = computed(() =>
+    this.pending()
+      ? null
+      : (this.requestFailure() ?? this.snapshot()?.lastRolloverFailure ?? null),
+  );
+
+  /**
+   * Only for a tab that moved to a new session in this app run: a restored
+   * tab whose history did not load is empty too.
+   */
+  protected readonly newSessionStarted = computed(
+    () =>
+      this.transcriptEmpty() &&
+      this.botState.isRebound(this.conversationId()) &&
+      this.snapshot()?.phase === 'idle',
+  );
+
+  private readonly unavailable = computed(() =>
+    this.botState.unavailability({ bot: this.bot() }),
+  );
+
+  /**
+   * Without a snapshot the action stays available and the host decides. A
+   * link that has no session yet is already a new session.
+   */
+  protected readonly canRollover = computed(() => {
+    if (this.pending() || this.unavailable()) return false;
+    const snapshot = this.snapshot();
+    return (
+      snapshot === null ||
+      (snapshot.phase === 'idle' &&
+        snapshot.activeRun === null &&
+        !!snapshot.activeLink?.sessionId)
+    );
+  });
+
+  protected editBot(): void {
+    void this.surfaces.navigateToSurface('bots', [], {
+      queryParams: { botId: this.bot().botId },
+    });
+  }
+
+  protected async startNewSession(): Promise<void> {
+    if (!this.canRollover()) return;
+    const { botId, workspaceRoot, conversationId } = this.bot();
+    this.requestFailure.set(null);
+    this.pending.set(true);
+
+    const failure = await this.requestRollover(botId, workspaceRoot);
+
+    if (this.conversationId() !== conversationId) return;
+    this.pending.set(false);
+    this.requestFailure.set(failure);
+  }
+
+  /** Resolves with the text to show, or null when the session changed. */
+  private async requestRollover(
+    botId: string,
+    workspaceRoot: string,
+  ): Promise<string | null> {
+    try {
+      const result = await this.rpc.call(
+        'bots:rollover',
+        { botId, workspaceRoot },
+        { timeout: ROLLOVER_RPC_TIMEOUT_MS },
+      );
+      if (!result.isSuccess()) return botRolloverErrorMessage(result.errorCode);
+      const { outcome, reason, conversation } = result.data;
+      // The push that carries the same snapshot can be lost.
+      this.sync.apply(conversation);
+      if (outcome === 'rolled-over') return null;
+      return (
+        reason ?? conversation.lastRolloverFailure ?? botRolloverErrorMessage()
+      );
+    } catch {
+      return botRolloverErrorMessage();
+    }
+  }
+}

@@ -16,6 +16,7 @@
 // Stub ngx-markdown BEFORE importing the component under test. The component
 // imports from `@ptah-extension/chat-ui` whose barrel transitively pulls
 // `ngx-markdown` (an ESM-only bundle that Jest cannot parse out of the box).
+import type { BotTabBinding } from '@ptah-extension/chat-types';
 import {
   Component,
   CUSTOM_ELEMENTS_SCHEMA,
@@ -78,7 +79,10 @@ import {
   SessionFolderUnavailableStore,
   type SendOutcome,
 } from '../../../services/message-sender.service';
-import { TabManagerService } from '@ptah-extension/chat-state';
+import {
+  BotTabStateStore,
+  TabManagerService,
+} from '@ptah-extension/chat-state';
 import { PROMPT_CATALOGUE } from '@ptah-extension/chat-ui';
 import { PtahToggleDirective } from '@ptah-extension/ui';
 import { FilePickerService } from '../../../services/file-picker.service';
@@ -115,6 +119,13 @@ import {
   SessionManager,
 } from '@ptah-extension/chat-streaming';
 import { SessionId, TabId as SharedTabId } from '@ptah-extension/shared';
+
+const BOT: BotTabBinding = {
+  botId: 'bot-1',
+  botName: 'Reviewer',
+  workspaceRoot: '/ws',
+  conversationId: 'conversation-1',
+};
 
 describe('ChatInputComponent', () => {
   let component: ChatInputComponent;
@@ -170,6 +181,7 @@ describe('ChatInputComponent', () => {
       claudeSessionId?: string;
       providerId?: string;
       delegateFirst?: boolean;
+      bot?: BotTabBinding;
       commandCenterOrigin?: {
         workspaceId: string;
         createdAt: number;
@@ -211,6 +223,10 @@ describe('ChatInputComponent', () => {
       const tab = tabsSignal().find((t) => t.id === id);
       return tab ? { tab, workspacePath: '/ws' } : null;
     }),
+    findBotTabByConversation: jest.fn(
+      (id: string) =>
+        tabsSignal().find((t) => t.bot?.conversationId === id) ?? null,
+    ),
   };
 
   const mockAutopilotState = {
@@ -1513,6 +1529,135 @@ describe('ChatInputComponent', () => {
   // SLASH DROPDOWN PROMPT CATALOGUE (TASK_2026_721 B8c2)
   // ============================================================================
 
+  describe('bot tab slash menu', () => {
+    beforeEach(() => {
+      mockCommandDiscovery.searchCommands.mockReturnValue([
+        {
+          name: 'orchestrate',
+          description: 'Orchestrate tasks',
+          scope: 'builtin' as const,
+          icon: '',
+        },
+      ]);
+      mockCommandDiscovery.fetchCommands.mockClear();
+      tabsSignal.set([
+        { id: 'tab-bot', status: 'loaded', bot: BOT },
+        { id: 'tab-chat', status: 'loaded' },
+      ]);
+      activeTabIdSignal.set('tab-bot');
+    });
+
+    it('offers only /rollover, in one group and without prompts', () => {
+      component.composerInput.handleSlashActivated({
+        query: '',
+        cursorPosition: 1,
+      });
+
+      expect(
+        component.composerInput.suggestionGroups()?.map((group) => group.label),
+      ).toEqual(['Bot']);
+      expect(component.composerInput.filteredSuggestions()).toEqual([
+        expect.objectContaining({ type: 'command', name: 'rollover' }),
+      ]);
+      expect(mockCommandDiscovery.fetchCommands).not.toHaveBeenCalled();
+    });
+
+    it('offers nothing for other slash text and leaves the text as typed', () => {
+      component.restoreContentToInput('/orchestrate', { replace: true });
+      component.composerInput.handleSlashActivated({
+        query: 'orchestrate',
+        cursorPosition: 12,
+      });
+
+      expect(component.composerInput.filteredSuggestions()).toEqual([]);
+      expect(component.currentMessage()).toBe('/orchestrate');
+    });
+
+    it('lists the catalogue again on an ordinary tab', () => {
+      activeTabIdSignal.set('tab-chat');
+      component.composerInput.handleSlashActivated({
+        query: '',
+        cursorPosition: 1,
+      });
+
+      expect(component.composerInput.suggestionGroups()).toBeNull();
+      expect(
+        component.composerInput
+          .filteredSuggestions()
+          .some((item) => item.type === 'prompt'),
+      ).toBe(true);
+    });
+  });
+
+  describe('bot tab sends', () => {
+    const type = (value: string) =>
+      component.handleInput({ target: { value } } as unknown as Event);
+    /** The host moves the bot to a new tab while the send is pending. */
+    const replaceTabDuringSend = async (text: string, reply: unknown) => {
+      let resolve: (value: unknown) => void = () => undefined;
+      mockChatStore.sendOrQueueMessage.mockReturnValueOnce(
+        new Promise((done) => (resolve = done)),
+      );
+      type(text);
+      const sending = component.handleSend();
+      const drafts = TestBed.inject(ComposerDraftStore);
+      const draft = drafts.draftForClose('tab-bot');
+      const inFlight =
+        !!draft &&
+        TestBed.inject(BotTabStateStore).isSubmitting('tab-bot', draft);
+      tabsSignal.set([{ id: 'tab-next', status: 'loaded', bot: BOT }]);
+      activeTabIdSignal.set('tab-next');
+      TestBed.tick();
+      resolve(reply);
+      await sending;
+      TestBed.tick();
+      return inFlight;
+    };
+
+    beforeEach(() => {
+      tabsSignal.set([{ id: 'tab-bot', status: 'loaded', bot: BOT }]);
+      activeTabIdSignal.set('tab-bot');
+      TestBed.tick();
+    });
+
+    it('marks the draft while it is sent, so /rollover does not reach the new tab', async () => {
+      expect(await replaceTabDuringSend('/rollover', { success: false })).toBe(
+        true,
+      );
+      expect(component.currentMessage()).toBe('');
+    });
+
+    it('returns a refused message to the tab that replaced its own', async () => {
+      await replaceTabDuringSend('hello', { success: false });
+      expect(component.currentMessage()).toBe('hello');
+    });
+
+    it('does not return a message the host accepted', async () => {
+      await replaceTabDuringSend('hello', { success: true });
+      expect(component.currentMessage()).toBe('');
+    });
+
+    it.each([
+      ['disabled', 'This bot is disabled. Enable it in the Bots tab.'],
+      ['archived', 'This bot is archived. Restore it in the Bots tab.'],
+      ['deleted', 'This bot was deleted. It takes no more messages.'],
+    ] as const)('sends nothing to a %s bot', async (reason, text) => {
+      type('hello');
+      TestBed.inject(BotTabStateStore).markUnavailable(
+        BOT.conversationId,
+        reason,
+      );
+      await component.handleSend();
+      expect(mockChatStore.sendOrQueueMessage).not.toHaveBeenCalled();
+      expect(component.currentMessage()).toBe('hello');
+      expect(
+        (
+          component as unknown as { botUnavailableReason: () => string | null }
+        ).botUnavailableReason(),
+      ).toBe(text);
+    });
+  });
+
   describe('slash dropdown prompt catalogue', () => {
     const cataloguePromptCount = PROMPT_CATALOGUE.reduce(
       (count, category) => count + category.prompts.length,
@@ -2191,6 +2336,24 @@ describe('ChatInputComponent', () => {
       activeTabIdSignal.set('tab-child');
       fixture.detectChanges();
       expect(toggle()).toBeNull();
+
+      // A bot tab hides the switch and hands the approval chip a reason.
+      const approvalChip = () =>
+        root.querySelector('ptah-autopilot-popover') as HTMLElement & {
+          managedReason: string | null;
+          managedLabel: string;
+        };
+      expect(approvalChip().managedReason).toBeNull();
+      tabsSignal.update((tabs) => [
+        ...tabs,
+        { id: 'tab-bot', status: 'loaded', bot: BOT },
+      ]);
+      activeTabIdSignal.set('tab-bot');
+      fixture.detectChanges();
+      expect(toggle()).toBeNull();
+      expect(approvalChip().managedReason).toBe('Set in the bot editor');
+      expect(approvalChip().managedLabel).toBe('Set by bot');
+      expect(root.querySelector('ptah-composer-attach-menu')).not.toBeNull();
 
       fixture.destroy();
     });

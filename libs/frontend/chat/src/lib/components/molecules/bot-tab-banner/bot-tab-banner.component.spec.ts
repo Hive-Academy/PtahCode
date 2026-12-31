@@ -1,0 +1,283 @@
+import { TestBed, type ComponentFixture } from '@angular/core/testing';
+import {
+  ClaudeRpcService,
+  RpcResult,
+  SurfaceRouterService,
+} from '@ptah-extension/core';
+import { BotTabStateStore } from '@ptah-extension/chat-state';
+import type { BotTabBinding } from '@ptah-extension/chat-types';
+import type {
+  BotConversation,
+  BotRun,
+  BotSessionLink,
+  BotsRolloverResult,
+} from '@ptah-extension/shared';
+import { BotTabSyncService } from '../../../services/bot-tab-sync.service';
+import { BotTabBannerComponent } from './bot-tab-banner.component';
+
+const BOT: BotTabBinding = {
+  botId: 'bot-1',
+  botName: 'reviewer',
+  workspaceRoot: '/ws',
+  conversationId: 'conversation-1',
+};
+
+const LINK: BotSessionLink = {
+  id: 'link-1',
+  ordinal: 0,
+  tabId: 'tab-1',
+  sessionId: 'session-1',
+  state: 'active',
+  predecessorId: null,
+  successorId: null,
+  failure: null,
+  createdAt: 1,
+  endedAt: null,
+};
+
+function conversation(over: Partial<BotConversation> = {}): BotConversation {
+  return {
+    id: BOT.conversationId,
+    botId: BOT.botId,
+    botName: BOT.botName,
+    workspaceRoot: BOT.workspaceRoot,
+    phase: 'idle',
+    currentRevision: 1,
+    activeRun: null,
+    queued: [],
+    activeLink: LINK,
+    rolloverPrompt: null,
+    lastRolloverFailure: null,
+    botState: 'enabled',
+    ...over,
+  };
+}
+
+const run = (mode: 'ask' | 'auto' | 'deny'): BotRun =>
+  ({
+    id: 'run-1',
+    config: { model: 'model-x', policy: { mode } },
+  }) as BotRun;
+
+describe('BotTabBannerComponent', () => {
+  const call = jest.fn();
+  const apply = jest.fn();
+  const navigateToSurface = jest.fn().mockResolvedValue('navigated');
+  let fixture: ComponentFixture<BotTabBannerComponent>;
+  let store: BotTabStateStore;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    TestBed.configureTestingModule({
+      imports: [BotTabBannerComponent],
+      providers: [
+        { provide: ClaudeRpcService, useValue: { call } },
+        { provide: BotTabSyncService, useValue: { apply } },
+        { provide: SurfaceRouterService, useValue: { navigateToSurface } },
+      ],
+    });
+    store = TestBed.inject(BotTabStateStore);
+    fixture = TestBed.createComponent(BotTabBannerComponent);
+    fixture.componentRef.setInput('bot', BOT);
+    fixture.detectChanges();
+  });
+
+  const find = <T extends HTMLElement = HTMLElement>(id: string): T | null =>
+    (fixture.nativeElement as HTMLElement).querySelector<T>(
+      `[data-test="${id}"]`,
+    );
+  const text = (id: string) => find(id)?.textContent?.trim() ?? null;
+
+  function show(over: Partial<BotConversation> = {}): void {
+    store.set(conversation(over));
+    fixture.detectChanges();
+  }
+
+  async function settle(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
+  }
+
+  it('shows the name, the initial and the memory label without a snapshot', () => {
+    expect(text('bot-tab-name')).toBe('reviewer');
+    expect(text('bot-tab-avatar')).toBe('R');
+    expect(text('bot-tab-memory')).toBe('Bot memory');
+    expect(text('bot-tab-state')).toBe('');
+    expect(find('bot-tab-approval')).toBeNull();
+    expect(find('bot-tab-model')).toBeNull();
+  });
+
+  it.each<[string, Partial<BotConversation>]>([
+    ['Idle', {}],
+    ['Working', { phase: 'working' }],
+    [
+      'Working, 2 queued',
+      { phase: 'working', queued: [run('ask'), run('ask')] },
+    ],
+    ['1 queued', { queued: [run('ask')] }],
+    ['Rolling over', { phase: 'rolling-over' }],
+    ['Disabled', { botState: 'disabled', phase: 'working' }],
+    ['Archived', { botState: 'archived' }],
+  ])('shows the state "%s"', (label, over) => {
+    show(over);
+    expect(text('bot-tab-state')).toBe(label);
+  });
+
+  it('calls a deleted bot deleted, and blocks a new session', () => {
+    show();
+    store.markUnavailable(BOT.conversationId, 'deleted');
+    fixture.detectChanges();
+    expect(text('bot-tab-state')).toBe('Deleted');
+    expect(find<HTMLButtonElement>('bot-tab-new-session')?.disabled).toBe(true);
+  });
+
+  it.each(['rolled-over', 'kept'] as const)(
+    'applies the conversation of a "%s" reply',
+    async (outcome) => {
+      const next = conversation({ activeLink: { ...LINK, tabId: 'tab-2' } });
+      call.mockResolvedValue(
+        new RpcResult<BotsRolloverResult>(true, {
+          conversation: next,
+          outcome,
+        }),
+      );
+      show();
+      find('bot-tab-new-session')?.click();
+      await settle();
+      expect(apply).toHaveBeenCalledWith(next);
+    },
+  );
+
+  it('shows approval mode and model of the active run', () => {
+    show({ phase: 'working', activeRun: run('auto') });
+    expect(text('bot-tab-approval')).toBe('Approval: Allow automatically');
+    expect(text('bot-tab-model')).toBe('model-x');
+  });
+
+  it.each<[string, Partial<BotConversation>]>([
+    ['works', { phase: 'working' }],
+    ['is disabled', { botState: 'disabled' }],
+    ['is archived', { botState: 'archived' }],
+    ['has no session yet', { activeLink: null }],
+  ])('blocks a new session while the bot %s', (_label, over) => {
+    show(over);
+    expect(find<HTMLButtonElement>('bot-tab-new-session')?.disabled).toBe(true);
+  });
+
+  it('opens the bot editor on the Bots surface', () => {
+    find('bot-tab-edit')?.click();
+    expect(navigateToSurface).toHaveBeenCalledWith('bots', [], {
+      queryParams: { botId: 'bot-1' },
+    });
+  });
+
+  it('advises a new session at the token limit and starts it once', async () => {
+    let resolve: (value: RpcResult<BotsRolloverResult>) => void = () =>
+      undefined;
+    call.mockReturnValue(new Promise((done) => (resolve = done)));
+    show({ rolloverPrompt: { usedTokens: 1234, limitTokens: 5678 } });
+    expect(text('bot-tab-rollover-advice')).toContain(
+      `${(1234).toLocaleString()} of ${(5678).toLocaleString()} tokens`,
+    );
+
+    find('bot-tab-rollover-start')?.click();
+    fixture.detectChanges();
+    expect(text('bot-tab-state')).toBe('Rolling over');
+    find('bot-tab-new-session')?.click();
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(call).toHaveBeenCalledWith(
+      'bots:rollover',
+      { botId: 'bot-1', workspaceRoot: '/ws' },
+      { timeout: 210_000 },
+    );
+
+    resolve(
+      new RpcResult<BotsRolloverResult>(true, {
+        conversation: conversation(),
+        outcome: 'rolled-over',
+      }),
+    );
+    await settle();
+    expect(text('bot-tab-state')).toBe('Idle');
+    expect(find('bot-tab-rollover-failure')).toBeNull();
+  });
+
+  it('shows the reason when the host kept the session', async () => {
+    call.mockResolvedValue(
+      new RpcResult<BotsRolloverResult>(true, {
+        conversation: conversation(),
+        outcome: 'kept',
+        reason: 'The summary timed out.',
+      }),
+    );
+    show();
+    find('bot-tab-new-session')?.click();
+    await settle();
+    expect(text('bot-tab-rollover-failure')).toBe('The summary timed out.');
+  });
+
+  it.each<[string, () => Promise<unknown>, string]>([
+    [
+      'a refused request',
+      async () => new RpcResult(false, undefined, 'raw', 'BOT_DISABLED'),
+      'This bot is disabled. Enable it first.',
+    ],
+    [
+      'a request that throws',
+      async () => Promise.reject(new Error('raw')),
+      'Could not start a new session. Try again.',
+    ],
+  ])(
+    'shows plain text for %s and allows a retry',
+    async (_l, reply, message) => {
+      call.mockImplementation(reply);
+      show();
+      find('bot-tab-new-session')?.click();
+      await settle();
+      expect(text('bot-tab-rollover-failure')).toBe(message);
+      expect(find<HTMLButtonElement>('bot-tab-new-session')?.disabled).toBe(
+        false,
+      );
+    },
+  );
+
+  it('shows the last failure the host recorded', () => {
+    show({ lastRolloverFailure: 'Stopped by user.' });
+    expect(text('bot-tab-rollover-failure')).toBe('Stopped by user.');
+  });
+
+  it('does not carry a pending request or its failure to another bot', async () => {
+    let reject: (error: Error) => void = () => undefined;
+    call.mockReturnValue(new Promise((_, fail) => (reject = fail)));
+    show();
+    find('bot-tab-new-session')?.click();
+    fixture.componentRef.setInput('bot', {
+      ...BOT,
+      botName: 'other',
+      conversationId: 'conversation-2',
+    });
+    fixture.detectChanges();
+    expect(text('bot-tab-state')).toBe('');
+
+    reject(new Error('late'));
+    await settle();
+    expect(find('bot-tab-rollover-failure')).toBeNull();
+  });
+
+  it('does not call a restored tab with an empty transcript a new session', () => {
+    show({ activeLink: { ...LINK, predecessorId: 'link-0' } });
+    fixture.componentRef.setInput('transcriptEmpty', true);
+    fixture.detectChanges();
+    expect(find('bot-tab-new-session-note')).toBeNull();
+  });
+
+  it('notes a new session only while its transcript is empty', () => {
+    show({ activeLink: { ...LINK, sessionId: null, predecessorId: 'link-0' } });
+    store.markRebound(BOT.conversationId);
+    fixture.detectChanges();
+    expect(find('bot-tab-new-session-note')).toBeNull();
+    fixture.componentRef.setInput('transcriptEmpty', true);
+    fixture.detectChanges();
+    expect(text('bot-tab-new-session-note')).toBe('New session started.');
+  });
+});

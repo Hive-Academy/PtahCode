@@ -18,9 +18,14 @@ import {
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { ModelStateService } from '@ptah-extension/core';
-import { TabManagerService, resolveTabModel } from '@ptah-extension/chat-state';
+import {
+  BotTabStateStore,
+  TabManagerService,
+  resolveTabModel,
+} from '@ptah-extension/chat-state';
 import { SESSION_CONTEXT } from '../../../tokens/session-context.token';
 import { ComposerModelPickerComponent } from '../composer-controls/composer-model-picker.component';
+import { BOT_MANAGED_SETTING_REASON } from '../bot-tab-banner/bot-tab-labels';
 
 /** Tier names a parent session can send instead of a model id. */
 const SESSION_MODEL_TIERS: readonly string[] = ['haiku', 'sonnet', 'opus'];
@@ -34,6 +39,8 @@ const SESSION_MODEL_TIERS: readonly string[] = ['haiku', 'sonnet', 'opus'];
       [selectedId]="selectedModelId()"
       [loading]="modelState.isPending()"
       [loaded]="modelState.isLoaded()"
+      emptyLabel="Bot model"
+      [disabledReason]="managedReason()"
       (selected)="selectModel($event)"
       (opened)="onDropdownOpened()"
     />
@@ -50,6 +57,7 @@ const SESSION_MODEL_TIERS: readonly string[] = ['haiku', 'sonnet', 'opus'];
 export class ModelSelectorComponent {
   readonly modelState = inject(ModelStateService);
   private readonly tabManager = inject(TabManagerService);
+  private readonly botTabState = inject(BotTabStateStore);
   private readonly _sessionContext = inject(SESSION_CONTEXT, {
     optional: true,
   });
@@ -67,14 +75,28 @@ export class ModelSelectorComponent {
       : this.tabManager.activeTab();
   });
 
+  /** Set for a bot tab: its model comes from the bot, not from this picker. */
+  protected readonly managedReason = computed(() =>
+    this.contextTab()?.bot ? BOT_MANAGED_SETTING_REASON : null,
+  );
+
   /**
    * Effective model for this context. It follows the same rule as the send
    * path (`resolveTabModel`): tab override, then the model of the session,
-   * then the global selection.
+   * then the global selection. A bot tab shows the model of the bot's run or
+   * session and never the global selection, which the bot does not use.
    */
   readonly effectiveModel = computed(() => {
+    const tab = this.contextTab();
+    if (tab?.bot) {
+      return (
+        this.botTabState.snapshotForTab(tab)?.activeRun?.config?.model ??
+        tab.sessionModel ??
+        null
+      );
+    }
     const { model, origin } = resolveTabModel(
-      this.contextTab(),
+      tab,
       this.modelState.currentModel(),
     );
     // An override the loaded list does not offer was picked under a provider

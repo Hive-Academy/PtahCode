@@ -330,7 +330,7 @@ describe('ChatVoiceRegistry', () => {
     expect(result).toBe('sent');
     expect(chat.sendOrQueueMessage).toHaveBeenCalledWith(
       'send me',
-      expect.objectContaining({ tabId: 'a' }),
+      expect.objectContaining({ tabId: 'a', voice: true }),
     );
     expect(drafts.get('a')).toBeUndefined();
     expect(registry.activeFor('a')?.store.draft().text).toBe('');

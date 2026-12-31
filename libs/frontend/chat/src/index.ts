@@ -20,6 +20,14 @@ export {
 } from './lib/settings/providers/cli-setup/cli-setup-guide.component';
 export { isTabBusyGenerating } from './lib/services/chat-store/tab-busy';
 export { CloudSpeechConsentService } from './lib/services/chat-voice/cloud-speech-consent.service';
+export {
+  BotTabLauncherService,
+  type BotTabOpenRequest,
+  type BotTabOpenResult,
+} from './lib/services/bot-tab-launcher.service';
+export { BotConversationFeed } from './lib/services/bot-conversation-feed.service';
+export { BotTabHistoryService } from './lib/services/bot-tab-history.service';
+export { BotTabSyncService } from './lib/services/bot-tab-sync.service';
 export { ChildTabCloseBlocker } from './lib/services/child-tab-close-blocker.service';
 export * from './lib/directives';
 export {

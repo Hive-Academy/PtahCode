@@ -4033,6 +4033,49 @@ describe('agent panel narrow overlay mode', () => {
   });
 });
 
+describe('ChatViewComponent — bot tab', () => {
+  const bot = {
+    botId: 'bot-1',
+    botName: 'Reviewer',
+    workspaceRoot: '/ws',
+    conversationId: 'conversation-1',
+  };
+
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    jest.clearAllMocks();
+  });
+
+  it('shows the bot band and hides the agent panel only while a bot tab is shown', () => {
+    const h = makeHarness({ sessionId: '', renderCompactTemplate: true });
+    const agent = {
+      agentId: 'agent-1',
+      permissionQueue: [],
+      status: 'running',
+    };
+    h.agentsSig.set([agent as unknown as MonitoredAgent]);
+    const tab = signal<Record<string, unknown>>({ ...h.activeTabMock() });
+    h.activeTabMock.mockImplementation(() => tab());
+    const query = (selector: string) =>
+      h.fixture.nativeElement.querySelector(selector);
+
+    h.fixture.detectChanges();
+    expect(query('ptah-sidebar-tab')).not.toBeNull();
+    expect(query('ptah-agent-monitor-panel')).not.toBeNull();
+    expect(query('ptah-bot-tab-banner')).toBeNull();
+    expect(h.component.sessionAgents()).toHaveLength(1);
+
+    tab.update((current) => ({ ...current, bot }));
+    h.fixture.detectChanges();
+    expect(query('ptah-sidebar-tab')).toBeNull();
+    expect(query('ptah-agent-monitor-panel')).toBeNull();
+    expect(query('ptah-bot-tab-banner').bot).toBe(bot);
+    expect(query('ptah-bot-tab-banner').transcriptEmpty).toBe(true);
+    expect(query('ptah-chat-input')).not.toBeNull();
+    expect(h.component.sessionAgents()).toEqual([]);
+  });
+});
+
 describe('ChatViewComponent — compact card gate (forced only)', () => {
   afterEach(() => {
     TestBed.resetTestingModule();

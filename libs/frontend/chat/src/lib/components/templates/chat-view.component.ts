@@ -50,6 +50,7 @@ import {
 } from '../molecules/notifications/install-scope-migration-notice.component';
 import { CompactSessionCardComponent } from '../molecules/compact-session/compact-session-card.component';
 import { AgentOriginBannerComponent } from '../molecules/agent-origin-banner/agent-origin-banner.component';
+import { BotTabBannerComponent } from '../molecules/bot-tab-banner/bot-tab-banner.component';
 import { HarnessProposalBannerComponent } from '../molecules/harness-proposal-banner/harness-proposal-banner.component';
 import { HarnessChatProposalStore } from '../../services/harness-chat-proposal.store';
 import { SessionInspectorStore } from '../../services/session-inspector';
@@ -226,6 +227,7 @@ const VIEW_PANEL_KEY = '';
     SidebarTabComponent,
     CompactSessionCardComponent,
     AgentOriginBannerComponent,
+    BotTabBannerComponent,
     HarnessProposalBannerComponent,
     PtahButtonDirective,
   ],
@@ -279,8 +281,12 @@ export class ChatViewComponent implements OnDestroy {
     optional: true,
   });
   /** Hides the VS Code Agents sidebar where panelists render elsewhere. */
-  protected readonly hideAgentSidebar =
+  private readonly hideAgentSidebar =
     inject(HIDE_AGENT_SIDEBAR, { optional: true }) ?? false;
+  /** A bot tab has no agent list: agents belong to the user's own sessions. */
+  protected readonly agentSidebarHidden = computed(
+    () => this.hideAgentSidebar || this.resolvedBot() !== null,
+  );
   private readonly _tabManager = inject(TabManagerService);
   private readonly _appState = inject(AppStateManager);
   private readonly _conversationRegistry = inject(ConversationRegistry);
@@ -773,6 +779,7 @@ export class ChatViewComponent implements OnDestroy {
    */
   protected onEscapeKey(event: Event): void {
     if (event.defaultPrevented) return;
+    if (this.agentSidebarHidden()) return;
     if (this.isOverlay() && this.panelOpen()) {
       event.preventDefault();
       this.closeAgentPanel();
@@ -780,11 +787,11 @@ export class ChatViewComponent implements OnDestroy {
   }
 
   /**
-   * Session-scoped agents for the embedded panel. Empty when the host hides
-   * the Agents list, so the badge and the agent auto-open stay inert.
+   * Session-scoped agents for the embedded panel. Empty when the Agents list is
+   * hidden, so the badge and the agent auto-open stay inert.
    */
   readonly sessionAgents = computed(() => {
-    if (this.hideAgentSidebar) return [];
+    if (this.agentSidebarHidden()) return [];
     const sid = this.resolvedSessionId();
     if (!sid) {
       if (this._sessionContext) return [];
@@ -1167,6 +1174,11 @@ export class ChatViewComponent implements OnDestroy {
   protected readonly resolvedAgentOrigin = computed(
     () => this.resolvedActiveTab()?.agentOrigin ?? null,
     { equal: (a, b) => a === b },
+  );
+
+  /** The bot of the shown tab, or null for an ordinary chat. */
+  protected readonly resolvedBot = computed(
+    () => this.resolvedActiveTab()?.bot ?? null,
   );
 
   /**

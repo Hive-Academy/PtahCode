@@ -699,6 +699,7 @@ export class ChatVoiceRegistry {
       images: stored?.images.length
         ? stored.images.map(imageForSend)
         : undefined,
+      voice: true,
     });
     // The tab moves to a new chat: nothing was sent.
     if (outcome?.keepDraft) return false;

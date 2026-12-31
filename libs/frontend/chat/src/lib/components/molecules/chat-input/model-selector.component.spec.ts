@@ -1,7 +1,13 @@
 import { signal, type Signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { ModelStateService } from '@ptah-extension/core';
-import { TabId, TabManagerService } from '@ptah-extension/chat-state';
+import {
+  BotTabStateStore,
+  TabId,
+  TabManagerService,
+} from '@ptah-extension/chat-state';
+import type { BotTabBinding } from '@ptah-extension/chat-types';
+import type { BotConversation } from '@ptah-extension/shared';
 import { KeyboardNavigationService } from '@ptah-extension/ui';
 import { ChatStore } from '../../../services/chat.store';
 import { SESSION_CONTEXT } from '../../../tokens/session-context.token';
@@ -23,6 +29,7 @@ interface ModelTabStub {
   readonly overrideModel?: string | null;
   readonly sessionModel?: string | null;
   readonly agentOrigin?: { readonly model?: string };
+  readonly bot?: BotTabBinding;
 }
 
 interface HarnessOptions {
@@ -546,5 +553,52 @@ describe('ModelSelectorComponent dropdown (rendered)', () => {
 
     await openDropdown(fixture);
     expect(stubs.modelState.refreshModels).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('ModelSelectorComponent on a bot tab', () => {
+  const tabId = TabId.create();
+  const bot: BotTabBinding = {
+    botId: 'bot-1',
+    botName: 'Reviewer',
+    workspaceRoot: '/ws',
+    conversationId: 'conversation-1',
+  };
+
+  it('is read-only with a reason and never shows the global model', async () => {
+    const { fixture, stubs } = await renderHarness({
+      tabs: [{ id: tabId, bot }],
+      activeTabId: tabId,
+      currentModel: 'global-model',
+      availableIds: ['global-model', 'other-model'],
+    });
+
+    const pill = root(fixture).querySelector<HTMLButtonElement>(
+      '[data-testid="composer-model-pill"]',
+    );
+    expect(pill?.getAttribute('aria-disabled')).toBe('true');
+    expect(pill?.title).toBe('Set in the bot editor');
+    expect(pill?.textContent).toContain('Bot model');
+    expect(pill?.textContent).not.toContain('global-model');
+
+    pill?.click();
+    fixture.detectChanges();
+    expect(root(fixture).querySelector('[role="option"]')).toBeNull();
+    expect(stubs.tabManager.setOverrideModel).not.toHaveBeenCalled();
+  });
+
+  it('shows the model of the active run', async () => {
+    const { component } = await renderHarness({
+      tabs: [{ id: tabId, bot, sessionModel: 'session-model' }],
+      activeTabId: tabId,
+      currentModel: 'global-model',
+    });
+    expect(component.effectiveModel()).toBe('session-model');
+
+    TestBed.inject(BotTabStateStore).set({
+      id: bot.conversationId,
+      activeRun: { config: { model: 'bot-model' } },
+    } as unknown as BotConversation);
+    expect(component.effectiveModel()).toBe('bot-model');
   });
 });

@@ -17,10 +17,12 @@ import {
   SessionId,
   parseRpcUserErrorCode,
   providerRuntimeFor,
+  type BotRun,
   type QueuedFollowUpSnapshot,
   type RpcMethodResult,
 } from '@ptah-extension/shared';
 import {
+  BotTabStateStore,
   CommandCenterSendLockService,
   QueuedFollowUpStore,
   TabManagerService,
@@ -38,6 +40,7 @@ import {
   FollowUpQueueBridgeSlot,
   MessageSenderService,
   SESSION_FOLDER_UNAVAILABLE_CODE,
+  sessionKeyForTab,
   type SendOutcome,
 } from '../message-sender.service';
 import { MessageValidationService } from '../message-validation.service';
@@ -193,6 +196,7 @@ const FAILURE_REASON = {
   SEND_TIMEOUT: 'the request timed out',
   CODEX_UNAVAILABLE: 'the provider is not connected',
   SESSION_DRIVEN_ELSEWHERE: 'the session is connected elsewhere',
+  BOT_SESSION_OWNED: 'the session belongs to a bot',
 } as const;
 const NEW_CHAT_FAILURE = 'a new chat is starting in this tab';
 const UNKNOWN_FAILURE = 'the request could not be completed';
@@ -266,6 +270,19 @@ export class FollowUpQueueService {
   private readonly authState = inject(AuthStateService);
   private readonly validator = inject(MessageValidationService);
   private readonly logger = inject(LoggingService);
+  private readonly botStates = inject(BotTabStateStore);
+  /**
+   * Run id -> client message id of the messages a bot tab queued. The host
+   * names a bot run by its run id in the stream and in `chat:queued-list`.
+   */
+  private readonly botRunMessages = new Map<
+    string,
+    { readonly tabId: string; readonly clientMessageId: string }
+  >();
+  /** Queued bot messages that a snapshot of the conversation has contained. */
+  private readonly seenBotEntries = new Set<string>();
+  /** Bot messages with a withdraw or "send now" request in flight. */
+  private readonly botRequests = new Set<string>();
   private readonly bridgeSlot = inject(FollowUpQueueBridgeSlot);
   private readonly budgetAdvisories = new Map<string, PendingBudgetAdvisory>();
   private readonly stoppingBudgetAdvisories = new Set<PendingBudgetAdvisory>();
@@ -349,6 +366,9 @@ export class FollowUpQueueService {
         for (const tabId of tabIds) this.pump(tabId);
       });
     });
+    // The bot service sends no `chat:queued-message-state`, so conversation
+    // snapshots settle the queued messages of a bot tab.
+    effect(() => this.settleBotEntries());
     // A removed workspace takes its tabs with no close event.
     effect(() => {
       this.tabManager.tabs();
@@ -951,24 +971,7 @@ export class FollowUpQueueService {
       return null;
     }
     const sanitized = this.validator.sanitize(content);
-    const sendOptions: QueuedFollowUpOptions = {
-      ...(options?.origin && { origin: options.origin }),
-      ...(options?.authoredText !== undefined && {
-        authoredText: options.authoredText,
-      }),
-      ...(options?.workspacePath !== undefined && {
-        workspacePath: options.workspacePath,
-      }),
-      ...(options?.files?.length ? { files: options.files } : {}),
-      ...(options?.images?.length ? { images: options.images } : {}),
-      ...(options?.effort !== undefined ? { effort: options.effort } : {}),
-      ...(options?.commandCenterStatusContext !== undefined && {
-        commandCenterStatusContext: options.commandCenterStatusContext,
-      }),
-      ...(options?.ownerToken !== undefined && {
-        ownerToken: options.ownerToken,
-      }),
-    };
+    const sendOptions = this.queueOptions(options);
     const ownerToken = options?.ownerToken;
     const tab = this.findTab(tabId);
     const retry = this.uncertainRetries.get(tabId);
@@ -976,7 +979,8 @@ export class FollowUpQueueService {
     const entry: QueuedFollowUpEntry = {
       clientMessageId:
         retry &&
-        retry.sessionId === tab?.claudeSessionId &&
+        !!tab &&
+        retry.sessionId === sessionKeyForTab(tab) &&
         retry.content === sanitized &&
         retry.origin === sendOptions.origin &&
         retry.authoredText === sendOptions.authoredText
@@ -1001,6 +1005,149 @@ export class FollowUpQueueService {
       tabId,
       sessionId: entry.sessionId,
     };
+  }
+
+  private queueOptions(
+    options: QueuedFollowUpOptions | undefined,
+  ): QueuedFollowUpOptions {
+    return {
+      ...(options?.origin && { origin: options.origin }),
+      ...(options?.authoredText !== undefined && {
+        authoredText: options.authoredText,
+      }),
+      ...(options?.workspacePath !== undefined && {
+        workspacePath: options.workspacePath,
+      }),
+      ...(options?.files?.length ? { files: options.files } : {}),
+      ...(options?.images?.length ? { images: options.images } : {}),
+      ...(options?.effort !== undefined ? { effort: options.effort } : {}),
+      ...(options?.commandCenterStatusContext !== undefined && {
+        commandCenterStatusContext: options.commandCenterStatusContext,
+      }),
+      ...(options?.ownerToken !== undefined && {
+        ownerToken: options.ownerToken,
+      }),
+      ...(options?.voice && { voice: true as const }),
+    };
+  }
+
+  /**
+   * Show a direct bot send that the host queued, because the bot was busy with
+   * a turn this tab did not see. The host already holds it; nothing is sent.
+   */
+  trackQueuedBotRun(
+    tabId: string,
+    content: string,
+    runId: string,
+    options?: SendMessageOptions,
+  ): QueuedFollowUpRef | null {
+    const tab = this.findTab(tabId);
+    if (!tab) return null;
+    const sessionId = tab.claudeSessionId ?? null;
+    if (!this.store.get(runId)) {
+      const sendOptions = this.queueOptions(options);
+      this.store.add({
+        clientMessageId: runId,
+        tabId,
+        sessionId,
+        content,
+        ...(Object.keys(sendOptions).length > 0
+          ? { options: sendOptions }
+          : {}),
+        isCommand: false,
+        phase: 'queued',
+      });
+    }
+    return { clientMessageId: runId, tabId, sessionId };
+  }
+
+  /**
+   * Settle queued messages of bot tabs from the conversation snapshots. A
+   * message is delivered once its run runs. One that a snapshot held and that
+   * then left without running goes back to the composer. Only a pushed
+   * snapshot proves that: the reply to `bots:open` can be older than the
+   * queued run, and a failed message could then be sent twice.
+   */
+  private settleBotEntries(): void {
+    for (const entry of this.store.entries()) {
+      if (entry.phase === 'held') continue;
+      const tab = untracked(() => this.findTab(entry.tabId));
+      const snapshot = this.botStates.snapshotForTab(tab);
+      if (!tab || !snapshot) continue;
+      const id = entry.clientMessageId;
+      const isEntryRun = (run: BotRun): boolean =>
+        run.id === id ||
+        run.clientMessageId === id ||
+        this.botRunMessages.get(run.id)?.clientMessageId === id;
+      const { activeRun, queued } = snapshot;
+      const active = activeRun && isEntryRun(activeRun) ? activeRun : null;
+      if (active?.state === 'running') {
+        this.rememberBotRun(entry.tabId, active.id, id);
+        untracked(() => this.deliver(id, 'delivered'));
+      } else if (active || queued.some(isEntryRun)) {
+        this.seenBotEntries.add(id);
+      } else if (
+        entry.phase === 'queued' &&
+        this.seenBotEntries.has(id) &&
+        this.botStates.isPushed(snapshot.id) &&
+        !this.botRequests.has(id)
+      ) {
+        untracked(() => this.settleLostBotEntry(entry, tab));
+      }
+    }
+  }
+
+  private settleLostBotEntry(entry: QueuedFollowUpEntry, tab: TabState): void {
+    if (tab.lastTerminalReason === 'aborted_streaming') {
+      // Stop also clears the bot's queue.
+      const settled = this.settleEntry(entry.clientMessageId, 'withdrawn');
+      if (settled) this.restoreEntriesToComposer(entry.tabId, [settled]);
+      return;
+    }
+    this.fail(entry.clientMessageId, undefined, UNCONFIRMED_SEND_MESSAGE);
+  }
+
+  private rememberBotRun(
+    tabId: string,
+    runId: string,
+    clientMessageId: string,
+  ): void {
+    if (runId !== clientMessageId)
+      this.botRunMessages.set(runId, { tabId, clientMessageId });
+  }
+
+  private forgetBotRuns(tabId: string): void {
+    for (const [runId, run] of this.botRunMessages) {
+      if (run.tabId === tabId) this.botRunMessages.delete(runId);
+    }
+  }
+
+  /** The id this renderer uses for a message the host names by its run id. */
+  private localMessageId(tab: TabState, id: string): string {
+    const known = this.botRunMessages.get(id)?.clientMessageId;
+    if (known) return known;
+    const sentAs = this.botStates
+      .snapshotForTab(tab)
+      ?.queued.find((run) => run.id === id)?.clientMessageId;
+    return sentAs && this.store.get(sentAs) ? sentAs : id;
+  }
+
+  /** The session id to name in an RPC about this entry. */
+  private sessionForEntry(entry: QueuedFollowUpEntry): SessionId | null {
+    if (entry.sessionId) return SessionId.safeParse(entry.sessionId);
+    const tab = this.findTab(entry.tabId);
+    return tab?.bot ? sessionKeyForTab(tab) : null;
+  }
+
+  /** An entry of a bot tab can predate the session the tab got since. */
+  private isEntryOfSession(
+    entry: Pick<QueuedFollowUpEntry, 'sessionId' | 'tabId'>,
+    sessionId: string,
+  ): boolean {
+    return (
+      entry.sessionId === sessionId ||
+      (entry.sessionId === null && !!this.findTab(entry.tabId)?.bot)
+    );
   }
 
   /** Apply one `chat:queued-message-state` push. It never releases anything. */
@@ -1096,7 +1243,7 @@ export class FollowUpQueueService {
   /** The ordered stream can confirm consumption before the queue receipt arrives. */
   handleConsumedPrompt(
     sessionId: string,
-    clientMessageId: string,
+    consumedId: string,
     outcome: 'delivered' | 'steered',
     timestamp: number,
     payload?: {
@@ -1106,10 +1253,13 @@ export class FollowUpQueueService {
       readonly excludeTabIds?: ReadonlySet<string>;
     },
   ): void {
+    const clientMessageId =
+      this.botRunMessages.get(consumedId)?.clientMessageId ?? consumedId;
     if (outcome === 'steered' && payload?.steeredText !== undefined) {
       this.cancelReceiptCheck(clientMessageId);
       const entry = this.store.get(clientMessageId);
-      const owned = entry?.sessionId === sessionId ? entry : undefined;
+      const owned =
+        entry && this.isEntryOfSession(entry, sessionId) ? entry : undefined;
       if (owned) this.settleEntry(clientMessageId, outcome);
       // `tabs()` has only the active workspace. The user can change it between
       // Send now and the boundary, and no later event adds the bubble.
@@ -1153,7 +1303,7 @@ export class FollowUpQueueService {
       return;
     }
     const entry = this.store.get(clientMessageId);
-    if (entry?.sessionId === sessionId)
+    if (entry && this.isEntryOfSession(entry, sessionId))
       this.deliver(clientMessageId, outcome, timestamp);
   }
 
@@ -1211,8 +1361,16 @@ export class FollowUpQueueService {
       if (!result.success || !result.data) return;
       // The view may have moved on during the await; the items stay keyed to
       // the captured tab and session either way.
-      if (this.findTab(tabId)?.claudeSessionId !== sessionId) return;
-      const snapshots = validSnapshots(result.data.items);
+      const tab = this.findTab(tabId);
+      if (!tab || sessionKeyForTab(tab) !== sessionId) return;
+      const snapshots = validSnapshots(result.data.items).map((item) =>
+        tab.bot
+          ? {
+              ...item,
+              clientMessageId: this.localMessageId(tab, item.clientMessageId),
+            }
+          : item,
+      );
       const current = this.budgetAdvisories.get(sessionId);
       const snapshot = snapshots.find(isAutomaticAdvisorySnapshot);
       if (snapshot && (!advisory || current === advisory))
@@ -1224,6 +1382,11 @@ export class FollowUpQueueService {
           item.clientMessageId !== current?.clientMessageId,
       );
       this.store.reconcile(tabId, sessionId, items);
+      if (!tab.claudeSessionId) {
+        // The tab id is not a session: keep the items open to the first one.
+        for (const item of items)
+          this.store.update(item.clientMessageId, { sessionId: null });
+      }
     } catch (error: unknown) {
       this.logger.warn(LOG, 'chat:queued-list failed', {
         errorName: error instanceof Error ? error.name : typeof error,
@@ -1252,8 +1415,9 @@ export class FollowUpQueueService {
       this.pump(entry.tabId);
       return true;
     }
-    const session = entry.sessionId && SessionId.safeParse(entry.sessionId);
+    const session = this.sessionForEntry(entry);
     if (!session) return false;
+    this.botRequests.add(entry.clientMessageId);
     try {
       const result = await this.rpc.call('chat:queued-withdraw', {
         sessionId: session,
@@ -1274,12 +1438,21 @@ export class FollowUpQueueService {
         errorName: error instanceof Error ? error.name : typeof error,
       });
       return false;
+    } finally {
+      this.endBotRequest(entry.clientMessageId);
     }
+  }
+
+  /** A snapshot can arrive before the reply; judge the entry after both. */
+  private endBotRequest(clientMessageId: string): void {
+    this.botRequests.delete(clientMessageId);
+    untracked(() => this.settleBotEntries());
   }
 
   /** Send now is available for native-runtime steering and Claude interruption. */
   canSendNow(tabId: string): boolean {
-    return !!this.findTab(tabId)?.claudeSessionId;
+    const tab = this.findTab(tabId);
+    return !!tab && sessionKeyForTab(tab) !== null;
   }
 
   /**
@@ -1292,6 +1465,8 @@ export class FollowUpQueueService {
    */
   isClaudeSession(tabId: string): boolean {
     const tab = this.findTab(tabId);
+    // Bots run on the Claude Agent SDK only.
+    if (tab?.bot) return true;
     return (
       !!tab?.claudeSessionId &&
       providerRuntimeFor(
@@ -1306,12 +1481,13 @@ export class FollowUpQueueService {
    */
   async sendNow(ref: QueuedFollowUpRef): Promise<void> {
     const entry = this.store.get(ref.clientMessageId);
-    const session = entry?.sessionId && SessionId.safeParse(entry.sessionId);
+    const session = entry && this.sessionForEntry(entry);
     if (!entry || entry.phase !== 'queued' || !session) return;
     // The tab moves to a new chat: the old session takes no prompt now.
     if (this.sender.isMovingToNewChat?.(entry.tabId))
       return this.noteFor(entry, NOTE.steerFailed);
     this.store.update(entry.clientMessageId, { note: undefined });
+    this.botRequests.add(entry.clientMessageId);
     try {
       const result = await this.rpc.call('chat:queued-steer', {
         sessionId: session,
@@ -1341,6 +1517,8 @@ export class FollowUpQueueService {
         errorName: error instanceof Error ? error.name : typeof error,
       });
       this.noteFor(entry, NOTE.steerFailed);
+    } finally {
+      this.endBotRequest(entry.clientMessageId);
     }
   }
 
@@ -1581,7 +1759,7 @@ export class FollowUpQueueService {
     if (this.sender.isDirectContinueInFlight?.(tabId)) return;
     const tab = this.findTab(tabId);
     if (!tab) return;
-    const bound = tab.claudeSessionId;
+    const bound = sessionKeyForTab(tab);
     if (!bound) return; // a new session is still starting
     this.draftHeldOfOtherSessions(tab, bound);
     const entries = this.store.forTab(tabId);
@@ -1610,7 +1788,7 @@ export class FollowUpQueueService {
       ) {
         return;
       }
-      if (HANDOFF_SLASH.test(entry.content.trim())) {
+      if (!tab.bot && HANDOFF_SLASH.test(entry.content.trim())) {
         if (!this.heldHandoffTabs.has(tabId))
           void this.checkHeldHandoff(entry, bound);
       } else {
@@ -1772,7 +1950,11 @@ export class FollowUpQueueService {
       this.attachmentOutcomes.get(clientMessageId);
     // An in-flight request can have consumed uploads even before its reply.
     this.attachmentOutcomes.set(clientMessageId, 'possibly-used');
-    this.store.update(clientMessageId, { phase: 'submitting', sessionId });
+    this.store.update(clientMessageId, {
+      phase: 'submitting',
+      // The key of an unbound bot tab is its tab id, which is no session.
+      ...(sessionId === tabId ? {} : { sessionId }),
+    });
     let outcome: 'queued' | 'admitted' | 'failed' = 'failed';
     let startedTurn = false;
     let reason = UNKNOWN_FAILURE;
@@ -1795,6 +1977,8 @@ export class FollowUpQueueService {
         options: submitOptions,
       });
       const data = result.data;
+      if (data?.queuedMessageId && this.findTab(tabId)?.bot)
+        this.rememberBotRun(tabId, data.queuedMessageId, clientMessageId);
       if (
         result.success &&
         data?.success !== false &&
@@ -2261,7 +2445,11 @@ export class FollowUpQueueService {
       this.attachmentOutcomes.get(clientMessageId);
     // An in-flight request can have consumed uploads even before its reply.
     this.attachmentOutcomes.set(clientMessageId, 'possibly-used');
-    this.store.update(clientMessageId, { phase: 'submitting', sessionId });
+    this.store.update(clientMessageId, {
+      phase: 'submitting',
+      // The key of an unbound bot tab is its tab id, which is no session.
+      ...(sessionId === tabId ? {} : { sessionId }),
+    });
     let outcome: SendOutcome | undefined;
     try {
       this.sendingCommandTabs.add(tabId);
@@ -2355,6 +2543,7 @@ export class FollowUpQueueService {
     outcome: Parameters<QueuedFollowUpStore['settle']>[1],
   ): RestorableFollowUpEntry | null {
     this.cancelledSubmits.delete(clientMessageId);
+    this.seenBotEntries.delete(clientMessageId);
     const attachmentOutcome = this.attachmentOutcomes.get(clientMessageId);
     this.attachmentOutcomes.delete(clientMessageId);
     const entry = this.store.settle(
@@ -2404,7 +2593,10 @@ export class FollowUpQueueService {
     consumedAt?: number,
   ): void {
     const tab = this.findTab(entry.tabId);
-    if (!tab?.claudeSessionId || tab.claudeSessionId !== entry.sessionId)
+    if (!tab) return;
+    const sessionId = tab.claudeSessionId;
+    const isUnboundBotEntry = !!tab.bot && entry.sessionId === null;
+    if (!isUnboundBotEntry && (!sessionId || sessionId !== entry.sessionId))
       return;
     if (tab.messages.some((message) => message.id === entry.clientMessageId))
       return;
@@ -2416,7 +2608,7 @@ export class FollowUpQueueService {
       ...(consumedAt === undefined ? {} : { timestamp: consumedAt }),
       files: entry.options?.files,
       ...(images && images.length > 0 ? { imageCount: images.length } : {}),
-      sessionId: tab.claudeSessionId,
+      ...(sessionId ? { sessionId } : {}),
     });
     this.tabManager.setMessages(tab.id, [...tab.messages, message]);
     if (consumedAt === undefined)
@@ -2450,6 +2642,7 @@ export class FollowUpQueueService {
         this.stopUnboundAdvisory(entry);
     }
     this.heldHandoffTabs.delete(event.tabId);
+    this.forgetBotRuns(event.tabId);
     this.cancelTabReceiptChecks(event.tabId);
     this.stopHeldEntries.delete(event.tabId);
     if (event.kind === 'reset') {
@@ -2459,10 +2652,13 @@ export class FollowUpQueueService {
       this.draftHeld(event.tabId);
       return;
     }
+    if (event.replacedByTabId)
+      this.moveUnsentTo(event.tabId, event.replacedByTabId);
     for (const entry of this.store.forTab(event.tabId)) {
       this.stopWithdrawnOptions.delete(entry.clientMessageId);
       this.cancelledSubmits.delete(entry.clientMessageId);
       this.attachmentOutcomes.delete(entry.clientMessageId);
+      this.seenBotEntries.delete(entry.clientMessageId);
     }
     this.clearTabStopState(event.tabId);
     this.headPriorityByTab.delete(event.tabId);
@@ -2470,16 +2666,43 @@ export class FollowUpQueueService {
     this.composerRestore.discard(event.tabId);
   }
 
+  /**
+   * A rollover replaced a bot tab. What the host never got goes to the
+   * composer of the new tab; what it got stays with the host.
+   */
+  private moveUnsentTo(tabId: string, newTabId: string): void {
+    const waiting = this.composerRestore.consume(tabId);
+    if (waiting !== null) this.composerRestore.restore(newTabId, [waiting]);
+    const attachments = this.composerRestore.consumeAttachments(tabId);
+    if (attachments) {
+      this.composerRestore.restoreAttachments(
+        newTabId,
+        attachments.files,
+        attachments.images,
+      );
+    }
+    const settled: RestorableFollowUpEntry[] = [];
+    for (const entry of this.store.forTab(tabId)) {
+      if (entry.phase !== 'held') continue;
+      this.clearBusyRetry(entry.clientMessageId);
+      const removed = this.settleEntry(entry.clientMessageId, 'withdrawn');
+      if (removed) settled.push(removed);
+    }
+    this.restoreEntriesToComposer(newTabId, settled);
+  }
+
   private forgetRemovedTabs(): void {
     const tabIds = new Set(this.store.entries().map((entry) => entry.tabId));
     for (const tabId of tabIds) {
       if (this.findTab(tabId)) continue;
+      this.forgetBotRuns(tabId);
       this.cancelTabReceiptChecks(tabId);
       this.stopHeldEntries.delete(tabId);
       for (const entry of this.store.forTab(tabId)) {
         this.stopWithdrawnOptions.delete(entry.clientMessageId);
         this.cancelledSubmits.delete(entry.clientMessageId);
         this.attachmentOutcomes.delete(entry.clientMessageId);
+        this.seenBotEntries.delete(entry.clientMessageId);
       }
       this.clearTabStopState(tabId);
       this.headPriorityByTab.delete(tabId);

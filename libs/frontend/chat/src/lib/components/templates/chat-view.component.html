@@ -53,6 +53,18 @@
         </div>
       }
 
+      <!-- Bot tab: which bot answers, its state and its actions. -->
+      @if (resolvedBot(); as bot) {
+        <div class="px-2 pt-1 flex-shrink-0" data-test="bot-tab-banner-slot">
+          <ptah-bot-tab-banner
+            [bot]="bot"
+            [transcriptEmpty]="
+              resolvedMessages().length === 0 && !resolvedIsStreaming()
+            "
+          />
+        </div>
+      }
+
       <!-- Compaction Notification Banner -->
       <div class="px-2">
         <ptah-compaction-notification [isCompacting]="resolvedIsCompacting()" />
@@ -288,7 +300,7 @@
     }
   </div>
 
-  @if (!dockEnabled && !hideAgentSidebar && !showCompactCard()) {
+  @if (!dockEnabled && !agentSidebarHidden() && !showCompactCard()) {
     <!-- Agents vertical toggle tab (per-session). In overlay mode, hide when open to give chat 100% width. -->
     @if (!isOverlay() || !panelOpen()) {
       <ptah-sidebar-tab
