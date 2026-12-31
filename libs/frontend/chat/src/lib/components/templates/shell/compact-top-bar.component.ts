@@ -50,8 +50,9 @@ import { ShellMoreMenuComponent } from './shell-more-menu.component';
       min-height: 44px;
     }
 
-    /* Phone width (below 480 px): a 40 px row with 40 px targets, so the title
-       bar costs one row of height and not more. */
+    /* Phone width (below 480 px): 40 px targets in a row of 40 px minimum
+       height (the bar is 41 px with its bottom border), so the title bar costs
+       one row of height and not more. */
     @media (max-width: 479.98px) {
       :host
         ::ng-deep
@@ -175,6 +176,12 @@ export class CompactTopBarComponent {
 
   readonly title = input('Chat');
   readonly subtitle = input<string | null>(null);
+  /**
+   * The subtitle for a phone width. The caller shortens the parts it knows
+   * (the provider qualifier) before it joins them; without it a phone shows the
+   * full subtitle.
+   */
+  readonly subtitleShort = input<string | null>(null);
   readonly showBack = input(false);
   readonly titleOpensDrawer = input(false);
   readonly showGit = input(false);
@@ -195,15 +202,10 @@ export class CompactTopBarComponent {
   protected readonly MenuIcon = Menu;
   protected readonly ArrowLeftIcon = ArrowLeft;
 
-  /**
-   * The subtitle on a phone: parenthetical qualifiers such as "(subscription)"
-   * drop, so "PtahCode - Claude (subscription)" reads "PtahCode - Claude".
-   * The full text stays in the DOM for wider bars and for screen readers.
-   */
-  protected readonly shortSubtitle = computed(() => {
-    const sub = this.subtitle();
-    return sub ? sub.replace(/\s*\([^)]*\)/g, '').trim() : '';
-  });
+  /** The visible subtitle on a phone: the short form when the caller gave one. */
+  protected readonly shortSubtitle = computed(
+    () => this.subtitleShort() ?? this.subtitle() ?? '',
+  );
 
   protected readonly accessibleTitle = computed(() => {
     const sub = this.subtitle();

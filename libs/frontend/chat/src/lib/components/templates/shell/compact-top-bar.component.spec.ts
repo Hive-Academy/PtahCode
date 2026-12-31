@@ -63,6 +63,7 @@ describe('CompactTopBarComponent', () => {
   function setup(opts?: {
     title?: string;
     subtitle?: string | null;
+    subtitleShort?: string | null;
     showBack?: boolean;
     titleOpensDrawer?: boolean;
   }) {
@@ -102,6 +103,9 @@ describe('CompactTopBarComponent', () => {
     }
     if (opts?.subtitle !== undefined) {
       fixture.componentRef.setInput('subtitle', opts.subtitle);
+    }
+    if (opts?.subtitleShort !== undefined) {
+      fixture.componentRef.setInput('subtitleShort', opts.subtitleShort);
     }
     if (opts?.showBack !== undefined) {
       fixture.componentRef.setInput('showBack', opts.showBack);
@@ -157,10 +161,11 @@ describe('CompactTopBarComponent', () => {
     );
   });
 
-  it('carries a phone-size row and a subtitle without its parenthetical', () => {
+  it('carries a phone-size row and the short subtitle the caller gives', () => {
     const { el } = setup({
       title: 'Front desk 4',
       subtitle: 'PtahCode - Claude (subscription)',
+      subtitleShort: 'PtahCode - Claude',
       titleOpensDrawer: true,
     });
 
@@ -175,6 +180,21 @@ describe('CompactTopBarComponent', () => {
       '[aria-hidden="true"] > .hidden.max-\\[479\\.98px\\]\\:inline',
     );
     expect(short?.textContent).toBe('PtahCode - Claude');
+  });
+
+  it('shows the full subtitle on a phone when no short form is given', () => {
+    const { el } = setup({
+      title: 'Front desk 4',
+      subtitle: 'client (production) - Claude (subscription)',
+      titleOpensDrawer: true,
+    });
+
+    const short = el.querySelector(
+      '[aria-hidden="true"] > .hidden.max-\\[479\\.98px\\]\\:inline',
+    );
+    expect(short?.textContent).toBe(
+      'client (production) - Claude (subscription)',
+    );
   });
 
   it('keeps the full subtitle for screen readers on the plain heading', () => {

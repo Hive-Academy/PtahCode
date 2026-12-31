@@ -766,6 +766,40 @@ describe('ElectronShellComponent compact branch & state split', () => {
     expect(titleBtn?.textContent).toContain('one - Claude (API)');
   });
 
+  it('shortens only the provider in the phone subtitle and keeps the workspace name', async () => {
+    const providerSig = signal<string | null>('anthropic');
+    await mount(true, () => {
+      const tabManager = TestBed.inject(TabManagerService);
+      const authState = TestBed.inject(AuthStateService);
+      Object.defineProperty(tabManager, 'activeTab', {
+        value: activeTabSig,
+        configurable: true,
+      });
+      Object.defineProperty(authState, 'activeProviderId', {
+        value: providerSig,
+        configurable: true,
+      });
+    });
+    layoutStub.activeWorkspace.set({
+      path: '/ws/client',
+      name: 'client (production)',
+    });
+    fixture.detectChanges();
+
+    const titleBtn = el().querySelector<HTMLButtonElement>(
+      '[data-testid="compact-top-bar-title-button"]',
+    );
+    const short = titleBtn?.querySelector(
+      '[aria-hidden="true"] > .hidden.max-\\[479\\.98px\\]\\:inline',
+    );
+    expect(short?.textContent).toBe('client (production) - Claude');
+    // The full text keeps both qualifiers.
+    expect(titleBtn?.getAttribute('aria-label')).toContain(
+      'client (production) - Claude (subscription)',
+    );
+    layoutStub.activeWorkspace.set({ path: '/ws/one', name: 'one' });
+  });
+
   it('displays and dismisses a refused remote workspace switch banner without changing workspace', async () => {
     await mount(true);
 
