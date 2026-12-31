@@ -134,6 +134,16 @@ test('a header with no separator, a table with no rows, a short or long row fail
   );
 });
 
+test('a row must end with a pipe, as well as start with one', () => {
+  const open = `${HDR}| PR 1 | #1 | merged | 3\n`;
+  assert.match(phaseProblems(open)[0], /must start and end with a pipe/);
+  for (const md of both(`${HDR}| PR 1 | #1 | open | 3\n`)) {
+    assert.match(phaseProblems(md).join('\n'), /start and end with a pipe/);
+  }
+  assert.deepEqual(phaseProblems(`${HDR}| PR 1 | #1 | merged | 3 |\n`), []);
+  assert.deepEqual(phaseProblems(`${HDR}| PR 1 | #1 | merged | 3 |  \n`), []);
+});
+
 test('an escaped pipe stays inside its cell', () => {
   assert.deepEqual(phaseProblems(`${HDR}| A \\| B | #1 | merged | 1 |\n`), []);
 });

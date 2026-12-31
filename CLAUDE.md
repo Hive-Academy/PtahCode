@@ -185,7 +185,8 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   `dropped`, whatever the number of PRs. A changed `task.md` that says `in_review` fails the PR
   check while a row is open or a phase table is not in that form. The task board and close-out
   read a merged PR as the end of the task, so until they know phases (a follow-up) use this
-  procedure: the program task has no PR branch or session link of its own; each PR is delivered
+  procedure: the program task has no PR branch or session link of its own (the skill's
+  `references/task-tracking.md` says how to keep it unlinked); each PR is delivered
   by its own child task (`parent:` the program task), which links to the program table and does
   not copy it; a commit subject or PR title cites the child task ID, never the program ID (the
   board reads a cited ID in an implementation subject or PR title as the end of that task); the

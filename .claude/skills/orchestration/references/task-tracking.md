@@ -108,7 +108,13 @@ fence counts: do not put an example phase table in `context.md`; link to this se
 The task stays `in_progress` while any row is open, whatever the number of PRs. Until the task
 board and close-out know phases (they read a merged PR as the end of the task):
 
-1. The program task has no PR branch or session link of its own, so no phase PR closes it.
+1. The program task has no PR branch or session link of its own, so no phase PR closes it. The
+   normal [New task](#new-task) steps link a task to the creating session, and the reconcile scan
+   accepts `in_progress` tasks, so a merged PR from the linked branch could close the program
+   early. Create the program task in a worktree that is not the calling session's registered
+   worktree (for example one made with plain `git worktree add`), or have the user remove the link
+   in the session organization editor before the first phase PR merges. Agents have no tool that
+   removes a link.
 2. Each PR is delivered by its own child task (`parent:` the program task), which is set to
    `in_review` when its PR opens, as for any one-PR task. A child task links to the program
    table and does not copy it: a copy with open rows of other phases would fail the check.

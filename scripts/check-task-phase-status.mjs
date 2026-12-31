@@ -97,7 +97,9 @@ export function phaseProblems(contextMd) {
     let j = i + 2;
     for (; j < lines.length && lines[j].startsWith('|'); j++) {
       const row = cells(lines[j]);
-      if (row.length !== HEADER.length) {
+      if (!/(?<!\\)\|\s*$/.test(lines[j])) {
+        problems.push(`line ${j + 1}: a row must start and end with a pipe`);
+      } else if (row.length !== HEADER.length) {
         problems.push(`line ${j + 1}: a row must have ${HEADER.length} cells`);
       } else if (!CLOSED.has(plain(row[2]))) {
         problems.push(

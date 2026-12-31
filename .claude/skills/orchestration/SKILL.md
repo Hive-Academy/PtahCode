@@ -37,7 +37,8 @@ Keep agent-lanes §6 revision limits and independent review of your edits.
    The host may already have run pre-flight routing. When a `Routing:` system reminder is present, reuse
    its `taskType`, `depth` and phase route, and do not call stage `pre-flight` again. Otherwise route as
    described in [lane-assignment.md § Pre-flight routing](references/lane-assignment.md#pre-flight-routing).
-   Once real planned phases exist, call `ptah_route_decide` with them. For one-off work,
+   Once real planned phases exist, call `ptah_route_decide` with them, only for phases that have no
+   matching route in the reminder. For one-off work,
    omit lane selectors and pass phase context; supply `pinReason` for any intentional pin.
 
 3. **Announce** type, depth and the planned phase-kind sequence. Then proceed.
