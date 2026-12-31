@@ -124,8 +124,7 @@ export class BotsStore {
   );
   public readonly canTalk = computed(
     () =>
-      this.executionAvailable() &&
-      this.vscode.isAvailableRemotely('bots:start'),
+      this.executionAvailable() && this.vscode.isAvailableRemotely('bots:open'),
   );
   /**
    * Create and update are host-only. A remote client (phone) can still list,

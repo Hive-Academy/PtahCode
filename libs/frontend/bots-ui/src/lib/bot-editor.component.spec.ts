@@ -7,17 +7,7 @@ import {
   VSCodeService,
 } from '@ptah-extension/core';
 import { PROVIDER_MODELS_LOADER } from '@ptah-extension/ui';
-import type {
-  BotConversation,
-  BotRecord,
-  BotRun,
-  BotsRunsResult,
-  BotsStartResult,
-  BotsStatusResult,
-  BotsTranscriptResult,
-  BotsWriteResult,
-} from '@ptah-extension/shared';
-import { BotConversationStore } from './bot-conversation.store';
+import type { BotRecord, BotsWriteResult } from '@ptah-extension/shared';
 import { BotsClient } from './bots-client';
 import { BotsStore } from './bots.store';
 import { BotEditorComponent } from './bot-editor.component';
@@ -86,22 +76,6 @@ describe('Bot editor', () => {
     ReturnType<BotsClient['uploadAvatar']>,
     Parameters<BotsClient['uploadAvatar']>
   >();
-  const start = jest.fn<
-    ReturnType<BotsClient['start']>,
-    Parameters<BotsClient['start']>
-  >();
-  const status = jest.fn<
-    ReturnType<BotsClient['status']>,
-    Parameters<BotsClient['status']>
-  >();
-  const runs = jest.fn<
-    ReturnType<BotsClient['runs']>,
-    Parameters<BotsClient['runs']>
-  >();
-  const transcript = jest.fn<
-    ReturnType<BotsClient['transcript']>,
-    Parameters<BotsClient['transcript']>
-  >();
   beforeEach(() => {
     jest.resetAllMocks();
     get.mockResolvedValue(
@@ -119,19 +93,6 @@ describe('Bot editor', () => {
       success({ ...record, revision: 5, enabled: false }),
     );
     archive.mockResolvedValue(success({ ...record, archivedAt: 20 }));
-    runs.mockResolvedValue(
-      new RpcResult<BotsRunsResult>(true, {
-        runs: [],
-        links: [],
-        nextCursor: null,
-      }),
-    );
-    transcript.mockResolvedValue(
-      new RpcResult<BotsTranscriptResult>(true, {
-        entries: [],
-        nextCursor: null,
-      }),
-    );
     TestBed.configureTestingModule({
       providers: [
         {
@@ -143,10 +104,6 @@ describe('Bot editor', () => {
             restore,
             archive,
             uploadAvatar,
-            start,
-            status,
-            runs,
-            transcript,
           },
         },
         { provide: ClaudeRpcService, useValue: { call: jest.fn() } },
@@ -161,7 +118,6 @@ describe('Bot editor', () => {
     store = TestBed.inject(BotsStore);
   });
   afterEach(() => {
-    TestBed.inject(BotConversationStore).clear();
     jest.restoreAllMocks();
   });
   async function setup(value = record) {
@@ -559,41 +515,7 @@ describe('Bot editor', () => {
     talkBtn?.click();
     expect(requested).toHaveBeenCalledWith(record.id);
   });
-  it('shows Talk to bot for a disabled bot only when the conversation store knows an active conversation', async () => {
-    const makeConv = (
-      overrides: Partial<BotConversation> = {},
-    ): BotConversation => ({
-      id: '00000000-0000-4000-8000-000000000010',
-      botId: record.id,
-      botName: record.name,
-      workspaceRoot: '/work',
-      phase: 'idle',
-      currentRevision: record.revision,
-      activeRun: null,
-      queued: [],
-      activeLink: null,
-      rolloverPrompt: null,
-      lastRolloverFailure: null,
-      ...overrides,
-    });
-    const activeRun: BotRun = {
-      id: '00000000-0000-4000-8000-000000000101',
-      sequence: 1,
-      kind: 'message',
-      source: 'ui',
-      state: 'running',
-      prompt: 'Running',
-      botName: record.name,
-      revision: record.revision,
-      config: null,
-      steersRunId: null,
-      sessionId: 'sdk-1',
-      error: null,
-      queuedAt: 1,
-      startedAt: 2,
-      endedAt: null,
-    };
-
+  it('hides Talk to bot for a disabled bot', async () => {
     get.mockResolvedValue(
       new RpcResult(true, {
         record: { ...record, enabled: false },
@@ -604,61 +526,10 @@ describe('Bot editor', () => {
     await store.select(record.id);
     const fixture = TestBed.createComponent(BotEditorComponent);
     fixture.detectChanges();
-
-    const talkBtn = () =>
-      fixture.nativeElement.querySelector(
-        '[data-testid="editor-talk-to-bot"]',
-      ) as HTMLButtonElement | null;
-
-    // No conversation loaded -> hidden.
-    expect(talkBtn()).toBeNull();
-
-    // Idle conversation for this bot -> hidden.
-    const convStore = TestBed.inject(BotConversationStore);
-    const idleConv = makeConv();
-    start.mockResolvedValueOnce(
-      new RpcResult<BotsStartResult>(true, { conversation: idleConv }),
-    );
-    status.mockResolvedValueOnce(
-      new RpcResult<BotsStatusResult>(true, { conversation: idleConv }),
-    );
-    await convStore.open(record.id, '/work');
-    fixture.detectChanges();
-    expect(talkBtn()).toBeNull();
-
-    // Active conversation for a different bot -> hidden.
-    const otherActiveConv = makeConv({
-      botId: '00000000-0000-4000-8000-000000000099',
-      phase: 'working',
-      activeRun,
-    });
-    start.mockResolvedValueOnce(
-      new RpcResult<BotsStartResult>(true, { conversation: otherActiveConv }),
-    );
-    status.mockResolvedValueOnce(
-      new RpcResult<BotsStatusResult>(true, { conversation: otherActiveConv }),
-    );
-    await convStore.open(otherActiveConv.botId, '/work');
-    fixture.detectChanges();
-    expect(talkBtn()).toBeNull();
-
-    // Active conversation for this disabled bot -> visible and emits talkRequested.
-    const workingConv = makeConv({ phase: 'working', activeRun });
-    start.mockResolvedValueOnce(
-      new RpcResult<BotsStartResult>(true, { conversation: workingConv }),
-    );
-    status.mockResolvedValueOnce(
-      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
-    );
-    await convStore.open(record.id, '/work');
-    fixture.detectChanges();
-
-    const btn = talkBtn();
-    expect(btn).not.toBeNull();
-    const requested = jest.fn();
-    fixture.componentInstance.talkRequested.subscribe(requested);
-    btn?.click();
-    expect(requested).toHaveBeenCalledWith(record.id);
+    expect(store.canTalk()).toBe(true);
+    expect(
+      fixture.nativeElement.querySelector('[data-testid="editor-talk-to-bot"]'),
+    ).toBeNull();
   });
 });
 
@@ -742,7 +613,6 @@ describe('Bot editor on a remote client', () => {
     store = TestBed.inject(BotsStore);
   });
   afterEach(() => {
-    TestBed.inject(BotConversationStore).clear();
     jest.restoreAllMocks();
   });
   async function setup() {

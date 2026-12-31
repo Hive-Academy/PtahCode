@@ -31,6 +31,11 @@ No product code changes until the user approves the plan and the design.
 
 | Step | State |
 |---|---|
-| Plan | revision 3, waiting for user approval |
-| Design mockup | with the user for approval |
+| Plan | revision 3, approved |
+| Design mockup | approved |
 | Independent plan review | three rounds; findings folded into revision 3 |
+| G25-1 router and admission | merged (send admission, router) |
+| G25-2 attachments and channel | merged |
+| G25-3 bot tab (tab model, composer rules, banner, launcher, push feed) | built, in review |
+| G25-6 old panel removed, Talk opens the chat tab | built, in review |
+| G25-4 start points (picker, `@bot`, voice phrase), G25-5 phone | not started |
