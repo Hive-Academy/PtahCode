@@ -79,6 +79,7 @@ export type {
 } from './api-wrappers';
 export {
   RpcHandler,
+  FixedTextUserError,
   RemoteCallerRefusal,
   RpcUserError,
   ALLOWED_METHOD_PREFIXES,
