@@ -6,6 +6,9 @@ import type {
 import { messageOf } from './knowledge-error-message';
 import type { KnowledgeRpcService } from './knowledge-rpc.service';
 
+/** The most ids the host takes in one discard call. */
+const DISCARD_CHUNK_SIZE = 500;
+
 /** What an export wrote. The file name only: the folder never reaches the UI. */
 export interface KnowledgeExportReceipt {
   readonly fileName: string;
@@ -73,7 +76,7 @@ export class KnowledgeExchangeState {
   /**
    * Numbers each read of the held memories and each local removal from them.
    * Only the newest read may write, so an older one cannot bring back a memory
-   * that was accepted since: Discard on that row would delete an active memory.
+   * that was accepted or discarded since.
    */
   private memoryReadSeq = 0;
   /** True once a view has asked, so a project switch reloads only then. */
@@ -316,7 +319,11 @@ export class KnowledgeExchangeState {
     await this.endMemoryAction();
   }
 
-  /** One call per memory. It stops at the first failure and keeps the rest. */
+  /**
+   * Sends the ids in parts the host accepts. It stops at the first failure and
+   * keeps the rows it did not settle. The host skips a memory that is no longer
+   * held, so the receipt counts what it deleted, not what was asked.
+   */
   private async discardMemories(
     requested: readonly string[],
     memoryId: string | null,
@@ -324,12 +331,22 @@ export class KnowledgeExchangeState {
     const ids = this.onlyListed(requested);
     if (ids.length === 0 || this._memoryAction() !== null) return;
     this.startMemoryAction({ kind: 'discard', memoryId });
+    const root = this.deps.workspaceRoot();
     let count = 0;
     try {
-      for (const id of ids) {
-        await this.deps.rpc.discardImportedMemory(id);
-        this.dropImportedMemories([id]);
-        count += 1;
+      for (let start = 0; start < ids.length; start += DISCARD_CHUNK_SIZE) {
+        const chunk = ids.slice(start, start + DISCARD_CHUNK_SIZE);
+        const { discarded } = await this.deps.rpc.discardImportedMemories(
+          chunk,
+          root,
+        );
+        this.dropImportedMemories(chunk);
+        count += discarded;
+      }
+      if (count < ids.length) {
+        this.deps.error.set(
+          `Discarded ${count} of ${ids.length}. The rest are no longer held for review.`,
+        );
       }
     } catch (error: unknown) {
       this.deps.error.set(messageOf(error, 'The memories were not discarded.'));
@@ -353,7 +370,7 @@ export class KnowledgeExchangeState {
     return this._importedMemories().map((memory) => memory.id);
   }
 
-  /** Discard deletes ANY memory by id, so only listed ids may reach the host. */
+  /** Only memories the user can see may be accepted or discarded. */
   private onlyListed(ids: readonly string[]): readonly string[] {
     const listed = new Set(this.listedMemoryIds());
     return ids.filter((id) => listed.has(id));

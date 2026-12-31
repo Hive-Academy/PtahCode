@@ -395,25 +395,22 @@ describe('KnowledgeRpcService', () => {
     },
   );
 
-  it('discardImportedMemory() forgets one id', async () => {
-    rpcCall.mockResolvedValue(okResult({ success: true }));
+  it.each([['/tmp/fixture/project'], [null]])(
+    'discardImportedMemories() discards exactly the given ids in the scope %s',
+    async (workspaceRoot) => {
+      rpcCall.mockResolvedValue(okResult({ discarded: 1 }));
 
-    await service.discardImportedMemory('m1');
-
-    expect(rpcCall).toHaveBeenCalledWith(
-      'memory:forget',
-      { id: 'm1' },
-      { timeout: 8_000 },
-    );
-  });
-
-  it('discardImportedMemory() throws when the host reports success: false', async () => {
-    rpcCall.mockResolvedValue(okResult({ success: false }));
-
-    await expect(service.discardImportedMemory('m1')).rejects.toThrow(
-      'The memory was not discarded.',
-    );
-  });
+      expect(
+        await service.discardImportedMemories(['m1', 'm2'], workspaceRoot),
+      ).toEqual({ discarded: 1 });
+      expect(rpcCall).toHaveBeenCalledTimes(1);
+      expect(rpcCall).toHaveBeenCalledWith(
+        'knowledge:discardImportedMemories',
+        { workspaceRoot, ids: ['m1', 'm2'] },
+        { timeout: 8_000 },
+      );
+    },
+  );
 
   // -------------------------------------------------------------------------
   // Failure path and registry parity
@@ -459,7 +456,10 @@ describe('KnowledgeRpcService', () => {
       'acceptImportedMemories',
       () => service.acceptImportedMemories(['m1'], null),
     ],
-    ['discardImportedMemory', () => service.discardImportedMemory('m1')],
+    [
+      'discardImportedMemories',
+      () => service.discardImportedMemories(['m1'], null),
+    ],
   ])('%s() throws the RPC error string on failure', async (name, invoke) => {
     rpcCall.mockResolvedValue(errResult(`knowledge:${name} exploded`));
 
@@ -502,6 +502,7 @@ describe('KnowledgeRpcService', () => {
     await service.exportBase('b1');
     await service.importBase(null);
     await service.listImportedMemories(null);
+    await service.discardImportedMemories(['m1'], null);
 
     const called = rpcCall.mock.calls.map(([method]) => method as string);
     expect([...called].sort()).toEqual([...KNOWLEDGE_RPC_METHOD_NAMES].sort());

@@ -120,7 +120,7 @@ describe('KnowledgeStateService', () => {
     importBase: jest.Mock;
     listImportedMemories: jest.Mock;
     acceptImportedMemories: jest.Mock;
-    discardImportedMemory: jest.Mock;
+    discardImportedMemories: jest.Mock;
   };
   const workspaceInfo = signal<{ path: string } | null>({
     path: '/tmp/fixture/project',
@@ -164,7 +164,7 @@ describe('KnowledgeStateService', () => {
         .fn()
         .mockResolvedValue({ items: [], total: 0 }),
       acceptImportedMemories: jest.fn(),
-      discardImportedMemory: jest.fn().mockResolvedValue(undefined),
+      discardImportedMemories: jest.fn(),
     };
     workspaceInfo.set({ path: '/tmp/fixture/project' });
 
@@ -2223,7 +2223,7 @@ describe('KnowledgeStateService', () => {
         ['m1'],
         '/tmp/fixture/project',
       );
-      expect(rpc.discardImportedMemory).not.toHaveBeenCalled();
+      expect(rpc.discardImportedMemories).not.toHaveBeenCalled();
       expect(listed()).toEqual(['m2', 'm3']);
       expect(service.memoryReviewReceipt()).toEqual({
         kind: 'accept',
@@ -2276,7 +2276,6 @@ describe('KnowledgeStateService', () => {
     });
 
     it('an accepted row leaves the screen even when the next read fails', async () => {
-      // Discard on that row would delete a memory that is now active.
       rpc.acceptImportedMemories.mockResolvedValue({ restored: 1 });
       rpc.listImportedMemories.mockRejectedValue(new Error('Read failed'));
 
@@ -2351,32 +2350,146 @@ describe('KnowledgeStateService', () => {
     });
 
     it('discards one, and never an id that is not held for review', async () => {
+      rpc.discardImportedMemories.mockResolvedValue({ discarded: 1 });
       rpc.listImportedMemories.mockResolvedValue(held('m1', 'm3'));
       await service.discardImportedMemory('active-memory');
-      expect(rpc.discardImportedMemory).not.toHaveBeenCalled();
+      expect(rpc.discardImportedMemories).not.toHaveBeenCalled();
 
       await service.discardImportedMemory('m2');
 
-      expect(rpc.discardImportedMemory).toHaveBeenCalledWith('m2');
+      expect(rpc.discardImportedMemories).toHaveBeenCalledTimes(1);
+      expect(rpc.discardImportedMemories).toHaveBeenCalledWith(
+        ['m2'],
+        '/tmp/fixture/project',
+      );
       expect(listed()).toEqual(['m1', 'm3']);
       expect(service.memoryReviewReceipt()).toEqual({
         kind: 'discard',
         count: 1,
       });
+      expect(service.error()).toBeNull();
     });
 
-    it('discard all stops at the first failure and reports both parts', async () => {
-      rpc.discardImportedMemory
-        .mockResolvedValueOnce(undefined)
-        .mockRejectedValueOnce(new Error('Store is locked'));
+    it('does not count a discard of a row that was accepted elsewhere', async () => {
+      rpc.discardImportedMemories.mockResolvedValue({ discarded: 0 });
+      // The row leaves the list even when the next read fails.
+      rpc.listImportedMemories.mockRejectedValue(new Error('Read failed'));
+
+      await service.discardImportedMemory('m1');
+
+      expect(service.memoryReviewReceipt()).toBeNull();
+      expect(service.error()).toBe(
+        'Discarded 0 of 1. The rest are no longer held for review.',
+      );
+      expect(listed()).toEqual(['m2', 'm3']);
+      expect(service.importedMemoriesTotal()).toBe(2);
+      expect(service.memoryAction()).toBeNull();
+    });
+
+    it('an older read cannot bring back a discarded row', async () => {
+      let answer: (value: ReturnType<typeof held>) => void = () => undefined;
+      rpc.listImportedMemories.mockReturnValueOnce(
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+      );
+      const old = service.refreshImportedMemories();
+      rpc.discardImportedMemories.mockResolvedValue({ discarded: 1 });
       rpc.listImportedMemories.mockResolvedValue(held('m2', 'm3'));
+      await service.discardImportedMemory('m1');
+
+      answer(held('m1', 'm2', 'm3'));
+      await old;
+
+      expect(listed()).toEqual(['m2', 'm3']);
+    });
+
+    it('discards all the listed ids in one call', async () => {
+      rpc.discardImportedMemories.mockResolvedValue({ discarded: 3 });
+      rpc.listImportedMemories.mockResolvedValue(held());
+
+      const done = service.discardAllImportedMemories();
+      expect(service.memoryAction()).toEqual({
+        kind: 'discard',
+        memoryId: null,
+      });
+      await done;
+
+      expect(rpc.discardImportedMemories).toHaveBeenCalledTimes(1);
+      expect(rpc.discardImportedMemories).toHaveBeenCalledWith(
+        ['m1', 'm2', 'm3'],
+        '/tmp/fixture/project',
+      );
+      expect(service.memoryReviewReceipt()).toEqual({
+        kind: 'discard',
+        count: 3,
+      });
+      expect(service.error()).toBeNull();
+      expect(listed()).toEqual([]);
+    });
+
+    it('discard all calls nothing for an empty list', async () => {
+      rpc.listImportedMemories.mockResolvedValue(held());
+      await service.refreshImportedMemories();
 
       await service.discardAllImportedMemories();
 
-      expect(rpc.discardImportedMemory).toHaveBeenCalledTimes(2);
-      expect(service.memoryReviewReceipt()?.count).toBe(1);
-      expect(service.error()).toBe('Store is locked');
-      expect(listed()).toEqual(['m2', 'm3']);
+      expect(rpc.discardImportedMemories).not.toHaveBeenCalled();
+      expect(service.memoryAction()).toBeNull();
+    });
+
+    describe('more memories than one call may carry', () => {
+      const ids = Array.from({ length: 501 }, (_, index) => `m${index}`);
+
+      beforeEach(async () => {
+        rpc.listImportedMemories.mockResolvedValue(held(...ids));
+        await service.refreshImportedMemories();
+      });
+
+      it('discard all sends them in parts and adds up the results', async () => {
+        rpc.discardImportedMemories
+          .mockResolvedValueOnce({ discarded: 499 })
+          .mockResolvedValueOnce({ discarded: 1 });
+        rpc.listImportedMemories.mockResolvedValue(held());
+
+        await service.discardAllImportedMemories();
+
+        expect(rpc.discardImportedMemories.mock.calls).toEqual([
+          [ids.slice(0, 500), '/tmp/fixture/project'],
+          [['m500'], '/tmp/fixture/project'],
+        ]);
+        expect(service.memoryReviewReceipt()?.count).toBe(500);
+        expect(service.error()).toContain('Discarded 500 of 501');
+      });
+
+      it('keeps the scope of the first part when the project changes', async () => {
+        rpc.discardImportedMemories
+          .mockImplementationOnce(async () => {
+            workspaceInfo.set({ path: '/tmp/fixture/other' });
+            return { discarded: 500 };
+          })
+          .mockResolvedValueOnce({ discarded: 1 });
+
+        await service.discardAllImportedMemories();
+
+        expect(rpc.discardImportedMemories).toHaveBeenLastCalledWith(
+          ['m500'],
+          '/tmp/fixture/project',
+        );
+      });
+
+      it('discard all stops at the first failure and reports both parts', async () => {
+        rpc.discardImportedMemories
+          .mockResolvedValueOnce({ discarded: 500 })
+          .mockRejectedValueOnce(new Error('Store is locked'));
+        rpc.listImportedMemories.mockRejectedValue(new Error('Read failed'));
+
+        await service.discardAllImportedMemories();
+
+        expect(service.memoryReviewReceipt()?.count).toBe(500);
+        expect(service.error()).toBe('Store is locked');
+        expect(listed()).toEqual(['m500']);
+      });
     });
 
     it('reports a list that cannot be read', async () => {

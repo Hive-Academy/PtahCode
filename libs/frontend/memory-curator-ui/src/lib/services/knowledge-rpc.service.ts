@@ -8,6 +8,7 @@ import type {
   KnowledgeCoverageResult,
   KnowledgeCreateBaseResult,
   KnowledgeDeleteSourceResult,
+  KnowledgeDiscardImportedMemoriesResult,
   KnowledgeExportBaseResult,
   KnowledgeGetBindingParams,
   KnowledgeGetBindingResult,
@@ -320,18 +321,21 @@ export class KnowledgeRpcService {
     throw new Error(result.error || 'memory:restoreQuarantined failed');
   }
 
-  /** Deletes one memory. The host reports a refusal as `success: false`. */
-  public async discardImportedMemory(id: string): Promise<void> {
+  /**
+   * Deletes the given memories that are still held for review in the workspace.
+   * The host takes 1 to 500 ids and leaves any memory accepted since alone, so
+   * `discarded` can be lower than `ids.length`.
+   */
+  public async discardImportedMemories(
+    ids: readonly string[],
+    workspaceRoot: string | null,
+  ): Promise<KnowledgeDiscardImportedMemoriesResult> {
     const result = await this.rpc.call(
-      'memory:forget',
-      { id },
+      'knowledge:discardImportedMemories',
+      { workspaceRoot, ids },
       { timeout: KNOWLEDGE_RPC_TIMEOUTS.SHORT_MS },
     );
-    if (!result.isSuccess() || !result.data) {
-      throw new Error(result.error || 'memory:forget failed');
-    }
-    if (!result.data.success) {
-      throw new Error('The memory was not discarded.');
-    }
+    if (result.isSuccess() && result.data) return result.data;
+    throw new Error(result.error || 'knowledge:discardImportedMemories failed');
   }
 }
