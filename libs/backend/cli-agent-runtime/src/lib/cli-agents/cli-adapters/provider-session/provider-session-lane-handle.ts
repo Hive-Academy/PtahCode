@@ -872,8 +872,12 @@ export function createProviderSessionLaneHandle(
           commandTurn = undefined;
           // A refused turn ran nothing: `done` rejects with the refusal, so
           // the manager holds the message instead of failing the lane.
-          if (launchRefusal !== undefined && error === launchRefusal.error)
+          if (launchRefusal !== undefined && error === launchRefusal.error) {
+            // The lane stays live: a kept refusal would hide the errors of
+            // every later turn (see `onEvent`).
+            launchRefusal = undefined;
             throw error;
+          }
           return onUnexpectedTurnError(error);
         }),
     });

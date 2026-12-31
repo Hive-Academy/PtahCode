@@ -752,8 +752,9 @@ export class AgentMessageRouter {
 
   /**
    * Queue a direct message that a grant refused before the lane ran anything.
-   * The outcome keeps the refusal text; the dispatcher returns the envelope to
-   * `not-started`, and the flush journals it again once the grant ends.
+   * The outcome keeps the refusal text; the envelope returns to `not-started`
+   * in a write that starts here, and the flush journals it again once the
+   * grant ends.
    */
   private holdForGrant(
     agentId: string,

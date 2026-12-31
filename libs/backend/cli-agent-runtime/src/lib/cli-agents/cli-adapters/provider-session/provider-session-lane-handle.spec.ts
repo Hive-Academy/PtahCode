@@ -1898,6 +1898,7 @@ describe('createProviderSessionLaneHandle — launch check on a later turn', () 
   it('sends no later prompt when the grant starts, and rejects done with the refusal', async () => {
     const grant = { active: false };
     const refusal = new Error('desktop grant active');
+    let prompts = 0;
     const h = start({
       options: {
         checkLaunch: () => {
@@ -1905,9 +1906,13 @@ describe('createProviderSessionLaneHandle — launch check on a later turn', () 
         },
       },
       script: (agent) =>
-        agent.handle('session/prompt', () => ({
-          result: { stopReason: 'end_turn' },
-        })),
+        agent.handle('session/prompt', () => {
+          prompts += 1;
+          // The third prompt fails for a reason of its own.
+          return prompts === 3
+            ? { error: { code: -32603, message: 'Internal failure' } }
+            : { result: { stopReason: 'end_turn' } };
+        }),
     });
     await expect(h.handle.done).resolves.toBe(0);
     expect(sent(h.agent, 'session/prompt')).toHaveLength(1);
@@ -1922,6 +1927,10 @@ describe('createProviderSessionLaneHandle — launch check on a later turn', () 
     const again = await h.handle.continue?.('After the grant');
     await expect(again?.done).resolves.toBe(0);
     expect(sent(h.agent, 'session/prompt')).toHaveLength(2);
+    // The refusal is forgotten: a later failure of the lane is still reported.
+    const failing = await h.handle.continue?.('A turn that fails');
+    await expect(failing?.done).resolves.toBe(1);
+    expect(h.errors()).not.toEqual([]);
   });
 });
 

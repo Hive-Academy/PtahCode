@@ -483,7 +483,9 @@ export class AgentMessageDispatcher {
    * Parking has no adapter side effect, so a parked entry goes back to
    * `not-started` with this attempt undone; the router's flush journals it
    * again before `continueConversation`. An entry the flush already took
-   * stays `dispatching`.
+   * stays `dispatching`. A direct send that a grant refused is already back
+   * at `not-started` (the router wrote it), and this write still undoes the
+   * attempt on it.
    */
   private async parked(
     attempt: DispatchAttempt,
@@ -496,8 +498,8 @@ export class AgentMessageDispatcher {
         .getMessageRoutableAgent(laneId)
         ?.pendingMessages.some((entry) => entry.messageId === envelope.id) ??
       false;
-    // `transition` returns the stored envelope when the router already
-    // returned a held one to `not-started`.
+    // The router may already have returned a held direct send to
+    // `not-started`; its attempt is undone here all the same.
     const next = parked
       ? await this.deps.store.transition(
           envelope.id,
@@ -508,7 +510,7 @@ export class AgentMessageDispatcher {
             everDispatched: envelope.everDispatched ?? false,
             attemptCount: envelope.attemptCount,
           },
-          ['dispatching'],
+          ['dispatching', 'not-started'],
         )
       : undefined;
     return this.outcome(

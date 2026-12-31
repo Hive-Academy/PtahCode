@@ -213,8 +213,8 @@ export interface AcpSessionConfig {
   /** Optional synchronous observer of structured prompt failures. */
   readonly onPromptError?: AcpPromptErrorObserver;
   /**
-   * Runs synchronously right before each `session/prompt` leaves, after the
-   * awaits of the turn (respawn, mode switch, Kimi wire cursor). A throw sends
+   * Runs synchronously right before the prompt of each turn leaves (a steer
+   * message of a running turn is not a turn), after the awaits of the turn (respawn, mode switch, Kimi wire cursor). A throw sends
    * nothing and rejects {@link AcpSession.prompt} with that same error; the
    * turn ends `interrupted` and the instructions it owed stay owed.
    */

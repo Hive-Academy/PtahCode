@@ -63,6 +63,47 @@ describe('AgentMessageDispatcher with a turn that a grant held', () => {
     expect(outcome.detail).not.toContain('NEW turn');
   });
 
+  it('undoes the attempt of a direct send that the router already returned to not-started', async () => {
+    const h = harness();
+    h.setInfo({ status: 'completed' });
+    h.sendToAgent.mockImplementationOnce(
+      async (
+        _id: string,
+        text: string,
+        _delivery?: string,
+        messageId?: string,
+      ): Promise<AgentMessageOutcome> => {
+        if (!messageId) throw new Error('a direct send carries an id');
+        // What the router does when a grant refuses the pre-flight: the
+        // envelope goes back to `not-started` and the entry is queued.
+        await h.store.markHeld(messageId);
+        h.tracked.pendingMessages.unshift({
+          messageId,
+          cliSessionId: 'session',
+          text,
+          journaled: true,
+        });
+        return {
+          mode: 'queue-next-turn',
+          messageId,
+          detail: 'Message is pending.',
+        };
+      },
+    );
+    const outcome = await h.coordinator.send(
+      { agentId: h.agentId, message: 'direct' },
+      anonymousParent,
+    );
+    await settleEvents();
+
+    expect(await h.store.get(idOf(outcome))).toMatchObject({
+      state: 'not-started',
+      mode: 'queue-next-turn',
+      everDispatched: false,
+      attemptCount: 0,
+    });
+  });
+
   it('keeps the interrupt statement in the detail of a held interrupt-resume', async () => {
     const h = harness();
     const held = new Set<string>();
