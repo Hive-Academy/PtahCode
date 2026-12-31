@@ -248,10 +248,9 @@ export function createEditFence(
     const change = Symbol('permission change');
     // On the tail, so that a change that already runs ends first.
     const settleLate = (step: () => void | Promise<void>): void => {
+      // degradation-audit: reported - onError gets the failure; edits stay denied.
       tail = tail
         .then(() => (closed || latest !== change ? undefined : step()))
-        // degradation-audit: reported - onError gets the failure, and edits stay
-        // denied.
         .catch(onError);
     };
     const commit = (): void => {
