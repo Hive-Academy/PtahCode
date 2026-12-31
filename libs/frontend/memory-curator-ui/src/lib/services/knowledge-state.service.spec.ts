@@ -556,6 +556,36 @@ describe('KnowledgeStateService', () => {
       expect(service.reviewState()).not.toBe('ready');
       expect(service.reviewDocuments()).toEqual([]);
     });
+
+    it('drops a review that is read after the user closed it', async () => {
+      rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+      rpc.listSources.mockResolvedValue({ sources: [source('s1', 'b1')] });
+      await service.refreshBases();
+      let releaseReview: () => void = () => undefined;
+      rpc.getReview.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            releaseReview = () =>
+              resolve({
+                sourceId: 's1',
+                syncState: 'review',
+                documents: [reviewDoc('d1')],
+                rejectedCount: 0,
+                flaggedCount: 0,
+                pendingChunkCount: 0,
+              });
+          }),
+      );
+
+      const opening = service.openReview('s1', 'b1');
+      service.closeReview();
+      releaseReview();
+      await opening;
+
+      expect(service.reviewSourceId()).toBeNull();
+      expect(service.reviewState()).not.toBe('ready');
+      expect(service.reviewDocuments()).toEqual([]);
+    });
   });
 
   // -------------------------------------------------------------------------

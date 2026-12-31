@@ -757,6 +757,8 @@ export class KnowledgeStateService implements MessageHandler {
         if (this._reviewSourceId() === sourceId) this.closeReview();
         return;
       }
+      // The user can also close the review while it is read.
+      if (this._reviewSourceId() !== sourceId) return;
       this._reviewDocuments.set(review.documents);
       this._reviewSyncState.set(review.syncState);
       this._reviewRejectedCount.set(review.rejectedCount);
