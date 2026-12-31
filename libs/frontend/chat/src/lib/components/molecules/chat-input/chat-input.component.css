@@ -25,7 +25,7 @@
   }
 }
 
-/* The voice stage shrinks and drops its detail text; it never wraps (design-spec §3.8). */
+/* The voice stage shrinks and drops its detail text; only its control row can wrap (design-spec §3.8). */
 @container ptah-composer (max-width: 639px) {
   :host ::ng-deep .ptah-voice-stage {
     --ptah-orb-size: 56px;

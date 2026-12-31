@@ -61,6 +61,7 @@ import {
   AppStateManager,
   COMMAND_CENTER_ENDPOINT_MS_KEY,
   COMMAND_CENTER_HANDS_FREE_PRESET_KEY,
+  CHAT_MIC_MODE_KEY,
   COMMAND_CENTER_MIC_MODE_KEY,
   COMMAND_CENTER_SEND_WAIT_MS_KEY,
   DEFAULT_COMMAND_ENDPOINT_MS,
@@ -2420,6 +2421,77 @@ describe('AppStateManager', () => {
       expect(localStorage.getItem(COMMAND_CENTER_MIC_MODE_KEY)).toBe('ptt');
     });
   });
+
+  describe('chat mic mode preference', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('defaults to tap, also when the Command Center uses another mode', () => {
+      localStorage.setItem(COMMAND_CENTER_MIC_MODE_KEY, 'hands-free');
+      const service = createService();
+      expect(service.chatMicMode()).toBe('tap');
+      expect(service.commandCenterMicMode()).toBe('hands-free');
+    });
+
+    it('falls back to tap when the stored value is invalid', () => {
+      localStorage.setItem(CHAT_MIC_MODE_KEY, 'walkie-talkie');
+      expect(createService().chatMicMode()).toBe('tap');
+    });
+
+    it('falls back to tap when storage cannot be read', () => {
+      const getItem = Storage.prototype.getItem;
+      jest.spyOn(Storage.prototype, 'getItem').mockImplementation(function (
+        this: Storage,
+        key: string,
+      ) {
+        if (key === CHAT_MIC_MODE_KEY) throw new Error('storage disabled');
+        return getItem.call(this, key);
+      });
+      expect(createService().chatMicMode()).toBe('tap');
+    });
+
+    it.each<CommandMicMode>(['tap', 'ptt', 'hands-free'])(
+      'restores a saved %s mode and leaves the Command Center mode alone',
+      (mode) => {
+        const first = createService();
+        expect(first.setChatMicMode(mode)).toBe(true);
+        expect(localStorage.getItem('ptah-chat-mic-mode')).toBe(mode);
+        expect(localStorage.getItem(COMMAND_CENTER_MIC_MODE_KEY)).toBeNull();
+        expect(first.commandCenterMicMode()).toBe('tap');
+
+        TestBed.resetTestingModule();
+        expect(createService().chatMicMode()).toBe(mode);
+      },
+    );
+
+    it('is not changed by a new Command Center mode', () => {
+      const service = createService();
+      service.setChatMicMode('ptt');
+      service.setCommandCenterMicMode('hands-free');
+      expect(service.chatMicMode()).toBe('ptt');
+      expect(localStorage.getItem(CHAT_MIC_MODE_KEY)).toBe('ptt');
+    });
+
+    it('reports a storage write failure and keeps the mode for this instance', () => {
+      const service = createService();
+      jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new Error('quota exceeded');
+      });
+      expect(service.setChatMicMode('hands-free')).toBe(false);
+      expect(service.chatMicMode()).toBe('hands-free');
+    });
+
+    it('rejects an invalid mode without changing the current one', () => {
+      const service = createService();
+      service.setChatMicMode('ptt');
+      expect(service.setChatMicMode('loud' as unknown as CommandMicMode)).toBe(
+        false,
+      );
+      expect(service.chatMicMode()).toBe('ptt');
+    });
+  });
+
   describe('Command Center hands-free endpoint preference', () => {
     afterEach(() => {
       jest.restoreAllMocks();

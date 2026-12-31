@@ -89,6 +89,7 @@ import {
   resolveDockKeydown,
   VoiceOrbComponent,
   type ClipSlotId,
+  type VoiceMicMode,
 } from '@ptah-extension/live-voice';
 import {
   PtahIconButtonDirective,
@@ -395,8 +396,11 @@ function folderName(root: string): string {
                   [answersQuestion]="voice.answersQuestion()"
                   [readsWrittenReply]="session.blocklessReplies() >= 3"
                   [draftId]="inputId"
+                  [keptText]="session.textBeforeCapture()"
+                  [showModes]="voice.micModesAvailable"
                   [announce]="!isCompact()"
                   (action)="onVoiceAction($event)"
+                  (modeChange)="onVoiceModeChange($event)"
                   (retryClip)="onFailedClip($event, true)"
                   (removeClip)="onFailedClip($event, false)"
                 />
@@ -985,7 +989,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   );
   /** The draft is on its way out; an edit now would be lost. */
   protected readonly voiceSending = computed(
-    () => this.draftSession()?.store.micState() === 'sending',
+    () => this.draftSession()?.submitting() === true,
   );
   protected readonly voiceOrb = computed(() => {
     const session = this.voiceSession();
@@ -1009,6 +1013,14 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   protected readonly PlayIcon = Play;
   private readonly surfaceActive = inject(SURFACE_ACTIVE, { optional: true });
   private readonly sessionVisible = inject(SESSION_VISIBLE, { optional: true });
+  /** False while another page, tab or tile hides this composer. */
+  private readonly voiceInView = computed(
+    () => this.surfaceActive?.() !== false && this.sessionVisible?.() !== false,
+  );
+  /** The key that holds push-to-talk; letting it go sends. */
+  private heldTalkKey: string | null = null;
+  /** The full shortcut's Space is down: its key repeats belong to it, not to the page. */
+  private shortcutSpace = false;
   protected readonly voiceStarting = signal(false);
   protected readonly voiceToggleIcon = computed(() => {
     if (!this.voice.providerReady()) return MicOff;
@@ -1062,7 +1074,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       case 'retryMic':
         store.setToast(null);
         store.setVoiceError(null);
-        void loop.start();
+        this.voice.startListening(session);
         return;
       case 'finish':
       case 'retrySend':
@@ -1085,58 +1097,122 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       case 'focusDraft':
         this.textareaRef()?.nativeElement.focus({ preventScroll: true });
         return;
-      // Chat has one microphone mode, tap, so no hold and no listening pause.
-      case 'hold':
       case 'pauseListening':
+        void loop.pauseListening();
+        return;
+      case 'cancelDraft':
+        this.cancelCapture();
+        // The Cancel button goes away when a send starts; focus must not go with it.
+        this.textareaRef()?.nativeElement.focus({ preventScroll: true });
+        return;
+      case 'pttStart':
+        void loop.startPtt();
+        return;
+      case 'pttEnd':
+        void loop.releasePtt();
+        return;
+      case 'pttCancel':
+        // Before the microphone opens, a release only cancels its start.
+        if (store.micState() === 'ptt-held') this.cancelCapture();
+        else void loop.releasePtt();
+        return;
+      // The orb reports a hold as pttStart and pttEnd.
+      case 'hold':
         return;
     }
+  }
+
+  protected onVoiceModeChange(mode: VoiceMicMode): void {
+    void this.voice.setMicMode(mode);
   }
 
   /** The words of a clip that could not be transcribed: try again, or give them up. */
   protected onFailedClip(id: ClipSlotId, retry: boolean): void {
     const session = this.voiceSession();
-    if (!session) return;
+    if (!session || session.submitting()) return;
     session.store.setVoiceError(null);
     session.store.setToast(null);
     if (retry) void session.loop.retryClip(id);
     else session.loop.removeClip(id);
   }
 
-  /** Escape: closes the microphone and drops the words since it opened. Older text stays. */
+  /**
+   * Escape or Cancel: drops the words since the microphone opened. Older text
+   * stays, and in hands-free all text the user typed. A send is not undone. Tap
+   * and push-to-talk close the microphone; hands-free listens on.
+   */
   private cancelCapture(): void {
     const session = this.voiceSession();
-    if (!session) return;
+    if (!session || session.submitting()) return;
     this.syncVoiceDraft();
     const text = this._currentMessage();
-    const kept = session.textBeforeCapture;
-    session.cancelledText = text;
+    const kept = session.textBeforeCapture();
+    const handsFree = session.store.micMode() === 'hands-free';
+    const offer = session.store.toast();
     session.loop.cancelDraft();
-    if (!kept.trim()) return;
-    session.loop.editDraft(kept);
-    session.store.setToast(
-      text === kept
-        ? null
-        : { message: 'New words discarded.', tone: 'info', action: 'undo' },
-    );
+    // Restored text is not sent by hands-free before new speech joins it.
+    if (kept.trim()) session.loop.editDraft(kept, { restored: true });
+    if (text !== kept) {
+      session.cancelledText = text;
+      if (kept.trim())
+        session.store.setToast({
+          message: 'New words discarded.',
+          tone: 'info',
+          action: 'undo',
+        });
+      return;
+    }
+    // Nothing on screen changed, so an open Undo or Retry voice stays on offer.
+    if (handsFree && offer?.action) return session.store.setToast(offer);
+    session.dropUndo();
+    if (handsFree)
+      session.store.setToast({
+        message: 'Cancelled. Ptah still listens.',
+        tone: 'info',
+      });
+    else if (kept.trim()) session.store.setToast(null);
   }
 
   private undoCancelledCapture(): void {
     const session = this.voiceSession();
-    if (!session) return;
-    if (!session.textBeforeCapture.trim()) return session.loop.undoCancel();
-    // Never replace words that arrived after the cancel.
-    if (this._currentMessage() !== session.textBeforeCapture) return;
-    session.loop.editDraft(session.cancelledText);
+    if (!session || session.submitting()) return;
+    const kept = session.textBeforeCapture();
+    if (!kept.trim()) {
+      session.loop.undoCancel();
+      // The loop forgets the words at a second cancel. Never replace words or
+      // clips that arrived after the cancel.
+      const { text, segments } = session.store.draft();
+      if (text.trim() || segments.some((s) => s.kind === 'clip')) return;
+    } else if (this._currentMessage() !== kept) return;
+    session.loop.editDraft(session.cancelledText, { restored: true });
     session.store.setToast(null);
   }
 
   /** The voice shortcuts work anywhere on the page that shows the owning session. */
   private onVoiceKeydown(event: KeyboardEvent): void {
+    // A new press of Space ends the old shortcut, even when the checks below ignore it
+    // (macOS sends no Space keyup when Cmd is let go first).
+    if (event.code === 'Space' && !event.repeat) this.shortcutSpace = false;
     const session = this.voiceSession();
     const field = this.textareaRef()?.nativeElement;
     if (!session || !field || event.defaultPrevented) return;
-    if (this.surfaceActive?.() === false || this.sessionVisible?.() === false)
-      return;
+    if (!this.voiceInView()) return;
+    // A Space without Ctrl/Cmd types a space, whatever the target: only the full
+    // shortcut is a voice key here. The shared key map takes the text field for
+    // the page background, so it must never see this key. A focused orb holds
+    // with Space by itself.
+    if (event.key === ' ' || event.code === 'Space') {
+      const chord =
+        (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey;
+      // A key repeat of the shortcut must not type spaces (a modifier let go
+      // early) or arm a focused button, whose release would click it.
+      if (event.repeat && this.shortcutSpace) {
+        event.preventDefault();
+        return;
+      }
+      this.shortcutSpace = chord;
+      if (!chord) return;
+    }
     // An open suggestion list owns these keys, also while it still loads.
     if (
       event.target === field &&
@@ -1149,7 +1225,9 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       micMode: store.micMode(),
       micState: store.micState(),
       voiceOutputState: store.voiceOutputState(),
-      hasDraft: this._currentMessage().length > 0,
+      // Only Escape in hands-free reads this. Its words are not in the draft
+      // before the send starts, so Escape must work while Ptah listens.
+      hasDraft: true,
       orbAction: this.voiceOrb()?.action ?? null,
       host: field,
     });
@@ -1168,11 +1246,38 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       )
         return;
       event.preventDefault();
-      return this.cancelCapture();
+      // A held key is one cancel.
+      if (!event.repeat) this.cancelCapture();
+      return;
     }
-    if (action === 'pttStart' || action === 'pttEnd') return;
     event.preventDefault();
+    if (action === 'pttStart') this.heldTalkKey = event.code;
     this.onVoiceAction(action);
+  }
+
+  private onVoiceKeyup(event: KeyboardEvent): void {
+    if (this.shortcutSpace && event.code === 'Space') {
+      this.shortcutSpace = false;
+      // Without this a focused button is clicked when the shortcut is let go.
+      event.preventDefault();
+    }
+    // macOS sends no keyup for a key that is let go while Cmd is down.
+    if (
+      this.heldTalkKey === null ||
+      (event.code !== this.heldTalkKey && event.key !== 'Meta')
+    )
+      return;
+    this.heldTalkKey = null;
+    event.preventDefault();
+    this.onVoiceAction('pttEnd');
+  }
+
+  /** The window lost focus, so no keyup will come: the hold ends unsent. */
+  private onVoiceBlur(): void {
+    this.shortcutSpace = false;
+    if (this.heldTalkKey === null) return;
+    this.heldTalkKey = null;
+    this.onVoiceAction('pttCancel');
   }
 
   /** Moves focus to the card that waits for the user in this session. */
@@ -1200,8 +1305,17 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     }
     if (!session) return;
     // The send owns the draft; the loop clears or keeps it when the send settles.
-    const sending = session.store.micState() === 'sending';
-    if (text !== this.syncedText && !sending) session.loop.editDraft(text);
+    const sending = session.submitting();
+    // Hands-free must not send half-typed text: it waits for new speech.
+    if (text !== this.syncedText && !sending) {
+      session.loop.editDraft(text, { restored: true });
+      // Hands-free stays open, so Cancel must know what the user typed meanwhile.
+      if (session.store.micMode() === 'hands-free') {
+        session.textBeforeCapture.set(session.store.draft().text);
+        // Undo would put the cancelled words in place of the new text.
+        session.dropUndo();
+      }
+    }
     const draft = session.store.draft().text;
     if (text !== this.syncedText && sending && draft !== text) return;
     this.syncedText = draft;
@@ -1227,16 +1341,33 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     void this.voice.refreshProvider();
     // Listens only while this tab owns the voice, so other key presses cost nothing.
     effect((onCleanup) => {
-      if (!this.voiceMode()) return;
-      const listener = (event: KeyboardEvent) => this.onVoiceKeydown(event);
-      this.document.addEventListener('keydown', listener);
-      onCleanup(() => this.document.removeEventListener('keydown', listener));
+      const session = this.voiceSession();
+      if (!session) return;
+      const down = (event: KeyboardEvent) => this.onVoiceKeydown(event);
+      const up = (event: KeyboardEvent) => this.onVoiceKeyup(event);
+      const blur = () => this.onVoiceBlur();
+      const view = this.document.defaultView;
+      this.document.addEventListener('keydown', down);
+      this.document.addEventListener('keyup', up);
+      view?.addEventListener('blur', blur);
+      onCleanup(() => {
+        this.document.removeEventListener('keydown', down);
+        this.document.removeEventListener('keyup', up);
+        view?.removeEventListener('blur', blur);
+        this.shortcutSpace = false;
+        // Nothing can end a hold of this composer any more. The draft is kept.
+        if (this.heldTalkKey === null) return;
+        this.heldTalkKey = null;
+        if (this.voice.activeFor(session.tabId) === session)
+          void this.voice.turnOff();
+      });
     });
     effect((onCleanup) => {
       const tabId = this.composerTabId();
       if (!tabId) return;
       const composer: ChatVoiceComposer = {
         send: (text) => this.sendVoiceDraft(text),
+        visible: () => this.voiceInView(),
         takeDraft: (text) => {
           // Text typed since the last sync is newer than the voice draft.
           if (this._currentMessage() === this.syncedText) this.showDraft(text);

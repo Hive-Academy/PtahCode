@@ -34,12 +34,13 @@ import {
   VoiceOwnerService,
 } from '@ptah-extension/chat-state';
 import { ComposerCompactBarComponent } from '@ptah-extension/chat-ui';
-import { VoiceOrbComponent } from '@ptah-extension/live-voice';
+import { PcmCapture, VoiceOrbComponent } from '@ptah-extension/live-voice';
 import { PtahIconButtonDirective } from '@ptah-extension/ui';
 import { ComposerActivityDirective } from '../../../directives/composer-activity.directive';
 import { ChatVoiceRegistry } from '../../../services/chat-voice/chat-voice-registry.service';
 import {
   speakClip,
+  speakThenPause,
   stubVoiceDevices,
   voiceRpc,
   voiceTabs,
@@ -67,8 +68,21 @@ describe('ChatInputComponent live voice', () => {
   let rpc: ReturnType<typeof voiceRpc>;
   let devices: ReturnType<typeof stubVoiceDevices>;
   let fixture: ComponentFixture<ChatInputComponent>;
-  const appState = { setCurrentView: jest.fn() };
-  const vscode = { isElectron: true, config: () => ({ workspaceRoot: '' }) };
+  const micMode = signal<'tap' | 'ptt' | 'hands-free'>('tap');
+  const appState = {
+    setCurrentView: jest.fn(),
+    chatMicMode: micMode.asReadonly(),
+    setChatMicMode: jest.fn((mode: 'tap' | 'ptt' | 'hands-free') => {
+      micMode.set(mode);
+      return true;
+    }),
+    commandCenterHandsFreePreset: signal('normal'),
+  };
+  const vscode = {
+    isElectron: true,
+    isRemoteClient: false,
+    config: () => ({ workspaceRoot: '' }),
+  };
   const chat = {
     activeTab: signal(null),
     currentSessionId: signal(null),
@@ -121,7 +135,11 @@ describe('ChatInputComponent live voice', () => {
         },
         {
           provide: FilePickerService,
-          useValue: { fetchError: signal(null), workspaceFiles: signal([]) },
+          useValue: {
+            fetchError: signal(null),
+            workspaceFiles: signal([]),
+            clearRemoteResults: jest.fn(),
+          },
         },
         {
           provide: CommandDiscoveryFacade,
@@ -172,7 +190,10 @@ describe('ChatInputComponent live voice', () => {
     held.set(null);
     pageActive.set(true);
     vscode.isElectron = true;
+    vscode.isRemoteClient = false;
+    micMode.set('tap');
     appState.setCurrentView.mockClear();
+    appState.setChatMicMode.mockClear();
     chat.sendOrQueueMessage.mockReset().mockResolvedValue({ success: true });
     devices = stubVoiceDevices();
     rpc = voiceRpc();
@@ -358,23 +379,25 @@ describe('ChatInputComponent live voice', () => {
     expect(field().value).toBe('');
   });
 
-  it('keeps one session and its draft across a tab switch', async () => {
+  it('closes the microphone on a tab switch and keeps the words as text', async () => {
     configure();
     await create();
     await toggle();
     const first = session();
+    await speakClip(first);
     activeTabId.set('b');
     await settle();
     expect(byId('chat-voice-stage')).toBeNull();
-    expect(first.store.voiceActive()).toBe(true);
-    await speakClip(first);
+    expect(first.store.captureOpen()).toBe(false);
+    expect(first.store.voiceActive()).toBe(false);
     rpc.transcriptions[0]('said while away');
     await settle();
     expect(field().value).toBe('');
     activeTabId.set('a');
     await settle();
-    expect(session()).toBe(first);
     expect(field().value).toBe('said while away');
+    expect(byId('chat-voice-stage')).toBeNull();
+    expect(devices.start).toHaveBeenCalledTimes(1);
   });
 
   it('shows the caption only while Ptah speaks', async () => {
@@ -710,6 +733,8 @@ describe('ChatInputComponent live voice', () => {
       configure();
       await create();
       await toggle();
+      // With the microphone closed, voice stays on across the tab switch.
+      session().loop.cancelDraft();
       type('draft a');
       await settle();
       activeTabId.set('b');
@@ -834,7 +859,8 @@ describe('ChatInputComponent live voice', () => {
       pane.remove();
     });
 
-    it('Escape drops all words of the capture, also those from before a tab switch', async () => {
+    it('Escape after a tab switch in hands-free drops only the words of the new capture', async () => {
+      micMode.set('hands-free');
       configure();
       await create();
       type('typed');
@@ -847,6 +873,14 @@ describe('ChatInputComponent live voice', () => {
       activeTabId.set('a');
       await settle();
       expect(field().value).toBe('typed dictated');
+      expect(session().store.micState()).toBe('hands-free-paused');
+      byId('orb-button')?.click();
+      await settle();
+      expect(session().store.micState()).toBe('hands-free-listening');
+      await speakClip(session());
+      rpc.transcriptions[1]('more');
+      await settle();
+      expect(field().value).toBe('typed dictated more');
       field().dispatchEvent(
         new KeyboardEvent('keydown', {
           key: 'Escape',
@@ -860,7 +894,699 @@ describe('ChatInputComponent live voice', () => {
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
       );
       await settle();
-      expect(field().value).toBe('typed');
+      expect(field().value).toBe('typed dictated');
+      expect(chat.sendOrQueueMessage).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('microphone modes', () => {
+    const option = (mode: string) =>
+      query<HTMLButtonElement>(`[data-mic-mode-option="${mode}"]`);
+    const space = (type: 'keydown' | 'keyup', init: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent(type, {
+        code: 'Space',
+        key: ' ',
+        ctrlKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      document.dispatchEvent(event);
+      return event;
+    };
+    const escape = (init: KeyboardEventInit = {}) =>
+      field().dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        }),
+      );
+    async function on(mode: 'ptt' | 'hands-free'): Promise<void> {
+      micMode.set(mode);
+      configure();
+      await create();
+      await toggle();
+    }
+
+    it('remembers a new mode and opens no microphone for it', async () => {
+      configure();
+      await create();
+      await toggle();
+      session().loop.cancelDraft();
+      await settle();
+      expect(option('tap')?.getAttribute('aria-pressed')).toBe('true');
+      option('hands-free')?.click();
+      await settle();
+      expect(appState.setChatMicMode).toHaveBeenCalledWith('hands-free');
+      expect(option('hands-free')?.getAttribute('aria-pressed')).toBe('true');
+      expect(session().store.captureOpen()).toBe(false);
+      expect(devices.start).toHaveBeenCalledTimes(1);
+    });
+
+    it('holds push-to-talk with the shortcut and sends on release', async () => {
+      await on('ptt');
+      expect(devices.start).not.toHaveBeenCalled();
+      expect(byId('chat-voice-status')?.textContent).not.toContain(
+        'orb or Space',
+      );
+      const release = jest.spyOn(session().loop, 'releasePtt');
+      expect(space('keydown').defaultPrevented).toBe(true);
+      await settle();
+      expect(session().store.micState()).toBe('ptt-held');
+      space('keyup', { code: 'KeyA', key: 'a' });
+      expect(release).not.toHaveBeenCalled();
+      space('keyup');
+      await settle();
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(session().store.captureOpen()).toBe(false);
+    });
+
+    describe('typing in the text field', () => {
+      // The fixture is attached to the document, so the key bubbles up as in the app.
+      const key = (
+        target: EventTarget,
+        init: KeyboardEventInit,
+      ): KeyboardEvent => {
+        const event = new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        });
+        target.dispatchEvent(event);
+        return event;
+      };
+      const bareSpace: KeyboardEventInit = { key: ' ', code: 'Space' };
+
+      for (const mode of ['tap', 'ptt', 'hands-free'] as const) {
+        it(`keeps the space of "two words" in ${mode} mode`, async () => {
+          micMode.set(mode);
+          configure();
+          await create();
+          await toggle();
+          const before = devices.start.mock.calls.length;
+          const state = session().store.micState();
+          field().focus();
+          for (const init of [
+            bareSpace,
+            { ...bareSpace, repeat: true },
+            { ...bareSpace, shiftKey: true },
+          ]) {
+            expect(key(field(), init).defaultPrevented).toBe(false);
+            expect(key(document.body, init).defaultPrevented).toBe(false);
+          }
+          await settle();
+          expect(devices.start.mock.calls.length).toBe(before);
+          expect(session().store.micState()).toBe(state);
+          expect(chat.sendOrQueueMessage).not.toHaveBeenCalled();
+        });
+      }
+
+      for (const mode of ['tap', 'ptt', 'hands-free'] as const) {
+        it(`takes the repeats and the release of the shortcut in ${mode} mode`, async () => {
+          micMode.set(mode);
+          configure();
+          await create();
+          await toggle();
+          field().focus();
+          const chord = { ...bareSpace, ctrlKey: true, shiftKey: true };
+          expect(key(field(), chord).defaultPrevented).toBe(true);
+          // A held key repeats; the user may let go of the modifiers first.
+          expect(
+            key(field(), { ...chord, repeat: true }).defaultPrevented,
+          ).toBe(true);
+          expect(
+            key(field(), { ...bareSpace, repeat: true }).defaultPrevented,
+          ).toBe(true);
+          const up = new KeyboardEvent('keyup', {
+            ...bareSpace,
+            bubbles: true,
+            cancelable: true,
+          });
+          field().dispatchEvent(up);
+          expect(up.defaultPrevented).toBe(true);
+          await settle();
+          // The next plain Space is typing again.
+          expect(key(field(), bareSpace).defaultPrevented).toBe(false);
+          expect(
+            key(field(), { ...bareSpace, repeat: true }).defaultPrevented,
+          ).toBe(false);
+        });
+      }
+
+      it('forgets a shortcut whose Space keyup never came when the page is left', async () => {
+        micMode.set('hands-free');
+        configure();
+        await create();
+        await toggle();
+        field().focus();
+        // Space is let go after Cmd: the page sees no keyup of Space.
+        expect(
+          key(field(), { ...bareSpace, ctrlKey: true, shiftKey: true })
+            .defaultPrevented,
+        ).toBe(true);
+        pageActive.set(false);
+        await settle();
+        const button = document.createElement('button');
+        document.body.appendChild(button);
+        try {
+          button.focus();
+          key(button, bareSpace);
+          const up = new KeyboardEvent('keyup', {
+            ...bareSpace,
+            bubbles: true,
+            cancelable: true,
+          });
+          button.dispatchEvent(up);
+          expect(up.defaultPrevented).toBe(false);
+        } finally {
+          button.remove();
+        }
+      });
+
+      it('still holds push-to-talk with the full shortcut from the field', async () => {
+        await on('ptt');
+        field().focus();
+        const held = key(field(), {
+          ...bareSpace,
+          ctrlKey: true,
+          shiftKey: true,
+        });
+        await settle();
+        expect(held.defaultPrevented).toBe(true);
+        expect(session().store.micState()).toBe('ptt-held');
+        space('keyup');
+        await settle();
+        expect(session().store.captureOpen()).toBe(false);
+      });
+    });
+
+    it('leaves a bare Space to the text field in push-to-talk', async () => {
+      await on('ptt');
+      const event = space('keydown', { ctrlKey: false, shiftKey: false });
+      await settle();
+      expect(event.defaultPrevented).toBe(false);
+      expect(devices.start).not.toHaveBeenCalled();
+    });
+
+    it('ends a held shortcut unsent when the window loses focus', async () => {
+      await on('ptt');
+      type('typed first');
+      await settle();
+      space('keydown');
+      await settle();
+      window.dispatchEvent(new Event('blur'));
+      await settle();
+      expect(session().store.captureOpen()).toBe(false);
+      expect(chat.sendOrQueueMessage).not.toHaveBeenCalled();
+      expect(field().value).toBe('typed first');
+    });
+
+    it('closes a held microphone when the page changes', async () => {
+      await on('ptt');
+      const held = session();
+      space('keydown');
+      await settle();
+      expect(held.store.captureOpen()).toBe(true);
+      pageActive.set(false);
+      await settle();
+      expect(held.store.captureOpen()).toBe(false);
+      expect(TestBed.inject(VoiceOwnerService).owner()).toBeNull();
+    });
+
+    it('cancels a hands-free message, keeps older text and listens on', async () => {
+      micMode.set('hands-free');
+      configure();
+      await create();
+      type('typed first');
+      await toggle();
+      await speakClip(session());
+      rpc.transcriptions[0]('and dictated');
+      await settle();
+      expect(field().value).toBe('typed first and dictated');
+      byId('chat-voice-cancel-draft')?.click();
+      await settle();
+      expect(field().value).toBe('typed first');
+      expect(session().store.micState()).toBe('hands-free-listening');
+      expect(chat.sendOrQueueMessage).not.toHaveBeenCalled();
+      byId('chat-voice-alert-action')?.click();
+      await settle();
+      expect(field().value).toBe('typed first and dictated');
+    });
+
+    it('does not bring back sent text when a later hands-free message is cancelled', async () => {
+      micMode.set('hands-free');
+      configure();
+      await create();
+      type('typed first');
+      await toggle();
+      await session().loop.finishDraft();
+      await settle();
+      expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+      await speakClip(session());
+      rpc.transcriptions[0]('second message');
+      await settle();
+      expect(field().value).toBe('second message');
+      byId('chat-voice-cancel-draft')?.click();
+      await settle();
+      expect(field().value).toBe('');
+    });
+
+    it('never cancels text typed while hands-free listens', async () => {
+      await on('hands-free');
+      type('typed later');
+      await settle();
+      byId('chat-voice-cancel-draft')?.click();
+      await settle();
+      expect(field().value).toBe('typed later');
+      escape();
+      await settle();
+      expect(field().value).toBe('typed later');
+
+      await speakClip(session());
+      rpc.transcriptions[0]('noise');
+      await settle();
+      expect(field().value).toBe('typed later noise');
+      byId('chat-voice-cancel-draft')?.click();
+      await settle();
+      expect(field().value).toBe('typed later');
+      expect(session().store.micState()).toBe('hands-free-listening');
+    });
+
+    it('offers no Undo over text typed after the cancel', async () => {
+      await on('hands-free');
+      await speakClip(session());
+      rpc.transcriptions[0]('noise');
+      await settle();
+      byId('chat-voice-cancel-draft')?.click();
+      await settle();
+      expect(byId('chat-voice-alert-action')?.textContent).toContain('Undo');
+      type('new text');
+      await settle();
+      expect(byId('chat-voice-alert-action')).toBeNull();
+      expect(field().value).toBe('new text');
+    });
+
+    it('offers no Undo of cancelled words once the older text is sent', async () => {
+      micMode.set('hands-free');
+      configure();
+      await create();
+      type('typed first');
+      await toggle();
+      await speakClip(session());
+      rpc.transcriptions[0]('noise');
+      await settle();
+      byId('chat-voice-cancel-draft')?.click();
+      await settle();
+      expect(byId('chat-voice-alert-action')?.textContent).toContain('Undo');
+      await session().loop.finishDraft();
+      await settle();
+      expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+      expect(byId('chat-voice-alert-action')).toBeNull();
+      expect(session().cancelledText).toBe('');
+      expect(field().value).toBe('');
+    });
+
+    it('moves focus to the text field after Cancel', async () => {
+      await on('hands-free');
+      document.body.appendChild(fixture.nativeElement);
+      await speakClip(session());
+      rpc.transcriptions[0]('noise');
+      await settle();
+      const cancel = byId('chat-voice-cancel-draft');
+      cancel?.focus();
+      cancel?.click();
+      await settle();
+      expect(document.activeElement).toBe(field());
+    });
+
+    describe('words transcribed during the pause, before the draft shows them', () => {
+      const wait = (ms: number) =>
+        new Promise<void>((resolve) => setTimeout(resolve, ms));
+      /** Longer than the wait after a statement, 900 ms from the pause. */
+      const PAST_THE_SEND_MS = 1_200;
+
+      async function speakSentence(): Promise<void> {
+        jest
+          .spyOn(PcmCapture.prototype, 'snapshot')
+          .mockReturnValue({ audioBase64: 'open', mimeType: 'audio/wav' });
+        await speakThenPause(session(), rpc);
+        rpc.transcriptions[0]('Run the tests now.');
+        await settle();
+        expect(session().store.micState()).toBe('hands-free-listening');
+        expect(session().store.draft()).toMatchObject({
+          text: '',
+          pendingClips: 0,
+        });
+      }
+
+      it('sends them when nobody cancels', async () => {
+        await on('hands-free');
+        await speakSentence();
+        await wait(PAST_THE_SEND_MS);
+        await settle();
+        expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
+        ['Cancel', () => byId('chat-voice-cancel-draft')?.click()],
+        ['Escape', () => escape()],
+      ])('%s keeps them from being sent', async (_name, cancel) => {
+        await on('hands-free');
+        await speakSentence();
+        cancel();
+        await settle();
+        expect(byId('chat-voice-alert')?.textContent).toContain(
+          'Cancelled. Ptah still listens.',
+        );
+        await wait(PAST_THE_SEND_MS);
+        await settle();
+        expect(chat.sendOrQueueMessage).not.toHaveBeenCalled();
+        expect(field().value).toBe('');
+        expect(session().store.micState()).toBe('hands-free-listening');
+      });
+    });
+
+    it.each([
+      ['Escape', '', () => escape()],
+      ['Cancel', '', () => byId('chat-voice-cancel-draft')?.click()],
+      ['Escape', 'typed first', () => escape()],
+      ['Cancel', 'typed first', () => byId('chat-voice-cancel-draft')?.click()],
+    ])(
+      'keeps a working Undo after a second %s with the older text "%s"',
+      async (_name, older, cancel) => {
+        micMode.set('hands-free');
+        configure();
+        await create();
+        if (older) type(older);
+        await toggle();
+        await speakClip(session());
+        rpc.transcriptions[0]('noise');
+        await settle();
+        const spoken = field().value;
+        expect(spoken).toContain('noise');
+        cancel();
+        await settle();
+        cancel();
+        await settle();
+        expect(field().value).toBe(older);
+        expect(byId('chat-voice-alert-action')?.textContent).toContain('Undo');
+        byId('chat-voice-alert-action')?.click();
+        await settle();
+        expect(field().value).toBe(spoken);
+        expect(byId('chat-voice-alert-action')).toBeNull();
+        expect(chat.sendOrQueueMessage).not.toHaveBeenCalled();
+      },
+    );
+
+    it('takes a held Escape as one cancel', async () => {
+      await on('hands-free');
+      await speakClip(session());
+      rpc.transcriptions[0]('noise');
+      await settle();
+      const cancelDraft = jest.spyOn(session().loop, 'cancelDraft');
+      escape();
+      // False: the default action is prevented, also for the repeats.
+      expect(escape({ repeat: true })).toBe(false);
+      expect(escape({ repeat: true })).toBe(false);
+      await settle();
+      expect(cancelDraft).toHaveBeenCalledTimes(1);
+      expect(field().value).toBe('');
+    });
+
+    it.each(['', 'typed first'])(
+      'keeps Retry voice when a cancel removes no words from "%s"',
+      async (older) => {
+        micMode.set('hands-free');
+        configure();
+        await create();
+        if (older) type(older);
+        await toggle();
+        session().store.setToast({
+          message: 'Speech failed.',
+          tone: 'error',
+          action: 'retry-speech',
+        });
+        escape();
+        await settle();
+        expect(byId('chat-voice-alert')?.textContent).toContain(
+          'Speech failed.',
+        );
+        expect(byId('chat-voice-alert-action')?.textContent).toContain(
+          'Retry voice',
+        );
+        expect(field().value).toBe(older);
+      },
+    );
+
+    it('Escape cancels a part that has no text yet', async () => {
+      await on('hands-free');
+      await speakClip(session());
+      await settle();
+      expect(session().store.draft().pendingClips).toBe(1);
+      escape();
+      await settle();
+      expect(session().store.draft().pendingClips).toBe(0);
+      rpc.transcriptions[0]('late');
+      await settle();
+      expect(field().value).toBe('');
+    });
+
+    it('does not cancel a message that is going out', async () => {
+      await on('hands-free');
+      let accept: (value: object) => void = () => undefined;
+      chat.sendOrQueueMessage.mockReturnValueOnce(
+        new Promise((resolve) => (accept = resolve)),
+      );
+      await speakClip(session());
+      rpc.transcriptions[0]('on its way');
+      await settle();
+      const cancel = byId('chat-voice-cancel-draft');
+      const cancelDraft = jest.spyOn(session().loop, 'cancelDraft');
+      void session().loop.finishDraft();
+      expect(session().store.micState()).toBe('sending');
+      // The button is still on screen until the next render.
+      cancel?.click();
+      expect(cancelDraft).not.toHaveBeenCalled();
+      accept({ success: true });
+      await settle();
+      expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+    });
+
+    describe('the user comes back while a hands-free message still goes out', () => {
+      let accept: (value: object) => void = () => undefined;
+
+      /** The tab was left during the send, so the loop paused; the send runs on. */
+      async function returnedDuringSend(): Promise<void> {
+        await on('hands-free');
+        type('typed');
+        await settle();
+        chat.sendOrQueueMessage.mockReturnValueOnce(
+          new Promise((resolve) => (accept = resolve)),
+        );
+        await speakClip(session());
+        rpc.transcriptions[0]('dictated');
+        await settle();
+        void session().loop.finishDraft();
+        await settle();
+        expect(session().store.micState()).toBe('sending');
+        activeTabId.set('b');
+        await settle();
+        activeTabId.set('a');
+        await settle();
+        expect(session().store.micState()).toBe('hands-free-paused');
+        expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+      }
+
+      it('keeps the field read-only', async () => {
+        await returnedDuringSend();
+        expect(field().readOnly).toBe(true);
+      });
+
+      it('keeps text typed meanwhile out of the draft that is going out', async () => {
+        await returnedDuringSend();
+        type('typed dictated oops');
+        await settle();
+        expect(session().store.draft().text).toBe('typed dictated');
+      });
+
+      it('does nothing on Escape and Cancel and offers no Undo', async () => {
+        await returnedDuringSend();
+        const cancelDraft = jest.spyOn(session().loop, 'cancelDraft');
+        // The orb and the buttons reach the same action as the key.
+        (
+          fixture.componentInstance as unknown as {
+            onVoiceAction(action: string): void;
+          }
+        ).onVoiceAction('cancelDraft');
+        escape();
+        document.body.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+        byId('chat-voice-cancel-draft')?.click();
+        await settle();
+        expect(cancelDraft).not.toHaveBeenCalled();
+        expect(session().store.toast()?.action).toBeUndefined();
+        expect(field().value).toBe('typed dictated');
+      });
+
+      it('shows an empty field and sends once when the send is accepted', async () => {
+        await returnedDuringSend();
+        const cancelDraft = jest.spyOn(session().loop, 'cancelDraft');
+        escape();
+        accept({ success: true });
+        await settle();
+        expect(cancelDraft).not.toHaveBeenCalled();
+        expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+        expect(field().value).toBe('');
+        expect(field().readOnly).toBe(false);
+        expect(session().store.draft().text).toBe('');
+        expect(session().store.toast()?.action).toBeUndefined();
+      });
+
+      it('gives the text back, editable, when the send fails', async () => {
+        await returnedDuringSend();
+        accept({
+          success: false,
+          errorCode: SESSION_FOLDER_UNAVAILABLE_CODE,
+        });
+        await settle();
+        expect(field().value).toBe('typed dictated');
+        expect(field().readOnly).toBe(false);
+        type('typed dictated again');
+        await settle();
+        expect(session().store.draft().text).toBe('typed dictated again');
+      });
+
+      describe('a tap on the orb before the send ends', () => {
+        const orb = async () => {
+          byId('orb-button')?.click();
+          await settle();
+        };
+
+        it('opens no microphone while the send runs, however often it is tapped', async () => {
+          await returnedDuringSend();
+          await orb();
+          await orb();
+          // The shortcut is the same tap.
+          space('keydown');
+          space('keyup');
+          await settle();
+          expect(devices.start).toHaveBeenCalledTimes(1);
+          expect(session().store.captureOpen()).toBe(false);
+          expect(session().store.micState()).toBe('hands-free-paused');
+          expect(session().store.toast()?.message).toBe(
+            'Ptah listens when the message is sent.',
+          );
+        });
+
+        it('listens once, with an empty draft, when the send is accepted', async () => {
+          await returnedDuringSend();
+          await orb();
+          await orb();
+          accept({ success: true });
+          await settle();
+          expect(devices.start).toHaveBeenCalledTimes(2);
+          expect(session().store.micState()).toBe('hands-free-listening');
+          expect(session().store.draft().text).toBe('');
+          expect(field().value).toBe('');
+          expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not listen when the send fails, and gives the text back', async () => {
+          await returnedDuringSend();
+          await orb();
+          accept({
+            success: false,
+            errorCode: SESSION_FOLDER_UNAVAILABLE_CODE,
+          });
+          await settle();
+          expect(devices.start).toHaveBeenCalledTimes(1);
+          expect(session().store.captureOpen()).toBe(false);
+          expect(field().value).toBe('typed dictated');
+        });
+
+        it('does not listen after a retry that the user starts later', async () => {
+          await returnedDuringSend();
+          await orb();
+          accept({
+            success: false,
+            errorCode: SESSION_FOLDER_UNAVAILABLE_CODE,
+          });
+          await settle();
+          byId('chat-voice-alert-action')?.click();
+          await settle();
+          expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(2);
+          expect(devices.start).toHaveBeenCalledTimes(1);
+          expect(session().store.captureOpen()).toBe(false);
+        });
+
+        it('does not listen when voice is turned off before the send ends', async () => {
+          await returnedDuringSend();
+          await orb();
+          await toggle();
+          accept({ success: true });
+          await settle();
+          expect(devices.start).toHaveBeenCalledTimes(1);
+          expect(TestBed.inject(ChatVoiceRegistry).activeFor('a')).toBeNull();
+        });
+
+        it('forgets the tap when the user leaves again before the send ends', async () => {
+          await returnedDuringSend();
+          await orb();
+          activeTabId.set('b');
+          await settle();
+          activeTabId.set('a');
+          await settle();
+          accept({ success: true });
+          await settle();
+          expect(devices.start).toHaveBeenCalledTimes(1);
+          expect(session().store.captureOpen()).toBe(false);
+          // A new tap now listens at once.
+          await orb();
+          expect(devices.start).toHaveBeenCalledTimes(2);
+        });
+      });
+    });
+
+    it('says why a mode change is refused and keeps the failed part', async () => {
+      await on('ptt');
+      space('keydown');
+      await settle();
+      await speakClip(session());
+      void session().loop.finishDraft();
+      rpc.transcriptions[0](null);
+      await settle();
+      expect(byId('chat-voice-failed-clip')).not.toBeNull();
+      option('tap')?.click();
+      await settle();
+      expect(byId('chat-voice-failed-clip')).not.toBeNull();
+      expect(byId('chat-voice-alert')?.textContent).toContain(
+        'Retry or remove the last part first.',
+      );
+      expect(option('ptt')?.getAttribute('aria-pressed')).toBe('true');
+    });
+
+    it('shows no mode buttons on a paired phone and stays on tap', async () => {
+      vscode.isRemoteClient = true;
+      await on('hands-free');
+      expect(option('tap')).toBeNull();
+      expect(session().store.micMode()).toBe('tap');
+      expect(session().store.micState()).toBe('narrating');
+    });
+
+    it('pauses and resumes hands-free with the orb', async () => {
+      await on('hands-free');
+      expect(session().store.micState()).toBe('hands-free-listening');
+      byId('orb-button')?.click();
+      await settle();
+      expect(session().store.micState()).toBe('hands-free-paused');
+      expect(session().store.captureOpen()).toBe(false);
+      byId('orb-button')?.click();
+      await settle();
+      expect(session().store.captureOpen()).toBe(true);
     });
   });
 

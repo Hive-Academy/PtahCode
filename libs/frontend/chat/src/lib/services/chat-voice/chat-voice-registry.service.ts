@@ -15,9 +15,15 @@ import {
   type VoiceReleaseReason,
 } from '@ptah-extension/chat-state';
 import { QUEUED_STREAMING_STATE } from '@ptah-extension/chat-streaming';
-import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
+import {
+  AppStateManager,
+  ClaudeRpcService,
+  type CommandMicMode,
+  VSCodeService,
+} from '@ptah-extension/core';
 import {
   type DraftSource,
+  isMicOpen,
   replyExcerpt,
   SpeechStreamLedger,
   type SubmitDraftResult,
@@ -49,16 +55,21 @@ export interface ChatVoiceComposer {
   reportLostWords(): void;
   /** A send for this tab took these attachments from the stored draft. */
   dropAttachments(sent: Pick<ComposerDraft, 'files' | 'images'>): void;
+  /** Whether the user sees this composer; reads signals. Absent: always. */
+  visible?(): boolean;
 }
 
 export type ChatVoiceStart = 'on' | 'no-provider' | 'send-locked' | 'cancelled';
 
 const INFO_TOAST_MS = 4000;
+/** Shown when a tap to listen waits for the send that still runs. */
+const LISTEN_AFTER_SEND = 'Ptah listens when the message is sent.';
 
 /**
  * Live voice for chat sessions. It outlives every composer, so speech goes on
- * while the user views another tab. At most one tab has live voice on; nothing
- * is persisted, so every tab reads off after a restart.
+ * while the user views another tab, but the microphone closes when its tab is
+ * left. At most one tab has live voice on. Only the microphone mode is
+ * remembered, so every tab reads off after a restart.
  */
 @Injectable({ providedIn: 'root' })
 export class ChatVoiceRegistry {
@@ -73,14 +84,20 @@ export class ChatVoiceRegistry {
   private readonly drafts = inject(ComposerDraftStore);
   private readonly consent = inject(CloudSpeechConsentService);
   private readonly folders = inject(SessionFolderUnavailableStore);
+  private readonly appState = inject(AppStateManager, { optional: true });
 
+  private readonly host = inject(VSCodeService);
   /** Live voice needs the Electron host. */
-  public readonly available = inject(VSCodeService).isElectron;
+  public readonly available = this.host.isElectron;
+  /** A paired phone or browser has tap only; it also reports `isElectron`. */
+  public readonly micModesAvailable = !this.host.isRemoteClient;
 
   private readonly current = signal<ChatVoiceSession | null>(null);
   /** Ended sessions whose last clip or send has not settled; their words must still land. */
   private readonly settling = signal<readonly ChatVoiceSession[]>([]);
   private readonly composers = new Map<string, ChatVoiceComposer[]>();
+  /** Bumped when a composer comes or goes; the map itself is not reactive. */
+  private readonly composerRevision = signal(0);
   /** Tabs whose lost words no composer has reported yet. */
   private readonly lostWords = new Set<string>();
   /** Streamed spoken chunks already handled per tab; outlives a session so no sentence repeats. */
@@ -157,14 +174,55 @@ export class ChatVoiceRegistry {
     });
     effect(() => {
       const session = this.startAfterSend();
-      if (!session || session.store.micState() === 'sending') return;
+      if (!session || session.submitting()) return;
       untracked(() => {
         this.startAfterSend.set(null);
+        if (session.store.toast()?.message === LISTEN_AFTER_SEND)
+          session.store.setToast(null);
         // An open microphone would hide that the send failed.
         if (this.current() === session && !session.store.sendError())
-          void session.loop.start();
+          void this.openMicrophone(session);
       });
     });
+    // The microphone closes in every mode when the user leaves the tab.
+    effect(() => {
+      const session = this.current();
+      if (!session) return;
+      const mode = session.store.micMode();
+      const state = session.store.micState();
+      const open = isMicOpen(state, mode);
+      const deviceOpen = session.store.captureOpen();
+      // The send ended in a failed clip and the loop would listen on, but its
+      // device was stopped below. This holds after the user came back, too.
+      if (deviceOpen && session.microphoneStopped && state !== 'sending') {
+        untracked(() => void this.end(session, 'user'));
+        return;
+      }
+      if (!this.outOfView(session)) return;
+      untracked(() => {
+        session.loop.cancelPendingStart();
+        this.startAfterSend.set(null);
+        if (!open) {
+          // Ending voice here would keep back the message the user just sent.
+          if (state === 'sending') {
+            if (deviceOpen) session.stopMicrophone();
+            return;
+          }
+          // Push-to-talk whose microphone never opened has nothing to wait for.
+          // Once it opened, voice is active and the reply is still spoken. Tap
+          // stays: its microphone can still be opening in the idle state.
+          if (mode === 'ptt' && !session.store.voiceActive())
+            void this.end(session, 'user');
+          return;
+        }
+        // Voice stays on in hands-free; a tap on the orb listens again.
+        if (mode === 'hands-free') void session.loop.pauseListening();
+        else void this.end(session, 'user');
+      });
+    });
+    effect(() =>
+      this.current()?.syncWaits(this.appState?.commandCenterHandsFreePreset()),
+    );
     effect(() => this.publishPresence());
     effect(() => {
       const session = this.current();
@@ -262,13 +320,30 @@ export class ChatVoiceRegistry {
   public bindComposer(tabId: string, composer: ChatVoiceComposer): () => void {
     this.composers.set(tabId, [...(this.composers.get(tabId) ?? []), composer]);
     if (this.lostWords.delete(tabId)) composer.reportLostWords();
+    // The caller is an effect: it must not depend on the voice state.
+    const session = untracked(() => this.sessionFor(tabId));
+    if (session) session.shown = true;
+    this.composerRevision.update((revision) => revision + 1);
     return () => {
       const rest = (this.composers.get(tabId) ?? []).filter(
         (entry) => entry !== composer,
       );
       if (rest.length > 0) this.composers.set(tabId, rest);
       else this.composers.delete(tabId);
+      this.composerRevision.update((revision) => revision + 1);
     };
+  }
+
+  /** The user sees no composer of a session that a composer has shown. */
+  private outOfView(session: ChatVoiceSession): boolean {
+    return session.shown && !this.isVisible(session.tabId);
+  }
+
+  private isVisible(tabId: string): boolean {
+    this.composerRevision();
+    return (this.composers.get(tabId) ?? []).some(
+      (composer) => composer.visible?.() ?? true,
+    );
   }
 
   /** Reads the speech provider setup, so the toggle can say that voice is not set up. */
@@ -290,8 +365,9 @@ export class ChatVoiceRegistry {
   }
 
   /**
-   * Turns live voice on for a tab and opens its microphone. `draft` is read
-   * after the provider check, so text typed meanwhile is kept.
+   * Turns live voice on for a tab in the remembered microphone mode and opens
+   * its microphone; push-to-talk waits for a hold. `draft` is read after the
+   * provider check, so text typed meanwhile is kept.
    */
   public async turnOn(
     tabId: string,
@@ -300,6 +376,7 @@ export class ChatVoiceRegistry {
     if (!this.available) return 'cancelled';
     if (this.sendLock.isHeld(tabId)) return 'send-locked';
     if (this.activeFor(tabId)) return 'on';
+    const shown = this.composers.has(tabId);
     const request = ++this.startRequest;
     const ready = await this.refreshProvider();
     if (request !== this.startRequest) return 'cancelled';
@@ -313,6 +390,8 @@ export class ChatVoiceRegistry {
     if (request !== this.startRequest) return 'cancelled';
     if (!this.tabs.findTabByIdAcrossWorkspaces(tabId)) return 'cancelled';
     if (this.sendLock.isHeld(tabId)) return 'send-locked';
+    // The user left the tab while the checks ran.
+    if (shown && !this.isVisible(tabId)) return 'cancelled';
 
     const previous = this.current();
     if (previous) void this.end(previous, 'preempted');
@@ -330,12 +409,60 @@ export class ChatVoiceRegistry {
       tab?.status === 'streaming',
     );
     session.openingsBaselined = true;
+    session.shown = shown || this.composers.has(tabId);
     this.current.set(session);
     // The microphone cannot open while the last send of this draft still runs.
-    if (session.store.micState() === 'sending')
-      this.startAfterSend.set(session);
-    else await session.loop.start();
+    if (session.submitting()) this.startAfterSend.set(session);
+    else await this.openMicrophone(session);
     return 'on';
+  }
+
+  /**
+   * The user asks to listen (orb tap, shortcut, Retry microphone). A hands-free
+   * session whose send still runs after a pause listens once the send has
+   * ended without an error: its words must not join the draft that is going out.
+   */
+  public startListening(session: ChatVoiceSession): void {
+    if (this.current() !== session) return;
+    if (
+      session.submitting() &&
+      session.store.micMode() === 'hands-free' &&
+      !session.store.captureOpen()
+    ) {
+      this.startAfterSend.set(session);
+      session.store.setToast({ message: LISTEN_AFTER_SEND, tone: 'info' });
+      return;
+    }
+    void session.loop.start();
+  }
+
+  /** The user turned voice on: the only place that opens the microphone unasked by the orb. */
+  private async openMicrophone(session: ChatVoiceSession): Promise<void> {
+    const mode = this.micModesAvailable ? this.appState?.chatMicMode() : 'tap';
+    // A mode change would drop words that are still in transcription.
+    if (mode && mode !== session.store.micMode() && !session.isSettling)
+      await session.loop.setMicMode(mode);
+    if (this.current() === session) await session.loop.start();
+  }
+
+  /**
+   * Changes the microphone mode of the session with live voice on and
+   * remembers it. Never opens the microphone. False: refused, no change. A
+   * mode change would delete a part of the speech that has no text yet.
+   */
+  public async setMicMode(mode: CommandMicMode): Promise<boolean> {
+    const session = this.current();
+    if (!session || !this.micModesAvailable) return false;
+    if (session.isSettling || session.lostWords) {
+      session.store.setToast({
+        message: 'Retry or remove the last part first.',
+        tone: 'info',
+      });
+      return false;
+    }
+    if (!(await session.loop.setMicMode(mode))) return false;
+    this.appState?.setChatMicMode(mode);
+    return true;
   }
 
   public turnOff(reason: VoiceReleaseReason = 'user'): Promise<void> {
@@ -370,7 +497,8 @@ export class ChatVoiceRegistry {
       tabId,
       text,
       (session) => ({
-        submitDraft: (content, source) => this.submit(session, content, source),
+        submitDraft: (content, source) =>
+          session.trackSubmission(() => this.submit(session, content, source)),
         // The provider can change to a cloud one while live voice is on.
         beforeOpenCapture: async (scope) => {
           // A first capture belongs to the selected session until claim binds its token.
@@ -379,8 +507,12 @@ export class ChatVoiceRegistry {
             (session.ownerToken === null || this.owns(session));
           // The question outlives a release of push-to-talk; the claim does not.
           const question = scopeAnd(scope.session, ownsSelected);
-          const capture = scopeAnd(scope, ownsSelected);
+          const capture = scopeAnd(
+            scope,
+            () => ownsSelected() && !this.outOfView(session),
+          );
           return (
+            capture.valid() &&
             (await this.consent.allows(session.store.provider(), question)) &&
             capture.valid() &&
             this.claim(session)
@@ -411,7 +543,7 @@ export class ChatVoiceRegistry {
         onCaptureOpened: (justActivated) => {
           // Replies that finished before voice was on are history. Later
           // microphone openings must not hide a reply that waits to be spoken.
-          session.textBeforeCapture = session.store.draft().text;
+          session.textBeforeCapture.set(session.store.draft().text);
           if (justActivated) {
             session.deliveredPulseSeq = Math.max(
               session.deliveredPulseSeq,
@@ -519,6 +651,7 @@ export class ChatVoiceRegistry {
     if (pending && source === 'voice') {
       if (pending.answer) {
         pending.answer(text);
+        this.forgetSentText(session);
         return 'answered';
       }
       store.setSendError(pending.kind);
@@ -538,8 +671,19 @@ export class ChatVoiceRegistry {
       store.setSendError('failed');
       return 'failed';
     }
+    this.forgetSentText(session);
     this.silenceSpeech(tabId);
     return 'sent';
+  }
+
+  /**
+   * Neither Cancel nor Undo may bring back text that has already gone out. One
+   * hands-free capture spans many sends, so its kept text goes, too.
+   */
+  private forgetSentText(session: ChatVoiceSession): void {
+    if (session.store.micMode() === 'hands-free')
+      session.textBeforeCapture.set('');
+    session.dropUndo();
   }
 
   /** Sends for a tab whose composer is not on screen, with its stored attachments. */

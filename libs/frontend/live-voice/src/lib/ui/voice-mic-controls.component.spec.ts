@@ -51,6 +51,17 @@ describe('VoiceMicControlsComponent (mode toggle group)', () => {
     );
   });
 
+  it('names Space in the push-to-talk hint, or the key the host passes', () => {
+    render('tap');
+    expect(option('ptt').getAttribute('aria-label')).toContain('orb or Space,');
+    fixture.componentRef.setInput('holdKey', 'Ctrl+Shift+Space');
+    fixture.detectChanges();
+    expect(option('ptt').getAttribute('aria-label')).toContain(
+      'orb or Ctrl+Shift+Space,',
+    );
+    expect(option('ptt').getAttribute('aria-label')).not.toContain('or Space');
+  });
+
   it('emits a change for another mode, nothing for the current one', () => {
     render('tap');
     option('tap').click();
