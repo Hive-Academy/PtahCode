@@ -5718,6 +5718,7 @@ describe('SessionSpawnerService.send', () => {
           from: `ptah-session:${PARENT}`,
           name: 'parent session',
         },
+        onQueued: expect.any(Function),
       },
     );
   });
@@ -5775,6 +5776,145 @@ describe('SessionSpawnerService.send', () => {
     expect(h.registry.get(child.childSessionId)?.lastParentMessageAt).toEqual(
       expect.any(String),
     );
+  });
+
+  describe('held messages', () => {
+    type SendOptions = { onQueued?: () => void };
+    type Mode = 'queue' | 'steer' | 'if-idle';
+
+    async function setup(phase?: 'generating') {
+      const { h, child } = await started();
+      if (phase) h.phases.set(child.childSessionId, phase);
+      const send = (mode: Mode, message = 'm') =>
+        h.spawner.send({
+          callerSessionId: PARENT,
+          childSessionId: child.childSessionId,
+          message,
+          mode,
+        });
+      return { h, id: child.childSessionId, send };
+    }
+
+    it.each(['queue', 'steer', 'if-idle'] as const)(
+      '%s on an idle child starts a turn',
+      async (mode) => {
+        const { h, send } = await setup();
+
+        await expect(send(mode)).resolves.toEqual({
+          delivered: true,
+          effect: 'started-turn',
+        });
+        expect(h.adapter.sendMessageToSession).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('refuses if-idle on a busy child as busy', async () => {
+      const { h, id, send } = await setup('generating');
+      h.adapter.sendMessageToSession.mockRejectedValueOnce(
+        new SessionAdmissionRefusedError('busy', id),
+      );
+
+      await expect(send('if-idle')).resolves.toMatchObject({
+        delivered: false,
+        reason: 'busy',
+      });
+      expect(h.adapter.sendMessageToSession).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['queue', 'a busy child', 'generating'],
+      ['steer', 'a busy child', 'generating'],
+      ['queue', 'a child whose turn the phase missed', undefined],
+    ] as const)(
+      '%s returns held for %s while the send is still pending',
+      async (mode, _name, phase) => {
+        const { h, send } = await setup(phase);
+        h.adapter.sendMessageToSession.mockImplementationOnce(
+          (_id: string, _text: string, options: SendOptions) => {
+            options.onQueued?.();
+            return new Promise<void>(() => undefined);
+          },
+        );
+
+        await expect(send(mode)).resolves.toEqual({
+          delivered: true,
+          effect: 'held-until-turn-end',
+        });
+        expect(h.adapter.sendMessageToSession).toHaveBeenCalledTimes(1);
+        expect(h.adapter.interruptCurrentTurn).not.toHaveBeenCalled();
+      },
+    );
+
+    it('reports a rejection before the message is held as delivery-failed', async () => {
+      const { h, send } = await setup('generating');
+      h.adapter.sendMessageToSession.mockRejectedValueOnce(
+        new Error('queue full'),
+      );
+
+      await expect(send('queue')).resolves.toEqual({
+        delivered: false,
+        reason: 'delivery-failed',
+        detail: 'queue full',
+      });
+      await flush();
+      expect(h.adapter.sendMessageToSession).toHaveBeenCalledTimes(1);
+    });
+
+    it('tells the parent once when a held message is lost', async () => {
+      const { h, id, send } = await setup('generating');
+      let lose!: (error: Error) => void;
+      h.adapter.sendMessageToSession.mockImplementationOnce(
+        (_id: string, _text: string, options: SendOptions) =>
+          new Promise<void>((_resolve, reject) => {
+            lose = reject;
+            options.onQueued?.();
+          }),
+      );
+
+      await expect(send('queue')).resolves.toEqual({
+        delivered: true,
+        effect: 'held-until-turn-end',
+      });
+      expect(h.adapter.sendMessageToSession).toHaveBeenCalledTimes(1);
+
+      lose(new Error('session closed'));
+      await flush();
+      await flush();
+
+      const text = `A message to child session ${id} was held but not delivered: session closed. Send it again if it is still needed.`;
+      expect(h.lines.filter((line) => line.includes(text))).toHaveLength(1);
+      const notices = h.adapter.sendMessageToSession.mock.calls.slice(1);
+      expect(notices).toEqual([
+        [
+          PARENT,
+          text,
+          { origin: { kind: 'peer', from: 'ptah-host', name: 'Ptah host' } },
+        ],
+      ]);
+    });
+
+    it('hands two held messages to the adapter in the order sent', async () => {
+      const { h, send } = await setup('generating');
+      h.adapter.sendMessageToSession.mockImplementation(
+        (_id: string, _text: string, options: SendOptions) => {
+          options.onQueued?.();
+          return new Promise<void>(() => undefined);
+        },
+      );
+
+      const results = await Promise.all([
+        send('queue', 'first'),
+        send('queue', 'second'),
+      ]);
+
+      expect(results).toEqual([
+        { delivered: true, effect: 'held-until-turn-end' },
+        { delivered: true, effect: 'held-until-turn-end' },
+      ]);
+      expect(
+        h.adapter.sendMessageToSession.mock.calls.map((call) => call[1]),
+      ).toEqual(['first', 'second']);
+    });
   });
 
   it.each([

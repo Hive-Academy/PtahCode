@@ -4666,3 +4666,41 @@ it.each(['stop', 'close', 'turn-end'] as const)(
     await events;
   },
 );
+
+describe('ProviderSessionChatAdapter peer messages during a turn', () => {
+  it('reports once that a peer message is held and sends it with the next turn', async () => {
+    const h = setup();
+    const events = collect(
+      await h.adapter.startChatSession({ tabId: 'tab', prompt: 'first' }),
+    );
+    const live = h.lives[0];
+    await promptedTurn(live);
+    await flush();
+    const id = h.resolved.mock.calls[0][1] as SessionId;
+    live.caps = { ...live.caps, steer: true };
+    live.steer = jest.fn(async () => ({ turnId: 'turn-1' }));
+    const end = () =>
+      live.emit({
+        type: 'terminal',
+        status: 'completed',
+        disposition: 'reusable',
+      });
+    const onQueued = jest.fn();
+    const held = h.adapter.sendMessageToSession(id, 'new facts', {
+      origin: {
+        kind: 'peer',
+        from: 'ptah-session:parent',
+        name: 'parent session',
+      },
+      onQueued,
+    });
+    expect(onQueued).toHaveBeenCalledTimes(1);
+    end();
+    await events;
+    await promptedTurn(live, 2);
+    await held;
+    expect(onQueued).toHaveBeenCalledTimes(1);
+    expect(live.steer).not.toHaveBeenCalled();
+    end();
+  });
+});

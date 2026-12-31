@@ -2530,31 +2530,31 @@ export class SessionSpawnerService implements ISessionSpawner {
       this.phaseOf(child) === 'generating' || !!(record && isRootBusy(record));
 
     try {
-      switch (request.mode) {
-        case 'if-idle':
-          await adapter.sendMessageToSession(target, request.message, {
-            origin,
-            admission: 'require-idle',
-          });
-          return this.sent(child, request.mode, 'started-turn');
-        case 'steer':
-        case 'queue':
-        default:
-          await adapter.sendMessageToSession(target, request.message, {
-            origin,
-          });
-          if (busy && request.mode === 'steer')
-            this.logAutomaticAction(
-              'parent-steer',
-              child.childSessionId,
-              'queued-next-turn',
-            );
-          return this.sent(
-            child,
-            request.mode,
-            busy ? 'held-until-turn-end' : 'started-turn',
-          );
+      if (request.mode === 'if-idle') {
+        await adapter.sendMessageToSession(target, request.message, {
+          origin,
+          admission: 'require-idle',
+        });
+        return this.sent(child, request.mode, 'started-turn');
       }
+      const held = await this.sendUntilHeld(
+        adapter,
+        target,
+        request.message,
+        origin,
+        child,
+      );
+      if (busy && request.mode === 'steer')
+        this.logAutomaticAction(
+          'parent-steer',
+          child.childSessionId,
+          'queued-next-turn',
+        );
+      return this.sent(
+        child,
+        request.mode,
+        busy || held ? 'held-until-turn-end' : 'started-turn',
+      );
     } catch (error: unknown) {
       // degradation-audit: reported - every send failure is returned to the
       // parent as a closed refusal reason with the error text.
@@ -2563,6 +2563,45 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
       return sendFailure(error);
     }
+  }
+
+  /**
+   * Resolves `true` once the adapter holds the message in the child's FIFO, or
+   * `false` when the send settles without holding it. A held message that is
+   * lost later is reported to the parent, which already has the held result.
+   */
+  private sendUntilHeld(
+    adapter: IAgentAdapter,
+    target: SessionId,
+    message: string,
+    origin: AIMessageOrigin,
+    child: SessionChildRecord,
+  ): Promise<boolean> {
+    return new Promise<boolean>((resolve, reject) => {
+      let held = false;
+      const send = async (): Promise<void> => {
+        try {
+          await adapter.sendMessageToSession(target, message, {
+            origin,
+            onQueued: () => {
+              held = true;
+              resolve(true);
+            },
+          });
+          resolve(held);
+        } catch (error: unknown) {
+          if (!held) {
+            reject(error);
+            return;
+          }
+          // degradation-audit: reported - logged and sent to the parent.
+          const text = `A message to child session ${child.childSessionId} was held but not delivered: ${errorMessage(error)}. Send it again if it is still needed.`;
+          this.log(text);
+          await this.sendParentNotice(child, text);
+        }
+      };
+      void send();
+    });
   }
 
   status(

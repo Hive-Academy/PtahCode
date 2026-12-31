@@ -47,13 +47,20 @@ There is deliberately no permission, path or parent argument. The caller is whic
 
 ### `ptah_session_send`
 
-| Argument    | Required | Description                                                                                                                                                                                                                                             |
-| ----------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sessionId` | Yes      | The child.                                                                                                                                                                                                                                              |
-| `message`   | Yes      | The message. Up to 100 KiB.                                                                                                                                                                                                                             |
-| `mode`      | No       | `queue` (default): start a turn now if the child is idle, otherwise hold the message until the current turn ends. `steer`: interrupt the turn in flight and start a new one. `if-idle`: deliver only if the child is idle, otherwise refused as `busy`. |
+| Argument    | Required | Description                                                                                                                                                                                                                                                                            |
+| ----------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessionId` | Yes      | The child.                                                                                                                                                                                                                                                                             |
+| `message`   | Yes      | The message. Up to 100 KiB.                                                                                                                                                                                                                                                            |
+| `mode`      | No       | `queue` (default): start a turn now if the child is idle, otherwise hold the message until the current turn ends. `steer`: the same as `queue`; a busy child holds the message until the current turn ends. `if-idle`: deliver only if the child is idle, otherwise refused as `busy`. |
 
-The result states the effect (`started-turn`, `held-until-turn-end` or `interrupted-and-started`) or the refusal reason.
+`steer` never interrupts the running turn, and today it does not join it either: the message starts the next turn. A later change may add that. Held messages are delivered in the order you sent them.
+
+The result states what happened, or the refusal reason:
+
+- `started-turn`: the child was idle and the message started a turn.
+- `held-until-turn-end`: the message is held and starts a turn after the running one ends.
+
+The call returns as soon as the message is held; it does not wait for the turn to end. Held messages live in memory only. If the app restarts before the turn ends, they are lost and you get no notice. If a held message cannot be delivered while the app runs, the host sends the parent session a notice, provided the parent is live.
 
 ### `ptah_session_status`
 

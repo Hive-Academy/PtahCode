@@ -144,14 +144,19 @@ export class ProviderSessionFollowUpQueue {
     this.emit(session.id, followUp, 'queued');
   }
 
-  /** Hold a peer message; resolves when its turn is admitted. */
+  /**
+   * Hold a peer message; resolves when its turn is admitted. `onQueued` runs
+   * once the message has its FIFO slot.
+   */
   holdPeer(
     session: Session,
     item: Omit<ProviderSessionQueuedTurn, 'waiter' | 'followUp'>,
+    onQueued?: () => void,
   ): Promise<void> {
-    return new Promise<void>((resolve, reject) =>
-      this.enqueue(session, { ...item, waiter: { resolve, reject } }),
-    );
+    return new Promise<void>((resolve, reject) => {
+      this.enqueue(session, { ...item, waiter: { resolve, reject } });
+      onQueued?.();
+    });
   }
 
   /** Start the next held turn. The caller checks the session is idle. */

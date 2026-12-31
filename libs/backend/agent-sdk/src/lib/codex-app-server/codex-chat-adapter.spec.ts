@@ -5127,3 +5127,70 @@ it('unwinds a live-resume hold when re-entrant close makes the turn throw', asyn
   await adapter.closeSession(id);
   expect(release).toHaveBeenCalledTimes(1);
 });
+
+describe('CodexChatAdapter held peer messages', () => {
+  const origin = {
+    kind: 'peer' as const,
+    from: 'ptah-session:parent',
+    name: 'parent session',
+  };
+
+  async function runningTurn() {
+    const h = setup();
+    const release = deferred<void>();
+    let subscriptions = 0;
+    h.context.events.mockImplementation(() => {
+      const first = ++subscriptions === 1;
+      return (async function* () {
+        if (first) {
+          yield {
+            ...identity,
+            turnId: 'turn',
+            sequence: 1,
+            type: 'textDelta' as const,
+            itemId: 'item',
+            delta: 'working',
+          };
+          await release.promise;
+        }
+        yield terminal;
+      })();
+    });
+    const stream = await h.adapter.startChatSession({ tabId });
+    const iterator = stream[Symbol.asyncIterator]();
+    await iterator.next();
+    const finish = async () => {
+      release.resolve();
+      while (!(await iterator.next()).done) {
+        /* Drain the running turn. */
+      }
+    };
+    return { ...h, finish };
+  }
+
+  it('reports a held peer message once and delivers it after the turn', async () => {
+    const h = await runningTurn();
+    const onQueued = jest.fn();
+    const held = h.adapter.sendMessageToSession(id, 'first', {
+      origin,
+      onQueued,
+    });
+    expect(onQueued).toHaveBeenCalledTimes(1);
+    expect(h.context.startTurn).toHaveBeenCalledTimes(1);
+    expect(h.context.steer).not.toHaveBeenCalled();
+    await h.finish();
+    await held;
+    expect(h.context.startTurn).toHaveBeenCalledTimes(2);
+    expect(onQueued).toHaveBeenCalledTimes(1);
+    await h.adapter.dispose();
+  });
+
+  it('does not report a peer message that starts at once', async () => {
+    const h = await runningTurn();
+    await h.finish();
+    const onQueued = jest.fn();
+    await h.adapter.sendMessageToSession(id, 'late', { origin, onQueued });
+    expect(onQueued).not.toHaveBeenCalled();
+    await h.adapter.dispose();
+  });
+});
