@@ -991,30 +991,61 @@ describe('remote edits', () => {
 });
 
 describe('builder approval hooks', () => {
-  it.each([
-    ['the bundled version', undefined, undefined, true],
-    ['a verified external version', '/opt/claude', '2.1.355', true],
-    ['an unverified external version', '/opt/claude', '2.1.340', false],
-    ['an unknown version', '/opt/claude', undefined, false],
-    ['another executable', '/opt/other', '2.1.355', false],
-  ])('%s', async (_name, executable, version, blocks) => {
-    const h = setup();
-    const { build, logger } = builderFor(h.handler, version);
-    const options = await build({ executable });
-    const cron = options.hooks?.PreToolUse?.find((item) =>
-      item.matcher?.includes('cron'),
-    );
-    expect(cron?.timeout).toBe(3600);
-    expect(cron?.onFailure).toBe(blocks ? 'block' : undefined);
-    const others = (options.hooks?.PreToolUse ?? []).filter(
-      (item) => item !== cron,
-    );
-    expect(others.some((item) => 'onFailure' in item)).toBe(false);
-    const warnings = logger.warn.mock.calls.filter(([text]) =>
+  const onFailureWarnings = (logger: ReturnType<typeof createMockLogger>) =>
+    logger.warn.mock.calls.filter(([text]) =>
       String(text).includes('onFailure'),
     );
-    expect(warnings).toHaveLength(blocks ? 0 : 1);
-  });
+  const versions: [string, string | undefined, string | undefined, boolean][] =
+    [
+      ['the bundled version', undefined, undefined, true],
+      ['a verified external version', '/opt/claude', '2.1.355', true],
+      ['an unverified external version', '/opt/claude', '2.1.340', false],
+      ['an unknown version', '/opt/claude', undefined, false],
+      ['another executable', '/opt/other', '2.1.355', false],
+    ];
+
+  it.each(versions)(
+    'remote: %s',
+    async (_name, executable, version, blocks) => {
+      const h = setup();
+      const { build, logger } = builderFor(h.handler, version);
+      const options = await build({
+        executable,
+        config: withRemoteQuery(
+          { tabId: TAB } as AISessionConfig,
+          {} as RemoteQueryBinding,
+        ),
+      });
+      const cron = options.hooks?.PreToolUse?.find((item) =>
+        item.matcher?.includes('cron'),
+      );
+      expect(cron?.timeout).toBe(3600);
+      expect(cron?.onFailure).toBe(blocks ? 'block' : undefined);
+      const others = (options.hooks?.PreToolUse ?? []).filter(
+        (item) => item !== cron,
+      );
+      expect(others.some((item) => 'onFailure' in item)).toBe(false);
+      expect(onFailureWarnings(logger)).toHaveLength(blocks ? 0 : 1);
+    },
+  );
+
+  it.each(versions)(
+    'local, unchanged: %s',
+    async (_name, executable, version) => {
+      const h = setup();
+      const { build, logger } = builderFor(h.handler, version);
+      const options = await build({ executable });
+      const matchers = options.hooks?.PreToolUse ?? [];
+      const cron = matchers.find((item) => item.matcher?.includes('cron'));
+      expect(Object.keys(cron ?? {}).sort()).toEqual([
+        'hooks',
+        'matcher',
+        'timeout',
+      ]);
+      expect(matchers.some((item) => 'onFailure' in item)).toBe(false);
+      expect(onFailureWarnings(logger)).toHaveLength(0);
+    },
+  );
 });
 
 function builderFor(handler: SdkPermissionHandler, version?: string) {

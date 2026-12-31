@@ -42,8 +42,8 @@ import {
  *
  * A hook that throws or returns invalid output is different: without
  * `onFailure: 'block'` the CLI lets the call go on. The query options set that
- * option only for verified CLI versions, so this hook must always return a
- * valid decision by itself.
+ * option only for remote queries on verified CLI versions, so this hook must
+ * always return a valid decision by itself.
  */
 export const GATEWAY_APPROVAL_HOOK_TIMEOUT_SECONDS = 3600;
 const HOOK_DEADLINE_MARGIN_MS = 30_000;

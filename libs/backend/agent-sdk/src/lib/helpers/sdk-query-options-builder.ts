@@ -1608,9 +1608,10 @@ export class SdkQueryOptionsBuilder {
   ) {}
 
   /**
-   * Makes the CLI block a call when an approval hook fails, where the Claude
-   * Code of this query is proven to support that. Any other version would
-   * refuse to start with the option, so it is left out there.
+   * Makes the CLI of a remote query block a call when an approval hook fails,
+   * where its Claude Code is proven to support that. Any other version would
+   * refuse to start with the option, so it is left out there. Local queries do
+   * not use this policy.
    */
   private approvalGateFailure(
     executable: string | undefined,
@@ -2284,12 +2285,14 @@ export class SdkQueryOptionsBuilder {
           })
         : undefined;
     const desktopSubagentGate = createDesktopSubagentGate();
-    const gateFailure = this.approvalGateFailure(
-      named
-        ? named.launch.executable.sdkExecutablePath
-        : pathToClaudeCodeExecutable,
-      named?.launch.executable.version,
-    );
+    const gateFailure: GateFailure = remoteQuery
+      ? this.approvalGateFailure(
+          named
+            ? named.launch.executable.sdkExecutablePath
+            : pathToClaudeCodeExecutable,
+          named?.launch.executable.version,
+        )
+      : {};
     hooks.PreToolUse = [
       ...(botRunPolicyGate ? [botRunPolicyGate.hookMatcher] : []),
       ...(commandCenter ? [{ hooks: [commandCenter.gate] }] : []),
