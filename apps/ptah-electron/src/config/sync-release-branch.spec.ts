@@ -1,5 +1,6 @@
 import { spawnSync } from 'child_process';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -501,7 +502,7 @@ describe('sync-release-branch workflow: closing superseded pull requests', () =>
   const run = (
     pulls: Pull[],
     failFor = '',
-  ): { status: number | null; closed: string[]; out: string } => {
+  ): { status: number | null; closed: string[]; out: string; api: string } => {
     const dir = mkdtempSync(join(tmpdir(), 'sync-close-spec-'));
     try {
       const bin = join(dir, 'bin');
@@ -518,9 +519,10 @@ describe('sync-release-branch workflow: closing superseded pull requests', () =>
       writeFileSync(
         join(bin, 'gh'),
         `#!/bin/bash
-if [ "$1" = "api" ]; then echo '${list}'; exit 0; fi
+if [ "$1" = "api" ]; then echo "$*" > "${log}.api"; echo '${list}'; exit 0; fi
 if [ "$1 $2" = "pr close" ]; then
   echo "$3" >> "${log}"
+  case "$*" in *"--delete-branch"*) ;; *) echo "close without --delete-branch" >&2; exit 3 ;; esac
   [ "$3" = "${failFor}" ] && exit 1
   exit 0
 fi
@@ -545,6 +547,7 @@ exit 2
         status: result.status,
         closed: readFileSync(log, 'utf8').split('\n').filter(Boolean),
         out: result.stdout + result.stderr,
+        api: existsSync(`${log}.api`) ? readFileSync(`${log}.api`, 'utf8') : '',
       };
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -564,6 +567,10 @@ exit 2
       { number: 14, ref: 'sync/release-electron-300-1', repo: 'someone/fork' },
     ]);
     expect(result).toMatchObject({ status: 0, closed: ['11'] });
+    // The list is limited to open pull requests into the release branch.
+    expect(result.api).toContain('--paginate');
+    expect(result.api).toContain('state=open');
+    expect(result.api).toContain('base=release/electron');
   });
 
   it("stops without closing anything when a look-alike PR is not the bot's", () => {

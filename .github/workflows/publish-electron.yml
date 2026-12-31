@@ -144,8 +144,8 @@ jobs:
       # step covers a merge message that lost the text. It runs before anything
       # that holds RELEASE_TOKEN. A push whose commit belongs to a merged pull
       # request from a same-repository sync branch fails here: start Publish
-      # Electron by hand after such a merge. A failed lookup fails the run too
-      # (a push never publishes on a guess).
+      # Electron by hand after such a merge. A failed lookup fails the run too.
+      # An empty answer passes, so a direct push is not blocked.
       - name: Refuse a merged sync pull request
         if: github.event_name == 'push'
         env:

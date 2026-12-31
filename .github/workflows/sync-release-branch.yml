@@ -79,7 +79,7 @@
 # STALE PULL REQUESTS
 # Every run uses a new sync branch, so an earlier sync PR would stay open
 # pinned to an older main SHA, and merging it after a newer one would move
-# release/<target> back to older content. Before opening a new PR, the run
+# release/<target> back to older content. After the new PR is open, the run
 # closes every other open sync PR for the same target and deletes its branch.
 #
 # TOKENS
@@ -273,8 +273,15 @@ jobs:
                   echo "A neutral merge of main into \`$BRANCH\` (no side preferred) hit a"
                   echo "real conflict, so this job refuses to push -- doing so would silently"
                   echo "pick one side. Resolve it by hand: port anything real from"
-                  echo "\`$BRANCH\` onto main, then open a pull request that merges main"
-                  echo "into \`$BRANCH\` (never force push)."
+                  echo "\`$BRANCH\` onto main through a reviewed pull request, then run this"
+                  echo "workflow again (with discard_release_only_changes if the rest of"
+                  echo "\`$BRANCH\` is to be dropped). Never force push."
+                  echo
+                  echo ":warning: Do not open a pull request into \`$BRANCH\` by hand: only a"
+                  echo "pull request from this workflow's sync branch is refused by the"
+                  echo "Publish Electron workflow after the merge. A merge of any other pull"
+                  echo "request into release/electron starts a publish run (bump patch,"
+                  echo "Store commit)."
                   echo
                   echo "Conflicting files:"
                   echo '```'
@@ -332,8 +339,13 @@ jobs:
           fi
 
           # Create only: a name that already exists on the remote is never moved.
-          if git ls-remote --exit-code --heads origin "refs/heads/$SYNC_BRANCH" >/dev/null 2>&1; then
+          LS_EXIT=0
+          git ls-remote --exit-code --heads origin "refs/heads/$SYNC_BRANCH" >/dev/null 2>&1 || LS_EXIT=$?
+          if [ "$LS_EXIT" -eq 0 ]; then
             echo "::error::$SYNC_BRANCH already exists on the remote. Nothing was pushed."
+            exit 1
+          elif [ "$LS_EXIT" -ne 2 ]; then
+            echo "::error::Could not check whether $SYNC_BRANCH exists on the remote (git exit $LS_EXIT). Nothing was pushed."
             exit 1
           fi
           if ! git push origin "$SYNC_SHA:refs/heads/$SYNC_BRANCH"; then
@@ -366,10 +378,6 @@ jobs:
           fi
           echo ":white_check_mark: \`$SYNC_BRANCH\` ($SYNC_SHA) carries main's tree ($MAIN_SHA)." >> "$GITHUB_STEP_SUMMARY"
 
-      # Only the sync branch of a PREVIOUS run can be stale: the current run
-      # has not opened its PR yet. Closing deletes the superseded throwaway
-      # branch too. Runs even when nothing needs syncing, because then every
-      # older sync PR is moot.
       # Creates the PR with the default GITHUB_TOKEN (the repository allows
       # Actions to create pull requests). Nothing in this workflow merges it.
       - name: Open the sync pull request into release/${{ inputs.target }}
@@ -428,8 +436,9 @@ jobs:
           echo "Pull request #$PR_NUMBER: $PR_URL" >> "$GITHUB_STEP_SUMMARY"
 
       # Runs after the new PR exists, so a failure to open it never leaves the
-      # release branch without a proposal. Also runs when there is nothing to
-      # sync, because then every older sync PR is moot.
+      # release branch without a proposal. Only the sync branch of a PREVIOUS
+      # run can be stale; closing deletes that throwaway branch too. Also runs
+      # when there is nothing to sync, because then every older sync PR is moot.
       - name: Close superseded sync pull requests for release/${{ inputs.target }}
         id: close
         env:
@@ -456,7 +465,7 @@ jobs:
           # be told apart from a sync PR, and two open sync PRs are unsafe.
           FOREIGN="$(jq -r 'select(.bot | not) | .number' <<<"$OPEN")"
           if [ -n "$FOREIGN" ]; then
-            echo "::error::Pull request(s) $(echo $FOREIGN) use a sync branch name but were not opened by this workflow. Nothing was closed. Close or rename them by hand, then run this workflow again."
+            echo "::error::Pull request(s) $(echo $FOREIGN) use a sync branch name but were not opened by this workflow. Nothing was closed. The new pull request for this run is already open: close or rename the look-alike by hand, merge only the newest sync pull request, or run this workflow again."
             exit 1
           fi
           STALE="$(jq -r 'select(.bot) | .number' <<<"$OPEN")"
@@ -467,10 +476,10 @@ jobs:
               FAILED="$FAILED #$NUM"
             fi
           done
-          # Fail before a new PR opens: two open sync PRs are the state this
-          # step exists to prevent.
+          # Fail loudly: two open sync PRs are the state this step exists to
+          # prevent. The new PR is already open at this point.
           if [ -n "$FAILED" ]; then
-            echo "::error::Could not close the superseded sync pull request(s):$FAILED. Close them by hand, then run this workflow again."
+            echo "::error::Could not close the superseded sync pull request(s):$FAILED. The new pull request for this run is already open: close the old ones by hand and merge only the newest."
             exit 1
           fi
 
