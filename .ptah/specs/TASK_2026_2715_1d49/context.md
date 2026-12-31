@@ -23,6 +23,10 @@
 - Cross-tab races (Codex review; follow-up: a non-secret pairing generation in the keys): the token check and the storage call are two steps, so a
   pairing rotation in another tab exactly between them can let an old page touch a new pairing's draft of the same chat; eviction at 51 entries can
   drop a chat that another tab updated at the same moment. Each needs exact timing across two tabs of one user in one browser.
+- Rotation of the pairing between the old drafts' removal and the new token on the pair page: another tab bound to the old pairing can write once in that
+  window (same class as the token check race above).
+- After a voice answer or send, a newer edit that is only the beginning of the sent words (for example "us" while "use" went out) loses its stored copy;
+  the text stays in the composer. This fails safe: sent text never stays on disk.
 - The token is read when the draft store is created, not when the bridge connects.
 - If the page dies during a send, text typed meanwhile is lost.
 
