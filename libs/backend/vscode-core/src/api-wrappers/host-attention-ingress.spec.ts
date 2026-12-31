@@ -50,7 +50,12 @@ describe('host attention ingress', () => {
       if (file.endsWith('host-attention-coordinator.ts')) continue;
       // The desktop approval guard names these types as lookup keys of the
       // host-to-renderer messages that are not approvals. It emits nothing.
-      if (file.endsWith('desktop-approval-guard.ts')) continue;
+      if (
+        file
+          .replaceAll('\\', '/')
+          .endsWith('/vscode-core/src/messaging/desktop-approval-guard.ts')
+      )
+        continue;
       const source = readFileSync(file, 'utf8');
       for (const match of source.matchAll(requestType)) {
         const prefix = source.slice(

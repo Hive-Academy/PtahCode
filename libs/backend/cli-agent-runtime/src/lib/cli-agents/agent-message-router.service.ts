@@ -20,7 +20,11 @@
  */
 import { inject, injectable } from 'tsyringe';
 import { randomUUID } from 'node:crypto';
-import { TOKENS, Logger } from '@ptah-extension/vscode-core';
+import {
+  TOKENS,
+  Logger,
+  desktopApprovalGuard,
+} from '@ptah-extension/vscode-core';
 import {
   formatBudgetPauseNotice,
   type AgentMessageOutcome,
@@ -547,6 +551,17 @@ export class AgentMessageRouter {
             `Nothing was delivered and the turn was left running.`,
         };
       }
+    }
+    // The entry check ran before the awaits above. A grant that started in
+    // them must stop here, before the running turn is interrupted.
+    try {
+      desktopApprovalGuard.assertAtLaunch('ptah_agent_message');
+    } catch (error: unknown) {
+      return {
+        mode: 'unsupported',
+        reasonCode: 'delivery-refused',
+        detail: `${describeError(error)} Nothing was delivered and the turn was left running.`,
+      };
     }
     this.interrupting.add(agentId);
     try {

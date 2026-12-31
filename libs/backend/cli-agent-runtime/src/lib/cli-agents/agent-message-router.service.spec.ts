@@ -12,12 +12,21 @@ jest.mock('tsyringe', () => ({
   inject: () => () => undefined,
 }));
 
+/** The grant state of the guard fake: `active` makes the launch check throw. */
+const mockGrant = { active: false };
+
 jest.mock('@ptah-extension/vscode-core', () => ({
   TOKENS: {
     LOGGER: Symbol('LOGGER'),
     CLI_DETECTION_SERVICE: Symbol('CLI_DETECTION_SERVICE'),
   },
   Logger: class {},
+  desktopApprovalGuard: {
+    assertAtLaunch: () => {
+      if (mockGrant.active)
+        throw new Error('An agent controls the desktop, so Ptah refused this.');
+    },
+  },
 }));
 
 import {
@@ -399,6 +408,41 @@ describe('AgentMessageRouter', () => {
         AGENT_ID,
         'redirect',
       );
+    });
+
+    it('leaves the running turn alone when a desktop grant starts before the interrupt', async () => {
+      const router = new AgentMessageRouter(logger, createDetection());
+      const interrupt = jest.fn().mockResolvedValue(undefined);
+      const tracked = createRecord({
+        currentTurnDone: Promise.resolve(1),
+        sdkHandle: {
+          supportsInterrupt: () => true,
+          interrupt,
+          supportsContinuation: () => true,
+          continue: jest.fn(),
+        } as unknown as SdkHandle,
+      });
+      const dispatcher = createDispatcher();
+      mockGrant.active = true;
+      try {
+        const outcome = await router.route(
+          AGENT_ID,
+          tracked,
+          'redirect',
+          dispatcher,
+          'now',
+          undefined,
+          true,
+        );
+        expect(outcome).toMatchObject({
+          mode: 'unsupported',
+          reasonCode: 'delivery-refused',
+        });
+      } finally {
+        mockGrant.active = false;
+      }
+      expect(interrupt).not.toHaveBeenCalled();
+      expect(dispatcher.continueConversation).not.toHaveBeenCalled();
     });
 
     it('reports lost partial work when the resume itself fails', async () => {
