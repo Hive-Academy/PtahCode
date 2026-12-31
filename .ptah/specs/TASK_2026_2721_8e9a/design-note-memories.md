@@ -1,6 +1,6 @@
 # Memories in the export file: design note
 
-Status: design, before the memory build. Adds to `design-note.md`; nothing in the knowledge
+Status: built. Adds to `design-note.md`; nothing in the knowledge
 section changes. This note replaces the earlier line "no session memories" in the knowledge
 note: the user now wants memories in the same file.
 
@@ -85,7 +85,8 @@ router).
 Imported memories belong to the receiving workspace: `knowledge:importBase` takes the receiver's
 `workspaceRoot` and the importer writes it to `workspace_root` in that same `INSERT`. They are
 still quarantined until accepted, and accepting one makes it active in that workspace only. The
-root is stored exactly as given, because a restore matches it by equality; the import refuses a
+root is stored as the open folder's own spelling (found with the requested root), because a
+restore matches it by equality; the import refuses a
 root that is not an open workspace, as `memory:restoreQuarantined` does. With no workspace open
 the memories stay unscoped (`workspace_root` null).
 
@@ -117,7 +118,7 @@ change a memory the user already has without review. The user can compare after 
 
 The importer validates the whole file (envelope, knowledge section, memory section) before it
 writes anything. Knowledge is imported first, then memories. A failure while writing memories
-reports an error with the counts already written; quarantined rows already written stay
+reports a fixed sentence with no counts; quarantined rows already written stay
 quarantined, so nothing active is created by a partial import.
 
 ## Result and UI

@@ -1,6 +1,6 @@
 # Knowledge base export and import: design note
 
-Status: design, before build. Branch `feat/knowledge-base-export`, based on `origin/main`.
+Status: built. Branch `feat/knowledge-base-export`, based on `origin/main`.
 
 ## Goal
 
@@ -13,8 +13,8 @@ the file and gets a new base. There is no live link to the sender's data and no 
 |---|---|
 | File format (zod), exporter, importer | `libs/backend/knowledge-ingestion/src/lib/exchange/` |
 | Redaction helper shared with the display rule | `.../pipeline/display-redaction.ts` (`redactLocalPaths`) |
-| Wire types, 2 new RPC methods | `libs/shared/src/lib/types/rpc/rpc-knowledge.types.ts` |
-| Handlers (file dialogs, size cap, errors) | `libs/backend/rpc-handlers/.../knowledge-rpc.handlers.ts` |
+| Wire types, 3 new RPC methods (`knowledge:exportBase`, `knowledge:importBase`, `knowledge:listImportedMemories`) | `libs/shared/src/lib/types/rpc/rpc-knowledge.types.ts` |
+| Handlers (file dialogs, size cap, errors) | `libs/backend/rpc-handlers/.../knowledge-exchange.rpc.ts` (called from `knowledge-rpc.handlers.ts`) |
 | Export and Import actions | `libs/frontend/memory-curator-ui` (Knowledge library pane) |
 
 No migration. The import writes only through the existing store and pipeline, so every table
@@ -135,7 +135,7 @@ Steps, one transaction per source where the store allows it:
 1. Validate the file (size, version, schema, integrity digest).
 2. Create a **new** base. The name is the file's name; if it exists, ` (imported)` then
    ` (imported 2)` and so on are appended. An existing base is never read, updated or deleted.
-3. Per source: add a source with a virtual root `ptah-import:<n>` (no folder exists), kind from the
+3. Per source: add a source with a virtual root `ptah-import:<baseId>:<n>` (no folder exists), kind from the
    file, sync state `running` then `review`.
 4. Per document: apply `scanSecrets`, `redactUrl`, the path rules, compute `content_hash`
    locally (SHA-256 of the text), run `judgeQuality`, then `upsertDocument`.
@@ -146,7 +146,7 @@ Steps, one transaction per source where the store allows it:
 6. The sender's `keep` verdict is stored with `decided_by = 'import'`, and only for documents the
    local quality gate did not reject. A locally rejected document stays excluded.
 7. Concepts and links are inserted after chunking. An `explains` link is resolved to a local
-   chunk by document path and anchor; a link that does not resolve is dropped and counted.
+   chunk by the file-local `documentRef` and anchor; a link that does not resolve is dropped and counted.
    Every link starts `pending`. The sender's confirmation is not carried over.
 8. Nothing is enabled for any project. The receiver turns the base on in the Setup Hub, which
    shows the disclosure.
@@ -177,7 +177,7 @@ New methods, host-only like the others (no remote access):
   with every stored text field (see `design-note-memories.md`).
 
 UI, in the Knowledge library pane: an **Export** button in the base header (disabled while the
-base has no stored source, with the reason as a tooltip) and an **Import** button beside **Create
+base has no stored source, with the reason as visible hint text tied to the button by `aria-describedby`) and an **Import** button beside **Create
 base**. Success and failure show as alerts in the pane's existing alert slot, and the imported
 base is selected so its sources show "Review". Electron first. Neither the dialog nor the pane has
 been visually checked in this run.
@@ -199,3 +199,10 @@ been visually checked in this run.
   drop; existing base untouched.
 - Handlers: both methods, cancel, size cap, missing dialog capability.
 - Pane: Export and Import actions, disabled states, alerts.
+
+## 7. Rules added after review
+
+- A bulk restore (`memory:restoreQuarantined` with `all: true`) never accepts an imported memory.
+  Only explicit ids accept one, so the user always chooses each item.
+- A failed store of an imported source returns it to `review` with the reason kept. The source has
+  no folder, so it cannot be prepared again; the data stays in review and the store can be retried.
