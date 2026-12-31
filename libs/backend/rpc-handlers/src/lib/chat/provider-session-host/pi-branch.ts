@@ -149,7 +149,7 @@ export function piBranchActions(
         throw error;
       }
     },
-    rewind(params: SessionRewindParams) {
+    rewind(params: SessionRewindParams, approvedTargets?: readonly string[]) {
       if (params.dryRun !== undefined && typeof params.dryRun !== 'boolean')
         throw new Error('Invalid dryRun flag.');
       const result = piAction(() =>
@@ -157,6 +157,7 @@ export function piBranchActions(
           source,
           { messageId: params.userMessageId, hint: params.anchorHint },
           params.dryRun === true,
+          ...(approvedTargets ? [approvedTargets] : []),
         ),
       );
       if ('conflict' in result && result.conflict)

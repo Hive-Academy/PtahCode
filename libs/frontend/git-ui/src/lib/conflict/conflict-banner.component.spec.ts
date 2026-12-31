@@ -71,6 +71,7 @@ describe('ConflictBannerComponent', () => {
     continueOperation: jest.Mock<Promise<GitOperationContinueResult>, []>;
   };
   let launchers: {
+    available: boolean;
     targets: ReturnType<typeof signal<readonly EditorTarget[]>>;
     openMerge: jest.Mock<
       Promise<EditorOpenMergeResult>,
@@ -103,6 +104,7 @@ describe('ConflictBannerComponent', () => {
       })),
     };
     launchers = {
+      available: true,
       targets: signal<readonly EditorTarget[]>([TERMINAL, ZED, VSCODE]),
       openMerge: jest.fn(
         async (
@@ -289,6 +291,16 @@ describe('ConflictBannerComponent', () => {
 
       expect(queryAll('conflict-banner-open-editor')).toHaveLength(0);
       expect(query('conflict-banner-no-editor')).not.toBeNull();
+    });
+
+    it('says nothing about editors where no host editor can open', async () => {
+      await setup();
+      launchers.available = false;
+      launchers.targets.set([]);
+      await settle();
+
+      expect(queryAll('conflict-banner-open-editor')).toHaveLength(0);
+      expect(query('conflict-banner-no-editor')).toBeNull();
     });
   });
 

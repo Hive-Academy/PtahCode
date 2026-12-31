@@ -133,9 +133,9 @@ export function createPiBranches(
         },
       };
     },
-    rewind(source, anchor, dryRun) {
+    rewind(source, anchor, dryRun, approvedTargets) {
       const { journal, owner } = access(source, 'branch');
-      return journal.rewind(owner, anchor, dryRun);
+      return journal.rewind(owner, anchor, dryRun, approvedTargets);
     },
     remove(source, checkOnly) {
       const { ports, journal, owner } = access(source, 'remove');

@@ -18,7 +18,11 @@ import {
   FileLinkRouterService,
   STANDALONE_FILE_DOCK_TAB_ID,
 } from './file-link-router.service';
-import { DisplayDockRegistry, DisplayDockState } from './display-dock/display-dock.state';
+import { ChangeSetActionsService } from './change-set/change-set-actions.service';
+import {
+  DisplayDockRegistry,
+  DisplayDockState,
+} from './display-dock/display-dock.state';
 import {
   DisplayWindowSync,
   type DisplayWindowSource,
@@ -47,7 +51,11 @@ jest.mock('@ptah-extension/core', () => {
 describe('FileLinkRouterService', () => {
   let findTabByIdAcrossWorkspaces: jest.Mock;
   let isElectron: boolean;
-  const bindSource = jest.fn<() => void, [DisplayWindowSource]>(() => () => undefined);
+  let hasDisplayWindow: boolean;
+  const openLinkedFile = jest.fn(async () => undefined);
+  const bindSource = jest.fn<() => void, [DisplayWindowSource]>(
+    () => () => undefined,
+  );
 
   function configure(workspaceRoot = 'D:/active'): FileLinkRouterService {
     TestBed.resetTestingModule();
@@ -60,6 +68,7 @@ describe('FileLinkRouterService', () => {
             get isElectron() {
               return isElectron;
             },
+            isAvailableRemotely: () => hasDisplayWindow,
             config: () => ({ workspaceRoot }),
           },
         },
@@ -68,6 +77,7 @@ describe('FileLinkRouterService', () => {
           useValue: { findTabByIdAcrossWorkspaces, activeTabId: () => 'tab-1' },
         },
         { provide: DisplayWindowSync, useValue: { bindSource } },
+        { provide: ChangeSetActionsService, useValue: { openLinkedFile } },
       ],
     });
     return TestBed.inject(FileLinkRouterService);
@@ -84,20 +94,60 @@ describe('FileLinkRouterService', () => {
     jest.clearAllMocks();
     mockOpenFile.mockReset();
     isElectron = true;
+    hasDisplayWindow = true;
     findTabByIdAcrossWorkspaces = jest.fn(() => null);
     mockRpcCall.mockResolvedValue({ success: true, data: { success: true } });
   });
 
-  it.each(['notes.md', 'photo.png', 'report.pdf', 'clip.mp4', 'song.mp3', 'page.html'])(
-    'routes %s to the display dock when available', async (filePath) => {
-      const router = configure();
-      const dock = registerDock();
-      await router.open({ path: filePath });
-      expect(dock.tab('tab-1').files).toHaveLength(1);
-      expect(dock.tab('tab-1').selection?.kind).toBe('file');
-      expect(mockOpenFile).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    'notes.md',
+    'photo.png',
+    'report.pdf',
+    'clip.mp4',
+    'song.mp3',
+    'page.html',
+  ])('routes %s to the display dock when available', async (filePath) => {
+    const router = configure();
+    const dock = registerDock();
+    await router.open({ path: filePath });
+    expect(dock.tab('tab-1').files).toHaveLength(1);
+    expect(dock.tab('tab-1').selection?.kind).toBe('file');
+    expect(mockOpenFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps the task root guard on a paired device', async () => {
+    hasDisplayWindow = false;
+    const router = configure();
+    const task = {
+      path: 'task.md',
+      workspaceRoot: 'D:/task',
+      requireRegisteredTaskRoot: true as const,
+    };
+    await router.open(task);
+    expect(openLinkedFile).toHaveBeenCalledWith(
+      expect.objectContaining(task),
+      null,
+    );
+  });
+
+  it('opens a link in the read-only file view where no Display window can open', async () => {
+    hasDisplayWindow = false;
+    const router = configure();
+    const dock = registerDock();
+    await router.open({ path: 'src/a.ts', line: 7 });
+    expect(openLinkedFile).toHaveBeenCalledWith(
+      {
+        path: 'src/a.ts',
+        line: 7,
+        column: undefined,
+        workspaceRoot: 'D:/active',
+        documentPath: undefined,
+      },
+      null,
+    );
+    expect(dock.tab('tab-1').files).toEqual([]);
+    expect(bindSource).not.toHaveBeenCalled();
+  });
 
   it('routes an unsupported extension to the display dock, never to git review', async () => {
     const router = configure();
@@ -253,12 +303,14 @@ describe('FileLinkRouterService', () => {
       });
 
       expect(mockRpcCall).not.toHaveBeenCalled();
-      expect(dock.tab('tab-1').files).toMatchObject([{
-        kind: 'markdown-file',
-        path,
-        workspaceRoot: root,
-        requireRegisteredTaskRoot: true,
-      }]);
+      expect(dock.tab('tab-1').files).toMatchObject([
+        {
+          kind: 'markdown-file',
+          path,
+          workspaceRoot: root,
+          requireRegisteredTaskRoot: true,
+        },
+      ]);
     });
 
     it('opens the file in the display dock, read-only, and never reveals the Git panel', async () => {
@@ -360,11 +412,20 @@ describe('FileLinkRouterService', () => {
     it('forwards guarded task Open and its explicit root to VS Code', async () => {
       const router = configure();
       const path = 'D:/wt/.ptah/specs/TASK_A/context.md';
-      await router.open({ path, workspaceRoot: 'D:/wt', requireRegisteredTaskRoot: true });
+      await router.open({
+        path,
+        workspaceRoot: 'D:/wt',
+        requireRegisteredTaskRoot: true,
+      });
 
       expect(mockRpcCall).toHaveBeenCalledWith(
-        expect.anything(), 'file:open',
-        expect.objectContaining({ path, workspaceRoot: 'D:/wt', requireRegisteredTaskRoot: true }),
+        expect.anything(),
+        'file:open',
+        expect.objectContaining({
+          path,
+          workspaceRoot: 'D:/wt',
+          requireRegisteredTaskRoot: true,
+        }),
       );
     });
 
@@ -433,7 +494,11 @@ describe('FileLinkRouterService', () => {
       const router = configure();
       const anchor = renderAgentSurface({ 'data-ptah-tab-id': 'tab-1' });
 
-      await router.open({ path: 'D:/wt/a.md', workspaceRoot: 'D:/wt', origin: anchor });
+      await router.open({
+        path: 'D:/wt/a.md',
+        workspaceRoot: 'D:/wt',
+        origin: anchor,
+      });
 
       expect(mockRpcCall).toHaveBeenCalledWith(expect.anything(), 'file:open', {
         path: 'D:/wt/a.md',
@@ -477,7 +542,9 @@ describe('FileLinkRouterService', () => {
 
       await router.handleMarkdownFileLink(forged, anchor);
 
-      expect(dock.tab('tab-2').files[0]).toMatchObject({ workspaceRoot: 'D:/ws-2' });
+      expect(dock.tab('tab-2').files[0]).toMatchObject({
+        workspaceRoot: 'D:/ws-2',
+      });
     });
   });
 });

@@ -83,7 +83,9 @@ describe('pinned Pi worker', () => {
           exited: new Promise<void>((resolve) =>
             child.once('exit', () => resolve()),
           ),
-          post: (frame) => child.send(frame as object),
+          // Like the utility process channel: a frame for an ended worker is lost
+          // and the runtime learns it from `exited`, not from a write error.
+          post: (frame) => child.send(frame as object, () => undefined),
           kill: () => child.kill(),
           listen: (receive) => {
             const route = (frame: object) => {

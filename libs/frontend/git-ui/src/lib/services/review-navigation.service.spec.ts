@@ -117,6 +117,24 @@ describe('ReviewNavigationService', () => {
     expect(service.current().target).not.toHaveProperty('editable');
   });
 
+  it('keeps a guarded task read-only even when editing is requested', () => {
+    const { service } = makeService();
+    const options = {
+      workspaceRoot: '/ws',
+      editable: true,
+      requireRegisteredTaskRoot: true as const,
+    };
+    service.openFile('task.md', undefined, options);
+    expect(service.current().target).toStrictEqual({
+      kind: 'file',
+      request: {
+        path: 'task.md',
+        workspaceRoot: '/ws',
+        requireRegisteredTaskRoot: true,
+      },
+    });
+  });
+
   it('a repeated request for the same target still bumps seq', () => {
     const { service } = makeService();
     service.openFile('/ws/a.ts');

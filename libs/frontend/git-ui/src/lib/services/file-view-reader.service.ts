@@ -78,6 +78,9 @@ export class FileViewReaderService {
           ...(request.documentPath
             ? { documentPath: request.documentPath }
             : {}),
+          ...(request.requireRegisteredTaskRoot && {
+            requireRegisteredTaskRoot: true,
+          }),
         } satisfies FileViewContentParams,
       );
       if (!response.success || !response.data) {
@@ -169,7 +172,8 @@ export class FileViewReaderService {
         message: isKnownFailureReason(result.reason)
           ? result.error
           : GENERIC_READ_ERROR,
-        externalOpenAllowed: result.externalOpenAllowed,
+        externalOpenAllowed:
+          !base.request.requireRegisteredTaskRoot && result.externalOpenAllowed,
       },
     };
   }

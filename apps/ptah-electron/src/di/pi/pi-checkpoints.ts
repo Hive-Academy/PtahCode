@@ -326,6 +326,7 @@ export function rewindPiCheckpoints(
   root: string,
   users: Set<string>,
   dryRun: boolean,
+  approvedTargets?: readonly string[],
 ): SessionRewindResult & { conflict?: true } {
   const changes = new Map<string, Plan>();
   const refused = new Set<string>();
@@ -371,6 +372,12 @@ export function rewindPiCheckpoints(
         [...protectedFiles].join(', ') +
         '.',
     );
+  // Keep the execution plan bounded even if an omitted file changes after preview.
+  if (approvedTargets) {
+    const approved = new Set(approvedTargets.map(spelling));
+    for (const key of changes.keys())
+      if (!approved.has(key)) changes.delete(key);
+  }
   const filesChanged: string[] = [];
   const phases = dryRun
     ? (['preview'] as const)

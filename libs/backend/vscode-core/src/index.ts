@@ -78,6 +78,7 @@ export type {
   WebviewHtmlOptions,
 } from './api-wrappers';
 export { RpcHandler, RpcUserError, ALLOWED_METHOD_PREFIXES } from './messaging';
+export { RemoteRewindRefusal } from './messaging/rpc-handler';
 export type { RpcMessage, RpcResponse, RpcMethodHandler } from './messaging';
 export {
   verifyRpcRegistration,
@@ -106,6 +107,7 @@ export { NoopTracer } from './services/noop-tracer';
 export { NullSessionAttachmentGuard } from './services/null-session-attachment-guard';
 export {
   GitFileRefusedError,
+  type DiffFileReadOptions,
   GitInfoService,
 } from './services/git-info.service';
 export {

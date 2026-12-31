@@ -104,11 +104,11 @@ function indexingServiceStub(
 
 function vscodeServiceStub(
   isElectron: boolean,
-  isRemoteClient = false,
+  unavailable: readonly string[] = [],
 ): Partial<VSCodeService> {
   return {
     config: signal({ isElectron }),
-    isRemoteClient,
+    isAvailableRemotely: (method: string) => !unavailable.includes(method),
     postMessage: jest.fn(),
   } as unknown as Partial<VSCodeService>;
 }
@@ -1227,7 +1227,7 @@ describe('MemoryCuratorTabComponent — rebuild state and banner action message'
       isNonGit: false,
     },
     actionMessage: IndexingActionMessage | null = null,
-    isRemoteClient = false,
+    unavailable: readonly string[] = [],
   ) {
     TestBed.resetTestingModule();
     const state = buildStateMock();
@@ -1249,7 +1249,7 @@ describe('MemoryCuratorTabComponent — rebuild state and banner action message'
         },
         {
           provide: VSCodeService,
-          useValue: vscodeServiceStub(true, isRemoteClient),
+          useValue: vscodeServiceStub(true, unavailable),
         },
         {
           provide: MemoryDiagnosticsStateService,
@@ -1391,7 +1391,7 @@ describe('MemoryCuratorTabComponent — rebuild state and banner action message'
     expect(indexing.start).toHaveBeenCalledWith('/ws', false);
   });
 
-  it('offers no Dismiss on the stale banner of a remote client', () => {
+  it('offers no Dismiss when the client cannot dismiss a stale index', () => {
     const { fixture } = render(
       {
         kind: 'stale',
@@ -1400,7 +1400,7 @@ describe('MemoryCuratorTabComponent — rebuild state and banner action message'
         lastDismissedSha: null,
       },
       null,
-      true,
+      ['indexing:dismissStale'],
     );
     const banner = (fixture.nativeElement as HTMLElement).querySelector(
       '[data-testid="memory-banner-stale"]',

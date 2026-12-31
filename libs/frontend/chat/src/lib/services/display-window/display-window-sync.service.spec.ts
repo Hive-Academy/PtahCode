@@ -13,7 +13,10 @@ import {
 import { ActionBannerService } from '../action-banner.service';
 import { ArtifactStore } from '../artifact.store';
 import { DisplayDockState } from '../display-dock/display-dock.state';
-import { DisplayWindowSync, type DisplayWindowSource } from './display-window-sync.service';
+import {
+  DisplayWindowSync,
+  type DisplayWindowSource,
+} from './display-window-sync.service';
 
 const artifact: ArtifactRecord = {
   id: 'abcdefghijklmnop',
@@ -37,6 +40,7 @@ describe('DisplayWindowSync', () => {
   let frames: Map<number, () => void>;
   let nextFrameId: number;
   let isElectron: boolean;
+  let available: boolean;
   const theme = signal('ptah-glass');
   const artifacts = signal<readonly ArtifactRecord[]>([]);
 
@@ -44,6 +48,7 @@ describe('DisplayWindowSync', () => {
     frames = new Map();
     nextFrameId = 0;
     isElectron = true;
+    available = true;
     theme.set('ptah-glass');
     artifacts.set([]);
     replies = {
@@ -91,7 +96,10 @@ describe('DisplayWindowSync', () => {
       providers: [
         { provide: ActionBannerService, useValue: { showError: jest.fn() } },
         { provide: ClaudeRpcService, useValue: { call } },
-        { provide: VSCodeService, useValue: { isElectron } },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron, isAvailableRemotely: () => available },
+        },
         {
           provide: ThemeService,
           useValue: {
@@ -121,10 +129,14 @@ describe('DisplayWindowSync', () => {
     sync.handleMessage({ type: DISPLAY_WINDOW_PUSH_TYPES.closed });
     dock.requestAutoOpen('tab-1', 'turn-1', 'id:chart');
     await flushFrame();
-    expect(call.mock.calls.filter(([method]) => method === 'displayWindow:open')).toHaveLength(1);
+    expect(
+      call.mock.calls.filter(([method]) => method === 'displayWindow:open'),
+    ).toHaveLength(1);
     dock.openSurface('tab-1', 'id:chart');
     await flushFrame();
-    expect(call.mock.calls.filter(([method]) => method === 'displayWindow:open')).toHaveLength(2);
+    expect(
+      call.mock.calls.filter(([method]) => method === 'displayWindow:open'),
+    ).toHaveLength(2);
   });
 
   it('does not replay an old open request after its view was closed and rebound', async () => {
@@ -135,7 +147,9 @@ describe('DisplayWindowSync', () => {
     unbind();
     sync.bindSource(source);
     await flushFrame();
-    expect(call.mock.calls.filter(([method]) => method === 'displayWindow:open')).toHaveLength(1);
+    expect(
+      call.mock.calls.filter(([method]) => method === 'displayWindow:open'),
+    ).toHaveLength(1);
   });
 
   it('opens automatically, refreshes without focusing, and focuses an explicit file click', async () => {
@@ -143,13 +157,23 @@ describe('DisplayWindowSync', () => {
     dock.requestArtifactAutoOpen('tab-1', 'artifact-a');
     await flushFrame();
     await flushFrame();
-    expect(call.mock.calls.filter(([method]) => method === 'displayWindow:open')).toHaveLength(1);
+    expect(
+      call.mock.calls.filter(([method]) => method === 'displayWindow:open'),
+    ).toHaveLength(1);
     dock.requestArtifactAutoOpen('tab-1', 'artifact-b');
     await flushFrame();
-    expect(call.mock.calls.filter(([method]) => method === 'displayWindow:open')).toHaveLength(1);
-    dock.openFile('tab-1', { kind: 'image-file', title: 'Image', path: '/image.png' });
+    expect(
+      call.mock.calls.filter(([method]) => method === 'displayWindow:open'),
+    ).toHaveLength(1);
+    dock.openFile('tab-1', {
+      kind: 'image-file',
+      title: 'Image',
+      path: '/image.png',
+    });
     await flushFrame();
-    expect(call.mock.calls.filter(([method]) => method === 'displayWindow:open')).toHaveLength(2);
+    expect(
+      call.mock.calls.filter(([method]) => method === 'displayWindow:open'),
+    ).toHaveLength(2);
   });
 
   it('keeps the inline fallback on hosts without detached display support', async () => {
@@ -160,13 +184,32 @@ describe('DisplayWindowSync', () => {
     expect(call).not.toHaveBeenCalledWith('displayWindow:open', {});
   });
 
+  it('never opens or reads the window on a client that cannot have one', async () => {
+    available = false;
+    const { dock, sync } = setup();
+    dock.requestAutoOpen('tab-1', 'turn-1', 'id:chart');
+    await flushFrame();
+    expect(sync.error()).toBeNull();
+    dock.openSurface('tab-1', 'id:chart');
+    await flushFrame();
+    expect(sync.error()).toContain('Command Center');
+    expect(call).not.toHaveBeenCalled();
+  });
+
   it('routes a background-tab display without changing the active chat tab', async () => {
     const { dock, tabId } = setup();
-    dock.openFile('tab-2', { kind: 'image-file', title: 'Image', path: '/image.png' });
+    dock.openFile('tab-2', {
+      kind: 'image-file',
+      title: 'Image',
+      path: '/image.png',
+    });
     await flushFrame();
     await flushFrame();
     expect(tabId()).toBe('tab-1');
-    expect(call).toHaveBeenCalledWith('displayWindow:publishState', expect.objectContaining({ tabId: 'tab-2' }));
+    expect(call).toHaveBeenCalledWith(
+      'displayWindow:publishState',
+      expect.objectContaining({ tabId: 'tab-2' }),
+    );
   });
 
   function publishCalls(): unknown[][] {
@@ -216,7 +259,6 @@ describe('DisplayWindowSync', () => {
     expect(sync.detached()).toBe(true);
     expect(lastPublished().tabId).toBe('tab-embed');
     expect(lastPublished().state).toMatchObject({ notice: expect.any(String) });
-
   });
 
   it('does not ask the status outside Electron', () => {

@@ -73,10 +73,15 @@ The browser opens PtahCode. The work runs on the computer, not on the phone.
 
 ## Limits
 
-A remote browser can use only the features that are safe for the host:
+A paired device can do the daily chat work of the desktop app. It can use Git, save files in the editor, rewind a session, and update the code index.
+
+These limits apply:
 
 - No **Full Auto** (`yolo`) approval. See [Autopilot](/chat/autopilot/) for the approval modes.
-- No feature that the current release keeps on the desktop only.
+- No open, save or rewind of a file that can hold secrets, such as `.env`, or of a file outside the open folders. A new worktree cannot be in a folder that can hold secrets, such as `.ssh`.
+- These file rules apply to the requests of the device. They do not limit an agent that you start from the device: the approval mode controls the agent.
+- No external editor, separate **Git** window, or separate **Display** window. A file link opens in the app as text. The **Display** tab of the Command Center shows tables, charts and files.
+- Some settings and tools stay on the desktop. The app hides them, or says that they are not available.
 
 ## Troubleshooting
 
