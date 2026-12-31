@@ -11,6 +11,7 @@ import {
   toSessionHandle,
 } from '@ptah-extension/desktop-control';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { assertCodexSpawnAllowed } from '@ptah-extension/codex-runtime';
 import { desktopApprovalGuard, type Logger } from '@ptah-extension/vscode-core';
 import {
   DESKTOP_CAPABILITIES_TOKEN,
@@ -153,6 +154,20 @@ describe('desktop-control DI composition', () => {
       expect(result.ok).toBe(false);
     }
     expect(desktopApprovalGuard.isGrantActive()).toBe(false);
+  });
+
+  it('refuses a Codex App Server spawn while the approval guard sees a grant', () => {
+    registerDesktopControl(createContainer(), createMockLogger(), 'linux');
+    expect(() => assertCodexSpawnAllowed()).not.toThrow();
+
+    const release = desktopApprovalGuard.bindGrantActivity(() => true);
+    try {
+      expect(() => assertCodexSpawnAllowed()).toThrow(
+        expect.objectContaining({ errorCode: 'DESKTOP_GRANT_ACTIVE' }),
+      );
+    } finally {
+      release();
+    }
   });
 
   it('has no production caller that opens or answers a consent challenge', () => {

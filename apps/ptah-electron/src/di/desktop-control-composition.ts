@@ -11,6 +11,7 @@
 import * as path from 'node:path';
 import { app } from 'electron';
 import type { DependencyContainer } from 'tsyringe';
+import { bindCodexSpawnGate } from '@ptah-extension/codex-runtime';
 import { DesktopAuditLog } from '@ptah-extension/desktop-control';
 import type { DesktopPlatform } from '@ptah-extension/desktop-control-contracts';
 import {
@@ -48,6 +49,12 @@ export function registerDesktopControl(
         forbiddenRoots: [extensionPath, ...workspace.getWorkspaceFolders()],
       }),
     });
+    // No Codex App Server process starts while a grant is active: a lane open,
+    // a catalog read, a history read or a respawn. The class is the one of a
+    // spawn, as for the other lane launches.
+    bindCodexSpawnGate(() =>
+      desktopApprovalGuard.assertAtLaunch('ptah_agent_spawn'),
+    );
     container.register<IDesktopCapabilities>(DESKTOP_CAPABILITIES_TOKEN, {
       useValue: port,
     });

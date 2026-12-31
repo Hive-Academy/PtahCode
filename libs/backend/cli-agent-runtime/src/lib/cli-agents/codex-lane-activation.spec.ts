@@ -568,6 +568,7 @@ describe('native Codex lane activation at the manager boundary', () => {
           selected: expect.objectContaining({ source: 'bundled' }),
         }),
         expect.any(Map),
+        { beforeSpawn: expect.any(Function) },
       );
       native.contexts[1].terminal(10);
       await settled();

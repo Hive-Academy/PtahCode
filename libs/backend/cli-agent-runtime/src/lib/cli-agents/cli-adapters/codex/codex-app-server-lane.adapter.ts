@@ -716,10 +716,12 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     const launch = isApi ? await this.apiLaunch(binary) : undefined;
     // `beforeSpawn` runs the launch check right before the App Server process
     // spawns, after the runtime's own awaits (executable selection, admission).
+    // It is not limited to the first turn: a later open of a lane that already
+    // launched (a fallback open) spawns a process too, and a grant refuses it.
     const openOptions: [CodexOpenOptions] = [
       {
         ...(launch ? { apiCredential: launch.apiCredential } : {}),
-        beforeSpawn: () => checkLaunch(),
+        beforeSpawn: () => checkSpawn(),
       },
     ];
     // The WRITE_DAC probe runs in parallel with the runtime startup. openContext
@@ -912,18 +914,26 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     /** Set once the first turn started; later turns are not a launch. */
     let launched = false;
     /**
-     * The launch check. It runs before each runtime open up to the first turn,
-     * including the fallback open of that turn, and right before the first
-     * turn is dispatched. A later fallback open is not a launch.
+     * The spawn check: the host launch check, run right before each App Server
+     * process of this lane spawns, also after the first turn (a respawn).
+     * `checkLaunch` below is the same check, but only up to the first turn.
      */
-    const checkLaunch = (): void => {
-      if (launched) return;
+    const checkSpawn = (): void => {
       try {
         options.checkLaunch?.();
       } catch (error: unknown) {
         launchRefusal = error;
         throw error;
       }
+    };
+    /**
+     * The launch check. It runs before each runtime open up to the first turn,
+     * including the fallback open of that turn, and right before the first
+     * turn is dispatched. A later turn is not a launch.
+     */
+    const checkLaunch = (): void => {
+      if (launched) return;
+      checkSpawn();
     };
     const isLaunchRefusal = (error: unknown): boolean =>
       launchRefusal !== undefined && error === launchRefusal;

@@ -762,6 +762,27 @@ describe('explicit Codex provider binding', () => {
   );
 
   it.each(['openai-codex', 'codex-api'] as const)(
+    'checks the grant before a respawn of a %s lane that already launched',
+    async (provider) => {
+      const g = grantCheck();
+      const { h, adapter } = setup(provider);
+      const handle = await adapter.runSdk(
+        options({ checkLaunch: g.checkLaunch }),
+      );
+      await terminal(h.context);
+      await handle.done;
+      const beforeSpawn = jest.mocked(h.runtime.open).mock.calls[0]?.[6]
+        ?.beforeSpawn;
+      expect(beforeSpawn).toEqual(expect.any(Function));
+
+      // The lane launched with no grant: its later spawn passes.
+      expect(() => beforeSpawn?.()).not.toThrow();
+      g.grant.active = true;
+      expect(() => beforeSpawn?.()).toThrow(g.refusal);
+    },
+  );
+
+  it.each(['openai-codex', 'codex-api'] as const)(
     'closes the context when the grant starts before the first %s compaction of a resume',
     async (provider) => {
       const g = grantCheck();
