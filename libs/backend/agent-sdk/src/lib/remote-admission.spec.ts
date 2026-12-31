@@ -15,6 +15,7 @@ import {
   type Admission,
   type Card,
   type EngineItem,
+  type Live,
   type Mode,
   type Picked,
   type RemoteAdmissionWiring,
@@ -181,6 +182,16 @@ function setup(over: Partial<RemoteAdmissionWiring> = {}) {
 function required<T>(value: T | undefined): T {
   if (value === undefined) throw new Error('Not wired');
   return value;
+}
+/** The record of a revision, which ends only when the test says so. */
+function stalled() {
+  let resolve = (): void => undefined;
+  let reject = (_error: Error): void => undefined;
+  const done = new Promise<void>((ok, fail) => {
+    resolve = ok;
+    reject = fail;
+  });
+  return { confirm: jest.fn((_live: Live) => done), resolve, reject };
 }
 async function running(h = setup()) {
   const handle = h.engine.prepare(input(), h.emit);
@@ -349,6 +360,99 @@ describe('permission changes', () => {
     await h.handle.change('ask', id('op'));
   });
 
+  it('holds an edit until the worker recorded the new revision', async () => {
+    const h = await running();
+    const record = stalled();
+    const change = h.handle.change('yolo', id('op'), record.confirm);
+    await flush();
+    expect(h.setter).toHaveBeenCalledWith('yolo');
+    expect(record.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        revision: 2,
+        confirmed: expect.objectContaining({ mode: 'yolo' }),
+      }),
+    );
+    let released = false;
+    const held = h
+      .hook('PreToolUse', { tool_name: 'Edit', tool_use_id: 'a' })
+      .finally(() => (released = true));
+    await flush();
+    expect(released).toBe(false);
+    expect(h.settled).toEqual([]);
+
+    record.resolve();
+    expect(await change).toMatchObject({ revision: 2 });
+    expect(await held).toEqual({ systemMessage: 'yolo' });
+    expect(h.settled).toEqual(['yolo:acknowledged']);
+    // The worker recorded it with its author, so no item repeats it.
+    expect(h.items.filter((item) => !('kind' in item))).toEqual([]);
+  });
+
+  it('denies edits after a failed record until a later change is recorded', async () => {
+    const h = await running();
+    const record = stalled();
+    const change = h.handle.change('yolo', id('op'), record.confirm);
+    await flush();
+    const held = h.hook('PreToolUse', { tool_name: 'Edit', tool_use_id: 'a' });
+    record.reject(new Error('disk full'));
+    await expect(change).rejects.toThrow('disk full');
+    const denied = { hookSpecificOutput: { permissionDecision: 'deny' } };
+    expect(await held).toMatchObject(denied);
+    expect(h.settled).toEqual([]);
+
+    h.setter.mockRejectedValueOnce(new Error('sdk refused'));
+    await expect(
+      h.handle.change('ask', id('refused'), async () => undefined),
+    ).rejects.toThrow('sdk refused');
+    expect(
+      await h.hook('PreToolUse', { tool_name: 'Edit', tool_use_id: 'b' }),
+    ).toMatchObject(denied);
+
+    // The failed record may still be on the disk, so its number is not reused.
+    expect(
+      await h.handle.change('ask', id('next'), async () => undefined),
+    ).toMatchObject({ revision: 3, confirmed: { mode: 'ask' } });
+    expect(
+      await h.hook('PreToolUse', { tool_name: 'Edit', tool_use_id: 'c' }),
+    ).toEqual({ systemMessage: 'ask' });
+  });
+
+  it('holds an edit until a change of the host was delivered', async () => {
+    const h = setup();
+    const record = stalled();
+    const handle = h.engine.prepare(input(), (item) =>
+      'kind' in item ? h.emit(item) : record.confirm(item),
+    );
+    await handle.ready;
+    const change = h.session.setMode('yolo');
+    await flush();
+    const held = h.hook('PreToolUse', { tool_name: 'Edit', tool_use_id: 'a' });
+    await flush();
+    expect(record.confirm).toHaveBeenCalledTimes(1);
+    expect(h.wiring.decideEdit).not.toHaveBeenCalled();
+    record.resolve();
+    await change;
+    expect(await held).toEqual({ systemMessage: 'yolo' });
+  });
+
+  it('records a change of the host apart from a change of the worker', async () => {
+    const h = await running();
+    const confirm = jest.fn(async (_live: Live) => undefined);
+    const own = h.handle.change('yolo', id('op'), confirm);
+    await flush(2);
+    const other = h.session.setMode('plan');
+    await Promise.all([own.catch(() => undefined), other]);
+    await flush();
+    expect(confirm.mock.calls.map(([live]) => live.confirmed.mode)).toEqual([
+      'yolo',
+    ]);
+    expect(h.items.at(-1)).toMatchObject({
+      revision: 3,
+      confirmed: { mode: 'plan' },
+      changedBy: null,
+    });
+  });
+
   it('publishes a change that did not come from the worker', async () => {
     const h = await running();
     await h.session.setMode('plan');
@@ -370,6 +474,7 @@ describe('a permission change without an answer in time', () => {
     h: Awaited<ReturnType<typeof running>>,
     mode: Mode,
     by: 'worker' | 'host' = 'worker',
+    confirm?: (live: Live) => Promise<void>,
   ) {
     let answer = (_error?: Error): void => undefined;
     h.setter.mockImplementationOnce(
@@ -381,7 +486,7 @@ describe('a permission change without an answer in time', () => {
     let failure: unknown;
     const change =
       by === 'worker'
-        ? h.handle.change(mode, id('op'))
+        ? h.handle.change(mode, id('op'), confirm)
         : h.session.setMode(mode);
     void Promise.resolve(change).catch((error: unknown) => (failure = error));
     await jest.advanceTimersByTimeAsync(9_999);
@@ -432,13 +537,60 @@ describe('a permission change without an answer in time', () => {
     },
   );
 
+  it('relaxes after a late answer only when the worker recorded it', async () => {
+    const h = await running();
+    const record = stalled();
+    const answer = await late(h, 'yolo', 'worker', record.confirm);
+    expect(record.confirm).not.toHaveBeenCalled();
+    await answer();
+    expect(record.confirm).toHaveBeenCalledTimes(1);
+    expect(h.settled).toEqual([]);
+    expect(await edit(h, 'a')).toMatchObject(denied);
+    record.resolve();
+    await flush();
+    expect(h.settled).toEqual(['yolo:acknowledged']);
+    expect(await edit(h, 'b')).toEqual({ systemMessage: 'yolo' });
+    expect(lives(h)).toEqual([]);
+  });
+
+  it('keeps edits denied and reports it when the late record fails', async () => {
+    const h = await running();
+    const record = stalled();
+    const answer = await late(h, 'yolo', 'worker', record.confirm);
+    await answer();
+    const failure = new Error('disk full');
+    record.reject(failure);
+    await flush();
+    expect(h.settled).toEqual([]);
+    expect(h.errors).toEqual([failure]);
+    expect(await edit(h, 'a')).toMatchObject(denied);
+  });
+
+  it('rejects a change whose record does not end, and relaxes when it does', async () => {
+    const h = await running();
+    const record = stalled();
+    const change = h.handle.change('yolo', id('op'), record.confirm);
+    const rejected = expect(change).rejects.toThrow('record did not finish');
+    await jest.advanceTimersByTimeAsync(10_000);
+    await rejected;
+    expect(await edit(h, 'a')).toMatchObject(denied);
+    record.resolve();
+    await flush();
+    expect(h.settled).toEqual(['yolo:acknowledged']);
+    expect(await edit(h, 'b')).toEqual({ systemMessage: 'yolo' });
+  });
+
   it('ignores the late answer after a newer change was confirmed', async () => {
     const h = await running();
     const answer = await late(h, 'yolo');
     await h.handle.change('ask', id('next'));
     await answer();
     expect(h.settled).toEqual(['ask:acknowledged']);
-    expect(lives(h)).toEqual([]);
+    expect(lives(h)).toEqual([
+      expect.objectContaining({
+        confirmed: expect.objectContaining({ mode: 'ask' }),
+      }),
+    ]);
     expect(await edit(h, 'a')).toEqual({ systemMessage: 'ask' });
   });
 

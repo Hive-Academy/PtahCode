@@ -78,7 +78,15 @@ type Proof = 'ended' | 'unknown';
 export interface EngineHandle {
   ready: Promise<Live>;
   submit(text: string): Promise<void>;
-  change(mode: Mode, operationId: Id): Promise<Live>;
+  /**
+   * The engine awaits `confirm` with the new revision before the new mode
+   * releases any decision, also when it can do so only after this call rejected.
+   */
+  change(
+    mode: Mode,
+    operationId: Id,
+    confirm?: (live: Live) => Promise<void>,
+  ): Promise<Live>;
   answer(requestId: Id, value: Answer, by: Respondent): Promise<Card>;
   setQuestionWait(ms: number | null): Promise<void>;
   /** Ended certifies the container or every recorded PID/start pair, including children. */
@@ -671,23 +679,29 @@ export class EngineAdmission {
       context,
       async (route, handle, work) => {
         if (work.live?.revision !== p.revision) return;
-        const live = await handle.change(p.mode, p.operationId);
-        if (
-          live.confirmed.mode !== p.mode ||
-          live.revision <= p.revision ||
-          live.generation !== route.ref.generation
-        )
-          throw new Error('Unverified mode change');
-        await this.events.run(refKey(route.ref), async () => {
-          if (this.route(p.target) !== route || route.stopping)
-            throw new Error('Mode target changed');
-          if (context.actorKey)
-            this.actors.set(
-              JSON.stringify([live.generation, live.revision]),
-              context.actorKey,
-            );
-          await this.confirm(route.ref, live);
-        });
+        let recorded = 0;
+        const confirm = async (live: Live): Promise<void> => {
+          if (
+            live.confirmed.mode !== p.mode ||
+            live.revision <= p.revision ||
+            live.generation !== route.ref.generation
+          )
+            throw new Error('Unverified mode change');
+          await this.events.run(refKey(route.ref), async () => {
+            if (this.route(p.target) !== route || route.stopping)
+              throw new Error('Mode target changed');
+            if (context.actorKey)
+              this.actors.set(
+                JSON.stringify([live.generation, live.revision]),
+                context.actorKey,
+              );
+            await this.confirm(route.ref, live);
+          });
+          recorded = live.revision;
+        };
+        const live = await handle.change(p.mode, p.operationId, confirm);
+        // Covers an engine that holds no decisions and did not call it.
+        if (recorded !== live.revision) await confirm(live);
         return live;
       },
     );

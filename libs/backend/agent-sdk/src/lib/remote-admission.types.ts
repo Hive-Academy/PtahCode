@@ -137,10 +137,17 @@ export type EngineItem =
   | { kind: 'turn-ended'; cycle: number; reason: string; outstanding: number }
   | { kind: 'ended'; reason: string };
 export type Emit = (item: EngineItem) => Promise<void>;
+/** Resolves after the revision is recorded durably. */
+export type ConfirmLive = (live: Live) => Promise<void>;
 export interface EngineHandle {
   ready: Promise<Live>;
   submit(text: string): Promise<void>;
-  change(mode: Mode, operationId: Id): Promise<Live>;
+  /**
+   * `confirm` records the new revision. The new mode releases no edit before it
+   * resolves, also when it runs after this call rejected for a timeout. Without
+   * it the revision goes out as an item, and that delivery counts instead.
+   */
+  change(mode: Mode, operationId: Id, confirm?: ConfirmLive): Promise<Live>;
   answer(requestId: Id, value: Answer, by: Respondent): Promise<Card>;
   setQuestionWait(ms: number | null): Promise<void>;
   stop(): Promise<EndProof>;
@@ -205,7 +212,8 @@ export interface RemoteQueryBinding {
   permissionReached(toolUseId: string): void;
   /**
    * Runs a permission change behind the edit fence. `settle` runs when the
-   * outcome is known, which can be after this call rejected for a timeout.
+   * outcome is known and an acknowledged level is recorded, which can be after
+   * this call rejected for a timeout.
    */
   changeLevel(
     level: PermissionLevel,
@@ -219,15 +227,14 @@ export interface RemoteQueryBinding {
 
 /** `refused` means that the mode before the change still applies. */
 export type ChangeOutcome = 'acknowledged' | 'refused';
-/** `late` means that the change was already rejected for its timeout. */
-export type SettleChange = (outcome: ChangeOutcome, late: boolean) => void;
+export type SettleChange = (outcome: ChangeOutcome) => void;
 
 /**
  * Orders edits against permission changes. The CLI reads the mode after
  * `PreToolUse` returns, so an edit that already left the hook can finish under
  * the old mode after the change is acknowledged. A change therefore holds new
  * edits, waits until each released edit reaches its callback or its result,
- * and only then calls the setter.
+ * and only then calls the setter. New edits wait until the change is recorded.
  */
 export interface EditFence {
   /** Resolves true when the edit can go on, false when it must be denied. */
@@ -235,10 +242,16 @@ export interface EditFence {
   /** The edit reached its permission callback or has a result. */
   settle(toolUseId: string): void;
   /**
-   * `send` calls the setter. `settle` commits or undoes the level once the
-   * outcome is known. It never runs for a change that a newer one replaced.
+   * `send` calls the setter and `confirm` records an acknowledged change. Then
+   * `settle` commits the level, or undoes it after a refusal. It never runs for
+   * a change that a newer one replaced. Edits are denied after a failed record,
+   * until a later change is acknowledged and recorded.
    */
-  change(send: () => Promise<void>, settle?: SettleChange): Promise<void>;
+  change(
+    send: () => Promise<void>,
+    settle?: SettleChange,
+    confirm?: () => Promise<void>,
+  ): Promise<void>;
   /** Denies held and later edits and refuses later changes. */
   close(): void;
 }

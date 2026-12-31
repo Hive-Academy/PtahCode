@@ -22,11 +22,7 @@ import {
   type RecoveryOwner,
 } from './engine-admission';
 import { ProfileFailure } from './worker-methods';
-import {
-  workerDirectoryLockPath,
-  workerPaths,
-  workJournalPath,
-} from './paths';
+import { workerDirectoryLockPath, workerPaths, workJournalPath } from './paths';
 import { FileLockBusyError } from './file-lock';
 import { WorkerSessionIndex } from './worker-session-index';
 import type { ProfileContext } from './profile-dispatch';
@@ -103,6 +99,8 @@ let ready: ReturnType<typeof gate<Live>>;
 let stopped: Ref[];
 let recovered: RecoveryOwner[];
 let answered: Array<{ ref: Ref; requestId: Id; value: Answer }>;
+/** Runs where the engine opens its gate for edits under the new mode. */
+let onGateOpen: ((mode: Live['confirmed']['mode']) => void) | undefined;
 let submitGate: ReturnType<typeof gate<void>> | undefined;
 let submitEntered: ReturnType<typeof gate<void>> | undefined;
 const unavailable = async (): Promise<never> => {
@@ -158,14 +156,19 @@ async function boot(limit = 1) {
             stopped.push(input.ref);
             return proof;
           },
-          async change(mode) {
+          async change(mode, _operationId, confirm) {
             const current = work(input.ref).live ?? live(input.ref);
-            return {
+            const next: Live = {
               ...current,
               confirmed: { ...current.confirmed, mode },
               revision: current.revision + 1,
               changedBy: { mine: false, displayName: 'Controller' },
             };
+            if (onGateOpen) {
+              await confirm?.(next);
+              onGateOpen(mode);
+            }
+            return next;
           },
           async answer(requestId, value, by) {
             answered.push({ ref: input.ref, requestId, value });
@@ -238,6 +241,7 @@ beforeEach(async () => {
   recovered = [];
   answered = [];
   ready = gate<Live>();
+  onGateOpen = undefined;
   submitGate = undefined;
   submitEntered = undefined;
   await boot();
@@ -359,6 +363,60 @@ it('confirms exact settings, supports pre-ID and idle mode changes, and spools d
   ).toMatchObject({ state: 'refused' });
   expect(log.canonicalHead).toBe(4);
   expect(errors).toEqual([]);
+});
+
+describe('the record of a mode change', () => {
+  async function changing(record: () => Promise<void>) {
+    const ref = await start();
+    await emit({ kind: 'ownership', form: 'windows-job' });
+    await submit(ref);
+    const { registry } = runtime;
+    const confirmLive = registry.confirmLive.bind(registry);
+    const entered = gate<void>();
+    const spy = jest
+      .spyOn(registry, 'confirmLive')
+      .mockImplementation(async (target, value) => {
+        entered.resolve();
+        await record();
+        return confirmLive(target, value);
+      });
+    const opened: unknown[] = [];
+    onGateOpen = (mode) => opened.push([mode, work(ref).live?.confirmed.mode]);
+    const change = handlers()['session.mode.set'](
+      { ...command('mode'), target: ref, mode: 'auto-edit', revision: 1 },
+      peer,
+    );
+    return { ref, spy, opened, change, entered: entered.promise };
+  }
+
+  it('ends before the engine opens its gate and runs once', async () => {
+    const recording = gate<void>();
+    const { spy, opened, change, entered } = await changing(
+      () => recording.promise,
+    );
+    await Promise.race([entered, change]);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(opened).toEqual([]);
+    recording.resolve();
+    expect(await change).toMatchObject({
+      state: 'applied',
+      result: { revision: 2 },
+    });
+    expect(opened).toEqual([['auto-edit', 'auto-edit']]);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the gate closed and the old revision when it fails', async () => {
+    const { ref, opened, change } = await changing(async () => {
+      throw new Error('disk full');
+    });
+    await expect(change).rejects.toThrow('disk full');
+    expect(opened).toEqual([]);
+    expect(work(ref).live).toMatchObject({
+      revision: 1,
+      confirmed: { mode: 'ask' },
+    });
+  });
 });
 
 it('counts newer wakes once above capacity and retains uncertain children until exact operator force', async () => {
@@ -784,7 +842,8 @@ it('aborts before engine submit if workspace access is removed between session.s
   };
   const receipt = await runtime.admit(turn('mid-remove'), livePeer);
   expect(receipt).toMatchObject({ state: 'accepted' });
-  if (receipt.state !== 'accepted') throw new Error('Expected accepted receipt');
+  if (receipt.state !== 'accepted')
+    throw new Error('Expected accepted receipt');
   const ref = receipt.work;
   await emit({ kind: 'ownership', form: 'systemd' });
 
