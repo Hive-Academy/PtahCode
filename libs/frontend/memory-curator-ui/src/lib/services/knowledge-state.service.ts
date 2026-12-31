@@ -107,6 +107,12 @@ export class KnowledgeStateService implements MessageHandler {
   private readonly _basesState = signal<KnowledgeLoadState>('idle');
   private readonly _selectedBaseId = signal<string | null>(null);
 
+  /**
+   * Counts each time the user moved to another base. An export or import that
+   * ends after such a move must not act on the screen the user left.
+   */
+  private baseChoiceSeq = 0;
+
   private readonly _sources = signal<readonly KnowledgeSourceEntry[]>([]);
   private readonly _sourcesState = signal<KnowledgeLoadState>('idle');
 
@@ -185,6 +191,7 @@ export class KnowledgeStateService implements MessageHandler {
     rpc: this.rpc,
     workspaceRoot: this.workspaceRoot,
     selectedBaseId: this._selectedBaseId.asReadonly(),
+    baseChoice: () => this.baseChoiceSeq,
     error: this._error,
     perProject: (initial) => this.perProject(initial),
     dismissReceipts: () => this.dismissReceipts(),
@@ -402,7 +409,7 @@ export class KnowledgeStateService implements MessageHandler {
       // Choose from the rows on screen, not from an answer that was not used.
       const shown = newest ? bases : this._bases();
       if (this._selectedBaseId() === null && shown.length > 0) {
-        await this.selectBase(shown[0].id);
+        await this.showBase(shown[0].id);
       } else if (this._selectedBaseId() !== null) {
         // A pane that reopens keeps its selection, and a run may have ended
         // while it was closed. Reading again also restarts the watch.
@@ -474,6 +481,12 @@ export class KnowledgeStateService implements MessageHandler {
   }
 
   public async selectBase(baseId: string): Promise<void> {
+    if (this._selectedBaseId() !== baseId) this.baseChoiceSeq += 1;
+    await this.showBase(baseId);
+  }
+
+  /** Shows a base without counting it as a choice of the user. */
+  private async showBase(baseId: string): Promise<void> {
     // Rows of the base that was shown must not stay actionable under the new
     // header while the new rows load, or after that read fails.
     if (this._selectedBaseId() !== baseId) this._sources.set([]);

@@ -42,6 +42,8 @@ export interface KnowledgeExchangeDeps {
   readonly rpc: KnowledgeRpcService;
   readonly workspaceRoot: Signal<string | null>;
   readonly selectedBaseId: Signal<string | null>;
+  /** Changes each time the user moves to another base. */
+  readonly baseChoice: () => number;
   /** The one error message of the library, shared with every other action. */
   readonly error: WritableSignal<string | null>;
   /** Makes a signal that resets when the project changes. */
@@ -140,7 +142,8 @@ export class KnowledgeExchangeState {
   /**
    * Writes the selected base to a file the user picks in the host's dialog.
    * A closed dialog is a choice, not a failure: it leaves no message. A file
-   * the host could not write is a failure and says so.
+   * the host could not write is a failure and says so. Neither a receipt nor
+   * an error is shown once the user has moved on.
    */
   public async exportBase(): Promise<void> {
     if (this._exportBusy() || this._importBusy()) return;
@@ -149,6 +152,7 @@ export class KnowledgeExchangeState {
       this.deps.error.set('Choose a knowledge base first.');
       return;
     }
+    const movedOn = this.trackNavigation();
     this._exportBusy.set(true);
     this.deps.error.set(null);
     this.deps.dismissReceipts();
@@ -160,6 +164,7 @@ export class KnowledgeExchangeState {
           })
         : await this.deps.rpc.exportBase(baseId);
       if (result.failed) {
+        if (movedOn()) return;
         this.deps.error.set(
           'The file could not be saved. Check the folder and the free space, then try again.',
         );
@@ -168,6 +173,7 @@ export class KnowledgeExchangeState {
       if (!result.saved) return;
       // Sharing memories is a choice for one file, not a standing setting.
       this._includeMemories.set(false);
+      if (movedOn()) return;
       this._exportReceipt.set({
         fileName: result.fileName ?? 'the file',
         sourceCount: result.sourceCount,
@@ -175,6 +181,7 @@ export class KnowledgeExchangeState {
         memoryCount: result.memoryCount,
       });
     } catch (error: unknown) {
+      if (movedOn()) return;
       this.deps.error.set(
         messageOf(error, 'The knowledge base was not exported.'),
       );
@@ -185,10 +192,12 @@ export class KnowledgeExchangeState {
 
   /**
    * Reads a file the user picks in the host's dialog into a NEW base, and
-   * selects it so its sources are on screen for review.
+   * selects it so its sources are on screen for review. When the user has
+   * moved on by then, the base is only listed: their choice stays.
    */
   public async importBase(): Promise<void> {
     if (this._exportBusy() || this._importBusy()) return;
+    const movedOn = this.trackNavigation();
     this._importBusy.set(true);
     this.deps.error.set(null);
     this.deps.dismissReceipts();
@@ -197,6 +206,11 @@ export class KnowledgeExchangeState {
       if (!result.imported) return;
       if (result.base === null) {
         throw new Error('The host did not return the imported base.');
+      }
+      if (result.memoriesImported > 0) void this.refreshImportedMemories();
+      if (movedOn()) {
+        void this.deps.reloadBaseTotals();
+        return;
       }
       this._importReceipt.set({
         baseName: result.base.name,
@@ -207,12 +221,13 @@ export class KnowledgeExchangeState {
         memoriesImported: result.memoriesImported,
         memoryDuplicateCount: result.memoryDuplicateCount,
       });
-      if (result.memoriesImported > 0) void this.refreshImportedMemories();
       await this.deps.adoptBase(result.base);
     } catch (error: unknown) {
-      this.deps.error.set(
-        messageOf(error, 'The knowledge base was not imported.'),
-      );
+      if (!movedOn()) {
+        this.deps.error.set(
+          messageOf(error, 'The knowledge base was not imported.'),
+        );
+      }
       // The host stores the base first and then the memories, so a failure can
       // leave a new base and some held memories behind. Show what is there.
       void this.deps.reloadBaseTotals();
@@ -220,6 +235,14 @@ export class KnowledgeExchangeState {
     } finally {
       this._importBusy.set(false);
     }
+  }
+
+  /** Answers whether the user has chosen another base or project since. */
+  private trackNavigation(): () => boolean {
+    const root = this.deps.workspaceRoot();
+    const choice = this.deps.baseChoice();
+    return () =>
+      this.deps.workspaceRoot() !== root || this.deps.baseChoice() !== choice;
   }
 
   // -------------------------------------------------------------------------

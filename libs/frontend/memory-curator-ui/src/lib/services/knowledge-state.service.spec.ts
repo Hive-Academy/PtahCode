@@ -2010,6 +2010,173 @@ describe('KnowledgeStateService', () => {
       expect(service.commitReceipt()).not.toBeNull();
     });
 
+    describe('when the user moved on before it ended', () => {
+      const flush = () => new Promise((resolve) => setTimeout(resolve));
+
+      function hold(call: jest.Mock) {
+        let succeed: (value: unknown) => void = () => undefined;
+        let fail: (error: Error) => void = () => undefined;
+        call.mockReturnValue(
+          new Promise((resolve, reject) => {
+            succeed = resolve;
+            fail = reject;
+          }),
+        );
+        return {
+          succeed: (value: unknown) => succeed(value),
+          fail: (message: string) => fail(new Error(message)),
+        };
+      }
+
+      const openReview = async () => {
+        rpc.getReview.mockResolvedValue({
+          sourceId: 's1',
+          syncState: 'review',
+          documents: [reviewDoc('d1')],
+          rejectedCount: 0,
+          flaggedCount: 0,
+          pendingChunkCount: 0,
+        });
+        await service.openReview('s1');
+      };
+
+      beforeEach(async () => {
+        rpc.listBases.mockResolvedValue({ bases: [base('b1'), base('b3')] });
+        await service.refreshBases();
+      });
+
+      it('an import lists its base but keeps the chosen base and its review', async () => {
+        const call = hold(rpc.importBase);
+        const importing = service.importBase();
+        await service.selectBase('b3');
+        await openReview();
+        rpc.listBases.mockResolvedValue({
+          bases: [base('b1'), imported.base, base('b3')],
+        });
+        rpc.listImportedMemories.mockResolvedValue({
+          items: [memory('m1')],
+          total: 1,
+        });
+
+        call.succeed({ ...imported, memoriesImported: 1 });
+        await importing;
+        await flush();
+
+        expect(service.selectedBaseId()).toBe('b3');
+        expect(service.reviewSourceId()).toBe('s1');
+        expect(service.importReceipt()).toBeNull();
+        expect(service.error()).toBeNull();
+        expect(service.bases().map((entry) => entry.id)).toEqual([
+          'b1',
+          'b2',
+          'b3',
+        ]);
+        expect(service.importedMemoriesTotal()).toBe(1);
+        expect(service.importBusy()).toBe(false);
+      });
+
+      it('a choice that returns to the first base still counts', async () => {
+        const call = hold(rpc.importBase);
+        const importing = service.importBase();
+        await service.selectBase('b3');
+        await service.selectBase('b1');
+
+        call.succeed(imported);
+        await importing;
+
+        expect(service.selectedBaseId()).toBe('b1');
+        expect(service.importReceipt()).toBeNull();
+      });
+
+      it('an import in another project adopts nothing', async () => {
+        const call = hold(rpc.importBase);
+        const importing = service.importBase();
+        workspaceInfo.set({ path: '/tmp/fixture/other' });
+
+        call.succeed(imported);
+        await importing;
+
+        expect(service.selectedBaseId()).toBe('b1');
+        expect(service.importReceipt()).toBeNull();
+      });
+
+      it('a failed import shows no error but still reads what it left', async () => {
+        const call = hold(rpc.importBase);
+        const importing = service.importBase();
+        await service.selectBase('b3');
+        rpc.listBases.mockResolvedValue({
+          bases: [base('b1'), imported.base, base('b3')],
+        });
+
+        call.fail('The memories were not stored');
+        await importing;
+        await flush();
+
+        expect(service.error()).toBeNull();
+        expect(service.bases().map((entry) => entry.id)).toContain('b2');
+        expect(rpc.listImportedMemories).toHaveBeenCalled();
+      });
+
+      it('an export shows no error, whichever way it failed', async () => {
+        const first = hold(rpc.exportBase);
+        const rejected = service.exportBase();
+        await service.selectBase('b3');
+        first.fail('The disk is full');
+        await rejected;
+        expect(service.error()).toBeNull();
+
+        const second = hold(rpc.exportBase);
+        const unsaved = service.exportBase();
+        await service.selectBase('b1');
+        second.succeed({ ...saved, saved: false, failed: true });
+        await unsaved;
+        expect(service.error()).toBeNull();
+        expect(service.exportBusy()).toBe(false);
+      });
+
+      it('an export shows no receipt under the other base', async () => {
+        const call = hold(rpc.exportBase);
+        service.setIncludeMemories(true);
+        const exporting = service.exportBase();
+        await service.selectBase('b3');
+
+        call.succeed(saved);
+        await exporting;
+
+        expect(service.exportReceipt()).toBeNull();
+        // The choice was for the file that was written, so it still ends.
+        expect(service.includeMemories()).toBe(false);
+      });
+
+      it('choosing the same base again is not moving on', async () => {
+        const call = hold(rpc.exportBase);
+        const exporting = service.exportBase();
+        await service.selectBase('b1');
+
+        call.succeed(saved);
+        await exporting;
+
+        expect(service.exportReceipt()?.fileName).toBe('handbook.json');
+      });
+
+      it('a base the pane selects by itself is not a choice of the user', async () => {
+        rpc.listBases.mockResolvedValue({ bases: [] });
+        await service.refreshBases();
+        expect(service.selectedBaseId()).toBeNull();
+        const call = hold(rpc.importBase);
+        const importing = service.importBase();
+        rpc.listBases.mockResolvedValue({ bases: [base('b1'), imported.base] });
+        await service.refreshBases();
+        expect(service.selectedBaseId()).toBe('b1');
+
+        call.succeed(imported);
+        await importing;
+
+        expect(service.selectedBaseId()).toBe('b2');
+        expect(service.importReceipt()?.baseName).toBe('Handbook (2)');
+      });
+    });
+
     it('dismissReceipts() clears both receipts', async () => {
       rpc.exportBase.mockResolvedValue(saved);
       await service.exportBase();
