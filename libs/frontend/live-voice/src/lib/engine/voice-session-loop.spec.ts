@@ -967,6 +967,35 @@ describe('VoiceSessionLoop', () => {
       h.frame('end');
     }
 
+    it.each(['cancel', 'timeout'])(
+      'drops a stalled clip after %s and accepts the next utterance',
+      async (action) => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        h.frame('start');
+        h.frame('end');
+        expect(h.loop.hasUnfinishedSpeech).toBe(true);
+
+        if (action === 'cancel') h.loop.cancelDraft();
+        else {
+          const finish = h.loop.finishDraft();
+          await jest.advanceTimersByTimeAsync(1_500);
+          await finish;
+        }
+
+        expect(h.loop.hasUnfinishedSpeech).toBe(false);
+        h.loop['onCaptureClip'](clip('late'), h.loop['captureEpoch']);
+        await flush();
+        expect(
+          h.rpc.call.mock.calls.some(
+            ([method]) => method === 'voice:transcribe',
+          ),
+        ).toBe(false);
+        say(h, 'next');
+        await h.transcribe('next', 'new speech');
+      },
+    );
+
     it('merges speech that starts inside the continue window into one draft', async () => {
       const h = createHarness('hands-free', { continueWindowMs: 60 });
       await h.loop.start();

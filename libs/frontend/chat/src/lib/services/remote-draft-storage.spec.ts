@@ -1,3 +1,4 @@
+import { v5 as uuidv5 } from 'uuid';
 import {
   REMOTE_DEVICE_TOKEN_STORAGE_KEY as TOKEN_KEY,
   REMOTE_DRAFT_MAX_CHARS,
@@ -11,7 +12,9 @@ import {
 
 const NOW = 1_800_000_000_000;
 /** The keys of the pairing `id-1`. */
-const OWN = `${PREFIX}id-1.`;
+const prefixFor = (id: string, token: string) =>
+  PREFIX + uuidv5(JSON.stringify([id, token]), uuidv5.URL) + '.';
+const OWN = prefixFor('id-1', 'pairing-1');
 
 /** One browser storage, which several pages (browser tabs) can share. */
 class FakeStorage implements DraftStorage {
@@ -132,7 +135,7 @@ describe('RemoteDraftStorage', () => {
     it('and a prune that overlaps a new pairing keeps the new drafts', () => {
       const oldPage = openPage(storage);
       storage.put('a', entry('old pairing'));
-      const newKey = `${PREFIX}id-2.a`;
+      const newKey = prefixFor('id-2', 'pairing-2') + 'a';
       const key = storage.key.bind(storage);
       // The new pairing lands while the old page lists the keys.
       jest.spyOn(storage, 'key').mockImplementationOnce((index) => {
@@ -155,51 +158,59 @@ describe('RemoteDraftStorage', () => {
   describe('a device paired before the pairing id existed', () => {
     beforeEach(() => storage.removeItem(ID_KEY));
 
-    it('gets one random id, which later pages use', () => {
-      openPage(storage).write('a', 'text');
-      const id = storage.getItem(ID_KEY);
-      expect(id).toMatch(/^[0-9a-f]{32}$/);
-      expect(storage.getItem(`${PREFIX}${id}.a`)).not.toBeNull();
-      expect(openPage(storage).read('a')).toBe('text');
-      expect(storage.getItem(ID_KEY)).toBe(id);
+    it('never replaces a real id when pairing completes after an empty lookup', () => {
+      const setItem = storage.setItem.bind(storage);
+      let paired: RemoteDraftStorage | undefined;
+      // Pause at the first write, after the last check for an existing id.
+      jest.spyOn(storage, 'setItem').mockImplementationOnce((key, value) => {
+        setItem(ID_KEY, 'id-2');
+        setItem(TOKEN_KEY, 'pairing-2');
+        paired = openPage(storage);
+        setItem(key, value);
+      });
+      const legacy = openPage(storage);
+      legacy.write('a', 'stale');
+      paired?.write('a', 'new');
+      expect(storage.getItem(ID_KEY)).toBe('id-2');
+      expect(openPage(storage).read('a')).toBe('new');
     });
 
-    it('uses the id that another tab creates at the same time', () => {
-      let other: RemoteDraftStorage | undefined;
-      jest.spyOn(crypto, 'getRandomValues').mockImplementationOnce((bytes) => {
-        // The other tab runs between the first look and the write.
-        other = openPage(storage);
-        return bytes;
+    it('isolates a write between publication of the new id and token', () => {
+      const legacy = openPage(storage);
+      storage.setItem(ID_KEY, 'id-2');
+      legacy.write('a', 'stale');
+      expect(storage.length).toBe(2);
+      const between = openPage(storage);
+      const setItem = storage.setItem.bind(storage);
+      jest.spyOn(storage, 'setItem').mockImplementationOnce((key, value) => {
+        setItem(TOKEN_KEY, 'pairing-2');
+        setItem(key, value);
       });
-      const page = openPage(storage);
-      // This page drew zeros; the id of the other tab stays.
-      expect(storage.getItem(ID_KEY)).not.toBe('0'.repeat(32));
-      page.write('a', 'shared');
-      expect(other?.read('a')).toBe('shared');
+      between.write('a', 'old token');
+      expect(openPage(storage).read('a')).toBeUndefined();
     });
 
-    it.each([
-      ['a new pairing', 'pairing-2'],
-      ['a sign-out', null],
-    ])('gets none when %s happens meanwhile', (_name, token) => {
-      jest.spyOn(crypto, 'getRandomValues').mockImplementationOnce((bytes) => {
-        if (token) storage.setItem(TOKEN_KEY, token);
-        else storage.removeItem(TOKEN_KEY);
-        return bytes;
+    it('keeps a first save made before another legacy page completes its first write', () => {
+      const setItem = storage.setItem.bind(storage);
+      jest.spyOn(storage, 'setItem').mockImplementationOnce((key, value) => {
+        openPage(storage).write('a', 'first');
+        setItem(key, value);
       });
-      const page = openPage(storage);
+      const second = openPage(storage);
+      second.write('b', 'second');
+      expect(second.read('a')).toBe('first');
+      const reload = openPage(storage);
+      reload.prune();
+      expect(reload.read('a')).toBe('first');
+      expect(reload.read('b')).toBe('second');
       expect(storage.getItem(ID_KEY)).toBeNull();
-      page.write('a', 'text');
-      expect(page.read('a')).toBeUndefined();
+      expect([...storage.values.keys()].join()).not.toContain('pairing-1');
     });
 
-    it('stores nothing when the id cannot be created', () => {
-      jest.spyOn(crypto, 'getRandomValues').mockImplementationOnce(() => {
-        throw new Error('no crypto');
-      });
-      const before = new Map(storage.values);
-      openPage(storage).write('a', 'text');
-      expect(storage.values).toEqual(before);
+    it('ignores legacy drafts after a token change alone', () => {
+      openPage(storage).write('a', 'old');
+      storage.setItem(TOKEN_KEY, 'pairing-2');
+      expect(openPage(storage).read('a')).toBeUndefined();
     });
 
     it('creates no id without a device token', () => {

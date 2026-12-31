@@ -5,13 +5,13 @@
  * Each chat has its own entry, so two browser tabs cannot bring back or lose
  * each other's drafts. For the same chat the last write (or removal) wins.
  *
- * Each pairing has its own random id in the keys, so a page of an older pairing
- * can never write into the drafts of a newer one. A device that was paired
- * before the id existed gets one on first use, from the first page that needs it.
+ * Only pair.js writes the pairing id. Older devices have a token alone.
  */
 
+import { v5 as uuidv5 } from 'uuid';
+
 /**
- * The key of a draft is this prefix, the pairing id, a dot and the tab id.
+ * The key of a draft is this prefix, a pairing UUID, a dot and the tab id.
  * `remote-access/bridge.js` and `remote-access/pair.js` repeat the prefix and
  * remove every key that starts with it.
  */
@@ -43,16 +43,23 @@ interface StoredDraft {
  */
 export class RemoteDraftStorage {
   private readonly storage: DraftStorage | null = null;
-  /** Kept in memory for comparison only. Never store, log or return it. */
+  /** Kept in memory for comparison and UUID derivation. Never store, log or return it. */
   private readonly pairingToken: string | null = null;
   private readonly pairingId: string | null = null;
+  private readonly ownPrefix: string | null = null;
 
   constructor(host: { readonly localStorage: DraftStorage } = window) {
     try {
       this.storage = host.localStorage;
       this.pairingToken = this.storage.getItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY);
-      if (this.pairingToken)
-        this.pairingId = readOrCreatePairingId(this.storage, this.pairingToken);
+      if (!this.pairingToken) return;
+      this.pairingId = this.storage.getItem(REMOTE_PAIRING_ID_STORAGE_KEY);
+      // All legacy tabs agree before their first write, without racing pair.js.
+      // Include the token even with an id: pair.js publishes the new id first,
+      // so a page can briefly see it alongside the previous token.
+      const name = JSON.stringify([this.pairingId, this.pairingToken]);
+      this.ownPrefix =
+        REMOTE_DRAFTS_KEY_PREFIX + uuidv5(name, uuidv5.URL) + '.';
     } catch {
       // degradation-audit: optional-capability — the browser blocks site
       // storage; drafts stay in memory for this page
@@ -112,42 +119,20 @@ export class RemoteDraftStorage {
   private whilePaired<T>(
     action: (storage: DraftStorage, ownPrefix: string) => T,
   ): T | undefined {
-    const { storage, pairingToken, pairingId } = this;
-    if (!storage || !pairingToken || !pairingId) return undefined;
+    const { storage, pairingToken, ownPrefix } = this;
+    if (!storage || !pairingToken || !ownPrefix) return undefined;
     try {
-      if (
-        storage.getItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY) !== pairingToken ||
-        storage.getItem(REMOTE_PAIRING_ID_STORAGE_KEY) !== pairingId
-      )
+      if (storage.getItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY) !== pairingToken)
         return undefined;
-      return action(storage, `${REMOTE_DRAFTS_KEY_PREFIX}${pairingId}.`);
+      if (storage.getItem(REMOTE_PAIRING_ID_STORAGE_KEY) !== this.pairingId)
+        return undefined;
+      return action(storage, ownPrefix);
     } catch {
       // degradation-audit: optional-capability — the browser blocks site
       // storage; drafts stay in memory for this page
       return undefined;
     }
   }
-}
-
-/**
- * A device paired before the id existed has a token only. It gets an id here,
- * unless the pairing changed or another tab created one at the same time.
- */
-function readOrCreatePairingId(
-  storage: DraftStorage,
-  token: string,
-): string | null {
-  const existing = storage.getItem(REMOTE_PAIRING_ID_STORAGE_KEY);
-  if (existing) return existing;
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  const created = Array.from(bytes, (byte) =>
-    byte.toString(16).padStart(2, '0'),
-  ).join('');
-  if (storage.getItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY) !== token) return null;
-  if (!storage.getItem(REMOTE_PAIRING_ID_STORAGE_KEY))
-    storage.setItem(REMOTE_PAIRING_ID_STORAGE_KEY, created);
-  // Read back: of two tabs that wrote at once, the last write is the id.
-  return storage.getItem(REMOTE_PAIRING_ID_STORAGE_KEY);
 }
 
 function draftKeys(storage: DraftStorage, prefix: string): string[] {

@@ -559,6 +559,29 @@ describe('ChatInputComponent', () => {
     },
   );
 
+  it('stores text typed just before the page hides, without a render in between', () => {
+    mockIsRemoteClient = true;
+    window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test-token');
+    const type = (value: string) =>
+      component.handleInput({ target: { value } } as unknown as Event);
+    try {
+      createComponent({ sessionContextTabId: 'tile-A' });
+      tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
+      type('old');
+      TestBed.tick();
+      window.dispatchEvent(new Event('pagehide'));
+      expect(new RemoteDraftStorage().read('tile-A')).toBe('old');
+
+      // No TestBed.tick() from here: the save effect has not run.
+      type('old and new');
+      window.dispatchEvent(new Event('pagehide'));
+      expect(new RemoteDraftStorage().read('tile-A')).toBe('old and new');
+    } finally {
+      mockIsRemoteClient = false;
+      window.localStorage.clear();
+    }
+  });
+
   it('removes the stored text at once when the user erases it beside an attachment', () => {
     mockIsRemoteClient = true;
     window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test-token');

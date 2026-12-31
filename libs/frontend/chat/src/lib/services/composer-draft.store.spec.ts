@@ -1,3 +1,4 @@
+import { v5 as uuidv5 } from 'uuid';
 import { TestBed } from '@angular/core/testing';
 import { VSCodeService } from '@ptah-extension/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
@@ -13,7 +14,10 @@ import {
   REMOTE_PAIRING_ID_STORAGE_KEY,
 } from './remote-draft-storage';
 
-const OWN_PREFIX = `${REMOTE_DRAFTS_KEY_PREFIX}id-1.`;
+const OWN_PREFIX =
+  REMOTE_DRAFTS_KEY_PREFIX +
+  uuidv5(JSON.stringify(['id-1', 'test-token']), uuidv5.URL) +
+  '.';
 
 const draft = (text: string): ComposerDraft => ({
   text,
@@ -23,6 +27,7 @@ const draft = (text: string): ComposerDraft => ({
 const showing = (shown: ComposerDraft): LiveComposer => ({
   read: () => shown,
   dropSent: () => undefined,
+  saveEdit: () => undefined,
 });
 
 describe('ComposerDraftStore', () => {
@@ -131,6 +136,20 @@ describe('ComposerDraftStore', () => {
       setVisibility('hidden');
       expect([stored('a'), stored('b')]).toEqual(['one', 'two']);
       expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('stores an edit that its composer has not saved when the page is hidden', () => {
+      const store = create(true);
+      store.save('a', draft('old'));
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      expect(stored('a')).toBe('old');
+      const release = store.registerLiveComposer({
+        ...showing(draft('old and new')),
+        saveEdit: () => store.save('a', draft('old and new')),
+      });
+      setVisibility('hidden');
+      expect(stored('a')).toBe('old and new');
+      release();
     });
 
     it('stores a pending draft on pagehide', () => {

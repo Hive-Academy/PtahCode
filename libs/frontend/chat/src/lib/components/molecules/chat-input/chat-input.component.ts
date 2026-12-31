@@ -1894,6 +1894,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       dropSent: (tabId, submitted) => {
         if (tabId === this.draftTabId) this.dropSentDraft(submitted);
       },
+      saveEdit: () => this.saveDraft(),
     });
     inject(DestroyRef).onDestroy(releaseDraftFlush);
     effect(() => {

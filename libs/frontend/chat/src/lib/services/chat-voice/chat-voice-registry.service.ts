@@ -446,6 +446,14 @@ export class ChatVoiceRegistry {
       });
       return false;
     }
+    // In hands-free the loop does not refuse this itself: it drops the speech.
+    if (mode !== session.store.micMode() && session.loop.hasUnfinishedSpeech) {
+      session.store.setToast({
+        message: 'Finish or cancel to change the mode.',
+        tone: 'info',
+      });
+      return false;
+    }
     if (!(await session.loop.setMicMode(mode))) return false;
     this.appState?.setChatMicMode(mode);
     return true;

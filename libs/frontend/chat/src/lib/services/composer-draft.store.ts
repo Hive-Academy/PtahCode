@@ -43,12 +43,14 @@ export function draftLeftAfterSend(
     : null;
 }
 
-/** A mounted composer. Each call is ignored when it shows another tab. */
+/** A mounted composer. A call for a tab is ignored when it shows another one. */
 export interface LiveComposer {
   /** The draft it shows for `tabId`, or `null` when it shows another tab. */
   read(tabId: string): ComposerDraft | null;
   /** `submitted` was accepted for `tabId`: drops what `draftLeftAfterSend` drops. */
   dropSent(tabId: string, submitted: ComposerDraft): void;
+  /** Saves an edit that its save effect has not seen yet; else does nothing. */
+  saveEdit(): void;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -273,9 +275,13 @@ export class ComposerDraftStore {
     this.remoteDrafts?.write(tabId, this.get(tabId)?.text ?? '');
   }
 
-  /** Phones discard hidden pages without `unload`, so store pending text first. */
+  /**
+   * Phones discard hidden pages without `unload`, so store pending text first,
+   * also text typed since the last render, which no composer has saved yet.
+   */
   private persistBeforePageDiscard(destroyRef: DestroyRef): void {
     const flush = (): void => {
+      for (const composer of this.liveComposers) composer.saveEdit();
       for (const tabId of [...this.pendingPersists.keys()]) {
         this.persistNow(tabId);
       }

@@ -1679,6 +1679,46 @@ describe('ChatVoiceRegistry', () => {
       expect(await registry.setMicMode('tap')).toBe(true);
     });
 
+    it('allows switching after cancelling a stalled hands-free clip', async () => {
+      const { registry, session } = await listening('hands-free');
+      const loop = session.loop;
+      jest
+        .spyOn(loop['vad'], 'processFrame')
+        .mockReturnValueOnce('start')
+        .mockReturnValueOnce('end');
+      loop['onFrame'](new Float32Array(128).fill(0.1), 20);
+      loop['onFrame'](new Float32Array(128), 40);
+      expect(await registry.setMicMode('tap')).toBe(false);
+      loop.cancelDraft();
+      expect(await registry.setMicMode('tap')).toBe(true);
+    });
+
+    it('refuses a mode change while the user still speaks in hands-free', async () => {
+      const { registry, session, appState } = await listening('hands-free');
+      const loop = session.loop as unknown as {
+        onFrame(samples: Float32Array, timeMs: number): void;
+      };
+      const now = performance.now();
+      for (let ms = 1_000; ms > 0; ms -= 20)
+        loop.onFrame(new Float32Array(128).fill(0.1), now - ms);
+      // Nothing in the draft shows this speech yet.
+      expect(session.isSettling).toBe(false);
+      expect(session.lostWords).toBe(false);
+
+      expect(await registry.setMicMode('tap')).toBe(false);
+      expect(session.store.micMode()).toBe('hands-free');
+      expect(session.store.captureOpen()).toBe(true);
+      expect(session.loop.hasUnfinishedSpeech).toBe(true);
+      expect(session.store.toast()).toEqual({
+        message: 'Finish or cancel to change the mode.',
+        tone: 'info',
+      });
+      expect(appState.setChatMicMode).not.toHaveBeenCalled();
+
+      session.loop.cancelDraft();
+      expect(await registry.setMicMode('tap')).toBe(true);
+    });
+
     it.each(['tap', 'hands-free'] as const)(
       'takes back the Undo of cancelled words after a send in %s',
       async (mode) => {
