@@ -395,12 +395,18 @@ describe('BotDraftAcceptCoordinator', () => {
         proposedHash,
         instructionsShown: true,
         confirmations: { autoApproval: true },
-        definition: proposed,
+        definition: { ...proposed, name: 'Another name' },
         enableAfterCreate: true,
       },
       { workspaceRoots: [WS_A] },
     );
-    expect(replayed).toEqual({ ...created, replayed: true });
+    // The answer names the saved bot, not the name in the repeated request.
+    expect(created).not.toHaveProperty('name');
+    expect(replayed).toEqual({
+      ...created,
+      replayed: true,
+      name: proposed.name,
+    });
   });
 
   it('refuses accept when desktop control is active, throws, or turns active mid-accept, while allowing replay and preserving hash checks', async () => {
@@ -538,7 +544,7 @@ describe('BotDraftAcceptCoordinator', () => {
     const replayed = await coordinator.accept(params, {
       workspaceRoots: [WS_A],
     });
-    expect(replayed).toEqual({ ...created, replayed: true });
+    expect(replayed).toMatchObject({ ...created, replayed: true });
     expect(replayChecks).toBe(0);
   });
 

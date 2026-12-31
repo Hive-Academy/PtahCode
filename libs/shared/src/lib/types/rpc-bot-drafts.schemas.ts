@@ -508,6 +508,8 @@ export const BotDraftAcceptResultSchema = z.strictObject({
   scope: BotDraftScopeKindSchema.optional(),
   /** True when a repeated accept returned the stored result. */
   replayed: z.boolean(),
+  /** Set on a replay: the saved name, which can differ from the request. */
+  name: z.string().optional(),
 });
 export type BotDraftAcceptResult = z.infer<typeof BotDraftAcceptResultSchema>;
 

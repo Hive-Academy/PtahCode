@@ -155,7 +155,7 @@ export class BotDraftClient implements MessageHandler {
     accepted: BotDraftAcceptResult,
     known: BotDraftView['result'],
   ): BotDraftView['result'] {
-    const { botId, revision, enabled, scope, replayed } = accepted;
+    const { botId, revision, enabled, scope, replayed, name } = accepted;
     if (!replayed) {
       return {
         name: params.definition.name,
@@ -165,7 +165,9 @@ export class BotDraftClient implements MessageHandler {
         enabled,
       };
     }
-    return known?.botId === botId ? known : { botId, revision, enabled, scope };
+    return known?.botId === botId
+      ? known
+      : { botId, revision, enabled, scope, name };
   }
 
   /** Pushes that arrive during a reload share one more reload after it. */

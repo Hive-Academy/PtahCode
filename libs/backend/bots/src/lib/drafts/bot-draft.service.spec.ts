@@ -1457,7 +1457,11 @@ describe('BotDraftService', () => {
         },
         viewer,
       );
-      expect(replayed).toEqual({ ...created, replayed: true });
+      expect(replayed).toEqual({
+        ...created,
+        replayed: true,
+        name: view.proposed.name,
+      });
       expect(bots.createInputs).toHaveLength(1);
     });
 
@@ -1888,6 +1892,7 @@ describe('BotDraftService', () => {
         revision: 1,
         enabled: false,
         replayed: true,
+        name: vFail.proposed.name,
       });
 
       // 3. Stale claim recovery (> 5 min) without bot -> releases back to pending-review

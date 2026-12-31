@@ -152,7 +152,11 @@ export class BotDraftAcceptCoordinator {
       (row.status === 'created' || row.status === 'updated') &&
       storedResult !== null
     ) {
-      return { ...storedResult, replayed: true };
+      return {
+        ...storedResult,
+        replayed: true,
+        ...(row.finalName !== null ? { name: row.finalName } : {}),
+      };
     }
 
     await assertDesktopControlInactive(this.boundedDesktopControl);

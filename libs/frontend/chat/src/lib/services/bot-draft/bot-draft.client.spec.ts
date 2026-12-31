@@ -226,6 +226,41 @@ describe('BotDraftClient', () => {
     expect(client.draftFor(DRAFT_ID)()?.result).toEqual(saved);
   });
 
+  it('shows the saved name of a first replay when the reload fails', async () => {
+    const draft = sampleDraft();
+    rpcMock.call
+      .mockResolvedValueOnce(new RpcResult(true, { draft }))
+      .mockResolvedValueOnce(
+        new RpcResult(true, {
+          status: 'created',
+          botId: BOT_ID,
+          revision: 1,
+          enabled: false,
+          scope: 'workspace',
+          replayed: true,
+          name: 'First name',
+        }),
+      )
+      .mockResolvedValueOnce(new RpcResult(false, undefined, 'offline'));
+
+    await client.get(DRAFT_ID);
+    await client.accept({
+      operation: 'create',
+      draftId: DRAFT_ID,
+      draftRevision: 1,
+      proposedHash: HASH,
+      instructionsShown: true,
+      confirmations: {},
+      definition: { ...draft.proposed, name: 'Second name' },
+      enableAfterCreate: false,
+    });
+
+    expect(client.draftFor(DRAFT_ID)()).toMatchObject({
+      status: 'created',
+      result: { name: 'First name', scope: 'workspace', enabled: false },
+    });
+  });
+
   it('shows a deleted bot as off and ignores a late read of it', async () => {
     const read = (result: BotDraftView['result']) =>
       new RpcResult(true, {
