@@ -113,17 +113,25 @@
 /*
  * Phone toolbar (viewport below 480 px; the template sets data-phone). One row
  * holds the options button, Stop and Send. The options button opens a tray
- * under that row: attach, approval and delegate first, then model and effort,
- * then MCP, peer send, the auth label and the mic. Every control stays
- * mounted, so the tray only changes `display`. The end group dissolves
- * (display: contents) so Stop and Send join the first row and the model group
- * joins the tray.
+ * under that row: attach, approval and delegate first, then MCP, peer send, the
+ * auth label and the mic, then model and effort. The tray controls stay mounted
+ * while it is closed, except the MCP and peer controls of the folded streaming
+ * composer (the bar carries them), so the tray only changes `display`. The end
+ * group dissolves (display: contents) so Stop and Send join the first row and
+ * the model group joins the tray. The extras wrapper dissolves too: its items
+ * are placed one by one, so the mic can join the first row while live voice is
+ * on (data-voice-on) and the off switch stays in reach with the tray closed.
+ *
+ * DOM order: options, start group, extras, model group, Stop, Send. The `order`
+ * values below move Stop and Send to the first row; Tab goes options, then the
+ * tray in reading order when it is open, then Stop and Send.
  */
 .ptah-composer-toolbar[data-phone] {
   flex-wrap: wrap !important;
   row-gap: 0.25rem;
 }
-.ptah-composer-toolbar[data-phone] .ptah-composer-toolbar-end {
+.ptah-composer-toolbar[data-phone] .ptah-composer-toolbar-end,
+.ptah-composer-toolbar[data-phone] .ptah-composer-extras {
   display: contents;
 }
 .ptah-composer-toolbar[data-phone] .ptah-composer-options-toggle {
@@ -133,32 +141,53 @@
   order: 1;
 }
 .ptah-composer-toolbar[data-phone] .ptah-composer-toolbar-start,
-.ptah-composer-toolbar[data-phone] .ptah-composer-model-group,
-.ptah-composer-toolbar[data-phone] .ptah-composer-extras {
+.ptah-composer-toolbar[data-phone] .ptah-composer-model-group {
   display: none;
   flex: 1 1 100%;
+}
+.ptah-composer-toolbar[data-phone] .ptah-composer-extras > * {
+  display: none;
+  order: 3;
 }
 .ptah-composer-toolbar[data-phone] .ptah-composer-toolbar-start {
   order: 2;
 }
 .ptah-composer-toolbar[data-phone] .ptah-composer-model-group {
-  order: 3;
-}
-.ptah-composer-toolbar[data-phone] .ptah-composer-extras {
   order: 4;
 }
 .ptah-composer-toolbar[data-phone][data-options-open]
-  .ptah-composer-toolbar-start,
-.ptah-composer-toolbar[data-phone][data-options-open] .ptah-composer-extras {
-  display: flex;
-}
-.ptah-composer-toolbar[data-phone][data-options-open]
   .ptah-composer-toolbar-start {
+  display: flex;
   flex-wrap: wrap;
 }
 .ptah-composer-toolbar[data-phone][data-options-open]
   .ptah-composer-model-group {
   display: inline-flex;
+}
+.ptah-composer-toolbar[data-phone][data-options-open]
+  .ptah-composer-extras-status {
+  display: flex;
+}
+.ptah-composer-toolbar[data-phone][data-options-open]
+  .ptah-composer-extras-auth {
+  display: block;
+}
+.ptah-composer-toolbar[data-phone][data-options-open] .ptah-composer-voice {
+  display: inline-flex;
+}
+/* Live voice on, tray closed: the off switch sits on the first row. */
+.ptah-composer-toolbar[data-phone][data-voice-on]:not([data-options-open])
+  .ptah-composer-voice {
+  display: inline-flex;
+  order: 1;
+  margin-left: 0;
+}
+/* The delegate label has room in the tray, although the narrow-pane rule
+   above hides label text. */
+.ptah-composer-toolbar[data-phone][data-options-open]
+  .ptah-composer-toolbar-start
+  .ptah-composer-label {
+  display: inline;
 }
 
 /*

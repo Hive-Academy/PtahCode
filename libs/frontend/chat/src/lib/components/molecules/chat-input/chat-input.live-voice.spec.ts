@@ -255,6 +255,26 @@ describe('ChatInputComponent live voice', () => {
     expect(byId('chat-live-voice-toggle')).toBeNull();
   });
 
+  it('marks the phone toolbar while voice is on, so its off switch stays on the first row', async () => {
+    configure();
+    phone.set(true);
+    await create();
+    const bar = () => query('.ptah-composer-toolbar');
+    expect(bar()?.hasAttribute('data-voice-on')).toBe(false);
+
+    await toggle();
+    expect(bar()?.hasAttribute('data-voice-on')).toBe(true);
+    // The switch is the same control, in the tray's wrapper that the CSS
+    // dissolves; it is not in the start or model group.
+    const off = byId('chat-live-voice-toggle');
+    expect(off?.closest('.ptah-composer-extras')).not.toBeNull();
+    expect(off?.closest('.ptah-composer-toolbar-start')).toBeNull();
+    expect(off?.closest('.ptah-composer-model-group')).toBeNull();
+
+    await toggle();
+    expect(bar()?.hasAttribute('data-voice-on')).toBe(false);
+  });
+
   it('shows the plain composer while off and the voice stage while on', async () => {
     configure();
     await create();
