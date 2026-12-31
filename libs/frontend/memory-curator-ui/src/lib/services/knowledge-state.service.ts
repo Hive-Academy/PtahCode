@@ -12,7 +12,6 @@ import { AppStateManager, type MessageHandler } from '@ptah-extension/core';
 import {
   MESSAGE_TYPES,
   type KnowledgeBaseEntry,
-  type KnowledgeImportedMemoryWire,
   type KnowledgeProgressPayload,
   type KnowledgeDecisionStateWire,
   type KnowledgeReleaseBranchWire,
@@ -22,7 +21,20 @@ import {
   type KnowledgeSourceKindWire,
   type KnowledgeSyncStateWire,
 } from '@ptah-extension/shared';
+import {
+  KnowledgeBindingState,
+  type KnowledgeDecisionStateInput,
+} from './knowledge-binding-state';
+import { messageOf } from './knowledge-error-message';
+import { KnowledgeExchangeState } from './knowledge-exchange-state';
 import { KnowledgeRpcService } from './knowledge-rpc.service';
+
+export type {
+  KnowledgeExportReceipt,
+  KnowledgeImportReceipt,
+  KnowledgeMemoryAction,
+  KnowledgeMemoryReviewReceipt,
+} from './knowledge-exchange-state';
 
 /** How often the pane re-reads the sources while one is still preparing. */
 const SOURCE_WATCH_MS = 1500;
@@ -47,37 +59,6 @@ export interface KnowledgeCommitReceipt {
   readonly storedChunkCount: number;
   readonly conceptCount: number;
   readonly excludedDocumentCount: number;
-}
-
-/** What an export wrote. The file name only: the folder never reaches the UI. */
-export interface KnowledgeExportReceipt {
-  readonly fileName: string;
-  readonly sourceCount: number;
-  readonly documentCount: number;
-  readonly memoryCount: number;
-}
-
-/** What an import read. All of it still waits for the user's review. */
-export interface KnowledgeImportReceipt {
-  readonly baseName: string;
-  readonly sourceCount: number;
-  readonly documentCount: number;
-  readonly droppedLinkCount: number;
-  readonly renamed: boolean;
-  readonly memoriesImported: number;
-  readonly memoryDuplicateCount: number;
-}
-
-/** The review action that is running. `memoryId: null` is the whole list. */
-export interface KnowledgeMemoryAction {
-  readonly kind: 'accept' | 'discard';
-  readonly memoryId: string | null;
-}
-
-/** How many imported memories the last review action accepted or discarded. */
-export interface KnowledgeMemoryReviewReceipt {
-  readonly kind: 'accept' | 'discard';
-  readonly count: number;
 }
 
 /**
@@ -164,26 +145,6 @@ export class KnowledgeStateService implements MessageHandler {
   private baseLoadSeq = 0;
   /** True once a failed poll has shown its error, until a read succeeds. */
   private pollErrorShown = false;
-  /** Numbers each binding read; only the newest one may write its result. */
-  private bindingReadSeq = 0;
-  /** Numbers each binding write when it starts; only the newest may apply. */
-  private bindingWriteStarted = 0;
-  /**
-   * Counts the binding writes whose result was applied. A read that began
-   * before one of them may hold the setting from before it, so it drops its
-   * result when this count moved.
-   */
-  private bindingWriteApplied = 0;
-  /** Counts the binding writes whose failure was shown. */
-  private bindingWriteFailures = 0;
-  /** Counts the binding writes that were sent and have not ended. */
-  private bindingWritesInFlight = 0;
-  /**
-   * The project in which a write reached the host but lost its place to a newer
-   * write. The screen may hold neither result, so it reads again when the last
-   * write has ended and no applied write has cleared this mark.
-   */
-  private bindingResyncRoot: string | null | undefined = undefined;
 
   private readonly _progress = signal<KnowledgeProgressPayload | null>(null);
   private readonly _busySourceId = signal<string | null>(null);
@@ -192,20 +153,6 @@ export class KnowledgeStateService implements MessageHandler {
   private readonly _deletionReceipt = signal<KnowledgeDeletionReceipt | null>(
     null,
   );
-  private readonly _exportReceipt = signal<KnowledgeExportReceipt | null>(null);
-  private readonly _importReceipt = signal<KnowledgeImportReceipt | null>(null);
-  private readonly _exportBusy = signal(false);
-  private readonly _importBusy = signal(false);
-
-  private readonly _memoryAction = signal<KnowledgeMemoryAction | null>(null);
-  private readonly _memoryReviewReceipt =
-    signal<KnowledgeMemoryReviewReceipt | null>(null);
-  /**
-   * Numbers each read of the held memories and each local removal from them.
-   * Only the newest read may write, so an older one cannot bring back a memory
-   * that was accepted since: Discard on that row would delete an active memory.
-   */
-  private memoryReadSeq = 0;
 
   /**
    * The open workspace, or `null`.
@@ -219,29 +166,26 @@ export class KnowledgeStateService implements MessageHandler {
     () => this.appState.workspaceInfo()?.path ?? null,
   );
 
-  // Everything below describes ONE project, so it resets with the root.
-  private readonly _boundBaseId = this.perProject<string | null>(null);
-  private readonly _bindingEnabled = this.perProject(false);
-  private readonly _disclosureAckAt = this.perProject<number | null>(null);
-  /** Consent to share the memories of ONE project, so a switch withdraws it. */
-  private readonly _includeMemories = this.perProject(false);
-  private readonly _decisionBranch =
-    this.perProject<KnowledgeReleaseBranchWire | null>(null);
-  private readonly _decisionAreas = this.perProject<readonly string[]>([]);
-  private readonly _decisionStates = this.perProject<
-    readonly KnowledgeDecisionStateWire[]
-  >([]);
+  /** Which base is on for the open project, and its decision states. */
+  private readonly binding = new KnowledgeBindingState({
+    rpc: this.rpc,
+    workspaceRoot: this.workspaceRoot,
+    error: this._error,
+    perProject: (initial) => this.perProject(initial),
+  });
 
-  /** Held in the project that was open at the import, and accepted into it. */
-  private readonly _importedMemories = this.perProject<
-    readonly KnowledgeImportedMemoryWire[]
-  >([]);
-  private readonly _importedMemoriesTotal = this.perProject(0);
+  /** The export file and the memories an import left held for review. */
+  private readonly exchange = new KnowledgeExchangeState({
+    rpc: this.rpc,
+    workspaceRoot: this.workspaceRoot,
+    selectedBaseId: this._selectedBaseId.asReadonly(),
+    error: this._error,
+    perProject: (initial) => this.perProject(initial),
+    dismissReceipts: () => this.dismissReceipts(),
+    adoptBase: (base) => this.adoptBase(base),
+    reloadBaseTotals: () => this.reloadBaseTotals(),
+  });
 
-  /** What a view has asked for, so a project switch reloads only that. */
-  private bindingRequested = false;
-  private decisionStatesRequested = false;
-  private importedMemoriesRequested = false;
   private lastWorkspaceRoot = this.workspaceRoot();
 
   public constructor() {
@@ -252,9 +196,8 @@ export class KnowledgeStateService implements MessageHandler {
       if (root === this.lastWorkspaceRoot) return;
       this.lastWorkspaceRoot = root;
       untracked(() => {
-        if (this.bindingRequested) void this.refreshBinding();
-        if (this.decisionStatesRequested) void this.refreshDecisionStates();
-        if (this.importedMemoriesRequested) void this.refreshImportedMemories();
+        this.binding.reloadRequested();
+        this.exchange.reloadImportedMemories();
       });
     });
   }
@@ -277,47 +220,25 @@ export class KnowledgeStateService implements MessageHandler {
   public readonly error = this._error.asReadonly();
   public readonly commitReceipt = this._commitReceipt.asReadonly();
   public readonly deletionReceipt = this._deletionReceipt.asReadonly();
-  public readonly exportReceipt = this._exportReceipt.asReadonly();
-  public readonly importReceipt = this._importReceipt.asReadonly();
-  /** True from the click until the save dialog closed and the file is written. */
-  public readonly exportBusy = this._exportBusy.asReadonly();
-  /** True from the click until the file dialog closed and the file is read. */
-  public readonly importBusy = this._importBusy.asReadonly();
-  /** Whether the next export also writes this project's memories. */
-  public readonly includeMemories = this._includeMemories.asReadonly();
-  /** Imported memories held for review. Capped by the host; see the total. */
-  public readonly importedMemories = this._importedMemories.asReadonly();
-  /** All held memories, which can exceed `importedMemories().length`. */
-  public readonly importedMemoriesTotal =
-    this._importedMemoriesTotal.asReadonly();
-  /** The accept or discard that is running; one at a time. */
-  public readonly memoryAction = this._memoryAction.asReadonly();
-  public readonly memoryReviewReceipt = this._memoryReviewReceipt.asReadonly();
-  public readonly boundBaseId = this._boundBaseId.asReadonly();
-  public readonly bindingEnabled = this._bindingEnabled.asReadonly();
-  public readonly disclosureAckAt = this._disclosureAckAt.asReadonly();
-  /**
-   * The decision state the user set for this project, or `null` for "not set".
-   *
-   * `null` is not `'open'`: it means the gate falls back to the workspace
-   * decision record, which version 1 never writes, so the effective branch is
-   * `open` either way — but only one of the two is a choice the user made.
-   */
-  public readonly decisionBranch = this._decisionBranch.asReadonly();
-
-  /** Every area the gate knows, whether or not the user has set one. */
-  public readonly decisionAreas = this._decisionAreas.asReadonly();
-
-  /**
-   * Only the areas the user HAS set. An absent area means "not set", which is
-   * not the same as `open`: cleared falls back to the workspace decision
-   * record, and `open` is the user saying the question is still open.
-   */
-  public readonly decisionStates = this._decisionStates.asReadonly();
+  public readonly exportReceipt = this.exchange.exportReceipt;
+  public readonly importReceipt = this.exchange.importReceipt;
+  public readonly exportBusy = this.exchange.exportBusy;
+  public readonly importBusy = this.exchange.importBusy;
+  public readonly includeMemories = this.exchange.includeMemories;
+  public readonly importedMemories = this.exchange.importedMemories;
+  public readonly importedMemoriesTotal = this.exchange.importedMemoriesTotal;
+  public readonly memoryAction = this.exchange.memoryAction;
+  public readonly memoryReviewReceipt = this.exchange.memoryReviewReceipt;
+  public readonly boundBaseId = this.binding.boundBaseId;
+  public readonly bindingEnabled = this.binding.bindingEnabled;
+  public readonly disclosureAckAt = this.binding.disclosureAckAt;
+  public readonly decisionBranch = this.binding.decisionBranch;
+  public readonly decisionAreas = this.binding.decisionAreas;
+  public readonly decisionStates = this.binding.decisionStates;
 
   /** The state for one area, or `null` when the user has not set it. */
   public decisionStateFor(area: string): KnowledgeDecisionStateWire | null {
-    return this._decisionStates().find((state) => state.area === area) ?? null;
+    return this.binding.decisionStateFor(area);
   }
 
   /**
@@ -420,9 +341,7 @@ export class KnowledgeStateService implements MessageHandler {
   public dismissReceipts(): void {
     this._commitReceipt.set(null);
     this._deletionReceipt.set(null);
-    this._exportReceipt.set(null);
-    this._importReceipt.set(null);
-    this._memoryReviewReceipt.set(null);
+    this.exchange.clearReceipts();
   }
 
   // -------------------------------------------------------------------------
@@ -526,218 +445,39 @@ export class KnowledgeStateService implements MessageHandler {
   }
 
   // -------------------------------------------------------------------------
-  // Export and import
+  // Export, import and imported memories (see `KnowledgeExchangeState`)
   // -------------------------------------------------------------------------
 
   public setIncludeMemories(include: boolean): void {
-    this._includeMemories.set(include);
+    this.exchange.setIncludeMemories(include);
   }
 
-  /**
-   * Writes the selected base to a file the user picks in the host's dialog.
-   * A closed dialog is a choice, not a failure: it leaves no message. A file
-   * the host could not write is a failure and says so.
-   */
-  public async exportBase(): Promise<void> {
-    if (this._exportBusy() || this._importBusy()) return;
-    const baseId = this._selectedBaseId();
-    if (baseId === null) {
-      this._error.set('Choose a knowledge base first.');
-      return;
-    }
-    this._exportBusy.set(true);
-    this._error.set(null);
-    this.dismissReceipts();
-    try {
-      const result = this._includeMemories()
-        ? await this.rpc.exportBase(baseId, {
-            includeMemories: true,
-            workspaceRoot: this.workspaceRoot(),
-          })
-        : await this.rpc.exportBase(baseId);
-      if (result.failed) {
-        this._error.set(
-          'The file could not be saved. Check the folder and the free space, then try again.',
-        );
-        return;
-      }
-      if (!result.saved) return;
-      // Sharing memories is a choice for one file, not a standing setting.
-      this._includeMemories.set(false);
-      this._exportReceipt.set({
-        fileName: result.fileName ?? 'the file',
-        sourceCount: result.sourceCount,
-        documentCount: result.documentCount,
-        memoryCount: result.memoryCount,
-      });
-    } catch (error: unknown) {
-      this._error.set(messageOf(error, 'The knowledge base was not exported.'));
-    } finally {
-      this._exportBusy.set(false);
-    }
+  public exportBase(): Promise<void> {
+    return this.exchange.exportBase();
   }
 
-  /**
-   * Reads a file the user picks in the host's dialog into a NEW base, and
-   * selects it so its sources are on screen for review.
-   */
-  public async importBase(): Promise<void> {
-    if (this._exportBusy() || this._importBusy()) return;
-    this._importBusy.set(true);
-    this._error.set(null);
-    this.dismissReceipts();
-    try {
-      const result = await this.rpc.importBase(this.workspaceRoot());
-      if (!result.imported) return;
-      if (result.base === null) {
-        throw new Error('The host did not return the imported base.');
-      }
-      this._importReceipt.set({
-        baseName: result.base.name,
-        sourceCount: result.sourceCount,
-        documentCount: result.documentCount,
-        droppedLinkCount: result.droppedLinkCount,
-        renamed: result.renamed,
-        memoriesImported: result.memoriesImported,
-        memoryDuplicateCount: result.memoryDuplicateCount,
-      });
-      if (result.memoriesImported > 0) void this.refreshImportedMemories();
-      await this.adoptBase(result.base);
-    } catch (error: unknown) {
-      this._error.set(messageOf(error, 'The knowledge base was not imported.'));
-      // The host stores the base first and then the memories, so a failure can
-      // leave a new base and some held memories behind. Show what is there.
-      void this.reloadBaseTotals();
-      void this.refreshImportedMemories();
-    } finally {
-      this._importBusy.set(false);
-    }
+  public importBase(): Promise<void> {
+    return this.exchange.importBase();
   }
 
-  // -------------------------------------------------------------------------
-  // Imported memories
-  // -------------------------------------------------------------------------
-
-  /** Reads the memories that wait for review. It never accepts one. */
-  public async refreshImportedMemories(): Promise<void> {
-    this.importedMemoriesRequested = true;
-    const root = this.workspaceRoot();
-    const seq = ++this.memoryReadSeq;
-    const stale = () =>
-      seq !== this.memoryReadSeq || this.workspaceRoot() !== root;
-    try {
-      const { items, total } = await this.rpc.listImportedMemories(root);
-      if (stale()) return;
-      this._importedMemories.set(items);
-      this._importedMemoriesTotal.set(total);
-    } catch (error: unknown) {
-      // Never replace the message of the action that asked for this read.
-      if (!stale() && this._error() === null) {
-        this._error.set(
-          messageOf(error, 'The imported memories could not be read.'),
-        );
-      }
-    }
+  public refreshImportedMemories(): Promise<void> {
+    return this.exchange.refreshImportedMemories();
   }
 
-  public async acceptImportedMemories(ids: readonly string[]): Promise<void> {
-    await this.acceptMemories(ids, ids.length === 1 ? ids[0] : null);
+  public acceptImportedMemories(ids: readonly string[]): Promise<void> {
+    return this.exchange.acceptImportedMemories(ids);
   }
 
-  /** Accepts the memories that are listed now, not the ones beyond the cap. */
-  public async acceptAllImportedMemories(): Promise<void> {
-    await this.acceptMemories(this.listedMemoryIds(), null);
+  public acceptAllImportedMemories(): Promise<void> {
+    return this.exchange.acceptAllImportedMemories();
   }
 
-  public async discardImportedMemory(id: string): Promise<void> {
-    await this.discardMemories([id], id);
+  public discardImportedMemory(id: string): Promise<void> {
+    return this.exchange.discardImportedMemory(id);
   }
 
-  /** Discards the memories that are listed now, not the ones beyond the cap. */
-  public async discardAllImportedMemories(): Promise<void> {
-    await this.discardMemories(this.listedMemoryIds(), null);
-  }
-
-  private async acceptMemories(
-    requested: readonly string[],
-    memoryId: string | null,
-  ): Promise<void> {
-    const ids = this.onlyListed(requested);
-    if (ids.length === 0 || this._memoryAction() !== null) return;
-    this.startMemoryAction({ kind: 'accept', memoryId });
-    try {
-      const { restored } = await this.rpc.acceptImportedMemories(
-        ids,
-        this.workspaceRoot(),
-      );
-      this.dropImportedMemories(ids);
-      if (restored > 0) {
-        this._memoryReviewReceipt.set({ kind: 'accept', count: restored });
-      }
-      if (restored < ids.length) {
-        this._error.set(
-          `Accepted ${restored} of ${ids.length}. The rest are no longer held for review.`,
-        );
-      }
-    } catch (error: unknown) {
-      this._error.set(messageOf(error, 'The memories were not accepted.'));
-    }
-    await this.endMemoryAction();
-  }
-
-  /** One call per memory. It stops at the first failure and keeps the rest. */
-  private async discardMemories(
-    requested: readonly string[],
-    memoryId: string | null,
-  ): Promise<void> {
-    const ids = this.onlyListed(requested);
-    if (ids.length === 0 || this._memoryAction() !== null) return;
-    this.startMemoryAction({ kind: 'discard', memoryId });
-    let count = 0;
-    try {
-      for (const id of ids) {
-        await this.rpc.discardImportedMemory(id);
-        this.dropImportedMemories([id]);
-        count += 1;
-      }
-    } catch (error: unknown) {
-      this._error.set(messageOf(error, 'The memories were not discarded.'));
-    }
-    if (count > 0) this._memoryReviewReceipt.set({ kind: 'discard', count });
-    await this.endMemoryAction();
-  }
-
-  private startMemoryAction(action: KnowledgeMemoryAction): void {
-    this._memoryAction.set(action);
-    this._error.set(null);
-    this.dismissReceipts();
-  }
-
-  private async endMemoryAction(): Promise<void> {
-    await this.refreshImportedMemories();
-    this._memoryAction.set(null);
-  }
-
-  private listedMemoryIds(): readonly string[] {
-    return this._importedMemories().map((memory) => memory.id);
-  }
-
-  /** Discard deletes ANY memory by id, so only listed ids may reach the host. */
-  private onlyListed(ids: readonly string[]): readonly string[] {
-    const listed = new Set(this.listedMemoryIds());
-    return ids.filter((id) => listed.has(id));
-  }
-
-  /** Takes settled rows off the screen even when the next read fails. */
-  private dropImportedMemories(ids: readonly string[]): void {
-    this.memoryReadSeq += 1;
-    const settled = new Set(ids);
-    const before = this._importedMemories();
-    const after = before.filter((memory) => !settled.has(memory.id));
-    this._importedMemories.set(after);
-    this._importedMemoriesTotal.update((total) =>
-      Math.max(after.length, total - (before.length - after.length)),
-    );
+  public discardAllImportedMemories(): Promise<void> {
+    return this.exchange.discardAllImportedMemories();
   }
 
   // -------------------------------------------------------------------------
@@ -1036,7 +776,7 @@ export class KnowledgeStateService implements MessageHandler {
       const stored = await this.rpc.commitSource(sourceId);
       this._commitReceipt.set({ sourceTitle: title, ...stored });
       // It says nothing is searchable yet, which this commit made untrue.
-      this._importReceipt.set(null);
+      this.exchange.clearImportReceipt();
       // Storing runs the embed stage, which publishes progress ticks. Leaving
       // the last one on screen would say "Building the local index" under a
       // receipt that says the work is done.
@@ -1052,249 +792,34 @@ export class KnowledgeStateService implements MessageHandler {
   }
 
   // -------------------------------------------------------------------------
-  // Project binding (U8)
+  // Project binding and decision states (see `KnowledgeBindingState`)
   // -------------------------------------------------------------------------
 
   public refreshBinding(): Promise<void> {
-    return this.readBinding(false);
+    return this.binding.refreshBinding();
   }
 
-  /**
-   * `keepWriteError` is for the read that follows a write: a failure of that
-   * read must not replace the message of a write that failed.
-   */
-  private async readBinding(keepWriteError: boolean): Promise<void> {
-    this.bindingRequested = true;
-    const root = this.workspaceRoot();
-    const seq = ++this.bindingReadSeq;
-    const applied = this.bindingWriteApplied;
-    const failures = this.bindingWriteFailures;
-    // A response is old when the project changed or when a newer read began.
-    const isOld = (): boolean =>
-      this.workspaceRoot() !== root || seq !== this.bindingReadSeq;
-    // A write that was applied after this read began leaves the response
-    // without its effect. A write result only describes one base, so the
-    // screen needs a read that began after the write.
-    const isBeforeWrite = (): boolean => applied !== this.bindingWriteApplied;
-    try {
-      const binding = await this.rpc.getBinding({ workspaceRoot: root });
-      if (isOld()) return;
-      if (isBeforeWrite()) return this.readBinding(keepWriteError);
-      this._boundBaseId.set(binding.baseId);
-      this._bindingEnabled.set(binding.enabled);
-      this._disclosureAckAt.set(binding.disclosureAckAt);
-      this._decisionBranch.set(binding.decisionBranch);
-    } catch (error: unknown) {
-      // degradation-audit: reported - the error reaches the user through
-      // `_error`; the bare `return` above only drops a response that a newer
-      // read or a project switch has replaced.
-      if (isOld()) return;
-      if (isBeforeWrite()) return this.readBinding(keepWriteError);
-      // A write failed after this read began. Its message tells the user what
-      // to do, so a read failure does not replace it.
-      if (failures !== this.bindingWriteFailures) return;
-      // The read that follows a failed write keeps that write's message.
-      if (keepWriteError && this._error() !== null) return;
-      this._error.set(
-        messageOf(error, 'The project setting could not be read.'),
-      );
-    }
-  }
-
-  /**
-   * Turn a base on or off for this project.
-   *
-   * `disclosureAcknowledged` is passed only when enabling: the host refuses to
-   * turn a base on until the user has seen that retrieved passages are sent to
-   * the chat model (U8). Turning one off needs no acknowledgement.
-   */
-  public async setBinding(
+  public setBinding(
     baseId: string,
     enabled: boolean,
     disclosureAcknowledged = false,
   ): Promise<void> {
-    const root = this.workspaceRoot();
-    await this.writeBinding(
-      baseId,
-      root,
-      () =>
-        this.rpc.setBinding({
-          baseId,
-          workspaceRoot: root,
-          enabled,
-          ...(enabled ? { disclosureAcknowledged } : {}),
-        }),
-      'The project setting was not changed.',
-    );
+    return this.binding.setBinding(baseId, enabled, disclosureAcknowledged);
   }
 
-  /**
-   * Records the decision state for this project.
-   *
-   * It rides on `setBinding` rather than a method of its own, because the state
-   * belongs to the same binding row: there is one answer per project, not one
-   * per base. Turning a base off never clears it.
-   */
-  public async setDecisionBranch(
+  public setDecisionBranch(
     baseId: string,
     decisionBranch: KnowledgeReleaseBranchWire,
   ): Promise<void> {
-    // The decision rides on the binding row of the base that is ON, not on the
-    // one the picker happens to show: the gate reads the enabled row, so a
-    // decision written anywhere else would be inert, and writing it against
-    // another base would report that base as off for the project.
-    const target = this._boundBaseId() ?? baseId;
-    const enabled = this._bindingEnabled() && this._boundBaseId() === target;
-    const root = this.workspaceRoot();
-    await this.writeBinding(
-      target,
-      root,
-      () =>
-        this.rpc.setBinding({
-          baseId: target,
-          workspaceRoot: root,
-          enabled,
-          // Re-stating an enable needs the acknowledgement again; the host keeps
-          // the earlier one, so this only matters for a base enabled before.
-          ...(enabled ? { disclosureAcknowledged: true } : {}),
-          decisionBranch,
-        }),
-      'The decision state was not saved.',
-    );
+    return this.binding.setDecisionBranch(baseId, decisionBranch);
   }
 
-  /**
-   * Sends one binding write and shows its result, unless the project changed
-   * or a newer write began. A newer write decides what the screen shows, so an
-   * older result, or an older failure, must not replace it.
-   */
-  private async writeBinding(
-    baseId: string,
-    root: string | null,
-    send: () => Promise<BindingResult>,
-    failure: string,
-  ): Promise<void> {
-    const write = ++this.bindingWriteStarted;
-    this.bindingWritesInFlight += 1;
-    try {
-      const result = await send();
-      if (this.workspaceRoot() !== root) return;
-      if (write !== this.bindingWriteStarted) {
-        // It reached the host. If the newer write fails, the screen needs a read.
-        this.bindingResyncRoot = root;
-        return;
-      }
-      // The mark stays: another write may still be in flight, and the host may
-      // have handled the writes in another order than their answers came back.
-      this.bindingWriteApplied += 1;
-      this.applyBinding(baseId, result);
-    } catch (error: unknown) {
-      // degradation-audit: reported - the error reaches the user through
-      // `_error`; the bare `return` only drops a failure of a write that a
-      // newer write or a project switch has replaced.
-      if (this.workspaceRoot() !== root || write !== this.bindingWriteStarted) {
-        return;
-      }
-      this._error.set(messageOf(error, failure));
-      this.bindingWriteFailures += 1;
-    } finally {
-      this.bindingWritesInFlight -= 1;
-      if (
-        this.bindingWritesInFlight === 0 &&
-        this.bindingResyncRoot !== undefined
-      ) {
-        const resync = this.bindingResyncRoot === this.workspaceRoot();
-        this.bindingResyncRoot = undefined;
-        if (resync) void this.readBinding(true);
-      }
-    }
+  public refreshDecisionStates(): Promise<void> {
+    return this.binding.refreshDecisionStates();
   }
 
-  /** Loads every per-area decision state for the open project. */
-  public async refreshDecisionStates(): Promise<void> {
-    this.decisionStatesRequested = true;
-    const root = this.workspaceRoot();
-    // U11: version 1 keys the states on the workspace root, so there is
-    // nothing to read without one. Silent, not an error: no project open is an
-    // ordinary state, not a failure.
-    if (!root) {
-      this._decisionAreas.set([]);
-      this._decisionStates.set([]);
-      return;
-    }
-    try {
-      const result = await this.rpc.listDecisionStates({ workspaceRoot: root });
-      // A slower earlier response must not land under a newer project.
-      if (this.workspaceRoot() !== root) return;
-      this._decisionAreas.set(result.areas);
-      this._decisionStates.set(result.states);
-    } catch (error: unknown) {
-      // degradation-audit: reported - the error reaches the user through
-      // `_error`; the bare `return` above only drops a response for a project
-      // they have already navigated away from.
-      if (this.workspaceRoot() !== root) return;
-      this._error.set(
-        messageOf(error, 'The decision states could not be read.'),
-      );
-    }
-  }
-
-  /**
-   * Sets or clears one area's state.
-   *
-   * `branch: null` CLEARS it. The class or product travels with the branch
-   * because the retrieval gate licenses vendors from those fields: a branch on
-   * its own moves `product-accepted` no further than `open`.
-   *
-   * This never writes to `.ptah/scope-decisions.md`. That file is the user's
-   * document and Ptah does not edit it.
-   */
-  public async setDecisionState(input: {
-    readonly area: string;
-    readonly branch: KnowledgeReleaseBranchWire | null;
-    readonly choice?: string | null;
-    readonly className?: string | null;
-  }): Promise<void> {
-    const root = this.workspaceRoot();
-    if (!root) return;
-    try {
-      const result = await this.rpc.setDecisionState({
-        workspaceRoot: root,
-        area: input.area,
-        branch: input.branch,
-        choice: input.choice ?? null,
-        className: input.className ?? null,
-      });
-      if (this.workspaceRoot() !== root) return;
-      this._decisionAreas.set(result.areas);
-      this._decisionStates.set(result.states);
-    } catch (error: unknown) {
-      this._error.set(messageOf(error, 'The decision state was not saved.'));
-    }
-  }
-
-  private applyBinding(
-    baseId: string,
-    result: {
-      readonly enabled: boolean;
-      readonly disclosureAckAt: number | null;
-      readonly decisionBranch: KnowledgeReleaseBranchWire | null;
-    },
-  ): void {
-    this._disclosureAckAt.set(result.disclosureAckAt);
-    this._decisionBranch.set(result.decisionBranch);
-    if (result.enabled) {
-      this._bindingEnabled.set(true);
-      this._boundBaseId.set(baseId);
-      return;
-    }
-    // A write that turned nothing on only speaks for the project when it
-    // concerned the base that was on. Otherwise another base is still on and
-    // saying "none" here would hide it.
-    if (this._boundBaseId() === null || this._boundBaseId() === baseId) {
-      this._bindingEnabled.set(false);
-      this._boundBaseId.set(null);
-    }
+  public setDecisionState(input: KnowledgeDecisionStateInput): Promise<void> {
+    return this.binding.setDecisionState(input);
   }
 
   /** A signal that falls back to `initial` the moment the project changes. */
@@ -1304,17 +829,4 @@ export class KnowledgeStateService implements MessageHandler {
       computation: () => initial,
     });
   }
-}
-
-interface BindingResult {
-  readonly enabled: boolean;
-  readonly disclosureAckAt: number | null;
-  readonly decisionBranch: KnowledgeReleaseBranchWire | null;
-}
-
-function messageOf(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message.trim() !== '') {
-    return error.message;
-  }
-  return fallback;
 }
