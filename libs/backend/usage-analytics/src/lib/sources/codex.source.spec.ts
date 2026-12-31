@@ -1003,6 +1003,49 @@ describe('CodexSource', () => {
     },
   );
 
+  it.each([
+    [
+      'withdraws the model after a turn_context appended to a torn record',
+      '{"type":"event_msg","payload":{"ty{"type":"turn_context","payload":{"model":"gpt-b"}}',
+      '',
+    ],
+    [
+      'withdraws the model after a turn_context with a null payload',
+      '{"type":"turn_context","payload":null}',
+      '',
+    ],
+    [
+      'withdraws the model after a torn record of unknown type',
+      '{"timestamp":"2026-10-20T00:0',
+      '',
+    ],
+    [
+      'keeps the model after a torn event_msg',
+      '{"timestamp":"2026-10-20T00:00:01Z","type":"event_msg","payload":{"ty',
+      'gpt-a',
+    ],
+    ['keeps the model after a blank line', '  ', 'gpt-a'],
+  ])('%s', async (_name, unreadable, expected) => {
+    await fs.writeFile(
+      path.join(await rolloutFolder(), rolloutName('wanted')),
+      [
+        JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-a' } }),
+        tokenCount('2026-10-20T00:00:01Z', { input_tokens: 1 }),
+        unreadable,
+        tokenCount('2026-10-20T00:00:02Z', { input_tokens: 2 }),
+      ].join('\n'),
+    );
+    const result = await new CodexSource(home).read(
+      '',
+      Date.parse('2026-10-20T00:00:00Z'),
+      Date.parse('2026-10-21T00:00:00Z'),
+    );
+    expect(result.contributions).toMatchObject([
+      { modelId: 'gpt-a', inputUncachedTokens: 1 },
+      { modelId: expected, inputUncachedTokens: 2 },
+    ]);
+  });
+
   it('keeps a stable event key when a session is copied to another rollout file', async () => {
     const folder = path.join(home, 'sessions', '2026', '10', '20');
     await fs.mkdir(folder, { recursive: true });

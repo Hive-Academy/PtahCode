@@ -54,6 +54,22 @@ const modelContext = z.object({ model: z.string().optional() });
 /** Bounds one model lookup, so large rollouts cannot use up the time budget of the summary. */
 const MODEL_HEAD_BYTES = 256 * 1024;
 const MAX_CACHED_LEDGER_MODELS = 20_000;
+/** These mirror `unreadableChange` in the rollout collector (`codex-rollout-usage.reader.ts`). */
+const RECORD_HEAD_BYTES = 1024;
+/** The first top-level `type`, after scalar fields only. */
+const RECORD_TYPE_RE =
+  /^\s*\{(?:\s*"[^"\\]+"\s*:\s*(?:"(?:[^"\\]|\\.)*"|[-+\d.eE]+|true|false|null)\s*,)*?\s*"type"\s*:\s*"([^"\\]*)"/;
+/** An unescaped model record, for example one appended to a torn line. */
+const MODEL_RECORD_RE = /"type"\s*:\s*"(?:turn_context|session_meta)"/;
+
+/** Whether an unreadable line can hide a model change, so the earlier model must not carry over. */
+function withdrawsModel(line: string): boolean {
+  if (!line.trim()) return false;
+  return (
+    !RECORD_TYPE_RE.test(line.slice(0, RECORD_HEAD_BYTES)) ||
+    MODEL_RECORD_RE.test(line)
+  );
+}
 
 const importRootSchema = z
   .object({
@@ -555,11 +571,13 @@ export class CodexSource implements UsageSource {
         raw = JSON.parse(line);
       } catch {
         malformed++;
+        if (withdrawsModel(line)) model = '';
         continue;
       }
       const entry = lineSchema.safeParse(raw);
       if (!entry.success) {
         malformed++;
+        if (withdrawsModel(line)) model = '';
         continue;
       }
       const { type } = entry.data;

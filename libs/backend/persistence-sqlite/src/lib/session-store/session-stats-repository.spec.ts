@@ -456,8 +456,11 @@ describe('SessionStatsRepository', () => {
         rows.map((row) => ({
           modelId: row.modelId,
           needsPrice: row.needsPrice,
+          producer: row.producer,
         })),
-      ).toEqual([{ modelId: 'gpt-5', needsPrice: 1 }]);
+      ).toEqual([
+        { modelId: 'gpt-5', needsPrice: 1, producer: 'transcript-replay' },
+      ]);
     } finally {
       store.close();
     }
