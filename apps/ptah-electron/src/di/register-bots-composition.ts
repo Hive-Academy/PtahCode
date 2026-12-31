@@ -14,6 +14,7 @@ import {
   BOT_TRANSCRIPT_READER_TOKEN,
   BotsRpcHandlers,
   type BotTranscriptReaderPort,
+  createBotChangedBroadcaster,
   createBotConversationChangedBroadcaster,
   registerBotAdapters,
   registerBotDraftAdapters,
@@ -32,6 +33,9 @@ export function registerBotsComposition(
   logger: Logger,
 ): void {
   registerBotAdapters(container);
+  // Tells the renderer that a bot was changed. Both writers report here: the
+  // bots RPC (also for a remote client) and the accept step of a bot draft.
+  const onBotChanged = createBotChangedBroadcaster(container);
   // Each conversation change is pushed to the host renderer
   // (`bots:conversation-changed`); the bot panel no longer polls.
   registerBotsServices(container, {
@@ -42,7 +46,7 @@ export function registerBotsComposition(
   // only here, in the desktop host, because only the desktop window can show
   // the review card. The CLI host leaves them unbound.
   registerBotDraftNotification(container);
-  registerBotDraftAdapters(container);
+  registerBotDraftAdapters(container, { onBotChanged });
   registerBotDraftToolBindings(container);
   container.register(BotsRpcHandlers, {
     useFactory: instanceCachingFactory(
@@ -61,6 +65,7 @@ export function registerBotsComposition(
             workspaceAuthorization: c.resolve<BotWorkspaceAuthorizationPort>(
               BOTS_TOKENS.WORKSPACE_AUTHORIZATION,
             ),
+            onBotChanged,
           },
         ),
     ),

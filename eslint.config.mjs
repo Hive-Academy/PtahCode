@@ -279,6 +279,10 @@ export default [
             // Electron shell badge reads are eager; the Machines view loads
             // through `loadComponent`. The entry exports no component.
             '@ptah-extension/machines-ui/services',
+            // TASK_2026_2716: BotChangesFeed (MESSAGE_HANDLERS) must register
+            // at bootstrap; the Bots page loads through `loadComponent`. The
+            // entry exports no component.
+            '@ptah-extension/bots-ui/services',
             // TASK_2026_2577: KnowledgeStateService is a MESSAGE_HANDLERS entry
             // for `knowledge:progress` and must register at bootstrap; the
             // Setup Hub base selector reads the SAME root instance as the

@@ -184,6 +184,8 @@ export const BotRolloverPromptSchema = z.strictObject({
   usedTokens: NonNegativeIntSchema,
   limitTokens: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
 });
+/** Whether a bot can take new messages, as its stored record says. */
+export const BotRecordStateSchema = z.enum(['enabled', 'disabled', 'archived']);
 export const BotConversationSchema = z.strictObject({
   id: UuidSchema,
   botId: BotIdSchema,
@@ -196,6 +198,8 @@ export const BotConversationSchema = z.strictObject({
   activeLink: BotSessionLinkSchema.nullable(),
   rolloverPrompt: BotRolloverPromptSchema.nullable(),
   lastRolloverFailure: TextSchema.nullable(),
+  /** State of the bot when the snapshot was made. Absent from older hosts. */
+  botState: BotRecordStateSchema.optional(),
 });
 export const BotMessageModeSchema = z.enum(['queue', 'steer', 'if-idle']);
 export const BotRolloverOutcomeSchema = z.enum(['rolled-over', 'kept']);
@@ -282,6 +286,12 @@ export const BOTS_CONVERSATION_CHANGED_EVENT =
   'bots:conversation-changed' as const;
 export const BotsConversationChangedEventSchema = z.strictObject({
   conversation: BotConversationSchema,
+});
+/** Push event sent after every successful change of an existing bot record. */
+export const BOTS_BOT_CHANGED_EVENT = 'bots:bot-changed' as const;
+export const BotsBotChangedEventSchema = z.strictObject({
+  botId: BotIdSchema,
+  state: z.enum([...BotRecordStateSchema.options, 'deleted']),
 });
 export const BotTranscriptRoleSchema = z.enum(['user', 'assistant']);
 export const BotTranscriptEntrySchema = z.strictObject({

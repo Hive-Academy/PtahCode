@@ -13,6 +13,7 @@ import type {
   BotMessageMode,
   BotRun,
   BotSessionLink,
+  BotsBotChangedEvent,
   BotsRolloverResult,
   BotsRunsResult,
   BotsStartResult,
@@ -45,6 +46,7 @@ import {
   type SuspendedTailCursor,
   type TranscriptPageBound,
 } from './bot-conversation-store.helpers';
+import { BotChangesFeed } from './bot-changes-feed';
 import { BotsClient } from './bots-client';
 import { botErrorMessage, type BotFailure } from './bot-error-messages';
 import { safeRpcCall } from './bots-store-helpers';
@@ -70,6 +72,8 @@ export class BotConversationStore {
   private readonly _botId = signal<string | null>(null);
   private readonly _workspaceRoot = signal<string | null>(null);
   private readonly _conversation = signal<BotConversation | null>(null);
+  private readonly _botState = signal<BotsBotChangedEvent | null>(null);
+  private readonly _openBlocked = signal(false);
   private readonly _runs = signal<readonly BotRun[]>([]);
   private readonly _links = signal<readonly BotSessionLink[]>([]);
   private readonly _nextCursor = signal<string | null>(null);
@@ -87,6 +91,10 @@ export class BotConversationStore {
   >(new Map());
 
   private openSequence = 0;
+  /** Counts pushes, so that an older snapshot cannot undo a push. */
+  private botStateRevision = 0;
+  /** False while the bot is only watched (see `watch`). */
+  private openRequested = false;
   private mutationSequence = 0;
   private statusSequence = 0;
   private sendSequence = 0;
@@ -121,6 +129,13 @@ export class BotConversationStore {
   public readonly botId = this._botId.asReadonly();
   public readonly workspaceRoot = this._workspaceRoot.asReadonly();
   public readonly conversation = this._conversation.asReadonly();
+  /**
+   * Latest known state of the bot that was opened last. It names its bot,
+   * because `deleted` stays after the conversation is cleared.
+   */
+  public readonly botState = this._botState.asReadonly();
+  /** True when the last open was refused because the bot is off. */
+  public readonly openBlocked = this._openBlocked.asReadonly();
   public readonly runs = this._runs.asReadonly();
   public readonly links = this._links.asReadonly();
   public readonly nextCursor = this._nextCursor.asReadonly();
@@ -167,7 +182,11 @@ export class BotConversationStore {
   });
 
   public constructor() {
+    const unsubscribe = inject(BotChangesFeed).onChange((event) =>
+      this.applyBotChange(event),
+    );
     this.destroyRef.onDestroy(() => {
+      unsubscribe();
       this.destroyed = true;
       this.clear();
     });
@@ -175,6 +194,40 @@ export class BotConversationStore {
 
   public start(botId: string, workspaceRoot: string): Promise<boolean> {
     return this.open(botId, workspaceRoot);
+  }
+
+  /**
+   * Opens the conversation, unless this bot and folder already were opened.
+   * An open that was refused because the bot was off runs again.
+   */
+  public ensureOpen(botId: string, workspaceRoot: string): void {
+    if (
+      this.openRequested &&
+      !this._openBlocked() &&
+      this.isTarget(botId, workspaceRoot)
+    ) {
+      return;
+    }
+    void this.open(botId, workspaceRoot);
+  }
+
+  /**
+   * Remembers a bot that cannot be opened now, so that its pushes are not
+   * dropped. Sends no request.
+   */
+  public watch(botId: string, workspaceRoot: string): void {
+    const known = this._botState();
+    if (known?.botId === botId && known.state === 'deleted') return;
+    if (this.isTarget(botId, workspaceRoot)) return;
+    this.clear();
+    this._botId.set(botId);
+    this._workspaceRoot.set(workspaceRoot);
+  }
+
+  /** Forgets a bot that has no conversation because it is or was off. */
+  public releaseUnopened(): void {
+    if (this._botId() === null || this._conversation() !== null) return;
+    if (!this.openRequested || this._openBlocked()) this.clear();
   }
 
   public async open(botId: string, workspaceRoot: string): Promise<boolean> {
@@ -200,6 +253,9 @@ export class BotConversationStore {
     this.pollTickCount = 0;
     this.stopPolling();
 
+    if (this._botId() !== botId) this._botState.set(null);
+    this.openRequested = true;
+    this._openBlocked.set(false);
     this._botId.set(botId);
     this._workspaceRoot.set(workspaceRoot);
     this._conversation.set(null);
@@ -217,6 +273,7 @@ export class BotConversationStore {
     this._rollingOver.set(false);
     this._loadingHistory.set(false);
 
+    const botStateRevision = this.botStateRevision;
     let startResult: RpcResult<BotsStartResult>;
     try {
       startResult = await safeRpcCall(() =>
@@ -230,15 +287,27 @@ export class BotConversationStore {
     if (token !== this.openSequence) return false;
 
     if (!startResult.isSuccess()) {
-      this._error.set({
-        code: startResult.errorCode,
-        message: botErrorMessage(startResult.errorCode),
-      });
+      const code = startResult.errorCode;
+      // The panel shows these refusals as the state of the bot, not as an error.
+      if (code === 'BOT_NOT_FOUND') {
+        this.dropDeletedBot(botId);
+      } else if (code === 'BOT_DISABLED' || code === 'BOT_ARCHIVED') {
+        this._openBlocked.set(true);
+        // A push that arrived after the request was sent is newer.
+        if (botStateRevision === this.botStateRevision) {
+          this.setBotState({
+            botId,
+            state: code === 'BOT_DISABLED' ? 'disabled' : 'archived',
+          });
+        }
+      } else {
+        this.showError(code);
+      }
       return false;
     }
 
     const mutationToken = this.mutationSequence;
-    this._conversation.set(startResult.data.conversation);
+    this.applyConversation(startResult.data.conversation, botStateRevision);
     return this.syncAfterMutation(token, mutationToken);
   }
 
@@ -285,6 +354,7 @@ export class BotConversationStore {
       uncertain: wasUncertain,
     };
 
+    const botStateRevision = this.botStateRevision;
     try {
       const result = await safeRpcCall(() =>
         this.client.message({
@@ -322,10 +392,7 @@ export class BotConversationStore {
         } else {
           this.retireClientMessageId(clientMessageId);
         }
-        this._error.set({
-          code: result.errorCode,
-          message: botErrorMessage(result.errorCode),
-        });
+        this.showError(result.errorCode);
         await this.refreshStatusInternal(openToken, mutationToken);
         if (
           openToken === this.openSequence &&
@@ -337,7 +404,7 @@ export class BotConversationStore {
       }
 
       this.retireClientMessageId(clientMessageId);
-      this._conversation.set(result.data.conversation);
+      this.applyConversation(result.data.conversation, botStateRevision);
       await this.syncAfterMutation(openToken, mutationToken);
       if (openToken !== this.openSequence || sendToken !== this.sendSequence) {
         return false;
@@ -354,10 +421,7 @@ export class BotConversationStore {
           : null;
       if (failedNeverStarted !== null) {
         const errorCode = failedNeverStarted.error || undefined;
-        this._error.set({
-          code: errorCode,
-          message: botErrorMessage(errorCode),
-        });
+        this.showError(errorCode);
         return false;
       }
       // A run that is already cancelled (either before this reply arrived or by
@@ -383,6 +447,7 @@ export class BotConversationStore {
     this._error.set(null);
     this._stopping.set(true);
 
+    const botStateRevision = this.botStateRevision;
     let result: RpcResult<BotsStopResult>;
     try {
       result = await safeRpcCall(() =>
@@ -403,10 +468,7 @@ export class BotConversationStore {
 
     ++this.statusSequence;
     if (!result.isSuccess()) {
-      this._error.set({
-        code: result.errorCode,
-        message: botErrorMessage(result.errorCode),
-      });
+      this.showError(result.errorCode);
       await this.refreshStatusInternal(openToken, mutationToken);
       if (
         openToken === this.openSequence &&
@@ -427,7 +489,7 @@ export class BotConversationStore {
       ++this.rolloverSequence;
       this._rollingOver.set(false);
     }
-    this._conversation.set(result.data.conversation);
+    this.applyConversation(result.data.conversation, botStateRevision);
     this._cancelledByStop.set(result.data.cancelled);
     this.syncPolling();
 
@@ -450,6 +512,7 @@ export class BotConversationStore {
     this._rollingOver.set(true);
     this.syncPolling();
 
+    const botStateRevision = this.botStateRevision;
     let result: RpcResult<BotsRolloverResult>;
     try {
       result = await safeRpcCall(() =>
@@ -479,10 +542,7 @@ export class BotConversationStore {
         : this.mutationSequence;
     ++this.statusSequence;
     if (!result.isSuccess()) {
-      this._error.set({
-        code: result.errorCode,
-        message: botErrorMessage(result.errorCode),
-      });
+      this.showError(result.errorCode);
       await this.refreshStatusInternal(openToken, activeMutation);
       if (
         openToken === this.openSequence &&
@@ -493,7 +553,7 @@ export class BotConversationStore {
       return null;
     }
 
-    this._conversation.set(result.data.conversation);
+    this.applyConversation(result.data.conversation, botStateRevision);
     if (result.data.outcome === 'kept') {
       this._rolloverNotice.set({
         outcome: 'kept',
@@ -604,9 +664,12 @@ export class BotConversationStore {
     this.transcriptRunFreshness.clear();
     this.pollTickCount = 0;
     this.stopPolling();
+    this.openRequested = false;
+    this._openBlocked.set(false);
     this._botId.set(null);
     this._workspaceRoot.set(null);
     this._conversation.set(null);
+    this._botState.set(null);
     this._runs.set([]);
     this._links.set([]);
     this._nextCursor.set(null);
@@ -622,6 +685,66 @@ export class BotConversationStore {
     this._transcriptByRunId.set(new Map());
   }
 
+  private isTarget(botId: string, workspaceRoot: string): boolean {
+    return this._botId() === botId && this._workspaceRoot() === workspaceRoot;
+  }
+
+  private applyConversation(
+    conversation: BotConversation,
+    botStateRevision: number,
+  ): void {
+    this._conversation.set(conversation);
+    const { botId, botState } = conversation;
+    // A push that arrived after the request was sent is newer.
+    if (botState && botStateRevision === this.botStateRevision) {
+      this.setBotState({ botId, state: botState });
+    }
+  }
+
+  private setBotState(event: BotsBotChangedEvent): void {
+    this._botState.set(event);
+    // The notice of the panel replaces an error that says the same.
+    if (this.isShownAsBotState(this._error()?.code)) this._error.set(null);
+  }
+
+  private showError(code: BotFailure['code']): void {
+    if (this.isShownAsBotState(code)) return;
+    this._error.set({ code, message: botErrorMessage(code) });
+  }
+
+  private isShownAsBotState(code: BotFailure['code']): boolean {
+    const state = this._botState()?.state;
+    return (
+      (code === 'BOT_DISABLED' || code === 'BOT_ARCHIVED') &&
+      (state === 'disabled' || state === 'archived')
+    );
+  }
+
+  /**
+   * Applies a change of the bot: a push, or a newer record that the panel got.
+   * It never opens a conversation; the panel that is shown does that.
+   */
+  public applyBotChange(event: BotsBotChangedEvent): void {
+    if (event.botId !== this._botId()) return;
+    ++this.botStateRevision;
+    if (event.state === 'deleted') {
+      this.dropDeletedBot(event.botId);
+      return;
+    }
+    this.setBotState(event);
+  }
+
+  /**
+   * The bot was deleted: nothing to poll or to show. An error that a failed
+   * send recorded stays visible.
+   */
+  private dropDeletedBot(botId: string): void {
+    const error = this._error();
+    this.clear();
+    this._error.set(error);
+    this._botState.set({ botId, state: 'deleted' });
+  }
+
   private async refreshStatusInternal(
     openToken: number,
     mutationToken = this.mutationSequence,
@@ -630,6 +753,7 @@ export class BotConversationStore {
     const workspaceRoot = this._workspaceRoot();
     if (!botId || !workspaceRoot) return false;
     const statusToken = ++this.statusSequence;
+    const botStateRevision = this.botStateRevision;
     const result = await safeRpcCall(() =>
       this.client.status({ botId, workspaceRoot }),
     );
@@ -641,15 +765,11 @@ export class BotConversationStore {
       return false;
     }
     if (!result.isSuccess() && result.errorCode === 'BOT_NOT_FOUND') {
-      // The bot was deleted: nothing to poll or to show. An error that a
-      // failed send recorded stays visible.
-      const error = this._error();
-      this.clear();
-      this._error.set(error);
+      this.dropDeletedBot(botId);
       return false;
     }
     if (result.isSuccess() && result.data.conversation !== null) {
-      this._conversation.set(result.data.conversation);
+      this.applyConversation(result.data.conversation, botStateRevision);
     }
     return true;
   }

@@ -3,11 +3,7 @@ import {
   type BotConversationSnapshot,
   type BotRunRepository,
 } from '@ptah-extension/persistence-sqlite';
-import type {
-  BotConversation,
-  BotRecord,
-  RpcUserErrorCode,
-} from '@ptah-extension/shared';
+import type { BotConversation, RpcUserErrorCode } from '@ptah-extension/shared';
 import {
   logInternalBotFailure,
   sanitizePublicFailureReason,
@@ -18,7 +14,10 @@ import type {
   BotHostIdentity,
   BotSessionHostPort,
 } from './bot-ports';
-import type { BotRunConfigResolver } from './bot-run-config';
+import type {
+  BotConversationSubject,
+  BotRunConfigResolver,
+} from './bot-run-config';
 import { BotDomainError } from './bot-schema-upgrades';
 
 export const ROLLOVER_SUMMARY_TIMEOUT_MS = 120_000;
@@ -46,7 +45,7 @@ export interface BotRolloverDependencies {
   ) => Promise<void>;
   readonly toConversation: (
     snapshot: BotConversationSnapshot,
-    bot: Pick<BotRecord, 'id' | 'name' | 'revision'>,
+    bot: BotConversationSubject,
   ) => BotConversation;
   readonly logger?: BotDiagnosticLogger;
 }

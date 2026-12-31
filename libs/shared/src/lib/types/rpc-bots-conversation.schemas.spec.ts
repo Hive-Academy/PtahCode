@@ -4,6 +4,7 @@ import {
   BOT_RUNS_MAX_LIMIT,
   BOT_TRANSCRIPT_MAX_LIMIT,
   BOT_TRANSCRIPT_TEXT_MAX_LENGTH,
+  BOTS_BOT_CHANGED_EVENT,
   BOTS_CONVERSATION_CHANGED_EVENT,
   BotConversationSchema,
   BotResolvedConfigSchema,
@@ -12,6 +13,7 @@ import {
   BotRunStateSchema,
   BotSessionLinkSchema,
   BotTranscriptEntrySchema,
+  BotsBotChangedEventSchema,
   BotsConversationRpcSchemas,
   BotsConversationChangedEventSchema,
   BotsMessageParamsSchema,
@@ -584,5 +586,37 @@ describe('bot conversation contracts', () => {
     expect(BotsConversationChangedEventSchema.safeParse({}).success).toBe(
       false,
     );
+  });
+
+  it('accepts a conversation with and without the bot state', () => {
+    expect(BotConversationSchema.parse(conversation).botState).toBeUndefined();
+    for (const botState of ['enabled', 'disabled', 'archived']) {
+      expect(
+        BotConversationSchema.parse({ ...conversation, botState }).botState,
+      ).toBe(botState);
+    }
+    expect(
+      BotConversationSchema.safeParse({ ...conversation, botState: 'deleted' })
+        .success,
+    ).toBe(false);
+  });
+
+  it('names the bot-changed push event and validates its payload', () => {
+    expect(BOTS_BOT_CHANGED_EVENT).toBe('bots:bot-changed');
+    for (const state of ['enabled', 'disabled', 'archived', 'deleted']) {
+      expect(BotsBotChangedEventSchema.parse({ botId, state })).toEqual({
+        botId,
+        state,
+      });
+    }
+    for (const bad of [
+      {},
+      { botId },
+      { botId, state: 'paused' },
+      { botId: 'not-a-uuid', state: 'enabled' },
+      { botId, state: 'enabled', extra: true },
+    ]) {
+      expect(BotsBotChangedEventSchema.safeParse(bad).success).toBe(false);
+    }
   });
 });

@@ -18,7 +18,6 @@ import {
   BotsStopParamsSchema,
   BotsWithdrawParamsSchema,
   type BotConversation,
-  type BotRecord,
   type BotRolloverPrompt,
   type BotRunChannel,
   type BotRunSource,
@@ -53,6 +52,7 @@ import {
   toBotConversation,
   toBotRun,
   toBotSessionLink,
+  type BotConversationSubject,
 } from './bot-run-config';
 import { BotRunPump, type BotPumpTarget } from './bot-run-pump';
 import { BotDomainError } from './bot-schema-upgrades';
@@ -1008,7 +1008,7 @@ export class BotConversationService {
 
   private buildConversation(
     snapshot: BotConversationSnapshot,
-    bot: Pick<BotRecord, 'id' | 'name' | 'revision'>,
+    bot: BotConversationSubject,
   ): BotConversation {
     let rolloverPrompt: BotRolloverPrompt | null = null;
     if (snapshot.activeLink?.sessionId) {

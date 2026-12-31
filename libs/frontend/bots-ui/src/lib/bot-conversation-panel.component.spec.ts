@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { RpcResult } from '@ptah-extension/core';
+import { BOTS_BOT_CHANGED_EVENT } from '@ptah-extension/shared';
 import type {
   BotConversation,
   BotRun,
@@ -14,6 +15,7 @@ import type {
   BotsTranscriptResult,
 } from '@ptah-extension/shared';
 import { BotConversationPanelComponent } from './bot-conversation-panel.component';
+import { BotChangesFeed } from './bot-changes-feed';
 import { BotConversationStore } from './bot-conversation.store';
 import { BotsClient } from './bots-client';
 
@@ -1636,5 +1638,329 @@ describe('BotConversationPanelComponent', () => {
       root.querySelector<HTMLButtonElement>('[data-testid="bot-stop-btn"]')
         ?.disabled,
     ).toBe(false);
+  });
+
+  describe('bot changed in another place', () => {
+    const activeRun = makeRun({
+      id: '00000000-0000-4000-8000-000000000191',
+      sequence: 2,
+      state: 'running',
+      prompt: 'Active work',
+      endedAt: null,
+    });
+    const workingConv = makeConversation({ phase: 'working', activeRun });
+
+    async function openWithDraft(conversation: BotConversation) {
+      start.mockResolvedValue(
+        new RpcResult<BotsStartResult>(true, { conversation }),
+      );
+      status.mockResolvedValue(
+        new RpcResult<BotsStatusResult>(true, { conversation }),
+      );
+      runs.mockResolvedValue(
+        new RpcResult<BotsRunsResult>(true, {
+          runs: [makeRun()],
+          links: [makeLink()],
+          nextCursor: null,
+        }),
+      );
+      const { fixture, root } = await setup();
+      const textarea = root.querySelector<HTMLTextAreaElement>('textarea');
+      if (!textarea) throw new Error('Missing composer');
+      textarea.value = 'Unsent text';
+      textarea.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      const push = async (state: string) => {
+        TestBed.inject(BotChangesFeed).handleMessage({
+          type: BOTS_BOT_CHANGED_EVENT,
+          payload: { botId: BOT_ID, state },
+        });
+        fixture.detectChanges();
+        await fixture.whenStable();
+        fixture.detectChanges();
+      };
+      const off = (id: string) =>
+        root.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
+          ?.disabled;
+      const notice = () =>
+        root.querySelector('[data-testid="bot-conversation-disabled"]')
+          ?.textContent;
+      return { fixture, root, textarea, push, off, notice };
+    }
+
+    it.each([
+      ['disabled', 'This bot is disabled. Enable it before talking to it.'],
+      ['archived', 'This bot is archived. Restore it before talking to it.'],
+    ])(
+      'turns the message controls off on a %s push, keeps Stop, draft and history, and recovers',
+      async (state, text) => {
+        const panel = await openWithDraft(workingConv);
+        expect(panel.notice()).toBeUndefined();
+        expect(panel.off('bot-send-btn')).toBe(false);
+        expect(panel.off('bot-steer-btn')).toBe(false);
+
+        await panel.push(state);
+
+        expect(panel.notice()).toContain(text);
+        expect(panel.textarea.disabled).toBe(true);
+        expect(panel.off('bot-send-btn')).toBe(true);
+        expect(panel.off('bot-steer-btn')).toBe(true);
+        expect(panel.off('bot-stop-btn')).toBe(false);
+        expect(panel.textarea.value).toBe('Unsent text');
+        expect(
+          panel.root.querySelector('[data-testid="bot-history-run"]')
+            ?.textContent,
+        ).toContain('Earlier turn');
+
+        await panel.push('enabled');
+
+        expect(panel.notice()).toBeUndefined();
+        expect(panel.textarea.disabled).toBe(false);
+        expect(panel.textarea.value).toBe('Unsent text');
+        expect(panel.off('bot-send-btn')).toBe(false);
+        expect(panel.off('bot-steer-btn')).toBe(false);
+        expect(start).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('turns Rollover off while the bot is disabled', async () => {
+      const panel = await openWithDraft(makeConversation());
+      expect(panel.off('bot-rollover-btn')).toBe(false);
+      await panel.push('disabled');
+      expect(panel.off('bot-rollover-btn')).toBe(true);
+      await panel.push('enabled');
+      expect(panel.off('bot-rollover-btn')).toBe(false);
+    });
+
+    it('comes back after an enable elsewhere while the bot input is still disabled', async () => {
+      const panel = await openWithDraft(makeConversation());
+      await panel.push('disabled');
+      panel.fixture.componentRef.setInput('bot', {
+        ...baseBot,
+        enabled: false,
+      });
+      panel.fixture.detectChanges();
+      expect(panel.notice()).toContain('disabled');
+      await panel.push('enabled');
+      expect(panel.notice()).toBeUndefined();
+      expect(panel.off('bot-send-btn')).toBe(false);
+    });
+
+    it.each([
+      ['an enable push', true],
+      ['an enable in this window without a push', false],
+    ])(
+      'opens a bot that was already disabled in the list after %s',
+      async (_name, pushed) => {
+        const { fixture, root } = await setup({
+          bot: { ...baseBot, enabled: false },
+        });
+        expect(start).not.toHaveBeenCalled();
+
+        if (pushed) {
+          TestBed.inject(BotChangesFeed).handleMessage({
+            type: BOTS_BOT_CHANGED_EVENT,
+            payload: { botId: BOT_ID, state: 'enabled' },
+          });
+        } else {
+          fixture.componentRef.setInput('bot', baseBot);
+        }
+        fixture.detectChanges();
+        await fixture.whenStable();
+        fixture.detectChanges();
+
+        expect(start).toHaveBeenCalledTimes(1);
+        expect(
+          root.querySelector('[data-testid="bot-conversation-disabled"]'),
+        ).toBeNull();
+        expect(
+          root.querySelector<HTMLTextAreaElement>('textarea')?.disabled,
+        ).toBe(false);
+      },
+    );
+
+    const disabledRefusal = () =>
+      new RpcResult<BotsStartResult>(false, undefined, 'x', 'BOT_DISABLED');
+    const pushState = (state: string) =>
+      TestBed.inject(BotChangesFeed).handleMessage({
+        type: BOTS_BOT_CHANGED_EVENT,
+        payload: { botId: BOT_ID, state },
+      });
+    type Fixture = Awaited<ReturnType<typeof setup>>['fixture'];
+    const settle = async (fixture: Fixture) => {
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    };
+    const noticeOf = (fixture: Fixture) =>
+      (fixture.nativeElement as HTMLElement).querySelector(
+        '[data-testid="bot-conversation-disabled"]',
+      )?.textContent;
+
+    it('lets a newer bot input replace an older store state', async () => {
+      const panel = await openWithDraft(makeConversation());
+      const { fixture } = panel;
+      await panel.push('enabled');
+      fixture.componentRef.setInput('bot', {
+        ...baseBot,
+        enabled: false,
+        revision: 4,
+      });
+      await settle(fixture);
+      expect(panel.notice()).toContain('disabled');
+
+      fixture.componentRef.setInput('bot', { ...baseBot, revision: 5 });
+      await settle(fixture);
+      expect(panel.notice()).toBeUndefined();
+
+      // A push after the input is newer again.
+      await panel.push('archived');
+      expect(panel.notice()).toContain('archived');
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores an older bot input after a push', async () => {
+      const panel = await openWithDraft(makeConversation());
+      const { fixture } = panel;
+      await panel.push('archived');
+      expect(panel.notice()).toContain('archived');
+
+      fixture.componentRef.setInput('bot', {
+        ...baseBot,
+        enabled: false,
+        revision: baseBot.revision - 1,
+      });
+      await settle(fixture);
+      expect(panel.notice()).toContain('archived');
+    });
+
+    it('opens a refused bot when a newer input says enabled and the push is lost', async () => {
+      start.mockResolvedValueOnce(disabledRefusal());
+      const { fixture } = await setup();
+      expect(noticeOf(fixture)).toContain('disabled');
+
+      fixture.componentRef.setInput('bot', { ...baseBot, revision: 5 });
+      await settle(fixture);
+
+      expect(noticeOf(fixture)).toBeUndefined();
+      expect(start).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['only watched', false],
+      ['refused', true],
+    ])(
+      'opens nothing after the panel of a %s bot is gone',
+      async (_name, refused) => {
+        if (refused) start.mockResolvedValueOnce(disabledRefusal());
+        const { fixture } = await setup({
+          bot: { ...baseBot, enabled: refused },
+        });
+        start.mockClear();
+        fixture.destroy();
+        expect(TestBed.inject(BotConversationStore).botId()).toBeNull();
+        pushState('enabled');
+        await Promise.resolve();
+        expect(start).not.toHaveBeenCalled();
+      },
+    );
+
+    it('opens again when the enable push arrives before the refusal', async () => {
+      const refused = deferred<RpcResult<BotsStartResult>>();
+      start.mockReturnValueOnce(refused.promise);
+      const fixture = TestBed.createComponent(BotConversationPanelComponent);
+      fixture.componentRef.setInput('bot', baseBot);
+      fixture.componentRef.setInput('workspaceRoot', WORKSPACE);
+      fixture.componentRef.setInput('executionAvailable', true);
+      fixture.detectChanges();
+      pushState('enabled');
+      fixture.detectChanges();
+      expect(start).toHaveBeenCalledTimes(1);
+
+      refused.resolve(disabledRefusal());
+      await settle(fixture);
+      await settle(fixture);
+
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(noticeOf(fixture)).toBeUndefined();
+    });
+
+    it('does not repeat an open that failed for another reason', async () => {
+      start.mockResolvedValueOnce(
+        new RpcResult<BotsStartResult>(
+          false,
+          undefined,
+          'x',
+          'BOT_RUNTIME_UNSUPPORTED',
+        ),
+      );
+      const { fixture, root } = await setup();
+      pushState('enabled');
+      await settle(fixture);
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(
+        root.querySelector('[data-testid="bot-conversation-error"]'),
+      ).not.toBeNull();
+    });
+
+    it('waits for execution before it opens an enabled bot', async () => {
+      start.mockResolvedValueOnce(disabledRefusal());
+      const { fixture } = await setup();
+      fixture.componentRef.setInput('executionAvailable', false);
+      await settle(fixture);
+      pushState('enabled');
+      await settle(fixture);
+      expect(start).toHaveBeenCalledTimes(1);
+
+      fixture.componentRef.setInput('executionAvailable', true);
+      await settle(fixture);
+      expect(start).toHaveBeenCalledTimes(2);
+    });
+
+    it('shows only the notice when the open is refused, and recovers', async () => {
+      start.mockResolvedValueOnce(
+        new RpcResult<BotsStartResult>(false, undefined, 'x', 'BOT_DISABLED'),
+      );
+      const { fixture, root } = await setup();
+      const has = (id: string) =>
+        root.querySelector(`[data-testid="${id}"]`) !== null;
+      expect(has('bot-conversation-disabled')).toBe(true);
+      expect(has('bot-conversation-error')).toBe(false);
+
+      TestBed.inject(BotChangesFeed).handleMessage({
+        type: BOTS_BOT_CHANGED_EVENT,
+        payload: { botId: BOT_ID, state: 'enabled' },
+      });
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(has('bot-conversation-disabled')).toBe(false);
+      expect(start).toHaveBeenCalledTimes(2);
+    });
+
+    it('shows a notice for a deleted bot, does not open it again, and lets another bot open', async () => {
+      const panel = await openWithDraft(workingConv);
+
+      await panel.push('deleted');
+
+      expect(panel.notice()).toContain('This bot was deleted.');
+      expect(panel.textarea.disabled).toBe(true);
+      expect(panel.textarea.value).toBe('Unsent text');
+      for (const id of ['bot-send-btn', 'bot-stop-btn', 'bot-rollover-btn']) {
+        expect(panel.off(id)).toBe(true);
+      }
+      expect(start).toHaveBeenCalledTimes(1);
+
+      const otherId = '00000000-0000-4000-8000-000000000002';
+      panel.fixture.componentRef.setInput('bot', { ...baseBot, id: otherId });
+      panel.fixture.detectChanges();
+      await panel.fixture.whenStable();
+      panel.fixture.detectChanges();
+      expect(panel.notice()).toBeUndefined();
+      expect(start).toHaveBeenLastCalledWith({
+        botId: otherId,
+        workspaceRoot: WORKSPACE,
+      });
+    });
   });
 });

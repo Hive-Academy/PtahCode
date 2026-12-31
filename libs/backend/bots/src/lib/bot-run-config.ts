@@ -11,6 +11,7 @@ import {
   type BotConversation,
   type BotConversationPhase,
   type BotRecord,
+  type BotRecordState,
   type BotResolvedConfig,
   type BotRolloverPrompt,
   type BotRun,
@@ -381,10 +382,24 @@ export function toBotSessionLink(link: StoredBotSessionLink): BotSessionLink {
   };
 }
 
+/** Bot fields that a {@link BotConversation} snapshot shows. */
+export type BotConversationSubject = Pick<
+  BotRecord,
+  'id' | 'name' | 'revision' | 'enabled' | 'archivedAt'
+>;
+
+/** The one state that decides whether a bot can take messages. */
+export function botRecordState(
+  bot: Pick<BotRecord, 'enabled' | 'archivedAt'>,
+): BotRecordState {
+  if (bot.archivedAt !== null) return 'archived';
+  return bot.enabled ? 'enabled' : 'disabled';
+}
+
 /** Projects a repository snapshot onto the strict shared {@link BotConversation} DTO. */
 export function toBotConversation(
   snapshot: BotConversationSnapshot,
-  bot: Pick<BotRecord, 'id' | 'name' | 'revision'>,
+  bot: BotConversationSubject,
   rolloverPrompt: BotRolloverPrompt | null,
 ): BotConversation {
   let phase: BotConversationPhase = 'idle';
@@ -407,6 +422,7 @@ export function toBotConversation(
       : null,
     rolloverPrompt,
     lastRolloverFailure: snapshot.conversation.lastRolloverFailure,
+    botState: botRecordState(bot),
   };
 }
 

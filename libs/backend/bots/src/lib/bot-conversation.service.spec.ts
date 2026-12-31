@@ -3440,6 +3440,38 @@ describe('BotConversationService chat router operations', () => {
     }
   });
 
+  it('shows the current bot state in each snapshot', async () => {
+    const bot = makeBot();
+    stores.botRepo.save(bot, null);
+    const { host } = createFakeHost();
+    const service = createService(stores, host);
+    const scope = { botId: bot.id, workspaceRoot: ROOT };
+    const state = async () =>
+      BotsStatusResultSchema.parse(await service.status(scope)).conversation
+        ?.botState;
+    try {
+      const started = await service.start(scope);
+      expect(started.conversation.botState).toBe('enabled');
+
+      const disabled = { ...bot, revision: bot.revision + 1, enabled: false };
+      stores.botRepo.save(disabled, bot.revision);
+      expect(await state()).toBe('disabled');
+
+      stores.botRepo.save(
+        {
+          ...disabled,
+          revision: disabled.revision + 1,
+          archivedAt: 3000,
+          updatedAt: 3000,
+        },
+        disabled.revision,
+      );
+      expect(await state()).toBe('archived');
+    } finally {
+      service.dispose();
+    }
+  });
+
   it('refuses to open an archived bot', async () => {
     const bot = makeBot({
       archivedAt: 2000,
