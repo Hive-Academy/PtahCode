@@ -28,7 +28,12 @@ export interface BotTabOpenRequest {
 
 export type BotTabOpenResult =
   | { readonly ok: true; readonly tabId: string }
-  | { readonly ok: false; readonly message: string };
+  | {
+      readonly ok: false;
+      readonly message: string;
+      /** The user moved to another workspace while the bot was opening. */
+      readonly superseded?: true;
+    };
 
 const OPEN_ERROR_MESSAGES: Partial<Record<RpcUserErrorCode, string>> = {
   BOT_NOT_FOUND: 'This bot no longer exists.',
@@ -65,12 +70,13 @@ export class BotTabLauncherService {
 
   /**
    * Open a bot from a link in a chat, in the workspace that chat shows. The
-   * link has no room for an error, so a failure goes to the notifications.
+   * link has no room for an error, so a failure goes to the notifications. A
+   * workspace switch by the user is not a failure to report.
    */
   async openFromChat(botId: string): Promise<void> {
     const workspaceRoot = this.tabs.activeWorkspacePath;
     const result = await this.open({ botId, workspaceRoot });
-    if (!result.ok) this.banner.showError(result.message);
+    if (!result.ok && !result.superseded) this.banner.showError(result.message);
   }
 
   private async run(request: BotTabOpenRequest): Promise<BotTabOpenResult> {
@@ -97,6 +103,16 @@ export class BotTabLauncherService {
     }
     if (!surfaceNavigationLanded(await this.router.navigateToSurface('chat'))) {
       return { ok: false, message: 'Could not open the chat page. Try again.' };
+    }
+
+    // The user can switch the workspace while the page opens. The tab and its
+    // tile would then go into a workspace that is not the bot's.
+    if (!this.isShown(workspaceRoot)) {
+      return {
+        ok: false,
+        superseded: true,
+        message: 'The workspace changed while the bot was opening. Try again.',
+      };
     }
 
     // A push can have replaced the snapshot during the waits above.
@@ -129,6 +145,14 @@ export class BotTabLauncherService {
           'The open tab of this bot is out of date. Close it, then try again.',
       };
     }
+    if (this.tabs.activeTabId() !== tabId) {
+      // An open tab in another workspace's tab set is returned but not focused.
+      return {
+        ok: false,
+        message:
+          'The tab of this bot is open in another workspace. Close it there, then try again.',
+      };
+    }
     void this.appState.requestCanvasTab(
       tabId,
       this.tabs.activeWorkspacePath,
@@ -138,15 +162,17 @@ export class BotTabLauncherService {
     return { ok: true, tabId };
   }
 
-  private async showWorkspace(workspaceRoot: string): Promise<boolean> {
+  private isShown(workspaceRoot: string): boolean {
     const active = this.tabs.activeWorkspacePath;
     // Null means a host with a single tab set, where nothing can be switched.
-    if (
+    return (
       active === null ||
       normalizeWorkspaceRoot(active) === normalizeWorkspaceRoot(workspaceRoot)
-    ) {
-      return true;
-    }
+    );
+  }
+
+  private async showWorkspace(workspaceRoot: string): Promise<boolean> {
+    if (this.isShown(workspaceRoot)) return true;
     const activation = await this.layout.activateFolder(
       workspaceRoot,
       () => true,

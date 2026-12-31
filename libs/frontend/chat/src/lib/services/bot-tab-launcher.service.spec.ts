@@ -176,6 +176,77 @@ describe('BotTabLauncherService', () => {
     expect(tabs.tabs()).toHaveLength(0);
   });
 
+  describe('when the user switches the workspace while the page opens', () => {
+    beforeEach(() => {
+      navigateToSurface.mockImplementation(async () => {
+        tabs.switchWorkspace(WS_B);
+        return 'navigated';
+      });
+    });
+
+    it('opens no tab and no tile', async () => {
+      await expect(launcher.open(REQUEST)).resolves.toEqual({
+        ok: false,
+        superseded: true,
+        message: 'The workspace changed while the bot was opening. Try again.',
+      });
+
+      expect(tabs.activeWorkspacePath).toBe(WS_B);
+      expect(tabs.tabs()).toHaveLength(0);
+      expect(tabs.findTabByIdAcrossWorkspaces(TAB_1)).toBeNull();
+      expect(requestCanvasTab).not.toHaveBeenCalled();
+    });
+
+    it('does not report success for a tab that is already open', async () => {
+      navigateToSurface.mockResolvedValueOnce('navigated');
+      await launcher.open(REQUEST);
+      requestCanvasTab.mockClear();
+
+      await expect(launcher.open(REQUEST)).resolves.toMatchObject({
+        ok: false,
+        superseded: true,
+      });
+      expect(tabs.findTabByIdAcrossWorkspaces(TAB_1)?.workspacePath).toBe(WS_A);
+      expect(requestCanvasTab).not.toHaveBeenCalled();
+    });
+
+    it('shows no error for a chat link', async () => {
+      await launcher.openFromChat(BOT_ID);
+      expect(tabs.findTabByIdAcrossWorkspaces(TAB_1)).toBeNull();
+      expect(showError).not.toHaveBeenCalled();
+    });
+  });
+
+  it('accepts another spelling of the shown workspace path', async () => {
+    await expect(
+      launcher.open({ ...REQUEST, workspaceRoot: `${WS_A}/` }),
+    ).resolves.toEqual({ ok: true, tabId: TAB_1 });
+    expect(activateFolder).not.toHaveBeenCalled();
+  });
+
+  it('reports a tab that sits in the tab set of another workspace', async () => {
+    tabs.switchWorkspace(WS_B);
+    tabs.openBotTab({
+      tabId: TAB_1,
+      sessionId: null,
+      title: 'Helper',
+      bot: {
+        botId: BOT_ID,
+        botName: 'Helper',
+        workspaceRoot: WS_A,
+        conversationId: CONVERSATION_ID,
+      },
+    });
+    tabs.switchWorkspace(WS_A);
+
+    await expect(launcher.open(REQUEST)).resolves.toEqual({
+      ok: false,
+      message:
+        'The tab of this bot is open in another workspace. Close it there, then try again.',
+    });
+    expect(requestCanvasTab).not.toHaveBeenCalled();
+  });
+
   it('opens nothing when the navigation is cancelled', async () => {
     navigateToSurface.mockResolvedValue('cancelled');
 
