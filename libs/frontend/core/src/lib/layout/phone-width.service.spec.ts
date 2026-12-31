@@ -1,6 +1,7 @@
 import { DOCUMENT } from '@angular/common';
 import { TestBed } from '@angular/core/testing';
-import { PHONE_WIDTH_QUERY, PhoneWidthService } from './phone-width.service';
+import { PHONE_WIDTH_QUERY } from './layout-breakpoints';
+import { PhoneWidthService } from './phone-width.service';
 
 function withMatchMedia(matches: boolean): {
   doc: Document;
@@ -56,7 +57,10 @@ describe('PhoneWidthService', () => {
   it('reads false without matchMedia', () => {
     TestBed.configureTestingModule({
       providers: [
-        { provide: DOCUMENT, useValue: { defaultView: null } as unknown },
+        {
+          provide: DOCUMENT,
+          useValue: { defaultView: null } as unknown as Document,
+        },
       ],
     });
     expect(TestBed.inject(PhoneWidthService).isPhone()).toBe(false);

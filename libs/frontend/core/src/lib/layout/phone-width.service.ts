@@ -6,13 +6,7 @@ import {
   inject,
   signal,
 } from '@angular/core';
-
-/**
- * The phone width line: below 480 px. It matches the `max-[479.98px]:`
- * Tailwind variant and the `cq-narrow` container line, and sits inside the
- * `compact` breakpoint (below 640 px).
- */
-export const PHONE_WIDTH_QUERY = '(max-width: 479.98px)';
+import { PHONE_WIDTH_QUERY } from './layout-breakpoints';
 
 /**
  * Whether the viewport is phone-wide. Backed by one `window.matchMedia`
