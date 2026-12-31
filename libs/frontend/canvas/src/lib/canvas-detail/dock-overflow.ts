@@ -31,7 +31,7 @@ const COMPACT_BELOW_PX = 480;
  * Below this dock width on a phone layout the dock keeps only the agent in
  * view: the same 480 px line as the compact overflow trigger.
  */
-export const NARROW_DOCK_BELOW_PX = COMPACT_BELOW_PX;
+const NARROW_DOCK_BELOW_PX = COMPACT_BELOW_PX;
 /** Maximum number of agent chips, including the selected pill. */
 export const DOCK_INLINE_MAX = 5;
 
