@@ -646,6 +646,39 @@ describe('remote permission prompts', () => {
     });
   });
 
+  it('refuses a late answer before the timer of the prompt fires', async () => {
+    const h = setup();
+    const run = h.run('Bash', {}, {}, h.callbackFor(TAB, 'lane-1'));
+    await flush();
+    // The clock passes the deadline, and the timer does not run.
+    jest.setSystemTime(NOW + 600_001);
+    const card = await h.prompts.answer(
+      h.last().requestId,
+      { decision: 'allow' },
+      by,
+    );
+    expect(card.outcome).toMatchObject({ kind: 'expired', source: 'engine' });
+    await expect(run).resolves.toMatchObject({ behavior: 'deny' });
+  });
+
+  it('does not settle an expired sibling with Always', async () => {
+    const h = setup();
+    const first = h.run('Bash');
+    const sibling = h.run('Bash', {}, {}, h.callbackFor(TAB, 'lane-1'));
+    await flush();
+    const [card, late] = h.open();
+    expect(late).toMatchObject({ always: true, deadline: NOW + 600_000 });
+    jest.setSystemTime(NOW + 600_001);
+    await h.prompts.answer(card.requestId, { decision: 'always' }, by);
+    await expect(first).resolves.toMatchObject({ behavior: 'allow' });
+    await jest.advanceTimersByTimeAsync(600_000);
+    await expect(sibling).resolves.toMatchObject({ behavior: 'deny' });
+    expect(h.cards.at(-1)).toMatchObject({
+      requestId: late.requestId,
+      outcome: { kind: 'expired', source: 'engine' },
+    });
+  });
+
   it('keeps the legacy limits of a profile 1 turn', async () => {
     const h = setup({ profile: 1, wait: { questionMs: null, hookMs: HOLD } });
     void h.run('Bash');
