@@ -567,13 +567,21 @@ describe('ChatVoiceRegistry', () => {
         expect(afterAnswer).toBeUndefined();
       });
 
-      it('a newer edit', async () => {
-        const edit = (drafts: ComposerDraftStore) =>
-          drafts.save('a', { text: 'newer', files: [], images: [] });
-        const sent = await shown(edit);
-        expect(await sent.session.loop.finishDraft()).toBe('sent');
+      it.each([
+        ['a newer edit', 'newer', 'newer'],
+        ['a newer edit that starts like the sent words', 'us', 'us'],
+        ['nothing of the sent words that the composer saves', 'use', undefined],
+      ])('%s', async (_name, text, kept) => {
+        const duringSend = (drafts: ComposerDraftStore) => {
+          drafts.beginSend('a');
+          drafts.save('a', { text, files: [], images: [] });
+          drafts.endSend('a');
+        };
+        const { session } = await shown(duringSend);
+        expect(await session.loop.finishDraft()).toBe('sent');
+        expect(read()).toBe(kept);
         window.dispatchEvent(new Event('pagehide'));
-        expect(read()).toBe('newer');
+        expect(read()).toBe(kept);
       });
     });
 

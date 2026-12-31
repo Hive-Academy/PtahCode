@@ -56,6 +56,8 @@
   };
   /** Unsent chat text that the renderer keeps in this browser, one key per chat. */
   const DRAFTS_KEY_PREFIX = 'ptah.remote.drafts.v1.';
+  /** The random id of the pairing that pair.js or the renderer puts in these keys. */
+  const PAIRING_ID_KEY = 'ptah.remote.pairingId.v1';
   const PROTOCOL_VERSION = 1;
   const FRAME_TYPES = {
     auth: 'auth',
@@ -224,6 +226,7 @@
   function deleteToken() {
     try {
       window.localStorage.removeItem(STORAGE_KEYS.token);
+      window.localStorage.removeItem(PAIRING_ID_KEY);
       // From the end: a removal moves the keys after it.
       for (let i = window.localStorage.length - 1; i >= 0; i -= 1) {
         const key = window.localStorage.key(i);

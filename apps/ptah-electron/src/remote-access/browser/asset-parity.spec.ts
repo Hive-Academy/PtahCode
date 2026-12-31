@@ -123,6 +123,15 @@ describe('remote access browser asset parity', () => {
     });
   });
 
+  it.each([
+    ['bridge.js', bridgeJs],
+    ['pair.js', pairJs],
+  ])('%s repeats the pairing id key of the renderer', (_name, source) => {
+    expect(readLiteral(source, 'PAIRING_ID_KEY')).toBe(
+      readLiteral(draftStorageTs, 'REMOTE_PAIRING_ID_STORAGE_KEY'),
+    );
+  });
+
   describe('pair.js and pair.html', () => {
     it('repeats the draft key prefix of the renderer', () => {
       expect(readLiteral(pairJs, 'DRAFTS_KEY_PREFIX')).toBe(

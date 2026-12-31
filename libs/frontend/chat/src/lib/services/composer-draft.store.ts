@@ -49,6 +49,8 @@ export class ComposerDraftStore {
     string,
     ReturnType<typeof setTimeout>
   >();
+  /** The number of the last save per tab; it only grows. */
+  private readonly revisions = new Map<string, number>();
   /** Remote client only: the number of sends in flight per tab. */
   private readonly sending = new Map<string, number>();
 
@@ -131,14 +133,25 @@ export class ComposerDraftStore {
     this.forgetStored(tabId);
   }
 
+  /** Changes with every save, so a caller can tell a newer edit from an old one. */
+  revisionOf(tabId: string): number {
+    return this.revisions.get(tabId) ?? 0;
+  }
+
   /**
    * `text` has gone out by voice, but a composer still holds it until the next
-   * render. Its stored copy goes now; the memory and a newer edit stay.
+   * render. Its stored copy goes now; the memory stays. `revision` is the one
+   * from the start of the send: a later save with other text is a newer edit,
+   * which stays stored.
    */
-  retireStored(tabId: string, text: string): void {
+  retireStored(tabId: string, text: string, revision: number): void {
     const left = this.get(tabId)?.text.trim() ?? '';
-    // The memory can hold an older, shorter version of the words that went out.
-    if (text.trim().startsWith(left)) this.forgetStored(tabId);
+    if (
+      !left ||
+      this.revisionOf(tabId) === revision ||
+      left === text.trim() // The composer saved the sent words meanwhile.
+    )
+      this.forgetStored(tabId);
   }
 
   /**
@@ -168,6 +181,7 @@ export class ComposerDraftStore {
   }
 
   private setDraft(tabId: string, draft: ComposerDraft): void {
+    this.revisions.set(tabId, this.revisionOf(tabId) + 1);
     this.drafts.update((current) => {
       const next = new Map(current);
       next.set(tabId, draft);

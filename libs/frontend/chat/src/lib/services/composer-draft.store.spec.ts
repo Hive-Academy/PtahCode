@@ -6,7 +6,10 @@ import {
   REMOTE_DEVICE_TOKEN_STORAGE_KEY,
   REMOTE_DRAFT_DEBOUNCE_MS,
   REMOTE_DRAFTS_KEY_PREFIX,
+  REMOTE_PAIRING_ID_STORAGE_KEY,
 } from './remote-draft-storage';
+
+const OWN_PREFIX = `${REMOTE_DRAFTS_KEY_PREFIX}id-1.`;
 
 const draft = (text: string): ComposerDraft => ({
   text,
@@ -37,12 +40,12 @@ describe('ComposerDraftStore', () => {
   }
 
   const stored = (tabId: string): string | undefined => {
-    const raw = window.localStorage.getItem(REMOTE_DRAFTS_KEY_PREFIX + tabId);
+    const raw = window.localStorage.getItem(OWN_PREFIX + tabId);
     return raw === null ? undefined : JSON.parse(raw).text;
   };
   const put = (tabId: string, text: string, updatedAt = Date.now()): void =>
     window.localStorage.setItem(
-      REMOTE_DRAFTS_KEY_PREFIX + tabId,
+      OWN_PREFIX + tabId,
       JSON.stringify({ text, updatedAt }),
     );
 
@@ -55,6 +58,7 @@ describe('ComposerDraftStore', () => {
     jest.useFakeTimers();
     window.localStorage.clear();
     window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test-token');
+    window.localStorage.setItem(REMOTE_PAIRING_ID_STORAGE_KEY, 'id-1');
   });
 
   afterEach(() => {
@@ -79,7 +83,7 @@ describe('ComposerDraftStore', () => {
     expect(store.restoreFor('a')).toEqual(draft('text'));
     store.beginSend('a');
     store.endSend('a');
-    store.retireStored('a', 'text');
+    store.retireStored('a', 'text', store.revisionOf('a'));
     expect(jest.getTimerCount()).toBe(0);
     store.clear('a');
 
@@ -167,32 +171,34 @@ describe('ComposerDraftStore', () => {
       expect(store.get('a')?.files).toBe(files);
     });
 
-    it('retires the stored copy of text that went out, and no newer edit', () => {
-      const store = create(true);
-      const files = [{ path: '/ws/a.ts' }] as unknown as ComposerDraft['files'];
-      const sent = { text: 'use ', files, images: [] };
-      store.save('a', sent);
-      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
-      store.save('a', sent);
-      store.retireStored('a', 'use');
-      expect(stored('a')).toBeUndefined();
-      expect(jest.getTimerCount()).toBe(0);
-      expect(store.get('a')).toBe(sent);
+    describe('retires the stored copy of text that went out', () => {
+      it.each([
+        ['an older, shorter version in memory', 'run', []],
+        ['the sent words, saved during the send', 'run', ['run the tests ']],
+      ])('%s', (_name, before, during) => {
+        const store = create(true);
+        store.save('a', draft(before));
+        jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+        expect(stored('a')).toBe(before);
+        const revision = store.revisionOf('a');
+        for (const text of during) store.save('a', draft(text));
+        const left = store.get('a');
+        store.retireStored('a', 'run the tests', revision);
+        expect(stored('a')).toBeUndefined();
+        expect(jest.getTimerCount()).toBe(0);
+        expect(store.get('a')).toBe(left);
+      });
 
-      store.save('a', draft('newer'));
-      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
-      store.retireStored('a', 'use');
-      expect(stored('a')).toBe('newer');
-    });
-
-    it('retires the stored copy when the memory holds an older, shorter version of the sent words', () => {
-      const store = create(true);
-      store.save('a', draft('run'));
-      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
-      expect(stored('a')).toBe('run');
-      store.retireStored('a', 'run the tests');
-      expect(stored('a')).toBeUndefined();
-      expect(jest.getTimerCount()).toBe(0);
+      it('but keeps a newer edit, also the beginning of the sent words', () => {
+        const store = create(true);
+        store.save('a', draft('use'));
+        const revision = store.revisionOf('a');
+        store.beginSend('a');
+        store.save('a', draft('us'));
+        store.endSend('a');
+        store.retireStored('a', 'use', revision);
+        expect(stored('a')).toBe('us');
+      });
     });
 
     it('stores the last edit, not the value of another composer on the tab', () => {
@@ -327,7 +333,7 @@ describe('ComposerDraftStore', () => {
         ],
       });
       jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
-      const raw = window.localStorage.getItem(`${REMOTE_DRAFTS_KEY_PREFIX}a`);
+      const raw = window.localStorage.getItem(`${OWN_PREFIX}a`);
       expect(JSON.parse(raw ?? '')).toEqual({
         text: 'look',
         updatedAt: expect.any(Number),

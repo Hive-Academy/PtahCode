@@ -24,6 +24,7 @@ const SHOTS_DIR = path.resolve(
   '../../../../.ptah/tmp/shots/remote-drafts',
 );
 const DRAFTS_KEY_PREFIX = 'ptah.remote.drafts.v1.';
+const PAIRING_ID_KEY = 'ptah.remote.pairingId.v1';
 const TEXT = 'Invented unsent note: ask about the release checklist.';
 const COMPOSER = '[data-testid="chat-composer"] textarea';
 
@@ -123,7 +124,13 @@ test('unsent remote text survives reload and a closed tab, and leaves with sign-
   await reopened.waitForSelector('ptah-electron-shell', { timeout: 90_000 });
   expect(await composerValue(reopened)).toBe('');
 
-  // Sign-out removes the stored text.
+  // Sign-out removes the stored text and the pairing id.
+  const pairingId = (): Promise<string | null> =>
+    reopened.evaluate(
+      (key) => window.localStorage.getItem(key),
+      PAIRING_ID_KEY,
+    );
+  expect(await pairingId()).toMatch(/^[0-9a-f]{32}$/);
   await reopened.locator(COMPOSER).first().fill(TEXT);
   await expect
     .poll(() => storedDrafts(reopened), { timeout: 5_000 })
@@ -135,5 +142,8 @@ test('unsent remote text survives reload and a closed tab, and leaves with sign-
     .poll(() => storedDrafts(reopened).catch(() => 'navigating'), {
       timeout: 30_000,
     })
+    .toBeNull();
+  await expect
+    .poll(() => pairingId().catch(() => 'navigating'), { timeout: 30_000 })
     .toBeNull();
 });

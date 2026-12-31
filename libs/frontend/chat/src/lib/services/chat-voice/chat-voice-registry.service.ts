@@ -620,12 +620,13 @@ export class ChatVoiceRegistry {
     source: DraftSource,
   ): Promise<SubmitDraftResult> {
     const { tabId, store } = session;
+    const revision = this.drafts.revisionOf(tabId);
     const pending = this.pendingRequest(tabId);
     // Typed text keeps the chat behavior: it queues behind the open request.
     if (pending && source === 'voice') {
       if (pending.answer) {
         pending.answer(text);
-        this.forgetSentText(session, text);
+        this.forgetSentText(session, text, revision);
         return 'answered';
       }
       store.setSendError(pending.kind);
@@ -645,7 +646,7 @@ export class ChatVoiceRegistry {
       store.setSendError('failed');
       return 'failed';
     }
-    this.forgetSentText(session, text);
+    this.forgetSentText(session, text, revision);
     this.silenceSpeech(tabId);
     return 'sent';
   }
@@ -655,12 +656,16 @@ export class ChatVoiceRegistry {
    * hands-free capture spans many sends, so its kept text goes, too. A composer
    * on screen follows the voice draft; without one, the stored text is stale.
    */
-  private forgetSentText(session: ChatVoiceSession, text: string): void {
+  private forgetSentText(
+    session: ChatVoiceSession,
+    text: string,
+    revision: number,
+  ): void {
     if (session.store.micMode() === 'hands-free')
       session.textBeforeCapture.set('');
     session.dropUndo();
     if (this.composers.has(session.tabId))
-      this.drafts.retireStored(session.tabId, text);
+      this.drafts.retireStored(session.tabId, text, revision);
     else this.storeText(session.tabId, '');
   }
 

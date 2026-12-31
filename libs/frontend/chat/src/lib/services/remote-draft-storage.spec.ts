@@ -4,15 +4,21 @@ import {
   REMOTE_DRAFT_TTL_MS,
   REMOTE_DRAFTS_KEY_PREFIX as PREFIX,
   REMOTE_DRAFTS_MAX,
+  REMOTE_PAIRING_ID_STORAGE_KEY as ID_KEY,
   RemoteDraftStorage,
   type DraftStorage,
 } from './remote-draft-storage';
 
 const NOW = 1_800_000_000_000;
+/** The keys of the pairing `id-1`. */
+const OWN = `${PREFIX}id-1.`;
 
 /** One browser storage, which several pages (browser tabs) can share. */
 class FakeStorage implements DraftStorage {
-  readonly values = new Map<string, string>([[TOKEN_KEY, 'pairing-1']]);
+  readonly values = new Map<string, string>([
+    [TOKEN_KEY, 'pairing-1'],
+    [ID_KEY, 'id-1'],
+  ]);
   get length(): number {
     return this.values.size;
   }
@@ -29,12 +35,12 @@ class FakeStorage implements DraftStorage {
     this.values.delete(key);
   }
   put(tabId: string, value: unknown): void {
-    this.values.set(PREFIX + tabId, JSON.stringify(value));
+    this.values.set(OWN + tabId, JSON.stringify(value));
   }
   tabIds(): string[] {
     return [...this.values.keys()]
-      .filter((key) => key.startsWith(PREFIX))
-      .map((key) => key.slice(PREFIX.length));
+      .filter((key) => key.startsWith(OWN))
+      .map((key) => key.slice(OWN.length));
   }
 }
 
@@ -60,7 +66,7 @@ describe('RemoteDraftStorage', () => {
     const page = openPage(storage);
     page.write('a', 'hello');
     page.write('b', 'other');
-    expect(JSON.parse(storage.getItem(`${PREFIX}a`) ?? '')).toEqual(
+    expect(JSON.parse(storage.getItem(`${OWN}a`) ?? '')).toEqual(
       entry('hello'),
     );
     expect(page.read('a')).toBe('hello');
@@ -71,13 +77,17 @@ describe('RemoteDraftStorage', () => {
 
   describe('is bound to the pairing of the page', () => {
     it.each([
-      ['another pairing', 'pairing-2'],
-      ['a sign-out', null],
-    ])('and does nothing after %s', (_name, token) => {
+      ['another pairing', 'pairing-2', 'id-2'],
+      ['a new token alone', 'pairing-2', 'id-1'],
+      ['a new id alone', 'pairing-1', 'id-2'],
+      ['the loss of the id', 'pairing-1', null],
+      ['a sign-out', null, null],
+    ])('and does nothing after %s', (_name, token, id) => {
       const page = openPage(storage);
       page.write('a', 'old pairing');
       storage.values.clear();
       if (token) storage.setItem(TOKEN_KEY, token);
+      if (id) storage.setItem(ID_KEY, id);
       storage.put('a', entry('new pairing'));
       storage.put('expired', entry('x', 1));
       const before = new Map(storage.values);
@@ -102,9 +112,83 @@ describe('RemoteDraftStorage', () => {
       expect(storage.tabIds()).toEqual(['a']);
     });
 
+    it('and a write that overlaps a new pairing stays under the old id', () => {
+      const oldPage = openPage(storage);
+      const setItem = storage.setItem.bind(storage);
+      // The new pairing lands between the check and the write of the old page.
+      jest.spyOn(storage, 'setItem').mockImplementationOnce((key, value) => {
+        setItem(ID_KEY, 'id-2');
+        setItem(TOKEN_KEY, 'pairing-2');
+        setItem(key, value);
+      });
+      oldPage.write('a', 'text of the old pairing');
+      const newPage = openPage(storage);
+      expect(storage.getItem(`${OWN}a`)).not.toBeNull();
+      expect(newPage.read('a')).toBeUndefined();
+      newPage.prune();
+      expect(storage.getItem(`${OWN}a`)).toBeNull();
+    });
+
     it('and never writes the token into a draft', () => {
       openPage(storage).write('a', 'text');
-      expect(storage.getItem(`${PREFIX}a`)).not.toContain('pairing-1');
+      expect(storage.getItem(`${OWN}a`)).not.toContain('pairing-1');
+    });
+  });
+
+  describe('a device paired before the pairing id existed', () => {
+    beforeEach(() => storage.removeItem(ID_KEY));
+
+    it('gets one random id, which later pages use', () => {
+      openPage(storage).write('a', 'text');
+      const id = storage.getItem(ID_KEY);
+      expect(id).toMatch(/^[0-9a-f]{32}$/);
+      expect(storage.getItem(`${PREFIX}${id}.a`)).not.toBeNull();
+      expect(openPage(storage).read('a')).toBe('text');
+      expect(storage.getItem(ID_KEY)).toBe(id);
+    });
+
+    it('uses the id that another tab creates at the same time', () => {
+      let other: RemoteDraftStorage | undefined;
+      jest.spyOn(crypto, 'getRandomValues').mockImplementationOnce((bytes) => {
+        // The other tab runs between the first look and the write.
+        other = openPage(storage);
+        return bytes;
+      });
+      const page = openPage(storage);
+      // This page drew zeros; the id of the other tab stays.
+      expect(storage.getItem(ID_KEY)).not.toBe('0'.repeat(32));
+      page.write('a', 'shared');
+      expect(other?.read('a')).toBe('shared');
+    });
+
+    it.each([
+      ['a new pairing', 'pairing-2'],
+      ['a sign-out', null],
+    ])('gets none when %s happens meanwhile', (_name, token) => {
+      jest.spyOn(crypto, 'getRandomValues').mockImplementationOnce((bytes) => {
+        if (token) storage.setItem(TOKEN_KEY, token);
+        else storage.removeItem(TOKEN_KEY);
+        return bytes;
+      });
+      const page = openPage(storage);
+      expect(storage.getItem(ID_KEY)).toBeNull();
+      page.write('a', 'text');
+      expect(page.read('a')).toBeUndefined();
+    });
+
+    it('stores nothing when the id cannot be created', () => {
+      jest.spyOn(crypto, 'getRandomValues').mockImplementationOnce(() => {
+        throw new Error('no crypto');
+      });
+      const before = new Map(storage.values);
+      openPage(storage).write('a', 'text');
+      expect(storage.values).toEqual(before);
+    });
+
+    it('creates no id without a device token', () => {
+      storage.removeItem(TOKEN_KEY);
+      openPage(storage);
+      expect(storage.getItem(ID_KEY)).toBeNull();
     });
   });
 
@@ -113,7 +197,7 @@ describe('RemoteDraftStorage', () => {
     const page = openPage(storage);
     const setItem = storage.setItem.bind(storage);
     jest.spyOn(storage, 'setItem').mockImplementation((key, value) => {
-      storage.removeItem(`${PREFIX}x`);
+      storage.removeItem(`${OWN}x`);
       setItem(key, value);
     });
     page.write('a', 'text');
@@ -135,7 +219,7 @@ describe('RemoteDraftStorage', () => {
       JSON.stringify(entry('x'.repeat(REMOTE_DRAFT_MAX_CHARS + 1))),
     ],
   ])('ignores and removes an entry with %s', (_name, raw) => {
-    storage.setItem(`${PREFIX}a`, raw);
+    storage.setItem(`${OWN}a`, raw);
     expect(openPage(storage).read('a')).toBeUndefined();
     expect(storage.tabIds()).toEqual([]);
   });
@@ -153,13 +237,17 @@ describe('RemoteDraftStorage', () => {
   it('prunes expired and invalid entries and no other key', () => {
     storage.put('old', entry('old', NOW - REMOTE_DRAFT_TTL_MS));
     storage.put('older', entry('older', 1));
-    storage.setItem(`${PREFIX}bad`, '{oops');
+    storage.setItem(`${OWN}bad`, '{oops');
+    // Another pairing, the key format before the pairing id, and junk.
+    for (const key of ['id-0.a', 'id-10.a', 'tab-a', ''])
+      storage.setItem(PREFIX + key, JSON.stringify(entry('foreign')));
     storage.put('good', entry('keep'));
     storage.setItem('ptah.tabs.main', '{oops');
     openPage(storage).prune();
     expect([...storage.values.keys()]).toEqual([
       TOKEN_KEY,
-      `${PREFIX}good`,
+      ID_KEY,
+      `${OWN}good`,
       'ptah.tabs.main',
     ]);
   });
@@ -170,7 +258,15 @@ describe('RemoteDraftStorage', () => {
     for (let i = 0; i < REMOTE_DRAFTS_MAX; i++) {
       storage.put(`tab-${i}`, entry('text', NOW - i));
     }
+    // Entries of another pairing do not count and are not evicted.
+    storage.setItem(`${PREFIX}id-0.a`, JSON.stringify(entry('x', 1)));
+    storage.removeItem(`${OWN}tab-0`);
+    page.write('fits', 'text');
+    expect(storage.tabIds()).toHaveLength(REMOTE_DRAFTS_MAX);
+    expect(storage.tabIds()).toContain(`tab-${REMOTE_DRAFTS_MAX - 1}`);
+
     page.write('new', 'text');
+    expect(storage.getItem(`${PREFIX}id-0.a`)).not.toBeNull();
     expect(storage.tabIds()).toHaveLength(REMOTE_DRAFTS_MAX);
     expect(storage.tabIds()).toContain('new');
     expect(storage.tabIds()).not.toContain(`tab-${REMOTE_DRAFTS_MAX - 1}`);

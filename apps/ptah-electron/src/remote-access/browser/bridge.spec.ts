@@ -27,6 +27,7 @@ const UPLOAD_STORE_TS = join(
 
 const TOKEN_KEY = 'ptah.remote.deviceToken.v1';
 const STATE_KEY = 'ptah.remote.webviewState.v1';
+const PAIRING_ID_KEY = 'ptah.remote.pairingId.v1';
 const OTHER_KEYS = {
   'ptah.remote.drafts': 'similar key',
   'ptah.tabs.main': 'tabs',
@@ -38,6 +39,7 @@ function seedStorage(): void {
   for (const id of ['a', 'b', 'c', 'd']) {
     window.localStorage.setItem(`ptah.remote.drafts.v1.${id}`, '{}');
   }
+  window.localStorage.setItem(PAIRING_ID_KEY, 'id-1');
   for (const [key, value] of Object.entries(OTHER_KEYS)) {
     window.localStorage.setItem(key, value);
   }
@@ -671,6 +673,7 @@ describe('ending access from this device', () => {
       '/pair?reason=signed-out-here',
     );
     expect(draftCount()).toBe(0);
+    expect(window.localStorage.getItem(PAIRING_ID_KEY)).toBeNull();
     expectOtherKeysKept();
     expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
     expect(overlayTitle()).not.toBe('Signed out from the desktop');
@@ -802,6 +805,7 @@ describe('close precedence (design 6.2)', () => {
       lastSocket().serverClose(4401, reason);
       expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
       expect(draftCount()).toBe(0);
+      expect(window.localStorage.getItem(PAIRING_ID_KEY)).toBeNull();
       expectOtherKeysKept();
       expect(env.location.replace).toHaveBeenCalledWith(
         `/pair?reason=${reason}`,
@@ -817,6 +821,7 @@ describe('close precedence (design 6.2)', () => {
     lastSocket().serverClose(4401, 'auth-timeout');
     expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
     expect(draftCount()).toBe(4);
+    expect(window.localStorage.getItem(PAIRING_ID_KEY)).toBe('id-1');
     expect(env.location.replace).toHaveBeenCalledWith(
       '/pair?reason=auth-timeout',
     );

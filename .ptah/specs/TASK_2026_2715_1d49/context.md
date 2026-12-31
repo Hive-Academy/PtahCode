@@ -3,16 +3,21 @@
 ## Design notes
 
 - Scope: only the remote browser client (`VSCodeService.isRemoteClient`). The desktop app writes nothing new.
-- Storage: one localStorage entry per chat, key `ptah.remote.drafts.v1.` plus the tab id, value `{ text, updatedAt }`.
+- Storage: one localStorage entry per chat, key `ptah.remote.drafts.v1.<pairingId>.<tabId>`, value `{ text, updatedAt }`.
   Tab ids are stored with the tab set, so they are stable over a reload. localStorage is per origin, so drafts are separate per host.
 - Text only. Debounced write (300 ms), plus a flush on `visibilitychange` (hidden) and `pagehide`.
   The write reads the draft in memory at write time, so a late timer cannot bring back a sent draft.
 - Restore: when a composer shows a tab that has no draft in memory. Never sent automatically.
 - Limits: 7 days, 20 000 characters (above: memory only), 50 drafts (oldest out). Expired and invalid entries are removed when the app starts.
-- Pairing: a page reads the device token once at start (memory only, never stored or logged) and uses storage only while the browser still
-  holds the same token. After a new pairing or a sign-out in another tab, that page stores, restores and removes nothing more.
+- Pairing id: the pair page stores a random, non-secret id (`ptah.remote.pairingId.v1`, 32 hex characters) for each pairing. A page of an older pairing
+  can only write under its own id, which a newer page never reads and removes at its start.
+- Legacy pairing: a device that was paired before the id existed has a token only. It gets its id on first use, from the first page that needs it.
+  Drafts typed before that do not exist (the feature is unreleased).
+- Pairing: a page reads the device token and the pairing id once at start (the token in memory only, never stored or logged) and uses storage only while the browser still
+  holds both. After a new pairing or a sign-out in another tab, that page stores, restores and removes nothing more.
 - Removal (in the same call, not at the next render): send (also a send in flight, text and voice), an accepted voice answer, erasing the text, clear or blank text, tab close, the bridge when the device token is removed
-  (sign-out, revoked, expired, access turned off from this browser), and the pair page on a new pairing (it removes the old drafts before it stores the new token; if that fails the device is not paired): both remove every key with the prefix and no other key.
+  (sign-out, revoked, expired, access turned off from this browser), and the pair page on a new pairing (old drafts out, new id, new token, old drafts out again; if a step fails the device is not paired and no new id or token stays).
+  Both remove every key with the prefix; the bridge also removes the pairing id. No other key is touched.
 - Two browser tabs on one chat: last write wins. A write or removal touches only its own chat.
 
 ## Accepted limits
@@ -20,14 +25,9 @@
 - Removing a workspace folder leaves its drafts until they expire (7 days).
 - Turning access off from the desktop keeps the token until the next connect; the drafts go with it. Text of a chat that was not opened since a reload
   is removed without a warning when that chat is closed. Text typed while no chat tab exists is not stored.
-- Cross-tab races (Codex review; follow-up: a non-secret pairing generation in the keys): the token check and the storage call are two steps, so a
-  pairing rotation in another tab exactly between them can let an old page touch a new pairing's draft of the same chat; eviction at 51 entries can
-  drop a chat that another tab updated at the same moment. Each needs exact timing across two tabs of one user in one browser.
-- Rotation of the pairing between the old drafts' removal and the new token on the pair page: another tab bound to the old pairing can write once in that
-  window (same class as the token check race above).
-- After a voice answer or send, a newer edit that is only the beginning of the sent words (for example "us" while "use" went out) loses its stored copy;
-  the text stays in the composer. This fails safe: sent text never stays on disk.
-- The token is read when the draft store is created, not when the bridge connects.
+- Cross-tab races: the pairing check and the storage call are two steps. An old page that passed the check can still write once under its old id after a new
+  pairing; nobody reads that entry, and the next page start removes it. Eviction at 51 entries can drop a chat that another tab updated at the same moment.
+- The token and the pairing id are read when the draft store is created, not when the bridge connects.
 - If the page dies during a send, text typed meanwhile is lost.
 
 ## Check
