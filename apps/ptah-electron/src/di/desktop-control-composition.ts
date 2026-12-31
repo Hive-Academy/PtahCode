@@ -65,7 +65,9 @@ export function registerDesktopControl(
     releaseSpawnGate = bindCodexSpawnGate(() =>
       desktopApprovalGuard.assertAtLaunch('ptah_agent_spawn'),
     );
-    app.once('will-quit', releaseDesktopControlSpawnGate);
+    // `quit` follows the last `will-quit`: a quit that waits for lanes to stop
+    // still runs spawns, and the gate must hold until then.
+    app.once('quit', releaseDesktopControlSpawnGate);
     container.register<IDesktopCapabilities>(DESKTOP_CAPABILITIES_TOKEN, {
       useValue: port,
     });

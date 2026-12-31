@@ -4,6 +4,7 @@ jest.mock('electron', () => ({
 }));
 
 import * as fs from 'node:fs';
+import { app } from 'electron';
 import * as path from 'node:path';
 import ts from 'typescript';
 import { container as rootContainer, type DependencyContainer } from 'tsyringe';
@@ -170,6 +171,26 @@ describe('desktop-control DI composition', () => {
       expect(() => assertCodexSpawnAllowed()).toThrow(
         expect.objectContaining({ errorCode: 'DESKTOP_GRANT_ACTIVE' }),
       );
+    } finally {
+      release();
+    }
+  });
+
+  it('releases the Codex spawn gate on quit, not on will-quit', () => {
+    const once = jest.mocked(app.once);
+    once.mockClear();
+    registerDesktopControl(createContainer(), createMockLogger(), 'linux');
+    const calls = once.mock.calls as unknown as Array<[string, () => void]>;
+    const events = calls.map(([event]) => event);
+    expect(events).toContain('quit');
+    expect(events).not.toContain('will-quit');
+    const quit = calls.find(([event]) => event === 'quit');
+    if (!quit) throw new Error('The quit listener was not registered');
+    const release = desktopApprovalGuard.bindGrantActivity(() => true);
+    try {
+      expect(() => assertCodexSpawnAllowed()).toThrow();
+      quit[1]();
+      expect(() => assertCodexSpawnAllowed()).not.toThrow();
     } finally {
       release();
     }
