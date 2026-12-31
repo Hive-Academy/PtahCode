@@ -331,7 +331,7 @@ describe('ChatVoiceRegistry', () => {
     expect(result).toBe('sent');
     expect(chat.sendOrQueueMessage).toHaveBeenCalledWith(
       'send me',
-      expect.objectContaining({ tabId: 'a', voice: true }),
+      expect.objectContaining({ tabId: 'a' }),
     );
     expect(drafts.get('a')).toBeUndefined();
     expect(registry.activeFor('a')?.store.draft().text).toBe('');
@@ -394,6 +394,24 @@ describe('ChatVoiceRegistry', () => {
         expect(drafts.get('a')?.text).toBe('keep');
       },
     );
+
+    it('marks a spoken message as voice, and a typed one not', async () => {
+      const { registry, chat, rpc } = await openBot();
+      const session = registry.activeFor('a');
+      if (!session) throw new Error('live voice is off');
+      expect(await session.loop.finishDraft()).toBe('sent');
+      await speakClip(session);
+      rpc.transcriptions[0]('spoken');
+      await flush();
+      expect(await session.loop.finishDraft()).toBe('sent');
+      const [typed, spoken] = chat.sendOrQueueMessage.mock.calls;
+      expect(typed[0]).toBe('keep');
+      expect(typed[1]).not.toHaveProperty('voice');
+      expect(spoken).toEqual([
+        'spoken',
+        expect.objectContaining({ voice: true }),
+      ]);
+    });
 
     it('keeps the draft when the host refuses the message', async () => {
       const { registry, chat, drafts } = await openBot();
@@ -1259,7 +1277,7 @@ describe('ChatVoiceRegistry', () => {
           expect(registry.activeFor('a')).toBe(session);
           rpc.transcriptions[0]('and spoken');
           await flush();
-          expect(entry.send).toHaveBeenCalledWith('typed and spoken');
+          expect(entry.send).toHaveBeenCalledWith('typed and spoken', 'voice');
           expect(session.store.captureOpen()).toBe(false);
           expect(session.store.voiceError()).toBeNull();
         },

@@ -93,6 +93,7 @@ import {
   resolveDockKeydown,
   VoiceOrbComponent,
   type ClipSlotId,
+  type DraftSource,
   type VoiceMicMode,
 } from '@ptah-extension/live-voice';
 import {
@@ -1433,7 +1434,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       const tabId = this.composerTabId();
       if (!tabId) return;
       const composer: ChatVoiceComposer = {
-        send: (text) => this.sendVoiceDraft(text),
+        send: (text, source) => this.sendVoiceDraft(text, source),
         visible: () => this.voiceInView(),
         takeDraft: (text) => {
           // Text typed since the last sync is newer than the voice draft.
@@ -1464,11 +1465,12 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   }
 
   /** The voice draft goes out as an ordinary message with the attachments shown here. */
-  private sendVoiceDraft(text: string): Promise<boolean> {
+  private sendVoiceDraft(text: string, source: DraftSource): Promise<boolean> {
     // The last clip can have landed after the latest sync.
     this.syncedText = text;
     if (this._currentMessage() !== text) this.showDraft(text);
-    return this.sendMessage(true);
+    // Live voice also holds text that was only typed; that is no voice message.
+    return this.sendMessage(source === 'voice');
   }
 
   public openCommandCenter(): void {
@@ -1777,7 +1779,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       // The composer can show another tab by now.
       if (this.composerTabId() !== tabId) return;
       session.store.setToast(null);
-      await this.sendMessage(true);
+      await this.sendMessage();
       return;
     }
     const tabId = this.composerTabId();

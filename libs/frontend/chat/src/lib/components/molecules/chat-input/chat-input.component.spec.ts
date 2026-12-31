@@ -1634,7 +1634,7 @@ describe('ChatInputComponent', () => {
       const [boundTabId, composer] = bind.mock.calls[0];
       expect(boundTabId).toBe('tab-bot');
 
-      await composer.send('spoken');
+      await composer.send('spoken', 'voice');
       expect(mockChatStore.sendOrQueueMessage).toHaveBeenCalledTimes(1);
       expect(mockChatStore.sendOrQueueMessage).toHaveBeenLastCalledWith(
         'spoken',

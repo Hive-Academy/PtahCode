@@ -48,8 +48,11 @@ import { ChatVoiceSession } from './chat-voice-session';
 
 /** The mounted composer of a tab. Without one, the registry uses the stored draft. */
 export interface ChatVoiceComposer {
-  /** Sends `text` with the composer's attachments. False: nothing was sent. */
-  send(text: string): Promise<boolean>;
+  /**
+   * Sends `text` with the composer's attachments. `source` is 'voice' when the
+   * draft holds transcribed speech. False: nothing was sent.
+   */
+  send(text: string, source: DraftSource): Promise<boolean>;
   /** Takes the draft back when its voice session is gone. */
   takeDraft(text: string): void;
   /** Some speech of an ended voice session could not be transcribed. */
@@ -663,8 +666,8 @@ export class ChatVoiceRegistry {
     let sent: boolean;
     try {
       sent = composer
-        ? await composer.send(text)
-        : await this.sendStored(tabId, text);
+        ? await composer.send(text, source)
+        : await this.sendStored(tabId, text, source);
     } catch {
       // degradation-audit: reported — the draft is kept and the stage offers Retry send
       sent = false;
@@ -689,7 +692,11 @@ export class ChatVoiceRegistry {
   }
 
   /** Sends for a tab whose composer is not on screen, with its stored attachments. */
-  private async sendStored(tabId: string, text: string): Promise<boolean> {
+  private async sendStored(
+    tabId: string,
+    text: string,
+    source: DraftSource,
+  ): Promise<boolean> {
     const tab = this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab;
     if (!tab || tab.attachedBinding || this.sendLock.isHeld(tabId))
       return false;
@@ -702,7 +709,8 @@ export class ChatVoiceRegistry {
       images: stored?.images.length
         ? stored.images.map(imageForSend)
         : undefined,
-      voice: true,
+      // Typed text that live voice holds is no voice message.
+      ...(source === 'voice' && { voice: true as const }),
     });
     // The tab moves to a new chat: nothing was sent.
     if (outcome?.keepDraft) return false;
