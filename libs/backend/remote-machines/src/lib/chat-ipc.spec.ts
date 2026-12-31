@@ -346,9 +346,9 @@ describe('MachineChat', () => {
 
   it('inserts the installation ID and journals a command before it is sent', async () => {
     const { chat, box, input, ledgerPath, main } = await setup();
-    let journalled = false;
+    let journalled: unknown;
     box.answers.set('work.stop', () => {
-      journalled = existsSync(ledgerPath);
+      journalled = journalEntry(ledgerPath, 'op-1');
       return {
         operationId: 'op-1',
         state: 'accepted',
@@ -362,9 +362,16 @@ describe('MachineChat', () => {
     });
     const sent = box.calls.find(({ method }) => method === 'work.stop');
     const bound = box.calls.find(({ method }) => method === 'controller.bind');
-    expect(journalled).toBe(true);
     expect(sent?.params['controllerId']).toBe(bound?.params['controllerId']);
     expect(sent?.params['controllerId']).toEqual(expect.any(String));
+    // The peer read this entry before it answered the call.
+    expect(journalled).toMatchObject({
+      operationId: 'op-1',
+      method: 'work.stop',
+      controllerId: sent?.params['controllerId'],
+      state: 'pending',
+      work: null,
+    });
     // The installation ID and the token never reach the renderer.
     expect(JSON.stringify(main.sent)).not.toContain(
       String(sent?.params['controllerId']),
