@@ -540,6 +540,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       };
     } catch (error: unknown) {
       // degradation-audit: reported - logged here and rethrown to the caller.
+      if (isCodexSpawnRefusal(error)) throw error;
       if (this.providerId === 'codex-api') throw apiFailure(error);
       this.logger.warn(
         '[CodexAppServerLaneAdapter] Codex model catalog failed',

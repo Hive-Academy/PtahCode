@@ -802,6 +802,26 @@ describe('explicit Codex provider binding', () => {
         }
       },
     );
+
+    it.each(['openai-codex', 'codex-api'] as const)(
+      'keeps the refusal of a %s stopped-lane catalog read',
+      async (provider) => {
+        const { h, adapter } = setup(provider);
+        const refusal = hostRefusal();
+        const release = bindCodexSpawnGate(() => {
+          throw refusal;
+        });
+        h.runtime.openCatalog = jest.fn(async () => {
+          assertCodexSpawnAllowed();
+          throw new Error('Codex context could not be opened');
+        });
+        try {
+          await expect(adapter.stoppedLaneCatalog()).rejects.toBe(refusal);
+        } finally {
+          release();
+        }
+      },
+    );
   });
 
   it.each(['openai-codex', 'codex-api'] as const)(
