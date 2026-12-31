@@ -36,6 +36,7 @@ import {
   type IGitHubFindingThreadPort,
 } from '@ptah-extension/review-github';
 import {
+  FixedTextUserError,
   RpcUserError,
   TOKENS,
   type Logger,
@@ -122,13 +123,23 @@ export class ReviewRpcHandlers {
     @inject(REVIEW_CORE_TOKENS.LANE_LISTING)
     private readonly laneListing: Pick<ReviewLaneListingService, 'list'>,
   ) {
-    this.responder = new ReviewFindingResponder({ query, threads, replies, environment, logger });
+    this.responder = new ReviewFindingResponder({
+      query,
+      threads,
+      replies,
+      environment,
+      logger,
+    });
   }
 
   /** The registered workspace folder that is the checkout of the repository, or null when that checkout is not open. */
   private async repositoryRoot(repo: RepoIdentity): Promise<string | null> {
-    return findRepositoryWorkspaceFolder({ environment: this.environment, repo,
-      folders: this.workspace.getWorkspaceFolders(), realpath });
+    return findRepositoryWorkspaceFolder({
+      environment: this.environment,
+      repo,
+      folders: this.workspace.getWorkspaceFolders(),
+      realpath,
+    });
   }
 
   private async safe<T>(run: () => Promise<T>): Promise<T> {
@@ -194,14 +205,29 @@ export class ReviewRpcHandlers {
               },
             });
           } catch (error: unknown) {
-            if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
-              throw new RpcUserError('GitHub bot verification timed out', 'REVIEW_DISABLED');
-            throw new RpcUserError('Could not reach GitHub to verify the bot token', 'REVIEW_DISABLED');
+            if (
+              error instanceof Error &&
+              (error.name === 'AbortError' || error.name === 'TimeoutError')
+            )
+              throw new FixedTextUserError(
+                'GitHub bot verification timed out',
+                'REVIEW_DISABLED',
+              );
+            throw new FixedTextUserError(
+              'Could not reach GitHub to verify the bot token',
+              'REVIEW_DISABLED',
+            );
           }
           if (response.status === 401 || response.status === 403)
-            throw new RpcUserError('GitHub rejected the bot token or its permissions', 'REVIEW_DISABLED');
+            throw new FixedTextUserError(
+              'GitHub rejected the bot token or its permissions',
+              'REVIEW_DISABLED',
+            );
           if (!response.ok)
-            throw new RpcUserError('GitHub bot verification is unavailable', 'REVIEW_DISABLED');
+            throw new FixedTextUserError(
+              'GitHub bot verification is unavailable',
+              'REVIEW_DISABLED',
+            );
           const body = await response.text();
           if (body.length > 65_536)
             throw new Error('Bot identity response too large');
@@ -338,7 +364,10 @@ export class ReviewRpcHandlers {
         if (!run) return { findings: [] };
         return ReviewRpcSchemas['review:listFindings'].result.parse({
           // The renderer can copy these fields to the clipboard: remove the configured secrets, as publication does.
-          findings: await this.query.listFindings(attemptId, (await this.environment.redactionSecrets?.()) ?? []),
+          findings: await this.query.listFindings(
+            attemptId,
+            (await this.environment.redactionSecrets?.()) ?? [],
+          ),
           repositoryRoot: await this.repositoryRoot(run.repo),
         });
       }),
@@ -375,11 +404,15 @@ export class ReviewRpcHandlers {
     );
     this.rpc.registerMethod('review:updateSettings', (raw) =>
       this.safe(async () => {
-        const parsed = ReviewRpcSchemas['review:updateSettings'].params.safeParse(raw);
+        const parsed =
+          ReviewRpcSchemas['review:updateSettings'].params.safeParse(raw);
         if (!parsed.success) {
           // Nothing is written when any part of the request is invalid (Req 1.2).
           if (parsed.error.issues.some((issue) => issue.path[0] === 'lanes'))
-            throw new RpcUserError(REVIEW_LANE_ERROR_MESSAGES[ReviewLaneErrorCode.Invalid], ReviewLaneErrorCode.Invalid);
+            throw new RpcUserError(
+              REVIEW_LANE_ERROR_MESSAGES[ReviewLaneErrorCode.Invalid],
+              ReviewLaneErrorCode.Invalid,
+            );
           throw parsed.error;
         }
         const { settings, attestation, lanes } = parsed.data;
@@ -387,7 +420,7 @@ export class ReviewRpcHandlers {
           settings.repositories.some((repo) => !repo.dryRun) &&
           !(await this.secrets.hasToken())
         )
-          throw new RpcUserError(
+          throw new FixedTextUserError(
             'Connect a bot token before enabling live publication',
             'REVIEW_DISABLED',
           );
@@ -395,43 +428,83 @@ export class ReviewRpcHandlers {
           settings.repositories.filter((repo) => repo.enabled && !repo.dryRun)
             .length > 1
         )
-          throw new RpcUserError(
+          throw new FixedTextUserError(
             'Only one repository can publish live at a time',
             'REVIEW_DISABLED',
           );
-        const liveRepo = settings.repositories.find((entry) => entry.enabled && !entry.dryRun);
+        const liveRepo = settings.repositories.find(
+          (entry) => entry.enabled && !entry.dryRun,
+        );
         const previousGate = await this.settings.getLiveGate();
         let verifiedLogin: string | null = null;
         if (liveRepo) {
           const token = await this.tokenStorage.get(REVIEW_GITHUB_TOKEN_KEY);
-          if (!token) throw new RpcUserError('Connect a bot token before enabling live publication', 'REVIEW_DISABLED');
+          if (!token)
+            throw new FixedTextUserError(
+              'Connect a bot token before enabling live publication',
+              'REVIEW_DISABLED',
+            );
           const response = await this.fetcher('https://api.github.com/user', {
             signal: AbortSignal.timeout(10_000),
-            headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'PtahReview/1.0' },
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: 'application/vnd.github+json',
+              'User-Agent': 'PtahReview/1.0',
+            },
           });
-          if (!response.ok) throw new RpcUserError('Bot identity verification failed', 'REVIEW_DISABLED');
+          if (!response.ok)
+            throw new FixedTextUserError(
+              'Bot identity verification failed',
+              'REVIEW_DISABLED',
+            );
           const body = await response.text();
-          if (body.length > 65_536) throw new RpcUserError('Bot identity verification failed', 'REVIEW_DISABLED');
-          verifiedLogin = z.object({ login: z.string().min(1).max(39) }).parse(JSON.parse(body)).login;
-          const sameRepo = previousGate?.repo.owner.toLowerCase() === liveRepo.owner.toLowerCase()
-            && previousGate?.repo.name.toLowerCase() === liveRepo.name.toLowerCase();
-          const permission = attestation ?? (sameRepo ? previousGate?.attestation : null);
-          if (!permission || !settings.maintainerLogins.some((login) => login.toLowerCase() === permission.who.toLowerCase()))
-            throw new RpcUserError('Permission attestation required for this repository', 'REVIEW_DISABLED');
+          if (body.length > 65_536)
+            throw new FixedTextUserError(
+              'Bot identity verification failed',
+              'REVIEW_DISABLED',
+            );
+          verifiedLogin = z
+            .object({ login: z.string().min(1).max(39) })
+            .parse(JSON.parse(body)).login;
+          const sameRepo =
+            previousGate?.repo.owner.toLowerCase() ===
+              liveRepo.owner.toLowerCase() &&
+            previousGate?.repo.name.toLowerCase() ===
+              liveRepo.name.toLowerCase();
+          const permission =
+            attestation ?? (sameRepo ? previousGate?.attestation : null);
+          if (
+            !permission ||
+            !settings.maintainerLogins.some(
+              (login) => login.toLowerCase() === permission.who.toLowerCase(),
+            )
+          )
+            throw new FixedTextUserError(
+              'Permission attestation required for this repository',
+              'REVIEW_DISABLED',
+            );
         }
         const saved = await this.settings.updateSettings(settings);
         if (liveRepo && verifiedLogin) {
-          const sameRepo = previousGate?.repo.owner.toLowerCase() === liveRepo.owner.toLowerCase()
-            && previousGate?.repo.name.toLowerCase() === liveRepo.name.toLowerCase();
+          const sameRepo =
+            previousGate?.repo.owner.toLowerCase() ===
+              liveRepo.owner.toLowerCase() &&
+            previousGate?.repo.name.toLowerCase() ===
+              liveRepo.name.toLowerCase();
           await this.settings.setLiveGate({
             repo: { owner: liveRepo.owner, name: liveRepo.name },
             login: verifiedLogin,
-            connectedAt: sameRepo && previousGate?.login.toLowerCase() === verifiedLogin.toLowerCase()
-              ? previousGate.connectedAt : new Date().toISOString(),
+            connectedAt:
+              sameRepo &&
+              previousGate?.login.toLowerCase() === verifiedLogin.toLowerCase()
+                ? previousGate.connectedAt
+                : new Date().toISOString(),
             verifiedAt: new Date().toISOString(),
             attestation: attestation
               ? { ...attestation, when: new Date().toISOString() }
-              : sameRepo ? previousGate?.attestation ?? null : null,
+              : sameRepo
+                ? (previousGate?.attestation ?? null)
+                : null,
           });
         } else if (previousGate) {
           await this.settings.setLiveGate(null);
@@ -444,7 +517,10 @@ export class ReviewRpcHandlers {
             await this.laneSettings.update(lanes);
           } catch {
             // degradation-audit: reported — the operator sees this error; the adapter error is not logged.
-            throw new RpcUserError(REVIEW_LANE_ERROR_MESSAGES[ReviewLaneErrorCode.NotSaved], ReviewLaneErrorCode.NotSaved);
+            throw new RpcUserError(
+              REVIEW_LANE_ERROR_MESSAGES[ReviewLaneErrorCode.NotSaved],
+              ReviewLaneErrorCode.NotSaved,
+            );
           }
         }
         return ReviewRpcSchemas['review:updateSettings'].result.parse(saved);
@@ -466,14 +542,21 @@ export class ReviewRpcHandlers {
           ReviewRpcSchemas['review:retryHead'].params.parse(raw);
         const pull = await this.github.getPull(repo, prNumber);
         const attemptId = ulid();
-        let settings: Awaited<ReturnType<IReviewSettingsStore['getSettings']>> = null;
+        let settings: Awaited<ReturnType<IReviewSettingsStore['getSettings']>> =
+          null;
         try {
           settings = await this.settings.getSettings();
         } catch (_error: unknown) {
-          this.logger.info('Review settings unavailable for retry; queueing dry-run');
+          this.logger.info(
+            'Review settings unavailable for retry; queueing dry-run',
+          );
         }
-        const dryRun = settings?.repositories.find((entry) => entry.owner.toLowerCase() === repo.owner.toLowerCase() &&
-          entry.name.toLowerCase() === repo.name.toLowerCase())?.dryRun ?? true;
+        const dryRun =
+          settings?.repositories.find(
+            (entry) =>
+              entry.owner.toLowerCase() === repo.owner.toLowerCase() &&
+              entry.name.toLowerCase() === repo.name.toLowerCase(),
+          )?.dryRun ?? true;
         await this.queue.retry(
           { repo, prNumber, headSha: pull.headSha },
           attemptId,
@@ -492,11 +575,14 @@ export class ReviewRpcHandlers {
         if (!this.refreshPolls.has(key)) {
           const poll = this.orchestrator.pollAndRecord(repo);
           this.refreshPolls.set(key, poll);
-          void poll.catch(() => {
-            // degradation-audit: reported — pollAndRecord persists failure for the poll-status banner.
-          }).finally(() => {
-            if (this.refreshPolls.get(key) === poll) this.refreshPolls.delete(key);
-          });
+          void poll
+            .catch(() => {
+              // degradation-audit: reported — pollAndRecord persists failure for the poll-status banner.
+            })
+            .finally(() => {
+              if (this.refreshPolls.get(key) === poll)
+                this.refreshPolls.delete(key);
+            });
         }
         return ReviewRpcSchemas['review:refresh'].result.parse({ ok: true });
       }),
@@ -514,10 +600,16 @@ export class ReviewRpcHandlers {
     );
     this.rpc.registerMethod('review:respondToFinding', (raw) =>
       this.safe(async () => {
-        const params = ReviewRpcSchemas['review:respondToFinding'].params.parse(raw);
+        const params =
+          ReviewRpcSchemas['review:respondToFinding'].params.parse(raw);
         const run = await this.query.getRun(params.attemptId);
         const response = ReviewRpcSchemas['review:respondToFinding'].result;
-        if (!run) return response.parse({ ok: false, code: 'run-not-found', error: 'Review run not found' });
+        if (!run)
+          return response.parse({
+            ok: false,
+            code: 'run-not-found',
+            error: 'Review run not found',
+          });
         return this.responder.respond(run, params);
       }),
     );

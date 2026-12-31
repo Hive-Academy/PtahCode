@@ -101,11 +101,14 @@ export class RpcUserError extends Error {
 }
 
 /**
- * A refusal for a paired device. The text of any other `RpcUserError` is
- * replaced for a remote caller. This text is shown, so it must be fixed copy
- * with no caller input, path or key.
+ * A user error whose text a paired device may read. The text of a plain
+ * `RpcUserError` is replaced for a remote caller. This text is shown, so it
+ * must be fixed copy with no caller input, path or key.
  */
-export class RemoteCallerRefusal extends RpcUserError {
+export class FixedTextUserError extends RpcUserError {}
+
+/** A refusal that only a paired device gets. */
+export class RemoteCallerRefusal extends FixedTextUserError {
   constructor(message: string) {
     super(message, 'REMOTE_FORBIDDEN');
   }
