@@ -1069,7 +1069,7 @@ export class ProviderRpcHandlers {
       return withProviderWriteLock(validated.id, async () => {
         if (isNativeApiKeySlot(validated.id)) {
           throw new CustomProviderStoreError(
-            'Provider id is reserved by a native provider. Remove this custom connection and add it again.',
+            'The name of this connection is reserved for a built-in provider, and both share one key. Remove the connection and add it again with another name. This also deletes the shared key.',
           );
         }
         const current = this.customProviders.get(validated.id);
