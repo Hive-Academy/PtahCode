@@ -495,22 +495,26 @@ export function redactAcpDesktopInput(
 /** The fields in which the desktop tools receive typed text and key presses. */
 const DESKTOP_TYPED_FIELDS: ReadonlySet<string> = new Set(['text', 'keys']);
 
-/** Lower-case forms of the typed fields and of the wrapper argument keys. */
-const LOWER_CASE_MASK_KEYS: ReadonlySet<string> = new Set([
-  ...DESKTOP_TYPED_FIELDS,
-  ...WRAPPER_ARGUMENT_KEYS.map((key) => key.toLowerCase()),
-]);
+/** A key without case and without underscores, so `toolInput` and `tool_input` match. */
+function normalizeMaskKey(key: string): string {
+  return key.toLowerCase().replace(/_/g, '');
+}
+
+/** Normalized forms of the typed fields and of the wrapper argument keys. */
+const NORMALIZED_MASK_KEYS: ReadonlySet<string> = new Set(
+  [...DESKTOP_TYPED_FIELDS, ...WRAPPER_ARGUMENT_KEYS].map(normalizeMaskKey),
+);
 
 /**
- * True for a key that differs only in case from a typed field or a wrapper
- * argument key, such as `Text` or `ARGUMENTS`. Such an input gets the full
- * mask.
+ * True for a key that differs only in case or underscores from a typed field
+ * or a wrapper argument key, such as `Text`, `ARGUMENTS` or `toolInput`. Such
+ * an input gets the full mask.
  */
 function isCaseVariantOfMaskKey(key: string): boolean {
   return (
     !DESKTOP_TYPED_FIELDS.has(key) &&
     !WRAPPER_ARGUMENT_KEYS.includes(key) &&
-    LOWER_CASE_MASK_KEYS.has(key.toLowerCase())
+    NORMALIZED_MASK_KEYS.has(normalizeMaskKey(key))
   );
 }
 

@@ -768,6 +768,14 @@ describe('maskAcpDesktopFields', () => {
       { ToolName: typeText, ARGUMENTS: { text: SENTINEL, path: 'visible' } },
     ],
     [
+      'a toolInput wrapper next to a conflicting label',
+      {
+        toolName: typeText,
+        serverName: 'ptah',
+        toolInput: { text: SENTINEL, path: 'visible' },
+      },
+    ],
+    [
       'a Tool_Input wrapper',
       { tool_name: typeText, Tool_Input: { text: SENTINEL, path: 'visible' } },
     ],
