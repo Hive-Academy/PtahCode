@@ -250,6 +250,8 @@ export function createEditFence(
     const settleLate = (step: () => void | Promise<void>): void => {
       tail = tail
         .then(() => (closed || latest !== change ? undefined : step()))
+        // degradation-audit: reported - onError gets the failure, and edits stay
+        // denied.
         .catch(onError);
     };
     const commit = (): void => {
