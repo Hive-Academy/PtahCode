@@ -3,10 +3,16 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
-  normalizeCodexHomeKey, normalizeCodexWorkspaceKey,
-  type CodexContext, type CodexExecutionProfile, type CodexExecutionProfileInput,
-  type CodexModelInfo, type CodexRuntimeEvent, type CodexThreadIdentity,
-  type CodexTurnInput, type CodexTurnReceipt,
+  normalizeCodexHomeKey,
+  normalizeCodexWorkspaceKey,
+  type CodexContext,
+  type CodexExecutionProfile,
+  type CodexExecutionProfileInput,
+  type CodexModelInfo,
+  type CodexRuntimeEvent,
+  type CodexThreadIdentity,
+  type CodexTurnInput,
+  type CodexTurnReceipt,
 } from '@ptah-extension/codex-runtime';
 import type { CliOutputSegment, QuotaOwnerRef } from '@ptah-extension/shared';
 import type { IAgentAdapter } from '@ptah-extension/shared';
@@ -15,10 +21,15 @@ import { AgentOutputBuffer } from './agent-output-buffer.service';
 import { AgentProcessManager } from './agent-process-manager.service';
 import { AgentReportRouter } from './agent-report-router.service';
 import { AgentSpawnEnvironment } from './agent-spawn-environment.service';
-import type { CliAdapter, SdkHandle } from './cli-adapters/cli-adapter.interface';
+import type {
+  CliAdapter,
+  SdkHandle,
+} from './cli-adapters/cli-adapter.interface';
 import {
-  CodexAppServerLaneAdapter, type CodexLaneIdentityStore,
-  type CodexLaneProfileResolver, type CodexLaneRuntimeProvider,
+  CodexAppServerLaneAdapter,
+  type CodexLaneIdentityStore,
+  type CodexLaneProfileResolver,
+  type CodexLaneRuntimeProvider,
 } from './cli-adapters/codex/codex-app-server-lane.adapter';
 import type { CodexLaneBinaryProbe } from './cli-adapters/codex/codex-app-server-lane-binary';
 import type { CodexLaneCredentialProbe } from './cli-adapters/codex/codex-app-server-lane-auth';
@@ -31,7 +42,9 @@ const PARENT = '11111111-2222-4333-8444-555555555555';
 const THREAD = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 const owner: QuotaOwnerRef = {
   key: 'openai-codex#account:0123456789abcdef',
-  providerId: 'openai-codex', identityKind: 'account', label: 'Codex account',
+  providerId: 'openai-codex',
+  identityKind: 'account',
+  label: 'Codex account',
 };
 
 interface FakeHandle {
@@ -42,14 +55,18 @@ interface FakeHandle {
 
 function fakeHandle(): FakeHandle {
   let finish: (code: number) => void = () => undefined;
-  const done = new Promise<number>((resolveDone) => { finish = resolveDone; });
+  const done = new Promise<number>((resolveDone) => {
+    finish = resolveDone;
+  });
   const outputListeners: Array<(text: string) => void> = [];
   const segmentListeners: Array<(segment: CliOutputSegment) => void> = [];
   const abort = new AbortController();
   abort.signal.addEventListener('abort', () => finish(1), { once: true });
   return {
     handle: {
-      abort, done, onOutput: (listener) => outputListeners.push(listener),
+      abort,
+      done,
+      onOutput: (listener) => outputListeners.push(listener),
       onSegment: (listener) => segmentListeners.push(listener),
       getSessionId: () => THREAD,
       supportsContinuation: () => true,
@@ -57,7 +74,8 @@ function fakeHandle(): FakeHandle {
       getRoleDelivery: () => 'developer-instructions',
     },
     finish,
-    segment: (segment) => segmentListeners.forEach((listener) => listener(segment)),
+    segment: (segment) =>
+      segmentListeners.forEach((listener) => listener(segment)),
   };
 }
 
@@ -81,23 +99,35 @@ interface ActivationHarness {
   readonly probeWait: jest.Mock;
 }
 
-function activationHarness(adapterOverride?: CliAdapter, withMcp = false): ActivationHarness {
+function activationHarness(
+  adapterOverride?: CliAdapter,
+  withMcp = false,
+): ActivationHarness {
   type ManagerArgs = ConstructorParameters<typeof AgentProcessManager>;
   type EnvironmentArgs = ConstructorParameters<typeof AgentSpawnEnvironment>;
   type NotifierArgs = ConstructorParameters<typeof LaneCompletionNotifier>;
   type GateArgs = ConstructorParameters<typeof LaneResumeGate>;
   const logger = Object.assign(Object.create(null), {
-    info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
   }) as ManagerArgs[0];
   const handles: FakeHandle[] = [];
   const adapter: CliAdapter = {
-    name: 'codex', displayName: 'Codex', roleChannel: 'developer-instructions',
+    name: 'codex',
+    displayName: 'Codex',
+    roleChannel: 'developer-instructions',
     supportsMcp: false,
     detect: async () => ({
-      cli: 'codex', installed: true, path: resolve(ROOT, 'codex-stub'),
-      version: '0.165.0', messagingMode: 'queue',
+      cli: 'codex',
+      installed: true,
+      path: resolve(ROOT, 'codex-stub'),
+      version: '0.165.0',
+      messagingMode: 'queue',
     }),
-    capabilities: () => manifestFixture({ roleChannel: 'developer-instructions' }),
+    capabilities: () =>
+      manifestFixture({ roleChannel: 'developer-instructions' }),
     parseOutput: (raw) => raw,
     runSdk: jest.fn(async () => {
       const next = fakeHandle();
@@ -113,7 +143,9 @@ function activationHarness(adapterOverride?: CliAdapter, withMcp = false): Activ
   const workspace = Object.assign(Object.create(null), {
     getWorkspaceRoot: jest.fn(() => ROOT),
     getWorkspaceFolders: jest.fn(() => [ROOT]),
-    getConfiguration: jest.fn((_section: string, _key: string, fallback?: unknown) => fallback),
+    getConfiguration: jest.fn(
+      (_section: string, _key: string, fallback?: unknown) => fallback,
+    ),
   }) as EnvironmentArgs[2];
   const reasoning = Object.assign(Object.create(null), {
     effort: { get: jest.fn(() => '') },
@@ -122,10 +154,18 @@ function activationHarness(adapterOverride?: CliAdapter, withMcp = false): Activ
     captureException: jest.fn(),
   }) as ManagerArgs[3];
   const registry = Object.assign(Object.create(null), {
-    getRunningBySession: jest.fn(() => []), update: jest.fn(),
+    getRunningBySession: jest.fn(() => []),
+    update: jest.fn(),
   }) as ManagerArgs[2];
   const environment = new AgentSpawnEnvironment(
-    logger, detection, workspace, reasoning, sentry, null, null, null,
+    logger,
+    detection,
+    workspace,
+    reasoning,
+    sentry,
+    null,
+    null,
+    null,
   );
   jest.spyOn(environment, 'validateWorkingDirectory').mockResolvedValue();
   if (withMcp) jest.spyOn(environment, 'mcpPort').mockReturnValue(51821);
@@ -140,7 +180,8 @@ function activationHarness(adapterOverride?: CliAdapter, withMcp = false): Activ
   }) as NotifierArgs[1];
   const chatSend = jest.fn(async () => undefined);
   const chat = Object.assign(Object.create(null), {
-    isSessionActive: jest.fn(() => true), sendMessageToSession: chatSend,
+    isSessionActive: jest.fn(() => true),
+    sendMessageToSession: chatSend,
   }) as IAgentAdapter;
   const notifier = new LaneCompletionNotifier(logger, fileSystem, chat);
   const rolloutRead = jest.fn(async () => ({
@@ -148,35 +189,64 @@ function activationHarness(adapterOverride?: CliAdapter, withMcp = false): Activ
     lastRequestInputTokens: 20_000,
     modifiedAtMs: Date.now(),
   }));
-  const output = Object.assign(Object.create(null), { appendLine: jest.fn() }) as GateArgs[0];
+  const output = Object.assign(Object.create(null), {
+    appendLine: jest.fn(),
+  }) as GateArgs[0];
   const gate = new LaneResumeGate(output, rolloutRead, Date.now);
-  const laneOwner = jest.fn<QuotaOwnerRef | undefined, [string, string?]>(() => owner);
+  const laneOwner = jest.fn<QuotaOwnerRef | undefined, [string, string?]>(
+    () => owner,
+  );
   const owners = Object.assign(Object.create(null), {
-    ownerForLane: laneOwner, rememberLaneOwner: jest.fn(),
+    ownerForLane: laneOwner,
+    rememberLaneOwner: jest.fn(),
   }) as ManagerArgs[9];
   const ledger = {
-    recordSuccess: jest.fn(), recordOwnerEvidence: jest.fn(),
+    recordSuccess: jest.fn(),
+    recordOwnerEvidence: jest.fn(),
     recordWindowEvidence: jest.fn(),
   };
   const probeWait = jest.fn(async () => undefined);
   const manager = new AgentProcessManager(
-    logger, detection, registry, sentry,
-    new AgentMessageRouter(logger, detection), environment,
-    new AgentOutputBuffer(logger), notifier, gate, owners,
+    logger,
+    detection,
+    registry,
+    sentry,
+    new AgentMessageRouter(logger, detection),
+    environment,
+    new AgentOutputBuffer(logger),
+    notifier,
+    gate,
+    owners,
     Object.assign(Object.create(null), ledger) as ManagerArgs[10],
-    undefined, withMcp ? {
-      get: () => undefined,
-      waitFor: probeWait,
-    } : undefined, undefined, undefined, undefined,
+    undefined,
+    withMcp
+      ? {
+          get: () => undefined,
+          waitFor: probeWait,
+        }
+      : undefined,
+    undefined,
+    undefined,
+    undefined,
     {
       issue: jest.fn(() => 'a'.repeat(43)),
       revokeSubject: jest.fn(),
     } as ManagerArgs[16],
   );
   return {
-    manager, gate, router: new AgentReportRouter(logger, manager, chat),
-    notifier, adapter: adapterOverride ?? adapter, handles, rolloutRead, ledger, chatSend, disk,
-    laneOwner, loggerInfo: logger.info as jest.Mock, probeWait,
+    manager,
+    gate,
+    router: new AgentReportRouter(logger, manager, chat),
+    notifier,
+    adapter: adapterOverride ?? adapter,
+    handles,
+    rolloutRead,
+    ledger,
+    chatSend,
+    disk,
+    laneOwner,
+    loggerInfo: logger.info as jest.Mock,
+    probeWait,
   };
 }
 
@@ -185,7 +255,9 @@ async function settled(): Promise<void> {
 }
 
 class NativeContext implements CodexContext {
-  async readBillingMode() { return 'subscription' as const; }
+  async readBillingMode() {
+    return 'subscription' as const;
+  }
   readonly turnPermissionLevel = 'ask' as const;
   readonly identity: CodexThreadIdentity;
   readonly close = jest.fn(async () => undefined);
@@ -194,13 +266,19 @@ class NativeContext implements CodexContext {
 
   constructor(profile: CodexExecutionProfile, resume?: CodexThreadIdentity) {
     this.identity = resume ?? {
-      threadId: THREAD, contextId: profile.contextId, processGeneration: 1,
-      normalizedHome: profile.normalizedHome, workspaceId: profile.workspaceId,
-      providerId: profile.providerId, profileFingerprint: profile.profileFingerprint,
+      threadId: THREAD,
+      contextId: profile.contextId,
+      processGeneration: 1,
+      normalizedHome: profile.normalizedHome,
+      workspaceId: profile.workspaceId,
+      providerId: profile.providerId,
+      profileFingerprint: profile.profileFingerprint,
     };
   }
 
-  async listModels(): Promise<CodexModelInfo[]> { return []; }
+  async listModels(): Promise<CodexModelInfo[]> {
+    return [];
+  }
   async *events(signal: AbortSignal): AsyncIterable<CodexRuntimeEvent> {
     while (!signal.aborted) {
       if (this.queue.length === 0) {
@@ -221,29 +299,58 @@ class NativeContext implements CodexContext {
   async startTurn(_input: CodexTurnInput): Promise<CodexTurnReceipt> {
     return { threadId: this.identity.threadId, turnId: 'turn-1', revision: 1 };
   }
-  async steer(input: CodexTurnInput): Promise<CodexTurnReceipt> { return this.startTurn(input); }
-  async interrupt(): Promise<boolean> { return false; }
-  async updateNextTurn() { return { timing: 'nextTurn' as const, revision: 1 }; }
-  async compact(): Promise<void> { return undefined; }
+  async steer(input: CodexTurnInput): Promise<CodexTurnReceipt> {
+    return this.startTurn(input);
+  }
+  async interrupt(): Promise<boolean> {
+    return false;
+  }
+  async updateNextTurn() {
+    return { timing: 'nextTurn' as const, revision: 1 };
+  }
+  async compact(): Promise<void> {
+    return undefined;
+  }
   terminal(inputTokens: number): void {
     this.queue.push({
-      type: 'terminal', contextId: this.identity.contextId,
-      processGeneration: this.identity.processGeneration, threadId: this.identity.threadId,
-      turnId: 'turn-1', sequence: 100, status: 'completed',
+      type: 'terminal',
+      contextId: this.identity.contextId,
+      processGeneration: this.identity.processGeneration,
+      threadId: this.identity.threadId,
+      turnId: 'turn-1',
+      sequence: 100,
+      status: 'completed',
       usage: { inputTokens, outputTokens: 7, cachedInputTokens: 2 },
       // Native thread/start requires the effective model and the translator
       // attaches it to every terminal usage snapshot.
       evidence: {
-        threadId: this.identity.threadId, turnId: 'turn-1', modelId: 'gpt-test',
-        total: { uncachedInputTokens: inputTokens, outputTokens: 7,
-          cacheReadTokens: 2, cacheCreationTokens: 0, reasoningOutputTokens: 0,
-          totalTokens: inputTokens + 9 },
-        last: { uncachedInputTokens: inputTokens, outputTokens: 7,
-          cacheReadTokens: 2, cacheCreationTokens: 0, reasoningOutputTokens: 0,
-          totalTokens: inputTokens + 9 },
-        timestamp: Date.now(), terminalState: 'completed', resetOrStale: false,
-        accepted: true, epoch: 0, cacheSemanticsAmbiguous: false,
-        lastExceedsTotal: false, diagnostics: [],
+        threadId: this.identity.threadId,
+        turnId: 'turn-1',
+        modelId: 'gpt-test',
+        total: {
+          uncachedInputTokens: inputTokens,
+          outputTokens: 7,
+          cacheReadTokens: 2,
+          cacheCreationTokens: 0,
+          reasoningOutputTokens: 0,
+          totalTokens: inputTokens + 9,
+        },
+        last: {
+          uncachedInputTokens: inputTokens,
+          outputTokens: 7,
+          cacheReadTokens: 2,
+          cacheCreationTokens: 0,
+          reasoningOutputTokens: 0,
+          totalTokens: inputTokens + 9,
+        },
+        timestamp: Date.now(),
+        terminalState: 'completed',
+        resetOrStale: false,
+        accepted: true,
+        epoch: 0,
+        cacheSemanticsAmbiguous: false,
+        lastExceedsTotal: false,
+        diagnostics: [],
       },
     });
     this.wake();
@@ -255,7 +362,8 @@ function nativeAdapter(home: string, workDirectory: string) {
   const normalizedHome = normalizeCodexHomeKey(home, platform);
   const contexts: NativeContext[] = [];
   const paths: CodexExecutionProfileInput['paths'] = {
-    platform, baseDirectory: workDirectory,
+    platform,
+    baseDirectory: workDirectory,
     entries: {
       [resolve(normalizedHome)]: { kind: 'directory', realpath: home },
       [resolve(workDirectory)]: { kind: 'directory', realpath: workDirectory },
@@ -267,13 +375,19 @@ function nativeAdapter(home: string, workDirectory: string) {
       lane: {
         permissionLevel: 'ask' as const,
         identity: {
-          contextId: 'native-context', normalizedHome, providerId: 'openai-codex',
-          workspaceId: normalizeCodexWorkspaceKey(workDirectory, platform), model: 'gpt-test',
+          contextId: 'native-context',
+          normalizedHome,
+          providerId: 'openai-codex',
+          workspaceId: normalizeCodexWorkspaceKey(workDirectory, platform),
+          model: 'gpt-test',
         },
         config: {
-          variant, workingDirectory: workDirectory,
-          autoCompactTokens: 120000, toolOutputTokenLimit: 2500,
-          webSearch: true, userMcpServerNames: ['user-server'],
+          variant,
+          workingDirectory: workDirectory,
+          autoCompactTokens: 120000,
+          toolOutputTokenLimit: 2500,
+          webSearch: true,
+          userMcpServerNames: ['user-server'],
         },
       },
     })),
@@ -281,41 +395,66 @@ function nativeAdapter(home: string, workDirectory: string) {
   const identities = new Map<string, CodexThreadIdentity>();
   const identityStore: CodexLaneIdentityStore = {
     readByThreadId: jest.fn(async (id) => identities.get(id)),
-    persist: jest.fn(async (identity) => { identities.set(identity.threadId, identity); }),
+    persist: jest.fn(async (identity) => {
+      identities.set(identity.threadId, identity);
+    }),
   };
   const runtime: CodexLaneRuntimeProvider = {
     probeAccount: async () => ({
-      source: 'provider-cli', checkedAt: 1, status: 'signed-in', account: { type: 'chatgpt' },
+      source: 'provider-cli',
+      checkedAt: 1,
+      status: 'signed-in',
+      account: { type: 'chatgpt' },
     }),
     open: jest.fn(async (profile, resume) => {
       const context = new NativeContext(profile, resume);
       contexts.push(context);
       return context;
     }),
-    openCatalog: jest.fn(async () => { throw new Error('No catalog in activation fixture'); }),
+    openCatalog: jest.fn(async () => {
+      throw new Error('No catalog in activation fixture');
+    }),
   };
   const binary: CodexLaneBinaryProbe = {
     resolve: jest.fn(async () => {
-      const selected = { path: resolve(home, 'codex-test'), version: '0.165.0',
-        source: 'bundled' as const, reason: 'Test fixture' };
+      const selected = {
+        path: resolve(home, 'codex-test'),
+        version: '0.165.0',
+        source: 'bundled' as const,
+        reason: 'Test fixture',
+      };
       return { ...selected, selection: { selected } };
     }),
   };
-  const credentials: CodexLaneCredentialProbe = { check: jest.fn(async () => 'fresh' as const) };
+  const credentials: CodexLaneCredentialProbe = {
+    check: jest.fn(async () => 'fresh' as const),
+  };
   type ManagerArgs = ConstructorParameters<typeof AgentProcessManager>;
   const logger = Object.assign(Object.create(null), {
-    info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
   }) as ManagerArgs[0];
   return {
     adapter: new CodexAppServerLaneAdapter(
-      runtime, profiles, identityStore, logger, binary, credentials, async () => home,
+      runtime,
+      profiles,
+      identityStore,
+      logger,
+      binary,
+      credentials,
+      async () => home,
     ),
-    runtime, contexts,
+    runtime,
+    contexts,
   };
 }
 
 describe('native Codex lane activation at the manager boundary', () => {
-  beforeEach(() => jest.useFakeTimers({ now: new Date('2026-10-31T12:00:00Z') }));
+  beforeEach(() =>
+    jest.useFakeTimers({ now: new Date('2026-10-31T12:00:00Z') }),
+  );
   afterEach(() => {
     jest.clearAllTimers();
     jest.useRealTimers();
@@ -330,17 +469,31 @@ describe('native Codex lane activation at the manager boundary', () => {
       const workDirectory = realpathSync(join(fixtureRoot, 'work'));
       const native = nativeAdapter(home, workDirectory);
       const h = activationHarness(native.adapter, true);
-      const lane = await h.manager.spawn({ task: 'MCP probe', cli: 'codex', workingDirectory: workDirectory, model: 'gpt-test' });
+      const lane = await h.manager.spawn({
+        task: 'MCP probe',
+        cli: 'codex',
+        workingDirectory: workDirectory,
+        model: 'gpt-test',
+      });
       const opened = (native.runtime.open as jest.Mock).mock.calls[0];
       const profile = opened[0] as CodexExecutionProfile;
       const secrets = opened[5] as ReadonlyMap<string, string>;
       const ptah = profile.mcpServers.find((server) => server.name === 'ptah');
-      expect(ptah).toMatchObject({ transport: 'http', url: expect.stringContaining(`/agent/${lane.agentId}`) });
-      if (!ptah || ptah.transport !== 'http') throw new Error('Missing HTTP Ptah MCP server');
+      expect(ptah).toMatchObject({
+        transport: 'http',
+        url: expect.stringContaining(`/agent/${lane.agentId}`),
+      });
+      if (!ptah || ptah.transport !== 'http')
+        throw new Error('Missing HTTP Ptah MCP server');
       const url = new URL(ptah.url);
       expect(Number(url.port)).toBe(51821);
       expect(url.pathname).toContain(`/agent/${lane.agentId}`);
-      expect(h.probeWait).toHaveBeenCalledWith(lane.agentId, 51821, expect.any(Number), expect.any(AbortSignal));
+      expect(h.probeWait).toHaveBeenCalledWith(
+        lane.agentId,
+        51821,
+        expect.any(Number),
+        expect.any(AbortSignal),
+      );
       expect([...secrets.values()]).toEqual(['a'.repeat(43)]);
       native.contexts[0].terminal(1);
       await settled();
@@ -359,44 +512,68 @@ describe('native Codex lane activation at the manager boundary', () => {
       const native = nativeAdapter(home, workDirectory);
       const h = activationHarness(native.adapter);
       const first = await h.manager.spawn({
-        task: 'native first turn', cli: 'codex', workingDirectory: workDirectory,
-        parentSessionId: PARENT, model: 'gpt-test',
+        task: 'native first turn',
+        cli: 'codex',
+        workingDirectory: workDirectory,
+        parentSessionId: PARENT,
+        model: 'gpt-test',
       });
       expect(native.runtime.open).toHaveBeenCalledTimes(1);
       const routed = await h.router.deliver({
-        agentId: first.agentId, message: 'Native lane report',
+        agentId: first.agentId,
+        message: 'Native lane report',
       });
       expect(routed).toEqual({ delivered: true, parentSessionId: PARENT });
       expect(h.chatSend).toHaveBeenCalledWith(
-        PARENT, expect.stringContaining('Native lane report'), expect.anything(),
+        PARENT,
+        expect.stringContaining('Native lane report'),
+        expect.anything(),
       );
       native.contexts[0].terminal(200_000);
       await settled();
       expect(h.manager.findAgentInfo(first.agentId)?.status).toBe('completed');
-      expect(h.manager.findAgentInfo(first.agentId)?.lastRequestContext?.tokens).toBe(200_000);
-      expect(h.ledger.recordSuccess).toHaveBeenCalledWith(expect.objectContaining({
-        ownerKey: owner.key, modelScopes: ['gpt-test'],
-      }));
+      expect(
+        h.manager.findAgentInfo(first.agentId)?.lastRequestContext?.tokens,
+      ).toBe(200_000);
+      expect(h.ledger.recordSuccess).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ownerKey: owner.key,
+          modelScopes: ['gpt-test'],
+        }),
+      );
 
       const resumed = await h.manager.spawn({
-        task: 'native resumed turn', cli: 'codex', workingDirectory: workDirectory,
+        task: 'native resumed turn',
+        cli: 'codex',
+        workingDirectory: workDirectory,
         resumeSessionId: THREAD,
       });
       expect(h.rolloutRead).toHaveBeenCalledWith(THREAD);
-      expect(h.loggerInfo).toHaveBeenCalledWith('[AgentProcessManager] Resume gate',
-        expect.objectContaining({ contextTokens: 20_000, source: 'rollout', decision: 'resume' }));
+      expect(h.loggerInfo).toHaveBeenCalledWith(
+        '[AgentProcessManager] Resume gate',
+        expect.objectContaining({
+          contextTokens: 20_000,
+          source: 'rollout',
+          decision: 'resume',
+        }),
+      );
       expect(resumed.resumeDecision?.decision).toBe('resumed');
       expect(native.runtime.open).toHaveBeenCalledTimes(2);
       expect(native.runtime.open).toHaveBeenLastCalledWith(
         expect.objectContaining({ consumer: 'lane' }),
         expect.objectContaining({ threadId: THREAD }),
-        expect.anything(), expect.any(String),
-        expect.objectContaining({ selected: expect.objectContaining({ source: 'bundled' }) }),
+        expect.anything(),
+        expect.any(String),
+        expect.objectContaining({
+          selected: expect.objectContaining({ source: 'bundled' }),
+        }),
         expect.any(Map),
       );
       native.contexts[1].terminal(10);
       await settled();
-      expect(h.manager.findAgentInfo(resumed.agentId)?.status).toBe('completed');
+      expect(h.manager.findAgentInfo(resumed.agentId)?.status).toBe(
+        'completed',
+      );
     } finally {
       rmSync(fixtureRoot, { recursive: true, force: true });
     }
@@ -406,46 +583,83 @@ describe('native Codex lane activation at the manager boundary', () => {
     const h = activationHarness();
     const gateSpy = jest.spyOn(h.gate, 'evaluate');
     const first = await h.manager.spawn({
-      task: 'first turn', cli: 'codex', workingDirectory: ROOT,
+      task: 'first turn',
+      cli: 'codex',
+      workingDirectory: ROOT,
     });
-    h.handles[0].segment({ type: 'info', content: '', usage: {
-      inputTokens: 200_000, outputTokens: 1, cacheReadTokens: 0,
-    } });
+    h.handles[0].segment({
+      type: 'info',
+      content: '',
+      usage: {
+        inputTokens: 200_000,
+        outputTokens: 1,
+        cacheReadTokens: 0,
+      },
+    });
     h.handles[0].finish(0);
     await settled();
-    expect(h.manager.findAgentInfo(first.agentId)?.lastRequestContext?.tokens).toBe(200_000);
+    expect(
+      h.manager.findAgentInfo(first.agentId)?.lastRequestContext?.tokens,
+    ).toBe(200_000);
 
     const next = await h.manager.spawn({
-      task: 'second turn', cli: 'codex', workingDirectory: ROOT, resumeSessionId: THREAD,
+      task: 'second turn',
+      cli: 'codex',
+      workingDirectory: ROOT,
+      resumeSessionId: THREAD,
     });
     expect(h.rolloutRead).toHaveBeenCalledWith(THREAD);
     expect(next.resumeDecision?.decision).toBe('resumed');
     expect(await gateSpy.mock.results[0].value).toMatchObject({
-      decision: 'resume', contextTokens: 20_000, source: 'rollout',
+      decision: 'resume',
+      contextTokens: 20_000,
+      source: 'rollout',
     });
-    expect(h.loggerInfo).toHaveBeenCalledWith('[AgentProcessManager] Resume gate',
-      expect.objectContaining({ contextTokens: 20_000, source: 'rollout', decision: 'resume' }));
-    expect(h.adapter.runSdk).toHaveBeenLastCalledWith(expect.objectContaining({
-      resumeSessionId: THREAD,
-    }));
+    expect(h.loggerInfo).toHaveBeenCalledWith(
+      '[AgentProcessManager] Resume gate',
+      expect.objectContaining({
+        contextTokens: 20_000,
+        source: 'rollout',
+        decision: 'resume',
+      }),
+    );
+    expect(h.adapter.runSdk).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        resumeSessionId: THREAD,
+      }),
+    );
     h.handles[1].finish(0);
     await settled();
     h.rolloutRead.mockResolvedValue({
-      file: resolve(ROOT, 'rollout.jsonl'), lastRequestInputTokens: 160_000,
+      file: resolve(ROOT, 'rollout.jsonl'),
+      lastRequestInputTokens: 160_000,
       modifiedAtMs: Date.now(),
     });
     const fresh = await h.manager.spawn({
-      task: 'third turn', cli: 'codex', workingDirectory: ROOT, resumeSessionId: THREAD,
+      task: 'third turn',
+      cli: 'codex',
+      workingDirectory: ROOT,
+      resumeSessionId: THREAD,
     });
     expect(fresh.resumeDecision?.decision).toBe('fresh');
     expect(await gateSpy.mock.results[1].value).toMatchObject({
-      decision: 'fresh', contextTokens: 160_000, source: 'rollout',
+      decision: 'fresh',
+      contextTokens: 160_000,
+      source: 'rollout',
     });
-    expect(h.loggerInfo).toHaveBeenCalledWith('[AgentProcessManager] Resume gate',
-      expect.objectContaining({ contextTokens: 160_000, source: 'rollout', decision: 'fresh' }));
-    expect(h.adapter.runSdk).toHaveBeenLastCalledWith(expect.objectContaining({
-      resumeSessionId: undefined,
-    }));
+    expect(h.loggerInfo).toHaveBeenCalledWith(
+      '[AgentProcessManager] Resume gate',
+      expect.objectContaining({
+        contextTokens: 160_000,
+        source: 'rollout',
+        decision: 'fresh',
+      }),
+    );
+    expect(h.adapter.runSdk).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        resumeSessionId: undefined,
+      }),
+    );
     h.handles[2].finish(0);
     await settled();
   });
@@ -453,31 +667,58 @@ describe('native Codex lane activation at the manager boundary', () => {
   it('records completed usage, failed, stopped and usage-unknown outcomes in the shared manager contract', async () => {
     const h = activationHarness();
     const completed = await h.manager.spawn({
-      task: 'complete', cli: 'codex', workingDirectory: ROOT, model: 'gpt-test',
+      task: 'complete',
+      cli: 'codex',
+      workingDirectory: ROOT,
+      model: 'gpt-test',
     });
-    h.handles[0].segment({ type: 'info', content: '', usage: {
-      inputTokens: 35, outputTokens: 8, cacheReadTokens: 3,
-    } });
+    h.handles[0].segment({
+      type: 'info',
+      content: '',
+      usage: {
+        inputTokens: 35,
+        outputTokens: 8,
+        cacheReadTokens: 3,
+      },
+    });
     h.handles[0].finish(0);
     await settled();
-    expect(h.manager.findAgentInfo(completed.agentId)?.status).toBe('completed');
-    expect(h.manager.findAgentInfo(completed.agentId)?.lastRequestContext?.tokens).toBe(35);
-    expect(h.ledger.recordSuccess).toHaveBeenCalledWith(expect.objectContaining({
-      ownerKey: owner.key, billing: 'unknown', modelScopes: ['gpt-test'],
-    }));
+    expect(h.manager.findAgentInfo(completed.agentId)?.status).toBe(
+      'completed',
+    );
+    expect(
+      h.manager.findAgentInfo(completed.agentId)?.lastRequestContext?.tokens,
+    ).toBe(35);
+    expect(h.ledger.recordSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ownerKey: owner.key,
+        billing: 'unknown',
+        modelScopes: ['gpt-test'],
+      }),
+    );
 
     const failed = await h.manager.spawn({
-      task: 'fail', cli: 'codex', workingDirectory: ROOT,
+      task: 'fail',
+      cli: 'codex',
+      workingDirectory: ROOT,
     });
-    h.handles[1].segment({ type: 'error', content: 'Codex usage limit reached.' });
+    h.handles[1].segment({
+      type: 'error',
+      content: 'Codex usage limit reached.',
+    });
     h.handles[1].finish(1);
     await settled();
     expect(h.manager.findAgentInfo(failed.agentId)?.status).toBe('failed');
-    expect(h.ledger.recordOwnerEvidence).toHaveBeenCalledWith(owner, expect.anything());
+    expect(h.ledger.recordOwnerEvidence).toHaveBeenCalledWith(
+      owner,
+      expect.anything(),
+    );
     expect(h.ledger.recordWindowEvidence).not.toHaveBeenCalled();
 
     const stopped = await h.manager.spawn({
-      task: 'stop', cli: 'codex', workingDirectory: ROOT,
+      task: 'stop',
+      cli: 'codex',
+      workingDirectory: ROOT,
     });
     await h.manager.stop(stopped.agentId);
     await settled();
@@ -486,16 +727,22 @@ describe('native Codex lane activation at the manager boundary', () => {
     expect(h.ledger.recordOwnerEvidence).toHaveBeenCalledTimes(1);
 
     const unknownUsage = await h.manager.spawn({
-      task: 'known owner without usage', cli: 'codex', workingDirectory: ROOT,
+      task: 'known owner without usage',
+      cli: 'codex',
+      workingDirectory: ROOT,
     });
     h.handles[3].finish(0);
     await settled();
-    expect(h.manager.findAgentInfo(unknownUsage.agentId)?.lastRequestContext).toBeUndefined();
+    expect(
+      h.manager.findAgentInfo(unknownUsage.agentId)?.lastRequestContext,
+    ).toBeUndefined();
     expect(h.ledger.recordSuccess).toHaveBeenCalledTimes(2);
 
     h.laneOwner.mockReturnValue(undefined);
     const unknown = await h.manager.spawn({
-      task: 'unknown owner', cli: 'codex', workingDirectory: ROOT,
+      task: 'unknown owner',
+      cli: 'codex',
+      workingDirectory: ROOT,
     });
     h.handles[4].finish(0);
     await settled();
@@ -508,52 +755,79 @@ describe('native Codex lane activation at the manager boundary', () => {
     ['missing', undefined, 'no-deliverable'],
     ['empty', 0, 'no-deliverable'],
     ['valid', 24, 'delivered'],
-  ] as const)('attributes a native report and checks a %s deliverable after exit',
+  ] as const)(
+    'attributes a native report and checks a %s deliverable after exit',
     async (_state, size, verdict) => {
       const h = activationHarness();
       // The fixture's default manifest supports only 'plan', which refuses
       // writes; a declared deliverable can never be produced under it. Add
       // a writable mode so the built-in default resolves away from 'plan'.
       Object.assign(h.adapter, {
-        capabilities: () => manifestFixture({
-          roleChannel: 'developer-instructions',
-          permissionModes: {
-            plan: { state: 'supported', nativeMode: 'plan', networkModes: ['allow'] },
-            'auto-edit': { state: 'supported', nativeMode: 'workspace-write', networkModes: ['allow'] },
-          },
-        }),
+        capabilities: () =>
+          manifestFixture({
+            roleChannel: 'developer-instructions',
+            permissionModes: {
+              plan: {
+                state: 'supported',
+                nativeMode: 'plan',
+                networkModes: ['allow'],
+              },
+              'auto-edit': {
+                state: 'supported',
+                nativeMode: 'workspace-write',
+                networkModes: ['allow'],
+              },
+            },
+          }),
       });
       const reportPath = resolve(ROOT, 'report.md');
-      if (size !== undefined) h.disk.set(reportPath, { size, mtime: Date.now() });
+      if (size !== undefined)
+        h.disk.set(reportPath, { size, mtime: Date.now() });
       const spawned = await h.manager.spawn({
-        task: 'write report', cli: 'codex', workingDirectory: ROOT,
-        parentSessionId: PARENT, deliverables: ['report.md'],
+        task: 'write report',
+        cli: 'codex',
+        workingDirectory: ROOT,
+        parentSessionId: PARENT,
+        deliverables: ['report.md'],
       });
-      expect(h.adapter.runSdk).toHaveBeenCalledWith(expect.objectContaining({
-        agentId: spawned.agentId,
-      }));
+      expect(h.adapter.runSdk).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agentId: spawned.agentId,
+        }),
+      );
       const delivered = await h.router.deliver({
-        agentId: spawned.agentId, message: 'The report is ready.',
+        agentId: spawned.agentId,
+        message: 'The report is ready.',
       });
       expect(delivered).toEqual({ delivered: true, parentSessionId: PARENT });
       expect(h.chatSend).toHaveBeenCalledWith(
-        PARENT, expect.stringContaining('The report is ready.'), expect.anything(),
+        PARENT,
+        expect.stringContaining('The report is ready.'),
+        expect.anything(),
       );
       const signalSpy = jest.spyOn(h.notifier, 'signal');
       h.handles[0].finish(0);
       await settled();
-      expect(h.manager.findAgentInfo(spawned.agentId)?.status).toBe('completed');
+      expect(h.manager.findAgentInfo(spawned.agentId)?.status).toBe(
+        'completed',
+      );
       expect(signalSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ agentId: spawned.agentId, status: 'completed' }),
+        expect.objectContaining({
+          agentId: spawned.agentId,
+          status: 'completed',
+        }),
         expect.objectContaining({ reportsDelivered: 1 }),
       );
       const completion = await signalSpy.mock.results[0].value;
       expect(completion.delivered).toBe(true);
-      if (!completion.delivered) throw new Error('Missing native lane completion signal');
+      if (!completion.delivered)
+        throw new Error('Missing native lane completion signal');
       expect(completion.signal.verdict).toBe(verdict);
       expect(completion.signal.reportsDelivered).toBe(1);
       expect(completion.signal.deliverables[0]).toMatchObject({
-        path: reportPath, exists: size !== undefined,
+        path: reportPath,
+        exists: size !== undefined,
       });
-    });
+    },
+  );
 });
