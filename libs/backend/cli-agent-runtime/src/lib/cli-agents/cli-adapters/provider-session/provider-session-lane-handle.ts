@@ -300,7 +300,7 @@ export function acpLaneCommandOption(
  * resulting setup failure. A respawn of a live session is not a launch and
  * is not checked.
  */
-function launchCheckedSpawner(
+export function launchCheckedSpawner(
   spawner: IProcessSpawner,
   checkLaunch: () => void,
 ): IProcessSpawner {

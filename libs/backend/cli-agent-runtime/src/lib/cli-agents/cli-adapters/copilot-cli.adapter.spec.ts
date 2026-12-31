@@ -7,6 +7,8 @@ import {
 import type { CliOutputSegment } from '@ptah-extension/shared';
 import { probeCliVersionDetailed, resolveCliPath } from './cli-adapter.utils';
 import type { SdkHandle } from './cli-adapter.interface';
+import { desktopApprovalGuard } from '@ptah-extension/vscode-core';
+import type { IProcessSpawner } from '@ptah-extension/platform-core';
 import { CopilotCliAdapter } from './copilot-cli.adapter';
 
 jest.mock('./cli-adapter.utils', () => ({
@@ -126,6 +128,40 @@ describe('CopilotCliAdapter', () => {
       'initialize',
       'session/new',
     ]);
+  });
+
+  describe('the catalog read while a desktop grant is active', () => {
+    function catalogRig() {
+      const baseSpawn = jest.fn();
+      const spawner = { spawnProcess: baseSpawn } as unknown as IProcessSpawner;
+      const seen: AcpSpawnOptions[] = [];
+      const agent = createFakeAcpAgent({ configOptions });
+      agents.push(agent);
+      const adapter = new CopilotCliAdapter(spawner, undefined, (spawn) => {
+        seen.push(spawn);
+        return createFakeAcpTransport(agent);
+      });
+      return { adapter, baseSpawn, seen };
+    }
+
+    it('refuses the process start of the catalog and starts no child', async () => {
+      const { adapter, baseSpawn, seen } = catalogRig();
+      let active = true;
+      const release = desktopApprovalGuard.bindGrantActivity(() => active);
+      try {
+        await adapter
+          .stoppedLaneCatalog(options.workingDirectory)
+          .catch(() => undefined);
+        const spawner = seen[0]?.spawner;
+        expect(() => spawner?.spawnProcess({} as never)).toThrow();
+        expect(baseSpawn).not.toHaveBeenCalled();
+        active = false;
+        spawner?.spawnProcess({} as never);
+        expect(baseSpawn).toHaveBeenCalledTimes(1);
+      } finally {
+        release();
+      }
+    });
   });
 
   it('rejects a selected effort outside the advertised values before prompting', async () => {

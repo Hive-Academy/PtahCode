@@ -972,6 +972,9 @@ export class PiCliAdapter implements CliAdapter {
                 this.name,
               )
             : message;
+        // The instruction write above awaits. A grant that began meanwhile
+        // refuses the turn here; nothing awaits before the child spawns.
+        options.checkLaunch?.();
         return { done: runTurn(turnMessage, capturedSessionId, turnPath) };
       },
       applyTurnSettings: async (

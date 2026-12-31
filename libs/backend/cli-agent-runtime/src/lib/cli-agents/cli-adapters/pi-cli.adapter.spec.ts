@@ -715,6 +715,41 @@ describe('PiCliAdapter (RPC mode)', () => {
       await fallback?.done;
     });
 
+    it('spawns no follow-up child when a grant starts during the instruction write', async () => {
+      const store = new LaneInstructionFileStore({} as IFileSystemProvider);
+      const path = '/proj/.ptah/lanes/pi-lane/pi-append-system.md';
+      const grant = { active: false };
+      const refusal = new Error('desktop grant active');
+      const checkLaunch = jest.fn(() => {
+        if (grant.active) throw refusal;
+      });
+      jest
+        .spyOn(store, 'write')
+        .mockResolvedValueOnce(path)
+        .mockImplementationOnce(async () => {
+          grant.active = true;
+          return path;
+        });
+      const handle = await adapter.runSdk({
+        ...baseOptions,
+        role,
+        agentId: 'pi-lane',
+        instructionFileStore: store,
+        checkLaunch,
+      });
+      spawnedChildren[0].stdout.write(
+        JSON.stringify({ type: 'session', version: 3, id: 'sess-file' }) + '\n',
+      );
+      spawnedChildren[0].stdout.write(
+        JSON.stringify({ type: 'agent_settled' }) + '\n',
+      );
+      await handle.done;
+
+      await expect(handle.continue?.('second turn')).rejects.toBe(refusal);
+      expect(mockSpawnCli).toHaveBeenCalledTimes(1);
+      expect(checkLaunch).toHaveBeenCalledTimes(2);
+    });
+
     it('keeps the policy in follow-up RPC text when neither instruction write succeeds', async () => {
       const store = new LaneInstructionFileStore({} as IFileSystemProvider);
       jest.spyOn(store, 'write').mockRejectedValue(new Error('locked'));

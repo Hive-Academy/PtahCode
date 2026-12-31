@@ -1952,6 +1952,23 @@ describe('OpencodeCliAdapter', () => {
       return { args, spawnOptions };
     }
 
+    it('spawns no later turn when a grant is active at the continuation', async () => {
+      const grant = { active: false };
+      const refusal = new Error('desktop grant active');
+      const checkLaunch = jest.fn(() => {
+        if (grant.active) throw refusal;
+      });
+      const { handle } = await finishedFirstTurn('ses_abc', { checkLaunch });
+      expect(mockSpawnCli).toHaveBeenCalledTimes(1);
+
+      grant.active = true;
+      await expect(
+        Promise.resolve().then(() => handle.continue?.('Also fix the tests')),
+      ).rejects.toBe(refusal);
+      expect(mockSpawnCli).toHaveBeenCalledTimes(1);
+      expect(checkLaunch).toHaveBeenCalledTimes(2);
+    });
+
     it('spawns run --session <captured id> with the same flags, env and cwd', async () => {
       const { handle } = await finishedFirstTurn('ses_abc');
       expect(handle.supportsContinuation?.()).toBe(true);

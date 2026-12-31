@@ -597,6 +597,10 @@ export class CursorCliAdapter implements CliAdapter {
             throw error;
           }
           launched = true;
+        } else {
+          // A later turn awaited the key read above: a grant that began
+          // meanwhile refuses the send. The agent stays open.
+          checkLaunch();
         }
         const run = await agent.send(
           images.length > 0

@@ -1021,6 +1021,34 @@ describe('CursorCliAdapter', () => {
       expect(mockClose).not.toHaveBeenCalled();
     });
 
+    it('sends nothing on a later turn when a grant started, and keeps the agent open', async () => {
+      const grant = { active: false };
+      const checkLaunch = jest.fn(() => {
+        if (grant.active) throw new Error('desktop grant active');
+      });
+      const handle = await adapter.runSdk({ ...defaultOptions, checkLaunch });
+      handle.onOutput(() => {
+        /* drain */
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      currentRun?.end();
+      await handle.done;
+      expect(mockSend).toHaveBeenCalledTimes(1);
+
+      grant.active = true;
+      const segments: CliOutputSegment[] = [];
+      handle.onSegment?.((segment) => segments.push(segment));
+      const outcome = await handle.continue?.('Follow-up');
+      await expect(outcome?.done).resolves.toBe(1);
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      expect(mockClose).not.toHaveBeenCalled();
+      expect(segments).toContainEqual({
+        type: 'error',
+        content: 'desktop grant active',
+      });
+    });
+
     it('sends the next turn on the SAME agent without recreating it', async () => {
       const runs: FakeRunControls[] = [];
       mockCreate.mockImplementation(async () => {

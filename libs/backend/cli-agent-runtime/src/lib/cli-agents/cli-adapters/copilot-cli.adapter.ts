@@ -9,7 +9,7 @@ import {
   type IProcessSpawner,
 } from '@ptah-extension/platform-core';
 import type { CliDetectionResult } from '@ptah-extension/shared';
-import type { Logger } from '@ptah-extension/vscode-core';
+import { desktopApprovalGuard, type Logger } from '@ptah-extension/vscode-core';
 import { validateLaneSpawnPolicy } from '../lane-spawn-policy';
 import {
   bestMessagingCapability,
@@ -32,6 +32,7 @@ import {
 import {
   acpLaneManifestSections,
   createProviderSessionLaneHandle,
+  launchCheckedSpawner,
 } from './provider-session/provider-session-lane-handle';
 
 const NOT_INSTALLED =
@@ -164,7 +165,14 @@ export class CopilotCliAdapter implements CliAdapter {
       command,
       baseEnv: laneAcpBaseEnv(),
       prepareCommand: laneAcpCommandPreparer,
-      spawner: this.spawner,
+      // The catalog starts an agent process of its own: it is refused while a
+      // desktop grant is active, like a lane spawn. A cached list stays served.
+      // Without a spawner the transport cannot start a child at all.
+      spawner:
+        this.spawner &&
+        launchCheckedSpawner(this.spawner, () =>
+          desktopApprovalGuard.assertAtLaunch('ptah_agent_spawn'),
+        ),
       transportFactory: this.transportFactory,
       logger: this.logger,
       signal: lifetime.signal,

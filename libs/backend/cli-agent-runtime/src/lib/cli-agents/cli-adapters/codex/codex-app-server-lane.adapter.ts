@@ -1367,10 +1367,12 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         const start = async (): Promise<void> => {
           try {
             // The account read awaits, so the check runs in the dispatch
-            // itself, with no await before turn/start.
+            // itself, with no await before turn/start. It also covers a later
+            // turn on a live context: a grant that began during the read
+            // refuses the turn.
             const startTurn = () =>
               requireLiveAccount(opened, () => {
-                checkLaunch();
+                checkSpawn();
                 return opened.startTurn({
                   text,
                   signal: abort.signal,

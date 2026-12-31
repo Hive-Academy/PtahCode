@@ -777,6 +777,34 @@ describe('explicit Codex provider binding', () => {
     },
   );
 
+  it.each(['openai-codex', 'codex-api'] as const)(
+    'starts no later %s turn when the grant starts during its account read, and keeps the lane live',
+    async (provider) => {
+      const g = grantCheck();
+      const { h, adapter } = setup(provider);
+      const handle = await adapter.runSdk(
+        options({ checkLaunch: g.checkLaunch }),
+      );
+      await terminal(h.context);
+      await handle.done;
+      // The account read of this turn's dispatch is where the grant starts.
+      h.context.readBillingMode.mockImplementationOnce(async () => {
+        g.grant.active = true;
+        return provider === 'codex-api' ? 'api-key' : 'subscription';
+      });
+      const segments: CliOutputSegment[] = [];
+      handle.onSegment?.((segment) => segments.push(segment));
+      const held = await handle.continue?.('held while the agent controls');
+      await expect(held?.done).rejects.toBe(g.refusal);
+      // The turn was never sent, and the live context stays open.
+      expect(h.context.inputs).toHaveLength(1);
+      expect(h.context.close).not.toHaveBeenCalled();
+      expect(segments).not.toContainEqual(
+        expect.objectContaining({ type: 'error' }),
+      );
+    },
+  );
+
   describe('refusal of the host spawn gate', () => {
     const hostRefusal = () =>
       Object.assign(new Error('desktop grant active'), {
@@ -2515,24 +2543,14 @@ describe('CodexAppServerLaneAdapter', () => {
   it('keeps a budget warning for the next turn when a grant refuses the turn', async () => {
     const g = grantCheck();
     const h = harness();
-    h.runtime.openFallback = jest.fn(async (profile, identity, ...rest) => {
-      const options = rest.at(-1) as { beforeSpawn?: () => void };
-      options.beforeSpawn?.();
-      return new FakeContext(profile, identity);
-    });
     const handle = await h.adapter.runSdk(
       options({ checkLaunch: g.checkLaunch }),
     );
     await terminal(h.context);
     await handle.done;
     handle.queueForNextTurn?.('Budget warning: prepare a handoff.');
-    // The turn needs a spawn (a fallback open), which the grant refuses.
+    // The grant refuses the turn at its dispatch.
     g.grant.active = true;
-    jest
-      .spyOn(h.context, 'startTurn')
-      .mockRejectedValueOnce(
-        new CodexUnsupportedMethodError('turn/start', '0.170.0', 'installed'),
-      );
     const refused = await handle.continue?.('held work');
     await expect(refused?.done).rejects.toBe(g.refusal);
 
