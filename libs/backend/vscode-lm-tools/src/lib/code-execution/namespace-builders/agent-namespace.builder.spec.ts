@@ -4321,8 +4321,8 @@ describe('buildAgentNamespace — desktop grant check at a Ptah CLI launch witho
     const started = new Promise<void>((resolve) => {
       setupStarted = resolve;
     });
-    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-    mocks.registry!.spawnAgent.mockImplementation(
+    if (!mocks.registry) throw new Error('the fake registry is missing');
+    mocks.registry.spawnAgent.mockImplementation(
       async (
         _id: string,
         _task: string,
