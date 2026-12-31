@@ -173,8 +173,28 @@ function blockOf(line: string): string {
   return `\n\n<system-reminder>\n${line}\n</system-reminder>`;
 }
 
-/** The text the user wrote, from a prompt the backend gives back. */
+const REMINDER_OPEN = '\n\n<system-reminder>\n';
+const CLOSE_TAG = '</system-reminder>';
+const REMINDER_CLOSE = `\n${CLOSE_TAG}`;
+
+/**
+ * The text the user wrote, from a prompt the backend gives back. A Command
+ * Center status block can follow the instruction; it stays where it is.
+ */
 export function withoutNarration(prompt: string): string {
+  const stripped = withoutTrailingNarration(prompt);
+  if (stripped !== prompt) return stripped;
+  const at = prompt.lastIndexOf(REMINDER_OPEN);
+  if (at < 0 || !prompt.endsWith(REMINDER_CLOSE)) return prompt;
+  const tail = prompt.slice(at);
+  // A tail with an earlier closing tag is not one block.
+  if (tail.indexOf(CLOSE_TAG) !== tail.length - CLOSE_TAG.length) return prompt;
+  const head = prompt.slice(0, at);
+  const headStripped = withoutTrailingNarration(head);
+  return headStripped === head ? prompt : headStripped + tail;
+}
+
+function withoutTrailingNarration(prompt: string): string {
   for (const line of [
     ...Object.values(CHAT_SPOKEN_FORMAT),
     ...LEGACY_CHAT_SPOKEN_FORMAT,

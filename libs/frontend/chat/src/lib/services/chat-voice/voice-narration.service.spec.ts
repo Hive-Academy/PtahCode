@@ -215,6 +215,18 @@ describe('withoutNarration', () => {
     );
   });
 
+  it('removes the instruction that sits before a status block', () => {
+    const status = block('COMMAND_CENTER_STATUS_CONTEXT: 2 running');
+    expect(
+      withoutNarration(`Status?${block(CHAT_SPOKEN_FORMAT.full)}${status}`),
+    ).toBe(`Status?${status}`);
+  });
+
+  it('leaves a status block that no instruction precedes', () => {
+    const text = `Status?${block('COMMAND_CENTER_STATUS_CONTEXT: 2 running')}`;
+    expect(withoutNarration(text)).toBe(text);
+  });
+
   it('leaves text that does not end with an instruction', () => {
     expect(withoutNarration('Fix the parser')).toBe('Fix the parser');
     expect(withoutNarration(`${block(OLD_REMINDER)} and more`)).toContain(
