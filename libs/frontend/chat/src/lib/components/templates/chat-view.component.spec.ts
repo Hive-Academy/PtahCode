@@ -28,6 +28,7 @@ import {
   ChangeDetectionStrategy,
   LOCALE_ID,
   signal,
+  type WritableSignal,
 } from '@angular/core';
 
 // Stub ngx-markdown (ESM-only bundle) BEFORE any component import.
@@ -95,6 +96,7 @@ import {
   ElectronLayoutService,
   type PlanLimitsSurfaceScope,
 } from '@ptah-extension/core';
+import { DisplayDockState } from '../../services/display-dock/display-dock.state';
 import { DisplayWindowSync } from '../../services/display-window/display-window-sync.service';
 import { AuthRequiredBannerComponent } from '../molecules/notifications/auth-required-banner.component';
 import { CodexSignInBlockComponent } from '../../settings/providers/connection-drawer/codex-sign-in-block.component';
@@ -122,6 +124,7 @@ import { PanelResizeService } from '../../services/panel-resize.service';
 import {
   SESSION_CONTEXT,
   SESSION_VISIBLE,
+  SESSION_DISPLAY_DOCK,
   SESSION_FORCED_CARD,
   SESSION_READ_ONLY,
   SESSION_START_GUARD,
@@ -217,6 +220,8 @@ function makeHarness(
     startGuard?: () => string | null;
     isElectron?: boolean;
     isRemoteClient?: boolean;
+    /** The dock a host supplies (Command Center); absent means the view owns it. */
+    hostDock?: DisplayDockState;
     /** Provide `SESSION_READ_ONLY` (a watch-only host such as the Command Center rail). */
     readOnly?: boolean;
     /** Initial `SESSION_FOCUSED` signal value (a session embed's pane focus). */
@@ -422,6 +427,7 @@ function makeHarness(
   const vscodeStub = {
     isElectron,
     isRemoteClient: opts.isRemoteClient ?? false,
+    isAvailableRemotely: () => !(opts.isRemoteClient ?? false),
     config: jest.fn(() => ({
       workspaceRoot: '/test/workspace',
     })),
@@ -766,6 +772,9 @@ function makeHarness(
         provide: SESSION_VISIBLE,
         useValue: sessionVisibleSig ? sessionVisibleSig.asReadonly() : null,
       },
+      ...(opts.hostDock
+        ? [{ provide: SESSION_DISPLAY_DOCK, useValue: opts.hostDock }]
+        : []),
       ...(forcedCardSig
         ? [
             {
@@ -4133,6 +4142,140 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
     });
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('ptah-sidebar-tab')).toBeNull();
+  });
+
+  describe('display in the page of a remote client', () => {
+    function openDisplay(options: {
+      isRemoteClient: boolean;
+      hostDock?: DisplayDockState;
+      activeTabViewMode?: 'full' | 'compact';
+    }) {
+      const h = makeHarness({
+        activeTabViewMode: options.activeTabViewMode ?? 'full',
+        renderCompactTemplate: true,
+        isElectron: true,
+        isRemoteClient: options.isRemoteClient,
+        hostDock: options.hostDock,
+      });
+      h.fixture.detectChanges();
+      const dock = h.fixture.debugElement.injector.get(DisplayDockState);
+      dock.openSurface('tab-abc', 'id:chart');
+      h.fixture.detectChanges();
+      const sheet = (): Element | null =>
+        h.fixture.nativeElement.querySelector('ptah-remote-display-sheet');
+      return { h, dock, sheet };
+    }
+
+    it('shows the sheet while the dock is open, without a displayWindow RPC', () => {
+      const { h, dock, sheet } = openDisplay({ isRemoteClient: true });
+      expect(sheet()).not.toBeNull();
+      expect(
+        h.rpcCallMock.mock.calls.filter(([method]) =>
+          method.startsWith('displayWindow:'),
+        ),
+      ).toEqual([]);
+
+      dock.close('tab-abc');
+      h.fixture.detectChanges();
+      expect(sheet()).toBeNull();
+      expect(
+        h.fixture.nativeElement.querySelector('.cs-shell > [inert]'),
+      ).toBeNull();
+    });
+
+    it('shows no sheet on the desktop, which has the Display window', () => {
+      expect(openDisplay({ isRemoteClient: false }).sheet()).toBeNull();
+    });
+
+    it('shows no sheet when the host supplies the dock (Command Center)', () => {
+      const hostDock = new DisplayDockState();
+      const { dock, sheet } = openDisplay({ isRemoteClient: true, hostDock });
+      expect(dock).toBe(hostDock);
+      expect(dock.tab('tab-abc').open).toBe(true);
+      expect(sheet()).toBeNull();
+    });
+
+    describe('without a user action', () => {
+      function view(hostWidth: number) {
+        const h = makeHarness({
+          activeTabViewMode: 'full',
+          renderCompactTemplate: true,
+          isElectron: true,
+          isRemoteClient: true,
+        });
+        (
+          h.component as unknown as { _hostWidth: WritableSignal<number> }
+        )._hostWidth.set(hostWidth);
+        h.fixture.detectChanges();
+        const dock = h.fixture.debugElement.injector.get(DisplayDockState);
+        const query = (selector: string): Element | null => {
+          h.fixture.detectChanges();
+          return h.fixture.nativeElement.querySelector(selector);
+        };
+        return {
+          dock,
+          sheet: () => query('ptah-remote-display-sheet'),
+          inertChat: () => query('.cs-shell > [inert]'),
+        };
+      }
+
+      it('shows no sheet for the Agents tab of the dock', () => {
+        const { dock, sheet } = view(1200);
+        dock.requestAgentsOpen('tab-abc');
+        expect(dock.tab('tab-abc').open).toBe(true);
+        expect(sheet()).toBeNull();
+      });
+
+      it.each([
+        [
+          'surface',
+          (dock: DisplayDockState) =>
+            dock.requestAutoOpen('tab-abc', 'turn-1', 'id:chart'),
+        ],
+        [
+          'artifact',
+          (dock: DisplayDockState) =>
+            dock.requestArtifactAutoOpen('tab-abc', 'report'),
+        ],
+      ])(
+        'never covers a narrow chat with an auto-opened %s until the user opens it',
+        (_kind, autoOpen) => {
+          const { dock, sheet, inertChat } = view(390);
+          autoOpen(dock);
+          expect(dock.tab('tab-abc').open).toBe(true);
+          expect(sheet()).toBeNull();
+          expect(inertChat()).toBeNull();
+
+          dock.openSurface('tab-abc', 'id:chart');
+          expect(sheet()).not.toBeNull();
+          expect(inertChat()).not.toBeNull();
+
+          // A later update must not close the sheet the user is reading.
+          autoOpen(dock);
+          expect(sheet()).not.toBeNull();
+
+          dock.close('tab-abc');
+          dock.requestAutoOpen('tab-abc', 'turn-2', 'id:chart');
+          expect(sheet()).toBeNull();
+        },
+      );
+
+      it('shows an auto-opened display beside a wide chat', () => {
+        const { dock, sheet, inertChat } = view(1200);
+        dock.requestAutoOpen('tab-abc', 'turn-1', 'id:chart');
+        expect(sheet()).not.toBeNull();
+        expect(inertChat()).toBeNull();
+      });
+    });
+
+    it('shows no sheet over the compact card', () => {
+      expect(
+        openDisplay({
+          isRemoteClient: true,
+          activeTabViewMode: 'compact',
+        }).sheet(),
+      ).toBeNull();
+    });
   });
 
   it('hides the display dock when card mode is forced', () => {

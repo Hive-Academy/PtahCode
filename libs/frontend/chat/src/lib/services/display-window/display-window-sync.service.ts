@@ -56,8 +56,6 @@ const UNAVAILABLE_TEXT: Readonly<
     'A separate Display window is available in the desktop app only.',
   'not-ready': 'The Display window is not ready yet. Try again in a moment.',
 };
-const REMOTE_TEXT =
-  'The Display window opens only on the desktop. On this device, use the Display tab of the Command Center.';
 const OPEN_FAILED_TEXT = 'Could not open the Display window.';
 const CLOSE_FAILED_TEXT = 'Could not close the Display window.';
 const TOO_LARGE_TEXT = 'The display is too large to show in a separate window.';
@@ -185,10 +183,8 @@ export class DisplayWindowSync implements MessageHandler {
           source.dock.consumeWindowRequest(request.sequence);
           if (!this.vscode.isElectron || !source.dock.tab(request.tabId).open)
             return;
-          if (!this.available) {
-            if (request.focus) this.reportFailure(REMOTE_TEXT, true);
-            return;
-          }
+          // The remote page shows an open dock in the page itself.
+          if (!this.available) return;
           this.clearStaleRequestedTab();
           const boundTabId =
             this.requestedTabId() ?? this.source()?.tabId() ?? null;
@@ -416,7 +412,8 @@ export class DisplayWindowSync implements MessageHandler {
     this.retries = 0;
   }
 
-  private applyAction(
+  /** Applies one panel action to `dock`; the in-page remote sheet uses it too. */
+  applyAction(
     dock: DisplayDockState,
     tabId: string,
     action: DisplayWindowParsedAction,
@@ -440,7 +437,8 @@ export class DisplayWindowSync implements MessageHandler {
     }
   }
 
-  private buildView(dock: DisplayDockState, tabId: string): DisplayWindowView {
+  /** The display view of one dock tab; the in-page remote sheet uses it too. */
+  buildView(dock: DisplayDockState, tabId: string): DisplayWindowView {
     const state = dock.tab(tabId);
     const selection = state.selection;
     const artifacts = this.artifacts.panelArtifacts(

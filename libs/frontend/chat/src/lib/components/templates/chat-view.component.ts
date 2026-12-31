@@ -24,6 +24,7 @@ import {
   DisplayDockRegistry,
 } from '../../services/display-dock/display-dock.state';
 import { connectDisplayWindowSource } from './display-window-wiring';
+import { RemoteDisplaySheetComponent } from './remote-display-sheet/remote-display-sheet.component';
 import { ChatInputComponent } from '../molecules/chat-input/chat-input.component';
 import { BackgroundTaskTilesContainerComponent } from '../molecules/background-task-tiles/background-task-tiles-container.component';
 import { ChatSessionLayoutComponent } from './chat-session-layout.component';
@@ -228,6 +229,7 @@ const VIEW_PANEL_KEY = '';
     AgentOriginBannerComponent,
     HarnessProposalBannerComponent,
     PtahButtonDirective,
+    RemoteDisplaySheetComponent,
   ],
   templateUrl: './chat-view.component.html',
   styleUrl: './chat-view.component.css',
@@ -295,7 +297,8 @@ export class ChatViewComponent implements OnDestroy {
   private readonly sessionHistoryReplayer = inject(SessionHistoryReplayer);
   private readonly historyPaging = inject(HistoryPagingService);
   private readonly _claudeRpc = inject(ClaudeRpcService);
-  private readonly _isRemoteClient = inject(VSCodeService).isRemoteClient;
+  private readonly _vscode = inject(VSCodeService);
+  private readonly _isRemoteClient = this._vscode.isRemoteClient;
   private readonly _confirmDialog = inject(ConfirmationDialogService);
   private readonly _authState = inject(AuthStateService);
   protected readonly codexSignIn = inject(CodexSignInService);
@@ -699,6 +702,28 @@ export class ChatViewComponent implements OnDestroy {
   /** The inline agent monitor state is open. */
   readonly panelOpen = computed(() => this.panelTab().open);
   /** Raised when the user opens the agent monitor overlay. */
+
+  /** This view's own dock; `null` when the host supplies it and shows it. */
+  private readonly ownDisplayDock =
+    inject(SESSION_DISPLAY_DOCK, { optional: true }) === null
+      ? this.displayDock
+      : null;
+  /**
+   * The open display to show in the page: only on a client that cannot have
+   * the Display window (a paired browser), and only for this view's own dock.
+   * Where it would cover the chat, only a display the user asked for shows.
+   */
+  protected readonly remoteDisplay = computed(() => {
+    const dock = this.ownDisplayDock;
+    const tabId = this.resolvedTabId();
+    if (dock === null || tabId === null || this.showCompactCard()) return null;
+    const state = dock.tab(tabId);
+    if (!state.open || state.activeTab !== 'displays') return null;
+    if (this.isOverlay() && !state.userOpened) return null;
+    return this._vscode.isAvailableRemotely('displayWindow:open')
+      ? null
+      : { dock, tabId };
+  });
 
   /** The inline agent monitor width, clamped to the chat host. */
   protected readonly dockWidth = computed(() => {

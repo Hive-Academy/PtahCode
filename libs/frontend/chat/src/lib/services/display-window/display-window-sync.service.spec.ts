@@ -192,7 +192,17 @@ describe('DisplayWindowSync', () => {
     expect(sync.error()).toBeNull();
     dock.openSurface('tab-1', 'id:chart');
     await flushFrame();
-    expect(sync.error()).toContain('Command Center');
+    dock.close('tab-1');
+    dock.openSurface('tab-1', 'id:chart');
+    await flushFrame();
+    expect(dock.tab('tab-1')).toMatchObject({
+      open: true,
+      selection: { kind: 'surface', surfaceKey: 'id:chart' },
+    });
+    expect(sync.error()).toBeNull();
+    expect(
+      TestBed.inject(ActionBannerService).showError,
+    ).not.toHaveBeenCalled();
     expect(call).not.toHaveBeenCalled();
   });
 

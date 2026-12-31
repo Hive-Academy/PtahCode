@@ -1,0 +1,244 @@
+import { Component, input, output, signal } from '@angular/core';
+import { TestBed, type ComponentFixture } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import type { DisplayFileItem } from '@ptah-extension/chat-ui';
+import {
+  DisplayPanelComponent,
+  type DisplayPanelViewStateChange,
+  type DisplaySurface,
+} from '@ptah-extension/chat-ui/display-panel';
+import {
+  ClaudeRpcService,
+  ThemeService,
+  VSCodeService,
+} from '@ptah-extension/core';
+import type { SurfaceViewState } from '@ptah-extension/declarative-dashboard';
+import type { ArtifactRecord } from '@ptah-extension/shared';
+import { ActionBannerService } from '../../../services/action-banner.service';
+import { ArtifactStore } from '../../../services/artifact.store';
+import { DisplayDockState } from '../../../services/display-dock/display-dock.state';
+import { DisplayWindowSync } from '../../../services/display-window/display-window-sync.service';
+import { RemoteDisplaySheetComponent } from './remote-display-sheet.component';
+
+@Component({ selector: 'ptah-display-panel', standalone: true, template: '' })
+class StubPanel {
+  readonly surfaces = input<readonly DisplaySurface[]>([]);
+  readonly files = input<readonly DisplayFileItem[]>([]);
+  readonly open = input(true);
+  readonly selectedKey = input<string | null>(null);
+  readonly scrollToSelectedOnMount = input(false);
+  readonly pinned = input(false);
+  readonly viewStates = input<ReadonlyMap<string, SurfaceViewState>>(new Map());
+  readonly selectedKeyChange = output<string>();
+  readonly fullscreenChange = output<boolean>();
+  readonly viewStateChange = output<DisplayPanelViewStateChange>();
+  readonly openExternal = output<string>();
+  readonly retryArtifacts = output<void>();
+}
+
+/** A parent like ChatView: it mounts the sheet only while the dock is open. */
+@Component({
+  selector: 'ptah-test-host',
+  standalone: true,
+  imports: [RemoteDisplaySheetComponent],
+  template: `
+    <button id="opener" type="button">Open</button>
+    @if (dock.tab('tab-1').open) {
+      <ptah-remote-display-sheet
+        [dock]="dock"
+        tabId="tab-1"
+        [overlay]="overlay()"
+      />
+    }
+  `,
+})
+class HostComponent {
+  readonly dock = new DisplayDockState();
+  readonly overlay = signal(true);
+}
+
+const surface: DisplaySurface = {
+  key: 'id:chart',
+  title: 'Chart',
+  fenceKey: 'fence-1',
+  createdSeq: 1,
+  updatedSeq: 1,
+  retainedViewStateIds: new Set(['table']),
+} as unknown as DisplaySurface;
+
+const artifact: ArtifactRecord = {
+  id: 'abcdefghijklmnop',
+  title: 'Report',
+  revision: 1,
+  sessionId: 'tab-1',
+  viewerUrl: 'ptah-artifact://abcdefghijklmnop/index.html',
+  createdAt: '2026-10-20T12:00:00.000Z',
+};
+
+describe('RemoteDisplaySheetComponent', () => {
+  let call: jest.Mock;
+  let openExternalLinkFallback: jest.Mock;
+  let reload: jest.Mock;
+  let artifacts: readonly ArtifactRecord[];
+  let fixture: ComponentFixture<HostComponent>;
+  let dock: DisplayDockState;
+
+  beforeEach(() => {
+    call = jest.fn();
+    openExternalLinkFallback = jest.fn(() => true);
+    reload = jest.fn();
+    artifacts = [];
+    TestBed.configureTestingModule({
+      imports: [HostComponent],
+      providers: [
+        { provide: ActionBannerService, useValue: { showError: jest.fn() } },
+        { provide: ClaudeRpcService, useValue: { call } },
+        {
+          provide: VSCodeService,
+          useValue: {
+            isElectron: true,
+            isAvailableRemotely: () => false,
+            openExternalLinkFallback,
+          },
+        },
+        {
+          provide: ThemeService,
+          useValue: { currentTheme: () => 'x', isDarkMode: () => true },
+        },
+        {
+          provide: ArtifactStore,
+          useValue: { panelArtifacts: () => artifacts, reload },
+        },
+      ],
+    });
+    TestBed.overrideComponent(RemoteDisplaySheetComponent, {
+      remove: { imports: [DisplayPanelComponent] },
+      add: { imports: [StubPanel] },
+    });
+    fixture = TestBed.createComponent(HostComponent);
+    document.body.appendChild(fixture.nativeElement);
+    dock = fixture.componentInstance.dock;
+    dock.setSurfaces('tab-1', { surfaces: [surface], statuses: new Map() });
+    TestBed.inject(DisplayWindowSync).bindSource({
+      tabId: signal('tab-1'),
+      dock,
+      focusVersion: signal(0),
+    });
+    fixture.detectChanges();
+  });
+
+  afterEach(() => fixture.nativeElement.remove());
+
+  async function settle(): Promise<void> {
+    for (let round = 0; round < 4; round += 1) {
+      fixture.detectChanges();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await fixture.whenStable();
+    }
+    fixture.detectChanges();
+  }
+
+  const find = <T extends HTMLElement>(selector: string): T | null =>
+    (fixture.nativeElement as HTMLElement).querySelector<T>(selector);
+  const panel = (): StubPanel | undefined =>
+    fixture.debugElement.query(By.directive(StubPanel))?.componentInstance;
+  const closeButton = (): HTMLButtonElement | null =>
+    find('[aria-label="Close display"]');
+
+  it('shows the opened surface in the page, without any RPC', async () => {
+    dock.openSurface('tab-1', 'id:chart');
+    await settle();
+    expect(panel()?.selectedKey()).toBe('id:chart');
+    expect(panel()?.surfaces()).toEqual([surface]);
+    expect(find('[data-testid="remote-display-artifact-note"]')).toBeNull();
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('applies the panel actions to the dock', async () => {
+    dock.openSurface('tab-1', 'id:chart');
+    dock.requestFullscreenArtifact('tab-1', artifact.id);
+    await settle();
+    const viewState = {
+      components: { table: {} },
+      drafts: {},
+    } as unknown as SurfaceViewState;
+    panel()?.viewStateChange.emit({ surfaceKey: 'id:chart', viewState });
+    panel()?.fullscreenChange.emit(false);
+    panel()?.selectedKeyChange.emit('file:a');
+    expect(dock.tab('tab-1').viewStates.get('id:chart')).toBe(viewState);
+    expect(dock.fullscreenArtifact('tab-1')).toBeNull();
+    expect(dock.tab('tab-1').selection).toEqual({
+      kind: 'file',
+      fileKey: 'file:a',
+    });
+    panel()?.retryArtifacts.emit();
+    expect(reload).toHaveBeenCalledWith('tab-1');
+  });
+
+  it('opens a link on the device and reports a refused one', async () => {
+    dock.openSurface('tab-1', 'id:chart');
+    await settle();
+    panel()?.openExternal.emit('https://example.com');
+    await settle();
+    expect(find('[role="alert"]')).toBeNull();
+    openExternalLinkFallback.mockReturnValue(false);
+    panel()?.openExternal.emit('javascript:void 0');
+    await settle();
+    expect(find('[role="alert"]')?.textContent).toContain(
+      'Could not open the link.',
+    );
+  });
+
+  it('shows a note instead of an artifact, and a way to the other displays', async () => {
+    artifacts = [artifact];
+    dock.openArtifact('tab-1', artifact.id);
+    await settle();
+    expect(
+      find('[data-testid="remote-display-artifact-note"]')?.textContent,
+    ).toContain('This report is not available on this device yet.');
+    expect(panel()).toBeUndefined();
+
+    find('[data-testid="remote-display-show-others"]')?.click();
+    await settle();
+    expect(panel()?.selectedKey()).toBe('id:chart');
+  });
+
+  it('takes the focus as a sheet, closes on Escape and returns the focus', async () => {
+    find('#opener')?.focus();
+    dock.openSurface('tab-1', 'id:chart');
+    await settle();
+    expect(document.activeElement).toBe(closeButton());
+
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    closeButton()?.dispatchEvent(escape);
+    await settle();
+    expect(escape.defaultPrevented).toBe(true);
+    expect(dock.tab('tab-1').open).toBe(false);
+    expect(find('ptah-remote-display-sheet')).toBeNull();
+    expect(document.activeElement).toBe(find('#opener'));
+  });
+
+  it('closes with the Close button and opens again', async () => {
+    dock.openSurface('tab-1', 'id:chart');
+    await settle();
+    closeButton()?.click();
+    await settle();
+    expect(panel()).toBeUndefined();
+    dock.openSurface('tab-1', 'id:chart');
+    await settle();
+    expect(panel()?.selectedKey()).toBe('id:chart');
+  });
+
+  it('leaves the focus in the chat when the agent opens it beside the chat', async () => {
+    fixture.componentInstance.overlay.set(false);
+    find('#opener')?.focus();
+    dock.requestAutoOpen('tab-1', 'turn-1', 'id:chart');
+    await settle();
+    expect(panel()).toBeDefined();
+    expect(document.activeElement).toBe(find('#opener'));
+  });
+});
