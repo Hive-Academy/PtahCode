@@ -16,6 +16,7 @@ import {
   type PtahBadgeTone,
 } from '@ptah-extension/ui';
 import { BotTabSyncService } from '../../../services/bot-tab-sync.service';
+import { BOT_ROLLOVER_RPC_TIMEOUT_MS } from '../../../services/message-sender.service';
 import {
   botApprovalLabel,
   botDisplayName,
@@ -23,12 +24,6 @@ import {
   botRolloverErrorMessage,
   botStateLabel,
 } from './bot-tab-labels';
-
-/**
- * Longer than the host's own rollover budget (180 s, which includes writing
- * the handoff summary), so the host answers before the renderer gives up.
- */
-const ROLLOVER_RPC_TIMEOUT_MS = 210_000;
 
 /**
  * Header band of a bot tab: which bot answers, its state and run settings,
@@ -345,7 +340,7 @@ export class BotTabBannerComponent {
       const result = await this.rpc.call(
         'bots:rollover',
         { botId, workspaceRoot },
-        { timeout: ROLLOVER_RPC_TIMEOUT_MS },
+        { timeout: BOT_ROLLOVER_RPC_TIMEOUT_MS },
       );
       if (!result.isSuccess()) return botRolloverErrorMessage(result.errorCode);
       const { outcome, reason, conversation } = result.data;

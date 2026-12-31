@@ -4955,6 +4955,21 @@ describe('MessageSenderService', () => {
       expect(tabsSignal()[0].messages).toEqual([]);
     });
 
+    it('waits longer than the host for /rollover and uses the default timeout for a message', async () => {
+      openBot(SESSION);
+      rpcCall.mockResolvedValue(rpcSuccess({ success: true }));
+
+      await service.send('hello', { tabId: TAB });
+      await service.send('/rollover', { tabId: TAB });
+
+      const [message, rollover] = rpcCall.mock.calls.filter(
+        ([method]) => method === 'chat:continue',
+      );
+      expect(message[2].timeout).toBeUndefined();
+      expect(rollover[1]).toMatchObject({ prompt: '/rollover' });
+      expect(rollover[2].timeout).toBe(210_000);
+    });
+
     it.each([
       ['is refused', () => Promise.resolve(rpcError('raw host text'))],
       ['throws', () => Promise.reject(new Error('raw'))],

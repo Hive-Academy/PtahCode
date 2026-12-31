@@ -178,6 +178,12 @@ const SLASH_COMMAND = /^\/[a-zA-Z]/;
 export const BOT_ROLLOVER_COMMAND = '/rollover';
 
 /**
+ * Longer than the host's own rollover budget (180 s, which includes writing
+ * the handoff summary), so the host answers before the renderer gives up.
+ */
+export const BOT_ROLLOVER_RPC_TIMEOUT_MS = 210_000;
+
+/**
  * The session id a send or queue RPC of the tab carries. A bot tab has none
  * until its first turn; the host then resolves the bot by the tab id.
  */
@@ -2158,7 +2164,10 @@ export class MessageSenderService {
           // holding it unseen. Direct callers keep the backend hold.
           ...(options?.idleOnly ? { admission: 'require-idle' as const } : {}),
         },
-        { signal: abortSignal },
+        {
+          signal: abortSignal,
+          ...(isBotRollover ? { timeout: BOT_ROLLOVER_RPC_TIMEOUT_MS } : {}),
+        },
       );
       this.recordContinueRole(activeTabId, result, content);
       // After a rollover the session in the reply belongs to the next bot tab.
