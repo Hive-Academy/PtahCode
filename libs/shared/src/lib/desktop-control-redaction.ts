@@ -385,8 +385,9 @@ function hasKeyIn(
 /**
  * Whether arguments may name the tool of the call. An ordinary tool may take
  * `tool` and `arguments` itself, so this needs a wrapper label, Ptah's server,
- * or a `ToolName` (`toolName`, `tool_name`) with `Arguments` (`arguments`,
- * `tool_input`).
+ * or a tool name key (`ToolName`, `toolName`, `tool_name`) with an arguments
+ * key (`Arguments`, `arguments`, `tool_input`). Keys match in any spelling:
+ * case, underscores and hyphens do not matter (`tool-input`, `toolInput`).
  */
 function hasAcpWrapperEvidence(
   { title, name }: AcpToolLabels,
@@ -530,9 +531,9 @@ const NORMALIZED_MASK_KEYS: ReadonlySet<string> = new Set(
 );
 
 /**
- * True for a key that differs only in case, underscores or hyphens from a typed field
- * or a wrapper argument key, such as `Text`, `ARGUMENTS` or `toolInput`. Such
- * an input gets the full mask.
+ * True for a key that differs only in case, underscores or hyphens from a
+ * typed field or a wrapper argument key, such as `Text`, `ARGUMENTS`,
+ * `toolInput` or `tool-input`. Such an input gets the full mask.
  */
 function isVariantOfMaskKey(key: string): boolean {
   return (
@@ -545,11 +546,14 @@ function isVariantOfMaskKey(key: string): boolean {
 /**
  * A copy of `input` with each desktop typed field replaced by
  * `DESKTOP_REDACTED_TEXT`, or `undefined` when the input cannot be masked
- * field by field. With `unwrapArguments`, each wrapper argument value
- * (`Arguments`, `arguments`, `tool_input`) must be an object or JSON object
- * text, and is masked the same way one level down; a wrapper argument key
- * inside a wrapper argument object makes the input unmaskable. Values of other
- * fields are kept as they are, at any depth. Reads each property once.
+ * field by field. A key that is a variant of a typed field or a wrapper
+ * argument key (other case, underscores or hyphens) makes the input
+ * unmaskable, so it takes the full mask. With `unwrapArguments`, each wrapper
+ * argument value (`Arguments`, `arguments`, `tool_input`) must be an object or
+ * JSON object text, and is masked the same way one level down; a wrapper
+ * argument key inside a wrapper argument object makes the input unmaskable.
+ * Values of other fields are kept as they are, at any depth. Reads each
+ * property once.
  */
 function maskDesktopTypedFields(
   input: unknown,
@@ -585,6 +589,8 @@ function maskDesktopTypedFields(
  * a copy of the input with `text` and `keys` replaced by
  * `DESKTOP_REDACTED_TEXT` at the top level and inside each wrapper argument
  * object (`Arguments`, `arguments`, `tool_input`); all other fields are kept.
+ * A key that is a variant of one of these names (`Text`, `toolInput`,
+ * `tool-input`) is not unwrapped: the input takes the full mask.
  * A wrapper argument sent as JSON object text is returned decoded, as a
  * masked object.
  *

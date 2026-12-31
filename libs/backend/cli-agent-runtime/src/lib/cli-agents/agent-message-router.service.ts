@@ -1047,10 +1047,10 @@ export class AgentMessageRouter {
   }
 
   /**
-   * A queued message was delivered, but the lane refused its turn after the
-   * start because a grant began. The message goes back to the head of the
-   * queue, undelivered and with its body. False when `messageId` is not the
-   * last queued delivery of the agent.
+   * The lane refused the turn of the last accepted continuation, queued or
+   * direct, after the start because a grant began. That message goes back to
+   * the head of the queue, undelivered and with its body. False when
+   * `messageId` is not the last accepted continuation of the agent.
    */
   holdRefusedTurn(
     agentId: string,
