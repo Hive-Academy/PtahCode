@@ -5021,6 +5021,29 @@ describe('MessageSenderService', () => {
       });
     });
 
+    it.each([
+      ['queued', { queueState: 'queued', queuedMessageId: RUN }],
+      ['admitted', { queueState: 'admitted' }],
+    ] as const)(
+      'does not mark a tab streaming that was replaced before the %s reply',
+      async (_l, reply) => {
+        openBot(SESSION);
+        rpcCall.mockImplementation(async () => {
+          const next = makeTab({ id: 'tab-next', claudeSessionId: null, bot });
+          tabsSignal.set([next]);
+          activeTabIdSignal.set(next.id);
+          return rpcSuccess({ success: true, ...reply });
+        });
+
+        const outcome = await service.send('later', { tabId: TAB });
+
+        expect(outcome).toEqual({ success: true });
+        expect(streamingTabIds.size).toBe(0);
+        expect(tabManager.markStreaming).not.toHaveBeenCalled();
+        expect(sessionManager.setStatus).toHaveBeenLastCalledWith('loaded');
+      },
+    );
+
     it('sends a queued follow-up with the same key, the voice flag and no chat settings', async () => {
       openBot();
       rpcCall.mockResolvedValue(

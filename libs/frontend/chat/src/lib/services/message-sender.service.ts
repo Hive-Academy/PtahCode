@@ -2381,6 +2381,12 @@ export class MessageSenderService {
           userMessage.id,
         );
       }
+      // A rollover can replace the bot tab while the call runs. Its turn then
+      // streams in the new tab, and nothing would clear a mark on the old id.
+      if (bot && !this.tabManager.findTabByIdAcrossWorkspaces(activeTabId)) {
+        this.sessionManager.setStatus('loaded');
+        return { success: true };
+      }
       this.sessionManager.setStatus('streaming');
       this.tabManager.markStreaming(activeTabId);
       this.tabManager.markTabStreaming(activeTabId);
