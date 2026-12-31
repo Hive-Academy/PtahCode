@@ -526,9 +526,14 @@ describe('KnowledgeStateService', () => {
 
     it('drops a review that is read after another base was chosen', async () => {
       rpc.listBases.mockResolvedValue({ bases: [base('b1'), base('b2')] });
+      // s1 stays in the list of b2, so only the base comparison can drop
+      // the late review of b1.
       rpc.listSources.mockImplementation((baseId: string) =>
         Promise.resolve({
-          sources: [source(baseId === 'b1' ? 's1' : 's2', baseId)],
+          sources:
+            baseId === 'b1'
+              ? [source('s1', 'b1')]
+              : [source('s1', 'b2'), source('s2', 'b2')],
         }),
       );
       await service.refreshBases();
