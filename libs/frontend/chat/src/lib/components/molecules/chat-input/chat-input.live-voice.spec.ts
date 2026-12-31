@@ -275,6 +275,38 @@ describe('ChatInputComponent live voice', () => {
     expect(bar()?.hasAttribute('data-voice-on')).toBe(false);
   });
 
+  it('moves focus to the options button when the phone mic is used to turn voice off with the tray closed', async () => {
+    configure();
+    phone.set(true);
+    await create();
+    await toggle();
+    const mic = byId<HTMLButtonElement>('chat-live-voice-toggle')!;
+    mic.focus();
+    expect(document.activeElement).toBe(mic);
+
+    await toggle();
+
+    expect(query('.ptah-composer-toolbar')?.hasAttribute('data-voice-on')).toBe(
+      false,
+    );
+    expect(document.activeElement).toBe(byId('composer-options-toggle'));
+  });
+
+  it('keeps focus on the mic when it turns voice off with the tray open', async () => {
+    configure();
+    phone.set(true);
+    await create();
+    byId('composer-options-toggle')?.click();
+    await settle();
+    await toggle();
+    const mic = byId<HTMLButtonElement>('chat-live-voice-toggle')!;
+    mic.focus();
+
+    await toggle();
+
+    expect(document.activeElement).toBe(mic);
+  });
+
   it('shows the plain composer while off and the voice stage while on', async () => {
     configure();
     await create();

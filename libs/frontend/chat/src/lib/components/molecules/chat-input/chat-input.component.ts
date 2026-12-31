@@ -135,6 +135,9 @@ function folderName(root: string): string {
   return parts[parts.length - 1] ?? root;
 }
 
+/** Counter behind the per-instance ids of the phone tray groups. */
+let nextTrayId = 0;
+
 /**
  * ChatInputComponent - Enhanced message input with bottom bar controls
  *
@@ -164,9 +167,6 @@ function folderName(root: string): string {
  * - Single Responsibility: Message input and bottom bar controls
  * - Dependency Inversion: Injects ChatStore abstraction
  */
-/** Counter behind the per-instance ids of the phone tray groups. */
-let nextTrayId = 0;
-
 @Component({
   selector: 'ptah-chat-input',
   imports: [
@@ -1177,7 +1177,15 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   }
 
   protected async toggleLiveVoice(): Promise<void> {
-    if (this.voiceMode()) return this.voice.turnOff();
+    if (this.voiceMode()) {
+      // On a phone with the tray closed the mic sits on the first row only
+      // while voice is on, so turning it off hides the button that has
+      // focus. Focus moves to the options button first.
+      if (this.isPhone() && !this.optionsOpen() && this.focusOnPhoneMic()) {
+        this.focusOptionsToggle();
+      }
+      return this.voice.turnOff();
+    }
     const tabId = this.composerTabId();
     if (!tabId || this.voiceStarting() || this.commandCenterHeld()) return;
     this.voiceStarting.set(true);
@@ -1674,12 +1682,37 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     );
   }
 
+  /**
+   * Focus is on a control that exists twice, once in the top strip and once
+   * in the phone tray (MCP, peer send, the mic).
+   */
+  private focusInSwappedControls(): boolean {
+    const active = this.document.activeElement;
+    return (
+      active instanceof Element &&
+      (this.host?.nativeElement.contains(active) ?? false) &&
+      active.closest(
+        '.ptah-composer-extras, [data-testid="composer-top-strip"]',
+      ) !== null
+    );
+  }
+
   /** A tray menu is open, or a tray control has focus. */
   private trayInUse(): boolean {
     return (
       (this.attachMenu()?.isOpen() ?? false) ||
       (this.composerActivity()?.popoverOpen() ?? false) ||
       this.focusInTray()
+    );
+  }
+
+  /** Keyboard focus is on the mic button of the phone tray. */
+  private focusOnPhoneMic(): boolean {
+    const active = this.document.activeElement;
+    return (
+      active instanceof Element &&
+      (this.host?.nativeElement.contains(active) ?? false) &&
+      active.closest('.ptah-composer-extras .ptah-composer-voice') !== null
     );
   }
 
@@ -1779,6 +1812,24 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       if (phone === wasPhone) return;
       wasPhone = phone;
       untracked(() => {
+        // MCP, peer send and the mic are drawn again on the other side of the
+        // line, so focus on one of them is lost with the old copy. Once the
+        // view is rebuilt, a focus that fell to the page goes to the options
+        // button on a phone and to the textarea above it.
+        if (this.focusInSwappedControls()) {
+          afterNextRender(
+            () => {
+              const active = this.document.activeElement;
+              if (active && active !== this.document.body) return;
+              if (this.isPhone()) this.focusOptionsToggle();
+              else
+                this.textareaRef()?.nativeElement.focus({
+                  preventScroll: true,
+                });
+            },
+            { injector: this.injector },
+          );
+        }
         if (phone) {
           if (this.trayInUse()) this.openOptions();
           return;

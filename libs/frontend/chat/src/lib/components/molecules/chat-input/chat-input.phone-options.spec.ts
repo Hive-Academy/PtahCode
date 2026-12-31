@@ -673,6 +673,34 @@ describe('ChatInputComponent phone options tray', () => {
       expect(tray()).toBe(false);
     });
 
+    it('moves focus to the textarea when the MCP chip in the tray is redrawn as the viewport widens', async () => {
+      recordServers('connected');
+      await settle();
+      optionsToggle()!.click();
+      await settle();
+      chips()[0].focus();
+      expect(document.activeElement).toBe(chips()[0]);
+
+      phone.set(false);
+      await settle();
+
+      expect(document.activeElement).toBe(textarea());
+    });
+
+    it('moves focus to the options button when the MCP chip in the top strip is redrawn as the viewport narrows', async () => {
+      phone.set(false);
+      recordServers('connected');
+      await settle();
+      chips()[0].focus();
+      expect(document.activeElement).toBe(chips()[0]);
+
+      phone.set(true);
+      await settle();
+
+      expect(tray()).toBe(false);
+      expect(document.activeElement).toBe(optionsToggle());
+    });
+
     it('moves focus to the options button when the tray closes around a focused control', async () => {
       await settle();
       optionsToggle()!.click();
