@@ -32,6 +32,15 @@ const LOCAL_PATHS: readonly RegExp[] = [
 ];
 
 /**
+ * Without control characters, except tab and line breaks. A JSON file can carry
+ * them as escapes.
+ */
+function stripControlCharacters(value: string): string {
+  // eslint-disable-next-line no-control-regex
+  return value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+}
+
+/**
  * A root exactly as given, and trimmed. A folder name can end in a space, and
  * text can still name the folder without it.
  */
@@ -99,9 +108,12 @@ export class MemoryExchangeRedactor {
     return result;
   }
 
-  /** Paths go first: a partly redacted path would no longer match its root. */
+  /**
+   * Control characters go first: one inside a path or a credential would hide
+   * it. Then paths: a partly redacted path would no longer match its root.
+   */
   text(value: string): string {
-    return redactSecrets(this.withoutLocalPaths(value));
+    return redactSecrets(this.withoutLocalPaths(stripControlCharacters(value)));
   }
 
   nullableText(value: string | null): string | null {
@@ -115,7 +127,9 @@ export class MemoryExchangeRedactor {
   }
 
   private file(file: string): string | null {
-    const path = this.toRelative(file.trim().replaceAll('\\', '/'));
+    const path = this.toRelative(
+      stripControlCharacters(file).trim().replaceAll('\\', '/'),
+    );
     if (path === null) return null;
     // Per segment: over a whole path the matcher takes `/` as a base64
     // character and could replace an ordinary path.
