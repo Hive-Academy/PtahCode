@@ -587,7 +587,18 @@ describe('ignoredSpokenBlock', () => {
     ).toBe('');
   });
 
+  it('prefers a valid closing block over a quoted example before it', () => {
+    const text =
+      '<!-- spoken: Opening. -->\nUse the form Example: <!-- spoken: Example. --> in a reply.\n\n<!-- spoken: The build passed. -->';
+    expect(spokenBlocks(text)).toEqual(['Opening.', 'The build passed.']);
+    expect(ignoredSpokenBlock(text)).toBe('');
+  });
+
   it.each([
+    [
+      'prose inside a blockquote',
+      '> Write <!-- spoken: Example. --> like this',
+    ],
     ['inline code', 'Write `<!-- spoken: Example. -->` like this.'],
     ['a blockquote', '> <!-- spoken: Example. -->'],
     ['a fence', 'Example:\n```\n<!-- spoken: Example. -->\n```'],

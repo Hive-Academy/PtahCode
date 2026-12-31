@@ -5540,6 +5540,49 @@ describe('VoiceSessionLoop', () => {
         expect(synthesizedTexts(h)).toEqual([WRITTEN]);
       });
 
+      it('still reads the visible text when the played block was a finished opening of an earlier message', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        const token = armUserTurn(h);
+        h.loop.speakStreamChunk('m1:0', 'I will check the build.', true, token);
+        await flush();
+        await flush();
+        h.loop.onTurnBoundary('All checks passed.', token, true, {
+          blocks: [],
+          heardAny: true,
+        });
+        await flush();
+        await flush();
+        expect(synthesizedTexts(h)).toEqual([
+          'I will check the build.',
+          'All checks passed.',
+        ]);
+      });
+
+      it('still reads the visible text when the played chunk came from another block', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        const token = armUserTurn(h);
+        h.loop.speakStreamChunk(
+          'm1:0',
+          'Something else entirely.',
+          false,
+          token,
+        );
+        await flush();
+        await flush();
+        h.loop.onTurnBoundary(UNCLOSED, token, true, {
+          blocks: [],
+          heardAny: true,
+        });
+        await flush();
+        await flush();
+        expect(synthesizedTexts(h)).toEqual([
+          'Something else entirely.',
+          WRITTEN,
+        ]);
+      });
+
       it('still reads a reply that has no block at all', async () => {
         const h = createHarness('hands-free');
         await h.loop.start();

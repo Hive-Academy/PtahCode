@@ -222,6 +222,9 @@ describe('withoutNarration', () => {
     ['current full', CHAT_SPOKEN_FORMAT.full],
     ['current reminder', CHAT_SPOKEN_FORMAT.reminder],
     ['current stop', CHAT_SPOKEN_FORMAT.stop],
+    ['full of the last release', MAIN_FULL],
+    ['full before the placement rule', V220_FULL],
+    ['reminder before the placement rule', V220_REMINDER],
     ['older full', OLD_FULL],
     ['older reminder', OLD_REMINDER],
   ])('removes the %s instruction from a stored prompt', (_name, line) => {

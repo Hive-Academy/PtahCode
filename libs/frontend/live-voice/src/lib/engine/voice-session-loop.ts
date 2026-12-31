@@ -42,7 +42,13 @@ import {
   CaptureError,
 } from './pcm-capture';
 import { SentenceChunker } from './sentence-chunker';
-import { ignoredSpokenBlock, spokenBlocks, toSpokenText } from './spoken-text';
+import {
+  authoredSpokenDirectives,
+  cleanSpokenChunk,
+  ignoredSpokenBlock,
+  spokenBlocks,
+  toSpokenText,
+} from './spoken-text';
 import { SubmitWindow } from './submit-window';
 import {
   sendSpeech,
@@ -136,9 +142,11 @@ interface StreamBlockEntry {
   readonly epoch: number;
   cut: boolean;
   closed: boolean;
-  /** A chunk of this block went into the playback queue: it was really offered to the speaker. */
-  spoke?: true;
+  /** The first chunk of this block that went into the playback queue (so it was really offered to the speaker). */
+  spoke?: string;
 }
+
+const collapse = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 /** The speech group key of an opening block: a new user send, Stop, Skip and barge-in cut it on their own. */
 const OPENING_KEY = 'reply:opening';
@@ -1535,7 +1543,7 @@ export class VoiceSessionLoop {
       if (closesBlock) entry.closed = true;
       return 'dropped';
     }
-    entry.spoke = true;
+    entry.spoke ??= text;
     const added = this.takeEnqueuedSentences(text);
     const existing = this.replies.get(entry.group.attempt);
     const sentences = existing ? [...existing.sentences, ...added] : added;
@@ -1600,8 +1608,7 @@ export class VoiceSessionLoop {
       // A block that never closed was played as it streamed. Its sentences
       // are not in `authored`, so the visible paragraph must not read it again.
       const spokeUnclosed =
-        authored.length === 0 &&
-        [...this.streamBlocks.values()].some((entry) => entry.spoke);
+        authored.length === 0 && this.playedFromUnclosedBlock(assistantText);
       const finished =
         (authored.length > 0 && remaining.length === 0) || spokeUnclosed;
       const spokenText =
@@ -1640,6 +1647,22 @@ export class VoiceSessionLoop {
       this.applyPendingBump();
     }
     this.finishTurn();
+  }
+
+  /**
+   * True when a streamed chunk that really reached playback came from a block
+   * of `text` that never closed. A finished opening block of an earlier message
+   * and a stopped turn's leftovers do not match it.
+   */
+  private playedFromUnclosedBlock(text: string): boolean {
+    const spoken = [...this.streamBlocks.values()]
+      .map((entry) => collapse(entry.spoke ?? ''))
+      .filter(Boolean);
+    if (spoken.length === 0) return false;
+    return authoredSpokenDirectives(text, { allowUnboundedTail: true })
+      .filter((match) => !match.complete)
+      .map((match) => collapse(cleanSpokenChunk(match.content)))
+      .some((block) => spoken.some((chunk) => block.includes(chunk)));
   }
 
   public abandonTurn(

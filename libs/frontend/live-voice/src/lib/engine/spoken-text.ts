@@ -504,24 +504,26 @@ export function spokenBlocks(
  * `All checks passed. <!-- spoken: The build is green. -->`. It is not an
  * authored block, so it is never spoken: a quoted example must not be read
  * aloud. Callers show it as a caption, so a result that the model wrote in the
- * wrong place is not lost. Blocks in code and in blockquotes do not count.
- * Empty when there is none.
+ * wrong place is not lost. Blocks in code and in blockquotes do not count, and
+ * neither does one that a valid block follows. Empty when there is none.
  */
 export function ignoredSpokenBlock(text: string): string {
   if (!text.includes('<!--')) return '';
-  const authored = new Set(
-    authoredSpokenDirectives(text, { allowUnboundedTail: false })
-      .filter((match) => match.complete)
-      .map((match) => match.start),
-  );
+  const authored = authoredSpokenDirectives(text, {
+    allowUnboundedTail: false,
+  }).filter((match) => match.complete);
+  const starts = new Set(authored.map((match) => match.start));
+  // A valid block after it is the result; a quoted example before it is not.
+  const lastEnd = Math.max(-1, ...authored.map((match) => match.end));
   const spans = inlineCodeSpans(text);
   const ignored = scanSpokenDirectives(text, { allowUnboundedTail: false })
     .filter((match) => {
-      if (!match.complete || match.fenced || authored.has(match.start))
+      if (!match.complete || match.fenced || starts.has(match.start))
         return false;
-      if (inSpans(spans, match.start)) return false;
+      if (match.start < lastEnd || inSpans(spans, match.start)) return false;
       const lineStart = text.lastIndexOf('\n', match.start - 1) + 1;
-      return /[^\s>]/.test(text.slice(lineStart, match.start));
+      const before = text.slice(lineStart, match.start);
+      return /[^\s>]/.test(before) && !before.trimStart().startsWith('>');
     })
     .at(-1);
   return ignored ? cleanSpokenChunk(ignored.content) : '';
