@@ -158,10 +158,13 @@ export async function buildRemoteEngine(
           try {
             await deps.sdk.interruptSession(tab, 'user-stop');
           } finally {
+            const current = open.get(input.tabId);
             // A natural end never calls `cancel`, so this also ends the entry.
             release(input.tabId, turn);
-            // A query that ended by itself has no teardown left to run this.
-            deps.permissions.cleanupPendingPermissions(tab);
+            // A query that ended by itself has no teardown left to run this. It
+            // closes prompts by tab, so it must spare a later turn on the tab.
+            if (!current || current === turn)
+              deps.permissions.cleanupPendingPermissions(tab);
           }
         },
       };

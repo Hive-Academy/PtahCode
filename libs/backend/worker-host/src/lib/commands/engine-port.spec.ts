@@ -616,13 +616,15 @@ describe('controls', () => {
       const second = f.start({ ref: { ...admission().ref, generation: 2 } });
       await second.handle.ready;
       const { call, card } = await cardOf(second);
-      const answer = jest.spyOn(openPrompts.mock.results[0].value, 'answer');
       finishTeardown();
       await settle();
+      expect(f.permissions.hasRemotePrompts(TABS[0])).toBe(true);
+      await second.handle.answer(card.requestId, { decision: 'allow' }, by());
+      await expect(call).resolves.toMatchObject({ behavior: 'allow' });
+      const answer = jest.spyOn(openPrompts.mock.results[0].value, 'answer');
       f.engine.denyOverflow(second.input, card);
       expect(answer).toHaveBeenCalledTimes(1);
       await second.handle.stop();
-      await expect(call).resolves.toMatchObject({ behavior: 'deny' });
     });
   });
 
