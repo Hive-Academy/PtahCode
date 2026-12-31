@@ -100,7 +100,10 @@ const itemSchema = z.strictObject({
 });
 
 export const MemoryExportSectionSchema = z.strictObject({
-  /** What the sender exported. Informational: an import is always unscoped. */
+  /**
+   * What the sender exported. Informational: an import uses the receiving
+   * workspace, not this value.
+   */
   scope: z.enum(['workspace', 'unscoped']),
   items: z.array(itemSchema).max(MEMORY_EXCHANGE_LIMITS.items),
 });
