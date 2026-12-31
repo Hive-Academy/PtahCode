@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
   Injector,
   afterNextRender,
@@ -35,6 +36,7 @@ function folderName(path: string | null): string {
   selector: 'ptah-memory-quarantine-panel',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'block' },
   imports: [DatePipe, PtahButtonDirective, PtahStatePanelComponent],
   template: `
     <section
@@ -64,7 +66,7 @@ function folderName(path: string | null): string {
             ptahButton
             variant="ghost"
             size="md"
-            [disabled]="state.status() === 'loading' || state.restoring()"
+            [busy]="state.status() === 'loading' || state.restoring()"
             (click)="state.load()"
             data-testid="memory-quarantine-reload"
           >
@@ -75,7 +77,7 @@ function folderName(path: string | null): string {
             ptahButton
             variant="primary"
             size="md"
-            [disabled]="state.selectedCount() === 0 || state.restoring()"
+            [disabled]="state.selectedCount() === 0 && !state.restoring()"
             [busy]="state.restoring()"
             (click)="onRestoreSelected()"
             data-testid="memory-quarantine-restore-selected"
@@ -143,6 +145,7 @@ function folderName(path: string | null): string {
           @for (item of state.items(); track item.id) {
             <li
               class="flex items-start gap-3 p-3"
+              [attr.data-row-id]="item.id"
               data-testid="memory-quarantine-row"
             >
               <input
@@ -182,7 +185,7 @@ function folderName(path: string | null): string {
                 ptahButton
                 variant="outline"
                 size="md"
-                [disabled]="state.restoring()"
+                [busy]="state.restoring()"
                 [attr.aria-label]="
                   'Restore ' + (item.subject || 'untitled memory')
                 "
@@ -204,8 +207,7 @@ function folderName(path: string | null): string {
               ptahButton
               variant="ghost"
               size="md"
-              [disabled]="state.loadingMore() || state.restoring()"
-              [busy]="state.loadingMore()"
+              [busy]="state.loadingMore() || state.restoring()"
               (click)="state.loadMore()"
               data-testid="memory-quarantine-more"
             >
@@ -223,6 +225,8 @@ export class MemoryQuarantinePanelComponent {
   private readonly appState = inject(AppStateManager);
   private readonly injector = inject(Injector);
   private readonly document = inject(DOCUMENT);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   protected readonly showWorkspace = computed(
     () => this.memory.scopeFilter() === 'all',
@@ -244,26 +248,68 @@ export class MemoryQuarantinePanelComponent {
   }
 
   protected async onRestoreOne(id: string): Promise<void> {
+    const anchor = this.neighbours([id]);
     await this.state.restoreOne(id);
-    this.recoverFocus();
+    this.recoverFocus(anchor);
   }
 
   protected async onRestoreSelected(): Promise<void> {
+    const anchor = this.neighbours([...this.state.selected()]);
     await this.state.restoreSelected();
-    this.recoverFocus();
+    this.recoverFocus(anchor);
   }
 
   /**
-   * The clicked button can leave the page with its row, whatever the count that
-   * came back. After the next render, focus the heading if focus was lost.
+   * Ids of the rows around the given rows, nearest first: the rows after the
+   * last given row, then the rows before the first one. A restored row leaves
+   * the list, and focus goes to the nearest row that stays.
    */
-  private recoverFocus(): void {
+  private neighbours(ids: readonly string[]): string[] {
+    const all = this.state.items().map((item) => item.id);
+    const given = new Set(ids);
+    const first = all.findIndex((id) => given.has(id));
+    if (first === -1) return [];
+    let last = first;
+    all.forEach((id, index) => {
+      if (given.has(id)) last = index;
+    });
+    return [
+      ...all.slice(last + 1).filter((id) => !given.has(id)),
+      ...all
+        .slice(0, first)
+        .reverse()
+        .filter((id) => !given.has(id)),
+    ];
+  }
+
+  /**
+   * The clicked button can leave the page with its row. After the next render,
+   * if focus was lost, focus the Restore button of the nearest row that stays,
+   * else the heading. Nothing runs when the panel is gone, and nothing moves
+   * focus that is still somewhere on the page.
+   */
+  private recoverFocus(neighbours: readonly string[]): void {
+    if (this.destroyRef.destroyed) return;
     afterNextRender(
       () => {
         const active = this.document.activeElement;
-        if (!active || active === this.document.body) {
-          this.heading()?.nativeElement.focus();
+        if (active && active !== this.document.body) return;
+        const rows = new Map<string, HTMLElement>();
+        this.host.nativeElement
+          .querySelectorAll<HTMLElement>('[data-row-id]')
+          .forEach((row) => rows.set(row.dataset['rowId'] ?? '', row));
+        for (const id of neighbours) {
+          const button = rows
+            .get(id)
+            ?.querySelector<HTMLElement>(
+              '[data-testid="memory-quarantine-restore"]',
+            );
+          if (button) {
+            button.focus();
+            return;
+          }
         }
+        this.heading()?.nativeElement.focus();
       },
       { injector: this.injector },
     );

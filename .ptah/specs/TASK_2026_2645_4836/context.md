@@ -167,14 +167,23 @@ groups. Result: check passes; use it in PR 2, loaded lazily with the Sigma chunk
   `memory:listQuarantined` and `memory:restoreQuarantined` calls. It follows the scope switch; in
   the all-workspaces scope each row restores into its own workspace, one call per workspace, and a
   failed call does not stop the others.
-- Two review rounds by a fresh-context reviewer: first round found the aborted multi-workspace
-  restore and state/focus gaps (all fixed); second round: stale-message after a scope switch
-  during a restore, error ordering and wording (fixed). Open minor: ticks on rows of later pages
-  are dropped after a restore, because the re-read loads page 1 only.
+- Reviews: two rounds by a fresh-context Claude subagent (aborted multi-workspace restore, state
+  and focus gaps, stale message after a scope switch: fixed). Then one whole-diff review each by
+  a Claude CLI lane, a Claude subagent and a Codex CLI lane on head b854d139e8 (REQUEST CHANGES,
+  no blocker). Fixed in one round: a late restore re-read replaced the pending read of a new
+  scope (the list stayed on "loading"); the re-read now reads the loaded range from offset zero in
+  requests of at most 500 rows, reconciles ticks once, and restarts from zero when the total
+  shrinks or a page repeats rows; a purge re-reads in place and only when it deleted rows; focus
+  goes to the nearest remaining row and is not touched after the panel is gone; the clicked
+  buttons stay focusable while busy; the restore call has a 30 s limit; messages separate rows
+  that failed from rows that changed. Not changed: the full workspace path is only in a tooltip,
+  and a row checkbox label does not name the kind or date (minor, a later pass).
 - Visual check (Electron, `memory-quarantine.shot.ts`, invented data): dark and light at 1920x1080
-  and 390x844, list, ticked, restored and empty states; no text below 14 px, no horizontal
-  overflow at 390 px, keyboard tick works, restore call carries one workspace and the ticked ids,
-  no console errors.
+  and 390x844, list with Load more, ticked, restored and empty states. The shot asserts the
+  restore call (one workspace, the ticked ids), that the restored rows leave the list, that Tab
+  and Space tick a row, no text below 14 px and no horizontal overflow at 390 px. The run logs two
+  console errors from calls that the harness does not mock (a session list and a model load);
+  they do not come from this panel.
 
 ## Acceptance points for a later PR (whole store, PR 3)
 

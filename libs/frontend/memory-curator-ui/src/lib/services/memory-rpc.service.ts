@@ -43,6 +43,7 @@ import type {
  *
  * - LIST_MS:    list / search / get / stats / mem:* reads — bounded SQLite.
  * - SHORT_MS:   pin / unpin / forget / corpus:delete — single-row writes.
+ * - BULK_MS:    memory:restoreQuarantined — one write for up to 500 rows.
  * - REBUILD_MS: rebuildIndex / corpus:build / corpus:rebuild — full index rewrite.
  * - PRIME_MS:   corpus:prime / corpus:reprime — session lifecycle round-trip.
  * - QUERY_MS:   corpus:query — primed session sendMessage round-trip.
@@ -51,6 +52,7 @@ const MEMORY_RPC_TIMEOUTS = {
   LIST_MS: 10_000,
   GRAPH_MS: 15_000,
   SHORT_MS: 8_000,
+  BULK_MS: 30_000,
   REBUILD_MS: 120_000,
   PRIME_MS: 60_000,
   QUERY_MS: 90_000,
@@ -293,7 +295,7 @@ export class MemoryRpcService {
     params: MemoryRestoreQuarantinedParams,
   ): Promise<MemoryRestoreQuarantinedResult> {
     const result = await this.rpc.call('memory:restoreQuarantined', params, {
-      timeout: MEMORY_RPC_TIMEOUTS.SHORT_MS,
+      timeout: MEMORY_RPC_TIMEOUTS.BULK_MS,
     });
 
     if (result.isSuccess() && result.data) {

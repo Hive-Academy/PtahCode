@@ -667,8 +667,8 @@ describe('MemoryCuratorTabComponent — purge toolbar', () => {
     setupTestBed();
     rpcMock.purgeBySubjectPattern.mockResolvedValue({ deleted: 4 });
     const reloadQuarantine = jest
-      .spyOn(TestBed.inject(MemoryQuarantineStateService), 'load')
-      .mockResolvedValue(true);
+      .spyOn(TestBed.inject(MemoryQuarantineStateService), 'reread')
+      .mockResolvedValue(undefined);
     const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
     fixture.detectChanges();
     gotoMaintenance(fixture.nativeElement as HTMLElement);
@@ -702,6 +702,50 @@ describe('MemoryCuratorTabComponent — purge toolbar', () => {
       expect(stateMock.loadStats).toHaveBeenCalled();
       // A purge can delete quarantined rows, so the quarantine list reloads.
       expect(reloadQuarantine).toHaveBeenCalledTimes(loadsBefore + 1);
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  });
+
+  it('leaves the quarantine list alone when a purge deleted nothing', async () => {
+    setupTestBed();
+    rpcMock.purgeBySubjectPattern.mockResolvedValue({ deleted: 0 });
+    const reloadQuarantine = jest
+      .spyOn(TestBed.inject(MemoryQuarantineStateService), 'reread')
+      .mockResolvedValue(undefined);
+    const fixture = TestBed.createComponent(MemoryCuratorTabComponent);
+    fixture.detectChanges();
+    gotoMaintenance(fixture.nativeElement as HTMLElement);
+    fixture.detectChanges();
+
+    const input = getPurgeInput(fixture.nativeElement as HTMLElement);
+    input.value = 'foo';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      // The quarantine panel loads once when it opens.
+      const loadsBefore = reloadQuarantine.mock.calls.length;
+      const btn = getPurgeButton(fixture.nativeElement as HTMLElement);
+      btn.click();
+      // flush microtasks for the async runPurge chain
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      fixture.detectChanges();
+
+      expect(rpcMock.purgeBySubjectPattern).toHaveBeenCalledWith(
+        'foo',
+        'substring',
+        '/ws',
+      );
+      const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+      expect(text).toContain('Deleted 0 entries.');
+      expect(stateMock.refresh).toHaveBeenCalled();
+      expect(stateMock.loadStats).toHaveBeenCalled();
+      // Nothing was deleted, so the quarantine list stays as it is.
+      expect(reloadQuarantine).toHaveBeenCalledTimes(loadsBefore);
     } finally {
       confirmSpy.mockRestore();
     }

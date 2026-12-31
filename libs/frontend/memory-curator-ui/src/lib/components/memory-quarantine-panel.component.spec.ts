@@ -1,4 +1,4 @@
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import type { QuarantinedMemoryWire } from '@ptah-extension/shared';
 import { AppStateManager } from '@ptah-extension/core';
@@ -22,6 +22,7 @@ function row(id: string): QuarantinedMemoryWire {
 describe('MemoryQuarantinePanelComponent', () => {
   let listQuarantined: jest.Mock;
   let restoreQuarantined: jest.Mock;
+  let lastFixture: ComponentFixture<MemoryQuarantinePanelComponent>;
 
   async function setup(items: QuarantinedMemoryWire[]) {
     listQuarantined = jest
@@ -55,6 +56,7 @@ describe('MemoryQuarantinePanelComponent', () => {
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
+    lastFixture = fixture;
     return fixture.nativeElement as HTMLElement & { _f?: unknown };
   }
 
@@ -140,5 +142,59 @@ describe('MemoryQuarantinePanelComponent', () => {
     expect(document.activeElement).toBe(
       root.querySelector('[data-testid="memory-quarantine-restore"]'),
     );
+  });
+
+  it('moves focus to the next row when the restored row leaves the list', async () => {
+    const root = await setup([row('a'), row('b'), row('c')]);
+    const buttons = () =>
+      root.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="memory-quarantine-restore"]',
+      );
+    buttons()[1].focus();
+    restoreQuarantined.mockResolvedValue({ restored: 1 });
+    listQuarantined.mockResolvedValue({
+      items: [row('a'), row('c')],
+      total: 2,
+    });
+    buttons()[1].click();
+    await settle();
+    expect(buttons()).toHaveLength(2);
+    expect(document.activeElement).toBe(buttons()[1]);
+    expect(
+      (document.activeElement as HTMLElement)
+        .closest('[data-row-id]')
+        ?.getAttribute('data-row-id'),
+    ).toBe('c');
+  });
+
+  it('keeps the clicked Restore button focusable while the restore runs', async () => {
+    const root = await setup([row('a')]);
+    const button = root.querySelector(
+      '[data-testid="memory-quarantine-restore"]',
+    ) as HTMLButtonElement;
+    let finish: (v: unknown) => void = () => undefined;
+    restoreQuarantined.mockImplementation(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+    button.click();
+    await settle();
+    // Busy blocks the action but is not a native disabled state, which would
+    // drop focus in a browser.
+    expect(button.disabled).toBe(false);
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    finish({ restored: 0 });
+    await settle();
+  });
+
+  it('does not throw when the panel is gone before the restore ends', async () => {
+    await setup([row('a')]);
+    let finish: (v: unknown) => void = () => undefined;
+    restoreQuarantined.mockImplementation(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+    const done = lastFixture.componentInstance['onRestoreOne']('a');
+    lastFixture.destroy();
+    finish({ restored: 1 });
+    await expect(done).resolves.toBeUndefined();
   });
 });

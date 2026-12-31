@@ -89,7 +89,7 @@ A quarantine rule can hold a memory back. Agents never read a quarantined memory
 To bring memories back:
 
 1. Click **Restore** on a row, or tick several rows and click **Restore selected**.
-2. Read the message under the heading. It tells how many memories came back. If fewer than you chose came back, the other rows changed since the list was loaded. In **All workspaces**, a row of a workspace that is not open can fail; the message then says how many could not be restored, and you can try again or open that workspace. If nothing could be restored, the list shows an error instead.
+2. Read the message under the heading. It tells how many memories came back. If fewer than you chose came back, the other rows changed since the list was loaded. In **All workspaces**, a row of a workspace that is not open can fail; the message then says how many could not be restored, and you can try again or open that workspace. If every restore call failed, the list shows an error instead. If the rows had all changed already, the message says that nothing was restored.
 
 The list follows the scope switch of the Memory page. For **This workspace** it shows the open workspace. For **All workspaces** each row names its workspace. Use **Load more** to see further rows and **Reload** to read the list again.
 

@@ -2,8 +2,11 @@
  * Quarantined memories on the Memory Health tab (TASK_2026_2645_4836, PR 3a).
  *
  * Captures the review list in both themes at 1920x1080 and 390x844, with and
- * without rows, restores one row and checks the restore call. All data is
- * invented; the harness launches with a fresh profile and database.
+ * without rows. It restores two ticked rows and asserts the restore call (one
+ * workspace, the ticked ids), that those rows leave the list, and that Tab and
+ * Space tick a row. The list mock is stateful, so a re-read after the restore
+ * returns the remaining rows. All data is invented; the harness launches with
+ * a fresh profile and database.
  *
  *   node scripts/verify.mjs --exec --task memory-quarantine-shot -- \
  *     npx playwright test --config apps/ptah-electron-e2e/design-preview.config.ts \
@@ -44,9 +47,9 @@ const SUBJECTS = [
   'Draft of the retry policy',
 ];
 
-function quarantined(count: number) {
+function quarantined(count: number, prefix: string) {
   return Array.from({ length: count }, (_, i) => ({
-    id: `q-${i}`,
+    id: `${prefix}-q-${i}`,
     workspaceRoot: MEMORY_WORKSPACE,
     subject: i === 4 ? null : SUBJECTS[i % SUBJECTS.length],
     kind: i % 2 ? 'fact' : 'decision',
@@ -89,12 +92,31 @@ test('captures the quarantine list on the Memory Health tab', async ({
     });
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width);
   };
-  const items = quarantined(6);
   await ui.mockRpc({
     ...makeMemoryPageMocks(2_798),
-    'memory:listQuarantined': { items, total: 120 },
-    'memory:restoreQuarantined': { restored: 2 },
+    'memory:restoreQuarantined': `(params) => {
+      const g = globalThis;
+      g.__qGone = (g.__qGone ?? []).concat(params.ids);
+      return { restored: params.ids.length };
+    }`,
   });
+  // One list per theme, so ids never repeat. The list answers like the host:
+  // pages of the rows that are still quarantined, with the true total.
+  const useList = async (
+    rows: ReturnType<typeof quarantined>,
+  ): Promise<void> => {
+    await ui.mockRpc({
+      'memory:listQuarantined': `(params) => {
+        const gone = globalThis.__qGone ?? [];
+        const rows = ${JSON.stringify(rows)}.filter((r) => !gone.includes(r.id));
+        const offset = params.offset ?? 0;
+        return {
+          items: rows.slice(offset, offset + (params.limit ?? 50)),
+          total: rows.length,
+        };
+      }`,
+    });
+  };
   await ui.prepare({
     initialView: 'chat',
     workspaceRoot: MEMORY_WORKSPACE,
@@ -103,6 +125,7 @@ test('captures the quarantine list on the Memory Health tab', async ({
   const measures: Record<string, unknown> = {};
   const images: string[] = [];
   const panel = page.locator('[data-testid="memory-quarantine-panel"]');
+  const rowsLocator = page.locator('[data-testid="memory-quarantine-row"]');
   const openHealth = async (theme: 'dark' | 'light'): Promise<void> => {
     await ui.openTab('memory');
     await setTheme(page, theme);
@@ -112,11 +135,21 @@ test('captures the quarantine list on the Memory Health tab', async ({
     await tab.click();
     await expect(tab).toHaveAttribute('aria-selected', 'true');
     await expect(panel).toBeVisible();
-    await expect(
-      page.locator('[data-testid="memory-quarantine-row"]'),
-    ).toHaveCount(items.length);
+    await expect(rowsLocator.first()).toBeVisible();
     await panel.scrollIntoViewIfNeeded();
     await settled(page);
+  };
+  /** Read the list again and wait until it shows the first page of this theme. */
+  const reload = async (theme: string, rows: number): Promise<void> => {
+    await page.locator('[data-testid="memory-quarantine-reload"]').click();
+    await expect(
+      page.locator('[data-testid="memory-quarantine-restore-selected"]'),
+    ).toContainText('(0)');
+    await expect(rowsLocator).toHaveCount(rows);
+    await expect(rowsLocator.first()).toHaveAttribute(
+      'data-row-id',
+      `${theme}-q-0`,
+    );
   };
   const shot = async (name: string): Promise<void> => {
     await settled(page);
@@ -132,17 +165,18 @@ test('captures the quarantine list on the Memory Health tab', async ({
   };
 
   for (const theme of ['dark', 'light'] as const) {
+    const rows = quarantined(60, theme);
+    await useList(rows);
     await resize(1920, 1080);
     await openHealth(theme);
+    await reload(theme, 50);
+    await expect(
+      panel.locator('[data-testid="memory-quarantine-shown"]'),
+    ).toHaveText('Showing 50 of 60');
+    await expect(
+      panel.locator('[data-testid="memory-quarantine-more"]'),
+    ).toBeVisible();
     await shot(`health-quarantine-1920x1080-${theme}`);
-    // Reload clears the ticks of the earlier pass; then tick two rows.
-    await page.locator('[data-testid="memory-quarantine-reload"]').click();
-    await expect(
-      page.locator('[data-testid="memory-quarantine-restore-selected"]'),
-    ).toContainText('(0)');
-    await expect(
-      page.locator('[data-testid="memory-quarantine-row"]'),
-    ).toHaveCount(items.length);
     const boxes = page.locator(
       '[data-testid="memory-quarantine-row"] input[type="checkbox"]',
     );
@@ -152,29 +186,58 @@ test('captures the quarantine list on the Memory Health tab', async ({
       page.locator('[data-testid="memory-quarantine-restore-selected"]'),
     ).toContainText('(2)');
     await shot(`health-quarantine-selected-1920x1080-${theme}`);
+    const before = (await ui.getObservedCalls('memory:restoreQuarantined'))
+      .length;
     await page
       .locator('[data-testid="memory-quarantine-restore-selected"]')
       .click();
     await expect(
       page.locator('[data-testid="memory-quarantine-notice"]'),
-    ).toBeVisible();
+    ).toHaveText('Restored 2 memories.');
     const calls = await ui.getObservedCalls('memory:restoreQuarantined');
-    measures[`restoreCalls-${theme}`] = calls.map((c) => c.params);
+    expect(calls).toHaveLength(before + 1);
+    // One workspace and exactly the ticked ids.
+    expect(calls[calls.length - 1].params).toEqual({
+      workspaceRoot: MEMORY_WORKSPACE,
+      ids: [`${theme}-q-0`, `${theme}-q-1`],
+    });
+    measures[`restoreCalls-${theme}`] = calls[calls.length - 1].params;
+    // The restored rows are gone; the re-read still shows a full page.
+    await expect(page.locator(`[data-row-id="${theme}-q-0"]`)).toHaveCount(0);
+    await expect(page.locator(`[data-row-id="${theme}-q-1"]`)).toHaveCount(0);
+    await expect(rowsLocator).toHaveCount(50);
+    await expect(
+      panel.locator('[data-testid="memory-quarantine-shown"]'),
+    ).toHaveText('Showing 50 of 58');
+    await expect(
+      page.locator('[data-testid="memory-quarantine-restore-selected"]'),
+    ).toContainText('(0)');
     await shot(`health-quarantine-restored-1920x1080-${theme}`);
-    // Keyboard: Tab reaches a row checkbox and Space ticks it.
-    await boxes.nth(2).focus();
+    // Keyboard: from the select-all box, Tab reaches the first row box and
+    // Space ticks it.
+    await page.locator('[data-testid="memory-quarantine-select-all"]').focus();
+    await page.keyboard.press('Tab');
+    await expect(boxes.nth(0)).toBeFocused();
     await page.keyboard.press('Space');
-    measures[`keyboardTick-${theme}`] = await boxes.nth(2).isChecked();
-    // Phone width.
+    await expect(boxes.nth(0)).toBeChecked();
+    measures[`keyboardTick-${theme}`] = true;
+    // Phone width, from a clean read.
     await resize(390, 844);
     await openHealth(theme);
+    await page.locator('[data-testid="memory-quarantine-reload"]').click();
+    await expect(
+      page.locator('[data-testid="memory-quarantine-restore-selected"]'),
+    ).toContainText('(0)');
+    await expect(rowsLocator).toHaveCount(50);
     await shot(`health-quarantine-390x844-${theme}`);
-    measures[`phoneOverflow-${theme}`] = await page.evaluate(
+    const overflow = await page.evaluate(
       () =>
         document.documentElement.scrollWidth -
         document.documentElement.clientWidth,
     );
-    measures[`fonts-${theme}`] = await page.evaluate(() => {
+    measures[`phoneOverflow-${theme}`] = overflow;
+    expect(overflow).toBeLessThanOrEqual(0);
+    const smallText = await page.evaluate(() => {
       const root = document.querySelector(
         '[data-testid="memory-quarantine-panel"]',
       );
@@ -190,9 +253,11 @@ test('captures the quarantine list on the Memory Health tab', async ({
       });
       return [...new Set(small)];
     });
+    measures[`fonts-${theme}`] = smallText;
+    expect(smallText).toEqual([]);
   }
 
-  // Empty list and a failed list.
+  // Empty list.
   await resize(1920, 1080);
   await ui.mockRpc({ 'memory:listQuarantined': { items: [], total: 0 } });
   await ui.openTab('memory');

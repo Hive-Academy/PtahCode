@@ -32,7 +32,13 @@ export function quarantineRestoredMessage(
 ): string {
   const noun = (n: number): string => (n === 1 ? 'memory' : 'memories');
   if (failed > 0) {
-    return `Restored ${restored} of ${requested} ${noun(requested)}. ${failed} could not be restored. Try again, or open their workspace.`;
+    // Rows that were neither restored nor failed changed since the list was read.
+    const unchanged = Math.max(0, requested - restored - failed);
+    const rest =
+      unchanged > 0
+        ? `${failed} could not be restored and ${unchanged} changed since the list was loaded.`
+        : `${failed} could not be restored.`;
+    return `Restored ${restored} of ${requested} ${noun(requested)}. ${rest} Try again, or open their workspace.`;
   }
   if (restored === 0) {
     return 'Nothing was restored. The rows may have changed since the list was loaded.';
@@ -66,10 +72,14 @@ export class MemoryQuarantineStateService {
   private readonly _selected = signal<ReadonlySet<string>>(new Set());
   private readonly _restoring = signal(false);
   private readonly _notice = signal<string | null>(null);
-  private loadSeq = 0;
+  private readonly _exhausted = signal(false);
+  /**
+   * Bumped by every read that owns the list (a new context, or an in-place
+   * re-read). An answer that carries an older number is dropped.
+   */
+  private listSeq = 0;
   /** Rows the host sent so far (before de-duplication): the offset of the next page. */
   private fetched = 0;
-  private readonly _exhausted = signal(false);
   /** Bumped when the request context changes; a restore of an old context stays silent. */
   private contextEpoch = 0;
 
@@ -94,40 +104,22 @@ export class MemoryQuarantineStateService {
 
   /**
    * Load the first page for the current scope and workspace. Resolves false when
-   * the read failed.
-   *
-   * By default the old rows, ticks and messages go at once, so rows of another
-   * scope never stay on screen under the new request. After a restore the list
-   * is re-read in place (`keepContext`): it asks for as many rows as are loaded
-   * (at most one page of 500), the messages and the rows stay if the read fails,
-   * and ticks stay for the rows that are still listed.
+   * the read failed. The old rows, ticks and messages go at once, so rows of
+   * another scope never stay on screen under the new request.
    */
-  public async load(options?: { keepContext?: boolean }): Promise<boolean> {
-    const keep = options?.keepContext === true;
-    const loaded = this._items().length;
-    const request = this.buildRequest(
-      0,
-      keep
-        ? Math.min(Math.max(loaded, QUARANTINE_PAGE_SIZE), MAX_PAGE)
-        : undefined,
-    );
-    const seq = ++this.loadSeq;
-    const previousStatus = this._status();
+  public async load(): Promise<boolean> {
+    const request = this.buildRequest(0);
+    const seq = ++this.listSeq;
+    this.contextEpoch++;
+    this.fetched = 0;
+    this._exhausted.set(false);
     this._loadingMore.set(false);
-    if (!keep) {
-      this.contextEpoch++;
-      this.fetched = 0;
-      this._exhausted.set(false);
-      this._items.set([]);
-      this._total.set(0);
-      this._selected.set(new Set());
-      this._notice.set(null);
-      this._error.set(null);
-    }
+    this._items.set([]);
+    this._total.set(0);
+    this._selected.set(new Set());
+    this._notice.set(null);
+    this._error.set(null);
     if (request === null) {
-      this._items.set([]);
-      this._total.set(0);
-      this._selected.set(new Set());
       this._status.set('error');
       this._error.set(QUARANTINE_MESSAGES.noWorkspace);
       return false;
@@ -135,34 +127,73 @@ export class MemoryQuarantineStateService {
     this._status.set('loading');
     try {
       const page = await this.rpc.listQuarantined(request);
-      if (seq !== this.loadSeq) return true;
+      if (seq !== this.listSeq) return true;
       this._items.set(page.items);
       this._total.set(page.total);
       this.fetched = page.items.length;
       this._exhausted.set(page.items.length < request.limit);
-      const listed = new Set(page.items.map((item) => item.id));
-      this._selected.update(
-        (current) => new Set([...current].filter((id) => listed.has(id))),
-      );
       this._status.set('ready');
       return true;
     } catch (err: unknown) {
-      // degradation-audit: reported - the caller shows the failure; a stale
-      // response's error is dropped.
-      if (seq !== this.loadSeq) return false;
+      // degradation-audit: reported - shown to the user through _error; a
+      // stale response's error is dropped.
+      if (seq !== this.listSeq) return false;
       console.warn('[memory-quarantine] list failed', err);
-      if (keep) {
-        // Keep what is on screen; the caller reports the failed read.
-        this._status.set(previousStatus);
-        return false;
-      }
-      this._items.set([]);
-      this._total.set(0);
-      this._selected.set(new Set());
       this._status.set('error');
       this._error.set(QUARANTINE_MESSAGES.loadFailed);
       return false;
     }
+  }
+
+  /**
+   * Re-read the rows that are loaded, in place: rows, ticks and messages stay
+   * on screen while the read runs and when it fails. The range is read from
+   * offset zero in requests of at most 500 rows, so the offsets are fresh
+   * whatever changed since the last page. 'stale' means a newer read owns the
+   * list; its result is the one that counts.
+   */
+  public async refreshInPlace(minRows = 0): Promise<'ok' | 'failed' | 'stale'> {
+    if (this._status() === 'loading') return 'stale';
+    if (this._status() !== 'ready') {
+      return (await this.load()) ? 'ok' : 'failed';
+    }
+    const seq = ++this.listSeq;
+    this._loadingMore.set(false);
+    const target = Math.max(
+      this._items().length,
+      QUARANTINE_PAGE_SIZE,
+      minRows,
+    );
+    try {
+      const read = await this.readRange(target, seq);
+      if (read === null) return 'stale';
+      this._items.set(read.items);
+      this._total.set(read.total);
+      this.fetched = read.fetched;
+      this._exhausted.set(read.exhausted);
+      // Ticks are reconciled once, against the combined result.
+      const listed = new Set(read.items.map((item) => item.id));
+      this._selected.update(
+        (current) => new Set([...current].filter((id) => listed.has(id))),
+      );
+      return 'ok';
+    } catch (err: unknown) {
+      // degradation-audit: reported - the caller shows the failure; a stale
+      // response's error is dropped.
+      if (seq !== this.listSeq) return 'stale';
+      console.warn('[memory-quarantine] re-read failed', err);
+      return 'failed';
+    }
+  }
+
+  /**
+   * Re-read after a change from outside the list (for example a purge), and
+   * show a failed read. A running restore re-reads when it ends.
+   */
+  public async reread(): Promise<void> {
+    if (this._restoring()) return;
+    const outcome = await this.refreshInPlace();
+    if (outcome === 'failed') this._error.set(QUARANTINE_MESSAGES.loadFailed);
   }
 
   /** Append the next page. */
@@ -172,29 +203,36 @@ export class MemoryQuarantineStateService {
     }
     const request = this.buildRequest(this.fetched);
     if (request === null) return;
-    const seq = this.loadSeq;
+    const seq = this.listSeq;
     this._loadingMore.set(true);
     try {
       const page = await this.rpc.listQuarantined(request);
-      if (seq !== this.loadSeq) return;
+      if (seq !== this.listSeq) return;
       const known = new Set(this._items().map((item) => item.id));
       const fresh = page.items.filter((item) => !known.has(item.id));
+      if (page.total < this._total() || fresh.length === 0) {
+        // The total shrank, or the page repeats rows: the offsets no longer
+        // line up with the list. Read the loaded range again from the start.
+        const outcome = await this.refreshInPlace(
+          this._items().length + QUARANTINE_PAGE_SIZE,
+        );
+        if (outcome === 'failed') {
+          this._error.set(QUARANTINE_MESSAGES.loadFailed);
+        }
+        return;
+      }
       this._items.update((items) => [...items, ...fresh]);
       this._total.set(page.total);
       this.fetched += page.items.length;
-      // A short page, or a page with nothing new (rows shifted by a new
-      // quarantine), ends the paging: it must not repeat the same request.
-      this._exhausted.set(
-        page.items.length < request.limit || fresh.length === 0,
-      );
+      this._exhausted.set(page.items.length < request.limit);
       this._error.set(null);
     } catch (err: unknown) {
       // degradation-audit: reported - shown to the user through _error.
-      if (seq !== this.loadSeq) return;
+      if (seq !== this.listSeq) return;
       console.warn('[memory-quarantine] list more failed', err);
       this._error.set(QUARANTINE_MESSAGES.loadFailed);
     } finally {
-      if (seq === this.loadSeq) this._loadingMore.set(false);
+      if (seq === this.listSeq) this._loadingMore.set(false);
     }
   }
 
@@ -214,10 +252,6 @@ export class MemoryQuarantineStateService {
     this._selected.set(new Set(this._items().map((item) => item.id)));
   }
 
-  public clearNotice(): void {
-    this._notice.set(null);
-  }
-
   /** Restore the ticked rows. */
   public async restoreSelected(): Promise<boolean> {
     return this.restore(
@@ -228,6 +262,47 @@ export class MemoryQuarantineStateService {
   /** Restore one row. */
   public async restoreOne(id: string): Promise<boolean> {
     return this.restore(this._items().filter((item) => item.id === id));
+  }
+
+  /**
+   * Read rows 0..target in requests of at most 500. Resolves null when a newer
+   * read took over the list between two requests.
+   */
+  private async readRange(
+    target: number,
+    seq: number,
+  ): Promise<{
+    items: QuarantinedMemoryWire[];
+    total: number;
+    fetched: number;
+    exhausted: boolean;
+  } | null> {
+    const items: QuarantinedMemoryWire[] = [];
+    const seen = new Set<string>();
+    let total = 0;
+    let fetched = 0;
+    let exhausted = false;
+    while (fetched < target) {
+      const request = this.buildRequest(
+        fetched,
+        Math.min(MAX_PAGE, target - fetched),
+      );
+      if (request === null) throw new Error('no workspace');
+      const page = await this.rpc.listQuarantined(request);
+      if (seq !== this.listSeq) return null;
+      total = page.total;
+      fetched += page.items.length;
+      for (const item of page.items) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        items.push(item);
+      }
+      if (page.items.length < request.limit) {
+        exhausted = true;
+        break;
+      }
+    }
+    return { items, total, fetched, exhausted };
   }
 
   /** Resolves true when at least one row came back. */
@@ -241,45 +316,51 @@ export class MemoryQuarantineStateService {
     this._error.set(null);
     let restored = 0;
     let failed = 0;
-    // One failed call (for example a workspace that is not open) must not stop
-    // the other groups, so each chunk is sent on its own.
-    for (const group of groupByWorkspace(rows)) {
-      for (let i = 0; i < group.ids.length; i += RESTORE_CHUNK) {
-        const ids = group.ids.slice(i, i + RESTORE_CHUNK);
-        try {
-          const result = await this.rpc.restoreQuarantined({
-            workspaceRoot: group.workspaceRoot,
-            ids,
-          });
-          restored += result.restored;
-        } catch (err: unknown) {
-          // degradation-audit: reported - counted and shown to the user below.
-          console.warn('[memory-quarantine] restore failed', err);
-          failed += ids.length;
-        }
-      }
-    }
     try {
-      // The list is re-read, not patched: rows may have changed meanwhile.
-      const read = await this.load({ keepContext: true });
-      // Stay silent when the scope changed meanwhile. The restore outcome is
-      // always shown, also when the re-read failed; that failure is shown next to it.
-      if (epoch === this.contextEpoch) {
-        if (failed > 0 && restored === 0) {
-          this._error.set(QUARANTINE_MESSAGES.restoreFailed);
-        } else {
-          this._notice.set(
-            quarantineRestoredMessage(restored, rows.length, failed),
-          );
-          if (!read) this._error.set(QUARANTINE_MESSAGES.loadFailed);
+      // One failed call (for example a workspace that is not open) must not
+      // stop the other groups, so each chunk is sent on its own.
+      for (const group of groupByWorkspace(rows)) {
+        for (let i = 0; i < group.ids.length; i += RESTORE_CHUNK) {
+          const ids = group.ids.slice(i, i + RESTORE_CHUNK);
+          try {
+            const result = await this.rpc.restoreQuarantined({
+              workspaceRoot: group.workspaceRoot,
+              ids,
+            });
+            restored += result.restored;
+          } catch (err: unknown) {
+            // degradation-audit: reported - counted and shown to the user below.
+            console.warn('[memory-quarantine] restore failed', err);
+            failed += ids.length;
+          }
         }
       }
-      if (restored > 0) {
-        await this.memory.refresh();
-        await this.memory.loadStats();
+      // When the scope or workspace changed meanwhile, the newer read owns the
+      // list: do not re-read for the old context and stay silent about it.
+      if (epoch === this.contextEpoch) {
+        const outcome = await this.refreshInPlace();
+        if (epoch === this.contextEpoch) {
+          const unchanged = rows.length - restored - failed;
+          if (failed > 0 && restored === 0 && unchanged === 0) {
+            this._error.set(QUARANTINE_MESSAGES.restoreFailed);
+          } else {
+            this._notice.set(
+              quarantineRestoredMessage(restored, rows.length, failed),
+            );
+            if (outcome === 'failed') {
+              this._error.set(QUARANTINE_MESSAGES.loadFailed);
+            }
+          }
+        }
       }
     } finally {
       this._restoring.set(false);
+    }
+    if (restored > 0 || failed > 0) {
+      // A call that failed in the renderer may still have committed in the
+      // host, so the other tabs are refreshed then too. They do not hold the
+      // controls of this list.
+      void Promise.allSettled([this.memory.refresh(), this.memory.loadStats()]);
     }
     return restored > 0;
   }

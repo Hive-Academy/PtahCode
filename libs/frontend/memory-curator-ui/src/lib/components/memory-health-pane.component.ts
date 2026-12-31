@@ -108,8 +108,10 @@ export class MemoryHealthPaneComponent {
       });
       await this.state.refresh();
       await this.state.loadStats();
-      // A purge can delete quarantined rows; the review list must not keep them.
-      void this.quarantine.load();
+      // A purge that deleted rows can delete quarantined ones; the review list
+      // must not keep them. It re-reads in place, so ticks and the result of a
+      // running restore stay.
+      if (result.deleted > 0) void this.quarantine.reread();
     } catch (error: unknown) {
       console.warn('[memory-tab] purgeBySubjectPattern failed', error);
       this.state.patchPurge({ error: PURGE_FAILED_MESSAGE });
