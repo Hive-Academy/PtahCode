@@ -4,7 +4,11 @@ import type {
   IProcessSpawner,
   SpawnedProcessHandle,
 } from '@ptah-extension/platform-core';
-import { isCodexConnectionId, type PlanLimitWindow, type QuotaOwnerRef } from '@ptah-extension/shared';
+import {
+  isCodexConnectionId,
+  type PlanLimitWindow,
+  type QuotaOwnerRef,
+} from '@ptah-extension/shared';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import {
   CODEX_INITIALIZE_TIMEOUT_MS,
@@ -20,7 +24,10 @@ import {
   type SdkAdapterEvents,
 } from '@ptah-extension/agent-sdk';
 import { AUTH_PROVIDERS_TOKENS } from '../../di/tokens';
-import { accountOwnerKey, quotaOwnerRefFromKey } from '../../quota/provider-owner.resolver';
+import {
+  accountOwnerKey,
+  quotaOwnerRefFromKey,
+} from '../../quota/provider-owner.resolver';
 import { mapCodexAccountUsage } from '../../quota/readers/codex-plan-usage.reader';
 import { CodexHomeResolver } from './codex-home-resolver';
 import type {
@@ -246,7 +253,10 @@ export class CodexAccountUsageService implements ICodexAccountUsageService {
   private readonly closing = new Map<SpawnedProcessHandle, Promise<void>>();
   private readonly liveContexts = new Map<string, LiveContext>();
   private readonly releasedLiveContexts = new Set<string>();
-  private readonly liveReads = new Map<string, Promise<CodexLiveUsageUpdate | null>>();
+  private readonly liveReads = new Map<
+    string,
+    Promise<CodexLiveUsageUpdate | null>
+  >();
   private readonly lastLiveReads = new Map<string, number>();
   private liveClosed = false;
   private selectionSnapshot?: CodexSelectionSnapshotPort;
@@ -315,7 +325,8 @@ export class CodexAccountUsageService implements ICodexAccountUsageService {
   clearCache(home?: string): void {
     const kind = this.homeKind(home);
     if (kind === 'invalid') return;
-    if (this.coreClient) this.coreClient.clearCache(home ?? this.codexHome.path);
+    if (this.coreClient)
+      this.coreClient.clearCache(home ?? this.codexHome.path);
     if (kind === 'explicit') return;
     this.resetAccount();
     this.defaultReader = null;
@@ -337,7 +348,10 @@ export class CodexAccountUsageService implements ICodexAccountUsageService {
     const kind = this.homeKind(home);
     if (kind === 'invalid') return null;
     if (this.coreClient) {
-      const coreKey = coreOwnerKey(this.coreClient, home ?? this.codexHome.path);
+      const coreKey = coreOwnerKey(
+        this.coreClient,
+        home ?? this.codexHome.path,
+      );
       if (kind !== 'default' || this.defaultReader === 'shared') return coreKey;
       if (coreKey) return coreKey;
     } else if (home !== undefined && kind === 'explicit') return null;
@@ -349,12 +363,16 @@ export class CodexAccountUsageService implements ICodexAccountUsageService {
   ): Promise<CodexAccountUsageResult> {
     // One shared client owns every home when composition supplies it.
     const kind = this.homeKind(options.home);
-    if (kind === 'invalid') return { status: 'service-unavailable', providerId: 'openai-codex' };
+    if (kind === 'invalid')
+      return { status: 'service-unavailable', providerId: 'openai-codex' };
     if (this.coreClient) {
-      const result = await this.coreClient.read(options.home ?? this.codexHome.path, {
-        refresh: options.refresh,
-        signal: options.signal,
-      });
+      const result = await this.coreClient.read(
+        options.home ?? this.codexHome.path,
+        {
+          refresh: options.refresh,
+          signal: options.signal,
+        },
+      );
       if (kind === 'explicit') return result;
       if (result.status !== 'service-unavailable') {
         this.defaultReader = 'shared';
@@ -433,10 +451,9 @@ export class CodexAccountUsageService implements ICodexAccountUsageService {
     const key = `${update.contextId}\0${home}`;
     const existing = this.liveReads.get(key);
     if (existing) return existing;
-    const pending = this.performLiveRead(client, update, home)
-      .finally(() => {
-        if (this.liveReads.get(key) === pending) this.liveReads.delete(key);
-      });
+    const pending = this.performLiveRead(client, update, home).finally(() => {
+      if (this.liveReads.get(key) === pending) this.liveReads.delete(key);
+    });
     this.liveReads.set(key, pending);
     return pending;
   }
@@ -485,7 +502,14 @@ export class CodexAccountUsageService implements ICodexAccountUsageService {
         update.observedAt >= lastReadAt &&
         update.observedAt - lastReadAt < LIVE_REFRESH_MIN_INTERVAL_MS)
     ) {
-      return this.mapLiveResult(client, update, context, home, ownerKey, cached);
+      return this.mapLiveResult(
+        client,
+        update,
+        context,
+        home,
+        ownerKey,
+        cached,
+      );
     }
     const result = await client.read(home, { refresh: true });
     if (
@@ -614,7 +638,8 @@ export class CodexAccountUsageService implements ICodexAccountUsageService {
       );
       if (account.account?.type !== 'chatgpt') {
         if (generation === this.generation) this.resetAccount();
-        const unsupported = account.account?.type === 'apiKey' ||
+        const unsupported =
+          account.account?.type === 'apiKey' ||
           account.account?.type === 'amazonBedrock';
         return {
           result: {
@@ -702,7 +727,9 @@ export class CodexAccountUsageService implements ICodexAccountUsageService {
     const selected = this.selectionSnapshot
       ? (await this.selectionSnapshot.selectForOpen()).selected
       : undefined;
-    const binary = selected?.path ?? (this.selectionSnapshot ? undefined : resolveCodexNativeBinaryPath());
+    const binary =
+      selected?.path ??
+      (this.selectionSnapshot ? undefined : resolveCodexNativeBinaryPath());
     if (binary === undefined) throw new AppServerError('cli');
     const child = this.spawner.spawnProcess({
       command: binary,

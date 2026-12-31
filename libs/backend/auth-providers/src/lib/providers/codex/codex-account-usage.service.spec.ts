@@ -231,7 +231,8 @@ function harness(
     handles,
     auth,
     releaseInitialize: () => releaseInitialize?.(),
-    authChanged: (providerId = 'openai-codex') => authListener?.({ providerId }),
+    authChanged: (providerId = 'openai-codex') =>
+      authListener?.({ providerId }),
     logger,
     syntheticHome,
     scenario,
@@ -1349,19 +1350,21 @@ describe('CodexAccountUsageService', () => {
       expect(h.service.currentOwnerKey()).toBeNull();
     });
 
-    it.each([{ type: 'apiKey' }, { type: 'amazonBedrock' }, null, { type: 'unknown' }])(
-      'never requests plan quota for %j',
-      async (account) => {
-        const h = harness({ account });
-        const result = await h.service.getAccountUsage();
-        expect(result.status).not.toBe('available');
-        expect(h.service.currentOwnerKey()).toBeNull();
-        const methods = h.messages.map((message) => message['method']);
-        expect(methods).toContain('account/read');
-        expect(methods).not.toContain('account/rateLimits/read');
-        expect(methods).not.toContain('account/usage/read');
-      },
-    );
+    it.each([
+      { type: 'apiKey' },
+      { type: 'amazonBedrock' },
+      null,
+      { type: 'unknown' },
+    ])('never requests plan quota for %j', async (account) => {
+      const h = harness({ account });
+      const result = await h.service.getAccountUsage();
+      expect(result.status).not.toBe('available');
+      expect(h.service.currentOwnerKey()).toBeNull();
+      const methods = h.messages.map((message) => message['method']);
+      expect(methods).toContain('account/read');
+      expect(methods).not.toContain('account/rateLimits/read');
+      expect(methods).not.toContain('account/usage/read');
+    });
 
     it('drops cached ChatGPT usage when the API connection changes the home', async () => {
       const h = harness();
@@ -1371,11 +1374,14 @@ describe('CodexAccountUsageService', () => {
       h.authChanged('codex-api');
       expect(h.service.currentOwnerKey()).toBeNull();
       await expect(h.service.getAccountUsage()).resolves.toEqual({
-        status: 'unsupported-auth', providerId: 'openai-codex',
+        status: 'unsupported-auth',
+        providerId: 'openai-codex',
       });
-      expect(h.messages.filter((message) =>
-        message['method'] === 'account/rateLimits/read',
-      )).toHaveLength(1);
+      expect(
+        h.messages.filter(
+          (message) => message['method'] === 'account/rateLimits/read',
+        ),
+      ).toHaveLength(1);
     });
 
     it('an API-key home has no account owner', async () => {

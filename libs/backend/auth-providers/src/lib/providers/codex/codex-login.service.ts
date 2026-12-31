@@ -71,7 +71,10 @@ export interface CodexLoginServiceDeps {
   readonly fileExists?: (path: string) => Promise<boolean>;
   readonly killTree?: (pid: number) => Promise<void>;
   /** Absent only in a harness that does not exercise the API-key login path. */
-  readonly apiKeyLogin?: Pick<CodexAccountLoginClient, 'loginWithApiKey' | 'logout'>;
+  readonly apiKeyLogin?: Pick<
+    CodexAccountLoginClient,
+    'loginWithApiKey' | 'logout'
+  >;
 }
 
 const API_KEY_LOGIN_UNAVAILABLE = 'Codex API-key sign-in is unavailable.';
@@ -202,7 +205,8 @@ export class CodexLoginService implements ICodexLoginService {
     if (!this.deps.apiKeyLogin)
       return { success: false, error: API_KEY_LOGIN_UNAVAILABLE };
     const result = await this.deps.apiKeyLogin.logout(home);
-    if (!result.ok) return { success: false, error: API_KEY_LOGIN_ERRORS[result.stage] };
+    if (!result.ok)
+      return { success: false, error: API_KEY_LOGIN_ERRORS[result.stage] };
     this.deps.codexAuth.clearCache();
     return { success: true };
   }
@@ -261,7 +265,8 @@ export class CodexLoginService implements ICodexLoginService {
         name.startsWith('ANTHROPIC_') ||
         name === 'OPENAI_API_KEY' ||
         name === 'CODEX_API_KEY'
-      ) continue;
+      )
+        continue;
       env[key] = value;
     }
     env['NO_COLOR'] = '1';

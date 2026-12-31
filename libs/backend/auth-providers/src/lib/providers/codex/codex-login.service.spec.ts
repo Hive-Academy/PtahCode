@@ -374,7 +374,14 @@ describe('CodexLoginService API-key sign-in', () => {
       platform: 'linux',
       ...(withClient && { apiKeyLogin }),
     });
-    return { service, clearCache, onSignedIn, apiKeyLogin, logger, spawnProcess };
+    return {
+      service,
+      clearCache,
+      onSignedIn,
+      apiKeyLogin,
+      logger,
+      spawnProcess,
+    };
   }
 
   it('refuses blank credentials and activation after disposal before dispatch', async () => {
@@ -392,7 +399,10 @@ describe('CodexLoginService API-key sign-in', () => {
 
     const result = await h.service.loginWithApiKey(home, apiKey);
 
-    expect(result).toEqual({ success: false, error: 'Codex rejected the request.' });
+    expect(result).toEqual({
+      success: false,
+      error: 'Codex rejected the request.',
+    });
     expect(JSON.stringify(result)).not.toContain(apiKey);
     expect(h.logger.info).not.toHaveBeenCalled();
     expect(h.logger.warn).not.toHaveBeenCalled();
@@ -445,7 +455,10 @@ describe('CodexLoginService API-key sign-in', () => {
 
   it.each([
     ['start', 'Could not start the Codex App Server to send the key.'],
-    ['home', 'The Codex App Server opened a different Codex home than requested.'],
+    [
+      'home',
+      'The Codex App Server opened a different Codex home than requested.',
+    ],
     ['request', 'Codex rejected the request.'],
   ] as const)(
     'maps the %s failure stage to fixed copy for login and logout',
