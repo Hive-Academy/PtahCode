@@ -258,6 +258,13 @@ for (const theme of ['light', 'dark'] as const) {
       const dock = page.locator('ptah-canvas-lane-tabs:visible').first();
       const more = dock.locator('ptah-agent-dock-menu button[aria-haspopup]');
       let dockRow: unknown = 'not folded';
+      // The seeded agents overflow on a phone, so "+N" must exist there.
+      if (isPhone) {
+        await expect(
+          more.first(),
+          `${key}/${theme}: dock "+N" on a phone`,
+        ).toBeVisible();
+      }
       if ((await more.count()) > 0) {
         const longTab = dock.getByRole('tab', { name: /migration-plan/ });
         if ((await longTab.count()) > 0) {
