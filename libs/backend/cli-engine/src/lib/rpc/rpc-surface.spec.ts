@@ -123,6 +123,7 @@ const EXPECTED_ABSENT_METHOD_NAMES: readonly string[] = [
   'knowledge:coverage',
   'knowledge:createBase',
   'knowledge:deleteSource',
+  'knowledge:discardImportedMemories',
   'knowledge:exportBase',
   'knowledge:getBinding',
   'knowledge:getReview',

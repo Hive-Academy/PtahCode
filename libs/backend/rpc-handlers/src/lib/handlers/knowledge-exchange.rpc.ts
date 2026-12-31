@@ -29,6 +29,8 @@ import {
 } from '@ptah-extension/knowledge-ingestion';
 import type {
   KnowledgeBaseEntry,
+  KnowledgeDiscardImportedMemoriesParams,
+  KnowledgeDiscardImportedMemoriesResult,
   KnowledgeExportBaseParams,
   KnowledgeExportBaseResult,
   KnowledgeImportBaseResult,
@@ -343,6 +345,17 @@ export class KnowledgeExchangeRpc {
       ];
     });
     return { items, total: page.total };
+  }
+
+  /** Deletes only memories that an import still holds in this one scope. */
+  discardImportedMemories({
+    ids,
+    workspaceRoot,
+  }: KnowledgeDiscardImportedMemoriesParams): KnowledgeDiscardImportedMemoriesResult {
+    const root = this.openRoot(workspaceRoot ?? null);
+    return (
+      this.memoryStore?.discardQuarantinedImports(ids, root) ?? { discarded: 0 }
+    );
   }
 
   /** Reads the chosen file; the size limit is applied before any byte is read. */

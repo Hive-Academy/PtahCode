@@ -233,8 +233,9 @@ it('classifies every catalog method once and preserves the expected totals', () 
     // Minus the 23 chat work methods and the 45 settings and key methods.
     // Plus knowledge:exportBase and knowledge:importBase: both open a native
     // file dialog on the host and read or write the user's own files. Plus
-    // knowledge:listImportedMemories, which returns private memory text.
-    HOST_ONLY: 165,
+    // knowledge:listImportedMemories, which returns private memory text, and
+    // knowledge:discardImportedMemories, which deletes it.
+    HOST_ONLY: 166,
     // Every remoteAccess method except the two device-management ones.
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length - 2,
   });

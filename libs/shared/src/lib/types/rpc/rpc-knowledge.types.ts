@@ -29,6 +29,7 @@
  *   - `knowledge:exportBase`        — write one base to a file the user shares
  *   - `knowledge:importBase`        — read such a file into a NEW base
  *   - `knowledge:listImportedMemories` — memories an import holds for review
+ *   - `knowledge:discardImportedMemories` — delete some of those memories
  *
  * **Wire vocabulary.** `libs/shared` is `scope:shared` and may not import from
  * `scope:extension`, so the unions below are declared here and mirrored by
@@ -545,7 +546,8 @@ export interface KnowledgeImportBaseResult {
  * review, with the FULL text the user is asked to accept, not an excerpt.
  * Every text field the import stored is here: the content and its passages are
  * searched later, and the summary fields, concepts and files reach the model.
- * Accepting uses `memory:restoreQuarantined` with the same root, discarding `memory:forget`.
+ * Accepting uses `memory:restoreQuarantined` with the same root, discarding
+ * `knowledge:discardImportedMemories`.
  */
 export interface KnowledgeListImportedMemoriesParams {
   /**
@@ -576,6 +578,23 @@ export interface KnowledgeListImportedMemoriesResult {
   readonly items: readonly KnowledgeImportedMemoryWire[];
   /** All memories held for review, which can exceed `items.length`. */
   readonly total: number;
+}
+
+/**
+ * `knowledge:discardImportedMemories`. Deletes the named memories that are
+ * still held for review in the given scope. A memory accepted in the meantime,
+ * or of any other scope, stays.
+ */
+export interface KnowledgeDiscardImportedMemoriesParams {
+  /** From 1 to 500 ids. */
+  readonly ids: readonly string[];
+  /** The scope the memories were listed in. Absent or `null` = unscoped. */
+  readonly workspaceRoot?: string | null;
+}
+
+export interface KnowledgeDiscardImportedMemoriesResult {
+  /** How many memories were deleted, which can be fewer than `ids.length`. */
+  readonly discarded: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -677,6 +696,10 @@ export interface KnowledgeRpcMethodRegistry {
     params: KnowledgeListImportedMemoriesParams;
     result: KnowledgeListImportedMemoriesResult;
   };
+  'knowledge:discardImportedMemories': {
+    params: KnowledgeDiscardImportedMemoriesParams;
+    result: KnowledgeDiscardImportedMemoriesResult;
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -775,6 +798,7 @@ export const KNOWLEDGE_RPC_METHOD_NAMES = [
   'knowledge:exportBase',
   'knowledge:importBase',
   'knowledge:listImportedMemories',
+  'knowledge:discardImportedMemories',
 ] as const;
 
 export type KnowledgeRpcMethodName =

@@ -424,6 +424,11 @@ export class KnowledgeRpcHandlers {
       schemas.KnowledgeListImportedMemoriesParamsSchema,
       (p) => this.exchange.listImportedMemories(p.workspaceRoot ?? null),
     );
+    this.method(
+      'knowledge:discardImportedMemories',
+      schemas.KnowledgeDiscardImportedMemoriesParamsSchema,
+      (p) => this.exchange.discardImportedMemories(p),
+    );
   }
 
   private requireBase(id: string): void {

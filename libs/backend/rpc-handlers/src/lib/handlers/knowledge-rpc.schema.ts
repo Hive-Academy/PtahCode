@@ -92,3 +92,8 @@ export const KnowledgeImportBaseParamsSchema = z.strictObject({
 export const KnowledgeListImportedMemoriesParamsSchema = z.strictObject({
   workspaceRoot: scope.workspaceRoot,
 });
+export const KnowledgeDiscardImportedMemoriesParamsSchema = z.strictObject({
+  // The store uses at most this many ids of one call.
+  ids: z.array(z.string().min(1).max(200)).min(1).max(500),
+  workspaceRoot: scope.workspaceRoot,
+});

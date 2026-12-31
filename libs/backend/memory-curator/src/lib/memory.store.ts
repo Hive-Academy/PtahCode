@@ -1632,6 +1632,47 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     return { restored };
   }
 
+  /**
+   * Delete the memories of `ids` that are still imports held for review in
+   * exactly one scope (`null` = the unscoped rows). The conditions are part of
+   * the `DELETE`, so a memory accepted since it was listed stays. At most
+   * {@link RESTORE_ID_CAP} ids are used. Returns how many rows were deleted.
+   */
+  discardQuarantinedImports(
+    ids: readonly string[],
+    workspaceRoot: string | null,
+  ): { discarded: number } {
+    const selected = [...new Set(ids)].slice(0, RESTORE_ID_CAP);
+    if (selected.length === 0) return { discarded: 0 };
+    const pred = partitionPredicate(unowned(workspaceRoot), 'exact', '');
+    const db = this.connection.db;
+    let discarded: number;
+    try {
+      discarded = db.transaction(() => {
+        const removed = db
+          .prepare(
+            `DELETE FROM memories
+              WHERE id IN (SELECT value FROM json_each(?))
+                AND (${pred.sql})
+                AND quarantined_at IS NOT NULL
+                AND quarantine_reason = ?`,
+          )
+          .run(
+            JSON.stringify(selected),
+            ...pred.params,
+            MEMORY_IMPORT_QUARANTINE_REASON,
+          );
+        if (removed.changes) this.markDeletion();
+        return removed.changes;
+      })();
+    } catch (err: unknown) {
+      this.connection.handleFatalWriteError(err);
+      throw err;
+    }
+    if (discarded > 0) this.markWorkspacesChanged([workspaceRoot]);
+    return { discarded };
+  }
+
   /** Iterate all memory rows (for the decay job sweep). */
   all(): readonly Memory[] {
     const rows = this.connection.db
