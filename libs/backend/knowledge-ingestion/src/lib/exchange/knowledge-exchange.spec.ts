@@ -18,6 +18,7 @@ import {
   KnowledgePipeline,
   type LocalKnowledgeEmbedder,
 } from '../pipeline/knowledge-pipeline';
+import { DERIVED_LIMITS } from '../pipeline/derived-limits';
 import { redactLocalPaths } from '../pipeline/display-redaction';
 import { extractMarkdown } from '../pipeline/extractors';
 import { judgeQuality } from '../pipeline/quality-gate';
@@ -500,6 +501,48 @@ maybe('the knowledge exchange file', () => {
       expect(codeOf(run)).toBe('invalid');
       expect(run).toThrow(
         'The knowledge base could not be exported because it holds invalid data.',
+      );
+    });
+
+    it('refuses a document that the import would refuse for its sections', async () => {
+      const base = await seed();
+      const documentId = addDocument(
+        sender,
+        base.sourceId,
+        'glossary.md',
+        '# Glossary\n\nShort entries.',
+      );
+      const insertSections = (from: number, to: number) =>
+        sender.store.insertChunks(
+          Array.from({ length: to - from }, (_, n) => ({
+            documentId,
+            sourceId: base.sourceId,
+            baseId: base.baseId,
+            ord: from + n,
+            sectionPath: 'Glossary',
+            heading: 'term',
+            anchor: `term-${from + n}`,
+            text: 'A short entry.',
+            tokenCount: 4,
+          })),
+        );
+
+      // Exactly at the limit: the file is written, and the import reads it.
+      insertSections(0, DERIVED_LIMITS.chunksPerDocument);
+      expect(() =>
+        buildKnowledgeExport(sender.store, base.baseId),
+      ).not.toThrow();
+
+      insertSections(
+        DERIVED_LIMITS.chunksPerDocument,
+        DERIVED_LIMITS.chunksPerDocument + 1,
+      );
+      const run = () => buildKnowledgeExport(sender.store, base.baseId);
+      expect(codeOf(run)).toBe('too-large');
+      expect(run).toThrow(
+        `One document of this knowledge base has ${DERIVED_LIMITS.chunksPerDocument + 1} ` +
+          `sections, and a file can hold at most ${DERIVED_LIMITS.chunksPerDocument} ` +
+          'sections for one document.',
       );
     });
 

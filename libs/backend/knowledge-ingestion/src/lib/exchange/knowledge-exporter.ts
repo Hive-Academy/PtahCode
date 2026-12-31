@@ -6,6 +6,7 @@
  * replaced with file-local refs, because a ULID carries a timestamp.
  */
 import { headingAnchor } from '../pipeline/chunker';
+import { DERIVED_LIMITS } from '../pipeline/derived-limits';
 import { sha256 } from '../pipeline/extractors';
 import type {
   KnowledgeConceptRow,
@@ -122,7 +123,19 @@ class BaseExporter {
     const kept = this.store
       .listDocuments(source.id)
       .filter((document) => isKept(this.store, document));
+    const sectionCounts = this.store.documentChunkCounts(source.id);
     return kept.map((row, index) => {
+      // The import refuses a document with more sections than this, so a file
+      // that holds one could be written but never read.
+      const sections = sectionCounts.get(row.id) ?? 0;
+      if (sections > DERIVED_LIMITS.chunksPerDocument) {
+        throw new KnowledgeExchangeError(
+          'too-large',
+          `One document of this knowledge base has ${sections} sections, and a ` +
+            `file can hold at most ${DERIVED_LIMITS.chunksPerDocument} sections ` +
+            'for one document.',
+        );
+      }
       const ref = `d${index + 1}`;
       this.refs.documents.set(row.id, ref);
       limitError(

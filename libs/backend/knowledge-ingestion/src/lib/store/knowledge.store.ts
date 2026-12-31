@@ -524,6 +524,19 @@ export class KnowledgeStore {
     run();
   }
 
+  /** How many chunks each document of a source has. Documents without one are absent. */
+  documentChunkCounts(sourceId: string): ReadonlyMap<string, number> {
+    const rows = this.db
+      .prepare(
+        `SELECT document_id, COUNT(*) AS n FROM knowledge_chunk
+          WHERE source_id = ? GROUP BY document_id`,
+      )
+      .all(sourceId) as Row[];
+    return new Map(
+      rows.map((row) => [String(row['document_id']), Number(row['n'])]),
+    );
+  }
+
   /** The documents of a source that have at least one chunk. */
   documentIdsWithChunks(sourceId: string): ReadonlySet<string> {
     const rows = this.db
