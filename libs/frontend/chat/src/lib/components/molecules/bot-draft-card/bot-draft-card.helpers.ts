@@ -107,7 +107,7 @@ const FIELD_LABELS: Readonly<Record<BotDraftHiddenCharacter['field'], string>> =
     toolRequirements: 'Tools',
     memory: 'Memory',
     approvalMode: 'Approvals',
-    triggerNotes: 'Later notes',
+    triggerNotes: 'Draft notes',
     rationale: 'Why this change',
   };
 
@@ -354,7 +354,6 @@ const COMPARABLE_FIELDS: readonly BotDraftFieldName[] = [
   'toolRequirements',
   'memory',
   'approvalMode',
-  'triggerNotes',
 ];
 
 export function computeChangedFieldList(
@@ -423,9 +422,11 @@ export function extractUnavailableModelDiagnostic(
   diagnostics: readonly BotDiagnostic[],
 ): BotDiagnostic | null {
   return (
+    diagnostics.find((diag) => diag.code === 'MODELS_UNAVAILABLE') ??
     diagnostics.find((diag) =>
       BOT_FATAL_RUNTIME_DIAGNOSTIC_CODES.includes(diag.code),
-    ) ?? null
+    ) ??
+    null
   );
 }
 
@@ -698,8 +699,8 @@ export function computeCardBlockers(input: {
       kind: 'details',
       message:
         input.operation === 'update'
-          ? 'Details: click Details to check the model, skills and later notes before you save.'
-          : 'Details: click Details to check the model, skills and later notes before you create.',
+          ? 'Details: click Details to check the model, skills and draft notes before you save.'
+          : 'Details: click Details to check the model, skills and draft notes before you create.',
     });
   }
 

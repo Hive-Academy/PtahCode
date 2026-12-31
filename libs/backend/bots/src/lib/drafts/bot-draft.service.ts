@@ -339,7 +339,14 @@ export class BotDraftService {
     };
   }
 
-  async view(draftId: string, viewer: BotDraftViewer): Promise<BotDraftView> {
+  async view(
+    draftId: string,
+    viewer: BotDraftViewer,
+    selection?: Pick<
+      BotDraftInput,
+      'scope' | 'skills' | 'runtime' | 'toolRequirements'
+    >,
+  ): Promise<BotDraftView> {
     parseDraftSchema(BotIdSchema, draftId);
     const row = requireViewerDraftRow(this.deps.repository, draftId, viewer);
     await lazilyExpireDraftRow(
@@ -364,20 +371,23 @@ export class BotDraftService {
           current,
           enabled: targetBot.enabled,
         };
-        changedFields = computeChangedFields(current, proposed);
+        changedFields = computeChangedFields(current, proposed).filter(
+          (field) => field !== 'triggerNotes',
+        );
       }
     }
 
     const diagnostics: BotDiagnostic[] = [];
     if (row.status === 'pending-review' || row.status === 'accepting') {
+      const checked = { ...proposed, ...selection };
       diagnostics.push(
         ...(await collectProposalDiagnostics(
           this.deps.bots,
-          proposed,
+          checked,
           row.workspaceRoot,
           row.targetBotId,
           'error',
-          savedToolGrants(targetBot, proposed),
+          savedToolGrants(targetBot, checked),
         )),
       );
       if (
@@ -422,6 +432,11 @@ export class BotDraftService {
       storedResult,
       resultRemoved,
       changedSinceAccept,
+      cannotRenew:
+        row.status === 'expired' &&
+        (this.now() >= row.absoluteExpiresAt ||
+          row.draftRevision >= BOT_DRAFT_LIMITS.revisionsMax ||
+          (row.operation === 'update' && !targetView)),
     });
   }
 
@@ -532,11 +547,17 @@ export class BotDraftService {
         ['pending-review'],
         'rejected',
         { updatedAt: now },
+        parsed.draftRevision,
       ),
     );
     if (!ok) {
       const fresh = runDraftRepo(() => this.deps.repository.get(row.draftId));
       if (fresh?.status === 'expired') throw new BotDraftError('DRAFT_EXPIRED');
+      if (
+        fresh?.status === 'pending-review' &&
+        fresh.draftRevision !== parsed.draftRevision
+      )
+        throw new BotDraftError('DRAFT_CHANGED');
       throw new BotDraftError('DRAFT_NOT_PENDING');
     }
     this.notifyChanged([row.draftId]);

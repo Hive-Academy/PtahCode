@@ -1123,7 +1123,7 @@ describe('BotDraftCardComponent', () => {
     expect(root.textContent).toContain('Update draft · not saved');
     expect(root.textContent).toContain('Before');
     expect(root.textContent).toContain('After');
-    expect(root.textContent).toContain('3 of 10 fields change.');
+    expect(root.textContent).toContain('3 of 9 fields change.');
     expect(root.textContent).toContain('Save changes');
     expect(buttonByText(fixture, 'Save changes').disabled).toBe(true);
 
@@ -1211,6 +1211,340 @@ describe('BotDraftCardComponent', () => {
     fixture.detectChanges();
 
     expect(blockerText(fixture)).not.toContain('Tool Grep');
+  });
+
+  it('rejects only the displayed version and loads the revision that arrived before the click', async () => {
+    const fixture = await mountCard();
+    currentDraft = makeDraft({
+      draftRevision: 2,
+      proposed: { ...makeDraft().proposed, name: 'New reviewer' },
+    });
+    rpcMock.call.mockResolvedValueOnce(
+      new RpcResult(false, undefined, 'Changed', 'DRAFT_CHANGED'),
+    );
+    buttonByText(fixture, 'Reject').click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+    expect(rpcMock.call).toHaveBeenCalledWith('bots:draft-reject', {
+      draftId: DRAFT_ID,
+      draftRevision: 1,
+    });
+    expect(el(fixture).textContent).toContain('New reviewer');
+    expect(el(fixture).textContent).toContain('has a new version');
+  });
+
+  const missingSkill = {
+    code: 'SKILL_UNRESOLVED',
+    skillId: 'pr-review-checklist',
+    field: 'skills',
+    severity: 'error',
+    message: 'Skill pr-review-checklist is not installed.',
+  } as const;
+  const duplicateName = {
+    code: 'DUPLICATE_NAME',
+    field: 'name',
+    severity: 'error',
+    message: 'Name taken.',
+  } as const;
+  const catalogError = {
+    code: 'CATALOG_UNAVAILABLE',
+    message: 'Bot catalog is unavailable.',
+    severity: 'error',
+  } as const;
+  const selectedModel = {
+    kind: 'main',
+    providerId: 'example',
+    model: 'review',
+  } as const;
+  const runtimeError = {
+    code: 'RUNTIME_UNRESOLVED',
+    field: 'runtime',
+    message: 'Selected runtime is unavailable.',
+    severity: 'error',
+  } as const;
+
+  it('checks retained skills and model on Keep my edits without sharing the working diagnostics', async () => {
+    const fixture = await mountCard(
+      makeDraft({
+        proposed: { ...makeDraft().proposed, runtime: selectedModel },
+        diagnostics: [missingSkill],
+      }),
+    );
+    buttonByText(fixture, 'Edit').click();
+    fixture.detectChanges();
+    const purpose = requireEl<HTMLTextAreaElement>(
+      el(fixture),
+      '[id^="bd-edit-desc-"]',
+    );
+    purpose.value = 'My review';
+    purpose.dispatchEvent(new Event('input'));
+    buttonByText(fixture, 'Save draft edits').click();
+    fixture.detectChanges();
+    currentDraft = makeDraft({
+      draftRevision: 2,
+      proposed: { ...makeDraft().proposed, skills: [] },
+    });
+    const client = TestBed.inject(BotDraftClient);
+    await client.get(DRAFT_ID);
+    fixture.detectChanges();
+    rpcMock.call.mockResolvedValueOnce(
+      new RpcResult(true, {
+        draft: { ...currentDraft, diagnostics: [missingSkill, runtimeError] },
+      }),
+    );
+    buttonByText(fixture, 'Keep my edits').click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+    expect(rpcMock.call).toHaveBeenCalledWith('bots:draft-get', {
+      draftId: DRAFT_ID,
+      selection: expect.objectContaining({
+        skills: [missingSkill.skillId],
+        runtime: selectedModel,
+      }),
+    });
+    expect(client.draftFor(DRAFT_ID)()?.diagnostics).toEqual([]);
+    expect(el(fixture).textContent).toContain('example · review');
+    buttonByText(fixture, 'Remove from this bot').click();
+    buttonByText(fixture, 'Use default model').click();
+    fixture.detectChanges();
+    expect(fixture.componentInstance['workingDefinition']()).toMatchObject({
+      description: 'My review',
+      skills: [],
+      runtime: { kind: 'default' },
+    });
+  });
+
+  it('offers the default model when the provider model lookup fails', async () => {
+    const fixture = await mountCard(
+      makeDraft({
+        proposed: { ...makeDraft().proposed, runtime: selectedModel },
+        diagnostics: [
+          catalogError,
+          {
+            code: 'MODELS_UNAVAILABLE',
+            message: 'Model check failed.',
+            severity: 'warning',
+          },
+        ],
+      }),
+    );
+    review(fixture);
+    buttonByText(fixture, 'Use default model').click();
+    fixture.detectChanges();
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
+    // A fresh refusal applies to Default, even though the proposal still names the provider.
+    rpcMock.call.mockResolvedValueOnce(
+      new RpcResult(false, undefined, catalogError.message, catalogError.code),
+    );
+    currentDraft = { ...currentDraft, diagnostics: [catalogError] };
+    buttonByText(fixture, 'Create bot').click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+    expect(rpcMock.call).toHaveBeenLastCalledWith('bots:draft-get', {
+      draftId: DRAFT_ID,
+      selection: expect.objectContaining({ runtime: { kind: 'default' } }),
+    });
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(true);
+    currentDraft = { ...currentDraft, diagnostics: [] };
+    buttonByText(fixture, 'Check again').click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
+  });
+
+  it.each([
+    ['SKILL_UNRESOLVED', missingSkill, 'Remove from this bot'],
+    ['INVALID_PARAMS', runtimeError, 'Use default model'],
+    ['CATALOG_UNAVAILABLE', catalogError, 'Check again'],
+  ] as const)(
+    'refreshes working diagnostics after a %s refusal',
+    async (code, diagnostic, action) => {
+      const fixture = await mountCard(
+        makeDraft({
+          proposed: { ...makeDraft().proposed, runtime: selectedModel },
+        }),
+      );
+      review(fixture);
+      buttonByText(fixture, 'Edit').click();
+      fixture.detectChanges();
+      const purpose = requireEl<HTMLTextAreaElement>(
+        el(fixture),
+        '[id^="bd-edit-desc-"]',
+      );
+      purpose.value = 'Retained edit';
+      purpose.dispatchEvent(new Event('input'));
+      buttonByText(fixture, 'Save draft edits').click();
+      fixture.detectChanges();
+      currentDraft = { ...currentDraft, diagnostics: [diagnostic] };
+      rpcMock.call.mockResolvedValueOnce(
+        new RpcResult(false, undefined, diagnostic.message, code),
+      );
+      buttonByText(fixture, 'Create bot').click();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(buttonByText(fixture, action).disabled).toBe(false);
+      expect(fixture.componentInstance['workingDefinition']().description).toBe(
+        'Retained edit',
+      );
+      expect(buttonByText(fixture, 'Create bot').disabled).toBe(true);
+    },
+  );
+
+  it('keeps Check again available if the catalog refusal refresh also fails', async () => {
+    const fixture = await mountCard();
+    review(fixture);
+    rpcMock.call
+      .mockResolvedValueOnce(
+        new RpcResult(
+          false,
+          undefined,
+          catalogError.message,
+          catalogError.code,
+        ),
+      )
+      .mockResolvedValueOnce(
+        new RpcResult(false, undefined, 'Connection lost.'),
+      );
+    buttonByText(fixture, 'Create bot').click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+    expect(el(fixture).textContent).toContain('Connection lost.');
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(true);
+    buttonByText(fixture, 'Check again').click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
+  });
+
+  it('reapplies refreshed name availability on Check again at the same revision', async () => {
+    const fixture = await mountCard(
+      makeDraft({ diagnostics: [duplicateName, missingSkill] }),
+    );
+    review(fixture);
+    expect(blockerText(fixture)).toContain('Name in use');
+    currentDraft = makeDraft();
+    buttonByText(fixture, 'Check again').click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
+    currentDraft = makeDraft({ diagnostics: [duplicateName] });
+    await TestBed.inject(BotDraftClient).get(DRAFT_ID);
+    fixture.detectChanges();
+    expect(blockerText(fixture)).toContain('Name in use');
+  });
+
+  it('freezes the inline name and ignores a late duplicate refusal after a revision arrives', async () => {
+    const fixture = await mountCard(
+      makeDraft({ diagnostics: [duplicateName] }),
+    );
+    review(fixture);
+    fixture.componentInstance['applySuggestedName']();
+    await flushMicrotasks();
+    fixture.detectChanges();
+    let answer: (value: unknown) => void = () => undefined;
+    rpcMock.call.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    buttonByText(fixture, 'Create bot').click();
+    fixture.detectChanges();
+    expect(
+      requireEl<HTMLInputElement>(el(fixture), '[id^="bd-name-"]').disabled,
+    ).toBe(true);
+    currentDraft = makeDraft({
+      draftRevision: 2,
+      proposed: { ...makeDraft().proposed, name: 'New name' },
+    });
+    await TestBed.inject(BotDraftClient).get(DRAFT_ID);
+    fixture.detectChanges();
+    await flushMicrotasks();
+    answer(new RpcResult(false, undefined, 'Taken', 'DUPLICATE_NAME'));
+    await flushMicrotasks();
+    fixture.detectChanges();
+    expect(fixture.componentInstance['nameCheckState']()).toBe('ok');
+  });
+
+  it('explains the disabled workspace choice on a create without a workspace', async () => {
+    const fixture = await mountCard(
+      makeDraft({
+        workspaceLabel: null,
+        proposed: { ...makeDraft().proposed, scope: 'user' },
+      }),
+    );
+    const scope = requireEl<HTMLSelectElement>(
+      el(fixture),
+      '[id^="bd-scope-"]',
+    );
+    expect(
+      requireEl<HTMLOptionElement>(scope, 'option[value="workspace"]').disabled,
+    ).toBe(true);
+    expect(
+      requireEl(el(fixture), '#' + scope.getAttribute('aria-describedby'))
+        .textContent,
+    ).toContain('This draft has no workspace.');
+  });
+
+  it('asks for a new proposal when an expired draft cannot be renewed', async () => {
+    const fixture = await mountCard(
+      makeDraft({ status: 'expired', cannotRenew: true }),
+    );
+    expect(el(fixture).textContent).not.toContain('Review again');
+    expect(el(fixture).textContent).toContain(
+      'Ask the agent for a new proposal.',
+    );
+  });
+
+  it.each([
+    ['why', 'Why a bot is required.'],
+    ['instr', 'Instructions are required.'],
+  ])(
+    'identifies the blank %s field before saving edits',
+    async (field, message) => {
+      const fixture = await mountCard();
+      buttonByText(fixture, 'Edit').click();
+      fixture.detectChanges();
+      const area = requireEl<HTMLTextAreaElement>(
+        el(fixture),
+        '[id^="bd-edit-' + field + '-"]',
+      );
+      area.value = '  ';
+      area.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(el(fixture).textContent).toContain(message);
+      expect(buttonByText(fixture, 'Save draft edits').disabled).toBe(true);
+    },
+  );
+
+  it('only opens Bots for an updated bot that is off', async () => {
+    const fixture = await mountCard(
+      makeDraft({
+        operation: 'update',
+        status: 'updated',
+        result: { botId: BOT_ID, enabled: false, revision: 2 },
+      }),
+    );
+    expect(buttonByText(fixture, 'Open in Bots')).toBeTruthy();
+    expect(el(fixture).textContent).not.toContain('Talk to bot');
+    expect(el(fixture).textContent).not.toContain('Turn on and talk');
+  });
+
+  it('labels draft notes without counting them as changes to the bot', async () => {
+    const fixture = await mountCard(
+      makeDraft({
+        operation: 'update',
+        target: {
+          botId: BOT_ID,
+          enabled: false,
+          baseRevision: 1,
+          current: { ...makeDraft().proposed, triggerNotes: [] },
+        },
+      }),
+    );
+    review(fixture);
+    expect(el(fixture).textContent).toContain('Draft notes');
+    expect(el(fixture).textContent).toContain('stay with this draft');
+    expect(el(fixture).textContent).toContain('0 of 9 fields change');
   });
 
   it('checks the draft again when the catalog was unavailable', async () => {

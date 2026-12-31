@@ -292,10 +292,11 @@ describe('BotDraftClient', () => {
       .mockResolvedValueOnce(new RpcResult(true, { status: 'rejected' }));
 
     await client.get(DRAFT_ID);
-    const result = await client.reject(DRAFT_ID);
+    const result = await client.reject(DRAFT_ID, 1);
 
     expect(rpcMock.call).toHaveBeenLastCalledWith('bots:draft-reject', {
       draftId: DRAFT_ID,
+      draftRevision: 1,
     });
     expect(result.isSuccess()).toBe(true);
     expect(client.draftFor(DRAFT_ID)()?.status).toBe('rejected');
@@ -393,7 +394,7 @@ describe('BotDraftClient', () => {
               type: BOT_DRAFT_CHANGED_MESSAGE,
               payload: { draftId: DRAFT_ID },
             });
-      await client.reject(DRAFT_ID);
+      await client.reject(DRAFT_ID, 1);
       finish(pending);
       await read;
       await new Promise((resolve) => setTimeout(resolve));

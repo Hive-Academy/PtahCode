@@ -184,6 +184,7 @@
           <div class="bd-actions">
             @if (
               !executionAvailable() ||
+              (current.status === 'updated' && !current.result?.enabled) ||
               (current.status === 'created' &&
                 !current.result?.enabled &&
                 current.result?.changedSinceAccept)
@@ -288,39 +289,45 @@
         </div>
       </header>
       <div class="bd-body-pad">
-        <p>
-          Not created. Drafts expire 72 hours after the last change. The content
-          is kept.
-        </p>
-        <p class="bd-muted bd-small">
-          Review again makes a new pending revision. You review it in full
-          again.
-        </p>
-        @if (acceptError(); as err) {
-          <div class="bd-issue bd-issue-err" role="alert">
-            <p class="bd-issue-msg">{{ err }}</p>
-          </div>
+        @if (current.cannotRenew) {
+          <p>Ask the agent for a new proposal.</p>
+        } @else {
+          <p>
+            Not created. Drafts expire 72 hours after the last change. The
+            content is kept.
+          </p>
+          <p class="bd-muted bd-small">
+            Review again makes a new pending revision. You review it in full
+            again.
+          </p>
+          @if (acceptError(); as err) {
+            <div class="bd-issue bd-issue-err" role="alert">
+              <p class="bd-issue-msg">{{ err }}</p>
+            </div>
+          }
         }
       </div>
-      <footer class="bd-foot">
-        <div class="bd-actions">
-          <button
-            ptahButton
-            variant="outline"
-            size="sm"
-            [busy]="submitting()"
-            [disabled]="submitting()"
-            (click)="renewDraft()"
-          >
-            <lucide-angular
-              [img]="icons.refresh"
-              class="bd-ic"
-              aria-hidden="true"
-            />
-            Review again
-          </button>
-        </div>
-      </footer>
+      @if (!current.cannotRenew) {
+        <footer class="bd-foot">
+          <div class="bd-actions">
+            <button
+              ptahButton
+              variant="outline"
+              size="sm"
+              [busy]="submitting()"
+              [disabled]="submitting()"
+              (click)="renewDraft()"
+            >
+              <lucide-angular
+                [img]="icons.refresh"
+                class="bd-ic"
+                aria-hidden="true"
+              />
+              Review again
+            </button>
+          </div>
+        </footer>
+      }
     } @else if (current.status === 'superseded') {
       <header class="bd-head">
         <span class="bd-avatar bd-avatar-off" aria-hidden="true">{{
@@ -464,6 +471,7 @@
                   ptahButton
                   variant="outline"
                   size="xs"
+                  [disabled]="submitting()"
                   (click)="keepMyEdits()"
                 >
                   Keep my edits
@@ -502,6 +510,7 @@
                       ptahButton
                       variant="outline"
                       size="xs"
+                      [disabled]="submitting()"
                       (click)="adoptAgentRevision()"
                     >
                       Use agent revision
@@ -595,6 +604,7 @@
                   [value]="workingDefinition().name"
                   maxlength="60"
                   [attr.aria-invalid]="nameCheckState() !== 'ok'"
+                  [disabled]="submitting()"
                   (input)="onNameInput(inputValue($event))"
                 />
               </div>
@@ -603,6 +613,7 @@
                   ptahButton
                   variant="outline"
                   size="sm"
+                  [disabled]="submitting()"
                   (click)="applySuggestedName()"
                 >
                   <span
@@ -664,6 +675,7 @@
                   variant="ghost"
                   size="sm"
                   [attr.aria-label]="'Remove from this bot: ' + reveal(skillId)"
+                  [disabled]="submitting()"
                   (click)="removeSkill(skillId)"
                 >
                   Remove from this bot
@@ -704,11 +716,11 @@
               <span>
                 <span class="bd-req">Required</span>
                 <strong>Model not available.</strong>
+                <bdi>{{ formatRuntime(workingDefinition().runtime) }}</bdi
+                >.
                 {{
                   reveal(unavailableModelDiag()?.message ?? '') ||
-                    'The agent chose ' +
-                      formatRuntime(workingDefinition().runtime) +
-                      '. This model is not available here.'
+                    'This model is not available here.'
                 }}
               </span>
             </p>
@@ -717,6 +729,7 @@
                 ptahButton
                 variant="outline"
                 size="sm"
+                [disabled]="submitting()"
                 (click)="useDefaultModel()"
               >
                 Use default model
@@ -796,6 +809,7 @@
                 [id]="'bd-edit-why-' + instanceId"
                 [value]="editBuffer().whyBot"
                 maxlength="500"
+                required
                 (input)="updateEditField('whyBot', inputValue($event))"
               ></textarea>
             </div>
@@ -824,6 +838,7 @@
                 dir="auto"
                 [id]="'bd-edit-instr-' + instanceId"
                 [value]="editBuffer().instructions"
+                required
                 (input)="updateEditField('instructions', inputValue($event))"
               ></textarea>
             </div>
@@ -854,6 +869,9 @@
               ></textarea>
             </div>
           </div>
+          @if (editError(); as error) {
+            <p class="bd-issue bd-issue-err" role="alert">{{ error }}</p>
+          }
           <div class="bd-edit-actions">
             <div class="bd-actions">
               <button
@@ -868,6 +886,7 @@
                 ptahButton
                 variant="primary"
                 size="sm"
+                [disabled]="!!editError() || submitting()"
                 (click)="saveEdit()"
               >
                 Save draft edits
@@ -1121,6 +1140,7 @@
                     size="sm"
                     type="checkbox"
                     [checked]="confirmToolWidening()"
+                    [disabled]="submitting()"
                     (change)="confirmToolWidening.set(inputChecked($event))"
                   />
                   <span class="bd-note-text">
@@ -1149,6 +1169,7 @@
                     ptahButton
                     variant="ghost"
                     size="xs"
+                    [disabled]="submitting()"
                     (click)="revertToolWidening()"
                   >
                     Remove wider tools
@@ -1169,6 +1190,7 @@
                 class="bd-select"
                 [id]="'bd-mem-' + instanceId"
                 [value]="workingDefinition().memory"
+                [disabled]="submitting()"
                 (change)="onMemoryChange(inputValue($event))"
               >
                 <option value="private">Private to this bot</option>
@@ -1202,6 +1224,7 @@
                     size="sm"
                     type="checkbox"
                     [checked]="confirmWorkspaceMemory()"
+                    [disabled]="submitting()"
                     (change)="confirmWorkspaceMemory.set(inputChecked($event))"
                   />
                   <span>
@@ -1226,6 +1249,7 @@
                 class="bd-select"
                 [id]="'bd-appr-' + instanceId"
                 [value]="workingDefinition().approvalMode"
+                [disabled]="submitting()"
                 (change)="onApprovalChange(inputValue($event))"
               >
                 <option value="ask">Ask before each change</option>
@@ -1260,6 +1284,7 @@
                     size="sm"
                     type="checkbox"
                     [checked]="confirmAutoApproval()"
+                    [disabled]="submitting()"
                     (change)="confirmAutoApproval.set(inputChecked($event))"
                   />
                   <span>
@@ -1283,14 +1308,27 @@
                 class="bd-select"
                 [id]="'bd-scope-' + instanceId"
                 [value]="workingDefinition().scope"
-                [disabled]="operation() === 'update'"
+                [disabled]="operation() === 'update' || submitting()"
+                [attr.aria-describedby]="
+                  workspaceUnavailable()
+                    ? 'bd-scope-reason-' + instanceId
+                    : null
+                "
                 (change)="onScopeChange(inputValue($event))"
               >
-                <option value="workspace">
+                <option value="workspace" [disabled]="workspaceUnavailable()">
                   {{ formatScope('workspace', workspaceLabel()) }}
                 </option>
                 <option value="user">Your user-wide bots</option>
               </select>
+              @if (workspaceUnavailable()) {
+                <p
+                  class="bd-small bd-muted"
+                  [id]="'bd-scope-reason-' + instanceId"
+                >
+                  This draft has no workspace.
+                </p>
+              }
               @if (current.target; as target) {
                 @if (changedFields().has('scope')) {
                   <p class="bd-small bd-muted">
@@ -1320,6 +1358,7 @@
                     size="sm"
                     type="checkbox"
                     [checked]="confirmUserScope()"
+                    [disabled]="submitting()"
                     (change)="confirmUserScope.set(inputChecked($event))"
                   />
                   <span>
@@ -1368,13 +1407,13 @@
       @if (operation() === 'update' && current.target; as target) {
         <div class="bd-mx">
           <p class="bd-small bd-muted">
-            {{ changedFieldList().length }} of 10 fields change. Other fields
+            {{ changedFieldList().length }} of 9 fields change. Other fields
             stay as saved.
           </p>
         </div>
       }
 
-      <!-- Details disclosure (5c c): model, skills, state, later notes, technical data -->
+      <!-- Details disclosure (5c c): model, skills, state, draft notes, technical data -->
       @if (detailsOpen()) {
         <section
           class="bd-details"
@@ -1463,12 +1502,9 @@
               </div>
             }
 
-            @if (
-              shown().triggerNotes.length > 0 ||
-              changedFields().has('triggerNotes')
-            ) {
+            @if (shown().triggerNotes.length > 0) {
               <div class="bd-field">
-                <dt>Later notes</dt>
+                <dt>Draft notes</dt>
                 <dd class="bd-stack">
                   <ul class="bd-later-notes">
                     @for (note of shown().triggerNotes; track $index) {
@@ -1477,17 +1513,9 @@
                       </li>
                     }
                   </ul>
-                  @if (changedFields().has('triggerNotes')) {
-                    <p class="bd-small bd-muted">
-                      Saved now:
-                      <bdi>{{
-                        shownSaved()?.triggerNotes?.join('; ') || 'none'
-                      }}</bdi>
-                    </p>
-                  }
                   <p class="bd-small bd-muted">
-                    Not active. Schedules and message triggers come in a later
-                    release. Ptah saves this note and does nothing with it.
+                    These notes stay with this draft. They are not saved to the
+                    bot.
                   </p>
                 </dd>
               </div>

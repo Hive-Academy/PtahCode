@@ -55,7 +55,7 @@ Select **Details** for the rest:
 | -------------- | ----------------------------------------------------------------------------------------- |
 | Model          | The model that the bot uses.                                                              |
 | Skills         | The skills that the bot uses. The card marks each missing skill as required.              |
-| Later notes    | Inactive notes about a schedule or a trigger. Ptah saves them and does nothing with them. |
+| Draft notes    | Notes about a schedule or trigger stay in this draft. Ptah does not save them to the bot. |
 | Technical data | The draft id and its version.                                                             |
 
 **Edit** changes the name, the reason, the purpose, the instructions and the tools on the card.
@@ -121,7 +121,7 @@ apply them. A proposed change never turns a bot on or off.
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Draft · not created       | The draft waits for you.                                                                                                                           |
 | Rejected                  | You rejected the draft.                                                                                                                            |
-| Expired                   | Nobody acted on the draft for 72 hours. Select **Review again** to bring it back. A draft older than 7 days cannot come back: ask the agent again. |
+| Expired                   | Drafts expire after 72 hours. Select **Review again** when available. After 7 days or 20 revisions, or if the bot is gone, ask for a new proposal. |
 | Replaced by a newer draft | The agent sent a newer version. Open the newer card.                                                                                               |
 | Bot draft failed.         | The agent's proposal was refused, so there is no draft. Ask the agent again.                                                                       |
 

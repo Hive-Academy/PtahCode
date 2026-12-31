@@ -69,9 +69,14 @@ export class BotDraftClient implements MessageHandler {
 
   async get(
     draftId: string,
+    selection?: RpcMethodParams<'bots:draft-get'>['selection'],
   ): Promise<RpcResult<RpcMethodResult<'bots:draft-get'>>> {
-    const result = await this.callDraftRpc('bots:draft-get', { draftId });
-    if (result.isSuccess()) {
+    const result = await this.callDraftRpc('bots:draft-get', {
+      draftId,
+      ...(selection ? { selection } : {}),
+    });
+    // Working-copy diagnostics belong only to the requesting card.
+    if (result.isSuccess() && !selection) {
       this.upsertDraft(result.data.draft);
     }
     return result;
@@ -125,9 +130,16 @@ export class BotDraftClient implements MessageHandler {
 
   async reject(
     draftId: string,
+    draftRevision: number,
   ): Promise<RpcResult<RpcMethodResult<'bots:draft-reject'>>> {
-    const result = await this.callDraftRpc('bots:draft-reject', { draftId });
-    if (result.isSuccess()) {
+    const result = await this.callDraftRpc('bots:draft-reject', {
+      draftId,
+      draftRevision,
+    });
+    if (
+      result.isSuccess() &&
+      this._drafts().get(draftId)?.draftRevision === draftRevision
+    ) {
       this.patchDraft(draftId, (existing) => ({
         ...existing,
         status: 'rejected',

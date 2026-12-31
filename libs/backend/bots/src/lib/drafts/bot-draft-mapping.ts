@@ -639,6 +639,7 @@ export function buildBotDraftView(input: {
   storedResult: BotDraftAcceptResult | null;
   resultRemoved: boolean;
   changedSinceAccept?: boolean;
+  cannotRenew?: boolean;
 }): BotDraftView {
   const { row, proposed, target, changedFields, diagnostics, storedResult } =
     input;
@@ -667,6 +668,7 @@ export function buildBotDraftView(input: {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     expiresAt: row.expiresAt,
+    ...(input.cannotRenew ? { cannotRenew: true } : {}),
     ...(row.supersededBy ? { supersededBy: row.supersededBy } : {}),
     ...(storedResult
       ? {
@@ -721,12 +723,17 @@ export function parseProposedDraft(row: BotDraftRow): BotDraftInput {
   return JSON.parse(row.proposedJson) as BotDraftInput;
 }
 
+export const BOT_CREATION_REVISION = 1;
+
 /** Parses the stored accept result JSON from a repository row, or null. */
 export function parseStoredAcceptResult(
   row: BotDraftRow,
 ): BotDraftAcceptResult | null {
   if (row.resultJson === null) return null;
-  return JSON.parse(row.resultJson) as BotDraftAcceptResult;
+  const result = JSON.parse(row.resultJson) as BotDraftAcceptResult;
+  // Older recovery runs stored the live revision, which may include later edits.
+  if (result.status === 'created') result.revision = BOT_CREATION_REVISION;
+  return result;
 }
 
 /** Loads a draft row and enforces viewer authorization (workspace root or user scope). */

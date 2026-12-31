@@ -10,6 +10,7 @@ import {
 import { BotDraftError } from './bot-draft-errors';
 import { computeBotDraftHash } from './bot-draft-hash';
 import {
+  BOT_CREATION_REVISION,
   assertDesktopControlInactive,
   checkBotDuplicateName,
   computeChangedFields,
@@ -516,7 +517,7 @@ export class BotDraftAcceptCoordinator {
       const result: BotDraftAcceptResult = {
         status: 'created',
         botId: existingBot.id,
-        revision: existingBot.revision,
+        revision: BOT_CREATION_REVISION,
         enabled: existingBot.enabled,
         scope: existingBot.record?.scope.kind,
         replayed: false,

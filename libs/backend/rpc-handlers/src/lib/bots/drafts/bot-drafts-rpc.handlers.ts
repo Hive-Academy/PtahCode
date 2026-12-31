@@ -121,7 +121,11 @@ export class BotDraftsRpcHandlers {
           const params = BotDraftsRpcSchemas['bots:draft-get'].params.parse(
             parsed.data,
           );
-          const draft = await service.view(params.draftId, viewer);
+          const draft = await service.view(
+            params.draftId,
+            viewer,
+            params.selection,
+          );
           result = { draft };
           break;
         }

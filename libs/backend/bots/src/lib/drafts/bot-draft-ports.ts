@@ -85,6 +85,7 @@ export interface BotDraftRepositoryPort {
         | 'proposedHash'
       >
     >,
+    expectedRevision?: number,
   ): boolean;
   claimAccept(
     draftId: string,

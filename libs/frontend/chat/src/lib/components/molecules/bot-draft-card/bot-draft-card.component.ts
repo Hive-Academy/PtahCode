@@ -120,6 +120,12 @@ export class BotDraftCardComponent {
   protected readonly hasUserEdits = signal(false);
   protected readonly editing = signal(false);
   protected readonly editBuffer = signal<BotDraftInput>(h.EMPTY_DRAFT_INPUT);
+  protected readonly editError = computed(() => {
+    const { whyBot, instructions } = this.editBuffer();
+    if (!whyBot.trim()) return 'Why a bot is required.';
+    if (!instructions.trim()) return 'Instructions are required.';
+    return null;
+  });
   protected readonly editAllowToolsText = signal('');
   protected readonly editDenyToolsText = signal('');
 
@@ -191,6 +197,9 @@ export class BotDraftCardComponent {
     const label = this.draft()?.workspaceLabel;
     return label ? h.reveal(label) : null;
   });
+  protected readonly workspaceUnavailable = computed(
+    () => this.operation() === 'create' && this.workspaceLabel() === null,
+  );
   protected readonly locationText = computed(() =>
     h.formatScopeLocationText(
       this.draft()?.result?.scope ?? this.workingDefinition().scope,
@@ -220,10 +229,15 @@ export class BotDraftCardComponent {
   protected readonly hasHints = computed(
     () => (this.draft()?.hints.length ?? 0) > 0,
   );
+  private readonly workingCheck = signal<{
+    diagnostics: BotDraftView['diagnostics'];
+    runtime: BotDraftInput['runtime'];
+  } | null>(null);
+  private readonly diagnostics = computed(
+    () => this.workingCheck()?.diagnostics ?? this.draft()?.diagnostics ?? [],
+  );
   protected readonly missingSkillIds = computed(() => {
-    const missing = h.extractUnresolvedSkillDiagnostics(
-      this.draft()?.diagnostics ?? [],
-    );
+    const missing = h.extractUnresolvedSkillDiagnostics(this.diagnostics());
     return [...new Set(this.workingDefinition().skills)].filter((id) =>
       missing.has(id),
     );
@@ -232,30 +246,31 @@ export class BotDraftCardComponent {
   /** Denied tools that the catalog does not know; an edit that drops the deny clears it. */
   protected readonly uncheckedDeniedTools = computed(() =>
     h.uncheckedDeniedTools(
-      this.draft()?.diagnostics ?? [],
+      this.diagnostics(),
       this.workingDefinition().toolRequirements,
     ),
   );
   protected readonly runtimeWarning = computed(() =>
     this.workingDefinition().runtime.kind === 'default'
       ? null
-      : this.draft()?.diagnostics.find((d) => d.code === 'CAPABILITIES_UNKNOWN')
+      : this.diagnostics().find((d) => d.code === 'CAPABILITIES_UNKNOWN')
           ?.message,
   );
   protected readonly unavailableModelDiag = computed(() =>
-    h.extractUnavailableModelDiagnostic(this.draft()?.diagnostics ?? []),
+    h.extractUnavailableModelDiagnostic(this.diagnostics()),
   );
 
-  protected readonly showModelBlocker = computed(
-    () =>
-      this.unavailableModelDiag() !== null &&
-      this.workingDefinition().runtime.kind !== 'default' &&
-      !(
-        this.draft()?.operation === 'update' &&
-        JSON.stringify(this.workingDefinition().runtime) ===
-          JSON.stringify(this.draft()?.target?.current.runtime)
-      ),
-  );
+  protected readonly showModelBlocker = computed(() => {
+    const runtime = this.workingDefinition().runtime;
+    const diagnostic = this.unavailableModelDiag();
+    if (!diagnostic || runtime.kind === 'default') return false;
+    return (
+      diagnostic.code === 'MODELS_UNAVAILABLE' ||
+      this.draft()?.operation !== 'update' ||
+      JSON.stringify(runtime) !==
+        JSON.stringify(this.draft()?.target?.current.runtime)
+    );
+  });
 
   protected readonly suggestions = computed(() =>
     h.computeSuggestionFlags(this.draft()),
@@ -282,7 +297,7 @@ export class BotDraftCardComponent {
   protected readonly uncheckedToolWarnings = computed(() => {
     const draft = this.draft();
     const warnings = new Set(
-      draft?.diagnostics
+      this.diagnostics()
         .filter((d) => d.code === 'TOOL_UNRESOLVED' && d.severity === 'warning')
         .map((d) => d.message),
     );
@@ -362,14 +377,14 @@ export class BotDraftCardComponent {
       detailsShownOnce: this.detailsShownOnce(),
       operation: this.operation(),
       diagnosticBlockers: h.computeDiagnosticBlockers(
-        d.diagnostics,
+        this.diagnostics(),
         newBotToolGrants(
           d.target?.current.toolRequirements,
           this.workingDefinition().toolRequirements,
         ),
         this.revisionConflict(),
         JSON.stringify(this.workingDefinition().runtime) !==
-          JSON.stringify(d.proposed.runtime),
+          JSON.stringify(this.workingCheck()?.runtime ?? d.proposed.runtime),
       ),
     });
   });
@@ -379,10 +394,7 @@ export class BotDraftCardComponent {
 
   protected readonly showNameBox = computed(() => {
     const state = this.nameCheckState();
-    return (
-      state !== 'ok' ||
-      h.hasDuplicateNameDiagnostic(this.draft()?.diagnostics ?? [])
-    );
+    return state !== 'ok' || h.hasDuplicateNameDiagnostic(this.diagnostics());
   });
 
   protected readonly primaryDisabled = computed(() => {
@@ -423,6 +435,8 @@ export class BotDraftCardComponent {
       if (this.loadedRevision === d.draftRevision) {
         if (previousStatus !== d.status)
           untracked(() => this.onDraftStatusChanged(d));
+        else if (d.status === 'pending-review')
+          untracked(() => this.refreshNameCheck(d));
         return;
       }
       const isInitial = this.loadedRevision === null;
@@ -438,14 +452,19 @@ export class BotDraftCardComponent {
     }
     if (d.status !== 'pending-review') return;
     this.resetForReview();
-    if (this.hasUserEdits()) {
-      this.triggerNameCheck(this.workingDefinition().name, true);
-    } else {
-      this.applyStoredNameCheck(d);
-    }
+    this.refreshNameCheck(d);
+  }
+
+  private refreshNameCheck(d: BotDraftView): void {
+    const name = this.editing()
+      ? this.editBuffer().name
+      : this.workingDefinition().name;
+    if (name === d.proposed.name) this.applyStoredNameCheck(d);
+    else this.triggerNameCheck(name, true);
   }
 
   private resetForReview(): void {
+    this.workingCheck.set(null);
     this.resetReview();
     this.acceptError.set(null);
     this.desktopControlBlocked.set(false);
@@ -473,6 +492,7 @@ export class BotDraftCardComponent {
       d.status === 'pending-review'
     ) {
       this.agentChangedWhileEdited.set(true);
+      this.refreshNameCheck(d);
       return;
     }
     this.agentChangedWhileEdited.set(false);
@@ -490,25 +510,75 @@ export class BotDraftCardComponent {
   protected async fetchDraft(id: string): Promise<void> {
     this.loadError.set(null);
     const result = await this.client.get(id);
-    if (!result.isSuccess()) {
+    if (!result.isSuccess() && this.draftId() === id) {
       this.loadError.set(result.error ?? 'Could not load bot draft.');
     }
   }
 
   /** Asks the host to run its draft checks again. */
   protected async recheckDraft(): Promise<void> {
-    const id = this.draftId();
-    if (!id || this.submitting()) return;
+    const d = this.draft();
+    if (!d || this.submitting()) return;
     const pressed = document.activeElement;
     this.submitting.set(true);
     this.acceptError.set(null);
-    const result = await this.client.get(id);
+    await this.checkWorkingDraft(d);
     this.submitting.set(false);
+    this.restoreFocus(pressed);
+  }
+
+  private isCurrentDraft(d: BotDraftView): boolean {
+    const current = this.draft();
+    return (
+      current?.draftId === d.draftId &&
+      current.draftRevision === d.draftRevision &&
+      current.status === d.status
+    );
+  }
+
+  private async checkWorkingDraft(d: BotDraftView): Promise<void> {
+    const { scope, skills, runtime, toolRequirements } =
+      this.workingDefinition();
+    const selection = { scope, skills, runtime, toolRequirements };
+    const local =
+      scope !== d.proposed.scope ||
+      JSON.stringify(skills) !== JSON.stringify(d.proposed.skills) ||
+      JSON.stringify(runtime) !== JSON.stringify(d.proposed.runtime) ||
+      JSON.stringify(toolRequirements) !==
+        JSON.stringify(d.proposed.toolRequirements);
+    const result = await this.client.get(
+      d.draftId,
+      local ? selection : undefined,
+    );
+    if (!this.isCurrentDraft(d)) return;
     if (!result.isSuccess()) {
+      // Keep Check again available even if the follow-up request itself failed.
+      this.workingCheck.set({
+        runtime,
+        diagnostics: [
+          ...this.diagnostics().filter(
+            (item) => item.code !== 'CATALOG_UNAVAILABLE',
+          ),
+          {
+            code: 'CATALOG_UNAVAILABLE',
+            severity: 'error',
+            message: 'Bot catalog is unavailable.',
+          },
+        ],
+      });
       this.errorTitle.set('Check failed.');
       this.acceptError.set(result.error ?? 'Could not check the draft.');
+      return;
     }
-    this.restoreFocus(pressed);
+    const checked = result.data.draft;
+    if (!this.isCurrentDraft(checked)) {
+      await this.fetchDraft(d.draftId);
+      return;
+    }
+    this.workingCheck.set(
+      local ? { diagnostics: checked.diagnostics, runtime } : null,
+    );
+    if (local) this.refreshNameCheck(checked);
   }
 
   protected inputValue(event: Event): string {
@@ -557,6 +627,7 @@ export class BotDraftCardComponent {
   protected onScopeChange(value: string): void {
     if (this.operation() === 'update') return;
     const scope: BotDraftScopeKind = value === 'user' ? 'user' : 'workspace';
+    if (scope === 'workspace' && this.workspaceUnavailable()) return;
     this.workingDefinition.update((def) => ({ ...def, scope }));
     this.hasUserEdits.set(true);
     if (scope !== 'user') this.confirmUserScope.set(false);
@@ -643,17 +714,13 @@ export class BotDraftCardComponent {
     value: BotDraftInput[K],
   ): void {
     this.editBuffer.update((buf) => ({ ...buf, [key]: value }));
-    if (
-      key === 'name' &&
-      typeof value === 'string' &&
-      (value.trim() !== this.workingDefinition().name.trim() ||
-        this.nameCheckState() !== 'ok')
-    ) {
+    if (key === 'name' && typeof value === 'string') {
       this.triggerNameCheck(value, false);
     }
   }
 
   protected saveEdit(): void {
+    if (this.editError()) return;
     const previous = this.workingDefinition();
     const nextDef = h.buildEditedDefinition(
       previous,
@@ -684,6 +751,7 @@ export class BotDraftCardComponent {
   protected keepMyEdits(): void {
     this.agentChangedWhileEdited.set(false);
     this.showingAgentChanges.set(false);
+    void this.recheckDraft();
   }
 
   protected toggleShowAgentChanges(): void {
@@ -693,6 +761,7 @@ export class BotDraftCardComponent {
   protected adoptAgentRevision(): void {
     const d = this.draft();
     if (!d) return;
+    this.workingCheck.set(null);
     this.agentChangedWhileEdited.set(false);
     this.showingAgentChanges.set(false);
     this.hasUserEdits.set(false);
@@ -713,14 +782,21 @@ export class BotDraftCardComponent {
   }
 
   protected async rejectDraft(): Promise<void> {
-    const id = this.draftId();
-    if (!id || this.submitting()) return;
+    const d = this.draft();
+    if (!d || this.submitting()) return;
     const pressed = document.activeElement;
     this.submitting.set(true);
     this.acceptError.set(null);
-    const result = await this.client.reject(id);
+    const result = await this.client.reject(d.draftId, d.draftRevision);
+    if (
+      !result.isSuccess() &&
+      ['DRAFT_CHANGED', 'DRAFT_EXPIRED', 'DRAFT_NOT_PENDING'].includes(
+        result.errorCode ?? '',
+      )
+    )
+      await this.client.get(d.draftId);
     this.submitting.set(false);
-    if (!result.isSuccess()) {
+    if (!result.isSuccess() && this.isCurrentDraft(d)) {
       this.errorTitle.set('Reject failed.');
       this.acceptError.set(result.error ?? 'Could not reject draft.');
     }
@@ -734,8 +810,23 @@ export class BotDraftCardComponent {
     this.submitting.set(true);
     this.acceptError.set(null);
     const result = await this.client.renew(id);
+    if (
+      !result.isSuccess() &&
+      [
+        'DRAFT_LIMIT',
+        'DRAFT_EXPIRED',
+        'NOT_FOUND',
+        'DRAFT_NOT_PENDING',
+      ].includes(result.errorCode ?? '')
+    )
+      await this.client.get(id);
     this.submitting.set(false);
-    if (!result.isSuccess()) {
+    if (
+      !result.isSuccess() &&
+      this.draftId() === id &&
+      this.draft()?.status === 'expired' &&
+      !this.draft()?.cannotRenew
+    ) {
       this.acceptError.set(result.error ?? 'Could not renew draft.');
     }
     this.restoreFocus(pressed);
@@ -873,7 +964,14 @@ export class BotDraftCardComponent {
           : {}),
       },
     });
+    const name = params.definition.name;
+    const stillCurrent = () =>
+      this.isCurrentDraft(d) && this.workingDefinition().name === name;
     const result = await this.client.accept(params);
+    if (!stillCurrent()) {
+      this.submitting.set(false);
+      return;
+    }
     if (h.isRpcTimeout(result.error)) {
       this.errorTitle.set('Save not confirmed.');
       this.acceptError.set(
@@ -882,7 +980,7 @@ export class BotDraftCardComponent {
       await this.client.get(d.draftId);
       // A save that ends well replaces this text through the push. If the
       // draft still reads as pending, the host has not confirmed the save.
-      if (this.draft()?.status === 'pending-review') {
+      if (stillCurrent()) {
         this.acceptError.set(
           'Ptah has not confirmed the save. Check the Bots page for this bot before you try again.',
         );
@@ -899,13 +997,32 @@ export class BotDraftCardComponent {
     }
     if (code === 'REVISION_CONFLICT') {
       await this.client.get(d.draftId);
+      if (!stillCurrent()) return;
       this.resetReview();
       this.revisionConflict.set(true);
       return;
     }
     if (code === 'DUPLICATE_NAME') {
+      this.clearNameTimer();
+      this.nameCheckSequence++;
       this.nameCheckState.set('conflict');
       return;
+    }
+    if (
+      code === 'SKILL_UNRESOLVED' ||
+      code === 'CATALOG_UNAVAILABLE' ||
+      (code === 'INVALID_PARAMS' &&
+        result.error?.toLowerCase().includes('runtime'))
+    ) {
+      await this.recheckDraft();
+      if (
+        !stillCurrent() ||
+        this.acceptError() ||
+        this.canRecheck() ||
+        this.missingSkillIds().length ||
+        this.showModelBlocker()
+      )
+        return;
     }
     if (
       code === 'DRAFT_CHANGED' ||
@@ -913,6 +1030,7 @@ export class BotDraftCardComponent {
       code === 'DRAFT_NOT_PENDING'
     ) {
       await this.client.get(d.draftId);
+      if (!stillCurrent()) return;
     }
     this.errorTitle.set(
       d.operation === 'update' ? 'Save failed.' : 'Create failed.',
@@ -930,27 +1048,35 @@ export class BotDraftCardComponent {
       this.nameCheckState.set('empty');
       return;
     }
-    const id = this.draftId();
-    if (!id) return;
+    const draft = this.draft();
+    if (!draft) return;
     this.nameCheckState.set('checking');
     const seq = ++this.nameCheckSequence;
     if (immediate) {
-      void this.executeNameCheck(id, trimmed, seq);
+      void this.executeNameCheck(draft, trimmed, seq);
       return;
     }
     this.nameDebounceTimer = setTimeout(() => {
       this.nameDebounceTimer = null;
-      void this.executeNameCheck(id, trimmed, seq);
+      void this.executeNameCheck(draft, trimmed, seq);
     }, NAME_CHECK_DEBOUNCE_MS);
   }
 
   private async executeNameCheck(
-    draftId: string,
+    draft: BotDraftView,
     name: string,
     seq: number,
   ): Promise<void> {
-    const result = await this.client.checkName(draftId, name);
-    if (seq !== this.nameCheckSequence || this.draftId() !== draftId) return;
+    const result = await this.client.checkName(draft.draftId, name);
+    const currentName = this.editing()
+      ? this.editBuffer().name
+      : this.workingDefinition().name;
+    if (
+      seq !== this.nameCheckSequence ||
+      !this.isCurrentDraft(draft) ||
+      currentName.trim() !== name
+    )
+      return;
     if (!result.isSuccess()) {
       this.nameCheckState.set('error');
       return;

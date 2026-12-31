@@ -365,6 +365,16 @@ describe('SqliteBotDraftRepository', () => {
       ...patch,
     });
 
+    expect(
+      store.repo.setStatus(
+        row.draftId,
+        ['pending-review'],
+        'rejected',
+        undefined,
+        1,
+      ),
+    ).toBe(false);
+    expect(store.repo.get(row.draftId)?.status).toBe('pending-review');
     // Conditional fails when no longer pending-review
     expect(
       store.repo.setStatus(row.draftId, ['pending-review'], 'rejected'),

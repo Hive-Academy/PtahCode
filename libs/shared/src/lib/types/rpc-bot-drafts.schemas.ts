@@ -435,6 +435,7 @@ export const BotDraftViewSchema = z.strictObject({
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),
   expiresAt: z.number().int().nonnegative(),
+  cannotRenew: z.literal(true).optional(),
   /** Set when status is `superseded`: the newer draft in the same chat. */
   supersededBy: BotIdSchema.optional(),
   result: z
@@ -452,7 +453,16 @@ export const BotDraftViewSchema = z.strictObject({
 });
 export type BotDraftView = z.infer<typeof BotDraftViewSchema>;
 
-export const BotDraftGetParamsSchema = z.strictObject({ draftId: BotIdSchema });
+export const BotDraftGetParamsSchema = z.strictObject({
+  draftId: BotIdSchema,
+  /** Recheck local selections without changing the proposed definition. */
+  selection: BotDraftSavedValuesSchema.pick({
+    scope: true,
+    skills: true,
+    runtime: true,
+    toolRequirements: true,
+  }).optional(),
+});
 export const BotDraftGetResultSchema = z.strictObject({
   draft: BotDraftViewSchema,
 });
@@ -516,6 +526,7 @@ export type BotDraftAcceptResult = z.infer<typeof BotDraftAcceptResultSchema>;
 
 export const BotDraftRejectParamsSchema = z.strictObject({
   draftId: BotIdSchema,
+  draftRevision: RevisionSchema,
 });
 export const BotDraftRejectResultSchema = z.strictObject({
   status: z.literal('rejected'),
