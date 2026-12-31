@@ -2311,6 +2311,16 @@ describe('BotDraftService', () => {
         revision: 2,
       });
 
+      // A reopened card shows the bot as it is now, not as it was accepted
+      const shown = async () =>
+        (await service.view(proposed.draftId, viewer)).result;
+      expect(await shown()).toMatchObject({ enabled: true, revision: 2 });
+      const enabledBot = await bots.get(accepted.botId);
+      if (!enabledBot) throw new Error('Expected enabled bot');
+      bots.bots.set(accepted.botId, { ...enabledBot, archivedAt: 1 });
+      expect(await shown()).toMatchObject({ enabled: false });
+      bots.bots.set(accepted.botId, enabledBot);
+
       // Already enabled -> returns unchanged without another setEnabled call
       const alreadyEnabled = await service.enable(
         { draftId: proposed.draftId },

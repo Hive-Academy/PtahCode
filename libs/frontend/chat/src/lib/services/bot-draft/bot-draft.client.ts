@@ -95,13 +95,20 @@ export class BotDraftClient implements MessageHandler {
         ...existing,
         status: result.data.status,
         result: {
-          name: params.definition.name,
-          scope: result.data.scope ?? params.definition.scope,
+          // A replay answers for an earlier accept, so this request may hold
+          // a name that was not saved.
+          ...(result.data.replayed
+            ? { ...existing.result, scope: result.data.scope }
+            : {
+                name: params.definition.name,
+                scope: result.data.scope ?? params.definition.scope,
+              }),
           botId: result.data.botId,
           revision: result.data.revision,
           enabled: result.data.enabled,
         },
       }));
+      if (result.data.replayed) await this.reloadDraft(params.draftId);
     }
     return result;
   }

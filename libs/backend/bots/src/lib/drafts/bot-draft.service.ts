@@ -387,10 +387,18 @@ export class BotDraftService {
     }
 
     const storedResult = parseStoredAcceptResult(row);
-    // Earlier create results stored the final name but omitted the immutable scope.
-    if (storedResult?.status === 'created' && !storedResult.scope) {
-      const created = await this.deps.bots.get(storedResult.botId);
-      if (created) storedResult.scope = created.scope.kind;
+    if (storedResult) {
+      // The stored result is from the time of the accept. The card states what
+      // is true now, because the bot can be turned on or off after that.
+      const saved = await this.deps.bots.get(storedResult.botId);
+      storedResult.enabled = saved?.archivedAt === null && saved.enabled;
+      if (saved) {
+        storedResult.revision = saved.revision;
+        // Earlier create results stored the final name but omitted the immutable scope.
+        if (storedResult.status === 'created') {
+          storedResult.scope ??= saved.scope.kind;
+        }
+      }
     }
     return buildBotDraftView({
       row,

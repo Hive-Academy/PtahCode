@@ -179,6 +179,51 @@ describe('BotDraftClient', () => {
     });
   });
 
+  it('shows the saved name when the accept is a replay', async () => {
+    const draft = sampleDraft();
+    const accepted: BotDraftAcceptResult = {
+      status: 'created',
+      botId: BOT_ID,
+      revision: 1,
+      enabled: false,
+      replayed: true,
+    };
+    const saved = {
+      name: 'Saved name',
+      scope: draft.proposed.scope,
+      botId: BOT_ID,
+      revision: 1,
+      enabled: false,
+    };
+    rpcMock.call
+      .mockResolvedValueOnce(new RpcResult(true, { draft }))
+      .mockResolvedValueOnce(new RpcResult(true, accepted))
+      .mockResolvedValueOnce(
+        new RpcResult(true, {
+          draft: { ...draft, status: 'created' as const, result: saved },
+        }),
+      )
+      .mockResolvedValueOnce(new RpcResult(true, accepted))
+      .mockResolvedValueOnce(new RpcResult(false, undefined, 'offline'));
+    const params: BotDraftAcceptParams = {
+      operation: 'create',
+      draftId: DRAFT_ID,
+      draftRevision: 1,
+      proposedHash: HASH,
+      instructionsShown: true,
+      confirmations: {},
+      definition: { ...draft.proposed, name: 'Second name' },
+      enableAfterCreate: false,
+    };
+
+    await client.get(DRAFT_ID);
+    await client.accept(params);
+    expect(client.draftFor(DRAFT_ID)()?.result).toEqual(saved);
+    // A failed reload keeps the name that is already known.
+    await client.accept(params);
+    expect(client.draftFor(DRAFT_ID)()?.result?.name).toBe('Saved name');
+  });
+
   it('rejects a draft via bots:draft-reject and updates cached status', async () => {
     const draft = sampleDraft();
     rpcMock.call
