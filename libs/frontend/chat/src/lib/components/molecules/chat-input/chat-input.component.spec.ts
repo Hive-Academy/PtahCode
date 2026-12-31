@@ -96,6 +96,7 @@ import {
   VSCodeService,
 } from '@ptah-extension/core';
 import { rpcSuccess } from '@ptah-extension/core/testing';
+import { ChatVoiceRegistry } from '../../../services/chat-voice/chat-voice-registry.service';
 import { VoiceInputService } from '../../../services/voice-input.service';
 import { ComposerInputController } from '../../../services/composer-input.controller';
 import type { AtTriggerEvent } from '../../../directives/at-trigger.directive';
@@ -200,6 +201,7 @@ describe('ChatInputComponent', () => {
       };
     }),
     isTabStreaming: jest.fn().mockReturnValue(false),
+    removedWorkspace$: signal(null),
     tabs: tabsSignal,
     activeTabId: activeTabIdSignal,
     activeTabQueuedContent: signal<string | null>(null),
@@ -1618,6 +1620,34 @@ describe('ChatInputComponent', () => {
       tabsSignal.set([{ id: 'tab-bot', status: 'loaded', bot: BOT }]);
       activeTabIdSignal.set('tab-bot');
       TestBed.tick();
+    });
+
+    it('marks a spoken message as voice, and a typed one not', async () => {
+      createComponent({ isElectron: true });
+      const bind = jest.spyOn(
+        TestBed.inject(ChatVoiceRegistry),
+        'bindComposer',
+      );
+      tabsSignal.set([{ id: 'tab-bot', status: 'loaded', bot: BOT }]);
+      activeTabIdSignal.set('tab-bot');
+      TestBed.tick();
+      const [boundTabId, composer] = bind.mock.calls[0];
+      expect(boundTabId).toBe('tab-bot');
+
+      await composer.send('spoken');
+      expect(mockChatStore.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+      expect(mockChatStore.sendOrQueueMessage).toHaveBeenLastCalledWith(
+        'spoken',
+        expect.objectContaining({ voice: true }),
+      );
+
+      type('typed');
+      await component.handleSend();
+      expect(mockChatStore.sendOrQueueMessage).toHaveBeenCalledTimes(2);
+      expect(mockChatStore.sendOrQueueMessage).toHaveBeenLastCalledWith(
+        'typed',
+        expect.not.objectContaining({ voice: true }),
+      );
     });
 
     it('marks the draft while it is sent, so /rollover does not reach the new tab', async () => {

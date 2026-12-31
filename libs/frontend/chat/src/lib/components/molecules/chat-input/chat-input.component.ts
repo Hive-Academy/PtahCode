@@ -1468,7 +1468,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     // The last clip can have landed after the latest sync.
     this.syncedText = text;
     if (this._currentMessage() !== text) this.showDraft(text);
-    return this.sendMessage();
+    return this.sendMessage(true);
   }
 
   public openCommandCenter(): void {
