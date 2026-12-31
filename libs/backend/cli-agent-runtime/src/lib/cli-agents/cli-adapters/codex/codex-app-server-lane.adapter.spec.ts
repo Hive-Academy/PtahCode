@@ -734,6 +734,48 @@ describe('explicit Codex provider binding', () => {
   );
 
   it.each(['openai-codex', 'codex-api'] as const)(
+    'keeps a launched %s lane live when the grant starts before the fallback open of a later turn',
+    async (provider) => {
+      const g = grantCheck();
+      const { h, adapter } = setup(provider);
+      h.runtime.openFallback = jest.fn(
+        async (profile) => new FakeContext(profile),
+      );
+      const handle = await adapter.runSdk(
+        options({ checkLaunch: g.checkLaunch }),
+      );
+      await terminal(h.context);
+      await handle.done;
+      jest.spyOn(h.context, 'startTurn').mockImplementationOnce(async () => {
+        g.grant.active = true;
+        throw new CodexUnsupportedMethodError(
+          'turn/start',
+          '0.170.0',
+          'installed',
+        );
+      });
+      const segments: CliOutputSegment[] = [];
+      handle.onSegment?.((segment) => segments.push(segment));
+      const held = await handle.continue?.('held while the agent controls');
+      await expect(held?.done).rejects.toBe(g.refusal);
+      // Nothing started and nothing closed: the message can wait on the lane.
+      expect(h.runtime.openFallback).not.toHaveBeenCalled();
+      expect(h.context.close).not.toHaveBeenCalled();
+      expect(segments).not.toContainEqual(
+        expect.objectContaining({ type: 'error' }),
+      );
+
+      // The same lane takes the message once the grant ends.
+      g.grant.active = false;
+      const retried = await handle.continue?.('held while the agent controls');
+      await terminal(h.context, 'turn-2');
+      await expect(retried?.done).resolves.toBe(0);
+      expect(h.context.inputs).toHaveLength(2);
+      expect(h.context.close).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['openai-codex', 'codex-api'] as const)(
     'checks the grant again right before the %s App Server spawns and keeps the refusal',
     async (provider) => {
       const g = grantCheck();

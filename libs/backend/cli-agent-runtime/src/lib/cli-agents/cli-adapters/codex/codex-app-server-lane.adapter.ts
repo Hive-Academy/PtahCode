@@ -1356,6 +1356,9 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
                 binary.source !== 'installed'
               )
                 throw error;
+              // Check before the live context is closed: a refusal then leaves
+              // the lane on its live context, ready for a later turn.
+              checkSpawn();
               fallbackUsed = true;
               const previous = opened;
               context = undefined;
@@ -1395,6 +1398,12 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
             starting = false;
             // A launch refusal keeps its own message and error.
             const refused = isLaunchRefusal(error);
+            if (refused && launched) {
+              // A later turn that a grant refused is held, not failed: the lane
+              // stays live and the caller keeps the message for after the grant.
+              reject(error);
+              return;
+            }
             emit({
               type: 'error',
               content:
