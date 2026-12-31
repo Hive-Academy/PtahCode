@@ -180,16 +180,24 @@ const PHASE_RANK: Readonly<Record<AgentActionNotice['action'], number>> = {
 };
 
 /** The highest-phase notice across the lane's monitors: a pause wins over an ask. */
-export function currentLaneNotice(tracked: Pick<TrackedAgent, 'laneAdmission'>): AgentActionNotice | undefined {
+export function currentLaneNotice(
+  tracked: Pick<TrackedAgent, 'laneAdmission'>,
+): AgentActionNotice | undefined {
   let best: AgentActionNotice | undefined;
   for (const notice of Object.values(tracked.laneAdmission ?? {})) {
-    if (notice && (!best || PHASE_RANK[notice.action] > PHASE_RANK[best.action])) best = notice;
+    if (
+      notice &&
+      (!best || PHASE_RANK[notice.action] > PHASE_RANK[best.action])
+    )
+      best = notice;
   }
   return best;
 }
 
 /** True while any Ptah monitor holds the lane paused. */
-export function isLanePaused(tracked: Pick<TrackedAgent, 'laneAdmission'>): boolean {
+export function isLanePaused(
+  tracked: Pick<TrackedAgent, 'laneAdmission'>,
+): boolean {
   return currentLaneNotice(tracked)?.action === 'paused';
 }
 
@@ -209,11 +217,17 @@ export function setLaneAdmission(
   if (current) info.actionNotice = current;
   else delete info.actionNotice;
   tracked.info = info;
-  if (!notice && (before?.action !== current?.action || before?.reason !== current?.reason))
+  if (
+    !notice &&
+    (before?.action !== current?.action || before?.reason !== current?.reason)
+  )
     tracked.laneNoticeChanged?.(current);
 }
 
-export function laneNoticeKey(source: LaneAdmissionSource, notice: AgentActionNotice): string {
+export function laneNoticeKey(
+  source: LaneAdmissionSource,
+  notice: AgentActionNotice,
+): string {
   return `${source}:${notice.action}:${notice.reason}`;
 }
 
@@ -222,12 +236,16 @@ export function laneNoticeKey(source: LaneAdmissionSource, notice: AgentActionNo
  * announced before. A latched pause is never downgraded to an ask from the same monitor.
  */
 export function announceLaneNotice(
-  tracked: Pick<TrackedAgent, 'laneAdmission' | 'laneNoticesAnnounced' | 'info' | 'laneNoticeChanged'>,
+  tracked: Pick<
+    TrackedAgent,
+    'laneAdmission' | 'laneNoticesAnnounced' | 'info' | 'laneNoticeChanged'
+  >,
   source: LaneAdmissionSource,
   notice: AgentActionNotice,
 ): boolean {
   const latched = tracked.laneAdmission?.[source];
-  if (latched && PHASE_RANK[latched.action] > PHASE_RANK[notice.action]) return false;
+  if (latched && PHASE_RANK[latched.action] > PHASE_RANK[notice.action])
+    return false;
   setLaneAdmission(tracked, source, notice);
   const key = laneNoticeKey(source, notice);
   const announced = (tracked.laneNoticesAnnounced ??= new Set<string>());
@@ -238,11 +256,15 @@ export function announceLaneNotice(
 
 /** Clear one monitor's notice and its announce keys, so a later crossing is announced again. */
 export function clearLaneAdmission(
-  tracked: Pick<TrackedAgent, 'laneAdmission' | 'laneNoticesAnnounced' | 'info' | 'laneNoticeChanged'>,
+  tracked: Pick<
+    TrackedAgent,
+    'laneAdmission' | 'laneNoticesAnnounced' | 'info' | 'laneNoticeChanged'
+  >,
   source: LaneAdmissionSource,
 ): void {
   for (const key of [...(tracked.laneNoticesAnnounced ?? [])]) {
     if (key.startsWith(`${source}:`)) tracked.laneNoticesAnnounced?.delete(key);
   }
-  if (tracked.laneAdmission?.[source]) setLaneAdmission(tracked, source, undefined);
+  if (tracked.laneAdmission?.[source])
+    setLaneAdmission(tracked, source, undefined);
 }
