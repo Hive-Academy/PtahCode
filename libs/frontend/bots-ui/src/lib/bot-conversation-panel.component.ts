@@ -3,6 +3,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   effect,
   inject,
@@ -14,6 +15,7 @@ import {
 import type {
   BotConversationPhase,
   BotRecord,
+  BotRecordState,
   BotRunState,
   BotSessionLinkState,
   BotSummary,
@@ -62,6 +64,11 @@ const LINK_STATUS_MAP: Readonly<Record<BotSessionLinkState, PtahStatus>> = {
   failed: 'failed',
 };
 
+function recordState(bot: BotSummary | BotRecord): BotRecordState {
+  if (bot.archivedAt != null) return 'archived';
+  return bot.enabled ? 'enabled' : 'disabled';
+}
+
 function capitalize(value: string): string {
   return value ? value[0].toUpperCase() + value.slice(1) : '';
 }
@@ -102,6 +109,7 @@ export class BotConversationPanelComponent {
   protected readonly linksOpen = signal(true);
 
   private lastIdentityKey: string | null = null;
+  private lastBot: BotSummary | BotRecord | null = null;
   private conversationGeneration = 0;
   private draftRevision = 0;
 
@@ -120,10 +128,15 @@ export class BotConversationPanelComponent {
     }
     const bot = this.bot();
     if (!bot) return 'Select a bot to talk to it.';
-    if (bot.archivedAt != null) {
+    // The store hears of changes made elsewhere and gets each newer input, so
+    // its state wins when it knows this bot.
+    const known = this.convStore.botState();
+    const state = known?.botId === bot.id ? known.state : recordState(bot);
+    if (state === 'deleted') return 'This bot was deleted.';
+    if (state === 'archived') {
       return 'This bot is archived. Restore it before talking to it.';
     }
-    if (!bot.enabled) {
+    if (state === 'disabled') {
       return 'This bot is disabled. Enable it before talking to it.';
     }
     if (!this.workspaceRoot().trim()) {
@@ -278,10 +291,26 @@ export class BotConversationPanelComponent {
   });
 
   public constructor() {
+    inject(DestroyRef).onDestroy(() => this.convStore.releaseUnopened());
+    // A newer record of the same bot counts as much as a push: it repairs a
+    // state in the store that is older.
+    effect(() => {
+      const bot = this.bot();
+      const last = this.lastBot;
+      this.lastBot = bot;
+      if (!bot || bot.id !== last?.id) return;
+      const state = recordState(bot);
+      // Each state change bumps the revision, so an older record is stale.
+      if (bot.revision <= last.revision) return;
+      untracked(() => this.convStore.applyBotChange({ botId: bot.id, state }));
+    });
     effect(() => {
       const bot = this.bot();
       const root = this.workspaceRoot().trim();
       const disabled = this.disabledReason();
+      const canExecute = this.executionAvailable();
+      // Read here, so that a refusal that comes after an enable push opens again.
+      this.convStore.openBlocked();
       const identityKey = bot && root ? `${bot.id}\0${root}` : null;
       untracked(() => {
         if (identityKey !== this.lastIdentityKey) {
@@ -299,15 +328,11 @@ export class BotConversationPanelComponent {
           ) {
             this.convStore.clear();
           }
+          // The bot itself is off: hear when it is enabled, also elsewhere.
+          if (bot && root && canExecute) this.convStore.watch(bot.id, root);
           return;
         }
-        if (
-          this.convStore.botId() === bot.id &&
-          this.convStore.workspaceRoot() === root
-        ) {
-          return;
-        }
-        void this.convStore.open(bot.id, root);
+        this.convStore.ensureOpen(bot.id, root);
       });
     });
   }

@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { RpcResult } from '@ptah-extension/core';
+import { BOTS_BOT_CHANGED_EVENT } from '@ptah-extension/shared';
 import type {
   BotConversation,
   BotRun,
@@ -12,6 +13,7 @@ import type {
   BotsStopResult,
   BotsTranscriptResult,
 } from '@ptah-extension/shared';
+import { BotChangesFeed } from './bot-changes-feed';
 import { BotConversationStore } from './bot-conversation.store';
 import { shouldRetainClientMessageId } from './bot-conversation-store.helpers';
 import { botErrorMessage, type BotDomainCode } from './bot-error-messages';
@@ -3593,6 +3595,213 @@ describe('BotConversationStore', () => {
       await store.open(BOT_ID, WORKSPACE);
 
       expect(transcript).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  describe('bot state', () => {
+    const OTHER_ID = '00000000-0000-4000-8000-000000000002';
+    const push = (payload: unknown) =>
+      TestBed.inject(BotChangesFeed).handleMessage({
+        type: BOTS_BOT_CHANGED_EVENT,
+        payload,
+      });
+    const statusWith = (botState: BotConversation['botState']) =>
+      new RpcResult<BotsStatusResult>(true, {
+        conversation: makeConversation({ botState }),
+      });
+
+    it('follows disable and enable pushes and keeps the conversation', async () => {
+      await store.open(BOT_ID, WORKSPACE);
+      expect(store.botState()).toBeNull();
+
+      push({ botId: BOT_ID, state: 'disabled' });
+      expect(store.botState()).toEqual({ botId: BOT_ID, state: 'disabled' });
+      expect(store.conversation()).not.toBeNull();
+
+      push({ botId: BOT_ID, state: 'enabled' });
+      expect(store.botState()?.state).toBe('enabled');
+    });
+
+    it('clears the conversation and stops polling on a deleted push', async () => {
+      await store.open(BOT_ID, WORKSPACE);
+      status.mockClear();
+
+      push({ botId: BOT_ID, state: 'deleted' });
+
+      expect(store.conversation()).toBeNull();
+      expect(store.botId()).toBeNull();
+      expect(store.botState()).toEqual({ botId: BOT_ID, state: 'deleted' });
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(status).not.toHaveBeenCalled();
+    });
+
+    it('repairs a lost push with the next status read', async () => {
+      await store.open(BOT_ID, WORKSPACE);
+      status.mockResolvedValue(statusWith('disabled'));
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(store.botState()?.state).toBe('disabled');
+
+      status.mockResolvedValue(statusWith('enabled'));
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(store.botState()?.state).toBe('enabled');
+
+      status.mockResolvedValue(
+        new RpcResult<BotsStatusResult>(false, undefined, 'x', 'BOT_NOT_FOUND'),
+      );
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(store.botState()?.state).toBe('deleted');
+    });
+
+    it('does not let an older status read undo a push', async () => {
+      await store.open(BOT_ID, WORKSPACE);
+      const pending = deferred<RpcResult<BotsStatusResult>>();
+      status.mockReturnValueOnce(pending.promise);
+      const refreshed = store.refresh();
+
+      push({ botId: BOT_ID, state: 'disabled' });
+      pending.resolve(statusWith('enabled'));
+      await refreshed;
+
+      expect(store.botState()?.state).toBe('disabled');
+    });
+
+    it('ignores a push for another bot and a malformed push', async () => {
+      await store.open(BOT_ID, WORKSPACE);
+      push({ botId: OTHER_ID, state: 'disabled' });
+      push({ botId: OTHER_ID, state: 'deleted' });
+      push({ botId: BOT_ID, state: 'paused' });
+      push({ botId: BOT_ID, state: 'disabled', extra: true });
+      push(undefined);
+      expect(store.botState()).toBeNull();
+      expect(store.conversation()).not.toBeNull();
+    });
+
+    it.each([
+      ['BOT_DISABLED', 'disabled'],
+      ['BOT_ARCHIVED', 'archived'],
+      ['BOT_NOT_FOUND', 'deleted'],
+    ] as const)(
+      'takes the state from a refused open (%s)',
+      async (code, state) => {
+        start.mockResolvedValueOnce(
+          new RpcResult<BotsStartResult>(false, undefined, 'x', code),
+        );
+        expect(await store.open(BOT_ID, WORKSPACE)).toBe(false);
+        expect(store.botState()).toEqual({ botId: BOT_ID, state });
+        expect(store.error()).toBeNull();
+        expect(store.conversation()).toBeNull();
+      },
+    );
+
+    it('never opens a conversation from a push', async () => {
+      store.watch(BOT_ID, WORKSPACE);
+      push({ botId: BOT_ID, state: 'enabled' });
+      expect(store.botState()?.state).toBe('enabled');
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    it('opens again after a refusal by the bot state, not after another failure', async () => {
+      start.mockResolvedValueOnce(
+        new RpcResult<BotsStartResult>(
+          false,
+          undefined,
+          'x',
+          'BOT_RUNTIME_UNSUPPORTED',
+        ),
+      );
+      await store.open(BOT_ID, WORKSPACE);
+      expect(store.openBlocked()).toBe(false);
+      store.ensureOpen(BOT_ID, WORKSPACE);
+      expect(start).toHaveBeenCalledTimes(1);
+
+      start.mockResolvedValueOnce(
+        new RpcResult<BotsStartResult>(false, undefined, 'x', 'BOT_DISABLED'),
+      );
+      await store.open(BOT_ID, WORKSPACE);
+      expect(store.openBlocked()).toBe(true);
+      store.ensureOpen(BOT_ID, WORKSPACE);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(start).toHaveBeenCalledTimes(3);
+      expect(store.openBlocked()).toBe(false);
+      expect(store.conversation()).not.toBeNull();
+    });
+
+    it('releases a watched or refused bot, but keeps an open conversation', async () => {
+      store.watch(BOT_ID, WORKSPACE);
+      store.releaseUnopened();
+      expect(store.botId()).toBeNull();
+
+      start.mockResolvedValueOnce(
+        new RpcResult<BotsStartResult>(false, undefined, 'x', 'BOT_DISABLED'),
+      );
+      await store.open(BOT_ID, WORKSPACE);
+      store.releaseUnopened();
+      expect(store.botId()).toBeNull();
+
+      await store.open(BOT_ID, WORKSPACE);
+      store.releaseUnopened();
+      expect(store.botId()).toBe(BOT_ID);
+    });
+
+    it.each(['send', 'stop', 'rollover'] as const)(
+      'sets no error when %s is refused after the bot was disabled',
+      async (action) => {
+        await store.open(BOT_ID, WORKSPACE);
+        const pending = deferred<RpcResult<never>>();
+        ({ send: message, stop, rollover })[action].mockReturnValueOnce(
+          pending.promise,
+        );
+        const done = action === 'send' ? store.send('Hi') : store[action]();
+        push({ botId: BOT_ID, state: 'disabled' });
+        pending.resolve(
+          new RpcResult<never>(false, undefined, 'x', 'BOT_DISABLED'),
+        );
+        await done;
+        expect(store.error()).toBeNull();
+        expect(store.botState()?.state).toBe('disabled');
+      },
+    );
+
+    it('drops the refusal error when the status then reports the disabled bot', async () => {
+      await store.open(BOT_ID, WORKSPACE);
+      message.mockResolvedValueOnce(
+        new RpcResult<BotsMessageResult>(false, undefined, 'x', 'BOT_DISABLED'),
+      );
+      status.mockResolvedValueOnce(statusWith('disabled'));
+      await store.send('Hi');
+      expect(store.error()).toBeNull();
+      expect(store.botState()?.state).toBe('disabled');
+    });
+
+    it('resets when another bot is watched', async () => {
+      await store.open(BOT_ID, WORKSPACE);
+      push({ botId: BOT_ID, state: 'disabled' });
+      store.watch(OTHER_ID, WORKSPACE);
+      expect(store.botState()).toBeNull();
+      expect(store.conversation()).toBeNull();
+      push({ botId: BOT_ID, state: 'enabled' });
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+
+    it('resets when another bot is opened', async () => {
+      await store.open(BOT_ID, WORKSPACE);
+      push({ botId: BOT_ID, state: 'disabled' });
+      const opened = store.open(OTHER_ID, WORKSPACE);
+      expect(store.botState()).toBeNull();
+      await opened;
+    });
+
+    it('stops listening when it is destroyed', async () => {
+      await store.open(BOT_ID, WORKSPACE);
+      const feed = TestBed.inject(BotChangesFeed);
+      const applied = jest.spyOn(store['_botState'], 'set');
+      TestBed.resetTestingModule();
+      applied.mockClear();
+      feed.handleMessage({
+        type: BOTS_BOT_CHANGED_EVENT,
+        payload: { botId: BOT_ID, state: 'disabled' },
+      });
+      expect(applied).not.toHaveBeenCalled();
     });
   });
 });

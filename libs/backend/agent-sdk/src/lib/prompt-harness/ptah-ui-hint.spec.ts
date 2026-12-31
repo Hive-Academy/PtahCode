@@ -24,15 +24,12 @@ const HOST_SOURCES = Object.keys(HOST_SOURCE_SCALARS) as Array<
   keyof typeof HOST_SOURCE_SCALARS
 >;
 
-const CLAUDE_PTAH_UI_HINT =
-  'In Ptah Electron use ```ptah-ui for compact summaries, stats, changed files, tests or charts. ```ptah-ui display [id] opens the side panel. Reuse the id to update in place. Reference $diff $tests $usage $agents $limits. The host supplies values. Never type them. For reports, dashboards or visual views, publish one self-contained HTML page via ptah_artifact_publish and describe it in one sentence. Blocks alone never suffice for reports. Also publish a page for more than 3 sections, 20 rows, 6 phases or 3 options, or for images. Before publishing load ptah-surface-authoring and any available design or data-visualization skill (frontend-design, dataviz).';
-
 describe('PTAH_UI_HINT', () => {
-  // 153 tokens measured. The cap was 140; the row-5 page sentence of the one
-  // form table (design 5.1, TASK_2026_2652) adds 27 tokens, so the cap is the
-  // measured value plus a small margin.
+  // 177 tokens measured. The cap was 160; the line-format sample adds 24
+  // tokens (TASK_2026_2714), so the cap is the measured value plus a small
+  // margin.
   it('stays within the report-rule token budget', () => {
-    expect(encode(PTAH_UI_HINT).length).toBeLessThanOrEqual(160);
+    expect(encode(PTAH_UI_HINT).length).toBeLessThanOrEqual(180);
   });
 
   it('carries the row-5 page threshold of the form table', () => {
@@ -46,10 +43,9 @@ describe('PTAH_UI_HINT', () => {
     ).toBeLessThan(PTAH_UI_HINT.indexOf(sentence));
   });
 
-  it('keeps the Claude text byte-identical, including the skill sentence', () => {
-    expect(PTAH_UI_HINT).toBe(CLAUDE_PTAH_UI_HINT);
+  it('loads the skill before the first block', () => {
     expect(PTAH_UI_HINT).toContain(
-      'Before publishing load ptah-surface-authoring and any available design or data-visualization skill (frontend-design, dataviz).',
+      'Before the first block or page load ptah-surface-authoring and any available design skill (frontend-design, dataviz).',
     );
     expect(PTAH_UI_HINT).toContain('ptah_artifact_publish');
   });
@@ -76,7 +72,7 @@ describe('PTAH_UI_HINT', () => {
     expect(PTAH_UI_HINT).not.toMatch(/\bcontext\b/);
   });
 
-  it('future-fence guard: every ptah-ui fence the hint may contain parses (it contains none today)', () => {
+  it('future-fence guard: the one ptah-ui sample of the hint parses, in both variants', () => {
     const examples = Array.from(
       PTAH_UI_HINT.matchAll(
         /```ptah-ui(?: display(?: \S+)?)?\n([\s\S]*?)\n```/g,
@@ -84,15 +80,20 @@ describe('PTAH_UI_HINT', () => {
       (match) => match[1],
     );
 
+    expect(examples).toHaveLength(1);
+    expect(PTAH_UI_HINT).toContain('ptah-ui is a line format, not JSON');
+    expect(PTAH_UI_HINT_CODEX).toContain(
+      `\`\`\`ptah-ui\n${examples[0]}\n\`\`\``,
+    );
     for (const example of examples) {
       expect(parsePtahUi(example).ok).toBe(true);
     }
   });
 
   it('component syntax coverage: the named display [id] opener segments as a display fence and each listed source parses as a stat value', () => {
-    // The hint carries no example because R8.1 does not require one and R8.3
-    // assigns worked examples to the ptah-surface-authoring skill, so the forms
-    // it names are checked instead: the display opener with a concrete id, and
+    // The hint carries one inline sample only; R8.3 assigns worked examples to
+    // the ptah-surface-authoring skill, so the other forms it names are
+    // checked here: the display opener with a concrete id, and
     // each listed source as a stat value.
     const opener = /```ptah-ui display \[id\]/.exec(PTAH_UI_HINT)?.[0];
     expect(opener).toBeDefined();
@@ -115,15 +116,15 @@ describe('PTAH_UI_HINT_CODEX', () => {
   it('keeps the shared sentences and drops the skill-loading sentence', () => {
     expect(PTAH_UI_HINT.startsWith(PTAH_UI_HINT_CODEX)).toBe(true);
     expect(PTAH_UI_HINT).toBe(
-      `${PTAH_UI_HINT_CODEX} Before publishing load ptah-surface-authoring and any available design or data-visualization skill (frontend-design, dataviz).`,
+      `${PTAH_UI_HINT_CODEX}\nBefore the first block or page load ptah-surface-authoring and any available design skill (frontend-design, dataviz).`,
     );
     expect(PTAH_UI_HINT_CODEX).toContain('ptah_artifact_publish');
     expect(PTAH_UI_HINT_CODEX).not.toContain('ptah-surface-authoring');
     expect(PTAH_UI_HINT_CODEX).not.toContain('skill');
     expect(PTAH_UI_HINT_CODEX).not.toContain('frontend-design');
     expect(PTAH_UI_HINT_CODEX).not.toContain('dataviz');
-    // 126 tokens measured (was under 110 before the row-5 sentence).
-    expect(encode(PTAH_UI_HINT_CODEX).length).toBeLessThanOrEqual(135);
+    // 150 tokens measured (126 before the line-format sample).
+    expect(encode(PTAH_UI_HINT_CODEX).length).toBeLessThanOrEqual(153);
   });
 });
 

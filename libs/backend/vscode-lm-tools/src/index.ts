@@ -103,6 +103,7 @@ export {
   TavilySearchProvider,
   SerperSearchProvider,
   ExaSearchProvider,
+  KeenableSearchProvider,
 } from './lib/code-execution/services/providers';
 export type {
   WebSearchProviderType,

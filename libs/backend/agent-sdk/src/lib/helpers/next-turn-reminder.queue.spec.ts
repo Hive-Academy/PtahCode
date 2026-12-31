@@ -31,17 +31,31 @@ function setup() {
 }
 
 describe('NextTurnReminderQueue', () => {
+  it('reports a waiting entry under the tab key and the resolved id', () => {
+    const { queue, resolve } = setup();
+    expect(queue.has('tab')).toBe(false);
+    queue.put('tab', 'text');
+    resolve('tab', 'real');
+    expect([queue.has('tab'), queue.has('real')]).toEqual([true, true]);
+    queue.take('real');
+    expect(queue.has('tab')).toBe(false);
+  });
+
   it('reports the exact removed tickets on overwrite, eviction, discard and disposal', () => {
     const { queue } = setup();
     const removed = jest.fn();
-    queue.onRemoved('gate', () => { throw new Error('listener failed'); });
+    queue.onRemoved('gate', () => {
+      throw new Error('listener failed');
+    });
     queue.onRemoved('gate', removed);
 
     const overwritten = queue.put('one', 'original', 'gate');
     const evicted = queue.put('one', 'replacement', 'gate');
-    for (let index = 0; index < 200; index++) queue.put(`other-${index}`, 'other');
+    for (let index = 0; index < 200; index++)
+      queue.put(`other-${index}`, 'other');
     const discarded = queue.put('two', 'discarded', 'gate');
-    if (discarded === null) throw new Error('Expected an assigned queue ticket');
+    if (discarded === null)
+      throw new Error('Expected an assigned queue ticket');
     queue.discardTicket(discarded);
     const disposed = queue.put('three', 'disposed', 'gate');
     queue.dispose();
@@ -54,40 +68,61 @@ describe('NextTurnReminderQueue', () => {
     ]);
   });
 
-  it.each([true, false])('keeps the gate entry regardless of enqueue order (gate first: %s)', (gateFirst) => {
-    const { queue } = setup();
-    const gate = () => queue.put('tab', 'gate', 'host-routing-gate');
-    const preflight = () => queue.put('tab', 'preflight', 'host-routing', undefined, {
-      yieldTo: ['host-routing-gate'],
-    });
-    if (gateFirst) {
-      gate();
-      expect(preflight()).toBeNull();
-    } else {
-      preflight();
-      gate();
-    }
-    expect(queue.take('tab')).toBe('gate');
-    expect(queue.take('tab')).toBeNull();
-  });
+  it.each([true, false])(
+    'keeps the gate entry regardless of enqueue order (gate first: %s)',
+    (gateFirst) => {
+      const { queue } = setup();
+      const gate = () => queue.put('tab', 'gate', 'host-routing-gate');
+      const preflight = () =>
+        queue.put('tab', 'preflight', 'host-routing', undefined, {
+          yieldTo: ['host-routing-gate'],
+        });
+      if (gateFirst) {
+        gate();
+        expect(preflight()).toBeNull();
+      } else {
+        preflight();
+        gate();
+      }
+      expect(queue.take('tab')).toBe('gate');
+      expect(queue.take('tab')).toBeNull();
+    },
+  );
 
-  it.each([true, false])('preserves the gate ticket across rekey (gate on tab: %s)', (gateOnTab) => {
-    const { queue, resolve } = setup();
-    const gate = jest.fn();
-    const preflight = jest.fn();
-    queue.onRemoved('host-routing-gate', gate);
-    queue.onRemoved('host-routing', preflight);
-    const ticket = queue.put(gateOnTab ? 'tab' : 'sdk', 'gate', 'host-routing-gate');
-    const droppedKey = gateOnTab ? 'sdk' : 'tab';
-    const dropped = queue.put(droppedKey, 'preflight', 'host-routing', undefined, {
-      yieldTo: ['host-routing-gate'],
-    });
-    resolve('tab', 'sdk');
-    expect(preflight.mock.calls).toEqual([[{ ticket: dropped, key: droppedKey, reason: 'rekey-dropped' }]]);
-    expect(gate).not.toHaveBeenCalled();
-    expect(queue.take('tab')).toBe('gate');
-    expect(gate.mock.calls).toEqual([[{ ticket, key: 'sdk', reason: 'drained' }]]);
-  });
+  it.each([true, false])(
+    'preserves the gate ticket across rekey (gate on tab: %s)',
+    (gateOnTab) => {
+      const { queue, resolve } = setup();
+      const gate = jest.fn();
+      const preflight = jest.fn();
+      queue.onRemoved('host-routing-gate', gate);
+      queue.onRemoved('host-routing', preflight);
+      const ticket = queue.put(
+        gateOnTab ? 'tab' : 'sdk',
+        'gate',
+        'host-routing-gate',
+      );
+      const droppedKey = gateOnTab ? 'sdk' : 'tab';
+      const dropped = queue.put(
+        droppedKey,
+        'preflight',
+        'host-routing',
+        undefined,
+        {
+          yieldTo: ['host-routing-gate'],
+        },
+      );
+      resolve('tab', 'sdk');
+      expect(preflight.mock.calls).toEqual([
+        [{ ticket: dropped, key: droppedKey, reason: 'rekey-dropped' }],
+      ]);
+      expect(gate).not.toHaveBeenCalled();
+      expect(queue.take('tab')).toBe('gate');
+      expect(gate.mock.calls).toEqual([
+        [{ ticket, key: 'sdk', reason: 'drained' }],
+      ]);
+    },
+  );
 
   it('replaces a pending reminder, caps text, and drains once', () => {
     const { queue } = setup();

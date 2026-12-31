@@ -19,7 +19,7 @@ import {
 import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directive';
 import { WebSearchKeyEditorComponent } from './web-search-key-editor.component';
 
-export type ProviderId = 'tavily' | 'serper' | 'exa';
+export type ProviderId = 'tavily' | 'serper' | 'exa' | 'keenable';
 export interface ProviderOption {
   value: ProviderId;
   label: string;

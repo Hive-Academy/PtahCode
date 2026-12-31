@@ -20,3 +20,10 @@ Three independent reviews (code-logic-reviewer subagents). All confirmed finding
 ## Open points
 - Words still being spoken at the moment of leaving the tab are not kept (same as turning voice off).
 - Real microphone and spoken Arabic/English check by the user.
+
+## Follow-ups (minor findings of the last review, no change now)
+The first minor finding (a tap on the orb during a paused send) is fixed: the tap waits for the send and listens when it ended without an error (`ChatVoiceRegistry.startListening`).
+
+- A send that never settles keeps the text field read-only (also when it was not paused). Give the user a way out after a time limit.
+- There is no spec for a send that throws after the tab was left in hands-free. The submission count is released in a `finally`.
+- A pause that comes before the send starts (while the last words are still being closed) can drop that last clip. This is old engine behavior; the draft is not sent twice and no draft text is lost.

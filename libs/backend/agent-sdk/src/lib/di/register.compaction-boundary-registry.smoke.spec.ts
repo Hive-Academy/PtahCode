@@ -52,6 +52,8 @@ import {
   SessionBudgetService,
   SessionLifecycleManager,
   CompactionHookHandler,
+  type NextTurnReminderQueue,
+  type SdkAdapterEvents,
   // Relative, not `@ptah-extension/agent-sdk`: a project may not import itself
   // by alias (`@nx/enforce-module-boundaries`). This is still the public
   // barrel, so the smoke test proves the same surface.
@@ -275,6 +277,24 @@ describe('registerSdkServices — CompactionBoundaryGenerationRegistry DI smoke'
     });
     expect(turns.get('codex-thread')).toBe(codex);
     expect(turns.get('claude-tab')).toBe(claude);
+  });
+
+  it('queues ptah-ui feedback from a turn end without any other consumer', () => {
+    container
+      .resolve<SdkAdapterEvents>(SDK_TOKENS.SDK_ADAPTER_EVENTS)
+      .emitTurnEnded({
+        sessionId: 'session-1',
+        cwd: '/workspace',
+        lastAssistantMessage: '```ptah-ui\n{}\n```',
+        backgroundTasks: [],
+        sessionCrons: [],
+        terminalReason: null,
+        timestamp: 1,
+      });
+    const queue = container.resolve<NextTurnReminderQueue>(
+      SDK_TOKENS.SDK_NEXT_TURN_REMINDER_QUEUE,
+    );
+    expect(queue.take('session-1')).toContain('not JSON (line 1)');
   });
 
   it('resolves the same stop notice store for SDK services', () => {

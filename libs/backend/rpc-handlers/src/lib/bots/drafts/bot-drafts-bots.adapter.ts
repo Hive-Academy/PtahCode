@@ -5,6 +5,7 @@ import {
 import {
   BotDomainError,
   BotDraftError,
+  botRecordState,
   readStoredBot,
   upgradeBotDefinition,
   type BotApplicationService,
@@ -21,7 +22,9 @@ import type {
   BotRecord,
   BotRuntime,
   BotScope,
+  BotsBotChangedEvent,
 } from '@ptah-extension/shared';
+import type { Logger } from '@ptah-extension/vscode-core';
 
 export interface BotDraftsBotsAdapterDeps {
   readonly application: Pick<
@@ -33,6 +36,9 @@ export interface BotDraftsBotsAdapterDeps {
   readonly workspace: Pick<IWorkspaceProvider, 'getWorkspaceFolders'>;
   readonly botRepository: Pick<BotRepository, 'list'>;
   readonly draftRepository: Pick<BotDraftRepositoryPort, 'get'>;
+  /** Called after each successful change of an existing bot record. */
+  readonly onBotChanged?: (event: BotsBotChangedEvent) => void;
+  readonly logger?: Pick<Logger, 'warn'>;
 }
 
 function mapBotDomainError(error: unknown): BotDraftError {
@@ -77,6 +83,21 @@ function readProposedScopeKind(
 /** Host adapter implementing `BotDraftBotsPort` over `BotApplicationService`, `BotCatalogPort`, and `BotRepository`. */
 export class BotDraftsBotsAdapter implements BotDraftBotsPort {
   constructor(private readonly deps: BotDraftsBotsAdapterDeps) {}
+
+  /** The write is stored: a failing listener must not fail the draft. */
+  private reportBotChange(record: BotRecord): void {
+    try {
+      this.deps.onBotChanged?.({
+        botId: record.id,
+        state: botRecordState(record),
+      });
+    } catch (error: unknown) {
+      // degradation-audit: reported - the bot record is stored; a bots:status read repairs the lost push
+      this.deps.logger?.warn('Bot change listener failed', {
+        error: error instanceof Error ? error.name : 'UnknownError',
+      });
+    }
+  }
 
   isHostDeniedTool(id: string): boolean {
     return matchesBotToolList(BOT_HOST_DENIED_TOOLS, id);
@@ -240,6 +261,7 @@ export class BotDraftsBotsAdapter implements BotDraftBotsPort {
         },
         this.deps.workspace.getWorkspaceFolders(),
       );
+      this.reportBotChange(result.record);
       return {
         id: result.record.id,
         revision: result.record.revision,
@@ -264,6 +286,7 @@ export class BotDraftsBotsAdapter implements BotDraftBotsPort {
         },
         this.deps.workspace.getWorkspaceFolders(),
       );
+      this.reportBotChange(result.record);
       return {
         id: result.record.id,
         revision: result.record.revision,

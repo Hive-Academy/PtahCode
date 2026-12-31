@@ -3645,6 +3645,17 @@ describe('protocol-handlers › ptah_web_search argument validation', () => {
     expect(search).not.toHaveBeenCalled();
   });
 
+  it('names every supported provider, keenable included, in the hint', async () => {
+    const { deps } = buildWebSearchDeps();
+
+    const res = await callWebSearch(deps, { query: 'q', providers: ['bing'] });
+
+    // The full hint, not just the name: the zod issue text lists the ids too.
+    expect(asToolResult(res).content[0].text).toContain(
+      '"providers" must be an array of ["tavily","serper","exa","keenable"].',
+    );
+  });
+
   it('rejects an empty providers array', async () => {
     const { deps, search } = buildWebSearchDeps();
 

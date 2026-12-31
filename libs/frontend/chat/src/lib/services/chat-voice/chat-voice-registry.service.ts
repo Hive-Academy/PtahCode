@@ -62,6 +62,8 @@ export interface ChatVoiceComposer {
 export type ChatVoiceStart = 'on' | 'no-provider' | 'send-locked' | 'cancelled';
 
 const INFO_TOAST_MS = 4000;
+/** Shown when a tap to listen waits for the send that still runs. */
+const LISTEN_AFTER_SEND = 'Ptah listens when the message is sent.';
 
 /**
  * Live voice for chat sessions. It outlives every composer, so speech goes on
@@ -180,6 +182,8 @@ export class ChatVoiceRegistry {
       if (!session || session.submitting()) return;
       untracked(() => {
         this.startAfterSend.set(null);
+        if (session.store.toast()?.message === LISTEN_AFTER_SEND)
+          session.store.setToast(null);
         // An open microphone would hide that the send failed.
         if (this.current() === session && !session.store.sendError())
           void this.openMicrophone(session);
@@ -420,6 +424,25 @@ export class ChatVoiceRegistry {
     if (session.submitting()) this.startAfterSend.set(session);
     else await this.openMicrophone(session);
     return 'on';
+  }
+
+  /**
+   * The user asks to listen (orb tap, shortcut, Retry microphone). A hands-free
+   * session whose send still runs after a pause listens once the send has
+   * ended without an error: its words must not join the draft that is going out.
+   */
+  public startListening(session: ChatVoiceSession): void {
+    if (this.current() !== session) return;
+    if (
+      session.submitting() &&
+      session.store.micMode() === 'hands-free' &&
+      !session.store.captureOpen()
+    ) {
+      this.startAfterSend.set(session);
+      session.store.setToast({ message: LISTEN_AFTER_SEND, tone: 'info' });
+      return;
+    }
+    void session.loop.start();
   }
 
   /** The user turned voice on: the only place that opens the microphone unasked by the orb. */

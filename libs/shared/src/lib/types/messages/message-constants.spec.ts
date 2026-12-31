@@ -1,4 +1,7 @@
-import { BOTS_CONVERSATION_CHANGED_EVENT } from '../rpc-bots-conversation.schemas';
+import {
+  BOTS_BOT_CHANGED_EVENT,
+  BOTS_CONVERSATION_CHANGED_EVENT,
+} from '../rpc-bots-conversation.schemas';
 import { isDesktopOnlyMessageType, MESSAGE_TYPES } from './message-constants';
 
 it.each([
@@ -11,6 +14,7 @@ it.each([
 
 it.each([
   BOTS_CONVERSATION_CHANGED_EVENT,
+  BOTS_BOT_CHANGED_EVENT,
   MESSAGE_TYPES.BOT_DRAFT_CHANGED,
   'bots:future',
 ])('keeps the bot push %s out of remote pushes and replay', (type) => {

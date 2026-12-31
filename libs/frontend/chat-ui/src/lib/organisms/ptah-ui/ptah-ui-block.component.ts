@@ -185,7 +185,8 @@ function isSettled(snapshot: TurnSourceSnapshot | null): boolean {
  * - Invalid block (any compile failure, a reserved display id included), or a
  *   pipeline that throws: the raw fence through the same `<markdown>` +
  *   `surfaceMarkdown` path as any other fence, so the code HTML is identical,
- *   plus a muted reason line OUTSIDE the code, linked with `aria-describedby`.
+ *   collapsed behind native keyboard-accessible details, with a reason line
+ *   outside the code linked with `aria-describedby`.
  *   Copy actions read node text, never this DOM (A-5).
  * - Live cap: the block registers with the tab's `PtahUiLiveWindow`. Once it
  *   falls outside the newest `PTAH_UI_LIVE_CAP` blocks it becomes a snapshot
@@ -225,18 +226,26 @@ function isSettled(snapshot: TurnSourceSnapshot | null): boolean {
         </p>
       }
     } @else {
-      <markdown
-        class="prose prose-sm prose-invert max-w-none block"
-        [data]="raw() | surfaceMarkdown: active()"
-        [attr.aria-describedby]="reasonId"
-      />
       <p
         data-ptah-ui-reason
-        class="text-xs text-base-content-muted"
+        class="break-words text-xs text-base-content-muted"
         [id]="reasonId"
       >
-        Not rendered: {{ reason() }}
+        This block could not be shown: {{ reason() }}
       </p>
+      <details class="mt-2 mb-2">
+        <summary
+          class="cursor-pointer py-1 text-xs text-base-content-muted"
+          [attr.aria-describedby]="reasonId"
+        >
+          Show source
+        </summary>
+        <markdown
+          class="prose prose-sm prose-invert max-w-none block"
+          [data]="raw() | surfaceMarkdown: active()"
+          [attr.aria-describedby]="reasonId"
+        />
+      </details>
     }
   `,
 })

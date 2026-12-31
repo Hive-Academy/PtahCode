@@ -182,7 +182,9 @@ describe('inline display fences', () => {
     expect(reasons[0].id).not.toBe(reasons[1].id);
     for (const reason of reasons) {
       expect(
-        reason.previousElementSibling?.getAttribute('aria-describedby'),
+        reason.nextElementSibling
+          ?.querySelector('summary')
+          ?.getAttribute('aria-describedby'),
       ).toBe(reason.id);
     }
   });

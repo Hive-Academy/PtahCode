@@ -17,6 +17,7 @@ import {
   TavilySearchProvider,
   SerperSearchProvider,
   ExaSearchProvider,
+  KeenableSearchProvider,
 } from '@ptah-extension/vscode-lm-tools';
 import type {
   WebSearchProviderType,
@@ -435,6 +436,8 @@ export class WebSearchRpcHandlers {
         return new SerperSearchProvider(apiKey);
       case 'exa':
         return new ExaSearchProvider(apiKey);
+      case 'keenable':
+        return new KeenableSearchProvider(apiKey);
       default: {
         const _exhaustive: never = provider;
         throw new Error(`Unknown web search provider: ${_exhaustive}`);

@@ -251,6 +251,7 @@ export const SDK_TOKENS = {
     'SdkUserPromptSubmitCallbackRegistry',
   ),
   SDK_NEXT_TURN_REMINDER_QUEUE: Symbol.for('SdkNextTurnReminderQueue'),
+  SDK_PTAH_UI_FEEDBACK_REMINDER: Symbol.for('SdkPtahUiFeedbackReminder'),
   SDK_USER_PROMPT_EXPANSION_REGISTRY: Symbol.for(
     'SdkUserPromptExpansionRegistry',
   ),

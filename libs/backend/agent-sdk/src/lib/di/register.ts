@@ -148,6 +148,7 @@ import {
   SdkAdapterEvents,
 } from '../helpers';
 import { NextTurnReminderQueue } from '../helpers/next-turn-reminder.queue';
+import { PtahUiFeedbackReminder } from '../helpers/ptah-ui-feedback-reminder';
 import { PlanApprovedCallbackRegistry } from '../helpers/plan-approved-callback-registry';
 import { InternalQueryService } from '../internal-query';
 import {
@@ -541,6 +542,12 @@ export function registerSdkServices(
   container.register(
     SDK_TOKENS.SDK_NEXT_TURN_REMINDER_QUEUE,
     { useClass: NextTurnReminderQueue },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
+  container.register(
+    SDK_TOKENS.SDK_PTAH_UI_FEEDBACK_REMINDER,
+    { useClass: PtahUiFeedbackReminder },
     { lifecycle: Lifecycle.Singleton },
   );
 
@@ -1242,6 +1249,8 @@ export function registerSdkServices(
   );
 
   container.resolve(SDK_TOKENS.SDK_CONFIG_WATCHER);
+  // Nothing injects this subscriber, so it is created here.
+  container.resolve(SDK_TOKENS.SDK_PTAH_UI_FEEDBACK_REMINDER);
 
   logger.info('[AgentSDK] SDK services registered successfully', {
     services: Object.keys(SDK_TOKENS),

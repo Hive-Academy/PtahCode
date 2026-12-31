@@ -265,7 +265,7 @@
 
 /* Gold-accented markers for ordered lists */
 :host ::ng-deep .prose-list-card ol > li::marker {
-  color: oklch(var(--s) / 0.35);
+  color: oklch(var(--bcm, var(--bc)));
   font-weight: 600;
 }
 

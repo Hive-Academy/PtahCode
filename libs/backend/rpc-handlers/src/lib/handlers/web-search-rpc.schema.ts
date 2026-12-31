@@ -6,10 +6,9 @@
  * without duplicating literal sets across handler and specs.
  *
  * IMPORTANT — extraction contract:
- *   - `VALID_PROVIDERS` must keep the same three members ('tavily', 'serper',
- *     'exa') as the inline `ReadonlySet<string>` that previously lived in the
- *     handler. The handler uses it via `VALID_PROVIDERS.has(provider)` and that
- *     runtime check MUST continue to accept/reject exactly the same strings.
+ *   - `VALID_PROVIDERS` must list every supported provider ('tavily', 'serper',
+ *     'exa', 'keenable') and nothing else. The handler uses it via
+ *     `VALID_PROVIDERS.has(provider)` as its runtime check.
  *   - `SECRET_KEY_PREFIX` is the SecretStorage namespace for web-search API
  *     keys. Changing it would orphan already-stored keys on end-user machines.
  *   - `WebSearchProviderSchema` is a Zod mirror of the same enum, provided for
@@ -27,6 +26,7 @@ export const VALID_PROVIDERS: ReadonlySet<string> = new Set([
   'tavily',
   'serper',
   'exa',
+  'keenable',
 ]);
 
 /**
@@ -35,7 +35,12 @@ export const VALID_PROVIDERS: ReadonlySet<string> = new Set([
  * Use `.safeParse()` at callsites that prefer structured validation errors
  * over the `throw new Error(...)` path the handler uses today.
  */
-export const WebSearchProviderSchema = z.enum(['tavily', 'serper', 'exa']);
+export const WebSearchProviderSchema = z.enum([
+  'tavily',
+  'serper',
+  'exa',
+  'keenable',
+]);
 
 /** Non-empty ordered selection of supported web search providers. */
 export const WebSearchProvidersSchema = z.array(WebSearchProviderSchema).min(1);

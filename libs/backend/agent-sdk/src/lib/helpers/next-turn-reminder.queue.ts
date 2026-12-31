@@ -16,8 +16,18 @@ export interface NextTurnReminder {
 }
 
 export type ReminderTicket = number;
-type RemovalReason = 'drained' | 'overwritten' | 'evicted' | 'discarded' | 'rekey-dropped' | 'disposed';
-type RemovalListener = (event: { ticket: ReminderTicket; key: string; reason: RemovalReason }) => void;
+type RemovalReason =
+  | 'drained'
+  | 'overwritten'
+  | 'evicted'
+  | 'discarded'
+  | 'rekey-dropped'
+  | 'disposed';
+type RemovalListener = (event: {
+  ticket: ReminderTicket;
+  key: string;
+  reason: RemovalReason;
+}) => void;
 interface QueueEntry extends NextTurnReminder {
   readonly ticket: ReminderTicket;
   readonly yieldTo?: readonly string[];
@@ -50,7 +60,8 @@ export class NextTurnReminderQueue {
   ): ReminderTicket | null {
     const key = this.aliases.get(sessionKey) ?? sessionKey;
     const previous = this.entries.get(key);
-    if (previous?.owner != null && options?.yieldTo?.includes(previous.owner)) return null;
+    if (previous?.owner != null && options?.yieldTo?.includes(previous.owner))
+      return null;
     const ticket = ++this.nextOrder;
     this.entries.delete(key);
     this.entries.set(key, {
@@ -66,6 +77,11 @@ export class NextTurnReminderQueue {
       if (oldest !== undefined) this.remove(oldest, 'evicted');
     }
     return ticket;
+  }
+
+  /** Whether any producer's reminder waits for this session. */
+  has(sessionKey: string): boolean {
+    return this.entries.has(this.aliases.get(sessionKey) ?? sessionKey);
   }
 
   /** Drains the session's reminder; one whose owner's gate is closed is dropped. */
@@ -104,7 +120,8 @@ export class NextTurnReminderQueue {
   }
 
   onRemoved(owner: string, listener: RemovalListener): () => void {
-    const listeners = this.removalListeners.get(owner) ?? new Set<RemovalListener>();
+    const listeners =
+      this.removalListeners.get(owner) ?? new Set<RemovalListener>();
     listeners.add(listener);
     this.removalListeners.set(owner, listeners);
     return () => {
@@ -123,7 +140,11 @@ export class NextTurnReminderQueue {
     return entry;
   }
 
-  private notifyRemoval(key: string, entry: QueueEntry, reason: RemovalReason): void {
+  private notifyRemoval(
+    key: string,
+    entry: QueueEntry,
+    reason: RemovalReason,
+  ): void {
     if (entry.owner === null) return;
     for (const listener of this.removalListeners.get(entry.owner) ?? []) {
       try {
@@ -214,8 +235,10 @@ export class NextTurnReminderQueue {
   }
 
   private beats(candidate: QueueEntry, incumbent: QueueEntry): boolean {
-    const candidateYields = incumbent.owner !== null && candidate.yieldTo?.includes(incumbent.owner);
-    const incumbentYields = candidate.owner !== null && incumbent.yieldTo?.includes(candidate.owner);
+    const candidateYields =
+      incumbent.owner !== null && candidate.yieldTo?.includes(incumbent.owner);
+    const incumbentYields =
+      candidate.owner !== null && incumbent.yieldTo?.includes(candidate.owner);
     if (!!candidateYields !== !!incumbentYields) return !!incumbentYields;
     return candidate.ticket > incumbent.ticket;
   }

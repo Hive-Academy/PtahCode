@@ -294,6 +294,80 @@ describe('BotDraftsBotsAdapter', () => {
     );
   });
 
+  describe('bot change reports', () => {
+    function setupWrites(onBotChanged: jest.Mock) {
+      const application = {
+        get: jest.fn(),
+        create: jest.fn(),
+        update: jest.fn(async () => ({
+          record: makeRecord({ enabled: false }),
+          diagnostics: [],
+        })),
+        setEnabled: jest.fn(async () => ({
+          record: makeRecord({ enabled: true }),
+          diagnostics: [],
+        })),
+      };
+      const logger = { warn: jest.fn() };
+      const adapter = new BotDraftsBotsAdapter({
+        application,
+        catalog: { read: jest.fn() } as BotCatalogPort,
+        workspaceAuthorization: { authorize: jest.fn(async (r) => r) },
+        workspace: { getWorkspaceFolders: () => ['/repo'] },
+        botRepository: { list: jest.fn(() => []) },
+        draftRepository: { get: jest.fn(() => null) },
+        onBotChanged,
+        logger,
+      });
+      const update = () =>
+        adapter.update({
+          id: BOT_ID,
+          expectedRevision: 1,
+          definition: makeEditable(),
+        });
+      const enable = () =>
+        adapter.setEnabled({ id: BOT_ID, expectedRevision: 1, enabled: true });
+      return { application, logger, update, enable };
+    }
+
+    it('reports the stored state after an update and an enable', async () => {
+      const onBotChanged = jest.fn();
+      const { update, enable } = setupWrites(onBotChanged);
+      await update();
+      expect(onBotChanged).toHaveBeenLastCalledWith({
+        botId: BOT_ID,
+        state: 'disabled',
+      });
+      await enable();
+      expect(onBotChanged).toHaveBeenLastCalledWith({
+        botId: BOT_ID,
+        state: 'enabled',
+      });
+      expect(onBotChanged).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports nothing when the write fails', async () => {
+      const onBotChanged = jest.fn();
+      const { application, update, enable } = setupWrites(onBotChanged);
+      const failure = new BotDomainError('BOT_REVISION_CONFLICT', 'conflict');
+      application.update.mockRejectedValueOnce(failure);
+      application.setEnabled.mockRejectedValueOnce(failure);
+      await expect(update()).rejects.toBeInstanceOf(BotDraftError);
+      await expect(enable()).rejects.toBeInstanceOf(BotDraftError);
+      expect(onBotChanged).not.toHaveBeenCalled();
+    });
+
+    it('keeps the write successful when the listener throws', async () => {
+      const { logger, enable } = setupWrites(
+        jest.fn(() => {
+          throw new Error('listener');
+        }),
+      );
+      await expect(enable()).resolves.toMatchObject({ enabled: true });
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('findByOriginDraft finds an archived bot using SqliteBotRepository', async () => {
     const db = createInMemorySqlite();
     try {
