@@ -21,7 +21,7 @@ import { join, resolve } from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../support/fixtures';
 import { visibleNewSessionTrigger } from '../support/new-session-trigger';
-import type { ElectronView } from '../support/ui-driver';
+import type { ElectronView, UiDriver } from '../support/ui-driver';
 
 const ROOT = resolve(__dirname, '../../../..');
 const OUT = resolve(
@@ -88,17 +88,16 @@ async function setTheme(page: Page, theme: 'dark' | 'light'): Promise<void> {
   await expect(page.locator('html')).toHaveAttribute('data-theme-mode', theme);
 }
 
-test('captures the compact chat layout at narrow and wide widths', async ({
-  ui,
-  mainWindow: page,
-}) => {
-  test.setTimeout(290_000);
-  mkdirSync(OUT, { recursive: true });
+type Size = { width: number; height: number };
+type Resize = (size: Size) => Promise<void>;
+
+/**
+ * Mocks the demo workspace, opens one session on the Orchestra Canvas at the
+ * wide size, and returns the viewport resizer the tests use from there on.
+ */
+async function openDemoSession(ui: UiDriver, page: Page): Promise<Resize> {
   const cdp = await page.context().newCDPSession(page);
-  const resize = async (size: {
-    width: number;
-    height: number;
-  }): Promise<void> => {
+  const resize: Resize = async (size) => {
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       ...size,
       deviceScaleFactor: 1,
@@ -109,7 +108,6 @@ test('captures the compact chat layout at narrow and wide widths', async ({
       .toBe(size.width);
     await settled(page);
   };
-
   await ui.mockRpc({
     'workspace:getInfo': {
       folders: ['C:\\demo-workspace'],
@@ -123,6 +121,76 @@ test('captures the compact chat layout at narrow and wide widths', async ({
   await ui.goto('canvas');
   await page.locator('[data-testid="canvas-hero-new-session"]').click();
   await page.getByRole('button', { name: 'Create', exact: true }).click();
+  return resize;
+}
+
+/**
+ * Gives the active session 24 background agents (the first `finished` of them
+ * done), so the dock has something to fold. Returns the active tab id. The
+ * roster only lists agents of the tab's own session, so the tab gets one.
+ */
+async function seedAgents(page: Page, finished = 0): Promise<string> {
+  const tabId = await page.evaluate((finishedCount) => {
+    const { ng } = window as unknown as {
+      ng?: { getComponent(element: Element): unknown };
+    };
+    if (!ng)
+      throw new Error('Use copy-renderer-dev for Angular component access');
+    for (const host of Array.from(
+      document.querySelectorAll('ptah-canvas-lane-tabs'),
+    )) {
+      const lane = ng.getComponent(host) as {
+        roster?: {
+          tabManager?: {
+            activeTabId(): string | null;
+            attachSession(tabId: string, sessionId: string): void;
+          };
+          background?: {
+            onStarted(event: object): void;
+            onCompleted(event: object): void;
+          };
+        };
+      };
+      const store = lane?.roster?.background;
+      const tabs = lane?.roster?.tabManager;
+      const id = tabs?.activeTabId();
+      if (!store || !tabs || !id) continue;
+      const sessionId = crypto.randomUUID();
+      tabs.attachSession(id, sessionId);
+      const now = Date.now();
+      for (let index = 0; index < 24; index++) {
+        const base = {
+          toolCallId: `${sessionId}-tc-${index}`,
+          agentId: `agent${index}-${sessionId.slice(0, 4)}`,
+          agentType: index % 2 ? 'Explore' : 'software-architect',
+          teammateName: `agent-${index}`,
+          sessionId,
+          timestamp: now - (30 - index) * 1000,
+        };
+        store.onStarted({ ...base, eventType: 'background_agent_started' });
+        if (index < finishedCount) {
+          store.onCompleted({
+            ...base,
+            eventType: 'background_agent_completed',
+            timestamp: now - (20 - index) * 1000,
+          });
+        }
+      }
+      return id;
+    }
+    return null;
+  }, finished);
+  if (!tabId) throw new Error('No lane tabs to seed');
+  return tabId;
+}
+
+test('captures the compact chat layout at narrow and wide widths', async ({
+  ui,
+  mainWindow: page,
+}) => {
+  test.setTimeout(290_000);
+  mkdirSync(OUT, { recursive: true });
+  const resize = await openDemoSession(ui, page);
   await expect(
     page
       .locator('ptah-canvas-rail-board:visible')
@@ -233,35 +301,7 @@ test('keeps Stop whole in the folded bar at 320 and 390 px', async ({
 }) => {
   test.setTimeout(240_000);
   mkdirSync(OUT, { recursive: true });
-  const cdp = await page.context().newCDPSession(page);
-  const resize = async (size: {
-    width: number;
-    height: number;
-  }): Promise<void> => {
-    await cdp.send('Emulation.setDeviceMetricsOverride', {
-      ...size,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
-    await expect
-      .poll(() => page.evaluate(() => window.innerWidth))
-      .toBe(size.width);
-    await settled(page);
-  };
-
-  await ui.mockRpc({
-    'workspace:getInfo': {
-      folders: ['C:\\demo-workspace'],
-      root: 'C:\\demo-workspace',
-      activeFolder: 'C:\\demo-workspace',
-      name: 'demo-workspace',
-    },
-  });
-  await ui.prepare();
-  await resize(WIDE);
-  await ui.goto('canvas');
-  await page.locator('[data-testid="canvas-hero-new-session"]').click();
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  const resize = await openDemoSession(ui, page);
   const board = page.locator('ptah-canvas-rail-board:visible').first();
   await expect(board.locator('[data-rail-card]')).toHaveCount(1);
   const tabId = await board
@@ -449,7 +489,7 @@ test('keeps Stop whole in the folded bar at 320 and 390 px', async ({
 });
 
 /**
- * Phone chrome (TASK: mobile chat header, tiles and composer): the one-row top
+ * Phone chrome: the one-row top
  * bar, the agent dock folded into the agent in view plus "+N", and the
  * composer with its options tray, at 390 x 844 and 360 x 780, both themes.
  * The session gets 24 running and finished background agents so the dock has
@@ -461,35 +501,7 @@ test('captures the phone header, agent dock and composer tray', async ({
 }) => {
   test.setTimeout(290_000);
   mkdirSync(OUT, { recursive: true });
-  const cdp = await page.context().newCDPSession(page);
-  const resize = async (size: {
-    width: number;
-    height: number;
-  }): Promise<void> => {
-    await cdp.send('Emulation.setDeviceMetricsOverride', {
-      ...size,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
-    await expect
-      .poll(() => page.evaluate(() => window.innerWidth))
-      .toBe(size.width);
-    await settled(page);
-  };
-
-  await ui.mockRpc({
-    'workspace:getInfo': {
-      folders: ['C:\\demo-workspace'],
-      root: 'C:\\demo-workspace',
-      activeFolder: 'C:\\demo-workspace',
-      name: 'demo-workspace',
-    },
-  });
-  await ui.prepare();
-  await resize(WIDE);
-  await ui.goto('canvas');
-  await page.locator('[data-testid="canvas-hero-new-session"]').click();
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  const resize = await openDemoSession(ui, page);
   await expect(
     page
       .locator('ptah-canvas-rail-board:visible')
@@ -498,59 +510,7 @@ test('captures the phone header, agent dock and composer tray', async ({
   ).toHaveCount(1);
 
   // 24 background agents, the first 8 finished: the dock must fold them.
-  const seeded = await page.evaluate(() => {
-    const { ng } = window as unknown as {
-      ng?: { getComponent(element: Element): unknown };
-    };
-    if (!ng)
-      throw new Error('Use copy-renderer-dev for Angular component access');
-    const hosts = Array.from(
-      document.querySelectorAll('ptah-canvas-lane-tabs'),
-    );
-    for (const host of hosts) {
-      const lane = ng.getComponent(host) as {
-        roster?: {
-          tabManager?: {
-            activeTabId(): string | null;
-            attachSession(tabId: string, sessionId: string): void;
-          };
-          background?: {
-            onStarted(event: object): void;
-            onCompleted(event: object): void;
-          };
-        };
-      };
-      const store = lane?.roster?.background;
-      if (!store) continue;
-      // The roster only lists agents of the tab's own session.
-      const tabs = lane.roster?.tabManager;
-      const tabId = tabs?.activeTabId();
-      if (!tabs || !tabId) continue;
-      tabs.attachSession(tabId, '11111111-2222-4333-8444-555555555555');
-      const now = Date.now();
-      for (let index = 0; index < 24; index++) {
-        const base = {
-          toolCallId: `tc-${index}`,
-          agentId: `agent${index}`,
-          agentType: index % 2 ? 'Explore' : 'software-architect',
-          teammateName: `agent-${index}`,
-          sessionId: '11111111-2222-4333-8444-555555555555',
-          timestamp: now - (30 - index) * 1000,
-        };
-        store.onStarted({ ...base, eventType: 'background_agent_started' });
-        if (index < 8) {
-          store.onCompleted({
-            ...base,
-            eventType: 'background_agent_completed',
-            timestamp: now - (20 - index) * 1000,
-          });
-        }
-      }
-      return true;
-    }
-    return false;
-  });
-  console.log(`mobile-chat-layout ${PREFIX} seeded agents: ${seeded}`);
+  await seedAgents(page, 8);
 
   const metrics: Record<string, unknown> = {};
   for (const theme of ['light', 'dark'] as const) {
@@ -625,46 +585,18 @@ test('captures the phone header, agent dock and composer tray', async ({
 });
 
 /**
- * Round two checks for the phone chrome: the dock stays unfolded at a 500 px
- * viewport and folds at 390 and 360 px; a failed MCP server marks the closed
- * options button; the tray closes after a send. Shots:
- * <prefix>-r2-<width>-<theme>-{closed,tray,sent}.png.
+ * Records, for the phone chrome, the dock chips at 500, 390 and 360 px, the MCP
+ * mark on the closed options button, and whether the tray is closed after a
+ * send. It only logs the numbers; the unit specs assert them. Shots:
+ * <prefix>-chrome-<width>-<theme>-{closed,tray,sent}.png.
  */
-test('round two: dock line, MCP mark and tray after send', async ({
+test('records the dock line, MCP mark and tray after send', async ({
   ui,
   mainWindow: page,
 }) => {
   test.setTimeout(290_000);
   mkdirSync(OUT, { recursive: true });
-  const cdp = await page.context().newCDPSession(page);
-  const resize = async (size: {
-    width: number;
-    height: number;
-  }): Promise<void> => {
-    await cdp.send('Emulation.setDeviceMetricsOverride', {
-      ...size,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
-    await expect
-      .poll(() => page.evaluate(() => window.innerWidth))
-      .toBe(size.width);
-    await settled(page);
-  };
-
-  await ui.mockRpc({
-    'workspace:getInfo': {
-      folders: ['C:\\demo-workspace'],
-      root: 'C:\\demo-workspace',
-      activeFolder: 'C:\\demo-workspace',
-      name: 'demo-workspace',
-    },
-  });
-  await ui.prepare();
-  await resize(WIDE);
-  await ui.goto('canvas');
-  await page.locator('[data-testid="canvas-hero-new-session"]').click();
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  const resize = await openDemoSession(ui, page);
   await expect(
     page
       .locator('ptah-canvas-rail-board:visible')
@@ -678,47 +610,7 @@ test('round two: dock line, MCP mark and tray after send', async ({
     await (await visibleNewSessionTrigger(page)).click();
     await page.getByRole('button', { name: 'Create', exact: true }).click();
     await settled(page);
-    const tabId = await page.evaluate(() => {
-      const { ng } = window as unknown as {
-        ng?: { getComponent(element: Element): unknown };
-      };
-      if (!ng)
-        throw new Error('Use copy-renderer-dev for Angular component access');
-      for (const host of Array.from(
-        document.querySelectorAll('ptah-canvas-lane-tabs'),
-      )) {
-        const lane = ng.getComponent(host) as {
-          roster?: {
-            tabManager?: {
-              activeTabId(): string | null;
-              attachSession(tabId: string, sessionId: string): void;
-            };
-            background?: { onStarted(event: object): void };
-          };
-        };
-        const store = lane?.roster?.background;
-        const tabs = lane?.roster?.tabManager;
-        const id = tabs?.activeTabId();
-        if (!store || !tabs || !id) continue;
-        const sessionId = crypto.randomUUID();
-        tabs.attachSession(id, sessionId);
-        const now = Date.now();
-        for (let index = 0; index < 24; index++) {
-          store.onStarted({
-            eventType: 'background_agent_started',
-            toolCallId: `${sessionId}-tc-${index}`,
-            agentId: `agent${index}-${sessionId.slice(0, 4)}`,
-            agentType: 'Explore',
-            teammateName: `agent-${index}`,
-            sessionId,
-            timestamp: now - (30 - index) * 1000,
-          });
-        }
-        return id;
-      }
-      return null;
-    });
-    if (!tabId) throw new Error('No lane tabs to seed');
+    const tabId = await seedAgents(page);
     await ui.pushEvent({
       type: 'session:mcpStatus',
       payload: {
@@ -753,7 +645,7 @@ test('round two: dock line, MCP mark and tray after send', async ({
         await expect(sheet).toHaveCount(0);
       }
       await settled(page);
-      const tag = `${PREFIX}-r2-${size.width}-${theme}`;
+      const tag = `${PREFIX}-chrome-${size.width}-${theme}`;
       const mark = page.locator('[data-testid="composer-options-attention"]');
       const toggle = page.locator('[data-testid="composer-options-toggle"]');
       const row: Record<string, unknown> = {
@@ -787,5 +679,5 @@ test('round two: dock line, MCP mark and tray after send', async ({
       metrics[`${size.width}-${theme}`] = row;
     }
   }
-  console.log(`mobile-chat-layout ${PREFIX} r2 ${JSON.stringify(metrics)}`);
+  console.log(`mobile-chat-layout ${PREFIX} chrome ${JSON.stringify(metrics)}`);
 });
