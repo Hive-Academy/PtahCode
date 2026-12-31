@@ -8,6 +8,8 @@ import {
   MachineSecurityProfileSchema,
   MESSAGE_TYPES,
   resolveMachineSecurityProfile,
+  type ChatIPC,
+  type ChatReply,
   type MachineDraft,
   type MachineDraftRef,
   type MachinePairingSelection,
@@ -31,6 +33,11 @@ import {
   type WorkerMethodParams,
   type WorkerMethodResult,
 } from '@ptah-extension/worker-protocol';
+import {
+  MachineChat,
+  unavailableChat,
+  type MachineChatOptions,
+} from './chat-ipc';
 import type { MachineRegistry, MachineRegistryData } from './machine-registry';
 import {
   MachineCredentialProtectionError,
@@ -67,12 +74,21 @@ import {
   SshWorkerCommandError,
 } from './ssh-worker-commands';
 
+export type { ChatDocument } from './chat-ipc';
+
 const LEGACY_PROFILE = {
   preset: 'trusted-lan',
   overrides: {},
 } satisfies MachineSecurityProfile;
 const WORKER_PORT = 41873;
 const CLEANUP_BUDGET_MS = 5_000;
+/** Profile 1 calls that change a session. Chat replaces them at profile 2. */
+const V1_DRIVE_METHODS: ReadonlySet<WorkerMethod> = new Set<WorkerMethod>([
+  'session.start',
+  'session.continue',
+  'session.stop',
+  'permission.respond',
+]);
 type Entry = MachineRegistryData['machines'][number];
 type PairOptions = {
   selection?: MachinePairingSelection;
@@ -147,6 +163,8 @@ export interface MachinesServiceOptions {
   sshCommand?: typeof runSshWorkerCommand;
   verifyWorkerHost?: typeof verifyWorkerHost;
   logger?: { error(message: string): void };
+  /** Remote chat. Dormant until its protocol range includes profile 2. */
+  chat?: MachineChatOptions;
 }
 
 export class MachineServiceError extends Error {
@@ -213,7 +231,11 @@ function pinnedTransport(alias: string, verified?: VerifiedMachineTransport) {
   return createSshStdioTransport(alias, WORKER_PORT, start);
 }
 
-async function verifyWorkerHost(
+/**
+ * Reads the worker ID from one hello and closes. It never authenticates, so it
+ * keeps the 1 MiB limit for messages of an unauthenticated peer.
+ */
+export async function verifyWorkerHost(
   transport: VerifiedMachineTransport,
   ptahVersion: string,
   signal: AbortSignal,
@@ -285,12 +307,15 @@ export class MachinesService {
   private readonly committing = new Map<string, () => boolean>();
   private readonly enrollment: MachineEnrollment;
   private readonly sshCommand: typeof runSshWorkerCommand;
+  private readonly remoteChat?: MachineChat;
   private mutation: Promise<unknown> = Promise.resolve();
   private disposed = false;
   private reconciled = false;
 
   constructor(private readonly options: MachinesServiceOptions) {
     this.sshCommand = options.sshCommand ?? runSshWorkerCommand;
+    if (options.chat && MachineChat.enabled(options.chat))
+      this.remoteChat = new MachineChat(options.chat);
     this.enrollment = new MachineEnrollment(
       options.tokens,
       {
@@ -604,6 +629,7 @@ export class MachinesService {
     this.options.trust.retire('machine:' + machine.entry.machineId);
     machine.signal = new AbortController();
     machine.revision++;
+    this.remoteChat?.unbind(machine.entry.machineId);
     this.background(
       machine.connection.setRequirements(this.requirements(machine)),
       'Could not reconnect machine.',
@@ -611,6 +637,42 @@ export class MachinesService {
     this.background(
       this.broadcastState(machine),
       'Could not broadcast machine state.',
+    );
+  }
+
+  /**
+   * Open the chat connection after the machine connection verified the pin, the
+   * token and the worker ID. Thus chat never runs the pin migration itself.
+   */
+  private bindChat(machine: Runtime): void {
+    const { entry, token, signal: generation } = machine;
+    if (
+      !this.remoteChat ||
+      !token ||
+      this.disposed ||
+      this.machines.get(entry.machineId) !== machine
+    )
+      return;
+    this.background(
+      this.remoteChat.bind({
+        machineId: entry.machineId,
+        alias: entry.alias,
+        label: entry.displayName ?? entry.alias,
+        token,
+        workerMachineId: entry.workerMachineId,
+        createTransport: pinnedTransport,
+        ptahVersion: this.options.ptahVersion,
+        logger: this.options.logger,
+        requirements: {
+          prepareTransport: (signal) =>
+            this.gate(
+              entry,
+              AbortSignal.any([signal, generation.signal]),
+              'worker',
+            ),
+        },
+      }),
+      'Could not connect remote chat.',
     );
   }
 
@@ -673,6 +735,7 @@ export class MachinesService {
       },
       onState: (state) => {
         machine.reason = state.reason;
+        if (state.state === 'connected') this.bindChat(machine);
         this.background(
           this.broadcastState(machine, state),
           'Could not broadcast machine state.',
@@ -832,6 +895,9 @@ export class MachinesService {
   }
 
   async list(): Promise<{ machines: MachineSummary[] }> {
+    // A reloaded renderer lists the machines first. Tell it about chat again.
+    const document = this.remoteChat?.openDocument();
+    if (document) this.remoteChat?.announceTo(document);
     return this.serialize(async () => {
       this.active();
       const { machines } = await this.options.registry.read();
@@ -1762,6 +1828,7 @@ export class MachinesService {
               machine.signal.abort();
               machine.connection.dispose();
             }
+            this.remoteChat?.unbind(machineId);
             this.machines.delete(machineId);
           }
         }
@@ -1812,11 +1879,20 @@ export class MachinesService {
     if (token) {
       if (machine.token !== token || !connection.hasToken()) {
         machine.token = token;
+        this.remoteChat?.unbind(machineId);
         connection.setToken(token);
       }
       await connection.retry();
+      if (this.remoteChat && connection.state === 'connected') {
+        this.bindChat(machine);
+        this.background(
+          this.remoteChat.retry(machineId),
+          'Could not connect remote chat.',
+        );
+      }
     } else {
       machine.token = undefined;
+      this.remoteChat?.unbind(machineId);
       connection.clearToken();
     }
     return { machine: await this.profileSummary(machine) };
@@ -1846,8 +1922,20 @@ export class MachinesService {
     method: M,
     params: WorkerMethodParams<M>,
   ): Promise<WorkerMethodResult<M>> {
+    if (V1_DRIVE_METHODS.has(method) && this.remoteChat?.ownsDrive(machineId))
+      throw new MachineServiceError(
+        'MACHINE_NOT_FOUND_OR_FORBIDDEN',
+        'This machine accepts session commands only through chat',
+      );
     const { connection } = await this.worker(machineId);
     return connection.call(method, params);
+  }
+
+  /** Answers `machines:chat`. */
+  async chat(input: ChatIPC): Promise<ChatReply> {
+    return this.remoteChat
+      ? this.remoteChat.handle(input)
+      : unavailableChat(input);
   }
 
   async attach(
@@ -1871,6 +1959,7 @@ export class MachinesService {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.remoteChat?.dispose();
     const drafts = [...this.drafts.values()];
     this.drafts.clear();
     for (const { draft } of drafts)

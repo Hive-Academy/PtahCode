@@ -23,6 +23,7 @@ import {
 } from '@ptah-extension/worker-protocol';
 import { MachinesRpcHandlers, mapMachineError } from './machines-rpc.handlers';
 import { SshWorkerCommandError } from './ssh-worker-commands';
+import { unavailableChat } from './chat-ipc';
 import { MachineServiceError, type MachinesService } from './machines-service';
 import { SshHostTrustError } from './ssh-host-trust';
 import type { RpcHandler } from '@ptah-extension/vscode-core';
@@ -187,7 +188,7 @@ const chatInputs = Object.entries(chatCalls).map(
 );
 
 describe('machines:chat without a bound chat connection', () => {
-  const { invoke } = register({});
+  const { invoke } = register({ chat: unavailableChat });
   const refused = { errorCode: 'INVALID_PARAMS' };
 
   it.each(chatInputs)(
@@ -394,6 +395,7 @@ describe('validated machine dispatch', () => {
         async (_id: string, method: keyof typeof callResults) =>
           callResults[method],
       ),
+      chat: jest.fn(unavailableChat),
       attach: jest.fn(async () => attached),
       detach: jest.fn(async () => ({ detached: true })),
       draftCreate: jest.fn(async () => draft),

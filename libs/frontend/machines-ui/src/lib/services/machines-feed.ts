@@ -1,5 +1,6 @@
 import { Injectable } from '@angular/core';
 import type { MessageHandler } from '@ptah-extension/core';
+import { z } from 'zod';
 import {
   MACHINE_CONNECTION_STATES,
   MACHINE_STATE_REASONS,
@@ -20,6 +21,83 @@ const CONNECTION_STATES: ReadonlySet<string> = new Set(
   MACHINE_CONNECTION_STATES,
 );
 const STATE_REASONS: ReadonlySet<string> = new Set(MACHINE_STATE_REASONS);
+
+const id = z.string().min(1);
+const counter = z.int().nonnegative();
+const chatOrigin = {
+  workerId: id,
+  connectionGeneration: counter,
+  profile: z.literal(2),
+};
+const chatView = {
+  ...chatOrigin,
+  workspaceId: id,
+  sessionId: id,
+  ownerId: id,
+  leaseId: id,
+};
+/** `chat` key of `machines:state`: facts about the chat connection. */
+const machineChatSchema = z.strictObject({
+  machineId: id,
+  chat: z.discriminatedUnion('kind', [
+    z.strictObject({
+      kind: z.literal('state'),
+      connected: z.boolean(),
+      workerId: id.nullable(),
+      connectionGeneration: counter,
+      profile: z.union([z.literal(1), z.literal(2)]).nullable(),
+      workspaceIds: z.array(id),
+    }),
+    z.strictObject({
+      kind: z.literal('work'),
+      ...chatOrigin,
+      epoch: id,
+      revision: counter,
+      ref: z.strictObject({ workspaceId: id, workId: id, generation: counter }),
+    }),
+    z.strictObject({
+      kind: z.literal('capacity'),
+      ...chatOrigin,
+      capacity: z.strictObject({
+        limit: counter,
+        used: counter,
+        revision: counter,
+      }),
+    }),
+  ]),
+});
+/** `chat` key of `machines:event`: data for one leased session view. */
+const viewChatSchema = z.strictObject({
+  machineId: id,
+  chat: z.discriminatedUnion('kind', [
+    z.strictObject({
+      kind: z.literal('event'),
+      ...chatView,
+      epoch: id,
+      seq: z.int().positive(),
+      type: id,
+      payload: z.unknown(),
+    }),
+    z.strictObject({
+      kind: z.literal('snapshot'),
+      ...chatView,
+      // The session store validates the events and the work items.
+      attach: z.looseObject({
+        mode: z.literal('snapshot'),
+        events: z.array(z.unknown()),
+        watermark: counter,
+      }),
+    }),
+    z.strictObject({
+      kind: z.literal('interrupted'),
+      ...chatView,
+      error: z.looseObject({ code: id, reason: z.string() }),
+    }),
+  ]),
+});
+export type MachineChatPush =
+  z.infer<typeof machineChatSchema> | z.infer<typeof viewChatSchema>;
+export type MachineChatListener = (push: MachineChatPush) => void;
 
 /**
  * Receives the two remote-machine pushes Electron main sends
@@ -43,6 +121,7 @@ export class MachinesFeed implements MessageHandler {
 
   private readonly eventListeners = new Set<MachinesEventListener>();
   private readonly stateListeners = new Set<MachinesStateListener>();
+  private readonly chatListeners = new Set<MachineChatListener>();
 
   /** Receive every valid `machines:event`. Returns the unsubscribe. */
   public onEvent(listener: MachinesEventListener): () => void {
@@ -60,7 +139,26 @@ export class MachinesFeed implements MessageHandler {
     };
   }
 
+  /**
+   * Receive every valid chat push of both message types. These pushes never
+   * reach the event and state listeners. A view push can arrive before the
+   * reply of its attach call: match it by `leaseId`. Returns the unsubscribe.
+   */
+  public onChat(listener: MachineChatListener): () => void {
+    this.chatListeners.add(listener);
+    return () => {
+      this.chatListeners.delete(listener);
+    };
+  }
+
   public handleMessage(message: { type: string; payload?: unknown }): void {
+    const raw = asRecord(message.payload);
+    if (raw !== null && Object.hasOwn(raw, 'chat')) {
+      const push = parseMachineChatPush(message.type, raw);
+      if (push === null) return;
+      for (const listener of [...this.chatListeners]) listener(push);
+      return;
+    }
     if (message.type === MESSAGE_TYPES.MACHINES_EVENT) {
       const event = parseMachinesEvent(message.payload);
       if (event === null) return;
@@ -87,6 +185,19 @@ function isNonEmptyString(value: unknown): value is string {
 
 function isTimestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function parseMachineChatPush(
+  type: string,
+  payload: unknown,
+): MachineChatPush | null {
+  const schema =
+    type === MESSAGE_TYPES.MACHINES_EVENT
+      ? viewChatSchema
+      : type === MESSAGE_TYPES.MACHINES_STATE
+        ? machineChatSchema
+        : null;
+  return schema?.safeParse(payload).data ?? null;
 }
 
 /**

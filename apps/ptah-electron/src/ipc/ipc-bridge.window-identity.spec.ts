@@ -6,7 +6,7 @@ import type { DependencyContainer } from 'tsyringe';
 import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import { currentRpcSource } from '@ptah-extension/rpc-handlers';
 import { ReplayRecorder } from '../replay/replay-recorder';
-import { IpcBridge } from './ipc-bridge';
+import { currentMachinesDocument, IpcBridge } from './ipc-bridge';
 
 const nativeContents = new Map<number, Contents>();
 const listeners = new Map<string, (...args: unknown[]) => unknown>();
@@ -80,6 +80,7 @@ function setup() {
     owner,
     successor,
     deliver,
+    handleMessage,
     recordPush,
     replace: () => {
       current = successor;
@@ -176,4 +177,66 @@ it('stops delivery on replacement while still observing the original owner until
   expect(destroyed).not.toHaveBeenCalled();
   owner.destroy();
   expect(destroyed).toHaveBeenCalledTimes(1);
+});
+
+describe('the document of a machines call', () => {
+  async function callFrom(
+    { bridge, owner, handleMessage }: ReturnType<typeof setup>,
+    method: string,
+    during: () => void = () => undefined,
+  ) {
+    bridge.initialize();
+    let seen: ReturnType<typeof currentMachinesDocument> = null;
+    handleMessage.mockImplementationOnce(async () => {
+      during();
+      await Promise.resolve();
+      seen = currentMachinesDocument();
+      return { success: true, data: currentRpcSource() };
+    });
+    await listeners.get('rpc')?.(
+      { sender: owner, senderFrame: owner.mainFrame },
+      { type: 'rpc:call', payload: { method, params: {}, correlationId: 'c' } },
+    );
+    return seen as ReturnType<typeof currentMachinesDocument>;
+  }
+
+  it('is known only during a machines call of the main window', async () => {
+    const h = setup();
+    const first = await callFrom(h, 'machines:chat');
+    expect(first).toMatchObject({ webContentsId: h.owner.id });
+    expect(await callFrom(h, 'machines:list')).toBe(first);
+    expect(await callFrom(h, 'session:list')).toBeNull();
+    expect(currentMachinesDocument()).toBeNull();
+    expect(first?.send({ type: 'example' })).toBe(true);
+    expect(h.deliver).not.toHaveBeenCalledWith({ type: 'example' });
+  });
+
+  it.each([
+    ['reload', (owner: Contents) => owner.reload()],
+    ['navigation', (owner: Contents) => owner.emit('did-navigate')],
+    ['crash', (owner: Contents) => owner.emit('render-process-gone')],
+    ['destruction', (owner: Contents) => owner.destroy()],
+  ])('ends once on %s', async (_name, end) => {
+    const h = setup();
+    const document = await callFrom(h, 'machines:chat');
+    const gone = jest.fn();
+    document?.onGone(gone);
+    end(h.owner);
+    end(h.owner);
+    expect(gone).toHaveBeenCalledTimes(1);
+    expect(document?.send({ type: 'late' })).toBe(false);
+    document?.onGone(gone);
+    expect(gone).toHaveBeenCalledTimes(2);
+    expect(h.owner.listenerCount('did-navigate')).toBe(0);
+    expect(h.owner.listenerCount('render-process-gone')).toBe(0);
+  });
+
+  it('keeps a call on its own document when the page reloads during it', async () => {
+    const h = setup();
+    const document = await callFrom(h, 'machines:chat', () => h.owner.reload());
+    expect(document?.send({ type: 'late' })).toBe(false);
+    const next = await callFrom(h, 'machines:chat');
+    expect(next?.document).not.toBe(document?.document);
+    expect(next?.send({ type: 'example' })).toBe(true);
+  });
 });

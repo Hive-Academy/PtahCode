@@ -9,7 +9,16 @@ import type {
 import { z } from 'zod';
 import { createRemoteTranscriptProject } from '../utils/remote-transcript';
 
-export type UITransport = (owner: Owner, intent: Intent) => Promise<Delivery>;
+export type UITransport = ((
+  owner: Owner,
+  intent: Intent,
+) => Promise<Delivery>) & {
+  /**
+   * Transports with the same scope share their submitted drafts. Without a
+   * scope, only the adapters of this transport share them.
+   */
+  readonly draftScope?: object;
+};
 
 export interface RemoteChatScope {
   readonly owner: Owner;
@@ -136,6 +145,31 @@ function sameWork(expected: Ref, current: Ref | null): boolean {
   );
 }
 
+/**
+ * Submitted draft revisions of each view owner and project. They outlive an
+ * adapter, because a reconnect or a rebind builds a new adapter for the same
+ * draft while the first delivery can still be uncertain.
+ */
+const submittedDrafts = new WeakMap<object, Map<string, Set<number>>>();
+
+function submittedBy(
+  { ownerId, target: { location } }: RemoteOwner,
+  transport: UITransport,
+): Set<number> {
+  const scope = transport.draftScope ?? transport;
+  const owners = submittedDrafts.get(scope) ?? new Map<string, Set<number>>();
+  submittedDrafts.set(scope, owners);
+  const key = JSON.stringify([
+    ownerId,
+    location.machineId,
+    location.workerId,
+    location.workspaceId,
+  ]);
+  const revisions = owners.get(key) ?? new Set<number>();
+  owners.set(key, revisions);
+  return revisions;
+}
+
 const LIFECYCLE_OPS: ReadonlySet<Op> = new Set<Op>([
   'retryConnection',
   'open',
@@ -150,7 +184,7 @@ export class RemoteChatAdapter {
   private readonly owner: RemoteOwner;
   private readonly generation: number;
   private readonly key: string;
-  private readonly sentDrafts = new Set<number>();
+  private readonly sentDrafts: Set<number>;
   private project: ReturnType<typeof createRemoteTranscriptProject> | null;
 
   public constructor(
@@ -164,6 +198,7 @@ export class RemoteChatAdapter {
     this.owner = ownerSchema.parse(scope.owner);
     this.generation = counter.parse(scope.connectionGeneration);
     this.key = viewKey(this.owner);
+    this.sentDrafts = submittedBy(this.owner, transport);
     this.project = createRemoteTranscriptProject(this.owner);
   }
 
