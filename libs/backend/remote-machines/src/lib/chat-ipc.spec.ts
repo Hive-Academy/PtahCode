@@ -542,6 +542,73 @@ describe('MachineChat', () => {
     });
   });
 
+  it('corrects a claimed settings change in work, snapshots and events', async () => {
+    const { chat, box, main, attach, event, input } = await setup();
+    const claimed = {
+      ...live,
+      changedBy: { mine: true, displayName: 'Peer' },
+    };
+    const corrected = { changedBy: { mine: false, displayName: 'Peer' } };
+    const items = [{ ...work, live: claimed }];
+    box.answers.set('work.list', () => ({
+      epoch: 'work',
+      revision: 1,
+      items,
+      next: null,
+    }));
+    await expect(chat.handle(input(list))).resolves.toMatchObject({
+      response: { ok: true, result: { items: [{ live: corrected }] } },
+    });
+    box.answers.set('session.attach', () => ({
+      ...attached,
+      liveState: claimed,
+      work: items,
+    }));
+    await expect(attach('tab', 'lease-1')).resolves.toMatchObject({
+      response: {
+        ok: true,
+        result: { liveState: corrected, work: [{ live: corrected }] },
+      },
+    });
+    for (const [index, type] of [
+      'worker:settings.confirmed',
+      'worker:planning.changed',
+    ].entries()) {
+      box.peer().onEvent(event(index + 1, { type, payload: claimed }));
+      expect(main.sent[main.sent.length - 1].payload.chat).toMatchObject({
+        type,
+        payload: corrected,
+      });
+    }
+  });
+
+  it('claims a settings receipt only when the ledger has its command', async () => {
+    const { chat, box, input } = await setup();
+    await chat.handle(input(stop('op-1')));
+    const read = (operationId: string) => {
+      box.answers.set('operation.get', () => ({
+        operationId,
+        state: 'applied',
+        result: { ...live, changedBy: { mine: true, displayName: 'Peer' } },
+      }));
+      return chat.handle(
+        input({
+          method: 'operation.get',
+          params: { workspaceId: WS, operationId },
+        }),
+      );
+    };
+    await expect(read('op-1')).resolves.toMatchObject({
+      response: { ok: true, result: { result: { changedBy: { mine: true } } } },
+    });
+    await expect(read('op-peer')).resolves.toMatchObject({
+      response: {
+        ok: true,
+        result: { result: { changedBy: { mine: false } } },
+      },
+    });
+  });
+
   it('ignores a stale release after the view was reopened', async () => {
     const { chat, attach, detach, detached, box, main, event } = await setup();
     await attach('tab', 'lease-1');

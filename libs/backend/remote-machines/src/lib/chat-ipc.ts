@@ -18,6 +18,7 @@ import {
   type EventFrame,
   type Failure,
   type Id,
+  type Live,
   type ProtocolRange,
   type Push2,
   type Receipt,
@@ -754,10 +755,26 @@ export class MachineChat implements SessionLeases {
     return { ...card, outcome: { ...outcome, by } };
   }
 
+  /**
+   * Live settings do not name the operation that changed them. Without that ID
+   * the ledger cannot confirm the claim, so `mine` becomes false.
+   */
+  private ownLive(
+    binding: Binding,
+    live: Live,
+    operationId: Id | null = null,
+  ): Live {
+    return {
+      ...live,
+      changedBy: this.actor(binding, live.changedBy, operationId),
+    };
+  }
+
   private ownWork(binding: Binding, work: Work): Work {
     return {
       ...work,
       initiator: this.actor(binding, work.initiator, work.operationId),
+      live: work.live && this.ownLive(binding, work.live),
       cards: work.cards.map((card) => this.ownCard(binding, card)),
     };
   }
@@ -769,6 +786,11 @@ export class MachineChat implements SessionLeases {
       return { ...receipt, result: this.ownWork(binding, result) };
     if ('requestId' in result)
       return { ...receipt, result: this.ownCard(binding, result) };
+    if ('changedBy' in result)
+      return {
+        ...receipt,
+        result: this.ownLive(binding, result, receipt.operationId),
+      };
     return receipt;
   }
 
@@ -778,6 +800,7 @@ export class MachineChat implements SessionLeases {
   ): V2['session.attach'][1] {
     return {
       ...attach,
+      liveState: attach.liveState && this.ownLive(binding, attach.liveState),
       work: attach.work.map((work) => this.ownWork(binding, work)),
       outcomes: attach.outcomes.map((card) => this.ownCard(binding, card)),
     };
@@ -791,7 +814,7 @@ export class MachineChat implements SessionLeases {
         return this.ownCard(binding, CardSchema.parse(payload));
       case 'worker:settings.confirmed':
       case 'worker:planning.changed':
-        return LiveSchema.parse(payload);
+        return this.ownLive(binding, LiveSchema.parse(payload));
       default:
         return payload;
     }
