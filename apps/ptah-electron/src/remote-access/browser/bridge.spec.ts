@@ -2755,6 +2755,7 @@ describe('wake probe (A1)', () => {
       doc: Document;
       win: EventTarget;
       socket: FakeSocket;
+      fetch: jest.Mock;
       overlayOpen: () => boolean;
       overlayTitle: () => string;
       retryButton: () => HTMLElement | null;
@@ -2847,6 +2848,7 @@ describe('wake probe (A1)', () => {
         doc,
         win: target,
         socket,
+        fetch: fakeWin.fetch,
         overlayOpen: tabOverlayOpen,
         overlayTitle: tabOverlayTitle,
         retryButton: tabRetryButton,
@@ -2989,6 +2991,102 @@ describe('wake probe (A1)', () => {
       tabB.dispatchWakeBurst();
       jest.advanceTimersByTime(60_000);
       expect(FakeSocket.instances).toHaveLength(4);
+    });
+
+    it('a hidden tab with a pending retry does not take over a tab opened later', async () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const hostAuth = hostAuthFactory();
+      const tabA = loadTab();
+      tabA.fetch.mockImplementation(() =>
+        sessionReply(200, { status: 'valid' }),
+      );
+      hostAuth(tabA.socket);
+
+      // Tab A goes hidden, loses its link and arms its 1 s retry; tab B opens and is live.
+      setVisibilityState('hidden', tabA.doc);
+      tabA.doc.dispatchEvent(new Event('visibilitychange'));
+      tabA.socket.serverClose(1006);
+      await flush();
+      const tabB = loadTab();
+      hostAuth(tabB.socket);
+      expect(FakeSocket.instances).toHaveLength(2);
+
+      // The retry falls due while hidden: no socket, also not on hidden wake events.
+      jest.advanceTimersByTime(60_000);
+      tabA.dispatchWakeBurst();
+      jest.advanceTimersByTime(60_000);
+      expect(FakeSocket.instances).toHaveLength(2);
+      expect(tabB.socket.readyState).toBe(1);
+      expect(tabB.overlayOpen()).toBe(false);
+
+      // Visible again: one socket, at once.
+      setVisibilityState('visible', tabA.doc);
+      tabA.dispatchWakeBurst();
+      expect(FakeSocket.instances).toHaveLength(3);
+      hostAuth(lastSocket());
+      expect(tabA.overlayOpen()).toBe(false);
+      expect(tabB.overlayTitle()).toBe('Opened on another tab or device');
+      jest.advanceTimersByTime(60_000);
+      expect(FakeSocket.instances).toHaveLength(3);
+    });
+
+    it('a probe that fails while the tab is hidden does not take over a tab opened later', async () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const hostAuth = hostAuthFactory();
+      const tabA = loadTab();
+      tabA.fetch.mockImplementation(() =>
+        sessionReply(200, { status: 'valid' }),
+      );
+      hostAuth(tabA.socket);
+
+      // Tab A sends a probe on a dead link that reports no close, then goes hidden.
+      tabA.win.dispatchEvent(new Event('online'));
+      expect(sentPings(tabA.socket)).toHaveLength(1);
+      setVisibilityState('hidden', tabA.doc);
+      tabA.doc.dispatchEvent(new Event('visibilitychange'));
+
+      // The probe deadline (5 s) detaches the dead socket and opens no new one.
+      jest.advanceTimersByTime(5_000);
+      expect(tabA.socket.readyState).toBe(3);
+      expect(FakeSocket.instances).toHaveLength(1);
+      const tabB = loadTab();
+      hostAuth(tabB.socket);
+      jest.advanceTimersByTime(10_000);
+      expect(FakeSocket.instances).toHaveLength(2);
+      expect(tabB.socket.readyState).toBe(1);
+
+      // Visible inside the 30 s cooldown of the failed probe: still one socket, at once.
+      setVisibilityState('visible', tabA.doc);
+      tabA.dispatchWakeBurst();
+      expect(FakeSocket.instances).toHaveLength(3);
+
+      // The hidden time did not raise the backoff: a failed attempt retries after 1 s.
+      lastSocket().serverClose(1006);
+      await flush();
+      jest.advanceTimersByTime(999);
+      expect(FakeSocket.instances).toHaveLength(3);
+      jest.advanceTimersByTime(1);
+      expect(FakeSocket.instances).toHaveLength(4);
+      hostAuth(lastSocket());
+      expect(tabA.overlayOpen()).toBe(false);
+    });
+
+    it('a visible tab still reconnects by its retry timer without a wake event', async () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const tab = loadTab();
+      tab.fetch.mockImplementation(() =>
+        sessionReply(200, { status: 'valid' }),
+      );
+      authOkPing(tab.socket);
+      tab.socket.serverClose(1006);
+      await flush();
+
+      jest.advanceTimersByTime(999);
+      expect(FakeSocket.instances).toHaveLength(1);
+      jest.advanceTimersByTime(1);
+      expect(FakeSocket.instances).toHaveLength(2);
+      authOkPing();
+      expect(tab.overlayOpen()).toBe(false);
     });
 
     it('keeps retrying when a single tab reloads while the host is down', async () => {

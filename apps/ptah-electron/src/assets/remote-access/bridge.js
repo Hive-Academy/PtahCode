@@ -1371,6 +1371,9 @@
           expireOutage();
           return;
         }
+        // The host keeps one connection per device: a hidden page that reconnects closes the
+        // tab in use. It waits here with no retry timer, and onWake connects at once.
+        if (document.visibilityState === 'hidden') return;
         connect();
       },
       Math.max(0, fireAt - Date.now()),
@@ -1594,6 +1597,8 @@
     cancelSessionCheck();
     clearTimers();
     showOverlay('reconnecting');
+    // A hidden page waits for onWake (see armRetry).
+    if (document.visibilityState === 'hidden') return;
     connect();
   }
 
