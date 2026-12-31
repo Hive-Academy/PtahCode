@@ -233,6 +233,30 @@ describe('Bots page Talk to bot integration', () => {
       expect(start).not.toHaveBeenCalled();
     });
 
+    it('reads a selected bot again when a link opens it, because the draft card can change it', async () => {
+      const off = new RpcResult(true, {
+        record: { ...record, enabled: false },
+        diagnostics: [],
+        executionAvailable: true,
+      });
+      get.mockResolvedValueOnce(off).mockResolvedValueOnce(off);
+      const { queryParamMap } = await openWith({ botId: record.id });
+      expect(get).toHaveBeenCalledTimes(1);
+
+      for (const [params, reads] of [
+        [{ botId: record.id }, 2],
+        [{ botId: record.id, mode: 'talk' }, 3],
+      ] as const) {
+        queryParamMap.next(convertToParamMap(params));
+        for (let i = 0; i < 4; i++) {
+          fixture.detectChanges();
+          await fixture.whenStable();
+        }
+        expect(get).toHaveBeenCalledTimes(reads);
+      }
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+
     it('opens a second link while the page stays open', async () => {
       const { queryParamMap } = await openWith({});
       expect(get).not.toHaveBeenCalled();

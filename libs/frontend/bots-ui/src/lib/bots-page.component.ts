@@ -587,7 +587,7 @@ export class BotsPageComponent {
       ''
     );
   }
-  protected async talkToBot(id: string): Promise<void> {
+  protected async talkToBot(id: string, reload = false): Promise<void> {
     if (this.busy() || !this.store.canTalk()) return;
     this.workspaceNotice.set('');
     this.navigating.set(true);
@@ -599,7 +599,7 @@ export class BotsPageComponent {
       ) {
         return;
       }
-      if (id !== this.store.selected()?.id) {
+      if (reload || id !== this.store.selected()?.id) {
         await this.store.select(id);
       }
       if (generation !== this.workspaceGeneration) return;
@@ -649,9 +649,15 @@ export class BotsPageComponent {
       }
       return;
     }
-    await (link.talk && this.store.canTalk()
-      ? this.talkToBot(link.id)
-      : this.selectBot(link.id));
+    // The draft card changes bots on the host, so a selected record can be old.
+    if (link.talk && this.store.canTalk()) {
+      await this.talkToBot(link.id, true);
+      return;
+    }
+    const reload = link.id === this.store.selected()?.id;
+    await this.selectBot(link.id);
+    // Unsaved edits stay: the store does not read the bot again over them.
+    if (reload) await this.store.select(link.id);
   }
   private conversationHasActiveWork(): boolean {
     return conversationHasActiveWork(
