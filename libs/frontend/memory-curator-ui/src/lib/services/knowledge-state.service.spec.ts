@@ -564,6 +564,48 @@ describe('KnowledgeStateService', () => {
       expect(service.reviewDocuments()).toEqual([]);
     });
 
+    it('drops a review of b1 that was opened again after b2 was chosen', async () => {
+      rpc.listBases.mockResolvedValue({ bases: [base('b1'), base('b2')] });
+      // s1 stays in the list of b2, and the review still points at s1, so
+      // only the base comparison can drop the late read.
+      rpc.listSources.mockImplementation((baseId: string) =>
+        Promise.resolve({
+          sources:
+            baseId === 'b1'
+              ? [source('s1', 'b1')]
+              : [source('s1', 'b2'), source('s2', 'b2')],
+        }),
+      );
+      await service.refreshBases();
+      const releases: Array<() => void> = [];
+      rpc.getReview.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            releases.push(() =>
+              resolve({
+                sourceId: 's1',
+                syncState: 'review',
+                documents: [reviewDoc('d1')],
+                rejectedCount: 0,
+                flaggedCount: 0,
+                pendingChunkCount: 0,
+              }),
+            );
+          }),
+      );
+
+      const first = service.openReview('s1', 'b1');
+      await service.selectBase('b2');
+      const again = service.openReview('s1', 'b1');
+      releases.forEach((release) => release());
+      await Promise.all([first, again]);
+
+      expect(service.selectedBaseId()).toBe('b2');
+      expect(service.reviewSourceId()).toBeNull();
+      expect(service.reviewState()).not.toBe('ready');
+      expect(service.reviewDocuments()).toEqual([]);
+    });
+
     it('keeps the review of s2 when the first read of s1 ends late', async () => {
       rpc.listBases.mockResolvedValue({ bases: [base('b1'), base('b2')] });
       rpc.listSources.mockImplementation((baseId: string) =>
