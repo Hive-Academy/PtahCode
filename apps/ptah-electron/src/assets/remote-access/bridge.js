@@ -215,6 +215,31 @@
     }
   }
 
+  function readPairingId() {
+    const result = readStorage(PAIRING_ID_KEY);
+    return result.ok && typeof result.value === 'string' && result.value
+      ? result.value
+      : null;
+  }
+
+  /**
+   * The page runs the renderer of another pairing than the one in use: it holds
+   * that pairing's text and cannot store new text. It must not stay.
+   */
+  function pairingChanged() {
+    return (
+      modulesStarted &&
+      (authToken !== startedToken || readPairingId() !== startedPairingId)
+    );
+  }
+
+  /** Another tab signed out or paired again: leave the old view at once. */
+  function onStorageChange(event) {
+    if (!modulesStarted || stopped) return;
+    if (event.key !== null && event.key !== STORAGE_KEYS.token) return;
+    if (readToken() !== startedToken) reloadPage();
+  }
+
   function readToken() {
     const result = readStorage(STORAGE_KEYS.token);
     return result.ok && typeof result.value === 'string' && result.value
@@ -504,6 +529,14 @@
   let supportsPing = false;
   let started = false;
   let modulesStarted = false;
+  /**
+   * The token this connection authenticated with, and the token and pairing id
+   * the loaded renderer started with. The renderer keeps unsent chat text for
+   * that pairing only (never logged or sent anywhere).
+   */
+  let authToken = null;
+  let startedToken = null;
+  let startedPairingId = null;
   let moduleLoadFailed = false;
   let mainLoaded = false;
   let stopped = false;
@@ -883,10 +916,12 @@
     const nextConfig = buildConfig(frame.config, frame.capabilities);
     if (
       modulesStarted &&
-      window.ptahConfig &&
-      capabilitiesKey(window.ptahConfig.remoteCapabilities) !==
-        capabilitiesKey(nextConfig.remoteCapabilities)
+      (pairingChanged() ||
+        (window.ptahConfig &&
+          capabilitiesKey(window.ptahConfig.remoteCapabilities) !==
+            capabilitiesKey(nextConfig.remoteCapabilities)))
     ) {
+      // Also another pairing: the renderer keeps the unsent text of the old one.
       // Another permission snapshot means another host build or setting. The
       // loaded renderer code and its mounted controls read the old one, so
       // start clean. Nothing reaches the old page and no reconnect push goes to
@@ -929,6 +964,8 @@
 
   function startModules() {
     modulesStarted = true;
+    startedToken = authToken;
+    startedPairingId = readPairingId();
     let index = 0;
     const next = function () {
       if (index >= moduleList.length) {
@@ -972,6 +1009,7 @@
       return;
     }
     socket = ws;
+    authToken = token;
     authed = false;
     supportsPing = false;
     clearProbeState();
@@ -1904,6 +1942,7 @@
     document.addEventListener('freeze', onFreeze);
     window.addEventListener('pageshow', onWake);
     window.addEventListener('online', onWake);
+    window.addEventListener('storage', onStorageChange);
     window.addEventListener('focus', onWake);
     window.addEventListener('blur', markAway);
     showOverlay('connecting');

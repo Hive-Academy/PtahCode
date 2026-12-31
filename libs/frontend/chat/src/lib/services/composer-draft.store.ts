@@ -78,8 +78,11 @@ export class ComposerDraftStore {
   >();
   /** The number of the last save per tab; it only grows. */
   private readonly revisions = new Map<string, number>();
-  /** Remote client only: the number of sends in flight per tab. */
-  private readonly sending = new Map<string, number>();
+  /**
+   * Remote client only: the text of each send in flight, per tab, trimmed. Such
+   * text is not stored, so it cannot return after a reload; any other text is.
+   */
+  private readonly sending = new Map<string, string[]>();
 
   constructor() {
     const unsubscribe = this.tabManager.onTabClosed(({ tabId }) => {
@@ -214,12 +217,14 @@ export class ComposerDraftStore {
 
   /**
    * A send can take many seconds, and a phone can discard the page before the
-   * reply. The submitted text must not return after a reload, or the user sends
-   * it twice. So nothing is stored for the tab until `endSend`.
+   * reply. The submitted `texts` must not return after a reload, or the user
+   * sends them twice. So they are not stored until `endSend`. Any other text,
+   * such as an edit typed during the send, is stored as usual.
    */
-  beginSend(tabId: string): void {
+  beginSend(tabId: string, texts: readonly string[]): void {
     if (!this.remoteDrafts) return;
-    this.sending.set(tabId, (this.sending.get(tabId) ?? 0) + 1);
+    const marks = texts.map((text) => text.trim()).filter(Boolean);
+    this.sending.set(tabId, [...(this.sending.get(tabId) ?? []), ...marks]);
     this.forgetStored(tabId);
   }
 
@@ -227,14 +232,16 @@ export class ComposerDraftStore {
    * Stores what is still unsent: a kept draft, or text typed during the send.
    * At once, because the page can already be hidden and about to be discarded.
    */
-  endSend(tabId: string): void {
+  endSend(tabId: string, texts: readonly string[]): void {
     if (!this.remoteDrafts) return;
-    const left = (this.sending.get(tabId) ?? 0) - 1;
-    if (left > 0) {
-      this.sending.set(tabId, left);
-      return;
+    const marks = this.sending.get(tabId);
+    if (marks) {
+      for (const text of texts.map((entry) => entry.trim()).filter(Boolean)) {
+        const at = marks.indexOf(text);
+        if (at >= 0) marks.splice(at, 1);
+      }
+      if (marks.length === 0) this.sending.delete(tabId);
     }
-    this.sending.delete(tabId);
     if (this.get(tabId)) this.persistNow(tabId);
   }
 
@@ -247,7 +254,10 @@ export class ComposerDraftStore {
     });
   }
 
-  /** At once: a late write must not bring back sent or erased text. */
+  /**
+   * At once: a late write must not bring back sent or erased text. Only text
+   * this page stored goes (see `RemoteDraftStorage.remove`).
+   */
   private forgetStored(tabId: string): void {
     this.cancelPersist(tabId);
     this.remoteDrafts?.remove(tabId);
@@ -269,10 +279,15 @@ export class ComposerDraftStore {
   /** Stores the current text, not the text at the time of the save. */
   private persistNow(tabId: string): void {
     this.cancelPersist(tabId);
-    if (this.sending.has(tabId)) return;
     // Not `draftForClose`: with two composers on one tab, that is the value of
     // the last one registered, not of the last one edited.
-    this.remoteDrafts?.write(tabId, this.get(tabId)?.text ?? '');
+    const text = this.get(tabId)?.text ?? '';
+    // Text that is being sent stays out; the removal is for the stored copy.
+    if (this.sending.get(tabId)?.includes(text.trim())) {
+      this.remoteDrafts?.remove(tabId);
+      return;
+    }
+    this.remoteDrafts?.write(tabId, text);
   }
 
   /**

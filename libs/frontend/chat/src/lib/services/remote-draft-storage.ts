@@ -3,7 +3,10 @@
  * of that browser. Text only: never files, images or upload ids.
  *
  * Each chat has its own entry, so two browser tabs cannot bring back or lose
- * each other's drafts. For the same chat the last write (or removal) wins.
+ * each other's drafts. For the same chat the last write wins. A page removes
+ * only text that it wrote or read itself: the entry holds the newest unsent
+ * text, and a removal for text that has gone out must not take a newer edit
+ * of another page with it.
  *
  * Only pair.js writes the pairing id. Older devices have a token alone.
  */
@@ -49,6 +52,8 @@ export class RemoteDraftStorage {
   private readonly pairingToken: string | null = null;
   private readonly pairingId: string | null = null;
   private readonly ownPrefix: string | null = null;
+  /** Per chat, the text this page last wrote or read: the only text it removes. */
+  private readonly ownText = new Map<string, string>();
 
   constructor(host: { readonly localStorage: DraftStorage } = window) {
     try {
@@ -69,36 +74,49 @@ export class RemoteDraftStorage {
   }
 
   read(tabId: string): string | undefined {
-    return this.whilePaired(
+    const text = this.whilePaired(
       (storage, ownPrefix) => readEntry(storage, ownPrefix + tabId)?.text,
     );
+    if (text !== undefined) this.ownText.set(tabId, text);
+    return text;
   }
 
   /** Blank or too long text removes the entry: an older version must not return. */
   write(tabId: string, text: string): void {
+    if (!isStorableText(text)) {
+      this.remove(tabId);
+      return;
+    }
     this.whilePaired((storage, ownPrefix) => {
       const key = ownPrefix + tabId;
-      if (!isStorableText(text)) {
-        storage.removeItem(key);
-        return;
-      }
       const draft: StoredDraft = { text, updatedAt: Date.now() };
       try {
         storage.setItem(key, JSON.stringify(draft));
+        this.ownText.set(tabId, text);
       } catch {
         // degradation-audit: optional-capability — the storage is full; the
         // draft stays in memory and its older version must not return
         storage.removeItem(key);
+        this.ownText.delete(tabId);
         return;
       }
       evictOldest(storage, ownPrefix, key);
     });
   }
 
+  /**
+   * Removes the entry of a chat if it still holds the text this page wrote or
+   * read. A different text is a newer edit of another page and stays.
+   */
   remove(tabId: string): void {
-    this.whilePaired((storage, ownPrefix) =>
-      storage.removeItem(ownPrefix + tabId),
-    );
+    const own = this.ownText.get(tabId);
+    this.ownText.delete(tabId);
+    this.whilePaired((storage, ownPrefix) => {
+      const key = ownPrefix + tabId;
+      // An invalid entry is removed by the read.
+      const stored = readEntry(storage, key);
+      if (stored && stored.text === own) storage.removeItem(key);
+    });
   }
 
   /**

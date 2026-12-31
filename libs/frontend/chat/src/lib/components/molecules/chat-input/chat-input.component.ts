@@ -1185,7 +1185,13 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       // The loop forgets the words at a second cancel. Never replace words or
       // clips that arrived after the cancel.
       const { text, segments } = session.store.draft();
-      if (text.trim() || segments.some((s) => s.kind === 'clip')) return;
+      if (text.trim() || segments.some((s) => s.kind === 'clip')) {
+        // The composer shows the words only at the next render; a page that
+        // hides before that must still store them.
+        this.syncVoiceDraft();
+        this.saveDraft();
+        return;
+      }
     } else if (this._currentMessage() !== kept) return;
     session.loop.editDraft(session.cancelledText, { restored: true });
     session.store.setToast(null);
@@ -1780,7 +1786,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     }
     const inFlight = { tabId: sendingTabId, draft: submitted };
     this.sendsInFlight.add(inFlight);
-    if (sendingTabId) this.draftStore.beginSend(sendingTabId);
+    if (sendingTabId) this.draftStore.beginSend(sendingTabId, [submitted.text]);
 
     try {
       const sendAttachments = this.attachments.toSendOptions();
@@ -1815,7 +1821,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       return false;
     } finally {
       this.sendsInFlight.delete(inFlight);
-      if (sendingTabId) this.draftStore.endSend(sendingTabId);
+      if (sendingTabId) this.draftStore.endSend(sendingTabId, [submitted.text]);
     }
   }
 

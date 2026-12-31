@@ -499,7 +499,9 @@ describe('ChatVoiceRegistry', () => {
         const sent = finish();
         await flush();
         if (saved) drafts.save('a', saved);
-        expect(reloaded()).toBeUndefined();
+        // A newer text is stored at once, also while the send runs; text that
+        // is being sent is not.
+        expect(reloaded()?.text).toBe(keptText);
         settle({ success: true });
         expect(await sent).toBe('sent');
         expect(drafts.get('a')).toEqual(kept);
@@ -513,11 +515,11 @@ describe('ChatVoiceRegistry', () => {
           // Like the real composer, it settles its own send.
           send: async (text) => {
             const revision = drafts.revisionOf('a');
-            drafts.beginSend('a');
+            drafts.beginSend('a', [text]);
             unbind();
             drafts.save('a', { text: 'newer', files: [], images: [] });
             drafts.settleSend('a', { text, files: [], images: [] }, revision);
-            drafts.endSend('a');
+            drafts.endSend('a', [text]);
             return true;
           },
           takeDraft: jest.fn(),
@@ -594,15 +596,38 @@ describe('ChatVoiceRegistry', () => {
     it.each([
       ['a kept draft', { success: false, keepDraft: true }],
       ['an error', new Error('offline')],
-    ])('the text again after %s', async (_name, outcome) => {
+    ])('the whole text again after %s', async (_name, outcome) => {
       const { drafts, finish, settle } = await sending();
       const sent = finish();
       await flush();
       expect(stored()).toBeUndefined();
       settle(outcome);
       expect(await sent).toBe('failed');
-      expect(stored()).toBe('use');
+      // Read at once, as a hidden page is: no timer has run.
+      expect(stored()).toBe('use main');
       expectMarkReleased(drafts);
+    });
+
+    it('a newer edit, not the failed words, when the user typed during the send', async () => {
+      const { drafts, finish, settle } = await sending();
+      const sent = finish();
+      await flush();
+      drafts.save('a', { text: 'newer', files: [], images: [] });
+      settle({ success: false, keepDraft: true });
+      expect(await sent).toBe('failed');
+      expect(stored()).toBe('newer');
+    });
+
+    it('nothing of the failed words when the tab closed during the send', async () => {
+      const { tabs, finish, settle } = await sending();
+      const sent = finish();
+      await flush();
+      tabs.tabs.update((all) => all.filter((tab) => tab.id !== 'a'));
+      tabs.close('a');
+      await flush();
+      settle(new Error('offline'));
+      expect(await sent).toBe('failed');
+      expect(stored()).toBeUndefined();
     });
 
     it.each([
@@ -704,9 +729,9 @@ describe('ChatVoiceRegistry', () => {
         ['nothing of the sent words that the composer saves', 'use', undefined],
       ])('%s', async (_name, text, kept) => {
         const duringSend = (drafts: ComposerDraftStore) => {
-          drafts.beginSend('a');
+          drafts.beginSend('a', ['use']);
           drafts.save('a', { text, files: [], images: [] });
-          drafts.endSend('a');
+          drafts.endSend('a', ['use']);
         };
         const { session } = await shown(duringSend);
         expect(await session.loop.finishDraft()).toBe('sent');

@@ -1132,6 +1132,100 @@ describe('ambiguous failures and the session check', () => {
     expect(JSON.parse(lastSocket().sent[1])).toEqual(call);
   });
 
+  it('reloads instead of re-synchronising when the reconnect uses another pairing', async () => {
+    const env = load({ modules: ['./main-BBBB.js'] });
+    authOk();
+    document.head
+      .querySelector<HTMLScriptElement>('script[type="module"]')
+      ?.dispatchEvent(new Event('load'));
+    const old = lastSocket();
+
+    env.fetch.mockImplementation(() => sessionReply(200, { status: 'valid' }));
+    old.serverClose(1006);
+    await flush();
+    // Another tab paired again: a new token and pairing id.
+    window.localStorage.setItem(TOKEN_KEY, 'token-of-the-new-pairing');
+    window.localStorage.setItem(PAIRING_ID_KEY, 'id-2');
+    jest.advanceTimersByTime(1000);
+    expect(FakeSocket.instances).toHaveLength(2);
+    authOk();
+
+    expect(env.location.reload).toHaveBeenCalledTimes(1);
+    expect(env.messages).not.toContainEqual(
+      expect.objectContaining({ type: 'remote:reconnected' }),
+    );
+    expectOldPageCutOff(env, lastSocket());
+    jest.advanceTimersByTime(60_000);
+    expect(FakeSocket.instances).toHaveLength(2);
+  });
+
+  it('reloads when only the pairing id differs at the reconnect', async () => {
+    const env = load({ modules: ['./main-BBBB.js'] });
+    authOk();
+    document.head
+      .querySelector<HTMLScriptElement>('script[type="module"]')
+      ?.dispatchEvent(new Event('load'));
+    env.fetch.mockImplementation(() => sessionReply(200, { status: 'valid' }));
+    lastSocket().serverClose(1006);
+    await flush();
+    window.localStorage.setItem(PAIRING_ID_KEY, 'id-2');
+    jest.advanceTimersByTime(1000);
+    authOk();
+    expect(env.location.reload).toHaveBeenCalledTimes(1);
+  });
+
+  describe('a pairing change in another tab, seen by a running page', () => {
+    const started = (): ReturnType<typeof load> => {
+      const env = load({ modules: ['./main-BBBB.js'] });
+      authOk();
+      document.head
+        .querySelector<HTMLScriptElement>('script[type="module"]')
+        ?.dispatchEvent(new Event('load'));
+      return env;
+    };
+    const storageEvent = (key: string | null): void => {
+      window.dispatchEvent(new StorageEvent('storage', { key }));
+    };
+
+    it('leaves the old view after a sign-out in another tab', () => {
+      const env = started();
+      const live = lastSocket();
+      window.localStorage.removeItem(TOKEN_KEY);
+      window.localStorage.removeItem(PAIRING_ID_KEY);
+      storageEvent(TOKEN_KEY);
+      expect(env.location.reload).toHaveBeenCalledTimes(1);
+      expectOldPageCutOff(env, live);
+    });
+
+    it('leaves the old view after a new pairing in another tab', () => {
+      const env = started();
+      window.localStorage.setItem(TOKEN_KEY, 'token-of-the-new-pairing');
+      storageEvent(TOKEN_KEY);
+      expect(env.location.reload).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves the old view when another tab clears the storage', () => {
+      const env = started();
+      window.localStorage.clear();
+      storageEvent(null);
+      expect(env.location.reload).toHaveBeenCalledTimes(1);
+    });
+
+    it('stays on an unrelated key or an unchanged token', () => {
+      const env = started();
+      storageEvent('another.key');
+      storageEvent(TOKEN_KEY);
+      expect(env.location.reload).not.toHaveBeenCalled();
+    });
+
+    it('does nothing before the renderer started', () => {
+      const env = load({ modules: ['./main-BBBB.js'] });
+      window.localStorage.setItem(TOKEN_KEY, 'token-of-the-new-pairing');
+      storageEvent(TOKEN_KEY);
+      expect(env.location.reload).not.toHaveBeenCalled();
+    });
+  });
+
   it('queues remote:reconnected when a reconnect finishes before the main module loads', async () => {
     const env = load({ modules: ['./main-BBBB.js'] });
     authOk();

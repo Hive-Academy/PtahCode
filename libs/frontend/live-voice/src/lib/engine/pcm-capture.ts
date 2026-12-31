@@ -111,8 +111,11 @@ export class PcmCapture {
             this.sampleCount = MAX_WAV_BYTES;
           }
         } else if (kind === 'end' && id !== undefined) {
-          if (this.discardedIds.delete(id)) this.onClip(null);
-          else if (id === this.utteranceId) this.finishClip();
+          // After a newer utterance began, the acknowledgement of a discarded
+          // one is not about the current one: the loop must not hear it.
+          if (this.discardedIds.delete(id)) {
+            if (this.utteranceId === id + 1) this.onClip(null);
+          } else if (id === this.utteranceId) this.finishClip();
         }
       };
       this.source.connect(this.node);

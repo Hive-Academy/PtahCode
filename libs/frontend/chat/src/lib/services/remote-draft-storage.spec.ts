@@ -318,8 +318,26 @@ describe('RemoteDraftStorage', () => {
   ])('removes the older version when the text is %s', (_name, text) => {
     storage.put('a', entry('older'));
     storage.put('b', entry('other'));
-    openPage(storage).write('a', text);
+    const page = openPage(storage);
+    expect(page.read('a')).toBe('older');
+    page.write('a', text);
     expect(storage.tabIds()).toEqual(['b']);
+  });
+
+  it('removes only text that this page wrote or read', () => {
+    const first = openPage(storage);
+    const second = openPage(storage);
+    first.write('a', 'sent text');
+    second.write('a', 'newer text of another page');
+    // The first page removes its own sent text: the newer one stays.
+    first.remove('a');
+    expect(second.read('a')).toBe('newer text of another page');
+    // A page that never read or wrote an entry does not remove it, also blank.
+    openPage(storage).remove('a');
+    openPage(storage).write('a', ' ');
+    expect(storage.tabIds()).toEqual(['a']);
+    second.remove('a');
+    expect(storage.tabIds()).toEqual([]);
   });
 
   it('stores text of exactly the maximum length', () => {
@@ -332,10 +350,11 @@ describe('RemoteDraftStorage', () => {
   it('removes the older version when the storage is full', () => {
     storage.put('a', entry('older'));
     storage.put('b', entry('other'));
+    const page = openPage(storage);
     jest.spyOn(storage, 'setItem').mockImplementation(() => {
       throw new DOMException('full', 'QuotaExceededError');
     });
-    openPage(storage).write('a', 'newer');
+    page.write('a', 'newer');
     expect(storage.tabIds()).toEqual(['b']);
   });
 

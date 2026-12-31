@@ -19,6 +19,9 @@
   (sign-out, revoked, expired, access turned off from this browser), and the pair page on a new pairing (old drafts out, new id, new token, old drafts out again; if a step fails the device is not paired and no new id or token stays).
   Both remove every key with the prefix; the bridge also removes the pairing id. No other key is touched.
 - Two browser tabs on one chat: last write wins. A write or removal touches only its own chat.
+- One rule for what is stored: the entry holds the newest unsent text. A page removes only text that it wrote or read itself, and the text of a send in flight is kept out of the storage, not other text. So a late acknowledgement of a send cannot delete a newer edit of another tab, and text typed during a send is stored.
+- A failed or withdrawn voice send for a chat without a composer stores all the submitted words, unless the tab is gone or the user edited the draft since.
+- A running page follows its pairing: after a sign-out or a new pairing in another tab, or a reconnect with another token or pairing id, the bridge reloads the page before it re-synchronises.
 
 ## Accepted limits
 
@@ -28,7 +31,6 @@
 - Cross-tab races: the pairing check and the storage call are two steps. An old page that passed the check can still write once under its old id after a new
   pairing; nobody reads that entry, and the next page start removes it. Eviction at 51 entries can drop a chat that another tab updated at the same moment.
 - The token and the pairing id are read when the draft store is created, not when the bridge connects.
-- If the page dies during a send, text typed meanwhile is lost.
 - Newer text kept by a voice send, then shown by a composer that returns while voice stays on, is replaced by the empty voice draft (same on main; see follow-ups).
 
 ## Check
@@ -45,4 +47,4 @@ Found by running one probe spec on main (fbe0204e61), the mic-modes head (b68715
 - Voice Cancel keeps part of the dictated words: until the next render the in-memory store holds the cancelled words (same on main). On disk they are removed at once (`replaceText`).
 
 Fixed here because main did not have them (the branch caused them): a send settles by the sender's own last save, so a second composer's newer text stays; Cancel removes the stored cancelled words at once.
-- Undo after a Cancel that kept no typed text: the restored words reach the voice loop, and the composer saves them only on the next render. A hidden-page flush before that render finds nothing to write (same early return on the mic-modes head). Test idea: hide the page right after Undo, before settling.
+- Undo after a Cancel that kept no typed text: fixed here; the restored words are saved at once (spec: hide right after Undo).

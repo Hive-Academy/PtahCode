@@ -1009,6 +1009,16 @@ describe('ChatInputComponent live voice', () => {
       expect(reloaded()).toBe('the tests');
     });
 
+    it('all words again after Undo, stored when the page hides before it renders', async () => {
+      await cancel('');
+      await settle();
+      expect(stored()).toBeUndefined();
+      byId('chat-voice-alert-action')?.click();
+      // No render and no timer: only the hide-time flush can store the words.
+      hide();
+      expect(stored()).toBe('the tests');
+    });
+
     it('nothing on the desktop', async () => {
       vscode.isRemoteClient = false;
       const setItem = jest.spyOn(Storage.prototype, 'setItem');

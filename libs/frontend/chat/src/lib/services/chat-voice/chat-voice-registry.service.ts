@@ -735,7 +735,10 @@ export class ChatVoiceRegistry {
     if (this.folders.forTab(tabId) !== null) return false;
     const stored = this.drafts.get(tabId);
     const revision = this.drafts.revisionOf(tabId);
-    this.drafts.beginSend(tabId);
+    // The composer saved the words typed so far, and the voice words build on them.
+    const marks = [text, stored?.text ?? ''];
+    this.drafts.beginSend(tabId, marks);
+    let sent = false;
     try {
       const outcome = await this.chat.sendOrQueueMessage(text, {
         tabId,
@@ -757,9 +760,22 @@ export class ChatVoiceRegistry {
       if (stored)
         for (const composer of this.composers.get(tabId) ?? [])
           composer.dropAttachments(stored);
+      sent = true;
       return true;
     } finally {
-      this.drafts.endSend(tabId);
+      // Nothing went out: the words stay unsent, all of them, unless the tab is
+      // gone or the user has edited the draft since.
+      if (
+        !sent &&
+        this.drafts.revisionOf(tabId) === revision &&
+        this.tabs.findTabByIdAcrossWorkspaces(tabId)
+      )
+        this.drafts.save(tabId, {
+          text,
+          files: stored?.files ?? [],
+          images: stored?.images ?? [],
+        });
+      this.drafts.endSend(tabId, marks);
     }
   }
 

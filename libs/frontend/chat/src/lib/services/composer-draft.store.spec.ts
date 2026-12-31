@@ -95,8 +95,8 @@ describe('ComposerDraftStore', () => {
     expect(jest.getTimerCount()).toBe(0);
     expect(store.restoreFor('a')).toEqual(draft('text'));
     store.replaceText('a', draft('text'));
-    store.beginSend('a');
-    store.endSend('a');
+    store.beginSend('a', ['text']);
+    store.endSend('a', ['text']);
     store.retireStored('a', 'text', store.revisionOf('a'));
     store.settleSend('a', draft('other'), 0);
     store.settleSend('a', draft('text'), 0);
@@ -169,17 +169,17 @@ describe('ComposerDraftStore', () => {
       const store = create(true);
       store.save('a', draft('pending'));
       store.save('kept', draft('kept'));
-      store.beginSend('kept');
+      store.beginSend('kept', ['kept']);
       window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'token-2');
       put('new', 'text of the new pairing');
 
       jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
-      store.endSend('kept');
+      store.endSend('kept', ['kept']);
       store.save('b', draft('late'));
       window.dispatchEvent(new Event('pagehide'));
       expect(store.restoreFor('new')).toBeUndefined();
       store.clear('new');
-      store.beginSend('new');
+      store.beginSend('new', ['x']);
 
       expect(['a', 'kept', 'b'].map(stored)).toEqual([
         undefined,
@@ -237,10 +237,10 @@ describe('ComposerDraftStore', () => {
         store.save('a', submitted);
         jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
         const revision = store.revisionOf('a');
-        store.beginSend('a');
+        store.beginSend('a', [submitted.text]);
         for (const edit of edits) store.save('a', edit);
         store.settleSend('a', submitted, revision);
-        store.endSend('a');
+        store.endSend('a', [submitted.text]);
         return store;
       }
       const afterReload = () => {
@@ -316,9 +316,9 @@ describe('ComposerDraftStore', () => {
         const store = create(true);
         store.save('a', draft('use'));
         const revision = store.revisionOf('a');
-        store.beginSend('a');
+        store.beginSend('a', ['use']);
         store.save('a', draft('us'));
-        store.endSend('a');
+        store.endSend('a', ['use']);
         store.retireStored('a', 'use', revision);
         expect(stored('a')).toBe('us');
       });
@@ -338,7 +338,7 @@ describe('ComposerDraftStore', () => {
       store.save('a', draft('sent'));
       jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
       store.save('a', draft('sent!'));
-      store.beginSend('a');
+      store.beginSend('a', ['sent!']);
       expect(stored('a')).toBeUndefined();
       expect(jest.getTimerCount()).toBe(0);
 
@@ -351,7 +351,7 @@ describe('ComposerDraftStore', () => {
       expect(stored('a')).toBeUndefined();
 
       store.clear('a');
-      store.endSend('a');
+      store.endSend('a', ['sent!']);
       jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
       expect(stored('a')).toBeUndefined();
       store.save('a', draft('next'));
@@ -359,16 +359,73 @@ describe('ComposerDraftStore', () => {
       expect(stored('a')).toBe('next');
     });
 
+    it('stores text typed during a send, which a reload restores', () => {
+      const store = create(true);
+      store.save('a', draft('sent'));
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      store.beginSend('a', ['sent']);
+      store.save('a', draft('typed meanwhile'));
+      // The page is hidden before the pause is over, and the send still runs.
+      window.dispatchEvent(new Event('pagehide'));
+      expect(stored('a')).toBe('typed meanwhile');
+      // The stored text that went out never returns, also as an old edit.
+      store.save('a', draft('sent'));
+      window.dispatchEvent(new Event('pagehide'));
+      expect(stored('a')).toBeUndefined();
+    });
+
+    describe('two stores on one storage (two browser tabs)', () => {
+      /** A second page of the same pairing, with the first one's storage. */
+      const secondPage = (): ComposerDraftStore =>
+        TestBed.runInInjectionContext(() => new ComposerDraftStore());
+
+      it('an accepted send does not remove the newer text of the other page', () => {
+        const first = create(true);
+        first.save('a', draft('sent'));
+        jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+        const revision = first.revisionOf('a');
+        first.beginSend('a', ['sent']);
+        expect(stored('a')).toBeUndefined();
+
+        const second = secondPage();
+        second.save('a', draft('newer text'));
+        jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+        expect(stored('a')).toBe('newer text');
+
+        // The acknowledgement arrives late, with the field cleared.
+        first.settleSend('a', draft('sent'), revision);
+        first.clear('a');
+        first.endSend('a', ['sent']);
+        window.dispatchEvent(new Event('pagehide'));
+        expect(stored('a')).toBe('newer text');
+        expect(secondPage().restoreFor('a')?.text).toBe('newer text');
+      });
+
+      it('a send of the second page leaves the text of the first one', () => {
+        const first = create(true);
+        first.save('a', draft('first'));
+        jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+        const second = secondPage();
+        second.save('a', draft('sent'));
+        jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+        // The second page is the last writer; the first one has not changed.
+        second.beginSend('a', ['sent']);
+        second.settleSend('a', draft('sent'), second.revisionOf('a'));
+        second.endSend('a', ['sent']);
+        expect(stored('a')).toBeUndefined();
+      });
+    });
+
     it('stores a kept draft again only after the last send of the tab ends', () => {
       const store = create(true);
       store.save('a', draft('kept'));
-      store.beginSend('a');
-      store.beginSend('a');
-      store.endSend('a');
+      store.beginSend('a', ['kept']);
+      store.beginSend('a', ['kept']);
+      store.endSend('a', ['kept']);
       jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
       expect(stored('a')).toBeUndefined();
       // At once: a hidden page can be discarded before a timer runs.
-      store.endSend('a');
+      store.endSend('a', ['kept']);
       expect(stored('a')).toBe('kept');
       expect(jest.getTimerCount()).toBe(0);
     });
@@ -376,12 +433,12 @@ describe('ComposerDraftStore', () => {
     it('does not store text that is erased and typed again during its send', () => {
       const store = create(true);
       store.save('a', draft('sent'));
-      store.beginSend('a');
+      store.beginSend('a', ['sent']);
       store.clear('a');
       store.save('a', draft('sent'));
       window.dispatchEvent(new Event('pagehide'));
       expect(stored('a')).toBeUndefined();
-      store.endSend('a');
+      store.endSend('a', ['sent']);
       expect(stored('a')).toBe('sent');
     });
 
