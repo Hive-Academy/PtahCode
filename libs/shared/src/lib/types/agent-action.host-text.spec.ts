@@ -71,11 +71,43 @@ describe('host budget notice text', () => {
     },
   );
 
-  it.each(Object.keys(REASONS) as AgentActionReason[])(
-    'shows a finite number as a rounded count for %s',
+  /** The reasons whose general text states the measured count. */
+  const COUNT_REASONS: readonly AgentActionReason[] = [
+    'context-budget',
+    'weighted-budget',
+    'raw-budget',
+    'duration',
+    'telemetry-unavailable',
+    'runtime-cap',
+    'repeat-call',
+    'lane-inactive',
+    'provider-no-response',
+  ];
+
+  it.each(COUNT_REASONS)(
+    'shows a finite number as the rounded count for %s',
     (reason) => {
-      const text = formatAgentActionNotice(notice(reason, 1234.6));
-      expect(text).not.toContain('1234.6');
+      expect(formatAgentActionNotice(notice(reason, 1234.6))).toContain('1235');
+      expect(formatAgentActionNotice(notice(reason, 1234.6))).not.toContain(
+        '1234.6',
+      );
+    },
+  );
+
+  it.each(
+    (Object.keys(REASONS) as AgentActionReason[]).filter(
+      (reason) => !COUNT_REASONS.includes(reason),
+    ),
+  )('states no count for %s', (reason) => {
+    expect(formatAgentActionNotice(notice(reason, 1234.6))).not.toMatch(
+      /1234|1235/,
+    );
+  });
+
+  it.each(COUNT_REASONS.filter((reason) => reason !== 'provider-no-response'))(
+    'shows the rounded count in the read-only lane text for %s',
+    (reason) => {
+      expect(formatBudgetAskReadOnly(notice(reason, 1234.6))).toContain('1235');
     },
   );
 
