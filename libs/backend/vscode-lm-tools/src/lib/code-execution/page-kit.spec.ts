@@ -963,6 +963,23 @@ describe('page kit rendering', () => {
     expect(texts(visual, 'tbody td')).toEqual(cells);
   });
 
+  it.each([
+    [[1, 2, 3], '', undefined, 'up 2 from p0.'],
+    [[40, 41], '%', 1, 'up 1 point from p0.'],
+    [[3, 2, 1], 'min', undefined, 'down 2 min from p0.'],
+    [[0.3, 0.1 + 0.2], '', undefined, 'the same as p0.'],
+    [[0.1, 0.7], '', undefined, 'up 0.6 from p0.'],
+    [[1000000.012, 1000000.014], '', undefined, 'up 0.002 from p0.'],
+  ])('states the change of %j%s without noise', (ys, unit, base, words) => {
+    const { visual } = view({
+      type: 'line',
+      unit,
+      baseline: base === undefined ? null : { label: 'Base', value: base },
+      points: ys.map((y, i) => ({ x: `p${i}`, y })),
+    });
+    expect(texts(visual, '.summary')[0]).toContain(words);
+  });
+
   it('keeps different bar values different', () => {
     const { visual } = view({
       type: 'bars',

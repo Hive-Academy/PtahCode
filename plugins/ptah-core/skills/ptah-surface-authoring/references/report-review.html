@@ -540,12 +540,13 @@ const DATA = {
 
       const first = known[0];
       const last = known[known.length - 1];
-      // Rounding relative to the values removes noise such as 0.1 + 0.2 - 0.3.
+      // A difference this small against the values is noise such as 0.1 + 0.2 - 0.3.
       const size = Math.max(Math.abs(first.n), Math.abs(last.n)) || 1;
-      const change = Number(((last.n - first.n) / size).toFixed(12)) * size;
-      const show = scaled([...values, change], ticks);
-      const moved = show(Math.abs(change));
-      const amount = v.unit === '%' ? `${moved} point${moved === '1' ? '' : 's'}` : withUnit(Math.abs(change), v.unit, show);
+      const change = Math.abs(last.n - first.n) < size * 1e-12 ? 0 : last.n - first.n;
+      const show = scaled(values, ticks);
+      // The change has the decimals of the chart, or 3 digits when those would show 0.
+      const moved = show(Math.abs(change)) === '0' ? fmt(Math.abs(change)) : show(Math.abs(change));
+      const amount = v.unit === '%' ? `${moved} point${moved === '1' ? '' : 's'}` : withUnit(change, v.unit, () => moved);
       const side = level === null ? '' : last.n === level ? ` It is equal to ${baseLabel} (${about(base, v.unit, show)}).`
         : ` It is ${last.n > level ? 'above' : 'below'} ${baseLabel} (${about(base, v.unit, show)}).`;
       const gaps = points.length - known.length;
