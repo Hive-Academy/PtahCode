@@ -137,6 +137,36 @@ describe('VoiceNarrationService', () => {
       );
     });
 
+    it('leaves the prompt alone when the claim is bound to another Command Center tab', async () => {
+      const { voice, token, narration } = await setup(
+        {
+          id: 'new-center',
+          claudeSessionId: null,
+          commandCenterOrigin: origin,
+          messages: [],
+        },
+        'command-center',
+      );
+      voice.rebind(token, 'other-center');
+      const stamp = narration.stamp('new-center', 'Hello', undefined);
+      expect(stamp.apply('Hello')).toBe('Hello');
+    });
+
+    it('leaves the prompt alone when the unbound claim has no presence', async () => {
+      const { voice, token, narration } = await setup(
+        {
+          id: 'new-center',
+          claudeSessionId: null,
+          commandCenterOrigin: origin,
+          messages: [],
+        },
+        'command-center',
+      );
+      voice.publishPresence(token, null);
+      const stamp = narration.stamp('new-center', 'Hello', undefined);
+      expect(stamp.apply('Hello')).toBe('Hello');
+    });
+
     it.each([
       ['a chat tab', { claudeSessionId: null }, 'command-center', false],
       [
