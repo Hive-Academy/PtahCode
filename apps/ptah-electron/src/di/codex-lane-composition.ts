@@ -479,8 +479,8 @@ export function registerElectronCodexLaneFactory(
                   throw result.refusal;
                 return 'unreadable';
               } catch (error: unknown) {
-                if (isCodexSpawnRefusal(error)) throw error;
                 // degradation-audit: reported - a probe that cannot run is an unknown sign-in, not a missing install.
+                if (isCodexSpawnRefusal(error)) throw error;
                 logger.warn(
                   '[CodexLaneComposition] Codex account probe failed',
                   {

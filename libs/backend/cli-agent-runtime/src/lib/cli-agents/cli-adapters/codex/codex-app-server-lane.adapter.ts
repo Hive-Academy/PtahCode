@@ -455,21 +455,23 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     binary?: CodexLaneBinary,
   ): Promise<boolean> {
     let status: Awaited<ReturnType<CodexLaneCredentialProbe['check']>>;
+    let refused = false;
     try {
       status = this.credentials
         ? await this.credentials.check(home)
         : await this.readAccountStatus(home, binary);
     } catch (error: unknown) {
-      // A host gate refusal is no verdict on the credentials: say so, and do
-      // not log them as unusable.
-      if (isCodexSpawnRefusal(error)) {
-        this.logger.debug(
-          '[CodexAppServerLaneAdapter] Credential check refused by the host spawn gate',
-        );
-        return false;
-      }
       // degradation-audit: reported - the unreadable status is logged below.
+      refused = isCodexSpawnRefusal(error);
       status = 'unreadable';
+    }
+    // A host gate refusal is no verdict on the credentials: say so, and do
+    // not log them as unusable.
+    if (refused) {
+      this.logger.debug(
+        '[CodexAppServerLaneAdapter] Credential check refused by the host spawn gate',
+      );
+      return false;
     }
     if (status === 'stale' || status === 'unreadable')
       this.logger.warn(
