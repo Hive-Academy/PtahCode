@@ -598,6 +598,11 @@ export class ChatVoiceRegistry {
       if (session.lostWords) composers.at(-1)?.reportLostWords();
       return;
     }
+    this.storeText(tabId, text);
+  }
+
+  /** Replaces the text of a tab without a composer; its attachments stay. */
+  private storeText(tabId: string, text: string): void {
     const stored = this.drafts.get(tabId);
     if (text || stored?.files.length || stored?.images.length)
       this.drafts.save(tabId, {
@@ -647,12 +652,14 @@ export class ChatVoiceRegistry {
 
   /**
    * Neither Cancel nor Undo may bring back text that has already gone out. One
-   * hands-free capture spans many sends, so its kept text goes, too.
+   * hands-free capture spans many sends, so its kept text goes, too. A composer
+   * on screen follows the voice draft; without one, the stored text is stale.
    */
   private forgetSentText(session: ChatVoiceSession): void {
     if (session.store.micMode() === 'hands-free')
       session.textBeforeCapture.set('');
     session.dropUndo();
+    if (!this.composers.has(session.tabId)) this.storeText(session.tabId, '');
   }
 
   /** Sends for a tab whose composer is not on screen, with its stored attachments. */

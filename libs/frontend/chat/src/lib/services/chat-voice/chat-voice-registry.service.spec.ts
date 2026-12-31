@@ -391,6 +391,164 @@ describe('ChatVoiceRegistry', () => {
     }
   });
 
+  describe('what a paired browser keeps of a voice send', () => {
+    beforeEach(() => {
+      window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test');
+      // Not `pagehide`: that also ends live voice.
+      jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    });
+    afterEach(() => window.localStorage.clear());
+
+    /** What a reload would restore if the browser discarded the page now. */
+    const stored = () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      return new RemoteDraftStorage().read('a');
+    };
+
+    /** The composer left the tab with `use`; the voice draft is `use main`. */
+    async function sending() {
+      const harness = setup({ isRemoteClient: true });
+      const { registry, chat, drafts } = harness;
+      const files = [{ path: '/ws/a.ts', name: 'a.ts' } as never];
+      drafts.save('a', { text: 'use', files, images: [] });
+      await registry.turnOn('a', () => 'use main');
+      expect(stored()).toBe('use');
+      let settle: (outcome: object | Error) => void = () => undefined;
+      chat.sendOrQueueMessage.mockReturnValueOnce(
+        new Promise((resolve, reject) => {
+          settle = (outcome) =>
+            outcome instanceof Error ? reject(outcome) : resolve(outcome);
+        }),
+      );
+      const session = registry.activeFor('a');
+      if (!session) throw new Error('live voice is off');
+      return {
+        ...harness,
+        files,
+        session,
+        finish: () => session.loop.finishDraft(),
+        settle: (outcome: object | Error) => settle(outcome),
+      };
+    }
+
+    function expectMarkReleased(drafts: ComposerDraftStore): void {
+      drafts.save('a', { text: 'next', files: [], images: [] });
+      expect(stored()).toBe('next');
+    }
+
+    it('nothing after a send without a composer', async () => {
+      const { drafts, finish, settle } = await sending();
+      const sent = finish();
+      await flush();
+      expect(stored()).toBeUndefined();
+      settle({ success: true });
+      expect(await sent).toBe('sent');
+      expect(stored()).toBeUndefined();
+      expectMarkReleased(drafts);
+    });
+
+    it('nothing when a composer showed the text for a moment during the send', async () => {
+      const { drafts, finish, settle } = await sending();
+      const sent = finish();
+      await flush();
+      // The user came back and left again: the composer saved the voice draft.
+      drafts.save('a', { text: 'use main', files: [], images: [] });
+      settle({ success: true });
+      expect(await sent).toBe('sent');
+      expect(drafts.get('a')).toBeUndefined();
+      expect(stored()).toBeUndefined();
+      expectMarkReleased(drafts);
+    });
+
+    it.each([
+      ['a kept draft', { success: false, keepDraft: true }],
+      ['an error', new Error('offline')],
+    ])('the text again after %s', async (_name, outcome) => {
+      const { drafts, finish, settle } = await sending();
+      const sent = finish();
+      await flush();
+      expect(stored()).toBeUndefined();
+      settle(outcome);
+      expect(await sent).toBe('failed');
+      expect(stored()).toBe('use');
+      expectMarkReleased(drafts);
+    });
+
+    it.each([
+      ['nothing when the send succeeds', { success: true }, undefined],
+      ['the whole text when it fails', new Error('offline'), 'use main'],
+    ])(
+      'after live voice is turned off during the send: %s',
+      async (_name, outcome, kept) => {
+        const { registry, drafts, finish, settle } = await sending();
+        void finish();
+        await flush();
+        await registry.turnOff();
+        await flush();
+        expect(stored()).toBeUndefined();
+        settle(outcome);
+        await flush();
+        expect(registry.sessionFor('a')).toBeNull();
+        expect(drafts.get('a')?.text).toBe(kept);
+        expect(stored()).toBe(kept);
+        expectMarkReleased(drafts);
+      },
+    );
+
+    it('nothing after the tab closes during the send', async () => {
+      const { tabs, drafts, finish, settle } = await sending();
+      void finish();
+      await flush();
+      tabs.close('a');
+      await flush();
+      settle({ success: true });
+      await flush();
+      expect(drafts.get('a')).toBeUndefined();
+      expect(stored()).toBeUndefined();
+      expectMarkReleased(drafts);
+    });
+
+    it('no text, but the attachments in memory, after a spoken answer', async () => {
+      const harness = await sending();
+      const { registry, questions, rpc, session, drafts, files } = harness;
+      questions.set([
+        {
+          id: 'q1',
+          tabId: 'a',
+          questions: [{ question: 'Which branch?', options: [] }],
+        },
+      ]);
+      await speakClip(session);
+      rpc.transcriptions[0]('please');
+      await flush();
+      expect(await harness.finish()).toBe('answered');
+      expect(harness.chat.sendOrQueueMessage).not.toHaveBeenCalled();
+      expect(stored()).toBeUndefined();
+      expect(drafts.get('a')).toEqual({ text: '', files, images: [] });
+      await registry.turnOff();
+      await flush();
+      expect(stored()).toBeUndefined();
+      expectMarkReleased(drafts);
+    });
+  });
+
+  it.each(['tap', 'hands-free'] as const)(
+    'hands no sent text back as a draft when voice ends after a send in %s',
+    async (micMode) => {
+      const { registry, drafts } = setup({ micMode });
+      drafts.save('a', { text: 'typed', files: [], images: [] });
+      await registry.turnOn('a', () => 'typed');
+      const session = registry.activeFor('a');
+      expect(await session?.loop.finishDraft()).toBe('sent');
+      if (micMode === 'hands-free')
+        expect(session?.textBeforeCapture()).toBe('');
+      session?.loop.undoCancel();
+      await registry.turnOff();
+      await flush();
+      expect(drafts.get('a')).toBeUndefined();
+    },
+  );
+
   describe('a request that waits for the user', () => {
     async function dictate(
       harness: ReturnType<typeof setup>,
