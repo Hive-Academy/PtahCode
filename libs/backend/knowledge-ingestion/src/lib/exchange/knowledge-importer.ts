@@ -25,6 +25,8 @@ import { ExchangeRedactor, uniqueName } from './exchange-redaction';
 export interface KnowledgeImportDeps {
   readonly store: KnowledgeStore;
   readonly pipeline: Pick<KnowledgePipeline, 'prepare'>;
+  /** Called with each new source, before the import yields for the first time. */
+  readonly onSourceAdded?: (sourceId: string) => void;
 }
 
 export interface KnowledgeImportResult {
@@ -96,6 +98,7 @@ class BaseImporter {
       revision:
         source.revision === null ? null : this.redact.revision(source.revision),
     }).id;
+    this.deps.onSourceAdded?.(sourceId);
     const documents = await this.prepareDocuments(source.documents);
     const documentIds = new Map<string, string>();
     store.inTransaction(() => {

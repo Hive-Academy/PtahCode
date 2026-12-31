@@ -59,6 +59,8 @@ const IMPORTED_MEMORIES_LIMIT = 100;
  */
 export class KnowledgeExchangeRpc {
   private importing = false;
+  /** The sources that the running import created. Empty when none runs. */
+  private readonly importingSources = new Set<string>();
 
   constructor(
     private readonly logger: Logger,
@@ -70,6 +72,11 @@ export class KnowledgeExchangeRpc {
     private readonly fileDialog?: IFileDialog | null,
     private readonly memoryStore?: MemoryStore | null,
   ) {}
+
+  /** `true` while the import that created this source still runs. */
+  isImporting(sourceId: string): boolean {
+    return this.importingSources.has(sourceId);
+  }
 
   /**
    * The open folder that `requested` names, in its original spelling. `null`
@@ -240,7 +247,11 @@ export class KnowledgeExchangeRpc {
       );
       const result = await this.exchangeAsync(() =>
         importKnowledgeExport(
-          { store: this.store, pipeline: this.pipeline },
+          {
+            store: this.store,
+            pipeline: this.pipeline,
+            onSourceAdded: (id) => this.importingSources.add(id),
+          },
           parsed,
         ),
       );
@@ -258,6 +269,7 @@ export class KnowledgeExchangeRpc {
       };
     } finally {
       this.importing = false;
+      this.importingSources.clear();
     }
   }
 

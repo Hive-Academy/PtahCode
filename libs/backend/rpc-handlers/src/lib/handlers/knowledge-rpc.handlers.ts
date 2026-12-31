@@ -306,7 +306,9 @@ export class KnowledgeRpcHandlers {
         // a resume would read and embed them with no second review. Refuse
         // instead: a new preparation resumes the extraction and stops at the
         // review again.
-        const source = this.requireSource(sourceId);
+        // `requireIdle` comes first, so a run or an import that is still going
+        // is named as the reason, and it keeps its state.
+        const source = this.requireIdle(sourceId);
         if (this.store.getStageCursor(sourceId, 'extract')?.state !== 'done') {
           throw new RpcUserError(
             'Extraction did not finish, so some files are not in the review. Prepare the source again, review all documents, and then store them.',
@@ -315,8 +317,6 @@ export class KnowledgeRpcHandlers {
         }
         // Resumes at the review stop instead of restarting: the local stages
         // are already committed, so storing only has to embed what was kept.
-        // `start` refuses a second run here, before the catch below, so a run
-        // that is still going keeps its state.
         const { completion } = this.start(sourceId, false, false);
         const outcome = await completion.catch((error: unknown) => {
           // An imported source has no folder to prepare again, so `error` would
@@ -446,6 +446,13 @@ export class KnowledgeRpcHandlers {
         'INVALID_PARAMS',
       );
     }
+    // An import prepares its sources itself, so they are not in `runs`.
+    if (this.exchange.isImporting(id)) {
+      throw new RpcUserError(
+        'This source is still being imported. Wait until the import is finished.',
+        'INVALID_PARAMS',
+      );
+    }
     return source;
   }
 
@@ -512,7 +519,8 @@ export class KnowledgeRpcHandlers {
   /**
    * The state the renderer acts on. An imported source cannot be prepared
    * again, so a failed run, or a `running` left over from a closed app, is
-   * shown as `review`: the step that still works.
+   * shown as `review`: the step that still works. A source of an import that
+   * still runs stays `running`.
    */
   private wireSyncState(
     source: KnowledgeSourceRow,
@@ -520,7 +528,9 @@ export class KnowledgeRpcHandlers {
     if (!isImportedSourceRoot(source.rootPath)) return source.syncState;
     const stuck =
       source.syncState === 'error' ||
-      (source.syncState === 'running' && !this.runs.has(source.id));
+      (source.syncState === 'running' &&
+        !this.runs.has(source.id) &&
+        !this.exchange.isImporting(source.id));
     return stuck ? 'review' : source.syncState;
   }
 

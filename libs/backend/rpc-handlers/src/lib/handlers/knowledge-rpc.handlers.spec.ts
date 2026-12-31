@@ -1674,6 +1674,69 @@ describe('KnowledgeRpcHandlers', () => {
       });
     });
 
+    describe('a source whose import still runs', () => {
+      const BUSY = 'This source is still being imported';
+
+      it('is listed as running and refused until the import ends', async () => {
+        const { store: received } = receiver;
+        const on = (name: string, params: unknown) =>
+          call(name, params, receiverMethods);
+        // Left over from a closed app: the running import does not own it.
+        const { id: stuckId } = received.addSource({
+          baseId: received.createBase({ name: 'Older' }).id,
+          kind: 'markdown-folder',
+          title: 'Stuck',
+          rootPath: `${IMPORTED_SOURCE_ROOT_PREFIX}older:1`,
+          capturedDate: '2026-01-01',
+        });
+        received.setSourceState(stuckId, 'running');
+
+        let release: () => void = () => undefined;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const prepared = new Promise<string>((resolve) => {
+          receiverPrepare.mockImplementationOnce(async (id: string) => {
+            received.setSourceState(id, 'running');
+            resolve(id);
+            await gate;
+            received.setSourceState(id, 'review');
+            return { cancelled: false };
+          });
+        });
+        chooseExportedFile();
+        const importing = importOnReceiver();
+        const sourceId = await prepared;
+        const baseId = received.getSource(sourceId)?.baseId ?? '';
+
+        expect(await on('knowledge:listSources', { baseId })).toMatchObject({
+          sources: [{ id: sourceId, syncState: 'running', imported: true }],
+        });
+        expect(
+          await on('knowledge:listSources', {
+            baseId: received.getSource(stuckId)?.baseId,
+          }),
+        ).toMatchObject({ sources: [{ id: stuckId, syncState: 'review' }] });
+        for (const name of [
+          'knowledge:commitSource',
+          'knowledge:deleteSource',
+        ]) {
+          expect(await failure(on(name, { sourceId }))).toMatchObject(
+            invalid(expect.stringContaining(BUSY)),
+          );
+        }
+        expect(receiverPrepare).toHaveBeenCalledTimes(1);
+
+        release();
+        await expect(importing).resolves.toMatchObject({ imported: true });
+        expect(await on('knowledge:listSources', { baseId })).toMatchObject({
+          sources: [{ id: sourceId, syncState: 'review' }],
+        });
+        await on('knowledge:commitSource', { sourceId });
+        expect(receiverPrepare).toHaveBeenCalledTimes(2);
+      });
+    });
+
     describe('prepareSource', () => {
       function sourceAt(rootPath: string): string {
         return store.addSource({
