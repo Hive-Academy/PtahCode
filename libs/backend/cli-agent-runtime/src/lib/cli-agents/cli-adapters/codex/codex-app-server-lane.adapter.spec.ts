@@ -920,6 +920,46 @@ describe('explicit Codex provider binding', () => {
         expect(calls).toBe(2);
       },
     );
+
+    it('opens a lane with a pending reopen again for /compact instead of closing it', async () => {
+      const g = grantCheck();
+      const { h, adapter } = setup('openai-codex');
+      let reopened: FakeContext | undefined;
+      let calls = 0;
+      h.runtime.openFallback = jest.fn(async (profile, identity, ...rest) => {
+        calls += 1;
+        const options = rest.at(-1) as { beforeSpawn?: () => void };
+        if (calls === 1) g.grant.active = true;
+        options.beforeSpawn?.();
+        reopened = new FakeContext(profile, identity);
+        return reopened;
+      });
+      const handle = await adapter.runSdk(
+        options({ checkLaunch: g.checkLaunch }),
+      );
+      await terminal(h.context);
+      await handle.done;
+      jest
+        .spyOn(h.context, 'startTurn')
+        .mockRejectedValueOnce(
+          new CodexUnsupportedMethodError('turn/start', '0.170.0', 'installed'),
+        );
+      const held = await handle.continue?.('held');
+      await expect(held?.done).rejects.toBe(g.refusal);
+
+      // The reopen is still refused: /compact keeps the lane, as a turn does.
+      const refused = await handle.continue?.('/compact');
+      await expect(refused?.done).rejects.toBe(g.refusal);
+      expect(handle.supportsContinuation?.()).toBe(true);
+
+      // The grant ends: /compact opens the thread again, then compacts it.
+      g.grant.active = false;
+      const compacted = await handle.continue?.('/compact');
+      await expect(compacted?.done).resolves.toBe(0);
+      if (!reopened) throw new Error('The thread was not reopened');
+      expect(reopened.close).not.toHaveBeenCalled();
+      expect(handle.supportsContinuation?.()).toBe(true);
+    });
   });
 
   it.each(['openai-codex', 'codex-api'] as const)(

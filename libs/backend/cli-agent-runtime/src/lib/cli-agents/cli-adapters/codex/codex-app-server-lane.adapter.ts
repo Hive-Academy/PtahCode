@@ -1323,6 +1323,20 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     };
     void pump(opened, eventAbort.signal);
     const nextTurnWarnings: string[] = [];
+    /**
+     * Opens the thread again when a grant refused the reopen of an earlier
+     * turn. Every operation that needs the live context calls it first, with
+     * the same check as any open; a refusal keeps the pending reopen. Callers
+     * await it only while a reopen is pending, so the normal path adds no
+     * async hop before `turn/start`.
+     */
+    const ensureOpen = async (): Promise<void> => {
+      if (!pendingReopen) return;
+      const again = pendingReopen;
+      opened = await openContext(again.identity, again.method);
+      pendingReopen = undefined;
+      void pump(opened, eventAbort.signal);
+    };
     const runTurn = (
       text: string,
       onStarted?: () => void,
@@ -1358,14 +1372,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
                 });
               });
             let receipt: CodexTurnReceipt;
-            if (pendingReopen) {
-              // A grant refused the reopen of the previous turn: open the
-              // thread again now, with the same check as any open.
-              const again = pendingReopen;
-              opened = await openContext(again.identity, again.method);
-              pendingReopen = undefined;
-              void pump(opened, eventAbort.signal);
-            }
+            if (pendingReopen) await ensureOpen();
             try {
               receipt = await withCodexLaneStartupTimeout(startTurn(), abort);
             } catch (error: unknown) {
@@ -1471,6 +1478,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         ? Date.now() + CODEX_FIRST_TURN_SKILL_READINESS_MS
         : undefined;
       const lookup = async (): Promise<CodexTurnInput['skill']> => {
+        // Before the try: a grant refusal keeps its own text.
+        if (pendingReopen) await ensureOpen();
         try {
           return await opened.resolveSkillCommand?.(message, {
             forceReload: true,
@@ -1532,6 +1541,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     const runCompact = async (): Promise<number> => {
       compacting = true;
       try {
+        if (pendingReopen) await ensureOpen();
         await requireLiveAccount(opened, () => {
           checkLaunch();
           return opened.compact();
@@ -1540,7 +1550,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         return 0;
       } catch (error: unknown) {
         // A refused first compact closes the context like a refused turn.
-        if (isLaunchRefusal(error)) {
+        // A refused reopen has no live context to close; the lane keeps it.
+        if (isLaunchRefusal(error) && !pendingReopen) {
           if (error instanceof Error)
             emit({ type: 'error', content: error.message });
           await close();
@@ -1624,7 +1635,17 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     ): Promise<LaneTurnSettingsResult> => {
       const field = settings.model !== undefined ? 'model' : 'reasoningEffort';
       const { model, reasoningEffort: effort } = settings;
-      if (closed || !context)
+      if (closed)
+        throw new LaneTurnSettingRefusal(field, 'The Codex lane has ended.');
+      try {
+        if (pendingReopen) await ensureOpen();
+      } catch (error: unknown) {
+        // A grant refusal says why the lane cannot take the setting now.
+        if (isLaunchRefusal(error) && error instanceof Error)
+          throw new LaneTurnSettingRefusal(field, error.message);
+        throw error;
+      }
+      if (!context)
         throw new LaneTurnSettingRefusal(field, 'The Codex lane has ended.');
       if (effort !== undefined && validatedEffort(effort) === undefined)
         throw new LaneTurnSettingRefusal(
@@ -1664,7 +1685,9 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       };
     };
     const listTurnOptions = async (): Promise<LaneTurnOptionsCatalog> => {
-      if (closed || !context) throw new Error('Codex lane is closed');
+      if (closed) throw new Error('Codex lane is closed');
+      if (pendingReopen) await ensureOpen();
+      if (!context) throw new Error('Codex lane is closed');
       const [modelResult, skills] = await Promise.allSettled([
         readModelCatalog(context),
         listCodexLaneSkills(context),
