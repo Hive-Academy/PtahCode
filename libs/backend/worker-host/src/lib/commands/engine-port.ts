@@ -129,14 +129,19 @@ export async function buildRemoteEngine(
   };
 
   // The prompts of the open work items, so an overflow can settle its card.
-  const open = new Map<
-    string,
-    ReturnType<RemoteEngineDeps['permissions']['openRemotePrompts']>
-  >();
+  type Prompts = ReturnType<
+    RemoteEngineDeps['permissions']['openRemotePrompts']
+  >;
+  const open = new Map<string, Prompts>();
+  /** A late cleanup must not remove the prompts of a later turn on the tab. */
+  const release = (tabId: string, prompts: Prompts | undefined): void => {
+    if (open.get(tabId) === prompts) open.delete(tabId);
+  };
 
   const admission = createRemoteAdmission({
     open: async (input, settings, binding, signal) => {
       const tab = input.tabId as string as SessionId;
+      const prompts = open.get(input.tabId);
       await deps.chat.openWorkerTurn({
         tabId: input.tabId,
         sessionId: input.sessionId as string as SessionId | null,
@@ -155,6 +160,8 @@ export async function buildRemoteEngine(
           try {
             await deps.sdk.interruptSession(tab, 'user-stop');
           } finally {
+            // A natural end never calls `cancel`, so this also ends the entry.
+            release(input.tabId, prompts);
             // A query that ended by itself has no teardown left to run this.
             deps.permissions.cleanupPendingPermissions(tab);
           }
@@ -174,7 +181,7 @@ export async function buildRemoteEngine(
         setQuestionWait: (ms) => prompts.setQuestionWait(ms),
         cancel: async (reason) => {
           await prompts.cancel(reason);
-          open.delete(input.tabId);
+          release(input.tabId, prompts);
         },
       };
     },

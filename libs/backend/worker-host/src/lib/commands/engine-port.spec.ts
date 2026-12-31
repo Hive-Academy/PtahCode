@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -266,6 +267,8 @@ async function fixture({ scoped = false }: { scoped?: boolean } = {}) {
   };
 }
 
+type Turn = ReturnType<Awaited<ReturnType<typeof fixture>>['start']>;
+
 it('keeps the port copy of agent-sdk equal to the runtime port', () => {
   expect([samePort, sameHandle]).toEqual([true, true]);
 });
@@ -460,6 +463,81 @@ describe('controls', () => {
     f.engine.denyOverflow(work.input, work.cards()[0]);
     await settle();
     expect(f.log).not.toHaveBeenCalled();
+  });
+
+  describe('the prompts of an ended turn', () => {
+    /** Ends a turn as the CLI does: a result, then the idle state. */
+    const endNaturally = async (work: Turn) => {
+      await work.handle.submit('hello');
+      work
+        .binding()
+        .observe(sdkMessage({ type: 'result', subtype: 'success' }));
+      work.binding().observe(
+        sdkMessage({
+          type: 'system',
+          subtype: 'session_state_changed',
+          state: 'idle',
+        }),
+      );
+      await settle();
+      expect(work.items).toContainEqual({ kind: 'ended', reason: 'Completed' });
+    };
+    const cardOf = async (work: Turn) => {
+      const call = work.ask('Bash', { command: 'ls' });
+      await settle();
+      const [card] = work.cards();
+      return { call, card };
+    };
+
+    it('are released after each of 50 natural ends', async () => {
+      const f = await fixture();
+      const openPrompts = jest.spyOn(f.permissions, 'openRemotePrompts');
+      const reached = jest.fn();
+      for (let n = 0; n < 50; n++) {
+        const work = f.start({
+          tabId: id(randomUUID()),
+          ref: { ...admission().ref, workId: id(`work-${n}`) },
+        });
+        await work.handle.ready;
+        const { call, card } = await cardOf(work);
+        await work.handle.answer(card.requestId, { decision: 'allow' }, by());
+        await call;
+        await endNaturally(work);
+        const prompts = openPrompts.mock.results[n].value;
+        jest.spyOn(prompts, 'answer').mockImplementation(async () => {
+          reached(n);
+          return card;
+        });
+        f.engine.denyOverflow(work.input, card);
+      }
+      expect(openPrompts).toHaveBeenCalledTimes(50);
+      expect(reached).not.toHaveBeenCalled();
+    });
+
+    it('do not take a later turn on the same tab with them', async () => {
+      const f = await fixture();
+      let finishTeardown = (): void => undefined;
+      f.sdk.interruptSession.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => (finishTeardown = () => resolve(undefined))),
+      );
+      const first = f.start();
+      await first.handle.ready;
+      await endNaturally(first);
+      // The query closes its prompts, and the teardown still waits.
+      f.permissions.cleanupPendingPermissions(TABS[0]);
+      const openPrompts = jest.spyOn(f.permissions, 'openRemotePrompts');
+      const second = f.start({ ref: { ...admission().ref, generation: 2 } });
+      await second.handle.ready;
+      const { call, card } = await cardOf(second);
+      const answer = jest.spyOn(openPrompts.mock.results[0].value, 'answer');
+      finishTeardown();
+      await settle();
+      f.engine.denyOverflow(second.input, card);
+      expect(answer).toHaveBeenCalledTimes(1);
+      await second.handle.stop();
+      await expect(call).resolves.toMatchObject({ behavior: 'deny' });
+    });
   });
 
   it('closes the prompts when the SDK teardown fails, and logs no message', async () => {
