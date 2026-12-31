@@ -276,7 +276,7 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
                     @if (
                       group.id === 'memory-upkeep' &&
                       isElectron &&
-                      !isRemoteClient
+                      embeddingAvailable()
                     ) {
                       <ptah-embedding-provider />
                     }
@@ -322,6 +322,11 @@ export class AdvancedSettingsComponent {
     () =>
       this.vscodeService.isAvailableRemotely('remoteAccess:disable') &&
       this.vscodeService.isAvailableRemotely('remoteAccess:signOutAllDevices'),
+  );
+
+  /** The host decides whether a paired device can set the embedding provider. */
+  protected readonly embeddingAvailable = computed(() =>
+    this.vscodeService.isAvailableRemotely('embedder:configure'),
   );
 
   /** Both file actions open a dialog on the host, so a remote client gets the notice instead of the buttons. */

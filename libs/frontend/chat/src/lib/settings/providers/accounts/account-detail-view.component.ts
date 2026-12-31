@@ -217,19 +217,19 @@ const REMOVE_CONSEQUENCE =
         divider
         data-testid="account-detail-sign-in-section"
       >
-        @if (account().state === 'signed-in' && canManage()) {
+        @if (account().state === 'signed-in' && allowed().revealEmail) {
           <ptah-account-email-reveal [profileId]="account().profileId" />
         }
-        @if (!canManage()) {
+        @if (!allowed().signIn) {
           <ptah-desktop-only-notice
-            text="Sign in, rename or remove this account in the desktop app."
+            text="Sign in to this account in the desktop app."
             data-testid="account-detail-desktop-only"
           />
         }
         <ptah-form-actions label="Sign-in actions">
-          @if (canManage()) {
-            @switch (account().state) {
-              @case ('signed-in') {
+          @switch (account().state) {
+            @case ('signed-in') {
+              @if (allowed().signOut) {
                 <button
                   type="button"
                   [class]="
@@ -242,7 +242,9 @@ const REMOVE_CONSEQUENCE =
                   Sign out
                 </button>
               }
-              @case ('pending') {
+            }
+            @case ('pending') {
+              @if (allowed().cancelSignIn) {
                 <button
                   type="button"
                   ptahButton
@@ -254,7 +256,9 @@ const REMOVE_CONSEQUENCE =
                   Cancel sign-in
                 </button>
               }
-              @default {
+            }
+            @default {
+              @if (allowed().signIn) {
                 <button
                   type="button"
                   ptahButton
@@ -340,7 +344,7 @@ const REMOVE_CONSEQUENCE =
         [dirty]="edited()"
         [saving]="renaming()"
         [error]="renameError()"
-        [disabled]="locked() || !canManage()"
+        [disabled]="locked() || !allowed().rename"
         [disabledReason]="pending() ? copy.signInLocked : null"
         (edit)="startEdit()"
         (save)="submitRename()"
@@ -398,7 +402,7 @@ const REMOVE_CONSEQUENCE =
           [class]="
             'btn btn-outline btn-error btn-sm min-h-8 self-start ' + focusRing
           "
-          [ptahBusyDisabled]="locked() || !canManage()"
+          [ptahBusyDisabled]="locked() || !allowed().remove"
           [attr.aria-describedby]="pending() ? lockReasonId : null"
           (click)="askRemove()"
           data-testid="account-detail-remove"
@@ -463,10 +467,18 @@ const REMOVE_CONSEQUENCE =
 export class AccountDetailViewComponent {
   private readonly injector = inject(Injector);
   private readonly vscode = inject(VSCodeService);
-  /** Accounts are added, signed in, renamed and removed in the desktop app; a paired phone only reads them. */
-  protected readonly canManage = computed(() =>
-    this.vscode.isAvailableRemotely('provider:startAccountSignIn'),
-  );
+  /** The host decides for each action. Sign-in opens a window on the computer, so a paired device cannot start it. */
+  protected readonly allowed = computed(() => {
+    const can = (method: string) => this.vscode.isAvailableRemotely(method);
+    return {
+      signIn: can('provider:startAccountSignIn'),
+      cancelSignIn: can('provider:cancelAccountSignIn'),
+      signOut: can('provider:signOutAccount'),
+      revealEmail: can('provider:revealAccountEmail'),
+      rename: can('provider:renameAccount'),
+      remove: can('provider:removeAccount'),
+    };
+  });
   private readonly document = inject(DOCUMENT);
   private readonly clipboard = inject(Clipboard);
   private readonly feedback = inject(SettingsSaveFeedbackService);
