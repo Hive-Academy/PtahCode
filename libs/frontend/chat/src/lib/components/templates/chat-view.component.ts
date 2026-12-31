@@ -69,6 +69,7 @@ import { ProviderSessionResumeNoticeService } from '../../services/provider-sess
 import { TranscriptRetentionService } from '../../services/transcript-retention.service';
 import { SessionLoaderService } from '../../services/chat-store/session-loader.service';
 import { FollowUpQueueService } from '../../services/chat-store/follow-up-queue.service';
+import { sessionKeyForTab } from '../../services/message-sender.service';
 import { SessionHistoryReplayer } from '../../services/chat-store/session-history-replayer.service';
 import { HistoryPagingService } from '../../services/chat-store/history-paging.service';
 import {
@@ -1540,14 +1541,26 @@ export class ChatViewComponent implements OnDestroy {
     return this.chatStore.unmatchedPermissionsForTab(tabId);
   });
 
+  /**
+   * The id the host lists this view's queued messages under. A bot tab has no
+   * session until its first turn; the host then finds its queue by the tab id.
+   * A computed, so a tab update that keeps the id asks the host nothing.
+   */
+  private readonly queueSessionKey = computed(() => {
+    const sessionId = this.resolvedSessionId();
+    if (sessionId) return sessionId;
+    const tab = this.resolvedActiveTab();
+    return tab?.bot ? sessionKeyForTab(tab) : null;
+  });
+
   constructor() {
     // Load the backend's queued messages of the session view this renderer
     // missed (after a reload or another window), so their cards show.
     effect(() => {
       const tabId = this.resolvedTabId();
-      const sessionId = this.resolvedSessionId();
-      if (!tabId || !sessionId) return;
-      untracked(() => void this._followUps.reconcile(tabId, sessionId));
+      const sessionKey = this.queueSessionKey();
+      if (!tabId || !sessionKey) return;
+      untracked(() => void this._followUps.reconcile(tabId, sessionKey));
     });
     effect((onCleanup) => {
       const tabId = this.resolvedTabId();

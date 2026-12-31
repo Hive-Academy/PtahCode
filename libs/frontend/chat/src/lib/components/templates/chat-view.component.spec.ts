@@ -105,6 +105,7 @@ import type {
 } from '@ptah-extension/shared';
 import { formatLocalAbsolute } from '@ptah-extension/shared';
 import {
+  BotTabStateStore,
   TabManagerService,
   ConversationRegistry,
   TabSessionBinding,
@@ -134,7 +135,10 @@ import {
 import { RpcResult } from '@ptah-extension/core';
 import { SidebarTabComponent } from '@ptah-extension/chat-ui';
 import { AgentMonitorPanelComponent } from '../organisms/agent-monitor-panel.component';
-import type { SessionBudgetState } from '@ptah-extension/shared';
+import type {
+  BotConversation,
+  SessionBudgetState,
+} from '@ptah-extension/shared';
 import type {
   AskUserQuestionRequest,
   PermissionRequest,
@@ -577,6 +581,7 @@ function makeHarness(
 
   const tabSessionBindingStub = {
     getConversationId: jest.fn(() => null),
+    conversationFor: jest.fn(() => null),
   } as unknown as TabSessionBinding;
 
   // The banner carries its generation and origin (TASK_2026_865 Batch 6).
@@ -703,11 +708,17 @@ function makeHarness(
         provide: NotificationService,
         useValue: { upsert: attentionUpsertMock },
       },
-      { provide: LoggingService, useValue: { warn: jest.fn() } },
+      {
+        provide: LoggingService,
+        useValue: { warn: jest.fn(), error: jest.fn() },
+      },
       { provide: TabManagerService, useValue: tabManagerStub },
       {
         provide: SessionHistoryReplayer,
-        useValue: { isReplaying: isReplayingMock },
+        useValue: {
+          isReplaying: isReplayingMock,
+          retirePersistedFilter: jest.fn(),
+        },
       },
       {
         provide: HistoryPagingService,
@@ -4099,6 +4110,92 @@ describe('ChatViewComponent — bot tab', () => {
 
     tab.update((current) => ({ ...current, bot }));
     expect(view.showProviderSwitch()).toBe(false);
+  });
+
+  describe('queued messages of a restored tab without a session', () => {
+    const TAB = '44444444-4444-4444-8444-444444444444';
+    const SESSION = '11111111-1111-4111-8111-111111111111';
+    const RUN = '55555555-5555-4555-8555-555555555555';
+    const PROMPT = 'check the invoice';
+
+    function mount(isBot: boolean) {
+      const h = makeHarness({ sessionContextTabId: TAB });
+      const patch = (over: Record<string, unknown>) => {
+        h.tabsSig.update(([tab]) => [{ ...tab, ...over }]);
+      };
+      h.tabsSig.update(([tab]) => [
+        {
+          ...tab,
+          id: TAB,
+          claudeSessionId: null,
+          ...(isBot ? { bot } : {}),
+        },
+      ]);
+      h.findTabByIdAcrossWorkspacesMock.mockImplementation((id: string) => {
+        const tab = h.tabsSig().find((t) => t.id === id);
+        return tab ? { tab, workspacePath: '/ws' } : null;
+      });
+      Object.assign(h.tabManagerStub, {
+        setMessages: (_id: string, messages: unknown[]) => patch({ messages }),
+      });
+      const answer = h.rpcCallMock.getMockImplementation();
+      h.rpcCallMock.mockImplementation((method: string) =>
+        method === 'chat:queued-list'
+          ? Promise.resolve(
+              rpcOk({ items: [{ clientMessageId: RUN, content: PROMPT }] }),
+            )
+          : (answer?.(method) ?? Promise.resolve(rpcOk({}))),
+      );
+      const cards = async () => {
+        h.fixture.detectChanges();
+        await h.fixture.whenStable();
+        h.fixture.detectChanges();
+        const list: Element | null = h.fixture.nativeElement.querySelector(
+          'ptah-queued-follow-ups',
+        );
+        return (list?.textContent ?? '').split(PROMPT).length - 1;
+      };
+      const listCalls = () =>
+        (h.rpcCallMock.mock.calls as unknown[][])
+          .filter(([method]) => method === 'chat:queued-list')
+          .map(([, params]) => params);
+      return { h, patch, cards, listCalls };
+    }
+
+    it('shows the queued card, keeps one after the session binds, and settles it', async () => {
+      const { h, patch, cards, listCalls } = mount(true);
+      expect(await cards()).toBe(1);
+      expect(listCalls()).toEqual([{ sessionId: TAB, tabId: TAB }]);
+
+      // A tab update that keeps the key does not ask again.
+      patch({ title: 'Renamed' });
+      expect(await cards()).toBe(1);
+      expect(listCalls()).toHaveLength(1);
+
+      patch({ claudeSessionId: SESSION });
+      expect(await cards()).toBe(1);
+      expect(listCalls()).toEqual([
+        { sessionId: TAB, tabId: TAB },
+        { sessionId: SESSION, tabId: TAB },
+      ]);
+
+      TestBed.inject(BotTabStateStore).set({
+        id: bot.conversationId,
+        activeRun: { id: RUN, state: 'running', prompt: PROMPT },
+        queued: [],
+      } as unknown as BotConversation);
+      TestBed.tick();
+      expect(await cards()).toBe(0);
+      expect(h.tabsSig()[0].messages).toEqual([
+        expect.objectContaining({ id: RUN, rawContent: PROMPT }),
+      ]);
+    });
+
+    it('asks nothing for an ordinary tab without a session', async () => {
+      const { cards, listCalls } = mount(false);
+      expect(await cards()).toBe(0);
+      expect(listCalls()).toEqual([]);
+    });
   });
 });
 
