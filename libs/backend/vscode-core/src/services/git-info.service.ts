@@ -1455,12 +1455,6 @@ export class GitInfoService {
       if (file.origPath && side === 'index') selected.add(file.origPath);
     }
     const { shown, forced } = await this.readRenamePairs(workspacePath);
-    for (const file of [...shown, ...forced]) {
-      if (checked.has(file.path) || checked.has(file.origPath)) {
-        checked.add(file.path);
-        checked.add(file.origPath);
-      }
-    }
     if (side === 'index') {
       // Only a rename is one change of two paths. The source of a copy can
       // have its own staged change, which the caller did not select.
@@ -1474,6 +1468,15 @@ export class GitInfoService {
           selected.add(file.path);
           selected.add(file.origPath);
         }
+      }
+    }
+    // Fixed before the loop: a pair must not pull in the pair of another file.
+    const affected = new Set([...checked, ...selected]);
+    for (const file of affected) checked.add(file);
+    for (const file of [...shown, ...forced]) {
+      if (affected.has(file.path) || affected.has(file.origPath)) {
+        checked.add(file.path);
+        checked.add(file.origPath);
       }
     }
     await this.assertRequestedPathsKnown(
