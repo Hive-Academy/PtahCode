@@ -356,6 +356,89 @@ describe('AgentProcessManager desktop grant check at launch', () => {
     flush.mockRestore();
   });
 
+  it('keeps a queued message pending when a grant refuses its turn after the turn started', async () => {
+    const { manager } = makeHarness();
+    const ticket = manager.beginSpawn(request);
+    const internals = manager as unknown as {
+      agents: Map<
+        string,
+        {
+          info: Record<string, unknown>;
+          sdkHandle?: object;
+          pendingMessages: Array<Record<string, unknown>>;
+        }
+      >;
+      messageRouter: AgentMessageRouter;
+    };
+    const tracked = internals.agents.get(ticket.agentId);
+    if (!tracked) throw new Error('the lane is not tracked');
+
+    // The lane is idle and live: its first turn is over and it continues.
+    const turns: Array<(error: unknown) => void> = [];
+    const next = jest.fn(async () => ({
+      done: new Promise<number>((resolve, reject) => {
+        turns.push((error) => (error ? reject(error) : resolve(0)));
+      }),
+    }));
+    const handle = {
+      abort: new AbortController(),
+      done: new Promise<number>(() => undefined),
+      onOutput: jest.fn(),
+      supportsContinuation: () => true,
+      continue: next,
+    };
+    Object.assign(tracked.info, { status: 'completed', cliSessionId: 's1' });
+    tracked.sdkHandle = handle;
+    tracked.pendingMessages = [
+      { messageId: 'held-1', cliSessionId: 's1', text: 'held text' },
+    ];
+
+    // The continuation is accepted, so the router reports the message as sent.
+    await internals.messageRouter.flushPending(
+      ticket.agentId,
+      tracked as never,
+      manager,
+    );
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(tracked.pendingMessages).toHaveLength(0);
+
+    // A grant starts, and the lane refuses the turn it had accepted.
+    grantActive = true;
+    const refusal = Object.assign(new Error(REFUSAL), {
+      errorCode: 'DESKTOP_GRANT_ACTIVE',
+    });
+    turns[0]?.(refusal);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(tracked.pendingMessages).toMatchObject([
+      { messageId: 'held-1', text: 'held text' },
+    ]);
+    expect(manager.getAgentMessageStatus(ticket.agentId, 'held-1')).toEqual({
+      status: 'pending',
+    });
+    expect(tracked.info['status']).toBe('completed');
+    expect(handle.abort.signal.aborted).toBe(false);
+
+    // Nothing is sent again while the grant holds the desktop.
+    await internals.messageRouter.flushPending(
+      ticket.agentId,
+      tracked as never,
+      manager,
+    );
+    expect(next).toHaveBeenCalledTimes(1);
+
+    // When the grant ends the lane takes the message once.
+    grantActive = false;
+    desktopApprovalGuard.notifyGrantEnded();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(next).toHaveBeenCalledTimes(2);
+    expect(next).toHaveBeenLastCalledWith('held text');
+    expect(tracked.pendingMessages).toHaveLength(0);
+  });
+
   it('lets a handle launch pass with no grant active', () => {
     const { manager } = makeHarness();
     const ticket = manager.beginSpawn(request);

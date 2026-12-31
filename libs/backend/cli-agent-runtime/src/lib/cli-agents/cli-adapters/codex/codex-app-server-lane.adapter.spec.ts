@@ -822,6 +822,51 @@ describe('explicit Codex provider binding', () => {
         }
       },
     );
+
+    it.each(['openai-codex', 'codex-api'] as const)(
+      'keeps a launched %s lane usable when the grant starts during the reopen of a later turn',
+      async (provider) => {
+        const g = grantCheck();
+        const { h, adapter } = setup(provider);
+        let reopened: FakeContext | undefined;
+        let calls = 0;
+        h.runtime.openFallback = jest.fn(async (profile, identity, ...rest) => {
+          calls += 1;
+          const options = rest.at(-1) as { beforeSpawn?: () => void };
+          // The grant starts after the check before the open and stops the spawn.
+          if (calls === 1) g.grant.active = true;
+          options.beforeSpawn?.();
+          reopened = new FakeContext(profile, identity);
+          return reopened;
+        });
+        const handle = await adapter.runSdk(
+          options({ checkLaunch: g.checkLaunch }),
+        );
+        await terminal(h.context);
+        await handle.done;
+        jest
+          .spyOn(h.context, 'startTurn')
+          .mockRejectedValueOnce(
+            new CodexUnsupportedMethodError(
+              'turn/start',
+              '0.170.0',
+              'installed',
+            ),
+          );
+        const held = await handle.continue?.('held');
+        await expect(held?.done).rejects.toBe(g.refusal);
+        expect(handle.supportsContinuation?.()).toBe(true);
+
+        // The grant ends: the next turn opens the thread again and runs.
+        g.grant.active = false;
+        const next = await handle.continue?.('held');
+        if (!reopened) throw new Error('The thread was not reopened');
+        await terminal(reopened, 'turn-1');
+        await expect(next?.done).resolves.toBe(0);
+        expect(reopened.inputs).toHaveLength(1);
+        expect(calls).toBe(2);
+      },
+    );
   });
 
   it.each(['openai-codex', 'codex-api'] as const)(

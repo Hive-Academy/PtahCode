@@ -78,7 +78,7 @@ export const DELIVERABLE_REPORT_QUEUE_DETAIL =
   'Queued: this lane is writing a deliverable report; interrupting would discard it.';
 
 /** True for the refusal of the host while an agent controls the desktop. */
-function isDesktopGrantRefusal(error: unknown): boolean {
+export function isDesktopGrantRefusal(error: unknown): boolean {
   return (
     error instanceof Error &&
     'errorCode' in error &&
@@ -318,6 +318,8 @@ const TURN_SETTLE_TICKS = 20;
 @injectable()
 export class AgentMessageRouter {
   private readonly terminal = new Map<string, AgentMessageStatus>();
+  /** The queued entry of the last delivery per agent, kept in case its turn is refused. */
+  private readonly lastDelivered = new Map<string, PendingAgentMessage>();
   private readonly flushing = new Set<string>();
   private readonly inFlight = new Map<string, string>();
   private readonly interrupting = new Set<string>();
@@ -839,6 +841,7 @@ export class AgentMessageRouter {
           this.terminal.get(`${agentId}:${next.messageId}`)?.status !== 'failed'
         ) {
           this.setTerminal(agentId, next.messageId, { status: 'delivered' });
+          this.lastDelivered.set(agentId, next);
           echoDelivered(dispatcher, agentId, next, sentAt);
         }
         this.logger.info('[AgentMessageRouter] Delivered queued message', {
@@ -999,7 +1002,27 @@ export class AgentMessageRouter {
   }
 
   /** Release per-agent routing state when the manager expires its record. */
+  /**
+   * A queued message was delivered, but the lane refused its turn after the
+   * start because a grant began. The message goes back to the head of the
+   * queue, undelivered and with its body. False when `messageId` is not the
+   * last queued delivery of the agent.
+   */
+  holdRefusedTurn(
+    agentId: string,
+    tracked: MessageRoutableAgent,
+    messageId: string,
+  ): boolean {
+    const entry = this.lastDelivered.get(agentId);
+    if (entry === undefined || entry.messageId !== messageId) return false;
+    this.lastDelivered.delete(agentId);
+    this.terminal.delete(`${agentId}:${messageId}`);
+    tracked.pendingMessages.unshift({ ...entry, dispatchReserved: true });
+    return true;
+  }
+
   forgetAgent(agentId: string): void {
+    this.lastDelivered.delete(agentId);
     for (const key of this.terminal.keys())
       if (key.startsWith(`${agentId}:`)) this.terminal.delete(key);
     this.inFlight.delete(agentId);

@@ -107,6 +107,7 @@ import {
   AgentMessageError,
   AgentLanePausedError,
   AgentMessageRouter,
+  isDesktopGrantRefusal,
   turnContentOf,
   type MessageRoutableAgent,
   type RouteTurnInput,
@@ -4436,7 +4437,7 @@ export class AgentProcessManager {
     rawBody?: string,
   ): Promise<void> {
     // A queued message or a new turn reaches the lane only when no grant
-    // holds the desktop. A refused queued message fails and keeps its body.
+    // holds the desktop. A refused queued message stays pending with its body.
     assertNoDesktopGrantAtMessage();
     const tracked = this.agents.get(agentId);
     if (!tracked) {
@@ -4639,6 +4640,20 @@ export class AgentProcessManager {
       },
       (error: unknown) => {
         if (!this.isCurrentTurn(tracked, turn)) return;
+        // A grant refused the turn after it started: the lane stays live, and
+        // the queued message goes back to the head of its queue.
+        if (
+          messageId !== undefined &&
+          isDesktopGrantRefusal(error) &&
+          this.messageRouter.holdRefusedTurn(agentId, tracked, messageId)
+        ) {
+          this.logger.info(
+            '[AgentProcessManager] Turn held by a desktop grant; message kept pending',
+            { agentId },
+          );
+          this.handleExit(agentId, 0, null);
+          return;
+        }
         const errorMessage =
           error instanceof Error ? error.message : String(error);
         this.logger.error('[AgentProcessManager] continued turn error', {

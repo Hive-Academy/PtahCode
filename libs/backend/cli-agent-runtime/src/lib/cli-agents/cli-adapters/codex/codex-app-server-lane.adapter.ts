@@ -1226,6 +1226,9 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       return { model, effort, efforts: efforts ?? { provenance: 'unknown' } };
     };
     let fallbackUsed = false;
+    /** Set when a grant refused the reopen after a failed turn start; the next turn reopens. */
+    let pendingReopen:
+      { identity: CodexThreadIdentity | undefined; method: string } | undefined;
     const processEvent = (event: CodexRuntimeEvent): void => {
       if (
         event.type === 'approvalRequested' ||
@@ -1350,6 +1353,14 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
                 });
               });
             let receipt: CodexTurnReceipt;
+            if (pendingReopen) {
+              // A grant refused the reopen of the previous turn: open the
+              // thread again now, with the same check as any open.
+              const again = pendingReopen;
+              opened = await openContext(again.identity, again.method);
+              pendingReopen = undefined;
+              void pump(opened, eventAbort.signal);
+            }
             try {
               receipt = await withCodexLaneStartupTimeout(startTurn(), abort);
             } catch (error: unknown) {
@@ -1371,10 +1382,21 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
               await closeContext(previous);
               eventAbort = new AbortController();
               pending.length = 0;
-              opened = await openContext(
-                hasTurnHistory ? previous.identity : undefined,
-                error.method,
-              );
+              const reopenIdentity = hasTurnHistory
+                ? previous.identity
+                : undefined;
+              try {
+                opened = await openContext(reopenIdentity, error.method);
+              } catch (reopenError: unknown) {
+                // The live context is gone. A grant refusal keeps the lane:
+                // the next turn opens the thread again.
+                if (launched && isLaunchRefusal(reopenError))
+                  pendingReopen = {
+                    identity: reopenIdentity,
+                    method: error.method,
+                  };
+                throw reopenError;
+              }
               void pump(opened, eventAbort.signal);
               receipt = await withCodexLaneStartupTimeout(startTurn(), abort);
             }
