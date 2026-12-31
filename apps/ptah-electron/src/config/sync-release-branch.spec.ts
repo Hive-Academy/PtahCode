@@ -517,7 +517,10 @@ describe('sync-release-branch workflow: the sync step on real git', () => {
     git(clone, 'commit', '-m', 'lose the negation');
     git(clone, 'push', 'origin', 'main');
 
-    expect(runSync().status).not.toBe(0);
+    const run = runSync();
+
+    expect(run.status).not.toBe(0);
+    expect(run.stdout).toContain('Nothing was pushed or opened');
     expect(originHas('refs/heads/sync/release-electron-1-1')).toBe(false);
   });
 
