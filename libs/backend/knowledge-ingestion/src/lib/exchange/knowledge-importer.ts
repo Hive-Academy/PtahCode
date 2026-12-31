@@ -11,6 +11,7 @@ import type {
   KnowledgeOrigin,
   KnowledgePipelineStage,
 } from '@ptah-extension/knowledge-contracts';
+import { DerivedBudget } from '../pipeline/derived-limits';
 import { sha256 } from '../pipeline/extractors';
 import type { KnowledgePipeline } from '../pipeline/knowledge-pipeline';
 import { judgeQuality } from '../pipeline/quality-gate';
@@ -128,6 +129,7 @@ function availableName(
 
 class BaseImporter {
   private readonly imported = new Map<string, ImportedSource>();
+  private readonly derivedBudget = new DerivedBudget();
   private readonly passages = new Map<string, PassageIndex>();
 
   constructor(
@@ -166,7 +168,10 @@ class BaseImporter {
       }
     });
     this.imported.set(source.ref, { sourceId, documentIds });
-    await pipeline.prepare(sourceId, { stopAtReview: true });
+    await pipeline.prepare(sourceId, {
+      stopAtReview: true,
+      derivedBudget: this.derivedBudget,
+    });
   }
 
   private async prepareDocuments(

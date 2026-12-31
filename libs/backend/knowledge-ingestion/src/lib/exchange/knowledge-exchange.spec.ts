@@ -868,6 +868,53 @@ maybe('the knowledge exchange file', () => {
       expect(receiver.store.listLinks(concepts[0].id)).toHaveLength(1);
     });
 
+    /** A long parent heading that every one of the short sections repeats. */
+    function explosive(heading: string, line: string): string {
+      return `# ${heading}\n${`## c\n${line}\n`.repeat(2_000)}`;
+    }
+
+    it('refuses a small text that would derive a huge one, and leaves nothing', async () => {
+      const text = explosive('h'.repeat(10_000), 'text');
+      expect(text).toHaveLength(30_003);
+      const file = forge(exportFile((await seed()).baseId), ({ sources }) => {
+        sources.push(structuredClone({ ...sources[0], ref: 's2' }));
+        sources[1].documents[0].text = text;
+      });
+      const failure = importKnowledgeExport(receiver, file);
+      await expect(failure).rejects.toMatchObject({
+        code: 'too-large',
+        message:
+          'This knowledge base file cannot be imported, because its documents ' +
+          'have too many sections or headings that are too long.',
+      });
+      for (const table of ['base', 'source', 'document', 'chunk']) {
+        expect(rowCount(receiver, `knowledge_${table}`)).toBe(0);
+      }
+    });
+
+    it('applies the same limits to a rejected text that the user keeps later', async () => {
+      const file = forge(exportFile((await seed()).baseId), ({ sources }) => {
+        // Not English, so the import rejects it and makes no chunk of it.
+        sources[0].documents[0].text = explosive('zz '.repeat(3_330), 'zzzz');
+      });
+      const { baseId } = await importKnowledgeExport(receiver, file);
+      const { store } = receiver;
+      const [source] = store.listSources(baseId);
+      const rejected = store
+        .listDocuments(source.id)
+        .find((document) => document.qualityStatus === 'rejected');
+      if (!rejected) throw new Error('no document was rejected');
+      store.setReviewDecision({
+        sourceId: source.id,
+        documentId: rejected.id,
+        decision: 'keep',
+      });
+      await expect(receiver.pipeline.prepare(source.id)).rejects.toMatchObject({
+        code: 'too-large',
+      });
+      expect(store.documentIdsWithChunks(source.id)).not.toContain(rejected.id);
+    });
+
     describe('a link to one of several passages under one anchor', () => {
       const LONG = Array.from(
         { length: 60 },

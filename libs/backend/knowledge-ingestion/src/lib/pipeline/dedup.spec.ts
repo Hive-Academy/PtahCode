@@ -49,8 +49,16 @@ function html(relativePath: string): string {
 describe('deduplication', () => {
   it('finds the exact pair the two HTML pages become after chrome removal', () => {
     const result = findDuplicates([
-      { documentId: 'article', text: html('article-with-nav-chrome.html'), relativePath: 'a' },
-      { documentId: 'mirror', text: html('duplicate-article.html'), relativePath: 'b' },
+      {
+        documentId: 'article',
+        text: html('article-with-nav-chrome.html'),
+        relativePath: 'a',
+      },
+      {
+        documentId: 'mirror',
+        text: html('duplicate-article.html'),
+        relativePath: 'b',
+      },
     ]);
     expect(result.canonical).toEqual(['article']);
     expect(result.duplicates).toEqual([
@@ -73,7 +81,9 @@ describe('deduplication', () => {
     ]);
     expect(result.duplicates).toHaveLength(1);
     expect(result.duplicates[0].kind).toBe('containment');
-    expect(result.duplicates[0].ratio).toBeGreaterThanOrEqual(CONTAINMENT_RATIO);
+    expect(result.duplicates[0].ratio).toBeGreaterThanOrEqual(
+      CONTAINMENT_RATIO,
+    );
 
     const lengths = new Map([
       ['original', original.length],
@@ -92,9 +102,21 @@ describe('deduplication', () => {
 
   it('leaves genuinely different documents alone', () => {
     const result = findDuplicates([
-      { documentId: 'a', text: markdown('getting-started.md'), relativePath: 'a' },
-      { documentId: 'b', text: markdown('api-reference.md'), relativePath: 'b' },
-      { documentId: 'c', text: markdown('deep/nested-guide.md'), relativePath: 'c' },
+      {
+        documentId: 'a',
+        text: markdown('getting-started.md'),
+        relativePath: 'a',
+      },
+      {
+        documentId: 'b',
+        text: markdown('api-reference.md'),
+        relativePath: 'b',
+      },
+      {
+        documentId: 'c',
+        text: markdown('deep/nested-guide.md'),
+        relativePath: 'c',
+      },
     ]);
     expect(result.duplicates).toEqual([]);
     expect(result.canonical).toEqual(['a', 'b', 'c']);
@@ -102,9 +124,21 @@ describe('deduplication', () => {
 
   it('is deterministic, so a re-run keeps review decisions pointing at the same documents', () => {
     const inputs = [
-      { documentId: 'a', text: markdown('getting-started.md'), relativePath: 'a' },
-      { documentId: 'b', text: markdown('duplicate-of-getting-started.md'), relativePath: 'b' },
-      { documentId: 'c', text: markdown('api-reference.md'), relativePath: 'c' },
+      {
+        documentId: 'a',
+        text: markdown('getting-started.md'),
+        relativePath: 'a',
+      },
+      {
+        documentId: 'b',
+        text: markdown('duplicate-of-getting-started.md'),
+        relativePath: 'b',
+      },
+      {
+        documentId: 'c',
+        text: markdown('api-reference.md'),
+        relativePath: 'c',
+      },
     ];
     expect(findDuplicates(inputs)).toEqual(findDuplicates(inputs));
   });
@@ -114,7 +148,9 @@ describe('deduplication', () => {
     const b = shingles('the feed returns at most fifty entries per page');
     expect(jaccard(a, b)).toBe(1);
     expect(containment(shingles('at most fifty entries'), a)).toBe(1);
-    expect(jaccard(a, shingles('completely unrelated words about nothing'))).toBe(0);
+    expect(
+      jaccard(a, shingles('completely unrelated words about nothing')),
+    ).toBe(0);
     // The thresholds are tunable; these assertions pin their meaning, not their
     // exact value.
     expect(NEAR_DUPLICATE_SIMILARITY).toBeGreaterThan(0.5);
@@ -126,7 +162,9 @@ describe('chunking', () => {
   it('splits on headings and keeps the section path and anchor', () => {
     const chunks = chunkDocument(markdown('getting-started.md'));
     expect(chunks.length).toBeGreaterThanOrEqual(3);
-    const install = chunks.find((chunk) => chunk.heading === 'Install the client');
+    const install = chunks.find(
+      (chunk) => chunk.heading === 'Install the client',
+    );
     expect(install).toBeDefined();
     expect(install?.anchor).toBe('install-the-client');
     expect(install?.sectionPath).toBe(
@@ -154,11 +192,13 @@ describe('chunking', () => {
   });
 
   it('drops empty sections and tolerates a document with no heading', () => {
-    expect(splitSections('# A\n\n## B\n\n')).toEqual([]);
+    expect([...splitSections('# A\n\n## B\n\n')]).toEqual([]);
     const chunks = chunkDocument('Just prose, no heading at all.');
     expect(chunks).toHaveLength(1);
     expect(chunks[0].heading).toBe('(no heading)');
-    expect(headingAnchor('What About Punctuation?!')).toBe('what-about-punctuation');
+    expect(headingAnchor('What About Punctuation?!')).toBe(
+      'what-about-punctuation',
+    );
   });
 
   it('counts tokens by a stated approximation', () => {
@@ -212,7 +252,9 @@ describe('deterministic classification', () => {
   });
 
   it('leaves unmatched text neutral and unclassified rather than guessing', () => {
-    const result = classifyPassage('The feed endpoint returns at most fifty entries.');
+    const result = classifyPassage(
+      'The feed endpoint returns at most fifty entries.',
+    );
     expect(result).toEqual({
       capability: 'unclassified',
       binding: 'neutral',
@@ -224,13 +266,15 @@ describe('deterministic classification', () => {
 
   it('maps an unambiguous passage to one decision area, and an ambiguous one to none', () => {
     expect(
-      classifyPassage('Billing is metered per invoice and charged monthly.').capability,
+      classifyPassage('Billing is metered per invoice and charged monthly.')
+        .capability,
     ).toBe('billing-model');
     // Two areas in one passage is not a capability, it is two: guessing one
     // would release it under the wrong decision.
     expect(
-      classifyPassage('Tenant isolation affects how authentication sessions are scoped.')
-        .capability,
+      classifyPassage(
+        'Tenant isolation affects how authentication sessions are scoped.',
+      ).capability,
     ).toBe('unclassified');
   });
 

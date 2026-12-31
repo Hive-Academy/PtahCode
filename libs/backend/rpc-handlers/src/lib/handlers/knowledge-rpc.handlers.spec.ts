@@ -1019,9 +1019,10 @@ describe('KnowledgeRpcHandlers', () => {
         expect(source.syncState).toBe('review');
         expect(isImportedSourceRoot(source.rootPath)).toBe(true);
         expect(receiverPrepare).toHaveBeenCalledTimes(1);
-        expect(receiverPrepare).toHaveBeenCalledWith(source.id, {
-          stopAtReview: true,
-        });
+        expect(receiverPrepare).toHaveBeenCalledWith(
+          source.id,
+          expect.objectContaining({ stopAtReview: true }),
+        );
 
         expect(receiver.store.getBase(existing.id)).toEqual(existing);
         expect(receiver.store.listSources(existing.id)).toEqual([]);

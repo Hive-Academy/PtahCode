@@ -218,3 +218,8 @@ been visually checked in this run.
   because Accept works without opening it.
 - Accept uses the open folder's spelling of the workspace root, because the import stored that one.
   If that restores nothing, the spelling the caller sent is tried, because the list matches it.
+- Derived sizes are limited (`DERIVED_LIMITS` in `pipeline/derived-limits.ts`), because every section
+  repeats the headings above it. Headings are cut at 1 000 characters and section paths at 4 000, for
+  local sources as well. Only imported sources are refused: above 50 000 passages per document, above
+  1 MiB plus 16 times the document size of headings, paths and anchors, or above 512 MiB for the
+  whole import. The check runs while the sections are made, and a refused import leaves no row.
