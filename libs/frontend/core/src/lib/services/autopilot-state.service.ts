@@ -110,15 +110,17 @@ export class AutopilotStateService implements MessageHandler {
     ReadonlyMap<SessionId, PermissionLevel>
   >(new Map());
   /**
-   * One counter for the saved default and one for each session. A read takes
-   * the next number when it starts, and so does a toggle of that scope. A
-   * read applies its answer only while its number is the latest, so an older
-   * answer cannot undo a newer read or a toggle, while a toggle in another
-   * tab leaves a read of this tab valid.
+   * Request numbers of the saved default and of each session. A read takes
+   * the next number when it starts, and so does a toggle of that scope. The
+   * toggle also sets the cutoff of the scope. A read applies its answer only
+   * when its number is above the cutoff, and then it moves the cutoff to its
+   * number. So an older answer cannot undo a newer answer or a toggle, a
+   * newer read that fails does not block an older one that succeeds, and a
+   * toggle in another tab leaves a read of this tab valid.
    */
   private readonly readSeq = new Map<
     SessionId | typeof DEFAULT_SCOPE,
-    number
+    { issued: number; cutoff: number }
   >();
   /**
    * Every session a tab has asked about, also one with no live level. A
@@ -206,18 +208,14 @@ export class AutopilotStateService implements MessageHandler {
   /**
    * Read a session's live level from the host. A session that is not live
    * drops its entry: it starts at the saved default when it resumes. A read
-   * overtaken by a toggle or a newer read of the same session is discarded,
+   * overtaken by a toggle or a newer answer of the same session is discarded,
    * so it cannot undo them.
    */
   async refreshSession(sessionId: SessionId): Promise<void> {
     this.boundSessions.add(sessionId);
     const seq = this.nextSeq(sessionId);
     const result = await this.rpc.call('config:autopilot-get', { sessionId });
-    if (
-      !result.isSuccess() ||
-      !result.data ||
-      seq !== this.readSeq.get(sessionId)
-    ) {
+    if (!result.isSuccess() || !result.data || !this.accept(sessionId, seq)) {
       return;
     }
     const level = result.data.sessionPermissionLevel;
@@ -310,10 +308,10 @@ export class AutopilotStateService implements MessageHandler {
       return;
     }
     this._isPending.set(true);
-    this.nextSeq(DEFAULT_SCOPE);
+    this.cutOff(DEFAULT_SCOPE);
     if (sessionId) {
       this.boundSessions.add(sessionId);
-      this.nextSeq(sessionId);
+      this.cutOff(sessionId);
     }
 
     const previousEnabled = this._enabled();
@@ -372,10 +370,35 @@ export class AutopilotStateService implements MessageHandler {
     for (const id of ids) void this.refreshSession(id);
   }
 
+  private scope(scope: SessionId | typeof DEFAULT_SCOPE): {
+    issued: number;
+    cutoff: number;
+  } {
+    let entry = this.readSeq.get(scope);
+    if (!entry) this.readSeq.set(scope, (entry = { issued: 0, cutoff: 0 }));
+    return entry;
+  }
+
+  /** The number of a new read of a scope. */
   private nextSeq(scope: SessionId | typeof DEFAULT_SCOPE): number {
-    const seq = (this.readSeq.get(scope) ?? 0) + 1;
-    this.readSeq.set(scope, seq);
-    return seq;
+    return ++this.scope(scope).issued;
+  }
+
+  /** A toggle: every read that started before it is out of date. */
+  private cutOff(scope: SessionId | typeof DEFAULT_SCOPE): void {
+    const entry = this.scope(scope);
+    entry.cutoff = ++entry.issued;
+  }
+
+  /** Whether the answer of read `seq` is newer than every one applied. */
+  private accept(
+    scope: SessionId | typeof DEFAULT_SCOPE,
+    seq: number,
+  ): boolean {
+    const entry = this.scope(scope);
+    if (seq <= entry.cutoff) return false;
+    entry.cutoff = seq;
+    return true;
   }
 
   /** Record (or, with null, forget) a session's live level. */
@@ -412,7 +435,7 @@ export class AutopilotStateService implements MessageHandler {
 
   /**
    * Read the saved default from the host. A failed read keeps the value shown,
-   * and a read overtaken by a toggle or a newer read is discarded, so it
+   * and a read overtaken by a toggle or a newer answer is discarded, so it
    * cannot undo them.
    */
   private async refreshDefault(): Promise<void> {
@@ -420,7 +443,7 @@ export class AutopilotStateService implements MessageHandler {
     const result = await this.rpc.call('config:autopilot-get', {});
 
     if (result.isSuccess() && result.data) {
-      if (seq !== this.readSeq.get(DEFAULT_SCOPE) || this._isPending()) return;
+      if (this._isPending() || !this.accept(DEFAULT_SCOPE, seq)) return;
       const { enabled, permissionLevel } = result.data;
       this._enabled.set(enabled);
       if (isPermissionLevel(permissionLevel)) {

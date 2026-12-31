@@ -612,19 +612,22 @@ describe('AutopilotStateService', () => {
      */
     function holdNext(
       key: string,
-      answers: { enabled: boolean; level: PermissionLevel; live?: string },
+      answers:
+        { enabled: boolean; level: PermissionLevel; live?: string } | 'fail',
     ): () => void {
       let release = (): void => undefined;
       const answer = new Promise((resolve) => {
         release = () =>
           resolve(
-            rpcSuccess({
-              enabled: answers.enabled,
-              permissionLevel: answers.level,
-              ...(answers.live === undefined
-                ? {}
-                : { sessionPermissionLevel: answers.live }),
-            }),
+            answers === 'fail'
+              ? rpcError('timeout')
+              : rpcSuccess({
+                  enabled: answers.enabled,
+                  permissionLevel: answers.level,
+                  ...(answers.live === undefined
+                    ? {}
+                    : { sessionPermissionLevel: answers.live }),
+                }),
           );
       });
       held.set(key, [...(held.get(key) ?? []), answer]);
@@ -866,6 +869,50 @@ describe('AutopilotStateService', () => {
       await settle();
       expect(service.stateFor(sessionId).permissionLevel).toBe('yolo');
     });
+
+    it.each([['newer'], ['older']])(
+      'applies the older answer for the default when the newer read fails, %s first',
+      async (first) => {
+        const { service, settle } = await ready();
+        const older = holdNext('default', { enabled: true, level: 'yolo' });
+        const newer = holdNext('default', 'fail');
+        service.handleMessage({ type: MESSAGE_TYPES.AUTOPILOT_CHANGED });
+        service.handleMessage({ type: MESSAGE_TYPES.AUTOPILOT_CHANGED });
+
+        for (const finish of first === 'newer'
+          ? [newer, older]
+          : [older, newer]) {
+          finish();
+          await settle();
+        }
+        expect(service.statusText()).toBe(PERMISSION_LEVEL_NAMES.yolo);
+      },
+    );
+
+    it.each([['newer'], ['older']])(
+      'applies the older answer for a session when the newer read fails, %s first',
+      async (first) => {
+        const { service, settle } = await ready();
+        const sessionId = SessionId.create();
+        const older = holdNext(sessionId, {
+          enabled: false,
+          level: 'ask',
+          live: 'yolo',
+        });
+        const newer = holdNext(sessionId, 'fail');
+        const reads1 = service.refreshSession(sessionId);
+        const reads2 = service.refreshSession(sessionId);
+
+        for (const finish of first === 'newer'
+          ? [newer, older]
+          : [older, newer]) {
+          finish();
+          await settle();
+        }
+        await Promise.all([reads1, reads2]);
+        expect(service.stateFor(sessionId).permissionLevel).toBe('yolo');
+      },
+    );
 
     it('reads the host again after a failed toggle displaced a read of the default', async () => {
       const { service, settle } = await ready();
