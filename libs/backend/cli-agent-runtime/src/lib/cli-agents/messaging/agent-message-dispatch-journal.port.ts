@@ -21,7 +21,10 @@ export interface AgentMessageDispatchJournal {
  * decision first. The router drops the parked entry instead of re-queueing it.
  */
 export class AgentMessageDispatchWithdrawnError extends Error {
-  constructor(readonly messageId: string, readonly state: string) {
+  constructor(
+    readonly messageId: string,
+    readonly state: string,
+  ) {
     super(`Message ${messageId} is no longer dispatchable (${state}).`);
     this.name = 'AgentMessageDispatchWithdrawnError';
   }
@@ -32,4 +35,6 @@ export class AgentMessageDispatchWithdrawnError extends Error {
  * `CLI_AGENT_RUNTIME_TOKENS.AGENT_MESSAGE_DISPATCH_JOURNAL`; it is
  * `Symbol.for`, so every reference resolves the one registration.
  */
-export const AGENT_MESSAGE_DISPATCH_JOURNAL = Symbol.for('AgentMessageDispatchJournal');
+export const AGENT_MESSAGE_DISPATCH_JOURNAL = Symbol.for(
+  'AgentMessageDispatchJournal',
+);
