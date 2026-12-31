@@ -175,6 +175,29 @@ describe('CompactTopBarComponent', () => {
     expect(short?.textContent).toBe('PtahCode - Claude');
   });
 
+  it('keeps the full subtitle for screen readers on the plain heading', () => {
+    const { el } = setup({
+      title: 'Front desk 4',
+      subtitle: 'PtahCode - Claude (subscription)',
+      titleOpensDrawer: false,
+    });
+
+    const heading = el.querySelector('h1')!;
+    const readable = heading.querySelector<HTMLElement>(
+      '[data-testid="compact-top-bar-subtitle"]',
+    );
+    expect(readable?.classList.contains('sr-only')).toBe(true);
+    expect(readable?.textContent).toBe('PtahCode - Claude (subscription)');
+    // Every other copy of the subtitle is hidden from the accessibility tree.
+    const exposed = [...heading.querySelectorAll('span')].filter(
+      (span) =>
+        span !== readable &&
+        span.textContent?.includes('PtahCode') &&
+        !span.closest('[aria-hidden="true"]'),
+    );
+    expect(exposed).toHaveLength(0);
+  });
+
   it('opens the drawer when tapping the Chat title', () => {
     const { el } = setup({
       title: 'Chat',

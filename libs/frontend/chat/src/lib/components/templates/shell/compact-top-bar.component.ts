@@ -143,15 +143,20 @@ import { ShellMoreMenuComponent } from './shell-more-menu.component';
               >{{ title() }}</span
             >
             @if (subtitle(); as sub) {
+              <!-- Sighted text: the full or the short subtitle by width. A
+                   screen reader gets the full text from the copy below at
+                   every width, so the short text never replaces it. -->
               <span
                 class="truncate text-[11px] leading-tight text-base-content-muted max-[479.98px]:text-[10px]"
+                aria-hidden="true"
                 ><span class="max-[479.98px]:hidden">{{ sub }}</span
-                ><span
-                  class="hidden max-[479.98px]:inline"
-                  aria-hidden="true"
-                  >{{ shortSubtitle() }}</span
-                ></span
+                ><span class="hidden max-[479.98px]:inline">{{
+                  shortSubtitle()
+                }}</span></span
               >
+              <span class="sr-only" data-testid="compact-top-bar-subtitle">{{
+                sub
+              }}</span>
             }
           </h1>
         }
