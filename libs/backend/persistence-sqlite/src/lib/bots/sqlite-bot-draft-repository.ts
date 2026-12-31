@@ -349,6 +349,7 @@ export class SqliteBotDraftRepository {
         | 'proposedHash'
       >
     >,
+    expectedRevision?: number,
   ): boolean {
     if (from.length === 0) return false;
     const placeholders = from.map(() => '?').join(', ');
@@ -368,6 +369,7 @@ export class SqliteBotDraftRepository {
              draft_revision = CASE WHEN ? = 1 THEN ? ELSE draft_revision END,
              proposed_hash = CASE WHEN ? = 1 THEN ? ELSE proposed_hash END
          WHERE draft_id = ?
+           AND (? IS NULL OR draft_revision = ?)
            AND status IN (${placeholders})`,
       )
       .run(
@@ -383,6 +385,8 @@ export class SqliteBotDraftRepository {
         hasProposedHash,
         patch?.proposedHash ?? null,
         draftId,
+        expectedRevision ?? null,
+        expectedRevision ?? null,
         ...from,
       );
     return result.changes === 1;

@@ -128,14 +128,29 @@ export const PROJECT_STATE_RESULT_BUDGET: TextBudget = Object.freeze({
 });
 
 /**
- * Tools whose own description documents a larger bound. Nothing else is
- * overridden. `ptah_surface_get_state` promises that the whole answer stays
+ * `ptah_bot_propose` and `ptah_bot_propose_update` answer with one compact
+ * JSON object that the review card in the chat parses, so a cut reply would
+ * show a saved draft as failed. The handler leaves out whole diagnostics until
+ * the text fits the chars. A UTF-16 unit is at most 3 UTF-8 bytes and a token
+ * is at least one byte, so the tokens always fit too and nothing is cut.
+ */
+const BOT_PROPOSE_RESULT_CHARS = 16_000;
+export const BOT_PROPOSE_RESULT_BUDGET: TextBudget = Object.freeze({
+  tokens: BOT_PROPOSE_RESULT_CHARS * 3,
+  chars: BOT_PROPOSE_RESULT_CHARS,
+});
+
+/**
+ * Tools whose own description documents a larger bound, or whose reply a
+ * client parses. Nothing else is overridden. `ptah_surface_get_state` promises that the whole answer stays
  * within `maxStateReadBytes` UTF-8 bytes; a UTF-16 length never exceeds the
  * UTF-8 byte length of the same text, so the byte bound is a valid char bound.
  */
 export const TOOL_RESULT_BUDGET_OVERRIDES: Readonly<
   Record<string, TextBudget>
 > = Object.freeze({
+  ptah_bot_propose: BOT_PROPOSE_RESULT_BUDGET,
+  ptah_bot_propose_update: BOT_PROPOSE_RESULT_BUDGET,
   ptah_browser_content: charBudget(BROWSER_CONTENT_CHARS),
   ptah_session_read: charBudget(SESSION_READ_CHARS),
   // Bound the complete fenced snapshot even when app strings need JSON escaping.

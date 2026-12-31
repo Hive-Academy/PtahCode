@@ -160,7 +160,7 @@ describe('BotDraftsRpcHandlers', () => {
     ['bots:draft-get', { draftId: DRAFT_ID }],
     ['bots:draft-check-name', { draftId: DRAFT_ID, name: 'PR Reviewer' }],
     ['bots:draft-enable', { draftId: DRAFT_ID }],
-    ['bots:draft-reject', { draftId: DRAFT_ID }],
+    ['bots:draft-reject', { draftRevision: 1, draftId: DRAFT_ID }],
     ['bots:draft-renew', { draftId: DRAFT_ID }],
   ] as const)(
     'refuses remote and internal callers for %s with REMOTE_FORBIDDEN without calling the service',
@@ -208,19 +208,29 @@ describe('BotDraftsRpcHandlers', () => {
   it('reads viewer workspaceRoots from getWorkspaceFolders on each call', async () => {
     const { call, service, setFolders } = setup(['/repo-a']);
 
+    const selection = {
+      scope: 'workspace',
+      skills: ['missing-skill'],
+      runtime: { kind: 'default' },
+      toolRequirements: { allow: [], deny: [] },
+    };
     await runWithRpcSource(DESKTOP_SOURCE, () =>
-      call('bots:draft-get', { draftId: DRAFT_ID }),
+      call('bots:draft-get', { draftId: DRAFT_ID, selection }),
     );
-    expect(service.view).toHaveBeenLastCalledWith(DRAFT_ID, {
-      workspaceRoots: ['/repo-a'],
-    });
+    expect(service.view).toHaveBeenLastCalledWith(
+      DRAFT_ID,
+      {
+        workspaceRoots: ['/repo-a'],
+      },
+      selection,
+    );
 
     setFolders(['/repo-b', '/repo-c']);
     await runWithRpcSource(DESKTOP_SOURCE, () =>
-      call('bots:draft-reject', { draftId: DRAFT_ID }),
+      call('bots:draft-reject', { draftRevision: 1, draftId: DRAFT_ID }),
     );
     expect(service.reject).toHaveBeenLastCalledWith(
-      { draftId: DRAFT_ID },
+      { draftRevision: 1, draftId: DRAFT_ID },
       { workspaceRoots: ['/repo-b', '/repo-c'] },
     );
   });
@@ -246,6 +256,21 @@ describe('BotDraftsRpcHandlers', () => {
 
     expect(err).toBeInstanceOf(RpcUserError);
     expect(err).toMatchObject({ errorCode: 'DESKTOP_CONTROL_ACTIVE' });
+  });
+
+  it('reports a draft limit on renew as DRAFT_LIMIT', async () => {
+    const { call, service } = setup();
+    service.renew.mockRejectedValueOnce(new BotDraftError('DRAFT_LIMIT'));
+
+    const err = await runWithRpcSource(DESKTOP_SOURCE, () =>
+      call('bots:draft-renew', { draftId: DRAFT_ID }),
+    ).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(RpcUserError);
+    expect(err).toMatchObject({
+      errorCode: 'DRAFT_LIMIT',
+      message: 'Ask the user to review or reject the open drafts first.',
+    });
   });
 
   it('rejects invalid params with INVALID_PARAMS without calling the service', async () => {

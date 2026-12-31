@@ -2116,6 +2116,14 @@ describe('independently pinned budgets (TASK_2026_559 Batch 21 r1, defect 3)', (
     expect(TOOL_RESULT_BUDGET_OVERRIDES['ptah_session_read'].tokens).toBe(
       Math.ceil(sessionReadChars / 4),
     );
+    // The propose tools: a reply bounded by its handler, at most 3 UTF-8
+    // bytes and so at most 3 tokens per char.
+    for (const name of ['ptah_bot_propose', 'ptah_bot_propose_update']) {
+      expect(TOOL_RESULT_BUDGET_OVERRIDES[name]).toEqual({
+        chars: 16_000,
+        tokens: 48_000,
+      });
+    }
     // `ptah_surface_get_state`: the surface catalog's `maxStateReadBytes`.
     const surfaceStateChars = 548 * 1024;
     expect(TOOL_RESULT_BUDGET_OVERRIDES['ptah_surface_get_state'].chars).toBe(
@@ -3780,8 +3788,11 @@ describe('bot draft tools contract (B3)', () => {
     ]);
     for (const tool of listedBotTools) {
       expect(tool.description.length).toBeLessThanOrEqual(700);
+      // The chat card parses the reply of the two propose tools.
       expect(tool._meta?.['anthropic/maxResultSizeChars']).toBe(
-        DEFAULT_TOOL_RESULT_BUDGET_CHARS,
+        tool.name.startsWith('ptah_bot_propose')
+          ? 16_000
+          : DEFAULT_TOOL_RESULT_BUDGET_CHARS,
       );
     }
 

@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { isBase64Text } from '../utils/base64-text';
 
+export const BOT_FATAL_RUNTIME_DIAGNOSTIC_CODES: readonly string[] = [
+  'MODEL_UNRESOLVED',
+  'EFFORT_UNSUPPORTED',
+  'RUNTIME_UNRESOLVED',
+];
+
 export const BotIdSchema = z.uuid();
 export const RevisionSchema = z
   .number()
@@ -157,6 +163,7 @@ export const BotDefinitionSchema = z.discriminatedUnion('schemaVersion', [
 ]);
 export const BotRecordSchema = BotDefinitionSchemaV2;
 export const BotDiagnosticSchema = z.strictObject({
+  skillId: z.string().optional(),
   code: TextSchema,
   message: TextSchema,
   field: z.string().optional(),

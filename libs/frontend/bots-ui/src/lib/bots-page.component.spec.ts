@@ -604,6 +604,41 @@ describe('Bots page', () => {
     expect(store.draft()).toBeNull();
     expect(get).toHaveBeenCalledTimes(1);
   });
+  it('opens a known linked bot despite a failed refresh', async () => {
+    await setup();
+    list.mockResolvedValueOnce(new RpcResult(false, undefined, 'Offline'));
+    await store.refresh();
+    fixture.componentInstance['pendingLink'].set({
+      id: record.id,
+      talk: false,
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(fixture.componentInstance['pendingLink']()).toBeNull();
+    expect(store.selected()?.id).toBe(record.id);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+  it('retains a linked bot across a failed refresh without retrying in a loop', async () => {
+    await setup();
+    list.mockResolvedValueOnce(new RpcResult(false, undefined, 'Offline'));
+    fixture.componentInstance['pendingLink'].set({ id: 'later', talk: true });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(store.listError()).toBeTruthy();
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(fixture.componentInstance['pendingLink']()).toEqual({
+      id: 'later',
+      talk: true,
+    });
+    list.mockResolvedValueOnce(
+      new RpcResult(true, result([{ ...record, id: 'later' }])),
+    );
+    await store.refresh();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(store.selected()?.id).toBe('later');
+  });
+
   it('keeps existing rows and search enabled during refresh', async () => {
     await setup();
     const row = root.querySelector('.bot-row');

@@ -656,7 +656,9 @@ export class BotApplicationService {
       });
     for (const tool of [
       ...definition.toolRequirements.allow,
-      ...definition.toolRequirements.deny,
+      ...definition.toolRequirements.deny.filter(
+        (tool) => !this.deps.catalog.isHostDeniedTool?.(tool),
+      ),
     ])
       if (!catalog.toolIds.includes(tool))
         diagnostics.push({

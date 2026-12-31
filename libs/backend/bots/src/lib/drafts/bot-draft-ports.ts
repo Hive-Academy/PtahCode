@@ -85,6 +85,7 @@ export interface BotDraftRepositoryPort {
         | 'proposedHash'
       >
     >,
+    expectedRevision?: number,
   ): boolean;
   claimAccept(
     draftId: string,
@@ -116,6 +117,7 @@ export interface BotDraftDesktopControlPort {
 export type BotDraftChangeListener = (draftIds: readonly string[]) => void;
 
 export interface BotDraftBotsPort {
+  isHostDeniedTool(id: string): boolean;
   /** Unarchived workspace bots of `workspaceRoot` plus user bots. */
   listVisible(workspaceRoot: string | null): Promise<BotRecord[]>;
   get(id: string, workspaceRoot?: string): Promise<BotRecord | null>;

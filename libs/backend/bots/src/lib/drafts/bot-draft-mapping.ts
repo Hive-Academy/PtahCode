@@ -1,7 +1,12 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { z } from 'zod';
 import {
+  BOT_FATAL_RUNTIME_DIAGNOSTIC_CODES,
   BOT_DRAFT_LIMITS,
+  isBotDraftMcpTool,
+  newBotToolGrants,
+  requiresBotDraftToolConfirmation,
+  uncheckedBotDraftToolWarning,
   BotDraftFieldNameSchema,
   revealHiddenCharacters,
   type BotAvatar,
@@ -37,6 +42,7 @@ export type BotDraftToolDiagnostic = {
   message: string;
   severity: 'warning' | 'error';
   field?: BotDraftFieldName;
+  skillId?: string;
 };
 
 const PERSISTED_DRAFT_FIELDS: readonly BotDraftFieldName[] =
@@ -138,6 +144,8 @@ export function mapCreateConfirmations(
   if (definition.approvalMode === 'auto') required.push('autoApproval');
   if (definition.memory === 'workspace') required.push('workspaceMemory');
   if (definition.scope === 'user') required.push('userScope');
+  if (definition.toolRequirements.allow.some(requiresBotDraftToolConfirmation))
+    required.push('toolWidening');
   return required;
 }
 
@@ -177,6 +185,18 @@ export function mapUpdateConfirmations(
 }
 
 /** Maps a validated draft input and bound workspace root into a BotEditable. */
+/** The tools of the definition that the saved bot already grants. */
+export function savedToolGrants(
+  targetBot: Pick<BotRecord, 'toolRequirements'> | null | undefined,
+  definition: Pick<BotDraftInput, 'toolRequirements'>,
+): readonly string[] {
+  const added = newBotToolGrants(
+    targetBot?.toolRequirements,
+    definition.toolRequirements,
+  );
+  return definition.toolRequirements.allow.filter((id) => !added.includes(id));
+}
+
 export function toBotEditable(
   draft: BotDraftInput,
   boundWorkspaceRoot: string | null,
@@ -341,14 +361,27 @@ export async function checkBotDuplicateName(
     : { available: true };
 }
 
+type DraftCatalogPort = Pick<BotDraftBotsPort, 'catalog' | 'isHostDeniedTool'>;
+
+function checkToolGrant(
+  bots: DraftCatalogPort,
+  toolIds: readonly string[],
+  id: string,
+): 'available' | 'unchecked' | 'unavailable' {
+  if (bots.isHostDeniedTool(id)) return 'unavailable';
+  if (toolIds.includes(id)) return 'available';
+  return isBotDraftMcpTool(id) ? 'unchecked' : 'unavailable';
+}
+
 /** Collects non-blocking catalog/skill/runtime diagnostics for a draft or bot. */
 export async function collectBotCatalogDiagnostics(
-  bots: BotDraftBotsPort,
+  bots: DraftCatalogPort,
   scope: BotEditable['scope'],
   skillIds: readonly string[],
   runtime: BotRuntime,
   severity: 'warning' | 'error',
   toolRequirements: BotEditable['toolRequirements'],
+  savedAllow: readonly string[] = [],
 ): Promise<BotDraftToolDiagnostic[]> {
   const uniqueSkillIds = [...new Set(skillIds)];
   let catalog;
@@ -381,6 +414,7 @@ export async function collectBotCatalogDiagnostics(
       if (!catalog.skillIds.includes(skillId)) {
         diagnostics.push({
           code: 'SKILL_UNRESOLVED',
+          ...(severity === 'error' ? { skillId } : {}),
           message: `Skill ${skillId} is not installed.`.slice(0, 300),
           field: 'skills',
           severity,
@@ -399,6 +433,10 @@ export async function collectBotCatalogDiagnostics(
   // The cases above block accept, so they keep the severity of the caller.
   // The catalog reports the same cases as plain warnings: skip those.
   const reported = new Set(diagnostics.map(({ code }) => code));
+  // Replace the catalog's generic tool warning with per-tool diagnostics below.
+  if (toolRequirements.allow.length || toolRequirements.deny.length) {
+    reported.add('TOOL_UNRESOLVED');
+  }
   for (const diagnostic of catalog.diagnostics ?? []) {
     if (diagnostics.length >= 98) break;
     if (reported.has(diagnostic.code)) continue;
@@ -415,6 +453,31 @@ export async function collectBotCatalogDiagnostics(
       diagnostics.push(mapped);
     }
   }
+  // A tool id the catalog does not know is shown, not silently accepted. When
+  // the catalog is only partial, a missing id may be a gap in the catalog.
+  // A tool that the saved bot already allows is not a new grant; an update
+  // that leaves it alone is not blocked by a catalog gap.
+  const grants = new Set(
+    (toolRequirements?.allow ?? []).filter((id) => !savedAllow.includes(id)),
+  );
+  for (const toolId of new Set([
+    ...grants,
+    ...(toolRequirements?.deny ?? []),
+  ])) {
+    const grant = grants.has(toolId);
+    if (!grant && bots.isHostDeniedTool(toolId)) continue;
+    const status = checkToolGrant(bots, catalog.toolIds, toolId);
+    if (status === 'available') continue;
+    diagnostics.push({
+      code: 'TOOL_UNRESOLVED',
+      message:
+        grant && status === 'unchecked'
+          ? uncheckedBotDraftToolWarning(toolId)
+          : `Tool ${toolId} is unavailable.`,
+      field: 'toolRequirements',
+      severity: grant && status === 'unavailable' ? severity : 'warning',
+    });
+  }
   return diagnostics;
 }
 
@@ -425,6 +488,7 @@ export async function collectProposalDiagnostics(
   workspaceRoot: string | null,
   excludeBotId: string | null,
   severity: 'warning' | 'error',
+  savedAllow: readonly string[] = [],
 ): Promise<BotDraftToolDiagnostic[]> {
   const diagnostics: BotDraftToolDiagnostic[] = [];
   const duplicate = await checkBotDuplicateName(
@@ -453,6 +517,7 @@ export async function collectProposalDiagnostics(
       proposed.runtime,
       severity,
       proposed.toolRequirements,
+      savedAllow,
     )),
   );
   return diagnostics;
@@ -460,9 +525,11 @@ export async function collectProposalDiagnostics(
 
 /** Verifies catalog availability, skills, and runtime strictly before accept. */
 export async function verifyAcceptCatalog(
-  bots: BotDraftBotsPort,
+  bots: DraftCatalogPort,
   scope: BotEditable['scope'],
   definition: BotDraftInput,
+  savedAllow: readonly string[] = [],
+  savedRuntime?: BotRuntime,
 ): Promise<void> {
   let catalog;
   try {
@@ -483,7 +550,16 @@ export async function verifyAcceptCatalog(
       });
     }
   }
-  if (!catalog.runtimeAvailable(definition.runtime)) {
+  const runtimeUnchanged =
+    savedRuntime !== undefined &&
+    isDeepStrictEqual(savedRuntime, definition.runtime);
+  if (
+    !runtimeUnchanged &&
+    (!catalog.runtimeAvailable(definition.runtime) ||
+      catalog.diagnostics?.some((d) =>
+        BOT_FATAL_RUNTIME_DIAGNOSTIC_CODES.includes(d.code),
+      ))
+  ) {
     throw new BotDraftError(
       'INVALID_PARAMS',
       'Selected runtime is unavailable.',
@@ -491,6 +567,16 @@ export async function verifyAcceptCatalog(
         field: 'runtime',
       },
     );
+  }
+  for (const toolId of definition.toolRequirements.allow) {
+    if (savedAllow.includes(toolId)) continue;
+    if (checkToolGrant(bots, catalog.toolIds, toolId) === 'unavailable') {
+      throw new BotDraftError(
+        'INVALID_PARAMS',
+        `Tool ${toolId} is unavailable.`,
+        { field: 'toolRequirements' },
+      );
+    }
   }
 }
 
@@ -551,6 +637,9 @@ export function buildBotDraftView(input: {
   changedFields: BotDraftFieldName[];
   diagnostics: BotDiagnostic[];
   storedResult: BotDraftAcceptResult | null;
+  resultRemoved: boolean;
+  changedSinceAccept?: boolean;
+  cannotRenew?: boolean;
 }): BotDraftView {
   const { row, proposed, target, changedFields, diagnostics, storedResult } =
     input;
@@ -579,6 +668,7 @@ export function buildBotDraftView(input: {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     expiresAt: row.expiresAt,
+    ...(input.cannotRenew ? { cannotRenew: true } : {}),
     ...(row.supersededBy ? { supersededBy: row.supersededBy } : {}),
     ...(storedResult
       ? {
@@ -586,6 +676,12 @@ export function buildBotDraftView(input: {
             botId: storedResult.botId,
             revision: storedResult.revision,
             enabled: storedResult.enabled,
+            ...(input.resultRemoved ? { removed: true as const } : {}),
+            ...(input.changedSinceAccept
+              ? { changedSinceAccept: true as const }
+              : {}),
+            name: row.finalName ?? proposed.name,
+            scope: storedResult.scope ?? target?.current.scope,
           },
         }
       : {}),
@@ -627,12 +723,17 @@ export function parseProposedDraft(row: BotDraftRow): BotDraftInput {
   return JSON.parse(row.proposedJson) as BotDraftInput;
 }
 
+export const BOT_CREATION_REVISION = 1;
+
 /** Parses the stored accept result JSON from a repository row, or null. */
 export function parseStoredAcceptResult(
   row: BotDraftRow,
 ): BotDraftAcceptResult | null {
   if (row.resultJson === null) return null;
-  return JSON.parse(row.resultJson) as BotDraftAcceptResult;
+  const result = JSON.parse(row.resultJson) as BotDraftAcceptResult;
+  // Older recovery runs stored the live revision, which may include later edits.
+  if (result.status === 'created') result.revision = BOT_CREATION_REVISION;
+  return result;
 }
 
 /** Loads a draft row and enforces viewer authorization (workspace root or user scope). */
@@ -674,6 +775,7 @@ export async function lazilyExpireDraftRow(
   bots: BotDraftBotsPort,
   row: BotDraftRow,
   now: number,
+  onExpired: ((draftIds: readonly string[]) => void) | undefined,
 ): Promise<void> {
   if (row.status !== 'pending-review') return;
   let shouldExpire = now > row.expiresAt || now > row.absoluteExpiresAt;
@@ -690,5 +792,6 @@ export async function lazilyExpireDraftRow(
   if (changed) {
     row.status = 'expired';
     row.updatedAt = now;
+    onExpired?.([row.draftId]);
   }
 }

@@ -81,6 +81,7 @@ import {
   KnowledgeInjectionStore,
   SessionGitStatsStore,
   ChatAgentFeedbackSender,
+  provideBotDraftClientMessageHandler,
   provideHarnessChatProposalStore,
   provideModelRefreshControl,
   provideCommandCenterOriginStamp,
@@ -341,6 +342,8 @@ export const appConfig: ApplicationConfig = {
       useExisting: AgentMonitorMessageHandler,
       multi: true,
     },
+    // Bot draft review cards: `bots:draft-changed` reloads the named draft.
+    ...provideBotDraftClientMessageHandler(),
     // Turn change sets (TASK_2026_576; chip: TASK_2026_623): live `git:turnChangeSet` pushes,
     // plus `session:turnEnded` and `git:status-update` as reconcile triggers.
     // Eager because a push for the open session must merge before any chip

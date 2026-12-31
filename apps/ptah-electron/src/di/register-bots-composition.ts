@@ -17,7 +17,9 @@ import {
   createBotConversationChangedBroadcaster,
   registerBotAdapters,
   registerBotDraftAdapters,
+  registerBotDraftToolBindings,
 } from '@ptah-extension/rpc-handlers';
+import { registerBotDraftNotification } from './register-bot-draft-notification';
 import {
   TOKENS,
   type Logger,
@@ -35,10 +37,13 @@ export function registerBotsComposition(
   registerBotsServices(container, {
     onConversationChanged: createBotConversationChangedBroadcaster(container),
   });
-  // The draft store, service and review RPC. The MCP tool ports stay unbound
-  // here on purpose: until a later change binds them, no agent can create a
-  // draft, so nothing waits for a review that the UI cannot show yet.
+  // The draft store, service and review RPC, then the push that tells the
+  // renderer a draft changed, then the five MCP tools. The tools are bound
+  // only here, in the desktop host, because only the desktop window can show
+  // the review card. The CLI host leaves them unbound.
+  registerBotDraftNotification(container);
   registerBotDraftAdapters(container);
+  registerBotDraftToolBindings(container);
   container.register(BotsRpcHandlers, {
     useFactory: instanceCachingFactory(
       (c) =>

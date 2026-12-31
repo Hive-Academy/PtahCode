@@ -4,6 +4,7 @@ import {
   BotDraftViewSchema,
   BotProposeToolResultSchema,
   revealHiddenCharacters,
+  type BotDraftAcceptResult,
   type BotEditable,
   type BotRecord,
   type BotRuntime,
@@ -125,9 +126,15 @@ class InMemoryDraftRepository implements BotDraftRepositoryPort {
         | 'proposedHash'
       >
     >,
+    expectedRevision?: number,
   ): boolean {
     const row = this.rows.get(draftId);
     if (!row || !from.includes(row.status)) return false;
+    if (
+      expectedRevision !== undefined &&
+      row.draftRevision !== expectedRevision
+    )
+      return false;
     this.rows.set(draftId, { ...row, ...patch, status: to });
     return true;
   }
@@ -239,12 +246,19 @@ class InMemoryDraftRepository implements BotDraftRepositoryPort {
 }
 
 class InMemoryBotsPort implements BotDraftBotsPort {
+  isHostDeniedTool = (id: string) => id === 'mcp__ptah__execute_code';
   bots = new Map<string, BotRecord>();
   originDrafts = new Map<string, string>();
   catalogStatus: 'available' | 'partial' | 'unavailable' = 'available';
   catalogThrows = false;
   installedSkills = new Set<string>(['pr-checklist', 'ts-lint']);
-  availableTools = new Set<string>(['read_file', 'grep', 'run_command']);
+  availableTools = new Set<string>([
+    'read_file',
+    'grep',
+    'run_command',
+    'bash',
+    'write_file',
+  ]);
   unavailableRuntime = false;
   createInputs: Array<{
     definition: BotEditable;
@@ -687,7 +701,7 @@ describe('BotDraftService', () => {
     });
 
     it('enforces 5 pending per session, 20 total pending, 10 calls per 10 min, and 20 revisions', async () => {
-      const { service, caller, advance } = createHarness();
+      const { service, caller, viewer, advance } = createHarness();
 
       for (let i = 1; i <= BOT_DRAFT_LIMITS.pendingPerSession; i++) {
         await service.propose(
@@ -817,6 +831,11 @@ describe('BotDraftService', () => {
         ),
         'DRAFT_LIMIT',
       );
+      advance(BOT_DRAFT_LIMITS.idleTtlMs + 1);
+      expect(await service.view(afterWait.draftId, viewer)).toMatchObject({
+        status: 'expired',
+        cannotRenew: true,
+      });
     });
   });
 
@@ -850,9 +869,17 @@ describe('BotDraftService', () => {
       );
       expect(next.draftId).toBe(first.draftId);
       expect(next.draftRevision).toBe(2);
+      await expectDraftError(
+        service.reject(
+          { draftId: first.draftId, draftRevision: first.draftRevision },
+          viewer,
+        ),
+        'DRAFT_CHANGED',
+      );
 
       const view = await service.view(first.draftId, viewer);
       expect(view.proposed.instructions).toBe('v2');
+      expect(view.status).toBe('pending-review');
       expect(view.updatedAt).toBe(1_060_000);
     });
 
@@ -920,6 +947,7 @@ describe('BotDraftService', () => {
       advance(BOT_DRAFT_LIMITS.idleTtlMs + 1);
       view = await service.view(first.draftId, viewer);
       expect(view.status).toBe('expired');
+      expect(view.cannotRenew).toBeUndefined();
 
       // Renew before 7 days -> pending-review with new revision
       const renewed = await service.renew({ draftId: first.draftId }, viewer);
@@ -935,6 +963,374 @@ describe('BotDraftService', () => {
         service.renew({ draftId: first.draftId }, viewer),
         'DRAFT_EXPIRED',
       );
+      expect((await service.view(first.draftId, viewer)).cannotRenew).toBe(
+        true,
+      );
+    });
+
+    it('strips hidden characters only from the fields an update changes', async () => {
+      const { service, bots, caller, viewer } = createHarness(10_000);
+      const targetId = makeUuid(51);
+      bots.bots.set(
+        targetId,
+        makeBotRecord(targetId, { revision: 2, name: 'Per\u200Csian Bot' }),
+      );
+
+      const upd = await service.proposeUpdate(
+        {
+          botId: targetId,
+          expectedRevision: 2,
+          changes: { instructions: 'Check\u200B the diff' },
+          rationale: 'Tighten checks',
+        },
+        caller,
+      );
+      const view = await service.view(upd.draftId, viewer);
+
+      // The saved name keeps its joiner. The changed field is cleaned.
+      expect(view.proposed.name).toBe('Per\u200Csian Bot');
+      expect(view.proposed.instructions).toBe('Check the diff');
+      expect(view.hints.map((hint) => hint.field)).toEqual(['instructions']);
+    });
+
+    it.each(['made_up_tool', 'mcp__ptah__execute_code'])(
+      'refuses to create with a forbidden or unknown grant %s',
+      async (tool) => {
+        const { service, caller, viewer } = createHarness(10_000);
+        const res = await service.propose(
+          {
+            draft: {
+              name: 'Tool Bot',
+              whyBot: 'Why',
+              instructions: 'Do',
+              toolRequirements: {
+                allow: ['read_file', tool],
+                deny: [],
+              },
+            },
+          },
+          caller,
+        );
+        expect(res.diagnostics).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              code: 'TOOL_UNRESOLVED',
+              field: 'toolRequirements',
+            }),
+          ]),
+        );
+        const view = await service.view(res.draftId, viewer);
+        await expectDraftError(
+          service.accept(
+            {
+              operation: 'create',
+              draftId: res.draftId,
+              draftRevision: view.draftRevision,
+              proposedHash: view.proposedHash,
+              instructionsShown: true,
+              confirmations: { toolWidening: true },
+              definition: view.proposed,
+              enableAfterCreate: false,
+            },
+            viewer,
+          ),
+          'INVALID_PARAMS',
+          'toolRequirements',
+        );
+      },
+    );
+
+    it.each(['create', 'update'] as const)(
+      'requires confirmation for an unchecked MCP grant on %s',
+      async (operation) => {
+        const { service, bots, caller, viewer } = createHarness();
+        const botId = makeUuid(52);
+        const tool =
+          operation === 'create' ? 'mcp__example__deploy' : 'ptah_grep';
+        const toolRequirements = { allow: [tool], deny: [] };
+        if (operation === 'update') {
+          bots.bots.set(
+            botId,
+            makeBotRecord(botId, {
+              revision: 2,
+              toolRequirements: { allow: [], deny: [] },
+            }),
+          );
+        }
+        const draft =
+          operation === 'create'
+            ? await service.propose(
+                {
+                  draft: {
+                    name: 'Tool Bot',
+                    whyBot: 'Why',
+                    instructions: 'Do',
+                    toolRequirements,
+                  },
+                },
+                caller,
+              )
+            : await service.proposeUpdate(
+                {
+                  botId,
+                  expectedRevision: 2,
+                  changes: { toolRequirements },
+                  rationale: 'Allow a tool',
+                },
+                caller,
+              );
+        const view = await service.view(draft.draftId, viewer);
+        expect(view.diagnostics).toContainEqual(
+          expect.objectContaining({
+            code: 'TOOL_UNRESOLVED',
+            severity: 'warning',
+            message: `Ptah cannot check the tool ${tool}. Check the name before you allow it.`,
+          }),
+        );
+        const params = {
+          ...(operation === 'create'
+            ? { operation, enableAfterCreate: false }
+            : { operation }),
+          draftId: view.draftId,
+          draftRevision: view.draftRevision,
+          proposedHash: view.proposedHash,
+          instructionsShown: true as const,
+          definition: view.proposed,
+        };
+        const error = await expectDraftError(
+          service.accept(params, viewer),
+          'CONFIRMATION_REQUIRED',
+        );
+        expect(error.confirmations).toEqual(['toolWidening']);
+        const result = await service.accept(
+          { ...params, confirmations: { toolWidening: true } },
+          viewer,
+        );
+        expect(bots.bots.get(result.botId)?.toolRequirements.allow).toEqual([
+          tool,
+        ]);
+      },
+    );
+
+    it('keeps a saved unknown deny through a description-only update', async () => {
+      const { service, bots, caller, viewer } = createHarness();
+      const botId = makeUuid(52);
+      const deny = ['mcp__example__deploy'];
+      bots.bots.set(
+        botId,
+        makeBotRecord(botId, {
+          revision: 2,
+          toolRequirements: { allow: [], deny },
+        }),
+      );
+      const draft = await service.proposeUpdate(
+        {
+          botId,
+          expectedRevision: 2,
+          changes: { description: 'A new description' },
+          rationale: 'Clearer text',
+        },
+        caller,
+      );
+      const view = await service.view(draft.draftId, viewer);
+      expect(view.diagnostics).toContainEqual(
+        expect.objectContaining({
+          code: 'TOOL_UNRESOLVED',
+          severity: 'warning',
+        }),
+      );
+      await service.accept(
+        {
+          operation: 'update',
+          draftId: view.draftId,
+          draftRevision: view.draftRevision,
+          proposedHash: view.proposedHash,
+          instructionsShown: true,
+          definition: view.proposed,
+        },
+        viewer,
+      );
+      expect(bots.bots.get(botId)?.toolRequirements.deny).toEqual(deny);
+    });
+
+    it('tells the agent only about new tool grants of an update', async () => {
+      const { service, bots, caller } = createHarness();
+      const botId = makeUuid(52);
+      const saved = ['mcp__example__deploy', 'gone_tool'];
+      bots.bots.set(
+        botId,
+        makeBotRecord(botId, {
+          revision: 2,
+          toolRequirements: { allow: saved, deny: [] },
+        }),
+      );
+      const toolWarnings = async (
+        clientKey: string,
+        changes: Record<string, unknown>,
+      ) =>
+        (
+          await service.proposeUpdate(
+            {
+              botId,
+              expectedRevision: 2,
+              changes,
+              rationale: 'Clearer text',
+              clientKey,
+            },
+            caller,
+          )
+        ).diagnostics
+          .filter(({ code }) => code === 'TOOL_UNRESOLVED')
+          .map(({ message }) => message);
+      const description = { description: 'A new description' };
+      expect(await toolWarnings('same', description)).toEqual([]);
+      // The same key again reads the stored draft.
+      expect(await toolWarnings('same', description)).toEqual([]);
+      expect(
+        await toolWarnings('new', {
+          toolRequirements: {
+            allow: [...saved, 'mcp__example__new'],
+            deny: [],
+          },
+        }),
+      ).toEqual([expect.stringContaining('mcp__example__new')]);
+      expect(
+        (await service.getForAgent({ id: botId }, caller)).diagnostics,
+      ).toEqual([
+        expect.objectContaining({ message: 'Tool gone_tool is unavailable.' }),
+      ]);
+    });
+
+    it('treats a tool whose deny is removed as a new grant', async () => {
+      const { service, bots, caller, viewer } = createHarness();
+      const botId = makeUuid(52);
+      const tool = 'mcp__example__deploy';
+      bots.bots.set(
+        botId,
+        makeBotRecord(botId, {
+          revision: 2,
+          toolRequirements: { allow: [tool], deny: [tool] },
+        }),
+      );
+      const propose = (changes: Record<string, unknown>) =>
+        service.proposeUpdate(
+          { botId, expectedRevision: 2, changes, rationale: 'Clearer text' },
+          caller,
+        );
+      const warning = expect.objectContaining({
+        message: `Ptah cannot check the tool ${tool}. Check the name before you allow it.`,
+      });
+      const kept = await propose({ description: 'A new description' });
+      expect(kept.diagnostics).not.toContainEqual(warning);
+      const lifted = await propose({
+        toolRequirements: { allow: [tool], deny: [] },
+      });
+      expect(lifted.diagnostics).toContainEqual(warning);
+      const view = await service.view(lifted.draftId, viewer);
+      expect(view.diagnostics).toContainEqual(warning);
+    });
+
+    it('refuses an unavailable tool whose deny is removed', async () => {
+      const { service, bots, caller, viewer } = createHarness();
+      const botId = makeUuid(52);
+      const tool = 'gone_tool';
+      bots.bots.set(
+        botId,
+        makeBotRecord(botId, {
+          revision: 2,
+          toolRequirements: { allow: [tool], deny: [tool] },
+        }),
+      );
+      const draft = await service.proposeUpdate(
+        {
+          botId,
+          expectedRevision: 2,
+          changes: { toolRequirements: { allow: [tool], deny: [] } },
+          rationale: 'Lift the deny',
+        },
+        caller,
+      );
+      const view = await service.view(draft.draftId, viewer);
+      const error = await expectDraftError(
+        service.accept(
+          {
+            operation: 'update',
+            draftId: view.draftId,
+            draftRevision: view.draftRevision,
+            proposedHash: view.proposedHash,
+            instructionsShown: true,
+            definition: view.proposed,
+            confirmations: { toolWidening: true },
+          },
+          viewer,
+        ),
+        'INVALID_PARAMS',
+      );
+      expect(error.message).toBe('Tool gone_tool is unavailable.');
+    });
+
+    it('does not block an update on a saved allowed tool that the catalog no longer lists', async () => {
+      const { service, bots, caller, viewer } = createHarness(10_000);
+      const targetId = makeUuid(52);
+      bots.bots.set(
+        targetId,
+        makeBotRecord(targetId, {
+          revision: 2,
+          toolRequirements: { allow: ['gone_tool'], deny: [] },
+        }),
+      );
+      const upd = await service.proposeUpdate(
+        {
+          botId: targetId,
+          expectedRevision: 2,
+          changes: { description: 'A new description' },
+          rationale: 'Clearer text',
+        },
+        caller,
+      );
+      const view = await service.view(upd.draftId, viewer);
+      expect(view.diagnostics.map((item) => item.code)).not.toContain(
+        'TOOL_UNRESOLVED',
+      );
+      const updated = await service.accept(
+        {
+          operation: 'update',
+          draftId: upd.draftId,
+          draftRevision: view.draftRevision,
+          proposedHash: view.proposedHash,
+          instructionsShown: true,
+          definition: view.proposed,
+        },
+        viewer,
+      );
+      expect(updated.status).toBe('updated');
+    });
+
+    it('does not renew an expired update whose bot changed since the proposal', async () => {
+      const { service, bots, caller, viewer, advance } = createHarness(10_000);
+      const targetId = makeUuid(51);
+      bots.bots.set(targetId, makeBotRecord(targetId, { revision: 2 }));
+      const { draftId } = await service.proposeUpdate(
+        {
+          botId: targetId,
+          expectedRevision: 2,
+          changes: { instructions: 'Updated instructions' },
+          rationale: 'Tighten checks',
+        },
+        caller,
+      );
+      advance(BOT_DRAFT_LIMITS.idleTtlMs + 1);
+      const expired = await service.view(draftId, viewer);
+      expect(expired.status).toBe('expired');
+      expect(expired.cannotRenew).toBeUndefined();
+
+      bots.bots.set(targetId, makeBotRecord(targetId, { revision: 3 }));
+      expect((await service.view(draftId, viewer)).cannotRenew).toBe(true);
+      await expectDraftError(
+        service.renew({ draftId }, viewer),
+        'REVISION_CONFLICT',
+      );
+      expect((await service.view(draftId, viewer)).status).toBe('expired');
     });
 
     it('expires update drafts lazily when target bot is archived or deleted, and supports expireDue/expireSession', async () => {
@@ -960,6 +1356,9 @@ describe('BotDraftService', () => {
       );
       const view = await service.view(upd.draftId, viewer);
       expect(view.status).toBe('expired');
+      expect(view.cannotRenew).toBe(true);
+      bots.bots.delete(targetId);
+      expect((await service.view(upd.draftId, viewer)).cannotRenew).toBe(true);
 
       // Create another draft and expire via expireSession & expireDue
       const d2 = await service.propose(
@@ -1228,7 +1627,11 @@ describe('BotDraftService', () => {
         },
         viewer,
       );
-      expect(replayed).toEqual({ ...created, replayed: true });
+      expect(replayed).toEqual({
+        ...created,
+        replayed: true,
+        name: view.proposed.name,
+      });
       expect(bots.createInputs).toHaveLength(1);
     });
 
@@ -1239,7 +1642,12 @@ describe('BotDraftService', () => {
         caller,
       );
       const v1 = await service.view(d1.draftId, viewer);
-      expect(await service.reject({ draftId: d1.draftId }, viewer)).toEqual({
+      expect(
+        await service.reject(
+          { draftRevision: d1.draftRevision, draftId: d1.draftId },
+          viewer,
+        ),
+      ).toEqual({
         status: 'rejected',
       });
       await expectDraftError(
@@ -1282,7 +1690,7 @@ describe('BotDraftService', () => {
     });
 
     it('enforces all four confirmation kinds on create and update', async () => {
-      const { service, bots, caller, viewer } = createHarness();
+      const { service, bots, caller, viewer, repository } = createHarness();
 
       // Create with autoApproval + workspaceMemory
       const dCreate = await service.propose(
@@ -1349,6 +1757,7 @@ describe('BotDraftService', () => {
           confirmations: { userScope: true },
           definition: {
             ...vCreate.proposed,
+            name: 'Edited reviewer',
             scope: 'user',
             memory: 'private',
             approvalMode: 'ask',
@@ -1358,6 +1767,15 @@ describe('BotDraftService', () => {
         viewer,
       );
       expect(okUser.status).toBe('created');
+      expect(
+        (await service.view(dCreate.draftId, viewer)).result,
+      ).toMatchObject({ name: 'Edited reviewer', scope: 'user' });
+      const legacy = repository.rows.get(dCreate.draftId);
+      if (!legacy) throw new Error('Missing accepted draft');
+      legacy.resultJson = JSON.stringify({ ...okUser, scope: undefined });
+      expect((await service.view(dCreate.draftId, viewer)).result?.scope).toBe(
+        'user',
+      );
       const status = await service.statusForAgent(
         { draftId: dCreate.draftId },
         caller,
@@ -1649,6 +2067,7 @@ describe('BotDraftService', () => {
         revision: 1,
         enabled: false,
         replayed: true,
+        name: vFail.proposed.name,
       });
 
       // 3. Stale claim recovery (> 5 min) without bot -> releases back to pending-review
@@ -1965,8 +2384,14 @@ describe('BotDraftService', () => {
 
   describe('enable and change notifications', () => {
     it('enables a created disabled bot without editing its body, is idempotent if already enabled, and enforces checks', async () => {
-      const { service, bots, caller, viewer, setDesktopControlActive } =
-        createHarness();
+      const {
+        service,
+        bots,
+        caller,
+        viewer,
+        setDesktopControlActive,
+        onChanged,
+      } = createHarness();
 
       const proposed = await service.propose(
         {
@@ -2000,6 +2425,7 @@ describe('BotDraftService', () => {
         viewer,
       );
       expect(accepted.enabled).toBe(false);
+      onChanged.mockClear();
 
       // Viewer without workspace -> NOT_FOUND
       await expectDraftError(
@@ -2072,6 +2498,43 @@ describe('BotDraftService', () => {
         revision: 2,
       });
 
+      // A reopened card shows the bot as it is now, not as it was accepted
+      const shown = async () =>
+        (await service.view(proposed.draftId, viewer)).result;
+      expect(await shown()).toMatchObject({ enabled: true, revision: 2 });
+      const enabledBot = await bots.get(accepted.botId);
+      if (!enabledBot) throw new Error('Expected enabled bot');
+      bots.bots.set(accepted.botId, {
+        ...enabledBot,
+        enabled: false,
+        revision: 3,
+      });
+      expect(await shown()).toMatchObject({
+        enabled: false,
+        changedSinceAccept: true,
+      });
+      await expectDraftError(
+        service.enable({ draftId: proposed.draftId }, viewer),
+        'REVISION_CONFLICT',
+      );
+      bots.bots.set(accepted.botId, {
+        ...enabledBot,
+        enabled: false,
+        archivedAt: 1,
+        revision: 3,
+      });
+      expect(await shown()).toMatchObject({
+        enabled: false,
+        revision: 3,
+        changedSinceAccept: true,
+      });
+      expect(await shown()).not.toHaveProperty('removed');
+      bots.bots.delete(accepted.botId);
+      expect(await shown()).toMatchObject({ enabled: false, removed: true });
+      bots.bots.set(accepted.botId, enabledBot);
+
+      expect(onChanged.mock.calls).toEqual([[[proposed.draftId]]]);
+
       // Already enabled -> returns unchanged without another setEnabled call
       const alreadyEnabled = await service.enable(
         { draftId: proposed.draftId },
@@ -2087,13 +2550,30 @@ describe('BotDraftService', () => {
       // Stale revision from bots.setEnabled -> REVISION_CONFLICT
       const savedBot = await bots.get(accepted.botId);
       if (!savedBot) throw new Error('Expected saved bot');
-      bots.bots.set(accepted.botId, { ...savedBot, enabled: false });
+      bots.bots.set(accepted.botId, {
+        ...savedBot,
+        enabled: false,
+        revision: accepted.revision,
+      });
       bots.setEnabledShouldThrow = new BotDraftError('REVISION_CONFLICT');
       await expectDraftError(
         service.enable({ draftId: proposed.draftId }, viewer),
         'REVISION_CONFLICT',
       );
       bots.setEnabledShouldThrow = null;
+
+      // The bot was edited after the card created it -> refused, not turned on
+      const setEnabledCalls = bots.setEnabledInputs.length;
+      bots.bots.set(accepted.botId, {
+        ...savedBot,
+        enabled: false,
+        revision: accepted.revision + 3,
+      });
+      await expectDraftError(
+        service.enable({ draftId: proposed.draftId }, viewer),
+        'REVISION_CONFLICT',
+      );
+      expect(bots.setEnabledInputs).toHaveLength(setEnabledCalls);
 
       // Missing bot -> NOT_FOUND
       bots.bots.delete(accepted.botId);
@@ -2107,11 +2587,77 @@ describe('BotDraftService', () => {
         { draft: { name: 'Rejected', whyBot: 'Why', instructions: 'Do' } },
         caller,
       );
-      await service.reject({ draftId: rejectedDraft.draftId }, viewer);
+      await service.reject(
+        {
+          draftRevision: rejectedDraft.draftRevision,
+          draftId: rejectedDraft.draftId,
+        },
+        viewer,
+      );
       await expectDraftError(
         service.enable({ draftId: rejectedDraft.draftId }, viewer),
         'DRAFT_NOT_PENDING',
       );
+    });
+
+    it('tells the card when another proposal or a status read expires a draft', async () => {
+      const { service, bots, caller, viewer, onChanged, advance } =
+        createHarness();
+      const draft = (name: string) => ({
+        draft: { name, whyBot: 'Why', instructions: 'v1' },
+      });
+      const first = await service.propose(draft('First'), caller);
+      advance(BOT_DRAFT_LIMITS.idleTtlMs + 1);
+      onChanged.mockClear();
+      const second = await service.propose(draft('Second'), caller);
+      expect(onChanged.mock.calls).toEqual([
+        [[first.draftId]],
+        [[second.draftId]],
+      ]);
+
+      advance(BOT_DRAFT_LIMITS.idleTtlMs + 1);
+      onChanged.mockClear();
+      const status = await service.statusForAgent(
+        { draftId: second.draftId },
+        caller,
+      );
+      expect(status.status).toBe('expired');
+      expect(onChanged.mock.calls).toEqual([[[second.draftId]]]);
+
+      const id = '10000000-0000-4000-8000-000000000001';
+      const record = makeBotRecord(id);
+      bots.bots.set(id, record);
+      const update = await service.proposeUpdate(
+        {
+          botId: id,
+          expectedRevision: 1,
+          changes: { instructions: 'v2' },
+          rationale: 'Why',
+        },
+        caller,
+      );
+      const view = await service.view(update.draftId, viewer);
+      onChanged.mockClear();
+      // The target goes away between the two reads of one accept.
+      jest
+        .spyOn(bots, 'get')
+        .mockResolvedValueOnce(record)
+        .mockResolvedValueOnce(null);
+      await expectDraftError(
+        service.accept(
+          {
+            operation: 'update',
+            draftId: update.draftId,
+            draftRevision: view.draftRevision,
+            proposedHash: view.proposedHash,
+            instructionsShown: true,
+            definition: view.proposed,
+          },
+          viewer,
+        ),
+        'DRAFT_EXPIRED',
+      );
+      expect(onChanged.mock.calls).toEqual([[[update.draftId]]]);
     });
 
     it('calls onChanged once per state change (including superseded drafts) and ignores listener throws', async () => {
@@ -2208,7 +2754,10 @@ describe('BotDraftService', () => {
       expect(onChanged).toHaveBeenLastCalledWith([dUpd.draftId]);
 
       // 6. reject notifies once
-      await service.reject({ draftId: dUpd.draftId }, viewer);
+      await service.reject(
+        { draftRevision: dUpd.draftRevision, draftId: dUpd.draftId },
+        viewer,
+      );
       expect(onChanged).toHaveBeenCalledTimes(7);
       expect(onChanged).toHaveBeenLastCalledWith([dUpd.draftId]);
 
@@ -2256,7 +2805,7 @@ describe('review regressions', () => {
     ['MODEL_TIER_UNSUPPORTED', 'runtime.modelTier', 'runtime'],
     ['TOOL_UNRESOLVED', 'toolRequirements', 'toolRequirements'],
   ])(
-    'keeps %s as one warning through propose, review and accept',
+    'shows %s once and refuses fatal runtime choices on accept',
     async (code, field, draftField) => {
       const { service, bots, caller, viewer } = createHarness();
       const diagnostic = {
@@ -2273,14 +2822,21 @@ describe('review regressions', () => {
         runtimeAvailable: () => true,
       });
       const draft = await service.propose(
-        { draft: { name: 'Warning bot', whyBot: 'Why', instructions: 'Do' } },
+        {
+          draft: {
+            name: 'Warning bot',
+            whyBot: 'Why',
+            instructions: 'Do',
+            runtime: { kind: 'main', providerId: 'provider', model: 'missing' },
+          },
+        },
         caller,
       );
       const expected = [{ ...diagnostic, field: draftField }];
       expect(draft.diagnostics).toEqual(expected);
       const view = await service.view(draft.draftId, viewer);
       expect(view.diagnostics).toEqual(expected);
-      const result = await service.accept(
+      const accepting = service.accept(
         {
           operation: 'create',
           draftId: draft.draftId,
@@ -2292,6 +2848,15 @@ describe('review regressions', () => {
         },
         viewer,
       );
+      if (code === 'MODEL_UNRESOLVED' || code === 'EFFORT_UNSUPPORTED') {
+        await expect(accepting).rejects.toMatchObject({
+          code: 'INVALID_PARAMS',
+          field: 'runtime',
+        });
+        expect(bots.createInputs).toHaveLength(0);
+        return;
+      }
+      const result = await accepting;
       expect(result.status).toBe('created');
       expect(
         (await service.getForAgent({ id: result.botId }, caller)).diagnostics,
@@ -2336,6 +2901,7 @@ describe('review regressions', () => {
       },
       ...['missing-one', 'missing-two'].map((id) => ({
         code: 'SKILL_UNRESOLVED',
+        ...(severity === 'error' ? { skillId: id } : {}),
         message: `Skill ${id} is not installed.`,
         field: 'skills',
         severity,
@@ -2539,6 +3105,79 @@ describe('review regressions', () => {
     },
   );
 
+  it('keeps the creation baseline for edited origin matches, including previously recovered rows', async () => {
+    const { service, bots, repository, caller, viewer, advance } =
+      createHarness();
+    const { draftId } = await service.propose(
+      { draft: { name: 'Saved', whyBot: 'Why', instructions: 'Do' } },
+      caller,
+    );
+    const view = await service.view(draftId, viewer);
+    repository.claimAccept(
+      draftId,
+      view.draftRevision,
+      view.proposedHash,
+      'interrupted',
+      1_000_000,
+    );
+    const botId = makeUuid(902);
+    bots.bots.set(botId, makeBotRecord(botId, { enabled: false, revision: 2 }));
+    bots.originDrafts.set(draftId, botId);
+    advance(300_001);
+    await service.expireDue();
+    const row = repository.get(draftId);
+    if (!row?.resultJson) throw new Error('Missing recovered result');
+    const result = JSON.parse(row.resultJson) as BotDraftAcceptResult;
+    expect(result.revision).toBe(1);
+    for (const revision of [1, 2]) {
+      repository.rows.set(draftId, {
+        ...row,
+        resultJson: JSON.stringify({ ...result, revision }),
+      });
+      expect((await service.view(draftId, viewer)).result).toMatchObject({
+        changedSinceAccept: true,
+        enabled: false,
+        revision: 2,
+      });
+      await expectDraftError(
+        service.enable({ draftId }, viewer),
+        'REVISION_CONFLICT',
+      );
+    }
+    expect(bots.setEnabledInputs).toHaveLength(0);
+  });
+
+  it('checks working skills without replacing the proposal or counting draft notes as saved changes', async () => {
+    const { service, bots, caller, viewer } = createHarness();
+    const botId = makeUuid(50);
+    bots.bots.set(botId, makeBotRecord(botId, { revision: 2 }));
+    const { draftId } = await service.proposeUpdate(
+      {
+        botId,
+        expectedRevision: 2,
+        changes: { triggerNotes: ['After lunch'] },
+        rationale: 'Timing',
+      },
+      caller,
+    );
+    const { proposed } = await service.view(draftId, viewer);
+    const checked = await service.view(draftId, viewer, {
+      ...proposed,
+      skills: ['missing-one'],
+    });
+    expect(checked.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'SKILL_UNRESOLVED',
+        skillId: 'missing-one',
+      }),
+    );
+    expect(checked.proposed).toEqual(proposed);
+    expect(checked.changedFields).toEqual([]);
+    expect((await service.view(draftId, viewer)).diagnostics).not.toEqual(
+      checked.diagnostics,
+    );
+  });
+
   it('sweeps stale creates after a saved bot and releases unwritten claims without an accept', async () => {
     const { service, bots, repository, caller, viewer, advance, onChanged } =
       createHarness();
@@ -2571,7 +3210,10 @@ describe('review regressions', () => {
     expect(onChanged).toHaveBeenCalledWith([saved.draftId]);
     expect(onChanged).toHaveBeenCalledWith([pending.draftId]);
     expect(bots.createInputs).toHaveLength(0);
-    await service.reject({ draftId: pending.draftId }, viewer);
+    await service.reject(
+      { draftRevision: pending.draftRevision, draftId: pending.draftId },
+      viewer,
+    );
     expect(repository.get(pending.draftId)?.status).toBe('rejected');
   });
 });

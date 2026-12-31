@@ -135,6 +135,7 @@ class FakeRepo implements BotDraftRepositoryPort {
 }
 
 class FakeBots implements BotDraftBotsPort {
+  isHostDeniedTool = () => false;
   bots = new Map<string, BotRecord>();
   originDrafts = new Map<string, string>();
   createCalls = 0;
@@ -202,6 +203,78 @@ class FakeBots implements BotDraftBotsPort {
 }
 
 describe('BotDraftAcceptCoordinator', () => {
+  it('refuses an old create draft with dangerous grants without tool confirmation', async () => {
+    const now = 1_000_000;
+    let seq = 0;
+    const repo = new FakeRepo();
+    const bots = new FakeBots();
+    const desktopControl: BotDraftDesktopControlPort = {
+      isAgentDesktopControlActive: async () => false,
+    };
+    const coordinator = new BotDraftAcceptCoordinator({
+      repository: repo,
+      bots,
+      desktopControl,
+      now: () => now,
+      newId: () => `claim-${++seq}`,
+    });
+
+    const proposed = BotDraftInputSchema.parse({
+      name: 'Accept Bot',
+      whyBot: 'Why',
+      instructions: 'Do work',
+      toolRequirements: { allow: ['Bash'], deny: [] },
+    });
+    const draftId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001';
+    const proposedHash = computeBotDraftHash({
+      operation: 'create',
+      targetBotId: null,
+      baseRevision: null,
+      workspaceRoot: WS_A,
+      rationale: null,
+      proposed,
+    });
+    repo.insert(
+      buildInitialDraftRow({
+        draftId,
+        sessionId: 's1',
+        rootSessionId: 's1',
+        sessionKind: 'top-level',
+        sessionTitle: null,
+        workspaceRoot: WS_A,
+        surface: 'chat',
+        operation: 'create',
+        targetBotId: null,
+        baseRevision: null,
+        clientKey: null,
+        normalizedName: 'accept bot',
+        proposed,
+        proposedHash,
+        rationale: null,
+        hints: [],
+        suggested: {},
+        now,
+      }),
+    );
+
+    // Requires explicit confirmation
+    await expect(
+      coordinator.accept(
+        {
+          operation: 'create',
+          draftId,
+          draftRevision: 1,
+          proposedHash,
+          instructionsShown: true,
+          confirmations: {},
+          definition: proposed,
+          enableAfterCreate: false,
+        },
+        { workspaceRoots: [WS_A] },
+      ),
+    ).rejects.toMatchObject({ code: 'CONFIRMATION_REQUIRED' });
+  });
+
   it('claims, creates, completes, replays, and recovers stale claims', async () => {
     let now = 1_000_000;
     let seq = 0;
@@ -322,12 +395,18 @@ describe('BotDraftAcceptCoordinator', () => {
         proposedHash,
         instructionsShown: true,
         confirmations: { autoApproval: true },
-        definition: proposed,
+        definition: { ...proposed, name: 'Another name' },
         enableAfterCreate: true,
       },
       { workspaceRoots: [WS_A] },
     );
-    expect(replayed).toEqual({ ...created, replayed: true });
+    // The answer names the saved bot, not the name in the repeated request.
+    expect(created).not.toHaveProperty('name');
+    expect(replayed).toEqual({
+      ...created,
+      replayed: true,
+      name: proposed.name,
+    });
   });
 
   it('refuses accept when desktop control is active, throws, or turns active mid-accept, while allowing replay and preserving hash checks', async () => {
@@ -465,7 +544,7 @@ describe('BotDraftAcceptCoordinator', () => {
     const replayed = await coordinator.accept(params, {
       workspaceRoots: [WS_A],
     });
-    expect(replayed).toEqual({ ...created, replayed: true });
+    expect(replayed).toMatchObject({ ...created, replayed: true });
     expect(replayChecks).toBe(0);
   });
 
@@ -614,5 +693,78 @@ describe('BotDraftAcceptCoordinator', () => {
       expect(created.status).toBe('created');
       expect(repo.get(brokenId)?.status).toBe('accepting');
     });
+  });
+
+  it('gives up on a catalog read that never answers, so the next accept can run', async () => {
+    const repo = new FakeRepo();
+    const bots = new FakeBots();
+    const coordinator = new BotDraftAcceptCoordinator({
+      repository: repo,
+      bots,
+      desktopControl: { isAgentDesktopControlActive: async () => false },
+      now: () => 1_000_000,
+      newId: () => 'claim-1',
+      externalCallTimeoutMs: 20,
+    });
+    const proposed = BotDraftInputSchema.parse({
+      name: 'Slow Catalog',
+      whyBot: 'Why',
+      instructions: 'Do work',
+    });
+    const draftId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000006';
+    const proposedHash = computeBotDraftHash({
+      operation: 'create',
+      targetBotId: null,
+      baseRevision: null,
+      workspaceRoot: WS_A,
+      rationale: null,
+      proposed,
+    });
+    repo.insert(
+      buildInitialDraftRow({
+        draftId,
+        sessionId: 's1',
+        rootSessionId: 's1',
+        sessionKind: 'top-level',
+        sessionTitle: null,
+        workspaceRoot: WS_A,
+        surface: 'chat',
+        operation: 'create',
+        targetBotId: null,
+        baseRevision: null,
+        clientKey: null,
+        normalizedName: 'slow catalog',
+        proposed,
+        proposedHash,
+        rationale: null,
+        hints: [],
+        suggested: {},
+        now: 1_000_000,
+      }),
+    );
+    const params = {
+      operation: 'create' as const,
+      draftId,
+      draftRevision: 1,
+      proposedHash,
+      instructionsShown: true as const,
+      confirmations: {},
+      definition: proposed,
+      enableAfterCreate: false,
+    };
+
+    const originalCatalog = bots.catalog.bind(bots);
+    bots.catalog = () => new Promise(() => undefined);
+    await expect(
+      coordinator.accept(params, { workspaceRoots: [WS_A] }),
+    ).rejects.toMatchObject({ code: 'CATALOG_UNAVAILABLE' });
+    expect(bots.createCalls).toBe(0);
+    expect(repo.get(draftId)?.status).toBe('pending-review');
+
+    bots.catalog = originalCatalog;
+    const created = await coordinator.accept(params, {
+      workspaceRoots: [WS_A],
+    });
+    expect(created.status).toBe('created');
   });
 });

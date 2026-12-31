@@ -54,6 +54,7 @@ export interface BotCatalogSnapshot {
  * return partial/unavailable snapshots with diagnostics, never silent empty lists.
  */
 export interface BotCatalogPort {
+  isHostDeniedTool?(id: string): boolean;
   read(
     scope: BotScope,
     selection?: Pick<BotEditable, 'runtime' | 'skills' | 'toolRequirements'>,

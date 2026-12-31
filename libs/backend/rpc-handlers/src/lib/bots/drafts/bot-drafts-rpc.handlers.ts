@@ -35,9 +35,6 @@ function mapDraftErrorToRpcCode(error: BotDraftError): BotDraftRpcErrorCode {
   if (RPC_ERROR_CODE_SET.has(error.code)) {
     return error.code as BotDraftRpcErrorCode;
   }
-  if (error.code === 'DRAFT_LIMIT') {
-    return 'DRAFT_NOT_PENDING';
-  }
   if (
     error.code === 'NO_REVIEW_SURFACE' ||
     error.code === 'BOT_SESSION_REFUSED'
@@ -124,7 +121,11 @@ export class BotDraftsRpcHandlers {
           const params = BotDraftsRpcSchemas['bots:draft-get'].params.parse(
             parsed.data,
           );
-          const draft = await service.view(params.draftId, viewer);
+          const draft = await service.view(
+            params.draftId,
+            viewer,
+            params.selection,
+          );
           result = { draft };
           break;
         }

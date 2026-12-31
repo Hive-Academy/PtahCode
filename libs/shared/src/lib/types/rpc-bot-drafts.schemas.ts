@@ -435,6 +435,7 @@ export const BotDraftViewSchema = z.strictObject({
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),
   expiresAt: z.number().int().nonnegative(),
+  cannotRenew: z.literal(true).optional(),
   /** Set when status is `superseded`: the newer draft in the same chat. */
   supersededBy: BotIdSchema.optional(),
   result: z
@@ -442,12 +443,26 @@ export const BotDraftViewSchema = z.strictObject({
       botId: BotIdSchema,
       revision: RevisionSchema,
       enabled: z.boolean(),
+      /** The bot was deleted after the accept. */
+      removed: z.literal(true).optional(),
+      changedSinceAccept: z.literal(true).optional(),
+      name: z.string().optional(),
+      scope: BotDraftScopeKindSchema.optional(),
     })
     .optional(),
 });
 export type BotDraftView = z.infer<typeof BotDraftViewSchema>;
 
-export const BotDraftGetParamsSchema = z.strictObject({ draftId: BotIdSchema });
+export const BotDraftGetParamsSchema = z.strictObject({
+  draftId: BotIdSchema,
+  /** Recheck local selections without changing the proposed definition. */
+  selection: BotDraftSavedValuesSchema.pick({
+    scope: true,
+    skills: true,
+    runtime: true,
+    toolRequirements: true,
+  }).optional(),
+});
 export const BotDraftGetResultSchema = z.strictObject({
   draft: BotDraftViewSchema,
 });
@@ -501,13 +516,17 @@ export const BotDraftAcceptResultSchema = z.strictObject({
   botId: BotIdSchema,
   revision: RevisionSchema,
   enabled: z.boolean(),
+  scope: BotDraftScopeKindSchema.optional(),
   /** True when a repeated accept returned the stored result. */
   replayed: z.boolean(),
+  /** Set on a replay: the saved name, which can differ from the request. */
+  name: z.string().optional(),
 });
 export type BotDraftAcceptResult = z.infer<typeof BotDraftAcceptResultSchema>;
 
 export const BotDraftRejectParamsSchema = z.strictObject({
   draftId: BotIdSchema,
+  draftRevision: RevisionSchema,
 });
 export const BotDraftRejectResultSchema = z.strictObject({
   status: z.literal('rejected'),
@@ -532,6 +551,7 @@ export const BOT_DRAFT_RPC_ERROR_CODES = [
   'DRAFT_NOT_PENDING',
   'DRAFT_EXPIRED',
   'DRAFT_CHANGED',
+  'DRAFT_LIMIT',
   'DUPLICATE_NAME',
   'REVISION_CONFLICT',
   'CONFIRMATION_REQUIRED',
@@ -592,4 +612,48 @@ export function canonicalBotDraftJson(value: unknown): string {
       ([key, item]) => `${JSON.stringify(key)}:${canonicalBotDraftJson(item)}`,
     )
     .join(',')}}`;
+}
+
+/** Dangerous built-in grants require explicit draft approval, including old drafts. */
+export const BOT_DRAFT_DANGEROUS_TOOLS: readonly string[] = [
+  'Write',
+  'Edit',
+  'Bash',
+  'NotebookEdit',
+];
+
+export function isBotDraftMcpTool(id: string): boolean {
+  return id.startsWith('mcp__') || id.startsWith('ptah_');
+}
+
+export function requiresBotDraftToolConfirmation(id: string): boolean {
+  return BOT_DRAFT_DANGEROUS_TOOLS.includes(id) || isBotDraftMcpTool(id);
+}
+
+/** `Task` is `Agent`, and `ptah_x` is `mcp__ptah__ptah_x`, as in the bot run policy. */
+function botToolKey(id: string): string {
+  if (id === 'Task') return 'Agent';
+  return id.replace(/^mcp__ptah__/, '');
+}
+
+/**
+ * The allowed tools of `next` that the saved bot does not grant yet. A saved
+ * tool whose deny `next` removes counts as new, because it takes effect now.
+ */
+export function newBotToolGrants(
+  saved: BotDraftInput['toolRequirements'] | null | undefined,
+  next: BotDraftInput['toolRequirements'],
+): string[] {
+  if (!saved) return [...next.allow];
+  const nextDeny = new Set(next.deny.map(botToolKey));
+  const liftedDeny = new Set(
+    saved.deny.map(botToolKey).filter((key) => !nextDeny.has(key)),
+  );
+  return next.allow.filter(
+    (id) => !saved.allow.includes(id) || liftedDeny.has(botToolKey(id)),
+  );
+}
+
+export function uncheckedBotDraftToolWarning(id: string): string {
+  return `Ptah cannot check the tool ${id}. Check the name before you allow it.`;
 }

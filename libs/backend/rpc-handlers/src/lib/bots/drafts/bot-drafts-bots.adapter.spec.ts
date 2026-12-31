@@ -371,6 +371,10 @@ it('forwards the draft selection and catalog warnings', async () => {
     botRepository: { list: () => [] },
     draftRepository: { get: () => null },
   });
+  expect(adapter.isHostDeniedTool('mcp__ptah__execute_code')).toBe(true);
+  expect(adapter.isHostDeniedTool('mcp__ptah__Task')).toBe(true);
+  expect(adapter.isHostDeniedTool('ptah_agent_spawn')).toBe(true);
+  expect(adapter.isHostDeniedTool('mcp__example__deploy')).toBe(false);
   const { scope, runtime, skills, toolRequirements } = makeEditable();
   const selection = { runtime, skills, toolRequirements };
   expect(await adapter.catalog(scope, selection)).toMatchObject({

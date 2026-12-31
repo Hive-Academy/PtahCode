@@ -31,6 +31,7 @@ import {
   type BotListToolResult,
   type BotProposeToolResult,
   type BotRecord,
+  isBotDraftMcpTool,
 } from '@ptah-extension/shared';
 import { BotDraftAcceptCoordinator } from './bot-draft-accept';
 import { BOT_DRAFT_ERROR_MESSAGES, BotDraftError } from './bot-draft-errors';
@@ -57,6 +58,7 @@ import {
   parseProposedDraft,
   parseStoredAcceptResult,
   requireViewerDraftRow,
+  savedToolGrants,
   runDraftRepo,
   toBotToolSummary,
 } from './bot-draft-mapping';
@@ -146,6 +148,11 @@ export class BotDraftService {
       bot.runtime,
       'warning',
       bot.toolRequirements,
+      // A saved MCP tool is not a grant to check again. A tool that this host
+      // does not offer is still reported.
+      bot.toolRequirements.allow.filter(
+        (id) => isBotDraftMcpTool(id) && !this.deps.bots.isHostDeniedTool(id),
+      ),
     );
     const mapped = fromBotRecordToDraftInput(bot);
     return {
@@ -182,7 +189,7 @@ export class BotDraftService {
     }
     const { cleaned, hints } = this.sanitizeFullDraft(args.draft);
     const now = this.now();
-    runDraftRepo(() => this.deps.repository.expireDue(now));
+    this.notifyChanged(runDraftRepo(() => this.deps.repository.expireDue(now)));
     this.limits.enforceProposalRateLimit(caller.rootSessionId, now);
 
     return this.saveOrUpdateProposal({
@@ -262,7 +269,7 @@ export class BotDraftService {
       changedFields.has(hint.field),
     );
     const now = this.now();
-    runDraftRepo(() => this.deps.repository.expireDue(now));
+    this.notifyChanged(runDraftRepo(() => this.deps.repository.expireDue(now)));
     this.limits.enforceProposalRateLimit(caller.rootSessionId, now);
 
     const boundWorkspaceRoot =
@@ -282,6 +289,7 @@ export class BotDraftService {
       rationale: cleanedRationale,
       hints,
       suggested: computeSuggested(cleaned, current),
+      savedAllow: savedToolGrants(target, cleaned),
       clientKey: args.clientKey,
       now,
     });
@@ -306,6 +314,7 @@ export class BotDraftService {
       this.deps.bots,
       row,
       this.now(),
+      this.onExpired,
     );
     const status: BotDraftStatus =
       row.status === 'accepting' ? 'pending-review' : row.status;
@@ -330,7 +339,14 @@ export class BotDraftService {
     };
   }
 
-  async view(draftId: string, viewer: BotDraftViewer): Promise<BotDraftView> {
+  async view(
+    draftId: string,
+    viewer: BotDraftViewer,
+    selection?: Pick<
+      BotDraftInput,
+      'scope' | 'skills' | 'runtime' | 'toolRequirements'
+    >,
+  ): Promise<BotDraftView> {
     parseDraftSchema(BotIdSchema, draftId);
     const row = requireViewerDraftRow(this.deps.repository, draftId, viewer);
     await lazilyExpireDraftRow(
@@ -338,6 +354,7 @@ export class BotDraftService {
       this.deps.bots,
       row,
       this.now(),
+      this.onExpired,
     );
     const proposed = parseProposedDraft(row);
 
@@ -354,19 +371,23 @@ export class BotDraftService {
           current,
           enabled: targetBot.enabled,
         };
-        changedFields = computeChangedFields(current, proposed);
+        changedFields = computeChangedFields(current, proposed).filter(
+          (field) => field !== 'triggerNotes',
+        );
       }
     }
 
     const diagnostics: BotDiagnostic[] = [];
     if (row.status === 'pending-review' || row.status === 'accepting') {
+      const checked = { ...proposed, ...selection };
       diagnostics.push(
         ...(await collectProposalDiagnostics(
           this.deps.bots,
-          proposed,
+          checked,
           row.workspaceRoot,
           row.targetBotId,
           'error',
+          savedToolGrants(targetBot, checked),
         )),
       );
       if (
@@ -383,13 +404,40 @@ export class BotDraftService {
       }
     }
 
+    const storedResult = parseStoredAcceptResult(row);
+    let resultRemoved = false;
+    let changedSinceAccept = false;
+    if (storedResult) {
+      // The stored result is from the time of the accept. The card states what
+      // is true now, because the bot can be turned on or off after that.
+      const saved = await this.deps.bots.get(storedResult.botId);
+      resultRemoved = saved === null;
+      storedResult.enabled = saved?.archivedAt === null && saved.enabled;
+      if (saved) {
+        changedSinceAccept =
+          saved.revision !== storedResult.revision || saved.archivedAt !== null;
+        storedResult.revision = saved.revision;
+        // Earlier create results stored the final name but omitted the immutable scope.
+        if (storedResult.status === 'created') {
+          storedResult.scope ??= saved.scope.kind;
+        }
+      }
+    }
     return buildBotDraftView({
       row,
       proposed,
       target: targetView,
       changedFields,
       diagnostics,
-      storedResult: parseStoredAcceptResult(row),
+      storedResult,
+      resultRemoved,
+      changedSinceAccept,
+      cannotRenew:
+        row.status === 'expired' &&
+        (this.now() >= row.absoluteExpiresAt ||
+          row.draftRevision >= BOT_DRAFT_LIMITS.revisionsMax ||
+          (row.operation === 'update' &&
+            (!targetView || targetBot?.revision !== targetView.baseRevision))),
     });
   }
 
@@ -408,6 +456,7 @@ export class BotDraftService {
       this.deps.bots,
       row,
       this.now(),
+      this.onExpired,
     );
     return checkBotDuplicateName(
       this.deps.bots,
@@ -455,11 +504,17 @@ export class BotDraftService {
         enabled: true,
       };
     }
+    // The card showed the bot as created at this revision. A later edit may
+    // have widened its rights, so turning it on is left to the Bots page.
+    if (bot.revision !== storedResult.revision) {
+      throw new BotDraftError('REVISION_CONFLICT');
+    }
     const updated = await this.deps.bots.setEnabled({
       id: bot.id,
       expectedRevision: bot.revision,
       enabled: true,
     });
+    this.notifyChanged([row.draftId]);
     return {
       botId: updated.id,
       revision: updated.revision,
@@ -478,7 +533,13 @@ export class BotDraftService {
       viewer,
     );
     const now = this.now();
-    await lazilyExpireDraftRow(this.deps.repository, this.deps.bots, row, now);
+    await lazilyExpireDraftRow(
+      this.deps.repository,
+      this.deps.bots,
+      row,
+      now,
+      this.onExpired,
+    );
     if (row.status === 'expired') throw new BotDraftError('DRAFT_EXPIRED');
     if (row.status !== 'pending-review')
       throw new BotDraftError('DRAFT_NOT_PENDING');
@@ -488,11 +549,17 @@ export class BotDraftService {
         ['pending-review'],
         'rejected',
         { updatedAt: now },
+        parsed.draftRevision,
       ),
     );
     if (!ok) {
       const fresh = runDraftRepo(() => this.deps.repository.get(row.draftId));
       if (fresh?.status === 'expired') throw new BotDraftError('DRAFT_EXPIRED');
+      if (
+        fresh?.status === 'pending-review' &&
+        fresh.draftRevision !== parsed.draftRevision
+      )
+        throw new BotDraftError('DRAFT_CHANGED');
       throw new BotDraftError('DRAFT_NOT_PENDING');
     }
     this.notifyChanged([row.draftId]);
@@ -507,7 +574,13 @@ export class BotDraftService {
       viewer,
     );
     const now = this.now();
-    await lazilyExpireDraftRow(this.deps.repository, this.deps.bots, row, now);
+    await lazilyExpireDraftRow(
+      this.deps.repository,
+      this.deps.bots,
+      row,
+      now,
+      this.onExpired,
+    );
     if (row.status !== 'expired') {
       throw new BotDraftError(
         'DRAFT_NOT_PENDING',
@@ -526,6 +599,10 @@ export class BotDraftService {
       const target = await this.deps.bots.get(row.targetBotId);
       if (!target || target.archivedAt !== null) {
         throw new BotDraftError('NOT_FOUND', 'Target bot no longer exists.');
+      }
+      // An accept of this draft can never pass, so a renewal has no use.
+      if (row.baseRevision !== null && target.revision !== row.baseRevision) {
+        throw new BotDraftError('REVISION_CONFLICT');
       }
     }
     this.limits.enforcePendingLimits(
@@ -580,6 +657,8 @@ export class BotDraftService {
     rationale: string | null;
     hints: BotDraftHint[];
     suggested: BotDraftView['suggested'];
+    /** Tools that the target bot already allows. */
+    savedAllow?: readonly string[];
     clientKey?: string;
     now: number;
   }): Promise<BotProposeToolResult> {
@@ -611,6 +690,7 @@ export class BotDraftService {
           rationale: input.rationale,
           hints: input.hints,
           suggested: input.suggested,
+          savedAllow: input.savedAllow,
           now: input.now,
         });
       }
@@ -637,6 +717,7 @@ export class BotDraftService {
       input.boundWorkspaceRoot,
       input.targetBotId,
       'warning',
+      input.savedAllow,
     );
     const draftId = this.newId();
     const row = buildInitialDraftRow({
@@ -701,6 +782,7 @@ export class BotDraftService {
     rationale: string | null;
     hints: BotDraftHint[];
     suggested: BotDraftView['suggested'];
+    savedAllow?: readonly string[];
     now: number;
   }): Promise<BotProposeToolResult> {
     const { existing, now } = input;
@@ -709,6 +791,7 @@ export class BotDraftService {
       this.deps.bots,
       existing,
       now,
+      this.onExpired,
     );
     if (existing.status !== 'pending-review') {
       throw new BotDraftError(
@@ -749,6 +832,7 @@ export class BotDraftService {
       existing.workspaceRoot,
       existing.targetBotId,
       'warning',
+      input.savedAllow,
     );
     if (existing.proposedHash === input.proposedHash) {
       return {
@@ -812,6 +896,9 @@ export class BotDraftService {
     this.limits.assertPayloadWithinSizeLimit(parsed);
     return parsed;
   }
+
+  private readonly onExpired = (draftIds: readonly string[]): void =>
+    this.notifyChanged(draftIds);
 
   private notifyChanged(draftIds: readonly string[]): void {
     if (!this.deps.onChanged || draftIds.length === 0) return;

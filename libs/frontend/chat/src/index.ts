@@ -22,7 +22,10 @@ export { isTabBusyGenerating } from './lib/services/chat-store/tab-busy';
 export { CloudSpeechConsentService } from './lib/services/chat-voice/cloud-speech-consent.service';
 export { ChildTabCloseBlocker } from './lib/services/child-tab-close-blocker.service';
 export * from './lib/directives';
-export { ComposerAttachmentsService, type ComposerImage } from './lib/services/composer-attachments.service';
+export {
+  ComposerAttachmentsService,
+  type ComposerImage,
+} from './lib/services/composer-attachments.service';
 export { AttachmentTrayComponent } from './lib/components/molecules/attachment-tray/attachment-tray.component';
 export { ComposerAttachMenuComponent } from './lib/components/molecules/composer-controls/composer-attach-menu.component';
 export { LaneComposerComponent } from './lib/components/molecules/lane-composer/lane-composer.component';
@@ -44,6 +47,11 @@ export {
   KnowledgeInjectionStore,
   type KnowledgeInjectionRecord,
 } from './lib/services/knowledge-injection.store';
+/** Registered at bootstrap: `bots:draft-changed` refreshes open review cards. */
+export {
+  BotDraftClient,
+  provideBotDraftClientMessageHandler,
+} from './lib/services/bot-draft/bot-draft.client';
 export { KnowledgeUsedStripComponent } from './lib/components/molecules/turn/knowledge-used-strip.component';
 export {
   SessionGitStatsStore,

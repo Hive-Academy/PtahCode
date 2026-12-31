@@ -9,6 +9,8 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { ActivatedRoute, Router } from '@angular/router';
 import {
   ClaudeRpcService,
   ElectronLayoutService,
@@ -324,6 +326,20 @@ export class BotsPageComponent {
   private readonly layout = inject(ElectronLayoutService);
   private readonly coordinator = inject(WORKSPACE_COORDINATOR);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly router = inject(Router);
+  private readonly route = inject(ActivatedRoute, { optional: true });
+  /** `?botId=<id>` opens one bot; `&mode=talk` opens its conversation. */
+  private readonly query = this.route
+    ? toSignal(this.route.queryParamMap)
+    : null;
+  /** A link taken from the query that waits until the page is free. */
+  private readonly pendingLink = signal<{ id: string; talk: boolean } | null>(
+    null,
+  );
+  /** A newer link or another workspace makes every older link void. */
+  private linkSequence = 0;
+  /** The active folder that a waiting link belongs to; empty until one is known. */
+  private linkWorkspace = '';
   protected readonly search = signal('');
   protected readonly scope = signal('all');
   protected readonly createScope = signal('');
@@ -432,6 +448,11 @@ export class BotsPageComponent {
       untracked(() => {
         const key = JSON.stringify({ roots, active });
         if (key === this.workspaceKey) return;
+        if (this.linkWorkspace && this.linkWorkspace !== active) {
+          ++this.linkSequence;
+          this.pendingLink.set(null);
+        }
+        this.linkWorkspace = active;
         if (this.workspaceKey !== null) {
           const dirty = this.store.dirty();
           this.store.clearList();
@@ -457,6 +478,32 @@ export class BotsPageComponent {
         });
         void this.store.loadLaneChoices();
         void this.loadCatalogs();
+      });
+    });
+    effect(() => {
+      const query = this.query?.();
+      const botId = query?.get('botId');
+      if (!botId) return;
+      const talk = query?.get('mode') === 'talk';
+      untracked(() => void this.takeLink(botId, talk));
+    });
+    effect(() => {
+      const link = this.pendingLink();
+      // The first list answer also says whether bots can run here.
+      if (
+        !link ||
+        this.store.list() === null ||
+        // An unknown bot waits for the newest list, and after an error for Retry.
+        ((this.store.listError() || this.store.loading()) &&
+          !this.store.summaries().some((bot) => bot.id === link.id)) ||
+        this.busy() ||
+        // The end of an upload changes the draft, so a read must not overtake it.
+        this.store.avatarUpload()?.status === 'loading'
+      )
+        return;
+      untracked(() => {
+        this.pendingLink.set(null);
+        void this.openLinkedBot(link);
       });
     });
   }
@@ -552,8 +599,10 @@ export class BotsPageComponent {
       ''
     );
   }
-  protected async talkToBot(id: string): Promise<void> {
-    if (this.busy() || !this.store.canTalk()) return;
+  protected async talkToBot(id: string, reload = false): Promise<void> {
+    if (this.busy() || (!this.store.canTalk() && !this.showsConversation(id))) {
+      return;
+    }
     this.workspaceNotice.set('');
     this.navigating.set(true);
     const generation = this.workspaceGeneration;
@@ -564,12 +613,33 @@ export class BotsPageComponent {
       ) {
         return;
       }
-      if (id !== this.store.selected()?.id) {
-        await this.store.select(id);
+      if (reload || id !== this.store.selected()?.id) {
+        const loaded = await this.store.select(id);
+        if (generation !== this.workspaceGeneration) return;
+        if (!loaded) {
+          // The open bot shows the error; a closed detail would hide it.
+          if (id === this.store.selected()?.id) {
+            this.detailOpen.set(true);
+          } else if (!this.detailOpen() && this.store.draft()) {
+            this.workspaceNotice.set(this.store.error()?.message ?? '');
+          }
+          return;
+        }
       }
-      if (generation !== this.workspaceGeneration) return;
       const bot = this.store.selected();
       if (bot?.id !== id) return;
+      // The read also says whether bots can still run here.
+      if (!this.store.canTalk()) {
+        // An open panel keeps its unsent text and its active work.
+        const held =
+          this.showsConversation(id) ||
+          (this.conversationStore.botId() === id &&
+            this.conversationHasActiveWork());
+        if (!held) this.conversationStore.clear();
+        this.detailMode.set(held ? 'talk' : 'edit');
+        this.detailOpen.set(true);
+        return;
+      }
       this.detailMode.set('talk');
       this.detailOpen.set(true);
       const root = this.conversationWorkspaceRoot(bot);
@@ -586,6 +656,61 @@ export class BotsPageComponent {
     } finally {
       this.navigating.set(false);
     }
+  }
+  /** Handles a deep link once: the query goes away before the bot opens. */
+  private async takeLink(id: string, talk: boolean): Promise<void> {
+    const sequence = ++this.linkSequence;
+    this.pendingLink.set(null);
+    await this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: {},
+      replaceUrl: true,
+    });
+    if (this.destroyRef.destroyed || sequence !== this.linkSequence) return;
+    this.pendingLink.set({ id, talk });
+  }
+  private async openLinkedBot(link: {
+    id: string;
+    talk: boolean;
+  }): Promise<void> {
+    const known = () =>
+      this.store.summaries().some((bot) => bot.id === link.id);
+    if (!known()) {
+      // The bot can be newer than the list on this page.
+      const sequence = this.linkSequence;
+      await this.store.refresh();
+      if (this.destroyRef.destroyed || sequence !== this.linkSequence) return;
+      if (
+        known() ||
+        this.store.list() === null ||
+        this.store.listError() ||
+        // A save started a newer read, so this list is not the last answer.
+        this.store.loading()
+      ) {
+        // The page can be busy again, so wait once more.
+        this.pendingLink.set(link);
+      } else {
+        this.workspaceNotice.set('The linked bot is not in this list.');
+      }
+      return;
+    }
+    // The draft card changes bots on the host, so a selected record can be old.
+    if (
+      link.talk &&
+      (this.store.canTalk() || this.showsConversation(link.id))
+    ) {
+      await this.talkToBot(link.id, true);
+      return;
+    }
+    const reload = link.id === this.store.selected()?.id;
+    await this.selectBot(link.id);
+    // Unsaved edits stay: the store does not read the bot again over them.
+    if (reload) await this.store.select(link.id);
+  }
+  private showsConversation(id: string): boolean {
+    return (
+      this.detailMode() === 'talk' && this.conversationStore.botId() === id
+    );
   }
   private conversationHasActiveWork(): boolean {
     return conversationHasActiveWork(

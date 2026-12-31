@@ -219,13 +219,16 @@ export class BotsStore {
     if (this.listParams) await this.load(this.listParams);
   }
 
-  /** Caller confirms discard before selecting another bot; refresh never changes the draft. */
-  public async select(id: string): Promise<void> {
-    if (this._selected()?.id === id && this.dirty()) return;
+  /**
+   * Caller confirms discard before selecting another bot; refresh never changes the draft.
+   * Returns true only when the host answered this read and the record was taken over.
+   */
+  public async select(id: string): Promise<boolean> {
+    if (this._selected()?.id === id && this.dirty()) return false;
     const token = ++this.selectRequestSequence;
     this._selecting.set(true);
     const result = await safeRpcCall(() => this.client.get({ id }));
-    if (token !== this.selectRequestSequence) return;
+    if (token !== this.selectRequestSequence) return false;
     this._selecting.set(false);
     if (result.isSuccess()) {
       ++this.selectionSequence;
@@ -234,7 +237,10 @@ export class BotsStore {
       this._getExecutionAvailable.set(result.data.executionAvailable);
       this._draftEpoch.update((epoch) => epoch + 1);
       this._diagnostics.set(result.data.diagnostics);
-    } else this.fail(result);
+      return true;
+    }
+    this.fail(result);
+    return false;
   }
   public newDraft(scope?: BotScope, source?: BotCreateSource): boolean {
     const root = this._roots()[0];

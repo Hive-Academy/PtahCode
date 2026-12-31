@@ -13,6 +13,7 @@ import {
   BOT_DRAFT_SESSION_LOOKUP_TOKEN,
   BOT_DRAFT_TOOLS_TOKEN,
   BOT_SESSION_PROBE_TOKEN,
+  canListBotDraftTools,
   handleBotDraftToolCall,
   type BotDraftToolsPort,
   type BotSessionProbe,
@@ -43,9 +44,9 @@ import {
   BotDraftsRpcHandlers,
   BotsRpcHandlers,
   CHAT_TOKENS,
-  registerBotDraftToolBindings,
   registerHarnessServices,
 } from '@ptah-extension/rpc-handlers';
+import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
 import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { EXPECTED_RESOLVABLE_TOKENS } from './expected-resolvable';
@@ -300,10 +301,14 @@ describe('Electron bots composition (B10)', () => {
       BOT_TRANSCRIPT_READER_TOKEN,
       BOTS_TOKENS.APPLICATION,
       BOTS_TOKENS.CONVERSATION,
+      BOT_DRAFT_TOKENS.CHANGE_NOTIFIER,
       BOT_DRAFT_TOKENS.DESKTOP_CONTROL,
       BOT_DRAFT_TOKENS.BOTS_PORT,
       BOT_DRAFT_TOKENS.SERVICE,
       BotDraftsRpcHandlers,
+      BOT_DRAFT_SESSION_LOOKUP_TOKEN,
+      BOT_SESSION_PROBE_TOKEN,
+      BOT_DRAFT_TOOLS_TOKEN,
       BotsRpcHandlers,
     ]);
     expect([...methods.keys()]).toEqual([...BotsRpcHandlers.METHODS]);
@@ -323,7 +328,7 @@ describe('Electron bots composition (B10)', () => {
     ).toBe(false);
   });
 
-  it('serves the six draft methods and leaves the MCP tool ports unbound', () => {
+  it('serves the six draft methods and binds the tool ports and the change notifier', () => {
     const { c, methods, hostLogger } = setup();
     registerBotsComposition(c, hostLogger);
     c.resolve(BotDraftsRpcHandlers).register();
@@ -335,12 +340,12 @@ describe('Electron bots composition (B10)', () => {
       BOT_DRAFT_SESSION_LOOKUP_TOKEN,
       BOT_DRAFT_TOKENS.CHANGE_NOTIFIER,
     ]) {
-      expect(c.isRegistered(token, true)).toBe(false);
+      expect(c.isRegistered(token, true)).toBe(true);
     }
   });
 
-  describe('direct calls of the ptah_bot_* tools', () => {
-    const caller = {
+  describe('the ptah_bot_* tools in the real desktop composition', () => {
+    const chatCaller = {
       sessionId: 'chat-tab-1',
       binding: {
         kind: 'session' as const,
@@ -381,48 +386,78 @@ describe('Electron bots composition (B10)', () => {
       },
     };
 
-    it.each(BOT_DRAFT_TOOL_NAMES)(
-      'refuses %s and writes no draft row while the tokens are unbound',
-      async (name) => {
-        const { c, hostLogger } = setup();
-        registerBotsComposition(c, hostLogger);
-        await c
-          .resolve<SqliteConnectionService>(
-            PERSISTENCE_TOKENS.SQLITE_CONNECTION,
-          )
-          .openAndMigrate();
-        const reply = await handleBotDraftToolCall(
-          name,
-          name.includes('propose') ? args : {},
-          caller,
-          toolDeps(c),
-        );
-        expect(reply).toMatchObject({
-          isError: true,
-          errorCode: 'UNAVAILABLE',
-        });
-        expect(draftCount(c)).toBe(0);
-      },
-    );
+    // The memory owner resolver comes from the memory phase, which this
+    // spec does not boot. Without it the probe cannot tell a bot session from
+    // a chat session, so it must fail closed.
+    const bindProbeDependencies = (c: ReturnType<typeof setup>['c']): void => {
+      c.registerInstance(MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER, {
+        resolveForSession: () => ({ kind: 'user' }),
+      });
+    };
 
-    it('writes a draft row only once the host binds the tool ports (control)', async () => {
+    it('lists nothing when the probe dependencies are missing', async () => {
+      const { c, hostLogger } = setup();
+      registerBotsComposition(c, hostLogger);
+      await expect(canListBotDraftTools(chatCaller, toolDeps(c))).resolves.toBe(
+        false,
+      );
+    });
+
+    it('lists the five tools for a chat session', async () => {
+      const { c, hostLogger } = setup();
+      registerBotsComposition(c, hostLogger);
+      bindProbeDependencies(c);
+      await c
+        .resolve<SqliteConnectionService>(PERSISTENCE_TOKENS.SQLITE_CONNECTION)
+        .openAndMigrate();
+      expect(BOT_DRAFT_TOOL_NAMES).toHaveLength(5);
+      expect(await canListBotDraftTools(chatCaller, toolDeps(c))).toBe(true);
+    });
+
+    it('does not list or run the tools for a caller that is not a chat session', async () => {
       const { c, hostLogger } = setup();
       registerBotsComposition(c, hostLogger);
       await c
         .resolve<SqliteConnectionService>(PERSISTENCE_TOKENS.SQLITE_CONNECTION)
         .openAndMigrate();
-      registerBotDraftToolBindings(c);
-      c.registerInstance(BOT_SESSION_PROBE_TOKEN, {
-        isBotOrBotChild: async () => false,
-      });
+      const lane = { ...chatCaller, agentId: 'lane-1' };
+      expect(await canListBotDraftTools(lane, toolDeps(c))).toBe(false);
+      for (const name of BOT_DRAFT_TOOL_NAMES) {
+        const reply = await handleBotDraftToolCall(
+          name,
+          name.includes('propose') ? args : {},
+          lane,
+          toolDeps(c),
+        );
+        expect(reply.isError).toBe(true);
+      }
+      expect(draftCount(c)).toBe(0);
+    });
+
+    it('writes a draft row for a chat session, and nothing is created', async () => {
+      const { c, hostLogger } = setup();
+      registerBotsComposition(c, hostLogger);
+      bindProbeDependencies(c);
+      await c
+        .resolve<SqliteConnectionService>(PERSISTENCE_TOKENS.SQLITE_CONNECTION)
+        .openAndMigrate();
       const reply = await handleBotDraftToolCall(
         'ptah_bot_propose',
         args,
-        caller,
+        chatCaller,
         toolDeps(c),
       );
       expect(reply.isError).toBe(false);
       expect(draftCount(c)).toBe(1);
+      const bots = (
+        c
+          .resolve<SqliteConnectionService>(
+            PERSISTENCE_TOKENS.SQLITE_CONNECTION,
+          )
+          .db.prepare('SELECT COUNT(*) AS n FROM bots')
+          .get() as { n: number }
+      ).n;
+      expect(bots).toBe(0);
     });
   });
 

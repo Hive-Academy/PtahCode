@@ -71,20 +71,32 @@ export class SkillConsentService {
 
   /** True when the package has script files or install hooks. Fails closed. */
   hasScripts(skillPackagePath: string): boolean {
+    return this.inspectScripts(skillPackagePath).hasScripts;
+  }
+
+  /** One scan supplies both the approval list and the fail-closed decision. */
+  inspectScripts(skillPackagePath: string): {
+    hasScripts: boolean;
+    scriptFiles: string[];
+  } {
     try {
-      return this.scan(skillPackagePath, 0);
+      const scriptFiles = this.scan(skillPackagePath);
+      return { hasScripts: scriptFiles.length > 0, scriptFiles };
     } catch (error) {
       // degradation-audit: reported - the scan failure is logged and script detection fails closed.
       this.logger.warn('[SkillConsent] script scan failed', {
         error: error instanceof Error ? error.message : String(error),
       });
-      return true;
+      return { hasScripts: true, scriptFiles: [] };
     }
   }
 
   /** Content hash over all files, sorted by path, bytes as stored. */
   computeContentHash(skillPackagePath: string): string {
-    const files = this.listFiles(skillPackagePath, 0, { files: 0, bytes: 0 }).sort();
+    const files = this.listFiles(skillPackagePath, 0, {
+      files: 0,
+      bytes: 0,
+    }).sort();
     const hash = createHash('sha256');
     for (const file of files) {
       if (!this.isInsideRoot(file, skillPackagePath))
@@ -159,7 +171,8 @@ export class SkillConsentService {
         throw new Error('Skill path escapes root');
       if (entry.isSymbolicLink())
         throw new Error('Skill package contains a symbolic link');
-      if (entry.isDirectory()) out.push(...this.listFiles(full, depth + 1, budget));
+      if (entry.isDirectory())
+        out.push(...this.listFiles(full, depth + 1, budget));
       else {
         budget.files++;
         budget.bytes += statSync(full).size;
@@ -174,17 +187,19 @@ export class SkillConsentService {
     return out;
   }
 
-  private scan(dir: string, depth: number): boolean {
-    for (const file of this.listFiles(dir, depth, { files: 0, bytes: 0 })) {
-      const name = file.split(/[\\/]/).pop() as string;
-      if (SCRIPT_EXTENSIONS.has(extname(name).toLowerCase())) return true;
-      if (readFileSync(file).subarray(0, 2).toString() === '#!') return true;
-      if (name === 'package.json' && this.hasInstallScripts(file)) return true;
-      if (/^skill\.md$/i.test(name) && this.hasFrontmatterHooks(file)) {
-        return true;
-      }
-    }
-    return false;
+  private scan(dir: string): string[] {
+    return this.listFiles(dir, 0, { files: 0, bytes: 0 })
+      .filter((file) => {
+        const name = file.split(/[\\/]/).pop() as string;
+        return (
+          SCRIPT_EXTENSIONS.has(extname(name).toLowerCase()) ||
+          readFileSync(file).subarray(0, 2).toString() === '#!' ||
+          (name === 'package.json' && this.hasInstallScripts(file)) ||
+          (/^skill\.md$/i.test(name) && this.hasFrontmatterHooks(file))
+        );
+      })
+      .map((file) => relative(dir, file).split(sep).join('/'))
+      .sort();
   }
 
   private isInsideRoot(candidate: string, root: string): boolean {
@@ -196,8 +211,16 @@ export class SkillConsentService {
   }
 
   private hasInstallScripts(file: string): boolean {
-    const pkg = JSON.parse(readFileSync(file, 'utf8'));
-    const scripts = pkg?.scripts;
+    let scripts: unknown;
+    try {
+      scripts = JSON.parse(readFileSync(file, 'utf8'))?.scripts;
+    } catch (error) {
+      // degradation-audit: reported - logged, and the file is listed as a script.
+      this.logger.warn('[SkillConsent] package.json could not be read', {
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+      return true;
+    }
     return (
       !!scripts &&
       typeof scripts === 'object' &&

@@ -156,6 +156,7 @@ export {
   type BotDraftSessionLookup,
 } from './lib/code-execution/mcp-core/bot-draft-tokens';
 export {
+  canListBotDraftTools,
   handleBotDraftToolCall,
   type BotDraftCaller,
   type BotDraftToolReply,
