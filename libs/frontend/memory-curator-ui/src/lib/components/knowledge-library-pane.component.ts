@@ -419,7 +419,9 @@ const SOURCE_KINDS: readonly {
                       variant="ghost"
                       size="xs"
                       tone="danger"
-                      [disabled]="state.busySourceId() === source.id"
+                      [disabled]="
+                        state.busySourceId() === source.id || source.importing
+                      "
                       [attr.data-testid]="'knowledge-delete-' + source.id"
                       (click)="onDeleteSource(source)"
                     >

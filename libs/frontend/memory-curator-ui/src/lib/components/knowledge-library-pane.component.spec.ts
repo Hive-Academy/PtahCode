@@ -499,6 +499,32 @@ describe('KnowledgeLibraryPaneComponent', () => {
     expect(state.openReview).toHaveBeenCalledWith('s1');
   });
 
+  it('disables Delete while the import of a source still runs', () => {
+    state.selectedBaseId.set('b1');
+    state.sources.set([
+      sourceEntry({
+        syncState: 'running',
+        imported: true,
+        importing: true,
+      }),
+    ]);
+    render();
+
+    expect(query<HTMLButtonElement>('knowledge-delete-s1')?.disabled).toBe(
+      true,
+    );
+  });
+
+  it('keeps Delete for a source that no import is running', () => {
+    state.selectedBaseId.set('b1');
+    state.sources.set([sourceEntry({ imported: true })]);
+    render();
+
+    expect(query<HTMLButtonElement>('knowledge-delete-s1')?.disabled).toBe(
+      false,
+    );
+  });
+
   it('shows the live progress bar and the file in flight', () => {
     state.bases.set([baseEntry()]);
     state.selectedBaseId.set('b1');
