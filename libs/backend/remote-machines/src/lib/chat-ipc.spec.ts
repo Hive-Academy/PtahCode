@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { connect, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -307,6 +307,9 @@ const stop = (operationId = 'op-1'): MachineCall => ({
   method: 'work.stop',
   params: { operationId, ...ref },
 });
+/** The durable entry of one command, or undefined when there is none. */
+const journalEntry = (ledgerPath: string, operationId: string) =>
+  JSON.parse(readFileSync(ledgerPath, 'utf8')).entries[operationId];
 const refused = (code: string) => ({
   response: { ok: false, error: { code } },
 });
@@ -476,6 +479,67 @@ describe('MachineChat', () => {
     await expect(chat.handle(input(list))).resolves.toMatchObject(
       refused('CLOSING'),
     );
+  });
+
+  it.each([
+    { state: 'submitted', work: { ...ref, workId: 'work-b' }, sessionId: 'b' },
+    { state: 'refused', error: { code: 'BUSY', reason: 'Not run.' } },
+  ])(
+    'does not settle a command with a $state receipt of another operation',
+    async (body) => {
+      const { chat, box, input, ledgerPath } = await setup();
+      const foreign = () => ({ operationId: 'op-b', ...body });
+      const unknown = {
+        response: {
+          ok: true,
+          result: { operationId: 'op-a', state: 'unknown', work: null },
+        },
+      };
+      let sent: unknown;
+      box.answers.set('work.stop', () => {
+        sent = journalEntry(ledgerPath, 'op-a');
+        return foreign();
+      });
+      await expect(chat.handle(input(stop('op-a')))).resolves.toEqual({
+        method: 'work.stop',
+        ...unknown,
+      });
+      expect(sent).toMatchObject({ state: 'pending', work: null });
+      expect(journalEntry(ledgerPath, 'op-a')).toEqual(sent);
+      expect(journalEntry(ledgerPath, 'op-b')).toBeUndefined();
+    },
+  );
+
+  it('does not answer a lookup with the receipt of another operation', async () => {
+    const { chat, box, input, ledgerPath } = await setup();
+    box.answers.set('work.stop', () => {
+      throw new WorkerClientError('CALL_TIMEOUT');
+    });
+    await chat.handle(input(stop('op-a')));
+    const pending = journalEntry(ledgerPath, 'op-a');
+    expect(pending).toMatchObject({ state: 'pending', work: null });
+    box.answers.set('operation.get', () => ({
+      operationId: 'op-b',
+      state: 'submitted',
+      work: { ...ref, workId: 'work-b' },
+      sessionId: 'b',
+    }));
+    await expect(
+      chat.handle(
+        input({
+          method: 'operation.get',
+          params: { workspaceId: WS, operationId: 'op-a' },
+        }),
+      ),
+    ).resolves.toEqual({
+      method: 'operation.get',
+      response: {
+        ok: true,
+        result: { operationId: 'op-a', state: 'unknown', work: null },
+      },
+    });
+    expect(journalEntry(ledgerPath, 'op-a')).toEqual(pending);
+    expect(journalEntry(ledgerPath, 'op-b')).toBeUndefined();
   });
 
   it('sends a session event only to the document that leased the view', async () => {

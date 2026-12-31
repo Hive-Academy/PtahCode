@@ -1013,6 +1013,9 @@ export class ChatConnection {
         }
         throw error;
       }
+      // The pending entry stays as it is, so operation.get can settle it.
+      if (isForeignReceipt(result, operationId))
+        return unknownReceipt(operationId) as V2[K][1];
       if (
         this.ledger instanceof ControllerReceiptsLedger &&
         isReceiptValue(result)
@@ -1084,10 +1087,13 @@ export class ChatConnection {
       controllerId: this.ledger.installation,
       workspaceId: target.workspaceId,
     });
+    if (isForeignReceipt(receipt, operationId)) {
+      this.requireCurrent(attempt);
+      return unknownReceipt(operationId);
+    }
     if (
       this.ledger instanceof ControllerReceiptsLedger &&
-      isReceiptValue(receipt) &&
-      receipt.operationId === operationId
+      isReceiptValue(receipt)
     ) {
       const existing = this.ledger.get(operationId);
       const locationMatches =
@@ -1903,6 +1909,15 @@ function extractReceiptWork(value: unknown): Ref | null {
     return value.work;
   }
   return null;
+}
+
+/** A receipt that answers for another operation proves nothing about this one. */
+function isForeignReceipt(value: unknown, operationId: Id): boolean {
+  return isReceiptValue(value) && value.operationId !== operationId;
+}
+
+function unknownReceipt(operationId: Id): Receipt {
+  return { operationId, state: 'unknown', work: null };
 }
 
 function isReceiptValue(value: unknown): value is Receipt {
