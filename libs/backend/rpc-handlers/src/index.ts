@@ -299,6 +299,7 @@ export {
   type BotMethodClass,
 } from './lib/bots/bot-chat-command.router';
 export { createBotConversationChangedBroadcaster } from './lib/bots/bot-conversation-change-broadcaster';
+export { createBotChangedBroadcaster } from './lib/bots/bot-change-broadcaster';
 export {
   BotsRpcHandlers,
   type BotApplicationResolver,

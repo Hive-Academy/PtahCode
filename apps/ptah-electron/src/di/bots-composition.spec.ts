@@ -665,6 +665,13 @@ describe('Electron bots composition (B10)', () => {
       'registerBotsServices(container, {',
       'onConversationChanged: createBotConversationChangedBroadcaster(container)',
     );
+    // Bot record changes are pushed too, for a conversation panel that is open.
+    expectInOrder(
+      helper,
+      'const onBotChanged = createBotChangedBroadcaster(container)',
+      'registerBotDraftAdapters(container, { onBotChanged })',
+    );
+    expectInOrder(helper, 'new BotsRpcHandlers(', '            onBotChanged,');
     expectInOrder(bootHeavy, 'await bootThothRuntime(', '.reconcile()');
   });
 });

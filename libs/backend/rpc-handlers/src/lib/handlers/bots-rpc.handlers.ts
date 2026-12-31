@@ -1,6 +1,7 @@
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import {
   BotDomainError,
+  botRecordState,
   type BotApplicationService,
   type BotConversationService,
   type BotExecutionAvailabilityPredicate,
@@ -11,6 +12,8 @@ import {
   BotsRpcSchemas,
   type BotRunChannel,
   type BotRunSource,
+  type BotsBotChangedEvent,
+  type BotsWriteResult,
   type RpcMethodName,
 } from '@ptah-extension/shared';
 import { RpcUserError, type Logger } from '@ptah-extension/vscode-core';
@@ -35,10 +38,16 @@ export interface BotsRpcHandlerOptions {
   readonly source?: BotConversationRpcSource;
   readonly workspaceAuthorization?: BotWorkspaceAuthorizationPort;
   readonly executionAvailable?: BotExecutionAvailabilityPredicate;
+  /** Called after each successful change of an existing bot record. */
+  readonly onBotChanged?: (event: BotsBotChangedEvent) => void;
 }
 
 type BotsCrudMethod = keyof typeof BotsRpcSchemas;
 type BotsConversationMethod = keyof typeof BotsConversationRpcSchemas;
+
+function toBotChange({ record }: BotsWriteResult): BotsBotChangedEvent {
+  return { botId: record.id, state: botRecordState(record) };
+}
 
 function isConversationMethod(
   method: BotsCrudMethod | BotsConversationMethod,
@@ -53,6 +62,7 @@ export class BotsRpcHandlers {
   private readonly source: BotConversationRpcSource;
   private readonly workspaceAuthorization: BotWorkspaceAuthorizationPort;
   private readonly executionAvailable?: BotExecutionAvailabilityPredicate;
+  private readonly onBotChanged?: (event: BotsBotChangedEvent) => void;
 
   private static readonly EXECUTION_METHODS: ReadonlySet<BotsConversationMethod> =
     new Set(['bots:start', 'bots:message', 'bots:rollover']);
@@ -97,6 +107,7 @@ export class BotsRpcHandlers {
     this.workspaceAuthorization =
       options.workspaceAuthorization ?? new BotWorkspaceAuthorizer(workspace);
     this.executionAvailable = options.executionAvailable;
+    this.onBotChanged = options.onBotChanged;
   }
 
   register(): void {
@@ -137,6 +148,7 @@ export class BotsRpcHandlers {
       const roots = this.workspace.getWorkspaceFolders();
       const params = parsed.data;
       let result: unknown;
+      let change: BotsBotChangedEvent | null = null;
       switch (method) {
         case 'bots:list':
           result = await app.list(params);
@@ -147,21 +159,36 @@ export class BotsRpcHandlers {
         case 'bots:create':
           result = await app.create(params, roots[0]);
           break;
-        case 'bots:update':
-          result = await app.update(params, roots);
+        case 'bots:update': {
+          const written = await app.update(params, roots);
+          result = written;
+          change = toBotChange(written);
           break;
-        case 'bots:set-enabled':
-          result = await app.setEnabled(params, roots);
+        }
+        case 'bots:set-enabled': {
+          const written = await app.setEnabled(params, roots);
+          result = written;
+          change = toBotChange(written);
           break;
-        case 'bots:archive':
-          result = await app.archive(params, roots);
+        }
+        case 'bots:archive': {
+          const written = await app.archive(params, roots);
+          result = written;
+          change = toBotChange(written);
           break;
-        case 'bots:restore':
-          result = await app.restore(params, roots);
+        }
+        case 'bots:restore': {
+          const written = await app.restore(params, roots);
+          result = written;
+          change = toBotChange(written);
           break;
-        case 'bots:delete':
-          result = await app.delete(params, roots);
+        }
+        case 'bots:delete': {
+          const deleted = await app.delete(params, roots);
+          result = deleted;
+          change = { botId: deleted.id, state: 'deleted' };
           break;
+        }
         case 'bots:preview-import':
           result = await app.previewImport(params);
           break;
@@ -172,9 +199,24 @@ export class BotsRpcHandlers {
           result = await app.getAvatar(params, roots);
           break;
       }
+      // Before the reply check: the write is stored even if that check fails.
+      if (change) this.reportBotChange(change);
       return BotsRpcSchemas[method].result.parse(result);
     } catch (error: unknown) {
       this.rethrowMappedError(error);
+    }
+  }
+
+  /** The write is stored: a failing listener must not fail the request. */
+  private reportBotChange(change: BotsBotChangedEvent): void {
+    try {
+      this.onBotChanged?.(change);
+    } catch (error: unknown) {
+      // degradation-audit: reported - the bot record is stored; a bots:status read repairs the lost push
+      this.logger.error(
+        'Bot change listener failed',
+        error instanceof Error ? error : { error },
+      );
     }
   }
 

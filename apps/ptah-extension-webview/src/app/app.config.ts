@@ -145,6 +145,8 @@ import { TaskSessionLinksService } from '@ptah-extension/tasks-ui/services';
 import { TasksChangedFeed } from '@ptah-extension/tasks-ui/presentation';
 // Component-free entry: the Machines view itself loads through `loadComponent`.
 import { MachinesFeed } from '@ptah-extension/machines-ui/services';
+// Component-free entry: the Bots page itself loads through `loadComponent`.
+import { BotChangesFeed } from '@ptah-extension/bots-ui/services';
 import {
   KnowledgeStateService,
   VecEmbedderRecoveryService,
@@ -400,6 +402,8 @@ export const appConfig: ApplicationConfig = {
     // `machines:event` / `machines:state` pushes. Registered on every host like
     // the tasks feed; only Electron main ever sends them (TASK_2026_858).
     { provide: MESSAGE_HANDLERS, useExisting: MachinesFeed, multi: true },
+    // `bots:bot-changed` pushes for the conversation store of the Bots page.
+    { provide: MESSAGE_HANDLERS, useExisting: BotChangesFeed, multi: true },
     ...provideModelRefreshControl(),
     ...provideCommandCenterOriginStamp(),
     ...provideWizardInternalState(),

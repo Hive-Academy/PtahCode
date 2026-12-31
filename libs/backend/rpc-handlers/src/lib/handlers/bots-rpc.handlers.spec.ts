@@ -80,6 +80,7 @@ function setup(
   overrides: Partial<BotApplicationDependencies> = {},
   resolver?: BotApplicationResolver,
   roots: readonly string[] = [ROOT],
+  onBotChanged?: BotsRpcHandlerOptions['onBotChanged'],
 ) {
   const rows = new Map<string, StoredBot>();
   const repository: jest.Mocked<BotRepository> = {
@@ -175,6 +176,7 @@ function setup(
     resolve,
     { getWorkspaceFolders: () => [...roots] },
     logger,
+    { onBotChanged },
   );
   handler.register();
   const call = async (name: string, params: unknown): Promise<unknown> => {
@@ -497,6 +499,103 @@ describe('BotsRpcHandlers', () => {
       call('bots:restore', { id: ID, expectedRevision: 3 }),
     ).resolves.toMatchObject({ record: { enabled: false, archivedAt: null } });
   });
+
+  describe('bot change reports', () => {
+    const writes = (definition: unknown) =>
+      [
+        [
+          'bots:update',
+          { expectedRevision: 1, schemaVersion: 2, definition },
+          'enabled',
+        ],
+        [
+          'bots:set-enabled',
+          { expectedRevision: 2, enabled: false },
+          'disabled',
+        ],
+        ['bots:set-enabled', { expectedRevision: 3, enabled: true }, 'enabled'],
+        ['bots:archive', { expectedRevision: 4 }, 'archived'],
+        ['bots:restore', { expectedRevision: 5 }, 'disabled'],
+        [
+          'bots:delete',
+          {
+            expectedRevision: 6,
+            retention: { memory: 'keep', history: 'keep' },
+          },
+          'deleted',
+        ],
+      ] as const;
+    async function createBot(call: ReturnType<typeof setup>['call']) {
+      const { record } = BotsRpcSchemas['bots:create'].result.parse(
+        await call('bots:create', create),
+      );
+      return writes({
+        ...BotEditableSchema.strip().parse(record),
+        name: 'Updated',
+      });
+    }
+
+    it('reports the new state after each successful write', async () => {
+      const onBotChanged = jest.fn();
+      const { call } = setup({}, undefined, [ROOT], onBotChanged);
+      const steps = await createBot(call);
+      await call('bots:get', { id: ID });
+      expect(onBotChanged).not.toHaveBeenCalled();
+
+      for (const [index, [method, params, state]] of steps.entries()) {
+        await call(method, { id: ID, ...params });
+        expect(onBotChanged).toHaveBeenCalledTimes(index + 1);
+        expect(onBotChanged).toHaveBeenLastCalledWith({ botId: ID, state });
+      }
+    });
+
+    it('reports a stored write whose reply is invalid', async () => {
+      const onBotChanged = jest.fn();
+      const { call, app } = setup({}, undefined, [ROOT], onBotChanged);
+      const created = BotsRpcSchemas['bots:create'].result.parse(
+        await call('bots:create', create),
+      );
+      jest.spyOn(app, 'setEnabled').mockResolvedValue({
+        record: { ...created.record, name: '', enabled: false },
+        diagnostics: [],
+      });
+      await expect(
+        call('bots:set-enabled', {
+          id: ID,
+          expectedRevision: 1,
+          enabled: false,
+        }),
+      ).rejects.toThrow('Bot request failed.');
+      expect(onBotChanged).toHaveBeenCalledWith({
+        botId: ID,
+        state: 'disabled',
+      });
+    });
+
+    it('reports nothing when a write fails', async () => {
+      const onBotChanged = jest.fn();
+      const { call } = setup({}, undefined, [ROOT], onBotChanged);
+      for (const [method, params] of await createBot(call)) {
+        await expect(
+          call(method, { id: ID, ...params, expectedRevision: 9 }),
+        ).rejects.toBeInstanceOf(RpcUserError);
+      }
+      expect(onBotChanged).not.toHaveBeenCalled();
+    });
+
+    it('keeps the write successful when the listener throws', async () => {
+      const { call, logger } = setup({}, undefined, [ROOT], () => {
+        throw new Error('listener');
+      });
+      for (const [method, params] of await createBot(call)) {
+        await expect(
+          call(method, { id: ID, ...params }),
+        ).resolves.toBeDefined();
+      }
+      expect(logger.error).toHaveBeenCalledTimes(6);
+    });
+  });
+
   it('registers all nineteen methods once without resolving storage or conversation', () => {
     const { methods, resolve } = setup();
     expect([...methods.keys()]).toEqual(BotsRpcHandlers.METHODS);

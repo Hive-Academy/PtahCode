@@ -47,7 +47,10 @@ import { BotDraftDesktopControlAdapter } from './bot-draft-desktop-control.adapt
 import { BotDraftSessionLookupAdapter } from './bot-draft-session-lookup';
 import { BotDraftSessionProbe } from './bot-draft-session-probe';
 import { BotDraftToolsAdapter } from './bot-draft-tools.adapter';
-import { BotDraftsBotsAdapter } from './bot-drafts-bots.adapter';
+import {
+  BotDraftsBotsAdapter,
+  type BotDraftsBotsAdapterDeps,
+} from './bot-drafts-bots.adapter';
 import { BotDraftsRpcHandlers } from './bot-drafts-rpc.handlers';
 
 const BOT_DRAFT_DELETE_SUBSCRIPTION_TOKEN = Symbol.for(
@@ -79,7 +82,10 @@ class BotDraftDeleteSubscription {
  * not bind the MCP tool ports (see `registerBotDraftToolBindings`). Neither
  * persistence nor session metadata is resolved until first use.
  */
-export function registerBotDraftAdapters(container: DependencyContainer): void {
+export function registerBotDraftAdapters(
+  container: DependencyContainer,
+  options: Pick<BotDraftsBotsAdapterDeps, 'onBotChanged'> = {},
+): void {
   container.register(BOT_DRAFT_TOKENS.DESKTOP_CONTROL, {
     useFactory: instanceCachingFactory(
       (c) =>
@@ -109,6 +115,10 @@ export function registerBotDraftAdapters(container: DependencyContainer): void {
           draftRepository: c.resolve<BotDraftRepositoryPort>(
             PERSISTENCE_TOKENS.BOT_DRAFT_REPOSITORY,
           ),
+          onBotChanged: options.onBotChanged,
+          logger: c.isRegistered(TOKENS.LOGGER, true)
+            ? c.resolve<Logger>(TOKENS.LOGGER)
+            : undefined,
         }),
     ),
   });

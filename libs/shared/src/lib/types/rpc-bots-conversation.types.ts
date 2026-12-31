@@ -81,6 +81,10 @@ export type BotsPromoteToSteerResult = z.output<
 export type BotsConversationChangedEvent = z.output<
   typeof schemas.BotsConversationChangedEventSchema
 >;
+export type BotRecordState = z.output<typeof schemas.BotRecordStateSchema>;
+export type BotsBotChangedEvent = z.output<
+  typeof schemas.BotsBotChangedEventSchema
+>;
 
 /** Wire inputs and validated results for bot conversation RPC methods. */
 export type BotsConversationRpcMethods = {
