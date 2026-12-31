@@ -88,7 +88,9 @@ still quarantined until accepted, and accepting one makes it active in that work
 root is stored as the open folder's own spelling (found with the requested root), because a
 restore matches it by equality; the import refuses a
 root that is not an open workspace, as `memory:restoreQuarantined` does. With no workspace open
-the memories stay unscoped (`workspace_root` null).
+a file that holds memories marked `scope: workspace` is refused before the base is created ("Open a
+folder to import the memories in this file"); memories are never widened to unscoped. The export uses
+the open folder's exact text as the root, so two folders that differ only by a space stay apart.
 
 Review path: the Knowledge library shows an "Imported memories" panel from
 `knowledge:listImportedMemories` (reason `import:pending-review`, held in the open workspace, or
@@ -97,8 +99,11 @@ workspace changes. Every text is shown with hidden characters (tag characters, z
 characters, bidirectional controls) as `⟦U+XXXX⟧` markers, and a row that has any warns while it
 is closed. Per row, Accept calls `memory:restoreQuarantined` with the id and that same root (the
 host restores under the open folder's spelling, the one the import stored; if that restores
-nothing, the spelling the caller sent is tried), and Discard calls
-`memory:forget`. A bulk restore and the `reason` selector never accept an imported memory. "Accept all" and
+nothing, the spelling the caller sent is tried), and Discard calls the host-only
+`knowledge:discardImportedMemories`. That call is one conditional DELETE: the id, the open folder
+(exact text, no trimming), an unowned row, still quarantined, with the import reason. A row that was
+accepted in the meantime is not deleted, and the call returns the real count. The generic
+`memory:forget` is not used for this path. A bulk restore and the `reason` selector never accept an imported memory. "Accept all" and
 "Discard all" act on the listed set. Acceptance is the only way a memory becomes active, and
 restore queues its vectors, which is the existing path.
 

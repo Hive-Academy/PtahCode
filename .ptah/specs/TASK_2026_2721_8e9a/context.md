@@ -24,6 +24,19 @@ Also recorded: one `memory:restoreQuarantined` call that matches rows under both
 root (the open folder's and the requested one) restores only the open folder's rows; a second
 identical call restores the rest. Making the call restore both is a small change, not done here.
 
+Also recorded after the review round (not fixed here):
+
+- An app exit during an import leaves a base that carries the name suffix "(import not finished)"
+  until the import ends. An empty source in that base can still show as idle. A real completion
+  marker needs a column and so a migration.
+- A source-wide review decision has no effect on an imported source, because the per-document
+  decisions win. The UI always sends a document id, so no screen reaches it.
+- A review opened in the same base while an import runs is closed when the import selects its new
+  base. If two verdicts of one review are in flight and the first is refused, the rollback also
+  removes the second from the screen.
+- The memory seed writer matches held imports by subject, but the redaction of imported text
+  destroys the marker it looks for, so it never touches them. That protection is indirect.
+
 Also deferred: `knowledge:addSource` on a base that an import still runs (not refused), and the
 size of `knowledge-rpc.handlers.spec.ts` (split it by area).
 
