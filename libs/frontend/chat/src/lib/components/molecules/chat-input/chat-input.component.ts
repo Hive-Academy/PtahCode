@@ -990,7 +990,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   );
   /** The draft is on its way out; an edit now would be lost. */
   protected readonly voiceSending = computed(
-    () => this.draftSession()?.store.micState() === 'sending',
+    () => this.draftSession()?.submitting() === true,
   );
   protected readonly voiceOrb = computed(() => {
     const session = this.voiceSession();
@@ -1130,7 +1130,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   /** The words of a clip that could not be transcribed: try again, or give them up. */
   protected onFailedClip(id: ClipSlotId, retry: boolean): void {
     const session = this.voiceSession();
-    if (!session) return;
+    if (!session || session.submitting()) return;
     session.store.setVoiceError(null);
     session.store.setToast(null);
     if (retry) void session.loop.retryClip(id);
@@ -1144,7 +1144,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
    */
   private cancelCapture(): void {
     const session = this.voiceSession();
-    if (!session || session.store.micState() === 'sending') return;
+    if (!session || session.submitting()) return;
     this.syncVoiceDraft();
     const text = this._currentMessage();
     const kept = session.textBeforeCapture();
@@ -1176,7 +1176,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
 
   private undoCancelledCapture(): void {
     const session = this.voiceSession();
-    if (!session) return;
+    if (!session || session.submitting()) return;
     const kept = session.textBeforeCapture();
     if (!kept.trim()) {
       session.loop.undoCancel();
@@ -1306,7 +1306,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     }
     if (!session) return;
     // The send owns the draft; the loop clears or keeps it when the send settles.
-    const sending = session.store.micState() === 'sending';
+    const sending = session.submitting();
     // Hands-free must not send half-typed text: it waits for new speech.
     if (text !== this.syncedText && !sending) {
       session.loop.editDraft(text, { restored: true });

@@ -1782,6 +1782,52 @@ describe('ChatVoiceRegistry', () => {
       });
     });
 
+    it('opens no microphone when push-to-talk is pressed and the tab is left before it opens', async () => {
+      const { registry, devices } = setup({ micMode: 'ptt' });
+      const { entry, visible } = composer();
+      registry.bindComposer('a', entry);
+      await registry.turnOn('a', () => 'typed');
+      await flush();
+      const session = registry.activeFor('a');
+      if (!session) throw new Error('live voice is off');
+      let open: () => void = () => undefined;
+      devices.start.mockReturnValueOnce(
+        new Promise<void>((resolve) => (open = resolve)),
+      );
+      const press = session.loop.startPtt();
+      await flush();
+      expect(devices.start).toHaveBeenCalledTimes(1);
+      visible.set(false);
+      await flush();
+      open();
+      await press;
+      await flush();
+      expect(session.store.captureOpen()).toBe(false);
+      expect(registry.activeFor('a')).toBeNull();
+      expect(entry.takeDraft).toHaveBeenCalledWith('typed');
+      expect(entry.send).not.toHaveBeenCalled();
+    });
+
+    it('keeps the draft and voice on when a push-to-talk send fails after the tab was left', async () => {
+      const { registry, session, visible, entry } = await listening('ptt');
+      let accept: (sent: boolean) => void = () => undefined;
+      jest
+        .mocked(entry.send)
+        .mockReturnValueOnce(new Promise((resolve) => (accept = resolve)));
+      const sending = session.loop.finishDraft();
+      await flush();
+      visible.set(false);
+      await flush();
+      accept(false);
+      expect(await sending).toBe('failed');
+      await flush();
+      expect(registry.activeFor('a')).toBe(session);
+      expect(session.store.captureOpen()).toBe(false);
+      expect(session.store.sendError()).toBe('failed');
+      expect(session.store.draft().text).toBe('typed');
+      expect(entry.send).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps the mode and the draft locked while a hands-free send runs after the tab was left', async () => {
       const { registry, session, visible, entry, appState } =
         await listening('hands-free');

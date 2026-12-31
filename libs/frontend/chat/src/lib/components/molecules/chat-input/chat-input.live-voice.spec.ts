@@ -1599,6 +1599,92 @@ describe('ChatInputComponent live voice', () => {
       expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
     });
 
+    describe('the user comes back while a hands-free message still goes out', () => {
+      let accept: (value: object) => void = () => undefined;
+
+      /** The tab was left during the send, so the loop paused; the send runs on. */
+      async function returnedDuringSend(): Promise<void> {
+        await on('hands-free');
+        type('typed');
+        await settle();
+        chat.sendOrQueueMessage.mockReturnValueOnce(
+          new Promise((resolve) => (accept = resolve)),
+        );
+        await speakClip(session());
+        rpc.transcriptions[0]('dictated');
+        await settle();
+        void session().loop.finishDraft();
+        await settle();
+        expect(session().store.micState()).toBe('sending');
+        activeTabId.set('b');
+        await settle();
+        activeTabId.set('a');
+        await settle();
+        expect(session().store.micState()).toBe('hands-free-paused');
+        expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+      }
+
+      it('keeps the field read-only', async () => {
+        await returnedDuringSend();
+        expect(field().readOnly).toBe(true);
+      });
+
+      it('keeps text typed meanwhile out of the draft that is going out', async () => {
+        await returnedDuringSend();
+        type('typed dictated oops');
+        await settle();
+        expect(session().store.draft().text).toBe('typed dictated');
+      });
+
+      it('does nothing on Escape and Cancel and offers no Undo', async () => {
+        await returnedDuringSend();
+        const cancelDraft = jest.spyOn(session().loop, 'cancelDraft');
+        // The orb and the buttons reach the same action as the key.
+        (
+          fixture.componentInstance as unknown as {
+            onVoiceAction(action: string): void;
+          }
+        ).onVoiceAction('cancelDraft');
+        escape();
+        document.body.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+        byId('chat-voice-cancel-draft')?.click();
+        await settle();
+        expect(cancelDraft).not.toHaveBeenCalled();
+        expect(session().store.toast()?.action).toBeUndefined();
+        expect(field().value).toBe('typed dictated');
+      });
+
+      it('shows an empty field and sends once when the send is accepted', async () => {
+        await returnedDuringSend();
+        const cancelDraft = jest.spyOn(session().loop, 'cancelDraft');
+        escape();
+        accept({ success: true });
+        await settle();
+        expect(cancelDraft).not.toHaveBeenCalled();
+        expect(chat.sendOrQueueMessage).toHaveBeenCalledTimes(1);
+        expect(field().value).toBe('');
+        expect(field().readOnly).toBe(false);
+        expect(session().store.draft().text).toBe('');
+        expect(session().store.toast()?.action).toBeUndefined();
+      });
+
+      it('gives the text back, editable, when the send fails', async () => {
+        await returnedDuringSend();
+        accept({
+          success: false,
+          errorCode: SESSION_FOLDER_UNAVAILABLE_CODE,
+        });
+        await settle();
+        expect(field().value).toBe('typed dictated');
+        expect(field().readOnly).toBe(false);
+        type('typed dictated again');
+        await settle();
+        expect(session().store.draft().text).toBe('typed dictated again');
+      });
+    });
+
     it('says why a mode change is refused and keeps the failed part', async () => {
       await on('ptt');
       space('keydown');

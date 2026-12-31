@@ -1,4 +1,4 @@
-import { signal } from '@angular/core';
+import { computed, signal } from '@angular/core';
 import {
   type ClaudeRpcService,
   type CommandHandsFreePreset,
@@ -45,6 +45,15 @@ export class ChatVoiceSession {
   public microphoneStopped = false;
   /** Submissions of the draft that have not ended yet. */
   private readonly submissions = signal(0);
+  /**
+   * The draft is being sent: the loop is in its 'sending' state, or a submission
+   * still runs. The mic state alone is no guard: a pause (the tab is left, or
+   * the user pauses) replaces 'sending' in hands-free while the send goes on.
+   * Every guard of the chat reads this, not the mic state.
+   */
+  public readonly submitting = computed(
+    () => this.submissions() > 0 || this.store.micState() === 'sending',
+  );
   private microphone: MediaStream | null = null;
   private microphoneRequest = 0;
   /** The openings that were already written when this session began are never spoken. */
@@ -128,11 +137,7 @@ export class ChatVoiceSession {
     if (this.store.toast()?.action === 'undo') this.store.setToast(null);
   }
 
-  /**
-   * Runs one submission of the draft and keeps the session settling until it
-   * ends. The mic state is no guard for that: leaving a hands-free tab pauses
-   * the loop, which replaces 'sending' while the submission still runs.
-   */
+  /** Runs one submission of the draft and keeps `submitting` on until it ends. */
   public async trackSubmission<T>(run: () => Promise<T>): Promise<T> {
     this.submissions.update((count) => count + 1);
     try {
@@ -144,11 +149,7 @@ export class ChatVoiceSession {
 
   /** A send or a transcription still runs, so the draft can still change. */
   public get isSettling(): boolean {
-    return (
-      this.submissions() > 0 ||
-      this.store.micState() === 'sending' ||
-      this.store.draft().pendingClips > 0
-    );
+    return this.submitting() || this.store.draft().pendingClips > 0;
   }
 
   /** Speech that could not be transcribed; its audio goes with this session. */
