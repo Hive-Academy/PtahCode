@@ -144,4 +144,24 @@ The host sends `{ type: 'theme', mode: 'light' | 'dark', vars, nonce }` after fr
 </script>
 ```
 
-For a status or progress report, start from [references/report-template.html](references/report-template.html) (control-deck layout: summary cards, then sections). Replace the sample text with verified data; keep the theme bridge.
+### Page kit and report templates
+
+Do not write a report page from nothing. Copy a template, replace its one `const DATA = {...}` object, and publish the copy with `path`. This costs about 1-2 k output tokens and keeps the theme bridge, the type scale and the states the same on every page.
+
+1. Pick the template that fits the question:
+
+<!-- prettier-ignore -->
+| Question | Template | Main visual (`DATA.visual.type`) |
+| --- | --- | --- |
+| Where does the work stand? | [report-status.html](references/report-status.html) | `segments` or `bars` |
+| Is this change ready? What did the review find? | [report-review.html](references/report-review.html) | `findings` |
+| Which option? | [report-comparison.html](references/report-comparison.html) | `compare` |
+| What is the plan and where are we in it? | [report-plan.html](references/report-plan.html) | `steps` |
+
+2. `cp` the template to `.ptah/tmp/<name>.html` in the workspace. Do not read the whole file: use the Edit tool on the `const DATA` object only. [page-kit.html](references/page-kit.html) shows every component and the full `DATA` shape (`tiles`, one `visual`, `needs`, `risks`, `details`, `sources`, `notChecked`, `asOf`); `line` charts exist only there.
+3. Fill `DATA` with verified values. A value you do not know is `null` (shown as "unknown"), never `0`. Write "(estimate)" in the text of an estimate. Set `asOf` to the time of the data. List what you did not check in `notChecked`.
+4. Keep the order the kit gives: headline, key numbers, one main visual, Needs you, Risks, details, footer. Risks are always visible. A needed decision goes in `needs` with one recommended option.
+5. Do not edit the CSS or the script between the `ptah-page-kit` markers; the five files carry the same text there. Change it only when no template fits, and then follow the design rules in the switch text (one accent, light and dark, 360 px, keyboard, reduced motion).
+6. Publish with `ptah_artifact_publish { title, path }`, then describe the page in at most three lines. A new publish is a new page.
+
+For a page that no template fits, write free HTML with the theme bridge above.
