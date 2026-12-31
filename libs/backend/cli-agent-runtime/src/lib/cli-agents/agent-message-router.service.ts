@@ -593,7 +593,14 @@ export class AgentMessageRouter {
     try {
       await this.awaitTurnSettled(tracked);
       const sentAt = Date.now();
-      await continueWith(dispatcher, agentId, message, undefined, input);
+      const sentId = this.rememberDirect(
+        agentId,
+        tracked,
+        message,
+        messageId,
+        input,
+      );
+      await continueWith(dispatcher, agentId, message, sentId, input);
       resubmitted = true;
       echoDelivered(dispatcher, agentId, input, sentAt);
     } catch (error: unknown) {
@@ -614,6 +621,33 @@ export class AgentMessageRouter {
         `same session. The aborted turn's partial work is DISCARDED — only ` +
         `what it had already written to disk survives.`,
     };
+  }
+
+  /**
+   * Remember a message that goes straight to the lane, so a grant that
+   * refuses its turn after the start can put it back in the queue. Returns the
+   * id to send: the receipt id, or one made here.
+   */
+  private rememberDirect(
+    agentId: string,
+    tracked: MessageRoutableAgent,
+    message: string,
+    receiptId: string | undefined,
+    input: RouteTurnInput,
+  ): string {
+    const messageId = receiptId ?? randomUUID();
+    const cliSessionId = tracked.info.cliSessionId;
+    if (cliSessionId)
+      this.lastDelivered.set(agentId, {
+        messageId,
+        cliSessionId,
+        text: message,
+        ...(receiptId !== undefined ? { journaled: true } : {}),
+        ...(input.turn !== undefined ? { turn: input.turn } : {}),
+        ...(input.rawBody !== undefined ? { rawBody: input.rawBody } : {}),
+        ...(input.echo !== undefined ? { echo: input.echo } : {}),
+      });
+    return messageId;
   }
 
   /** Hold the message until the current turn ends, or refuse if the queue is full. */
@@ -716,7 +750,14 @@ export class AgentMessageRouter {
   ): Promise<AgentMessageOutcome> {
     const sentAt = Date.now();
     try {
-      await continueWith(dispatcher, agentId, message, undefined, input);
+      const sentId = this.rememberDirect(
+        agentId,
+        tracked,
+        message,
+        messageId,
+        input,
+      );
+      await continueWith(dispatcher, agentId, message, sentId, input);
     } catch (error: unknown) {
       if (error instanceof AgentLanePausedError)
         return this.hold(agentId, tracked, message, messageId, input);
@@ -830,6 +871,9 @@ export class AgentMessageRouter {
           return;
         }
         const sentAt = Date.now();
+        // Set before the call: a turn that is refused at once can reach
+        // `holdRefusedTurn` before the call returns.
+        this.lastDelivered.set(agentId, next);
         await continueWith(
           dispatcher,
           agentId,
@@ -837,11 +881,12 @@ export class AgentMessageRouter {
           next.messageId,
           next,
         );
+        // A turn that a grant refused at once was already put back.
         if (
+          this.lastDelivered.get(agentId) === next &&
           this.terminal.get(`${agentId}:${next.messageId}`)?.status !== 'failed'
         ) {
           this.setTerminal(agentId, next.messageId, { status: 'delivered' });
-          this.lastDelivered.set(agentId, next);
           echoDelivered(dispatcher, agentId, next, sentAt);
         }
         this.logger.info('[AgentMessageRouter] Delivered queued message', {

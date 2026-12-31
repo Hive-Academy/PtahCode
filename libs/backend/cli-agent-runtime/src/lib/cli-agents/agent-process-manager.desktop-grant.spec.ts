@@ -439,6 +439,144 @@ describe('AgentProcessManager desktop grant check at launch', () => {
     expect(tracked.pendingMessages).toHaveLength(0);
   });
 
+  /** An idle, live lane whose continuations the test settles by hand. */
+  function idleLane() {
+    const harness = makeHarness({ adapter: fakeAdapter(jest.fn()) });
+    const { manager } = harness;
+    const ticket = manager.beginSpawn(request);
+    const internals = manager as unknown as {
+      agents: Map<
+        string,
+        {
+          info: Record<string, unknown>;
+          sdkHandle?: object;
+          pendingMessages: Array<Record<string, unknown>>;
+        }
+      >;
+      messageRouter: AgentMessageRouter;
+      signalLaneCompletion: (tracked: unknown) => void;
+    };
+    const tracked = internals.agents.get(ticket.agentId);
+    if (!tracked) throw new Error('the lane is not tracked');
+    const turns: Array<(error?: unknown) => void> = [];
+    const next = jest.fn(async () => ({
+      done: new Promise<number>((resolve, reject) => {
+        turns.push((error) => (error ? reject(error) : resolve(0)));
+      }),
+    }));
+    const handle = {
+      abort: new AbortController(),
+      done: new Promise<number>(() => undefined),
+      onOutput: jest.fn(),
+      supportsContinuation: () => true,
+      continue: next,
+    };
+    Object.assign(tracked.info, { status: 'completed', cliSessionId: 's1' });
+    tracked.sdkHandle = handle;
+    const settled = jest.fn();
+    const held = jest.fn();
+    manager.events.on('agent:turn-settled', settled);
+    manager.events.on('agent:turn-held', held);
+    const completion = jest.spyOn(internals, 'signalLaneCompletion');
+    const refusal = Object.assign(new Error(REFUSAL), {
+      errorCode: 'DESKTOP_GRANT_ACTIVE',
+    });
+    const microtasks = async () => {
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    };
+    return {
+      manager,
+      ticket,
+      internals,
+      tracked,
+      next,
+      turns,
+      handle,
+      settled,
+      held,
+      completion,
+      refusal,
+      microtasks,
+    };
+  }
+
+  it('keeps a message sent directly to an idle lane pending when a grant refuses its turn', async () => {
+    const lane = idleLane();
+    const outcome = await lane.internals.messageRouter.route(
+      lane.ticket.agentId,
+      lane.tracked as never,
+      'direct text',
+      lane.manager,
+      'queue',
+    );
+    expect(outcome).toMatchObject({ mode: 'start-turn' });
+    expect(lane.next).toHaveBeenCalledTimes(1);
+    expect(lane.tracked.pendingMessages).toHaveLength(0);
+
+    grantActive = true;
+    lane.turns[0]?.(lane.refusal);
+    await lane.microtasks();
+
+    expect(lane.tracked.pendingMessages).toMatchObject([
+      { text: 'direct text', cliSessionId: 's1' },
+    ]);
+    const id = String(lane.tracked.pendingMessages[0]?.['messageId']);
+    expect(lane.manager.getAgentMessageStatus(lane.ticket.agentId, id)).toEqual(
+      {
+        status: 'pending',
+      },
+    );
+    expect(lane.tracked.info['status']).toBe('completed');
+  });
+
+  it('does not settle or complete a turn that a grant held', async () => {
+    const lane = idleLane();
+    lane.tracked.pendingMessages = [
+      { messageId: 'held-2', cliSessionId: 's1', text: 'held text' },
+    ];
+    await lane.internals.messageRouter.flushPending(
+      lane.ticket.agentId,
+      lane.tracked as never,
+      lane.manager,
+    );
+    grantActive = true;
+    lane.turns[0]?.(lane.refusal);
+    await lane.microtasks();
+
+    expect(lane.held).toHaveBeenCalledTimes(1);
+    expect(lane.held).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: 'held-2' }),
+    );
+    expect(lane.settled).not.toHaveBeenCalled();
+    expect(lane.completion).not.toHaveBeenCalled();
+    expect(lane.tracked.info['status']).toBe('completed');
+  });
+
+  it('redispatches a held message once per grant change when the lane keeps refusing', async () => {
+    const lane = idleLane();
+    lane.tracked.pendingMessages = [
+      { messageId: 'held-3', cliSessionId: 's1', text: 'held text' },
+    ];
+    await lane.internals.messageRouter.flushPending(
+      lane.ticket.agentId,
+      lane.tracked as never,
+      lane.manager,
+    );
+    // Every continuation is refused, and no grant is active when it fails.
+    for (let turn = 0; turn < 6; turn++) {
+      lane.turns[turn]?.(lane.refusal);
+      await lane.microtasks();
+    }
+    // The first send plus one redispatch; the loop stops there.
+    expect(lane.next).toHaveBeenCalledTimes(2);
+    expect(lane.tracked.pendingMessages).toHaveLength(1);
+
+    // A grant starts and ends: the message gets one more attempt.
+    desktopApprovalGuard.notifyGrantEnded();
+    await lane.microtasks();
+    expect(lane.next).toHaveBeenCalledTimes(3);
+  });
+
   it('lets a handle launch pass with no grant active', () => {
     const { manager } = makeHarness();
     const ticket = manager.beginSpawn(request);

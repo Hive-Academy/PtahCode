@@ -85,6 +85,8 @@ export interface TrackedAgent {
   truncated: boolean;
   /** Guard against double handleExit (error + exit events firing) */
   hasExited: boolean;
+  /** The grant epoch of the last redispatch after a held turn; one per grant change. */
+  heldRedispatchEpoch?: number;
   /** Cleanup timer handle for TTL-based removal from map */
   cleanupHandle?: NodeJS.Timeout;
   /** Deferred `agent:exited` emit timer (GRACEFUL_EXIT_DELAY); cleared if the

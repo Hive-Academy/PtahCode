@@ -738,6 +738,8 @@ export class AgentProcessManager {
   private readonly budgetSettingsSubscription?: { dispose(): void };
   /** Unsubscribes from the end of a desktop grant. */
   private readonly grantEndSubscription?: () => void;
+  /** Counts the grant ends; a held turn is redispatched once per epoch. */
+  private grantEpoch = 0;
   /** Counter for in-flight spawn operations (not yet in agents map) */
   private spawning = 0;
   /** Promise-based mutex to serialize spawn operations and prevent TOCTOU race in concurrent limit check */
@@ -861,9 +863,10 @@ export class AgentProcessManager {
     );
     this.events.on('agent:exited', () => this.memoryGate.wake());
     // A queue that the grant held starts to drain again when the grant ends.
-    this.grantEndSubscription = desktopApprovalGuard.onGrantEnded(() =>
-      this.drainQueuesAfterGrant(),
-    );
+    this.grantEndSubscription = desktopApprovalGuard.onGrantEnded(() => {
+      this.grantEpoch += 1;
+      this.drainQueuesAfterGrant();
+    });
     this.budgetTelemetry = new LaneBudgetTelemetry(
       this.logger,
       (agentId, notice) => this.publishLaneNotice(agentId, 'budget', notice),
@@ -4567,6 +4570,7 @@ export class AgentProcessManager {
       clearTimeout(tracked.exitEmitHandle);
       tracked.exitEmitHandle = undefined;
     }
+    const infoBeforeTurn = tracked.info;
     const continuedAt = new Date().toISOString();
     tracked.turnStartedAt = continuedAt;
     tracked.info = {
@@ -4651,7 +4655,7 @@ export class AgentProcessManager {
             '[AgentProcessManager] Turn held by a desktop grant; message kept pending',
             { agentId },
           );
-          this.handleExit(agentId, 0, null);
+          this.settleHeldTurn(agentId, tracked, infoBeforeTurn, messageId);
           return;
         }
         const errorMessage =
@@ -4676,6 +4680,45 @@ export class AgentProcessManager {
       turnSeq: tracked.info.turnSeq,
       messageId,
     });
+  }
+
+  /**
+   * A grant refused a turn that had started: the turn ran nothing. The lane
+   * goes back to its record from before the turn, with no settlement and no
+   * completion signal, and the message is told to its envelope as held. The
+   * queue is offered again once per grant change, so a lane that keeps
+   * refusing cannot loop.
+   */
+  private settleHeldTurn(
+    agentId: string,
+    tracked: TrackedAgent,
+    before: AgentProcessInfo,
+    messageId: string,
+  ): void {
+    const heldTurnSeq = tracked.info.turnSeq;
+    tracked.hasExited = true;
+    clearTimeout(tracked.budgetTimer);
+    this.flushDelta(agentId);
+    this.clearInactivityTimers(tracked);
+    tracked.info = { ...before };
+    tracked.turnAdapterStdoutTail = undefined;
+    this.events.emit('agent:spawned', tracked.info);
+    this.events.emit('agent:turn-held', {
+      agentId,
+      messageId,
+      turnSeq: heldTurnSeq,
+    });
+    clearLaneAdmission(tracked, 'inactivity');
+    this.outputBuffer.discard(agentId);
+    this.scheduleCleanup(agentId);
+    this.scheduleIdleRelease(agentId);
+    if (
+      !desktopApprovalGuard.isGrantActive() &&
+      tracked.heldRedispatchEpoch !== this.grantEpoch
+    ) {
+      tracked.heldRedispatchEpoch = this.grantEpoch;
+      this.flushQueuedMessages(agentId, tracked);
+    }
   }
 
   /**

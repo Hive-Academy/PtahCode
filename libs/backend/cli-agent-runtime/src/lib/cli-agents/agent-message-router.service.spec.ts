@@ -408,6 +408,7 @@ describe('AgentMessageRouter', () => {
       expect(dispatcher.continueConversation).toHaveBeenCalledWith(
         AGENT_ID,
         'redirect',
+        expect.any(String),
       );
     });
 
@@ -655,6 +656,7 @@ describe('AgentMessageRouter', () => {
       expect(dispatcher.continueConversation).toHaveBeenCalledWith(
         AGENT_ID,
         'immediate',
+        expect.any(String),
       );
       expect(
         router.messageStatus(AGENT_ID, tracked, queued.messageId ?? ''),
@@ -1535,7 +1537,7 @@ describe('AgentMessageRouter turn input and raw body', () => {
     expect(dispatcher.continueConversation).toHaveBeenCalledWith(
       AGENT_ID,
       'formatted',
-      undefined,
+      expect.any(String),
       turn,
       rawBody,
     );

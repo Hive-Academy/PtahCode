@@ -149,6 +149,50 @@ describe('AgentMessageReconciler', () => {
     });
   });
 
+  it('returns a held turn to not-started so a redelivery starts it and a failure reports', async () => {
+    const h = harness();
+    const id = await parked(h);
+    await flushTakes(h, id);
+    h.events.emit('agent:turn-started', {
+      ...h.tracked.info,
+      turnSeq: 2,
+      messageId: id,
+    });
+    await settleEvents();
+    h.events.emit('agent:turn-held', {
+      agentId: h.agentId,
+      messageId: id,
+      turnSeq: 2,
+    });
+    await settleEvents();
+    expect(await h.store.get(id)).toMatchObject({ state: 'not-started' });
+    expect(await h.coordinator.getReceipt(h.agentId, id)).not.toMatchObject({
+      state: 'settled',
+    });
+
+    await flushTakes(h, id);
+    h.events.emit('agent:turn-started', {
+      ...h.tracked.info,
+      turnSeq: 3,
+      messageId: id,
+    });
+    await settleEvents();
+    expect(await h.store.get(id)).toMatchObject({
+      state: 'started',
+      turnSeq: 3,
+    });
+    h.events.emit('agent:turn-settled', {
+      ...h.tracked.info,
+      status: 'failed',
+      turnSeq: 3,
+    });
+    await settleEvents();
+    expect(await h.store.get(id)).toMatchObject({
+      state: 'settled',
+      turnOutcome: 'failed',
+    });
+  });
+
   it('keeps the body of a permanent continuation rejection and offers Retry and Cancel', async () => {
     const h = harness();
     const id = await parked(h, 'keep me');
