@@ -1,6 +1,6 @@
 # Open a pull request that syncs a release/* branch to main. This workflow
-# NEVER merges: a person merges the pull request by hand after review, and
-# starts the deploy/publish workflow by hand afterwards. Never force pushes.
+# NEVER merges: a person merges the pull request by hand after review. Never
+# force pushes. Read "WHAT MERGING THE PULL REQUEST STARTS" before merging.
 #
 # WHY THIS EXISTS
 # The release branches carry no unique work -- they are deploy triggers that
@@ -57,9 +57,21 @@
 # WHAT THIS WORKFLOW NEVER DOES
 # It never merges the pull request: no `gh pr merge` of any kind, no
 # administrator bypass, no auto-merge. It never pushes to release/*. It never
-# dispatches a deploy, publish or store workflow (deploy-docs, deploy-landing
-# and publish-electron are started by hand by the project owner after the PR
-# has been reviewed and merged by hand).
+# dispatches a deploy, publish or store workflow.
+#
+# WHAT MERGING THE PULL REQUEST STARTS (the person who merges decides this)
+# Each release branch has a `push` trigger, so the merge itself can start work:
+#   * release/docs and release/landing: deploy-docs and deploy-landing deploy
+#     on every push. Merging the pull request is the deploy.
+#   * release/electron: publish-electron starts a real publish run on every
+#     push (default bump `patch`, Store submission `commit`), UNLESS the
+#     head commit message starts with `chore(release):`. The ruleset allows
+#     only the `merge` method, whose default title is `Merge pull request
+#     #N from ...`: that title starts a release. Type the title
+#     `chore(release): resync release/electron with main` in the merge dialog;
+#     the push run is then skipped, and the release is started by hand with
+#     the Publish Electron workflow (the way release 2.2.0 was started).
+# The pull request body repeats this.
 #
 # STALE PULL REQUESTS
 # Every run uses a new sync branch, so an earlier sync PR would stay open
@@ -68,14 +80,15 @@
 # closes every other open sync PR for the same target and deletes its branch.
 #
 # TOKENS
-# Checkout, the push of the throwaway sync branch and the closing of stale
-# PRs use the default GITHUB_TOKEN (job permissions: contents write,
-# pull-requests write). No credential is persisted in .git/config. A push made
-# with GITHUB_TOKEN does not trigger other workflows on the sync branch.
-# RELEASE_TOKEN is handed to ONE step only, the one that creates the PR:
-# pull requests created with GITHUB_TOKEN do not trigger pull_request
-# workflows, so the required checks of the `release` ruleset would never
-# start on them. RELEASE_TOKEN is never given to a merge step (there is none).
+# Only the default GITHUB_TOKEN is used (job permissions: contents write,
+# pull-requests write): checkout, the push of the throwaway sync branch, the
+# closing of stale PRs and the creation of the PR. No credential is persisted in
+# .git/config. No repository secret is read. Pull requests and pushes made with
+# GITHUB_TOKEN do not trigger other workflows; none is needed: no workflow runs
+# on a pull request into release/*, and the `release` ruleset requires a pull
+# request and one review, not status checks. (An earlier draft used
+# RELEASE_TOKEN for the PR creation so that checks would start; with no check
+# to start, that only widened the secret's reach.)
 name: Sync Release Branch
 
 on:
@@ -296,7 +309,10 @@ jobs:
             fi
           fi
 
-          git push origin "$SYNC_SHA:refs/heads/$SYNC_BRANCH"
+          if ! git push origin "$SYNC_SHA:refs/heads/$SYNC_BRANCH"; then
+            echo "::error::Could not push $SYNC_BRANCH. If the message above mentions the workflows permission, the proposed commit changes files under .github/workflows and GITHUB_TOKEN may not push those. Nothing was pushed. A project owner decides whether to give this push a token that may."
+            exit 1
+          fi
           echo "sync_sha=$SYNC_SHA" >> "$GITHUB_OUTPUT"
           echo "Pushed $SYNC_SHA to $SYNC_BRANCH; $BRANCH moves only when the PR merges."
 
@@ -343,15 +359,14 @@ jobs:
               || echo "::warning::Could not close #$NUM; close it by hand."
           done
 
-      # RELEASE_TOKEN is used here and nowhere else. A PR opened with
-      # GITHUB_TOKEN does not trigger pull_request workflows, so the checks the
-      # `release` ruleset requires would never start on it. This step only
-      # creates a PR; nothing in this workflow merges it.
+      # Creates the PR with the default GITHUB_TOKEN (the repository allows
+      # Actions to create pull requests). Nothing in this workflow merges it.
       - name: Open the sync pull request into release/${{ inputs.target }}
         id: pr
         if: steps.sync.outputs.nothing_to_do != 'true'
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET: ${{ inputs.target }}
           BRANCH: release/${{ inputs.target }}
           SYNC_BRANCH: ${{ steps.sync.outputs.sync_branch }}
           MAIN_SHA: ${{ steps.sync.outputs.main_sha }}
@@ -371,7 +386,18 @@ jobs:
           - discard_release_only_changes: $DISCARD
 
           This workflow never merges. Review this pull request and merge it by
-          hand. Start the deploy/publish workflow by hand after the merge.
+          hand, with the merge method (the only one the ruleset allows).
+
+          **Merging this pull request can start a deploy or a release:**
+          - release/docs and release/landing deploy on every push: merging is
+            the deploy.
+          - release/electron starts a publish run on every push unless the
+            merge commit title starts with \`chore(release):\`. The default
+            title (\`Merge pull request #N ...\`) starts a release. For
+            electron, set the merge commit title to
+            \`chore(release): resync $BRANCH with main\`, then start the
+            Publish Electron workflow by hand.
+
           A newer run closes this pull request if it is superseded; do not merge
           an older sync pull request after a newer one exists.
 
@@ -388,5 +414,13 @@ jobs:
         if: steps.pr.outputs.number != ''
         env:
           PR_NUMBER: ${{ steps.pr.outputs.number }}
+          TARGET: ${{ inputs.target }}
         run: |
-          echo ":information_source: Pull request #$PR_NUMBER is open. This workflow never merges it and dispatches no pipeline: review it, merge it by hand, then start the deploy/publish workflow by hand." >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo ":information_source: Pull request #$PR_NUMBER is open. This workflow never merges it and dispatches no pipeline."
+            if [ "$TARGET" = "electron" ]; then
+              echo ":warning: Merging it pushes to release/electron and starts a publish run unless the merge commit title starts with \`chore(release):\`. Set that title in the merge dialog, then start Publish Electron by hand."
+            else
+              echo ":warning: Merging it pushes to release/$TARGET, which deploys on every push. Merging is the deploy."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

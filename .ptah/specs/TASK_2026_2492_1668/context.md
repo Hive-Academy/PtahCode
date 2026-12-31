@@ -25,17 +25,18 @@ Restructure only `.github/workflows/sync-release-branch.yml`:
 3. Stop there: the workflow only OPENS the pull request. It never merges (no
    administrator bypass, no auto-merge, no merge step), never pushes to `release/*`, and
    never dispatches `publish-electron`, `deploy-docs`, `deploy-landing` or any store
-   workflow. A person merges the PR by hand after review and starts the deploy/publish
-   workflow by hand. The `trigger_pipeline` and `bump` inputs are removed.
+   workflow. A person merges the PR by hand after review (for electron with a merge
+   commit title that starts with `chore(release):`, or the merge starts a publish run) and
+   starts the Publish Electron workflow by hand. The `trigger_pipeline` and `bump` inputs are removed.
 4. Keep the fail-closed / discard semantics of #1662 and the pinned-main-SHA
    verification of #1665.
 5. Close superseded sync PRs of the same target (and delete their branches) before
    opening a new one, so an older sync PR cannot be merged after a newer one.
 6. Least privilege: checkout and the sync-branch push use the default `GITHUB_TOKEN`
-   with `persist-credentials: false`; `RELEASE_TOKEN` is passed only to the step that
-   creates the PR. The job carries `contents: write` and `pull-requests: write` only,
+   with `persist-credentials: false`; the PR is created with the same token and no
+   repository secret is read. The job carries `contents: write` and `pull-requests: write` only,
    and runs only in `Hive-Academy/PtahCode`.
-7. Document the token assumption the PR creation relies on.
+7. Document what merging the PR starts, in the PR body and the step summary.
 
 Nothing else in the repository changes.
 
@@ -53,14 +54,12 @@ Nothing else in the repository changes.
 
 ## What only a real dispatch can verify
 
-- That `RELEASE_TOKEN` can create a pull request into `release/*`, and that the PR gets its
-  required checks (a PR created with `GITHUB_TOKEN` would not trigger `pull_request`
-  workflows).
+- That `GITHUB_TOKEN` can create a pull request into `release/*` (the repository setting is
+  on; no workflow runs on such a PR).
 - That `GITHUB_TOKEN` (`contents: write`) may push the throwaway `sync/*` branch when the
   synced tree changes files under `.github/workflows/`. A token without the `workflows`
   permission can be refused for such a push. If it is, the failure is loud and the push
   step must use `RELEASE_TOKEN` (documented fallback; a person decides).
-- That the ruleset's required checks can be satisfied on a PR into `release/*`.
 - That the release branch's tree equals main's after a person merges the PR (the PR head is
   verified against the pinned main SHA before the PR is opened).
 

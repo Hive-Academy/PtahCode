@@ -1,0 +1,312 @@
+import { spawnSync } from 'child_process';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'fs';
+import { tmpdir } from 'os';
+import { join, resolve } from 'path';
+import { parse as parseYaml } from 'yaml';
+
+/**
+ * `sync-release-branch.yml` only opens a pull request. It never merges one,
+ * never pushes to a release branch, and never reads a repository secret.
+ *
+ * The sync step runs here against throwaway git repositories (a bare origin
+ * and a clone), so the proposed commit and the refs that move are checked on
+ * real git, not on the YAML text alone.
+ */
+const WORKFLOWS = resolve(
+  __dirname,
+  '..',
+  '..',
+  '..',
+  '..',
+  '.github',
+  'workflows',
+);
+const read = (name: string): string =>
+  readFileSync(join(WORKFLOWS, name), 'utf8');
+
+interface Step {
+  name?: string;
+  id?: string;
+  if?: string;
+  env?: Record<string, string>;
+  run?: string;
+}
+interface Workflow {
+  on: { workflow_dispatch: { inputs: Record<string, { options?: string[] }> } };
+  permissions: Record<string, string>;
+  jobs: { sync: { permissions: Record<string, string>; steps: Step[] } };
+}
+
+const RAW = read('sync-release-branch.yml');
+const WORKFLOW = parseYaml(RAW) as Workflow;
+const STEPS = WORKFLOW.jobs.sync.steps;
+const step = (id: string): Step => {
+  const found = STEPS.find((s) => s.id === id);
+  if (!found) throw new Error(`Step not found: ${id}`);
+  return found;
+};
+/** The shell text of every step, without comments, for forbidden-command checks. */
+const SHELL = STEPS.map((s) => s.run ?? '')
+  .join('\n')
+  .split('\n')
+  .filter((line) => !line.trim().startsWith('#'))
+  .join('\n');
+
+describe('sync-release-branch workflow: what it may do', () => {
+  it('starts only by hand, for the three release branches', () => {
+    expect(Object.keys((parseYaml(RAW) as { on: object }).on)).toEqual([
+      'workflow_dispatch',
+    ]);
+    expect(WORKFLOW.on.workflow_dispatch.inputs['target'].options).toEqual([
+      'landing',
+      'docs',
+      'electron',
+    ]);
+    // The old inputs that merged and published are gone.
+    expect(WORKFLOW.on.workflow_dispatch.inputs['trigger_pipeline']).toBe(
+      undefined,
+    );
+  });
+
+  it('never merges, dispatches a workflow, force pushes or pushes to release/*', () => {
+    expect(SHELL).not.toMatch(/gh pr merge|--auto\b|--admin|gh workflow run/);
+    expect(SHELL).not.toMatch(/--force|git push\s+(-f|\+)/);
+    const pushes = SHELL.split('\n')
+      .map((l) => l.trim())
+      .filter((l) => /\bgit push\b/.test(l));
+    expect(pushes).toEqual([
+      'if ! git push origin "$SYNC_SHA:refs/heads/$SYNC_BRANCH"; then',
+    ]);
+  });
+
+  it('reads no repository secret except the default token, with least permissions', () => {
+    const code = RAW.split('\n')
+      .filter((line) => !line.trim().startsWith('#'))
+      .join('\n');
+    expect(code).not.toContain('RELEASE_TOKEN');
+    const secrets = code.match(/secrets\.[A-Z_]+/g) ?? [];
+    expect([...new Set(secrets)]).toEqual(['secrets.GITHUB_TOKEN']);
+    expect(WORKFLOW.permissions).toEqual({ contents: 'read' });
+    expect(WORKFLOW.jobs.sync.permissions).toEqual({
+      contents: 'write',
+      'pull-requests': 'write',
+    });
+  });
+
+  it('names the PR like a release commit and warns what merging starts', () => {
+    const open = step('pr');
+    expect(open.run).toContain('SUBJECT="chore(release): resync');
+    expect(open.run).toContain(
+      'Merging this pull request can start a deploy or a release',
+    );
+    expect(open.run).toContain('chore(release): resync $BRANCH with main');
+    const report = STEPS.find((s) => s.name === 'Report the open pull request');
+    expect(report?.run).toContain('starts a publish run');
+    expect(report?.run).toContain('deploys on every push');
+  });
+
+  it('matches the push triggers that make that warning true', () => {
+    const publish = read('publish-electron.yml');
+    expect(publish).toMatch(/push:\s+branches:\s+- 'release\/electron'/);
+    expect(publish).toContain(
+      "!startsWith(github.event.head_commit.message, 'chore(release):')",
+    );
+    expect(read('deploy-docs.yml')).toMatch(
+      /push:\s+branches:\s+- release\/docs/,
+    );
+    expect(read('deploy-landing.yml')).toMatch(
+      /push:\s+branches:\s+- release\/landing/,
+    );
+  });
+});
+
+describe('sync-release-branch workflow: the sync step on real git', () => {
+  let dir: string;
+  let origin: string;
+  let clone: string;
+
+  const git = (cwd: string, ...args: string[]): string => {
+    const result = spawnSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env['PATH'],
+        HOME: dir,
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_SYSTEM: '/dev/null',
+        GIT_AUTHOR_NAME: 'spec',
+        GIT_AUTHOR_EMAIL: 'spec@example.invalid',
+        GIT_COMMITTER_NAME: 'spec',
+        GIT_COMMITTER_EMAIL: 'spec@example.invalid',
+      },
+    });
+    if (result.status !== 0) {
+      throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`);
+    }
+    return result.stdout.trim();
+  };
+  const commit = (file: string, text: string, message: string): string => {
+    writeFileSync(join(clone, file), text);
+    git(clone, 'add', file);
+    git(clone, 'commit', '-m', message);
+    return git(clone, 'rev-parse', 'HEAD');
+  };
+  const originRef = (ref: string): string =>
+    git(origin, 'rev-parse', '--verify', '--quiet', ref);
+  const originHas = (ref: string): boolean => {
+    const result = spawnSync('git', ['rev-parse', '--verify', '--quiet', ref], {
+      cwd: origin,
+    });
+    return result.status === 0;
+  };
+
+  /** Runs the sync step with the same env the workflow gives it. */
+  const runSync = (discard = false) => {
+    const out = join(dir, 'output.txt');
+    const summary = join(dir, 'summary.md');
+    writeFileSync(out, '');
+    writeFileSync(summary, '');
+    const temp = join(dir, 'runner-temp');
+    mkdirSync(temp, { recursive: true });
+    const result = spawnSync('bash', ['-c', step('sync').run as string], {
+      cwd: clone,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env['PATH'],
+        HOME: dir,
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_SYSTEM: '/dev/null',
+        GIT_AUTHOR_NAME: 'spec',
+        GIT_AUTHOR_EMAIL: 'spec@example.invalid',
+        GIT_COMMITTER_NAME: 'spec',
+        GIT_COMMITTER_EMAIL: 'spec@example.invalid',
+        BRANCH: 'release/electron',
+        SYNC_BRANCH: 'sync/release-electron-1-1',
+        DISCARD_RELEASE_ONLY_CHANGES: String(discard),
+        GITHUB_OUTPUT: out,
+        GITHUB_STEP_SUMMARY: summary,
+        RUNNER_TEMP: temp,
+      },
+    });
+    const outputs: Record<string, string> = {};
+    for (const line of readFileSync(out, 'utf8').split('\n')) {
+      const eq = line.indexOf('=');
+      if (eq > 0) outputs[line.slice(0, eq)] = line.slice(eq + 1);
+    }
+    return { status: result.status, outputs, stderr: result.stderr };
+  };
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'sync-release-spec-'));
+    origin = join(dir, 'origin.git');
+    clone = join(dir, 'clone');
+    git(dir, 'init', '--bare', '-b', 'main', origin);
+    git(dir, 'clone', origin, clone);
+    git(clone, 'checkout', '-b', 'main');
+    commit('a.txt', 'a\n', 'A');
+    git(clone, 'push', 'origin', 'main');
+    git(clone, 'push', 'origin', 'main:refs/heads/release/electron');
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('proposes main itself when the release branch is simply behind', () => {
+    const main = commit('b.txt', 'b\n', 'B');
+    git(clone, 'push', 'origin', 'main');
+    const releaseBefore = originRef('refs/heads/release/electron');
+
+    const run = runSync();
+
+    expect(run.status).toBe(0);
+    expect(run.outputs['sync_sha']).toBe(main);
+    expect(originRef('refs/heads/sync/release-electron-1-1')).toBe(main);
+    // The release branch moves only when the pull request merges.
+    expect(originRef('refs/heads/release/electron')).toBe(releaseBefore);
+  });
+
+  it('stops when the release branch is already at main', () => {
+    const run = runSync();
+    expect(run.status).toBe(0);
+    expect(run.outputs['nothing_to_do']).toBe('true');
+    expect(originHas('refs/heads/sync/release-electron-1-1')).toBe(false);
+  });
+
+  it('stops when only the history differs and the tree is main', () => {
+    // A release tip with main's tree but a commit of its own.
+    const tree = git(clone, 'rev-parse', 'HEAD^{tree}');
+    const own = git(
+      clone,
+      'commit-tree',
+      tree,
+      '-p',
+      'HEAD',
+      '-m',
+      'release only',
+    );
+    git(clone, 'push', 'origin', `${own}:refs/heads/release/electron`);
+    const run = runSync();
+    expect(run.status).toBe(0);
+    expect(run.outputs['nothing_to_do']).toBe('true');
+    expect(originHas('refs/heads/sync/release-electron-1-1')).toBe(false);
+  });
+
+  it("builds a commit with main's tree on top of the release tip after a merge-back", () => {
+    // The release tip is a merge-back commit with no content of its own; main moved on.
+    const base = git(clone, 'rev-parse', 'HEAD');
+    const tree = git(clone, 'rev-parse', 'HEAD^{tree}');
+    const tip = git(clone, 'commit-tree', tree, '-p', base, '-m', 'merge back');
+    git(clone, 'push', 'origin', `${tip}:refs/heads/release/electron`);
+    const main = commit('b.txt', 'b\n', 'B');
+    git(clone, 'push', 'origin', 'main');
+
+    const run = runSync();
+
+    expect(run.status).toBe(0);
+    const synced = run.outputs['sync_sha'];
+    expect(git(origin, 'rev-parse', `${synced}^{tree}`)).toBe(
+      git(origin, 'rev-parse', `${main}^{tree}`),
+    );
+    expect(git(origin, 'rev-parse', `${synced}^1`)).toBe(tip);
+    expect(git(origin, 'rev-parse', `${synced}^2`)).toBe(main);
+    expect(originRef('refs/heads/release/electron')).toBe(tip);
+  });
+
+  it('fails closed, pushing nothing, when the release branch carries other content', () => {
+    commit('hotfix.txt', 'only on release\n', 'hotfix');
+    git(clone, 'push', 'origin', 'HEAD:refs/heads/release/electron');
+    git(clone, 'reset', '--hard', 'HEAD~1');
+    commit('b.txt', 'b\n', 'B');
+    git(clone, 'push', 'origin', 'main');
+    const releaseBefore = originRef('refs/heads/release/electron');
+
+    const run = runSync();
+
+    expect(run.status).not.toBe(0);
+    expect(originHas('refs/heads/sync/release-electron-1-1')).toBe(false);
+    expect(originRef('refs/heads/release/electron')).toBe(releaseBefore);
+  });
+
+  it("rebuilds to main's tree on request, still without touching the release branch", () => {
+    commit('hotfix.txt', 'only on release\n', 'hotfix');
+    git(clone, 'push', 'origin', 'HEAD:refs/heads/release/electron');
+    git(clone, 'reset', '--hard', 'HEAD~1');
+    const main = commit('b.txt', 'b\n', 'B');
+    git(clone, 'push', 'origin', 'main');
+    const releaseBefore = originRef('refs/heads/release/electron');
+
+    const run = runSync(true);
+
+    expect(run.status).toBe(0);
+    const synced = run.outputs['sync_sha'];
+    expect(git(origin, 'rev-parse', `${synced}^{tree}`)).toBe(
+      git(origin, 'rev-parse', `${main}^{tree}`),
+    );
+    expect(git(origin, 'rev-parse', `${synced}^1`)).toBe(releaseBefore);
+    expect(originRef('refs/heads/release/electron')).toBe(releaseBefore);
+  });
+});
