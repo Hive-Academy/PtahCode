@@ -320,14 +320,43 @@ export class KnowledgeStateService implements MessageHandler {
     // `review` is where the run stops and waits for the user, so the pane
     // refreshes itself instead of leaving a stalled bar on screen.
     if (payload.stage === 'review') {
-      void this.onPrepareReachedReview(payload.sourceId);
+      void this.onPrepareReachedReview(payload.sourceId, payload.baseId);
     }
   }
 
-  private async onPrepareReachedReview(sourceId: string): Promise<void> {
+  private async onPrepareReachedReview(
+    sourceId: string,
+    baseId: string,
+  ): Promise<void> {
     this._progress.set(null);
     await this.refreshSources();
+    // An import reports `review` for each source it finishes, while it still
+    // writes the rest. Storing is refused until it ends, so opening the review
+    // now would only lead to that refusal. The refreshed list shows the source
+    // as running, and the pane polls until the import is over.
+    if (await this.isImporting(sourceId, baseId)) return;
     await this.openReview(sourceId);
+  }
+
+  /**
+   * Whether the import that created the source still runs. The list of the
+   * selected base answers when it holds the source; with no base selected, one
+   * read of the source's own base does. A failed read counts as not importing,
+   * because the review itself reports the failure.
+   */
+  private async isImporting(
+    sourceId: string,
+    baseId: string,
+  ): Promise<boolean> {
+    let sources = this._sources();
+    if (!sources.some((source) => source.id === sourceId)) {
+      try {
+        sources = (await this.rpc.listSources(baseId)).sources;
+      } catch {
+        return false;
+      }
+    }
+    return sources.some((source) => source.id === sourceId && source.importing);
   }
 
   public clearProgress(): void {

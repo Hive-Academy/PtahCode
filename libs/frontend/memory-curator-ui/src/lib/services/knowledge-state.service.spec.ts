@@ -33,14 +33,14 @@ const base = (id: string, name = `Base ${id}`) => ({
   createdAt: 1,
 });
 
-const source = (id: string, baseId = 'b1') => ({
+const source = (id: string, baseId = 'b1', importing = false) => ({
   id,
   baseId,
   kind: 'markdown-folder' as const,
   title: `Source ${id}`,
   rootPath: '/tmp/fixture/docs',
-  imported: false,
-  importing: false,
+  imported: importing,
+  importing,
   sourceUrl: null,
   capturedDate: '2026-01-02',
   revision: null,
@@ -363,6 +363,66 @@ describe('KnowledgeStateService', () => {
     expect(service.reviewFlaggedCount()).toBe(2);
     // The bar is cleared: the run is waiting for the user, not working.
     expect(service.progress()).toBeNull();
+  });
+
+  describe('a source that an import still runs', () => {
+    const settle = async () => {
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    };
+    const reviewReached = () =>
+      service.handleMessage({
+        type: MESSAGE_TYPES.KNOWLEDGE_PROGRESS,
+        payload: progressTick({ stage: 'review' }),
+      });
+
+    it('does not open the review for an importing source', async () => {
+      rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+      rpc.listSources.mockResolvedValue({
+        sources: [source('s1', 'b1', true)],
+      });
+      await service.refreshBases();
+
+      reviewReached();
+      await settle();
+
+      expect(rpc.getReview).not.toHaveBeenCalled();
+      expect(service.reviewSourceId()).toBeNull();
+      expect(service.progress()).toBeNull();
+    });
+
+    it('does not open it with no base selected either', async () => {
+      rpc.listBases.mockResolvedValue({ bases: [] });
+      rpc.listSources.mockResolvedValue({
+        sources: [source('s1', 'b1', true)],
+      });
+      await service.refreshBases();
+
+      reviewReached();
+      await settle();
+
+      expect(rpc.getReview).not.toHaveBeenCalled();
+      expect(service.reviewSourceId()).toBeNull();
+    });
+
+    it('still opens the review for a source that is not importing', async () => {
+      rpc.listBases.mockResolvedValue({ bases: [base('b1')] });
+      rpc.listSources.mockResolvedValue({ sources: [source('s1')] });
+      await service.refreshBases();
+      rpc.getReview.mockResolvedValue({
+        sourceId: 's1',
+        syncState: 'review',
+        documents: [reviewDoc('d1')],
+        rejectedCount: 0,
+        flaggedCount: 0,
+        pendingChunkCount: 0,
+      });
+
+      reviewReached();
+      await settle();
+
+      expect(rpc.getReview).toHaveBeenCalledWith('s1');
+      expect(service.reviewSourceId()).toBe('s1');
+    });
   });
 
   // -------------------------------------------------------------------------
