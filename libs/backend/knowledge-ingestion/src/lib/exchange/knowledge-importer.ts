@@ -75,6 +75,46 @@ interface ImportedSource {
   readonly documentIds: ReadonlyMap<string, string>;
 }
 
+/**
+ * The passages of one document by anchor, by anchor and digest, and by both
+ * with the ordinal. `null` marks a key that more than one passage has.
+ */
+type PassageIndex = ReadonlyMap<string, string | null>;
+
+function indexPassages(
+  passages: ReturnType<KnowledgeStore['listPassages']>,
+): PassageIndex {
+  const index = new Map<string, string | null>();
+  for (const { id, ord, anchor, text } of passages) {
+    const digest = sha256(text);
+    for (const key of [
+      anchor,
+      `${anchor}\n${digest}`,
+      `${anchor}\n${digest}\n${ord}`,
+    ]) {
+      index.set(key, index.has(key) ? null : id);
+    }
+  }
+  return index;
+}
+
+/**
+ * The passage a link means, or `null`. The digest decides, and the ordinal only
+ * between equal texts. A text that this machine redacted differently has
+ * another digest; then, as without a `passage`, only a unique anchor resolves.
+ */
+function findPassage(
+  index: PassageIndex,
+  { anchor, passage }: Extract<ExportedLink, { role: 'explains' }>,
+): string | null {
+  if (passage) {
+    const text = `${anchor}\n${passage.digest}`;
+    const exact = index.get(`${text}\n${passage.ordinal}`) ?? index.get(text);
+    if (exact !== undefined) return exact;
+  }
+  return index.get(anchor) ?? null;
+}
+
 function availableName(
   store: KnowledgeStore,
   wanted: string,
@@ -88,6 +128,7 @@ function availableName(
 
 class BaseImporter {
   private readonly imported = new Map<string, ImportedSource>();
+  private readonly passages = new Map<string, PassageIndex>();
 
   constructor(
     private readonly deps: KnowledgeImportDeps,
@@ -258,9 +299,17 @@ class BaseImporter {
     }
     const documentId = source.documentIds.get(link.documentRef);
     if (documentId === undefined) return null;
-    const chunkId = this.deps.store.findChunkByAnchor(documentId, link.anchor);
+    const chunkId = findPassage(this.passagesOf(documentId), link);
     if (chunkId === null) return null;
     return { role: link.role, sourceId, documentId, chunkId, conditions };
+  }
+
+  private passagesOf(documentId: string): PassageIndex {
+    const known = this.passages.get(documentId);
+    if (known) return known;
+    const index = indexPassages(this.deps.store.listPassages(documentId));
+    this.passages.set(documentId, index);
+    return index;
   }
 }
 

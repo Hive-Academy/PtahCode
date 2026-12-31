@@ -46,6 +46,7 @@ import {
   toCursor,
   toDocument,
   toLink,
+  toPassage,
   toSource,
   type KnowledgeBaseRow,
   type KnowledgeChunkInsert,
@@ -55,6 +56,7 @@ import {
   type KnowledgeDocumentRow,
   type KnowledgeLinkInsert,
   type KnowledgeLinkRow,
+  type KnowledgePassageRow,
   type KnowledgeSourceRow,
   type KnowledgeStageCursorRow,
   type Row,
@@ -549,15 +551,23 @@ export class KnowledgeStore {
     }));
   }
 
-  /** The first chunk under a heading anchor, or `null` when none matches. */
-  findChunkByAnchor(documentId: string, anchor: string): string | null {
+  /** Every chunk of a document in reading order. */
+  listPassages(documentId: string): readonly KnowledgePassageRow[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT id, ord, anchor, text FROM knowledge_chunk
+            WHERE document_id = ? ORDER BY ord`,
+        )
+        .all(documentId) as Row[]
+    ).map(toPassage);
+  }
+
+  getPassage(chunkId: string): KnowledgePassageRow | null {
     const row = this.db
-      .prepare(
-        `SELECT id FROM knowledge_chunk
-          WHERE document_id = ? AND anchor = ? ORDER BY ord LIMIT 1`,
-      )
-      .get(documentId, anchor) as Row | undefined;
-    return row ? String(row['id']) : null;
+      .prepare(`SELECT id, ord, anchor, text FROM knowledge_chunk WHERE id = ?`)
+      .get(chunkId) as Row | undefined;
+    return row ? toPassage(row) : null;
   }
 
   // -- concepts and links --------------------------------------------------

@@ -6,6 +6,7 @@
  * replaced with file-local refs, because a ULID carries a timestamp.
  */
 import { headingAnchor } from '../pipeline/chunker';
+import { sha256 } from '../pipeline/extractors';
 import type {
   KnowledgeConceptRow,
   KnowledgeDocumentRow,
@@ -228,6 +229,8 @@ class BaseExporter {
   }
 
   private explainsLink(row: KnowledgeLinkRow, sourceRef: string): unknown {
+    const passage = this.store.getPassage(row.chunkId ?? '');
+    if (passage === null) return null;
     return {
       role: 'explains',
       sourceRef,
@@ -235,6 +238,10 @@ class BaseExporter {
       // Taken from the redacted heading: the receiver derives its anchors from
       // the redacted text, and a stored anchor could spell out a removed path.
       anchor: headingAnchor(this.redact.body(row.chunkHeading ?? '').text),
+      passage: {
+        ordinal: passage.ord,
+        digest: sha256(this.redact.body(passage.text).text),
+      },
       conditions: this.redact.prose(row.conditions),
     };
   }

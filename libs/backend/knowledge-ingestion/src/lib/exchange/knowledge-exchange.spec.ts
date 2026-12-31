@@ -291,6 +291,8 @@ maybe('the knowledge exchange file', () => {
       readonly filePath?: string;
       readonly confirm?: boolean;
       readonly documentPath?: string;
+      /** Which of the passages that share the anchor, from 0. */
+      readonly nth?: number;
     } = {},
   ): void {
     const { store } = world;
@@ -303,11 +305,13 @@ maybe('the knowledge exchange file', () => {
       binding: 'class-bound',
     });
     const documentId = base.document(options.documentPath ?? 'guides/a.md');
-    const chunkId = store.findChunkByAnchor(
-      documentId,
-      options.anchor ?? 'cursor-rules',
-    );
-    if (options.filePath === undefined && chunkId === null) {
+    const chunks = world.db
+      .prepare(
+        'SELECT id FROM knowledge_chunk WHERE document_id = ? AND anchor = ? ORDER BY ord',
+      )
+      .all(documentId, options.anchor ?? 'cursor-rules') as { id: string }[];
+    const chunkId = chunks[options.nth ?? 0]?.id;
+    if (options.filePath === undefined && chunkId === undefined) {
       throw new Error('the seeded chunk is missing');
     }
     const id = store.insertLink(
@@ -317,7 +321,7 @@ maybe('the knowledge exchange file', () => {
             sourceId: base.sourceId,
             role: 'explains',
             documentId,
-            chunkId: chunkId ?? undefined,
+            chunkId,
           }
         : {
             conceptId,
@@ -862,6 +866,103 @@ maybe('the knowledge exchange file', () => {
       const concepts = receiver.store.listConcepts(result.baseId);
       expect(concepts.map((concept) => concept.slug)).toEqual(['cursor']);
       expect(receiver.store.listLinks(concepts[0].id)).toHaveLength(1);
+    });
+
+    describe('a link to one of several passages under one anchor', () => {
+      const LONG = Array.from(
+        { length: 60 },
+        (_, index) => `Step ${index} of the setup. ${PROSE}`,
+      ).join('\n\n');
+      const REPEATED = [
+        `# Setup\n\nInstall the client from ${ROOT}/pkg first.`,
+        '## Example\n\nThe first example.',
+        '## Example\n\nThe second example.',
+        '## Same\n\nEqual text.',
+        '## Same\n\nEqual text.',
+        `## Long\n\n${LONG}`,
+      ].join('\n\n');
+
+      async function seedRepeated(): Promise<Seeded> {
+        const base = await seed();
+        const id = addDocument(sender, base.sourceId, 'twice.md', REPEATED);
+        await sender.pipeline.prepare(base.sourceId);
+        return { ...base, document: () => id };
+      }
+
+      /** The linked passages of the import, as text and position. */
+      function linkedPassages(baseId: string): unknown[] {
+        return receiver.db
+          .prepare(
+            `SELECT c.ord AS ord, c.text AS text, l.confirmation_status AS status
+               FROM knowledge_concept_link l
+               JOIN knowledge_concept k ON k.id = l.concept_id
+               JOIN knowledge_chunk c ON c.id = l.chunk_id
+              WHERE k.base_id = ? ORDER BY k.slug`,
+          )
+          .all(baseId);
+      }
+
+      it('resolves to the same passage after a round trip', async () => {
+        const base = await seedRepeated();
+        link(sender, base, 'a-second', { anchor: 'example', nth: 1 });
+        link(sender, base, 'b-equal', { anchor: 'same', nth: 1 });
+        link(sender, base, 'c-part', { anchor: 'long', nth: 2 });
+        link(sender, base, 'd-redacted', { anchor: 'setup' });
+
+        const result = await importKnowledgeExport(
+          receiver,
+          exportFile(base.baseId),
+        );
+        expect(result.droppedLinkCount).toBe(0);
+        const part = sender.db
+          .prepare(
+            `SELECT ord, text FROM knowledge_chunk
+              WHERE document_id = ? AND anchor = 'long' ORDER BY ord LIMIT 1 OFFSET 2`,
+          )
+          .get(base.document('')) as { ord: number; text: string };
+        expect(linkedPassages(result.baseId)).toEqual([
+          { ord: 2, text: 'The second example.', status: 'pending' },
+          { ord: 4, text: 'Equal text.', status: 'pending' },
+          { ...part, status: 'pending' },
+          {
+            ord: 0,
+            text: 'Install the client from [path]/pkg first.',
+            status: 'pending',
+          },
+        ]);
+      });
+
+      it('drops and counts an ambiguous anchor without the passage', async () => {
+        const base = await seedRepeated();
+        link(sender, base, 'ambiguous', { anchor: 'example', nth: 1 });
+        link(sender, base, 'unique', { anchor: 'setup' });
+        const file = forge(exportFile(base.baseId), ({ concepts }) => {
+          for (const { links } of concepts) {
+            for (const entry of links) Reflect.deleteProperty(entry, 'passage');
+          }
+        });
+
+        const result = await importKnowledgeExport(
+          receiver,
+          parseKnowledgeExport(JSON.stringify(file)),
+        );
+        expect(result.droppedLinkCount).toBe(1);
+        expect(linkedPassages(result.baseId)).toEqual([
+          expect.objectContaining({ ord: 0 }),
+        ]);
+      });
+
+      it('drops a passage that no text under the anchor matches', async () => {
+        const base = await seedRepeated();
+        link(sender, base, 'unknown', { anchor: 'example', nth: 1 });
+        const file = forge(exportFile(base.baseId), ({ concepts }) => {
+          Object.assign(concepts[0].links[0], {
+            passage: { ordinal: 2, digest: 'a'.repeat(64) },
+          });
+        });
+        const result = await importKnowledgeExport(receiver, file);
+        expect(result.droppedLinkCount).toBe(1);
+      });
     });
 
     it('removes the half-built base when a later source fails', async () => {

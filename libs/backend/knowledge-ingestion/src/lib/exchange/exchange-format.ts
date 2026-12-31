@@ -145,11 +145,25 @@ const sourceSchema = z.strictObject({
   documents: z.array(documentSchema).min(1).max(EXCHANGE_LIMITS.documents),
 });
 
+const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
+
 const explainsLinkSchema = z.strictObject({
   role: z.literal('explains'),
   sourceRef,
   documentRef,
   anchor: label,
+  /**
+   * Which passage under the anchor. Two sections can have one heading, and a
+   * long section is several passages. Without it only a unique anchor resolves.
+   */
+  passage: z
+    .strictObject({
+      /** Position among all passages of the document, from 0. */
+      ordinal: z.number().int().nonnegative(),
+      /** SHA-256 of the redacted passage text. */
+      digest: sha256Hex,
+    })
+    .optional(),
   conditions: prose.nullable(),
 });
 
@@ -223,7 +237,7 @@ const fileSchema = z.strictObject({
   exportedAt: calendarDate,
   integrity: z.strictObject({
     algorithm: z.literal('sha256'),
-    digest: z.string().regex(/^[0-9a-f]{64}$/),
+    digest: sha256Hex,
   }),
   embedding: z.strictObject({ policy: z.literal('reembed-locally') }),
   base: baseSchema,

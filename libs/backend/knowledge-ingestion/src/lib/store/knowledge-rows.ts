@@ -139,6 +139,15 @@ export interface KnowledgeConceptRow {
   readonly agreementNote: string | null;
 }
 
+/** The part of a chunk that identifies it inside its document. */
+export interface KnowledgePassageRow {
+  readonly id: string;
+  /** Position in the document, from 0. */
+  readonly ord: number;
+  readonly anchor: string;
+  readonly text: string;
+}
+
 export interface KnowledgeLinkRow {
   readonly id: string;
   readonly conceptId: string;
@@ -290,6 +299,15 @@ export function toConcept(row: Row): KnowledgeConceptRow {
     whenNotToUse: textOrNull(row['when_not_to_use']),
     agreement: String(row['agreement']) as KnowledgeAgreement,
     agreementNote: textOrNull(row['agreement_note']),
+  };
+}
+
+export function toPassage(row: Row): KnowledgePassageRow {
+  return {
+    id: String(row['id']),
+    ord: num(row['ord']),
+    anchor: String(row['anchor']),
+    text: String(row['text']),
   };
 }
 

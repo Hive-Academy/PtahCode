@@ -49,7 +49,8 @@ One UTF-8 JSON file, extension `.ptahkb.json`.
       "slug": "...", "concept": "...", "capability": "...", "binding": "neutral",
       "whenNotToUse": null, "agreement": "unknown", "agreementNote": null,
       "links": [
-        { "role": "explains", "sourceRef": "s1", "documentRef": "d1", "anchor": "...", "conditions": null },
+        { "role": "explains", "sourceRef": "s1", "documentRef": "d1", "anchor": "...",
+          "passage": { "ordinal": 0, "digest": "<sha256 of the passage text>" }, "conditions": null },
         { "role": "implements", "sourceRef": "s2", "filePath": "src/a.ts", "lineStart": 1, "lineEnd": 9,
           "commitSha": "<sha>", "codeLanguage": "ts", "conditions": null }
       ]
@@ -146,7 +147,9 @@ Steps, one transaction per source where the store allows it:
 6. The sender's `keep` verdict is stored with `decided_by = 'import'`, and only for documents the
    local quality gate did not reject. A locally rejected document stays excluded.
 7. Concepts and links are inserted after chunking. An `explains` link is resolved to a local
-   chunk by the file-local `documentRef` and anchor; a link that does not resolve is dropped and counted.
+   chunk by the file-local `documentRef`, the anchor and the optional `passage` (digest first, then
+   ordinal between equal texts). Without a match under several equal anchors the link is not
+   guessed. A link that does not resolve is dropped and counted.
    Every link starts `pending`. The sender's confirmation is not carried over.
 8. Nothing is enabled for any project. The receiver turns the base on in the Setup Hub, which
    shows the disclosure.
