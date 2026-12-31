@@ -1234,6 +1234,73 @@ describe('BotDraftCardComponent', () => {
     expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
   });
 
+  it('lets the default model replace a model that the host could not check', async () => {
+    const fixture = await mountCard(
+      makeDraft({
+        proposed: {
+          ...makeDraft().proposed,
+          runtime: {
+            kind: 'lane',
+            target: { kind: 'system', cli: 'codex' },
+          },
+        },
+        diagnostics: [
+          {
+            code: 'CATALOG_UNAVAILABLE',
+            message: 'Bot catalog is unavailable.',
+            severity: 'error',
+          },
+          {
+            code: 'RUNTIME_UNRESOLVED',
+            field: 'runtime',
+            message: 'Selected runtime is unavailable.',
+            severity: 'error',
+          },
+        ],
+      }),
+    );
+    review(fixture);
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(true);
+    expect(buttonByText(fixture, 'Check again')).toBeTruthy();
+    buttonByText(fixture, 'Use default model').click();
+    fixture.detectChanges();
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
+  });
+
+  it('ignores a name check that ends after a new version of the draft', async () => {
+    const fixture = await mountCard();
+    buttonByText(fixture, 'Edit').click();
+    fixture.detectChanges();
+    let answer: (value: unknown) => void = () => undefined;
+    rpcMock.call.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    fixture.componentInstance['cancelEdit']();
+    expect(rpcMock.call).toHaveBeenLastCalledWith(
+      'bots:draft-check-name',
+      expect.anything(),
+    );
+    currentDraft = makeDraft({
+      draftRevision: makeDraft().draftRevision + 1,
+      proposed: { ...makeDraft().proposed, name: 'Another free name' },
+    });
+    TestBed.inject(BotDraftClient).handleMessage({
+      type: 'bots:draft-changed',
+      payload: { draftId: DRAFT_ID },
+    });
+    await flushMicrotasks();
+    fixture.detectChanges();
+    answer(new RpcResult(true, { available: false }));
+    await flushMicrotasks();
+    fixture.detectChanges();
+    expect(fixture.componentInstance['workingDefinition']().name).toBe(
+      'Another free name',
+    );
+    expect(fixture.componentInstance['nameCheckState']()).toBe('ok');
+  });
+
   it('says that the save may still run on an accept timeout and shows the real state', async () => {
     const fixture = await mountCard();
     review(fixture);

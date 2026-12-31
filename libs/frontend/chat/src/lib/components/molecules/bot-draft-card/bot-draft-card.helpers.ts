@@ -461,6 +461,7 @@ export function computeDiagnosticBlockers(
   diagnostics: readonly BotDiagnostic[],
   newGrants: readonly string[],
   revisionConflict: boolean,
+  runtimeChanged: boolean,
 ): readonly CardBlocker[] {
   const errors = diagnostics.filter((diag) => diag.severity === 'error');
   const list: CardBlocker[] = [];
@@ -474,7 +475,12 @@ export function computeDiagnosticBlockers(
         'Bot changed after this draft was made. Reject the draft and ask the agent to propose again.',
     });
   }
-  if (errors.some((diag) => diag.code === 'CATALOG_UNAVAILABLE')) {
+  // The stored check belongs to the proposed model. After the user selects
+  // another one, the host checks it when the draft is saved.
+  if (
+    !runtimeChanged &&
+    errors.some((diag) => diag.code === 'CATALOG_UNAVAILABLE')
+  ) {
     list.push({
       kind: 'catalog',
       message:

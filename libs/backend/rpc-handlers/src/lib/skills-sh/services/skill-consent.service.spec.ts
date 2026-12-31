@@ -40,9 +40,16 @@ describe('script consent inventory', () => {
     });
     expect(service.hasScripts(dir)).toBe(expected.length > 0);
   });
-  it('fails closed with an empty inventory on scan failure', () => {
+  it('lists a package.json that it cannot parse, next to the other scripts', () => {
     writeFileSync(join(dir, 'package.json'), '{');
+    writeFileSync(join(dir, 'run.sh'), 'echo hello');
     expect(service.inspectScripts(dir)).toEqual({
+      hasScripts: true,
+      scriptFiles: ['package.json', 'run.sh'],
+    });
+  });
+  it('fails closed with an empty inventory on scan failure', () => {
+    expect(service.inspectScripts(join(dir, 'missing'))).toEqual({
       hasScripts: true,
       scriptFiles: [],
     });

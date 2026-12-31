@@ -211,8 +211,16 @@ export class SkillConsentService {
   }
 
   private hasInstallScripts(file: string): boolean {
-    const pkg = JSON.parse(readFileSync(file, 'utf8'));
-    const scripts = pkg?.scripts;
+    let scripts: unknown;
+    try {
+      scripts = JSON.parse(readFileSync(file, 'utf8'))?.scripts;
+    } catch (error) {
+      // degradation-audit: reported - logged, and the file is listed as a script.
+      this.logger.warn('[SkillConsent] package.json could not be read', {
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+      return true;
+    }
     return (
       !!scripts &&
       typeof scripts === 'object' &&

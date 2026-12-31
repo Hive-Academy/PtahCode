@@ -368,6 +368,8 @@ export class BotDraftCardComponent {
           this.workingDefinition().toolRequirements,
         ),
         this.revisionConflict(),
+        JSON.stringify(this.workingDefinition().runtime) !==
+          JSON.stringify(d.proposed.runtime),
       ),
     });
   });
@@ -452,6 +454,9 @@ export class BotDraftCardComponent {
   }
 
   private applyStoredNameCheck(d: BotDraftView): void {
+    // A check that still runs belongs to a name that is no longer shown.
+    this.clearNameTimer();
+    this.nameCheckSequence++;
     this.nameCheckState.set(
       d.status === 'pending-review' &&
         h.hasDuplicateNameDiagnostic(d.diagnostics)
