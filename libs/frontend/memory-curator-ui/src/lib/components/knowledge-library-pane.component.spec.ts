@@ -477,7 +477,7 @@ describe('KnowledgeLibraryPaneComponent', () => {
     );
     query<HTMLButtonElement>('knowledge-review-s1')?.click();
 
-    expect(state.openReview).toHaveBeenCalledWith('s1');
+    expect(state.openReview).toHaveBeenCalledWith('s1', 'b1');
   });
 
   it('offers Review and no Prepare for an imported source', () => {
@@ -496,7 +496,7 @@ describe('KnowledgeLibraryPaneComponent', () => {
       'Storing failed: no model',
     );
     query<HTMLButtonElement>('knowledge-review-s1')?.click();
-    expect(state.openReview).toHaveBeenCalledWith('s1');
+    expect(state.openReview).toHaveBeenCalledWith('s1', 'b1');
   });
 
   it('disables Delete while the import of a source still runs', () => {

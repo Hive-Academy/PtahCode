@@ -408,7 +408,12 @@ const SOURCE_KINDS: readonly {
                         variant="primary"
                         size="xs"
                         [attr.data-testid]="'knowledge-review-' + source.id"
-                        (click)="state.openReview(source.id)"
+                        (click)="
+                          state.openReview(
+                            source.id,
+                            state.selectedBaseId() ?? undefined
+                          )
+                        "
                       >
                         Review
                       </button>
