@@ -595,6 +595,37 @@ describe('Grok use_tool calls', () => {
     ).toEqual({ keys: ['Enter'] });
   });
 
+  it.each([
+    ['toolName with toolInput', 'toolName', 'toolInput'],
+    ['tool-name with tool-input', 'tool-name', 'tool-input'],
+    ['Tool_Name with Tool-Input', 'Tool_Name', 'Tool-Input'],
+  ])(
+    'treats %s as wrapper evidence under an ordinary label',
+    (_label, nameKey, argumentKey) => {
+      const input = {
+        [nameKey]: 'ptah_desktop_type_text',
+        [argumentKey]: { text: SENTINEL, path: 'visible' },
+      };
+      expect(acpDesktopFrameEvidence({ title: 'Calling tool', input })).toEqual(
+        { desktopTool: desktop },
+      );
+      const masked = redactAcpDesktopInput(desktop, input);
+      expect(JSON.stringify(masked)).not.toContain(SENTINEL);
+    },
+  );
+
+  it('masks a tool-input wrapper next to a conflicting label in full', () => {
+    const input = {
+      toolName: desktop,
+      serverName: 'ptah',
+      'tool-input': { text: SENTINEL, path: 'visible' },
+    };
+    const output = maskAcpDesktopFields(desktop, input);
+    expect(output).toEqual(redactAcpDesktopInput(desktop, input));
+    expect(JSON.stringify(output)).not.toContain(SENTINEL);
+    expect(JSON.stringify(output)).not.toContain('visible');
+  });
+
   it('masks a tool_input that is not an object', () => {
     const output = redactAcpDesktopInput(desktop, {
       tool_name: 'ptah__ptah_desktop_type_text',

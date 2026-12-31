@@ -360,11 +360,26 @@ const WRAPPER_ARGUMENT_KEYS = ['Arguments', 'arguments', 'tool_input'];
 function desktopToolInArguments(
   input: Record<string, unknown>,
 ): string | undefined {
-  for (const key of WRAPPER_TOOL_KEYS) {
-    const secretTool = canonicalAcpSecretTool(input[key]);
+  for (const key of Object.keys(input)) {
+    if (!NORMALIZED_WRAPPER_TOOL_KEYS.has(normalizeMaskKey(key))) continue;
+    const secretTool = canonicalAcpSecretTool(
+      safeReadProperty(input, key).value,
+    );
     if (secretTool) return secretTool;
   }
   return undefined;
+}
+
+/** Whether `input` has a field whose key matches one of `keys` in any spelling. */
+function hasKeyIn(
+  input: Record<string, unknown>,
+  keys: ReadonlySet<string>,
+): boolean {
+  return Object.keys(input).some(
+    (key) =>
+      keys.has(normalizeMaskKey(key)) &&
+      safeReadProperty(input, key).value !== undefined,
+  );
 }
 
 /**
@@ -380,10 +395,8 @@ function hasAcpWrapperEvidence(
   return (
     namesPtahServer(input) === true ||
     [title, name].some((label) => ACP_WRAPPER_LABEL_RE.test(label ?? '')) ||
-    (['ToolName', 'toolName', 'tool_name'].some(
-      (key) => input[key] !== undefined,
-    ) &&
-      WRAPPER_ARGUMENT_KEYS.some((key) => input[key] !== undefined))
+    (hasKeyIn(input, NORMALIZED_NAME_KEYS) &&
+      hasKeyIn(input, NORMALIZED_ARGUMENT_KEYS))
   );
 }
 
@@ -495,10 +508,21 @@ export function redactAcpDesktopInput(
 /** The fields in which the desktop tools receive typed text and key presses. */
 const DESKTOP_TYPED_FIELDS: ReadonlySet<string> = new Set(['text', 'keys']);
 
-/** A key without case and without underscores, so `toolInput` and `tool_input` match. */
+/** A key without case, underscores and hyphens, so `toolInput`, `tool_input` and `tool-input` match. */
 function normalizeMaskKey(key: string): string {
-  return key.toLowerCase().replace(/_/g, '');
+  return key.toLowerCase().replace(/[_-]/g, '');
 }
+
+/** Normalized wrapper keys: the tool name (`tool` alone is no evidence), and the arguments. */
+const NORMALIZED_WRAPPER_TOOL_KEYS: ReadonlySet<string> = new Set(
+  WRAPPER_TOOL_KEYS.map(normalizeMaskKey),
+);
+const NORMALIZED_NAME_KEYS: ReadonlySet<string> = new Set(
+  ['ToolName', 'toolName', 'tool_name'].map(normalizeMaskKey),
+);
+const NORMALIZED_ARGUMENT_KEYS: ReadonlySet<string> = new Set(
+  WRAPPER_ARGUMENT_KEYS.map(normalizeMaskKey),
+);
 
 /** Normalized forms of the typed fields and of the wrapper argument keys. */
 const NORMALIZED_MASK_KEYS: ReadonlySet<string> = new Set(
@@ -506,11 +530,11 @@ const NORMALIZED_MASK_KEYS: ReadonlySet<string> = new Set(
 );
 
 /**
- * True for a key that differs only in case or underscores from a typed field
+ * True for a key that differs only in case, underscores or hyphens from a typed field
  * or a wrapper argument key, such as `Text`, `ARGUMENTS` or `toolInput`. Such
  * an input gets the full mask.
  */
-function isCaseVariantOfMaskKey(key: string): boolean {
+function isVariantOfMaskKey(key: string): boolean {
   return (
     !DESKTOP_TYPED_FIELDS.has(key) &&
     !WRAPPER_ARGUMENT_KEYS.includes(key) &&
@@ -534,7 +558,7 @@ function maskDesktopTypedFields(
   if (!isPlainObject(input)) return undefined;
   const entries: Array<[string, unknown]> = [];
   for (const key of Object.keys(input)) {
-    if (isCaseVariantOfMaskKey(key)) return undefined;
+    if (isVariantOfMaskKey(key)) return undefined;
     const property = safeReadProperty(input, key);
     if (property.threw) return undefined;
     if (DESKTOP_TYPED_FIELDS.has(key)) {
