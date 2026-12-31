@@ -21,3 +21,8 @@
   keeps the token until the next connect (the drafts go with it); closing a chat that was not opened since a reload removes its
   draft without a warning; text typed while no chat tab exists is not stored.
 - The e2e scenario is `apps/ptah-electron-e2e/src/remote-continuity/drafts.measure.ts` (run with `run-remote-continuity.sh drafts.measure.ts`).
+- Accepted (Codex review, final code): (1) with two browser tabs on one origin, a tab that was paired earlier and finishes a send after another
+  tab paired again can store its old text under the new pairing (the guard checks that a token exists, not which one);
+  (2) the stored map is read and written in two steps, so another tab's write between them can bring back a removed entry of a
+  different chat. Both need exact timing across tabs and stay inside one browser of the same user. Follow-up: a non-secret pairing id
+  set at pairing and checked on every read and write, and one write per entry.
