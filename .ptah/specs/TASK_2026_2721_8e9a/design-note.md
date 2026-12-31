@@ -202,7 +202,13 @@ been visually checked in this run.
 
 ## 7. Rules added after review
 
-- A bulk restore (`memory:restoreQuarantined` with `all: true`) never accepts an imported memory.
-  Only explicit ids accept one, so the user always chooses each item.
+- A bulk restore never accepts an imported memory. Neither `all: true` nor the `reason` selector
+  lifts one (`memory.store.ts`); only explicit ids accept one, so the user always chooses each item.
 - A failed store of an imported source returns it to `review` with the reason kept. The source has
   no folder, so it cannot be prepared again; the data stays in review and the store can be retried.
+- Commit and delete of a source are refused while the import that created it runs, and the source
+  reads as `running` until the import ends.
+- The memory review shows hidden characters (tag characters, zero-width characters, bidirectional
+  controls) as `⟦U+XXXX⟧` markers, and a row that has any shows a warning while it is closed,
+  because Accept works without opening it.
+- Accept uses the open folder's spelling of the workspace root, because the import stored that one.

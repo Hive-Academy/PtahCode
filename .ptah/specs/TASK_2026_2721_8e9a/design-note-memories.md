@@ -93,8 +93,11 @@ the memories stay unscoped (`workspace_root` null).
 Review path: the Knowledge library shows an "Imported memories" panel from
 `knowledge:listImportedMemories` (reason `import:pending-review`, held in the open workspace, or
 unscoped with none open) with tier, kind, subject and the full text. The list reloads when the
-workspace changes. Per row, Accept calls `memory:restoreQuarantined` with the id and that same
-root, and Discard calls `memory:forget`. "Accept all" and
+workspace changes. Every text is shown with hidden characters (tag characters, zero-width
+characters, bidirectional controls) as `⟦U+XXXX⟧` markers, and a row that has any warns while it
+is closed. Per row, Accept calls `memory:restoreQuarantined` with the id and that same root (the
+host restores under the open folder's spelling, the one the import stored), and Discard calls
+`memory:forget`. A bulk restore and the `reason` selector never accept an imported memory. "Accept all" and
 "Discard all" act on the listed set. Acceptance is the only way a memory becomes active, and
 restore queues its vectors, which is the existing path.
 
