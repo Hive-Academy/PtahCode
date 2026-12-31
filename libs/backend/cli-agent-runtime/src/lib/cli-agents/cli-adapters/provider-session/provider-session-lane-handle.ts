@@ -510,6 +510,9 @@ export function createProviderSessionLaneHandle(
     transportFactory: config.transportFactory,
     logger,
     signal: abort.signal,
+    // Every prompt, after the awaits of its turn: a respawn, a mode switch and
+    // the Kimi wire cursor can all run past the grant check of the manager.
+    ...(options.checkLaunch ? { beforePrompt: checkLaunch } : {}),
     onEvent,
     onPromptError: observesPromptError
       ? (error) => {
@@ -703,6 +706,21 @@ export function createProviderSessionLaneHandle(
     return renderLaneSkillCatalog(options.workingDirectory);
   };
 
+  /** The first prompt: a refusal of its last check stops the agent like the one before it. */
+  const runFirstPrompt = async (
+    text: Parameters<AcpSession['prompt']>[0],
+  ): Promise<number> => {
+    try {
+      return await runTurn(text);
+    } catch (error: unknown) {
+      if (launchRefusal === undefined || error !== launchRefusal.error)
+        throw error;
+      emitLaunchRefusal(error);
+      abort.abort();
+      return 1;
+    }
+  };
+
   const runFirstTurn = async (): Promise<number> => {
     const setup = await session.start();
     releaseCredentialOnExit();
@@ -726,7 +744,7 @@ export function createProviderSessionLaneHandle(
       return 1;
     }
     taskPromptSent = true;
-    return runTurn(
+    return runFirstPrompt(
       buildTaskPrompt(
         // A restored session ran its earlier turns in another handle — another
         // process, host or Ptah version — so what they carried (the policy
@@ -848,7 +866,16 @@ export function createProviderSessionLaneHandle(
         fileCount: content?.files?.length ?? 0,
       });
     return Promise.resolve({
-      done: runTurn(prompt).then(endCommandTurn).catch(onUnexpectedTurnError),
+      done: runTurn(prompt)
+        .then(endCommandTurn)
+        .catch((error: unknown) => {
+          commandTurn = undefined;
+          // A refused turn ran nothing: `done` rejects with the refusal, so
+          // the manager holds the message instead of failing the lane.
+          if (launchRefusal !== undefined && error === launchRefusal.error)
+            throw error;
+          return onUnexpectedTurnError(error);
+        }),
     });
   };
 

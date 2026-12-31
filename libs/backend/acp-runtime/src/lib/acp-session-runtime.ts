@@ -212,6 +212,13 @@ export interface AcpSessionConfig {
   readonly onEvent: (event: ProviderSessionEvent) => void;
   /** Optional synchronous observer of structured prompt failures. */
   readonly onPromptError?: AcpPromptErrorObserver;
+  /**
+   * Runs synchronously right before each `session/prompt` leaves, after the
+   * awaits of the turn (respawn, mode switch, Kimi wire cursor). A throw sends
+   * nothing and rejects {@link AcpSession.prompt} with that same error; the
+   * turn ends `interrupted` and the instructions it owed stay owed.
+   */
+  readonly beforePrompt?: () => void;
   /** The native session id, once `session/new` (or a resume) settled it. */
   readonly onSessionResolved?: (sessionId: string) => void;
   /**
@@ -249,7 +256,8 @@ export interface AcpSession {
    * the agent's prompt capabilities). Resolves with the lane exit code (0 or
    * 1); an agent failure is an `error` event, never a rejection. Prompts do
    * not overlap: a call while an earlier prompt has not settled rejects at
-   * once and sends nothing. The turn id is allocated synchronously, so
+   * once and sends nothing; a throw of `beforePrompt` rejects it with that
+   * error. The turn id is allocated synchronously, so
    * {@link getTurnId} names it as soon as this returns.
    */
   prompt(input: string | readonly ContentBlock[]): Promise<number>;
@@ -2632,6 +2640,8 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     let stoppedByAgent = false;
     /** The turn ended before `session/prompt`: the session cannot take it. */
     let notStarted = false;
+    /** `beforePrompt` refused: nothing was sent, and the error is the caller's. */
+    let promptRefusal: { readonly error: unknown } | undefined;
     let watchdog: ReturnType<typeof setTimeout> | undefined;
     try {
       if (signal.aborted || keyRejected) {
@@ -2755,6 +2765,15 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
           dropStale(target, 'Kimi wire cursor'))
       )
         return 1;
+      // The last check: nothing awaits between here and `conn.prompt` below.
+      if (config.beforePrompt) {
+        try {
+          config.beforePrompt();
+        } catch (error: unknown) {
+          promptRefusal = { error };
+          throw error;
+        }
+      }
       const selectedModel = isKimi ? sessionModel() : undefined;
       const owed = pendingInstructions;
       // Sent once: whatever this prompt's outcome, the agent has seen them.
@@ -2856,6 +2875,8 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       }
       return exitCode;
     } catch (error: unknown) {
+      if (promptRefusal !== undefined && error === promptRefusal.error)
+        throw error;
       if (target === gen && steerTurn) turnUsage = sumCallUsage(steerTurn);
       else if (target === gen && error instanceof AcpTurnFailure)
         turnUsage = error.usage;
@@ -2873,7 +2894,10 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
           status:
             exitCode === 0
               ? 'completed'
-              : (signal.aborted || turnCancelledByPtah || stoppedByAgent) &&
+              : (signal.aborted ||
+                    turnCancelledByPtah ||
+                    stoppedByAgent ||
+                    promptRefusal !== undefined) &&
                   !timedOut
                 ? 'interrupted'
                 : 'failed',
@@ -2919,7 +2943,8 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     const pending = runPromptTurn(input, modePrepared).finally(() => {
       turnAccepted = false;
     });
-    promptSettled = pending;
+    // `promptSettled` never rejects; `pending` rejects with a `beforePrompt` refusal.
+    promptSettled = pending.catch(() => 1);
     return pending;
   };
 

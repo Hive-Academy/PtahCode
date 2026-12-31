@@ -1558,8 +1558,10 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       compacting = true;
       try {
         if (pendingReopen) await ensureOpen();
+        // Every compact runs the check after the account read, the first one
+        // and each later one.
         await requireLiveAccount(opened, () => {
-          checkLaunch();
+          checkSpawn();
           return opened.compact();
         });
         launched = true;
@@ -1567,7 +1569,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       } catch (error: unknown) {
         // A refused first compact closes the context like a refused turn.
         // A refused reopen has no live context to close; the lane keeps it.
-        if (isLaunchRefusal(error) && !pendingReopen) {
+        // A refused later compact leaves the live lane open.
+        if (isLaunchRefusal(error) && !pendingReopen && !launched) {
           if (error instanceof Error)
             emit({ type: 'error', content: error.message });
           await close();

@@ -805,6 +805,28 @@ describe('explicit Codex provider binding', () => {
     },
   );
 
+  it.each(['openai-codex', 'codex-api'] as const)(
+    'runs no later %s compaction when the grant starts during its account read, and keeps the lane live',
+    async (provider) => {
+      const g = grantCheck();
+      const { h, adapter } = setup(provider);
+      const handle = await adapter.runSdk(
+        options({ checkLaunch: g.checkLaunch }),
+      );
+      await terminal(h.context);
+      await handle.done;
+      const compact = jest.spyOn(h.context, 'compact');
+      h.context.readBillingMode.mockImplementationOnce(async () => {
+        g.grant.active = true;
+        return provider === 'codex-api' ? 'api-key' : 'subscription';
+      });
+      const held = await handle.continue?.('/compact');
+      await expect(held?.done).rejects.toBe(g.refusal);
+      expect(compact).not.toHaveBeenCalled();
+      expect(h.context.close).not.toHaveBeenCalled();
+    },
+  );
+
   describe('refusal of the host spawn gate', () => {
     const hostRefusal = () =>
       Object.assign(new Error('desktop grant active'), {

@@ -1021,10 +1021,11 @@ describe('CursorCliAdapter', () => {
       expect(mockClose).not.toHaveBeenCalled();
     });
 
-    it('sends nothing on a later turn when a grant started, and keeps the agent open', async () => {
+    it('sends nothing on a later turn when a grant started, rejects done with the refusal, and keeps the agent open', async () => {
       const grant = { active: false };
+      const refusal = new Error('desktop grant active');
       const checkLaunch = jest.fn(() => {
-        if (grant.active) throw new Error('desktop grant active');
+        if (grant.active) throw refusal;
       });
       const handle = await adapter.runSdk({ ...defaultOptions, checkLaunch });
       handle.onOutput(() => {
@@ -1040,13 +1041,14 @@ describe('CursorCliAdapter', () => {
       const segments: CliOutputSegment[] = [];
       handle.onSegment?.((segment) => segments.push(segment));
       const outcome = await handle.continue?.('Follow-up');
-      await expect(outcome?.done).resolves.toBe(1);
+      // The turn ran nothing: `done` rejects with the refusal itself, so the
+      // manager holds the message instead of settling a failed turn.
+      await expect(outcome?.done).rejects.toBe(refusal);
       expect(mockSend).toHaveBeenCalledTimes(1);
       expect(mockClose).not.toHaveBeenCalled();
-      expect(segments).toContainEqual({
-        type: 'error',
-        content: 'desktop grant active',
-      });
+      expect(segments.filter((segment) => segment.type === 'error')).toEqual(
+        [],
+      );
     });
 
     it('sends the next turn on the SAME agent without recreating it', async () => {

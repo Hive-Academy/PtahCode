@@ -690,6 +690,9 @@ export class CursorCliAdapter implements CliAdapter {
           return 1;
         }
         if (launchRefusal !== undefined && error === launchRefusal) {
+          // A later turn ran nothing: `done` rejects with the refusal so the
+          // manager puts the message back, as it does for the other lanes.
+          if (launched) throw error;
           const message =
             error instanceof Error ? error.message : String(error);
           output.emit(`\n${message}\n`);
@@ -722,14 +725,16 @@ export class CursorCliAdapter implements CliAdapter {
     ): Promise<number> => {
       const turn = runTurn(prompt, images);
       activeTurn = turn;
-      void turn.finally(() => {
+      const clearSlots = (): void => {
         // Only the newest turn clears the slots — an older turn settling after
         // a follow-up already started must not erase the live run.
         if (activeTurn === turn) {
           activeTurn = undefined;
           activeRun = undefined;
         }
-      });
+      };
+      // The caller owns a rejection of `turn`; this branch must not add one.
+      turn.then(clearSlots, clearSlots);
       return turn;
     };
 

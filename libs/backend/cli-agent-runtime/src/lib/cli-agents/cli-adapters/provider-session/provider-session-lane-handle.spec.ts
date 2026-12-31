@@ -1894,6 +1894,37 @@ describe('createProviderSessionLaneHandle — launch check', () => {
   });
 });
 
+describe('createProviderSessionLaneHandle — launch check on a later turn', () => {
+  it('sends no later prompt when the grant starts, and rejects done with the refusal', async () => {
+    const grant = { active: false };
+    const refusal = new Error('desktop grant active');
+    const h = start({
+      options: {
+        checkLaunch: () => {
+          if (grant.active) throw refusal;
+        },
+      },
+      script: (agent) =>
+        agent.handle('session/prompt', () => ({
+          result: { stopReason: 'end_turn' },
+        })),
+    });
+    await expect(h.handle.done).resolves.toBe(0);
+    expect(sent(h.agent, 'session/prompt')).toHaveLength(1);
+
+    grant.active = true;
+    const next = await h.handle.continue?.('Follow up');
+    await expect(next?.done).rejects.toBe(refusal);
+    expect(sent(h.agent, 'session/prompt')).toHaveLength(1);
+    // The lane stays usable once the grant ends.
+    expect(h.handle.supportsContinuation?.()).toBe(true);
+    grant.active = false;
+    const again = await h.handle.continue?.('After the grant');
+    await expect(again?.done).resolves.toBe(0);
+    expect(sent(h.agent, 'session/prompt')).toHaveLength(2);
+  });
+});
+
 describe('createProviderSessionLaneHandle — account binding (PR #1445 review)', () => {
   const binding: ProviderAccountBinding = {
     version: 1,
