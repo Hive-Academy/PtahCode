@@ -14,6 +14,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { resolve } from 'node:path';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import {
+  bindCodexSpawnGate,
   CODEX_INITIALIZE_TIMEOUT_MS,
   CodexAccountUsageClient,
   codexAccountIdentityDigest,
@@ -1006,6 +1007,26 @@ describe('CodexAccountUsageService', () => {
     });
     expect(result.activity).toBeUndefined();
     expect(h.service.currentOwnerKey()).toBeNull();
+  });
+
+  describe('host spawn gate', () => {
+    let release: () => void = () => undefined;
+    afterEach(() => release());
+
+    it('never spawns while the check refuses, and spawns once it passes', async () => {
+      release = bindCodexSpawnGate(() => {
+        throw new Error('refused');
+      });
+      const h = harness();
+      await expect(h.service.getAccountUsage()).resolves.toMatchObject({
+        status: 'cli-unavailable',
+      });
+      expect(h.requests).toHaveLength(0);
+      release();
+      release = bindCodexSpawnGate(() => undefined);
+      await h.service.getAccountUsage({ refresh: true });
+      expect(h.requests).toHaveLength(1);
+    });
   });
 
   it('reports an unavailable packaged CLI without exposing the spawn failure', async () => {

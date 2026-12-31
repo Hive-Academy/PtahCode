@@ -5,6 +5,7 @@ import type {
   ProcessSpawnRequest,
   SpawnedProcessHandle,
 } from '@ptah-extension/platform-core';
+import { bindCodexSpawnGate } from '@ptah-extension/codex-runtime';
 import type { CodexLoginState } from '@ptah-extension/shared';
 import {
   CODEX_LOGIN_KILL_TIMEOUT_MS,
@@ -102,6 +103,31 @@ describe('CodexLoginService', () => {
     expect(requests[0].env['ANTHROPIC_API_KEY']).toBeUndefined();
     expect(requests[0].env['CODEX_HOME']).toBe('/test/home');
     await login.dispose();
+  });
+
+  it('never spawns while the host spawn gate refuses', async () => {
+    const release = bindCodexSpawnGate(() => {
+      throw new Error('refused');
+    });
+    try {
+      const state = await login.start({}, (next) => states.push(next));
+      expect(state.status).toBe('failed');
+      expect(requests).toHaveLength(0);
+    } finally {
+      release();
+      await login.dispose();
+    }
+  });
+
+  it('spawns when the host spawn gate passes', async () => {
+    const release = bindCodexSpawnGate(() => undefined);
+    try {
+      await login.start({}, (state) => states.push(state));
+      expect(requests).toHaveLength(1);
+    } finally {
+      release();
+      await login.dispose();
+    }
   });
 
   it.each(['browser', 'device'] as const)(

@@ -11,6 +11,7 @@ import {
 } from '@ptah-extension/shared';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import {
+  assertCodexSpawnAllowed,
   CODEX_INITIALIZE_TIMEOUT_MS,
   codexAccountIdentityDigest,
   codexSignedInDigest,
@@ -721,6 +722,9 @@ export class CodexAccountUsageService implements ICodexAccountUsageService {
   }
 
   private async spawn(args: readonly string[]): Promise<SpawnedProcessHandle> {
+    // The usage read is an allowed RPC and a background poll: only the host
+    // gate stops it while an agent controls the desktop.
+    assertCodexSpawnAllowed();
     // The native binary, not the `codex.js` launcher: on Electron
     // `process.execPath` is the Ptah app, so launching the script with it
     // opened a second app instance (Plane PTAH-20).

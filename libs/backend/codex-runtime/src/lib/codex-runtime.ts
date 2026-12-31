@@ -37,7 +37,10 @@ import {
   type CodexExecutableSelection,
   type CodexSelection,
 } from './select-codex-executable';
-import { assertCodexSpawnAllowed } from './codex-spawn-gate';
+import {
+  assertCodexSpawnAllowed,
+  isCodexSpawnRefusal,
+} from './codex-spawn-gate';
 import type { IProcessSpawner } from './codex-runtime-ports';
 import type {
   CodexApiLaunchCredentialPort,
@@ -397,6 +400,8 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
         },
       );
     } catch (error) {
+      // A grant refusal keeps its own code; it is not a process failure.
+      if (isCodexSpawnRefusal(error)) throw error;
       throw CodexSessionHistoryError.from(error);
     } finally {
       await process.close();
@@ -592,6 +597,8 @@ export class CodexRuntime implements RuntimePort, CodexHistoryReader {
         observer?.dispose();
         this.observers.delete(profile.contextId);
         this.assertOpen(signal);
+        // A grant refusal keeps its own code through the open and API rewraps.
+        if (isCodexSpawnRefusal(error)) throw error;
         if (
           error instanceof CodexUnsupportedMethodError &&
           executable.source === 'installed' &&

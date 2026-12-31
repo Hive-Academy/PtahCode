@@ -59,6 +59,7 @@ export { CodexRuntime, type CodexOpenOptions } from './lib/codex-runtime';
 export {
   assertCodexSpawnAllowed,
   bindCodexSpawnGate,
+  isCodexSpawnRefusal,
 } from './lib/codex-spawn-gate';
 export { CodexActiveSkillCatalog } from './lib/codex-active-skill-catalog';
 export { ownCodexContext } from './lib/owned-codex-context';

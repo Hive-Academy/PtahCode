@@ -14,6 +14,7 @@ import type {
   CodexLoginMode,
   CodexLoginState,
 } from '@ptah-extension/shared';
+import { assertCodexSpawnAllowed } from '@ptah-extension/codex-runtime';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
   httpsUrlCandidates,
@@ -221,6 +222,7 @@ export class CodexLoginService implements ICodexLoginService {
       if (attempt.settled) return attempt.state;
       selected = true;
       attempt.codexHome = env['CODEX_HOME'];
+      assertCodexSpawnAllowed();
       const child = this.deps.spawner.spawnProcess({
         command: selection.selected.path,
         args:

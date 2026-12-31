@@ -1,12 +1,16 @@
 /**
- * Host-wide gate for the Codex App Server process spawn.
+ * Host-wide gate for every Codex process spawn.
  *
- * The host binds one check, and `CodexRuntime` runs it right before every
- * process it spawns: a lane open, a model catalog read, a history read and a
- * respawn. A throw stops the spawn. With no check bound, every spawn passes.
+ * The host binds one check. It runs right before each Codex process starts:
+ * a lane open, a catalog read, a history read, a respawn, the account probe,
+ * the account usage read and the login. A throw stops the spawn. With no
+ * check bound, every spawn passes.
  */
 
 let gate: (() => void) | undefined;
+
+/** Errors thrown by the bound check. They must survive every rewrap. */
+const refusals = new WeakSet<object>();
 
 /**
  * Binds the check of the host. Returns the release function, which unbinds
@@ -19,7 +23,23 @@ export function bindCodexSpawnGate(check: () => void): () => void {
   };
 }
 
-/** Runs the bound check. @throws whatever the bound check throws. */
+/**
+ * Runs the bound check.
+ * @throws the error of the bound check. It is recorded, so that
+ * `isCodexSpawnRefusal` can tell it from a process failure.
+ */
 export function assertCodexSpawnAllowed(): void {
-  gate?.();
+  try {
+    gate?.();
+  } catch (error: unknown) {
+    const refusal =
+      error instanceof Error ? error : new Error('Codex spawn refused');
+    refusals.add(refusal);
+    throw refusal;
+  }
+}
+
+/** True for an error that the bound check threw. Callers pass it on unchanged. */
+export function isCodexSpawnRefusal(error: unknown): error is Error {
+  return typeof error === 'object' && error !== null && refusals.has(error);
 }
