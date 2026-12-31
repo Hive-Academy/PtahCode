@@ -115,7 +115,6 @@ import {
 import { extractJsonObject } from './lane-json';
 import type { ProviderNetworkBackoffs } from './provider-network-backoffs';
 import {
-
   type ResolvedSkillLane,
   type SkillLaneFailure,
   type SkillLaneFailureKind,
@@ -149,9 +148,9 @@ export const LANE_MAX_EXECUTIONS_PER_RUN = 2;
  * Turns a `toolUse: 'required'` lane gets when its caller names no number.
  *
  * A turn is ONE model round. The default used to be `1`, which is not a small
- * budget for a retrieval lane — it is an impossible one: the one-shot exposes
- * the full tool preset, so a model that answers by issuing a single tool call
- * has already spent its only turn and the SDK ends the run as
+ * budget for a retrieval lane — it is an impossible one: the one-shot exposed
+ * the full tool preset, so a model that answered by issuing a single tool call
+ * had already spent its only turn and the SDK ended the run as
  * `error_max_turns`. That is what the R6 guard below then read as "this
  * endpoint cannot drive tools" and collapsed the caller's pass budget over,
  * every single time, on a lane whose whole purpose is multi-step retrieval.
@@ -255,7 +254,6 @@ export interface LaneRunRequest extends QueryOrigin {
   readonly mcpServerRunning?: boolean;
   /** Only read when {@link mcpServerRunning} is supplied explicitly. */
   readonly mcpPort?: number;
-
 }
 
 export interface LaneRun {
@@ -467,7 +465,6 @@ export class LaneRunnerService {
     usage = mergeUsage(usage, first.usage);
     text = first.text;
 
-
     // R6: a first pass that spent its WHOLE turn budget without finishing means
     // the endpoint could not drive the retrieval loop inside it. Collapse the
     // CALLER's pass budget and say so — once. We do not re-run here; re-running
@@ -635,6 +632,9 @@ export class LaneRunnerService {
         // R2: BY REFERENCE. Do not spread, clone, parse or filter this.
         auth: lane.auth,
         dispatch: this.dispatchRoute(lane),
+        // A lane works only from the text in its prompt. Retrieval runs in the
+        // caller, never through model tools.
+        toolAccess: 'none',
         outputFormat: opts.outputFormat,
       });
 
@@ -774,8 +774,6 @@ export class LaneRunnerService {
       retryAfterMs: timeoutBackoffMs(req.attempt ?? 0),
     };
   }
-
-
 }
 
 /**

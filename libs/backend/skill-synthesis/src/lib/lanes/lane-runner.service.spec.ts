@@ -236,8 +236,6 @@ describe('LaneRunnerService — the happy path', () => {
     expect(query.closed).toBe(1);
     expect(query.aborted).toBe(0);
   });
-
-
 });
 
 describe('LaneRunnerService — R6, the tool-use capability guard', () => {
@@ -346,6 +344,27 @@ describe('LaneRunnerService — the execution bound', () => {
     expect(out.status).toBe('ok');
     expect(out.status === 'ok' && out.run.json).toBeNull();
   });
+});
+
+describe('LaneRunnerService — tool access', () => {
+  it.each(['archaeologist', 'synthesis', 'judge', 'replay'] as const)(
+    'denies every tool on the %s lane, on the retry without a schema too',
+    async (laneId) => {
+      const query = makeQueryStub([
+        [assistantText('no json'), resultMessage({ result: 'no json' })],
+        [assistantText('{"a":1}'), resultMessage({ result: '{"a":1}' })],
+      ]);
+      await new LaneRunnerService(
+        makeLogger(),
+        makeResolverStub(resolvedLane(laneId)).service,
+        query.query,
+        { getPort: () => 51821 },
+      ).run({ laneId, prompt: 'x', outputSchema: { type: 'object' } });
+
+      expect(query.calls).toHaveLength(2);
+      for (const call of query.calls) expect(call.toolAccess).toBe('none');
+    },
+  );
 });
 
 describe('LaneRunnerService — the MCP wiring is DERIVED, not defaulted', () => {

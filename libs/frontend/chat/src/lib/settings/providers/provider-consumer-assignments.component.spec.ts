@@ -1856,9 +1856,9 @@ describe('ProviderConsumerAssignmentsComponent', () => {
           ),
         }),
       );
-      expect(
-        providers.find(({ value }) => value === 'openai-codex')?.description,
-      ).not.toContain('local history');
+      const codex = providers.find(({ value }) => value === 'openai-codex');
+      expect(codex).toBeDefined();
+      expect(codex?.description ?? '').not.toContain('local history');
     }
     await openRow('enhancement');
     expect(

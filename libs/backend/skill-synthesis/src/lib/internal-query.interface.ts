@@ -121,6 +121,12 @@ export interface IInternalQuery {
      */
     dispatch?: ModelDispatchRoute;
     /**
+     * `'none'` denies every tool, built-in and MCP. Required here although
+     * optional on the concrete `InternalQueryConfig`: a skill lane works only
+     * from the text in its prompt.
+     */
+    toolAccess: 'none';
+    /**
      * JSON-Schema constrained output. The SDK retries invalid output itself,
      * so a lane that declares `structuredOutput: 'sdk'` gets parse retries for
      * free. A lane whose endpoint ignores this degrades to the manual
