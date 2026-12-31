@@ -1,56 +1,23 @@
-# TASK_2026_2724_d581: finish the remote website (G12) and the display in a paired browser (G16)
+# TASK_2026_2724_d581: open the display panel in the page on a paired browser
 
-Relates to TASK_2026_2647_a572 (design docs: design-continuity, design-pwa, ux-ideas, "Display slice").
-Decisions: D13 (reports and text files of the chat workspace only), D31 (local notifications only, no
-content), D32 (installed app stores the app shell only), D33 (drafts: other branch), D38 (no browser
-claim; a host rule later).
+Scope of this task: ONE pull request, G16-PR1. A paired remote browser has no detached Display window, so
+"Open in display", a display chip or a report card showed a one-time banner and opened nothing. The panel
+now opens in the page: a covering sheet with Close and "Keep current view" on a phone layout, a side column
+on a wide layout. Only a user action opens the covering sheet; an agent display never covers the chat.
+HTML reports show a calm note until a later PR gives them an isolated, access-checked path.
 
-## Gap table (main 0e33df6ffc, from code reading; no real-browser run yet)
+Relates to TASK_2026_2647_a572 (design documents: continuity, PWA, UX ideas, "Display slice").
+The rest of the work (G12 hidden-tab guard, pending questions at boot, app-shell worker and manifest, local
+notifications, pill and ladder, G16-PR2 report ticket, G16-PR3 workspace narrowing, and all follow-ups) moved
+to a program task, created by the session that continues it. It is not tracked here.
 
-| Target | Evidence | Missing | PR |
-| G16 chip "Open in display" | remote shows a one-time banner; ChatView has no in-page panel | in-page panel for a remote client | PR1 |
-| G16 Markdown link | opens read-only Git panel via file:viewContent; policy applies | D13 narrowing, html/image/pdf viewer | later (security: narrows) |
-| G16 HTML report | viewer loads only ptah-artifact://; no HTTP route | one-use ticket route | later (security: new read, needs user OK) |
-| G12 hidden tab takeover | a hidden tab's retry connects and stops the live tab (4411) | visibility guard in bridge.js | PR |
-| G12 pending questions on reload | only on reconnect | ask at boot | PR |
-| G12 app shell worker + manifest | none; page CSP lacks manifest-src | sw.js, manifest, offline page | PR |
-| G12 local notifications | none | fixed-text service | PR |
-| G12 pill, ladder, not-live, disabled actions | modal at once | all | PR (after #2243) |
+## Decisions that shaped this PR
 
-## PR plan (smallest useful first)
+- No new RPC, route, file read or artifact read: a remote caller does and reads nothing more than before.
+- Desktop Electron and VS Code do not change.
+- The pill height in the shared display panel (libs/frontend/chat-ui) is not changed here.
 
-1. PR1 (G16): the remote page shows the display panel in the page (renderer only, no new access).
-2. Hidden-tab guard, pending questions at boot, app-shell worker, local notifications, pill and ladder.
-3. Security-gated parts wait for the front desk: artifact ticket route, D13 narrowing, pending
-   permissions list.
+## Checks and reviews
 
-## Decisions of the front desk (31 Dec)
-
-- Order: G16-PR1, G12-T1, 6a, worker and manifest, notifications, pill and disabled actions, G16-PR2, G16-PR3.
-- G16-PR2 (HTML reports): build it as the "Display slice" of TASK_2026_2647_a572 describes, unweakened
-  (ticket bound to device, artifact and revision; 256-bit random; 60 s; one GET; device checked again at
-  the GET; revoke drops tickets; sandbox without same-origin; no network in the artifact CSP; no-store,
-  nosniff, no referrer; ticket path never logged). Needs a Claude security review and a Codex review.
-  No other new remote read in that PR.
-- G16-PR3 (D13): the chat's workspace is the folder the chat runs in, resolved on the host from the
-  session id (worktree folder for a worktree chat). Unknown session or unreadable root: refuse.
-  Secret files stay blocked.
-- 6b (pending permissions list): not now; follow-up.
-- T1 (hidden tab does not reconnect): approved; reconnect at once on becoming visible; own small commit;
-  PR text states the trade-off (no notification from a hidden page after a drop).
-- Public static files (sw.js, manifest, icons): no names, host versions or chat data.
-- Real browser check: display-repro measure only, phone and desktop size, under the verify lock.
-
-## G16-PR2 plan additions (front desk, 31 Dec; no code before the user agrees)
-
-- The ticket URL answers only a request from the app's own iframe: `Sec-Fetch-Dest: iframe` and
-  `Sec-Fetch-Site: same-origin`; anything else gets 404. A leaked link opened in its own tab has no parent
-  frame-src, so the report could navigate away carrying data.
-- A real-browser test shows that a report cannot send data out, including by navigating itself.
-- Scope stays HTML reports only; reports of a session that is not live are not in this PR.
-
-## G16-PR1 follow-ups (named in the PR text)
-
-- L4: a column the agent opened disappears on a narrow resize even after the user worked in it.
-- L5: a question or permission request can wait unseen under the sheet (own task).
-- L7 / m4: the strip pills of the shared display panel are 28 px high on a phone (libs/frontend/chat-ui).
+Related jest, lint, typecheck, template typecheck and preflight pass; real-browser measure at 390 and 360 px
+in both themes (display-repro measure). Three independent Claude reviews, no Codex review.

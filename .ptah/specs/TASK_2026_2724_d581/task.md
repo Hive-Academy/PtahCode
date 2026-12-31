@@ -1,13 +1,15 @@
 ---
 id: TASK_2026_2724_d581
-status: backlog
+status: in_review
 type: FEATURE
-title: "Finish the remote website: display panel, tab guard, app shell"
+title: Open the display panel in the page on a paired browser
 depends_on: []
-created: "2026-12-31T21:17:26.771Z"
-updated: "2026-12-31T21:17:26.771Z"
-description: "G16 in-page display panel for paired browsers, then G12 hidden-tab guard, pending questions, app-shell worker, local notifications."
-estimate: L
+created: '2026-12-31T21:17:26.771Z'
+updated: '2026-12-31T23:22:31.240Z'
+description: >-
+  A paired remote browser opens the display panel in the page (sheet on a phone,
+  column on a wide layout) instead of a Display window banner.
+estimate: M
 labels:
   - remote-access
   - mobile
@@ -17,6 +19,6 @@ relates_to:
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->
 
-G16 in-page display panel for paired browsers, then G12 hidden-tab guard, pending questions, app-shell worker, local notifications.
+A paired remote browser opens the display panel in the page (sheet on a phone, column on a wide layout) instead of a Display window banner.
 
 Full context, plan and discussion live in [./context.md](./context.md).
