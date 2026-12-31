@@ -29,6 +29,8 @@
   pairing; nobody reads that entry, and the next page start removes it. Eviction at 51 entries can drop a chat that another tab updated at the same moment.
 - The token and the pairing id are read when the draft store is created, not when the bridge connects.
 - If the page dies during a send, text typed meanwhile is lost.
+- Cancel with kept speech: the cancelled words can stay in storage until the next render plus 300 ms (review 7, F2).
+- Newer text typed in a second composer of the same chat while another one sends (same turn), or kept by a voice send and then shown by a composer that returns while voice stays on, can be lost (review 8, F1/F3). Sent text never returns; only the newer edit is lost.
 
 ## Check
 
