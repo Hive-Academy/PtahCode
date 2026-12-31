@@ -612,6 +612,7 @@ export function buildBotDraftView(input: {
   changedFields: BotDraftFieldName[];
   diagnostics: BotDiagnostic[];
   storedResult: BotDraftAcceptResult | null;
+  resultRemoved: boolean;
 }): BotDraftView {
   const { row, proposed, target, changedFields, diagnostics, storedResult } =
     input;
@@ -647,6 +648,7 @@ export function buildBotDraftView(input: {
             botId: storedResult.botId,
             revision: storedResult.revision,
             enabled: storedResult.enabled,
+            ...(input.resultRemoved ? { removed: true as const } : {}),
             name: row.finalName ?? proposed.name,
             scope: storedResult.scope ?? target?.current.scope,
           },

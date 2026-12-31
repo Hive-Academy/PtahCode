@@ -2317,8 +2317,16 @@ describe('BotDraftService', () => {
       expect(await shown()).toMatchObject({ enabled: true, revision: 2 });
       const enabledBot = await bots.get(accepted.botId);
       if (!enabledBot) throw new Error('Expected enabled bot');
-      bots.bots.set(accepted.botId, { ...enabledBot, archivedAt: 1 });
-      expect(await shown()).toMatchObject({ enabled: false });
+      bots.bots.set(accepted.botId, {
+        ...enabledBot,
+        enabled: false,
+        archivedAt: 1,
+        revision: 3,
+      });
+      expect(await shown()).toMatchObject({ enabled: false, revision: 3 });
+      expect(await shown()).not.toHaveProperty('removed');
+      bots.bots.delete(accepted.botId);
+      expect(await shown()).toMatchObject({ enabled: false, removed: true });
       bots.bots.set(accepted.botId, enabledBot);
 
       // Already enabled -> returns unchanged without another setEnabled call

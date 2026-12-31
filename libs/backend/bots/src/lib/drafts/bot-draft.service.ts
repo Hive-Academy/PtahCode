@@ -387,10 +387,12 @@ export class BotDraftService {
     }
 
     const storedResult = parseStoredAcceptResult(row);
+    let resultRemoved = false;
     if (storedResult) {
       // The stored result is from the time of the accept. The card states what
       // is true now, because the bot can be turned on or off after that.
       const saved = await this.deps.bots.get(storedResult.botId);
+      resultRemoved = saved === null;
       storedResult.enabled = saved?.archivedAt === null && saved.enabled;
       if (saved) {
         storedResult.revision = saved.revision;
@@ -407,6 +409,7 @@ export class BotDraftService {
       changedFields,
       diagnostics,
       storedResult,
+      resultRemoved,
     });
   }
 

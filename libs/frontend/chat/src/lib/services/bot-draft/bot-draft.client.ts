@@ -94,19 +94,7 @@ export class BotDraftClient implements MessageHandler {
       this.patchDraft(params.draftId, (existing) => ({
         ...existing,
         status: result.data.status,
-        result: {
-          // A replay answers for an earlier accept, so this request may hold
-          // a name that was not saved.
-          ...(result.data.replayed
-            ? { ...existing.result, scope: result.data.scope }
-            : {
-                name: params.definition.name,
-                scope: result.data.scope ?? params.definition.scope,
-              }),
-          botId: result.data.botId,
-          revision: result.data.revision,
-          enabled: result.data.enabled,
-        },
+        result: this.acceptedResult(params, result.data, existing.result),
       }));
       if (result.data.replayed) await this.reloadDraft(params.draftId);
     }
@@ -158,6 +146,28 @@ export class BotDraftClient implements MessageHandler {
     return result;
   }
 
+  /**
+   * A replay answers with the state of an earlier accept. It is never newer
+   * than a known result, and this request may hold a name that was not saved.
+   */
+  private acceptedResult(
+    params: BotDraftAcceptParams,
+    accepted: BotDraftAcceptResult,
+    known: BotDraftView['result'],
+  ): BotDraftView['result'] {
+    const { botId, revision, enabled, scope, replayed } = accepted;
+    if (!replayed) {
+      return {
+        name: params.definition.name,
+        scope: scope ?? params.definition.scope,
+        botId,
+        revision,
+        enabled,
+      };
+    }
+    return known?.botId === botId ? known : { botId, revision, enabled, scope };
+  }
+
   /** Pushes that arrive during a reload share one more reload after it. */
   private async reloadDraft(draftId: string): Promise<void> {
     if (this.reloads.has(draftId)) {
@@ -186,8 +196,11 @@ export class BotDraftClient implements MessageHandler {
           cached.status !== draft.status
         )
           return prev;
+        // A deleted bot has no newer revision, and it does not come back.
+        if (cached.result?.removed && !draft.result?.removed) return prev;
         if (
           cached.result &&
+          !draft.result?.removed &&
           (!draft.result ||
             draft.result.revision < cached.result.revision ||
             (draft.result.revision === cached.result.revision &&

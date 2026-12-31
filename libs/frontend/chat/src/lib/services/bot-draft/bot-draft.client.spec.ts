@@ -192,8 +192,8 @@ describe('BotDraftClient', () => {
       name: 'Saved name',
       scope: draft.proposed.scope,
       botId: BOT_ID,
-      revision: 1,
-      enabled: false,
+      revision: 2,
+      enabled: true,
     };
     rpcMock.call
       .mockResolvedValueOnce(new RpcResult(true, { draft }))
@@ -219,9 +219,35 @@ describe('BotDraftClient', () => {
     await client.get(DRAFT_ID);
     await client.accept(params);
     expect(client.draftFor(DRAFT_ID)()?.result).toEqual(saved);
-    // A failed reload keeps the name that is already known.
+    // The replay holds revision 1 and no scope. A failed reload keeps all
+    // that is already known.
     await client.accept(params);
-    expect(client.draftFor(DRAFT_ID)()?.result?.name).toBe('Saved name');
+    expect(rpcMock.call).toHaveBeenCalledTimes(5);
+    expect(client.draftFor(DRAFT_ID)()?.result).toEqual(saved);
+  });
+
+  it('shows a deleted bot as off and ignores a late read of it', async () => {
+    const read = (result: BotDraftView['result']) =>
+      new RpcResult(true, {
+        draft: sampleDraft({ status: 'created', result }),
+      });
+    const on = { botId: BOT_ID, revision: 2, enabled: true };
+    const removed = {
+      botId: BOT_ID,
+      revision: 1,
+      enabled: false,
+      removed: true as const,
+    };
+    rpcMock.call
+      .mockResolvedValueOnce(read(on))
+      .mockResolvedValueOnce(read(removed))
+      .mockResolvedValueOnce(read(on));
+
+    await client.get(DRAFT_ID);
+    await client.get(DRAFT_ID);
+    expect(client.draftFor(DRAFT_ID)()?.result).toEqual(removed);
+    await client.get(DRAFT_ID);
+    expect(client.draftFor(DRAFT_ID)()?.result).toEqual(removed);
   });
 
   it('rejects a draft via bots:draft-reject and updates cached status', async () => {
