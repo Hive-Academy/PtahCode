@@ -158,6 +158,7 @@ export function chatVoiceOrb(
             [mode]="store().micMode()"
             [state]="store().micState()"
             [hasDraft]="modeLocked()"
+            [holdKey]="holdKey"
             (modeChange)="modeChange.emit($event)"
           />
         }
@@ -254,6 +255,8 @@ export function chatVoiceOrb(
 })
 export class ChatVoiceStageComponent {
   protected readonly KeyboardIcon = Keyboard;
+  /** A bare Space belongs to the text field here, so the hold hint names the shortcut. */
+  protected readonly holdKey = ORB_SHORTCUT;
 
   public readonly store = input.required<VoiceSurfaceStore>();
   /** A question waits in this session, so the next words answer it. */

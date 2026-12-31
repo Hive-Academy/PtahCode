@@ -43,6 +43,8 @@ export class ChatVoiceSession {
   public shown = false;
   /** The tracks were stopped under the loop, so its open capture hears nothing. */
   public microphoneStopped = false;
+  /** Submissions of the draft that have not ended yet. */
+  private readonly submissions = signal(0);
   private microphone: MediaStream | null = null;
   private microphoneRequest = 0;
   /** The openings that were already written when this session began are never spoken. */
@@ -126,10 +128,26 @@ export class ChatVoiceSession {
     if (this.store.toast()?.action === 'undo') this.store.setToast(null);
   }
 
+  /**
+   * Runs one submission of the draft and keeps the session settling until it
+   * ends. The mic state is no guard for that: leaving a hands-free tab pauses
+   * the loop, which replaces 'sending' while the submission still runs.
+   */
+  public async trackSubmission<T>(run: () => Promise<T>): Promise<T> {
+    this.submissions.update((count) => count + 1);
+    try {
+      return await run();
+    } finally {
+      this.submissions.update((count) => count - 1);
+    }
+  }
+
   /** A send or a transcription still runs, so the draft can still change. */
   public get isSettling(): boolean {
     return (
-      this.store.micState() === 'sending' || this.store.draft().pendingClips > 0
+      this.submissions() > 0 ||
+      this.store.micState() === 'sending' ||
+      this.store.draft().pendingClips > 0
     );
   }
 

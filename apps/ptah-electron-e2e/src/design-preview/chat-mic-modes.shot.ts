@@ -33,6 +33,7 @@ interface MicProbe {
 
 interface VoiceStore {
   setMicState(state: string): void;
+  micState(): string;
 }
 
 interface Stage {
@@ -192,6 +193,32 @@ test('Chat voice stage microphone modes', async ({
     'aria-disabled',
     'true',
   );
+  // 3b. Push to talk: a bare Space typed in the text field stays a space, it
+  //     neither starts the microphone nor enters a held state.
+  await modeButton('ptt').press('Enter');
+  await expect(modeButton('ptt')).toHaveAttribute('aria-pressed', 'true');
+  const opensBefore = await micOpens();
+  expect(opensBefore, 'the init script defines the counter').toBeDefined();
+  const textarea = composer.locator('textarea').first();
+  await textarea.click();
+  await page.keyboard.type('two words');
+  await expect(textarea).toHaveValue('two words');
+  expect(await micOpens(), 'typing Space did not open the microphone').toBe(
+    opensBefore,
+  );
+  const micStateAfterTyping = await composer
+    .locator('ptah-chat-voice-stage')
+    .evaluate((host) => {
+      const { ng } = window as unknown as {
+        ng?: { getComponent(element: Element): Stage };
+      };
+      if (!ng)
+        throw new Error('Use copy-renderer-dev for Angular component access');
+      return ng.getComponent(host).store().micState();
+    });
+  expect(micStateAfterTyping, 'no listening or held state').toBe('idle');
+  await textarea.fill('');
+
   await modeButton('hands-free').press('Enter');
   await expect(modeButton('hands-free')).toHaveAttribute(
     'aria-pressed',

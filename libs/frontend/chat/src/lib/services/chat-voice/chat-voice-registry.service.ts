@@ -200,7 +200,15 @@ export class ChatVoiceRegistry {
         this.startAfterSend.set(null);
         if (!open) {
           // Ending voice here would keep back the message the user just sent.
-          if (deviceOpen && state === 'sending') session.stopMicrophone();
+          if (state === 'sending') {
+            if (deviceOpen) session.stopMicrophone();
+            return;
+          }
+          // Push-to-talk whose microphone never opened has nothing to wait for.
+          // Once it opened, voice is active and the reply is still spoken. Tap
+          // stays: its microphone can still be opening in the idle state.
+          if (mode === 'ptt' && !session.store.voiceActive())
+            void this.end(session, 'user');
           return;
         }
         // Voice stays on in hands-free; a tap on the orb listens again.
@@ -467,7 +475,8 @@ export class ChatVoiceRegistry {
       tabId,
       text,
       (session) => ({
-        submitDraft: (content, source) => this.submit(session, content, source),
+        submitDraft: (content, source) =>
+          session.trackSubmission(() => this.submit(session, content, source)),
         // The provider can change to a cloud one while live voice is on.
         beforeOpenCapture: async (scope) => {
           // A first capture belongs to the selected session until claim binds its token.

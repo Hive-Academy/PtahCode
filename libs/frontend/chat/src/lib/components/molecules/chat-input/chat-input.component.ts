@@ -1020,6 +1020,8 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   );
   /** The key that holds push-to-talk; letting it go sends. */
   private heldTalkKey: string | null = null;
+  /** The full shortcut's Space is down: its key repeats belong to it, not to the page. */
+  private shortcutSpace = false;
   protected readonly voiceStarting = signal(false);
   protected readonly voiceToggleIcon = computed(() => {
     if (!this.voice.providerReady()) return MicOff;
@@ -1189,10 +1191,29 @@ export class ChatInputComponent implements OnInit, OnDestroy {
 
   /** The voice shortcuts work anywhere on the page that shows the owning session. */
   private onVoiceKeydown(event: KeyboardEvent): void {
+    // A new press of Space ends the old shortcut, even when the checks below ignore it
+    // (macOS sends no Space keyup when Cmd is let go first).
+    if (event.code === 'Space' && !event.repeat) this.shortcutSpace = false;
     const session = this.voiceSession();
     const field = this.textareaRef()?.nativeElement;
     if (!session || !field || event.defaultPrevented) return;
     if (!this.voiceInView()) return;
+    // A Space without Ctrl/Cmd types a space, whatever the target: only the full
+    // shortcut is a voice key here. The shared key map takes the text field for
+    // the page background, so it must never see this key. A focused orb holds
+    // with Space by itself.
+    if (event.key === ' ' || event.code === 'Space') {
+      const chord =
+        (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey;
+      // A key repeat of the shortcut must not type spaces (a modifier let go
+      // early) or arm a focused button, whose release would click it.
+      if (event.repeat && this.shortcutSpace) {
+        event.preventDefault();
+        return;
+      }
+      this.shortcutSpace = chord;
+      if (!chord) return;
+    }
     // An open suggestion list owns these keys, also while it still loads.
     if (
       event.target === field &&
@@ -1236,6 +1257,11 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   }
 
   private onVoiceKeyup(event: KeyboardEvent): void {
+    if (this.shortcutSpace && event.code === 'Space') {
+      this.shortcutSpace = false;
+      // Without this a focused button is clicked when the shortcut is let go.
+      event.preventDefault();
+    }
     // macOS sends no keyup for a key that is let go while Cmd is down.
     if (
       this.heldTalkKey === null ||
@@ -1249,6 +1275,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
 
   /** The window lost focus, so no keyup will come: the hold ends unsent. */
   private onVoiceBlur(): void {
+    this.shortcutSpace = false;
     if (this.heldTalkKey === null) return;
     this.heldTalkKey = null;
     this.onVoiceAction('pttCancel');
@@ -1328,6 +1355,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         this.document.removeEventListener('keydown', down);
         this.document.removeEventListener('keyup', up);
         view?.removeEventListener('blur', blur);
+        this.shortcutSpace = false;
         // Nothing can end a hold of this composer any more. The draft is kept.
         if (this.heldTalkKey === null) return;
         this.heldTalkKey = null;
