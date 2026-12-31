@@ -125,6 +125,7 @@ export * from './lib/constants/workspace-scan.constants';
 export * from './lib/constants/git-operation.constants';
 export * from './lib/constants/stack-profiles';
 export * from './lib/constants/chat-persona.constants';
+export * from './lib/constants/spoken-format.constants';
 export * from './lib/connectors/ptah-connectors.catalog';
 
 export type {

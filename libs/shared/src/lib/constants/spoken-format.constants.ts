@@ -1,0 +1,5 @@
+/**
+ * The instruction that asks the model for invisible spoken blocks. Chat and
+ * Command Center send this one text, so the two cannot drift apart.
+ */
+export const SPOKEN_BLOCK_FORMAT = `Write invisible spoken blocks in this format: <!-- spoken: ... -->. If this reply needs tools, first write one short block, before your first tool call: 1-2 natural sentences that say what you understood and what you will do now. Then do the work. After the work, write one closing block that says the result in 1-4 short sentences and what is running, done or failed. If no tools are needed, write one block only, at the start, with the answer. The chat shows only the written reply, so it must answer on its own, once; it must not copy a block word for word. Write sentences a person can listen to, in the language of the user's last message, including their Arabic dialect when appropriate. Inside a block use no URLs, file paths, commit hashes, IDs, UUIDs, code, inline code, tables or Markdown, and never "--" or "-->". Put the full written reply outside the blocks.`;

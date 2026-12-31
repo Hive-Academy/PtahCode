@@ -1,3 +1,4 @@
+import { SPOKEN_BLOCK_FORMAT } from '@ptah-extension/shared';
 import {
   COMMAND_CENTER_PERSONA,
   COMMAND_CENTER_SPOKEN_FORMAT,
@@ -75,6 +76,7 @@ describe('commandCenterPersonaFor', () => {
     expect(
       COMMAND_CENTER_PERSONA.endsWith(`\n\n${COMMAND_CENTER_SPOKEN_FORMAT}`),
     ).toBe(true);
+    expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain(SPOKEN_BLOCK_FORMAT);
     expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain('<!-- spoken: ... -->');
     expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain('1-2 natural sentences');
     expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain(
