@@ -1,12 +1,14 @@
 ---
 id: TASK_2026_2712_dd87
-status: backlog
+status: in_review
 type: BUGFIX
 title: Show allowed settings controls on a paired device
 depends_on: []
-created: "2026-12-31T03:02:59.009Z"
-updated: "2026-12-31T03:02:59.009Z"
-description: "The accounts page, the embedding provider and the Pi model list hide or block actions that the host allows for a paired device"
+created: '2026-12-31T03:02:59.009Z'
+updated: '2026-12-31T03:18:46.495Z'
+description: >-
+  The accounts page, the embedding provider and the Pi model list hide or block
+  actions that the host allows for a paired device
 estimate: S
 ---
 
