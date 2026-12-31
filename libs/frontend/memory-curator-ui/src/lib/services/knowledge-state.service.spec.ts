@@ -910,6 +910,51 @@ describe('KnowledgeStateService', () => {
       expect(service.reviewSourceId()).toBeNull();
     });
 
+    it('keeps the documents of s2 when a verdict on s1 is refused late', async () => {
+      await openReady('s1');
+      let refuse: () => void = () => undefined;
+      rpc.setReviewDecision.mockReturnValue(
+        new Promise((_resolve, reject) => {
+          refuse = () => reject(new Error('Source is locked'));
+        }),
+      );
+
+      const deciding = service.setDecision('doc-of-s1', 'exclude');
+      await openReady('s2');
+      refuse();
+      await deciding;
+
+      expect(service.reviewSourceId()).toBe('s2');
+      expect(shownDocuments()).toEqual(['doc-of-s2']);
+      // The verdict was lost, so the user still has to hear about it.
+      expect(service.error()).toBe('Source is locked');
+    });
+
+    it('keeps the review of s2 open when storing s1 ends late', async () => {
+      await openReady('s1');
+      let stored: () => void = () => undefined;
+      rpc.commitSource.mockReturnValue(
+        new Promise((resolve) => {
+          stored = () =>
+            resolve({
+              storedDocumentCount: 1,
+              storedChunkCount: 4,
+              conceptCount: 1,
+              excludedDocumentCount: 0,
+            });
+        }),
+      );
+
+      const storing = service.commitSource();
+      await openReady('s2');
+      stored();
+      await storing;
+
+      expect(service.commitReceipt()?.sourceTitle).toBe('Source s1');
+      expect(service.reviewSourceId()).toBe('s2');
+      expect(shownDocuments()).toEqual(['doc-of-s2']);
+    });
+
     it('clears the error of a failed read when the next one succeeds', async () => {
       const failing = service.openReview('s1', 'b1');
       reads[0].fail('The read timed out');

@@ -807,6 +807,7 @@ export class KnowledgeStateService implements MessageHandler {
   ): Promise<void> {
     const sourceId = this._reviewSourceId();
     if (sourceId === null) return;
+    const seq = this.reviewSeq;
     const previous = this._reviewDocuments();
     // Optimistic, so the list answers the click at once; the catch puts the
     // previous verdicts back if the host refused.
@@ -824,7 +825,8 @@ export class KnowledgeStateService implements MessageHandler {
       void this.refreshSources();
       void this.reloadBaseTotals();
     } catch (error: unknown) {
-      this._reviewDocuments.set(previous);
+      // Another review may be open by now; its rows are not these.
+      if (seq === this.reviewSeq) this._reviewDocuments.set(previous);
       this._error.set(messageOf(error, 'The decision was not saved.'));
     }
   }
@@ -846,7 +848,8 @@ export class KnowledgeStateService implements MessageHandler {
       // the last one on screen would say "Building the local index" under a
       // receipt that says the work is done.
       this._progress.set(null);
-      this.closeReview();
+      // Another source can be under review by the time this one is stored.
+      if (this._reviewSourceId() === sourceId) this.closeReview();
       await this.refreshSources();
       await this.refreshBases();
     } catch (error: unknown) {
