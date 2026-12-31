@@ -30,6 +30,7 @@
   is removed without a warning when that chat is closed. Text typed while no chat tab exists is not stored.
 - Cross-tab races: the pairing check and the storage call are two steps. An old page that passed the check can still write once under its old id after a new
   pairing; nobody reads that entry, and the next page start removes it. Eviction at 51 entries can drop a chat that another tab updated at the same moment.
+- A voice send for a chat without a composer settles by the revision it started from: when it is accepted, text stored for that chat that the spoken words did not build on is dropped with them (a failed send keeps it). The case needs stored text that is not the start of the spoken words.
 - The token and the pairing id are read when the draft store is created, not when the bridge connects.
 - Newer text kept by a voice send, then shown by a composer that returns while voice stays on, is replaced by the empty voice draft (same on main; see follow-ups).
 
