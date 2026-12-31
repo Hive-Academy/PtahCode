@@ -24,4 +24,7 @@ Also recorded: one `memory:restoreQuarantined` call that matches rows under both
 root (the open folder's and the requested one) restores only the open folder's rows; a second
 identical call restores the rest. Making the call restore both is a small change, not done here.
 
+Also deferred: `knowledge:addSource` on a base that an import still runs (not refused), and the
+size of `knowledge-rpc.handlers.spec.ts` (split it by area).
+
 State: implemented and checked with focused specs; the visual check runs under the coordinator.

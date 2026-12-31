@@ -212,3 +212,4 @@ been visually checked in this run.
   controls) as `⟦U+XXXX⟧` markers, and a row that has any shows a warning while it is closed,
   because Accept works without opening it.
 - Accept uses the open folder's spelling of the workspace root, because the import stored that one.
+  If that restores nothing, the spelling the caller sent is tried, because the list matches it.

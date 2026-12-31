@@ -96,7 +96,8 @@ unscoped with none open) with tier, kind, subject and the full text. The list re
 workspace changes. Every text is shown with hidden characters (tag characters, zero-width
 characters, bidirectional controls) as `⟦U+XXXX⟧` markers, and a row that has any warns while it
 is closed. Per row, Accept calls `memory:restoreQuarantined` with the id and that same root (the
-host restores under the open folder's spelling, the one the import stored), and Discard calls
+host restores under the open folder's spelling, the one the import stored; if that restores
+nothing, the spelling the caller sent is tried), and Discard calls
 `memory:forget`. A bulk restore and the `reason` selector never accept an imported memory. "Accept all" and
 "Discard all" act on the listed set. Acceptance is the only way a memory becomes active, and
 restore queues its vectors, which is the existing path.
