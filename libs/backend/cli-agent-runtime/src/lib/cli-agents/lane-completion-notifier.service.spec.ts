@@ -110,6 +110,8 @@ function createHarness(
     mtime?: number;
     /** Modification time of single files, by absolute path; overrides `mtime`. */
     mtimes?: Record<string, number>;
+    /** Existing paths that are directories, with the size the provider reports for them. */
+    directories?: Record<string, number>;
     sessionActive?: boolean;
     withAdapter?: boolean;
     sendImpl?: () => Promise<void>;
@@ -119,9 +121,13 @@ function createHarness(
 ): Harness {
   // Keys are resolved the same way the notifier resolves a declared path, so
   // the fixture works on a POSIX and a Windows path separator alike.
-  const files = new Map(
-    Object.entries(options.files ?? {}).map(([key, size]) => [p(key), size]),
+  const directories = new Map(
+    Object.entries(options.directories ?? {}).map(([key, size]) => [p(key), size]),
   );
+  const files = new Map([
+    ...Object.entries(options.files ?? {}).map(([key, size]): [string, number] => [p(key), size]),
+    ...directories,
+  ]);
   const mtimes = new Map(
     Object.entries(options.mtimes ?? {}).map(([key, at]) => [p(key), at]),
   );
@@ -131,7 +137,7 @@ function createHarness(
   const stat = jest.fn(async (path: string) => {
     if (options.statThrows) throw new Error('EBUSY');
     return {
-      type: FileType.File,
+      type: directories.has(path) ? FileType.Directory : FileType.File,
       ctime: Date.parse(STARTED_AT),
       mtime: mtimes.get(path) ?? options.mtime ?? Date.parse(COMPLETED_AT),
       size: files.get(path) ?? 0,
@@ -639,6 +645,7 @@ describe('LaneCompletionNotifier.signal', () => {
     const files = {
       exists: jest.fn(async () => true),
       stat: jest.fn(async () => ({
+        type: FileType.File,
         size: 2,
         mtime: Date.parse(STARTED_AT) - 1,
       })),
@@ -846,6 +853,53 @@ describe('LaneCompletionNotifier.signal', () => {
         exists: true,
         writtenAfterSpawn: false,
       });
+    });
+
+    it('never takes a directory for a deliverable file', async () => {
+      const info = () =>
+        createInfo({
+          taskFolder: '.ptah/specs/TASK_1',
+          deliverables: ['.ptah/tmp/x-report.md'],
+        });
+      // Only a fresh directory with a size at the working-directory path: nothing was written.
+      const onlyDirectory = createHarness({
+        directories: { '/ws/.ptah/tmp/x-report.md': 4096 },
+      });
+      const missing = await onlyDirectory.notifier.signal(info());
+      expect(missing.signal?.verdict).toBe('no-deliverable');
+      expect(missing.signal?.deliverables[0]).toEqual({
+        path: p('/ws/.ptah/specs/TASK_1/.ptah/tmp/x-report.md'),
+        exists: false,
+      });
+      // A directory at the preferred path does not hide the real file at the other one.
+      const ahead = createHarness({
+        directories: { '/ws/.ptah/specs/TASK_1/.ptah/tmp/x-report.md': 4096 },
+        files: { '/ws/.ptah/tmp/x-report.md': 9 },
+      });
+      const found = await ahead.notifier.signal(info());
+      expect(found.signal?.verdict).toBe('delivered');
+      expect(found.signal?.deliverables[0]).toMatchObject({
+        path: p('/ws/.ptah/tmp/x-report.md'),
+        bytes: 9,
+      });
+    });
+
+    it('writes the host facts into the envelope tag: session, completion time, per-path check', async () => {
+      const h = createHarness({
+        files: { '/ws/a.md': 9, '/ws/b.md': 0 },
+      });
+      await h.notifier.signal(
+        createInfo({
+          cliSessionId: 'cli-session-1',
+          deliverables: ['a.md', 'b.md', 'c.md'],
+        }),
+      );
+      const tag = (h.envelope() ?? '').split('\n', 1)[0];
+      expect(tag).toContain('cli-session-id="cli-session-1"');
+      expect(tag).toContain(`completed-at="${COMPLETED_AT}"`);
+      expect(tag).toContain(
+        'deliverable-checks="[[&quot;a.md&quot;,&quot;written&quot;],[&quot;b.md&quot;,&quot;empty&quot;],[&quot;c.md&quot;,&quot;missing&quot;]]"',
+      );
     });
 
     it('keeps the task-folder result when no candidate is fresh and non-empty', async () => {

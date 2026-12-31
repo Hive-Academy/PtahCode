@@ -1130,6 +1130,11 @@ export interface LaneCompletionSignal {
   /** First line of the task the lane was given, for recognition only. */
   readonly taskHeadline: string;
   readonly deliverables: readonly LaneDeliverableCheck[];
+  /**
+   * The deliverable paths as the spawn declared them, in the order of `deliverables`. A check
+   * reports the resolved path, which can differ between runs of one declared file.
+   */
+  readonly declaredDeliverables?: readonly string[];
   readonly verdict: LaneCompletionVerdict;
   /**
    * How many `ptah_agent_report` bodies this lane delivered before it exited.

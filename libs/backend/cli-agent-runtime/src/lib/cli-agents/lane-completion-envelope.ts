@@ -24,6 +24,37 @@ function duration(ms: number): string {
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
+/** What the disk check found for one deliverable, as the machine-readable facts name it. */
+function deliverableState(check: LaneDeliverableCheck): string {
+  if (!check.exists) return 'missing';
+  if ((check.bytes ?? 0) === 0) return 'empty';
+  return check.writtenAfterSpawn === false ? 'stale' : 'written';
+}
+
+/**
+ * Facts that a reader may rely on without parsing the text below: the CLI session, the host's
+ * completion time and, per declared deliverable, what the disk check found. They sit in the
+ * opening tag, escaped, so a quoted report in the body cannot forge them.
+ */
+function factAttributes(signal: LaneCompletionSignal): string[] {
+  const declared = signal.declaredDeliverables;
+  return [
+    ...(signal.cliSessionId
+      ? [`cli-session-id="${escape(signal.cliSessionId)}"`]
+      : []),
+    `completed-at="${escape(signal.completedAt)}"`,
+    ...(declared && declared.length === signal.deliverables.length && declared.length > 0
+      ? [
+          `deliverable-checks="${escape(
+            JSON.stringify(
+              signal.deliverables.map((check, index) => [declared[index], deliverableState(check)]),
+            ),
+          )}"`,
+        ]
+      : []),
+  ];
+}
+
 function deliverableLine(check: LaneDeliverableCheck): string {
   if (!check.exists) return `- ${check.path} — MISSING`;
   if ((check.bytes ?? 0) === 0) return `- ${check.path} — EMPTY`;
@@ -101,6 +132,7 @@ export function buildLaneCompletionEnvelope(
     `status="${escape(signal.status)}"`,
     `verdict="${escape(signal.verdict)}"`,
     ...(signal.stopReason ? [`stop-reason="${escape(signal.stopReason)}"`] : []),
+    ...factAttributes(signal),
   ].join(' ');
   const lines: string[] = [
     `Lane ${signal.agentLabel} finished: ${signal.status}` +

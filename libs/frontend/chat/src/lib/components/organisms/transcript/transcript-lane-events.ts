@@ -10,11 +10,10 @@ import type {
   LaneEventRow,
   LaneSlot,
 } from '../../molecules/lane-event/lane-event-row.types';
-import { isCompactionContinuationMessage } from '../../../utils/turn-facts.utils';
 import {
+  laneCompletionOutcome,
   laneRowOutcome,
   type LaneEventMetrics,
-  type LaneRowOutcome,
   type LaneStaleReason,
 } from '../../molecules/lane-event/lane-event-row.presentation';
 
@@ -182,6 +181,9 @@ function laneEventItem(
     status: envelope.status,
     verdict: envelope.verdict,
     stopReason: envelope.stopReason,
+    ...(envelope.cliSessionId ? { cliSessionId: envelope.cliSessionId } : {}),
+    ...(envelope.completedAt !== undefined ? { completedAt: envelope.completedAt } : {}),
+    ...(envelope.deliverableChecks ? { deliverableChecks: envelope.deliverableChecks } : {}),
     body: envelope.body,
     timestamp: message.timestamp,
     messageId: message.id,
@@ -207,87 +209,59 @@ export function newestLaneRowKeys(
   return keys;
 }
 
-/**
- * What ties two lane rows to the same work, with no clock involved: the lane itself, or its CLI
- * session (a resume). A task line is not used: two lanes can share a first line, and a notice's
- * arrival time does not say when its lane ran.
- */
-function laneWorkKeys(row: LaneEventRow, outcome: LaneRowOutcome): string[] {
-  const session = outcome.completion?.cliSessionId?.trim();
-  return [`agent:${row.agentId}`, ...(session ? [`session:${session}`] : [])];
+/** What ties two completions to the same work: the lane, or its CLI session (a resume). Host facts only. */
+function workKeys(agentId: string, event: LaneEventItem): string[] {
+  return [`agent:${agentId}`, ...(event.cliSessionId ? [`session:${event.cliSessionId}`] : [])];
 }
 
-/** A reply from the model: it has an execution tree or was interrupted, unlike a local notice. */
-function isModelReply(message: ExecutionChatMessage): boolean {
-  // The interrupted placeholder has no text; a Stop can also tag a local notice, which has.
-  return Boolean(message.streamingState) || (message.isInterrupted === true && !message.rawContent);
-}
-
-/** A local bubble (failed send, blocked command): the prompt before it never reached the model. */
-function isLocalNotice(message: ExecutionChatMessage | undefined): boolean {
-  return message?.role === 'assistant' && !message.streamingState && Boolean(message.rawContent);
+/** The declared deliverables a completion found written. */
+function writtenPaths(event: LaneEventItem): ReadonlySet<string> {
+  return new Set(
+    (event.deliverableChecks ?? []).filter((fact) => fact.state === 'written').map((fact) => fact.declared.trim()),
+  );
 }
 
 /**
  * Failure cards that are history, by row key. A card that reads as failed, timed out or
- * incomplete (no deliverable) is stale when:
- *  1. `superseded`: a LATER row finished well (completed, not failed, stopped or handed off)
- *     for the same work: the same lane, or the same CLI session (resumed). An incomplete card
- *     (no deliverable) needs the later row to have its deliverables checked and written
- *     (verdict `delivered`): a resume without declared deliverables ends `unverified` and
- *     proves nothing about the missing file. A task line is not used: two lanes can share a
- *     first line, and a notice's arrival time does not say when its lane ran; or
- *  2. `earlier-turn`: a later real user message STARTED a turn after it, so its turn is over.
- *     A user message counts only when a SETTLED assistant message (`settledIds`) follows it:
- *     a streaming reply proves nothing, because the transcript orders a queued prompt, a new
- *     notice and the streaming reply unreliably ([notice, prompt, reply], then [notice, reply,
- *     prompt] once it settles), and a trailing prompt that nothing answered has not started.
- *     A local notice (a failed send, a blocked-command warning) is no reply: a reply has an
- *     execution tree or was interrupted. The compaction continuation summary is not a prompt.
- * A failure of the newest turn that nothing finished afterwards stays current. Stops
- * and budget stops are not failures and are never marked.
+ * incomplete (no deliverable) is `superseded` when another completion of the SAME lane or the
+ * SAME CLI session finished well AFTER it, and, for an incomplete card, that later run shows
+ * every declared path the card lacked (missing, empty or stale) as written.
+ *
+ * Only the host's facts in the envelope tag decide this (agent id, CLI session id, completion
+ * time, the per-path check), never the body text or the arrival order: a late or replayed
+ * notice compares by its completion time. A notice without those facts (older history) is
+ * never superseded and supersedes nothing. Every doubt keeps the card red: an unequal path
+ * spelling, a missing check, equal times. Stops and budget stops are never marked.
  */
 export function staleLaneRows(
-  messages: readonly ExecutionChatMessage[],
   slots: ReadonlyMap<string, LaneSlot>,
-  settledIds: ReadonlySet<string>,
 ): ReadonlyMap<string, LaneStaleReason> {
-  let lastAssistant = -1;
-  messages.forEach((message, index) => {
-    if (message.role === 'assistant' && settledIds.has(message.id) && isModelReply(message)) lastAssistant = index;
-  });
-  const turnOf = new Map<string, number>();
-  let turn = 0;
-  messages.forEach((message, index) => {
-    if (
-      index < lastAssistant &&
-      message.role === 'user' &&
-      !message.inboundPeer &&
-      !isLocalNotice(messages[index + 1]) &&
-      !isCompactionContinuationMessage(message)
-    ) {
-      turn++;
-    }
-    turnOf.set(message.id, turn);
-  });
-  const stale = new Map<string, LaneStaleReason>();
-  const finishedWork = new Set<string>();
-  const deliveredWork = new Set<string>();
   const rows = [...slots.values()].flatMap(laneSlotRows);
-  for (const row of rows.reverse()) {
-    const outcome = laneRowOutcome(row);
-    const keys = laneWorkKeys(row, outcome);
-    if (outcome.finishedWell) {
-      for (const key of keys) finishedWork.add(key);
-      if (outcome.delivered) for (const key of keys) deliveredWork.add(key);
-    } else if (outcome.needsAttention) {
-      const incomplete = outcome.noDeliverable && !outcome.failed && !outcome.timedOut;
-      const proof = incomplete ? deliveredWork : finishedWork;
-      if (keys.some((key) => proof.has(key))) stale.set(row.rowKey, 'superseded');
-      else if ((turnOf.get(row.events[0]?.messageId ?? '') ?? turn) < turn) {
-        stale.set(row.rowKey, 'earlier-turn');
-      }
+  const finishes: { keys: string[]; at: number; written: ReadonlySet<string> }[] = [];
+  for (const row of rows) {
+    for (const event of row.events) {
+      if (event.kind !== 'completed' || event.completedAt === undefined) continue;
+      if (!laneCompletionOutcome(event).finishedWell) continue;
+      finishes.push({ keys: workKeys(row.agentId, event), at: event.completedAt, written: writtenPaths(event) });
     }
+  }
+  const stale = new Map<string, LaneStaleReason>();
+  for (const row of rows) {
+    const outcome = laneRowOutcome(row);
+    const card = outcome.completed;
+    if (!outcome.needsAttention || !card || card.completedAt === undefined) continue;
+    const incomplete = outcome.noDeliverable && !outcome.failed && !outcome.timedOut;
+    const lacking = (card.deliverableChecks ?? []).filter((fact) => fact.state !== 'written').map((fact) => fact.declared.trim());
+    // An incomplete card with no per-path facts cannot be proven replaced.
+    if (incomplete && lacking.length === 0) continue;
+    const keys = workKeys(row.agentId, card);
+    const replaced = finishes.some(
+      (finish) =>
+        finish.at > (card.completedAt as number) &&
+        finish.keys.some((key) => keys.includes(key)) &&
+        (!incomplete || lacking.every((path) => finish.written.has(path))),
+    );
+    if (replaced) stale.set(row.rowKey, 'superseded');
   }
   return stale;
 }

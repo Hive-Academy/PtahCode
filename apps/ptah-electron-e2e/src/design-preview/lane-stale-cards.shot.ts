@@ -1,6 +1,8 @@
 /**
- * Visual check: lane cards of failed lanes that are history read neutral, a current failure stays
- * red or amber. One session replayed through `chat:resume` with four cards; all data is invented.
+ * Visual check: a lane failure that a later run of the same lane finished reads neutral
+ * ("Superseded"); a failure nobody finished stays red, an incomplete one stays amber. The host
+ * facts sit in the tag of each notice (`completed-at`, `cli-session-id`, `deliverable-checks`).
+ * One session replayed through `chat:resume` with four cards; all data is invented.
  *
  *   node scripts/verify.mjs --exec --task lane-stale-cards-visual -- node node_modules/@playwright/test/cli.js test \
  *     --config apps/ptah-electron-e2e/design-preview.config.ts lane-stale-cards.shot
@@ -26,13 +28,16 @@ function notice(
   status: string,
   verdict: string,
   task: string,
+  minute: number,
 ): string {
+  const completedAt = new Date(Date.UTC(2026, 0, 1, 10, minute)).toISOString();
+  const state = verdict === 'delivered' ? 'written' : 'missing';
   const deliverable =
     verdict === 'delivered'
       ? '- report.md — 812 bytes'
       : '- report.md — MISSING';
   return [
-    `<agent-lane-completed agent-id="${agentId}" agent="${agent}" cli="codex" status="${status}" verdict="${verdict}">`,
+    `<agent-lane-completed agent-id="${agentId}" agent="${agent}" cli="codex" status="${status}" verdict="${verdict}" cli-session-id="session-${agentId}" completed-at="${completedAt}" deliverable-checks="[[&quot;report.md&quot;,&quot;${state}&quot;]]">`,
     `Lane ${agent} finished: ${status} (exit code ${status === 'failed' ? 1 : 0}) after 2m 5s.`,
     `Task: ${task}`,
     'Deliverables:',
@@ -94,14 +99,28 @@ function makeSession(): SessionFixture {
   user('u1', 'Review the first change set');
   user(
     'n1',
-    notice('lane-a', 'Codex CLI', 'failed', 'failed', 'Review change set one'),
+    notice(
+      'lane-a',
+      'Codex CLI',
+      'failed',
+      'failed',
+      'Review change set one',
+      1,
+    ),
     'codex · Codex CLI',
   );
   assistant('r1', `${marker} The first review failed.`);
   user('u2', 'Try again and review the second change set');
   user(
     'n2',
-    notice('lane-b', 'Codex G4', 'failed', 'failed', 'Review change set two'),
+    notice(
+      'lane-b',
+      'Codex G4',
+      'failed',
+      'failed',
+      'Review change set two',
+      2,
+    ),
     'codex · Codex G4',
   );
   user(
@@ -112,6 +131,7 @@ function makeSession(): SessionFixture {
       'completed',
       'no-deliverable',
       'Review change set three',
+      3,
     ),
     'codex · Codex G9',
   );
@@ -123,6 +143,7 @@ function makeSession(): SessionFixture {
       'completed',
       'delivered',
       'Review change set two',
+      4,
     ),
     'codex · Codex G4',
   );
@@ -170,7 +191,7 @@ async function setTheme(page: Page, theme: 'dark' | 'light'): Promise<void> {
   await expect(html).toHaveAttribute('data-theme-mode', theme);
 }
 
-test('captures stale and current lane failure cards in both themes', async ({
+test('captures superseded and unfinished lane cards in both themes', async ({
   ui,
   mainWindow: page,
 }) => {
@@ -197,6 +218,18 @@ test('captures stale and current lane failure cards in both themes', async ({
     })),
   );
   console.log(`lane-cards ${JSON.stringify(chips)}`);
+  // Card order is arrival order: an unfinished failure, a failure a later run finished, an
+  // incomplete lane nobody finished, and the run that finished the second lane.
+  expect(chips.map((chip) => chip.tone)).toEqual([
+    'err',
+    'neutral',
+    'need',
+    'done',
+  ]);
+  expect(chips[0].text).toContain('Failed');
+  expect(chips[1].text).toContain('Superseded');
+  expect(chips[2].text).toContain('Incomplete · no deliverable');
+  expect(chips[3].text).toContain('Completed');
 
   for (const theme of ['dark', 'light'] as const) {
     await setTheme(page, theme);

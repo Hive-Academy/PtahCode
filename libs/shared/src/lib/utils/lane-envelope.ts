@@ -39,6 +39,35 @@ export function joinedNoticePartHeader(
 
 export type LaneEnvelopeKind = 'report' | 'completed';
 
+/** What the host's disk check found for one declared deliverable. */
+export type LaneDeliverableState = 'written' | 'missing' | 'empty' | 'stale';
+
+/** One declared deliverable, as the host wrote it at spawn, and what the check found. */
+export interface LaneDeliverableCheckFact {
+  readonly declared: string;
+  readonly state: LaneDeliverableState;
+}
+
+const DELIVERABLE_STATES: readonly string[] = ['written', 'missing', 'empty', 'stale'];
+
+/** The `deliverable-checks` attribute: a JSON array of `[declared, state]`; `undefined` when absent or malformed. */
+function parseDeliverableChecks(value: string | undefined): readonly LaneDeliverableCheckFact[] | undefined {
+  if (!value) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed)) return undefined;
+    const facts: LaneDeliverableCheckFact[] = [];
+    for (const item of parsed) {
+      if (!Array.isArray(item) || typeof item[0] !== 'string' || typeof item[1] !== 'string') return undefined;
+      if (!DELIVERABLE_STATES.includes(item[1])) return undefined;
+      facts.push({ declared: item[0], state: item[1] as LaneDeliverableState });
+    }
+    return facts;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface LaneEnvelope {
   readonly kind: LaneEnvelopeKind;
   /** `agent-id` attribute, or `from` for an SDK subagent message. */
@@ -52,6 +81,17 @@ export interface LaneEnvelope {
   /** `verdict` attribute of a completion envelope. */
   readonly verdict?: string;
   readonly stopReason?: LaneStopReason;
+  /**
+   * Facts the host wrote into the opening tag of a completion envelope. They are the only
+   * source for deciding that a later run replaced an earlier one; the body text is for display.
+   * Absent in envelopes from older builds, which are then never matched with another run.
+   */
+  /** `cli-session-id` attribute: the CLI-native session the lane ran in. */
+  readonly cliSessionId?: string;
+  /** `completed-at` attribute: the host's completion time, epoch ms. */
+  readonly completedAt?: number;
+  /** `deliverable-checks` attribute: the declared deliverables and what the disk check found. */
+  readonly deliverableChecks?: readonly LaneDeliverableCheckFact[];
   /** The text between the opening and the closing tag, trimmed. */
   readonly body: string;
   /** Set for a `<cross-session-message>` from another Claude Code session. */
@@ -155,6 +195,9 @@ export function parseLaneEnvelope(text: string): LaneEnvelope | null {
   const stopReason = LANE_STOP_REASONS.find(
     (reason) => reason === attributes.get('stop-reason'),
   );
+  const cliSessionId = attributes.get('cli-session-id')?.trim();
+  const completedAt = Date.parse(attributes.get('completed-at') ?? '');
+  const deliverableChecks = parseDeliverableChecks(attributes.get('deliverable-checks'));
   return {
     kind: TAG_KIND[match[1]],
     agentId,
@@ -163,6 +206,9 @@ export function parseLaneEnvelope(text: string): LaneEnvelope | null {
     ...(status ? { status } : {}),
     ...(verdict ? { verdict } : {}),
     ...(stopReason ? { stopReason } : {}),
+    ...(cliSessionId ? { cliSessionId } : {}),
+    ...(Number.isFinite(completedAt) ? { completedAt } : {}),
+    ...(deliverableChecks ? { deliverableChecks } : {}),
     body: match[3].trim(),
   };
 }

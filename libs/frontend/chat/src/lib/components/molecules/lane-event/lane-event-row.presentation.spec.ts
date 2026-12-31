@@ -388,11 +388,7 @@ describe('deriveLaneEventPresentation', () => {
 
     const superseded = deriveLaneEventPresentation(failing, null, false, null, 'superseded');
     expect(superseded.chip).toMatchObject({ label: 'Superseded', tone: 'neutral' });
-    expect(superseded.chip.title).toContain('a later lane finished this work');
-
-    const earlier = deriveLaneEventPresentation(failing, null, false, null, 'earlier-turn');
-    expect(earlier.chip).toMatchObject({ label, tone: 'neutral' });
-    expect(earlier.chip.title).toContain('earlier turn');
+    expect(superseded.chip.title).toContain('a later run finished this work');
   });
 
   it('keeps the first Task and CLI Session ID line when a recap repeats the prefixes', () => {
@@ -437,7 +433,6 @@ describe('deriveLaneEventPresentation', () => {
     });
     expect(laneRowOutcome(handedOff).finishedWell).toBe(false);
     expect(laneRowOutcome(row()).finishedWell).toBe(true);
-    expect(laneRowOutcome(row()).delivered).toBe(true);
   });
 
   it('leaves a delivered card alone when a stale reason is passed', () => {

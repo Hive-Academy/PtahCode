@@ -9,6 +9,34 @@ import {
 } from './lane-envelope';
 
 describe('parseLaneEnvelope', () => {
+  it('reads the host facts of a completion tag and ignores malformed ones', () => {
+    const tag = (extra: string) =>
+      `<agent-lane-completed agent-id="a" agent="w" cli="claude" status="completed" verdict="no-deliverable" ${extra}>\nbody\n</agent-lane-completed>`;
+    const good = tag(
+      'cli-session-id="s1" completed-at="2026-11-08T00:00:01.000Z" deliverable-checks="[[&quot;a.md&quot;,&quot;written&quot;],[&quot;b.md&quot;,&quot;missing&quot;]]"',
+    );
+    expect(parseLaneEnvelope(good)).toMatchObject({
+      cliSessionId: 's1',
+      completedAt: Date.parse('2026-11-08T00:00:01.000Z'),
+      deliverableChecks: [
+        { declared: 'a.md', state: 'written' },
+        { declared: 'b.md', state: 'missing' },
+      ],
+    });
+    for (const bad of [
+      'deliverable-checks="not json"',
+      'deliverable-checks="{}"',
+      'deliverable-checks="[[&quot;a.md&quot;,&quot;fine&quot;]]"',
+      'deliverable-checks="[[1,&quot;written&quot;]]"',
+      'completed-at="yesterday"',
+    ]) {
+      const parsed = parseLaneEnvelope(tag(bad));
+      expect(parsed?.deliverableChecks).toBeUndefined();
+      expect(parsed?.completedAt).toBeUndefined();
+    }
+    expect(parseLaneEnvelope(tag(''))?.cliSessionId).toBeUndefined();
+  });
+
   it('reads a typed stop reason from a completion envelope', () => {
     const text =
       '<agent-lane-completed agent-id="a" agent="worker" cli="claude" status="stopped" verdict="delivered" stop-reason="budget">\nDone\n</agent-lane-completed>';

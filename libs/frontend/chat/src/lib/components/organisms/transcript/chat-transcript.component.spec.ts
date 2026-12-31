@@ -82,106 +82,41 @@ describe('ChatTranscriptComponent — lane event slots', () => {
 
   it('renders a failed lane card as superseded once the same lane finished later', () => {
     const h = makeHarness(signal(true));
-    const notice = (id: string, verdict: string) =>
+    const notice = (id: string, verdict: string, at: number) =>
       createExecutionChatMessage({
         id,
         role: 'user',
         timestamp: Number(id.slice(1)),
         inboundPeer: { label: 'codex · Glm' },
-        rawContent: `<agent-lane-completed agent-id="lane-1" agent="Glm" cli="codex" status="${verdict === 'failed' ? 'failed' : 'completed'}" verdict="${verdict}">Body</agent-lane-completed>`,
+        rawContent: `<agent-lane-completed agent-id="lane-1" agent="Glm" cli="codex" status="${verdict === 'failed' ? 'failed' : 'completed'}" verdict="${verdict}" completed-at="2026-01-01T00:00:${String(at).padStart(2, '0')}.000Z">Body</agent-lane-completed>`,
       });
+    const chipOf = (index: number) =>
+      (h.fixture.nativeElement as HTMLElement).querySelectorAll('[data-testid="lane-event-chip"]')[index];
     h.messagesSig.set([
-      notice('m1', 'failed'),
+      notice('m1', 'failed', 10),
       createExecutionChatMessage({ id: 'm2', role: 'assistant', timestamp: 2 }),
-      notice('m3', 'delivered'),
+      notice('m3', 'delivered', 20),
     ]);
     h.fixture.detectChanges();
-    const chips = [
-      ...(h.fixture.nativeElement as HTMLElement).querySelectorAll(
-        '[data-testid="lane-event-chip"]',
-      ),
-    ].map((chip) => chip.textContent?.trim());
-    expect(chips).toEqual([
-      expect.stringContaining('Superseded'),
-      expect.stringContaining('Completed'),
-    ]);
-  });
-
-  it('renders a failure of an answered earlier turn without the alarm tone', () => {
-    const failed = (id: string) =>
-      createExecutionChatMessage({
-        id,
-        role: 'user',
-        timestamp: Number(id.slice(1)),
-        inboundPeer: { label: 'codex · Glm' },
-        rawContent: `<agent-lane-completed agent-id="lane-1" agent="Glm" cli="codex" status="failed" verdict="failed">Body</agent-lane-completed>`,
-      });
-    const prompt = (id: string, at: number) =>
-      createExecutionChatMessage({ id, role: 'user', timestamp: at, rawContent: 'Go on' });
-    const reply = (id: string, at: number) =>
-      createExecutionChatMessage({
-        id,
-        role: 'assistant',
-        timestamp: at,
-        streamingState: createExecutionNode({ id, type: 'message', status: 'complete' }),
-      });
-    const h = makeHarness(signal(true));
-    // The old rule keyed on this input (a live SDK query, true for most live tabs).
-    h.fixture.componentRef.setInput('isSessionActive', true);
-    const alarming = (messages: ReturnType<typeof failed>[]) => {
-      h.messagesSig.set(messages);
-      h.fixture.detectChanges();
-      return (h.fixture.nativeElement as HTMLElement)
-        .querySelector('[data-testid="lane-event-chip"]')!
-        .classList.contains('text-state-err');
-    };
-    expect(alarming([failed('m1')])).toBe(true);
-    expect(
-      alarming([prompt('m0', 0), failed('m1'), prompt('m2', 2), reply('m3', 3)]),
-    ).toBe(false);
-    // A failed send is a local notice, not a reply: no turn started, so the failure stays red.
-    const localNotice = createExecutionChatMessage({
-      id: 'm4',
-      role: 'assistant',
-      timestamp: 4,
-      rawContent: 'Message delivery failed.',
-    });
-    expect(
-      alarming([failed('m1'), prompt('m2', 2), localNotice]),
-    ).toBe(true);
-  });
-
-  it('freezes the stale marks while the pane is hidden', () => {
-    const surface = signal(true);
-    const h = makeHarness(surface);
-    const failed = createExecutionChatMessage({
+    expect(chipOf(0).textContent).toContain('Superseded');
+    expect(chipOf(0).classList.contains('text-state-err')).toBe(false);
+    expect(chipOf(1).textContent).toContain('Completed');
+    // Without the host facts the failure stays red.
+    const legacyFailure = createExecutionChatMessage({
       id: 'm1',
       role: 'user',
       timestamp: 1,
       inboundPeer: { label: 'codex · Glm' },
-      rawContent: `<agent-lane-completed agent-id="lane-1" agent="Glm" cli="codex" status="failed" verdict="failed">Body</agent-lane-completed>`,
+      rawContent: '<agent-lane-completed agent-id="lane-1" agent="Glm" cli="codex" status="failed" verdict="failed">Body</agent-lane-completed>',
     });
-    const prompt = createExecutionChatMessage({ id: 'm2', role: 'user', timestamp: 2, rawContent: 'Go on' });
-    const reply = createExecutionChatMessage({
-      id: 'm3',
-      role: 'assistant',
-      timestamp: 3,
-      streamingState: createExecutionNode({ id: 'm3', type: 'message', status: 'complete' }),
-    });
-    const red = () =>
-      (h.fixture.nativeElement as HTMLElement)
-        .querySelector('[data-testid="lane-event-chip"]')!
-        .classList.contains('text-state-err');
-    h.messagesSig.set([failed, prompt]);
+    h.messagesSig.set([
+      legacyFailure,
+      createExecutionChatMessage({ id: 'm2', role: 'assistant', timestamp: 2 }),
+      notice('m3', 'delivered', 20),
+    ]);
     h.fixture.detectChanges();
-    expect(red()).toBe(true);
-    surface.set(false);
-    h.messagesSig.set([failed, prompt, reply]);
-    h.fixture.detectChanges();
-    expect(red()).toBe(true);
-    surface.set(true);
-    h.fixture.detectChanges();
-    expect(red()).toBe(false);
+    expect(chipOf(0).textContent).toContain('Failed');
+    expect(chipOf(0).classList.contains('text-state-err')).toBe(true);
   });
 
   it('renders a joined notice batch as lane rows with its carried note, and a broken batch as a message', () => {

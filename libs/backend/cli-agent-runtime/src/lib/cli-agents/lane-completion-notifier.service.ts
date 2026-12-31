@@ -38,6 +38,7 @@ import { SessionHandoffAckStore } from '../session-children/session-handoff-ack.
 import { deliveryTarget } from '../session-children/session-handoff-lineage';
 import { TOKENS, Logger } from '@ptah-extension/vscode-core';
 import {
+  FileType,
   PLATFORM_TOKENS,
   type IFileSystemProvider,
 } from '@ptah-extension/platform-core';
@@ -182,6 +183,8 @@ export async function checkLaneDeliverable(
     try {
       if (!(await fileSystem.exists(candidate))) continue;
       const stat = await fileSystem.stat(candidate);
+      // A directory is never a deliverable file, whatever its size or mtime says.
+      if (stat.type !== FileType.File) continue;
       found.push({ path: candidate, size: stat.size, mtime: stat.mtime });
     } catch (error: unknown) {
       onError(candidate, error);
@@ -1603,6 +1606,7 @@ export class LaneCompletionNotifier {
       ...(info.taskFolder ? { taskFolder: info.taskFolder } : {}),
       taskHeadline: headline(info.task),
       deliverables,
+      declaredDeliverables: info.deliverables ?? [],
       verdict: LaneCompletionNotifier.verdictOf(
         info.status,
         info.stopReason,

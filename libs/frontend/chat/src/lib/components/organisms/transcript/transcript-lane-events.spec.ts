@@ -3,7 +3,6 @@ import {
   laneEnvelopePeerLabel,
   parseJoinedLaneNotices,
   type ExecutionChatMessage,
-  type ExecutionNode,
 } from '@ptah-extension/shared';
 import {
   groupLaneEvents,
@@ -27,10 +26,8 @@ const envelope = (
     rawContent: `<agent-${kind === 'report' ? 'report' : 'lane-completed'} agent-id="${agentId}" agent="Agent ${agentId}" cli="codex">Body ${id}</agent-${kind === 'report' ? 'report' : 'lane-completed'}>`,
     ...(peer ? { inboundPeer: { label: 'codex · Agent' } } : {}),
   });
-// A model reply carries an execution tree; a local notice does not.
-const replyTree = { id: 'tree' } as unknown as ExecutionNode;
 const assistant = (id: string): ExecutionChatMessage =>
-  createExecutionChatMessage({ id, role: 'assistant', timestamp: 10, streamingState: replyTree });
+  createExecutionChatMessage({ id, role: 'assistant', timestamp: 10 });
 const sdkEnvelope = (
   id: string,
   from = 'ad589f82c811f90e5',
@@ -427,290 +424,201 @@ describe('groupLaneEvents with a joined notice batch', () => {
 });
 
 describe('staleLaneRows', () => {
-  const completion = (
-    id: string,
-    agentId: string,
-    verdict: string,
-    task: string,
-    status = verdict === 'failed' ? 'failed' : 'completed',
-    session = `session-${agentId}`,
-    duration = '10s',
-  ): ExecutionChatMessage =>
-    createExecutionChatMessage({
+  interface Facts {
+    /** Producer completion time, in seconds after a fixed epoch. */
+    at?: number;
+    session?: string;
+    /** Declared deliverables and what the disk check found. */
+    checks?: [string, 'written' | 'missing' | 'empty' | 'stale'][];
+    status?: string;
+    /** Text appended to the body, as a lane's own quoted report would be. */
+    quoted?: string;
+  }
+  const isoAt = (at: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, at)).toISOString();
+  const attr = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+  /** A completion notice. Arrival order is the order of the list; the producer time is `facts.at`. */
+  const finish = (id: string, agentId: string, verdict: string, facts: Facts = {}): ExecutionChatMessage => {
+    const status = facts.status ?? (verdict === 'failed' ? 'failed' : 'completed');
+    const tag = [
+      `agent-id="${agentId}"`,
+      `agent="Agent ${agentId}"`,
+      'cli="codex"',
+      `status="${status}"`,
+      `verdict="${verdict}"`,
+      ...(facts.session ? [`cli-session-id="${facts.session}"`] : []),
+      ...(facts.at !== undefined ? [`completed-at="${isoAt(facts.at)}"`] : []),
+      ...(facts.checks
+        ? [`deliverable-checks="${attr(JSON.stringify(facts.checks))}"`]
+        : []),
+    ].join(' ');
+    return createExecutionChatMessage({
       id,
       role: 'user',
-      // m2 lands at 200 s, m4 at 400 s, so a 10 s lane that ends at m4 started after m2 ended.
-      timestamp: (Number(id.replace(/\D/g, '')) || 1) * 100_000,
-      rawContent: `<agent-lane-completed agent-id="${agentId}" agent="Agent ${agentId}" cli="codex" status="${status}" verdict="${verdict}">Lane Agent ${agentId} finished: ${status} (exit code 0) after ${duration}.\nTask: ${task}\nCLI Session ID: ${session} — pass it as resume_session_id to continue this lane instead of respawning it.</agent-lane-completed>`,
+      timestamp: Number(id.replace(/\D/g, '')) || 1,
+      rawContent: `<agent-lane-completed ${tag}>Lane Agent ${agentId} finished: ${status} (exit code 0) after 10s.\nTask: Review\n${facts.quoted ?? ''}</agent-lane-completed>`,
       inboundPeer: { label: 'codex · Agent' },
     });
-  const userPrompt = (id: string): ExecutionChatMessage =>
-    createExecutionChatMessage({ id, role: 'user', timestamp: Number(id.replace(/\D/g, '')) || 1, rawContent: 'Go on' });
-  /** `streaming` lists assistant ids that are not settled yet; every other message is. */
-  const staleOf = (messages: readonly ExecutionChatMessage[], streaming: readonly string[] = []) =>
-    Object.fromEntries(
-      staleLaneRows(
-        messages,
-        groupLaneEvents(messages, new Set()),
-        new Set(messages.map((message) => message.id).filter((id) => !streaming.includes(id))),
-      ),
-    );
+  };
+  const reply = (id: string) => assistant(id);
+  const staleOf = (messages: readonly ExecutionChatMessage[]) =>
+    Object.fromEntries(staleLaneRows(groupLaneEvents(messages, new Set())));
 
-  it('keeps a failure of the current turn that nothing finished afterwards', () => {
+  it('keeps a failure red when nothing finished the work', () => {
     expect(
       staleOf([
-        userPrompt('m1'),
-        completion('m2', 'a', 'failed', 'Review G4'),
-        completion('m3', 'b', 'no-deliverable', 'Review G9'),
+        finish('m1', 'a', 'failed', { at: 10, session: 's1' }),
+        finish('m2', 'b', 'delivered', { at: 20, session: 's2' }),
       ]),
     ).toEqual({});
   });
 
-  it('keeps a failure red when a later notice shares only the task line', () => {
-    // Even a notice that arrives long after the failure says nothing about when its lane ran:
-    // b may have run in parallel and been replayed late, so only a lane or session match counts.
+  it('never matches a notice that lacks the host facts, in either role', () => {
+    const failed = finish('m1', 'a', 'failed', { at: 10, session: 's1' });
+    const delivered = finish('m3', 'a', 'delivered', { at: 20, session: 's1' });
+    const legacyFailed = finish('m1', 'a', 'failed');
+    const legacyDelivered = finish('m3', 'a', 'delivered');
+    expect(staleOf([legacyFailed, reply('m2'), legacyDelivered])).toEqual({});
+    expect(staleOf([failed, reply('m2'), legacyDelivered])).toEqual({});
+    expect(staleOf([legacyFailed, reply('m2'), delivered])).toEqual({});
+    // Control: with the facts on both sides the same shape is superseded.
+    expect(staleOf([failed, reply('m2'), delivered])).toEqual({ m1: 'superseded' });
+  });
+
+  it('marks a failure superseded by a later run of the same lane', () => {
     expect(
       staleOf([
-        userPrompt('m1'),
-        completion('m2', 'a', 'failed', 'Review G4'),
-        completion('m3', 'b', 'delivered', '  review g4 ', 'completed', 'session-b', '5s'),
+        finish('m1', 'a', 'failed', { at: 10 }),
+        reply('m2'),
+        finish('m3', 'a', 'delivered', { at: 20 }),
+      ]),
+    ).toEqual({ m1: 'superseded' });
+  });
+
+  it('marks a failure superseded by a resume on the same CLI session, and only that session', () => {
+    const failed = finish('m1', 'a', 'failed', { at: 10, session: 'shared' });
+    expect(
+      staleOf([failed, finish('m2', 'b', 'delivered', { at: 20, session: 'shared' })]),
+    ).toEqual({ m1: 'superseded' });
+    expect(
+      staleOf([failed, finish('m2', 'b', 'delivered', { at: 20, session: 'other' })]),
+    ).toEqual({});
+  });
+
+  it('compares the producer completion time, not the arrival order, in both permutations', () => {
+    const old = (id: string, verdict: string) => finish(id, 'a', verdict, { at: 10, session: 's' });
+    const recent = (id: string, verdict: string) => finish(id, 'a', verdict, { at: 30, session: 's' });
+    // The success finished later than the failure: superseded whichever notice arrives first.
+    expect(staleOf([old('m1', 'failed'), reply('m2'), recent('m3', 'delivered')])).toEqual({ m1: 'superseded' });
+    expect(staleOf([recent('m1', 'delivered'), reply('m2'), old('m3', 'failed')])).toEqual({ m3: 'superseded' });
+    // The success finished EARLIER than the failure: the failure is the newer run and stays red.
+    expect(staleOf([old('m1', 'delivered'), reply('m2'), recent('m3', 'failed')])).toEqual({});
+    expect(staleOf([recent('m1', 'failed'), reply('m2'), old('m3', 'delivered')])).toEqual({});
+  });
+
+  it('compares completions that merge into one card by their completion time', () => {
+    // The same lane, two notices in a row: one card, showing the newest arrival.
+    expect(
+      staleOf([
+        finish('m1', 'a', 'delivered', { at: 40 }),
+        finish('m2', 'a', 'failed', { at: 30 }),
+      ]),
+    ).toEqual({ m1: 'superseded' });
+    expect(
+      staleOf([
+        finish('m1', 'a', 'delivered', { at: 20 }),
+        finish('m2', 'a', 'failed', { at: 30 }),
       ]),
     ).toEqual({});
   });
 
-  it('marks a failure superseded when a later lane resumed the same CLI session', () => {
+  it('keeps a failure red at equal completion times', () => {
     expect(
       staleOf([
-        userPrompt('m1'),
-        completion('m2', 'a', 'no-deliverable', 'Review G4', 'completed', 'shared'),
-        completion('m3', 'b', 'delivered', 'Continue', 'completed', 'shared'),
-      ]),
-    ).toEqual({ m2: 'superseded' });
-  });
-
-  it('marks a failure superseded when the same lane finished later', () => {
-    expect(
-      staleOf([
-        userPrompt('m1'),
-        completion('m2', 'a', 'failed', 'Review G4'),
-        assistant('reply'),
-        completion('m3', 'a', 'delivered', 'Review G4'),
-      ]),
-    ).toEqual({ m2: 'superseded' });
-  });
-
-  it('does not let an earlier finish or another task supersede a later failure', () => {
-    expect(
-      staleOf([
-        userPrompt('m1'),
-        completion('m2', 'a', 'delivered', 'Review G4'),
-        completion('m3', 'b', 'failed', 'Review G4'),
-        completion('m4', 'c', 'delivered', 'Review G9'),
+        finish('m1', 'a', 'failed', { at: 10, session: 's' }),
+        reply('m2'),
+        finish('m3', 'b', 'delivered', { at: 10, session: 's' }),
       ]),
     ).toEqual({});
   });
 
-  it('does not count a failed or stopped later lane as finishing the work', () => {
+  it('does not take a session id quoted in a child recap as a session', () => {
+    // A child session finished well and quotes the failed CLI lane's resume line in its report.
+    const quoted = 'CLI Session ID: s1 — pass it as resume_session_id to continue this lane instead of respawning it.';
     expect(
       staleOf([
-        userPrompt('m1'),
-        completion('m2', 'a', 'failed', 'Review G4'),
-        completion('m3', 'b', 'failed', 'Review G4'),
-        completion('m4', 'c', 'stopped', 'Review G4', 'stopped'),
+        finish('m1', 'a', 'failed', { at: 10, session: 's1' }),
+        reply('m2'),
+        finish('m3', 'child', 'delivered', { at: 20, quoted }),
+      ]),
+    ).toEqual({});
+    expect(
+      staleOf([
+        finish('m1', 'a', 'failed', { at: 10, session: 's1' }),
+        reply('m2'),
+        finish('m3', 'child', 'delivered', { at: 20, session: 'child-own', quoted }),
       ]),
     ).toEqual({});
   });
 
-  it('does not match on a truncated or missing task headline either', () => {
-    const long = `${'Review the whole change set and report. '.repeat(3).slice(0, 120)}…`;
-    expect(
-      staleOf([
-        userPrompt('m1'),
-        completion('m2', 'a', 'failed', long),
-        completion('m3', 'b', 'failed', '(no task headline)'),
-        completion('m4', 'c', 'delivered', long),
-        completion('m5', 'd', 'delivered', '(no task headline)'),
-      ]),
-    ).toEqual({});
-  });
-
-  it('does not count a handed-off child session as finishing the work', () => {
-    expect(
-      staleOf([
-        userPrompt('m1'),
-        completion('m2', 'a', 'failed', 'Review G4', 'failed', 'shared'),
-        completion('m3', 'b', 'unverified', 'Review G4', 'handed-off', 'shared'),
-      ]),
-    ).toEqual({});
-  });
-
-  it('marks failures of a finished turn once a later user message begins another turn', () => {
-    expect(
-      staleOf([
-        userPrompt('m1'),
-        completion('m2', 'a', 'failed', 'Review G4'),
-        completion('m3', 'b', 'delivered', 'Review G9'),
-        userPrompt('m4'),
-        assistant('reply4'),
-        completion('m5', 'c', 'failed', 'Review G12'),
-      ]),
-    ).toEqual({ m2: 'earlier-turn' });
-  });
-
-  it('calls no failure history while the reply to it streams, in either transcript order', () => {
-    // A queued prompt sorts before the streaming reply to the failure: [N, P, R]; once the
-    // reply settles the order is [N, R, P]. Neither order may flip the card.
-    const queued = [
-      userPrompt('m1'),
-      assistant('reply1'),
-      completion('m2', 'a', 'failed', 'Review G4'),
-      userPrompt('m3'),
-      assistant('reply3'),
-    ];
-    expect(staleOf(queued, ['reply3'])).toEqual({});
-    const settled = [
-      userPrompt('m1'),
-      assistant('reply1'),
-      completion('m2', 'a', 'failed', 'Review G4'),
-      assistant('reply3'),
-      userPrompt('m3'),
-    ];
-    expect(staleOf(settled)).toEqual({});
-  });
-
-  it('does not take a local notice for a reply that started a turn', () => {
-    // A failed send appends an assistant bubble with no execution tree after the prompt.
-    const notice = createExecutionChatMessage({
-      id: 'local1',
-      role: 'assistant',
-      timestamp: 9,
-      rawContent: 'Message delivery failed.',
+  it('keeps an incomplete card unless the later run shows the same missing paths as written', () => {
+    const incomplete = finish('m1', 'a', 'no-deliverable', {
+      at: 10,
+      session: 's',
+      checks: [
+        ['report.md', 'missing'],
+        ['notes.md', 'written'],
+      ],
     });
+    const retry = (checks: [string, 'written' | 'missing' | 'empty' | 'stale'][] | undefined) =>
+      finish('m3', 'b', checks ? 'delivered' : 'unverified', { at: 20, session: 's', ...(checks ? { checks } : {}) });
+    // A resume with no checks, or one that wrote a different file, proves nothing about report.md.
+    expect(staleOf([incomplete, reply('m2'), retry(undefined)])).toEqual({});
+    expect(staleOf([incomplete, reply('m2'), retry([['other.md', 'written']])])).toEqual({});
+    expect(staleOf([incomplete, reply('m2'), retry([['/ws/report.md', 'written']])])).toEqual({});
+    // The retry that writes the lacking file clears it.
+    expect(staleOf([incomplete, reply('m2'), retry([['report.md', 'written']])])).toEqual({ m1: 'superseded' });
+  });
+
+  it('keeps an incomplete card that has no per-path facts', () => {
     expect(
       staleOf([
-        userPrompt('m1'),
-        assistant('reply1'),
-        completion('m2', 'a', 'failed', 'Review G4'),
-        userPrompt('m3'),
-        notice,
+        finish('m1', 'a', 'no-deliverable', { at: 10, session: 's' }),
+        reply('m2'),
+        finish('m3', 'b', 'delivered', { at: 20, session: 's', checks: [['report.md', 'written']] }),
       ]),
     ).toEqual({});
   });
 
-  it('does not count a prompt that only got a local notice as a started turn', () => {
-    const notice = createExecutionChatMessage({
-      id: 'local1',
-      role: 'assistant',
-      timestamp: 9,
-      rawContent: 'The /cost command is not available here.',
-    });
-    // The reply after the notice answers the failure itself, not the blocked command.
+  it('treats an empty or stale path like a missing one', () => {
+    for (const state of ['empty', 'stale'] as const) {
+      expect(
+        staleOf([
+          finish('m1', 'a', 'no-deliverable', { at: 10, session: 's', checks: [['report.md', state]] }),
+          reply('m2'),
+          finish('m3', 'b', 'delivered', { at: 20, session: 's', checks: [['report.md', 'written']] }),
+        ]),
+      ).toEqual({ m1: 'superseded' });
+    }
+  });
+
+  it('lets an unverified resume clear a crash, but not a stop, a handoff or another failure', () => {
+    const crash = finish('m1', 'a', 'failed', { at: 10, session: 's' });
+    expect(staleOf([crash, reply('m2'), finish('m3', 'b', 'unverified', { at: 20, session: 's' })])).toEqual({ m1: 'superseded' });
+    for (const later of [
+      finish('m3', 'b', 'stopped', { at: 20, session: 's', status: 'stopped' }),
+      finish('m3', 'b', 'unverified', { at: 20, session: 's', status: 'handed-off' }),
+      finish('m3', 'b', 'failed', { at: 20, session: 's' }),
+    ]) {
+      expect(staleOf([crash, reply('m2'), later])).toEqual({});
+    }
+  });
+
+  it('never marks a stop or a delivered card', () => {
     expect(
       staleOf([
-        userPrompt('m1'),
-        completion('m2', 'a', 'failed', 'Review G4'),
-        userPrompt('m3'),
-        notice,
-        assistant('reply1'),
-      ]),
-    ).toEqual({});
-  });
-
-  it('does not take an interrupted local notice for a reply', () => {
-    const interruptedNotice = createExecutionChatMessage({
-      id: 'local2',
-      role: 'assistant',
-      timestamp: 9,
-      rawContent: 'Message delivery failed.',
-      isInterrupted: true,
-    });
-    expect(
-      staleOf([
-        userPrompt('m1'),
-        assistant('reply1'),
-        completion('m2', 'a', 'failed', 'Review G4'),
-        userPrompt('m3'),
-        interruptedNotice,
-      ]),
-    ).toEqual({});
-  });
-
-  it('keeps an old failure neutral while a later turn streams', () => {
-    expect(
-      staleOf(
-        [
-          userPrompt('m1'),
-          completion('m2', 'a', 'failed', 'Review G4'),
-          userPrompt('m3'),
-          assistant('reply3'),
-          userPrompt('m4'),
-          assistant('reply4'),
-        ],
-        ['reply4'],
-      ),
-    ).toEqual({ m2: 'earlier-turn' });
-  });
-
-  it('does not end the turn of a failure for a prompt that is still queued behind it', () => {
-    // A notice is placed BEFORE a queued prompt, and that prompt has not started a turn.
-    expect(
-      staleOf([
-        userPrompt('m1'),
-        assistant('reply1'),
-        completion('m2', 'a', 'failed', 'Review G4'),
-        userPrompt('m3'),
-      ]),
-    ).toEqual({});
-  });
-
-  it('does not count the compaction continuation summary as a new turn', () => {
-    const summary = createExecutionChatMessage({
-      id: 'm3',
-      role: 'user',
-      timestamp: 3,
-      rawContent: 'This session is being continued from a previous conversation that ran out of context.',
-    });
-    expect(
-      staleOf([
-        userPrompt('m1'),
-        assistant('reply1'),
-        completion('m2', 'a', 'failed', 'Review G4'),
-        summary,
-        assistant('reply3'),
-      ]),
-    ).toEqual({});
-  });
-
-  it('keeps an incomplete card current when the resume is unverified, and clears it when delivered', () => {
-    const base = [
-      userPrompt('m1'),
-      completion('m2', 'a', 'no-deliverable', 'Review G4', 'completed', 'shared'),
-    ];
-    expect(
-      staleOf([...base, completion('m3', 'b', 'unverified', 'Continue', 'completed', 'shared')]),
-    ).toEqual({});
-    expect(
-      staleOf([...base, completion('m3', 'b', 'delivered', 'Continue', 'completed', 'shared')]),
-    ).toEqual({ m2: 'superseded' });
-  });
-
-  it('lets an unverified resume clear a crash', () => {
-    expect(
-      staleOf([
-        userPrompt('m1'),
-        completion('m2', 'a', 'failed', 'Review G4', 'failed', 'shared'),
-        completion('m3', 'b', 'unverified', 'Continue', 'completed', 'shared'),
-      ]),
-    ).toEqual({ m2: 'superseded' });
-  });
-
-  it('never marks a stop or a delivered lane', () => {
-    expect(
-      staleOf([
-        userPrompt('m1'),
-        completion('m2', 'a', 'stopped', 'Review G4', 'stopped'),
-        completion('m3', 'b', 'delivered', 'Review G9'),
-        userPrompt('m4'),
+        finish('m1', 'a', 'stopped', { at: 10, session: 's', status: 'stopped' }),
+        reply('m2'),
+        finish('m3', 'b', 'delivered', { at: 20, session: 's' }),
       ]),
     ).toEqual({});
   });
