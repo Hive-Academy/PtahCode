@@ -283,6 +283,47 @@ describe('AgentProcessManager desktop grant check at launch', () => {
     expect(clearTimer).toHaveBeenCalledWith(admissionTimer);
   });
 
+  it('refuses a message to a lane while a grant is active, before the lane is read', async () => {
+    const { manager } = makeHarness();
+    const route = jest.spyOn(AgentMessageRouter.prototype, 'route');
+    grantActive = true;
+
+    for (const delivery of ['queue', 'now', 'steer'] as const) {
+      await expect(
+        manager.sendToAgent('any-lane', 'hello', delivery),
+      ).rejects.toMatchObject({
+        message: REFUSAL,
+        errorCode: 'DESKTOP_GRANT_ACTIVE',
+      });
+    }
+    // An unknown lane would answer `not_found`: the refusal came first.
+    expect(route).not.toHaveBeenCalled();
+    route.mockRestore();
+  });
+
+  it('refuses a new turn or a queued message flush while a grant is active', async () => {
+    const { manager } = makeHarness();
+    grantActive = true;
+
+    await expect(
+      manager.continueConversation('any-lane', 'queued text'),
+    ).rejects.toMatchObject({
+      message: REFUSAL,
+      errorCode: 'DESKTOP_GRANT_ACTIVE',
+    });
+  });
+
+  it('answers a message to an unknown lane as before when no grant is active', async () => {
+    const { manager } = makeHarness();
+
+    await expect(
+      manager.sendToAgent('any-lane', 'hello'),
+    ).rejects.toMatchObject({ code: 'not_found' });
+    await expect(
+      manager.continueConversation('any-lane', 'hello'),
+    ).rejects.toMatchObject({ code: 'not_found' });
+  });
+
   it('lets a handle launch pass with no grant active', () => {
     const { manager } = makeHarness();
     const ticket = manager.beginSpawn(request);

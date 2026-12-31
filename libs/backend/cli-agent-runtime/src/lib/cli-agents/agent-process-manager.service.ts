@@ -298,6 +298,18 @@ function assertNoDesktopGrantAtLaunch(): void {
   // Nothing waits for an answer at a launch, so the banner is not told.
   desktopApprovalGuard.assertAtLaunch('ptah_agent_spawn');
 }
+/**
+ * Refuses a message to a lane while a desktop grant is active or pending. It
+ * asks the same guard and class (`ptah_agent_message`) as the entry check of
+ * the message tool, so a message that was queued before the grant, or that
+ * reached another path to this point, does not reach a lane during it. Nothing
+ * waits for an answer, so the banner is not told.
+ *
+ * @throws RpcUserError with code `DESKTOP_GRANT_ACTIVE`
+ */
+function assertNoDesktopGrantAtMessage(): void {
+  desktopApprovalGuard.assertAtLaunch('ptah_agent_message');
+}
 /** How much of a failed lane's output tail the limit classifier reads. */
 const LIMIT_CLASSIFIER_TAIL_CHARS = 16 * 1024;
 /** Error segments the classifier reads, newest first, and each one's cap. */
@@ -4020,6 +4032,9 @@ export class AgentProcessManager {
     allowPartialTurnLoss = false,
     input: RouteTurnInput = {},
   ): Promise<AgentMessageOutcome> {
+    // First, before the lane or its turn is touched: an interrupt that a
+    // refused message asked for must not happen.
+    assertNoDesktopGrantAtMessage();
     const pi = AgentSpawnEnvironment.piCall;
     pi?.check();
     const tracked = this.agents.get(agentId);
@@ -4414,6 +4429,9 @@ export class AgentProcessManager {
     turnRequest?: LaneTurnRequest,
     rawBody?: string,
   ): Promise<void> {
+    // A queued message or a new turn reaches the lane only when no grant
+    // holds the desktop. A refused queued message fails and keeps its body.
+    assertNoDesktopGrantAtMessage();
     const tracked = this.agents.get(agentId);
     if (!tracked) {
       throw new AgentContinueError('not_found', `Agent not found: ${agentId}`);
