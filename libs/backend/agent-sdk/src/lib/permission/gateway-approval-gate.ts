@@ -28,11 +28,22 @@ import {
   hasPtahMcpToolPrefix,
   PTAH_MCP_TOOL_PREFIX,
 } from '@ptah-extension/platform-core';
+import {
+  APPROVAL_EXPIRED,
+  isPermissionResult,
+  type ApprovalContext,
+} from './prompt-settlement';
 
 /**
- * Seconds the CLI waits on the held `PreToolUse` call. A hook that times out
- * gives no decision, which would let an allow rule run the call, so the hook
- * denies on its own deadline shortly before this limit.
+ * Seconds the CLI waits on the held `PreToolUse` call. The tested CLIs block a
+ * call whose hook times out (a hook with no value gets 600 s), so the limit
+ * itself is safe. The hook still denies on its own deadline shortly before it,
+ * so the user and the model get a clear reason and the prompt is closed.
+ *
+ * A hook that throws or returns invalid output is different: without
+ * `onFailure: 'block'` the CLI lets the call go on. The query options set that
+ * option only for verified CLI versions, so this hook must always return a
+ * valid decision by itself.
  */
 export const GATEWAY_APPROVAL_HOOK_TIMEOUT_SECONDS = 3600;
 const HOOK_DEADLINE_MARGIN_MS = 30_000;
@@ -117,7 +128,7 @@ export function createGatewayApprovalGate(
     return known;
   };
 
-  const hook: HookCallback = async (hookInput, toolUseId, { signal }) => {
+  const decide: HookCallback = async (hookInput, toolUseId, { signal }) => {
     if (
       hookInput.hook_event_name !== 'PreToolUse' ||
       !isGatewayTool(hookInput.tool_name)
@@ -128,6 +139,7 @@ export function createGatewayApprovalGate(
     const id = hookInput.tool_use_id ?? toolUseId;
     const input = (hookInput.tool_input ?? {}) as Record<string, unknown>;
     const agentID = (hookInput as { agent_id?: unknown }).agent_id;
+    const startedAt = Date.now();
     // The prompt gets its own signal: the deadline aborts it, so no stale
     // prompt and no activity hold stay behind a call that was denied.
     const prompt = new AbortController();
@@ -143,34 +155,26 @@ export function createGatewayApprovalGate(
           behavior: 'deny',
           message: GATEWAY_APPROVAL_TIMEOUT_MESSAGE,
         });
-        prompt.abort();
+        prompt.abort(APPROVAL_EXPIRED);
       }, deadlineMs);
     });
-    let decision: Promise<PermissionResult | null>;
-    try {
-      decision = Promise.resolve(
-        gate(toolName, input, {
-          signal: prompt.signal,
-          toolUseID: id ?? '',
-          // No permission request exists yet at hook time; the id names this one.
-          requestId: `gateway-approval:${id ?? 'unknown'}`,
-          ...(typeof agentID === 'string' ? { agentID } : {}),
-        }),
-      );
-    } catch (error: unknown) {
-      // degradation-audit: reported - a synchronous throw becomes a rejection,
-      // which the catch below reports through `onError` and turns into a deny.
-      decision = Promise.reject(error);
-    }
+    const context: ApprovalContext = {
+      signal: prompt.signal,
+      toolUseID: id ?? '',
+      // No permission request exists yet at hook time; the id names this one.
+      requestId: `gateway-approval:${id ?? 'unknown'}`,
+      hookWindow: { startedAt, deadline: startedAt + deadlineMs },
+      ...(typeof agentID === 'string' ? { agentID } : {}),
+    };
+    // Async, so that a synchronous throw is a rejection for the catch below.
+    const decision = (async () => gate(toolName, input, context))();
     const settled = Promise.race([decision, deadline])
-      // A callback that gives no decision must not leave the call to an
+      // A callback with no valid decision must not leave the call to an
       // allow rule.
-      .then(
-        (result): PermissionResult =>
-          result ?? {
-            behavior: 'deny',
-            message: GATEWAY_APPROVAL_FAILED_MESSAGE,
-          },
+      .then((result: unknown): PermissionResult =>
+        isPermissionResult(result)
+          ? result
+          : { behavior: 'deny', message: GATEWAY_APPROVAL_FAILED_MESSAGE },
       )
       .catch((error: unknown): PermissionResult => {
         // degradation-audit: reported - the owner logs through `onError`, and
@@ -194,6 +198,15 @@ export function createGatewayApprovalGate(
     // A denied call never reaches `canUseTool`: drop the remembered decision.
     if (id) decided.delete(id);
     return deny(result.message);
+  };
+  const hook: HookCallback = async (hookInput, toolUseId, options) => {
+    try {
+      return await decide(hookInput, toolUseId, options);
+    } catch {
+      // degradation-audit: reported - only a failing `onError` gets here, and
+      // the call is denied: a hook that throws can let the CLI run it.
+      return deny(GATEWAY_APPROVAL_FAILED_MESSAGE);
+    }
   };
 
   return {

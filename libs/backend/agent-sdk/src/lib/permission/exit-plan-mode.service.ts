@@ -43,6 +43,8 @@ export interface ExitPlanModeRoutingOptions {
    * `false` for those cases.
    */
   readonly broadcastPlanModeChange?: boolean;
+  /** Asks through a remote work item instead of the webview. */
+  readonly remoteAsk?: () => Promise<PermissionResult>;
 }
 
 export class ExitPlanModeService {
@@ -89,19 +91,21 @@ export class ExitPlanModeService {
       },
     );
 
-    const result = await this.requestUserPermission(
-      'ExitPlanMode',
-      input,
-      toolUseId,
-      sessionId,
-      undefined,
-      signal,
-      undefined,
-      tabId,
-      undefined,
-      options?.denyWindowMs,
-      options?.childLabel,
-    );
+    const result = options?.remoteAsk
+      ? await options.remoteAsk()
+      : await this.requestUserPermission(
+          'ExitPlanMode',
+          input,
+          toolUseId,
+          sessionId,
+          undefined,
+          signal,
+          undefined,
+          tabId,
+          undefined,
+          options?.denyWindowMs,
+          options?.childLabel,
+        );
 
     if (result.behavior === 'allow') {
       if (sessionId) {

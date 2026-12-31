@@ -59,6 +59,12 @@ import {
   type IMcpGateway,
 } from '@ptah-extension/platform-core';
 import { createCronApprovalGate } from '../permission/cron-approval-gate';
+import {
+  BUNDLED_CLAUDE_VERSION,
+  gateSupport,
+  type GateFailure,
+} from '../permission/prompt-settlement';
+import { readRemoteQuery } from '../remote-admission';
 import { createDesktopSubagentGate } from '../permission/desktop-subagent-gate';
 import {
   appendToSystemPrompt,
@@ -202,6 +208,7 @@ import {
   describeClaudeRoute,
   endpointCategory,
 } from './claude-route-summary';
+import type { SdkRuntimeStateService } from './sdk-runtime-state.service';
 import { SdkModelService, TIER_ENV_VAR_MAP } from './sdk-model-service';
 import { experimentalBetaEnv, firstByteTimeoutEnv } from './build-safe-env';
 import {
@@ -1589,10 +1596,41 @@ export class SdkQueryOptionsBuilder {
     private readonly metadataStore?: Pick<SessionMetadataStore, 'get'>,
     @inject(MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER, { isOptional: true })
     private readonly memoryOwnerResolver?: IMemoryOwnerResolver,
+    /** Version of the selected Claude Code. Optional: without it the version is unknown. */
+    @inject(SDK_TOKENS.SDK_RUNTIME_STATE, { isOptional: true })
+    private readonly runtimeState?: Pick<
+      SdkRuntimeStateService,
+      'getCliJsPath' | 'getCliVersion'
+    >,
     /** Delegate-first edit gate. LAST and optional; without it no gate exists. */
     @inject(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, { isOptional: true })
     private readonly delegateFirst?: DelegateFirstService,
   ) {}
+
+  /**
+   * Makes the CLI block a call when an approval hook fails, where the Claude
+   * Code of this query is proven to support that. Any other version would
+   * refuse to start with the option, so it is left out there.
+   */
+  private approvalGateFailure(
+    executable: string | undefined,
+    namedVersion: string | null | undefined,
+  ): GateFailure {
+    const version =
+      namedVersion ??
+      (executable === undefined
+        ? BUNDLED_CLAUDE_VERSION
+        : executable === this.runtimeState?.getCliJsPath()
+          ? (this.runtimeState.getCliVersion() ?? null)
+          : null);
+    const failure = gateSupport(version);
+    if (!failure.onFailure)
+      this.logger.warn(
+        '[SdkQueryOptionsBuilder] This Claude Code version is not verified for onFailure on approval hooks; starting without it',
+        { version: version ?? 'unknown' },
+      );
+    return failure;
+  }
 
   /**
    * Resolves the initial permission level dictated by an active bot policy for
@@ -2014,6 +2052,12 @@ export class SdkQueryOptionsBuilder {
         { tabId: sessionConfig.tabId },
       );
     }
+    const remoteQuery = readRemoteQuery(sessionConfig);
+    if (
+      remoteQuery &&
+      !this.permissionHandler.hasRemotePrompts(sessionConfig.tabId)
+    )
+      throw new SdkError('A remote query needs open prompts for its tab');
     const permissionCallback: CanUseTool = botSession.hasProvider
       ? this.permissionHandler.createCallback(
           routingSessionId ?? undefined,
@@ -2036,7 +2080,9 @@ export class SdkQueryOptionsBuilder {
     // A session that asks on the project page loses `AskUserQuestion` (see
     // `disallowedTools` below). The tab stays registered with the permission
     // handler while the query lives, so a call that still arrives is denied.
-    const pageQuestions = sessionConfig?.questionCards === 'page';
+    // A remote chat never asks there: its questions are cards of its work item.
+    const pageQuestions =
+      sessionConfig?.questionCards === 'page' && !remoteQuery;
     if (pageQuestions && sessionConfig?.tabId) {
       const release = this.permissionHandler.holdPageQuestions(
         sessionConfig.tabId,
@@ -2238,14 +2284,20 @@ export class SdkQueryOptionsBuilder {
           })
         : undefined;
     const desktopSubagentGate = createDesktopSubagentGate();
+    const gateFailure = this.approvalGateFailure(
+      named
+        ? named.launch.executable.sdkExecutablePath
+        : pathToClaudeCodeExecutable,
+      named?.launch.executable.version,
+    );
     hooks.PreToolUse = [
       ...(botRunPolicyGate ? [botRunPolicyGate.hookMatcher] : []),
       ...(commandCenter ? [{ hooks: [commandCenter.gate] }] : []),
       { matcher: 'SendMessage', hooks: [budgetMessageGate] },
       { hooks: [pausedToolGate] },
       desktopSubagentGate.hookMatcher,
-      ...(gatewayGate ? [gatewayGate.hookMatcher] : []),
-      cronApprovalGate.hookMatcher,
+      ...(gatewayGate ? [{ ...gatewayGate.hookMatcher, ...gateFailure }] : []),
+      { ...cronApprovalGate.hookMatcher, ...gateFailure },
       ...(knowledgeGate ? [knowledgeGate.hookMatcher] : []),
       ...(hooks.PreToolUse ?? []),
     ];

@@ -933,6 +933,13 @@ export {
   withRemoteQuery,
   type SettingsProbe,
 } from './lib/remote-admission';
+export {
+  decideRemoteEdit,
+  gateSupport,
+  type GateFailure,
+  type GateSupport,
+  type Settle as SettleRemotePrompt,
+} from './lib/permission/prompt-settlement';
 export type {
   Admission as RemoteEngineAdmission,
   Answer as RemoteEngineAnswer,

@@ -54,6 +54,17 @@ import {
   type WebviewManagerLike,
 } from './permission/ask-user-question.service';
 import { ExitPlanModeService } from './permission/exit-plan-mode.service';
+import {
+  RemotePrompts,
+  type HookWindow,
+  type PermissionPrompt,
+  type WorkPrompts,
+} from './permission/prompt-settlement';
+import type {
+  Admission,
+  Emit,
+  PromptSettlement,
+} from './remote-admission.types';
 import type { PlanApprovedCallbackRegistry } from './helpers/plan-approved-callback-registry';
 import {
   decideLimitedToolCall,
@@ -221,6 +232,33 @@ const LANE_PLAN_MODE_EXIT_REFUSAL =
   'BLOCKED: plan mode. This lane cannot leave Plan mode and no approval prompt will appear. ' +
   'Put the plan in your final message. If the task needs file writes, say "BLOCKED: plan mode".';
 
+/** Refusal an edit of a remote chat in Plan mode gets. */
+const REMOTE_PLAN_EDIT_REFUSAL =
+  'This chat is in plan mode, which is read-only, so the edit was not run. ' +
+  'Finish the plan and ask for approval with ExitPlanMode.';
+
+function userDenial(toolName: string, reason: string | undefined) {
+  return {
+    behavior: 'deny' as const,
+    message: `Permission denied by user for tool "${toolName}". The user reviewed this tool call and explicitly chose to deny it. User's message: "${reason || 'No explanation given'}". You MUST respect this decision — do NOT retry the same tool call. Adjust your approach based on the user's feedback.`,
+    interrupt: false,
+  };
+}
+
+/** The part of the SDK's tool call context that a prompt uses. */
+interface ToolCallOptions {
+  readonly toolUseID: string;
+  readonly agentID?: string;
+  readonly signal: AbortSignal;
+  readonly hookWindow?: HookWindow;
+}
+
+/** What a prompt of a remote work item needs beside the tool and its input. */
+type RemotePromptOptions = Pick<
+  PermissionPrompt,
+  'hookWindow' | 'laneMs' | 'routeMs'
+> & { readonly signal?: AbortSignal };
+
 /**
  * Lifecycle of one user-facing permission prompt, observed out-of-band by
  * hosts that own a surface the webview cannot reach — the messaging gateway
@@ -372,6 +410,9 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
 
   private readonly pageQuestions = new PageQuestionPolicy();
 
+  /** Prompts of admitted remote chat turns. Empty in a local host. */
+  private readonly remotePrompts: RemotePrompts;
+
   private readonly askUserQuestion: AskUserQuestionService;
   private readonly exitPlanMode: ExitPlanModeService;
 
@@ -429,6 +470,27 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     private readonly botRunAttendance?: BotRunAttendancePort,
   ) {
     this.ruleStore = new PermissionRuleStore(this.logger);
+    this.remotePrompts = new RemotePrompts({
+      rules: {
+        allow: (scope, toolName) =>
+          this.ruleStore.setRule(toolName, scope, {
+            id: uuidv4(),
+            pattern: toolName,
+            toolName,
+            action: 'allow',
+            createdAt: Date.now(),
+            description: `Auto-created from "Always Allow" for ${toolName}`,
+          }),
+        allowed: (scope, toolName) =>
+          this.ruleStore.getRule(toolName, scope)?.action === 'allow',
+      },
+      onError: (error) =>
+        this.logger.error(
+          '[SdkPermissionHandler] A remote prompt could not be recorded',
+          error instanceof Error ? error : new Error(String(error)),
+        ),
+      onChange: () => this.notifyPromptWaitChange(),
+    });
 
     this.questionRegistry = new PendingResponseRegistry<
       AskUserQuestionResponse,
@@ -458,6 +520,20 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
    */
   holdPageQuestions(tabId: string): () => void {
     return this.pageQuestions.hold(tabId);
+  }
+
+  /**
+   * Opens the prompts of an admitted remote work item. Call it before the
+   * query of `input.tabId` is built: its permission callback then asks through
+   * `emit` and never through the webview. Supplies `prompts` of the remote
+   * admission wiring.
+   */
+  openRemotePrompts(input: Admission, emit: Emit): PromptSettlement {
+    return this.remotePrompts.open(input, emit);
+  }
+
+  hasRemotePrompts(tabId: string | undefined): boolean {
+    return this.remotePrompts.find(tabId) !== undefined;
   }
 
   setPermissionLevel(level: PermissionLevel): void {
@@ -546,7 +622,10 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         return true;
       }
     }
-    return this.questionRegistry.hasSession(sessionOrTabId);
+    return (
+      this.questionRegistry.hasSession(sessionOrTabId) ||
+      this.remotePrompts.isWaiting(sessionOrTabId)
+    );
   }
 
   /**
@@ -813,6 +892,11 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     isBotSession?: boolean,
   ): CanUseTool {
     let prompted = false;
+    // Kept for the life of the callback: a call that comes after the end of the
+    // work is refused there and never falls back to the webview.
+    const remote = this.remotePrompts.find(routingHint, tabId, sessionId);
+    if (remote && sessionIdResolver && !cliAgentResolver)
+      remote.resolveSession = sessionIdResolver;
     const resolveSessionId = (): SessionId | undefined => {
       const live = sessionIdResolver?.();
       return (live ? SessionId.safeParse(live) : null) ?? sessionId;
@@ -820,9 +904,17 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     const requestUserPermission = (
       toolName: string,
       input: Record<string, unknown>,
-      options: { toolUseID: string; agentID?: string; signal: AbortSignal },
+      options: ToolCallOptions,
     ): Promise<PermissionResult> => {
       prompted = true;
+      if (remote)
+        return this.requestRemotePermission(remote, toolName, input, {
+          signal: options.signal,
+          hookWindow: options.hookWindow,
+          ...(cliAgentResolver
+            ? { laneMs: CLI_AGENT_PERMISSION_TIMEOUT_MS }
+            : {}),
+        });
       return this.requestUserPermission(
         toolName,
         input,
@@ -838,10 +930,16 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     const requestBoundedPermission = (
       toolName: string,
       input: Record<string, unknown>,
-      options: { toolUseID: string; agentID?: string; signal: AbortSignal },
+      options: ToolCallOptions,
       denyWindowMs: number,
     ): Promise<PermissionResult> => {
       prompted = true;
+      if (remote)
+        return this.requestRemotePermission(remote, toolName, input, {
+          signal: options.signal,
+          hookWindow: options.hookWindow,
+          routeMs: Math.max(1, denyWindowMs),
+        });
       return this.requestUserPermission(
         toolName,
         input,
@@ -865,6 +963,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         decisionReason?: string;
         toolUseID: string;
         agentID?: string;
+        hookWindow?: HookWindow;
       },
     ): Promise<PermissionResult> => {
       if (toolName === 'SendMessage' && typeof input['to'] === 'string') {
@@ -1088,7 +1187,8 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       }
 
       if (SAFE_TOOLS.includes(toolName)) {
-        if (toolName === 'EnterPlanMode') {
+        // The signal names no session, so a remote chat does not send it.
+        if (toolName === 'EnterPlanMode' && !remote) {
           this.logger.debug(`[SdkPermissionHandler] Agent entered plan mode`);
           this.webviewManager
             .sendMessage('ptah.main', MESSAGE_TYPES.PLAN_MODE_CHANGED, {
@@ -1137,6 +1237,17 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
           );
           return this.buildBotNoPromptDenial(toolName);
         }
+        if (remote)
+          return await this.askUserQuestion.handleAskUserQuestion(
+            input,
+            options.toolUseID,
+            resolveSessionId(),
+            options.signal,
+            tabId,
+            undefined,
+            undefined,
+            { remoteAsk: (asked) => remote.question(asked, options.signal) },
+          );
         const denial = this.pageQuestionDenial(
           pageQuestionHint ?? routingHint ?? tabId,
         );
@@ -1167,6 +1278,21 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         this.logger.debug(
           `[SdkPermissionHandler] Handling ExitPlanMode tool request (bypasses all auto-approval)`,
         );
+        if (remote) {
+          const result = await this.exitPlanMode.handleExitPlanMode(
+            input,
+            options.toolUseID,
+            resolveSessionId(),
+            options.signal,
+            tabId,
+            {
+              broadcastPlanModeChange: false,
+              remoteAsk: () => requestUserPermission(toolName, input, options),
+            },
+          );
+          if (result.behavior === 'allow') remote.planApproved = true;
+          return result;
+        }
         return await this.exitPlanMode.handleExitPlanMode(
           input,
           options.toolUseID,
@@ -1185,6 +1311,22 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         : activeBotPolicy
           ? botPolicyInitialLevel(activeBotPolicy)
           : this._permissionLevel;
+
+      // The CLI does not refuse an edit in Plan mode: it asks here. An approved
+      // plan ends the refusal although the chosen level still says Plan.
+      if (remote && effectiveLevel !== 'plan') remote.planApproved = false;
+      if (
+        remote &&
+        effectiveLevel === 'plan' &&
+        !remote.planApproved &&
+        AUTO_EDIT_TOOLS.includes(toolName)
+      ) {
+        return {
+          behavior: 'deny' as const,
+          message: REMOTE_PLAN_EDIT_REFUSAL,
+          interrupt: false,
+        };
+      }
 
       if (effectiveLevel === 'yolo') {
         this.logger.debug(
@@ -1242,6 +1384,13 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
               toolName,
               this.permissionRuleScope(resolveSessionId(), tabId),
             );
+      if (
+        remote &&
+        !activeBotPolicy &&
+        !isDesktopControlTool(toolName) &&
+        remote.allows(toolName)
+      )
+        return { behavior: 'allow' as const, updatedInput: input };
       if (storedRule && storedRule.action === 'allow') {
         this.logger.debug(
           `[SdkPermissionHandler] Auto-approved via "Always Allow" rule: ${toolName}`,
@@ -1488,6 +1637,18 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     };
 
     if (toolName === 'AskUserQuestion') {
+      const parentWork = this.remotePrompts.find(policy.parentRoutingId);
+      if (parentWork)
+        return await this.askUserQuestion.handleAskUserQuestion(
+          input,
+          context.toolUseId,
+          context.sessionId,
+          signal,
+          undefined,
+          undefined,
+          policy.childLabel,
+          { remoteAsk: (asked) => parentWork.question(asked, signal) },
+        );
       const parentTabId = this.liveParentTabId(policy);
       if (parentTabId) {
         const denial = this.pageQuestionDenial(parentTabId);
@@ -1536,6 +1697,23 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       };
     }
     if (toolName === 'ExitPlanMode') {
+      const parentWork = this.remotePrompts.find(policy.parentRoutingId);
+      if (parentWork)
+        return await this.exitPlanMode.handleExitPlanMode(
+          input,
+          context.toolUseId,
+          context.sessionId,
+          signal,
+          undefined,
+          {
+            broadcastPlanModeChange: false,
+            remoteAsk: () =>
+              this.requestRemotePermission(parentWork, toolName, input, {
+                signal,
+                routeMs: ASK_USER_QUESTION_IDLE_TIMEOUT_MS,
+              }),
+          },
+        );
       const parentTabId = this.liveParentTabId(policy);
       if (parentTabId) {
         this.logger.debug(
@@ -1916,12 +2094,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     }
 
     if (response.decision === 'deny_with_message') {
-      const userReason = response.reason || 'No explanation given';
-      return {
-        behavior: 'deny' as const,
-        message: `Permission denied by user for tool "${toolName}". The user reviewed this tool call and explicitly chose to deny it. User's message: "${userReason}". You MUST respect this decision — do NOT retry the same tool call. Adjust your approach based on the user's feedback.`,
-        interrupt: false,
-      };
+      return userDenial(toolName, response.reason);
     }
 
     if (response.origin) {
@@ -1963,6 +2136,59 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       message: response.reason || 'User denied permission',
       interrupt: true,
     };
+  }
+
+  /** Asks through a remote work item and maps its settled card to the CLI. */
+  private async requestRemotePermission(
+    remote: WorkPrompts,
+    toolName: string,
+    input: Record<string, unknown>,
+    { signal, ...limits }: RemotePromptOptions,
+  ): Promise<PermissionResult> {
+    const { outcome, cause } = await remote.permission(
+      {
+        ...limits,
+        tool: toolName,
+        input: sanitizeToolInput(input, toolName),
+        always:
+          limits.routeMs === undefined &&
+          toolName !== 'ExitPlanMode' &&
+          !isCronMutatingTool(toolName) &&
+          !isDesktopControlTool(toolName),
+      },
+      signal,
+    );
+    if (outcome?.kind === 'permission') {
+      if (outcome.value.decision !== 'deny')
+        return { behavior: 'allow' as const, updatedInput: input };
+      const { reason } = outcome.value;
+      return reason === undefined
+        ? {
+            behavior: 'deny' as const,
+            message: 'User denied permission',
+            interrupt: true,
+          }
+        : userDenial(toolName, reason);
+    }
+    if (outcome?.kind === 'cancelled' && signal?.aborted)
+      return {
+        behavior: 'deny' as const,
+        message:
+          'Ptah closed the permission request because the tool call was interrupted.',
+        interrupt: false,
+      };
+    const denial = hostPermissionDenial(
+      toolName,
+      outcome?.kind === 'expired'
+        ? 'host-timeout'
+        : outcome?.kind === 'cancelled'
+          ? 'host-teardown'
+          : 'host-delivery-failed',
+      limits.routeMs !== undefined,
+    );
+    return outcome?.kind === 'expired' && cause === 'hook'
+      ? { ...denial, message: `${denial.message} ${outcome.reason}` }
+      : denial;
   }
 
   /**
@@ -2217,6 +2443,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     }
 
     this.askUserQuestion.disposeAll();
+    this.remotePrompts.close('The host shut down');
 
     this.ruleStore.clearAll();
   }
@@ -2251,6 +2478,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       },
     );
 
+    this.remotePrompts.close('The session ended', sessionId);
     if (sessionId) {
       for (const [requestId, pending] of this.pendingRequests.entries()) {
         if (pending.tabId === sessionId || pending.sessionId === sessionId) {
