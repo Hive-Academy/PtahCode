@@ -218,8 +218,9 @@ export interface HostEngine {
   /**
    * Refuse one card whose request ID the worker cannot hold. Call it
    * synchronously, before the emit promise of that card resolves. A late call
-   * leaves the ID in `refused`, and the question hangs until the next delivery
-   * of that card, which then fails.
+   * for a question leaves its ID in the refused set: the question stays open
+   * until its deadline, abort or Stop, and the outcome delivery then fails. A
+   * permission card is denied at once.
    */
   denyOverflow(input: Admission, card: Card): void;
 }

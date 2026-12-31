@@ -746,7 +746,8 @@ describe('MachineChat', () => {
       refused('NOT_FOUND'),
     );
     // The host keeps one subscription for both views, so it does not detach yet.
-    // A real worker may drop the first view's subscription here (see PR 3 items).
+    // A real worker may drop the subscription that the list view still uses
+    // (see C1, open item 9).
     expect(detached()).toBe(0);
     await expect(attach('list', 'lease-4')).resolves.toMatchObject(
       refused('NOT_FOUND'),
