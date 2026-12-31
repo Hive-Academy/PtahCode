@@ -74,11 +74,14 @@ profile and DB per launch and RPC mocks (`ui.mockRpc`). Resize with CDP
 
 ## Phases
 
-| Phase | State |
-| --- | --- |
-| Step 1 design + report | done |
-| Step 2 PR 1 | in progress (`implementation-plan-pr1.md`) |
-| Step 3 PR 2 grouping | waits for the user's choice |
+| Phase | PR | State | Batches |
+|---|---|---|---|
+| Step 1 design and report | #2205 | merged | - |
+| Step 2, PR 1: room for the graph, tabs, library entry | #2205 | merged | G, N |
+| Step 3, PR 2: grouping | #2214 | merged | - |
+| PR 3a: quarantined memories list | #2245 | in review | - |
+| First-draw speed (branch feat/memory-page-ux-4) | - | in progress | - |
+| PR 3: whole-store view | - | not started | - |
 
 ## Parent decisions (2026-12-28, after Step 1)
 
