@@ -46,7 +46,9 @@ import {
           (input)="edit(field.value)"
         ></textarea>
       </ptah-field>
-      <div class="mt-2 flex flex-wrap items-center justify-end gap-2">
+      <div
+        class="mt-[var(--ptah-gap-controls)] flex flex-wrap items-center justify-end gap-[var(--ptah-gap-controls)]"
+      >
         <span role="status" class="text-xs text-base-content-muted">{{
           status()
         }}</span>
@@ -98,6 +100,7 @@ export class VoiceAgentPreferencesComponent implements OnInit {
         ? voiceAgentPreferences(result.data.value)
         : null;
     } catch {
+      // degradation-audit: reported - null shows the load error and Retry.
       return null;
     }
   }
