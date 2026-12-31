@@ -852,7 +852,7 @@ describe('page kit rendering', () => {
     ['error', 'Error', 'Do not merge yet'],
     ['error', 'Errors found', 'Do not merge yet'],
     ['warn', 'ERROR: retry', 'Fix first'],
-    ['ok', 'No errors', 'Ready to merge'],
+    ['warn', 'Error: tests', 'Fix first'],
   ])('rewords the %s verdict "%s"', (state, label, words) => {
     const { visual } = view({
       type: 'findings',
@@ -861,6 +861,117 @@ describe('page kit rendering', () => {
     });
     expect(texts(visual, '.verdict .st')[0].slice(1)).toBe(words);
     expect(visual.textContent).not.toMatch(/error/i);
+  });
+
+  const blocker = [{ severity: 'blocking', text: 'Blocker' }];
+
+  it.each(['Error', 'Errors found', 'Error: tests', 'Error: tests not run'])(
+    'never turns the label "%s" into an approval',
+    (label) => {
+      const { visual } = view({
+        type: 'findings',
+        verdict: { state: 'ok', label },
+        items: blocker,
+      });
+      expect(texts(visual, '.verdict .st')).toEqual(['No clear verdict']);
+      expect(visual.querySelector('.verdict .t-done')).toBeNull();
+      expect(texts(visual, 'li p')).toEqual(['Blocker']);
+    },
+  );
+
+  it.each([
+    [
+      'No errors in 3 files; load test not run',
+      'No errors in 3 files; load test not run',
+      'not run',
+    ],
+    ['No errors (estimate)', 'No errors estimate', 'estimate'],
+    ['Checks unavailable', 'Checks unavailable', 'unavailable'],
+  ])('draws the uncertain verdict "%s" neutral', (label, words, chip) => {
+    const { visual } = view({
+      type: 'findings',
+      verdict: { state: 'ok', label },
+      items: blocker,
+    });
+    expect(texts(visual, '.verdict .st')).toEqual([words]);
+    expect(texts(visual, '.verdict .chip')).toEqual([chip]);
+    expect(visual.querySelector('.verdict .t-done')).toBeNull();
+  });
+
+  it.each(['No errors found, but fix the retry first', 'Error-free build'])(
+    'shows the verdict "%s" as written',
+    (label) => {
+      const { visual } = view({
+        type: 'findings',
+        verdict: { state: 'warn', label },
+        items: blocker,
+      });
+      expect(texts(visual, '.verdict .st')).toEqual([`!${label}`]);
+    },
+  );
+
+  it('reads the percent of a step from a text and keeps its estimate', () => {
+    const { visual, errors } = view({
+      type: 'steps',
+      steps: ['50 (estimate)', '60%', '70% (estimate)', 'half', null].map(
+        (percent, i) => ({ label: `s${i}`, state: 'running', percent }),
+      ),
+    });
+    expect(texts(visual, 'h3 + .st')).toEqual([
+      'Running, 50% estimate',
+      'Running, 60%',
+      'Running, 70% estimate',
+      'Running',
+      'Running',
+    ]);
+    expect(texts(visual, '.chip')).toEqual(['estimate', 'estimate']);
+    expect(texts(visual, '.fault')).toEqual([
+      expect.stringContaining('DATA.visual.steps[3].percent'),
+    ]);
+    expect(texts(visual, 'h3')).toHaveLength(5);
+    expect(errors).toHaveLength(1);
+  });
+
+  /** Checks that the axis labels are evenly spaced, as their positions are. */
+  const axisOf = (visual: Element): string[] => {
+    const labels = [...visual.querySelectorAll<HTMLElement>('.yax b')];
+    const values = labels.map((label) => Number(label.textContent));
+    const span = values[values.length - 1] - values[0];
+    labels.forEach((label, i) => {
+      const share = 100 - ((values[i] - values[0]) / span) * 100;
+      expect(parseFloat(label.style.top)).toBeCloseTo(share, 6);
+    });
+    return values.map(String);
+  };
+
+  it.each([
+    [0.012, 0.014, 'Latest: 0.014 (b), up 0.002 from a.', ['0.012', '0.014']],
+    [0, 0.1, 'Latest: 0.1 (b), up 0.1 from a.', ['0', '0.1']],
+    [5, 5.004, 'Latest: 5.004 (b), up 0.004 from a.', ['5', '5.004']],
+  ])('keeps the line %d to %d true', (from, to, summary, cells) => {
+    const { visual } = view({
+      type: 'line',
+      points: [
+        { x: 'a', y: from },
+        { x: 'b', y: to },
+      ],
+    });
+    const axis = axisOf(visual);
+    expect(axis).toHaveLength(5);
+    expect(new Set(axis).size).toBe(5);
+    expect(texts(visual, '.summary')[0]).toContain(summary);
+    expect(texts(visual, 'tbody td')).toEqual(cells);
+  });
+
+  it('keeps different bar values different', () => {
+    const { visual } = view({
+      type: 'bars',
+      rows: [
+        { label: 'x', value: 5.001 },
+        { label: 'y', value: 5.004 },
+      ],
+    });
+    expect(texts(visual, '.num')).toEqual(['5.004', '5.001']);
   });
 
   it('lets a segment shrink below the width of its count', () => {

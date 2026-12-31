@@ -207,7 +207,7 @@ details > .tablewrap { margin-bottom: 12px; }
      { type: 'segments', title, parts: [{ label, value, state }] }
      { type: 'bars', title, unit?, rows: [{ label, value, state?, note? }] }            the kit sorts, highest first
      { type: 'line', title, unit?, baseline: { label, value }, points: [{ x, y }] }
-     { type: 'steps', title, steps: [{ label, state, note?, percent? }] }
+     { type: 'steps', title, steps: [{ label, state, note?, percent? }] }   percent: 60, '60%' or '60 (estimate)'
      { type: 'findings', title, verdict: { state: 'ok' | 'warn' | 'error', label },
        items: [{ severity: 'blocking' | 'fix' | 'note' | 'passed', text, location? }] }  the kit sorts by severity
      { type: 'compare', title, columns: [], rows: [[cell]], pick?: row index from 0, pickWhy? }
@@ -322,9 +322,19 @@ const DATA = {
     }
   });
 
-  // At most 2 decimals, but a small value keeps 3 digits: a nonzero value never reads 0.
+  // At most 2 decimals, but a value below 1 keeps 3 digits: a nonzero value never reads 0.
   const fmt = (n) => (n === 0 ? '0' : n.toLocaleString('en-US',
-    Math.abs(n) < 0.01 ? { maximumSignificantDigits: 3 } : { maximumFractionDigits: 2 }));
+    Math.abs(n) < 1 ? { maximumSignificantDigits: 3 } : { maximumFractionDigits: 2 }));
+  // One formatter for all values of a chart: at least 2 decimals, and as many as needed to keep
+  // different values different, a nonzero value off 0, and each axis tick exact.
+  const scaled = (values, ticks = []) => {
+    const exact = [...new Set([0, ...values].map((n) => Number(n.toPrecision(15))))];
+    const at = (n, digits) => Number(n.toFixed(digits));
+    let digits = 2;
+    while (digits < 20 && (new Set(exact.map((n) => at(n, digits))).size < exact.length
+      || ticks.some((t) => at(t, digits) !== t))) digits += 1;
+    return (n) => at(n, digits).toLocaleString('en-US', { maximumFractionDigits: digits }).replace(/^-0$/, '0');
+  };
   const plural = (n, word) => `${fmt(n)} ${word}${n === 1 ? '' : 's'}`;
   // Reads a chart value: a number, or a text such as '42' or '42 (estimate)'. All else is unknown (n is null).
   const read = (value) => {
@@ -332,8 +342,8 @@ const DATA = {
     const hit = typeof value === 'string' ? /^\s*([-+]?(?:\d+(?:\.\d+)?|\.\d+))\s*(\(estimate\))?\s*$/i.exec(value) : null;
     return { n: hit ? Number(hit[1]) : null, est: Boolean(hit?.[2]) };
   };
-  const withUnit = (n, unit) => fmt(n) + (unit ? (unit === '%' ? '%' : ' ' + unit) : '');
-  const about = ({ n, est }, unit) => (n === null ? 'unknown' : withUnit(n, unit) + (est ? ' (estimate)' : ''));
+  const withUnit = (n, unit, show = fmt) => show(n) + (unit ? (unit === '%' ? '%' : ' ' + unit) : '');
+  const about = ({ n, est }, unit, show = fmt) => (n === null ? 'unknown' : withUnit(n, unit, show) + (est ? ' (estimate)' : ''));
 
   // state: [glyph, word, tone]
   const STATES = {
@@ -445,7 +455,7 @@ const DATA = {
     .concat([['not readable', faults.length]])
     .filter(([, n]) => n > 0).map(([word, n]) => `${n} ${word}`).join(', ');
 
-  const VERDICTS = { done: 'Ready to merge', warn: 'Fix first', err: 'Do not merge yet' };
+  const VERDICTS = { warn: 'Fix first', err: 'Do not merge yet' };
   const VISUALS = {
     segments(v) {
       const { good, faults, total: all } = sift(v.parts, 'DATA.visual.parts', ['label']);
@@ -456,22 +466,24 @@ const DATA = {
       const known = parts.filter((part) => part.value.n !== null);
       const total = known.reduce((sum, part) => sum + part.value.n, 0);
       const missing = all - known.length;
+      const show = scaled([total, ...known.map((part) => part.value.n)]);
+      const size = (part) => about(part.value, '', show);
       const guess = known.some((part) => part.value.est) ? ' (estimate)' : '';
       const shown = known.filter((part) => part.value.n > 0);
       const bar = el('div', 'seg', shown.map((part) => {
-        const piece = el('span', 't-' + stateOf(part.state)[2], el('b', '', fmt(part.value.n)));
+        const piece = el('span', 't-' + stateOf(part.state)[2], el('b', '', show(part.value.n)));
         piece.style.flexGrow = String((part.value.n / total) * 100);
         return piece;
       }));
-      attrs(bar, { role: 'img', 'aria-label': `${v.title}: ${parts.map((part) => `${part.label} ${about(part.value)}`).join(', ')}` });
+      attrs(bar, { role: 'img', 'aria-label': `${v.title}: ${parts.map((part) => `${part.label} ${size(part)}`).join(', ')}` });
       const share = (n) => fmt(n / total >= 0.001 ? Math.round((n / total) * 1000) / 10 : (n / total) * 100) + '%';
       return [el('p', 'summary', !known.length ? 'Total unknown.'
-        : `Total ${fmt(total)}${guess}${missing ? `, without ${plural(missing, 'part')} of unknown size` : ''}.`),
+        : `Total ${show(total)}${guess}${missing ? `, without ${plural(missing, 'part')} of unknown size` : ''}.`),
       ...faults, shown.length ? bar : null,
       el('ul', 'legend', parts.map((part) => el('li', '',
-        hides(part.state, about(part.value)) ? part.label : tag(stateOf(part.state), part.label), ' ', el('b', '', honest(about(part.value)))))),
+        hides(part.state, about(part.value)) ? part.label : tag(stateOf(part.state), part.label), ' ', el('b', '', honest(size(part)))))),
       dataTable(v.title, ['Part', 'State', 'Count', 'Share'], parts.map((part) => [str(part.label),
-        hides(part.state, about(part.value)) ? null : stateCell(part.state), about(part.value),
+        hides(part.state, about(part.value)) ? null : stateCell(part.state), size(part),
         part.value.n === null || !total ? null : share(part.value.n)]))];
     },
     bars(v) {
@@ -481,17 +493,18 @@ const DATA = {
         return { ...row, value, state: row.state && !hides(row.state, about(value)) ? row.state : null };
       }).sort((a, b) => (a.value.n === null) - (b.value.n === null) || b.value.n - a.value.n || needRank(a.state) - needRank(b.state));
       const known = rows.filter((row) => row.value.n !== null);
+      const show = scaled(known.map((row) => row.value.n));
       const max = Math.max(0, ...known.map((row) => row.value.n));
       const ties = known.filter((row) => row.value.n === max).length - 1;
-      const summary = max > 0 ? `Highest: ${str(known[0].label)}${ties ? ` and ${ties} more` : ''}, ${about(known[0].value, v.unit)}. ${plural(total, 'row')}, highest first.`
+      const summary = max > 0 ? `Highest: ${str(known[0].label)}${ties ? ` and ${ties} more` : ''}, ${about(known[0].value, v.unit, show)}. ${plural(total, 'row')}, highest first.`
         : `${known.length ? 'No value above 0' : 'No known value'}. ${plural(total, 'row')}.`;
       const bars = build(rows, faults, (row) => el('li', '',
         el('div', '', str(row.label), row.state ? [' ', tag(stateOf(row.state))] : null, row.note ? el('p', 'more muted', honest(row.note)) : null),
         row.value.n === null ? el('div', 'track') : track(max ? (row.value.n / max) * 100 : 0, row.state ? stateOf(row.state)[2] : ''),
-        el('div', 'num', honest(about(row.value, v.unit)))));
+        el('div', 'num', honest(about(row.value, v.unit, show)))));
       return [el('p', 'summary', summary), ...faults, el('ul', 'bars', bars),
         dataTable(v.title, ['Item', v.unit ? `Value (${v.unit})` : 'Value', 'State', 'Note'], rows.map((row) =>
-          [str(row.label), about(row.value), row.state ? stateCell(row.state) : '\u2013', row.note || '\u2013']))];
+          [str(row.label), about(row.value, '', show), row.state ? stateCell(row.state) : '\u2013', row.note || '\u2013']))];
     },
     line(v) {
       const { good, faults, total } = sift(v.points, 'DATA.visual.points', ['x']);
@@ -503,9 +516,9 @@ const DATA = {
       const base = isMissing(v.baseline) ? null : read(need(v.baseline, 'DATA.visual.baseline', []).value);
       const baseLabel = base ? str(v.baseline.label) || 'Baseline' : '';
       const level = base && base.n;
-      const rows = points.map((p) => [p.x, about(p)]);
-      const data = dataTable(v.title, ['Point', v.unit ? `Value (${v.unit})` : 'Value'], base ? [...rows, [baseLabel, about(base)]] : rows);
-      if (!known.length) return [el('p', 'summary', 'Values: ', honest(null)), ...faults, data];
+      const data = (show) => dataTable(v.title, ['Point', v.unit ? `Value (${v.unit})` : 'Value'],
+        [...points.map((p) => [p.x, about(p, '', show)]), ...(base ? [[baseLabel, about(base, '', show)]] : [])]);
+      if (!known.length) return [el('p', 'summary', 'Values: ', honest(null)), ...faults, data(fmt)];
 
       const values = known.map((p) => p.n).concat(level === null ? [] : [level]);
       let lo = Math.min(...values);
@@ -519,21 +532,23 @@ const DATA = {
       const count = Math.max(1, Math.ceil((hi - from) / step - 1e-9));
       const yOf = (y) => 100 - ((y - from) / (count * step)) * 100;
       const xOf = (i) => (points.length > 1 ? (i / (points.length - 1)) * 100 : 50);
-      const ticks = Array.from({ length: count + 1 }, (_, i) => Number(((start + i) * step).toPrecision(12)));
+      const ticks = Array.from({ length: count + 1 }, (_, i) => Number(((start + i) * step).toPrecision(15)));
 
       const first = known[0];
       const last = known[known.length - 1];
       // Rounding relative to the values removes noise such as 0.1 + 0.2 - 0.3.
       const size = Math.max(Math.abs(first.n), Math.abs(last.n)) || 1;
       const change = Number(((last.n - first.n) / size).toFixed(12)) * size;
-      const amount = v.unit === '%' ? plural(Math.abs(change), 'point') : withUnit(Math.abs(change), v.unit);
-      const side = level === null ? '' : last.n === level ? ` It is equal to ${baseLabel} (${about(base, v.unit)}).`
-        : ` It is ${last.n > level ? 'above' : 'below'} ${baseLabel} (${about(base, v.unit)}).`;
+      const show = scaled([...values, change], ticks);
+      const moved = show(Math.abs(change));
+      const amount = v.unit === '%' ? `${moved} point${moved === '1' ? '' : 's'}` : withUnit(Math.abs(change), v.unit, show);
+      const side = level === null ? '' : last.n === level ? ` It is equal to ${baseLabel} (${about(base, v.unit, show)}).`
+        : ` It is ${last.n > level ? 'above' : 'below'} ${baseLabel} (${about(base, v.unit, show)}).`;
       const gaps = points.length - known.length;
-      const text = `Latest: ${about(last, v.unit)} (${last.x})`
+      const text = `Latest: ${about(last, v.unit, show)} (${last.x})`
         + (known.length > 1 ? `, ${change === 0 ? 'the same as' : `${change > 0 ? 'up' : 'down'} ${amount} from`} ${first.x}.` : '.')
         + side + (gaps ? ` ${plural(gaps, 'point')} unknown.` : '')
-        + (ticks[0] > 0 ? ` The axis starts at ${fmt(ticks[0])}, not at 0.` : '');
+        + (ticks[0] > 0 ? ` The axis starts at ${show(ticks[0])}, not at 0.` : '');
 
       const NS = 'http://www.w3.org/2000/svg';
       const svg = attrs(document.createElementNS(NS, 'svg'), { viewBox: '0 0 100 100', preserveAspectRatio: 'none', role: 'img', 'aria-label': `${v.title}. ${text}` });
@@ -552,12 +567,12 @@ const DATA = {
       const quiet = { 'aria-hidden': 'true' };
       return [el('p', 'summary', text), ...faults,
         el('div', 'keys', el('span', '', el('i'), v.unit ? `Value in ${v.unit}` : 'Value'),
-          base ? el('span', '', level === null ? null : el('i', 'base'), `${baseLabel}: `, honest(about(base, v.unit))) : null),
+          base ? el('span', '', level === null ? null : el('i', 'base'), `${baseLabel}: `, honest(about(base, v.unit, show))) : null),
         el('div', 'plot',
-          attrs(el('div', 'yax', ticks.map((t) => [el('span', '', fmt(t)), at(el('b', '', fmt(t)), null, t)]).flat()), quiet),
+          attrs(el('div', 'yax', ticks.map((t) => [el('span', '', show(t)), at(el('b', '', show(t)), null, t)]).flat()), quiet),
           el('div', 'area', svg, dots.map((dot) => attrs(dot, quiet))),
           attrs(el('div', 'xax', ends.filter((name) => name !== null).map((name) => el('span', '', name))), quiet)),
-        data];
+        data(show)];
     },
     steps(v) {
       const { good, faults, total } = sift(v.steps, 'DATA.visual.steps', ['label']);
@@ -565,11 +580,12 @@ const DATA = {
       const current = good.findIndex((step) => step.state === 'running');
       const nodes = build(good, faults, (step, k) => {
         const [glyph, word, tone] = stateOf(step.state);
-        const { n } = read(step.percent);
+        const { n, est } = read(typeof step.percent === 'string' ? step.percent.replace(/%(?=\s*(?:\(estimate\))?\s*$)/i, '') : step.percent);
         const percent = n === null ? null : Math.max(0, Math.min(100, n));
         const item = el('li', '', attrs(el('div', 'mark t-' + tone, el('i', '', glyph)), { 'aria-hidden': 'true' }),
           el('div', '', el('h3', '', str(step.label)),
-            el('p', 'st t-' + tone, word + (percent === null ? '' : `, ${fmt(percent)}%`)),
+            el('p', 'st t-' + tone, word + (percent === null ? '' : `, ${fmt(percent)}%`), est ? [' ', el('span', 'chip', 'estimate')] : null),
+            percent === null && !isMissing(step.percent) ? fault(new Error('It must be a number from 0 to 100'), `${step.where}.percent`) : null,
             percent === null ? null : track(percent, tone),
             step.note ? el('p', 'more muted', honest(step.note)) : null));
         return k === current ? attrs(item, { 'aria-current': 'step' }) : item;
@@ -587,9 +603,12 @@ const DATA = {
       try {
         const { state, label } = need(v.verdict, 'DATA.visual.verdict', ['label']);
         const [glyph, , tone] = stateOf(state);
-        // "Error" means that something in Ptah failed, so a verdict never says it.
-        const words = /\berrors?\b/i.test(label) ? VERDICTS[tone] || 'No verdict' : label;
-        verdict = hides(state, words) ? el('span', 'st', honest(words)) : tag([glyph, '', tone], words);
+        // "Error" means that something in Ptah failed, so a verdict does not start with it.
+        // With a good state the two disagree: that is no verdict, and never an approval.
+        const renamed = /^\W*errors?\b(?!-)/i.test(label);
+        const words = renamed ? VERDICTS[tone] || 'No clear verdict' : label;
+        const unsure = isUnsure(label) || /\(estimate\)/i.test(label);
+        verdict = !VERDICTS[tone] && (renamed || unsure) ? el('span', 'st t-idle', honest(words)) : tag([glyph, '', tone], words);
       } catch (cause) {
         verdict = fault(cause, 'DATA.visual.verdict');
       }
