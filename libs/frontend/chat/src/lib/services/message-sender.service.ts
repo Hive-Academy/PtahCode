@@ -1903,11 +1903,20 @@ export class MessageSenderService {
       directContinueTracked = false;
       this.endDirectContinue(activeTabId, flight, pump);
     };
+    let previousTabStatus: SessionStatus | null = null;
     // `/rollover` is a command to the bot, not a message of its transcript.
     const undoPrompt = (tabId: string, messageId: string): void =>
       isBotRollover
-        ? this.withdrawRefusedPrompt(tabId, messageId, null)
+        ? this.withdrawRefusedPrompt(tabId, messageId, previousTabStatus)
         : this.rollBackUnsentPrompt(tabId, messageId);
+    // A refused `/rollover` can leave a turn of the bot running, so the tab
+    // keeps the status that `undoPrompt` restored, and with it the Stop.
+    const settleFailedTab = (tabId: string): void => {
+      if (isBotRollover) return;
+      this.tabManager.markLoaded(tabId);
+      this.tabManager.markTabIdle(tabId);
+      this.sessionManager.setStatus('loaded');
+    };
     const cancelledOutcome = (
       errorText?: string,
       attachmentsNeverAdmitted = true,
@@ -2079,7 +2088,7 @@ export class MessageSenderService {
       }
       if (flight.cancelled) return cancelledOutcome();
       const folderKey = this.folderUnavailable.key(activeTabId);
-      const previousTabStatus = activeTab?.status ?? null;
+      previousTabStatus = activeTab?.status ?? null;
       this.sessionManager.setStatus('resuming');
       this.tabManager.markResuming(activeTabId);
       const userMessage = createExecutionChatMessage({
@@ -2318,9 +2327,7 @@ export class MessageSenderService {
           );
         }
         undoPrompt(activeTabId, userMessage.id);
-        this.tabManager.markLoaded(activeTabId);
-        this.tabManager.markTabIdle(activeTabId);
-        this.sessionManager.setStatus('loaded');
+        settleFailedTab(activeTabId);
         if (flight.cancelled === 'stop') {
           return {
             success: false,
@@ -2385,10 +2392,10 @@ export class MessageSenderService {
         if (sentPromptId) {
           undoPrompt(activeTabId, sentPromptId);
         }
-        this.tabManager.markLoaded(activeTabId);
-        this.tabManager.markTabIdle(activeTabId);
+        settleFailedTab(activeTabId);
+      } else {
+        this.sessionManager.setStatus('loaded');
       }
-      this.sessionManager.setStatus('loaded');
       return {
         success: false,
         error: error instanceof Error ? error.message : String(error),

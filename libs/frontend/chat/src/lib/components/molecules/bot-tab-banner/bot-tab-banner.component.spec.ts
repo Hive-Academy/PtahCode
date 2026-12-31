@@ -53,13 +53,16 @@ function conversation(over: Partial<BotConversation> = {}): BotConversation {
   };
 }
 
-const run = (mode: 'ask' | 'auto' | 'deny'): BotRun =>
+const run = (
+  mode: 'ask' | 'auto' | 'deny',
+  memoryScope: object = { kind: 'private' },
+): BotRun =>
   ({
     id: 'run-1',
     config: {
       model: 'model-x',
       policy: { mode },
-      memoryScope: { kind: 'private' },
+      memoryScope,
     },
   }) as BotRun;
 
@@ -102,11 +105,10 @@ describe('BotTabBannerComponent', () => {
     fixture.detectChanges();
   }
 
-  it('shows the name, the initial and the memory label without a snapshot', () => {
+  it('shows the name and the initial, but no memory label, without a snapshot', () => {
     expect(text('bot-tab-name')).toBe('reviewer');
     expect(text('bot-tab-avatar')).toBe('R');
-    expect(text('bot-tab-memory')).toBe('Bot memory');
-    expect(find('bot-tab-memory')?.title).toBe('This bot keeps its own memory');
+    expect(find('bot-tab-memory')).toBeNull();
     expect(text('bot-tab-state')).toBe('');
     expect(find('bot-tab-approval')).toBeNull();
     expect(find('bot-tab-model')).toBeNull();
@@ -158,6 +160,18 @@ describe('BotTabBannerComponent', () => {
     expect(text('bot-tab-approval')).toBe('Approval: Allow automatically');
     expect(text('bot-tab-model')).toBe('model-x');
     expect(text('bot-tab-memory')).toBe('Private bot memory');
+    expect(find('bot-tab-memory')?.title).toBe('This bot keeps its own memory');
+  });
+
+  it('names the workspace memory of a bot that shares it', () => {
+    show({
+      phase: 'working',
+      activeRun: run('ask', { kind: 'workspace', workspaceRoot: '/ws' }),
+    });
+    expect(text('bot-tab-memory')).toBe('Workspace memory');
+    expect(find('bot-tab-memory')?.title).toBe(
+      'This bot uses the memory of a workspace',
+    );
   });
 
   it.each<[string, Partial<BotConversation>, string]>([
@@ -184,7 +198,7 @@ describe('BotTabBannerComponent', () => {
     expect(button?.title).toBe(why);
   });
 
-  it('lets the host refuse while the bot works, and drops the answer afterwards', async () => {
+  it('lets the host refuse while the bot works, and keeps the answer until the session changes', async () => {
     call.mockResolvedValue(
       new RpcResult(false, undefined, 'raw', 'BOT_ACTIVE_WORK'),
     );
@@ -197,7 +211,31 @@ describe('BotTabBannerComponent', () => {
     expect(text('bot-tab-rollover-failure')).toBe(
       'The bot is still working. Wait for it to finish.',
     );
+    show({ activeLink: null });
+    expect(text('bot-tab-rollover-failure')).toBe(
+      'The bot is still working. Wait for it to finish.',
+    );
+    show({ activeLink: { ...LINK, id: 'link-2', tabId: 'tab-2' } });
+    expect(find('bot-tab-rollover-failure')).toBeNull();
+  });
+
+  it('keeps a failure when the first snapshot arrives, and drops it on a new attempt', async () => {
+    call.mockResolvedValueOnce(
+      new RpcResult(false, undefined, 'raw', 'BOT_ACTIVE_WORK'),
+    );
+    find('bot-tab-new-session')?.click();
+    await settle();
     show();
+    expect(find('bot-tab-rollover-failure')).not.toBeNull();
+
+    call.mockResolvedValueOnce(
+      new RpcResult<BotsRolloverResult>(true, {
+        conversation: conversation(),
+        outcome: 'rolled-over',
+      }),
+    );
+    find('bot-tab-new-session')?.click();
+    await settle();
     expect(find('bot-tab-rollover-failure')).toBeNull();
   });
 

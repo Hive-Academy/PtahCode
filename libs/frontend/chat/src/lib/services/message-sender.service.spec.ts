@@ -4969,6 +4969,33 @@ describe('MessageSenderService', () => {
       expect(tabsSignal()[0].status).toBe('loaded');
     });
 
+    it.each([
+      [
+        'is refused',
+        () =>
+          Promise.resolve({
+            ...rpcError('raw host text'),
+            errorCode: 'BOT_ACTIVE_WORK',
+          }),
+      ],
+      ['throws', () => Promise.reject(new Error('raw'))],
+    ])(
+      'keeps the running turn of the bot stoppable when /rollover %s',
+      async (_l, reply) => {
+        openBot(SESSION);
+        tabsSignal.update(([tab]) => [{ ...tab, status: 'streaming' }]);
+        tabManager.markTabStreaming(TAB);
+        rpcCall.mockImplementation(reply);
+
+        const outcome = await service.send('/rollover', { tabId: TAB });
+
+        expect(outcome.success).toBe(false);
+        expect(tabsSignal()[0].status).toBe('streaming');
+        expect(streamingTabIds.has(TAB)).toBe(true);
+        expect(sessionManager.setStatus).toHaveBeenLastCalledWith('streaming');
+      },
+    );
+
     it('shows a direct send that the busy bot queued as a queued card, not a bubble', async () => {
       openBot(SESSION);
       rpcCall.mockResolvedValue(

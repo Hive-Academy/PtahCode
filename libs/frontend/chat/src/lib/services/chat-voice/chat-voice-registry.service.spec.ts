@@ -8,6 +8,7 @@ jest.mock('ngx-markdown', () => ({
 }));
 
 import {
+  BotTabStateStore,
   ConfirmationDialogService,
   CommandCenterSendLockService,
   TabManagerService,
@@ -359,6 +360,49 @@ describe('ChatVoiceRegistry', () => {
     expect(await session?.loop.finishDraft()).toBe('failed');
     expect(session?.store.draft().text).toBe('keep');
     expect(drafts.get('a')?.text).toBe('keep');
+  });
+
+  describe('a bot tab with no composer on screen', () => {
+    const bot = {
+      botId: 'bot-1',
+      botName: 'Helper',
+      workspaceRoot: '/ws',
+      conversationId: 'conversation-1',
+    };
+    async function openBot() {
+      const harness = setup();
+      harness.tabs.tabs.update((all) =>
+        all.map((tab) => (tab.id === 'a' ? { ...tab, bot } : tab)),
+      );
+      harness.drafts.save('a', { text: 'keep', files: [], images: [] });
+      await harness.registry.turnOn('a', () => 'keep');
+      return harness;
+    }
+
+    it.each(['disabled', 'archived', 'deleted'] as const)(
+      'sends nothing and keeps the draft while the bot is %s',
+      async (reason) => {
+        const { registry, chat, drafts } = await openBot();
+        TestBed.inject(BotTabStateStore).markUnavailable(
+          bot.conversationId,
+          reason,
+        );
+        const session = registry.activeFor('a');
+        expect(await session?.loop.finishDraft()).toBe('failed');
+        expect(session?.store.sendError()).toBe('failed');
+        expect(chat.sendOrQueueMessage).not.toHaveBeenCalled();
+        expect(drafts.get('a')?.text).toBe('keep');
+      },
+    );
+
+    it('keeps the draft when the host refuses the message', async () => {
+      const { registry, chat, drafts } = await openBot();
+      chat.sendOrQueueMessage.mockResolvedValueOnce({ success: false });
+      const session = registry.activeFor('a');
+      expect(await session?.loop.finishDraft()).toBe('failed');
+      expect(session?.store.draft().text).toBe('keep');
+      expect(drafts.get('a')?.text).toBe('keep');
+    });
   });
 
   describe('a request that waits for the user', () => {

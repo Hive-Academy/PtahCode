@@ -8,6 +8,7 @@ import {
   untracked,
 } from '@angular/core';
 import {
+  BotTabStateStore,
   CommandCenterSendLockService,
   TabManagerService,
   type TerminalTurnPulse,
@@ -84,6 +85,7 @@ export class ChatVoiceRegistry {
   private readonly drafts = inject(ComposerDraftStore);
   private readonly consent = inject(CloudSpeechConsentService);
   private readonly folders = inject(SessionFolderUnavailableStore);
+  private readonly botState = inject(BotTabStateStore);
   private readonly appState = inject(AppStateManager, { optional: true });
 
   private readonly host = inject(VSCodeService);
@@ -692,6 +694,7 @@ export class ChatVoiceRegistry {
     if (!tab || tab.attachedBinding || this.sendLock.isHeld(tabId))
       return false;
     if (this.folders.forTab(tabId) !== null) return false;
+    if (this.botState.unavailability(tab) !== null) return false;
     const stored = this.drafts.get(tabId);
     const outcome = await this.chat.sendOrQueueMessage(text, {
       tabId,
@@ -703,6 +706,8 @@ export class ChatVoiceRegistry {
     });
     // The tab moves to a new chat: nothing was sent.
     if (outcome?.keepDraft) return false;
+    // Other chats keep a failed prompt as its bubble, like the composer does.
+    if (tab.bot && outcome?.success === false) return false;
     // The missing folder is the other failure that withdraws the message.
     if (this.folders.forTab(tabId) !== null) return false;
     if (this.drafts.get(tabId) === stored) this.drafts.clear(tabId);

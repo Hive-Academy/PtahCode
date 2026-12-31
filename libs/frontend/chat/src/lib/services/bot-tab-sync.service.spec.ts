@@ -7,6 +7,7 @@ import {
 import {
   AppStateManager,
   ClaudeRpcService,
+  LoggingService,
   RpcResult,
 } from '@ptah-extension/core';
 import type { BotConversation, RpcUserErrorCode } from '@ptah-extension/shared';
@@ -169,6 +170,39 @@ describe('BotTabSyncService', () => {
 
       expect(tabs.activeTabId()).toBe(TAB_2);
       expect(drafts.get(TAB_2)).toBeUndefined();
+    });
+
+    it('keeps the tab and logs a warning when the new tab id is in use', () => {
+      openTab(SESSION_1);
+      tabs.openBotTab({
+        tabId: TAB_2,
+        sessionId: null,
+        title: 'Other',
+        bot: {
+          botId: 'other',
+          botName: 'Other',
+          workspaceRoot: WS_A,
+          conversationId: 'other-conversation',
+        },
+      });
+      const warn = jest
+        .spyOn(TestBed.inject(LoggingService), 'warn')
+        .mockImplementation(() => undefined);
+
+      sync.apply(conversation(TAB_2, SESSION_2));
+
+      expect(tabs.tabs().map((tab) => tab.id)).toEqual([TAB_1, TAB_2]);
+      expect(store.isRebound(CONVERSATION_ID)).toBe(false);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        'BotTabSync',
+        expect.stringContaining('already in use'),
+        {
+          conversationId: CONVERSATION_ID,
+          tabId: TAB_1,
+          newTabId: TAB_2,
+        },
+      );
     });
 
     it('marks only a replaced tab as moved to a new session', () => {

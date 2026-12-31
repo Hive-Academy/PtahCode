@@ -115,7 +115,18 @@ export class BotTabSyncService {
       newTabId: link.tabId,
       newSessionId: link.sessionId,
     });
-    if (!replaced) return;
+    if (!replaced) {
+      this.logger.warn(
+        'BotTabSync',
+        'Could not move a bot tab: its new tab id is already in use',
+        {
+          conversationId: conversation.id,
+          tabId: tab.id,
+          newTabId: link.tabId,
+        },
+      );
+      return;
+    }
     this.store.markRebound(conversation.id);
     // The rollover push can precede the reply to the send that asked for it.
     // The composer clears a sent draft only after that reply.

@@ -76,12 +76,14 @@ const ROLLOVER_RPC_TIMEOUT_MS = 210_000;
             >
           }
         </span>
-        <span
-          class="flex-shrink-0"
-          title="This bot keeps its own memory"
-          data-test="bot-tab-memory"
-          >{{ memoryLabel() }}</span
-        >
+        @if (memory(); as scope) {
+          <span
+            class="flex-shrink-0"
+            [title]="scope.title"
+            data-test="bot-tab-memory"
+            >{{ scope.label }}</span
+          >
+        }
         @if (config(); as run) {
           <span class="flex-shrink-0" data-test="bot-tab-approval"
             >Approval: {{ approvalLabel() }}</span
@@ -192,10 +194,27 @@ export class BotTabBannerComponent {
     this.botState.snapshotForTab({ bot: this.bot() }),
   );
 
-  /** Also cleared when the phase changes: "still working" is over by then. */
-  private readonly requestFailure = linkedSignal<string, string | null>({
-    source: () => `${this.conversationId()}|${this.snapshot()?.phase ?? ''}`,
-    computation: () => null,
+  /**
+   * Stays until the next attempt, or until the tab shows another conversation
+   * or session. The first snapshot (no known link before) is not a change.
+   */
+  private readonly requestFailure = linkedSignal<
+    { conversationId: string; linkId: string | null | undefined },
+    string | null
+  >({
+    source: () => {
+      const snapshot = this.snapshot();
+      return {
+        conversationId: this.conversationId(),
+        linkId: snapshot ? (snapshot.activeLink?.id ?? null) : undefined,
+      };
+    },
+    computation: (current, previous) =>
+      previous?.source.conversationId === current.conversationId &&
+      (previous.source.linkId === undefined ||
+        previous.source.linkId === current.linkId)
+        ? previous.value
+        : null,
   });
 
   protected readonly name = computed(
@@ -225,11 +244,23 @@ export class BotTabBannerComponent {
     return config ? botApprovalLabel(config.policy.mode) : '';
   });
 
-  protected readonly memoryLabel = computed(() =>
-    this.config()?.memoryScope.kind === 'private'
-      ? 'Private bot memory'
-      : 'Bot memory',
-  );
+  /** Null while the scope is unknown, so the band claims nothing about it. */
+  protected readonly memory = computed(() => {
+    switch (this.config()?.memoryScope.kind) {
+      case 'private':
+        return {
+          label: 'Private bot memory',
+          title: 'This bot keeps its own memory',
+        };
+      case 'workspace':
+        return {
+          label: 'Workspace memory',
+          title: 'This bot uses the memory of a workspace',
+        };
+      default:
+        return null;
+    }
+  });
 
   protected readonly rolloverAdvice = computed(() => {
     const prompt = this.snapshot()?.rolloverPrompt;

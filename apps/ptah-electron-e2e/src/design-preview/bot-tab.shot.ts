@@ -26,7 +26,7 @@ import {
 const ROOT = resolve(__dirname, '../../../..');
 const OUT = resolve(
   ROOT,
-  process.env['PTAH_SHOT_DIR'] ?? '.ptah/specs/TASK_2026_2661_764f/screens',
+  process.env['PTAH_SHOT_DIR'] ?? '.ptah/tmp/bot-tab-screens',
 );
 // Measurements for the local review only; the folder is git-ignored.
 const EVIDENCE_OUT = resolve(ROOT, '.ptah/tmp/bot-tab-shots');
