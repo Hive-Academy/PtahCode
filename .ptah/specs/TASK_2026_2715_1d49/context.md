@@ -20,9 +20,12 @@
 - Removing a workspace folder leaves its drafts until they expire (7 days).
 - Turning access off from the desktop keeps the token until the next connect; the drafts go with it. Text of a chat that was not opened since a reload
   is removed without a warning when that chat is closed. Text typed while no chat tab exists is not stored.
-- Cross-tab micro races (review by Codex): the token check and the storage call are two steps, so a pairing rotation in another tab exactly between them,
-  or a failing cleanup on the pair page, can let an old page touch a new pairing's draft of the same chat; eviction at 51 entries can drop a chat that
-  another tab updated at the same moment. Each needs exact timing across tabs of one user in one browser. Follow-up: a non-secret pairing generation in the keys.
+- Timing windows (reviews by Codex): (a) the token check and the storage call are two steps, so a pairing rotation in another tab exactly between them
+  can let an old page touch a new pairing's draft of the same chat; eviction at 51 entries can drop a chat that another tab updated at the same moment;
+  (b) with a mounted composer, text that was answered by voice or erased stays on disk until the next render (one frame; a page discard in that frame
+  would bring it back); (c) if storage lets the pair page store the new token but makes the removal of the old drafts fail, the new pairing could restore
+  the old text of the same chat. Each needs exact timing or a half-broken storage, in one browser of one user. Follow-up: a non-secret pairing generation
+  in the keys, and removal of the old drafts before the new token is stored.
 - The token is read when the draft store is created, not when the bridge connects.
 - If the page dies during a send, text typed meanwhile is lost.
 
