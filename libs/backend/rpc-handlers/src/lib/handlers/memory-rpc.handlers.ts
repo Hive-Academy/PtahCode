@@ -35,7 +35,10 @@ import {
   CODE_SYMBOL_INDEXER,
   type CodeSymbolIndexer,
 } from '@ptah-extension/workspace-intelligence';
-import { isAuthorizedWorkspace } from '../utils/workspace-authorization';
+import {
+  findOpenWorkspaceRoot,
+  isAuthorizedWorkspace,
+} from '../utils/workspace-authorization';
 import type {
   MemoryChunkWire,
   MemoryDiagnosticsParams,
@@ -200,7 +203,10 @@ export class MemoryRpcHandlers {
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
     private readonly workspaceProvider: IWorkspaceProvider,
     @inject(BackgroundEligibilityService)
-    private readonly backgroundEligibility: Pick<BackgroundEligibilityService, 'decideRole'>,
+    private readonly backgroundEligibility: Pick<
+      BackgroundEligibilityService,
+      'decideRole'
+    >,
     /**
      * The code index's live coverage (TASK_2026_559 Batch 24b r1 B2): a purge
      * deletes indexed rows behind the indexer's back, so it invalidates that
@@ -1069,6 +1075,14 @@ export class MemoryRpcHandlers {
             'UNAUTHORIZED_WORKSPACE',
           );
         }
+        // The store matches the root by equality, and an import holds its rows
+        // under the open folder's own spelling. A child of an open folder is
+        // authorized as well and names no open folder, so it passes unchanged.
+        const storedRoot =
+          workspaceRoot === null
+            ? null
+            : (findOpenWorkspaceRoot(workspaceRoot, this.workspaceProvider) ??
+              workspaceRoot);
         const selector =
           validated.ids !== undefined
             ? { ids: validated.ids }
@@ -1076,7 +1090,7 @@ export class MemoryRpcHandlers {
               ? { reason: validated.reason }
               : { all: true as const };
         try {
-          return this.store.restoreQuarantined(selector, workspaceRoot);
+          return this.store.restoreQuarantined(selector, storedRoot);
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : String(err);
           this.logger.error('[memory] restoreQuarantined failed', {

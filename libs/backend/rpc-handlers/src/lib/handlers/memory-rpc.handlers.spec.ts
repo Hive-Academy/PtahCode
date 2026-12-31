@@ -43,7 +43,10 @@ import {
   MEMORY_TOKENS,
   MemoryCuratorService,
   MemoryStore,
+  buildMemoryExportSection,
   curatorRunMessage,
+  importMemoryExportSection,
+  parseMemoryExportSection,
   type ICuratorLLM,
 } from '@ptah-extension/memory-curator';
 import type {
@@ -2026,6 +2029,7 @@ const REASON = 'rule:commitlint-scope-facts';
 
 interface RealStoreHarness {
   readonly raw: RawTestDb;
+  readonly store: MemoryStore;
   readonly rpcHandler: ReturnType<typeof makeRpcHandler>;
 }
 
@@ -2076,7 +2080,7 @@ function buildRealStoreHandlers(workspaceFolders: string[]): RealStoreHarness {
     { available: false } as unknown as VecStatusService,
   );
   const { rpcHandler } = buildHandlersWithStore(workspaceFolders, store);
-  return { raw, rpcHandler };
+  return { raw, store, rpcHandler };
 }
 
 function seedMemory(
@@ -2221,6 +2225,42 @@ describe('MemoryRpcHandlers — quarantine surface against a real store', () => 
       }),
     ).toEqual({ restored: 1 });
   });
+
+  it.each([
+    ['with a trailing slash', WS, `${WS}/`],
+    ['without the trailing slash of the open folder', `${WS}/`, WS],
+  ])(
+    'accepts an imported memory when the root is sent %s',
+    async (_what, openFolder, requestedRoot) => {
+      const { raw, store, rpcHandler } = buildRealStoreHandlers([openFolder]);
+      seedMemory(raw, 'sent', null, false);
+      const { section } = buildMemoryExportSection(store, {
+        workspaceRoot: null,
+        extraLocalRoots: [],
+      });
+      // `knowledge:importBase` stores under the open folder's own spelling.
+      await importMemoryExportSection(
+        store,
+        parseMemoryExportSection(JSON.parse(JSON.stringify(section))),
+        { workspaceRoot: openFolder },
+      );
+      const [held] = store.listQuarantined({ workspaceRoot: openFolder }).rows;
+
+      expect(
+        await rpcHandler.call('memory:restoreQuarantined', {
+          workspaceRoot: requestedRoot,
+          ids: [held.id],
+        }),
+      ).toEqual({ restored: 1 });
+      expect(store.getActiveById(held.id)).toMatchObject({
+        workspaceRoot: openFolder,
+      });
+      expect(quarantineState(raw, held.id)).toMatchObject({
+        quarantined_at: null,
+        quarantine_reason: null,
+      });
+    },
+  );
 
   it('lists by scope tri-state with workspaceRoot on every item', async () => {
     const { raw, rpcHandler } = buildRealStoreHandlers([WS]);
