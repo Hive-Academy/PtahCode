@@ -282,30 +282,33 @@ export class MachineChat implements SessionLeases {
     if (this.disposed || this.bindings.has(target.machineId)) return;
     const binding: Binding = { target, generation: 0, profile: null };
     this.bindings.set(target.machineId, binding);
-    let ledger: ControllerReceiptsLedger;
+    let connection: ChatConnection;
     try {
-      ledger = await this.openLedger();
+      const ledger = await this.openLedger();
+      if (this.bindings.get(target.machineId) !== binding) return;
+      const { label: _label, workerMachineId, ...connectionTarget } = target;
+      connection = (
+        this.options.createConnection ??
+        ((options) => new ChatConnection(options))
+      )({
+        ...connectionTarget,
+        machineId: toId(target.machineId),
+        workerMachineId: workerMachineId ? toId(workerMachineId) : undefined,
+        ledger,
+        protocolRange: this.options.protocolRange,
+        onState: () => this.announce(binding, this.documents.values()),
+        onPush: (push) => this.push(binding, push),
+      });
+      binding.ledger = ledger;
+      binding.connection = connection;
     } catch (error) {
+      // A binding without a connection would block each later bind.
       if (this.bindings.get(target.machineId) === binding)
         this.bindings.delete(target.machineId);
       throw error;
     }
-    if (this.bindings.get(target.machineId) !== binding) return;
-    const { label: _label, workerMachineId, ...connectionTarget } = target;
-    binding.ledger = ledger;
-    binding.connection = (
-      this.options.createConnection ??
-      ((options) => new ChatConnection(options))
-    )({
-      ...connectionTarget,
-      machineId: toId(target.machineId),
-      workerMachineId: workerMachineId ? toId(workerMachineId) : undefined,
-      ledger,
-      protocolRange: this.options.protocolRange,
-      onState: () => this.announce(binding, this.documents.values()),
-      onPush: (push) => this.push(binding, push),
-    });
-    await binding.connection.connect();
+    // A failed connect keeps its binding: the connection retries by itself.
+    await connection.connect();
   }
 
   unbind(machineId: string): void {

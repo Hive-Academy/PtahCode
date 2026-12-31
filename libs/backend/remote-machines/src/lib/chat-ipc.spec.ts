@@ -726,6 +726,37 @@ describe('MachineChat', () => {
     expect(detached()).toBe(1);
   });
 
+  it('can bind a machine again after its connection could not be made', async () => {
+    const box = worker();
+    const main = page(1, 1);
+    let broken = true;
+    const chat = new MachineChat({
+      ledgerPath: join(directory, 'receipts.json'),
+      document: () => main.value,
+      protocolRange: PROFILE2_PROTOCOL_RANGE,
+      createConnection: (options) => {
+        if (broken) throw new Error('no connection');
+        return new ChatConnection({
+          ...options,
+          createClient: box.createClient,
+        });
+      },
+    });
+    running.push(chat);
+    const target = {
+      machineId: 'machine-1',
+      alias: 'box',
+      label: 'Box',
+      token: 'secret',
+      workerMachineId: WORKER,
+      ptahVersion: '2.2.0',
+    };
+    await expect(chat.bind(target)).rejects.toThrow('no connection');
+    broken = false;
+    await chat.bind(target);
+    expect(chat.ownsDrive('machine-1')).toBe(true);
+  });
+
   it('never repeats a generation after a reconnect or a new binding', async () => {
     const { chat, box, input, state, timers, target } = await setup();
     const first = input(list);
