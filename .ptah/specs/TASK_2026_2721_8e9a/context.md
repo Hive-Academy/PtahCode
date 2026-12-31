@@ -28,7 +28,8 @@ Also recorded after the review round (not fixed here):
 
 - An app exit during an import leaves a base that carries the name suffix "(import not finished)"
   until the import ends. An empty source in that base can still show as idle. A real completion
-  marker needs a column and so a migration.
+  marker needs a column and so a migration. No screen or method deletes a whole base, so an
+  unfinished base can only be emptied source by source.
 - A source-wide review decision has no effect on an imported source, because the per-document
   decisions win. The UI always sends a document id, so no screen reaches it.
 - A review opened in the same base while an import runs is closed when the import selects its new

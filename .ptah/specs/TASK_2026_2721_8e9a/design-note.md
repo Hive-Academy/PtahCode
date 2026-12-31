@@ -225,4 +225,5 @@ been visually checked in this run.
   1 MiB plus 16 times the document size of headings, paths and anchors, or above 512 MiB for the
   whole import. The check runs while the sections are made, and a refused import leaves no row.
 - The new base has ` (import not finished)` in its name until the import ends. If the app exits
-  before that, the half-written base keeps this name, and the user can delete it.
+  before that, the half-written base keeps this name. No screen or method deletes a whole base yet, so
+  the user can delete only its sources; a base-level delete is a recorded follow-up.
