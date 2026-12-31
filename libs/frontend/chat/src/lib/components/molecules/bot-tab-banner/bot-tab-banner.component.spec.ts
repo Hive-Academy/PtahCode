@@ -183,12 +183,12 @@ describe('BotTabBannerComponent', () => {
     [
       'is disabled',
       { botState: 'disabled' },
-      'This bot is disabled. Enable it in the Bots tab.',
+      'This bot is disabled. Enable it on the Bots page.',
     ],
     [
       'is archived',
       { botState: 'archived' },
-      'This bot is archived. Restore it in the Bots tab.',
+      'This bot is archived. Restore it on the Bots page.',
     ],
     ['has no session yet', { activeLink: null }, 'Send a message first'],
   ])('blocks a new session while the bot %s, and says why', (_l, over, why) => {

@@ -39,8 +39,8 @@ const UNAVAILABLE_LABELS: Record<BotUnavailableReason, string> = {
 };
 
 const UNAVAILABLE_TEXTS: Record<BotUnavailableReason, string> = {
-  disabled: 'This bot is disabled. Enable it in the Bots tab.',
-  archived: 'This bot is archived. Restore it in the Bots tab.',
+  disabled: 'This bot is disabled. Enable it on the Bots page.',
+  archived: 'This bot is archived. Restore it on the Bots page.',
   deleted: 'This bot was deleted. It takes no more messages.',
 };
 

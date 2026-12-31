@@ -1638,8 +1638,8 @@ describe('ChatInputComponent', () => {
     });
 
     it.each([
-      ['disabled', 'This bot is disabled. Enable it in the Bots tab.'],
-      ['archived', 'This bot is archived. Restore it in the Bots tab.'],
+      ['disabled', 'This bot is disabled. Enable it on the Bots page.'],
+      ['archived', 'This bot is archived. Restore it on the Bots page.'],
       ['deleted', 'This bot was deleted. It takes no more messages.'],
     ] as const)('sends nothing to a %s bot', async (reason, text) => {
       type('hello');
