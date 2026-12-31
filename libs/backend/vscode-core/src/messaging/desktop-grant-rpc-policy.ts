@@ -147,6 +147,8 @@ const POLICY: { readonly [M in RpcMethodName]: DesktopGrantRpcClass } = {
   'voice:downloadModel': 'approval',
   'voice:downloadTtsModel': 'approval',
   'wizard:install-skills-with-consent': 'approval',
+  // The preview runs `npx skills` and stages the files of the skills.
+  'wizard:preview-skills-for-consent': 'approval',
   // Refused. Gives a consent or acknowledges a disclosure.
   'auth:setCodexActiveAccountConsent': 'approval',
   'browserProfile:confirmPending': 'approval',
@@ -694,7 +696,6 @@ const POLICY: { readonly [M in RpcMethodName]: DesktopGrantRpcClass } = {
   'wizard:list-analyses': 'allowed',
   'wizard:load-analysis': 'allowed',
   'wizard:preview-generation': 'allowed',
-  'wizard:preview-skills-for-consent': 'allowed',
   'wizard:recommend-skills': 'allowed',
   'wizard:search-skills': 'allowed',
   'workspace:getInfo': 'allowed',
