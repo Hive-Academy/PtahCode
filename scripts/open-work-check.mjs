@@ -25,11 +25,42 @@ const PR_LIMIT = 3000;
 // Closing comments of closed PRs are read only while the run is younger than this, so a slow
 // network cannot push the run past 30 s.
 const COMMENT_BUDGET_MS = 20_000;
-const GIT_ENV = {
+const gitEnv = () => ({
   ...process.env,
   GIT_OPTIONAL_LOCKS: '0',
   GH_PROMPT_DISABLED: '1',
-};
+});
+// Every git call gets these options, so the user's config cannot change what we parse and no
+// call writes: `diff.autoRefreshIndex=false` stops `git diff` against a work tree from
+// rewriting that worktree's index (GIT_OPTIONAL_LOCKS does not cover it). `core.quotePath=false`
+// keeps non-ASCII names unquoted; name lists use -z. Pathspecs are literal.
+const GIT_SAFE = [
+  '-c',
+  'core.quotePath=false',
+  '-c',
+  'diff.autoRefreshIndex=false',
+  '-c',
+  'diff.noprefix=false',
+  '-c',
+  'diff.mnemonicPrefix=false',
+  '-c',
+  'diff.relative=false',
+  '-c',
+  'color.ui=never',
+  '--literal-pathspecs',
+];
+// Options for every `git diff`: fixed prefixes, no renames (a rename is a delete plus an add),
+// no external diff or text conversion.
+const DIFF_SAFE = [
+  '--no-renames',
+  '--no-ext-diff',
+  '--no-textconv',
+  '--no-color',
+  '--src-prefix=a/',
+  '--dst-prefix=b/',
+];
+// Path lists go to git in chunks, so a large dirty tree cannot overflow the command line.
+const PATH_CHUNK = 200;
 
 export function parseArgs(argv) {
   const opts = {
@@ -123,11 +154,28 @@ export function liveWorktrees(worktreePaths, cwds) {
   return live;
 }
 
+/** The pid of this process and of its parents (npm, the shell): their cwd is the caller's. */
+function selfAndAncestors() {
+  const out = new Set([process.pid]);
+  let pid = process.ppid;
+  for (let n = 0; pid > 1 && n < 64; n++) {
+    out.add(pid);
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      pid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+    } catch {
+      break;
+    }
+  }
+  return out;
+}
+
 function processCwds() {
   try {
+    const skip = selfAndAncestors();
     const cwds = [];
     for (const pid of readdirSync('/proc')) {
-      if (!/^\d+$/.test(pid) || Number(pid) === process.pid) continue;
+      if (!/^\d+$/.test(pid) || skip.has(Number(pid))) continue;
       try {
         cwds.push(readlinkSync(`/proc/${pid}/cwd`));
       } catch {
@@ -150,16 +198,27 @@ export function classify(item, now, staleDays) {
       state: 'unknown',
       reason: 'git could not read this item; check it by hand',
     };
-  const open = item.ahead > 0 || item.dirty > 0 || item.statusUnknown === true;
+  if (item.statusUnknown)
+    return {
+      state: 'unknown',
+      reason:
+        'git status failed, so uncommitted files are unknown; check it by hand',
+    };
+  if (item.prunable && item.ahead > 0)
+    return {
+      state: 'unknown',
+      reason: `the worktree folder is missing (prunable); ${item.ahead} commits are reachable only from it`,
+    };
+  if (item.ahead > 0 && !item.mergeBase)
+    return {
+      state: 'unknown',
+      reason: `${item.ahead} commits, but no merge base with the base branch (shallow clone or unrelated history)`,
+    };
+  const open = item.ahead > 0 || item.dirty > 0;
   if (!open)
     return {
       state: 'nothing-open',
       reason: 'no unmerged commit, no uncommitted file',
-    };
-  if (item.statusUnknown && item.live !== true)
-    return {
-      state: 'no-owner',
-      reason: 'git status failed, so uncommitted files are unknown',
     };
   if (
     item.ahead > 0 &&
@@ -175,8 +234,8 @@ export function classify(item, now, staleDays) {
     item.dirty === 0 &&
     item.pr &&
     item.pr !== 'unknown' &&
-    item.pr.state === 'MERGED' &&
-    !item.commitsAfterMerge
+    mergedInto(item.pr, item.baseName ?? 'main') &&
+    item.commitsAfterMerge === false
   )
     return { state: 'merged-pr', reason: `PR #${item.pr.number} merged` };
   if (item.dirty > 0 && item.dirtyStillDifferent === 0 && item.ahead === 0)
@@ -206,101 +265,205 @@ export function classify(item, now, staleDays) {
   };
 }
 
+/** Reads the path of a `--- a/x` or `+++ b/x` patch header; null for /dev/null. */
+export function headerPath(line, prefix) {
+  let rest = line.slice(4);
+  if (rest.startsWith('"')) {
+    // git quotes a name with control characters, quotes or backslashes even with quotePath off.
+    rest = rest
+      .slice(1, rest.endsWith('"') ? -1 : undefined)
+      .replace(/\\([0-7]{3}|.)/g, (_, c) =>
+        c.length === 3
+          ? String.fromCharCode(parseInt(c, 8))
+          : ({ n: '\n', t: '\t', r: '\r' }[c] ?? c),
+      );
+  }
+  if (rest.endsWith('\t')) rest = rest.slice(0, -1);
+  return rest.startsWith(prefix) ? rest.slice(prefix.length) : null;
+}
+
+const countOf = (lines, text) =>
+  !lines
+    ? 0
+    : lines instanceof Map
+      ? (lines.get(text) ?? 0)
+      : lines.has(text)
+        ? 1
+        : 0;
+
 /**
- * Counts added code lines (trimmed, at least MIN_LINE characters, outside .ptah/) and how many
- * of them exist verbatim in the same file on the base branch. `baseLines(file)` returns a Set,
- * or null when the file does not exist there. This proves "merged in another form" by content:
- * patch ids (git cherry) miss reworked or squashed changes.
+ * Counts changed code lines (trimmed, at least MIN_LINE characters, outside .ptah/) of a patch
+ * made with DIFF_SAFE. `baseLines(file)` and `oldLines(file)` return the lines of the file on the
+ * base and on the old side of the patch (a Map of line to count, or a Set), or null when the file
+ * does not exist there. `added`/`present`: added lines and how many of them exist verbatim in the
+ * same file on the base. `removedOnBase`: removed lines whose removal the base does not have (the
+ * base keeps more copies than the old side minus the removed ones). This proves "merged in
+ * another form" by content: patch ids (git cherry) miss reworked or squashed changes.
  */
-export function addedLineShare(patch, baseLines) {
+export function addedLineShare(patch, baseLines, oldLines = () => null) {
+  let oldFile = null;
   let file = null;
   let added = 0;
   let present = 0;
+  let removedOnBase = 0;
   const newFiles = new Set();
+  const removed = new Map();
+  const readded = new Map();
   for (const line of patch.split('\n')) {
-    if (line.startsWith('+++ ')) {
-      file = line.startsWith('+++ b/') ? line.slice(6) : null;
+    if (line.startsWith('diff --git ')) {
+      oldFile = file = null;
       continue;
     }
-    if (!file || file.startsWith('.ptah/') || !line.startsWith('+')) continue;
+    if (line.startsWith('--- ')) {
+      oldFile = headerPath(line, 'a/');
+      continue;
+    }
+    if (line.startsWith('+++ ')) {
+      file = headerPath(line, 'b/');
+      continue;
+    }
+    const sign = line[0];
+    if (sign !== '+' && sign !== '-') continue;
+    const target = sign === '+' ? file : oldFile;
+    if (!target || target.startsWith('.ptah/')) continue;
     const text = line.slice(1).trim();
     if (text.length < MIN_LINE) continue;
+    if (sign === '-') {
+      const key = `${target}\0${text}`;
+      removed.set(key, (removed.get(key) ?? 0) + 1);
+      continue;
+    }
+    const key = `${target}\0${text}`;
+    readded.set(key, (readded.get(key) ?? 0) + 1);
+    const lines = baseLines(target);
     added++;
-    const lines = baseLines(file);
-    if (lines === null) newFiles.add(file);
+    if (lines === null) newFiles.add(target);
     else if (lines.has(text)) present++;
   }
-  return { added, present, newFiles: newFiles.size };
-}
-
-/** Name stem of a branch: drops a rework suffix such as -2, -v2, -pr, -pr1, -local or -main. */
-export function branchStem(branch) {
-  let b = branch ?? '';
-  for (let prev = ''; prev !== b;) {
-    prev = b;
-    b = b.replace(/-(v?\d+|pr\d*|local|main|final)$/, '');
+  for (const [key, all] of removed) {
+    // A line removed and added back in the same file is a move or a reformat, not a deletion.
+    const k = all - (readded.get(key) ?? 0);
+    if (k <= 0) continue;
+    const [target, text] = key.split('\0');
+    const onBase = countOf(baseLines(target), text);
+    const old = oldLines(target);
+    // Without the old side, any copy on the base counts as a removal that the base lacks.
+    const left = old ? Math.max(0, countOf(old, text) - k) : 0;
+    removedOnBase += Math.min(k, Math.max(0, onBase - left));
   }
-  return b;
+  return { added, present, removedOnBase, newFiles: newFiles.size };
 }
 
-/** A newer branch with the same stem that merged or is live suggests a rework replaced this one. */
-export function replacementFor(item, others, prs) {
-  if (item.state !== 'no-owner' || !item.branch) return {};
+/** The files a patch touches (both sides), for reading them on the base. */
+export function patchFiles(patch) {
+  const out = new Set();
+  for (const line of patch.split('\n')) {
+    const f = line.startsWith('--- ')
+      ? headerPath(line, 'a/')
+      : line.startsWith('+++ ')
+        ? headerPath(line, 'b/')
+        : null;
+    if (f) out.add(f);
+  }
+  return [...out];
+}
+
+/**
+ * Name stem of a branch: drops one rework suffix (-2, -v2, -pr, -pr1, -final). Longer numbers
+ * (issue or task numbers) are part of the name.
+ */
+export function branchStem(branch) {
+  return (branch ?? '').replace(/-(v?\d{1,2}|pr\d{0,2}|final)$/, '');
+}
+
+const changedAfter = (when, item) =>
+  Number.isFinite(when) && when > (item.lastChangeMs || Infinity);
+
+/**
+ * A branch with the same stem that merged into the base or is live, and changed after this
+ * item, suggests a rework replaced it. Uncommitted work is never replaced by a name alone.
+ */
+export function replacementFor(item, others, prs, base = 'main') {
+  if (item.state !== 'no-owner' || !item.branch || item.dirty > 0) return {};
   const stem = branchStem(item.branch);
+  if (stem === base) return {};
   const live = others.find(
     (o) =>
       o.branch &&
       o.branch !== item.branch &&
+      o.branch !== base &&
       branchStem(o.branch) === stem &&
-      (o.state === 'owned' || o.state === 'recent'),
+      (o.state === 'owned' || o.state === 'recent') &&
+      changedAfter(o.lastChangeMs, item),
   );
   const merged =
     prs === 'unknown'
       ? null
       : prs.find(
           (p) =>
-            p.state === 'MERGED' &&
+            mergedInto(p, base) &&
+            p.isCrossRepository !== true &&
             p.headRefName !== item.branch &&
-            branchStem(p.headRefName) === stem,
+            branchStem(p.headRefName) === stem &&
+            changedAfter(Date.parse(p.mergedAt), item),
         );
   if (!live && !merged) return {};
   const by = merged
-    ? `#${merged.number} (${merged.headRefName}) merged`
+    ? `#${merged.number} (${merged.headRefName}) merged later`
     : `${live.branch} is ${live.state}`;
   return { state: 'likely-replaced', reason: `${by}; ${item.reason}` };
 }
 
-/** Sharpens a "no-owner" verdict with the line share: likely merged, only task files, or real work. */
+/**
+ * Sharpens a "no-owner" verdict with the changed files and the line share: only task files,
+ * likely merged, or real work. `item.codeFiles` counts changed paths outside .ptah/ (committed,
+ * uncommitted and untracked), so a deletion, rename, binary or short-line change stays open.
+ */
 export function refineByLines(item, base) {
-  if (item.state !== 'no-owner' || !item.lines) return {};
-  const { added, present } = item.lines;
-  const untracked = item.untrackedCode ?? 0;
-  if (added === 0 && untracked === 0)
+  if (item.state !== 'no-owner') return {};
+  if (item.codeFiles === 0)
     return {
       state: 'no-code',
-      reason: `${item.reason}; only task or scratch files changed`,
+      reason: `${item.reason}; only task files (.ptah/) changed`,
     };
+  if (!item.lines) return { reason: `${item.reason}; line share unknown` };
+  const { added, present, removedOnBase } = item.lines;
+  const untracked = item.untrackedCode ?? 0;
   const pct = added ? Math.round((100 * present) / added) : 0;
   const newFiles = item.lines.newFiles ?? 0;
+  const dirtyOk =
+    !item.dirtyLines ||
+    item.dirtyLines.added === 0 ||
+    item.dirtyLines.present / item.dirtyLines.added >= LIKELY_MERGED_SHARE;
+  const facts = [
+    `${pct}% of ${added} added lines on ${base}`,
+    added - present ? `${added - present} added lines are not on ${base}` : '',
+    removedOnBase
+      ? `${removedOnBase} removed lines that ${base} still has`
+      : '',
+    newFiles ? `${newFiles} files that ${base} does not have` : '',
+    untracked ? `${untracked} new untracked files` : '',
+  ].filter(Boolean);
   if (
     added > 0 &&
     present / added >= LIKELY_MERGED_SHARE &&
+    dirtyOk &&
+    removedOnBase === 0 &&
     untracked === 0 &&
     newFiles === 0
   )
     return {
       state: 'likely-merged',
-      reason: `${pct}% of ${added} added lines are already on ${base}; ${item.reason}`,
+      reason: `${facts.join(', ')}; ${item.reason}`,
     };
-  return {
-    reason: `${item.reason}; ${pct}% of ${added} added lines on ${base}${newFiles ? `, ${newFiles} files that ${base} does not have` : ''}${untracked ? `, ${untracked} new untracked files` : ''}`,
-  };
+  return { reason: `${item.reason}; ${facts.join(', ')}` };
 }
 
 /**
- * Signs that the job of an unowned item is done elsewhere, computed from the source: every task
- * the item touches is `done` on the base, or the item's head is inside a live branch that
- * works on the same task.
+ * Signs that the job of an unowned item is done elsewhere, computed from the source: its closed
+ * PR names a merged replacement, or its committed head is inside a live branch that works on the
+ * same task. Tasks that are done on the base only add a note: the item stays open, because
+ * a task closed by the first of several PRs is the case to catch.
  */
 export function doneElsewhere(item, taskStatus, containedIn, replacedByPr) {
   if (item.state !== 'no-owner') return {};
@@ -309,14 +472,11 @@ export function doneElsewhere(item, taskStatus, containedIn, replacedByPr) {
       state: 'likely-replaced',
       reason: `its closed PR names #${replacedByPr} as the replacement, and #${replacedByPr} merged; ${item.reason}`,
     };
-  if (containedIn)
+  if (containedIn && item.dirty === 0 && item.ahead > 0)
     return {
       state: 'likely-replaced',
       reason: `its head is inside the live branch ${containedIn}; ${item.reason}`,
     };
-  // Files or lines that the base does not have keep the item open even when its tasks are done.
-  if ((item.lines?.newFiles ?? 0) > 0 || (item.untrackedCode ?? 0) > 0)
-    return {};
   const ids = item.tasks.filter((t) => taskStatus.has(t));
   if (
     ids.length &&
@@ -324,19 +484,17 @@ export function doneElsewhere(item, taskStatus, containedIn, replacedByPr) {
     ids.every((t) => taskStatus.get(t) === 'done')
   )
     return {
-      state: 'likely-replaced',
-      reason: `its tasks are done on the base (${ids.slice(0, 3).join(', ')}); ${item.reason}`,
+      reason: `${item.reason}; its tasks are done on the base (${ids.slice(0, 3).join(', ')}), so the task may have closed too early`,
     };
   return {};
 }
 
 /** The PR number that a closing comment names as the replacement, or null. */
 export function replacementInComment(text) {
-  const m =
-    /(?:replaced|superseded) by #(\d+)|in favou?r of #(\d+)|(?:remov(?:e|ed)|retir(?:e|ed))[^.\n]{0,80}\(#(\d+)\)/i.exec(
-      text ?? '',
-    );
-  return m ? Number(m[1] ?? m[2] ?? m[3]) : null;
+  const m = /(?:replaced|superseded) by #(\d+)|in favou?r of #(\d+)/i.exec(
+    text ?? '',
+  );
+  return m ? Number(m[1] ?? m[2]) : null;
 }
 
 export function formatAge(days) {
@@ -345,10 +503,17 @@ export function formatAge(days) {
   return `${Math.round(days)} d`;
 }
 
-/** Picks the PR for a branch: an open one first, else the newest. */
+/** True when a PR merged into the base branch (a PR merged into another branch is not on it). */
+export function mergedInto(pr, base) {
+  return pr.state === 'MERGED' && pr.baseRefName === base;
+}
+
+/** Picks the PR for a branch: an open one first, else the newest. PRs from forks are ignored. */
 export function prForBranch(prs, branch) {
   if (prs === 'unknown') return 'unknown';
-  const mine = prs.filter((p) => p.headRefName === branch);
+  const mine = prs.filter(
+    (p) => p.headRefName === branch && p.isCrossRepository !== true,
+  );
   if (mine.length === 0) return null;
   return (
     mine.find((p) => p.state === 'OPEN') ??
@@ -356,17 +521,57 @@ export function prForBranch(prs, branch) {
   );
 }
 
+/** Facts that limit the result; shown in every output form. No names or paths. */
+export function notes(report) {
+  const out = [];
+  if (report.prs === 'cut')
+    out.push(
+      `PR list cut at ${PR_LIMIT} rows; branches of older PRs may show as open.`,
+    );
+  if (report.prs === 'unknown')
+    out.push(
+      'PR state: unknown (GitHub CLI failed); merged PRs are not excluded.',
+    );
+  if (report.commentsSkipped)
+    out.push(
+      `${report.commentsSkipped} closing comments were not read (time budget); those items may be replaced.`,
+    );
+  if (report.commentsFailed)
+    out.push(
+      `${report.commentsFailed} closing comments could not be read (GitHub CLI failed).`,
+    );
+  if (report.stashes === 'unknown')
+    out.push('Stash list: unknown (git failed).');
+  else if (report.stashes)
+    out.push(`${report.stashes} stash entries exist; they are not checked.`);
+  if (report.shallow === true)
+    out.push('Shallow clone: items without a merge base are unknown.');
+  if (report.live === null)
+    out.push(
+      'Owner check: unknown on this platform (no /proc); treat the list as a superset.',
+    );
+  if (report.staleTasks === 'unknown')
+    out.push(
+      'Task list: unknown (git could not read the task carriers on the base).',
+    );
+  return out;
+}
+
+const taskCount = (report) =>
+  report.staleTasks === 'unknown' ? 'unknown' : report.staleTasks.length;
+
 /** Counts only, for public text: no branch, task or folder names. */
 export function renderPublic(report) {
   const counts = {};
   for (const i of report.items) counts[i.state] = (counts[i.state] ?? 0) + 1;
   return [
-    `Open work without an owner: ${counts['no-owner'] ?? 0} worktrees or branches, ${report.staleTasks.length} tasks.`,
+    `Open work without an owner: ${counts['no-owner'] ?? 0} worktrees or branches, ${taskCount(report)} tasks; ${counts.unknown ?? 0} unknown.`,
     `Counts: ${
       Object.entries(counts)
         .map(([k, v]) => `${k} ${v}`)
         .join(', ') || 'none'
     }.`,
+    ...notes(report),
     `PR state: ${report.prs}. Checked ${report.checkedAt}. Read-only; nothing was changed.`,
   ].join('\n');
 }
@@ -378,29 +583,14 @@ export function render(report, opts) {
   const likely = report.items.filter((i) => i.state === 'likely-merged');
   const noCode = report.items.filter((i) => i.state === 'no-code');
   const replaced = report.items.filter((i) => i.state === 'likely-replaced');
-  const tasks = report.staleTasks;
+  const unknown = report.items.filter((i) => i.state === 'unknown');
+  const tasks = report.staleTasks === 'unknown' ? [] : report.staleTasks;
   lines.push(
-    `Open work without an owner: ${flagged.length} worktrees or branches, ${tasks.length} tasks ` +
-      `(no change for ${opts.staleDays} d or more). ${likely.length + replaced.length + noCode.length} more look merged, replaced or hold only task files.`,
+    `Open work without an owner: ${flagged.length} worktrees or branches, ${taskCount(report)} tasks ` +
+      `(no change for ${opts.staleDays} d or more); ${unknown.length} unknown. ` +
+      `${likely.length + replaced.length + noCode.length} more look merged, replaced or hold only task files: check them before any removal.`,
   );
-  if (report.prs === 'cut')
-    lines.push(
-      `PR list cut at ${PR_LIMIT} rows; branches of older PRs may show as open.`,
-    );
-  if (report.commentsSkipped)
-    lines.push(
-      `${report.commentsSkipped} closing comments were not read (time budget); those items may be replaced.`,
-    );
-  if (report.stashes)
-    lines.push(`${report.stashes} stash entries exist; they are not checked.`);
-  if (report.prs === 'unknown')
-    lines.push(
-      'PR state: unknown (GitHub CLI failed); merged PRs are not excluded.',
-    );
-  if (report.live === null)
-    lines.push(
-      'Owner check: unknown on this platform (no /proc); treat the list as a superset.',
-    );
+  lines.push(...notes(report));
   lines.push('');
   const taskList = (t) =>
     t.length > 3
@@ -414,10 +604,7 @@ export function render(report, opts) {
     for (const i of items) lines.push(row(i));
     lines.push('');
   };
-  group(
-    'Unknown: git failed, check by hand:',
-    report.items.filter((i) => i.state === 'unknown'),
-  );
+  group('Unknown: check by hand:', unknown);
   group('No owner, no recent change (oldest first):', flagged);
   group(
     `No owner, but likely merged in another form (check before any removal):`,
@@ -468,10 +655,10 @@ function run(cmd, args, cwd, timeout = GIT_TIMEOUT_MS) {
     // GIT_OPTIONAL_LOCKS=0: `git status` must not refresh (write) another worktree's index.
     execFile(
       cmd,
-      args,
+      cmd === 'git' ? [...GIT_SAFE, ...args] : args,
       {
         cwd,
-        env: GIT_ENV,
+        env: gitEnv(),
         timeout,
         maxBuffer: 64 * 1024 * 1024,
         encoding: 'utf8',
@@ -497,114 +684,196 @@ async function pool(items, fn) {
 }
 
 const lines = (s) => s.split('\n').filter(Boolean);
+const nulList = (s) => s.split('\0').filter(Boolean);
+const chunks = (list) => {
+  const out = [];
+  for (let i = 0; i < list.length; i += PATH_CHUNK)
+    out.push(list.slice(i, i + PATH_CHUNK));
+  return out;
+};
 
 async function filesStillDifferent(cwd, base, ref, files) {
-  if (files.length === 0) return 0;
-  const r = await run(
-    'git',
-    ['diff', '--name-only', base, ...(ref ? [ref] : []), '--', ...files],
-    cwd,
-  );
-  return r.ok ? lines(r.out).length : files.length;
+  let n = 0;
+  for (const part of chunks(files)) {
+    const r = await run(
+      'git',
+      [
+        'diff',
+        '--name-only',
+        '-z',
+        ...DIFF_SAFE,
+        base,
+        ...(ref ? [ref] : []),
+        '--',
+        ...part,
+      ],
+      cwd,
+    );
+    n += r.ok ? nulList(r.out).length : part.length;
+  }
+  return n;
 }
 
-async function untrackedStillDifferent(cwd, base, files) {
-  if (files.length === 0) return [];
-  const [h, t] = await Promise.all([
-    run('git', ['hash-object', '--', ...files], cwd),
-    run('git', ['ls-tree', base, '--', ...files], cwd),
-  ]);
-  if (!h.ok || !t.ok) return files;
-  const onBase = new Map(
-    lines(t.out).map((l) => [l.split('\t')[1], l.split(' ')[2]]),
-  );
-  const hashes = lines(h.out);
-  return files.filter((f, i) => onBase.get(f) !== hashes[i]);
-}
-
-/** Reads files of the base branch with one `git cat-file --batch`; null = not on the base. */
-function readBaseFiles(root, base, files, cache) {
-  const wanted = files.filter((f) => !cache.has(f) && !f.includes('\n'));
-  if (wanted.length === 0) return Promise.resolve();
-  return new Promise((done) => {
-    const chunks = [];
-    const p = spawn('git', ['cat-file', '--batch'], {
-      cwd: root,
-      env: GIT_ENV,
+/**
+ * Work-tree files whose content differs from the base, by content hash (`hash-object` without
+ * -w writes nothing, and no index is read or refreshed). A missing file differs when the base
+ * still has it.
+ */
+async function workStillDifferent(cwd, base, files) {
+  const out = [];
+  for (const part of chunks(files)) {
+    const exists = part.filter((f) => {
+      try {
+        return statSync(join(cwd, f)).isFile();
+      } catch {
+        return false;
+      }
     });
-    const timer = setTimeout(() => p.kill(), GIT_TIMEOUT_MS);
-    p.stdout.on('data', (c) => chunks.push(c));
+    const [h, t] = await Promise.all([
+      exists.length
+        ? run('git', ['hash-object', '--', ...exists], cwd)
+        : { ok: true, out: '' },
+      run('git', ['ls-tree', '-z', base, '--', ...part], cwd),
+    ]);
+    if (!h.ok || !t.ok) {
+      out.push(...part);
+      continue;
+    }
+    const onBase = new Map(
+      nulList(t.out).map((l) => [
+        l.slice(l.indexOf('\t') + 1),
+        l.split(' ')[2],
+      ]),
+    );
+    const hashes = lines(h.out);
+    const hash = new Map(exists.map((f, k) => [f, hashes[k]]));
+    out.push(
+      ...part.filter((f) =>
+        hash.has(f) ? onBase.get(f) !== hash.get(f) : onBase.has(f),
+      ),
+    );
+  }
+  return out;
+}
+
+/**
+ * Reads blobs `<rev>:<path>` with one `git cat-file --batch`. Returns a Map of spec to text, or
+ * null for a missing object. Returns null when git failed or timed out.
+ */
+function catBlobs(root, specs) {
+  const wanted = specs.filter((f) => !f.includes('\n'));
+  if (wanted.length === 0) return Promise.resolve(new Map());
+  return new Promise((done) => {
+    const parts = [];
+    const p = spawn('git', [...GIT_SAFE, 'cat-file', '--batch'], {
+      cwd: root,
+      env: gitEnv(),
+    });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      p.kill();
+    }, 2 * GIT_TIMEOUT_MS);
+    p.stdout.on('data', (c) => parts.push(c));
     p.stdin.on('error', () => {
-      /* git ended before it read all names; the missing files stay unread */
+      /* git ended before it read all names; the result is incomplete */
     });
     p.on('error', () => {
       clearTimeout(timer);
-      done();
+      done(null);
     });
-    p.on('close', () => {
+    p.on('close', (code) => {
       clearTimeout(timer);
-      const buf = Buffer.concat(chunks);
+      if (timedOut || code !== 0) return done(null);
+      const buf = Buffer.concat(parts);
+      const out = new Map();
       let pos = 0;
       for (const f of wanted) {
         const nl = buf.indexOf(10, pos);
-        if (nl < 0) break;
+        if (nl < 0) return done(null);
         const m = /^\S+ (\S+) (\d+)$/.exec(buf.toString('utf8', pos, nl));
         pos = nl + 1;
         if (!m) {
-          cache.set(f, null);
+          out.set(f, null);
           continue;
         }
         const size = Number(m[2]);
-        cache.set(
+        out.set(
           f,
-          m[1] === 'blob'
-            ? new Set(
-                buf
-                  .toString('utf8', pos, pos + size)
-                  .split('\n')
-                  .map((l) => l.trim()),
-              )
-            : null,
+          m[1] === 'blob' ? buf.toString('utf8', pos, pos + size) : null,
         );
         pos += size + 1;
       }
-      done();
+      done(out);
     });
-    p.stdin.end(wanted.map((f) => `${base}:${f}`).join('\n') + '\n');
+    p.stdin.end(wanted.join('\n') + '\n');
   });
 }
 
-const patchFiles = (patch) =>
-  [...patch.matchAll(/^\+\+\+ b\/(.+)$/gm)].map((m) => m[1]);
-
-async function lineShare(root, base, item, cache) {
-  const patches = [];
-  if (item.ahead > 0 && item.mergeBase) {
-    const d = await run(
-      'git',
-      ['diff', '-U0', '--no-color', '--no-ext-diff', item.mergeBase, item.ref],
-      root,
-      20_000,
-    );
-    if (!d.ok) return null;
-    patches.push(d.out);
+/** Caches line counts of files at a revision, keyed `<rev>:<path>`; null = not there. */
+async function readRevFiles(root, rev, files, cache) {
+  const specs = files.map((f) => `${rev}:${f}`).filter((k) => !cache.has(k));
+  const blobs = await catBlobs(root, specs);
+  if (!blobs) return false;
+  for (const [k, text] of blobs) {
+    if (text === null) {
+      cache.set(k, null);
+      continue;
+    }
+    const counts = new Map();
+    for (const l of text.split('\n')) {
+      const t = l.trim();
+      counts.set(t, (counts.get(t) ?? 0) + 1);
+    }
+    cache.set(k, counts);
   }
-  if (item.kind === 'worktree' && item.dirty > 0) {
-    const d = await run(
-      'git',
-      ['diff', '-U0', '--no-color', '--no-ext-diff', 'HEAD'],
-      item.path,
-      20_000,
-    );
-    if (!d.ok) return null;
-    patches.push(d.out);
-  }
-  const all = patches.join('\n');
-  await readBaseFiles(root, base, [...new Set(patchFiles(all))], cache);
-  return addedLineShare(all, (f) => cache.get(f) ?? null);
+  return true;
 }
 
-async function inspectRef(root, base, ref, pr) {
+async function lineShare(root, item, cache) {
+  const base = item.baseRef;
+  const read = async (args, cwd) => {
+    const d = await run(
+      'git',
+      ['diff', '-U0', ...DIFF_SAFE, ...args],
+      cwd,
+      20_000,
+    );
+    return d.ok ? d.out : null;
+  };
+  // After a merged PR, only the commits after its head are open work.
+  const from = item.shareFrom ?? item.mergeBase;
+  const committed =
+    item.ahead > 0 && from ? await read([from, item.ref], root) : '';
+  const dirty =
+    item.kind === 'worktree' && item.dirty > 0
+      ? await read(['HEAD'], item.path)
+      : '';
+  if (committed === null || dirty === null) return null;
+  const share = async (patch, oldRev) => {
+    if (!patch) return null;
+    const files = patchFiles(patch);
+    const ok =
+      (await readRevFiles(root, base, files, cache)) &&
+      (await readRevFiles(root, oldRev, files, cache));
+    if (!ok) return undefined;
+    return addedLineShare(
+      patch,
+      (f) => cache.get(`${base}:${f}`) ?? null,
+      (f) => cache.get(`${oldRev}:${f}`) ?? null,
+    );
+  };
+  const a = await share(committed, from);
+  const b = await share(dirty, item.ref);
+  if (a === undefined || b === undefined) return null;
+  const zero = { added: 0, present: 0, removedOnBase: 0, newFiles: 0 };
+  const total = Object.fromEntries(
+    Object.keys(zero).map((k) => [k, (a ?? zero)[k] + (b ?? zero)[k]]),
+  );
+  return { total, dirty: b };
+}
+
+async function inspectRef(root, base, ref, pr, baseName) {
   const [ahead, behind, mb, ct] = await Promise.all([
     run('git', ['rev-list', '--count', `${base}..${ref}`], root),
     run('git', ['rev-list', '--count', `${ref}..${base}`], root),
@@ -613,30 +882,34 @@ async function inspectRef(root, base, ref, pr) {
   ]);
   const item = {
     ref,
+    baseRef: base,
+    baseName,
     refUnknown: !ahead.ok || !ct.ok,
     mergeBase: mb.ok ? mb.out.trim() : null,
     ahead: ahead.ok ? Number(ahead.out.trim()) : 0,
     behind: behind.ok ? Number(behind.out.trim()) : null,
     lastChangeMs: ct.ok ? Number(ct.out.trim()) * 1000 : 0,
+    files: [],
     filesChanged: 0,
     filesStillDifferent: 0,
   };
   if (item.ahead > 0 && mb.ok) {
     const d = await run(
       'git',
-      ['diff', '--name-only', mb.out.trim(), ref],
+      ['diff', '--name-only', '-z', ...DIFF_SAFE, mb.out.trim(), ref],
       root,
     );
-    const files = d.ok ? lines(d.out) : [];
-    item.filesChanged = files.length;
+    if (!d.ok) item.refUnknown = true;
+    item.files = d.ok ? nulList(d.out) : [];
+    item.filesChanged = item.files.length;
     item.filesStillDifferent = await filesStillDifferent(
       root,
       base,
       ref,
-      files,
+      item.files,
     );
   }
-  if (pr && pr !== 'unknown' && pr.state === 'MERGED') {
+  if (pr && pr !== 'unknown' && mergedInto(pr, baseName)) {
     // Merged means the head is part of the merged PR head; a later commit is open work.
     const inPr = pr.headRefOid
       ? await run(
@@ -646,6 +919,15 @@ async function inspectRef(root, base, ref, pr) {
         )
       : { ok: false };
     item.commitsAfterMerge = !inPr.ok;
+    if (item.commitsAfterMerge && pr.headRefOid) {
+      const after = await run(
+        'git',
+        ['merge-base', '--is-ancestor', pr.headRefOid, ref],
+        root,
+      );
+      // A squash merge leaves the PR's lines in mergeBase..ref; count only what came later.
+      if (after.ok) item.shareFrom = pr.headRefOid;
+    }
   }
   return item;
 }
@@ -665,35 +947,37 @@ export async function collect(opts, cwd = process.cwd()) {
     root,
   );
   if (!baseOk.ok) throw new Error(`base branch "${opts.base}" not found`);
-  const [wtOut, branchOut, ghOut, stashOut, upstream] = await Promise.all([
-    run('git', ['worktree', 'list', '--porcelain'], root),
-    run(
-      'git',
-      ['for-each-ref', '--format=%(refname:short)', 'refs/heads'],
-      root,
-    ),
-    run(
-      'gh',
-      [
-        'pr',
-        'list',
-        '--state',
-        'all',
-        '--limit',
-        String(PR_LIMIT),
-        '--json',
-        'number,headRefName,headRefOid,state,mergedAt',
-      ],
-      root,
-      GH_TIMEOUT_MS,
-    ),
-    run('git', ['stash', 'list', '--format=%gd'], root),
-    run(
-      'git',
-      ['rev-parse', '--verify', '--quiet', `origin/${opts.base}^{commit}`],
-      root,
-    ),
-  ]);
+  const [wtOut, branchOut, ghOut, stashOut, shallowOut, upstream] =
+    await Promise.all([
+      run('git', ['worktree', 'list', '--porcelain'], root),
+      run(
+        'git',
+        ['for-each-ref', '--format=%(refname:short)', 'refs/heads'],
+        root,
+      ),
+      run(
+        'gh',
+        [
+          'pr',
+          'list',
+          '--state',
+          'all',
+          '--limit',
+          String(PR_LIMIT),
+          '--json',
+          'number,headRefName,headRefOid,state,mergedAt,baseRefName,isCrossRepository',
+        ],
+        root,
+        GH_TIMEOUT_MS,
+      ),
+      run('git', ['stash', 'list', '--format=%gd'], root),
+      run('git', ['rev-parse', '--is-shallow-repository'], root),
+      run(
+        'git',
+        ['rev-parse', '--verify', '--quiet', `origin/${opts.base}^{commit}`],
+        root,
+      ),
+    ]);
   if (!wtOut.ok || !branchOut.ok)
     throw new Error('git could not list worktrees or branches');
   let prs = 'unknown';
@@ -706,9 +990,13 @@ export async function collect(opts, cwd = process.cwd()) {
   }
   // The main checkout is checked too: uncommitted files there, or local commits that are not
   // on origin, are open work as well.
-  const worktrees = parseWorktrees(wtOut.out).filter((w) => !w.prunable);
+  // resolve(): git prints C:/x on Windows, node gives C:\x; compare one form only.
+  const worktrees = parseWorktrees(wtOut.out).map((w) => ({
+    ...w,
+    path: resolve(w.path),
+  }));
   const live = liveWorktrees(
-    [root, ...worktrees.map((w) => w.path)],
+    [root, ...worktrees.filter((w) => !w.prunable).map((w) => w.path)],
     processCwds(),
   );
   const label = (p) => {
@@ -724,12 +1012,24 @@ export async function collect(opts, cwd = process.cwd()) {
     const ref = w.head ?? 'HEAD';
     const isRoot = w.path === root;
     const pr = w.branch && !isRoot ? prForBranch(prs, w.branch) : null;
-    const base = await inspectRef(
-      root,
-      isRoot && upstream.ok ? `origin/${opts.base}` : opts.base,
-      ref,
-      pr,
-    );
+    // The main checkout is compared with origin, so unpushed commits on local main stay open.
+    const itemBase = isRoot && upstream.ok ? `origin/${opts.base}` : opts.base;
+    const base = await inspectRef(root, itemBase, ref, pr, opts.base);
+    if (w.prunable)
+      return {
+        kind: 'worktree',
+        path: w.path,
+        label: label(w.path),
+        branch: w.branch,
+        ...base,
+        prunable: true,
+        dirty: 0,
+        dirtyStillDifferent: 0,
+        codeFiles: base.files.filter((f) => !f.startsWith('.ptah/')).length,
+        pr,
+        live: false,
+        tasks: [],
+      };
     const st = await run(
       'git',
       ['status', '--porcelain=v1', '-z', '-uall'],
@@ -749,15 +1049,18 @@ export async function collect(opts, cwd = process.cwd()) {
       }
     }
     const [dt, du] = await Promise.all([
-      filesStillDifferent(w.path, opts.base, null, tracked),
-      untrackedStillDifferent(w.path, opts.base, untracked),
+      workStillDifferent(w.path, itemBase, tracked),
+      workStillDifferent(w.path, itemBase, untracked),
     ]);
     const untrackedCode = du.filter((f) => !f.startsWith('.ptah/')).length;
+    const codeFiles = new Set(
+      [...base.files, ...dirtyFiles].filter((f) => !f.startsWith('.ptah/')),
+    ).size;
     const tasks = [
       ...new Set(
         dirtyFiles
           .concat(
-            base.ahead > 0 ? await changedTaskFiles(root, opts.base, ref) : [],
+            base.ahead > 0 ? await changedTaskFiles(root, itemBase, ref) : [],
           )
           .map(taskIdOf)
           .filter(Boolean),
@@ -771,8 +1074,9 @@ export async function collect(opts, cwd = process.cwd()) {
       ...base,
       dirty: st.ok ? dirtyFiles.length : 0,
       statusUnknown: !st.ok,
-      dirtyStillDifferent: dt + du.length,
+      dirtyStillDifferent: dt.length + du.length,
       untrackedCode,
+      codeFiles,
       lastChangeMs: newest,
       pr,
       live: live === null ? null : live.has(w.path),
@@ -786,7 +1090,13 @@ export async function collect(opts, cwd = process.cwd()) {
   );
   const brItems = await pool(branches, async (b) => {
     const pr = prForBranch(prs, b);
-    const base = await inspectRef(root, opts.base, `refs/heads/${b}`, pr);
+    const base = await inspectRef(
+      root,
+      opts.base,
+      `refs/heads/${b}`,
+      pr,
+      opts.base,
+    );
     const tasks =
       base.ahead > 0
         ? [
@@ -805,6 +1115,7 @@ export async function collect(opts, cwd = process.cwd()) {
       ...base,
       dirty: 0,
       dirtyStillDifferent: 0,
+      codeFiles: base.files.filter((f) => !f.startsWith('.ptah/')).length,
       pr,
       live: false,
       tasks,
@@ -818,16 +1129,20 @@ export async function collect(opts, cwd = process.cwd()) {
   }));
   const cache = new Map();
   await pool(
-    items.filter((i) => i.state === 'no-owner' && !i.statusUnknown),
+    items.filter((i) => i.state === 'no-owner'),
     async (i) => {
-      i.lines = await lineShare(root, opts.base, i, cache);
+      const share = i.codeFiles > 0 ? await lineShare(root, i, cache) : null;
+      i.lines = share?.total ?? null;
+      i.dirtyLines = share?.dirty ?? null;
       Object.assign(i, refineByLines(i, opts.base));
     },
   );
-  for (const i of items) Object.assign(i, replacementFor(i, items, prs));
-  const tasksOnBase = readTasks(root);
-  const taskStatus = new Map(tasksOnBase.map((t) => [t.id, t.status]));
+  for (const i of items)
+    Object.assign(i, replacementFor(i, items, prs, opts.base));
+  const tasksOnBase = await readTasks(root, opts.base);
+  const taskStatus = new Map((tasksOnBase ?? []).map((t) => [t.id, t.status]));
   let commentsSkipped = 0;
+  let commentsFailed = 0;
   const liveItems = items.filter(
     (i) => (i.state === 'owned' || i.state === 'recent') && i.branch,
   );
@@ -874,11 +1189,12 @@ export async function collect(opts, cwd = process.cwd()) {
           root,
           GH_TIMEOUT_MS,
         );
+        if (!c.ok) commentsFailed++;
         const n = c.ok ? replacementInComment(c.out) : null;
         if (
           n &&
           prs !== 'unknown' &&
-          prs.some((p) => p.number === n && p.state === 'MERGED')
+          prs.some((p) => p.number === n && mergedInto(p, opts.base))
         )
           replacedByPr = n;
       }
@@ -891,7 +1207,7 @@ export async function collect(opts, cwd = process.cwd()) {
       .filter((i) => i.state === 'owned' || i.state === 'recent')
       .flatMap((i) => i.tasks),
   );
-  const staleTasks = tasksOnBase.filter(
+  const staleTasks = tasksOnBase?.filter(
     (t) =>
       t.status === 'in_progress' &&
       !activeTasks.has(t.id) &&
@@ -901,21 +1217,31 @@ export async function collect(opts, cwd = process.cwd()) {
     checkedAt: new Date(now).toISOString(),
     ms: Date.now() - started,
     prs: prs === 'unknown' ? 'unknown' : prs.length >= PR_LIMIT ? 'cut' : 'ok',
-    stashes: stashOut.ok ? lines(stashOut.out).length : null,
+    stashes: stashOut.ok ? lines(stashOut.out).length : 'unknown',
+    shallow: shallowOut.ok ? shallowOut.out.trim() === 'true' : 'unknown',
     commentsSkipped,
+    commentsFailed,
     live: live === null ? null : 'ok',
     items,
-    staleTasks,
+    staleTasks: staleTasks ?? 'unknown',
   };
 }
 
 async function changedTaskFiles(root, base, ref) {
   const r = await run(
     'git',
-    ['diff', '--name-only', `${base}...${ref}`, '--', '.ptah/specs'],
+    [
+      'diff',
+      '--name-only',
+      '-z',
+      ...DIFF_SAFE,
+      `${base}...${ref}`,
+      '--',
+      '.ptah/specs',
+    ],
     root,
   );
-  return r.ok ? lines(r.out) : [];
+  return r.ok ? nulList(r.out) : [];
 }
 
 export function taskIdOf(file) {
@@ -923,29 +1249,34 @@ export function taskIdOf(file) {
   return m ? m[1] : null;
 }
 
-function readTasks(root) {
-  const dir = join(root, '.ptah', 'specs');
-  let names;
-  try {
-    names = readdirSync(dir);
-  } catch {
-    return [];
-  }
+/** Task carriers as committed on the base branch; null when git cannot read them. */
+async function readTasks(root, base) {
+  const ls = await run(
+    'git',
+    ['ls-tree', '-r', '-z', '--name-only', base, '--', '.ptah/specs'],
+    root,
+    20_000,
+  );
+  if (!ls.ok) return null;
+  const files = nulList(ls.out).filter((f) =>
+    /^\.ptah\/specs\/[^/]+\/task\.md$/.test(f),
+  );
+  const blobs = await catBlobs(
+    root,
+    files.map((f) => `${base}:${f}`),
+  );
+  if (!blobs) return null;
   const out = [];
-  for (const n of names) {
-    try {
-      const fm = parseFrontmatter(
-        readFileSync(join(dir, n, 'task.md'), 'utf8'),
-      );
-      out.push({
-        id: fm.id ?? n,
-        status: fm.status,
-        updated: fm.updated ?? null,
-        title: fm.title ?? '',
-      });
-    } catch {
-      /* folder without task.md */
-    }
+  for (const f of files) {
+    const text = blobs.get(`${base}:${f}`);
+    if (!text) continue;
+    const fm = parseFrontmatter(text);
+    out.push({
+      id: fm.id ?? taskIdOf(f),
+      status: fm.status,
+      updated: fm.updated ?? null,
+      title: fm.title ?? '',
+    });
   }
   return out;
 }

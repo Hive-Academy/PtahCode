@@ -1,5 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -11,6 +21,7 @@ import {
   collect,
   doneElsewhere,
   formatAge,
+  headerPath,
   liveWorktrees,
   parseArgs,
   parseFrontmatter,
@@ -25,6 +36,8 @@ import {
   toJson,
 } from './open-work-check.mjs';
 
+const MERGED = { number: 7, state: 'MERGED', baseRefName: 'main' };
+
 const DAY = 86_400_000;
 const NOW = Date.UTC(2027, 0, 1);
 const base = {
@@ -33,6 +46,8 @@ const base = {
   filesChanged: 0,
   filesStillDifferent: 0,
   dirtyStillDifferent: 0,
+  mergeBase: 'mb',
+  baseName: 'main',
   pr: null,
   live: false,
   lastChangeMs: NOW - 5 * DAY,
@@ -119,17 +134,34 @@ test('classify: nothing open, content on main, merged PR', () => {
         ahead: 1,
         filesChanged: 1,
         filesStillDifferent: 1,
-        pr: { number: 7, state: 'MERGED' },
+        pr: MERGED,
+        commitsAfterMerge: false,
       },
       NOW,
       2,
     ).state,
     'merged-pr',
   );
+  // A PR merged into another branch is not on main.
+  assert.equal(
+    classify(
+      {
+        ...base,
+        ahead: 1,
+        filesChanged: 1,
+        filesStillDifferent: 1,
+        pr: { ...MERGED, baseRefName: 'feat/stack' },
+        commitsAfterMerge: false,
+      },
+      NOW,
+      2,
+    ).state,
+    'no-owner',
+  );
 });
 
 test('classify: commits after a merge or uncommitted files keep the item open', () => {
-  const merged = { number: 7, state: 'MERGED' };
+  const merged = MERGED;
   const after = classify(
     {
       ...base,
@@ -189,9 +221,19 @@ test('classify: unknown facts never read as fine', () => {
     classify({ ...open, live: null }, NOW, 2).reason,
     /owner unknown/,
   );
+  // A failed git status is unknown even when a process runs there.
   assert.equal(
     classify({ ...base, statusUnknown: true }, NOW, 2).state,
-    'no-owner',
+    'unknown',
+  );
+  assert.equal(
+    classify({ ...open, statusUnknown: true, live: true }, NOW, 2).state,
+    'unknown',
+  );
+  assert.equal(classify({ ...open, mergeBase: null }, NOW, 2).state, 'unknown');
+  assert.match(
+    classify({ ...open, prunable: true }, NOW, 2).reason,
+    /folder is missing/,
   );
   assert.match(
     classify({ ...open, lastChangeMs: 0 }, NOW, 2).reason,
@@ -214,29 +256,105 @@ test('addedLineShare counts long added code lines found on the base', () => {
   const base = { 'src/a.ts': new Set(['export const alreadyOnMain = 1;']) };
   assert.deepEqual(
     addedLineShare(patch, (f) => base[f] ?? null),
-    { added: 2, present: 1, newFiles: 0 },
+    { added: 2, present: 1, removedOnBase: 0, newFiles: 0 },
   );
   const onlyNew = '+++ b/src/new.ts\n+export const onlyInBranch = 3;';
   assert.deepEqual(
     addedLineShare(onlyNew, () => null),
-    { added: 1, present: 0, newFiles: 1 },
+    { added: 1, present: 0, removedOnBase: 0, newFiles: 1 },
   );
+});
+
+test('addedLineShare counts removed lines that the base still has', () => {
+  const patch = [
+    'diff --git a/src/guard.ts b/src/guard.ts',
+    '--- a/src/guard.ts',
+    '+++ b/src/guard.ts',
+    '-  if (value > LIMIT) throw new Error();',
+    '+  if (value < LIMIT) throw new Error();',
+    'diff --git a/src/del.ts b/src/del.ts',
+    '--- a/src/del.ts',
+    '+++ /dev/null',
+    '-export function securityCheck() {}',
+  ].join('\n');
+  const onBase = {
+    'src/guard.ts': new Set([
+      'if (value > LIMIT) throw new Error();',
+      'if (value < LIMIT) throw new Error();',
+    ]),
+    'src/del.ts': new Set(['export function securityCheck() {}']),
+  };
+  assert.deepEqual(
+    addedLineShare(patch, (f) => onBase[f] ?? null),
+    { added: 1, present: 1, removedOnBase: 2, newFiles: 0 },
+  );
+});
+
+test('addedLineShare ignores moved lines and removals that the base also has', () => {
+  const patch = [
+    '--- a/src/a.ts',
+    '+++ b/src/a.ts',
+    '-  const result = await scanAll();',
+    '+  const result = await scanAll();',
+    '-  logger.debug(removedDebugLine);',
+  ].join('\n');
+  const count = (entries) => new Map(entries);
+  // Old side: 2 copies of the debug line; the branch removed 1; the base has 1 left.
+  const old = count([
+    ['const result = await scanAll();', 1],
+    ['logger.debug(removedDebugLine);', 2],
+  ]);
+  const onBase = count([
+    ['const result = await scanAll();', 1],
+    ['logger.debug(removedDebugLine);', 1],
+  ]);
+  assert.equal(
+    addedLineShare(
+      patch,
+      () => onBase,
+      () => old,
+    ).removedOnBase,
+    0,
+  );
+  // The base still has both copies: the removal is not on the base.
+  const kept = count([['logger.debug(removedDebugLine);', 2]]);
+  assert.equal(
+    addedLineShare(
+      patch,
+      () => kept,
+      () => old,
+    ).removedOnBase,
+    1,
+  );
+});
+
+test('headerPath reads quoted and plain patch headers', () => {
+  assert.equal(headerPath('+++ b/src/café.ts', 'b/'), 'src/café.ts');
+  assert.equal(headerPath('+++ "b/q\\"x.ts"', 'b/'), 'q"x.ts');
+  assert.equal(headerPath('+++ "b/tab\\there.ts"', 'b/'), 'tab\there.ts');
+  assert.equal(headerPath('+++ /dev/null', 'b/'), null);
+  assert.equal(headerPath('--- a/x y.ts\t', 'a/'), 'x y.ts');
 });
 
 test('refineByLines keeps an item open when it adds files the base lacks', () => {
   const item = { state: 'no-owner', reason: 'r' };
   const r = refineByLines(
-    { ...item, lines: { added: 100, present: 95, newFiles: 2 } },
+    {
+      ...item,
+      lines: { added: 100, present: 95, removedOnBase: 0, newFiles: 2 },
+    },
     'main',
   );
   assert.equal(r.state, undefined);
   assert.match(r.reason, /2 files that main does not have/);
 });
 
-test('doneElsewhere uses live branches, task states and closing comments', () => {
+test('doneElsewhere uses live branches and closing comments; done tasks only add a note', () => {
   const item = {
     state: 'no-owner',
     reason: 'r',
+    ahead: 1,
+    dirty: 0,
     tasks: ['T1', 'T2'],
     lines: { added: 5, present: 1, newFiles: 0 },
   };
@@ -248,7 +366,14 @@ test('doneElsewhere uses live branches, task states and closing comments', () =>
     doneElsewhere(item, new Map(), 'feat/live').reason,
     /inside the live branch feat\/live/,
   );
-  assert.equal(doneElsewhere(item, done, null).state, 'likely-replaced');
+  // Uncommitted work is never inside another branch.
+  assert.deepEqual(
+    doneElsewhere({ ...item, ahead: 0, dirty: 3 }, new Map(), 'feat/live'),
+    {},
+  );
+  const noted = doneElsewhere(item, done, null);
+  assert.equal(noted.state, undefined);
+  assert.match(noted.reason, /tasks are done on the base .*closed too early/);
   assert.deepEqual(
     doneElsewhere(
       item,
@@ -261,14 +386,6 @@ test('doneElsewhere uses live branches, task states and closing comments', () =>
     {},
   );
   assert.deepEqual(doneElsewhere({ ...item, tasks: [] }, done, null), {});
-  assert.deepEqual(
-    doneElsewhere(
-      { ...item, lines: { ...item.lines, newFiles: 1 } },
-      done,
-      null,
-    ),
-    {},
-  );
   assert.match(
     doneElsewhere(item, new Map(), null, 42).reason,
     /names #42 as the replacement/,
@@ -280,63 +397,138 @@ test('replacementInComment reads the replacing PR number', () => {
   assert.equal(replacementInComment('Superseded by #1956'), 1956);
   assert.equal(replacementInComment('Replaced by #2200.'), 2200);
   assert.equal(replacementInComment('closed in favour of #12'), 12);
+  // A loose mention is not a replacement.
   assert.equal(
     replacementInComment(
       'decided to remove the service from the app completely (#2200), so',
     ),
-    2200,
+    null,
   );
   assert.equal(replacementInComment('Thanks, closing.'), null);
   assert.equal(replacementInComment(''), null);
 });
 
 test('refineByLines separates likely merged, task files only and real work', () => {
-  const item = { state: 'no-owner', reason: 'r' };
+  const item = { state: 'no-owner', reason: 'r', codeFiles: 2 };
+  const lines = (added, present, extra = {}) => ({
+    added,
+    present,
+    removedOnBase: 0,
+    newFiles: 0,
+    ...extra,
+  });
   assert.equal(
-    refineByLines({ ...item, lines: { added: 100, present: 95 } }, 'main')
-      .state,
+    refineByLines({ ...item, lines: lines(100, 95) }, 'main').state,
     'likely-merged',
   );
   assert.equal(
+    refineByLines({ ...item, lines: lines(100, 95), untrackedCode: 1 }, 'main')
+      .state,
+    undefined,
+  );
+  // A deletion that main does not have keeps it open (a flipped guard, a removed check).
+  const removed = refineByLines(
+    { ...item, lines: lines(100, 95, { removedOnBase: 1 }) },
+    'main',
+  );
+  assert.equal(removed.state, undefined);
+  assert.match(removed.reason, /1 removed lines that main still has/);
+  // Uncommitted lines are judged on their own share.
+  assert.equal(
     refineByLines(
-      { ...item, lines: { added: 100, present: 95 }, untrackedCode: 1 },
+      {
+        ...item,
+        lines: lines(100, 95),
+        dirtyLines: lines(10, 5),
+      },
       'main',
     ).state,
     undefined,
   );
+  // Only task files: decided by the changed paths, not by the line count.
   assert.equal(
-    refineByLines({ ...item, lines: { added: 0, present: 0 } }, 'main').state,
+    refineByLines({ ...item, codeFiles: 0, lines: lines(0, 0) }, 'main').state,
     'no-code',
   );
-  const real = refineByLines(
-    { ...item, lines: { added: 10, present: 2 } },
-    'main',
+  // A deletion-only, binary or short-line change has code files but no long added line.
+  const noLines = refineByLines({ ...item, lines: lines(0, 0) }, 'main');
+  assert.equal(noLines.state, undefined);
+  assert.equal(
+    refineByLines({ ...item, lines: null }, 'main').reason,
+    'r; line share unknown',
   );
+  const real = refineByLines({ ...item, lines: lines(10, 2) }, 'main');
   assert.equal(real.state, undefined);
-  assert.match(real.reason, /20% of 10 added lines on main/);
+  assert.match(
+    real.reason,
+    /20% of 10 added lines on main, 8 added lines are not on main/,
+  );
   assert.deepEqual(
-    refineByLines(
-      { ...item, state: 'owned', lines: { added: 1, present: 1 } },
-      'main',
-    ),
+    refineByLines({ ...item, state: 'owned', lines: lines(1, 1) }, 'main'),
     {},
   );
 });
 
-test('branchStem and replacementFor find a newer rework of the same branch', () => {
-  assert.equal(branchStem('fix/a-pr-v2'), 'fix/a');
+test('branchStem drops one rework suffix only', () => {
+  assert.equal(branchStem('fix/a-v2'), 'fix/a');
+  assert.equal(branchStem('fix/a-pr-v2'), 'fix/a-pr');
   assert.equal(branchStem('feat/memory-page-ux-3'), 'feat/memory-page-ux');
-  assert.equal(branchStem('feat/x-local'), 'feat/x');
-  const old = { state: 'no-owner', branch: 'fix/a', reason: 'r' };
-  const prs = [{ number: 9, state: 'MERGED', headRefName: 'fix/a-v2' }];
-  assert.equal(replacementFor(old, [], prs).state, 'likely-replaced');
-  assert.match(replacementFor(old, [], prs).reason, /#9 \(fix\/a-v2\) merged/);
-  assert.equal(
-    replacementFor(old, [{ branch: 'fix/a-2', state: 'owned' }], []).state,
-    'likely-replaced',
+  assert.equal(branchStem('feat/x-local'), 'feat/x-local');
+  assert.equal(branchStem('feat/task-2026-101'), 'feat/task-2026-101');
+  assert.equal(branchStem('fix/issue-1234'), 'fix/issue-1234');
+});
+
+test('replacementFor needs a later rework of the same branch and a clean item', () => {
+  const old = {
+    state: 'no-owner',
+    branch: 'fix/a',
+    reason: 'r',
+    dirty: 0,
+    lastChangeMs: NOW - 5 * DAY,
+  };
+  const later = new Date(NOW - DAY).toISOString();
+  const earlier = new Date(NOW - 9 * DAY).toISOString();
+  const pr = (extra) => [
+    {
+      number: 9,
+      state: 'MERGED',
+      baseRefName: 'main',
+      headRefName: 'fix/a-v2',
+      mergedAt: later,
+      ...extra,
+    },
+  ];
+  assert.equal(replacementFor(old, [], pr()).state, 'likely-replaced');
+  assert.match(
+    replacementFor(old, [], pr()).reason,
+    /#9 \(fix\/a-v2\) merged later/,
+  );
+  // An older merge, a merge into another branch or a fork PR does not replace it.
+  assert.deepEqual(replacementFor(old, [], pr({ mergedAt: earlier })), {});
+  assert.deepEqual(replacementFor(old, [], pr({ baseRefName: 'dev' })), {});
+  assert.deepEqual(
+    replacementFor(old, [], pr({ isCrossRepository: true })),
+    {},
+  );
+  // Uncommitted work is never replaced by a name alone.
+  assert.deepEqual(replacementFor({ ...old, dirty: 2 }, [], pr()), {});
+  const liveLater = { branch: 'fix/a-2', state: 'owned', lastChangeMs: NOW };
+  assert.equal(replacementFor(old, [liveLater], []).state, 'likely-replaced');
+  assert.deepEqual(
+    replacementFor(old, [{ ...liveLater, lastChangeMs: NOW - 9 * DAY }], []),
+    {},
   );
   assert.deepEqual(
-    replacementFor(old, [{ branch: 'fix/a-2', state: 'no-owner' }], []),
+    replacementFor(old, [{ ...liveLater, state: 'no-owner' }], []),
+    {},
+  );
+  // The base branch is never a rework of a branch named like it.
+  assert.deepEqual(
+    replacementFor(
+      { ...old, branch: 'main-2' },
+      [{ branch: 'main', state: 'recent', lastChangeMs: NOW }],
+      [],
+    ),
     {},
   );
   assert.deepEqual(replacementFor(old, [], 'unknown'), {});
@@ -351,6 +543,13 @@ test('prForBranch prefers an open PR and passes unknown through', () => {
   assert.equal(prForBranch(prs, 'b').number, 2);
   assert.equal(prForBranch(prs.slice(0, 2), 'b').number, 3);
   assert.equal(prForBranch(prs, 'x'), null);
+  assert.equal(
+    prForBranch(
+      [{ number: 5, headRefName: 'b', state: 'OPEN', isCrossRepository: true }],
+      'b',
+    ),
+    null,
+  );
   assert.equal(prForBranch('unknown', 'b'), 'unknown');
 });
 
@@ -399,6 +598,14 @@ test('render and toJson print no absolute path unless asked', () => {
     /Open work without an owner: 1 worktrees or branches, 1 tasks/,
   );
   assert.doesNotMatch(pub, /fix\/a|TASK_1|claude-worktrees/);
+  assert.match(pub, /Owner check: unknown/);
+  const unknownTasks = render(
+    { ...report, staleTasks: 'unknown', stashes: 'unknown' },
+    { ...opts, public: true },
+  );
+  assert.match(unknownTasks, /unknown tasks/);
+  assert.match(unknownTasks, /Task list: unknown/);
+  assert.match(unknownTasks, /Stash list: unknown/);
 });
 
 test(
@@ -408,8 +615,15 @@ test(
     const dir = mkdtempSync(join(tmpdir(), 'open-work-'));
     try {
       const old = '2026-01-01T00:00:00Z';
+      // The user's git config must not change the result: ignore it, then set hostile
+      // diff options in the repository itself.
+      const isolated = {
+        GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+        GIT_CONFIG_NOSYSTEM: '1',
+      };
       const env = {
         ...process.env,
+        ...isolated,
         GIT_AUTHOR_DATE: old,
         GIT_COMMITTER_DATE: old,
         GIT_AUTHOR_NAME: 't',
@@ -422,9 +636,56 @@ test(
       execFileSync('git', ['init', '-q', '-b', 'main', join(dir, 'repo')], {
         env,
       });
-      writeFileSync(join(dir, 'repo', 'a.txt'), 'a\n');
+      const repo = join(dir, 'repo');
+      writeFileSync(join(repo, 'a.txt'), 'a\n');
+      // Like .claude-worktrees/ in the real repository, the nested worktrees are ignored.
+      writeFileSync(join(repo, '.gitignore'), 'wt-*/\n');
+      writeFileSync(
+        join(repo, 'lib.ts'),
+        'export function securityCheckHere() { return true; }\n',
+      );
       git(['add', '.']);
       git(['commit', '-qm', 'init']);
+      // One branch per case that once hid a real orphan.
+      const branchCase = (name, change) => {
+        const wt = join(repo, `wt-${name}`);
+        git(['worktree', 'add', '-q', '-b', `fix/${name}`, wt]);
+        change(wt);
+        git(['add', '-A'], wt);
+        git(['commit', '-qm', name], wt);
+      };
+      branchCase('cafe', (wt) => {
+        mkdirSync(join(wt, 'src'));
+        writeFileSync(
+          join(wt, 'src', 'café.ts'),
+          'export const importantLogicHere = compute();\n',
+        );
+      });
+      branchCase('delete', (wt) => unlinkSync(join(wt, 'lib.ts')));
+      branchCase('rename', (wt) =>
+        renameSync(join(wt, 'lib.ts'), join(wt, 'lib2.ts')),
+      );
+      branchCase('short', (wt) => writeFileSync(join(wt, 'x.ts'), 'x = 1;\n'));
+      // Uncommitted code in a task that a live branch also works on stays open.
+      const shared = (name) => {
+        const wt = join(repo, `wt-${name}`);
+        git(['worktree', 'add', '-q', '-b', `fix/${name}`, wt]);
+        mkdirSync(join(wt, '.ptah', 'specs', 'T1'), { recursive: true });
+        writeFileSync(join(wt, '.ptah', 'specs', 'T1', 'task.md'), `${name}\n`);
+        return wt;
+      };
+      const quiet = shared('quiet');
+      writeFileSync(
+        join(quiet, 'work.ts'),
+        'export const uncommittedWorkHere = 1;\n',
+      );
+      const oldTime = new Date(old);
+      for (const f of ['work.ts', join('.ptah', 'specs', 'T1', 'task.md')])
+        utimesSync(join(quiet, f), oldTime, oldTime);
+      const busy = shared('busy');
+      git(['add', '-A'], busy);
+      git(['-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'busy'], busy);
+      writeFileSync(join(busy, 'busy.ts'), 'export const busyNow = 1;\n');
       git([
         'worktree',
         'add',
@@ -466,9 +727,27 @@ test(
         join(dir, 'repo', 'c.txt'),
         'export const reworked = 1;\n// reviewed\nexport const other = 2;\n',
       );
-      git(['add', '.']);
+      // Stage only c.txt: `add .` would record the nested worktrees as gitlinks.
+      git(['add', 'c.txt']);
       git(['commit', '-qm', 'second form']);
       writeFileSync(join(dir, 'repo', 'notes.txt'), 'main checkout work\n');
+      git(['config', 'diff.noprefix', 'true']);
+      git(['config', 'diff.mnemonicPrefix', 'true']);
+      git(['config', 'core.quotePath', 'true']);
+      // A stat-only change: git diff would refresh (write) this worktree's index.
+      // 5 s ahead: a time in the same second as the checkout is not a stat change.
+      const later = new Date(Date.now() + 5000);
+      utimesSync(join(repo, 'wt-lost', 'b.txt'), later, later);
+      utimesSync(join(repo, 'wt-quiet', 'a.txt'), later, later);
+      const indexes = ['wt-lost', 'wt-quiet', 'wt-rework'].map((w) =>
+        join(repo, '.git', 'worktrees', w, 'index'),
+      );
+      const before = indexes.map((f) => [
+        readFileSync(f).toString('base64'),
+        statSync(f).mtimeMs,
+      ]);
+      const saved = { ...process.env };
+      Object.assign(process.env, isolated);
       await assert.rejects(
         collect(
           { staleDays: 2, base: 'no-such-branch', showPaths: false },
@@ -476,9 +755,24 @@ test(
         ),
         /base branch "no-such-branch" not found/,
       );
-      const report = await collect(
-        { staleDays: 2, base: 'main', showPaths: false },
-        join(dir, 'repo'),
+      let report;
+      try {
+        report = await collect(
+          { staleDays: 2, base: 'main', showPaths: false },
+          join(dir, 'repo'),
+        );
+      } finally {
+        for (const k of Object.keys(isolated))
+          if (k in saved) process.env[k] = saved[k];
+          else delete process.env[k];
+      }
+      assert.deepEqual(
+        indexes.map((f) => [
+          readFileSync(f).toString('base64'),
+          statSync(f).mtimeMs,
+        ]),
+        before,
+        'the check must not write any index',
       );
       const byBranch = Object.fromEntries(
         report.items.map((i) => [i.branch, i]),
@@ -488,6 +782,22 @@ test(
       assert.equal(byBranch['fix/done'].state, 'nothing-open');
       assert.equal(byBranch['fix/rework'].state, 'likely-merged');
       assert.match(byBranch['fix/rework'].reason, /100% of 2 added lines/);
+      for (const b of ['fix/cafe', 'fix/delete', 'fix/rename', 'fix/short'])
+        assert.equal(
+          byBranch[b].state,
+          'no-owner',
+          `${b}: ${byBranch[b].reason}`,
+        );
+      assert.match(
+        byBranch['fix/delete'].reason,
+        /1 removed lines that main still has/,
+      );
+      assert.equal(byBranch['fix/busy'].state, 'recent');
+      assert.equal(
+        byBranch['fix/quiet'].state,
+        'no-owner',
+        byBranch['fix/quiet'].reason,
+      );
       const mainCheckout = report.items.find(
         (i) => i.label === '(main checkout)',
       );
