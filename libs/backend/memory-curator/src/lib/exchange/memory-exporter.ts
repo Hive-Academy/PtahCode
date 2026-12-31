@@ -2,7 +2,6 @@
  * Builds the memory section of an export file from the active, unowned
  * memories of one scope.
  */
-import { blankToNull } from '@ptah-extension/shared';
 import type { MemoryStore } from '../memory.store';
 import type { Memory, MemoryTier } from '../memory.types';
 import {
@@ -132,8 +131,9 @@ export function buildMemoryExportSection(
     extraLocalRoots?: readonly string[];
   },
 ): { section: MemoryExportSection; count: number } {
-  // A blank root is no workspace, and `list` would read `undefined` as "all".
-  const workspaceRoot = blankToNull(options.workspaceRoot);
+  // An empty root is no workspace. Any other root is used exactly as given: a
+  // folder name can end in a space, and the trimmed name is another folder.
+  const workspaceRoot = options.workspaceRoot || null;
   const redactor = new MemoryExchangeRedactor(
     workspaceRoot,
     options.extraLocalRoots,

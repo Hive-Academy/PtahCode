@@ -31,8 +31,12 @@ const LOCAL_PATHS: readonly RegExp[] = [
   ),
 ];
 
-function normalizeRoot(root: string): string {
-  return root.trim().replace(/[\\/]+$/, '');
+/**
+ * A root exactly as given, and trimmed. A folder name can end in a space, and
+ * text can still name the folder without it.
+ */
+function rootForms(root: string): readonly string[] {
+  return [root, root.trim()].map((form) => form.replace(/[\\/]+$/, ''));
 }
 
 /** A root that names a real place. A bare `/` or `C:` would match everything. */
@@ -78,11 +82,11 @@ export class MemoryExchangeRedactor {
     workspaceRoot: string | null = null,
     extraLocalRoots: readonly string[] = [],
   ) {
-    const root = normalizeRoot(workspaceRoot ?? '');
-    this.workspaceRoot = isKnownRoot(root) ? root.replaceAll('\\', '/') : null;
+    const root = rootForms(workspaceRoot ?? '').find(isKnownRoot);
+    this.workspaceRoot = root?.replaceAll('\\', '/') ?? null;
     this.roots = rootMatcher(
-      [root, ...extraLocalRoots, homedir()]
-        .map(normalizeRoot)
+      [workspaceRoot ?? '', ...extraLocalRoots, homedir()]
+        .flatMap(rootForms)
         .filter(isKnownRoot),
     );
   }
