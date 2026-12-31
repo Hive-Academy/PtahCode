@@ -157,6 +157,24 @@ describe('CompactTopBarComponent', () => {
     );
   });
 
+  it('carries a phone-size row and a subtitle without its parenthetical', () => {
+    const { el } = setup({
+      title: 'Front desk 4',
+      subtitle: 'PtahCode - Claude (subscription)',
+      titleOpensDrawer: true,
+    });
+
+    const bar = el.querySelector('[data-testid="compact-top-bar"]');
+    expect(bar?.classList.contains('max-[479.98px]:min-h-10')).toBe(true);
+    const menuBtn = el.querySelector('[data-testid="compact-nav-menu-button"]');
+    expect(menuBtn?.classList.contains('max-[479.98px]:!min-h-10')).toBe(true);
+
+    const full = el.querySelector('.max-\\[479\\.98px\\]\\:hidden');
+    expect(full?.textContent).toBe('PtahCode - Claude (subscription)');
+    const short = el.querySelector('span[aria-hidden="true"].hidden');
+    expect(short?.textContent).toBe('PtahCode - Claude');
+  });
+
   it('opens the drawer when tapping the Chat title', () => {
     const { el } = setup({
       title: 'Chat',
