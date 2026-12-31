@@ -3728,6 +3728,8 @@ export class GitInfoService {
    *   (no `status --porcelain` pre-check). A refusal is reported as
    *   `{ dirty: true, conflictingPaths }` parsed from git's own list.
    * - `force`: `switch --discard-changes` (takes precedence over `stash`).
+   *   `options.authorizeDiscard` first gets each file with a local change,
+   *   and an error from it stops the switch.
    * - `options.stash`: `stash push --include-untracked`, then switch. On
    *   success the entry's SHA is returned as `stashRef`; if the switch fails
    *   the entry is popped back, and if that pop fails too both errors are
@@ -3745,7 +3747,9 @@ export class GitInfoService {
     branch: string,
     createNew?: boolean,
     force?: boolean,
-    options: Pick<GitCheckoutParams, 'stash' | 'track'> = {},
+    options: Pick<GitCheckoutParams, 'stash' | 'track'> & {
+      authorizeDiscard?: AuthorizeGitPaths;
+    } = {},
   ): Promise<GitCheckoutResult> {
     try {
       try {
@@ -3768,9 +3772,16 @@ export class GitInfoService {
           };
         }
         if (force) {
+          const mode = ['--discard-changes'];
+          if (options.authorizeDiscard) {
+            const local = await this.locallyChangedPaths(workspacePath);
+            await options.authorizeDiscard(local.files, local.gitlinks);
+            // `submodule.recurse` would also discard edits inside submodules.
+            mode.push('--no-recurse-submodules');
+          }
           return this.runSwitch(
             workspacePath,
-            ['switch', '--discard-changes', ...target],
+            ['switch', ...mode, ...target],
             true,
           );
         }
@@ -3788,6 +3799,58 @@ export class GitInfoService {
       } as unknown as Error);
       return outcome;
     }
+  }
+
+  /**
+   * Tracked files of the whole repository whose staged or worktree content
+   * differs from HEAD, relative to the open folder. Renames count as both
+   * files. Edits inside a submodule are not listed: an authorized switch does
+   * not enter submodules. Another submodule commit or a replaced submodule is
+   * listed. Git hides edits of an assume-unchanged file but a switch can
+   * discard them, so each such file is listed. Skip-worktree edits survive.
+   */
+  private async locallyChangedPaths(
+    workspacePath: string,
+  ): Promise<{ files: string[]; gitlinks: string[] }> {
+    const files = new Set<string>();
+    const gitlinks = new Set<string>();
+    const fromFolder = await this.folderRelativePaths(workspacePath);
+    for (const side of [[], ['--cached']]) {
+      const result = await this.execGit(
+        [
+          'diff',
+          ...side,
+          '--raw',
+          '-z',
+          '--no-renames',
+          '--no-relative',
+          '--no-ext-diff',
+          '--ignore-submodules=dirty',
+          'HEAD',
+          '--',
+        ],
+        workspacePath,
+      );
+      if (result.exitCode !== 0)
+        throw new Error('Cannot determine affected files.');
+      // Without renames each entry is `:<modes> <hashes> <status>`, then a path.
+      const fields = result.stdout.split('\0');
+      for (let at = 0; at + 1 < fields.length; at += 2) {
+        const file = fromFolder(fields[at + 1]);
+        files.add(file);
+        if (/^:(160000 |\d+ 160000 )/.test(fields[at])) gitlinks.add(file);
+      }
+    }
+    const index = await this.execGit(
+      ['ls-files', '-v', '-z', '--full-name', '--', ':/'],
+      workspacePath,
+    );
+    if (index.exitCode !== 0)
+      throw new Error('Cannot determine affected files.');
+    // A lowercase tag marks an assume-unchanged file.
+    for (const entry of index.stdout.split('\0'))
+      if (/^[a-z] /.test(entry)) files.add(fromFolder(entry.slice(2)));
+    return { files: [...files], gitlinks: [...gitlinks] };
   }
 
   /**

@@ -126,6 +126,107 @@ describe('GitInfoService paths (real git)', () => {
     },
   );
 
+  it.each(['worktree', 'index', 'rename', 'hidden'] as const)(
+    'a forced switch asks for each locally changed file first (%s)',
+    async (change) => {
+      const repo = makeRepo();
+      const folder = path.join(repo, 'folder');
+      fs.mkdirSync(folder);
+      fs.writeFileSync(path.join(folder, 'same'), 'base');
+      fs.writeFileSync(path.join(repo, 'protected'), 'base');
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-qm', 'base');
+      git(repo, 'branch', 'other');
+      // The result must cover the repository, also with this configuration.
+      git(repo, 'config', 'diff.relative', 'true');
+      if (change === 'rename') git(repo, 'mv', 'protected', 'moved');
+      else fs.writeFileSync(path.join(repo, 'protected'), 'local');
+      if (change === 'index') {
+        git(repo, 'add', 'protected');
+        fs.writeFileSync(path.join(repo, 'protected'), 'base');
+      }
+      if (change === 'hidden')
+        git(repo, 'update-index', '--assume-unchanged', 'protected');
+      const before = git(repo, 'status', '--porcelain');
+      const refuse = jest.fn(async () => {
+        throw new Error('refused');
+      });
+
+      expect(
+        await service.checkout(folder, 'other', false, true, {
+          authorizeDiscard: refuse,
+        }),
+      ).toMatchObject({ success: false, error: 'refused' });
+      expect(refuse).toHaveBeenCalledWith(
+        change === 'rename' ? ['../moved', '../protected'] : ['../protected'],
+        [],
+      );
+      expect(git(repo, 'branch', '--show-current').trim()).toBe('main');
+      expect(git(repo, 'status', '--porcelain')).toBe(before);
+
+      expect(
+        await service.checkout(folder, 'other', false, true, {
+          authorizeDiscard: async () => undefined,
+        }),
+      ).toMatchObject({ success: true });
+      expect(git(repo, 'status', '--porcelain')).toBe('');
+    },
+  );
+
+  it('an authorized forced switch keeps edits inside a submodule', async () => {
+    const library = makeRepo();
+    fs.writeFileSync(path.join(library, 'protected'), 'base');
+    git(library, 'add', '.');
+    git(library, 'commit', '-qm', 'first');
+    const repo = makeRepo();
+    git(
+      repo,
+      '-c',
+      'protocol.file.allow=always',
+      'submodule',
+      'add',
+      '-q',
+      library,
+      'sub',
+    );
+    git(repo, 'commit', '-qm', 'base');
+    git(repo, 'branch', 'other');
+    git(repo, 'config', 'submodule.recurse', 'true');
+    const inner = path.join(repo, 'sub', 'protected');
+    fs.writeFileSync(inner, 'local');
+    const authorize = jest.fn(async () => undefined);
+
+    expect(
+      await service.checkout(repo, 'other', false, true, {
+        authorizeDiscard: authorize,
+      }),
+    ).toMatchObject({ success: true });
+    expect(authorize).toHaveBeenLastCalledWith([], []);
+    expect(fs.readFileSync(inner, 'utf8')).toBe('local');
+
+    const sub = path.join(repo, 'sub');
+    git(sub, 'config', 'user.email', 'test@example.com');
+    git(sub, 'config', 'user.name', 'Ptah Test');
+    git(sub, 'config', 'commit.gpgsign', 'false');
+    git(sub, 'commit', '-qam', 'second');
+    git(repo, 'add', 'sub');
+    await service.checkout(repo, 'main', false, true, {
+      authorizeDiscard: authorize,
+    });
+    expect(authorize).toHaveBeenLastCalledWith(['sub'], ['sub']);
+
+    git(repo, 'submodule', '--quiet', 'deinit', '-f', 'sub');
+    fs.rmdirSync(sub);
+    fs.writeFileSync(sub, 'local file in place of the submodule');
+    const refused = await service.checkout(repo, 'other', false, true, {
+      authorizeDiscard: async (files) => {
+        throw new Error(files.join());
+      },
+    });
+    expect(refused).toMatchObject({ success: false, error: 'sub' });
+    expect(fs.statSync(sub).isFile()).toBe(true);
+  });
+
   it.each(['stageFiles', 'unstageFiles'] as const)(
     '%s gives one answer for present and missing files that the caller may not know',
     async (method) => {
