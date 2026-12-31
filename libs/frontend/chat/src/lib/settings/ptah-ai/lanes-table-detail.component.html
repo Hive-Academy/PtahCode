@@ -185,7 +185,9 @@
       @if (systemRow(); as system) {
         @if (
           system.credentialAction &&
-          vscode.isAvailableRemotely('agent:openCliSignIn')
+          vscode.isAvailableRemotely(
+            system.cli === 'codex-api' ? 'auth:setApiKey' : 'agent:setConfig'
+          )
         ) {
           <ptah-native-popover
             [isOpen]="isOpen('credentials')"

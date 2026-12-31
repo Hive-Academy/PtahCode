@@ -641,7 +641,9 @@ describe('ProviderConsumerAssignmentsComponent', () => {
         .mockReturnValue(true);
       jest
         .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
-        .mockImplementation((method) => method !== 'settings:set');
+        .mockImplementation(
+          (method) => !['settings:set', 'agent:setConfig'].includes(method),
+        );
       mockRpc.call.mockClear();
       mockRpc.call.mockImplementation(async () =>
         rpcSuccess({

@@ -8,6 +8,7 @@
  * Electron-only, registered alongside the `gateway:*` namespace.
  */
 
+import { currentRpcSource } from '../remote-access';
 import { inject, injectable } from 'tsyringe';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
@@ -162,6 +163,13 @@ function toCapabilityDto(
     available: cap.available,
     unavailableReason: cap.unavailableReason,
   };
+}
+
+/** A device gets fixed text: a storage error can hold a path or the key. */
+function saveFailure(message: string): string {
+  return currentRpcSource().kind === 'remote'
+    ? 'Could not save the voice setting.'
+    : message;
 }
 
 @injectable()
@@ -427,7 +435,7 @@ export class VoiceRpcHandlers {
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.error('[voice] setTtsConfig failed', { error: message });
-      return { ok: false, error: message };
+      return { ok: false, error: saveFailure(message) };
     }
   }
 
@@ -612,7 +620,7 @@ export class VoiceRpcHandlers {
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.error('[voice] setConfig failed', { error: message });
-      return { ok: false, error: message };
+      return { ok: false, error: saveFailure(message) };
     }
   }
 
@@ -809,7 +817,7 @@ export class VoiceRpcHandlers {
         providerId: parsed.data.providerId,
         error: message,
       });
-      return { ok: false, error: message };
+      return { ok: false, error: saveFailure(message) };
     }
   }
 

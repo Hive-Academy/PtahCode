@@ -161,7 +161,7 @@ export class AdvancedTabComponent {
   protected readonly helpUrlDraft = signal<string | null>(null);
   protected readonly inputPriceDraft = signal<string | null>(null);
   protected readonly outputPriceDraft = signal<string | null>(null);
-  /** Typed only to check a changed base URL; never saved. Cleared on a saved endpoint, another connection and destroy. */
+  /** Typed to check a changed address; saved only from a paired device. Cleared on a saved endpoint, another connection and destroy. */
   protected readonly keyDraft = signal('');
   protected readonly confirmingDelete = signal(false);
   protected readonly probeState = signal<ProbeState>('idle');
@@ -196,6 +196,15 @@ export class AdvancedTabComponent {
   protected readonly modelsEndpointChanged = computed(
     () => this.modelsEndpoint().trim() !== (this.entry()?.modelsEndpoint ?? ''),
   );
+  protected readonly isRemoteClient = this.vscode.isRemoteClient;
+  /** The host needs the key again when a paired device changes either address. */
+  protected readonly needsKey = computed(
+    () =>
+      this.baseUrlChanged() ||
+      (this.isRemoteClient &&
+        this.modelsEndpointChanged() &&
+        !!this.modelsEndpoint().trim()),
+  );
   protected readonly checkLabel = computed(() => {
     if (this.probeState() === 'checking') return 'Checking…';
     return this.modelsEndpointChanged() ? 'Check connection' : 'Check endpoint';
@@ -228,7 +237,7 @@ export class AdvancedTabComponent {
       this.probeState() !== 'checking' &&
       !this.baseUrlError() &&
       (this.baseUrlChanged() || this.modelsEndpointChanged()) &&
-      (!this.baseUrlChanged() || !!this.keyDraft().trim()),
+      (!this.needsKey() || !!this.keyDraft().trim()),
   );
   protected readonly canSaveEndpoint = computed(
     () =>
@@ -288,7 +297,7 @@ export class AdvancedTabComponent {
       providerId: this.connection().id,
       authMode: 'custom',
       baseUrl: this.baseUrl().trim(),
-      credential: this.baseUrlChanged()
+      credential: this.needsKey()
         ? { kind: 'apiKey', value: this.keyDraft().trim() }
         : { kind: 'stored' },
     };
@@ -336,7 +345,13 @@ export class AdvancedTabComponent {
     return this.write(
       'endpoint',
       (context) =>
-        this.state.updateCustomEntryEndpoint(id, changes, probeId, context),
+        this.state.updateCustomEntryEndpoint(
+          id,
+          changes,
+          probeId,
+          context,
+          ...(this.isRemoteClient && this.needsKey() ? [this.keyDraft()] : []),
+        ),
       () => {
         this.baseUrlDraft.set(null);
         this.modelsEndpointDraft.set(null);

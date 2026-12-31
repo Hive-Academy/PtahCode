@@ -8,6 +8,7 @@ import {
   type AuthGetAuthStatusResponse,
   type GitRemotesResult,
   type ProviderListCustomEntriesResult,
+  type ProviderAddCustomEntryResult,
 } from '@ptah-extension/shared';
 import { z } from 'zod';
 import { findSecretShapes, URL_USERINFO_PATTERN } from './secret-shape';
@@ -46,9 +47,12 @@ const nativeStatus = plain
     z.object({
       status: z.enum(['saved', 'missing', 'unreadable', 'disabled']),
       keyHint: z.string().optional(),
+      revision: z.number().int().nonnegative().optional(),
     }),
   )
-  .transform(({ status }) => ({ status }));
+  .transform(({ status, revision }) =>
+    revision === undefined ? { status } : { status, revision },
+  );
 
 const authStatus = plain.pipe(
   z.object({
@@ -87,14 +91,27 @@ const authStatus = plain.pipe(
     codexHome: plain
       .pipe(
         z.object({
-          homeAccount: z.enum(['chatgpt', 'apiKey', 'signedOut', 'unknown']),
+          homeAccount: z.enum([
+            'chatgpt',
+            'apiKey',
+            'signedOut',
+            'unknown',
+            'homeMissing',
+          ]),
           installed: z.boolean(),
           ptahActivated: z.boolean(),
           activeAccountConfirmed: z.boolean(),
           revision: z.number(),
           busy: z.boolean(),
           reason: z
-            .enum(['missing-executable', 'unknown', 'storage', 'slot', 'stale'])
+            .enum([
+              'missing-executable',
+              'unknown',
+              'home-missing',
+              'storage',
+              'slot',
+              'stale',
+            ])
             .optional(),
         }),
       )
@@ -221,14 +238,18 @@ export function redactGitRemotes(data: unknown): unknown {
 // A custom provider's baseUrl is validated only for an http(s) scheme, so a
 // user can store one with embedded basic-auth userinfo; listCustomEntries
 // must not hand that back to a remote client unredacted.
+const customProviderEntry = plain
+  .pipe(CustomProviderEntrySchema)
+  .transform((entry) => ({
+    ...entry,
+    baseUrl: redactUrl(entry.baseUrl),
+    ...(entry.modelsEndpoint
+      ? { modelsEndpoint: redactUrl(entry.modelsEndpoint) }
+      : {}),
+  }));
 const customProviderEntries = plain.pipe(
   z.object({
-    entries: z.array(
-      plain.pipe(CustomProviderEntrySchema).transform((entry) => ({
-        ...entry,
-        baseUrl: redactUrl(entry.baseUrl),
-      })),
-    ),
+    entries: z.array(customProviderEntry),
   }),
 );
 
@@ -237,6 +258,14 @@ export function redactCustomProviderEntries(data: unknown): unknown {
     customProviderEntries,
     data,
   ) satisfies ProviderListCustomEntriesResult;
+}
+
+/** The reply of `provider:addCustomEntry` and `provider:updateCustomEntry`. */
+export function redactCustomProviderEntry(data: unknown): unknown {
+  return project(
+    plain.pipe(z.object({ entry: customProviderEntry })),
+    data,
+  ) satisfies ProviderAddCustomEntryResult;
 }
 
 const uploadPath =
@@ -318,6 +347,51 @@ export function redactQueuedMessageBody(data: unknown): unknown {
       ...(images !== undefined ? { images } : {}),
     },
   } satisfies AgentGetQueuedMessageBodyResult;
+}
+
+const providerBaseUrls = plain.pipe(
+  z.object({
+    baseUrl: z
+      .string()
+      .nullable()
+      .transform((url) => (url === null ? null : redactUrl(url))),
+    defaultBaseUrl: z
+      .string()
+      .nullable()
+      .transform((url) => (url === null ? null : redactUrl(url))),
+  }),
+);
+
+export function redactProviderBaseUrls(data: unknown): unknown {
+  return project(providerBaseUrls, data);
+}
+
+const providerStatus = plain.pipe(
+  z.object({
+    defaultProvider: z.string(),
+    providers: z.array(
+      plain.pipe(
+        z.object({
+          name: z.string(),
+          displayName: z.string(),
+          hasApiKey: z.boolean(),
+          isDefault: z.boolean(),
+          authType: z.enum(['apiKey', 'oauth', 'cli', 'none']),
+          requiresProxy: z.boolean(),
+          isLocal: z.boolean(),
+          baseUrl: z
+            .string()
+            .nullable()
+            .transform((url) => (url === null ? null : redactUrl(url))),
+          baseUrlOverridden: z.boolean(),
+        }),
+      ),
+    ),
+  }),
+);
+
+export function redactProviderStatus(data: unknown): unknown {
+  return project(providerStatus, data);
 }
 
 /** Masks credentials in a Git text; a URL loses its user part completely. */

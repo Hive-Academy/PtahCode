@@ -29,6 +29,7 @@ export interface ConnectionCheckTicket {
 @injectable()
 export class ConnectionCheckRecorder {
   private sequence = 0;
+  private readonly clearListeners: ((providerId: string) => void)[] = [];
   /** `record: undefined` is a tombstone left by {@link clear}. */
   private readonly records = new Map<
     string,
@@ -78,6 +79,12 @@ export class ConnectionCheckRecorder {
       sequence: this.sequence,
       record: undefined,
     });
+    for (const listener of this.clearListeners) listener(providerId);
+  }
+
+  /** Runs after each {@link clear}, for caches that hold an answer of the old key or address. */
+  onClear(listener: (providerId: string) => void): void {
+    this.clearListeners.push(listener);
   }
 
   /** A method switch invalidates both sides, including any pending checks. */

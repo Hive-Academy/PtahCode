@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { settingsLeakFixtures } from './remote-response-secrets.settings.fixtures';
 import { MachinesRpcHandlers } from '@ptah-extension/remote-machines';
 import assert from 'node:assert/strict';
 import { container } from 'tsyringe';
@@ -56,7 +57,9 @@ const settings: Record<string, unknown> = {
   authMethod: 'thirdParty',
   anthropicProviderId: providerId,
   'llm.defaultProvider': providerId,
-  'provider.openrouter.baseUrl': 'https://example.invalid/v1',
+  'provider.openrouter.baseUrl':
+    'https://user:password-sentinel@example.invalid/v1',
+  'provider.z-ai.baseUrl': 'https://example.invalid/v1?token=query-sentinel',
   'webSearch.providers': ['tavily'],
   'webSearch.maxResults': 7,
   'canvas.maxRunningSessions': 15,
@@ -1926,7 +1929,7 @@ export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> =
     'llm:getDefaultProvider': drive(llm, { provider: providerId }),
     'llm:getProviderBaseUrl': drive(
       llm,
-      { baseUrl: settings['provider.openrouter.baseUrl'] },
+      { baseUrl: 'https://example.invalid/v1' },
       { provider: providerId },
     ),
     'llm:listProviderModels': drive(
@@ -2078,6 +2081,31 @@ export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> =
       },
       { sessionId: id, tabId: id },
     ),
+    ...settingsLeakFixtures({
+      drive,
+      key: provider,
+      secrets: authSecrets,
+      sdk,
+      scopes: scopeResolver,
+      codex,
+      storage,
+      workspace,
+      models,
+      cliRegistry,
+      telemetry,
+      ambient,
+      broadcaster,
+      entry: custom,
+      account,
+      agentId: id,
+      auth,
+      llm,
+      webSearch,
+      ptahCli,
+      voice,
+      agent,
+      settings: motion,
+    }),
     'settings:get': drive(
       motion,
       { success: true, value: 15 },

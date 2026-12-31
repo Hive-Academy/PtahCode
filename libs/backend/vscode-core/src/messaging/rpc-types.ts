@@ -75,7 +75,11 @@ export type RpcMethodHandler<TParams = unknown, TResult = unknown> = (
  */
 export type BaseRpcMethodHandler = (params: unknown) => Promise<unknown>;
 export type { RpcUserErrorCode } from '@ptah-extension/shared';
-import type { BackgroundAdmissionCause, BackgroundRoleCell, RpcUserErrorCode } from '@ptah-extension/shared';
+import type {
+  BackgroundAdmissionCause,
+  BackgroundRoleCell,
+  RpcUserErrorCode,
+} from '@ptah-extension/shared';
 
 /**
  * RpcUserError — a typed, user-recoverable RPC error.
@@ -93,5 +97,19 @@ export class RpcUserError extends Error {
     super(message);
     this.name = 'RpcUserError';
     this.errorCode = errorCode;
+  }
+}
+
+/**
+ * A user error whose text a paired device may read. The text of a plain
+ * `RpcUserError` is replaced for a remote caller. This text is shown, so it
+ * must be fixed copy with no caller input, path or key.
+ */
+export class FixedTextUserError extends RpcUserError {}
+
+/** A refusal that only a paired device gets. */
+export class RemoteCallerRefusal extends FixedTextUserError {
+  constructor(message: string) {
+    super(message, 'REMOTE_FORBIDDEN');
   }
 }

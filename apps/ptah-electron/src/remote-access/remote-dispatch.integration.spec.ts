@@ -245,10 +245,7 @@ describe('Electron remote dispatch', () => {
     for (const frame of frames) {
       await h.one.run(frame);
       expect(h.one.messages.at(-1)).toMatchObject({
-        errorCode:
-          frame.payload.method === 'settings:set'
-            ? 'HOST_ONLY'
-            : 'REMOTE_FORBIDDEN',
+        errorCode: 'REMOTE_FORBIDDEN',
       });
     }
     expect(write).not.toHaveBeenCalled();

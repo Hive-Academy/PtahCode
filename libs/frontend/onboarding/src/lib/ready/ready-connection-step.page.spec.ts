@@ -39,6 +39,7 @@ function cliSetupStub() {
     run,
     runs,
     available: true,
+    signInAvailable: true,
     installState: (id: ProviderKind) => {
       let s = runs.get(id);
       if (!s) {
@@ -266,9 +267,7 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     const el = render('ready');
     button(el, 'Continue')?.click();
     await fixture.whenStable();
-    expect(navigate).toHaveBeenCalledWith(
-      '/onboarding/ready/project',
-    );
+    expect(navigate).toHaveBeenCalledWith('/onboarding/ready/project');
     expect(markStep).not.toHaveBeenCalled();
     expect(button(el, 'Skip')).toBeDefined();
   });
@@ -610,7 +609,11 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     const order: string[] = [];
     service.refreshState.mockImplementationOnce(async () => {
       order.push('refreshState');
-      service.run.set({ ...failedRun, status: 'failed', errorCode: 'kill-failed' });
+      service.run.set({
+        ...failedRun,
+        status: 'failed',
+        errorCode: 'kill-failed',
+      });
     });
     recheckProvider.mockImplementationOnce(async () => {
       order.push('recheckProvider');
@@ -629,7 +632,12 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     // Sequence B: ready wins over a finished kill-failed run in row, chip, strip, Continue and Details.
     TestBed.resetTestingModule();
     const el2 = render('missing', 'ready', { kind: 'claude-cli' });
-    service.run.set({ ...failedRun, runId: 'kill-fail-2', status: 'failed', errorCode: 'kill-failed' });
+    service.run.set({
+      ...failedRun,
+      runId: 'kill-fail-2',
+      status: 'failed',
+      errorCode: 'kill-failed',
+    });
     fixture.detectChanges();
     expect(el2.querySelector('ptah-setup-strip')?.textContent).toContain(
       'Check install',
@@ -771,7 +779,9 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
       copilot.set({ ...view('copilot-cli', 'ready'), path: null });
       return true;
     });
-    service.installState('copilot-cli').set({ ...copilotSnapshot, status: 'succeeded' });
+    service
+      .installState('copilot-cli')
+      .set({ ...copilotSnapshot, status: 'succeeded' });
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -809,7 +819,9 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
       kimi.set({ ...view('kimi-cli', 'ready'), path: null });
       return true;
     });
-    service.installState('kimi-cli').set({ ...kimiSnapshot, status: 'succeeded' });
+    service
+      .installState('kimi-cli')
+      .set({ ...kimiSnapshot, status: 'succeeded' });
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -822,7 +834,10 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     let el = render('ready', 'ready');
     copilot.set({ ...view('copilot-cli', 'missing'), path: null });
     fixture.detectChanges();
-    service.install.mockResolvedValueOnce({ ok: false, reason: 'no-installer' });
+    service.install.mockResolvedValueOnce({
+      ok: false,
+      reason: 'no-installer',
+    });
     const copilotPanel = () =>
       el.querySelector<HTMLElement>('[data-testid="ready-copilot-panel"]');
     button(copilotPanel(), 'Install')?.click();
@@ -830,7 +845,9 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     fixture.detectChanges();
     expect(button(copilotPanel(), 'Install')).toBeUndefined();
     expect(button(copilotPanel(), 'Retry')).toBeUndefined();
-    expect(copilotPanel()?.textContent).toContain('cannot install GitHub Copilot');
+    expect(copilotPanel()?.textContent).toContain(
+      'cannot install GitHub Copilot',
+    );
 
     fixture.destroy();
     fixture = TestBed.createComponent(ReadyConnectionStepPage);
@@ -838,7 +855,9 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     el = fixture.nativeElement;
     expect(button(copilotPanel(), 'Install')).toBeUndefined();
     expect(button(copilotPanel(), 'Retry')).toBeUndefined();
-    expect(copilotPanel()?.textContent).toContain('cannot install GitHub Copilot');
+    expect(copilotPanel()?.textContent).toContain(
+      'cannot install GitHub Copilot',
+    );
   });
 
   it('R2: empties a queued provider check when store.rechecking becomes false after recheckCodex', async () => {
@@ -1070,7 +1089,10 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     document.body.appendChild(el);
     copilot.set({ ...view('copilot-cli', 'missing'), path: null });
     fixture.detectChanges();
-    service.install.mockResolvedValueOnce({ ok: false, reason: 'no-installer' });
+    service.install.mockResolvedValueOnce({
+      ok: false,
+      reason: 'no-installer',
+    });
     const copilotPanel = el.querySelector<HTMLElement>(
       '[data-testid="ready-copilot-panel"]',
     );

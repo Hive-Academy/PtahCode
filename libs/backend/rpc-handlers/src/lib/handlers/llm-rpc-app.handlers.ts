@@ -8,6 +8,12 @@
  * vscode-core's LlmRpcHandlers interface.
  */
 
+import {
+  assertRemoteAddressProvider,
+  checkRemoteAddressChange,
+  withProviderWriteLock,
+  currentRpcSource,
+} from '../remote-access';
 import { injectable, inject } from 'tsyringe';
 import { Logger, RpcHandler, TOKENS } from '@ptah-extension/vscode-core';
 import type {
@@ -36,6 +42,7 @@ import {
   isProviderSessionProviderId,
   nativeApiKeySlotFor,
   nativeApiProviderIdForSlot,
+  getAnthropicProvider,
   normalizeAuthMethod,
   providerSessionNativeRuntimeRequiredMessage,
   UNSLOTH_PROVIDER_ENTRY,
@@ -64,6 +71,19 @@ import { CHAT_TOKENS } from '../chat/tokens';
 const NATIVE_KEY_WRITE_REFUSED =
   'This API key cannot be set here. Save it from the provider settings.';
 const NATIVE_KEY_REMOVE_FAILED = 'The API key could not be removed.';
+
+/** A device gets fixed text: a storage error can hold a path or the key. */
+function clientError(error: unknown): string {
+  if (currentRpcSource().kind === 'remote')
+    return 'Could not save the provider setting.';
+  return error instanceof Error ? error.message : String(error);
+}
+
+function clientException(error: unknown): Error {
+  if (currentRpcSource().kind === 'remote')
+    return new Error(clientError(error));
+  return error instanceof Error ? error : new Error(String(error));
+}
 
 /** Secret storage key prefix for provider API keys */
 const API_KEY_PREFIX = 'ptah.apiKey';
@@ -451,59 +471,60 @@ export class LlmRpcHandlers {
             error: 'provider and apiKey are required',
           };
         }
-        // Native keys are written only by `auth:setApiKey`, which advances
-        // the key revision. The slot name is refused too.
-        if (
-          isNativeApiProviderId(params.provider) ||
-          isNativeApiKeySlot(params.provider)
-        ) {
-          return { success: false, error: NATIVE_KEY_WRITE_REFUSED };
-        }
-        const refusal = providerSessionRefusal(params.provider);
-        if (refusal) return refusal;
+        return withProviderWriteLock(params.provider, async () => {
+          // Native keys are written only by `auth:setApiKey`, which advances
+          // the key revision. The slot name is refused too.
+          if (
+            isNativeApiProviderId(params.provider) ||
+            isNativeApiKeySlot(params.provider)
+          ) {
+            return { success: false, error: NATIVE_KEY_WRITE_REFUSED };
+          }
+          const refusal = providerSessionRefusal(params.provider);
+          if (refusal) return refusal;
 
-        const key = params.apiKey.trim();
-        const formatCheck = validateApiKeyFormat(params.provider, key);
-        if (!formatCheck.valid) {
-          return {
-            success: false,
-            verified: false,
-            error: formatCheck.error,
-          };
-        }
+          const key = params.apiKey.trim();
+          const formatCheck = validateApiKeyFormat(params.provider, key);
+          if (!formatCheck.valid) {
+            return {
+              success: false,
+              verified: false,
+              error: formatCheck.error,
+            };
+          }
 
-        try {
-          this.logger.debug('RPC: llm:setApiKey called', {
-            provider: params.provider,
-          });
+          try {
+            this.logger.debug('RPC: llm:setApiKey called', {
+              provider: params.provider,
+            });
 
-          const secretStorage = this.getSecretStorage();
-          const storageKey = `${API_KEY_PREFIX}.${params.provider}`;
-          await secretStorage.store(storageKey, key);
-          // No `process.env[providerInfo.envVar] = key` here any more
-          // (GitHub issue #1715): a key the user typed into Ptah became part
-          // of this process's environment and so of every child it spawns.
-          // The SDK auth strategies read the stored credential
-          // `persistToAuthSecrets` writes below, and the two lanes that
-          // consumed the global — opencode and pi — now receive the
-          // OpenRouter key explicitly in their own spawn env.
-          await this.persistToAuthSecrets(params.provider, key);
+            const secretStorage = this.getSecretStorage();
+            const storageKey = `${API_KEY_PREFIX}.${params.provider}`;
+            await secretStorage.store(storageKey, key);
+            // No `process.env[providerInfo.envVar] = key` here any more
+            // (GitHub issue #1715): a key the user typed into Ptah became part
+            // of this process's environment and so of every child it spawns.
+            // The SDK auth strategies read the stored credential
+            // `persistToAuthSecrets` writes below, and the two lanes that
+            // consumed the global — opencode and pi — now receive the
+            // OpenRouter key explicitly in their own spawn env.
+            await this.persistToAuthSecrets(params.provider, key);
 
-          return { success: true, verified: true };
-        } catch (error) {
-          this.logger.error(
-            'RPC: llm:setApiKey failed',
-            error instanceof Error ? error : new Error(String(error)),
-          );
-          this.sentryService.captureException(
-            error instanceof Error ? error : new Error(String(error)),
-            { errorSource: 'LlmRpcHandlers.registerSetApiKey' },
-          );
-          return {
-            success: false,
-            error: error instanceof Error ? error.message : String(error),
-          };
-        }
+            return { success: true, verified: true };
+          } catch (error) {
+            this.logger.error(
+              'RPC: llm:setApiKey failed',
+              clientException(error),
+            );
+            this.sentryService.captureException(clientException(error), {
+              errorSource: 'LlmRpcHandlers.registerSetApiKey',
+            });
+            return {
+              success: false,
+              error: clientError(error),
+            };
+          }
+        });
       },
     );
   }
@@ -552,67 +573,68 @@ export class LlmRpcHandlers {
         return { success: false, error: 'provider is required' };
       }
 
-      try {
-        this.logger.debug('RPC: llm:removeApiKey called', {
-          provider: params.provider,
-        });
+      return withProviderWriteLock(params.provider, async () => {
+        try {
+          this.logger.debug('RPC: llm:removeApiKey called', {
+            provider: params.provider,
+          });
 
-        const secretStorage = this.getSecretStorage();
-        await secretStorage.delete(`${API_KEY_PREFIX}.${params.provider}`);
-        // The paired `delete process.env[providerInfo.envVar]` is gone with
-        // the write above (GitHub issue #1715). With Ptah no longer putting
-        // the key there, the only value this delete could still remove is one
-        // the user exported in their own shell — and the lanes read the stored
-        // credential, so removing it from storage is what takes effect.
-        const nativeSlot = isNativeApiKeySlot(params.provider)
-          ? params.provider
-          : nativeApiKeySlotFor(params.provider);
-        if (nativeSlot) {
-          // The delete goes through the key access so the revision advances.
-          if (!(await this.nativeApiKeys?.delete(nativeSlot))) {
-            return { success: false, error: NATIVE_KEY_REMOVE_FAILED };
+          const secretStorage = this.getSecretStorage();
+          await secretStorage.delete(`${API_KEY_PREFIX}.${params.provider}`);
+          // The paired `delete process.env[providerInfo.envVar]` is gone with
+          // the write above (GitHub issue #1715). With Ptah no longer putting
+          // the key there, the only value this delete could still remove is one
+          // the user exported in their own shell — and the lanes read the stored
+          // credential, so removing it from storage is what takes effect.
+          const nativeSlot = isNativeApiKeySlot(params.provider)
+            ? params.provider
+            : nativeApiKeySlotFor(params.provider);
+          if (nativeSlot) {
+            // The delete goes through the key access so the revision advances.
+            if (!(await this.nativeApiKeys?.delete(nativeSlot))) {
+              return { success: false, error: NATIVE_KEY_REMOVE_FAILED };
+            }
+            const connectionId = nativeApiProviderIdForSlot(nativeSlot);
+            if (connectionId) this.connectionChecks.clear(connectionId);
+          } else if (params.provider === ANTHROPIC_DIRECT_PROVIDER_ID) {
+            await this.authSecrets.deleteCredential('apiKey');
+          } else {
+            await this.authSecrets.deleteProviderKey(params.provider);
           }
-          const connectionId = nativeApiProviderIdForSlot(nativeSlot);
-          if (connectionId) this.connectionChecks.clear(connectionId);
-        } else if (params.provider === ANTHROPIC_DIRECT_PROVIDER_ID) {
-          await this.authSecrets.deleteCredential('apiKey');
-        } else {
-          await this.authSecrets.deleteProviderKey(params.provider);
-        }
-        this.connectionChecks.clear(params.provider);
+          this.connectionChecks.clear(params.provider);
 
-        // Deleting the stored credential above is not enough: AuthManager
-        // holds a captured copy of the ambient credentials that survives the
-        // clean-slate wipe, so without this the next configuration would
-        // authenticate from the key the user just removed (#1715). This is now
-        // the ONLY step that acts on the captured value — the live
-        // `process.env` delete is gone with the write that paired with it —
-        // which is also the semantics the #1719 hotfix settled on: a removal
-        // touches the capture, never a live environment, because several
-        // providers share one variable name and deleting it live would strip
-        // an active credential with nothing left to reconfigure it. Only when
-        // the removed credential is attributable to a variable: `provider` is
-        // unvalidated here, so an unregistered id must forget nothing.
-        const removedVar = resolveRemovedAmbientVar(params.provider);
-        if (removedVar) {
-          this.ambientCredentials?.forgetAmbientCredential([removedVar]);
-        }
+          // Deleting the stored credential above is not enough: AuthManager
+          // holds a captured copy of the ambient credentials that survives the
+          // clean-slate wipe, so without this the next configuration would
+          // authenticate from the key the user just removed (#1715). This is now
+          // the ONLY step that acts on the captured value — the live
+          // `process.env` delete is gone with the write that paired with it —
+          // which is also the semantics the #1719 hotfix settled on: a removal
+          // touches the capture, never a live environment, because several
+          // providers share one variable name and deleting it live would strip
+          // an active credential with nothing left to reconfigure it. Only when
+          // the removed credential is attributable to a variable: `provider` is
+          // unvalidated here, so an unregistered id must forget nothing.
+          const removedVar = resolveRemovedAmbientVar(params.provider);
+          if (removedVar) {
+            this.ambientCredentials?.forgetAmbientCredential([removedVar]);
+          }
 
-        return { success: true };
-      } catch (error) {
-        this.logger.error(
-          'RPC: llm:removeApiKey failed',
-          error instanceof Error ? error : new Error(String(error)),
-        );
-        this.sentryService.captureException(
-          error instanceof Error ? error : new Error(String(error)),
-          { errorSource: 'LlmRpcHandlers.registerRemoveApiKey' },
-        );
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
+          return { success: true };
+        } catch (error) {
+          this.logger.error(
+            'RPC: llm:removeApiKey failed',
+            clientException(error),
+          );
+          this.sentryService.captureException(clientException(error), {
+            errorSource: 'LlmRpcHandlers.registerRemoveApiKey',
+          });
+          return {
+            success: false,
+            error: clientError(error),
+          };
+        }
+      });
     });
   }
 
@@ -679,7 +701,7 @@ export class LlmRpcHandlers {
           );
           return {
             success: false,
-            error: error instanceof Error ? error.message : String(error),
+            error: clientError(error),
           };
         }
       },
@@ -827,45 +849,89 @@ export class LlmRpcHandlers {
             error: 'provider and baseUrl are required',
           };
         }
-        const refusal = providerSessionRefusal(params.provider);
-        if (refusal) return refusal;
+        return withProviderWriteLock(params.provider, async () => {
+          const refusal = providerSessionRefusal(params.provider);
+          if (refusal) return refusal;
+          if (getAnthropicProvider(params.provider)?.isCustom) {
+            return {
+              success: false,
+              error:
+                'Change a custom connection address through provider:updateCustomEntry.',
+            };
+          }
 
-        // The scheme check moved to `validateProviderBaseUrl` in
-        // `@ptah-extension/shared` so the user-defined-provider path
-        // (TASK_2026_236) applies the identical rule instead of a second copy.
-        const validation = validateProviderBaseUrl(params.baseUrl);
-        if (!validation.ok) {
-          return { success: false, error: validation.error };
-        }
-        const trimmed = validation.normalized;
-
-        try {
-          this.logger.debug('RPC: llm:setProviderBaseUrl called', {
-            provider: params.provider,
-            host: validation.url.host,
-          });
-          const configManager = this.getConfigManager();
-          await configManager.set(
-            `provider.${params.provider}.baseUrl`,
+          // The scheme check moved to `validateProviderBaseUrl` in
+          // `@ptah-extension/shared` so the user-defined-provider path
+          // (TASK_2026_236) applies the identical rule instead of a second copy.
+          const validation = validateProviderBaseUrl(params.baseUrl);
+          if (!validation.ok) {
+            return { success: false, error: validation.error };
+          }
+          const trimmed = validation.normalized;
+          const apiKey = params.apiKey?.trim();
+          const dropSavedKey = await this.checkNewBaseUrl(
+            params.provider,
             trimmed,
+            apiKey,
           );
-          return { success: true };
-        } catch (error) {
-          this.logger.error(
-            'RPC: llm:setProviderBaseUrl failed',
-            error instanceof Error ? error : new Error(String(error)),
-          );
-          this.sentryService.captureException(
-            error instanceof Error ? error : new Error(String(error)),
-            { errorSource: 'LlmRpcHandlers.registerSetProviderBaseUrl' },
-          );
-          return {
-            success: false,
-            error: error instanceof Error ? error.message : String(error),
-          };
-        }
+
+          try {
+            this.logger.debug('RPC: llm:setProviderBaseUrl called', {
+              provider: params.provider,
+              host: validation.url.host,
+            });
+            const configManager = this.getConfigManager();
+            // First, so that a failed save never leaves it with the new address.
+            if (dropSavedKey)
+              await this.authSecrets.deleteProviderKey(params.provider);
+            await configManager.set(
+              `provider.${params.provider}.baseUrl`,
+              trimmed,
+            );
+            // After the address: a bound key is saved for the current address.
+            if (apiKey) {
+              await this.authSecrets.setProviderKey(params.provider, apiKey);
+            }
+            return { success: true };
+          } catch (error) {
+            this.logger.error(
+              'RPC: llm:setProviderBaseUrl failed',
+              clientException(error),
+            );
+            this.sentryService.captureException(clientException(error), {
+              errorSource: 'LlmRpcHandlers.registerSetProviderBaseUrl',
+            });
+            return {
+              success: false,
+              error: clientError(error),
+            };
+          } finally {
+            this.connectionChecks.clear(params.provider);
+          }
+        });
       },
     );
+  }
+
+  /** True when a paired device moves the provider to a new address. */
+  private async checkNewBaseUrl(
+    provider: string,
+    baseUrl: string,
+    apiKey: string | undefined,
+    reset = false,
+  ): Promise<boolean> {
+    assertRemoteAddressProvider(provider);
+    const config = this.getConfigManager();
+    const saved = config.get<string>(`provider.${provider}.baseUrl`)?.trim();
+    if (baseUrl === (saved || getAnthropicProvider(provider)?.baseUrl))
+      return false;
+    return checkRemoteAddressChange({
+      providerId: provider,
+      apiKey,
+      secrets: this.authSecrets,
+      config,
+      reset,
+    });
   }
 
   /**
@@ -933,27 +999,46 @@ export class LlmRpcHandlers {
           return { success: false, error: 'provider is required' };
         }
 
-        try {
-          this.logger.debug('RPC: llm:clearProviderBaseUrl called', {
-            provider: params.provider,
-          });
-          const configManager = this.getConfigManager();
-          await configManager.set(`provider.${params.provider}.baseUrl`, '');
-          return { success: true };
-        } catch (error) {
-          this.logger.error(
-            'RPC: llm:clearProviderBaseUrl failed',
-            error instanceof Error ? error : new Error(String(error)),
-          );
-          this.sentryService.captureException(
-            error instanceof Error ? error : new Error(String(error)),
-            { errorSource: 'LlmRpcHandlers.registerClearProviderBaseUrl' },
-          );
-          return {
-            success: false,
-            error: error instanceof Error ? error.message : String(error),
-          };
-        }
+        return withProviderWriteLock(params.provider, async () => {
+          const config = this.getConfigManager();
+          const saved = config
+            .get<string>(`provider.${params.provider}.baseUrl`)
+            ?.trim();
+          const defaultUrl = getAnthropicProvider(params.provider)?.baseUrl;
+          let dropSavedKey = false;
+          if (saved && saved !== defaultUrl) {
+            dropSavedKey = await this.checkNewBaseUrl(
+              params.provider,
+              defaultUrl ?? '',
+              undefined,
+              true,
+            );
+          }
+          try {
+            this.logger.debug('RPC: llm:clearProviderBaseUrl called', {
+              provider: params.provider,
+            });
+            const configManager = this.getConfigManager();
+            if (dropSavedKey)
+              await this.authSecrets.deleteProviderKey(params.provider);
+            await configManager.set(`provider.${params.provider}.baseUrl`, '');
+            return { success: true };
+          } catch (error) {
+            this.logger.error(
+              'RPC: llm:clearProviderBaseUrl failed',
+              clientException(error),
+            );
+            this.sentryService.captureException(clientException(error), {
+              errorSource: 'LlmRpcHandlers.registerClearProviderBaseUrl',
+            });
+            return {
+              success: false,
+              error: clientError(error),
+            };
+          } finally {
+            this.connectionChecks.clear(params.provider);
+          }
+        });
       },
     );
   }

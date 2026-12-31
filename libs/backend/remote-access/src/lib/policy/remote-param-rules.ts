@@ -1,26 +1,25 @@
 import {
   CODEX_SANDBOX_MODES,
   MESSAGE_TYPES,
+  REMOTE_PERMISSION_SETTING_KEYS,
+  REMOTE_READABLE_SETTING_KEYS,
+  REMOTE_WRITABLE_SETTING_KEYS,
   SUBAGENT_PROMPT_CACHE_TTL_SETTINGS,
   type AgentSetConfigParams,
 } from '@ptah-extension/shared';
 import { SAFE_ID_PATTERN } from '../remote-access.constants';
 
-export type RemoteParamRule = (params: unknown) =>
-  | { allow: true; params: unknown }
-  | { allow: false; error: string };
+export type RemoteParamRule = (
+  params: unknown,
+) => { allow: true; params: unknown } | { allow: false; error: string };
 
 /**
  * The only `agent:setConfig` fields a remote caller may send (D34). Every
  * other field, including one added to `AgentSetConfigParams` later, is
- * refused. Left out on purpose:
- * - credentials: `cursorApiKey`, `decisionModelJevApiKey`,
- *   `decisionModelCustomApiKey`, and `decisionModel` (a custom selection
- *   carries the base URL that the stored key and prompts are sent to);
- * - tool and skill opt-ins: `enabledClaudeBuiltinTools`,
- *   `enabledClaudeBuiltinSkills`, `disabledMcpNamespaces`;
- * - desktop security state: `codexAutoApprove`, `mcpExternalCallerAccess`,
- *   `browserAllowLocalhost`, `mcpPort`.
+ * refused. Left out on purpose: `codexAutoApprove` and
+ * `mcpExternalCallerAccess`, which set the permission level. Keys are
+ * write-only: `agent:getConfig` never returns one, and the key of a custom
+ * decision model is bound to the origin that it was saved for.
  * Lane permission fields stay allowed: the permission transition guard in
  * `agent:setConfig` refuses a remote move to yolo.
  */
@@ -63,6 +62,17 @@ const REMOTE_AGENT_CONFIG_FIELDS: Readonly<
   antigravityReasoningEffort: isString,
   piReasoningEffort: isString,
   claudeReasoningEffort: isString,
+  cursorApiKey: isString,
+  // The handler parses the selection with its schema before any write.
+  decisionModel: isPlainObject,
+  decisionModelJevApiKey: isString,
+  decisionModelCustomApiKey: isString,
+  enabledClaudeBuiltinTools: isStringList,
+  enabledClaudeBuiltinSkills: isStringList,
+  disabledMcpNamespaces: isStringList,
+  browserAllowLocalhost: isBoolean,
+  mcpPort: (v) =>
+    Number.isInteger(v) && (v as number) >= 1024 && (v as number) <= 65535,
 };
 
 function isRemoteAgentConfig(obj: object): boolean {
@@ -83,16 +93,7 @@ export const agentSetConfigRule: RemoteParamRule = (params) =>
     ? { allow: true, params }
     : { allow: false, error: 'This action is unavailable remotely.' };
 
-/**
- * The only `settings:get` keys a remote caller may read. The method stays
- * host-only for every other key, because settings values can hold secrets.
- * Each key here is a plain, non-secret preference that the remote renderer
- * needs to behave like the desktop one.
- */
-export const REMOTE_READABLE_SETTING_KEYS: readonly string[] = [
-  'canvas.maxRunningSessions',
-];
-
+/** Settings values can hold secrets, so only the listed keys can be read. */
 export const settingsGetRule: RemoteParamRule = (params) => {
   const refused = {
     allow: false,
@@ -104,6 +105,26 @@ export const settingsGetRule: RemoteParamRule = (params) => {
   const key = params['key'];
   return typeof key === 'string' && REMOTE_READABLE_SETTING_KEYS.includes(key)
     ? { allow: true, params: { key } }
+    : refused;
+};
+
+const PERMISSION_SETTING_REFUSED =
+  'Permission settings can be changed only on the desktop.';
+
+/** Passes on own properties only, for the same reason as `settingsGetRule`. */
+export const settingsSetRule: RemoteParamRule = (params) => {
+  const refused = {
+    allow: false,
+    error: 'This action is unavailable remotely.',
+  } as const;
+  if (!isParamsObject(params) || !Object.hasOwn(params, 'key')) return refused;
+  const own = { ...params };
+  const key = own['key'];
+  if (typeof key !== 'string') return refused;
+  if (REMOTE_PERMISSION_SETTING_KEYS.includes(key))
+    return { allow: false, error: PERMISSION_SETTING_REFUSED };
+  return REMOTE_WRITABLE_SETTING_KEYS.includes(key)
+    ? { allow: true, params: own }
     : refused;
 };
 

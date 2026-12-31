@@ -106,9 +106,10 @@ export const COULD_NOT_LOAD_MCP_CONFIG =
         } @else if (loadState() === 'failed') {
           <ptah-status aside status="failed" label="Could not load" />
         }
-        @if (!canChange()) {
+        @if (!canChangeCallerAccess()) {
           <ptah-desktop-only-notice
             id="mcp-desktop-only"
+            text="Change access for external MCP callers in the desktop app."
             data-testid="mcp-desktop-only"
           />
         }
@@ -190,7 +191,7 @@ export const COULD_NOT_LOAD_MCP_CONFIG =
             [options]="callerOptions"
             [value]="externalCallerAccess()"
             (valueChange)="onExternalCallerAccessChange($event ?? 'read-only')"
-            [disabled]="saving() || !writable()"
+            [disabled]="saving() || !writable() || !canChangeCallerAccess()"
             data-testid="mcp-external-caller-access"
           />
         </ptah-field>
@@ -375,11 +376,13 @@ export class McpPortConfigComponent implements OnInit {
   readonly loadState = signal<'loading' | 'loaded' | 'failed'>('loading');
   readonly loaded = computed(() => this.loadState() === 'loaded');
   readonly loadErrorMessage = COULD_NOT_LOAD_MCP_CONFIG;
-  /**
-   * The host refuses each `agent:setConfig` field of this card from a remote client. The capability snapshot
-   * lists methods, not fields, so it still reports `agent:setConfig` as available.
-   */
-  protected readonly canChange = computed(() => !this.vscode.isRemoteClient);
+  protected readonly canChange = computed(() =>
+    this.vscode.isAvailableRemotely('agent:setConfig'),
+  );
+  /** A permission-level field: the host refuses it from a remote client. */
+  protected readonly canChangeCallerAccess = computed(
+    () => !this.vscode.isRemoteClient,
+  );
   protected readonly writable = computed(
     () => this.loaded() && this.canChange(),
   );
@@ -511,8 +514,11 @@ export class McpPortConfigComponent implements OnInit {
             this.savedPort.set(port);
             return { ok: true };
           }
-          this.saveError.set(COULD_NOT_SAVE_PORT);
-          return { ok: false, message: COULD_NOT_SAVE_PORT };
+          this.saveError.set(remoteRefusalMessage(result, COULD_NOT_SAVE_PORT));
+          return {
+            ok: false,
+            message: remoteRefusalMessage(result, COULD_NOT_SAVE_PORT),
+          };
         } catch {
           this.saveError.set(COULD_NOT_SAVE_PORT);
           return { ok: false, message: COULD_NOT_SAVE_PORT };
@@ -528,7 +534,10 @@ export class McpPortConfigComponent implements OnInit {
             this.savedPort.set(previousPort);
             return { ok: true };
           }
-          return { ok: false, message: COULD_NOT_SAVE_PORT };
+          return {
+            ok: false,
+            message: remoteRefusalMessage(result, COULD_NOT_SAVE_PORT),
+          };
         } catch {
           return { ok: false, message: COULD_NOT_SAVE_PORT };
         }
@@ -539,7 +548,8 @@ export class McpPortConfigComponent implements OnInit {
   async onExternalCallerAccessChange(
     value: McpExternalCallerAccess,
   ): Promise<void> {
-    if (this.saving() || !this.writable()) return;
+    if (this.saving() || !this.writable() || !this.canChangeCallerAccess())
+      return;
     const previous = this.savedExternalCallerAccess();
     if (value === previous) return;
 
@@ -558,7 +568,10 @@ export class McpPortConfigComponent implements OnInit {
           this.externalCallerAccess.set(previous);
           return {
             ok: false,
-            message: COULD_NOT_UPDATE_EXTERNAL_CALLER_ACCESS,
+            message: remoteRefusalMessage(
+              result,
+              COULD_NOT_UPDATE_EXTERNAL_CALLER_ACCESS,
+            ),
           };
         } catch {
           this.externalCallerAccess.set(previous);
@@ -580,7 +593,10 @@ export class McpPortConfigComponent implements OnInit {
           }
           return {
             ok: false,
-            message: COULD_NOT_UPDATE_EXTERNAL_CALLER_ACCESS,
+            message: remoteRefusalMessage(
+              result,
+              COULD_NOT_UPDATE_EXTERNAL_CALLER_ACCESS,
+            ),
           };
         } catch {
           return {
@@ -621,7 +637,10 @@ export class McpPortConfigComponent implements OnInit {
             return { ok: true };
           }
           this.disabledNamespaces.set(previous);
-          return { ok: false, message: COULD_NOT_UPDATE_NAMESPACES };
+          return {
+            ok: false,
+            message: remoteRefusalMessage(result, COULD_NOT_UPDATE_NAMESPACES),
+          };
         } catch {
           this.disabledNamespaces.set(previous);
           return { ok: false, message: COULD_NOT_UPDATE_NAMESPACES };
@@ -637,7 +656,10 @@ export class McpPortConfigComponent implements OnInit {
             this.savedDisabledNamespaces.set(previous);
             return { ok: true };
           }
-          return { ok: false, message: COULD_NOT_UPDATE_NAMESPACES };
+          return {
+            ok: false,
+            message: remoteRefusalMessage(result, COULD_NOT_UPDATE_NAMESPACES),
+          };
         } catch {
           return { ok: false, message: COULD_NOT_UPDATE_NAMESPACES };
         }
@@ -695,7 +717,10 @@ export class McpPortConfigComponent implements OnInit {
             return { ok: true };
           }
           this.browserAllowLocalhost.set(false);
-          return { ok: false, message: COULD_NOT_UPDATE_LOCALHOST };
+          return {
+            ok: false,
+            message: remoteRefusalMessage(result, COULD_NOT_UPDATE_LOCALHOST),
+          };
         } catch {
           this.browserAllowLocalhost.set(false);
           return { ok: false, message: COULD_NOT_UPDATE_LOCALHOST };
@@ -721,7 +746,10 @@ export class McpPortConfigComponent implements OnInit {
             return { ok: true };
           }
           this.browserAllowLocalhost.set(previous);
-          return { ok: false, message: COULD_NOT_UPDATE_LOCALHOST };
+          return {
+            ok: false,
+            message: remoteRefusalMessage(result, COULD_NOT_UPDATE_LOCALHOST),
+          };
         } catch {
           this.browserAllowLocalhost.set(previous);
           return { ok: false, message: COULD_NOT_UPDATE_LOCALHOST };
@@ -737,11 +765,23 @@ export class McpPortConfigComponent implements OnInit {
             this.savedBrowserAllowLocalhost.set(true);
             return { ok: true };
           }
-          return { ok: false, message: COULD_NOT_UPDATE_LOCALHOST };
+          return {
+            ok: false,
+            message: remoteRefusalMessage(result, COULD_NOT_UPDATE_LOCALHOST),
+          };
         } catch {
           return { ok: false, message: COULD_NOT_UPDATE_LOCALHOST };
         }
       },
     });
   }
+}
+
+function remoteRefusalMessage(
+  result: { readonly errorCode?: string; readonly error?: string },
+  fallback: string,
+): string {
+  return result.errorCode === 'REMOTE_FORBIDDEN'
+    ? (result.error ?? fallback)
+    : fallback;
 }

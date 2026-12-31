@@ -1,3 +1,4 @@
+import { withProviderWriteLock } from '../../remote-access';
 import type {
   ConfigManager,
   IAuthSecretsService,
@@ -12,9 +13,7 @@ import {
 import type { SdkAgentAdapter } from '@ptah-extension/agent-sdk';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
 import type { NativeApiKeyAccess } from '@ptah-extension/auth-providers';
-import type {
-  ProviderModelsService,
-} from '@ptah-extension/auth-providers';
+import type { ProviderModelsService } from '@ptah-extension/auth-providers';
 import type { AmbientCredentialInvalidatorPort } from '@ptah-extension/auth-providers-tokens';
 import type {
   CodexCommandResult,
@@ -95,28 +94,40 @@ export class ApiKeyMethods {
         } else {
           await authSecretsService.setCredential('apiKey', parsed.data.apiKey);
           // Refresh only an active Claude API route; preserve all auth settings and scope overrides.
-          if (this.deps.scopeResolver.read<string>('authMethod', true) === 'apiKey') {
+          if (
+            this.deps.scopeResolver.read<string>('authMethod', true) ===
+            'apiKey'
+          ) {
             try {
               await this.deps.sdkAdapter.reset();
             } catch {
-              logger.error('RPC: auth:setDirectAnthropicApiKey adapter refresh failed', new Error('Adapter refresh failed'));
-              return { success: true, error: 'API key saved, but the active agent could not refresh.' };
+              logger.error(
+                'RPC: auth:setDirectAnthropicApiKey adapter refresh failed',
+                new Error('Adapter refresh failed'),
+              );
+              return {
+                success: true,
+                error: 'API key saved, but the active agent could not refresh.',
+              };
             }
           }
         }
         return { success: true };
       } catch (error: unknown) {
         const errorType = error instanceof Error ? error.name : 'unknown';
-        logger.error('RPC: auth:setDirectAnthropicApiKey failed', { errorType });
+        logger.error('RPC: auth:setDirectAnthropicApiKey failed', {
+          errorType,
+        });
         sentryService.captureException(
           new Error(`auth:setDirectAnthropicApiKey failed (${errorType})`),
           { errorSource: 'AuthRpcHandlers.registerSetDirectAnthropicApiKey' },
         );
         return {
           success: false,
-          error: parsed.data.apiKey === null
-            ? 'Could not delete the stored key.'
-            : 'Could not save the API key.',
+          error:
+            parsed.data.apiKey === null
+              ? 'Could not delete the stored key.'
+              : 'Could not save the API key.',
         };
       } finally {
         connectionChecks.clear(ANTHROPIC_DIRECT_PROVIDER_ID);
@@ -197,39 +208,41 @@ export class ApiKeyMethods {
       if (params.provider === ANTIGRAVITY_API_KEY_PROVIDER_ID) {
         return this.changeGeminiKey(params.apiKey.trim());
       }
-      try {
+      return withProviderWriteLock(params.provider, async () => {
         try {
-          if (params.apiKey?.trim()) {
-            await authSecretsService.setProviderKey(
-              params.provider,
-              params.apiKey,
-            );
-          } else {
-            await authSecretsService.deleteProviderKey(params.provider);
+          try {
+            if (params.apiKey?.trim()) {
+              await authSecretsService.setProviderKey(
+                params.provider,
+                params.apiKey,
+              );
+            } else {
+              await authSecretsService.deleteProviderKey(params.provider);
+            }
+          } finally {
+            // A replaced or cleared key makes the last check stale. Cleared after
+            // the write (also when it failed), so no check of the old key survives.
+            connectionChecks.clear(params.provider);
           }
-        } finally {
-          // A replaced or cleared key makes the last check stale. Cleared after
-          // the write (also when it failed), so no check of the old key survives.
-          connectionChecks.clear(params.provider);
+          providerModels.clearCache(params.provider);
+          this.deps.invalidateAuthStatusCache();
+          return { success: true };
+        } catch (error: unknown) {
+          const errorType = error instanceof Error ? error.name : 'unknown';
+          logger.error('RPC: auth:setApiKey failed', { errorType });
+          sentryService.captureException(
+            new Error(`auth:setApiKey failed (${errorType})`),
+            { errorSource: 'AuthRpcHandlers.registerSetApiKey' },
+          );
+          // Fixed copy: a secret-store error can echo the key it was given.
+          return {
+            success: false,
+            error: params.apiKey?.trim()
+              ? 'Could not save the API key.'
+              : 'Could not delete the stored key.',
+          };
         }
-        providerModels.clearCache(params.provider);
-        this.deps.invalidateAuthStatusCache();
-        return { success: true };
-      } catch (error: unknown) {
-        const errorType = error instanceof Error ? error.name : 'unknown';
-        logger.error('RPC: auth:setApiKey failed', { errorType });
-        sentryService.captureException(
-          new Error(`auth:setApiKey failed (${errorType})`),
-          { errorSource: 'AuthRpcHandlers.registerSetApiKey' },
-        );
-        // Fixed copy: a secret-store error can echo the key it was given.
-        return {
-          success: false,
-          error: params.apiKey?.trim()
-            ? 'Could not save the API key.'
-            : 'Could not delete the stored key.',
-        };
-      }
+      });
     });
   }
 
@@ -281,12 +294,23 @@ export class ApiKeyMethods {
       activation: 'unchanged',
       logout: 'unchanged',
       codexHome: {
-        homeAccount: 'unknown', installed: false, revision: 0, busy: false,
-        ptahActivated: false, activeAccountConfirmed: false, reason: 'stale',
+        homeAccount: 'unknown',
+        installed: false,
+        revision: 0,
+        busy: false,
+        ptahActivated: false,
+        activeAccountConfirmed: false,
+        reason: 'stale',
       },
     });
-    this.deps.rpcHandler.registerMethod('auth:activateSavedCodexKey', unavailable);
-    this.deps.rpcHandler.registerMethod('auth:setCodexActiveAccountConsent', unavailable);
+    this.deps.rpcHandler.registerMethod(
+      'auth:activateSavedCodexKey',
+      unavailable,
+    );
+    this.deps.rpcHandler.registerMethod(
+      'auth:setCodexActiveAccountConsent',
+      unavailable,
+    );
   }
 
   // The store increments its revision only after commit. Refuse a second
@@ -298,7 +322,10 @@ export class ApiKeyMethods {
     apiKey?: string,
   ): Promise<AuthSetApiKeyResult> {
     const id = 'codex-api';
-    if (this.codexWritePending || expectedKeyRevision !== this.nativeKeys.revision(id)) {
+    if (
+      this.codexWritePending ||
+      expectedKeyRevision !== this.nativeKeys.revision(id)
+    ) {
       return {
         success: false,
         reason: 'stale-revision',
@@ -309,9 +336,10 @@ export class ApiKeyMethods {
     this.codexWritePending = true;
     let success = false;
     try {
-      success = apiKey === undefined
-        ? await this.nativeKeys.delete('codex')
-        : await this.nativeKeys.save('codex', apiKey);
+      success =
+        apiKey === undefined
+          ? await this.nativeKeys.delete('codex')
+          : await this.nativeKeys.save('codex', apiKey);
     } catch {
       // Store errors, including their names and causes, can contain the key.
       this.deps.logger.error('RPC: Codex key change failed');
@@ -330,13 +358,16 @@ export class ApiKeyMethods {
         }
       }
     }
-    return success ? { success: true } : {
-      success: false,
-      reason: 'storage-failed',
-      error: apiKey === undefined
-        ? 'Could not delete the stored key.'
-        : 'Could not save the API key.',
-    };
+    return success
+      ? { success: true }
+      : {
+          success: false,
+          reason: 'storage-failed',
+          error:
+            apiKey === undefined
+              ? 'Could not delete the stored key.'
+              : 'Could not save the API key.',
+        };
   }
 
   /**
@@ -382,7 +413,9 @@ export class ApiKeyMethods {
           if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID) {
             await authSecretsService.setCredential('apiKey', '');
           } else {
-            await authSecretsService.deleteProviderKey(providerId);
+            await withProviderWriteLock(providerId, () =>
+              authSecretsService.deleteProviderKey(providerId),
+            );
           }
           // The key is gone: its last check no longer describes the connection.
           connectionChecks.clear(providerId);
@@ -413,7 +446,6 @@ export class ApiKeyMethods {
         } catch {
           logger.warn('RPC: auth:deleteStoredKey cache invalidation failed');
         }
-
 
         return { success: true };
       } catch (error: unknown) {

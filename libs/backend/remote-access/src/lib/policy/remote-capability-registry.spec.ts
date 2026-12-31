@@ -31,11 +31,13 @@ import {
   agentSetConfigRule,
   permissionResponseRule,
   settingsGetRule,
+  settingsSetRule,
 } from './remote-param-rules';
 import {
   HOOK_OUTPUT_WITHHELD_NOTE,
   redactApiKeyStatus,
   redactAuthStatus,
+  redactCustomProviderEntry,
   redactGitRemotes,
   redactQueuedList,
   redactQueuedMessageBody,
@@ -44,23 +46,11 @@ import {
 import { checkRemoteRpc } from './remote-rpc-gate';
 
 describe('remote capability registry', () => {
-  it.each(['provider.ptah-pi.selection'])(
-    'refuses generic remote settings writes to %s',
-    (key) => {
-      expect(
-        checkRemoteRpc('settings:set', { key, value: true }),
-      ).toMatchObject({
-        allow: false,
-        errorCode: 'HOST_ONLY',
-      });
-    },
-  );
   it.each(['read', 'models', 'save', 'withdraw'])(
-    'refuses remote Pi settings %s',
+    'allows remote Pi settings %s',
     (action) => {
       expect(checkRemoteRpc('provider:piSettings', { action })).toMatchObject({
-        allow: false,
-        errorCode: 'HOST_ONLY',
+        allow: true,
       });
     },
   );
@@ -70,6 +60,20 @@ describe('remote capability registry', () => {
     'auth:deleteStoredKey',
     'auth:activateSavedCodexKey',
     'auth:setCodexActiveAccountConsent',
+    'llm:setProviderBaseUrl',
+    'embedder:key',
+    'voice:setApiKey',
+    'webSearch:setApiKey',
+    'review:setBotToken',
+    'ptahCli:update',
+  ] as const)('opens %s to a paired device', (method) => {
+    expect(remotePolicyOf(method).policy).toBe('shared');
+  });
+
+  it.each([
+    'auth:codexLogin',
+    'agent:openCliSignIn',
+    'provider:startAccountSignIn',
   ] as const)('keeps %s host-only', (method) => {
     expect(remotePolicyOf(method).policy).toBe('host-only');
   });
@@ -156,6 +160,8 @@ describe('remote capability registry', () => {
     ['agent:getQueuedMessageBody', redactQueuedMessageBody],
     ['chat:queued-list', redactQueuedList],
     ['git:remotes', redactGitRemotes],
+    ['provider:addCustomEntry', redactCustomProviderEntry],
+    ['provider:updateCustomEntry', redactCustomProviderEntry],
   ] as const)('redacts remote responses for %s', (method, redact) => {
     expect(remotePolicyOf(method)).toEqual({
       policy: 'remote-fallback',
@@ -164,7 +170,7 @@ describe('remote capability registry', () => {
     });
   });
 
-  it('keeps all but three permission-bearing methods host-only', () => {
+  it('keeps settings:import as the only host-only permission-bearing method', () => {
     const reachable = RPC_METHOD_NAMES.filter((method) => {
       const row = remotePolicyOf(method);
       return (
@@ -176,7 +182,12 @@ describe('remote capability registry', () => {
       reachable.includes(method),
     );
     expect(permitted.sort()).toEqual(
-      ['agent:setConfig', 'config:autopilot-toggle', 'config:model-set'].sort(),
+      [
+        'agent:setConfig',
+        'config:autopilot-toggle',
+        'config:model-set',
+        'settings:set',
+      ].sort(),
     );
     for (const method of PERMISSION_BEARING_METHODS) {
       if (!reachable.includes(method)) {
@@ -198,14 +209,14 @@ describe('remote capability registry', () => {
       policy: 'shared',
       params: settingsGetRule,
     });
+    expect(remotePolicyOf('settings:set')).toEqual({
+      policy: 'shared',
+      params: settingsSetRule,
+    });
   });
 
-  it('keeps every other settings write and bulk read on the desktop', () => {
-    for (const method of [
-      'settings:set',
-      'settings:export',
-      'settings:import',
-    ] as const) {
+  it('keeps settings export and import on the desktop', () => {
+    for (const method of ['settings:export', 'settings:import'] as const) {
       expect(remotePolicyOf(method)).toEqual({ policy: 'host-only' });
     }
   });

@@ -91,134 +91,132 @@ export class CliInstallStateStore {
   host: { '(focusin)': 'onFocusIn($event)' },
   template: `
     @if (service.available && !legacy() && phase() === 'missing') {
-        @let run = state();
-        @if (rowControl(); as control) {
+      @let run = state();
+      @if (rowControl(); as control) {
+        <button
+          ptahButton
+          size="sm"
+          type="button"
+          shape="pill"
+          [variant]="
+            primary() && control !== 'Cancel' ? 'primary' : 'secondary'
+          "
+          [busy]="starting() || checkingAgain()"
+          [attr.aria-label]="controlName()"
+          (click)="activate(control, run)"
+        >
+          @if (control !== 'Cancel') {
+            <lucide-angular
+              [img]="control === 'Install' ? downloadIcon : refreshIcon"
+              class="size-3.5"
+              aria-hidden="true"
+            />
+          }
+          {{ control }}
+        </button>
+      }
+      <p
+        role="status"
+        aria-live="polite"
+        class="text-sm empty:sr-only"
+        [textContent]="rowStatus()"
+      ></p>
+      @if (installing() && !uncertain()) {
+        <progress
+          class="progress progress-primary w-full motion-reduce:animate-none"
+          [attr.aria-label]="'Installing ' + entry().displayName"
+        ></progress>
+      }
+      @if (installing() || retry()) {
+        <button
+          ptahButton
+          variant="link"
+          size="xs"
+          type="button"
+          class="text-xs"
+          [attr.aria-label]="'Installer details for ' + entry().displayName"
+          [attr.aria-controls]="detailsId"
+          [attr.aria-expanded]="logExpanded()"
+          (click)="logExpanded.set(!logExpanded())"
+        >
+          <lucide-angular
+            [img]="logIcon"
+            class="size-3.5"
+            aria-hidden="true"
+          />{{ logExpanded() ? 'Hide details' : 'Show details' }}
+        </button>
+        <div
+          [id]="detailsId"
+          [hidden]="!logExpanded()"
+          role="log"
+          aria-live="off"
+          [attr.aria-label]="'Installer output for ' + entry().displayName"
+          class="font-mono text-xs break-all"
+        >
+          @for (line of lines(); track $index) {
+            <div>{{ line.text }}</div>
+          }
+        </div>
+      }
+    }
+    @if (service.available && legacy() && phase() === 'missing') {
+      @if (canInstall()) {
+        <div class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)]">
           <button
             ptahButton
-            size="sm"
+            variant="primary"
             type="button"
-            shape="pill"
-            [variant]="
-              primary() && control !== 'Cancel' ? 'primary' : 'secondary'
-            "
-            [busy]="starting() || checkingAgain()"
-            [attr.aria-label]="controlName()"
-            (click)="activate(control, run)"
+            data-testid="cli-setup-install"
+            [busy]="installing()"
+            [disabled]="installing()"
+            (click)="install()"
           >
-            @if (control !== 'Cancel') {
-              <lucide-angular
-                [img]="control === 'Install' ? downloadIcon : refreshIcon"
-                class="size-3.5"
-                aria-hidden="true"
-              />
-            }
-            {{ control }}
+            Install for me
           </button>
-        }
-        <p
-          role="status"
+          @if (runningState(); as run) {
+            <button
+              ptahButton
+              variant="ghost"
+              type="button"
+              data-testid="cli-setup-cancel"
+              (click)="cancelRun(run)"
+            >
+              Cancel
+            </button>
+          }
+        </div>
+      }
+      @if (installStatusText(); as text) {
+        <p role="status" data-testid="cli-setup-install-status">{{ text }}</p>
+      }
+      @if (lines().length > 0) {
+        <div
+          class="rounded border border-base-300 bg-base-200 p-[var(--ptah-gap-controls)] font-mono text-xs [overflow-wrap:anywhere]"
           aria-live="polite"
-          class="text-sm empty:sr-only"
-          [textContent]="rowStatus()"
-        ></p>
-        @if (installing() && !uncertain()) {
-          <progress
-            class="progress progress-primary w-full motion-reduce:animate-none"
-            [attr.aria-label]="'Installing ' + entry().displayName"
-          ></progress>
-        }
-        @if (installing() || retry()) {
+          aria-label="Installer output"
+          data-testid="cli-setup-log"
+        >
+          @for (line of visibleLines(); track $index) {
+            <div [class.text-error]="line.stream === 'stderr'">
+              {{ line.text }}
+            </div>
+          }
+        </div>
+        @if (lines().length > collapsedLines) {
           <button
             ptahButton
             variant="link"
             size="xs"
             type="button"
-            class="text-xs"
-            [attr.aria-label]="'Installer details for ' + entry().displayName"
-            [attr.aria-controls]="detailsId"
+            class="self-start"
+            data-testid="cli-setup-log-toggle"
             [attr.aria-expanded]="logExpanded()"
             (click)="logExpanded.set(!logExpanded())"
           >
-            <lucide-angular
-              [img]="logIcon"
-              class="size-3.5"
-              aria-hidden="true"
-            />{{ logExpanded() ? 'Hide details' : 'Show details' }}
+            {{ logExpanded() ? 'Show less output' : 'Show all output' }}
           </button>
-          <div
-            [id]="detailsId"
-            [hidden]="!logExpanded()"
-            role="log"
-            aria-live="off"
-            [attr.aria-label]="'Installer output for ' + entry().displayName"
-            class="font-mono text-xs break-all"
-          >
-            @for (line of lines(); track $index) {
-              <div>{{ line.text }}</div>
-            }
-          </div>
         }
-    }
-    @if (service.available && legacy() && phase() === 'missing') {
-        @if (canInstall()) {
-          <div
-            class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)]"
-          >
-            <button
-              ptahButton
-              variant="primary"
-              type="button"
-              data-testid="cli-setup-install"
-              [busy]="installing()"
-              [disabled]="installing()"
-              (click)="install()"
-            >
-              Install for me
-            </button>
-            @if (runningState(); as run) {
-              <button
-                ptahButton
-                variant="ghost"
-                type="button"
-                data-testid="cli-setup-cancel"
-                (click)="cancelRun(run)"
-              >
-                Cancel
-              </button>
-            }
-          </div>
-        }
-        @if (installStatusText(); as text) {
-          <p role="status" data-testid="cli-setup-install-status">{{ text }}</p>
-        }
-        @if (lines().length > 0) {
-          <div
-            class="rounded border border-base-300 bg-base-200 p-[var(--ptah-gap-controls)] font-mono text-xs [overflow-wrap:anywhere]"
-            aria-live="polite"
-            aria-label="Installer output"
-            data-testid="cli-setup-log"
-          >
-            @for (line of visibleLines(); track $index) {
-              <div [class.text-error]="line.stream === 'stderr'">
-                {{ line.text }}
-              </div>
-            }
-          </div>
-          @if (lines().length > collapsedLines) {
-            <button
-              ptahButton
-              variant="link"
-              size="xs"
-              type="button"
-              class="self-start"
-              data-testid="cli-setup-log-toggle"
-              [attr.aria-expanded]="logExpanded()"
-              (click)="logExpanded.set(!logExpanded())"
-            >
-              {{ logExpanded() ? 'Show less output' : 'Show all output' }}
-            </button>
-          }
-        }
+      }
     }
 
     @if (phase() === 'signed-out') {
@@ -257,7 +255,7 @@ export class CliInstallStateStore {
           />
           Sign in
         </button>
-      } @else if (service.available) {
+      } @else if (service.signInAvailable) {
         @if (legacy() && terminalIsSecondary()) {
           <button
             ptahButton

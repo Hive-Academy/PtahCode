@@ -184,9 +184,8 @@ export class AgentsRoutingSettingsComponent {
   readonly focusTargetConsumed = output<void>();
   protected readonly state = inject(ProvidersSettingsStateService);
   private readonly vscode = inject(VSCodeService);
-  // settings:get is refused per key; CLI model settings are not on its remote allow list.
-  protected readonly canReadCliModels = computed(
-    () => !this.vscode.isRemoteClient,
+  protected readonly canReadCliModels = computed(() =>
+    this.vscode.isAvailableRemotely('settings:get'),
   );
   private readonly appState = inject(AppStateManager);
   private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);

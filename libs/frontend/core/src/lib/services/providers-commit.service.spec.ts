@@ -1,3 +1,4 @@
+import { RemoteSettingsRefused } from './providers-settings-sections';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import type {
@@ -128,11 +129,17 @@ describe('ProvidersCommitService', () => {
     it('sets and clears with one atomic call per change', async () => {
       const set = setReceipt(newerPair, 1);
       const cleared = { committed: null, state: unset, commitSeq: 2 };
-      call.mockResolvedValueOnce(success(set)).mockResolvedValueOnce(success(cleared));
+      call
+        .mockResolvedValueOnce(success(set))
+        .mockResolvedValueOnce(success(cleared));
       const applyReceipt = jest.fn<void, [ProvidersSetupRowState]>();
 
-      await expect(service.commitSetupPair(newerPair, null, applyReceipt)).resolves.toBe(true);
-      await expect(service.commitSetupPair(null, null, applyReceipt)).resolves.toBe(true);
+      await expect(
+        service.commitSetupPair(newerPair, null, applyReceipt),
+      ).resolves.toBe(true);
+      await expect(
+        service.commitSetupPair(null, null, applyReceipt),
+      ).resolves.toBe(true);
 
       expect(call.mock.calls).toEqual([
         ['wizard:set-setup-model', newerPair],
@@ -145,13 +152,23 @@ describe('ProvidersCommitService', () => {
 
     it('out-of-order RPC completion preserves latest effective state and Undo target', async () => {
       let resolveOlder!: (result: RpcResult<WizardSetSetupModelResult>) => void;
-      call.mockReturnValueOnce(new Promise((resolve) => { resolveOlder = resolve; }));
+      call.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveOlder = resolve;
+        }),
+      );
       const newer = setReceipt(newerPair, 2);
       call.mockResolvedValueOnce(success(newer));
       const applyReceipt = jest.fn<void, [ProvidersSetupRowState]>();
 
-      const olderSave = service.commitSetupPair(olderPair, original, applyReceipt);
-      await expect(service.commitSetupPair(newerPair, original, applyReceipt)).resolves.toBe(true);
+      const olderSave = service.commitSetupPair(
+        olderPair,
+        original,
+        applyReceipt,
+      );
+      await expect(
+        service.commitSetupPair(newerPair, original, applyReceipt),
+      ).resolves.toBe(true);
       expect(service.setupCommit().status).toBe('saving');
       resolveOlder(success(setReceipt(olderPair, 1)));
       await expect(olderSave).resolves.toBe(false);
@@ -175,28 +192,49 @@ describe('ProvidersCommitService', () => {
       expect(service.setupUndoEntry()).toBeNull();
     });
 
-  it.each(['TIMEOUT', 'INTERNAL_ERROR'] as const)('reports an unconfirmed Setup save on %s', async (code) => {
-    call.mockResolvedValueOnce(new RpcResult(false, undefined, 'private detail', code));
-    const applyReceipt = jest.fn();
-    await expect(service.commitSetupPair(newerPair, original, applyReceipt)).resolves.toBe(false);
-    expect(service.setupCommit()).toEqual({
-      status: 'failed', message: 'Could not confirm the Setup model save.',
-    });
-    expect(applyReceipt).not.toHaveBeenCalled();
-  });
+    it.each(['TIMEOUT', 'INTERNAL_ERROR'] as const)(
+      'reports an unconfirmed Setup save on %s',
+      async (code) => {
+        call.mockResolvedValueOnce(
+          new RpcResult(false, undefined, 'private detail', code),
+        );
+        const applyReceipt = jest.fn();
+        await expect(
+          service.commitSetupPair(newerPair, original, applyReceipt),
+        ).resolves.toBe(false);
+        expect(service.setupCommit()).toEqual({
+          status: 'failed',
+          message: 'Could not confirm the Setup model save.',
+        });
+        expect(applyReceipt).not.toHaveBeenCalled();
+      },
+    );
 
-  it('keeps the current Setup pair on a structured save refusal', async () => {
-      call.mockResolvedValueOnce(new RpcResult(
-        false, undefined, 'private detail', 'MODEL_NOT_AVAILABLE', 'approved-exception', 'setup-tools-off',
-      ));
+    it('keeps the current Setup pair on a structured save refusal', async () => {
+      call.mockResolvedValueOnce(
+        new RpcResult(
+          false,
+          undefined,
+          'private detail',
+          'MODEL_NOT_AVAILABLE',
+          'approved-exception',
+          'setup-tools-off',
+        ),
+      );
       const applyReceipt = jest.fn<void, [ProvidersSetupRowState]>();
 
-      await expect(service.commitSetupPair(newerPair, original, applyReceipt)).resolves.toBe(false);
+      await expect(
+        service.commitSetupPair(newerPair, original, applyReceipt),
+      ).resolves.toBe(false);
       expect(applyReceipt).not.toHaveBeenCalled();
       expect(service.setupCommit()).toEqual({
         status: 'invalid',
         message: 'Choose an available provider and model for Setup.',
-        rejection: { code: 'MODEL_NOT_AVAILABLE', cause: 'approved-exception', blockingCell: 'setup-tools-off' },
+        rejection: {
+          code: 'MODEL_NOT_AVAILABLE',
+          cause: 'approved-exception',
+          blockingCell: 'setup-tools-off',
+        },
       });
     });
 
@@ -204,18 +242,41 @@ describe('ProvidersCommitService', () => {
       let resolveOlder!: (result: RpcResult<WizardSetSetupModelResult>) => void;
       let rejectNewer!: (result: RpcResult<unknown>) => void;
       call
-        .mockReturnValueOnce(new Promise((resolve) => { resolveOlder = resolve; }))
-        .mockReturnValueOnce(new Promise((resolve) => { rejectNewer = resolve; }));
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            resolveOlder = resolve;
+          }),
+        )
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            rejectNewer = resolve;
+          }),
+        );
       const applyReceipt = jest.fn<void, [ProvidersSetupRowState]>();
 
-      const olderSave = service.commitSetupPair(olderPair, original, applyReceipt);
-      const newerSave = service.commitSetupPair(newerPair, original, applyReceipt);
+      const olderSave = service.commitSetupPair(
+        olderPair,
+        original,
+        applyReceipt,
+      );
+      const newerSave = service.commitSetupPair(
+        newerPair,
+        original,
+        applyReceipt,
+      );
       const saved = setReceipt(olderPair, 1);
       resolveOlder(success(saved));
       await expect(olderSave).resolves.toBe(true);
       expect(service.setupCommit().status).toBe('saving');
 
-      rejectNewer(new RpcResult(false, undefined, 'private detail', 'SETUP_MODEL_INVALID'));
+      rejectNewer(
+        new RpcResult(
+          false,
+          undefined,
+          'private detail',
+          'SETUP_MODEL_INVALID',
+        ),
+      );
       await expect(newerSave).resolves.toBe(false);
       expect(service.setupCommit()).toEqual({
         status: 'invalid',
@@ -228,20 +289,35 @@ describe('ProvidersCommitService', () => {
     it.each([
       ['retry interval', { cause: 'cooling-down', retryAfterMs: 600 }],
       ['refusal cause', { cause: 'runtime-unavailable' }],
-    ] as const)('revises the Setup baseline when the %s changes', async (_label, change) => {
-      const target = { source: 'setup', provider: 'openai-codex', model: 'saved-model' } as const;
-      const state: SetupPairState = { kind: 'unavailable', ...target, cause: 'cooling-down', retryAfterMs: 1000 };
-      const receipt = { ...setReceipt(newerPair, 1), state };
-      call.mockResolvedValueOnce(success(receipt));
-      await service.commitSetupPair(newerPair, original, jest.fn());
+    ] as const)(
+      'revises the Setup baseline when the %s changes',
+      async (_label, change) => {
+        const target = {
+          source: 'setup',
+          provider: 'openai-codex',
+          model: 'saved-model',
+        } as const;
+        const state: SetupPairState = {
+          kind: 'unavailable',
+          ...target,
+          cause: 'cooling-down',
+          retryAfterMs: 1000,
+        };
+        const receipt = { ...setReceipt(newerPair, 1), state };
+        call.mockResolvedValueOnce(success(receipt));
+        await service.commitSetupPair(newerPair, original, jest.fn());
 
-      service.syncSetupBaseline({ ...state }, { ...newerPair });
-      expect(service.setupUndoEntry()?.targetPair).toEqual(original);
+        service.syncSetupBaseline({ ...state }, { ...newerPair });
+        expect(service.setupUndoEntry()?.targetPair).toEqual(original);
 
-      service.syncSetupBaseline({ kind: 'unavailable', ...target, ...change }, newerPair);
-      expect(service.setupUndoEntry()).toBeNull();
-      expect(service.setupReceipt()).toBeNull();
-    });
+        service.syncSetupBaseline(
+          { kind: 'unavailable', ...target, ...change },
+          newerPair,
+        );
+        expect(service.setupUndoEntry()).toBeNull();
+        expect(service.setupReceipt()).toBeNull();
+      },
+    );
 
     it('Undo restores prior pair and clears back to unset (committed === null)', async () => {
       const cleared = { committed: null, state: unset, commitSeq: 2 };
@@ -253,7 +329,10 @@ describe('ProvidersCommitService', () => {
       await service.commitSetupPair(newerPair, null, applyReceipt);
       await expect(service.undoSetupPair(applyReceipt)).resolves.toBe(true);
 
-      expect(call).toHaveBeenLastCalledWith('wizard:set-setup-model', { provider: '', model: '' });
+      expect(call).toHaveBeenLastCalledWith('wizard:set-setup-model', {
+        provider: '',
+        model: '',
+      });
       expect(applyReceipt).toHaveBeenLastCalledWith(cleared);
       expect(service.setupReceipt()?.committed).toBeNull();
       expect(service.setupUndoEntry()).toBeNull();
@@ -539,49 +618,86 @@ describe('ProvidersCommitService', () => {
 
   describe('operations', () => {
     it('reports the curator provider refusal and leaves its model unwritten', async () => {
-      call.mockResolvedValueOnce(new RpcResult(
-        false, undefined, 'private provider detail', 'AUTH_REQUIRED', 'signed-out', 'memory-curator',
-      ));
+      call.mockResolvedValueOnce(
+        new RpcResult(
+          false,
+          undefined,
+          'private provider detail',
+          'AUTH_REQUIRED',
+          'signed-out',
+          'memory-curator',
+        ),
+      );
       await service.run(
-        service.operations({ memory: { curatorProvider: 'kimi-cli', curatorModel: 'new-model' } }),
+        service.operations({
+          memory: { curatorProvider: 'kimi-cli', curatorModel: 'new-model' },
+        }),
         context,
         hooks,
       );
 
-      expect(call.mock.calls).toEqual([['memory:setTriggers', { triggers: { curatorProvider: 'kimi-cli' } }]]);
+      expect(call.mock.calls).toEqual([
+        ['memory:setTriggers', { triggers: { curatorProvider: 'kimi-cli' } }],
+      ]);
       expect(service.commit()).toMatchObject({
         status: 'failed',
         saved: [],
         unsaved: ['memory.curatorProvider', 'memory.curatorModel'],
-        rejections: [{
-          code: 'AUTH_REQUIRED', cause: 'signed-out', blockingCell: 'memory-curator',
-          fields: ['memory.curatorProvider'],
-        }],
+        rejections: [
+          {
+            code: 'AUTH_REQUIRED',
+            cause: 'signed-out',
+            blockingCell: 'memory-curator',
+            fields: ['memory.curatorProvider'],
+          },
+        ],
       });
-      expect(JSON.stringify(service.commit())).not.toContain('private provider detail');
+      expect(JSON.stringify(service.commit())).not.toContain(
+        'private provider detail',
+      );
     });
 
     it('reports a failed Enhancement RPC and leaves its model unwritten', async () => {
-      call.mockResolvedValueOnce(new RpcResult(
-        false, undefined, 'private provider detail', 'MODEL_NOT_AVAILABLE', 'approved-exception', 'enhancement',
-      ));
+      call.mockResolvedValueOnce(
+        new RpcResult(
+          false,
+          undefined,
+          'private provider detail',
+          'MODEL_NOT_AVAILABLE',
+          'approved-exception',
+          'enhancement',
+        ),
+      );
       await service.run(
-        service.operations({ enhancement: { provider: 'copilot-cli', model: 'new-model' } }),
+        service.operations({
+          enhancement: { provider: 'copilot-cli', model: 'new-model' },
+        }),
         context,
         hooks,
       );
 
-      expect(call.mock.calls).toEqual([['settings:set', { key: 'skills.enhancement.provider', value: 'copilot-cli' }]]);
+      expect(call.mock.calls).toEqual([
+        [
+          'settings:set',
+          { key: 'skills.enhancement.provider', value: 'copilot-cli' },
+        ],
+      ]);
       expect(service.commit()).toMatchObject({
         status: 'failed',
         saved: [],
         unsaved: ['skills.enhancement.provider', 'skills.enhancement.model'],
-        rejections: [{
-          code: 'MODEL_NOT_AVAILABLE', cause: 'approved-exception', blockingCell: 'enhancement',
-          fields: ['skills.enhancement.provider'],
-        }],
+        rejections: [
+          {
+            code: 'MODEL_NOT_AVAILABLE',
+            cause: 'approved-exception',
+            blockingCell: 'enhancement',
+            fields: ['skills.enhancement.provider'],
+          },
+        ],
       });
-      expect(JSON.stringify(service.commit())).not.toContain('private provider detail');
+      expect(JSON.stringify(service.commit())).not.toContain(
+        'private provider detail',
+      );
     });
 
     it('writes enhancement keys through settings RPC and confirms each value', async () => {
@@ -646,7 +762,8 @@ describe('ProvidersCommitService', () => {
     });
 
     it('confirms a cleared main agent model when the backend reads it as default', async () => {
-      call.mockResolvedValueOnce(success({ model: '' }))
+      call
+        .mockResolvedValueOnce(success({ model: '' }))
         .mockResolvedValueOnce(success({ model: 'default' }));
 
       await service.run(
@@ -659,7 +776,10 @@ describe('ProvidersCommitService', () => {
         ['config:model-switch', { model: '', applyTo: 'workspace' }, undefined],
         ['config:model-get', {}, undefined],
       ]);
-      expect(service.commit()).toMatchObject({ status: 'saved', saved: ['Main agent model'] });
+      expect(service.commit()).toMatchObject({
+        status: 'saved',
+        saved: ['Main agent model'],
+      });
     });
 
     it('does not make the save wait for the model or effort re-read', async () => {
@@ -1124,24 +1244,21 @@ describe('ProvidersCommitService', () => {
         ['grokReasoningEffort', undefined],
         ['antigravityReasoningEffort', 'low'],
         ['antigravityReasoningEffort', undefined],
-      ] as const)(
-        '%s read back as %s is not saved',
-        async (field, stored) => {
-          host({
-            'agent:setConfig': () => success({ success: true }),
-            'agent:getConfig': config({ [field]: stored }),
-          });
-          await service.run(
-            service.operations({ orchestration: effortPatch(field, 'high') }),
-            context,
-            hooks,
-          );
-          expect(service.commit()).toMatchObject({
-            status: 'failed',
-            unsaved: [`agentOrchestration.${field}`],
-          });
-        },
-      );
+      ] as const)('%s read back as %s is not saved', async (field, stored) => {
+        host({
+          'agent:setConfig': () => success({ success: true }),
+          'agent:getConfig': config({ [field]: stored }),
+        });
+        await service.run(
+          service.operations({ orchestration: effortPatch(field, 'high') }),
+          context,
+          hooks,
+        );
+        expect(service.commit()).toMatchObject({
+          status: 'failed',
+          unsaved: [`agentOrchestration.${field}`],
+        });
+      });
       it('writes an empty Claude lane model (SDK default) and confirms it by read-back', async () => {
         host({
           'agent:setConfig': () => success({ success: true }),
@@ -1203,6 +1320,30 @@ describe('ProvidersCommitService', () => {
           });
         },
       );
+    });
+  });
+  it('shows a safe remote refusal as a rejected field, not an unconfirmed write', async () => {
+    const message = 'Enter the API key again to change this address.';
+    await service.run(
+      [
+        {
+          fields: ['Provider address'],
+          write: async () => {
+            throw new RemoteSettingsRefused(message);
+          },
+        },
+      ],
+      context,
+      hooks,
+    );
+    expect(service.commit()).toMatchObject({
+      status: 'failed',
+      unsaved: ['Provider address'],
+      unconfirmed: [],
+      message,
+      rejections: [
+        { code: 'REMOTE_FORBIDDEN', message, fields: ['Provider address'] },
+      ],
     });
   });
 });

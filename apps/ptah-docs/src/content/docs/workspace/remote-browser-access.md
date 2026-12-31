@@ -78,6 +78,10 @@ A paired device can do the daily chat work of the desktop app. It can use Git, s
 These limits apply:
 
 - No **Full Auto** (`yolo`) approval. See [Autopilot](/chat/autopilot/) for the approval modes.
+- No change to approval settings and to access for external MCP callers. You can change the other settings, for example providers, API keys, accounts, voice, web search, and review.
+- No display of a saved API key. You can replace or remove a key.
+- No new address for a provider with a saved key, unless you enter the API key again in the same save.
+- No sign-in to a provider account with a browser or a CLI. Do the sign-in on the computer.
 - No open, save or rewind of a file that can hold secrets, such as `.env`, or of a file outside the open folders. A new worktree cannot be in a folder that can hold secrets, such as `.ssh`.
 - These file rules apply to the requests of the device. They do not limit an agent that you start from the device: the approval mode controls the agent.
 - No external editor, separate **Git** window, or separate **Display** window. A file link opens in the app as text. The **Display** tab of the Command Center shows tables, charts and files.
