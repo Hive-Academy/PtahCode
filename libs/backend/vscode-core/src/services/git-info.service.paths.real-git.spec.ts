@@ -333,28 +333,37 @@ describe('GitInfoService paths (real git)', () => {
     },
   );
 
-  it('unstages only the copy when its source was renamed as well', async () => {
-    const repo = repoWithModified('old.txt');
-    git(repo, 'commit', '-qam', 'settled');
-    git(repo, 'config', 'status.renames', 'copies');
-    git(repo, 'mv', 'old.txt', 'b.txt');
-    fs.copyFileSync(path.join(repo, 'b.txt'), path.join(repo, 'a.txt'));
-    git(repo, 'add', '.');
-    expect(git(repo, 'status', '--porcelain')).toBe(
-      'C  old.txt -> a.txt\nR  old.txt -> b.txt\n',
-    );
-    // Git's own rename pairing decides which new file belongs to the source.
-    const paired = git(repo, 'status', '--porcelain', '--renames')
-      .split('\n')
-      .find((line) => line.startsWith('R'));
-    const copy = paired?.endsWith('a.txt') ? 'b.txt' : 'a.txt';
-    const renamed = copy === 'a.txt' ? 'b.txt' : 'a.txt';
-    const result = await service.unstageFiles(repo, [copy], denyProtected);
-    expect(result.success).toBe(true);
-    expect(git(repo, 'status', '--porcelain', '--renames')).toBe(
-      `R  old.txt -> ${renamed}\n?? ${copy}\n`,
-    );
-  });
+  it.each([
+    ['a.txt', 'D\told.txt\nA\tb.txt\n'],
+    ['b.txt', 'A\ta.txt\n'],
+  ])(
+    'keeps the pairs that Git reports for a copy next to a rename: %s',
+    async (selected, stagedAfter) => {
+      const repo = repoWithModified('old.txt');
+      git(repo, 'commit', '-qam', 'settled');
+      git(repo, 'config', 'status.renames', 'copies');
+      git(repo, 'mv', 'old.txt', 'b.txt');
+      fs.copyFileSync(path.join(repo, 'b.txt'), path.join(repo, 'a.txt'));
+      git(repo, 'add', '.');
+      expect(git(repo, 'status', '--porcelain')).toBe(
+        'C  old.txt -> a.txt\nR  old.txt -> b.txt\n',
+      );
+      const result = await service.unstageFiles(
+        repo,
+        [selected],
+        denyProtected,
+      );
+      expect(result.success).toBe(true);
+      const staged = git(
+        repo,
+        'diff',
+        '--cached',
+        '--name-status',
+        '--no-renames',
+      );
+      expect(staged.split('\n').sort()).toEqual(stagedAfter.split('\n').sort());
+    },
+  );
 
   it.each([
     ['source.txt', 'copy.txt'],

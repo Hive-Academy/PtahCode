@@ -1454,22 +1454,22 @@ export class GitInfoService {
       selected.add(file.path);
       if (file.origPath && side === 'index') selected.add(file.origPath);
     }
-    // Pairs come from rename detection alone, whatever `status.renames` says:
-    // off would hide the source of a rename, and `copies` would tie a copy to
-    // a source whose own staged change the caller did not select.
-    const all = await this.execGit(
-      [...STATUS_Z, '--renames', '--untracked-files=no'],
-      workspacePath,
-    );
-    if (all.exitCode !== 0) throw new Error('Cannot determine affected files.');
-    for (const file of parseStatusV2Z(all.stdout).files) {
+    const requested = new Set(selected);
+    for (const file of await this.readRenamePairs(workspacePath)) {
       if (
         file.origPath &&
         (checked.has(file.path) || checked.has(file.origPath))
       ) {
         checked.add(file.path);
         checked.add(file.origPath);
-        if (side === 'index' && file.staged) {
+        // Only a rename is one change of two paths. The source of a copy can
+        // have its own staged change, which the caller did not select.
+        if (
+          side === 'index' &&
+          file.staged &&
+          file.status === 'R' &&
+          (requested.has(file.path) || requested.has(file.origPath))
+        ) {
           selected.add(file.path);
           selected.add(file.origPath);
         }
@@ -1483,6 +1483,28 @@ export class GitInfoService {
     );
     await authorize([...checked].map(fromFolder), [...gitlinks]);
     return [...selected].map(fromFolder);
+  }
+
+  /**
+   * The whole status with the pairs that the user sees. When the user's
+   * `status.renames` reports no pair, for example because it is off, rename
+   * detection is forced: a rename must not hide its source from the policy.
+   */
+  private async readRenamePairs(
+    workspacePath: string,
+  ): Promise<GitFileStatus[]> {
+    const read = async (...extra: string[]) => {
+      const all = await this.execGit(
+        [...STATUS_Z, ...extra, '--untracked-files=no'],
+        workspacePath,
+      );
+      if (all.exitCode !== 0) {
+        throw new Error('Cannot determine affected files.');
+      }
+      return parseStatusV2Z(all.stdout).files;
+    };
+    const files = await read();
+    return files.some((file) => file.origPath) ? files : read('--renames');
   }
 
   /**
