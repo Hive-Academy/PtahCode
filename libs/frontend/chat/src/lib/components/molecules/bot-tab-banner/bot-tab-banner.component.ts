@@ -9,6 +9,7 @@ import {
 import { ClaudeRpcService, SurfaceRouterService } from '@ptah-extension/core';
 import { BotTabStateStore } from '@ptah-extension/chat-state';
 import type { BotTabBinding } from '@ptah-extension/chat-types';
+import type { BotConversation } from '@ptah-extension/shared';
 import {
   PtahBadgeDirective,
   PtahButtonDirective,
@@ -324,22 +325,22 @@ export class BotTabBannerComponent {
 
   protected async startNewSession(): Promise<void> {
     if (!this.canRollover()) return;
-    const { botId, workspaceRoot, conversationId } = this.bot();
+    const bot = this.bot();
     this.requestFailure.set(null);
     this.pending.set(true);
 
-    const failure = await this.requestRollover(botId, workspaceRoot);
+    const failure = await this.requestRollover(bot);
 
-    if (this.conversationId() !== conversationId) return;
+    if (this.conversationId() !== bot.conversationId) return;
     this.pending.set(false);
     this.requestFailure.set(failure);
   }
 
   /** Resolves with the text to show, or null when the session changed. */
-  private async requestRollover(
-    botId: string,
-    workspaceRoot: string,
-  ): Promise<string | null> {
+  private async requestRollover(bot: BotTabBinding): Promise<string | null> {
+    const { botId, workspaceRoot } = bot;
+    const known = this.botState.snapshotForTab({ bot });
+    const knownUnavailable = this.botState.unavailability({ bot });
     try {
       const result = await this.rpc.call(
         'bots:rollover',
@@ -348,8 +349,10 @@ export class BotTabBannerComponent {
       );
       if (!result.isSuccess()) return botRolloverErrorMessage(result.errorCode);
       const { outcome, reason, conversation } = result.data;
-      // The push that carries the same snapshot can be lost.
-      this.sync.apply(conversation);
+      const changed =
+        this.botState.snapshotForTab({ bot }) !== known ||
+        this.botState.unavailability({ bot }) !== knownUnavailable;
+      this.applyReply(bot, conversation, changed);
       if (outcome === 'rolled-over') return null;
       return (
         reason ?? conversation.lastRolloverFailure ?? botRolloverErrorMessage()
@@ -357,5 +360,35 @@ export class BotTabBannerComponent {
     } catch {
       return botRolloverErrorMessage();
     }
+  }
+
+  /**
+   * Store the reply, because the push that carries the same result can be lost.
+   *
+   * The host builds the reply from the bot record it read when the rollover
+   * started. When the store changed since then, its bot state and name are
+   * newer than those of the reply. The reply cannot be dropped as a whole: the
+   * push that announces the rollover changes the store in every rollover.
+   */
+  private applyReply(
+    bot: BotTabBinding,
+    reply: BotConversation,
+    changed: boolean,
+  ): void {
+    const stored = this.botState.snapshotForTab({ bot });
+    if (!changed || !stored) {
+      this.sync.apply(reply);
+      return;
+    }
+    const unavailable = this.botState.unavailability({ bot });
+    this.sync.apply({
+      ...reply,
+      botName: stored.botName,
+      // The store keeps the mark of a deleted bot by itself.
+      botState:
+        unavailable && unavailable !== 'deleted'
+          ? unavailable
+          : stored.botState,
+    });
   }
 }

@@ -75,6 +75,7 @@ describe('BotTabBannerComponent', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    apply.mockImplementation((next: BotConversation) => store.set(next));
     TestBed.configureTestingModule({
       imports: [BotTabBannerComponent],
       providers: [
@@ -154,6 +155,75 @@ describe('BotTabBannerComponent', () => {
       expect(apply).toHaveBeenCalledWith(next);
     },
   );
+
+  it.each<[string, () => void, string]>([
+    [
+      'disabled by a push',
+      () =>
+        store.set(conversation({ botName: 'renamed', botState: 'disabled' })),
+      'disabled',
+    ],
+    [
+      'archived by a push',
+      () =>
+        store.set(conversation({ botName: 'renamed', botState: 'archived' })),
+      'archived',
+    ],
+    [
+      'archived by a change of the bot record',
+      () => {
+        store.set(conversation({ botName: 'renamed' }));
+        store.markUnavailable(BOT.conversationId, 'archived');
+      },
+      'archived',
+    ],
+  ])(
+    'keeps a bot %s, and its new name, when an older rollover reply arrives',
+    async (_l, change, state) => {
+      let resolve: (value: RpcResult<BotsRolloverResult>) => void = () =>
+        undefined;
+      call.mockReturnValue(new Promise((done) => (resolve = done)));
+      show();
+      find('bot-tab-new-session')?.click();
+      show({ phase: 'rolling-over' });
+      change();
+
+      const next = { ...LINK, id: 'link-2', ordinal: 1, tabId: 'tab-2' };
+      resolve(
+        new RpcResult<BotsRolloverResult>(true, {
+          conversation: conversation({ activeLink: next }),
+          outcome: 'rolled-over',
+        }),
+      );
+      await settle();
+
+      // The composer of the tab reads the same value.
+      expect(store.unavailability({ bot: BOT })).toBe(state);
+      expect(text('bot-tab-name')).toBe('renamed');
+      expect(store.snapshotForTab({ bot: BOT })).toMatchObject({
+        phase: 'idle',
+        activeLink: next,
+      });
+    },
+  );
+
+  it('ends the rollover with the reply when the final push is lost', async () => {
+    let resolve: (value: RpcResult<BotsRolloverResult>) => void = () =>
+      undefined;
+    call.mockReturnValue(new Promise((done) => (resolve = done)));
+    show();
+    find('bot-tab-new-session')?.click();
+    show({ phase: 'rolling-over' });
+    resolve(
+      new RpcResult<BotsRolloverResult>(true, {
+        conversation: conversation(),
+        outcome: 'rolled-over',
+      }),
+    );
+    await settle();
+    expect(text('bot-tab-state')).toBe('Idle');
+    expect(store.unavailability({ bot: BOT })).toBeNull();
+  });
 
   it('shows approval mode and model of the active run', () => {
     show({ phase: 'working', activeRun: run('auto') });
