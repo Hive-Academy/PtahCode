@@ -10,44 +10,9 @@ import {
   PtahButtonDirective,
   PtahSectionHeaderComponent,
 } from '@ptah-extension/ui';
-import type { KnowledgeImportedMemoryWire } from '@ptah-extension/shared';
 import { KnowledgeStateService } from '../services/knowledge-state.service';
 import { memoriesLabel } from './knowledge-labels';
-
-interface MemoryField {
-  readonly name: string;
-  readonly label: string;
-  readonly values: readonly string[];
-}
-
-/** The stored text besides the content and passages; blank fields are left out. */
-function memoryFields(
-  memory: KnowledgeImportedMemoryWire,
-): readonly MemoryField[] {
-  const fields: readonly MemoryField[] = [
-    { name: 'request', label: 'Request', values: [memory.request ?? ''] },
-    {
-      name: 'investigated',
-      label: 'Investigated',
-      values: [memory.investigated ?? ''],
-    },
-    { name: 'learned', label: 'Learned', values: [memory.learned ?? ''] },
-    { name: 'completed', label: 'Completed', values: [memory.completed ?? ''] },
-    {
-      name: 'nextSteps',
-      label: 'Next steps',
-      values: [memory.nextSteps ?? ''],
-    },
-    { name: 'concepts', label: 'Concepts', values: memory.concepts },
-    { name: 'files', label: 'Files', values: memory.files },
-  ];
-  return fields
-    .map((field) => ({
-      ...field,
-      values: field.values.filter((value) => value.trim() !== ''),
-    }))
-    .filter((field) => field.values.length > 0);
-}
+import { memoryDisplay } from './knowledge-memory-display';
 
 /**
  * The memories an import left held for review, with their full text, because
@@ -140,7 +105,7 @@ function memoryFields(
         </p>
       }
       <ul class="divide-y divide-base-300">
-        @for (memory of state.importedMemories(); track memory.id) {
+        @for (memory of memories(); track memory.id) {
           <li
             class="flex items-start justify-between gap-4 py-3"
             [attr.data-testid]="'knowledge-imported-memory-' + memory.id"
@@ -150,8 +115,17 @@ function memoryFields(
                 <span ptahBadge size="xs" tone="info">{{ memory.tier }}</span>
                 <span ptahBadge size="xs" class="ml-1">{{ memory.kind }}</span>
                 <span class="ml-2 break-words font-medium">{{
-                  memoryTitle(memory)
+                  memory.title
                 }}</span>
+                @if (memory.hiddenCount > 0) {
+                  <span
+                    class="mt-1 block w-fit rounded-md border border-warning/40 bg-warning/10 px-2 py-1 text-xs text-base-content"
+                    [attr.data-testid]="'knowledge-memory-hidden-' + memory.id"
+                    >Hidden characters shown as ⟦U+…⟧ ({{
+                      memory.hiddenCount
+                    }})</span
+                  >
+                }
               </summary>
               <div class="mt-2 space-y-2 text-sm">
                 <p
@@ -159,10 +133,9 @@ function memoryFields(
                   [attr.data-testid]="'knowledge-memory-content-' + memory.id"
                   [textContent]="memory.content"
                 ></p>
-                @let fields = memoryFields(memory);
-                @if (fields.length > 0) {
+                @if (memory.fields.length > 0) {
                   <dl class="space-y-2">
-                    @for (field of fields; track field.name) {
+                    @for (field of memory.fields; track field.name) {
                       <div
                         [attr.data-testid]="
                           'knowledge-memory-field-' +
@@ -212,7 +185,7 @@ function memoryFields(
                 size="xs"
                 [disabled]="memoryActionsBlocked()"
                 [busy]="isMemoryBusy('accept', memory.id)"
-                [attr.aria-label]="'Accept: ' + memoryTitle(memory)"
+                [attr.aria-label]="'Accept: ' + memory.title"
                 [attr.data-testid]="'knowledge-accept-memory-' + memory.id"
                 (click)="state.acceptImportedMemories([memory.id])"
               >
@@ -225,7 +198,7 @@ function memoryFields(
                 size="xs"
                 [disabled]="memoryActionsBlocked()"
                 [busy]="isMemoryBusy('discard', memory.id)"
-                [attr.aria-label]="'Discard: ' + memoryTitle(memory)"
+                [attr.aria-label]="'Discard: ' + memory.title"
                 [attr.data-testid]="'knowledge-discard-memory-' + memory.id"
                 (click)="state.discardImportedMemory(memory.id)"
               >
@@ -241,7 +214,11 @@ function memoryFields(
 export class KnowledgeImportedMemoriesPanelComponent {
   protected readonly state = inject(KnowledgeStateService);
   protected readonly memoriesLabel = memoriesLabel;
-  protected readonly memoryFields = memoryFields;
+
+  /** What the rows show, prepared once for each list the host sends. */
+  protected readonly memories = computed(() =>
+    this.state.importedMemories().map(memoryDisplay),
+  );
 
   /** One review action at a time, and nothing to act on in an empty list. */
   protected readonly memoryActionsBlocked = computed(
@@ -273,12 +250,5 @@ export class KnowledgeImportedMemoriesPanelComponent {
   ): boolean {
     const action = this.state.memoryAction();
     return action?.kind === kind && action.memoryId === memoryId;
-  }
-
-  protected memoryTitle(memory: KnowledgeImportedMemoryWire): string {
-    const subject = memory.subject?.trim();
-    if (subject) return subject;
-    const start = memory.content.trim().slice(0, 60);
-    return `No subject: ${start}${memory.content.trim().length > 60 ? '…' : ''}`;
   }
 }

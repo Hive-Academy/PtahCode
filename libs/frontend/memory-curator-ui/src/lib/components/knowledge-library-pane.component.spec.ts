@@ -947,6 +947,106 @@ describe('KnowledgeLibraryPaneComponent', () => {
       ).toBe('Accept: No subject: Use tabs.');
     });
 
+    describe('hidden characters', () => {
+      /** Tag characters, zero-width characters and bidi controls. */
+      const RAW_HIDDEN =
+        /[\u{E0000}-\u{E007F}\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/u;
+
+      it('shows them as markers in every text and warns on the closed row', () => {
+        hold([
+          heldMemory({
+            subject: 'Commit\u200B style',
+            content: 'Use tabs.\u{E0049}\u{E0067}\u{E006E}',
+            request: 'request\u202E',
+            investigated: 'investigated\u202E',
+            learned: 'learned\u202E',
+            completed: 'completed\u202E',
+            nextSteps: 'next\u202E',
+            concepts: ['billing', 'seats\u2066'],
+            files: ['src/a.ts', 'src/\u202Eb.ts'],
+            passages: ['Use tabs.', 'Passage\u{E0049}'],
+          }),
+        ]);
+        const host = render();
+
+        expect(query('knowledge-memory-content-m1')?.textContent).toBe(
+          'Use tabs.⟦U+E0049⟧⟦U+E0067⟧⟦U+E006E⟧',
+        );
+        expect(
+          Array.from(host.querySelectorAll('dd'), (dd) => dd.textContent),
+        ).toEqual([
+          'request⟦U+202E⟧',
+          'investigated⟦U+202E⟧',
+          'learned⟦U+202E⟧',
+          'completed⟦U+202E⟧',
+          'next⟦U+202E⟧',
+          'billing',
+          'seats⟦U+2066⟧',
+          'src/a.ts',
+          'src/⟦U+202E⟧b.ts',
+        ]);
+        expect(text('knowledge-memory-passages-m1')).toContain(
+          'Passage⟦U+E0049⟧',
+        );
+        const row = query('knowledge-imported-memory-m1');
+        const summary = row?.querySelector('summary');
+        expect(summary?.textContent).toContain('Commit⟦U+200B⟧ style');
+        expect(
+          query('knowledge-accept-memory-m1')?.getAttribute('aria-label'),
+        ).toBe('Accept: Commit⟦U+200B⟧ style');
+        expect(host.innerHTML).not.toMatch(RAW_HIDDEN);
+
+        // Accept works on a closed row, so the warning is in its summary.
+        expect(row?.querySelector('details')?.open).toBe(false);
+        expect(summary?.contains(query('knowledge-memory-hidden-m1'))).toBe(
+          true,
+        );
+        expect(text('knowledge-memory-hidden-m1')).toBe(
+          'Hidden characters shown as ⟦U+…⟧ (12)',
+        );
+      });
+
+      it('warns only on the memory that has them', () => {
+        hold([
+          heldMemory(),
+          heldMemory({ id: 'm2', passages: ['Passage\u{E0049}'] }),
+        ]);
+        render();
+
+        expect(query('knowledge-memory-hidden-m1')).toBeNull();
+        expect(text('knowledge-memory-hidden-m2')).toContain('(1)');
+      });
+
+      it('lists a field made only of a hidden character', () => {
+        // U+FEFF counts as white space for trim(); U+200B does not.
+        hold([heldMemory({ learned: '\uFEFF', concepts: ['\u200B'] })]);
+        render();
+
+        expect(
+          query('knowledge-memory-field-learned-m1')?.querySelector('dd')
+            ?.textContent,
+        ).toBe('⟦U+FEFF⟧');
+        expect(
+          query('knowledge-memory-field-concepts-m1')?.querySelector('dd')
+            ?.textContent,
+        ).toBe('⟦U+200B⟧');
+      });
+
+      it('does not cut a marker in a title made from the content', () => {
+        hold([
+          heldMemory({
+            subject: null,
+            content: `${'a'.repeat(59)}\u{E0049}\u{E0067}`,
+          }),
+        ]);
+        render();
+
+        expect(
+          query('knowledge-accept-memory-m1')?.getAttribute('aria-label'),
+        ).toBe(`Accept: No subject: ${'a'.repeat(59)}⟦U+E0049⟧…`);
+      });
+    });
+
     it('accepts and discards one row, and accepts all', () => {
       hold([heldMemory(), heldMemory({ id: 'm2' })]);
       render();
