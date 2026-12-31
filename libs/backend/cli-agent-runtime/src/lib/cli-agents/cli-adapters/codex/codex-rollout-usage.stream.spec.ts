@@ -49,12 +49,14 @@ const turnContext = (model: string): string =>
 function fixture(lines: string[]) {
   let bytes = new TextEncoder().encode(`${lines.join('\n')}\n`);
   let modified = 1;
+  let ino = 1;
   const files = {
     lstat: jest.fn(async () => ({
       type: FileType.File,
       ctime: modified,
       mtime: modified,
       size: bytes.length,
+      ino,
     })),
     readFileRangeNoFollow: jest.fn(
       async (_path: string, offset: number, maxBytes: number) => ({
@@ -73,6 +75,11 @@ function fixture(lines: string[]) {
       joined.set(next, bytes.length);
       bytes = joined;
       modified++;
+    },
+    rewrite(lines: string[], { newFile }: { newFile: boolean }) {
+      bytes = new TextEncoder().encode(`${lines.join('\n')}\n`);
+      modified++;
+      if (newFile) ino++;
     },
   };
 }
@@ -218,7 +225,8 @@ describe('CodexRolloutUsageCollector', () => {
       file,
       {
         ...first.next,
-        byteOffset: first.next.byteOffset + prior.join('\n').length + 1,
+        byteOffset:
+          first.next.byteOffset + Buffer.byteLength(`${prior.join('\n')}\n`),
       },
       4096,
     );
@@ -274,8 +282,23 @@ describe('CodexRolloutUsageCollector', () => {
       cursor = result.next;
       more = result.more;
     }
-    return { cursor, models: events.map((event) => event.models[0].modelId) };
+    return { cursor, events };
   }
+
+  /** A billed request of 10 input and 2 output tokens, the step between the counts below. */
+  const billed = (modelId: string | null) => ({
+    billable: true,
+    missingReason: null,
+    models: [
+      {
+        modelId,
+        inputTokens: 10,
+        outputTokens: 2,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+      },
+    ],
+  });
 
   it.each(noModel)(
     'does not bill the earlier model after a turn_context with %s',
@@ -289,11 +312,11 @@ describe('CodexRolloutUsageCollector', () => {
         turnContext('gpt-5-codex'),
         count(30, 6),
       ];
-      const expected = ['gpt-5', null, 'gpt-5-codex'];
-      expect((await collectAll(fixture(lines))).models).toEqual(expected);
-      expect((await collectAll(fixture(lines), null, true)).models).toEqual(
-        expected,
-      );
+      const expected = [billed('gpt-5'), billed(null), billed('gpt-5-codex')];
+      expect((await collectAll(fixture(lines))).events).toMatchObject(expected);
+      expect(
+        (await collectAll(fixture(lines), null, true)).events,
+      ).toMatchObject(expected);
     },
   );
 
@@ -309,7 +332,9 @@ describe('CodexRolloutUsageCollector', () => {
       ]);
       const { cursor } = await collectAll(replay);
       replay.append([count(30, 6)]);
-      expect((await collectAll(replay, cursor, true)).models).toEqual([null]);
+      expect((await collectAll(replay, cursor, true)).events).toMatchObject([
+        billed(null),
+      ]);
     },
   );
 
@@ -323,49 +348,64 @@ describe('CodexRolloutUsageCollector', () => {
       '',
       count(20, 4),
     ];
-    const expected = ['gpt-5', 'gpt-5'];
-    expect((await collectAll(fixture(lines))).models).toEqual(expected);
-    expect((await collectAll(fixture(lines), null, true)).models).toEqual(
+    const expected = [billed('gpt-5'), billed('gpt-5')];
+    expect((await collectAll(fixture(lines))).events).toMatchObject(expected);
+    expect((await collectAll(fixture(lines), null, true)).events).toMatchObject(
       expected,
     );
   });
 
-  it('does not reread a rollout without a model on later calls', async () => {
+  it('counts each append to a long rollout without a model once after a restart', async () => {
     const filler = JSON.stringify({
       type: 'response_item',
       payload: { text: 'x'.repeat(300_000) },
     });
     const replay = fixture([meta, filler, filler, filler, count(10, 2)]);
     const { cursor } = await collectAll(replay);
-    const readsBefore = async (
-      collector: CodexRolloutUsageCollector,
-      from: NonNullable<typeof cursor>,
-    ) => {
-      replay.files.readFileRangeNoFollow.mockClear();
-      const result = await collector.collect(file, from, 256 * 1024);
-      const offsets = replay.files.readFileRangeNoFollow.mock.calls.map(
-        (call) => call[1],
-      );
-      // Offset 0 is the first-line read that every call makes.
-      return {
-        result,
-        backward: offsets.filter((at) => at > 0 && at < from.byteOffset),
-      };
-    };
-    if (!cursor) throw new Error('missing cursor');
     const restarted = new CodexRolloutUsageCollector(replay.files);
-    expect((await readsBefore(restarted, cursor)).backward).toEqual([]);
+    const unchanged = await restarted.collect(file, cursor, 256 * 1024);
+    expect(unchanged).toMatchObject({ events: [], more: false, next: cursor });
     replay.append([count(20, 4)]);
-    const first = await readsBefore(restarted, cursor);
-    expect(first.backward.length).toBeGreaterThan(0);
+    const first = await restarted.collect(file, unchanged.next, 256 * 1024);
+    expect(first.events).toMatchObject([billed(null)]);
     replay.append([count(30, 6)]);
-    const second = await readsBefore(restarted, first.result.next);
-    expect(second.backward).toEqual([]);
-    expect(second.result.events[0].models[0]).toMatchObject({
-      modelId: null,
-      inputTokens: 10,
-      outputTokens: 2,
-    });
+    const second = await restarted.collect(file, first.next, 256 * 1024);
+    expect(second.events).toMatchObject([billed(null)]);
+  });
+
+  it('derives the totals again after a truncated rollout regrows behind the same prefix', async () => {
+    const replay = fixture([meta, turnContext('gpt-5'), count(100, 20)]);
+    const first = await replay.collector.collect(file, null, 4096);
+    // Records of equal length, so the old offset is still a record boundary.
+    const regrown = [meta, turnContext('gpt-4'), count(500, 90)];
+    replay.rewrite(regrown, { newFile: false });
+    replay.append([count(510, 92)]);
+    expect(Buffer.byteLength(`${regrown.join('\n')}\n`)).toBe(
+      first.next.byteOffset,
+    );
+    const second = await replay.collector.collect(file, first.next, 4096);
+    expect(second.next.fingerprint).toBe(first.next.fingerprint);
+    expect(second.events.map((event) => event.models[0])).toMatchObject([
+      { modelId: 'gpt-4', inputTokens: 500, outputTokens: 90 },
+      { modelId: 'gpt-4', inputTokens: 10, outputTokens: 2 },
+    ]);
+  });
+
+  it('does not reuse the state of a replaced file whose bytes before the offset are equal', async () => {
+    const lines = (model: string) => [
+      meta,
+      turnContext(model),
+      JSON.stringify({ type: 'response_item', text: 'x'.repeat(8192) }),
+      count(10, 2),
+    ];
+    const replay = fixture(lines('gpt-5'));
+    const { cursor } = await collectAll(replay);
+    replay.rewrite(lines('gpt-4'), { newFile: true });
+    replay.append([count(20, 4)]);
+    expect((await collectAll(replay, cursor)).events).toMatchObject([
+      billed('gpt-4'),
+      billed('gpt-4'),
+    ]);
   });
 
   it('resumes an appended thread without replaying old records', async () => {
@@ -490,14 +530,18 @@ describe('CodexRolloutUsageCollector', () => {
       }),
       count(1, 1),
     ]);
+    // The first call spends its whole budget on the capped line.
     const first = await replay.collector.collect(file, null, 1024 * 1024);
-    const result = first.events.length
-      ? first
-      : await replay.collector.collect(file, first.next, 1024 * 1024);
-    expect(result.events[0]).toMatchObject({
-      billable: false,
-      missingReason: 'unmatched-provider-event',
-    });
+    expect(first).toMatchObject({ events: [], more: true });
+    const second = await replay.collector.collect(
+      file,
+      first.next,
+      1024 * 1024,
+    );
+    expect(second.events).toMatchObject([
+      { billable: false, missingReason: 'unmatched-provider-event' },
+    ]);
+    expect(second.more).toBe(false);
   });
 
   it.each([

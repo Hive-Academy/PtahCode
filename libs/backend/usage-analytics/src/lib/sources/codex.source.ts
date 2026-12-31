@@ -51,9 +51,8 @@ const rolloutThread =
   /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.jsonl$/;
 const sessionMeta = z.object({ id: z.string().min(1) });
 const modelContext = z.object({ model: z.string().optional() });
-const MODEL_CHUNK_BYTES = 256 * 1024;
-/** Bounds the memory one unterminated record can hold. */
-const MAX_MODEL_LINE_CHARS = 32 * 1024 * 1024;
+/** Bounds one model lookup, so large rollouts cannot use up the time budget of the summary. */
+const MODEL_HEAD_BYTES = 256 * 1024;
 const MAX_CACHED_LEDGER_MODELS = 20_000;
 
 const importRootSchema = z
@@ -131,6 +130,15 @@ export async function resolveCodexSessions(
     throw new Error('Codex sessions boundary changed');
   }
   return { home, root };
+}
+
+function usableModel(model: unknown): model is string {
+  return (
+    typeof model === 'string' &&
+    model !== '' &&
+    model !== 'unknown' &&
+    !isUsageSentinelModelId(model)
+  );
 }
 
 class SessionsBoundaryError extends Error {}
@@ -531,6 +539,7 @@ export class CodexSource implements UsageSource {
   ): Promise<ParsedFile> {
     const facts: UsageContribution[] = [];
     let malformed = 0;
+    // Empty while no model is known, as `UsageContribution.modelId` has no null.
     let model = '';
     let cwd: string | undefined;
     let sessionId: string | undefined;
@@ -553,27 +562,25 @@ export class CodexSource implements UsageSource {
         malformed++;
         continue;
       }
+      const { type } = entry.data;
+      if (type === 'turn_context' || type === 'session_meta') {
+        // Read before the payload check: a turn whose model is unusable in any way must not
+        // keep the model of an earlier turn.
+        const named = entry.data.payload?.['model'];
+        if (usableModel(named)) model = named;
+        else if (type === 'turn_context') model = '';
+      }
       const payload = payloadSchema.safeParse(entry.data.payload);
       if (!payload.success) {
         malformed++;
         continue;
       }
-      if (entry.data.type === 'session_meta') {
+      if (type === 'session_meta') {
         cwd = payload.data.cwd ?? cwd;
         const meta = sessionMeta.safeParse(entry.data.payload);
         if (meta.success) sessionId = meta.data.id;
       }
-      if (
-        entry.data.type === 'turn_context' ||
-        entry.data.type === 'session_meta'
-      ) {
-        model = payload.data.model ?? model;
-      }
-      if (
-        entry.data.type !== 'event_msg' ||
-        payload.data.type !== 'token_count'
-      )
-        continue;
+      if (type !== 'event_msg' || payload.data.type !== 'token_count') continue;
       const tokens = usage.safeParse(payload.data.info?.last_token_usage);
       if (!tokens.success) {
         malformed++;
@@ -617,10 +624,11 @@ export class CodexSource implements UsageSource {
 }
 
 /**
- * Confirm the ID and the one model of a whole rollout without projecting usage events.
+ * Confirm the ID and the one model of a rollout head without projecting usage events.
  *
- * `null` means the rollout names a model but does not prove that it is the only one;
- * `undefined` means it holds no evidence for this thread.
+ * `null` means the head names a model but does not prove that it is the only one in it;
+ * `undefined` means it holds no evidence for this thread. A model switch after the first
+ * `MODEL_HEAD_BYTES` is not seen.
  */
 async function readRolloutModel(
   file: string,
@@ -630,7 +638,8 @@ async function readRolloutModel(
 ): Promise<string | null | undefined> {
   const stream = createReadStream(file, {
     encoding: 'utf8',
-    highWaterMark: MODEL_CHUNK_BYTES,
+    end: MODEL_HEAD_BYTES - 1,
+    highWaterMark: MODEL_HEAD_BYTES,
     signal,
   });
   let pending = '';
@@ -663,20 +672,13 @@ async function readRolloutModel(
     if (type === 'session_meta' || type === 'turn_context') {
       const context = modelContext.safeParse(payload);
       const model = context.success ? context.data.model : undefined;
-      if (model && model !== 'unknown' && !isUsageSentinelModelId(model))
-        models.add(model);
+      if (usableModel(model)) models.add(model);
       else if (type === 'turn_context') unproven = true;
     }
     return true;
   };
   for await (const chunk of stream) {
-    pending += chunk;
-    if (!chunk.includes('\n')) {
-      if (pending.length <= MAX_MODEL_LINE_CHARS) continue;
-      unproven = true;
-      break;
-    }
-    const lines = pending.split('\n');
+    const lines = (pending + chunk).split('\n');
     pending = lines.pop() ?? '';
     // Check all complete records already read for contradictory evidence.
     for (const line of lines) if (!accept(line)) return undefined;
@@ -684,8 +686,10 @@ async function readRolloutModel(
   }
   if (!verified || !models.size) return undefined;
   // Codex ends every record with a newline. A torn last record, or bytes written since the
-  // size was taken, could hold a model switch.
-  if (unproven || pending || stream.bytesRead !== size) return null;
+  // size was taken, could hold a model switch. The bound itself cuts a record of a longer file.
+  const torn = pending !== '' && size <= MODEL_HEAD_BYTES;
+  if (unproven || torn || stream.bytesRead !== Math.min(size, MODEL_HEAD_BYTES))
+    return null;
   return models.size === 1 ? [...models][0] : null;
 }
 

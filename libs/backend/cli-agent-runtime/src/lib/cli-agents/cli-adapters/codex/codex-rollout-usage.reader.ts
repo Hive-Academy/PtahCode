@@ -76,6 +76,8 @@ const MAX_PARTIAL_LINE = 1024 * 1024;
 const FIRST_LINE_CHUNK = 64 * 1024;
 /** Prefix of the first line that the stored cursor fingerprints cover. */
 const FINGERPRINT_BYTES = 4096;
+/** Bytes just before a remembered offset that must be unchanged for its state to apply. */
+const TAIL_CHECK_BYTES = 4096;
 const number = z.number().finite().nonnegative();
 const totalsSchema = z.object({
   input_tokens: number,
@@ -118,6 +120,14 @@ interface ReplayState {
   readonly midRecord: boolean;
 }
 
+/** The state a read ended in, and what identifies the file content it was derived from. */
+interface ResumeState extends ReplayState {
+  readonly offset: number;
+  readonly fingerprint: string;
+  readonly ino: number | undefined;
+  readonly tailHash: string;
+}
+
 function resetBetween(older: Totals, newer: Totals): boolean {
   return (
     newer.input_tokens < older.input_tokens ||
@@ -158,10 +168,7 @@ export async function* listCodexRolloutFiles(
 export class CodexRolloutUsageCollector implements UsageCollector {
   readonly sourceId = 'codex-rollout' as const;
   /** The state each recent read ended in, so the next one does not search backwards for it. */
-  private readonly resumeStates = new Map<
-    string,
-    ReplayState & { readonly offset: number; readonly fingerprint: string }
-  >();
+  private readonly resumeStates = new Map<string, ResumeState>();
 
   constructor(
     private readonly files: Pick<
@@ -215,16 +222,25 @@ export class CodexRolloutUsageCollector implements UsageCollector {
       cursor.byteOffset <= stat.size
         ? cursor.byteOffset
         : 0;
-    const originalOffset = offset;
     // An unchanged file has nothing to attribute, so it needs no state.
     const hasUnread = offset < stat.size;
-    const resume = this.resumeStates.get(file);
-    const previous =
-      offset === 0 || !hasUnread
-        ? null
-        : resume?.offset === offset && resume.fingerprint === fingerprint
-          ? resume
-          : await this.previousState(file, offset);
+    let previous: ReplayState | null = null;
+    let tail: Uint8Array = new Uint8Array(0);
+    if (offset > 0 && hasUnread) {
+      tail = await this.tailBefore(file, offset);
+      const resume = this.resumeStates.get(file);
+      if (resume?.offset !== offset || resume.fingerprint !== fingerprint) {
+        previous = await this.previousState(file, offset);
+      } else if (resume.ino === stat.ino && resume.tailHash === hash(tail)) {
+        previous = resume;
+      } else {
+        // Another file, or one truncated and regrown behind the same first line. The offset means
+        // nothing in it, so replay it all; the ledger ignores the event keys it already holds.
+        offset = 0;
+        tail = new Uint8Array(0);
+      }
+    }
+    const originalOffset = offset;
     let totals = previous?.totals ?? null;
     let model = previous?.model ?? null;
     const events: SessionUsageContribution[] = [];
@@ -365,12 +381,14 @@ export class CodexRolloutUsageCollector implements UsageCollector {
         offset = lineOffset;
       }
       pending = joined.slice(start);
+      tail = lastBytes(tail, joined.subarray(0, start));
       if (pending.length >= MAX_PARTIAL_LINE) {
         // An oversized JSONL line has no trustworthy usage.
         if (!discardLine) {
           const head = decoder.decode(pending.subarray(0, RECORD_HEAD_BYTES));
           if (unreadableChange(head) === null) model = null;
         }
+        tail = lastBytes(tail, pending);
         pending = new Uint8Array(0);
         discardLine = true;
         offset = readOffset;
@@ -385,6 +403,8 @@ export class CodexRolloutUsageCollector implements UsageCollector {
         midRecord: discardLine,
         offset,
         fingerprint,
+        ino: stat.ino,
+        tailHash: hash(tail),
       });
     return {
       events,
@@ -400,15 +420,24 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     };
   }
 
-  private rememberState(
-    file: string,
-    state: ReplayState & { offset: number; fingerprint: string },
-  ): void {
+  private rememberState(file: string, state: ResumeState): void {
     this.resumeStates.delete(file);
     this.resumeStates.set(file, state);
     if (this.resumeStates.size <= MAX_RESUME_STATES) return;
     const oldest = this.resumeStates.keys().next().value;
     if (oldest !== undefined) this.resumeStates.delete(oldest);
+  }
+
+  private async tailBefore(file: string, offset: number): Promise<Uint8Array> {
+    if (!this.files.readFileRangeNoFollow)
+      throw new Error('Bounded range read is unavailable');
+    const length = Math.min(offset, TAIL_CHECK_BYTES);
+    const { bytes } = await this.files.readFileRangeNoFollow(
+      file,
+      offset - length,
+      length,
+    );
+    return bytes;
   }
 
   /** The first line without its newline; incomplete when none ends it within the size or the cap. */
@@ -516,6 +545,17 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     }
     return { totals, model: model ?? null, midRecord };
   }
+}
+
+function hash(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+/** The last `TAIL_CHECK_BYTES` of `before` followed by `added`. */
+function lastBytes(before: Uint8Array, added: Uint8Array): Uint8Array {
+  return Buffer.concat([before, added.subarray(-TAIL_CHECK_BYTES)]).subarray(
+    -TAIL_CHECK_BYTES,
+  );
 }
 
 /**

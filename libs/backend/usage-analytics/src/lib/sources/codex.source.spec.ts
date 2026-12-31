@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { Readable } from 'node:stream';
 import { providerRouteFingerprint } from '@ptah-extension/auth-providers-tokens';
+import { UNATTRIBUTED_MODEL_ID } from '@ptah-extension/shared';
 import {
   CodexSource,
   codexModelKey,
@@ -38,6 +39,21 @@ function vanish(target: string): void {
       throw Object.assign(new Error('vanished'), { code: 'ENOENT' });
     return realpathOf(candidate, options as undefined);
   }) as typeof fs.realpath);
+}
+
+/** One `token_count` record with the usage of its last request. */
+function tokenCount(
+  timestamp: string,
+  lastTokenUsage: Record<string, number>,
+): string {
+  return JSON.stringify({
+    timestamp,
+    type: 'event_msg',
+    payload: {
+      type: 'token_count',
+      info: { last_token_usage: lastTokenUsage },
+    },
+  });
 }
 
 /** The route fingerprint a host listing carries for a home, computed from its own directory. */
@@ -148,16 +164,7 @@ describe('CodexSource', () => {
     const timestamp = '2026-10-20T00:00:00Z';
     await fs.writeFile(
       path.join(folder, rolloutName('thread')),
-      modelHead('thread') +
-        JSON.stringify({
-          timestamp,
-          type: 'event_msg',
-          payload: {
-            type: 'token_count',
-            info: { last_token_usage: { input_tokens: 5 } },
-          },
-        }) +
-        '\n',
+      modelHead('thread') + tokenCount(timestamp, { input_tokens: 5 }) + '\n',
     );
     const owner = {
       root: path.join(home, 'sessions'),
@@ -244,15 +251,7 @@ describe('CodexSource', () => {
     const day = path.join(base, 'sessions', '2026', '10', '20');
     const timestamp = '2026-10-20T00:00:00Z';
     const rollout =
-      modelHead('thread') +
-      JSON.stringify({
-        timestamp,
-        type: 'event_msg',
-        payload: {
-          type: 'token_count',
-          info: { last_token_usage: { input_tokens: 5 } },
-        },
-      });
+      modelHead('thread') + tokenCount(timestamp, { input_tokens: 5 });
     await fs.mkdir(day, { recursive: true });
     await fs.writeFile(path.join(day, rolloutName('thread')), rollout);
     const entry = await ownedEntry(
@@ -448,15 +447,7 @@ describe('CodexSource', () => {
     const timestamp = '2026-10-20T00:00:00Z';
     await fs.writeFile(
       path.join(folder, rolloutName('shared')),
-      modelHead('shared') +
-        JSON.stringify({
-          timestamp,
-          type: 'event_msg',
-          payload: {
-            type: 'token_count',
-            info: { last_token_usage: { input_tokens: 5 } },
-          },
-        }),
+      modelHead('shared') + tokenCount(timestamp, { input_tokens: 5 }),
     );
     const owner = {
       root: path.join(home, 'sessions'),
@@ -498,15 +489,7 @@ describe('CodexSource', () => {
     const timestamp = '2026-10-20T00:00:00Z';
     await fs.writeFile(
       path.join(folder, rolloutName('hosted')),
-      modelHead('hosted') +
-        JSON.stringify({
-          timestamp,
-          type: 'event_msg',
-          payload: {
-            type: 'token_count',
-            info: { last_token_usage: { input_tokens: 5 } },
-          },
-        }),
+      modelHead('hosted') + tokenCount(timestamp, { input_tokens: 5 }),
     );
     const fresh = path.join(home, 'fresh-account', 'sessions');
     const listCodexRoots = async () => ({
@@ -531,7 +514,7 @@ describe('CodexSource', () => {
     expect(result.status.status).toBe('complete');
   });
 
-  it('withholds a stale head model after a switch and large tool output', async () => {
+  it('withholds the model after a switch inside the head', async () => {
     const file = path.join(await rolloutFolder(), rolloutName('wanted'));
     await fs.writeFile(file, modelHead('wanted'));
     const source = new CodexSource(home);
@@ -544,40 +527,41 @@ describe('CodexSource', () => {
       type: 'turn_context',
       payload: { model: 'gpt-5-codex' },
     });
-    const output = (bytes: number) =>
-      JSON.stringify({ type: 'response_item', text: 'x'.repeat(bytes) });
-    await fs.appendFile(file, [output(20 * 1024), switched, ''].join('\n'));
+    const output = JSON.stringify({
+      type: 'response_item',
+      text: 'x'.repeat(20 * 1024),
+    });
+    await fs.appendFile(file, [output, switched, ''].join('\n'));
     expect(await source.readLedgerModels(ids, signal)).toEqual(
-      new Map([['wanted', null]]),
-    );
-    await fs.writeFile(
-      file,
-      modelHead('wanted') + [output(5 * 1024 * 1024), switched, ''].join('\n'),
-    );
-    const cold = new CodexSource(home);
-    expect(await cold.readLedgerModels(ids, signal)).toEqual(
       new Map([['wanted', null]]),
     );
   });
 
-  it('resolves a large rollout whose every turn names one model', async () => {
-    const file = path.join(await rolloutFolder(), rolloutName('wanted'));
+  it('reads a rollout larger than the bound once, up to the bound, and keeps the other rows', async () => {
+    const folder = await rolloutFolder();
+    const large = path.join(folder, rolloutName('large'));
     const output = JSON.stringify({
       type: 'response_item',
-      text: 'é'.repeat(1024 * 1024),
+      text: 'é'.repeat(4 * 1024 * 1024),
     });
-    const turn = JSON.stringify({
-      type: 'turn_context',
-      payload: { model: 'gpt-5' },
-    });
-    await fs.writeFile(
-      file,
-      modelHead('wanted') + [output, turn, output, ''].join('\n'),
-    );
+    await fs.writeFile(large, modelHead('large') + output + '\n');
+    for (const id of ['before', 'later'])
+      await fs.writeFile(path.join(folder, rolloutName(id)), modelHead(id));
+    const source = new CodexSource(home);
+    const ids = new Set(['before', 'large', 'later']);
     const signal = new AbortController().signal;
-    expect(
-      await new CodexSource(home).readLedgerModels(new Set(['wanted']), signal),
-    ).toEqual(new Map([['wanted', 'gpt-5']]));
+    const expected = new Map([
+      ['before', 'gpt-5'],
+      ['large', 'gpt-5'],
+      ['later', 'gpt-5'],
+    ]);
+    expect(await source.readLedgerModels(ids, signal)).toEqual(expected);
+    expect(await source.readLedgerModels(ids, signal)).toEqual(expected);
+    const { calls, results } = jest.mocked(createReadStream).mock;
+    const reads = calls.flatMap(([file], index) =>
+      file === large ? [results[index].value.bytesRead] : [],
+    );
+    expect(reads).toEqual([256 * 1024]);
   });
 
   it.each([
@@ -713,7 +697,7 @@ describe('CodexSource', () => {
     }
   });
 
-  it('reads the whole rollout and retries an ID whose rollout has no model evidence', async () => {
+  it('reads only the head and retries an ID whose rollout has no model evidence', async () => {
     const folder = await rolloutFolder();
     const file = path.join(folder, rolloutName('wanted'));
     await fs.writeFile(
@@ -728,7 +712,7 @@ describe('CodexSource', () => {
 
     expect(await source.readLedgerModels(ids, signal)).toEqual(new Map());
     expect(jest.mocked(createReadStream).mock.results[0].value.bytesRead).toBe(
-      512 * 1024,
+      256 * 1024,
     );
     await fs.writeFile(file, modelHead('wanted'));
     expect(await source.readLedgerModels(ids, signal)).toEqual(
@@ -869,9 +853,9 @@ describe('CodexSource', () => {
             },
           },
         }),
-        line('2026-10-21T00:00:00Z', {
-          type: 'token_count',
-          info: { last_token_usage: { input_tokens: 4, output_tokens: 1 } },
+        tokenCount('2026-10-21T00:00:00Z', {
+          input_tokens: 4,
+          output_tokens: 1,
         }),
         '{broken',
       ].join('\n'),
@@ -898,15 +882,10 @@ describe('CodexSource', () => {
     await fs.appendFile(
       file,
       '\n' +
-        line('2026-10-20T00:00:02Z', {
-          type: 'token_count',
-          info: {
-            last_token_usage: {
-              input_tokens: 7,
-              cached_input_tokens: 2,
-              output_tokens: 1,
-            },
-          },
+        tokenCount('2026-10-20T00:00:02Z', {
+          input_tokens: 7,
+          cached_input_tokens: 2,
+          output_tokens: 1,
         }),
     );
     expect((await source.read('/work', start, end)).contributions).toHaveLength(
@@ -923,16 +902,11 @@ describe('CodexSource', () => {
       path.join(folder, 'rollout-a.jsonl'),
       [
         line('2026-10-20T00:00:00Z', { model: 'gpt-5' }, 'turn_context'),
-        line('2026-10-20T00:00:01Z', {
-          type: 'token_count',
-          info: {
-            last_token_usage: {
-              input_tokens: 100,
-              cached_input_tokens: 30,
-              cache_write_input_tokens: 20,
-              output_tokens: 3,
-            },
-          },
+        tokenCount('2026-10-20T00:00:01Z', {
+          input_tokens: 100,
+          cached_input_tokens: 30,
+          cache_write_input_tokens: 20,
+          output_tokens: 3,
         }),
       ].join('\n'),
     );
@@ -958,20 +932,11 @@ describe('CodexSource', () => {
     const timestamp = '2026-10-20T00:00:01Z';
     await fs.writeFile(
       path.join(await rolloutFolder(), rolloutName('wanted')),
-      JSON.stringify({
-        timestamp,
-        type: 'event_msg',
-        payload: {
-          type: 'token_count',
-          info: {
-            last_token_usage: {
-              input_tokens: 100,
-              cached_input_tokens: 90,
-              cache_write_input_tokens: 20,
-              output_tokens: 3,
-            },
-          },
-        },
+      tokenCount(timestamp, {
+        input_tokens: 100,
+        cached_input_tokens: 90,
+        cache_write_input_tokens: 20,
+        output_tokens: 3,
       }),
     );
     const result = await new CodexSource(home).read(
@@ -989,16 +954,9 @@ describe('CodexSource', () => {
   it('records no model id, not the literal "unknown", before the model is learned', async () => {
     const folder = path.join(home, 'sessions', '2026', '10', '20');
     await fs.mkdir(folder, { recursive: true });
-    const line = (timestamp: string, payload: object, type = 'event_msg') =>
-      JSON.stringify({ timestamp, type, payload });
     await fs.writeFile(
       path.join(folder, 'rollout-a.jsonl'),
-      [
-        line('2026-10-20T00:00:00Z', {
-          type: 'token_count',
-          info: { last_token_usage: { input_tokens: 4, output_tokens: 1 } },
-        }),
-      ].join('\n'),
+      tokenCount('2026-10-20T00:00:00Z', { input_tokens: 4, output_tokens: 1 }),
     );
     const result = await new CodexSource(home).read(
       '',
@@ -1009,6 +967,42 @@ describe('CodexSource', () => {
     expect(result.contributions[0].modelId).toBe('');
   });
 
+  it.each([
+    ['a null model', { model: null }],
+    ['a missing model', {}],
+    ['no payload', undefined],
+    ['an "unknown" model', { model: 'unknown' }],
+    ['a sentinel model', { model: UNATTRIBUTED_MODEL_ID }],
+    ['an invalid model type', { model: 5 }],
+  ])(
+    'clears the model for the requests after a turn_context with %s',
+    async (_name, payload) => {
+      const turn = (value: unknown) =>
+        JSON.stringify({ type: 'turn_context', payload: value });
+      await fs.writeFile(
+        path.join(await rolloutFolder(), rolloutName('wanted')),
+        [
+          turn({ model: 'gpt-5' }),
+          tokenCount('2026-10-20T00:00:01Z', { input_tokens: 1 }),
+          turn(payload),
+          tokenCount('2026-10-20T00:00:02Z', { input_tokens: 2 }),
+          turn({ model: 'gpt-5-codex' }),
+          tokenCount('2026-10-20T00:00:03Z', { input_tokens: 3 }),
+        ].join('\n'),
+      );
+      const result = await new CodexSource(home).read(
+        '',
+        Date.parse('2026-10-20T00:00:00Z'),
+        Date.parse('2026-10-21T00:00:00Z'),
+      );
+      expect(result.contributions).toMatchObject([
+        { modelId: 'gpt-5', inputUncachedTokens: 1 },
+        { modelId: '', inputUncachedTokens: 2 },
+        { modelId: 'gpt-5-codex', inputUncachedTokens: 3 },
+      ]);
+    },
+  );
+
   it('keeps a stable event key when a session is copied to another rollout file', async () => {
     const folder = path.join(home, 'sessions', '2026', '10', '20');
     await fs.mkdir(folder, { recursive: true });
@@ -1018,14 +1012,7 @@ describe('CodexSource', () => {
         type: 'session_meta',
         payload: { id: 'session-1', cwd: '/work' },
       }),
-      JSON.stringify({
-        timestamp: '2026-10-20T00:00:01Z',
-        type: 'event_msg',
-        payload: {
-          type: 'token_count',
-          info: { last_token_usage: { input_tokens: 4, output_tokens: 1 } },
-        },
-      }),
+      tokenCount('2026-10-20T00:00:01Z', { input_tokens: 4, output_tokens: 1 }),
     ].join('\n');
     await fs.writeFile(path.join(folder, 'rollout-a.jsonl'), lines);
     await fs.writeFile(path.join(folder, 'rollout-b.jsonl'), lines);
