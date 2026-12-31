@@ -781,6 +781,7 @@ export class KnowledgeStateService implements MessageHandler {
       if (seq !== this.reviewSeq) return;
       const selected = this._selectedBaseId();
       if (baseId !== undefined && selected !== null && selected !== baseId) {
+        this.closeReview();
         return;
       }
       this._reviewState.set('error');

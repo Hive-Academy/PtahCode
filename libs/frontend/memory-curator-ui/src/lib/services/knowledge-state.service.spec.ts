@@ -887,6 +887,29 @@ describe('KnowledgeStateService', () => {
       expect(service.reviewDocuments()[0].decision).toBe('exclude');
     });
 
+    it('closes a review for a base that is not selected when its read fails', async () => {
+      await service.selectBase('b2');
+
+      const opening = service.openReview('s1', 'b1');
+      reads[0].fail('The read timed out');
+      await opening;
+
+      expect(service.reviewState()).toBe('idle');
+      expect(service.reviewSourceId()).toBeNull();
+    });
+
+    it('closes a review of b1 that was opened again after b2 was chosen when both reads fail', async () => {
+      const first = service.openReview('s1', 'b1');
+      await service.selectBase('b2');
+      const again = service.openReview('s1', 'b1');
+      reads.forEach((read) => read.fail('The read timed out'));
+      await Promise.all([first, again]);
+
+      expect(service.selectedBaseId()).toBe('b2');
+      expect(service.reviewState()).toBe('idle');
+      expect(service.reviewSourceId()).toBeNull();
+    });
+
     it('clears the error of a failed read when the next one succeeds', async () => {
       const failing = service.openReview('s1', 'b1');
       reads[0].fail('The read timed out');
