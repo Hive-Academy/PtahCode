@@ -400,6 +400,8 @@ export class FollowUpQueueService {
   /** Budget advice waits independently of composer traffic and its send-now actions. */
   enqueueBudgetAdvisory(request: BudgetAdvisory): QueuedFollowUpRef | null {
     if (this.budgetAdvisories.has(request.sessionId)) return null;
+    // A bot continues through its own rollover, never the hand-off advisory.
+    if (this.findTab(request.tabId)?.bot) return null;
     const entry: PendingBudgetAdvisory = {
       ...request,
       clientMessageId: request.automatic ? mintAutomaticAdvisoryId() : uuidv4(),

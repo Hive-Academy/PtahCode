@@ -4299,6 +4299,22 @@ describe('ChatViewComponent — session budget banner wiring', () => {
     expect(view.showSessionBudgetBanner()).toBe(false);
   });
 
+  it('shows no banner on a bot tab', () => {
+    const { tab, view } = setup();
+    expect(view.showSessionBudgetBanner()).toBe(true);
+
+    tab.update((current) => ({
+      ...current,
+      bot: {
+        botId: 'bot-1',
+        botName: 'Reviewer',
+        workspaceRoot: '/ws',
+        conversationId: 'conversation-1',
+      },
+    }));
+    expect(view.showSessionBudgetBanner()).toBe(false);
+  });
+
   it('keeps the banner while streaming and binds the live display stage', () => {
     const { tab, view } = setup(
       { ...BUDGET, stage: 'tighten' },

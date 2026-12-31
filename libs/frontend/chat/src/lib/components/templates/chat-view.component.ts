@@ -1395,12 +1395,14 @@ export class ChatViewComponent implements OnDestroy {
    * The budget banner shows on the active tab of the main panel, idle or
    * streaming: the wrap-up message queues like any typed one while a turn runs.
    * The banner itself decides the stage (handoff or limit, not dismissed).
+   * A bot tab never shows it: the bot banner gives the rollover advice.
    */
   protected readonly showSessionBudgetBanner = computed(() => {
     const tab = this.resolvedActiveTab();
     const tabId = this.resolvedTabId();
     return (
       this.resolvedSessionBudget() !== null &&
+      this.resolvedBot() === null &&
       this.mainPanelShowing() &&
       (tab?.status === 'loaded' || tab?.status === 'streaming') &&
       tabId !== null &&

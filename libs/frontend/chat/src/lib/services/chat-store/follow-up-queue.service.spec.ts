@@ -3684,6 +3684,27 @@ describe('FollowUpQueueService', () => {
       return ref?.clientMessageId ?? '';
     };
 
+    it.each([true, false])(
+      'takes no budget advisory for a bot tab (automatic: %s)',
+      async (automatic) => {
+        openBot(S1);
+        const onSettled = jest.fn();
+        const ref = service.enqueueBudgetAdvisory({
+          content: `${HANDOFF_ADVISORY_PREFIX} when this session reached 50M tokens.`,
+          tabId: TAB,
+          sessionId: S1,
+          automatic,
+          isBlocked: () => false,
+          onSettled,
+        });
+        await flush();
+
+        expect(ref).toBeNull();
+        expect(submit).not.toHaveBeenCalled();
+        expect(sendBudgetAdvisory).not.toHaveBeenCalled();
+      },
+    );
+
     it('submits under the tab id before the first turn and keeps the voice flag', async () => {
       openBot();
       const id = await queue();
