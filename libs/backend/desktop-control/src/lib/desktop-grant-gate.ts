@@ -54,7 +54,8 @@ export interface GateContext {
   readonly isApprovalGuardReady: () => boolean;
   readonly readValidNow: () => number | undefined;
   readonly expireIfNeeded: (nowMs: number) => void;
-  readonly resetIdleTimer: (nowMs: number) => void;
+  /** False when no idle timer could be armed: the caller must revoke. */
+  readonly resetIdleTimer: (nowMs: number) => boolean;
   /**
    * Compare-and-set: writes `next` only while the state is still `granted` with
    * the same epoch, consent and lease. Returns false without writing otherwise.
@@ -64,7 +65,8 @@ export interface GateContext {
     grantId: string,
     notify: boolean,
   ) => boolean;
-  readonly triggerIdleExpiryRevoke: (
+  readonly triggerRevocation: (
+    reason: DesktopRevokeReason,
     session: SessionHandle,
     generation: number,
   ) => void;
@@ -143,7 +145,11 @@ export function checkTicketValid(
   }
   const idleExpiresAt = ctx.getIdleExpiresAt();
   if (idleExpiresAt !== undefined && nowMs >= idleExpiresAt) {
-    ctx.triggerIdleExpiryRevoke(consent.session, consent.sessionGeneration);
+    ctx.triggerRevocation(
+      'idle-expired',
+      consent.session,
+      consent.sessionGeneration,
+    );
     return 'expired';
   }
   return undefined;
@@ -249,7 +255,15 @@ export async function authorizeGateOperation(
   if (newlyAcquired) {
     ctx.setActiveLease(lease);
   }
-  ctx.resetIdleTimer(nowMs);
+  if (!ctx.resetIdleTimer(nowMs)) {
+    // A grant without an expiry timer could outlive the user's absence.
+    ctx.triggerRevocation(
+      'backend-failure',
+      consent.session,
+      consent.sessionGeneration,
+    );
+    return deny('backend-failure', consent.sessionLabel, consent.agentId);
+  }
 
   const pendingOp = ctx.opTracker.create(session);
   let onCallerAbort: (() => void) | undefined;

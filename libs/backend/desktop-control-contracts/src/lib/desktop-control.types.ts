@@ -334,7 +334,8 @@ export interface DesktopBackend {
   ): Promise<BackendResult<void>>;
   /**
    * Optional supervised termination fallback invoked by the revocation barrier
-   * after `closeSession` times out (or pending work fails to settle).
+   * after `closeSession` fails, rejects or times out (or pending work fails to
+   * settle).
    * P3 platform backends MUST implement this method so the host can isolate
    * or kill the backend helper before resetting grant state.
    */

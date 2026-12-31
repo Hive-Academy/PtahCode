@@ -38,6 +38,26 @@ describe('DesktopAuditLog', () => {
   const content = (): string =>
     fs.readFileSync(path.join(logsDir, FILE), 'utf8');
 
+  it('reads a function of forbidden roots again for each append', async () => {
+    const roots = [workspaceDir];
+    const liveLog = new DesktopAuditLog({
+      logsDir,
+      forbiddenRoots: () => roots,
+      now: () => NOW,
+    });
+    const entry = {
+      sessionLabel: 'sess-a1b2c3d4',
+      agentId: 'agent-a1b2c3d4',
+      operation: 'click',
+      outcome: 'allowed',
+    } as const;
+    await liveLog.append(entry);
+    const before = content();
+    roots.push(root);
+    await expect(liveLog.append(entry)).rejects.toThrow(/outside workspaces/);
+    expect(content()).toBe(before);
+  });
+
   it('writes one fsynced JSONL entry per operation (including directory sync on create) with only fixed fields', async () => {
     let syncCount = 0;
     const syncedFds: number[] = [];

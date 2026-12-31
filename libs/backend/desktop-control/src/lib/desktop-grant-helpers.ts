@@ -17,7 +17,14 @@ import { MONITOR_ID_PATTERN, isWaitingApprovalKind } from './operations';
 export const MAX_TIMER_DELAY_MS = 2_147_483_647;
 export const MAX_BOUNDED_RETIRED_ENTRIES = 256;
 
-const SAFE_WINDOW_TEXT_PATTERN = /^[\x20-\x7E]{1,128}$/;
+/** In UTF-16 units. A longer title or application name is cut, not refused. */
+const MAX_WINDOW_TEXT_LENGTH = 128;
+/**
+ * Refuses control, format (bidi controls, zero width, BOM), surrogate,
+ * private-use and unassigned characters, and line or paragraph separators:
+ * they could hide or reorder the target that the user confirms.
+ */
+const UNSAFE_WINDOW_TEXT_PATTERN = /[\p{C}\p{Zl}\p{Zp}]/u;
 const VALID_CAPTURE_MIME_TYPES: ReadonlySet<DesktopCaptureProof['mimeType']> =
   new Set(['image/png', 'image/jpeg']);
 
@@ -71,6 +78,13 @@ export function normalizeClasses(
   return Object.freeze(ordered);
 }
 
+function clampWindowText(raw: string): string {
+  const text = raw.trim();
+  if (text.length <= MAX_WINDOW_TEXT_LENGTH) return text;
+  // Do not leave the first half of a surrogate pair at the cut.
+  return text.slice(0, MAX_WINDOW_TEXT_LENGTH).replace(/[\uD800-\uDBFF]$/, '');
+}
+
 export function validateWindowInfo(
   raw: unknown,
 ): DesktopActiveWindow | undefined {
@@ -80,14 +94,14 @@ export function validateWindowInfo(
   if (typeof rawTitle !== 'string' || typeof rawApp !== 'string') {
     return undefined;
   }
-  const title = rawTitle.trim().slice(0, 128);
-  const application = rawApp.trim().slice(0, 128);
+  const title = clampWindowText(rawTitle);
+  const application = clampWindowText(rawApp);
   if (title.length === 0 && application.length === 0) {
     return undefined;
   }
   if (
-    (title.length > 0 && !SAFE_WINDOW_TEXT_PATTERN.test(title)) ||
-    (application.length > 0 && !SAFE_WINDOW_TEXT_PATTERN.test(application))
+    UNSAFE_WINDOW_TEXT_PATTERN.test(title) ||
+    UNSAFE_WINDOW_TEXT_PATTERN.test(application)
   ) {
     return undefined;
   }

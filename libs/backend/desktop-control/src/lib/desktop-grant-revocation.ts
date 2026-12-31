@@ -107,7 +107,6 @@ export async function settleAndCloseBackend(params: {
 
   let settleTimedOut = !settled || params.opTracker.size > 0;
   let closeFailed = false;
-  let closeTimedOut = false;
   let recoveryHint: DesktopRecoveryHint | undefined;
 
   if (!settleTimedOut && params.revokingSession !== undefined) {
@@ -120,7 +119,6 @@ export async function settleAndCloseBackend(params: {
       params.barrierEpoch,
       target,
     );
-    closeTimedOut = outcome === 'timeout';
     closeFailed = outcome !== 'ok';
   }
 
@@ -137,7 +135,7 @@ export async function settleAndCloseBackend(params: {
     if (typeof terminateFn !== 'function') {
       closeFailed = true;
       recoveryHint = 'restart-required';
-    } else if (closeTimedOut || settleTimedOut) {
+    } else {
       const target = params.revokingSession;
       const termOutcome = await runBoundedBackendLifecycle(
         () => terminateFn.call(params.backend, target),

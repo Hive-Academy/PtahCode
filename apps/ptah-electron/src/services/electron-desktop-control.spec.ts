@@ -302,6 +302,54 @@ describe('ElectronDesktopControl', () => {
   });
 });
 
+describe('createElectronDesktopControl session generation', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('runs an operation after a second consent of the same session', async () => {
+    // The adapter does not expose its grant, so take it from the gate it builds.
+    const asGate = jest.spyOn(DesktopGrantService.prototype, 'asGate');
+    const typeText = jest.fn(async (): Promise<BackendResult<void>> => ({
+      ok: true,
+      value: undefined,
+    }));
+    const { port } = createControlWithFakes({
+      platform: 'linux',
+      backend: createNullBackendWithOverrides({
+        getCapabilities: async () => {
+          const caps: Partial<Record<DesktopOperation, BackendCapability>> = {};
+          for (const op of DESKTOP_OPERATIONS) caps[op] = true;
+          return caps as Readonly<Record<DesktopOperation, BackendCapability>>;
+        },
+        closeSession: async () => ({ ok: true, value: undefined }),
+        typeText,
+      }),
+    });
+    const grant = asGate.mock.contexts[0] as DesktopGrantService;
+    const session = toSessionHandle('session-consented-twice');
+    const source = { kind: 'desktop' } as const;
+    const classes = ['input'] as const;
+
+    for (const sessionGeneration of [1, 2]) {
+      const challenge = grant.requestChallenge(
+        { session, sessionGeneration, classes },
+        source,
+      );
+      if (!challenge.ok) throw new Error(challenge.refusal.reason);
+      const { challengeId, epoch } = challenge.value;
+      const consent = grant.answerChallenge(
+        { challengeId, epoch, session, sessionGeneration, classes },
+        source,
+      );
+      if (!consent.ok) throw new Error(consent.refusal.reason);
+      expect(await port.typeText(session, { text: 'hello' })).toMatchObject({
+        ok: true,
+      });
+      await grant.revoke('user-stop');
+    }
+    expect(typeText).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('createElectronDesktopControl grant end', () => {
   afterEach(() => jest.restoreAllMocks());
 

@@ -336,6 +336,14 @@ export class DesktopGrantService implements DesktopGrantPort {
     }
   }
 
+  /**
+   * Generation of the last consent request of `session`, read for each
+   * operation. Undefined for a session that is unknown or has ended.
+   */
+  getSessionGeneration(session: SessionHandle): number | undefined {
+    return this.store.getSessionGeneration(session);
+  }
+
   noteWaitingApproval(
     approvalName: DesktopWaitingApprovalKind | undefined,
   ): void {
@@ -455,8 +463,8 @@ export class DesktopGrantService implements DesktopGrantPort {
         }
         return true;
       },
-      triggerIdleExpiryRevoke: (session, generation) => {
-        void this.runRevocationBarrier('idle-expired', session, generation);
+      triggerRevocation: (reason, session, generation) => {
+        void this.runRevocationBarrier(reason, session, generation);
       },
       generateUniqueId: (prefix) => this.generateUniqueId(prefix),
     };
@@ -743,16 +751,17 @@ export class DesktopGrantService implements DesktopGrantPort {
     return prep.ok ? { ...prep, expiresAt } : prep;
   }
 
-  private resetIdleTimer(fromMs: number): void {
+  private resetIdleTimer(fromMs: number): boolean {
     const startEpoch = this.epoch;
     const expiresAt = fromMs + this.idleTimeoutMs;
     this.idleExpiresAt = expiresAt;
-    this.timersMgr.scheduleIdle(
+    const scheduled = this.timersMgr.scheduleIdle(
       this.idleTimeoutMs,
       this.createIdleCallback(startEpoch, expiresAt),
     );
     // A timer hook called Stop: drop the timer that was armed after its cleanup.
     if (this.epoch !== startEpoch) this.timersMgr.clearIdle();
+    return scheduled;
   }
 
   private takeMatchingHandoffWaiter(

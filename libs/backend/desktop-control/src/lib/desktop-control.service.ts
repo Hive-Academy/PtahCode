@@ -47,10 +47,7 @@ import {
   parseScrollArgs,
   parseTypeTextArgs,
 } from './desktop-control-validators';
-import {
-  boundedMapSet,
-  validatePositiveTimeout,
-} from './desktop-grant-helpers';
+import { validatePositiveTimeout } from './desktop-grant-helpers';
 import {
   DEFAULT_UNREF_TIMERS,
   type DesktopTimerControl,
@@ -69,10 +66,11 @@ export interface DesktopControlServiceOptions {
   readonly timers?: DesktopTimerControl;
   readonly onBackendFailure?: (operation: DesktopOperation) => unknown;
   readonly now?: () => number;
-  readonly getSessionGeneration?: (
-    session: SessionHandle,
-  ) => number | undefined;
-  readonly sessionGeneration?: number;
+  /**
+   * Current generation of a session, read for each operation. An undefined or
+   * invalid answer refuses the operation.
+   */
+  readonly getSessionGeneration: (session: SessionHandle) => number | undefined;
 }
 
 const HOST_SESSION_LABEL_PATTERN = /^(sess|unconsented)-[0-9a-f]{8,16}$/;
@@ -137,11 +135,9 @@ export class DesktopControlService implements DesktopControlPort {
   private readonly timers: DesktopTimerControl;
   private readonly onBackendFailure?: (operation: DesktopOperation) => unknown;
   private readonly now: () => number;
-  private readonly getSessionGeneration?: (
+  private readonly getSessionGeneration: (
     session: SessionHandle,
   ) => number | undefined;
-  private readonly fixedSessionGeneration?: number;
-  private readonly knownGenerations = new Map<SessionHandle, number>();
 
   constructor(
     private readonly backend: DesktopBackend,
@@ -163,7 +159,6 @@ export class DesktopControlService implements DesktopControlPort {
     this.onBackendFailure = options?.onBackendFailure;
     this.now = options?.now ?? ((): number => Date.now());
     this.getSessionGeneration = options?.getSessionGeneration;
-    this.fixedSessionGeneration = options?.sessionGeneration;
   }
 
   getCapabilities(signal?: AbortSignal): Promise<DesktopCapabilities> {
@@ -583,13 +578,6 @@ export class DesktopControlService implements DesktopControlPort {
         );
       }
       auth = gateDecision;
-      if (
-        !this.getSessionGeneration &&
-        this.fixedSessionGeneration === undefined &&
-        typeof auth.sessionGeneration === 'number'
-      ) {
-        boundedMapSet(this.knownGenerations, session, auth.sessionGeneration);
-      }
 
       const sessionLabel = sanitizeSessionLabel(auth.sessionLabel, session);
       const agentId = sanitizeAgentId(auth.agentId, session);
@@ -660,21 +648,18 @@ export class DesktopControlService implements DesktopControlPort {
     }
   }
 
-  private resolveSessionGeneration(session: SessionHandle): number | undefined {
-    if (this.getSessionGeneration) {
-      try {
-        const gen = this.getSessionGeneration(session);
-        return typeof gen === 'number' && Number.isSafeInteger(gen) && gen >= 0
-          ? gen
-          : -1;
-      } catch {
-        return -1;
-      }
+  /** The session generation, or -1, which no grant matches. */
+  private resolveSessionGeneration(session: SessionHandle): number {
+    try {
+      const gen = this.getSessionGeneration(session);
+      return typeof gen === 'number' && Number.isSafeInteger(gen) && gen >= 0
+        ? gen
+        : -1;
+    } catch {
+      // degradation-audit: optional-capability - a lookup that throws gives no
+      // generation, so the gate refuses the operation.
+      return -1;
     }
-    if (this.fixedSessionGeneration !== undefined) {
-      return this.fixedSessionGeneration;
-    }
-    return this.knownGenerations.get(session);
   }
 
   private revalidateGrant(

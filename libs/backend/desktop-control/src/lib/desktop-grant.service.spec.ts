@@ -2532,7 +2532,7 @@ describe('DesktopGrantService', () => {
       refusal: { reason: 'paused-for-user' },
     });
 
-    // 4. Throwing setTimeout during beginHandoff leaves opTracker empty and state cleanly granted.
+    // 4. Throwing setTimeout during beginHandoff revokes: the idle timer is already gone.
     let throwNextSetTimeout = false;
     const failTimerSvc = new DesktopGrantService({
       backend: createFakeGrantBackend(),
@@ -2559,7 +2559,9 @@ describe('DesktopGrantService', () => {
       ok: false,
       refusal: { reason: 'backend-failure' },
     });
-    expect(failTimerSvc.getState().status).toBe('granted');
+    expect(failTimerSvc.getState().status).not.toBe('granted');
+    await flushMicrotasks();
+    expect(failTimerSvc.getState().status).not.toBe('granted');
     expect(await failTimerSvc.revoke('user-stop')).toEqual({
       ok: true,
       value: undefined,
@@ -2954,7 +2956,7 @@ describe('DesktopGrantService', () => {
         backend,
         'linux',
         service.asGate(),
-        { auditLog, now: () => 1_000, sessionGeneration: 1 },
+        { auditLog, now: () => 1_000, getSessionGeneration: () => 1 },
       );
       const held = await service.asGate().authorize(sessionA, 'input');
       if (!held.ok) throw new Error('expected holder');
@@ -2992,6 +2994,221 @@ describe('DesktopGrantService', () => {
         lookup.mockRestore();
       }
       await service.revoke('user-stop');
+    });
+  });
+
+  describe('a timer that cannot be armed', () => {
+    function createWithTimers(overrides: Partial<DesktopBackend> = {}) {
+      const timers = { broken: false };
+      const backend = createFakeGrantBackend(overrides);
+      const service = new DesktopGrantService({
+        backend,
+        approvalGuardProbe: READY_PROBE,
+        auditLog: createNoopAuditLog(),
+        timers: {
+          setTimeout: (cb, ms) => {
+            if (timers.broken) throw new Error('setTimeout boom');
+            return globalThis.setTimeout(cb, ms);
+          },
+          clearTimeout: (h) =>
+            globalThis.clearTimeout(h as ReturnType<typeof setTimeout>),
+        },
+      });
+      grantViaChallenge(service, sessionA, 1);
+      return { timers, backend, service };
+    }
+
+    it('denies the operation and revokes when the idle timer refresh fails', async () => {
+      jest.useFakeTimers();
+      const { timers, backend, service } = createWithTimers();
+
+      timers.broken = true;
+      const decision = await service.asGate().authorize(sessionA, 'input');
+      expect(decision).toMatchObject({ ok: false, reason: 'backend-failure' });
+      expect(service.getState().status).not.toBe('granted');
+
+      await flushMicrotasks();
+      expect(backend.closedSessions).toEqual([sessionA]);
+
+      timers.broken = false;
+      await jest.advanceTimersByTimeAsync(DEFAULT_IDLE_TIMEOUT_MS + 1);
+      expect(service.getState().status).not.toBe('granted');
+      expect(await service.asGate().authorize(sessionA, 'input')).toMatchObject(
+        { ok: false },
+      );
+    });
+
+    it('revokes when a failed handoff cannot re-arm the idle timer', async () => {
+      const holder: { timers?: { broken: boolean } } = {};
+      const { timers, backend, service } = createWithTimers({
+        async readActiveWindow() {
+          if (holder.timers) holder.timers.broken = true;
+          return { ok: false, code: 'backend-failure' };
+        },
+      });
+      holder.timers = timers;
+      const auth = await service.asGate().authorize(sessionA, 'input');
+      if (auth.ok) auth.release();
+
+      expect(
+        await service.beginHandoff(sessionA, 1, DESKTOP_SOURCE),
+      ).toMatchObject({ ok: false, refusal: { reason: 'backend-failure' } });
+      expect(timers.broken).toBe(true);
+      await flushMicrotasks();
+      expect(service.getState().status).not.toBe('granted');
+      expect(backend.closedSessions).toEqual([sessionA]);
+    });
+
+    it('revokes when the handoff timer cannot be armed', async () => {
+      const { timers, backend, service } = createWithTimers();
+      const auth = await service.asGate().authorize(sessionA, 'input');
+      if (auth.ok) auth.release();
+
+      timers.broken = true;
+      expect(
+        await service.beginHandoff(sessionA, 1, DESKTOP_SOURCE),
+      ).toMatchObject({ ok: false, refusal: { reason: 'backend-failure' } });
+      await flushMicrotasks();
+      expect(service.getState().status).not.toBe('granted');
+      expect(backend.closedSessions).toEqual([sessionA]);
+    });
+  });
+
+  describe('a close that fails before its timeout', () => {
+    const failures: ReadonlyArray<
+      readonly [string, () => Promise<BackendResult<void>>]
+    > = [
+      ['answers not ok', async () => ({ ok: false, code: 'backend-failure' })],
+      ['rejects', () => Promise.reject(new Error('close boom'))],
+    ];
+
+    it.each(failures)(
+      'terminates and returns to idle when closeSession %s',
+      async (_name, closeSession) => {
+        const terminate = jest.fn(async (): Promise<BackendResult<void>> => ({
+          ok: true,
+          value: undefined,
+        }));
+        const service = new DesktopGrantService({
+          backend: createFakeGrantBackend({ closeSession, terminate }),
+          approvalGuardProbe: READY_PROBE,
+          auditLog: createNoopAuditLog(),
+        });
+        grantViaChallenge(service, sessionA, 1);
+        expect(await service.revoke('user-stop')).toEqual({
+          ok: true,
+          value: undefined,
+        });
+        expect(terminate).toHaveBeenCalledTimes(1);
+        expect(terminate).toHaveBeenCalledWith(sessionA);
+        expect(service.getState().status).toBe('idle');
+        expect(service.getState().recoveryHint).toBeUndefined();
+      },
+    );
+
+    it.each(failures)(
+      'asks for a restart when closeSession %s and terminate fails',
+      async (_name, closeSession) => {
+        const service = new DesktopGrantService({
+          backend: createFakeGrantBackend({
+            closeSession,
+            terminate: async () => ({ ok: false, code: 'backend-failure' }),
+          }),
+          approvalGuardProbe: READY_PROBE,
+          auditLog: createNoopAuditLog(),
+        });
+        grantViaChallenge(service, sessionA, 1);
+        expect(await service.revoke('user-stop')).toMatchObject({
+          ok: false,
+          refusal: { reason: 'backend-failure' },
+        });
+        expect(service.getState()).toMatchObject({
+          status: 'revoking',
+          recoveryHint: 'restart-required',
+        });
+      },
+    );
+  });
+
+  describe('handoff window text', () => {
+    async function handoffTo(title: string, application = 'Browser') {
+      const service = new DesktopGrantService({
+        backend: createFakeGrantBackend({
+          readActiveWindow: async () => ({
+            ok: true,
+            value: { title, application },
+          }),
+        }),
+        approvalGuardProbe: READY_PROBE,
+        auditLog: createNoopAuditLog(),
+      });
+      grantViaChallenge(service, sessionA, 1);
+      const auth = await service.asGate().authorize(sessionA, 'input');
+      if (auth.ok) auth.release();
+      const started = await service.beginHandoff(sessionA, 1, DESKTOP_SOURCE);
+      const target = service.getLocalHandoffTarget(DESKTOP_SOURCE);
+      await service.revoke('user-stop');
+      return { started, target };
+    }
+
+    it.each([
+      ['an em dash', 'Sign in \u2014 Mozilla Firefox'],
+      [
+        'Arabic',
+        '\u062a\u0633\u062c\u064a\u0644 \u0627\u0644\u062f\u062e\u0648\u0644',
+      ],
+      ['CJK', '\u767b\u5f55 - \u6d4f\u89c8\u5668'],
+      ['an astral character', 'Inbox \u{1F4E5}'],
+    ])('accepts a title with %s', async (_name, title) => {
+      const { started, target } = await handoffTo(title);
+      expect(started.ok).toBe(true);
+      expect(target).toEqual({
+        ok: true,
+        value: { title, application: 'Browser' },
+      });
+    });
+
+    it.each([
+      ['a C0 control', '\u0007'],
+      ['a line feed', '\n'],
+      ['DEL', '\u007f'],
+      ['a C1 control', '\u0085'],
+      ['a left-to-right mark', '\u200e'],
+      ['a right-to-left mark', '\u200f'],
+      ['an Arabic letter mark', '\u061c'],
+      ['a bidi embedding', '\u202a'],
+      ['a bidi override', '\u202e'],
+      ['a bidi isolate', '\u2066'],
+      ['a pop isolate', '\u2069'],
+      ['a zero width space', '\u200b'],
+      ['a zero width joiner', '\u200d'],
+      ['a word joiner', '\u2060'],
+      ['a BOM', '\ufeff'],
+      ['a soft hyphen', '\u00ad'],
+      ['a tag character', '\u{E0041}'],
+      ['a private-use character', '\ue000'],
+      ['an unassigned character', '\u0378'],
+      ['a lone surrogate', '\ud800'],
+      ['a line separator', '\u2028'],
+    ])('refuses a title or an application with %s', async (_name, char) => {
+      for (const { started } of [
+        await handoffTo(`Sign${char}in`),
+        await handoffTo('Sign in', `Brow${char}ser`),
+      ]) {
+        expect(started).toMatchObject({
+          ok: false,
+          refusal: { reason: 'backend-failure' },
+        });
+      }
+    });
+
+    it('cuts a title at 128 UTF-16 units without splitting a surrogate pair', async () => {
+      const long = await handoffTo('\u00e9'.repeat(129));
+      expect(long.target).toMatchObject({
+        value: { title: '\u00e9'.repeat(128) },
+      });
+      const split = await handoffTo(`${'a'.repeat(127)}\u{1F4E5}`);
+      expect(split.target).toMatchObject({ value: { title: 'a'.repeat(127) } });
     });
   });
 });

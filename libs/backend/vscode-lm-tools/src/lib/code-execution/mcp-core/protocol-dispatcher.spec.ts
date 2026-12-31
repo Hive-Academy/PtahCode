@@ -13070,7 +13070,7 @@ function createGrantedService(
   if (!consent.ok) throw new Error(consent.refusal.reason);
   return new DesktopControlService(backend, 'linux', grant.asGate(), {
     auditLog,
-    sessionGeneration: 1,
+    getSessionGeneration: (handle) => grant.getSessionGeneration(handle),
     ...(onBackendFailure ? { onBackendFailure } : {}),
   });
 }

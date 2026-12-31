@@ -119,7 +119,10 @@ describe('NullDesktopBackend', () => {
           backend,
           platform,
           grantService.asGate(),
-          { auditLog },
+          {
+            auditLog,
+            getSessionGeneration: (s) => grantService.getSessionGeneration(s),
+          },
         );
         const caps = await service.getCapabilities();
         expect(caps.platform).toBe(platform);

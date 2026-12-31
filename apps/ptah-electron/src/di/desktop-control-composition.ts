@@ -55,7 +55,11 @@ export function registerDesktopControl(
         logsDir: path.join(app.getPath('logs'), 'desktop-control'),
         // The code folder of the app is always there, also with no open folder.
         // An agent must not own the log, so an open parent folder is refused.
-        forbiddenRoots: [extensionPath, ...workspace.getWorkspaceFolders()],
+        // Folders are restored or added after this setup: read them each time.
+        forbiddenRoots: () => [
+          extensionPath,
+          ...workspace.getWorkspaceFolders(),
+        ],
       }),
     });
     // No Codex App Server process starts while a grant is active. The class

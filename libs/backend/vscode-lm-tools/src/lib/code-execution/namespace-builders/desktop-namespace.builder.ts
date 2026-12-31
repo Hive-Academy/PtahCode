@@ -48,6 +48,7 @@ function buildFallbackPort(): DesktopControlPort {
   return new CapabilityFirstDesktopPort(
     new DesktopControlService(backend, resolveHostPlatform(), closed.asGate(), {
       auditLog,
+      getSessionGeneration: (session) => closed.getSessionGeneration(session),
     }),
   );
 }

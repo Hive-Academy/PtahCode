@@ -5,6 +5,7 @@ jest.mock('electron', () => ({
 
 import * as fs from 'node:fs';
 import { app } from 'electron';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import ts from 'typescript';
 import { container as rootContainer, type DependencyContainer } from 'tsyringe';
@@ -20,6 +21,7 @@ import {
   DESKTOP_CAPABILITIES_TOKEN,
   type IDesktopCapabilities,
 } from '@ptah-extension/vscode-lm-tools';
+import * as electronDesktopControl from '../services/electron-desktop-control';
 import {
   registerDesktopControl,
   releaseDesktopControlSpawnGate,
@@ -237,6 +239,41 @@ describe('desktop-control DI composition', () => {
     registerDesktopControl(child, logger, 'linux');
     expect(logger.error).toHaveBeenCalledTimes(1);
     expect(child.isRegistered(DESKTOP_CAPABILITIES_TOKEN)).toBe(false);
+  });
+
+  it('refuses the audit log once a folder opened after the setup contains it', async () => {
+    const root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-composition-')),
+    );
+    const getPath = jest.spyOn(app, 'getPath').mockReturnValue(root);
+    const create = jest.spyOn(
+      electronDesktopControl,
+      'createElectronDesktopControl',
+    );
+    try {
+      const folders: string[] = [];
+      registerDesktopControl(
+        createContainer(folders),
+        createMockLogger(),
+        'linux',
+      );
+      const { auditLog } = create.mock.calls[0][0];
+      const entry = {
+        sessionLabel: 'sess-a1b2c3d4',
+        agentId: 'agent-a1b2c3d4',
+        operation: 'click',
+        outcome: 'allowed',
+      } as const;
+      await expect(auditLog.append(entry)).resolves.toBeUndefined();
+      folders.push(root);
+      await expect(auditLog.append(entry)).rejects.toThrow(
+        /outside workspaces/,
+      );
+    } finally {
+      create.mockRestore();
+      getPath.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('degrades without throwing and logs at error when container registration fails', () => {

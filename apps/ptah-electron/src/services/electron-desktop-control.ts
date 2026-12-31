@@ -120,6 +120,7 @@ export function createElectronDesktopControl(
   });
   const service = new DesktopControlService(backend, platform, grant.asGate(), {
     auditLog,
+    getSessionGeneration: (session) => grant.getSessionGeneration(session),
     onBackendFailure: (operation: DesktopOperation): unknown =>
       logger.warn('[ElectronDesktopControl] Desktop backend operation failed', {
         operation,

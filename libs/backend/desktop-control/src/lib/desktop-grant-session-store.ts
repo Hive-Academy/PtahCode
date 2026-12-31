@@ -69,6 +69,12 @@ export class DesktopGrantSessionStore {
     return this.sessionGenerations.get(session) === generation;
   }
 
+  getSessionGeneration(session: SessionHandle): number | undefined {
+    return this.isHandleRetired(session)
+      ? undefined
+      : this.sessionGenerations.get(session);
+  }
+
   canUseHandleForGeneration(
     session: SessionHandle,
     generation: number,

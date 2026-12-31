@@ -89,7 +89,8 @@ export interface HandoffPortContext {
   ) =>
     | { readonly ok: true; readonly token: number; readonly expiresAt: number }
     | { readonly ok: false };
-  readonly resetIdleTimer: (nowMs: number) => void;
+  /** False when no idle timer could be armed: the caller must revoke. */
+  readonly resetIdleTimer: (nowMs: number) => boolean;
   readonly getIdleExpiresAt: () => number | undefined;
   readonly scheduleHandoffTimer: (
     handoffId: string,
@@ -274,13 +275,9 @@ export async function handleBeginHandoff(
     deadline,
   );
   if (!timerScheduled) {
-    restoreGrantedAfterHandoffFailure(
-      ctx,
-      startEpoch,
-      handoffId,
-      consent,
-      lease,
-    );
+    // The idle timer is already gone, so the grant has no expiry left. The
+    // barrier also settles the waiter and retires the handoff ID.
+    void ctx.runRevocation('backend-failure', session, sessionGeneration);
     return refuseHandoff('backend-failure');
   }
   if (
@@ -356,14 +353,18 @@ export async function handleBeginHandoff(
     },
     isApprovalGuardReady: () => ctx.isApprovalGuardReady(),
     runRevocation: ctx.runRevocation,
-    restoreGranted: () =>
+    restoreGranted: () => {
+      // The restore revokes when it cannot arm the idle timer, and that barrier
+      // must not wait for the ticket of this handoff.
+      ctx.opTracker.release(handoffOp);
       restoreGrantedAfterHandoffFailure(
         ctx,
         startEpoch,
         handoffId,
         consent,
         lease,
-      ),
+      );
+    },
     commitReady: (target: DesktopActiveWindow) => {
       const currentHandoff = ctx.getActiveHandoff();
       const currentConsent = ctx.getActiveConsent();
@@ -565,7 +566,14 @@ function restoreGrantedAfterHandoffFailure(
   }
 
   waiter?.resolve('refused');
-  ctx.resetIdleTimer(ctx.safeNowOrZero());
+  if (!ctx.resetIdleTimer(ctx.safeNowOrZero())) {
+    void ctx.runRevocation(
+      'backend-failure',
+      consent.session,
+      consent.sessionGeneration,
+    );
+    return;
+  }
   if (
     ctx.getEpoch() !== startEpoch ||
     ctx.getStatus() !== 'handoff' ||

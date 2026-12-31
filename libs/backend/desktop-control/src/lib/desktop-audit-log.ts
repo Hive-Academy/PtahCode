@@ -40,8 +40,11 @@ export type DesktopAuditFs = Pick<
 export interface DesktopAuditLogDeps {
   /** Must be an absolute path outside every workspace. */
   readonly logsDir: string;
-  /** Required non-empty list of workspace/forbidden absolute root paths. */
-  readonly forbiddenRoots: readonly string[];
+  /**
+   * Non-empty list of workspace/forbidden absolute root paths. Pass a function
+   * when the list can change: it is read again for each append.
+   */
+  readonly forbiddenRoots: readonly string[] | (() => readonly string[]);
   readonly now?: () => Date;
   readonly fs?: DesktopAuditFs;
   readonly retentionDays?: number;
@@ -118,8 +121,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function validateLogsDir(
   logsDir: string,
-  forbiddenRoots: readonly string[],
+  roots: DesktopAuditLogDeps['forbiddenRoots'],
 ): string {
+  const forbiddenRoots = typeof roots === 'function' ? roots() : roots;
   if (typeof logsDir !== 'string' || logsDir.trim().length === 0) {
     throw new Error('Desktop audit logs directory must be non-empty.');
   }
@@ -164,6 +168,7 @@ function validateLogsDir(
  */
 export class DesktopAuditLog implements DesktopAuditWriter {
   private readonly logsDir: string;
+  private readonly forbiddenRoots: DesktopAuditLogDeps['forbiddenRoots'];
   private readonly now: () => Date;
   private readonly fs: DesktopAuditFs;
   private readonly retentionDays: number;
@@ -174,6 +179,7 @@ export class DesktopAuditLog implements DesktopAuditWriter {
       throw new Error('DesktopAuditLogDeps is required.');
     }
     this.logsDir = validateLogsDir(deps.logsDir, deps.forbiddenRoots);
+    this.forbiddenRoots = deps.forbiddenRoots;
     this.now = deps.now ?? ((): Date => new Date());
     this.fs = deps.fs ?? nodeFs;
 
@@ -247,6 +253,7 @@ export class DesktopAuditLog implements DesktopAuditWriter {
   }
 
   private appendSyncInternal(entry: DesktopAuditEntry): void {
+    validateLogsDir(this.logsDir, this.forbiddenRoots);
     const time = this.readValidNow();
     const record = this.toRecord(entry, time);
     const line = Buffer.from(`${JSON.stringify(record)}\n`, 'utf8');

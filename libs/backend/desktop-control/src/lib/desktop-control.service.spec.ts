@@ -91,7 +91,11 @@ function createGrantedControlService(
     backend,
     platform,
     grantService.asGate(),
-    { ...options, auditLog },
+    {
+      getSessionGeneration: (s) => grantService.getSessionGeneration(s),
+      ...options,
+      auditLog,
+    },
   );
   return { service, grantService };
 }
@@ -1567,7 +1571,10 @@ describe('DesktopControlService', () => {
             backend,
             'linux',
             grantService as unknown as DesktopGrantGate,
-            { auditLog: createNoopAuditLog() },
+            {
+              auditLog: createNoopAuditLog(),
+              getSessionGeneration: () => 1,
+            },
           ),
       ).toThrow(/DesktopGrantGate/);
 
@@ -1583,7 +1590,10 @@ describe('DesktopControlService', () => {
             backend,
             'linux',
             fabricated as unknown as DesktopGrantGate,
-            { auditLog: createNoopAuditLog() },
+            {
+              auditLog: createNoopAuditLog(),
+              getSessionGeneration: () => 1,
+            },
           ),
       ).toThrow(/DesktopGrantGate/);
       expect(
@@ -1592,7 +1602,10 @@ describe('DesktopControlService', () => {
             backend,
             'linux',
             Object.freeze(fabricated) as unknown as DesktopGrantGate,
-            { auditLog: createNoopAuditLog() },
+            {
+              auditLog: createNoopAuditLog(),
+              getSessionGeneration: () => 1,
+            },
           ),
       ).toThrow(/DesktopGrantGate/);
     });
@@ -1638,6 +1651,7 @@ describe('DesktopControlService', () => {
         'linux',
         grantService.asGate(),
         {
+          getSessionGeneration: (s) => grantService.getSessionGeneration(s),
           auditLog: {
             append: (() =>
               undefined) as unknown as DesktopAuditWriter['append'],
@@ -1656,6 +1670,7 @@ describe('DesktopControlService', () => {
         'linux',
         grantService.asGate(),
         {
+          getSessionGeneration: (s) => grantService.getSessionGeneration(s),
           auditLog: {
             async append() {
               throw new Error('ECHO-SECRET-123 async reject');
@@ -1682,6 +1697,7 @@ describe('DesktopControlService', () => {
         'linux',
         grantService.asGate(),
         {
+          getSessionGeneration: (s) => grantService.getSessionGeneration(s),
           auditLog: {
             append: () => new Promise<void>(() => undefined),
           },
@@ -1768,7 +1784,10 @@ describe('DesktopControlService', () => {
           wrappedBackend,
           'linux',
           grantService.asGate(),
-          { auditLog },
+          {
+            getSessionGeneration: (s) => grantService.getSessionGeneration(s),
+            auditLog,
+          },
         );
 
         const invokeOp = (svc: DesktopControlService) => {
@@ -1866,7 +1885,11 @@ describe('DesktopControlService', () => {
         backend,
         'linux',
         grantService.asGate(),
-        { auditLog: spyAudit, now: () => nowMs },
+        {
+          getSessionGeneration: (s) => grantService.getSessionGeneration(s),
+          auditLog: spyAudit,
+          now: () => nowMs,
+        },
       );
       const unsubStop = grantService.onStateChange((st) => {
         if (st.status === 'granted' && st.holder) {
@@ -1941,7 +1964,11 @@ describe('DesktopControlService', () => {
         backend,
         'linux',
         grantService.asGate(),
-        { auditLog: createNoopAuditLog(), now: () => nowMs },
+        {
+          getSessionGeneration: (s) => grantService.getSessionGeneration(s),
+          auditLog: createNoopAuditLog(),
+          now: () => nowMs,
+        },
       );
       const revokingParams = {
         get point(): { x: number; y: number } {
@@ -1969,6 +1996,7 @@ describe('DesktopControlService', () => {
         'linux',
         grantService.asGate(),
         {
+          getSessionGeneration: (s) => grantService.getSessionGeneration(s),
           auditLog: {
             async append() {
               void grantService.revoke('user-stop');
@@ -1997,6 +2025,7 @@ describe('DesktopControlService', () => {
         'linux',
         grantService.asGate(),
         {
+          getSessionGeneration: (s) => grantService.getSessionGeneration(s),
           auditLog: {
             async append() {
               nowMs += 2_000;
@@ -2044,7 +2073,10 @@ describe('DesktopControlService', () => {
         capRaceBackend,
         'linux',
         capRaceGrant.asGate(),
-        { auditLog: createNoopAuditLog() },
+        {
+          getSessionGeneration: (s) => capRaceGrant.getSessionGeneration(s),
+          auditLog: createNoopAuditLog(),
+        },
       );
       const capRaceOp = capRaceSvc.click(sessCapRace, {
         button: 'left',
@@ -2111,7 +2143,10 @@ describe('DesktopControlService', () => {
           backend,
           'linux',
           grantService.asGate(),
-          { auditLog },
+          {
+            getSessionGeneration: (s) => grantService.getSessionGeneration(s),
+            auditLog,
+          },
         );
 
         const opPromise = service.typeText(session, { text: 'deferred' });
@@ -2208,7 +2243,10 @@ describe('DesktopControlService', () => {
           backend,
           'linux',
           grantService.asGate(),
-          { auditLog },
+          {
+            getSessionGeneration: (s) => grantService.getSessionGeneration(s),
+            auditLog,
+          },
         );
 
         const secretTyped = 'TOP-SECRET-VALUE-999';
@@ -2281,7 +2319,10 @@ describe('DesktopControlService', () => {
           backend,
           'linux',
           grantService.asGate(),
-          { auditLog: failingAudit },
+          {
+            getSessionGeneration: (s) => grantService.getSessionGeneration(s),
+            auditLog: failingAudit,
+          },
         );
         const clicksBefore = backend.calls.click;
         const refused = await failClosedService.click(session, {
@@ -2411,7 +2452,10 @@ describe('DesktopControlService', () => {
           echoingBackend,
           'linux',
           grantService.asGate(),
-          { auditLog },
+          {
+            getSessionGeneration: (s) => grantService.getSessionGeneration(s),
+            auditLog,
+          },
         );
 
         const unconsented = await service.click(secretSession, {
@@ -2561,7 +2605,11 @@ describe('DesktopControlService', () => {
         backend,
         'linux',
         grantService.asGate(),
-        { auditLog: createNoopAuditLog(), now: () => nowMs },
+        {
+          getSessionGeneration: (s) => grantService.getSessionGeneration(s),
+          auditLog: createNoopAuditLog(),
+          now: () => nowMs,
+        },
       );
 
       expect(
@@ -2787,6 +2835,67 @@ describe('DesktopControlService', () => {
       }
     });
 
+    it('runs an operation after a second consent of the same session', async () => {
+      const backend = createFakeBackend();
+      const { service, grantService } = createGrantedControlService(
+        backend,
+        'linux',
+        session,
+      );
+      expect(await service.typeText(session, { text: 'one' })).toMatchObject({
+        ok: true,
+      });
+      await grantService.revoke('user-stop');
+
+      const again = grantService.requestChallenge(
+        { session, sessionGeneration: 2, classes: ['input'] },
+        DESKTOP_SOURCE,
+      );
+      if (!again.ok) throw new Error(again.refusal.reason);
+      const consent = grantService.answerChallenge(
+        {
+          challengeId: again.value.challengeId,
+          session,
+          sessionGeneration: 2,
+          classes: ['input'],
+          epoch: again.value.epoch,
+        },
+        DESKTOP_SOURCE,
+      );
+      if (!consent.ok) throw new Error(consent.refusal.reason);
+      expect(await service.typeText(session, { text: 'two' })).toEqual({
+        ok: true,
+        value: undefined,
+      });
+    });
+
+    it.each([
+      ['is unknown', () => undefined],
+      ['is not a number', () => Number.NaN],
+      [
+        'cannot be read',
+        () => {
+          throw new Error('lookup boom');
+        },
+      ],
+    ])(
+      'refuses an operation when the session generation %s',
+      async (_name, getSessionGeneration) => {
+        const backend = createFakeBackend();
+        const { service } = createGrantedControlService(
+          backend,
+          'linux',
+          session,
+          { getSessionGeneration },
+        );
+        expect(await service.typeText(session, { text: 'x' })).toMatchObject({
+          ok: false,
+          error: { code: 'revoked' },
+        });
+        expect(backend.calls.typeText).toBe(0);
+      },
+    );
+
     it('r3-6 & r3-8 & r3-10 & r3-11: guards throwing append getter, passes sessionGeneration on every authorize, freezes policy collections, and snapshots monitor bounds once', async () => {
       // 1. Throwing append getter returns fixed backend-failure without raw exception leak.
       const backend = createFakeBackend();
@@ -2806,7 +2915,10 @@ describe('DesktopControlService', () => {
         backend,
         'linux',
         grantThrow.asGate(),
-        { auditLog: throwingAudit },
+        {
+          getSessionGeneration: (s) => grantThrow.getSessionGeneration(s),
+          auditLog: throwingAudit,
+        },
       );
       const clickThrowRes = await svcThrow.click(session, {
         button: 'left',
