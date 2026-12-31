@@ -2727,6 +2727,14 @@ export class FollowUpQueueService {
   private moveEntry(entry: QueuedFollowUpEntry, newTabId: string): void {
     const { clientMessageId } = entry;
     const oldSession = this.sessionForEntry(entry);
+    if (entry.ownerToken !== undefined) {
+      // No bot send carries an owner token today. If one does, its owner
+      // stops watching when the old tab closes, so it cannot settle there.
+      this.logger.warn(LOG, 'moved an owned follow-up to a replacement tab', {
+        clientMessageId,
+        tabId: newTabId,
+      });
+    }
     // The store never re-targets an entry: listeners of the closed tab hear
     // `withdrawn`, as for any closed tab.
     this.store.settle(clientMessageId, 'withdrawn');

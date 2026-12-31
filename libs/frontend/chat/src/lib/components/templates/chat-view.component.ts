@@ -1413,10 +1413,13 @@ export class ChatViewComponent implements OnDestroy {
   /**
    * Cheap gate for the deferred provider banner (TASK_2026_2626): a writable
    * chat with a session and no running turn. The banner decides the rest.
+   * A bot tab never shows it: a bot keeps its own provider and continues
+   * through /rollover.
    */
   protected readonly showProviderSwitch = computed(
     () =>
       !this.readOnly &&
+      this.resolvedBot() === null &&
       !!this.resolvedActiveTab()?.claudeSessionId &&
       !this.resolvedIsStreaming(),
   );
