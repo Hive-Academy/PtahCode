@@ -172,7 +172,7 @@ export class ChatVoiceRegistry {
     });
     effect(() => {
       const session = this.startAfterSend();
-      if (!session || session.store.micState() === 'sending') return;
+      if (!session || session.submitting()) return;
       untracked(() => {
         this.startAfterSend.set(null);
         // An open microphone would hide that the send failed.
@@ -408,8 +408,7 @@ export class ChatVoiceRegistry {
     session.shown = shown || this.composers.has(tabId);
     this.current.set(session);
     // The microphone cannot open while the last send of this draft still runs.
-    if (session.store.micState() === 'sending')
-      this.startAfterSend.set(session);
+    if (session.submitting()) this.startAfterSend.set(session);
     else await this.openMicrophone(session);
     return 'on';
   }
