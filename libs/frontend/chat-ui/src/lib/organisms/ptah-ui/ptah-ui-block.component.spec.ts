@@ -392,7 +392,7 @@ describe('PtahUiBlockComponent', () => {
 
       const reason = reasonLine();
       expect(reason?.textContent?.trim()).toBe(
-        'Not rendered: could not display',
+        'This block could not be shown: could not display',
       );
       expect(reason?.closest('code')).toBeNull();
       expect(reason?.closest('markdown')).toBeNull();
@@ -417,11 +417,21 @@ describe('PtahUiBlockComponent', () => {
         'gauge 5',
       );
 
+      const details = native().querySelector('details');
+      expect(details?.open).toBe(false);
+      expect(details?.querySelector('summary')?.textContent).toContain(
+        'Show source',
+      );
+      expect(details?.querySelector('markdown')).toBe(blockMarkdown);
       const reason = reasonLine();
-      expect(reason?.textContent?.trim()).toMatch(/^Not rendered: .*gauge/);
+      expect(reason?.textContent?.trim()).toMatch(
+        /^This block could not be shown: .*gauge/,
+      );
       expect(reason?.closest('code')).toBeNull();
       expect(reason?.closest('markdown')).toBeNull();
-      expect(blockMarkdown?.textContent).not.toContain('Not rendered');
+      expect(blockMarkdown?.textContent).not.toContain(
+        'This block could not be shown',
+      );
       expect(reason?.id).toBeTruthy();
       expect(blockMarkdown?.getAttribute('aria-describedby')).toBe(reason?.id);
       // The fallback is ordinary markdown, so it keeps prose styling.
@@ -442,7 +452,7 @@ describe('PtahUiBlockComponent', () => {
         await settle(fixture);
 
         expect(reasonLine()?.textContent?.trim()).toBe(
-          'Not rendered: internal error',
+          'This block could not be shown: internal error',
         );
         expect(native().querySelector('markdown code')?.textContent).toContain(
           'Release checklist',
@@ -462,7 +472,7 @@ describe('PtahUiBlockComponent', () => {
 
       const reason = reasonLine();
       expect(reason?.textContent?.trim()).toBe(
-        'Not rendered: reserved display id',
+        'This block could not be shown: reserved display id',
       );
       const blockMarkdown = native().querySelector('markdown');
       expect(blockMarkdown?.querySelector('code')?.textContent).toContain(

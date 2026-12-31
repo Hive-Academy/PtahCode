@@ -286,7 +286,7 @@
 }
 
 :host ::ng-deep markdown ol > li::marker {
-  color: oklch(var(--s) / 0.3);
+  color: oklch(var(--bcm, var(--bc)));
   font-weight: 600;
 }
 

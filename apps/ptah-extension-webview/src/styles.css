@@ -1938,9 +1938,14 @@ Optimized for VS Code sidebar (200-600px)
   margin-bottom: 0;
 }
 
+/* Restore the numbers that the Tailwind list reset removes. */
+.prose-list-card ol {
+  list-style-type: decimal;
+}
+
 /* Gold-accented markers for ordered lists inside cards */
 .prose-list-card ol > li::marker {
-  color: oklch(var(--s) / 0.35);
+  color: oklch(var(--bcm, var(--bc)));
   font-weight: 600;
 }
 

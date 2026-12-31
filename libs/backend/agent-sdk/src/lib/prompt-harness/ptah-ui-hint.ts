@@ -1,3 +1,10 @@
+/** The closing fence must end its line, so text after the sample starts a new one. */
+const LINE_FORMAT_GUIDANCE = `ptah-ui is a line format, not JSON:
+\`\`\`ptah-ui
+title Checks
+list $tests
+\`\`\``;
+
 /**
  * Compact, on-demand pointer for Electron coding sessions. The skill carries
  * the normative grammar and examples. This prompt names the `display [id]`
@@ -9,12 +16,12 @@
  * source, and a load sentence makes the model search the filesystem.
  * {@link PTAH_UI_HINT_CODEX} still states the HTML publish rule inline.
  */
-const PTAH_UI_HINT_SHARED = `In Ptah Electron use \`\`\`ptah-ui for compact summaries, stats, changed files, tests or charts. \`\`\`ptah-ui display [id] opens the side panel. Reuse the id to update in place. Reference $diff $tests $usage $agents $limits. The host supplies values. Never type them. For reports, dashboards or visual views, publish one self-contained HTML page via ptah_artifact_publish and describe it in one sentence. Blocks alone never suffice for reports. Also publish a page for more than 3 sections, 20 rows, 6 phases or 3 options, or for images.`;
+const PTAH_UI_HINT_SHARED = `In Ptah Electron use \`\`\`ptah-ui for compact summaries, stats, changed files, tests or charts. \`\`\`ptah-ui display [id] opens the side panel. Reuse the id to update in place. Reference $diff $tests $usage $agents $limits. The host supplies values. Never type them. For reports, dashboards or visual views, publish one self-contained HTML page via ptah_artifact_publish and describe it in one sentence. Blocks alone never suffice for reports. Also publish a page for more than 3 sections, 20 rows, 6 phases or 3 options, or for images. ${LINE_FORMAT_GUIDANCE}`;
 
 const PTAH_UI_HINT_SKILL_SENTENCE =
-  'Before publishing load ptah-surface-authoring and any available design or data-visualization skill (frontend-design, dataviz).';
+  'Before the first block or page load ptah-surface-authoring and any available design skill (frontend-design, dataviz).';
 
-export const PTAH_UI_HINT = `${PTAH_UI_HINT_SHARED} ${PTAH_UI_HINT_SKILL_SENTENCE}`;
+export const PTAH_UI_HINT = `${PTAH_UI_HINT_SHARED}\n${PTAH_UI_HINT_SKILL_SENTENCE}`;
 
 /** Same sentences as {@link PTAH_UI_HINT}, without a skill-file lookup. */
 export const PTAH_UI_HINT_CODEX = PTAH_UI_HINT_SHARED;
