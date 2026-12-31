@@ -21,12 +21,16 @@ import type {
   MemoryGraphParams,
   MemoryGraphResult,
   MemoryGetResult,
+  MemoryListQuarantinedParams,
+  MemoryListQuarantinedResult,
   MemoryListResult,
   MemoryPinResult,
   MemoryPurgeBySubjectPatternResult,
   MemoryPurgeJunkResult,
   MemoryQueryScope,
   MemoryRebuildIndexResult,
+  MemoryRestoreQuarantinedParams,
+  MemoryRestoreQuarantinedResult,
   MemorySearchResult,
   MemorySearchSymbolsParams,
   MemorySearchSymbolsResult,
@@ -268,6 +272,34 @@ export class MemoryRpcService {
       return result.data;
     }
     throw new Error(result.error || 'memory:purgeJunk failed');
+  }
+
+  /** Review the rows the quarantine rules withheld from agent reads. */
+  public async listQuarantined(
+    params: MemoryListQuarantinedParams,
+  ): Promise<MemoryListQuarantinedResult> {
+    const result = await this.rpc.call('memory:listQuarantined', params, {
+      timeout: MEMORY_RPC_TIMEOUTS.LIST_MS,
+    });
+
+    if (result.isSuccess() && result.data) {
+      return result.data;
+    }
+    throw new Error(result.error || 'memory:listQuarantined failed');
+  }
+
+  /** Lift the quarantine on rows of exactly one scope. */
+  public async restoreQuarantined(
+    params: MemoryRestoreQuarantinedParams,
+  ): Promise<MemoryRestoreQuarantinedResult> {
+    const result = await this.rpc.call('memory:restoreQuarantined', params, {
+      timeout: MEMORY_RPC_TIMEOUTS.SHORT_MS,
+    });
+
+    if (result.isSuccess() && result.data) {
+      return result.data;
+    }
+    throw new Error(result.error || 'memory:restoreQuarantined failed');
   }
 
   public async searchIndex(

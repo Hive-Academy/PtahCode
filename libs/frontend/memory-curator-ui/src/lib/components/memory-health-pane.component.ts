@@ -9,6 +9,7 @@ import { AppStateManager } from '@ptah-extension/core';
 import { PtahButtonDirective } from '@ptah-extension/ui';
 import { MemoryStateService } from '../services/memory-state.service';
 import { MemoryRpcService } from '../services/memory-rpc.service';
+import { MemoryQuarantinePanelComponent } from './memory-quarantine-panel.component';
 import { MemoryDiagnosticsAccordionComponent } from './diagnostics/memory-diagnostics-accordion.component';
 import {
   MemoryDangerZoneComponent,
@@ -23,6 +24,7 @@ import { PURGE_FAILED_MESSAGE } from './memory-curator-tab.component';
   imports: [
     PtahButtonDirective,
     MemoryDiagnosticsAccordionComponent,
+    MemoryQuarantinePanelComponent,
     MemoryDangerZoneComponent,
   ],
   template: `
@@ -43,6 +45,7 @@ import { PURGE_FAILED_MESSAGE } from './memory-curator-tab.component';
         <h2 class="text-sm font-medium text-base-content-muted">Diagnostics</h2>
         <ptah-memory-diagnostics-accordion />
       </section>
+      <ptah-memory-quarantine-panel />
       <ptah-memory-danger-zone
         [purging]="purging()"
         [error]="purgeError()"
