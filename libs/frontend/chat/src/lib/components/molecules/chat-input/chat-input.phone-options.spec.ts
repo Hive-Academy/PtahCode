@@ -110,15 +110,6 @@ describe('ChatInputComponent phone options tray', () => {
     return found;
   }
 
-  /** Attach-menu items are portaled outside the composer host. */
-  function menuItem(testId: string): HTMLButtonElement {
-    const found = document.querySelector<HTMLButtonElement>(
-      `[data-testid="${testId}"]`,
-    );
-    if (!found) throw new Error(`Missing menu item: ${testId}`);
-    return found;
-  }
-
   function textarea(): HTMLTextAreaElement {
     const found = root().querySelector('textarea');
     if (!found) throw new Error('Missing composer textarea');
