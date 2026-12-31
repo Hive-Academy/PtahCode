@@ -25,14 +25,42 @@ const KEENABLE_API_URL = 'https://api.keenable.ai/v1/search';
 const KEENABLE_FETCH_TIMEOUT_MS = 15_000;
 const KEENABLE_MAX_RESULTS = 50;
 
-interface KeenableResult {
-  title?: string;
-  url?: string;
-  snippet?: string;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-interface KeenableSearchResponse {
-  results?: KeenableResult[];
+/**
+ * The response is outside data. Check it at the boundary so a malformed body
+ * fails this provider alone: the merge step in WebSearchService runs outside
+ * the per-provider error handling and assumes string fields.
+ *
+ * A body without `results` means no results. A body that is not an object, or
+ * `results` that is not an array, is a provider error. An item without a
+ * string `url` is dropped. A title or snippet that is not a string becomes ''.
+ */
+function parseResults(data: unknown): WebSearchResultItem[] {
+  if (!isRecord(data)) {
+    throw new Error('Keenable API error: unexpected response body.');
+  }
+  const raw = data['results'];
+  if (raw === undefined) {
+    return [];
+  }
+  if (!Array.isArray(raw)) {
+    throw new Error('Keenable API error: unexpected results format.');
+  }
+  const items: WebSearchResultItem[] = [];
+  for (const entry of raw as unknown[]) {
+    if (!isRecord(entry) || typeof entry['url'] !== 'string') {
+      continue;
+    }
+    items.push({
+      title: typeof entry['title'] === 'string' ? entry['title'] : '',
+      url: entry['url'],
+      snippet: typeof entry['snippet'] === 'string' ? entry['snippet'] : '',
+    });
+  }
+  return items;
 }
 
 export class KeenableSearchProvider implements IWebSearchProvider {
@@ -80,16 +108,10 @@ export class KeenableSearchProvider implements IWebSearchProvider {
         );
       }
 
-      const data = (await response.json()) as KeenableSearchResponse;
-
-      const results: WebSearchResultItem[] = (data.results ?? []).map((r) => ({
-        title: r.title ?? '',
-        url: r.url ?? '',
-        snippet: r.snippet ?? '',
-      }));
+      const data: unknown = await response.json();
 
       return {
-        results,
+        results: parseResults(data),
         summary: undefined,
       };
     } catch (error: unknown) {

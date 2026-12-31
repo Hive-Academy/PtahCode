@@ -105,6 +105,48 @@ describe('KeenableSearchProvider', () => {
     ]);
   });
 
+  it('drops items without a string url and blanks non-string text', async () => {
+    mockFetch({
+      ok: true,
+      status: 200,
+      body: {
+        results: [
+          { title: 'No url', snippet: 's' },
+          { title: 'Numeric url', url: 123, snippet: 's' },
+          null,
+          'text',
+          { title: 7, url: 'https://example.com/ok', snippet: { a: 1 } },
+        ],
+      },
+    });
+    const out = await new KeenableSearchProvider('k').search('q', 5);
+    expect(out.results).toEqual([
+      { title: '', url: 'https://example.com/ok', snippet: '' },
+    ]);
+  });
+
+  it.each([
+    ['null', null],
+    ['an array', []],
+    ['a string', 'oops'],
+  ])('fails with a provider error when the body is %s', async (_l, body) => {
+    mockFetch({ ok: true, status: 200, body });
+    await expect(
+      new KeenableSearchProvider('k').search('q', 5),
+    ).rejects.toThrow('Keenable API error: unexpected response body.');
+  });
+
+  it.each([
+    ['an object', {}],
+    ['a string', 'x'],
+    ['null', null],
+  ])('fails with a provider error when results is %s', async (_l, results) => {
+    mockFetch({ ok: true, status: 200, body: { results } });
+    await expect(
+      new KeenableSearchProvider('k').search('q', 5),
+    ).rejects.toThrow('Keenable API error: unexpected results format.');
+  });
+
   it('returns no results when the response has none', async () => {
     mockFetch({ ok: true, status: 200, body: {} });
     const out = await new KeenableSearchProvider('k').search('q', 5);

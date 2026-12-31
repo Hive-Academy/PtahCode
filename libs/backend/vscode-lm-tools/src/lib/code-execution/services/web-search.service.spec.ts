@@ -202,6 +202,9 @@ async function flushMicrotasks(times = 20): Promise<void> {
 describe('WebSearchService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    // clearAllMocks keeps implementations: drop the real-adapter one that the
+    // keenable missing-key specs install, so no later spec can reach fetch.
+    MockedKeenable.mockReset();
     jest.useRealTimers();
   });
 
@@ -482,6 +485,59 @@ describe('WebSearchService', () => {
           ).rejects.toThrow(/keenable \(missing-api-key:/);
           expect(MockedKeenable).not.toHaveBeenCalled();
           expect(fetchSpy).not.toHaveBeenCalled();
+        } finally {
+          fetchSpy.mockRestore();
+        }
+      },
+    );
+  });
+
+  describe('malformed keenable response', () => {
+    it.each([
+      [
+        'an item with a numeric url',
+        { results: [{ title: 'bad', url: 123, snippet: 's' }] },
+        'ok',
+      ],
+      ['a null results field', { results: null }, 'failed'],
+      ['a results field that is not an array', { results: 'oops' }, 'failed'],
+    ])(
+      'with %s, keenable cannot break the other providers results',
+      async (_label, body, keenableStatus) => {
+        const actual = jest.requireActual<
+          typeof import('./providers/keenable.provider')
+        >('./providers/keenable.provider');
+        MockedKeenable.mockImplementation(
+          (apiKey) => new actual.KeenableSearchProvider(apiKey),
+        );
+        stubProvider(MockedTavily, 'tavily', {
+          results: [{ title: 'T', url: 'https://t.example/', snippet: 's' }],
+        });
+        const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue({
+          ok: true,
+          status: 200,
+          statusText: '',
+          json: async () => body,
+        } as unknown as Response);
+        try {
+          const secretStorage = createSecretStorage({
+            'ptah.webSearch.apiKey.tavily': 'tavily-key',
+            'ptah.webSearch.apiKey.keenable': 'keenable-key',
+          });
+          const { service } = buildService({ secretStorage });
+
+          const result = await service.search('q', {
+            providers: ['tavily', 'keenable'],
+          });
+
+          expect(fetchSpy).toHaveBeenCalledTimes(1);
+          expect(result.results.map((r) => r.url)).toEqual([
+            'https://t.example/',
+          ]);
+          expect(result.outcomes.map((o) => [o.provider, o.status])).toEqual([
+            ['tavily', 'ok'],
+            ['keenable', keenableStatus],
+          ]);
         } finally {
           fetchSpy.mockRestore();
         }
