@@ -104,6 +104,14 @@ export class RemoteDraftStorage {
     });
   }
 
+  /** The chat is gone: removes its entry, whoever wrote it. */
+  discard(tabId: string): void {
+    this.ownText.delete(tabId);
+    this.whilePaired((storage, ownPrefix) =>
+      storage.removeItem(ownPrefix + tabId),
+    );
+  }
+
   /**
    * Removes the entry of a chat if it still holds the text this page wrote or
    * read. A different text is a newer edit of another page and stays.

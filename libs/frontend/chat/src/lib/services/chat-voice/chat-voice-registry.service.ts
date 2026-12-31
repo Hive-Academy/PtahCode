@@ -730,13 +730,36 @@ export class ChatVoiceRegistry {
   /** Sends for a tab whose composer is not on screen, with its stored attachments. */
   private async sendStored(tabId: string, text: string): Promise<boolean> {
     const tab = this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab;
-    if (!tab || tab.attachedBinding || this.sendLock.isHeld(tabId))
-      return false;
-    if (this.folders.forTab(tabId) !== null) return false;
+    if (!tab) return false;
     const stored = this.drafts.get(tabId);
     const revision = this.drafts.revisionOf(tabId);
-    // The composer saved the words typed so far, and the voice words build on them.
-    const marks = [text, stored?.text ?? ''];
+    // The composer saved the words typed so far, and the voice words build on
+    // them. Any other stored text is an edit that the voice words do not hold.
+    const builds =
+      !stored?.text.trim() || text.trim().startsWith(stored.text.trim());
+    const marks = builds ? [text, stored?.text ?? ''] : [text];
+    // Nothing went out: the words stay unsent, all of them, unless the user
+    // has edited the draft since or the stored text is another one.
+    const keepWords = (): void => {
+      if (
+        builds &&
+        this.drafts.revisionOf(tabId) === revision &&
+        this.tabs.findTabByIdAcrossWorkspaces(tabId)
+      )
+        this.drafts.save(tabId, {
+          text,
+          files: stored?.files ?? [],
+          images: stored?.images ?? [],
+        });
+    };
+    if (
+      tab.attachedBinding ||
+      this.sendLock.isHeld(tabId) ||
+      this.folders.forTab(tabId) !== null
+    ) {
+      keepWords();
+      return false;
+    }
     this.drafts.beginSend(tabId, marks);
     let sent = false;
     try {
@@ -763,18 +786,7 @@ export class ChatVoiceRegistry {
       sent = true;
       return true;
     } finally {
-      // Nothing went out: the words stay unsent, all of them, unless the tab is
-      // gone or the user has edited the draft since.
-      if (
-        !sent &&
-        this.drafts.revisionOf(tabId) === revision &&
-        this.tabs.findTabByIdAcrossWorkspaces(tabId)
-      )
-        this.drafts.save(tabId, {
-          text,
-          files: stored?.files ?? [],
-          images: stored?.images ?? [],
-        });
+      if (!sent) keepWords();
       this.drafts.endSend(tabId, marks);
     }
   }

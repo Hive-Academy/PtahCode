@@ -608,6 +608,23 @@ describe('ChatVoiceRegistry', () => {
       expectMarkReleased(drafts);
     });
 
+    it('the whole text when the send is refused before it starts', async () => {
+      const { held, finish } = await sending();
+      held.set('a');
+      expect(await finish()).toBe('failed');
+      expect(stored()).toBe('use main');
+    });
+
+    it('the stored text, not the failed words, when they do not build on it', async () => {
+      const harness = setup({ isRemoteClient: true });
+      const { registry, chat, drafts } = harness;
+      drafts.save('a', { text: 'other note', files: [], images: [] });
+      await registry.turnOn('a', () => 'use main');
+      chat.sendOrQueueMessage.mockRejectedValueOnce(new Error('offline'));
+      expect(await registry.activeFor('a')?.loop.finishDraft()).toBe('failed');
+      expect(stored()).toBe('other note');
+    });
+
     it('a newer edit, not the failed words, when the user typed during the send', async () => {
       const { drafts, finish, settle } = await sending();
       const sent = finish();

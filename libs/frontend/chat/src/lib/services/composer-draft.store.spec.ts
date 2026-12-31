@@ -475,6 +475,15 @@ describe('ComposerDraftStore', () => {
       expect(stored('b')).toBe('two');
     });
 
+    it('removes the stored text of a closed chat that no composer opened since the reload', () => {
+      create(true).save('a', draft('one'));
+      window.dispatchEvent(new Event('pagehide'));
+      expect(stored('a')).toBe('one');
+      create(true);
+      closeTab('a');
+      expect(stored('a')).toBeUndefined();
+    });
+
     it('restores stored text after a reload without a new write', () => {
       create(true).save('a', draft('one'));
       window.dispatchEvent(new Event('pagehide'));

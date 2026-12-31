@@ -86,6 +86,8 @@ export class ComposerDraftStore {
 
   constructor() {
     const unsubscribe = this.tabManager.onTabClosed(({ tabId }) => {
+      // A closed chat is gone with its text, also text that no composer read.
+      this.remoteDrafts?.discard(tabId);
       this.clear(tabId);
     });
     const destroyRef = inject(DestroyRef);

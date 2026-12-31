@@ -10,6 +10,7 @@ import {
   type PairedRemoteClient,
   type SeededRemoteWorkspace,
 } from '../support/remote-client';
+import { setTheme } from '../support/axe';
 
 /*
  * Unsent text in a paired remote browser client survives a reload and a
@@ -75,6 +76,17 @@ async function reachComposer(page: Page, startChat = false): Promise<void> {
   throw new Error('no chat composer became visible');
 }
 
+/** Both themes of the same screen, for the pull request: `<name>-dark.png` and `<name>-light.png`. */
+async function shootBothThemes(page: Page, name: string): Promise<void> {
+  for (const theme of ['dark', 'light'] as const) {
+    await setTheme(page, theme);
+    await page.screenshot({
+      path: path.join(SHOTS_DIR, `${name}-${theme}.png`),
+    });
+  }
+  await setTheme(page, 'dark');
+}
+
 async function composerValue(page: Page): Promise<string> {
   await reachComposer(page);
   return page.locator(COMPOSER).first().inputValue();
@@ -99,7 +111,7 @@ test('unsent remote text survives reload and a closed tab, and leaves with sign-
   await page.reload();
   await page.waitForSelector('ptah-electron-shell', { timeout: 90_000 });
   expect(await composerValue(page)).toBe(TEXT);
-  await page.screenshot({ path: path.join(SHOTS_DIR, 'after-reload.png') });
+  await shootBothThemes(page, 'after-reload');
 
   // Closed browser tab, new tab in the same browser profile.
   const origin = new URL(page.url()).origin;
@@ -108,9 +120,7 @@ test('unsent remote text survives reload and a closed tab, and leaves with sign-
   await reopened.goto(`${origin}/`);
   await reopened.waitForSelector('ptah-electron-shell', { timeout: 90_000 });
   expect(await composerValue(reopened)).toBe(TEXT);
-  await reopened.screenshot({
-    path: path.join(SHOTS_DIR, 'after-closed-tab.png'),
-  });
+  await shootBothThemes(reopened, 'after-closed-tab');
 
   // The desktop app wrote nothing.
   expect(await storedDrafts(host.win)).toBeNull();
