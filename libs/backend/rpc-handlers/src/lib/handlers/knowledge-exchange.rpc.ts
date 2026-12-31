@@ -5,6 +5,7 @@ import { RpcUserError, type Logger } from '@ptah-extension/vscode-core';
 import {
   MEMORY_IMPORT_QUARANTINE_REASON,
   MemoryExchangeError,
+  assertMemoriesHaveWorkspace,
   buildMemoryExportSection,
   importMemoryExportSection,
   parseMemoryExportSection,
@@ -293,7 +294,11 @@ export class KnowledgeExchangeRpc {
         'INVALID_PARAMS',
       );
     }
-    const section = this.exchange(() => parseMemoryExportSection(raw));
+    const section = this.exchange(() => {
+      const parsed = parseMemoryExportSection(raw);
+      assertMemoriesHaveWorkspace(parsed, workspaceRoot);
+      return parsed;
+    });
     return async () => {
       try {
         return await importMemoryExportSection(memoryStore, section, {

@@ -264,5 +264,29 @@ describe('knowledge exchange memories', () => {
       expect(store.listBases()).toHaveLength(1);
       expect(memories.all()).toEqual([]);
     });
+
+    it('creates no base for workspace memories when no folder is open', async () => {
+      chooseFile({ scope: 'workspace', items: [item()] });
+      await expect(importInto(null)).rejects.toMatchObject({
+        errorCode: 'INVALID_PARAMS',
+        message: 'Open a folder to import the memories in this file',
+      });
+      expect(store.listBases()).toHaveLength(1);
+      expect(memories.all()).toEqual([]);
+    });
+
+    it.each([
+      ['no memories', { scope: 'workspace', items: [] }, 0],
+      ['unscoped memories', { scope: 'unscoped', items: [item()] }, 1],
+    ] as const)(
+      'imports a file with %s when no folder is open',
+      async (_what, section, count) => {
+        chooseFile({ scope: section.scope, items: [...section.items] });
+        expect(await importInto(null)).toMatchObject({
+          imported: true,
+          memoriesImported: count,
+        });
+      },
+    );
   });
 });

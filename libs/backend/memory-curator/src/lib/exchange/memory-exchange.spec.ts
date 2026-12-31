@@ -126,7 +126,7 @@ function item(overrides: Partial<MemoryExportItem> = {}): MemoryExportItem {
 }
 
 function sectionOf(...items: MemoryExportItem[]): MemoryExportSection {
-  return { scope: 'workspace', items };
+  return { scope: 'unscoped', items };
 }
 
 /** What a host does with a section it does not trust. */
@@ -171,7 +171,8 @@ describe('memory exchange', () => {
 
   /** What a host does: write JSON, read it back, import it. */
   const transfer = async () => {
-    const json = JSON.stringify(exportW1().section);
+    // The receiver has no open folder, which only unscoped memories allow.
+    const json = JSON.stringify({ ...exportW1().section, scope: 'unscoped' });
     return importSection(receiver.store, JSON.parse(json));
   };
 

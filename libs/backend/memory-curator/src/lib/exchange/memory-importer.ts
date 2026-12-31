@@ -11,6 +11,7 @@ import { sha256Hex } from '../memory-writer.adapter';
 import {
   MEMORY_KINDS,
   MEMORY_TIERS,
+  MemoryExchangeError,
   validateMemoryExportSection,
   type MemoryExportItem,
   type MemoryExportSection,
@@ -143,19 +144,38 @@ export function parseMemoryExportSection(raw: unknown): PreparedMemorySection {
 }
 
 /**
+ * Refuses workspace memories when no workspace receives them. Unscoped, they
+ * would be read in every workspace once the user accepts them.
+ */
+export function assertMemoriesHaveWorkspace(
+  { scope, items }: MemoryExportSection,
+  workspaceRoot: string | null,
+): void {
+  if (!workspaceRoot && scope === 'workspace' && items.length > 0) {
+    throw new MemoryExchangeError(
+      'invalid',
+      'Open a folder to import the memories in this file',
+    );
+  }
+}
+
+/**
  * Inserts each item that is not an exact duplicate, without another change to
  * its text. If a write fails, the rows already written stay quarantined.
  *
  * `workspaceRoot` is the receiving workspace, stored exactly as given: a restore
- * matches the root by equality. Absent or `null` leaves the memories unscoped.
+ * matches the root by equality. Without one, only a section of unscoped memories
+ * is accepted, and they stay unscoped.
  * Duplicates are looked for in that scope only.
  */
 export async function importMemoryExportSection(
   store: MemoryStore,
-  { items }: PreparedMemorySection,
+  section: PreparedMemorySection,
   options: { readonly workspaceRoot?: string | null } = {},
 ): Promise<{ importedCount: number; duplicateCount: number }> {
-  const workspaceRoot = options.workspaceRoot ?? null;
+  const workspaceRoot = options.workspaceRoot || null;
+  assertMemoriesHaveWorkspace(section, workspaceRoot);
+  const { items } = section;
   const known = existingKeys(
     store,
     items,

@@ -1131,7 +1131,7 @@ describe('KnowledgeRpcHandlers', () => {
       const OTHER_ROOT = '/home/dev/projects/bank';
       const BOT = '00000000-0000-4000-8000-00000000000a';
       const PENDING = {
-        workspaceRoot: null,
+        workspaceRoot: ROOT,
         reason: MEMORY_IMPORT_QUARANTINE_REASON,
       };
 
@@ -1248,7 +1248,7 @@ describe('KnowledgeRpcHandlers', () => {
 
       function importInto(
         on = receiving,
-        params: KnowledgeImportBaseParams = {},
+        params: KnowledgeImportBaseParams = { workspaceRoot: ROOT },
       ): Promise<KnowledgeImportBaseResult> {
         return call(
           'knowledge:importBase',
@@ -1259,7 +1259,7 @@ describe('KnowledgeRpcHandlers', () => {
 
       function listImported(
         on = receiving,
-        params: KnowledgeListImportedMemoriesParams = {},
+        params: KnowledgeListImportedMemoriesParams = { workspaceRoot: ROOT },
       ): Promise<KnowledgeListImportedMemoriesResult> {
         return call(
           'knowledge:listImportedMemories',
@@ -1615,7 +1615,7 @@ describe('KnowledgeRpcHandlers', () => {
         });
         await remember(receiverMemories, 'Active.', { workspaceRoot: null });
 
-        expect(await listImported()).toEqual({
+        expect(await listImported(receiving, {})).toEqual({
           items: [
             {
               id,

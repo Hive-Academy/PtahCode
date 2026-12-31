@@ -35,6 +35,7 @@ export type {
 export { buildMemoryExportSection } from './lib/exchange/memory-exporter';
 export {
   MEMORY_IMPORT_QUARANTINE_REASON,
+  assertMemoriesHaveWorkspace,
   importMemoryExportSection,
   parseMemoryExportSection,
 } from './lib/exchange/memory-importer';
