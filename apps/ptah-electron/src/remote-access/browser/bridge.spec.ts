@@ -27,7 +27,32 @@ const UPLOAD_STORE_TS = join(
 
 const TOKEN_KEY = 'ptah.remote.deviceToken.v1';
 const STATE_KEY = 'ptah.remote.webviewState.v1';
-const DRAFTS_KEY = 'ptah.remote.drafts.v1';
+const OTHER_KEYS = {
+  'ptah.remote.drafts': 'similar key',
+  'ptah.tabs.main': 'tabs',
+  unrelated: 'value',
+};
+
+function seedStorage(): void {
+  // Neighbours: a loop from the start would skip every second draft.
+  for (const id of ['a', 'b', 'c', 'd']) {
+    window.localStorage.setItem(`ptah.remote.drafts.v1.${id}`, '{}');
+  }
+  for (const [key, value] of Object.entries(OTHER_KEYS)) {
+    window.localStorage.setItem(key, value);
+  }
+}
+
+const draftCount = (): number =>
+  Object.keys(window.localStorage).filter((key) =>
+    key.startsWith('ptah.remote.drafts.v1.'),
+  ).length;
+
+function expectOtherKeysKept(): void {
+  for (const [key, value] of Object.entries(OTHER_KEYS)) {
+    expect(window.localStorage.getItem(key)).toBe(value);
+  }
+}
 const TOKEN =
   'ptr1.ABCDEFGHJKMN.dummy-token-secret-value-for-tests-only-0000000';
 const CONFIG = {
@@ -640,12 +665,13 @@ describe('ending access from this device', () => {
     expect(JSON.parse(lastSocket().sent.at(-1) ?? '{}').payload.method).toBe(
       'remoteAccess:signOutAllDevices',
     );
-    window.localStorage.setItem(DRAFTS_KEY, '{}');
+    seedStorage();
     lastSocket().serverClose(4401, 'revoked');
     expect(env.location.replace).toHaveBeenCalledWith(
       '/pair?reason=signed-out-here',
     );
-    expect(window.localStorage.getItem(DRAFTS_KEY)).toBeNull();
+    expect(draftCount()).toBe(0);
+    expectOtherKeysKept();
     expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
     expect(overlayTitle()).not.toBe('Signed out from the desktop');
     expect(env.messages).toContainEqual({
@@ -772,10 +798,11 @@ describe('close precedence (design 6.2)', () => {
     (reason) => {
       const env = load();
       authOk();
-      window.localStorage.setItem(DRAFTS_KEY, '{}');
+      seedStorage();
       lastSocket().serverClose(4401, reason);
       expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
-      expect(window.localStorage.getItem(DRAFTS_KEY)).toBeNull();
+      expect(draftCount()).toBe(0);
+      expectOtherKeysKept();
       expect(env.location.replace).toHaveBeenCalledWith(
         `/pair?reason=${reason}`,
       );
@@ -785,11 +812,11 @@ describe('close precedence (design 6.2)', () => {
 
   it('4401 auth-timeout keeps the token and the drafts and opens /pair?reason=auth-timeout', () => {
     const env = load();
-    window.localStorage.setItem(DRAFTS_KEY, '{}');
+    seedStorage();
     lastSocket().open();
     lastSocket().serverClose(4401, 'auth-timeout');
     expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
-    expect(window.localStorage.getItem(DRAFTS_KEY)).toBe('{}');
+    expect(draftCount()).toBe(4);
     expect(env.location.replace).toHaveBeenCalledWith(
       '/pair?reason=auth-timeout',
     );

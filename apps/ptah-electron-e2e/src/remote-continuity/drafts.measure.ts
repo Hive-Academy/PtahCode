@@ -23,7 +23,7 @@ const SHOTS_DIR = path.resolve(
   __dirname,
   '../../../../.ptah/tmp/shots/remote-drafts',
 );
-const DRAFTS_KEY = 'ptah.remote.drafts.v1';
+const DRAFTS_KEY_PREFIX = 'ptah.remote.drafts.v1.';
 const TEXT = 'Invented unsent note: ask about the release checklist.';
 const COMPOSER = '[data-testid="chat-composer"] textarea';
 
@@ -37,8 +37,17 @@ test.afterAll(async () => {
   seed?.cleanup();
 });
 
+/** The stored draft entries (one key per chat) as one string, or null when there are none. */
 async function storedDrafts(page: Page): Promise<string | null> {
-  return page.evaluate((key) => window.localStorage.getItem(key), DRAFTS_KEY);
+  return page.evaluate((prefix) => {
+    const values: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const key = window.localStorage.key(i);
+      if (key?.startsWith(prefix))
+        values.push(window.localStorage.getItem(key) ?? '');
+    }
+    return values.length > 0 ? values.join('\n') : null;
+  }, DRAFTS_KEY_PREFIX);
 }
 
 /** Leaves the first-run setup, then waits for a chat composer (`startChat` opens a new session first). */

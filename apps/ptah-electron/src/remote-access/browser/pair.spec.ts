@@ -12,7 +12,32 @@ const pairJs = readFileSync(join(ASSETS, 'pair.js'), 'utf8');
 const bridgeJs = readFileSync(join(ASSETS, 'bridge.js'), 'utf8');
 
 const TOKEN_KEY = 'ptah.remote.deviceToken.v1';
-const DRAFTS_KEY = 'ptah.remote.drafts.v1';
+const OTHER_KEYS = {
+  'ptah.remote.drafts': 'similar key',
+  'ptah.tabs.main': 'tabs',
+  unrelated: 'value',
+};
+
+function seedStorage(): void {
+  // Neighbours: a loop from the start would skip every second draft.
+  for (const id of ['a', 'b', 'c', 'd']) {
+    window.localStorage.setItem(`ptah.remote.drafts.v1.${id}`, '{}');
+  }
+  for (const [key, value] of Object.entries(OTHER_KEYS)) {
+    window.localStorage.setItem(key, value);
+  }
+}
+
+const draftCount = (): number =>
+  Object.keys(window.localStorage).filter((key) =>
+    key.startsWith('ptah.remote.drafts.v1.'),
+  ).length;
+
+function expectOtherKeysKept(): void {
+  for (const [key, value] of Object.entries(OTHER_KEYS)) {
+    expect(window.localStorage.getItem(key)).toBe(value);
+  }
+}
 const DUMMY_CODE = 'ABCD-EFGH';
 const DUMMY_TOKEN =
   'ptr1.ABCDEFGHJKMN.dummy-token-secret-value-for-tests-only-0000000';
@@ -71,12 +96,16 @@ function load(options: LoadOptions = {}): Env {
       window.localStorage.setItem(key, value);
     },
     removeItem: (key: string): void => {
-      if (options.removeItemThrows && key === DRAFTS_KEY) {
+      if (options.removeItemThrows && key.startsWith('ptah.remote.drafts')) {
         throw new DOMException('blocked', 'SecurityError');
       }
       window.localStorage.removeItem(key);
     },
     getItem: (key: string): string | null => window.localStorage.getItem(key),
+    key: (index: number): string | null => window.localStorage.key(index),
+    get length(): number {
+      return window.localStorage.length;
+    },
   };
   const fakeWindow = new Proxy(window, {
     get(target, prop) {
@@ -463,16 +492,17 @@ describe('response map', () => {
   });
 
   it.each([
-    ['removes the unsent text of the earlier pairing', false, null],
-    ['still opens the app when that text cannot be removed', true, '{}'],
+    ['removes the unsent text of the earlier pairing', false, 0],
+    ['still opens the app when that text cannot be removed', true, 4],
   ])('200 %s', async (_name, removeItemThrows, draftsAfter) => {
-    window.localStorage.setItem(DRAFTS_KEY, '{}');
+    seedStorage();
     const env = load({ removeItemThrows });
-    expect(window.localStorage.getItem(DRAFTS_KEY)).toBe('{}');
+    expect(draftCount()).toBe(4);
     env.fetch.mockResolvedValue(makeResponse(200, { token: DUMMY_TOKEN }));
     submit();
     await flush();
-    expect(window.localStorage.getItem(DRAFTS_KEY)).toBe(draftsAfter);
+    expect(draftCount()).toBe(draftsAfter);
+    expectOtherKeysKept();
     expect(window.localStorage.getItem(TOKEN_KEY)).toBe(DUMMY_TOKEN);
     expect(env.location.replace).toHaveBeenCalledWith('/');
   });

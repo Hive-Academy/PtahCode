@@ -5,9 +5,7 @@ import { ComposerDraftStore, type ComposerDraft } from './composer-draft.store';
 import {
   REMOTE_DEVICE_TOKEN_STORAGE_KEY,
   REMOTE_DRAFT_DEBOUNCE_MS,
-  REMOTE_DRAFTS_STORAGE_KEY,
-  readDraft,
-  writeDraft,
+  REMOTE_DRAFTS_KEY_PREFIX,
 } from './remote-draft-storage';
 
 const draft = (text: string): ComposerDraft => ({
@@ -38,7 +36,15 @@ describe('ComposerDraftStore', () => {
     return TestBed.inject(ComposerDraftStore);
   }
 
-  const stored = (tabId: string) => readDraft(window.localStorage, tabId);
+  const stored = (tabId: string): string | undefined => {
+    const raw = window.localStorage.getItem(REMOTE_DRAFTS_KEY_PREFIX + tabId);
+    return raw === null ? undefined : JSON.parse(raw).text;
+  };
+  const put = (tabId: string, text: string, updatedAt = Date.now()): void =>
+    window.localStorage.setItem(
+      REMOTE_DRAFTS_KEY_PREFIX + tabId,
+      JSON.stringify({ text, updatedAt }),
+    );
 
   function setVisibility(state: DocumentVisibilityState): void {
     jest.spyOn(document, 'visibilityState', 'get').mockReturnValue(state);
@@ -59,7 +65,7 @@ describe('ComposerDraftStore', () => {
   });
 
   it('desktop: uses no storage, timer or page listener', () => {
-    writeDraft(window.localStorage, 'a', 'foreign');
+    put('a', 'foreign');
     const access = (['getItem', 'setItem', 'removeItem'] as const).map(
       (method) => jest.spyOn(Storage.prototype, method),
     );
@@ -119,7 +125,33 @@ describe('ComposerDraftStore', () => {
       create(true).save('a', draft('one'));
       window.localStorage.removeItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY);
       window.dispatchEvent(new Event('pagehide'));
-      expect(window.localStorage.getItem(REMOTE_DRAFTS_STORAGE_KEY)).toBeNull();
+      expect(stored('a')).toBeUndefined();
+    });
+
+    it('an old page stores, restores and removes nothing after a new pairing', () => {
+      const store = create(true);
+      store.save('a', draft('pending'));
+      store.save('kept', draft('kept'));
+      store.beginSend('kept');
+      window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'token-2');
+      put('new', 'text of the new pairing');
+
+      jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+      store.endSend('kept');
+      store.save('b', draft('late'));
+      window.dispatchEvent(new Event('pagehide'));
+      expect(store.restoreFor('new')).toBeUndefined();
+      store.clear('new');
+      store.beginSend('new');
+
+      expect(['a', 'kept', 'b'].map(stored)).toEqual([
+        undefined,
+        undefined,
+        undefined,
+      ]);
+      expect(stored('new')).toBe('text of the new pairing');
+      // The page itself keeps working from memory.
+      expect(store.restoreFor('kept')?.text).toBe('kept');
     });
 
     it('stores the last edit, not the value of another composer on the tab', () => {
@@ -184,13 +216,9 @@ describe('ComposerDraftStore', () => {
     });
 
     it('removes expired drafts when it is created', () => {
-      const old = { text: 'old', updatedAt: 1 };
-      window.localStorage.setItem(
-        REMOTE_DRAFTS_STORAGE_KEY,
-        JSON.stringify({ gone: old }),
-      );
+      put('gone', 'old', 1);
       create(true);
-      expect(window.localStorage.getItem(REMOTE_DRAFTS_STORAGE_KEY)).toBeNull();
+      expect(stored('gone')).toBeUndefined();
     });
 
     it('a late write does not bring back a sent draft', () => {
@@ -235,7 +263,7 @@ describe('ComposerDraftStore', () => {
     it('never replaces a draft in memory with the stored text', () => {
       const store = create(true);
       store.save('a', draft('newer'));
-      writeDraft(window.localStorage, 'a', 'older');
+      put('a', 'older');
       expect(store.restoreFor('a')?.text).toBe('newer');
     });
 
@@ -258,9 +286,10 @@ describe('ComposerDraftStore', () => {
         ],
       });
       jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
-      const raw = window.localStorage.getItem(REMOTE_DRAFTS_STORAGE_KEY);
+      const raw = window.localStorage.getItem(`${REMOTE_DRAFTS_KEY_PREFIX}a`);
       expect(JSON.parse(raw ?? '')).toEqual({
-        a: { text: 'look', updatedAt: expect.any(Number) },
+        text: 'look',
+        updatedAt: expect.any(Number),
       });
     });
 

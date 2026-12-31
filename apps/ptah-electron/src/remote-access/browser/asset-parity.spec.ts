@@ -99,9 +99,9 @@ describe('remote access browser asset parity', () => {
       expect(framesTs).toContain(`v: ${String(version)};`);
     });
 
-    it('repeats the draft storage key of the renderer', () => {
-      expect(readLiteral(bridgeJs, 'DRAFTS_KEY')).toBe(
-        readLiteral(draftStorageTs, 'REMOTE_DRAFTS_STORAGE_KEY'),
+    it('repeats the draft key prefix of the renderer', () => {
+      expect(readLiteral(bridgeJs, 'DRAFTS_KEY_PREFIX')).toBe(
+        readLiteral(draftStorageTs, 'REMOTE_DRAFTS_KEY_PREFIX'),
       );
     });
 
@@ -124,9 +124,9 @@ describe('remote access browser asset parity', () => {
   });
 
   describe('pair.js and pair.html', () => {
-    it('repeats the draft storage key of the renderer', () => {
-      expect(readLiteral(pairJs, 'DRAFTS_KEY')).toBe(
-        readLiteral(draftStorageTs, 'REMOTE_DRAFTS_STORAGE_KEY'),
+    it('repeats the draft key prefix of the renderer', () => {
+      expect(readLiteral(pairJs, 'DRAFTS_KEY_PREFIX')).toBe(
+        readLiteral(draftStorageTs, 'REMOTE_DRAFTS_KEY_PREFIX'),
       );
     });
 

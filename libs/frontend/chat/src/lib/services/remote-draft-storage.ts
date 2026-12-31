@@ -2,139 +2,150 @@
  * Unsent composer text of a paired phone or browser, kept in the localStorage
  * of that browser. Text only: never files, images or upload ids.
  *
- * Every call reads the stored map again, so the drafts that another browser tab
- * wrote are kept. For the same chat the last write (or removal) wins.
+ * Each chat has its own entry, so two browser tabs cannot bring back or lose
+ * each other's drafts. For the same chat the last write (or removal) wins.
  */
 
-/** `remote-access/bridge.js` repeats this key and removes it on sign-out. */
-export const REMOTE_DRAFTS_STORAGE_KEY = 'ptah.remote.drafts.v1';
-/** Present while this browser is paired. Only its presence matters here. */
+/**
+ * The key of a draft is this prefix and its tab id. `remote-access/bridge.js`
+ * and `remote-access/pair.js` repeat it and remove every key that starts with it.
+ */
+export const REMOTE_DRAFTS_KEY_PREFIX = 'ptah.remote.drafts.v1.';
+/** `remote-access/pair.js` stores a new value here for each pairing. */
 export const REMOTE_DEVICE_TOKEN_STORAGE_KEY = 'ptah.remote.deviceToken.v1';
 export const REMOTE_DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const REMOTE_DRAFT_MAX_CHARS = 20_000;
 export const REMOTE_DRAFTS_MAX = 50;
 export const REMOTE_DRAFT_DEBOUNCE_MS = 300;
 
-export type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+export type DraftStorage = Pick<
+  Storage,
+  'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'
+>;
 
 interface StoredDraft {
   text: string;
   updatedAt: number;
 }
 
-/** The browser storage, or `null` when the browser blocks it. */
-export function openDraftStorage(
-  host: { readonly localStorage: DraftStorage } = window,
-): DraftStorage | null {
-  try {
-    return host.localStorage;
-  } catch {
-    // degradation-audit: optional-capability — blocked site storage only means no stored drafts
-    return null;
-  }
-}
-
-export function readDraft(
-  storage: DraftStorage | null,
-  tabId: string,
-): string | undefined {
-  const { drafts, dropped } = load(storage);
-  // Expired text must leave the browser, not only be skipped.
-  if (dropped) store(storage, drafts);
-  return drafts.get(tabId)?.text;
-}
-
 /**
- * Blank or too long text removes the entry: an older version must not return.
- * Without a device token nothing is written: sign-out removes the drafts and then
- * leaves the page, and that `pagehide` must not store them again.
+ * The stored drafts of the pairing that this page was opened with. After a
+ * sign-out or a new pairing in another tab, a page that is still open must not
+ * touch the drafts: each call does nothing unless the browser still holds the
+ * device token that was there at the start.
  */
-export function writeDraft(
-  storage: DraftStorage | null,
-  tabId: string,
-  text: string,
-): void {
-  if (!isStorableText(text)) {
-    removeDraft(storage, tabId);
-    return;
-  }
-  if (!isPaired(storage)) return;
-  const { drafts } = load(storage);
-  drafts.delete(tabId);
-  drafts.set(tabId, { text, updatedAt: Date.now() });
-  // Full storage: the older, shorter version must not return after a reload.
-  if (!store(storage, drafts)) removeDraft(storage, tabId);
-}
+export class RemoteDraftStorage {
+  private readonly storage: DraftStorage | null = null;
+  /** Kept in memory for comparison only. Never store, log or return it. */
+  private readonly pairingToken: string | null = null;
 
-export function removeDraft(storage: DraftStorage | null, tabId: string): void {
-  const { drafts, dropped } = load(storage);
-  if (drafts.delete(tabId) || dropped) store(storage, drafts);
-}
-
-/** Removes expired and invalid entries, for chats that nobody opens again. */
-export function pruneDrafts(storage: DraftStorage | null): void {
-  const { drafts, dropped } = load(storage);
-  if (dropped) store(storage, drafts);
-}
-
-function isPaired(storage: DraftStorage | null): boolean {
-  try {
-    return Boolean(storage?.getItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY));
-  } catch {
-    // degradation-audit: optional-capability — blocked storage: a write would fail too
-    return false;
-  }
-}
-
-function load(storage: DraftStorage | null): {
-  drafts: Map<string, StoredDraft>;
-  /** The stored value held something invalid or expired. */
-  dropped: boolean;
-} {
-  const drafts = new Map<string, StoredDraft>();
-  let parsed: unknown;
-  try {
-    const raw = storage?.getItem(REMOTE_DRAFTS_STORAGE_KEY) ?? null;
-    if (raw === null) return { drafts, dropped: false };
-    parsed = JSON.parse(raw);
-  } catch {
-    // Blocked storage or bad JSON: there is no draft to restore.
-    return { drafts, dropped: true };
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return { drafts, dropped: true };
-  }
-  const entries = Object.entries(parsed);
-  const now = Date.now();
-  for (const [tabId, value] of entries) {
-    if (isStoredDraft(value, now)) {
-      drafts.set(tabId, { text: value.text, updatedAt: value.updatedAt });
+  constructor(host: { readonly localStorage: DraftStorage } = window) {
+    try {
+      this.storage = host.localStorage;
+      this.pairingToken = this.storage.getItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY);
+    } catch {
+      // degradation-audit: optional-capability — the browser blocks site
+      // storage; drafts stay in memory for this page
     }
   }
-  return { drafts, dropped: drafts.size !== entries.length };
+
+  read(tabId: string): string | undefined {
+    return this.whilePaired((storage) => {
+      const key = REMOTE_DRAFTS_KEY_PREFIX + tabId;
+      return readEntry(storage, key)?.text;
+    });
+  }
+
+  /** Blank or too long text removes the entry: an older version must not return. */
+  write(tabId: string, text: string): void {
+    this.whilePaired((storage) => {
+      const key = REMOTE_DRAFTS_KEY_PREFIX + tabId;
+      if (!isStorableText(text)) {
+        storage.removeItem(key);
+        return;
+      }
+      const draft: StoredDraft = { text, updatedAt: Date.now() };
+      try {
+        storage.setItem(key, JSON.stringify(draft));
+      } catch {
+        // degradation-audit: optional-capability — the storage is full; the
+        // draft stays in memory and its older version must not return
+        storage.removeItem(key);
+        return;
+      }
+      evictOldest(storage, key);
+    });
+  }
+
+  remove(tabId: string): void {
+    this.whilePaired((storage) =>
+      storage.removeItem(REMOTE_DRAFTS_KEY_PREFIX + tabId),
+    );
+  }
+
+  /** Removes expired and invalid entries, for chats that nobody opens again. */
+  prune(): void {
+    this.whilePaired((storage) => {
+      for (const key of draftKeys(storage)) readEntry(storage, key);
+    });
+  }
+
+  private whilePaired<T>(action: (storage: DraftStorage) => T): T | undefined {
+    if (!this.storage || !this.pairingToken) return undefined;
+    try {
+      const current = this.storage.getItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY);
+      return current === this.pairingToken ? action(this.storage) : undefined;
+    } catch {
+      // degradation-audit: optional-capability — the browser blocks site
+      // storage; drafts stay in memory for this page
+      return undefined;
+    }
+  }
 }
 
-/** Returns `false` when the browser refused the write. */
-function store(
-  storage: DraftStorage | null,
-  drafts: ReadonlyMap<string, StoredDraft>,
-): boolean {
-  // The sort is stable, so the entry written last survives a timestamp tie.
-  const newest = [...drafts]
-    .sort(([, a], [, b]) => a.updatedAt - b.updatedAt)
-    .slice(-REMOTE_DRAFTS_MAX);
+function draftKeys(storage: DraftStorage): string[] {
+  const keys: string[] = [];
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i);
+    if (key?.startsWith(REMOTE_DRAFTS_KEY_PREFIX)) keys.push(key);
+  }
+  return keys;
+}
+
+/** Reads one entry. Expired or invalid content is removed, not only skipped. */
+function readEntry(
+  storage: DraftStorage,
+  key: string,
+): StoredDraft | undefined {
+  const raw = storage.getItem(key);
+  if (raw === null) return undefined;
+  const value = parseJson(raw);
+  if (isStoredDraft(value)) return value;
+  storage.removeItem(key);
+  return undefined;
+}
+
+function evictOldest(storage: DraftStorage, writtenKey: string): void {
+  const keys = draftKeys(storage);
+  if (keys.length <= REMOTE_DRAFTS_MAX) return;
+  const others: { key: string; updatedAt: number }[] = [];
+  for (const key of keys) {
+    const draft = key === writtenKey ? undefined : readEntry(storage, key);
+    if (draft) others.push({ key, updatedAt: draft.updatedAt });
+  }
+  others.sort((a, b) => b.updatedAt - a.updatedAt);
+  for (const { key } of others.slice(REMOTE_DRAFTS_MAX - 1)) {
+    storage.removeItem(key);
+  }
+}
+
+function parseJson(raw: string): unknown {
   try {
-    if (newest.length === 0) storage?.removeItem(REMOTE_DRAFTS_STORAGE_KEY);
-    else {
-      storage?.setItem(
-        REMOTE_DRAFTS_STORAGE_KEY,
-        JSON.stringify(Object.fromEntries(newest)),
-      );
-    }
-    return true;
+    return JSON.parse(raw);
   } catch {
-    // degradation-audit: optional-capability — full or blocked storage: the draft stays in memory only
-    return false;
+    // degradation-audit: optional-capability — bad JSON is not a draft; the
+    // caller removes the entry
+    return undefined;
   }
 }
 
@@ -142,9 +153,10 @@ function isStorableText(text: string): boolean {
   return text.trim() !== '' && text.length <= REMOTE_DRAFT_MAX_CHARS;
 }
 
-function isStoredDraft(value: unknown, now: number): value is StoredDraft {
+function isStoredDraft(value: unknown): value is StoredDraft {
   if (typeof value !== 'object' || value === null) return false;
   const { text, updatedAt } = value as Partial<Record<string, unknown>>;
+  const now = Date.now();
   return (
     typeof text === 'string' &&
     isStorableText(text) &&

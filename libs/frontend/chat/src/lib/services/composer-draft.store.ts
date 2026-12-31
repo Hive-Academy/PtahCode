@@ -4,11 +4,7 @@ import { VSCodeService } from '@ptah-extension/core';
 import type { ChatFile } from './file-picker.service';
 import {
   REMOTE_DRAFT_DEBOUNCE_MS,
-  openDraftStorage,
-  pruneDrafts,
-  readDraft,
-  removeDraft,
-  writeDraft,
+  RemoteDraftStorage,
 } from './remote-draft-storage';
 
 export interface ComposerDraftImage {
@@ -46,7 +42,9 @@ export class ComposerDraftStore {
    * Only a paired phone or browser stores its unsent text: the system can
    * discard its page at any time. The desktop app keeps drafts in memory only.
    */
-  private readonly isRemoteClient = inject(VSCodeService).isRemoteClient;
+  private readonly remoteDrafts = inject(VSCodeService).isRemoteClient
+    ? new RemoteDraftStorage()
+    : null;
   private readonly pendingPersists = new Map<
     string,
     ReturnType<typeof setTimeout>
@@ -60,8 +58,8 @@ export class ComposerDraftStore {
     });
     const destroyRef = inject(DestroyRef);
     destroyRef.onDestroy(unsubscribe);
-    if (this.isRemoteClient) {
-      pruneDrafts(openDraftStorage());
+    if (this.remoteDrafts) {
+      this.remoteDrafts.prune();
       this.persistBeforePageDiscard(destroyRef);
     }
   }
@@ -77,8 +75,8 @@ export class ComposerDraftStore {
    */
   restoreFor(tabId: string): ComposerDraft | undefined {
     const draft = this.get(tabId);
-    if (draft || !this.isRemoteClient) return draft;
-    const text = readDraft(openDraftStorage(), tabId);
+    if (draft) return draft;
+    const text = this.remoteDrafts?.read(tabId);
     if (text === undefined) return undefined;
     const restored: ComposerDraft = { text, files: [], images: [] };
     this.setDraft(tabId, restored);
@@ -118,7 +116,7 @@ export class ComposerDraftStore {
 
   save(tabId: string, draft: ComposerDraft): void {
     this.setDraft(tabId, draft);
-    if (this.isRemoteClient) this.schedulePersist(tabId);
+    if (this.remoteDrafts) this.schedulePersist(tabId);
   }
 
   clear(tabId: string): void {
@@ -127,11 +125,11 @@ export class ComposerDraftStore {
       next.delete(tabId);
       return next;
     });
-    if (!this.isRemoteClient) return;
+    if (!this.remoteDrafts) return;
     // A late write must not bring back a sent draft. A send in flight keeps its
     // mark: its own `endSend` removes it.
     this.cancelPersist(tabId);
-    removeDraft(openDraftStorage(), tabId);
+    this.remoteDrafts.remove(tabId);
   }
 
   /**
@@ -140,10 +138,10 @@ export class ComposerDraftStore {
    * it twice. So nothing is stored for the tab until `endSend`.
    */
   beginSend(tabId: string): void {
-    if (!this.isRemoteClient) return;
+    if (!this.remoteDrafts) return;
     this.sending.set(tabId, (this.sending.get(tabId) ?? 0) + 1);
     this.cancelPersist(tabId);
-    removeDraft(openDraftStorage(), tabId);
+    this.remoteDrafts.remove(tabId);
   }
 
   /**
@@ -151,7 +149,7 @@ export class ComposerDraftStore {
    * At once, because the page can already be hidden and about to be discarded.
    */
   endSend(tabId: string): void {
-    if (!this.isRemoteClient) return;
+    if (!this.remoteDrafts) return;
     const left = (this.sending.get(tabId) ?? 0) - 1;
     if (left > 0) {
       this.sending.set(tabId, left);
@@ -188,7 +186,7 @@ export class ComposerDraftStore {
     if (this.sending.has(tabId)) return;
     // Not `draftForClose`: with two composers on one tab, that is the value of
     // the last one registered, not of the last one edited.
-    writeDraft(openDraftStorage(), tabId, this.get(tabId)?.text ?? '');
+    this.remoteDrafts?.write(tabId, this.get(tabId)?.text ?? '');
   }
 
   /** Phones discard hidden pages without `unload`, so store pending text first. */

@@ -69,8 +69,7 @@ import { readFileSync } from 'node:fs';
 import { ComposerDraftStore } from '../../../services/composer-draft.store';
 import {
   REMOTE_DEVICE_TOKEN_STORAGE_KEY,
-  readDraft,
-  writeDraft,
+  RemoteDraftStorage,
 } from '../../../services/remote-draft-storage';
 import { ComposerCompactStore } from '../../../services/composer-compact.store';
 import { PeerSessionSendState } from '../peer-session-send/peer-session-send-state';
@@ -465,7 +464,7 @@ describe('ChatInputComponent', () => {
   it('shows the stored text after a reload in the remote client and does not send it', () => {
     mockIsRemoteClient = true;
     window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'test-token');
-    writeDraft(window.localStorage, 'tile-A', 'Typed before the reload');
+    new RemoteDraftStorage().write('tile-A', 'Typed before the reload');
     try {
       createComponent({ sessionContextTabId: 'tile-A' });
       tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
@@ -496,7 +495,7 @@ describe('ChatInputComponent', () => {
       );
       const stored = () => {
         window.dispatchEvent(new Event('pagehide'));
-        return readDraft(window.localStorage, 'tile-A');
+        return new RemoteDraftStorage().read('tile-A');
       };
       try {
         createComponent({ sessionContextTabId: 'tile-A' });

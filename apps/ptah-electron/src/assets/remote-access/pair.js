@@ -21,7 +21,7 @@
     token: 'ptah.remote.deviceToken.v1',
   };
   /** Unsent chat text of the renderer. bridge.js removes it on sign-out. */
-  const DRAFTS_KEY = 'ptah.remote.drafts.v1';
+  const DRAFTS_KEY_PREFIX = 'ptah.remote.drafts.v1.';
   /** Set by bridge.js after the desktop app restarted; not a server reason. */
   const RESTARTED_REASON = 'restarted';
   const UNAUTHORIZED_REASONS = [
@@ -228,7 +228,13 @@
       }
       try {
         // A new pairing must not show the unsent text of the earlier one.
-        window.localStorage.removeItem(DRAFTS_KEY);
+        // From the end: a removal moves the keys after it.
+        for (let i = window.localStorage.length - 1; i >= 0; i -= 1) {
+          const key = window.localStorage.key(i);
+          if (key !== null && key.startsWith(DRAFTS_KEY_PREFIX)) {
+            window.localStorage.removeItem(key);
+          }
+        }
       } catch {
         // The device is paired; text that stays here expires after 7 days.
       }

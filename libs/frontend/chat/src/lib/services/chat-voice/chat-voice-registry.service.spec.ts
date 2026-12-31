@@ -24,7 +24,7 @@ import { ChatStore } from '../chat.store';
 import { ComposerDraftStore } from '../composer-draft.store';
 import {
   REMOTE_DEVICE_TOKEN_STORAGE_KEY,
-  readDraft,
+  RemoteDraftStorage,
 } from '../remote-draft-storage';
 import { SessionFolderUnavailableStore } from '../message-sender.service';
 import { ChatVoiceRegistry } from './chat-voice-registry.service';
@@ -350,7 +350,7 @@ describe('ChatVoiceRegistry', () => {
     jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
     const stored = () => {
       document.dispatchEvent(new Event('visibilitychange'));
-      return readDraft(window.localStorage, 'a');
+      return new RemoteDraftStorage().read('a');
     };
     try {
       const { registry, chat, drafts } = setup({ isRemoteClient: true });
