@@ -34,7 +34,7 @@ import {
   formatUnsupportedReason,
 } from './messages';
 import { deriveMonitorId } from './monitor-id';
-import { DESKTOP_OPERATIONS, MONITOR_ID_PATTERN } from './operations';
+import { DESKTOP_OPERATIONS } from './operations';
 
 const PREREQUISITE_MONITOR_OPS: ReadonlySet<DesktopOperation> = new Set([
   'captureScreen',
@@ -191,10 +191,6 @@ export async function checkOperationPreflight(
     return createDesktopError('session-invalid', operation);
   }
   return undefined;
-}
-
-export function isValidMonitorId(value: unknown): value is string {
-  return typeof value === 'string' && MONITOR_ID_PATTERN.test(value);
 }
 
 export function resolveMonitorById(

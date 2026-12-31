@@ -58,9 +58,9 @@ export function registerDesktopControl(
         forbiddenRoots: [extensionPath, ...workspace.getWorkspaceFolders()],
       }),
     });
-    // No Codex App Server process starts while a grant is active: a lane open,
-    // a catalog read, a history read or a respawn. The class is the one of a
-    // spawn, as for the other lane launches.
+    // No Codex App Server process starts while a grant is active. The class
+    // is the one of a spawn, as for the other lane launches. The covered
+    // spawns are listed in `codex-spawn-gate.ts` in the Codex runtime.
     releaseDesktopControlSpawnGate();
     releaseSpawnGate = bindCodexSpawnGate(() =>
       desktopApprovalGuard.assertAtLaunch('ptah_agent_spawn'),

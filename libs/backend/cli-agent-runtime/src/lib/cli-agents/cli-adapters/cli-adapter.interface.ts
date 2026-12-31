@@ -218,8 +218,10 @@ export interface CliCommandOptions extends LaneAccountBindingFields {
    *   adapter controls that start. A respawn or fallback open before the
    *   first turn started counts as a start.
    * A throw keeps its identity: it is not wrapped as an account, API or
-   * crash error, and it takes the adapter's normal failure cleanup. Later
-   * turns of a live lane, and their respawns, do not call it.
+   * crash error, and it takes the adapter's normal failure cleanup. A later
+   * turn of a live lane does not call it. An adapter that spawns again for a
+   * later turn (the Codex lane on a respawn or fallback open) runs the check
+   * again right before that spawn.
    */
   readonly checkLaunch?: () => void;
   readonly task: string;

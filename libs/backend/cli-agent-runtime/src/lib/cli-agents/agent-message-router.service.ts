@@ -1046,7 +1046,6 @@ export class AgentMessageRouter {
     return true;
   }
 
-  /** Release per-agent routing state when the manager expires its record. */
   /**
    * A queued message was delivered, but the lane refused its turn after the
    * start because a grant began. The message goes back to the head of the
@@ -1066,6 +1065,7 @@ export class AgentMessageRouter {
     return true;
   }
 
+  /** Release per-agent routing state when the manager expires its record. */
   forgetAgent(agentId: string): void {
     this.lastDelivered.delete(agentId);
     for (const key of this.terminal.keys())

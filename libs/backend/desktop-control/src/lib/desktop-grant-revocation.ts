@@ -323,18 +323,6 @@ export class DesktopGrantTimersManager {
   }
 }
 
-export function isValidTimerTokenMatch(
-  statusMatches: boolean,
-  epochMatches: boolean,
-  extraMatches: boolean,
-): boolean {
-  return statusMatches && epochMatches && extraMatches;
-}
-
-export type RevokeBarrierResult = DesktopGrantResult<void>;
-export function failedRevokeResult(): DesktopGrantResult<void> {
-  return refuseGrant('backend-failure');
-}
 export interface RevocationBarrierContext {
   readonly backend: DesktopBackend;
   readonly store: DesktopGrantSessionStore;
