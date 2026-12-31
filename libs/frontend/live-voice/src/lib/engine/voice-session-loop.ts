@@ -42,7 +42,7 @@ import {
   CaptureError,
 } from './pcm-capture';
 import { SentenceChunker } from './sentence-chunker';
-import { spokenBlocks, toSpokenText } from './spoken-text';
+import { ignoredSpokenBlock, spokenBlocks, toSpokenText } from './spoken-text';
 import { SubmitWindow } from './submit-window';
 import {
   sendSpeech,
@@ -136,6 +136,8 @@ interface StreamBlockEntry {
   readonly epoch: number;
   cut: boolean;
   closed: boolean;
+  /** A chunk of this block went into the playback queue: it was really offered to the speaker. */
+  spoke?: true;
 }
 
 /** The speech group key of an opening block: a new user send, Stop, Skip and barge-in cut it on their own. */
@@ -1533,6 +1535,7 @@ export class VoiceSessionLoop {
       if (closesBlock) entry.closed = true;
       return 'dropped';
     }
+    entry.spoke = true;
     const added = this.takeEnqueuedSentences(text);
     const existing = this.replies.get(entry.group.attempt);
     const sentences = existing ? [...existing.sentences, ...added] : added;
@@ -1594,11 +1597,19 @@ export class VoiceSessionLoop {
       const heardAny = remainder?.heardAny ?? false;
       const remaining =
         blocks.length === 0 ? [] : heardAny ? blocks : blocks.slice(-1);
-      const finished = authored.length > 0 && remaining.length === 0;
+      // A block that never closed was played as it streamed. Its sentences
+      // are not in `authored`, so the visible paragraph must not read it again.
+      const spokeUnclosed =
+        authored.length === 0 &&
+        [...this.streamBlocks.values()].some((entry) => entry.spoke);
+      const finished =
+        (authored.length > 0 && remaining.length === 0) || spokeUnclosed;
       const spokenText =
         authored.length > 0
           ? remaining.join(' ')
-          : toSpokenText(assistantText, 'reply');
+          : spokeUnclosed
+            ? ''
+            : toSpokenText(assistantText, 'reply');
       this.applyPendingBump();
       const group = this.replyGroupForTurn();
       if (group && !finished) {
@@ -1620,6 +1631,11 @@ export class VoiceSessionLoop {
           spokenText ? this.currentReplyOrigin : null,
         );
       }
+      // A result written after prose on one line is not an authored block and
+      // is never read aloud. The caption keeps it from being lost.
+      const missed =
+        authored.length > 0 ? ignoredSpokenBlock(assistantText) : '';
+      if (missed) this.showReplyCaption(missed);
     } else {
       this.applyPendingBump();
     }

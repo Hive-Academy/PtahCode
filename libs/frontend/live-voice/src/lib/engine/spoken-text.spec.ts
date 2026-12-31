@@ -1,6 +1,7 @@
 import { SentenceChunker } from './sentence-chunker';
 import {
   authoredSpokenDirectives,
+  ignoredSpokenBlock,
   replyExcerpt,
   spokenBlocks,
   toSpokenText,
@@ -567,5 +568,32 @@ describe('a stray backtick before an authored block', () => {
     expect(
       spokenBlocks('Intro.\n<!-- spoken: Real. --> `<!-- spoken: Quoted. -->`'),
     ).toEqual(['Real.']);
+  });
+});
+
+describe('ignoredSpokenBlock', () => {
+  it('finds a block that follows prose on its line', () => {
+    const text =
+      '<!-- spoken: Opening. -->\nRan it.\nAll checks passed. <!-- spoken: The build is green. -->';
+    expect(spokenBlocks(text)).toEqual(['Opening.']);
+    expect(ignoredSpokenBlock(text)).toBe('The build is green.');
+  });
+
+  it('finds nothing when every block starts its own line', () => {
+    expect(
+      ignoredSpokenBlock(
+        '<!-- spoken: Opening. -->\nRan it.\n\n<!-- spoken: The build is green. -->',
+      ),
+    ).toBe('');
+  });
+
+  it.each([
+    ['inline code', 'Write `<!-- spoken: Example. -->` like this.'],
+    ['a blockquote', '> <!-- spoken: Example. -->'],
+    ['a fence', 'Example:\n```\n<!-- spoken: Example. -->\n```'],
+    ['an unclosed block', 'Done. <!-- spoken: Example never closes'],
+    ['plain text', 'Nothing here.'],
+  ])('ignores a block in %s', (_name, text) => {
+    expect(ignoredSpokenBlock(text)).toBe('');
   });
 });

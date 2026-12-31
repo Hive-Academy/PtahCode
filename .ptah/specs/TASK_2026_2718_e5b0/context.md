@@ -11,6 +11,30 @@ Changes on this branch:
   a live voice reminder for the turn asks for them.
 - The delegate-first persona and the Command Center orchestrator rules give the read-back
   once, just before the first delegation.
+- Each block starts on its own line, without indentation: the parser ignores a block that
+  follows prose on its line. Both full formats and the reminder say so. A block that does
+  follow prose is never read aloud (a quoted example must not be); the stage shows it as a
+  caption so the result is not lost.
+- A block that never closes is read once. The loop records which streamed blocks reached
+  playback, and the visible text is not read again after one of them did.
+- `withoutNarration` also removes the instruction that sits before a Command Center status
+  block.
 - A Command Center tab gets the voice instruction, including its first turn before the
   tab has a session.
 - Specs cover the first-turn format and the voice turn loop.
+
+Follow-up (own small PR, with an Electron check): while a reply streams, the chat shows
+parts of a spoken block. A frame that ends in a partial opener (`<!-- spo`) shows as text,
+and a block with a blank line inside it is split by the streaming Markdown renderer, so the
+tail shows the rest of the body without its opener. Strip spoken blocks from the whole
+streaming source before it is split into Markdown blocks, and hold a possible partial opener
+until it is clear. Code: execution-node.component.ts (streaming source) and
+streaming-markdown-renderer.ts.
+
+Known and accepted:
+- A Command Center turn that the backend starts itself carries no voice instruction and is
+  read as plain reply text (decision of the user).
+- The status block of a queued Command Center message still shows in the queued list after a
+  reload. It did before this branch.
+- Idea for a later change, not built: let the parser accept a complete block at the end of a
+  line without reading quoted examples aloud.

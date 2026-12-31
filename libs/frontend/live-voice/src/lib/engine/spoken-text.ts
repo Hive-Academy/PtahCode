@@ -499,6 +499,34 @@ export function spokenBlocks(
     .filter((block) => block.length > 0);
 }
 
+/**
+ * The last complete spoken block that follows prose on its own line, as in
+ * `All checks passed. <!-- spoken: The build is green. -->`. It is not an
+ * authored block, so it is never spoken: a quoted example must not be read
+ * aloud. Callers show it as a caption, so a result that the model wrote in the
+ * wrong place is not lost. Blocks in code and in blockquotes do not count.
+ * Empty when there is none.
+ */
+export function ignoredSpokenBlock(text: string): string {
+  if (!text.includes('<!--')) return '';
+  const authored = new Set(
+    authoredSpokenDirectives(text, { allowUnboundedTail: false })
+      .filter((match) => match.complete)
+      .map((match) => match.start),
+  );
+  const spans = inlineCodeSpans(text);
+  const ignored = scanSpokenDirectives(text, { allowUnboundedTail: false })
+    .filter((match) => {
+      if (!match.complete || match.fenced || authored.has(match.start))
+        return false;
+      if (inSpans(spans, match.start)) return false;
+      const lineStart = text.lastIndexOf('\n', match.start - 1) + 1;
+      return /[^\s>]/.test(text.slice(lineStart, match.start));
+    })
+    .at(-1);
+  return ignored ? cleanSpokenChunk(ignored.content) : '';
+}
+
 /** Longest reply excerpt shown as a caption when the reply is not spoken. */
 export const REPLY_EXCERPT_MAX_CHARS = 160;
 

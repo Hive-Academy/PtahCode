@@ -78,6 +78,9 @@ describe('commandCenterPersonaFor', () => {
     expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain('<!-- spoken: ... -->');
     expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain('1-2 natural sentences');
     expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain(
+      'Start each block on its own line, with no indentation',
+    );
+    expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain(
       'before your first tool call',
     );
     expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain('one closing block');
