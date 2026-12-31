@@ -1,8 +1,8 @@
 /**
  * Reads the memory section of an export file and stores its items for review.
  *
- * Every item is inserted quarantined and unscoped. It becomes active only when
- * the user restores it.
+ * Every item is inserted quarantined, in the scope of the receiving workspace.
+ * It becomes active only when the user restores it, which needs that same root.
  */
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { blankToNull } from '@ptah-extension/shared';
@@ -37,11 +37,12 @@ function duplicateKey(item: DuplicateIdentity): string {
   ]);
 }
 
-/** The keys of the unscoped memories, active or not, an item may duplicate. */
+/** The keys of the memories of one scope, active or not, an item may duplicate. */
 function existingKeys(
   store: MemoryStore,
   items: readonly MemoryExportItem[],
   redactor: MemoryExchangeRedactor,
+  workspaceRoot: string | null,
 ): Set<string> {
   const keys = new Set<string>();
   for (const tier of MEMORY_TIERS) {
@@ -52,7 +53,8 @@ function existingKeys(
           .map((item) => blankToNull(item.subject)),
       );
       if (subjects.size === 0) continue;
-      const rows = store.listUnscopedForDuplicateCheck({
+      const rows = store.listForDuplicateCheck({
+        workspaceRoot,
         tier,
         kind,
         subjects: [...subjects],
@@ -86,6 +88,7 @@ function estimateTokens(text: string): number {
 async function insertForReview(
   store: MemoryStore,
   item: MemoryExportItem,
+  workspaceRoot: string | null,
 ): Promise<void> {
   const chunks =
     item.chunks.length > 0 ? item.chunks : [{ ord: 0, text: item.content }];
@@ -106,7 +109,7 @@ async function insertForReview(
       concepts: item.concepts,
       files: item.files,
       pinned: false,
-      workspaceRoot: null,
+      workspaceRoot,
       sessionId: null,
       quarantine: { reason: MEMORY_IMPORT_QUARANTINE_REASON },
     },
@@ -132,13 +135,24 @@ export function parseMemoryExportSection(raw: unknown): MemoryExportSection {
  * Inserts each item that is not an exact duplicate. The section is checked as
  * a whole before the first write. If a write fails, the rows already written
  * stay quarantined.
+ *
+ * `workspaceRoot` is the receiving workspace, stored exactly as given: a restore
+ * matches the root by equality. Absent or `null` leaves the memories unscoped.
+ * Duplicates are looked for in that scope only.
  */
 export async function importMemoryExportSection(
   store: MemoryStore,
   section: MemoryExportSection,
+  options: { readonly workspaceRoot?: string | null } = {},
 ): Promise<{ importedCount: number; duplicateCount: number }> {
   const { items } = parseMemoryExportSection(section);
-  const known = existingKeys(store, items, new MemoryExchangeRedactor());
+  const workspaceRoot = options.workspaceRoot ?? null;
+  const known = existingKeys(
+    store,
+    items,
+    new MemoryExchangeRedactor(),
+    workspaceRoot,
+  );
   let importedCount = 0;
   let duplicateCount = 0;
   for (const [index, item] of items.entries()) {
@@ -149,7 +163,7 @@ export async function importMemoryExportSection(
       duplicateCount += 1;
       continue;
     }
-    await insertForReview(store, item);
+    await insertForReview(store, item, workspaceRoot);
     known.add(key);
     importedCount += 1;
   }

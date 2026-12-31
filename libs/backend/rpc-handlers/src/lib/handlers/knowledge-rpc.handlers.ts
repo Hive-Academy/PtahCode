@@ -24,6 +24,7 @@ import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type {
   IFileDialog,
   ISaveDialogProvider,
+  IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import {
   KNOWLEDGE_CHAT_MODEL_DISCLOSURE,
@@ -86,6 +87,7 @@ import {
   type KnowledgeSourceEntry,
   type RpcMethodName,
 } from '@ptah-extension/shared';
+import { isAuthorizedWorkspace } from '../utils/workspace-authorization';
 import * as schemas from './knowledge-rpc.schema';
 
 /** The tool name the resolver's gate recognises for an explicit search. */
@@ -229,6 +231,8 @@ export class KnowledgeRpcHandlers {
     private readonly decisions: ScopeDecisionsAdapter,
     @inject(PERSISTENCE_TOKENS.SQLITE_CONNECTION)
     private readonly connection: KnowledgeDbProvider,
+    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
+    private readonly workspaceProvider: IWorkspaceProvider,
     // The resolver that host injection and `ptah_knowledge_search` use. A host
     // that did not compose one gets the same classes over the same store and
     // adapter, so the rules are the same either way.
@@ -510,12 +514,12 @@ export class KnowledgeRpcHandlers {
     this.method(
       'knowledge:importBase',
       schemas.KnowledgeImportBaseParamsSchema,
-      () => this.importBase(),
+      (p) => this.importBase(p.workspaceRoot ?? null),
     );
     this.method(
       'knowledge:listImportedMemories',
       schemas.KnowledgeListImportedMemoriesParamsSchema,
-      () => this.listImportedMemories(),
+      (p) => this.listImportedMemories(p.workspaceRoot ?? null),
     );
   }
 
@@ -612,11 +616,24 @@ export class KnowledgeRpcHandlers {
 
   private importing = false;
 
-  private async importBase(): Promise<KnowledgeImportBaseResult> {
+  private async importBase(
+    workspaceRoot: string | null,
+  ): Promise<KnowledgeImportBaseResult> {
     if (!this.fileDialog) {
       throw new RpcUserError(
         'Importing a knowledge base is not available on this host',
         'INVALID_PARAMS',
+      );
+    }
+    // `memory:restoreQuarantined` has the same rule, so a memory held in any
+    // other root could not be accepted.
+    if (
+      workspaceRoot !== null &&
+      !isAuthorizedWorkspace(workspaceRoot, this.workspaceProvider)
+    ) {
+      throw new RpcUserError(
+        'Workspace not authorized',
+        'UNAUTHORIZED_WORKSPACE',
       );
     }
     if (this.importing) {
@@ -644,7 +661,10 @@ export class KnowledgeRpcHandlers {
       const raw = await this.readExchangeFile(file);
       const parsed = this.exchange(() => parseKnowledgeExport(raw));
       // The whole file is validated before the first write.
-      const storeMemories = this.prepareMemoryImport(parsed.memories);
+      const storeMemories = this.prepareMemoryImport(
+        parsed.memories,
+        workspaceRoot,
+      );
       const result = await this.exchangeAsync(() =>
         importKnowledgeExport(
           { store: this.store, pipeline: this.pipeline },
@@ -674,6 +694,7 @@ export class KnowledgeRpcHandlers {
    */
   private prepareMemoryImport(
     raw: unknown,
+    workspaceRoot: string | null,
   ): () => ReturnType<typeof importMemoryExportSection> {
     if (raw === undefined) {
       return async () => ({ importedCount: 0, duplicateCount: 0 });
@@ -688,7 +709,9 @@ export class KnowledgeRpcHandlers {
     const section = this.exchange(() => parseMemoryExportSection(raw));
     return async () => {
       try {
-        return await importMemoryExportSection(memoryStore, section);
+        return await importMemoryExportSection(memoryStore, section, {
+          workspaceRoot,
+        });
       } catch {
         // The cause can carry a path or memory text, so it is not logged.
         this.logger.error('[knowledge] Storing imported memories failed');
@@ -700,12 +723,14 @@ export class KnowledgeRpcHandlers {
     };
   }
 
-  /** The full text of the memories an import holds back, for the review. */
-  private listImportedMemories(): KnowledgeListImportedMemoriesResult {
+  /** The full text of the memories an import holds in one scope, for review. */
+  private listImportedMemories(
+    workspaceRoot: string | null,
+  ): KnowledgeListImportedMemoriesResult {
     const { memoryStore } = this;
     if (!memoryStore) return { items: [], total: 0 };
     const page = memoryStore.listQuarantined({
-      workspaceRoot: null,
+      workspaceRoot,
       reason: MEMORY_IMPORT_QUARANTINE_REASON,
       limit: IMPORTED_MEMORIES_LIMIT,
     });

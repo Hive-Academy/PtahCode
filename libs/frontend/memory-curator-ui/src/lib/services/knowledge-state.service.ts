@@ -197,10 +197,6 @@ export class KnowledgeStateService implements MessageHandler {
   private readonly _exportBusy = signal(false);
   private readonly _importBusy = signal(false);
 
-  private readonly _importedMemories = signal<
-    readonly KnowledgeImportedMemoryWire[]
-  >([]);
-  private readonly _importedMemoriesTotal = signal(0);
   private readonly _memoryAction = signal<KnowledgeMemoryAction | null>(null);
   private readonly _memoryReviewReceipt =
     signal<KnowledgeMemoryReviewReceipt | null>(null);
@@ -236,9 +232,16 @@ export class KnowledgeStateService implements MessageHandler {
     readonly KnowledgeDecisionStateWire[]
   >([]);
 
+  /** Held in the project that was open at the import, and accepted into it. */
+  private readonly _importedMemories = this.perProject<
+    readonly KnowledgeImportedMemoryWire[]
+  >([]);
+  private readonly _importedMemoriesTotal = this.perProject(0);
+
   /** What a view has asked for, so a project switch reloads only that. */
   private bindingRequested = false;
   private decisionStatesRequested = false;
+  private importedMemoriesRequested = false;
   private lastWorkspaceRoot = this.workspaceRoot();
 
   public constructor() {
@@ -251,6 +254,7 @@ export class KnowledgeStateService implements MessageHandler {
       untracked(() => {
         if (this.bindingRequested) void this.refreshBinding();
         if (this.decisionStatesRequested) void this.refreshDecisionStates();
+        if (this.importedMemoriesRequested) void this.refreshImportedMemories();
       });
     });
   }
@@ -576,7 +580,7 @@ export class KnowledgeStateService implements MessageHandler {
     this._error.set(null);
     this.dismissReceipts();
     try {
-      const result = await this.rpc.importBase();
+      const result = await this.rpc.importBase(this.workspaceRoot());
       if (!result.imported) return;
       if (result.base === null) {
         throw new Error('The host did not return the imported base.');
@@ -609,15 +613,19 @@ export class KnowledgeStateService implements MessageHandler {
 
   /** Reads the memories that wait for review. It never accepts one. */
   public async refreshImportedMemories(): Promise<void> {
+    this.importedMemoriesRequested = true;
+    const root = this.workspaceRoot();
     const seq = ++this.memoryReadSeq;
+    const stale = () =>
+      seq !== this.memoryReadSeq || this.workspaceRoot() !== root;
     try {
-      const { items, total } = await this.rpc.listImportedMemories();
-      if (seq !== this.memoryReadSeq) return;
+      const { items, total } = await this.rpc.listImportedMemories(root);
+      if (stale()) return;
       this._importedMemories.set(items);
       this._importedMemoriesTotal.set(total);
     } catch (error: unknown) {
       // Never replace the message of the action that asked for this read.
-      if (seq === this.memoryReadSeq && this._error() === null) {
+      if (!stale() && this._error() === null) {
         this._error.set(
           messageOf(error, 'The imported memories could not be read.'),
         );
@@ -651,7 +659,10 @@ export class KnowledgeStateService implements MessageHandler {
     if (ids.length === 0 || this._memoryAction() !== null) return;
     this.startMemoryAction({ kind: 'accept', memoryId });
     try {
-      const { restored } = await this.rpc.acceptImportedMemories(ids);
+      const { restored } = await this.rpc.acceptImportedMemories(
+        ids,
+        this.workspaceRoot(),
+      );
       this.dropImportedMemories(ids);
       if (restored > 0) {
         this._memoryReviewReceipt.set({ kind: 'accept', count: restored });

@@ -504,7 +504,13 @@ export interface KnowledgeExportBaseResult {
  * validates it. The import always creates a NEW base and always stops at the
  * review step: nothing is embedded until the user stores each source.
  */
-export type KnowledgeImportBaseParams = Record<string, never>;
+export interface KnowledgeImportBaseParams {
+  /**
+   * The receiving workspace. The memories of the file are held for review in
+   * it. Absent or `null` = unscoped.
+   */
+  readonly workspaceRoot?: string | null;
+}
 
 export interface KnowledgeImportBaseResult {
   /** `false` when the user closed the file dialog. */
@@ -529,9 +535,15 @@ export interface KnowledgeImportBaseResult {
  * `knowledge:listImportedMemories`. The memories an import is holding for
  * review, with the FULL text the user is asked to accept, not an excerpt:
  * what is searched later is the content and its passages, so both are shown.
- * Accepting uses `memory:restoreQuarantined`, discarding `memory:forget`.
+ * Accepting uses `memory:restoreQuarantined` with the same root, discarding `memory:forget`.
  */
-export type KnowledgeListImportedMemoriesParams = Record<string, never>;
+export interface KnowledgeListImportedMemoriesParams {
+  /**
+   * The receiving workspace; only memories held in it are listed. Absent or
+   * `null` = unscoped.
+   */
+  readonly workspaceRoot?: string | null;
+}
 
 export interface KnowledgeImportedMemoryWire {
   readonly id: string;

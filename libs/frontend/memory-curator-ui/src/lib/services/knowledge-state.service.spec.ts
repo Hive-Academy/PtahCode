@@ -1332,6 +1332,10 @@ describe('KnowledgeStateService', () => {
 
       await service.importBase();
 
+      expect(rpc.importBase).toHaveBeenCalledWith('/tmp/fixture/project');
+      expect(rpc.listImportedMemories).toHaveBeenLastCalledWith(
+        '/tmp/fixture/project',
+      );
       expect(service.importReceipt()).toMatchObject({
         memoriesImported: 2,
         memoryDuplicateCount: 1,
@@ -1451,7 +1455,10 @@ describe('KnowledgeStateService', () => {
       await service.discardImportedMemory('m2');
       await done;
 
-      expect(rpc.acceptImportedMemories).toHaveBeenCalledWith(['m1']);
+      expect(rpc.acceptImportedMemories).toHaveBeenCalledWith(
+        ['m1'],
+        '/tmp/fixture/project',
+      );
       expect(rpc.discardImportedMemory).not.toHaveBeenCalled();
       expect(listed()).toEqual(['m2', 'm3']);
       expect(service.memoryReviewReceipt()).toEqual({
@@ -1476,7 +1483,10 @@ describe('KnowledgeStateService', () => {
       });
       await done;
 
-      expect(rpc.acceptImportedMemories).toHaveBeenCalledWith(['m1', 'm2']);
+      expect(rpc.acceptImportedMemories).toHaveBeenCalledWith(
+        ['m1', 'm2'],
+        '/tmp/fixture/project',
+      );
     });
 
     it('says so when the host accepted fewer than asked', async () => {
@@ -1511,6 +1521,51 @@ describe('KnowledgeStateService', () => {
       expect(listed()).toEqual(['m2', 'm3']);
       expect(service.importedMemoriesTotal()).toBe(2);
       expect(service.error()).toBe('Read failed');
+    });
+
+    it('shows the memories of the open project only, and reloads on a switch', async () => {
+      rpc.listImportedMemories.mockResolvedValue(held('m9'));
+      workspaceInfo.set({ path: '/tmp/fixture/other' });
+
+      // At once, so no action can reach a memory of the old project.
+      expect(listed()).toEqual([]);
+      expect(service.importedMemoriesTotal()).toBe(0);
+
+      TestBed.tick();
+      await Promise.resolve();
+      expect(rpc.listImportedMemories).toHaveBeenLastCalledWith(
+        '/tmp/fixture/other',
+      );
+      expect(listed()).toEqual(['m9']);
+    });
+
+    it('drops a late list of the project the user left', async () => {
+      let answer: (value: ReturnType<typeof held>) => void = () => undefined;
+      rpc.listImportedMemories.mockReturnValueOnce(
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+      );
+      const old = service.refreshImportedMemories();
+      workspaceInfo.set({ path: '/tmp/fixture/other' });
+      answer(held('m1'));
+      await old;
+
+      expect(listed()).toEqual([]);
+    });
+
+    it('uses the unscoped memories when no workspace is open', async () => {
+      workspaceInfo.set(null);
+      await service.refreshImportedMemories();
+      rpc.acceptImportedMemories.mockResolvedValue({ restored: 1 });
+      rpc.importBase.mockRejectedValue(new Error('refused'));
+
+      await service.acceptImportedMemories(['m1']);
+      await service.importBase();
+
+      expect(rpc.listImportedMemories).toHaveBeenLastCalledWith(null);
+      expect(rpc.acceptImportedMemories).toHaveBeenCalledWith(['m1'], null);
+      expect(rpc.importBase).toHaveBeenCalledWith(null);
     });
 
     it('an older read cannot bring back an accepted row', async () => {

@@ -39,10 +39,13 @@ import {
 import type {
   IFileDialog,
   ISaveDialogProvider,
+  IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import type {
   KnowledgeExportBaseResult,
+  KnowledgeImportBaseParams,
   KnowledgeImportBaseResult,
+  KnowledgeListImportedMemoriesParams,
   KnowledgeListImportedMemoriesResult,
 } from '@ptah-extension/shared';
 import {
@@ -151,6 +154,9 @@ describe('KnowledgeRpcHandlers', () => {
       } as unknown as FsKnowledgeSourceReader,
       { resolve: recordResolve } as unknown as ScopeDecisionsAdapter,
       { db: options.db },
+      {
+        getWorkspaceFolders: () => ['/home/dev/projects/received'],
+      } as unknown as IWorkspaceProvider,
       null,
       saveDialog,
       fileDialog,
@@ -1121,20 +1127,24 @@ describe('KnowledgeRpcHandlers', () => {
         chooseFile(json);
       }
 
-      function importInto(on = receiving): Promise<KnowledgeImportBaseResult> {
+      function importInto(
+        on = receiving,
+        params: KnowledgeImportBaseParams = {},
+      ): Promise<KnowledgeImportBaseResult> {
         return call(
           'knowledge:importBase',
-          {},
+          params,
           on,
         ) as Promise<KnowledgeImportBaseResult>;
       }
 
       function listImported(
         on = receiving,
+        params: KnowledgeListImportedMemoriesParams = {},
       ): Promise<KnowledgeListImportedMemoriesResult> {
         return call(
           'knowledge:listImportedMemories',
-          {},
+          params,
           on,
         ) as Promise<KnowledgeListImportedMemoriesResult>;
       }
@@ -1225,6 +1235,44 @@ describe('KnowledgeRpcHandlers', () => {
           'import:pending-review',
         ]);
         expect(receiverMemories.all()).toHaveLength(2);
+      });
+
+      it('holds imported memories in the receiving workspace only', async () => {
+        const workspaceRoot = '/home/dev/projects/received';
+        await chooseFileWithMemories();
+        expect(await importInto(receiving, { workspaceRoot })).toMatchObject({
+          memoriesImported: 2,
+        });
+
+        expect(
+          receiverMemories.all().map((memory) => memory.workspaceRoot),
+        ).toEqual([workspaceRoot, workspaceRoot]);
+        expect(await listImported(receiving, { workspaceRoot })).toMatchObject({
+          items: [{}, {}],
+          total: 2,
+        });
+        for (const params of [
+          { workspaceRoot: OTHER_ROOT },
+          { workspaceRoot: null },
+          {},
+        ]) {
+          expect(await listImported(receiving, params)).toEqual({
+            items: [],
+            total: 0,
+          });
+        }
+      });
+
+      it('refuses a receiving workspace that is not open, before the dialog', async () => {
+        await chooseFileWithMemories();
+        expect(
+          await failure(importInto(receiving, { workspaceRoot: OTHER_ROOT })),
+        ).toMatchObject({
+          name: 'RpcUserError',
+          errorCode: 'UNAUTHORIZED_WORKSPACE',
+        });
+        expect(openFiles).not.toHaveBeenCalled();
+        expect(receiver.store.listBases()).toEqual([]);
       });
 
       it('counts the memories of a file that is imported again', async () => {

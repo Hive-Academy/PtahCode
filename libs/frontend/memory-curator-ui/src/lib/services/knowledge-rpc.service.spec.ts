@@ -325,7 +325,7 @@ describe('KnowledgeRpcService', () => {
     );
   });
 
-  it('importBase() sends no parameters and waits for the file dialog', async () => {
+  it('importBase() sends the receiving workspace and waits for the file dialog', async () => {
     const payload = {
       imported: false,
       base: null,
@@ -338,10 +338,10 @@ describe('KnowledgeRpcService', () => {
     };
     rpcCall.mockResolvedValue(okResult(payload));
 
-    expect(await service.importBase()).toEqual(payload);
+    expect(await service.importBase('/tmp/fixture/project')).toEqual(payload);
     expect(rpcCall).toHaveBeenCalledWith(
       'knowledge:importBase',
-      {},
+      { workspaceRoot: '/tmp/fixture/project' },
       { timeout: 600_000 },
     );
   });
@@ -361,30 +361,38 @@ describe('KnowledgeRpcService', () => {
     },
   );
 
-  it('listImportedMemories() returns the held memories', async () => {
-    const payload = { items: [], total: 0 };
-    rpcCall.mockResolvedValue(okResult(payload));
+  it.each([['/tmp/fixture/project'], [null]])(
+    'listImportedMemories() returns the memories held in the scope %s',
+    async (workspaceRoot) => {
+      const payload = { items: [], total: 0 };
+      rpcCall.mockResolvedValue(okResult(payload));
 
-    expect(await service.listImportedMemories()).toEqual(payload);
-    expect(rpcCall).toHaveBeenCalledWith(
-      'knowledge:listImportedMemories',
-      {},
-      { timeout: 10_000 },
-    );
-  });
+      expect(await service.listImportedMemories(workspaceRoot)).toEqual(
+        payload,
+      );
+      expect(rpcCall).toHaveBeenCalledWith(
+        'knowledge:listImportedMemories',
+        { workspaceRoot },
+        { timeout: 10_000 },
+      );
+    },
+  );
 
-  it('acceptImportedMemories() restores exactly the given unscoped ids', async () => {
-    rpcCall.mockResolvedValue(okResult({ restored: 2 }));
+  it.each([['/tmp/fixture/project'], [null]])(
+    'acceptImportedMemories() restores exactly the given ids in the scope %s',
+    async (workspaceRoot) => {
+      rpcCall.mockResolvedValue(okResult({ restored: 2 }));
 
-    expect(await service.acceptImportedMemories(['m1', 'm2'])).toEqual({
-      restored: 2,
-    });
-    expect(rpcCall).toHaveBeenCalledWith(
-      'memory:restoreQuarantined',
-      { workspaceRoot: null, ids: ['m1', 'm2'] },
-      { timeout: 8_000 },
-    );
-  });
+      expect(
+        await service.acceptImportedMemories(['m1', 'm2'], workspaceRoot),
+      ).toEqual({ restored: 2 });
+      expect(rpcCall).toHaveBeenCalledWith(
+        'memory:restoreQuarantined',
+        { workspaceRoot, ids: ['m1', 'm2'] },
+        { timeout: 8_000 },
+      );
+    },
+  );
 
   it('discardImportedMemory() forgets one id', async () => {
     rpcCall.mockResolvedValue(okResult({ success: true }));
@@ -444,9 +452,12 @@ describe('KnowledgeRpcService', () => {
     ['search', () => service.search({ baseId: 'b1', query: 'q' })],
     ['coverage', () => service.coverage('b1')],
     ['exportBase', () => service.exportBase('b1')],
-    ['importBase', () => service.importBase()],
-    ['listImportedMemories', () => service.listImportedMemories()],
-    ['acceptImportedMemories', () => service.acceptImportedMemories(['m1'])],
+    ['importBase', () => service.importBase(null)],
+    ['listImportedMemories', () => service.listImportedMemories(null)],
+    [
+      'acceptImportedMemories',
+      () => service.acceptImportedMemories(['m1'], null),
+    ],
     ['discardImportedMemory', () => service.discardImportedMemory('m1')],
   ])('%s() throws the RPC error string on failure', async (name, invoke) => {
     rpcCall.mockResolvedValue(errResult(`knowledge:${name} exploded`));
@@ -488,8 +499,8 @@ describe('KnowledgeRpcService', () => {
     await service.search({ baseId: 'b1', query: 'q' });
     await service.coverage('b1');
     await service.exportBase('b1');
-    await service.importBase();
-    await service.listImportedMemories();
+    await service.importBase(null);
+    await service.listImportedMemories(null);
 
     const called = rpcCall.mock.calls.map(([method]) => method as string);
     expect([...called].sort()).toEqual([...KNOWLEDGE_RPC_METHOD_NAMES].sort());

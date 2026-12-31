@@ -277,35 +277,43 @@ export class KnowledgeRpcService {
     throw new Error(result.error || 'knowledge:exportBase failed');
   }
 
-  /** The host opens the file dialog; `imported: false` means the user closed it. */
-  public async importBase(): Promise<KnowledgeImportBaseResult> {
+  /**
+   * The host opens the file dialog; `imported: false` means the user closed it.
+   * Memories in the file are held for review in `workspaceRoot`.
+   */
+  public async importBase(
+    workspaceRoot: string | null,
+  ): Promise<KnowledgeImportBaseResult> {
     const result = await this.rpc.call(
       'knowledge:importBase',
-      {},
+      { workspaceRoot },
       { timeout: KNOWLEDGE_RPC_TIMEOUTS.IMPORT_DIALOG_MS },
     );
     if (result.isSuccess() && result.data) return result.data;
     throw new Error(result.error || 'knowledge:importBase failed');
   }
 
-  /** The memories an import holds for review, with their full text. */
-  public async listImportedMemories(): Promise<KnowledgeListImportedMemoriesResult> {
+  /** The memories held for review in one workspace, with their full text. */
+  public async listImportedMemories(
+    workspaceRoot: string | null,
+  ): Promise<KnowledgeListImportedMemoriesResult> {
     const result = await this.rpc.call(
       'knowledge:listImportedMemories',
-      {},
+      { workspaceRoot },
       { timeout: KNOWLEDGE_RPC_TIMEOUTS.LIST_MS },
     );
     if (result.isSuccess() && result.data) return result.data;
     throw new Error(result.error || 'knowledge:listImportedMemories failed');
   }
 
-  /** Makes held memories active. Imported memories belong to no workspace. */
+  /** Makes held memories active in the workspace they are held in. */
   public async acceptImportedMemories(
     ids: readonly string[],
+    workspaceRoot: string | null,
   ): Promise<MemoryRestoreQuarantinedResult> {
     const result = await this.rpc.call(
       'memory:restoreQuarantined',
-      { workspaceRoot: null, ids },
+      { workspaceRoot, ids },
       { timeout: KNOWLEDGE_RPC_TIMEOUTS.SHORT_MS },
     );
     if (result.isSuccess() && result.data) return result.data;

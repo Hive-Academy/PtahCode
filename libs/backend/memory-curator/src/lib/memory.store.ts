@@ -909,16 +909,18 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
   }
 
   /**
-   * The unscoped, unowned rows of one tier and kind that an import may
-   * duplicate, active or quarantined. A `null` subject matches rows without
-   * one; text matches trimmed and without ASCII case.
+   * The unowned rows of one scope, tier and kind that an import may duplicate,
+   * active or quarantined. `workspaceRoot: null` is the unscoped rows. A `null`
+   * subject matches rows without one; text matches trimmed and without ASCII
+   * case.
    */
-  listUnscopedForDuplicateCheck(filter: {
+  listForDuplicateCheck(filter: {
+    readonly workspaceRoot: string | null;
     readonly tier: MemoryTier;
     readonly kind: MemoryKind;
     readonly subjects: readonly (string | null)[];
   }): ReadonlyArray<{ id: string; subject: string | null; content: string }> {
-    const pred = partitionPredicate(unowned(null), 'exact', '');
+    const pred = partitionPredicate(unowned(filter.workspaceRoot), 'exact', '');
     const named = filter.subjects.filter((s) => s !== null);
     return this.connection.db
       .prepare(

@@ -80,13 +80,20 @@ there is no moment in which it is active. A small additive change to `MemoryStor
 (`MemoryInsert.quarantine`, no table change, the columns exist since migration 0048) makes that
 possible. A quarantined memory is not listed, not searched, not merged into and not embedded by a
 hosted provider (the existing guards in list, search, `findMergeCandidates` and the provider
-router). Imported memories are unscoped (`workspace_root` null), since the receiver's workspace
-is not known; accepting one places it in the unscoped set.
+router).
 
-Review path, on existing RPCs only: the Knowledge library shows an "Imported memories" panel from
-`memory:listQuarantined` (reason filter `import:pending-review`, unscoped) with tier, kind,
-subject and the 200-character excerpt the store already returns. Per row, Accept calls
-`memory:restoreQuarantined` with the id and Discard calls `memory:forget`. "Accept all" and
+Imported memories belong to the receiving workspace: `knowledge:importBase` takes the receiver's
+`workspaceRoot` and the importer writes it to `workspace_root` in that same `INSERT`. They are
+still quarantined until accepted, and accepting one makes it active in that workspace only. The
+root is stored exactly as given, because a restore matches it by equality; the import refuses a
+root that is not an open workspace, as `memory:restoreQuarantined` does. With no workspace open
+the memories stay unscoped (`workspace_root` null).
+
+Review path: the Knowledge library shows an "Imported memories" panel from
+`knowledge:listImportedMemories` (reason `import:pending-review`, held in the open workspace, or
+unscoped with none open) with tier, kind, subject and the full text. The list reloads when the
+workspace changes. Per row, Accept calls `memory:restoreQuarantined` with the id and that same
+root, and Discard calls `memory:forget`. "Accept all" and
 "Discard all" act on the listed set. Acceptance is the only way a memory becomes active, and
 restore queues its vectors, which is the existing path.
 
@@ -101,8 +108,8 @@ vector can poison retrieval, and it ties the file to one model.
 
 Key = tier + kind + trimmed lower-case subject + sha256 of whitespace-normalised content. An item
 is skipped, and counted as `duplicateCount`, when an earlier item in the same file has the key, or
-when an existing unscoped memory (active or quarantined) has it, found through
-`findBySubjectAndTier` for a subject and through a small additive read method for a null subject.
+when an existing memory of the receiving scope (active or quarantined) has it, found through the
+additive read method `listForDuplicateCheck`. The same item in another workspace is no duplicate.
 A same-subject item with different content is imported (quarantined), not merged: merging would
 change a memory the user already has without review. The user can compare after accepting.
 
@@ -117,5 +124,6 @@ quarantined, so nothing active is created by a partial import.
 
 `knowledge:importBase` returns the memory counts too (`memoriesImported`, `memoryDuplicates`);
 `knowledge:exportBase` takes `includeMemories` and the active workspace root, and returns
-`memoryCount`. The pane adds the checkbox and the "Imported memories" review panel. Not decided
-here: scoping accepted memories to a workspace on accept (version 1 keeps them unscoped).
+`memoryCount`. The pane adds the checkbox and the "Imported memories" review panel. Both
+`knowledge:importBase` and `knowledge:listImportedMemories` take the receiving `workspaceRoot`:
+memories are scoped to it at insert and stay quarantined until accepted.

@@ -265,6 +265,39 @@ describe('memory exchange', () => {
     expect(imported()).toEqual([]);
   });
 
+  it('holds imports in the receiving workspace and activates them there only', async () => {
+    const { store } = receiver;
+    await importMemoryExportSection(store, sectionOf(item()), {
+      workspaceRoot: FIXTURE_ROOT_W1,
+    });
+    const totalIn = (workspaceRoot: string | null) =>
+      store.list({ workspaceRoot }).total;
+    const heldIn = (workspaceRoot: string | null) =>
+      store.listQuarantined({ ...PENDING, workspaceRoot }).rows;
+
+    const [row] = heldIn(FIXTURE_ROOT_W1);
+    expect(row.workspaceRoot).toBe(FIXTURE_ROOT_W1);
+    expect(heldIn(FIXTURE_ROOT_W2)).toEqual([]);
+    expect(heldIn(null)).toEqual([]);
+    expect(totalIn(FIXTURE_ROOT_W1)).toBe(0);
+
+    // Another scope cannot activate it.
+    for (const other of [FIXTURE_ROOT_W2, null]) {
+      expect(store.restoreQuarantined({ ids: [row.id] }, other)).toEqual({
+        restored: 0,
+      });
+    }
+    expect(
+      store.restoreQuarantined({ ids: [row.id] }, FIXTURE_ROOT_W1),
+    ).toEqual({ restored: 1 });
+
+    expect(
+      store.list({ workspaceRoot: FIXTURE_ROOT_W1 }).memories.map((m) => m.id),
+    ).toEqual([row.id]);
+    expect(totalIn(FIXTURE_ROOT_W2)).toBe(0);
+    expect(totalIn(null)).toBe(0);
+  });
+
   it('puts no private data in the exported JSON', async () => {
     const hostile = [
       `see ${homedir()}/notes.md and ${FIXTURE_ROOT_W1}/src/a.ts`,
@@ -470,6 +503,23 @@ describe('memory exchange', () => {
           sectionOf(item(), { ...same, ref: 'm2' }),
         ),
       ).toEqual({ importedCount: 2, duplicateCount: 0 });
+    });
+
+    it('compares only with the rows of the receiving scope', async () => {
+      const { store } = receiver;
+      const importInto = (workspaceRoot: string | null) =>
+        importMemoryExportSection(store, sectionOf(item()), { workspaceRoot });
+      const added = { importedCount: 1, duplicateCount: 0 };
+      const skipped = { importedCount: 0, duplicateCount: 1 };
+
+      expect(await importInto(FIXTURE_ROOT_W1)).toEqual(added);
+      expect(await importInto(FIXTURE_ROOT_W2)).toEqual(added);
+      expect(await importInto(null)).toEqual(added);
+      // Held rows count, and so do accepted ones.
+      expect(await importInto(FIXTURE_ROOT_W1)).toEqual(skipped);
+      store.restoreQuarantined({ all: true }, FIXTURE_ROOT_W2);
+      expect(await importInto(FIXTURE_ROOT_W2)).toEqual(skipped);
+      expect(await importInto(null)).toEqual(skipped);
     });
   });
 
