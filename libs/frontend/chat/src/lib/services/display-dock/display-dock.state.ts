@@ -30,14 +30,23 @@ export type DisplayDockSelection =
 
 export type { DisplayFileItem, DisplayFileKind } from '@ptah-extension/chat-ui';
 
-export function displayFileKey(kind: DisplayFileKind, root: string, path: string): string {
+export function displayFileKey(
+  kind: DisplayFileKind,
+  root: string,
+  path: string,
+): string {
   return `file:${encodeURIComponent(kind)}:${encodeURIComponent(root)}:${encodeURIComponent(path)}`;
 }
 
-function normalizeFilePath(path: string, root: string, documentPath?: string): string {
+function normalizeFilePath(
+  path: string,
+  root: string,
+  documentPath?: string,
+): string {
   const slashed = path.replace(/\\/g, '/');
   const absolute = slashed.startsWith('/') || /^[A-Za-z]:\//.test(slashed);
-  const base = documentPath?.replace(/\\/g, '/').replace(/\/[^/]*$/, '') ?? root;
+  const base =
+    documentPath?.replace(/\\/g, '/').replace(/\/[^/]*$/, '') ?? root;
   const combined = absolute ? slashed : `${base}/${slashed}`;
   const parts: string[] = [];
   for (const part of combined.split('/')) {
@@ -52,11 +61,15 @@ function normalizeFilePath(path: string, root: string, documentPath?: string): s
 @Injectable({ providedIn: 'root' })
 export class DisplayDockRegistry {
   private readonly docks = new Map<string, DisplayDockState>();
-  register(tabId: string, dock: DisplayDockState): void { this.docks.set(tabId, dock); }
+  register(tabId: string, dock: DisplayDockState): void {
+    this.docks.set(tabId, dock);
+  }
   unregister(tabId: string, dock: DisplayDockState): void {
     if (this.docks.get(tabId) === dock) this.docks.delete(tabId);
   }
-  get(tabId: string): DisplayDockState | undefined { return this.docks.get(tabId); }
+  get(tabId: string): DisplayDockState | undefined {
+    return this.docks.get(tabId);
+  }
 }
 
 /** The dock state of one chat tab (D4). */
@@ -75,6 +88,12 @@ export interface DisplayDockTabState {
   readonly surfaceRevision: number;
   /** The user closed the dock; agent activity does not reopen it until released. */
   readonly agentsUserClosed: boolean;
+  /**
+   * The user asked for the open display. An auto-open leaves it as it is, so
+   * it stays `false` on a dock the agent opened; closing clears it. A view
+   * that would cover the chat shows only a display the user asked for.
+   */
+  readonly userOpened: boolean;
   readonly selection: DisplayDockSelection;
   /** The agent surfaces the sync last published, in creation order. */
   readonly surfaces: readonly DisplaySurface[];
@@ -94,6 +113,7 @@ const EMPTY_TAB_STATE: DisplayDockTabState = Object.freeze({
   newCount: 0,
   surfaceRevision: 0,
   agentsUserClosed: false,
+  userOpened: false,
   selection: null,
   surfaces: Object.freeze([]) as readonly DisplaySurface[],
   files: Object.freeze([]) as readonly DisplayFileItem[],
@@ -121,8 +141,14 @@ const EMPTY_TAB_STATE: DisplayDockTabState = Object.freeze({
  * The store holds no timers and never moves focus (R1.7).
  */
 @Injectable()
-export class DisplayDockState implements PtahUiDisplayDock, PtahUiDisplayDockSync {
-  private readonly _windowRequest = signal<{ tabId: string; sequence: number; focus: boolean } | null>(null);
+export class DisplayDockState
+  implements PtahUiDisplayDock, PtahUiDisplayDockSync
+{
+  private readonly _windowRequest = signal<{
+    tabId: string;
+    sequence: number;
+    focus: boolean;
+  } | null>(null);
   readonly windowRequest = this._windowRequest.asReadonly();
   private consumedWindowSequence = 0;
   consumeWindowRequest(sequence: number): void {
@@ -132,18 +158,33 @@ export class DisplayDockState implements PtahUiDisplayDock, PtahUiDisplayDockSyn
   private requestWindow(tabId: string, focus: boolean): void {
     if (!focus && !untracked(() => this.tab(tabId).open)) return;
     this._windowRequest.update((previous) => {
-      if (!focus && previous?.focus && previous.sequence > this.consumedWindowSequence) return previous;
+      if (
+        !focus &&
+        previous?.focus &&
+        previous.sequence > this.consumedWindowSequence
+      )
+        return previous;
       return { tabId, focus, sequence: (previous?.sequence ?? 0) + 1 };
     });
   }
 
-  private readonly fullscreenRequests = signal<ReadonlyMap<string, string>>(new Map());
-  fullscreenArtifact(tabId: string): string | null { return this.fullscreenRequests().get(tabId) ?? null; }
+  private readonly fullscreenRequests = signal<ReadonlyMap<string, string>>(
+    new Map(),
+  );
+  fullscreenArtifact(tabId: string): string | null {
+    return this.fullscreenRequests().get(tabId) ?? null;
+  }
   requestFullscreenArtifact(tabId: string, artifactId: string): void {
-    this.fullscreenRequests.update((requests) => new Map(requests).set(tabId, artifactId));
+    this.fullscreenRequests.update((requests) =>
+      new Map(requests).set(tabId, artifactId),
+    );
   }
   clearFullscreenArtifact(tabId: string): void {
-    this.fullscreenRequests.update((requests) => { const next = new Map(requests); next.delete(tabId); return next; });
+    this.fullscreenRequests.update((requests) => {
+      const next = new Map(requests);
+      next.delete(tabId);
+      return next;
+    });
   }
   /** One signal per tab; the map itself changes only when a tab is first written. */
   private readonly tabs = signal<
@@ -160,7 +201,10 @@ export class DisplayDockState implements PtahUiDisplayDock, PtahUiDisplayDockSyn
 
   // --- Read port (PtahUiDisplayDock) --------------------------------------
 
-  fenceStatus(tabId: string, fenceKey: string): PtahUiDisplayFenceStatus | null {
+  fenceStatus(
+    tabId: string,
+    fenceKey: string,
+  ): PtahUiDisplayFenceStatus | null {
     return this.tab(tabId).statuses.get(fenceKey) ?? null;
   }
 
@@ -175,6 +219,7 @@ export class DisplayDockState implements PtahUiDisplayDock, PtahUiDisplayDockSyn
   openSurface(tabId: string, surfaceKey: string): void {
     this.update(tabId, (state) => ({
       ...openedState(state, 'displays'),
+      userOpened: true,
       selection: { kind: 'surface', surfaceKey },
     }));
     this.requestWindow(tabId, true);
@@ -189,6 +234,7 @@ export class DisplayDockState implements PtahUiDisplayDock, PtahUiDisplayDockSyn
   openArtifact(tabId: string, artifactId: string): void {
     this.update(tabId, (state) => ({
       ...openedState(state, 'displays'),
+      userOpened: true,
       selection: { kind: 'artifact', artifactId },
     }));
     this.requestWindow(tabId, true);
@@ -202,21 +248,42 @@ export class DisplayDockState implements PtahUiDisplayDock, PtahUiDisplayDockSyn
    * item's `line`, or the second click would open the right file at the
    * first click's line (issue #1524, text-file deep links).
    */
-  openFile(tabId: string, file: Omit<DisplayFileItem, 'key' | 'readStatus'>): void {
-    const workspaceRoot = file.workspaceRoot?.replace(/\\/g, '/').replace(/\/$/, '');
-    const path = normalizeFilePath(file.path, workspaceRoot ?? '', file.documentPath);
+  openFile(
+    tabId: string,
+    file: Omit<DisplayFileItem, 'key' | 'readStatus'>,
+  ): void {
+    const workspaceRoot = file.workspaceRoot
+      ?.replace(/\\/g, '/')
+      .replace(/\/$/, '');
+    const path = normalizeFilePath(
+      file.path,
+      workspaceRoot ?? '',
+      file.documentPath,
+    );
     const key = displayFileKey(file.kind, workspaceRoot ?? '', path);
     this.update(tabId, (state) => ({
       ...openedState(state, 'displays'),
+      userOpened: true,
       files: state.files.some((item) => item.key === key)
         ? state.files.map((item) =>
             item.key === key
               ? // `line` is set explicitly: a path-only re-open omits it, and
                 // the spread alone would keep the previous link's line.
-                { ...item, ...file, path, workspaceRoot, key, line: file.line, requireRegisteredTaskRoot: file.requireRegisteredTaskRoot }
+                {
+                  ...item,
+                  ...file,
+                  path,
+                  workspaceRoot,
+                  key,
+                  line: file.line,
+                  requireRegisteredTaskRoot: file.requireRegisteredTaskRoot,
+                }
               : item,
           )
-        : [...state.files, { ...file, path, workspaceRoot, key, readStatus: 'unread' }],
+        : [
+            ...state.files,
+            { ...file, path, workspaceRoot, key, readStatus: 'unread' },
+          ],
       selection: { kind: 'file', fileKey: key },
     }));
     this.requestWindow(tabId, true);
@@ -225,7 +292,10 @@ export class DisplayDockState implements PtahUiDisplayDock, PtahUiDisplayDockSyn
   // --- User actions --------------------------------------------------------
 
   open(tabId: string): void {
-    this.update(tabId, (state) => openedState(state, state.activeTab));
+    this.update(tabId, (state) => ({
+      ...openedState(state, state.activeTab),
+      userOpened: true,
+    }));
     this.requestWindow(tabId, true);
   }
 
@@ -241,6 +311,7 @@ export class DisplayDockState implements PtahUiDisplayDock, PtahUiDisplayDockSyn
             ...state,
             open: false,
             pinned: false,
+            userOpened: false,
             userClosedTurnKey: state.liveTurnKey,
             agentsUserClosed: true,
           }
@@ -271,12 +342,18 @@ export class DisplayDockState implements PtahUiDisplayDock, PtahUiDisplayDockSyn
   /** The strip's selection changed inside an open dock (no open, no tab change). */
   select(tabId: string, selection: DisplayDockSelection): void {
     this.update(tabId, (state) =>
-      sameSelection(state.selection, selection) ? state : { ...state, selection },
+      sameSelection(state.selection, selection)
+        ? state
+        : { ...state, selection },
     );
   }
 
   /** Stores a renderer's view state verbatim, for a surface the tab holds. */
-  setViewState(tabId: string, surfaceKey: string, viewState: SurfaceViewState): void {
+  setViewState(
+    tabId: string,
+    surfaceKey: string,
+    viewState: SurfaceViewState,
+  ): void {
     this.update(tabId, (state) => {
       if (
         state.viewStates.get(surfaceKey) === viewState ||
@@ -298,7 +375,9 @@ export class DisplayDockState implements PtahUiDisplayDock, PtahUiDisplayDockSyn
    */
   setLiveTurn(tabId: string, turnKey: string | null): void {
     this.update(tabId, (state) =>
-      state.liveTurnKey === turnKey ? state : { ...state, liveTurnKey: turnKey },
+      state.liveTurnKey === turnKey
+        ? state
+        : { ...state, liveTurnKey: turnKey },
     );
   }
 
@@ -309,7 +388,9 @@ export class DisplayDockState implements PtahUiDisplayDock, PtahUiDisplayDockSyn
    */
   requestAgentsOpen(tabId: string): void {
     this.update(tabId, (state) =>
-      state.open || state.agentsUserClosed ? state : openedState(state, 'agents'),
+      state.open || state.agentsUserClosed
+        ? state
+        : openedState(state, 'agents'),
     );
   }
 
@@ -340,7 +421,10 @@ export class DisplayDockState implements PtahUiDisplayDock, PtahUiDisplayDockSyn
       for (const surface of publication.surfaces) {
         const previous = state.viewStates.get(surface.key);
         if (previous === undefined) continue;
-        const retained = retainViewState(previous, surface.retainedViewStateIds);
+        const retained = retainViewState(
+          previous,
+          surface.retainedViewStateIds,
+        );
         if (retained !== null) viewStates.set(surface.key, retained);
       }
       const selected = state.selection;
@@ -384,7 +468,11 @@ export class DisplayDockState implements PtahUiDisplayDock, PtahUiDisplayDockSyn
    */
   requestAutoOpen(tabId: string, turnKey: string, surfaceKey: string): void {
     this.update(tabId, (state) => {
-      const live = { ...state, liveTurnKey: turnKey, surfaceRevision: state.surfaceRevision + 1 };
+      const live = {
+        ...state,
+        liveTurnKey: turnKey,
+        surfaceRevision: state.surfaceRevision + 1,
+      };
       if (state.open) {
         return state.pinned
           ? live
@@ -456,10 +544,14 @@ function openedState(
   return { ...state, open: true, activeTab, newCount: 0 };
 }
 
-function sameSelection(a: DisplayDockSelection, b: DisplayDockSelection): boolean {
+function sameSelection(
+  a: DisplayDockSelection,
+  b: DisplayDockSelection,
+): boolean {
   if (a === null || b === null) return a === b;
   if (a.kind !== b.kind) return false;
-  if (a.kind === 'artifact') return b.kind === 'artifact' && a.artifactId === b.artifactId;
+  if (a.kind === 'artifact')
+    return b.kind === 'artifact' && a.artifactId === b.artifactId;
   if (a.kind === 'file') return b.kind === 'file' && a.fileKey === b.fileKey;
   return b.kind === 'surface' && a.surfaceKey === b.surfaceKey;
 }
@@ -487,6 +579,8 @@ function retainViewState(
     components: Object.fromEntries(
       keptComponents.map((id) => [id, viewState.components[id]]),
     ),
-    drafts: Object.fromEntries(keptDrafts.map((id) => [id, viewState.drafts[id]])),
+    drafts: Object.fromEntries(
+      keptDrafts.map((id) => [id, viewState.drafts[id]]),
+    ),
   };
 }
