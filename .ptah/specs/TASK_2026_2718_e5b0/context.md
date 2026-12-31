@@ -32,6 +32,11 @@ until it is clear. Code: execution-node.component.ts (streaming source) and
 streaming-markdown-renderer.ts.
 
 Known and accepted:
+- A second new Command Center tab that sends its first turn while the claim is still unbound
+  also gets the full instruction, because the claim does not name its tab. The effect is small:
+  that tab writes hidden blocks and gets a stop line on its next turn. Command Center has one
+  session tab per workspace, and the claim would need the pending tab from the store of the
+  Command Center to tell them apart, so it is not changed here.
 - A Command Center turn that the backend starts itself carries no voice instruction and is
   read as plain reply text (decision of the user).
 - The status block of a queued Command Center message still shows in the queued list after a
