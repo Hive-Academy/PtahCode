@@ -681,3 +681,82 @@ test('records the dock line, MCP mark and tray after send', async ({
   }
   console.log(`mobile-chat-layout ${PREFIX} chrome ${JSON.stringify(metrics)}`);
 });
+
+/**
+ * Phone peer path: in the folded bar (streaming) the Peer trigger opens the options tray
+ * with one dialog, and growing the viewport to 500 px keeps that one dialog.
+ */
+test('opens the peer dialog from the folded phone bar and crosses 500 px', async ({
+  ui,
+  mainWindow: page,
+}) => {
+  test.setTimeout(180_000);
+  mkdirSync(OUT, { recursive: true });
+  const resize = await openDemoSession(ui, page);
+  // The peer trigger needs a session id on the tab.
+  await settled(page);
+  await seedAgents(page);
+  const board = page.locator('ptah-canvas-rail-board:visible').first();
+  const tabId = await board
+    .locator('[data-rail-card]')
+    .first()
+    .getAttribute('data-tab-id');
+  if (!tabId) throw new Error('Rail card has no data-tab-id');
+  await board.evaluate((host, id: string) => {
+    const { ng } = window as unknown as {
+      ng?: {
+        getComponent(element: Element): {
+          tabs: { setStatus(tabId: string, status: string): void };
+        };
+      };
+    };
+    if (!ng)
+      throw new Error('Use copy-renderer-dev for Angular component access');
+    ng.getComponent(host).tabs.setStatus(id, 'streaming');
+  }, tabId);
+
+  const rows: Record<string, unknown> = {};
+  const dialog = page.locator(
+    '[data-testid="peer-session-send-dialog"]:visible',
+  );
+  const dialogsInDom = page.locator('[data-testid="peer-session-send-dialog"]');
+  const tray = page.locator('.ptah-composer-toolbar[data-options-open]');
+  for (const theme of ['light', 'dark'] as const) {
+    await resize(WIDE);
+    await setTheme(page, theme);
+    await resize(NARROW);
+    const sheet = page.locator('[data-compact-sheet]');
+    if ((await sheet.count()) > 0) {
+      await sheet
+        .getByRole('button', { name: /close|collapse/i })
+        .first()
+        .click();
+      await expect(sheet).toHaveCount(0);
+    }
+    const bar = page
+      .locator('[data-testid="composer-compact-bar"]:visible')
+      .first();
+    await expect(bar).toBeVisible();
+    const tag = `${PREFIX}-peer-390-${theme}`;
+    await page.screenshot({ ...png, path: join(OUT, `${tag}-folded.png`) });
+    await bar.locator('[data-testid="peer-session-send-trigger"]').click();
+    await settled(page);
+    const row: Record<string, unknown> = {
+      trayOpen: await tray.count(),
+      dialogsOpen: await dialog.count(),
+      dialogsInDom: await dialogsInDom.count(),
+    };
+    await page.screenshot({ ...png, path: join(OUT, `${tag}-dialog.png`) });
+    await resize({ width: 500, height: 900 });
+    row['dialogsOpenAt500'] = await dialog.count();
+    row['dialogsInDomAt500'] = await dialogsInDom.count();
+    row['trayOpenAt500'] = await tray.count();
+    await page.screenshot({ ...png, path: join(OUT, `${tag}-at500.png`) });
+    rows[theme] = row;
+    await page
+      .locator('[data-testid="peer-session-dialog-close-btn"]')
+      .dispatchEvent('click');
+    await expect(dialog).toHaveCount(0);
+  }
+  console.log(`mobile-chat-layout ${PREFIX} peer ${JSON.stringify(rows)}`);
+});
