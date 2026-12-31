@@ -333,4 +333,47 @@ describe('ChatInputComponent phone options tray', () => {
       expect(optionsToggle()?.getAttribute('aria-label')).toBe('More options');
     });
   });
+  describe('after a send', () => {
+    async function settle(): Promise<void> {
+      fixture.detectChanges();
+      await fixture.whenStable();
+    }
+
+    async function typeAndSend(): Promise<void> {
+      const field = textarea();
+      field.value = 'hello';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      fixture.detectChanges();
+      button('chat-send-btn').click();
+      await settle();
+      fixture.detectChanges();
+    }
+
+    it('closes the open tray and its peer dialog after a successful send', async () => {
+      const peer = TestBed.inject(PeerSessionSendState);
+      await settle();
+      optionsToggle()!.click();
+      fixture.detectChanges();
+      peer.isOpen.set(true);
+      expect(toolbar().hasAttribute('data-options-open')).toBe(true);
+
+      await typeAndSend();
+
+      expect(chatStoreStub.sendOrQueueMessage).toHaveBeenCalled();
+      expect(toolbar().hasAttribute('data-options-open')).toBe(false);
+      expect(peer.isOpen()).toBe(false);
+    });
+
+    it('leaves the peer dialog alone when the viewport is not a phone', async () => {
+      phone.set(false);
+      const peer = TestBed.inject(PeerSessionSendState);
+      await settle();
+      peer.isOpen.set(true);
+
+      await typeAndSend();
+
+      expect(chatStoreStub.sendOrQueueMessage).toHaveBeenCalled();
+      expect(peer.isOpen()).toBe(true);
+    });
+  });
 });

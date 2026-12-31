@@ -1586,9 +1586,14 @@ export class ChatInputComponent implements OnInit, OnDestroy {
    * an open composer overlay.
    */
   protected toggleOptions(): void {
-    const open = !this.optionsOpen();
-    this.optionsOpen.set(open);
-    if (!open) this.peerSendState.isOpen.set(false);
+    if (this.optionsOpen()) this.closeOptions();
+    else this.optionsOpen.set(true);
+  }
+
+  /** Close the tray and the peer dialog in it; the tray also closes after a send. */
+  private closeOptions(): void {
+    this.optionsOpen.set(false);
+    this.peerSendState.isOpen.set(false);
   }
 
   protected readonly compactStatusLabel = computed(() =>
@@ -1937,6 +1942,9 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       }
       // The emptied `[value]` binding plus `field-sizing: content` shrink the
       // textarea back to its resting height — no manual height reset.
+      // Phone: the tray closes after a send, so the next message starts from
+      // the one-row toolbar.
+      if (this.isPhone() && this.optionsOpen()) this.closeOptions();
       return true;
     } catch (error) {
       console.error('[ChatInputComponent] Failed to send message:', error);
