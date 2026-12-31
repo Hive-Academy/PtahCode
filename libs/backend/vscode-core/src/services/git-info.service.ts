@@ -182,24 +182,40 @@ function parseDiffGitHeader(
 const STATUS_Z = ['status', '--porcelain=v2', '-z'] as const;
 const STATUS_ARGS = [...STATUS_Z, '--branch', '--untracked-files=all'];
 
+/** Whether a parent folder of `file` is one of `paths`. */
+function hasParentIn(file: string, paths: ReadonlySet<string>): boolean {
+  let end = file.lastIndexOf('/');
+  while (end > 0) {
+    if (paths.has(file.slice(0, end))) return true;
+    end = file.lastIndexOf('/', end - 1);
+  }
+  return false;
+}
+
 /**
- * Whether a write that names `selected` also changes a path outside of it. Git
- * reads a file name as a folder too, so the old name of a rename also selects
- * the files of a folder that took this name.
+ * Whether an unstage of `selected` also changes an index entry outside of it.
+ * A file and a folder cannot have the same name in the index. The old name of
+ * a rename therefore also selects the files of a staged folder that took this
+ * name, and its return removes a staged file that took the name of a parent.
  */
-function reachesBelow(
+function resetsOutside(
   selected: ReadonlySet<string>,
-  changed: readonly string[],
+  changed: readonly GitFileStatus[],
 ): boolean {
-  return changed.some((file) => {
-    if (selected.has(file)) return false;
-    let end = file.lastIndexOf('/');
-    while (end > 0) {
-      if (selected.has(file.slice(0, end))) return true;
-      end = file.lastIndexOf('/', end - 1);
-    }
-    return false;
-  });
+  const others = changed.filter((file) => !selected.has(file.path));
+  const staged = new Set(
+    others
+      .filter((file) => !(file.staged && file.status === 'D'))
+      .map((file) => file.path),
+  );
+  return (
+    others.some((file) => hasParentIn(file.path, selected)) ||
+    changed.some(
+      ({ origPath }) =>
+        origPath && !selected.has(origPath) && hasParentIn(origPath, selected),
+    ) ||
+    [...selected].some((file) => hasParentIn(file, staged))
+  );
 }
 
 /**
@@ -1491,7 +1507,7 @@ export class GitInfoService {
         }
       }
     }
-    if (side === 'index' && reachesBelow(selected, changed)) {
+    if (side === 'index' && resetsOutside(selected, changed)) {
       throw new Error('Cannot determine affected files.');
     }
     // Fixed before the loop: a pair must not pull in the pair of another file.
@@ -1518,7 +1534,7 @@ export class GitInfoService {
    * `status.renames` reports them, and `forced` with rename detection on. The
    * user's setting can hide the source of a rename, because it is off or
    * because a copy of another file wins, so the policy must see both lists.
-   * `changed` holds every changed path, the sources included.
+   * `changed` holds every changed file.
    */
   private async readRenamePairs(workspacePath: string) {
     const read = async (...extra: string[]) => {
@@ -1535,14 +1551,10 @@ export class GitInfoService {
       files.flatMap((file) =>
         file.origPath ? [{ ...file, origPath: file.origPath }] : [],
       );
-    const files = await read();
-    const shown = pairs(files);
+    const changed = await read();
     return {
-      changed: [
-        ...files.map((file) => file.path),
-        ...shown.map((file) => file.origPath),
-      ],
-      shown,
+      changed,
+      shown: pairs(changed),
       forced: pairs(await read('--renames')),
     };
   }

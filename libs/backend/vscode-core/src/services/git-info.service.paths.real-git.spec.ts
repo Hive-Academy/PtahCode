@@ -386,6 +386,39 @@ describe('GitInfoService paths (real git)', () => {
     },
   );
 
+  it('does not drop a staged file that took the name of the old folder', async () => {
+    const repo = makeRepo();
+    fs.mkdirSync(path.join(repo, 'config'));
+    fs.writeFileSync(path.join(repo, 'config', 'item'), 'one\ntwo\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'init');
+    git(repo, 'mv', 'config/item', 'settings.txt');
+    fs.rmSync(path.join(repo, 'config'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(repo, 'config'), 'only copy');
+    git(repo, 'add', '.');
+    fs.rmSync(path.join(repo, 'config'));
+    const before = git(repo, 'ls-files', '--stage');
+    for (const selected of ['settings.txt', 'config/item']) {
+      expect(
+        await service.unstageFiles(repo, [selected], denyProtected),
+      ).toMatchObject({ success: false });
+      expect(git(repo, 'ls-files', '--stage')).toBe(before);
+    }
+  });
+
+  it('unstages a new file in a folder that replaced a deleted file', async () => {
+    const repo = repoWithModified('config');
+    git(repo, 'commit', '-qam', 'settled');
+    git(repo, 'rm', '-q', 'config');
+    fs.mkdirSync(path.join(repo, 'config'));
+    fs.writeFileSync(path.join(repo, 'config', 'app.txt'), 'something else');
+    git(repo, 'add', '.');
+    expect(
+      await service.unstageFiles(repo, ['config/app.txt'], denyProtected),
+    ).toMatchObject({ success: true });
+    expect(git(repo, 'diff', '--cached', '--name-status')).toBe('D\tconfig\n');
+  });
+
   it('refuses a protected rename that a copy hides, not the source of the copy', async () => {
     const repo = makeRepo();
     const lines = Array.from({ length: 40 }, (_, i) => `line ${i}\n`).join('');
