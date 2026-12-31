@@ -778,7 +778,7 @@ export class ChatTranscriptComponent {
     laneRowsBeforeCompletion(this.laneSlots()),
   );
   protected readonly staleLaneRows = computed(() =>
-    staleLaneRows(this.turnMessages(), this.laneSlots()),
+    staleLaneRows(this.turnMessages(), this.laneSlots(), this.isSessionActive()),
   );
   private monitorSnapshots = new Map<string, LaneMonitorSnapshot>();
   protected readonly laneMetricsForRow = laneMetricsForRow;

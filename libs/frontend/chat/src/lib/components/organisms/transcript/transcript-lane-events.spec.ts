@@ -443,8 +443,8 @@ describe('staleLaneRows', () => {
     });
   const userPrompt = (id: string): ExecutionChatMessage =>
     createExecutionChatMessage({ id, role: 'user', timestamp: Number(id.replace(/\D/g, '')) || 1, rawContent: 'Go on' });
-  const staleOf = (messages: readonly ExecutionChatMessage[]) =>
-    Object.fromEntries(staleLaneRows(messages, groupLaneEvents(messages, new Set())));
+  const staleOf = (messages: readonly ExecutionChatMessage[], turnActive = false) =>
+    Object.fromEntries(staleLaneRows(messages, groupLaneEvents(messages, new Set()), turnActive));
 
   it('keeps a failure of the current turn that nothing finished afterwards', () => {
     expect(
@@ -545,6 +545,34 @@ describe('staleLaneRows', () => {
         completion('m5', 'c', 'failed', 'Review G12'),
       ]),
     ).toEqual({ m2: 'earlier-turn' });
+  });
+
+  it('calls no failure history while a turn is running, whatever the transcript order says', () => {
+    // A queued prompt sorts before the streaming reply to the failure: [N, P, R]. Only an idle
+    // transcript can tell a finished turn from a prompt that is waiting.
+    const messages = [
+      userPrompt('m1'),
+      assistant('reply1'),
+      completion('m2', 'a', 'failed', 'Review G4'),
+      userPrompt('m3'),
+      assistant('reply3'),
+    ];
+    expect(staleOf(messages, true)).toEqual({});
+    expect(staleOf(messages, false)).toEqual({ m2: 'earlier-turn' });
+  });
+
+  it('still marks a superseded failure while a turn is running', () => {
+    expect(
+      staleOf(
+        [
+          userPrompt('m1'),
+          completion('m2', 'a', 'failed', 'Review G4'),
+          assistant('reply'),
+          completion('m3', 'a', 'delivered', 'Review G4'),
+        ],
+        true,
+      ),
+    ).toEqual({ m2: 'superseded' });
   });
 
   it('does not end the turn of a failure for a prompt that is still queued behind it', () => {
