@@ -1229,7 +1229,7 @@ export function bindElectronProviderSessionChat(
           listStoredModels,
           async (options) => {
             const { BrowserWindow, dialog } = await import('electron');
-            // The IPC bridge admits this method only from the main renderer.
+            // Pi settings do not ask here for a paired device, so the caller is the main renderer.
             // Refuse an ambiguous owner or a focus switch to a child window.
             const candidates = BrowserWindow.getAllWindows().filter(
               (window) => {

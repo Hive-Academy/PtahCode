@@ -231,9 +231,9 @@ describe('ProviderAccountsStateService', () => {
     expect(Object.keys(service.actions())).toHaveLength(1);
     expect(service.state('claude')().snapshot?.revision).toBe(2);
     // Add never selects the new profile.
-    expect(service.state('claude')().snapshot?.selections.main.selection).toEqual(
-      { kind: 'omitted' },
-    );
+    expect(
+      service.state('claude')().snapshot?.selections.main.selection,
+    ).toEqual({ kind: 'omitted' });
   });
 
   it('never shows signed-in optimistically and cancels by the host operation id', async () => {
@@ -254,7 +254,9 @@ describe('ProviderAccountsStateService', () => {
       ok({ snapshot: snapshot(2, [account(P1, 'pending', 2)]), operation }),
     );
     await started;
-    expect(service.state('claude')().snapshot?.accounts[0].state).toBe('pending');
+    expect(service.state('claude')().snapshot?.accounts[0].state).toBe(
+      'pending',
+    );
     expect(service.operations('claude')()[P1]).toEqual(operation);
 
     rpc.call.mockResolvedValueOnce(
@@ -274,7 +276,9 @@ describe('ProviderAccountsStateService', () => {
 
   it('keeps a sign-in fallback script only while that sign-in is pending', async () => {
     const { rpc, service } = setup();
-    rpc.call.mockResolvedValueOnce(ok({ snapshot: snapshot(1, [account(P1), account(P2)]) }));
+    rpc.call.mockResolvedValueOnce(
+      ok({ snapshot: snapshot(1, [account(P1), account(P2)]) }),
+    );
     await service.open('claude');
     const fallback = { platform: 'win32', script: '& claude /login' };
     rpc.call.mockResolvedValueOnce(
@@ -296,7 +300,10 @@ describe('ProviderAccountsStateService', () => {
     ]) {
       rpc.call.mockResolvedValueOnce(
         ok({
-          snapshot: snapshot(3, [account(P1, 'pending', 2), account(P2, 'pending', 3)]),
+          snapshot: snapshot(3, [
+            account(P1, 'pending', 2),
+            account(P2, 'pending', 3),
+          ]),
           operation: { operationId: 'op-22223333', kind: 'sign-in' },
           fallback: bad,
         }),
@@ -320,6 +327,69 @@ describe('ProviderAccountsStateService', () => {
     expect(service.fallbacks('claude')()).toEqual({});
   });
 
+  describe('cancel of a sign-in that another client started', () => {
+    async function openPending() {
+      const context = setup();
+      context.rpc.call.mockResolvedValueOnce(
+        ok({ snapshot: snapshot(1, [account(P1, 'pending', 1)]) }),
+      );
+      await context.service.open('claude');
+      expect(context.service.operations('claude')()).toEqual({});
+      context.rpc.call.mockClear();
+      return context;
+    }
+
+    it('reads the handle first and cancels with it', async () => {
+      const { rpc, service } = await openPending();
+      rpc.call
+        .mockResolvedValueOnce(
+          ok({
+            account: account(P1, 'pending', 1),
+            operation: { operationId: 'op-12345678', kind: 'sign-in' },
+          }),
+        )
+        .mockResolvedValueOnce(
+          ok({ snapshot: snapshot(2, [account(P1, 'not-signed-in', 2)]) }),
+        );
+
+      const outcome = await service.cancelSignIn('claude', P1);
+
+      expect(outcome.status).toBe('saved');
+      expect(methods(rpc)).toEqual([
+        'provider:getAccountStatus',
+        'provider:cancelAccountSignIn',
+      ]);
+      expect(rpc.call.mock.calls[1]?.[1]).toEqual(
+        expect.objectContaining({
+          profileId: P1,
+          operationId: 'op-12345678',
+        }),
+      );
+    });
+
+    it('sends no cancel when the sign-in already ended or the read is refused', async () => {
+      const { rpc, service } = await openPending();
+      rpc.call.mockResolvedValueOnce(
+        ok({ account: account(P1, 'signed-in', 2) }),
+      );
+      await expect(service.cancelSignIn('claude', P1)).resolves.toEqual({
+        status: 'unavailable',
+      });
+
+      rpc.call.mockResolvedValueOnce(
+        refused('not-found', 'That account is not available.'),
+      );
+      await expect(service.cancelSignIn('claude', P1)).resolves.toEqual({
+        status: 'failed',
+        result: {
+          code: 'not-found',
+          summary: 'That account is not available.',
+        },
+      });
+      expect(methods(rpc)).not.toContain('provider:cancelAccountSignIn');
+    });
+  });
+
   it('a status read without an operation drops the fallback script', async () => {
     const { rpc, service } = setup();
     rpc.call.mockResolvedValueOnce(ok({ snapshot: snapshot(1) }));
@@ -341,38 +411,63 @@ describe('ProviderAccountsStateService', () => {
   describe('status read outcome (F1)', () => {
     it('reports read, a safe refusal and a transport failure explicitly, leaving state alone on failure', async () => {
       const { rpc, service } = setup();
-      rpc.call.mockResolvedValueOnce(ok({ snapshot: snapshot(1, [account(P1, 'signed-in', 1)]) }));
+      rpc.call.mockResolvedValueOnce(
+        ok({ snapshot: snapshot(1, [account(P1, 'signed-in', 1)]) }),
+      );
       await service.open('claude');
 
-      rpc.call.mockResolvedValueOnce(ok({ account: account(P1, 'signed-in', 1) }));
-      await expect(service.refreshAccountStatus('claude', P1)).resolves.toEqual({ status: 'read' });
+      rpc.call.mockResolvedValueOnce(
+        ok({ account: account(P1, 'signed-in', 1) }),
+      );
+      await expect(service.refreshAccountStatus('claude', P1)).resolves.toEqual(
+        { status: 'read' },
+      );
 
-      rpc.call.mockResolvedValueOnce(refused('not-found', 'That account is not available.'));
-      await expect(service.refreshAccountStatus('claude', P1)).resolves.toEqual({
-        status: 'failed',
-        result: { code: 'not-found', summary: 'That account is not available.' },
-      });
+      rpc.call.mockResolvedValueOnce(
+        refused('not-found', 'That account is not available.'),
+      );
+      await expect(service.refreshAccountStatus('claude', P1)).resolves.toEqual(
+        {
+          status: 'failed',
+          result: {
+            code: 'not-found',
+            summary: 'That account is not available.',
+          },
+        },
+      );
 
-      rpc.call.mockResolvedValueOnce(rpcError('RPC timeout') as RpcResult<never>);
-      await expect(service.refreshAccountStatus('claude', P1)).resolves.toEqual({
-        status: 'unavailable',
-      });
+      rpc.call.mockResolvedValueOnce(
+        rpcError('RPC timeout') as RpcResult<never>,
+      );
+      await expect(service.refreshAccountStatus('claude', P1)).resolves.toEqual(
+        {
+          status: 'unavailable',
+        },
+      );
       expect(service.state('claude')().snapshot?.revision).toBe(1);
       expect(service.operations('claude')()).toEqual({});
     });
 
     it('replaces an unsafe refusal sentence and is unavailable on an inert host', async () => {
       const { rpc, service } = setup();
-      rpc.call.mockResolvedValueOnce(ok({ snapshot: snapshot(1, [account(P1)]) }));
+      rpc.call.mockResolvedValueOnce(
+        ok({ snapshot: snapshot(1, [account(P1)]) }),
+      );
       await service.open('claude');
-      rpc.call.mockResolvedValueOnce(refused('failed', 'Read C:\\Users\\me\\.claude failed'));
+      rpc.call.mockResolvedValueOnce(
+        refused('failed', 'Read C:\\Users\\me\\.claude failed'),
+      );
       const outcome = await service.refreshAccountStatus('claude', P1);
       expect(outcome.status).toBe('failed');
-      expect(outcome.status === 'failed' && outcome.result.summary).not.toContain('Users');
+      expect(
+        outcome.status === 'failed' && outcome.result.summary,
+      ).not.toContain('Users');
 
       TestBed.resetTestingModule();
       const inert = setup(false);
-      await expect(inert.service.refreshAccountStatus('claude', P1)).resolves.toEqual({
+      await expect(
+        inert.service.refreshAccountStatus('claude', P1),
+      ).resolves.toEqual({
         status: 'unavailable',
       });
       expect(inert.rpc.call).not.toHaveBeenCalled();
@@ -382,8 +477,14 @@ describe('ProviderAccountsStateService', () => {
   describe('deferred sign-in replies (response-only handle and script)', () => {
     const OLD_OP = { operationId: 'op-old11111', kind: 'sign-in' } as const;
     const NEW_OP = { operationId: 'op-new22222', kind: 'sign-in' } as const;
-    const OLD_SCRIPT = { platform: 'posix', script: 'old-login-script' } as const;
-    const NEW_SCRIPT = { platform: 'win32', script: 'new-login-script' } as const;
+    const OLD_SCRIPT = {
+      platform: 'posix',
+      script: 'old-login-script',
+    } as const;
+    const NEW_SCRIPT = {
+      platform: 'win32',
+      script: 'new-login-script',
+    } as const;
 
     async function openWithIdle(): Promise<{
       rpc: MockRpcService;
@@ -402,8 +503,13 @@ describe('ProviderAccountsStateService', () => {
       const started = service.startSignIn('claude', P1);
       const pendingSnap = snapshot(2, [account(P1, 'pending', 2)]);
       push(service, pendingSnap);
-      reply.resolve(ok({ snapshot: pendingSnap, operation: OLD_OP, fallback: OLD_SCRIPT }));
-      await expect(started).resolves.toEqual({ status: 'saved', snapshot: pendingSnap });
+      reply.resolve(
+        ok({ snapshot: pendingSnap, operation: OLD_OP, fallback: OLD_SCRIPT }),
+      );
+      await expect(started).resolves.toEqual({
+        status: 'saved',
+        snapshot: pendingSnap,
+      });
       expect(service.operations('claude')()).toEqual({ [P1]: OLD_OP });
       expect(service.fallbacks('claude')()).toEqual({ [P1]: OLD_SCRIPT });
     });
@@ -448,7 +554,9 @@ describe('ProviderAccountsStateService', () => {
       const { rpc, service } = await openWithIdle();
       const older = deferred<RpcResult<never>>();
       const newer = deferred<RpcResult<never>>();
-      rpc.call.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+      rpc.call
+        .mockReturnValueOnce(older.promise)
+        .mockReturnValueOnce(newer.promise);
       const first = service.startSignIn('claude', P1);
       const second = service.startSignIn('claude', P1);
       newer.resolve(
@@ -475,13 +583,19 @@ describe('ProviderAccountsStateService', () => {
       const { rpc, service } = await openWithIdle();
       const older = deferred<RpcResult<never>>();
       const newer = deferred<RpcResult<never>>();
-      rpc.call.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+      rpc.call
+        .mockReturnValueOnce(older.promise)
+        .mockReturnValueOnce(newer.promise);
       const first = service.startSignIn('claude', P1);
       const second = service.startSignIn('claude', P1);
       const pendingSnap = snapshot(3, [account(P1, 'pending', 3)]);
-      newer.resolve(ok({ snapshot: pendingSnap, operation: NEW_OP, fallback: NEW_SCRIPT }));
+      newer.resolve(
+        ok({ snapshot: pendingSnap, operation: NEW_OP, fallback: NEW_SCRIPT }),
+      );
       await second;
-      older.resolve(ok({ snapshot: pendingSnap, operation: OLD_OP, fallback: OLD_SCRIPT }));
+      older.resolve(
+        ok({ snapshot: pendingSnap, operation: OLD_OP, fallback: OLD_SCRIPT }),
+      );
       await first;
       expect(service.operations('claude')()).toEqual({ [P1]: NEW_OP });
       expect(service.fallbacks('claude')()).toEqual({ [P1]: NEW_SCRIPT });
@@ -507,7 +621,9 @@ describe('ProviderAccountsStateService', () => {
         'provider:listAccounts',
       ]);
       expect(service.state('claude')().snapshot).toEqual(pendingSnap);
-      reply.resolve(ok({ snapshot: pendingSnap, operation: OLD_OP, fallback: OLD_SCRIPT }));
+      reply.resolve(
+        ok({ snapshot: pendingSnap, operation: OLD_OP, fallback: OLD_SCRIPT }),
+      );
       await started;
       expect(service.operations('claude')()).toEqual({});
       expect(service.fallbacks('claude')()).toEqual({});
@@ -521,7 +637,9 @@ describe('ProviderAccountsStateService', () => {
         ['sign-out', 'conflict'],
       ] as const
     ).flatMap(([kind, code]) =>
-      (['before', 'after'] as const).map((order) => [kind, code, order] as const),
+      (['before', 'after'] as const).map(
+        (order) => [kind, code, order] as const,
+      ),
     );
 
     it.each(refusedContenders)(
@@ -541,12 +659,21 @@ describe('ProviderAccountsStateService', () => {
         const pendingSnap = snapshot(2, [account(P1, 'pending', 2)]);
         const replySignIn = async (): Promise<void> => {
           signIn.resolve(
-            ok({ snapshot: pendingSnap, operation: OLD_OP, fallback: OLD_SCRIPT }),
+            ok({
+              snapshot: pendingSnap,
+              operation: OLD_OP,
+              fallback: OLD_SCRIPT,
+            }),
           );
-          await expect(first).resolves.toEqual({ status: 'saved', snapshot: pendingSnap });
+          await expect(first).resolves.toEqual({
+            status: 'saved',
+            snapshot: pendingSnap,
+          });
         };
         const refuseContender = async (): Promise<void> => {
-          contender.resolve(refused(code, 'Another account action is running.'));
+          contender.resolve(
+            refused(code, 'Another account action is running.'),
+          );
           await expect(second).resolves.toMatchObject({ status: 'failed' });
         };
         if (order === 'before') {
@@ -574,13 +701,19 @@ describe('ProviderAccountsStateService', () => {
       const { rpc, service } = await openWithIdle();
       const signIn = deferred<RpcResult<never>>();
       const status = deferred<RpcResult<never>>();
-      rpc.call.mockReturnValueOnce(signIn.promise).mockReturnValueOnce(status.promise);
+      rpc.call
+        .mockReturnValueOnce(signIn.promise)
+        .mockReturnValueOnce(status.promise);
       const started = service.startSignIn('claude', P1);
       const read = service.refreshAccountStatus('claude', P1);
-      status.resolve(ok({ account: account(P1, 'pending', 2), operation: OLD_OP }));
+      status.resolve(
+        ok({ account: account(P1, 'pending', 2), operation: OLD_OP }),
+      );
       await read;
       const pendingSnap = snapshot(2, [account(P1, 'pending', 2)]);
-      signIn.resolve(ok({ snapshot: pendingSnap, operation: OLD_OP, fallback: OLD_SCRIPT }));
+      signIn.resolve(
+        ok({ snapshot: pendingSnap, operation: OLD_OP, fallback: OLD_SCRIPT }),
+      );
       await started;
       expect(service.operations('claude')()).toEqual({ [P1]: OLD_OP });
       expect(service.fallbacks('claude')()).toEqual({ [P1]: OLD_SCRIPT });
@@ -590,7 +723,10 @@ describe('ProviderAccountsStateService', () => {
   describe('deferred status reads (response-only handle)', () => {
     const OLD_OP = { operationId: 'op-old11111', kind: 'sign-in' } as const;
     const NEW_OP = { operationId: 'op-new22222', kind: 'sign-in' } as const;
-    const NEW_SCRIPT = { platform: 'win32', script: 'new-login-script' } as const;
+    const NEW_SCRIPT = {
+      platform: 'win32',
+      script: 'new-login-script',
+    } as const;
 
     async function openWithIdle(): Promise<{
       rpc: MockRpcService;
@@ -622,7 +758,9 @@ describe('ProviderAccountsStateService', () => {
         'provider:listAccounts',
       ]);
       push(service, snapshot(3, [account(P1, 'cancelled', 3)]));
-      status.resolve(ok({ account: account(P1, 'pending', 2), operation: OLD_OP }));
+      status.resolve(
+        ok({ account: account(P1, 'pending', 2), operation: OLD_OP }),
+      );
       await read;
       expect(service.operations('claude')()).toEqual({});
 
@@ -637,7 +775,9 @@ describe('ProviderAccountsStateService', () => {
       rpc.call.mockReturnValueOnce(status.promise);
       const read = service.refreshAccountStatus('claude', P1);
       push(service, snapshot(2, [account(P1, 'cancelled', 2)]));
-      status.resolve(ok({ account: account(P1, 'pending', 1), operation: OLD_OP }));
+      status.resolve(
+        ok({ account: account(P1, 'pending', 1), operation: OLD_OP }),
+      );
       await read;
       expect(service.operations('claude')()).toEqual({});
     });
@@ -665,12 +805,18 @@ describe('ProviderAccountsStateService', () => {
       const { rpc, service } = await openWithIdle();
       const older = deferred<RpcResult<never>>();
       const newer = deferred<RpcResult<never>>();
-      rpc.call.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+      rpc.call
+        .mockReturnValueOnce(older.promise)
+        .mockReturnValueOnce(newer.promise);
       const first = service.refreshAccountStatus('claude', P1);
       const second = service.refreshAccountStatus('claude', P1);
-      newer.resolve(ok({ account: account(P1, 'pending', 2), operation: NEW_OP }));
+      newer.resolve(
+        ok({ account: account(P1, 'pending', 2), operation: NEW_OP }),
+      );
       await second;
-      older.resolve(ok({ account: account(P1, 'pending', 1), operation: OLD_OP }));
+      older.resolve(
+        ok({ account: account(P1, 'pending', 1), operation: OLD_OP }),
+      );
       await first;
       expect(service.operations('claude')()).toEqual({ [P1]: NEW_OP });
 
@@ -684,7 +830,9 @@ describe('ProviderAccountsStateService', () => {
       const fourth = service.refreshAccountStatus('claude', P1);
       newerAgain.resolve(ok({ account: account(P1, 'not-signed-in', 3) }));
       await fourth;
-      olderAgain.resolve(ok({ account: account(P1, 'pending', 2), operation: OLD_OP }));
+      olderAgain.resolve(
+        ok({ account: account(P1, 'pending', 2), operation: OLD_OP }),
+      );
       await third;
       expect(service.operations('claude')()).toEqual({});
     });
@@ -695,7 +843,10 @@ describe('ProviderAccountsStateService', () => {
     rpc.call.mockResolvedValueOnce(ok({ snapshot: snapshot(1) }));
     await service.open('claude');
     rpc.call.mockResolvedValueOnce(
-      ok({ snapshot: snapshot(2, [account(P1, 'not-signed-in', 2)]), account: account(P1) }),
+      ok({
+        snapshot: snapshot(2, [account(P1, 'not-signed-in', 2)]),
+        account: account(P1),
+      }),
     );
     await service.renameAccount('claude', P1, 'Personal');
     expect(rpc.call.mock.calls[1][1]).toEqual(
@@ -760,7 +911,9 @@ describe('ProviderAccountsStateService', () => {
     const { rpc, service } = setup();
     rpc.call.mockResolvedValueOnce(ok({ snapshot: snapshot(1) }));
     await service.open('claude');
-    rpc.call.mockResolvedValueOnce(refused('conflict', 'Refresh and try again.'));
+    rpc.call.mockResolvedValueOnce(
+      refused('conflict', 'Refresh and try again.'),
+    );
     const outcome = await service.removeAccount('claude', P1);
     expect(outcome).toEqual({
       status: 'failed',
@@ -782,15 +935,23 @@ describe('ProviderAccountsStateService', () => {
     const { rpc, service } = setup();
     rpc.call.mockResolvedValueOnce(
       ok({
-        snapshot: snapshot(4, [account(P1, 'signed-in', 6)], { kind: 'omitted' }, {
-          main: 2,
-          lane: 9,
-        }),
+        snapshot: snapshot(
+          4,
+          [account(P1, 'signed-in', 6)],
+          { kind: 'omitted' },
+          {
+            main: 2,
+            lane: 9,
+          },
+        ),
       }),
     );
     await service.open('claude');
     rpc.call.mockResolvedValue(refused('conflict', 'Refresh and try again.'));
-    await service.setSelection('claude', 'lane', { kind: 'named', profileId: P1 });
+    await service.setSelection('claude', 'lane', {
+      kind: 'named',
+      profileId: P1,
+    });
     await service.setSelection('claude', 'main', { kind: 'ambient' });
     expect(rpc.call.mock.calls[1][1]).toEqual(
       expect.objectContaining({
@@ -816,7 +977,9 @@ describe('ProviderAccountsStateService', () => {
     const { rpc, service } = setup();
     const selected = { kind: 'named' as const, profileId: P1 };
     rpc.call.mockResolvedValueOnce(
-      ok({ snapshot: snapshot(1, [account(P1)], selected, { main: 0, lane: -1 }) }),
+      ok({
+        snapshot: snapshot(1, [account(P1)], selected, { main: 0, lane: -1 }),
+      }),
     );
     await service.open('claude');
     const main = () => service.state('claude')().snapshot?.selections.main;
@@ -830,7 +993,9 @@ describe('ProviderAccountsStateService', () => {
     const removing = service.removeAccount('claude', P1);
     expect(main()?.selection).toEqual(selected);
     response.resolve(
-      ok({ snapshot: snapshot(2, [], { kind: 'ambient' }, { main: 1, lane: -1 }) }),
+      ok({
+        snapshot: snapshot(2, [], { kind: 'ambient' }, { main: 1, lane: -1 }),
+      }),
     );
     await removing;
     expect(main()).toEqual({

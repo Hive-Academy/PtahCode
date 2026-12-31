@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import type { MessageBoxOptions } from 'electron';
 import { z } from 'zod';
 import type { createStoredLoopbackCatalog } from '@ptah-extension/auth-providers';
+import { currentRpcSource } from '@ptah-extension/rpc-handlers';
 import type { ISettingsStore } from '@ptah-extension/settings-core';
 import {
   DEFAULT_MODEL_PRICING,
@@ -212,6 +213,13 @@ export function createPiSettings(
       if (!isCurrent()) {
         let answer = pending.get(lifetime);
         if (!answer) {
+          // The question is a dialog on this computer. A paired device cannot answer it.
+          if (currentRpcSource().kind === 'remote')
+            return {
+              ...state,
+              reason:
+                'Load the models of this connection in Ptah on your computer first. Then try again here.',
+            };
           answer = askToList(
             show,
             target.origin,

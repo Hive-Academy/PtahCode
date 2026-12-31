@@ -141,9 +141,9 @@ type FocusFallback = 'detail-heading' | 'accounts-heading';
             />
           </div>
         } @else {
-          @if (!canManage()) {
+          @if (!canSignIn()) {
             <ptah-desktop-only-notice
-              text="Add, sign in or change accounts in the desktop app."
+              text="Add an account or sign in to one in the desktop app."
               data-testid="accounts-desktop-only"
             />
           }
@@ -158,7 +158,7 @@ type FocusFallback = 'detail-heading' | 'accounts-heading';
                 class="flex flex-wrap items-center gap-[var(--ptah-gap-inline)]"
                 data-testid="accounts-tab-aside"
               >
-                @if (!addOpen() && canManage()) {
+                @if (!addOpen() && canSignIn()) {
                   <button
                     #addButton
                     type="button"
@@ -293,7 +293,7 @@ type FocusFallback = 'detail-heading' | 'accounts-heading';
                         class="flex shrink-0 items-center justify-end gap-[var(--ptah-gap-inline)] [margin-inline-start:auto]"
                         data-testid="accounts-tab-row-actions"
                       >
-                        @if (row.canSignIn && canManage()) {
+                        @if (row.canSignIn && canSignIn()) {
                           <button
                             type="button"
                             ptahButton
@@ -363,8 +363,8 @@ type FocusFallback = 'detail-heading' | 'accounts-heading';
 export class AccountsTabComponent implements OnInit {
   private readonly accounts = inject(ProviderAccountsStateService);
   private readonly vscode = inject(VSCodeService);
-  /** Accounts are added, signed in, renamed and removed in the desktop app; a paired phone only reads them. */
-  protected readonly canManage = computed(() =>
+  /** Sign-in opens a window on the computer, and Add ends in a sign-in, so a paired device has neither. */
+  protected readonly canSignIn = computed(() =>
     this.vscode.isAvailableRemotely('provider:startAccountSignIn'),
   );
   private readonly ambient = inject(ClaudeAmbientStatusService);

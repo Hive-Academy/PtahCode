@@ -170,7 +170,7 @@
                focusable (value changes blocked), so it can take focus back after a refused write (P6-A3). -->
       @if (accountField(); as account) {
         <div class="grid gap-1" data-testid="main-agent-account-field">
-          @if (account.stored.kind === 'signed-out' && canChangeProvider()) {
+          @if (account.stored.kind === 'signed-out' && canSignIn()) {
             <div class="flex items-center justify-between gap-2">
               <label for="main-agent-account" [class]="label">Account</label>
               <button
