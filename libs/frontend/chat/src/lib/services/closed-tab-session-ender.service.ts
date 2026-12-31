@@ -25,6 +25,8 @@ import type { SessionId } from '@ptah-extension/shared';
  *     gets `chat:tab-closed` instead, so it drops only this tab's binding
  *     and stream-end record rather than stranding them for a later
  *     offline-parent-delivery resume to target.
+ *   - A tab that was not a local chat (`remoteOwner`) has no session on this
+ *     host. Its close sends nothing, whatever id the event carries.
  *
  * Root singleton, instantiated eagerly by the shells. Both RPCs are
  * fire-and-forget: `closeTab` never waits for them and a failure is logged,
@@ -47,6 +49,7 @@ export class ClosedTabSessionEnderService {
   }
 
   private endSessionIfOrphaned(closed: ClosedTabEvent): void {
+    if (closed.remoteOwner) return;
     if (closed.kind === 'forceClose') return;
     if (closed.streamAbortDispatched === true) return;
     if (typeof closed.sessionId !== 'string' || closed.sessionId.length === 0)

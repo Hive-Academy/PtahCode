@@ -18,6 +18,8 @@ import {
   type WorkflowKind,
   isWorkflowKind,
   isAntigravityTurnState,
+  type Id,
+  type Target,
 } from '@ptah-extension/chat-types';
 import {
   ExecutionChatMessage,
@@ -47,7 +49,9 @@ import { MODEL_REFRESH_CONTROL } from './model-refresh-control';
 import {
   TabWorkspacePartitionService,
   TabLookupResult,
+  TabOwners,
   insertTabAfter,
+  targetPatch,
 } from './tab-workspace-partition.service';
 import { closeBackgroundTab } from './tab-cross-partition-close';
 import { LiveModelStatsPayload } from './tab-state.types';
@@ -59,6 +63,7 @@ import {
 import { TabSessionBinding } from './tab-session-binding.service';
 import { ConversationRegistry } from './conversation-registry.service';
 import { TabId } from './identity/ids';
+import type { TabOwner } from './tab-owner';
 import { withTerminalFailureSeq } from './terminal-failure-seq';
 import {
   buildHandoffLineage,
@@ -68,6 +73,7 @@ import { WorkflowSessionIndexService } from './workflow-session-index.service';
 import { SessionTurnActivityStore } from './session-turn-activity.store';
 import {
   buildPersistedTabState,
+  isLocalTab,
   nextPersistFailure,
   persistBackedOff,
   persistBackoffMs,
@@ -195,7 +201,19 @@ export interface ClosedTabEvent {
    * sets it; absent or false means no stream abort was dispatched by the close.
    */
   readonly streamAbortDispatched?: boolean;
+  /**
+   * The last owner of a tab that was not a local chat. `sessionId` is null then,
+   * and no local session, turn or binding may be ended for this event.
+   */
+  readonly remoteOwner?: TabOwner;
 }
+
+/**
+ * Decides the close of a tab that is not a local chat: asks the user, stops or
+ * keeps the work, protects the draft. True lets the tab close; anything else
+ * keeps it open.
+ */
+export type RemoteTabClose = (owner: TabOwner) => Promise<boolean>;
 
 function modelWithoutContext(model: string): LiveModelStatsPayload {
   return {
@@ -380,7 +398,24 @@ export class TabManagerService {
     return () => this.closedTabListeners.delete(listener);
   }
 
+  private readonly tabOwners = new TabOwners();
+  private remoteTabClose: RemoteTabClose | null = null;
+  private readonly closingRemoteTabs = new Set<string>();
+
+  /**
+   * Install the close decision for tabs that are not local chats. Without one
+   * such a tab does not close. A method and not a DI token, because the owner of
+   * the decision needs this service. Returns the release.
+   */
+  registerRemoteTabClose(close: RemoteTabClose): () => void {
+    this.remoteTabClose = close;
+    return () => {
+      if (this.remoteTabClose === close) this.remoteTabClose = null;
+    };
+  }
+
   private emitTabClosed(event: ClosedTabEvent): void {
+    if (event.kind !== 'reset') this.tabOwners.forget(event.tabId);
     this._lastTerminalPulseByTab.update((current) => {
       const next = new Map(current);
       next.delete(event.tabId);
@@ -766,7 +801,77 @@ export class TabManagerService {
   }
 
   updateBackgroundTab(tabId: string, updates: Partial<TabState>): boolean {
-    return this.workspacePartition.updateBackgroundTab(tabId, updates);
+    if (this.refusesUpdate(tabId, updates)) return false;
+    const updated = this.workspacePartition.updateBackgroundTab(tabId, updates);
+    if (updated) this.refreshOwner(tabId, updates);
+    return updated;
+  }
+
+  // ============================================================================
+  // TAB OWNER
+  // ============================================================================
+
+  /**
+   * The current owner of one tab in any partition. Null means that the tab is
+   * gone: refuse, never use another tab. Matches `ResolveOwner`.
+   */
+  resolveTabOwner(tabId: Id): TabOwner | null {
+    const lookup = this.findTabByIdAcrossWorkspaces(tabId);
+    return lookup ? this.tabOwners.of(lookup) : null;
+  }
+
+  /**
+   * Move a tab to `target` if `expected` is still its owner and the move is
+   * allowed. Returns the new owner, or null when nothing changed. The stored
+   * tab is written at once. Focus never changes.
+   */
+  replaceTabOwner(expected: TabOwner, target: Target): TabOwner | null {
+    const { tabId } = expected;
+    const lookup = this.findTabByIdAcrossWorkspaces(tabId);
+    if (!lookup || this.abortControllers.has(tabId)) return null;
+    const next = this.tabOwners.replace(lookup, expected, target);
+    if (!next) return null;
+    const patch = targetPatch(next.target);
+    if (this._tabs().some((tab) => tab.id === tabId)) {
+      this._tabs.update((tabs) =>
+        tabs.map((tab) =>
+          tab.id === tabId
+            ? { ...tab, ...patch, lastActivityAt: Date.now() }
+            : tab,
+        ),
+      );
+      this.saveTabState();
+      this.flushPendingSave();
+    } else {
+      this.workspacePartition.updateBackgroundTab(tabId, patch);
+      this.workspacePartition.flushBackgroundSave(lookup.workspacePath);
+    }
+    return next;
+  }
+
+  /**
+   * True for a write that would bypass the owner: a target, or a local session
+   * id on a tab that is not a local chat.
+   */
+  private refusesUpdate(tabId: string, updates: Partial<TabState>): boolean {
+    if ('target' in updates) return true;
+    if (updates.claudeSessionId === undefined) return false;
+    const tab =
+      this._tabs().find((item) => item.id === tabId) ??
+      this.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    return tab !== undefined && !isLocalTab(tab);
+  }
+
+  private refreshOwner(tabId: string, updates: Partial<TabState>): void {
+    if (updates.claudeSessionId === undefined) return;
+    const lookup = this.findTabByIdAcrossWorkspaces(tabId);
+    if (lookup) this.tabOwners.refresh(lookup);
+  }
+
+  private forgetGoneOwners(): void {
+    this.tabOwners.retain(
+      (tabId) => this.findTabByIdAcrossWorkspaces(tabId) !== null,
+    );
   }
 
   // ============================================================================
@@ -897,6 +1002,8 @@ export class TabManagerService {
    * @param workspacePath - The workspace folder path to switch to
    */
   switchWorkspace(workspacePath: string): void {
+    // The debounced save writes only the workspace that is active when it runs.
+    if (!this._tabs().every(isLocalTab)) this.flushPendingSave();
     const result = this.workspacePartition.switchWorkspace(
       workspacePath,
       this._tabs(),
@@ -912,6 +1019,7 @@ export class TabManagerService {
     for (const tab of result.tabs) {
       this.workflowIndex.rememberTab(tab, workspacePath);
     }
+    this.forgetGoneOwners();
   }
 
   /**
@@ -922,14 +1030,24 @@ export class TabManagerService {
    * @param workspacePath - The workspace folder path to clean up
    */
   removeWorkspaceState(workspacePath: string): void {
+    // The partition's copy of the active set can lag behind the signals.
+    this.workspacePartition.syncActiveWorkspaceState(
+      this._tabs(),
+      this._activeTabId(),
+    );
     const wasActive =
       this.workspacePartition.removeWorkspaceState(workspacePath);
 
-    // If the removed workspace was active, clear signals
+    // If the removed workspace was active, only the tabs that belong to no
+    // workspace are left, and none of them is focused.
     if (wasActive) {
-      this._tabs.set([]);
+      this._tabs.set(this.workspacePartition.getWorkspaceTabs(null));
       this._activeTabId.set(null);
+    } else if (this.activeWorkspacePath === null) {
+      const tabs = this.workspacePartition.getWorkspaceTabs(null);
+      if (tabs.length > this._tabs().length) this._tabs.set(tabs);
     }
+    this.forgetGoneOwners();
   }
 
   /**
@@ -1551,7 +1669,8 @@ export class TabManagerService {
   forceCloseTab(tabId: string): void {
     const tabs = this._tabs();
     const tab = tabs.find((t) => t.id === tabId);
-    if (!tab) return;
+    // Only a local session can move to another panel.
+    if (!tab || !isLocalTab(tab)) return;
 
     // forceCloseTab is used by the pop-out flow which TRANSFERS the session
     // to another panel — do NOT abort the stream here, it must keep running
@@ -1596,10 +1715,19 @@ export class TabManagerService {
    * is dirty, streaming, resuming, or has background work running
    * (`awaiting-background` / `sleeping`).
    * Uses custom confirmation dialog since window.confirm doesn't work in VS Code webviews.
+   *
+   * A tab that is not a local chat closes through `registerRemoteTabClose`, in
+   * any partition, or stays open. `skipConfirmation` is a programmatic close of
+   * a local chat, so it never closes such a tab.
    * @param tabId - Tab ID to close
    */
   async closeTab(tabId: string, skipConfirmation = false): Promise<void> {
     const initialTab = this._tabs().find((t) => t.id === tabId);
+    const anyTab = initialTab ?? this.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    if (anyTab && !isLocalTab(anyTab)) {
+      if (!skipConfirmation) await this.closeRemoteTab(tabId);
+      return;
+    }
 
     if (!initialTab) return;
 
@@ -1633,7 +1761,7 @@ export class TabManagerService {
     // dialog was open. A tab that is gone from the active list is not closed.
     const tabs = this._tabs();
     const tab = tabs.find((t) => t.id === tabId);
-    if (!tab) return;
+    if (!tab || !isLocalTab(tab)) return;
     if (
       validCommandCenterOrigin(tab.commandCenterOrigin) &&
       this.commandCenterRecords.readActiveTabId(
@@ -1704,6 +1832,66 @@ export class TabManagerService {
   }
 
   /**
+   * Close a tab that is not a local chat. Never aborts a stream or names a
+   * local session. The tab stays when no decision is installed, when the
+   * decision is no or fails, and when the owner changed meanwhile.
+   */
+  private async closeRemoteTab(tabId: string): Promise<void> {
+    const owner = this.resolveTabOwner(tabId);
+    if (!owner || this.closingRemoteTabs.has(tabId)) return;
+    this.closingRemoteTabs.add(tabId);
+    try {
+      if (!(await this.mayCloseRemoteTab(owner))) return;
+      const lookup = this.findTabByIdAcrossWorkspaces(tabId);
+      if (!lookup || this.tabOwners.of(lookup) !== owner) return;
+      this.removeRemoteTab(lookup, owner);
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn; the tab stays open.
+      console.warn('[TabManager] Remote tab close failed:', error);
+    } finally {
+      this.closingRemoteTabs.delete(tabId);
+    }
+  }
+
+  private async mayCloseRemoteTab(owner: TabOwner): Promise<boolean> {
+    // An unreadable record names no work that could be stopped or kept, and it
+    // must stay possible to close.
+    if (owner.target.kind === 'quarantined') {
+      return this.confirmationDialog.confirm({
+        title: 'Close Tab?',
+        message:
+          'The saved location of this chat could not be read. Closing the tab stops no work, but its unsent text is lost. Close anyway?',
+        confirmLabel: 'Close',
+        cancelLabel: 'Keep Open',
+        confirmStyle: 'error',
+      });
+    }
+    if (!this.remoteTabClose) {
+      console.warn('[TabManager] No remote close is available. Tab kept open.');
+      return false;
+    }
+    return this.remoteTabClose(owner);
+  }
+
+  private removeRemoteTab(lookup: TabLookupResult, owner: TabOwner): void {
+    const { tabId } = owner;
+    if (this._tabs().some((tab) => tab.id === tabId)) {
+      this._tabs.update((tabs) => tabs.filter((tab) => tab.id !== tabId));
+      // No other tab takes its place: focus moves only when the user moves it.
+      if (this._activeTabId() === tabId) this._activeTabId.set(null);
+      this.saveTabState();
+    } else {
+      this.workspacePartition.removeBackgroundTab(tabId, lookup.workspacePath);
+    }
+    this.emitTabClosed({
+      tabId,
+      sessionId: null,
+      kind: 'close',
+      remoteOwner: owner,
+    });
+  }
+
+  /**
    * Close a tab wherever it is mounted — the active workspace's set or a
    * background workspace partition — without switching workspaces
    * (TASK_2026_863).
@@ -1756,6 +1944,7 @@ export class TabManagerService {
     const lookup = this.findTabByIdAcrossWorkspaces(tabId);
     if (
       !lookup ||
+      !isLocalTab(lookup.tab) ||
       (expectedSessionId === null
         ? lookup.tab.claudeSessionId != null
         : lookup.tab.claudeSessionId !== expectedSessionId)
@@ -1790,7 +1979,7 @@ export class TabManagerService {
    */
   resetTabToFresh(tabId: string): void {
     const tab = this._tabs().find((t) => t.id === tabId);
-    if (!tab) return;
+    if (!tab || !isLocalTab(tab)) return;
 
     this.abortStreamingForTab(tabId, ABORT_REASON_TAB_RESET);
     this._streamingTabIds.update((set) => {
@@ -1889,6 +2078,7 @@ export class TabManagerService {
    * @param updates - Partial tab state updates
    */
   private updateTabInternal(tabId: string, updates: Partial<TabState>): void {
+    if (this.refusesUpdate(tabId, updates)) return;
     if (
       updates.status === 'streaming' ||
       updates.claudeSessionId !== undefined
@@ -1957,12 +2147,16 @@ export class TabManagerService {
             this.workspacePartition.activeWorkspacePath,
           );
       }
-      if (changed) this.saveTabState();
+      if (changed) {
+        this.refreshOwner(tabId, updates);
+        this.saveTabState();
+      }
       return;
     }
 
     // Tab not in active workspace -- delegate to partition service.
     this.workspacePartition.updateBackgroundTab(tabId, updates);
+    this.refreshOwner(tabId, updates);
     if (updates.claudeSessionId || updates.workflow) {
       const located = this.findTabByIdAcrossWorkspaces(tabId);
       if (located)
