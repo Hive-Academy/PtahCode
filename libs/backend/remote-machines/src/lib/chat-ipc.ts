@@ -138,6 +138,8 @@ interface SessionView {
   readonly binding: Binding;
   readonly handle: ChatViewHandle;
   attaching: number;
+  /** An attach call made this view, and no attach has succeeded yet. */
+  provisional: boolean;
 }
 
 const UNAVAILABLE: Failure = {
@@ -147,6 +149,10 @@ const UNAVAILABLE: Failure = {
 const STALE: Failure = {
   code: 'STALE',
   reason: 'The machine connection changed. Try again.',
+};
+const SUPERSEDED: Failure = {
+  code: 'STALE',
+  reason: 'This view was closed, or a newer request replaced this one.',
 };
 const NOT_PERMITTED: Failure = {
   code: 'NOT_PERMITTED',
@@ -650,7 +656,13 @@ export class MachineChat implements SessionLeases {
           ),
       },
     );
-    this.views.set(id, { lease, binding, handle, attaching: 0 });
+    this.views.set(id, {
+      lease,
+      binding,
+      handle,
+      attaching: 0,
+      provisional: false,
+    });
     return lease;
   }
 
@@ -684,16 +696,28 @@ export class MachineChat implements SessionLeases {
     const known = this.views.has(id);
     const lease = await this.acquire(key, owner, leaseId);
     const view = this.views.get(id);
-    if (!view) throw new WorkerClientError('NOT_CONNECTED');
+    if (view?.lease !== lease) throw new Profile2CallError(SUPERSEDED);
+    if (!known) view.provisional = true;
     view.attaching++;
     try {
       const attached = await view.handle.attach({
         fromCursor: cursorPosition ?? null,
       });
       if (attached.profile !== 2) throw new Profile2CallError(UNAVAILABLE);
+      view.provisional = false;
       return this.ownAttach(view.binding, attached.result);
     } catch (error) {
-      if (!known) this.release(lease);
+      // The connection runs the attaches of one view in order, so another
+      // attach that still uses this view is a newer one.
+      const superseded = this.views.get(id) !== view || view.attaching > 1;
+      if (!superseded && view.provisional) this.release(lease);
+      if (
+        superseded &&
+        view.binding.connection?.state === 'connected' &&
+        error instanceof WorkerClientError &&
+        error.code === 'NOT_CONNECTED'
+      )
+        throw new Profile2CallError(SUPERSEDED);
       throw error;
     } finally {
       view.attaching--;

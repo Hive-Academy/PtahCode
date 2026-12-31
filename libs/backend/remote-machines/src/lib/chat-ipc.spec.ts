@@ -609,6 +609,64 @@ describe('MachineChat', () => {
     });
   });
 
+  it('keeps the view of a newer attach that overlaps one of the same lease', async () => {
+    const { box, attach, detach, detached, main, event } = await setup();
+    const [older, newer] = await Promise.all([
+      attach('tab', 'lease-1'),
+      attach('tab', 'lease-1'),
+    ]);
+    expect(older).toMatchObject(refused('STALE'));
+    expect(newer).toMatchObject({ response: { ok: true } });
+    box.peer().onEvent(event(1));
+    expect(main.sent[main.sent.length - 1].payload.chat).toMatchObject({
+      kind: 'event',
+      leaseId: 'lease-1',
+    });
+    await detach('tab', 'lease-1');
+    expect(detached()).toBe(1);
+  });
+
+  it('releases the view when the last of two overlapping attaches fails', async () => {
+    const { box, attach } = await setup();
+    box.answers.set('session.attach', () => {
+      throw new Profile2CallError({ code: 'NOT_FOUND', reason: 'Gone.' });
+    });
+    const [older, newer] = await Promise.all([
+      attach('tab', 'lease-1'),
+      attach('tab', 'lease-1'),
+    ]);
+    expect(older).toMatchObject(refused('STALE'));
+    expect(newer).toMatchObject(refused('NOT_FOUND'));
+    box.answers.delete('session.attach');
+    // A view that was kept would refuse its lease ID to another owner.
+    await expect(attach('other', 'lease-1')).resolves.toMatchObject({
+      response: { ok: true },
+    });
+  });
+
+  it('does not release a view that reuses the lease of a closed attach', async () => {
+    const { box, attach, detach, main, event } = await setup();
+    let answer: (value: unknown) => void = () => undefined;
+    box.answers.set(
+      'session.attach',
+      () => new Promise((resolve) => (answer = resolve)),
+    );
+    const older = attach('tab', 'lease-1');
+    await new Promise((resolve) => setImmediate(resolve));
+    await detach('tab', 'lease-1');
+    box.answers.delete('session.attach');
+    await expect(attach('tab', 'lease-1')).resolves.toMatchObject({
+      response: { ok: true },
+    });
+    answer(attached);
+    await expect(older).resolves.toMatchObject(refused('STALE'));
+    box.peer().onEvent(event(1));
+    expect(main.sent[main.sent.length - 1].payload.chat).toMatchObject({
+      kind: 'event',
+      leaseId: 'lease-1',
+    });
+  });
+
   it('never repeats a generation after a reconnect or a new binding', async () => {
     const { chat, box, input, state, timers, target } = await setup();
     const first = input(list);
