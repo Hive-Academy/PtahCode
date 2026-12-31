@@ -5,13 +5,19 @@ Phase P2 of epic TASK_2026_2505_6fb7. P1 is on main (PR #2082). The requirements
 
 ## Pull request split
 
-- **PR-A** (branch `feat/desktop-control-redaction-3`): masks the text that the desktop
-  text tools type, everywhere Ptah stores or shows tool input. It changes nothing else about
-  desktop control: the feature stays off by default, and nothing grants the `desktopControl`
-  flag.
-- **PR-B** (own branch from main, after PR-A): consent, one agent at a time, stop control,
-  user takeover and the audit log, as `task-description.md` describes. It stays a draft until
-  PR-A is on main.
+- **PR-A** (PR #2204, on main): masks the text that the desktop text tools type, everywhere Ptah
+  stores or shows tool input. It changes nothing else about desktop control.
+- **PR-B** (branch `feat/desktop-control-redaction-4`): hardens the grant core and the code around
+  it. It adds the approval guard, the launch check for every lane start and turn, the hold of
+  a message that a grant refuses, the timer and window-text rules, and more masking for ACP.
+  It adds no RPC, no renderer and no real backend, so nothing can start a grant.
+- **PR-C** (open): the `desktopControl:getState` and `desktopControl:revoke` RPCs with their host
+  port, the renderer consent prompt and the stop control. The two RPCs exist as commit
+  `3309b663f3` on the unpushed branch `feat/desktop-control-state-rpc`; the renderer part is
+  not started.
+- **PR-D** (open): the user handoff for `ptah_desktop_type_text`. It exists as commit
+  `e34ec707e7` on the same branch, and it builds on PR-C.
+- The feature stays off by default throughout, and nothing grants the `desktopControl` flag.
 
 ## What PR-A masks
 
@@ -22,16 +28,31 @@ Phase P2 of epic TASK_2026_2505_6fb7. P1 is on main (PR #2082). The requirements
   hooks, permission cards and stored permission rules, the memory observation queue, skill
   synthesis, lane output journals and the chat tool card.
 - Text that a model writes into a tool call stays in the local session file of the Claude SDK.
-  Ptah does not rewrite that file. The tool description says so, and the consent text of PR-B
+  Ptah does not rewrite that file. The tool description says so, and the consent text of PR-C
   will say it too.
 - Two P1 follow-ups: the `MonitorInfo.id` doc, and the duplicate monitor id check now runs
   before the 16 monitor cap.
 
+## Before any grant
+
+A grant can start only when all of these are on main with tests:
+
+1. Masking of typed desktop text (PR-A, done).
+2. The approval guard at every call site, the launch check for lane starts, follow-up messages
+   and the Codex app-server start (PR-B).
+3. The state and stop RPCs, so the user can end a grant (PR-C).
+4. A real backend (phase P3).
+
+PR-B has no RPC handler or other caller of the grant challenge methods, and the Electron host
+binds a null backend, so nothing can start a grant until PR-C and a backend land.
+
 ## Phase table
 
-| Phase | Content | State |
-|---|---|---|
-| plan | plan and plan review | done |
-| PR-A | masking of typed desktop text | in review |
-| PR-B | consent, lease, stop control, takeover, audit log, renderer | planned |
-| final | visual check and CI | per pull request |
+| Phase | PR | State | Batches |
+|---|---|---|---|
+| plan | none | done | none |
+| PR-A | #2204 | merged | none |
+| PR-B | `feat/desktop-control-redaction-4` | complete locally, not pushed; waits for the push word | none |
+| PR-C | none yet | open: RPCs from `3309b663f3` on `feat/desktop-control-state-rpc`, renderer not started | none |
+| PR-D | none yet | open: handoff from `e34ec707e7` on `feat/desktop-control-state-rpc`, after PR-C | none |
+| final | each pull request | visual check and CI per pull request; PR-C needs the visual check | none |
