@@ -501,7 +501,7 @@ function folderName(root: string): string {
                     ptahIconButton
                     class="ptah-composer-options-toggle relative flex-shrink-0 !min-h-10 !min-w-10"
                     [label]="
-                      mcpNeedsAttention() && !optionsOpen()
+                      showMcpMark()
                         ? 'More options, MCP needs attention'
                         : 'More options'
                     "
@@ -516,7 +516,7 @@ function folderName(root: string): string {
                       class="w-4 h-4"
                       aria-hidden="true"
                     />
-                    @if (mcpNeedsAttention() && !optionsOpen()) {
+                    @if (showMcpMark()) {
                       <span
                         class="absolute right-1.5 top-1.5 size-2 rounded-full bg-warning"
                         aria-hidden="true"
@@ -645,13 +645,19 @@ function folderName(root: string): string {
                     class="ptah-composer-extras flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0 text-xs text-base-content-muted"
                     data-testid="composer-options-extras"
                   >
-                    <div class="flex items-center gap-0.5 min-w-0">
-                      <ptah-mcp-status-chip
-                        [sessionId]="tabSessionId()"
-                        [tabId]="mcpTabId()"
-                      />
-                      <ptah-peer-session-send />
-                    </div>
+                    <!-- Folded: the bar carries these two controls (see the
+                         compact bar below). Two peer controls must never
+                         share one open dialog, so the tray's are not rendered
+                         then, as with the top strip. -->
+                    @if (!isCompact()) {
+                      <div class="flex items-center gap-0.5 min-w-0">
+                        <ptah-mcp-status-chip
+                          [sessionId]="tabSessionId()"
+                          [tabId]="mcpTabId()"
+                        />
+                        <ptah-peer-session-send />
+                      </div>
+                    }
                     @if (authMethodLabel(); as authLabel) {
                       <span
                         class="min-w-0 truncate"
@@ -1580,6 +1586,11 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     ),
   );
 
+  /** The options button shows the MCP mark: a problem, and the chip is out of sight. */
+  protected readonly showMcpMark = computed(
+    () => this.mcpNeedsAttention() && !this.optionsOpen(),
+  );
+
   /**
    * Open or close the phone options tray. A peer dialog is part of the tray,
    * so closing the tray also closes it: a hidden dialog would still count as
@@ -1665,6 +1676,15 @@ export class ChatInputComponent implements OnInit, OnDestroy {
           this.peerSendState.isOpen(),
       ),
       dragging: this.composerInput.dragging,
+    });
+
+    // A peer dialog lives in the options tray on a phone. When it opens (from
+    // the folded bar, or across the 480 px line) the tray opens with it, so
+    // the dialog is never inside a closed tray.
+    effect(() => {
+      if (this.isPhone() && this.peerSendState.isOpen()) {
+        untracked(() => this.optionsOpen.set(true));
+      }
     });
 
     let announced = false;

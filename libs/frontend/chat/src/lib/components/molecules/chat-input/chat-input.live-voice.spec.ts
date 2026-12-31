@@ -24,6 +24,7 @@ import {
   CommandDiscoveryFacade,
   LayoutBreakpointService,
   PeerSessionFacade,
+  PhoneWidthService,
   SURFACE_ACTIVE,
   VSCodeService,
 } from '@ptah-extension/core';
@@ -69,6 +70,8 @@ describe('ChatInputComponent live voice', () => {
   let devices: ReturnType<typeof stubVoiceDevices>;
   let fixture: ComponentFixture<ChatInputComponent>;
   const micMode = signal<'tap' | 'ptt' | 'hands-free'>('tap');
+  /** Viewport below 480 px; off unless a spec turns it on. */
+  const phone = signal(false);
   const appState = {
     setCurrentView: jest.fn(),
     chatMicMode: micMode.asReadonly(),
@@ -156,6 +159,7 @@ describe('ChatInputComponent live voice', () => {
         },
         { provide: AppStateManager, useValue: appState },
         { provide: PeerSessionFacade, useValue: peerFacade },
+        { provide: PhoneWidthService, useValue: { isPhone: phone } },
       ],
     }).overrideComponent(ChatInputComponent, {
       set: {
@@ -192,6 +196,7 @@ describe('ChatInputComponent live voice', () => {
     vscode.isElectron = true;
     vscode.isRemoteClient = false;
     micMode.set('tap');
+    phone.set(false);
     appState.setCurrentView.mockClear();
     appState.setChatMicMode.mockClear();
     chat.sendOrQueueMessage.mockReset().mockResolvedValue({ success: true });
@@ -1677,7 +1682,7 @@ describe('ChatInputComponent live voice', () => {
         byId<HTMLTextAreaElement>('peer-session-message-input');
 
       async function foldAndOpenPeerDialog(
-        how: 'plain' | 'keyboard' | 'pointer' = 'plain',
+        how: 'plain' | 'keyboard' | 'pointer' | 'none' = 'plain',
       ): Promise<void> {
         layoutCompact.set(true);
         configure({ realPeer: true });
@@ -1710,7 +1715,9 @@ describe('ChatInputComponent live voice', () => {
           '[data-testid="peer-session-send-trigger"]',
         );
         expect(trigger).toBeTruthy();
-        if (how === 'keyboard') {
+        if (how === 'none') {
+          // Folded and closed: nothing to open.
+        } else if (how === 'keyboard') {
           // Enter on a focused button is a click with no pointer detail.
           trigger?.focus();
           expect(document.activeElement).toBe(trigger);
@@ -1795,6 +1802,70 @@ describe('ChatInputComponent live voice', () => {
             document.activeElement,
           ),
         ).toBe(false);
+      });
+
+      describe('in a phone viewport (below 480 px)', () => {
+        const toolbarEl = () => query('.ptah-composer-toolbar');
+        const peerControls = () =>
+          (fixture.nativeElement as HTMLElement).querySelectorAll(
+            'ptah-peer-session-send',
+          );
+
+        /** One dialog, inside the open tray, with no second peer control. */
+        function expectDialogInOpenTray(): void {
+          expect(toolbarEl()?.hasAttribute('data-options-open')).toBe(true);
+          expect(dialogs().length).toBe(1);
+          expect(
+            byId('composer-options-extras')?.querySelector(
+              '[data-testid="peer-session-send-dialog"]',
+            ),
+          ).toBeTruthy();
+          expect(peerControls().length).toBe(1);
+        }
+
+        it('keeps one peer control, in the bar, while folded', async () => {
+          phone.set(true);
+          await foldAndOpenPeerDialog('none');
+          expect(peerControls().length).toBe(1);
+          expect(
+            byId('composer-compact-bar')?.querySelector(
+              'ptah-peer-session-send',
+            ),
+          ).toBeTruthy();
+        });
+
+        it('opens the tray with a dialog opened by pointer from the folded bar', async () => {
+          phone.set(true);
+          await foldAndOpenPeerDialog('pointer');
+          expectDialogInOpenTray();
+        });
+
+        it('opens the tray with a dialog opened by keyboard from the folded bar', async () => {
+          phone.set(true);
+          await foldAndOpenPeerDialog('keyboard');
+          expectDialogInOpenTray();
+        });
+
+        it('keeps one dialog and opens the tray when the viewport crosses 480 px with the dialog open', async () => {
+          // Above the line the dialog is in the top strip and there is no tray.
+          await foldAndOpenPeerDialog('pointer');
+          expect(dialogs().length).toBe(1);
+          expect(toolbarEl()?.hasAttribute('data-options-open')).toBe(false);
+
+          phone.set(true);
+          await settle();
+          expectDialogInOpenTray();
+
+          phone.set(false);
+          await settle();
+          expect(dialogs().length).toBe(1);
+          expect(
+            byId('composer-top-strip')?.querySelector(
+              '[data-testid="peer-session-send-dialog"]',
+            ),
+          ).toBeTruthy();
+          expect(toolbarEl()?.hasAttribute('data-options-open')).toBe(false);
+        });
       });
 
       it('folds the composer again once the dialog closes', async () => {
