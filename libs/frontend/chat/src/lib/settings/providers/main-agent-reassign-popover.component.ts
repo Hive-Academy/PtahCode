@@ -183,6 +183,12 @@ export class MainAgentReassignPopoverComponent {
       this.vscode.isAvailableRemotely('auth:saveSettings') &&
       this.vscode.isAvailableRemotely('provider:setAccountSelection'),
   );
+  /** The link opens the account to sign in to it, and that sign-in opens a window on the computer. */
+  protected readonly canSignIn = computed(
+    () =>
+      this.canChangeProvider() &&
+      this.vscode.isAvailableRemotely('provider:startAccountSignIn'),
+  );
   private readonly accounts = this.accountsAvailable
     ? inject(ProviderAccountsStateService)
     : null;

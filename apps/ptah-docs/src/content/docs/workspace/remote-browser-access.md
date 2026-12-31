@@ -84,7 +84,7 @@ These limits apply:
 - No display of a saved API key. You can replace or remove a key.
 - No new address for a provider with a saved key, unless you enter the API key again in the same save.
 - No sign-in to a provider account with a browser or a CLI. Do the sign-in on the computer. You can sign out, rename and remove an account.
-- No first list of the models of a local connection for Pi. Load the models on the computer one time. Then the device can load them until that connection changes or the app restarts.
+- No approval of a local connection for Pi. If the device says that it cannot load the models, load them on the computer first. That approval ends when the connection changes or the app restarts. A connection that you already allowed for Pi chats needs no new approval.
 - No open, save or rewind of a file that can hold secrets, such as `.env`, or of a file outside the open folders. A new worktree cannot be in a folder that can hold secrets, such as `.ssh`.
 - These file rules apply to the requests of the device. They do not limit an agent that you start from the device: the approval mode controls the agent.
 - No external editor, separate **Git** window, or separate **Display** window. A file link opens in the app as text. The **Display** tab of the Command Center shows tables, charts and files.

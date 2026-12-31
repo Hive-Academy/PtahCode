@@ -1799,6 +1799,8 @@ describe('MainAgentReassignPopoverComponent: Account (P6 MP)', () => {
   async function setup(
     options: {
       electron?: boolean;
+      /** An RPC method that the host refuses to a paired device. */
+      unavailable?: string;
       driver?: string;
       view?: ProviderAccountsView;
     } = {},
@@ -1841,7 +1843,8 @@ describe('MainAgentReassignPopoverComponent: Account (P6 MP)', () => {
         {
           provide: VSCodeService,
           useValue: {
-            isAvailableRemotely: () => true,
+            isAvailableRemotely: (method: string) =>
+              method !== options.unavailable,
             isElectron: options.electron ?? true,
           },
         },
@@ -1993,6 +1996,20 @@ describe('MainAgentReassignPopoverComponent: Account (P6 MP)', () => {
           ?.getAttribute('aria-invalid'),
       ).toBeNull();
       expect(saveButton()?.disabled).toBe(true);
+    });
+
+    it('a paired device gets no "Sign in" link, because the sign-in runs on the computer', async () => {
+      await setup({
+        view: readyView(
+          snapshot({ kind: 'named', profileId: 'p-work' }, 1, [
+            account('p-work', 'Work', 'signed-out'),
+          ]),
+        ),
+        unavailable: 'provider:startAccountSignIn',
+      });
+      expect(optionRows()[0]).toEqual(['stored', 'Work (not signed in)', true]);
+      expect(query('main-agent-account-sign-in')).toBeNull();
+      expect(query('main-agent-account')).not.toBeNull();
     });
 
     it('a removed stored account is said, marked invalid and described; nothing is reassigned (M4b, B-1)', async () => {

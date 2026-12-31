@@ -50,7 +50,7 @@ describe('Account details on a remote client', () => {
   it('keeps the status check and hides sign-in, with the reason', () => {
     const { find, call, askRemove } = render('all');
     expect(find('account-detail-desktop-only')?.textContent).toContain(
-      'desktop app',
+      'Sign in to this account in the desktop app.',
     );
     expect(find('account-detail-sign-in')).toBeNull();
     expect(find('account-detail-check-status')).not.toBeNull();
@@ -66,9 +66,7 @@ describe('Account details on a remote client', () => {
       ['provider:startAccountSignIn'],
       'signed-in',
     );
-    expect(find('account-detail-desktop-only')?.textContent).toContain(
-      'Sign in to this account in the desktop app.',
-    );
+    expect(find('account-detail-desktop-only')).toBeNull();
     expect(find('account-detail-sign-out')).not.toBeNull();
     expect(find('account-email-toggle')).not.toBeNull();
     expect(
@@ -81,6 +79,7 @@ describe('Account details on a remote client', () => {
   it('lets a paired device cancel a pending sign-in but not start one', () => {
     const { find } = render(['provider:startAccountSignIn'], 'pending');
     expect(find('account-detail-cancel-sign-in')).not.toBeNull();
+    expect(find('account-detail-desktop-only')).toBeNull();
     expect(find('account-detail-sign-in')).toBeNull();
   });
 

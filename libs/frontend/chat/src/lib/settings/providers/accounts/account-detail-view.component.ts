@@ -220,7 +220,7 @@ const REMOVE_CONSEQUENCE =
         @if (account().state === 'signed-in' && allowed().revealEmail) {
           <ptah-account-email-reveal [profileId]="account().profileId" />
         }
-        @if (!allowed().signIn) {
+        @if (signInOnComputer()) {
           <ptah-desktop-only-notice
             text="Sign in to this account in the desktop app."
             data-testid="account-detail-desktop-only"
@@ -479,6 +479,13 @@ export class AccountDetailViewComponent {
       remove: can('provider:removeAccount'),
     };
   });
+  /** Only an account that needs a sign-in says that the sign-in happens on the computer. */
+  protected readonly signInOnComputer = computed(
+    () =>
+      !this.allowed().signIn &&
+      this.account().state !== 'signed-in' &&
+      this.account().state !== 'pending',
+  );
   private readonly document = inject(DOCUMENT);
   private readonly clipboard = inject(Clipboard);
   private readonly feedback = inject(SettingsSaveFeedbackService);
