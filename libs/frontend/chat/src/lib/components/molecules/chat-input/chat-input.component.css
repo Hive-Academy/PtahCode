@@ -149,6 +149,13 @@
   display: none;
   order: 3;
 }
+/* The mic is a Ptah icon button, whose own rule sets its display with an id
+   in the selector; only !important hides and shows it here. */
+.ptah-composer-toolbar[data-phone]
+  .ptah-composer-extras
+  > .ptah-composer-voice {
+  display: none !important;
+}
 .ptah-composer-toolbar[data-phone] .ptah-composer-toolbar-start {
   order: 2;
 }
@@ -173,12 +180,12 @@
   display: block;
 }
 .ptah-composer-toolbar[data-phone][data-options-open] .ptah-composer-voice {
-  display: inline-flex;
+  display: inline-flex !important;
 }
 /* Live voice on, tray closed: the off switch sits on the first row. */
 .ptah-composer-toolbar[data-phone][data-voice-on]:not([data-options-open])
   .ptah-composer-voice {
-  display: inline-flex;
+  display: inline-flex !important;
   order: 1;
   margin-left: 0;
 }
