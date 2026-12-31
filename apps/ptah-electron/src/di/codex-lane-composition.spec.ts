@@ -660,16 +660,21 @@ describe('Electron Codex lanes', () => {
       try {
         assertCodexSpawnAllowed();
       } catch (error: unknown) {
+        if (!(error instanceof Error)) throw error;
         return {
+          source: 'provider-cli',
+          checkedAt: 0,
           status: 'unavailable',
           stage: 'start',
-          refusal: error instanceof Error ? error : refusal,
-        } as CodexAccountProbeResult;
+          refusal: error,
+        };
       }
       return {
+        source: 'provider-cli',
+        checkedAt: 0,
         status: 'signed-in',
         account: { type: 'chatgpt' },
-      } as CodexAccountProbeResult;
+      };
     });
     scope.registerInstance(
       CODEX_RUNTIME_TOKENS.SelectionSnapshot,
@@ -714,6 +719,7 @@ describe('Electron Codex lanes', () => {
       expect(probe).toHaveBeenCalled();
     } finally {
       release();
+      await scope.dispose();
       rmSync(home, { recursive: true, force: true });
     }
   });

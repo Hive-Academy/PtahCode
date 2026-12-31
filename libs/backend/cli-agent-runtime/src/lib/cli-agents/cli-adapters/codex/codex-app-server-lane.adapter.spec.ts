@@ -1011,7 +1011,6 @@ describe('explicit Codex provider binding', () => {
       ).resolves.toMatchObject({ model: 'gpt-x', appliesAt: 'next-turn' });
       expect(update).toHaveBeenCalledWith({ model: 'gpt-x' });
       expect(reopenedContext()).toBeDefined();
-      update.mockRestore();
     });
 
     it('opens a lane with a pending reopen again for the turn options', async () => {
