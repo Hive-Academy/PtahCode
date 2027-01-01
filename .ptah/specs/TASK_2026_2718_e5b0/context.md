@@ -18,11 +18,14 @@ Changes on this branch:
 - A block that never closes is not read twice. The loop knows which streamed sentences of it
   really play or still wait (the facts stay on the stream block, not on the reply record, which
   drops an ended sentence), speaks the part of the block that the stream held back, and reads
-  the visible text only when the block did not play (its speech failed, it was cut before it
-  started, or its Retry failed) or when the played text cannot be matched with the block. A
-  block that the listener heard (even one sentence of it) and then cut with Skip or mute is not
-  read again and not spoken on; a failed sentence before the cut, or a Retry that failed with
-  nothing heard, still reads the visible text. A reply that holds only an unclosed block reads that block, not the fallback line.
+  the visible text only when the block did not play (its speech failed, a cut that the
+  listener did not ask for took it before it started, or its Retry failed) or when the played
+  text cannot be matched with the block. Whatever the listener cuts with Stop, Skip, mute or
+  barge-in stays silent from then on, heard or not (the block remembers who cut it); the caption
+  still shows the text and Retry still works. Skip still only ends its own reply: later replies
+  and other groups speak. A failed sentence with nothing heard, and a cut by anything other than
+  the listener (a dropped queue), still read the visible text. A reply that holds only an
+  unclosed block reads that block, not the fallback line.
 - `withoutNarration` also removes the instruction that sits before a Command Center status
   block.
 - A Command Center tab gets the voice instruction, including its first turn before the
