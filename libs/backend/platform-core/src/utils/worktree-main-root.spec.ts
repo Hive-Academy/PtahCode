@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
-import { worktreeMainRoot } from './git-main-checkout-root';
+import { worktreeMainRoot } from './worktree-main-root';
 
 describe('worktreeMainRoot', () => {
   let base: string;
@@ -11,20 +11,30 @@ describe('worktreeMainRoot', () => {
     base = mkdtempSync(join(tmpdir(), 'git-main-root-'));
     main = join(base, 'repo');
     mkdirSync(join(main, '.git', 'worktrees', 'wt'), { recursive: true });
-    writeFileSync(join(main, '.git', 'worktrees', 'wt', 'commondir'), '../..\n');
+    writeFileSync(
+      join(main, '.git', 'worktrees', 'wt', 'commondir'),
+      '../..\n',
+    );
   });
 
   afterEach(() => {
     rmSync(base, { recursive: true, force: true });
   });
 
-  function linkWorktree(dir: string, pointer: string, backPointer = true): void {
+  function linkWorktree(
+    dir: string,
+    pointer: string,
+    backPointer = true,
+  ): void {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, '.git'), `gitdir: ${pointer}\n`);
     const gitDir = resolve(dir, pointer);
     if (backPointer) {
       mkdirSync(gitDir, { recursive: true });
-      writeFileSync(join(gitDir, 'gitdir'), `${join(dir, '.git').replace(/\\/g, '/')}\n`);
+      writeFileSync(
+        join(gitDir, 'gitdir'),
+        `${join(dir, '.git').replace(/\\/g, '/')}\n`,
+      );
     }
   }
 
