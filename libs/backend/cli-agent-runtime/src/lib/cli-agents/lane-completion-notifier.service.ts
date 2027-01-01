@@ -442,7 +442,7 @@ export function buildSessionChildCompletionEnvelope(
     );
     if (subject.undeliveredHeldMessages?.length) {
       lines.push(
-        `Not delivered: ${subject.undeliveredHeldMessages.length} held message(s) were lost during the handoff: ` +
+        `Not delivered: handed off to ${subject.succeededBy}, but ${subject.undeliveredHeldMessages.length} held message(s) could not be sent to it: ` +
           subject.undeliveredHeldMessages
             .map((m) => `#${m.index} "${m.preview}"`)
             .join('; ') +

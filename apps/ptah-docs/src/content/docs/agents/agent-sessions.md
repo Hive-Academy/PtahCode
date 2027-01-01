@@ -47,13 +47,20 @@ There is deliberately no permission, path or parent argument. The caller is whic
 
 ### `ptah_session_send`
 
-| Argument    | Required | Description                                                                                                                                                                                                                                             |
-| ----------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sessionId` | Yes      | The child.                                                                                                                                                                                                                                              |
-| `message`   | Yes      | The message. Up to 100 KiB.                                                                                                                                                                                                                             |
-| `mode`      | No       | `queue` (default): start a turn now if the child is idle, otherwise hold the message until the current turn ends. `steer`: interrupt the turn in flight and start a new one. `if-idle`: deliver only if the child is idle, otherwise refused as `busy`. |
+| Argument    | Required | Description                                                                                                                                                                                                                                                                            |
+| ----------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessionId` | Yes      | The child.                                                                                                                                                                                                                                                                             |
+| `message`   | Yes      | The message. Up to 100 KiB.                                                                                                                                                                                                                                                            |
+| `mode`      | No       | `queue` (default): start a turn now if the child is idle, otherwise hold the message until the current turn ends. `steer`: the same as `queue`; a busy child holds the message until the current turn ends. `if-idle`: deliver only if the child is idle, otherwise refused as `busy`. |
 
-The result states the effect (`started-turn`, `held-until-turn-end` or `interrupted-and-started`) or the refusal reason.
+`steer` never interrupts the running turn, and it does not join it either: the message starts the next turn. Held messages are delivered in the order you sent them.
+
+The result states what happened, or the refusal reason:
+
+- `started-turn`: the child was idle and the message started a turn.
+- `held-until-turn-end`: the message is held and starts a turn after the running one ends.
+
+The call returns as soon as the message is held; it does not wait for the turn to end. Held messages live in memory only. If the app restarts before the turn ends, they are lost and you get no notice. When a Claude chat child hands off, its held messages move to the successor; `ptah_session_status` lists any that the successor did not accept. If the handoff fails, they go back to the child, and a send during that moment is refused as `busy`. A message that is still on its way at the moment of the handoff can land on the child that hands off: it then runs there, or counts as not delivered. If a held message cannot be delivered while the app runs, for example because you stop the child or its session crashes, the host sends the parent session a notice. Messages lost together share one notice with their count and short previews. Lost messages that the parent did not write, such as lane notices, are only logged. There is no notice when the parent is not live, or when the child's record was already cleared before a dropped message was reported.
 
 ### `ptah_session_status`
 

@@ -97,8 +97,8 @@ export class McpStatusChipComponent {
       ? `${connected}/${this.rows().length}`
       : `${connected}`;
   });
-  private readonly needsAttention = computed(
-    () => this.attentionCount() > 0 || this.notices().length > 0,
+  private readonly needsAttention = computed(() =>
+    this.statusService.needsAttention(this.status()),
   );
   readonly chipClasses = computed(
     () =>
