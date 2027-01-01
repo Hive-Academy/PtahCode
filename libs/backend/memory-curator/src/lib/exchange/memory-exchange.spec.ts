@@ -4,6 +4,7 @@
  */
 import 'reflect-metadata';
 import { homedir } from 'node:os';
+import { z } from 'zod';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   IEmbedder,
@@ -593,6 +594,68 @@ describe('memory exchange', () => {
       expect(new MemoryExchangeError('too-large').message).toBe(
         'The memories are larger than the limit of the export file.',
       );
+    });
+
+    it('reports a breached cap inside a list as a cap', () => {
+      const big = 'x'.repeat(MEMORY_EXCHANGE_LIMITS.textBytes + 1);
+      for (const override of [
+        { chunks: [{ ord: 0, text: big }] },
+        { concepts: [big] },
+        { files: ['a.ts', big] },
+      ]) {
+        const section = sectionOf(item(override));
+        expect(codeOf(() => parseMemoryExportSection(section))).toBe(
+          'too-large',
+        );
+      }
+      // A wrong value next to a breached cap still makes the item invalid.
+      const mixed = { ...item({ files: [big] }), tier: 'permanent' };
+      expect(
+        codeOf(() =>
+          parseMemoryExportSection({ scope: 'workspace', items: [mixed] }),
+        ),
+      ).toBe('invalid');
+    });
+
+    describe('with a bad value in every entry', () => {
+      const previous = z.config().customError;
+      let reported = 0;
+
+      // Zod asks this hook for the message of each value it refuses, so the
+      // count is the number of bad values that were checked.
+      beforeEach(() => {
+        reported = 0;
+        z.config({
+          customError: () => {
+            reported += 1;
+            return undefined;
+          },
+        });
+      });
+
+      afterEach(() => {
+        z.config({ customError: previous });
+      });
+
+      it.each([
+        ['files', Array.from({ length: 190 }, (_, n) => n)],
+        ['concepts', [1, 2, 3, 4, 5]],
+        ['chunks', Array.from({ length: 100 }, (_, n) => n)],
+      ])('stops at the first bad entry of %s', (key, values) => {
+        const bad = { ...item(), tier: 'permanent', [key]: values };
+        const raw = {
+          scope: 'workspace',
+          items: Array.from(
+            { length: MEMORY_EXCHANGE_LIMITS.items },
+            () => bad,
+          ),
+        };
+
+        expect(codeOf(() => parseMemoryExportSection(raw))).toBe('invalid');
+        // The hook is live: the first bad item reports its tier and one entry.
+        expect(reported).toBeGreaterThan(0);
+        expect(reported).toBeLessThanOrEqual(5);
+      });
     });
 
     it('redacts and clamps again before it stores', async () => {
