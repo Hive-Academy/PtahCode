@@ -149,7 +149,12 @@ test('unsent remote text survives reload and a closed tab, and leaves with sign-
     .first()
     .click({ timeout: 2_000 })
     .catch(() => undefined);
-  await shootBothThemes(reopened, 'not-kept-notice');
+  // The phone composer at two widths, in both themes.
+  for (const width of [320, 390]) {
+    await reopened.setViewportSize({ width, height: 844 });
+    await shootBothThemes(reopened, `not-kept-notice-${width}`);
+  }
+  await reopened.setViewportSize({ width: 390, height: 844 });
   await reopened.locator(COMPOSER).first().fill('');
   await expect(notice).toBeHidden({ timeout: 5_000 });
 
