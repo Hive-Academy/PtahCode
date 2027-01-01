@@ -685,10 +685,10 @@ describe('tasks:prScanStatus (TASK_2026_2416, 0a.7)', () => {
     });
   });
 
-  it('zero-fills the four reasons and drops close-out-recorded', async () => {
+  it('zero-fills every drawer reason and drops close-out-recorded', async () => {
     const get = jest.fn(() => ({
       at: 1234,
-      skipped: { 'no-branch': 2, 'close-out-recorded': 5 },
+      skipped: { 'no-branch': 2, 'open-phases': 1, 'close-out-recorded': 5 },
     }));
     const rpc = suiteWithHolder({ get });
     await expect(getHandler(rpc, 'tasks:prScanStatus')({})).resolves.toEqual({
@@ -698,6 +698,8 @@ describe('tasks:prScanStatus (TASK_2026_2416, 0a.7)', () => {
         'no-branch': 2,
         'invalid-frontmatter': 0,
         'ineligible-status': 0,
+        'open-phases': 1,
+        'phases-unreadable': 0,
       },
     });
     expect(get).toHaveBeenCalledWith(normalizeWorkspaceRoot('D:\\workspace'));

@@ -544,6 +544,12 @@ describe('Electron Codex bootstrap composition', () => {
       'NATIVE_SESSION_HISTORY_PORT',
     ])
       expect(composition).toMatch(literal(name));
+    // Without this wrapper a Codex chat has no usage limits.
+    expect(composition).toMatch(
+      /const limitedProfile = withCodexChatThreadLimits\(ports\.profile,/,
+    );
+    expect(composition.match(/ports\.profile\b/g)).toHaveLength(1);
+    expect(composition).toContain('await limitedProfile(...args)');
     expect(ELECTRON_CODEX_BOUND_TOKENS).toHaveLength(5);
     expect(ELECTRON_NATIVE_CHAT_CORE_TOKENS).toHaveLength(3);
     const bootstrap = readFileSync(

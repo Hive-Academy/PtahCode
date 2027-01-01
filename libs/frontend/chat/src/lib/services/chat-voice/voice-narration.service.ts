@@ -1,4 +1,5 @@
 import { inject, Injectable } from '@angular/core';
+import { SPOKEN_BLOCK_FORMAT } from '@ptah-extension/shared';
 import {
   TabManagerService,
   validCommandCenterOrigin,
@@ -7,7 +8,7 @@ import {
 
 /** Lines the model receives with a message; the chat never shows them. */
 export const CHAT_SPOKEN_FORMAT = {
-  full: `Write invisible spoken blocks in this format: <!-- spoken: ... -->. If this reply needs tools, first write one short block, before your first tool call: 1-2 natural sentences that say what you understood and what you will do now. Then do the work. After the work, write one closing block that says the result in 1-4 short sentences. If no tools are needed, write one block only, at the start, with the answer. The chat shows only the written reply, so it must answer on its own, once; it must not copy a block word for word. Write sentences a person can listen to, in the language of the user's last message. Inside a block use no URLs, file paths, commit hashes, IDs, code, inline code, tables or Markdown, and never "--" or "-->". Start each block on its own line, with no indentation and no text before it on that line. Put the full written reply outside the blocks.`,
+  full: SPOKEN_BLOCK_FORMAT,
   reminder:
     'Keep writing the invisible spoken blocks: with tools, a short opening block before the first tool call and a closing block with the result; without tools, one block with the answer. Start each block on its own line, with no text before it.',
   stop: 'Live voice is off. Stop writing the spoken block.',
@@ -19,6 +20,7 @@ export const CHAT_SPOKEN_FORMAT = {
  * they stay removable from the visible text.
  */
 const LEGACY_CHAT_SPOKEN_FORMAT = [
+  `Write invisible spoken blocks in this format: <!-- spoken: ... -->. If this reply needs tools, first write one short block, before your first tool call: 1-2 natural sentences that say what you understood and what you will do now. Then do the work. After the work, write one closing block that says the result in 1-4 short sentences. If no tools are needed, write one block only, at the start, with the answer. The chat shows only the written reply, so it must answer on its own, once; it must not copy a block word for word. Write sentences a person can listen to, in the language of the user's last message. Inside a block use no URLs, file paths, commit hashes, IDs, code, inline code, tables or Markdown, and never "--" or "-->". Start each block on its own line, with no indentation and no text before it on that line. Put the full written reply outside the blocks.`,
   `Write invisible spoken blocks in this format: <!-- spoken: ... -->. If this reply needs tools, first write one short block, before your first tool call: 1-2 natural sentences that say what you understood and what you will do now. Then do the work. After the work, write one closing block that says the result in 1-4 short sentences. If no tools are needed, write one block only, at the start, with the answer. The chat shows only the written reply, so it must answer on its own, once; it must not copy a block word for word. Write sentences a person can listen to, in the language of the user's last message. Inside a block use no URLs, file paths, commit hashes, IDs, code, inline code, tables or Markdown, and never "--" or "-->". Put the full written reply outside the blocks.`,
   'Keep writing the invisible spoken blocks: with tools, a short opening block before the first tool call and a closing block with the result; without tools, one block with the answer.',
   `Write invisible spoken blocks in this format: <!-- spoken: ... -->. If this reply needs tools, first write one short block, before your first tool call: 1-2 natural sentences that say what you understood and what you will do now. Then do the work. Start the final text with one more block that says the result in 1-4 short sentences. If no tools are needed, write one block only, at the start, with the answer. Write sentences a person can listen to, in the language of the user's last message. Inside a block use no URLs, file paths, commit hashes, IDs, code, inline code, tables or Markdown, and never "--" or "-->". Put the full written reply outside the blocks.`,

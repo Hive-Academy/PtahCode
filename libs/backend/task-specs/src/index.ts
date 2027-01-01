@@ -25,6 +25,10 @@ export {
 // Pure helpers.
 export { allocateTaskId } from './lib/id-allocator';
 export { randomIdSuffix, TASK_ID_SUFFIX_RE } from './lib/id-suffix';
+export {
+  readTaskPhaseReading,
+  readTaskPhaseState,
+} from './lib/task-phase-state';
 export { normalizeWorkspaceRoot } from './lib/normalize-workspace-root';
 export { canonicalPath, pathIdentity } from './lib/canonical-path';
 export {

@@ -872,38 +872,84 @@ describe('ObservationQueueStore — batching, budget and statement cache', () =>
   maybe('re-prepares its statements after the connection reopens', () => {
     const dbPath = makeTempDbPath();
     const logger = makeLogger();
-    const first = (opener as (file: string) => RawDb)(dbPath);
-    first.exec(sql0016);
-    const connection = {
-      db: asSqliteDatabase(first),
-    } as { db: unknown };
-    const store = new ObservationQueueStore(
-      logger,
-      connection as unknown as SqliteConnectionService,
-    );
+    const open = opener as (file: string) => RawDb;
+    // Keep real SQLite I/O latency out of the statement-cache assertion.
+    const now = jest.spyOn(performance, 'now').mockReturnValue(0);
+    let db: RawDb | undefined;
+    try {
+      db = open(dbPath);
+      db.exec(sql0016);
+      const connection = { db: asSqliteDatabase(db) };
+      const store = new ObservationQueueStore(
+        logger,
+        connection as unknown as SqliteConnectionService,
+      );
 
-    store.enqueue({
-      sessionId: 'reopen-a',
-      workspaceRoot: null,
-      kind: 'tool-use',
-    });
-    expect(store.countUnprocessed('reopen-a')).toBe(1);
+      store.enqueue({
+        sessionId: 'reopen-a',
+        workspaceRoot: null,
+        kind: 'tool-use',
+      });
+      expect(store.countUnprocessed('reopen-a')).toBe(1);
 
-    first.close();
-    // Same store instance, brand-new handle on the same file — every statement
-    // it cached is now bound to a closed database.
-    const second = (opener as (file: string) => RawDb)(dbPath);
-    connection.db = asSqliteDatabase(second);
+      // Every cached statement now belongs to a closed handle.
+      db.close();
+      db = undefined;
+      db = open(dbPath);
+      connection.db = asSqliteDatabase(db);
 
-    store.enqueue({
-      sessionId: 'reopen-a',
-      workspaceRoot: null,
-      kind: 'assistant-turn',
-    });
-    expect(store.countUnprocessed('reopen-a')).toBe(2);
-    expect(logger.warn).not.toHaveBeenCalled();
-    second.close();
+      store.enqueue({
+        sessionId: 'reopen-a',
+        workspaceRoot: null,
+        kind: 'assistant-turn',
+      });
+      expect(store.countUnprocessed('reopen-a')).toBe(2);
+      expect(logger.warn).not.toHaveBeenCalled();
+    } finally {
+      now.mockRestore();
+      db?.close();
+    }
   });
+
+  maybe.each([50, 51])(
+    'checks the slow transaction warning for a %i ms write',
+    (ms) => {
+      const logger = makeLogger();
+      const db = (opener as (file: string) => RawDb)(':memory:');
+      try {
+        db.exec(sql0016);
+        const store = new ObservationQueueStore(logger, {
+          db: asSqliteDatabase(db),
+        } as unknown as SqliteConnectionService);
+        store.enqueue({
+          sessionId: 'slow-a',
+          workspaceRoot: null,
+          kind: 'tool-use',
+        });
+        const now = jest
+          .spyOn(performance, 'now')
+          .mockReturnValueOnce(0)
+          .mockReturnValueOnce(ms);
+        try {
+          store.flush();
+        } finally {
+          now.mockRestore();
+        }
+        expect(store.countUnprocessed('slow-a')).toBe(1);
+        if (ms === 50) {
+          expect(logger.warn).not.toHaveBeenCalled();
+        } else {
+          expect(logger.warn).toHaveBeenCalledTimes(1);
+          expect(logger.warn).toHaveBeenCalledWith(
+            '[memory-curator] slow observation-queue transaction',
+            { rows: 1, ms: 51 },
+          );
+        }
+      } finally {
+        db.close();
+      }
+    },
+  );
 
   it('retains the batch and warns when persistence is unavailable', () => {
     const logger = makeLogger();
