@@ -347,6 +347,17 @@ describe('PtahCliLaneResumer', () => {
     expect(h.registry.spawnAgent).not.toHaveBeenCalled();
   });
 
+  it('passes the refusal of a desktop grant through, not as a failed spawn', async () => {
+    const h = harness();
+    const refusal = Object.assign(new Error('An agent controls the desktop.'), {
+      errorCode: 'DESKTOP_GRANT_ACTIVE',
+    });
+    jest.mocked(h.manager.prepareSdkHandleSpawn).mockRejectedValueOnce(refusal);
+
+    await expect(h.resumer.resume(info, 'continue')).rejects.toBe(refusal);
+    expect(h.registry.spawnAgent).not.toHaveBeenCalled();
+  });
+
   it('raises LaneResumeError for a registry refusal', async () => {
     const h = harness();
     h.registry.spawnAgent = jest.fn(async () => ({
@@ -616,10 +627,10 @@ describe('PtahCliLaneResumer with a real process manager', () => {
       expect(live()).toEqual([]);
     });
 
-    it('refuses the SDK query at launch when setup succeeds', async () => {
+    it('refuses the SDK query at launch when setup succeeds, with the grant refusal as it is', async () => {
       await expect(h.resumer.resume(h.lane, 'continue')).rejects.toMatchObject({
-        name: 'LaneResumeError',
-        code: 'spawn-failed',
+        name: 'RpcUserError',
+        errorCode: 'DESKTOP_GRANT_ACTIVE',
       });
       expect(h.sendQuery).not.toHaveBeenCalled();
       expect(live()).toEqual([]);

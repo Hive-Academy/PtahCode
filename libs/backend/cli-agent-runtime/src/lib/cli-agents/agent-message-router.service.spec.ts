@@ -1512,6 +1512,46 @@ describe('AgentMessageRouter turn input and raw body', () => {
     );
   });
 
+  it('queues the message when a grant starts while the interrupt settles', async () => {
+    const router = new AgentMessageRouter(createLogger(), createDetection());
+    const tracked = continuable();
+    tracked.sdkHandle = {
+      ...tracked.sdkHandle,
+      supportsInterrupt: () => true,
+      interrupt: async () => {
+        tracked.info = { ...tracked.info, status: 'completed' };
+      },
+    } as SdkHandle;
+    const dispatcher = createDispatcher(() => {
+      mockGrant.active = true;
+      return Promise.reject(
+        Object.assign(new Error('refused'), {
+          errorCode: 'DESKTOP_GRANT_ACTIVE',
+        }),
+      );
+    });
+    try {
+      const outcome = await router.route(
+        AGENT_ID,
+        tracked,
+        'formatted',
+        dispatcher,
+        'now',
+        'env-3',
+        true,
+      );
+      expect(outcome.mode).toBe('queue-next-turn');
+      expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual([
+        'formatted',
+      ]);
+      expect(router.messageStatus(AGENT_ID, tracked, 'env-3')).toEqual({
+        status: 'pending',
+      });
+    } finally {
+      mockGrant.active = false;
+    }
+  });
+
   it('passes turn and rawBody on interrupt-resume', async () => {
     const router = new AgentMessageRouter(createLogger(), createDetection());
     const tracked = continuable();

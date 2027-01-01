@@ -617,6 +617,17 @@ export class AgentMessageRouter {
     } catch (error: unknown) {
       if (error instanceof AgentLanePausedError)
         return this.hold(agentId, tracked, message, messageId, input);
+      // A grant that began while the interrupt settled refused the new turn
+      // before the lane ran anything: the message waits for the grant to end.
+      if (isDesktopGrantRefusal(error))
+        return this.holdForGrant(
+          agentId,
+          tracked,
+          message,
+          messageId,
+          input,
+          error,
+        );
       throw new AgentInterruptedDeliveryError(
         `The ${tracked.info.cli} turn was interrupted but the message could not be re-submitted: ${describeError(error)}.`,
       );

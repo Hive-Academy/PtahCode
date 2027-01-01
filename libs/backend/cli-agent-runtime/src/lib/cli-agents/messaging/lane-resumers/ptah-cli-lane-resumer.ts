@@ -1,4 +1,5 @@
 import { LaneTurnInputRefusal } from '../../cli-adapters/cli-adapter.interface';
+import { isDesktopGrantRefusal } from '../../agent-message-router.service';
 import {
   EFFORT_LEVELS,
   type AgentProcessInfo,
@@ -251,6 +252,9 @@ export class PtahCliLaneResumer implements LaneResumer {
       return result;
     } catch (error: unknown) {
       if (admission) this.manager.failSpawn(admission, error);
+      // The host refused the start while an agent controls the desktop: keep
+      // the refusal, so the dispatcher can tell it from a failed spawn.
+      if (isDesktopGrantRefusal(error)) throw error;
       if (error instanceof LaneTurnInputRefusal)
         throw new LaneResumeError('turn-input-refused', error.reason);
       if (
