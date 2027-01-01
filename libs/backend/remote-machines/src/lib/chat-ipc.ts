@@ -63,7 +63,10 @@ export type Lease = Readonly<{
   leaseId: string;
 }>;
 export interface SessionLeases {
-  /** `leaseId` is the ID that the view allocated before its attach call. */
+  /**
+   * `leaseId` is the ID that the view allocated before its attach call. It
+   * names one acquisition: a closed ID cannot be acquired again.
+   */
   acquire(key: LeaseKey, owner: LeaseOwner, leaseId?: string): Promise<Lease>;
   release(lease: Lease): void;
   dropDocument(webContentsId: number, document: number): void;
@@ -268,6 +271,11 @@ export class MachineChat implements SessionLeases {
   private readonly bindings = new Map<string, Binding>();
   private readonly documents = new Map<string, ChatDocument>();
   private readonly views = new Map<string, SessionView>();
+  /**
+   * Closed lease IDs of each live document. A repeated detach names only its
+   * lease ID, so a new view with that ID could not be told from the closed one.
+   */
+  private readonly retired = new Map<string, Set<string>>();
   private ledger?: Promise<ControllerReceiptsLedger>;
   private lastGeneration = 0;
   private disposed = false;
@@ -377,16 +385,19 @@ export class MachineChat implements SessionLeases {
       return refuse(call.method, NOT_PERMITTED);
     if (input.view && call.method === 'session.detach') {
       // Local release works at each generation, so a late close leaks nothing.
-      const view = this.views.get(leaseKey(sender, input.view.leaseId));
+      const { leaseId } = input.view;
+      const view = this.views.get(leaseKey(sender, leaseId));
       const key = this.location(binding, call.params.workspaceId, input);
-      if (
-        view &&
+      if (!view) this.retire(sender, leaseId);
+      else if (
         sameTarget(view.lease, {
           key: { ...key, sessionId: call.params.sessionId },
           owner: sender,
         })
-      )
+      ) {
+        this.retire(sender, leaseId);
         this.release(view.lease);
+      }
       return reply(call.method, {});
     }
     if (connection.state !== 'connected')
@@ -582,6 +593,8 @@ export class MachineChat implements SessionLeases {
         reason: 'This view is already attached to another session.',
       });
     }
+    if (this.retired.get(senderKey(owner))?.has(leaseId))
+      throw new Profile2CallError(SUPERSEDED);
     // A reopened view replaces its old lease. openView() fences the old handle,
     // so the old lease must not detach the session.
     for (const [viewId, view] of this.views)
@@ -589,8 +602,10 @@ export class MachineChat implements SessionLeases {
         view.binding === binding &&
         view.lease.key.sessionId === key.sessionId &&
         viewOwner(view.lease.owner) === viewOwner(owner)
-      )
+      ) {
+        this.retire(owner, view.lease.leaseId);
         this.views.delete(viewId);
+      }
     const lease: Lease = Object.freeze({
       key: Object.freeze({ ...key }),
       owner: Object.freeze({ ...owner }),
@@ -671,20 +686,29 @@ export class MachineChat implements SessionLeases {
   }
 
   /**
-   * Release one exact lease. The connection forgets its view, and detaches the
+   * Release one exact lease object, so an old lease cannot close a newer view
+   * with the same fields. The connection forgets the view, and detaches the
    * session after the last one.
    */
   release(lease: Lease): void {
     const id = leaseKey(lease.owner, lease.leaseId);
     const view = this.views.get(id);
-    if (!view || !sameTarget(view.lease, lease)) return;
+    if (view?.lease !== lease) return;
     this.views.delete(id);
     // close() handles a lost connection itself and does not reject.
     void view.handle.close();
   }
 
+  private retire(owner: LeaseOwner, leaseId: string): void {
+    const key = senderKey(owner);
+    const ids = this.retired.get(key) ?? new Set<string>();
+    this.retired.set(key, ids.add(leaseId));
+  }
+
   dropDocument(webContentsId: number, document: number): void {
-    this.documents.delete(documentKey(webContentsId, document));
+    const key = documentKey(webContentsId, document);
+    this.documents.delete(key);
+    this.retired.delete(key);
     for (const { lease } of [...this.views.values()])
       if (
         lease.owner.webContentsId === webContentsId &&
@@ -918,6 +942,7 @@ export class MachineChat implements SessionLeases {
     if (this.disposed) return;
     this.disposed = true;
     this.views.clear();
+    this.retired.clear();
     this.documents.clear();
     for (const { connection } of this.bindings.values()) connection?.dispose();
     this.bindings.clear();

@@ -27,6 +27,7 @@ import {
   MachineChat,
   unavailableChat,
   type ChatDocument,
+  type LeaseKey,
   type LeaseOwner,
   type MachineChatOptions,
 } from './chat-ipc';
@@ -820,7 +821,7 @@ describe('MachineChat', () => {
     });
   });
 
-  it('does not release a view that reuses the lease of a closed attach', async () => {
+  it('refuses the lease ID of a closed attach and accepts a fresh one', async () => {
     const { box, attach, detach, main, event } = await setup();
     let answer: (value: unknown) => void = () => undefined;
     box.answers.set(
@@ -831,7 +832,10 @@ describe('MachineChat', () => {
     await new Promise((resolve) => setImmediate(resolve));
     await detach('tab', 'lease-1');
     box.answers.delete('session.attach');
-    await expect(attach('tab', 'lease-1')).resolves.toMatchObject({
+    await expect(attach('tab', 'lease-1')).resolves.toMatchObject(
+      refused('STALE'),
+    );
+    await expect(attach('tab', 'lease-2')).resolves.toMatchObject({
       response: { ok: true },
     });
     answer(attached);
@@ -839,8 +843,85 @@ describe('MachineChat', () => {
     box.peer().onEvent(event(1));
     expect(main.sent[main.sent.length - 1].payload.chat).toMatchObject({
       kind: 'event',
-      leaseId: 'lease-1',
+      leaseId: 'lease-2',
     });
+  });
+
+  it('keeps a reopened view when the detach of the closed one repeats', async () => {
+    const { attach, detach, detached, owners, box, main, event } =
+      await setup();
+    await attach('tab', 'lease-1');
+    // A second attach on a live lease shares its view.
+    await expect(attach('tab', 'lease-1')).resolves.toMatchObject({
+      response: { ok: true },
+    });
+    expect(owners()).toBe(1);
+    await detach('tab', 'lease-1');
+    await detach('tab', 'lease-1');
+    expect(detached()).toBe(1);
+    await expect(attach('tab', 'lease-1')).resolves.toMatchObject(
+      refused('STALE'),
+    );
+    await attach('tab', 'lease-2');
+    await detach('tab', 'lease-1');
+    expect(detached()).toBe(1);
+    box.peer().onEvent(event(1));
+    expect(main.sent[main.sent.length - 1].payload.chat).toMatchObject({
+      kind: 'event',
+      leaseId: 'lease-2',
+    });
+  });
+
+  it('refuses the lease ID of a view that a newer one replaced', async () => {
+    const { attach, detach, detached } = await setup();
+    await attach('tab', 'lease-1');
+    await attach('tab', 'lease-2');
+    await expect(attach('tab', 'lease-1')).resolves.toMatchObject(
+      refused('STALE'),
+    );
+    await detach('tab', 'lease-1');
+    expect(detached()).toBe(0);
+    await detach('tab', 'lease-2');
+    expect(detached()).toBe(1);
+  });
+
+  it('releases only the exact lease object', async () => {
+    const { chat, attach, detached } = await setup();
+    const key = {
+      machineId: 'machine-1',
+      workerId: WORKER,
+      label: 'Box',
+      workspaceLabel: WS,
+      ...session,
+    } as LeaseKey;
+    const owner = { webContentsId: 1, document: 1, ownerId: 'tab' };
+    const first = await chat.acquire(key, owner, 'lease-1');
+    await attach('tab', 'lease-1');
+    chat.release(first);
+    const second = await chat.acquire(key, owner, 'lease-1');
+    await attach('tab', 'lease-1');
+    expect(second).toEqual(first);
+    expect(detached()).toBe(1);
+    chat.release(first);
+    expect(detached()).toBe(1);
+    chat.release(second);
+    expect(detached()).toBe(2);
+  });
+
+  it('forgets the closed lease IDs of a document that is gone', async () => {
+    const { chat, attach, detach, use } = await setup();
+    for (let document = 2; document < 5; document++) {
+      const next = page(1, document);
+      use(next.value);
+      // Each document has its own lease IDs.
+      await expect(attach('tab', 'lease-1')).resolves.toMatchObject({
+        response: { ok: true },
+      });
+      await detach('tab', 'lease-1');
+      expect(chat['retired'].size).toBe(1);
+      next.drop();
+      expect(chat['retired'].size).toBe(0);
+    }
   });
 
   it('detaches the session when a reopened view cannot attach', async () => {
