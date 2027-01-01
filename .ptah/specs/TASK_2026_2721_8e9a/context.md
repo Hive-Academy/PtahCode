@@ -59,6 +59,15 @@ Also recorded after the final review (not fixed here):
 - A file of plain values only (no lists or objects) is not bounded before `JSON.parse`; it is
   bounded by the 64 MiB cap alone.
 
+- From the whole-diff review: export and import run long synchronous work on the main process
+  (redaction, schema parse and digest of up to 64 MiB before the save dialog; one transaction for
+  up to 100k links; the import yields per 20 documents, not per byte); the save helper replaces a
+  symlink and drops owner, ACLs and hard links of the old file, and `private` only sets mode bits
+  (nothing on Windows); bidi and zero-width characters survive in base names, titles and concept
+  names (only review bodies and memories reveal them); the hidden-character badge counts `\r`, so
+  a CRLF file shows it; a malformed stored `capturedDate` fails a whole export; the duplicate check
+  for memories lowercases ASCII only in SQL; an exported source address keeps host and path.
+
 Also deferred: `knowledge:addSource` on a base that an import still runs (not refused), and the
 size of `knowledge-rpc.handlers.spec.ts` (split it by area).
 
