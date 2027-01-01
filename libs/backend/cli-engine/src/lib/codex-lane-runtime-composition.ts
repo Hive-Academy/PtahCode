@@ -474,7 +474,7 @@ export function registerCliCodexLaneFactory(
           // A refusal of the host spawn gate is no answer about the account:
           // it reaches the caller as it is, and is not a missing sign-in.
           if (isCodexSpawnRefusal(error)) throw error;
-          // degradation-audit: reported - a failed admission read is a refusal, reported by the thrown fixed message.
+          // Other admission errors use the fixed account message below.
           return false;
         },
       ))
