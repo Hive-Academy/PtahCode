@@ -117,3 +117,34 @@ test('a missing or extra mirror file fails even inside an allowlisted skill', (t
   assert.match(err, /Missing mirror file: \.claude\/skills\/agent-lanes\/AGENTS\.md/);
   assert.match(err, /Extra mirror file: \.claude\/skills\/session-handoff\/EXTRA\.md/);
 });
+
+/** The fixture as a git repository that ignores OS files, like this repository. */
+function gitFixture() {
+  const root = fixture();
+  const init = spawnSync('git', ['init', '--quiet'], { cwd: root, encoding: 'utf8' });
+  assert.equal(init.status, 0, init.stderr);
+  write(path.join(root, '.gitignore'), '.DS_Store\nThumbs.db\n');
+  return root;
+}
+
+test('git-ignored OS files in a skill or its mirror do not fail the gate', (t) => {
+  const root = gitFixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  write(path.join(root, 'plugins/ptah-core/skills/agent-lanes/.DS_Store'), 'x\n');
+  write(path.join(root, '.claude/skills/agent-lanes/Thumbs.db'), 'x\n');
+  write(path.join(root, '.claude/skills/.DS_Store'), 'x\n');
+
+  const { code, err } = run(root);
+  assert.equal(code, 0, `expected exit 0, got ${code}. stderr: ${err}`);
+  assert.equal(err, '');
+});
+
+test('a new file that git does not ignore still fails the gate', (t) => {
+  const root = gitFixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  write(path.join(root, '.claude/skills/agent-lanes/EXTRA.md'), 'extra\n');
+
+  const { code, err } = run(root);
+  assert.equal(code, 1);
+  assert.match(err, /Extra mirror file: \.claude\/skills\/agent-lanes\/EXTRA\.md/);
+});
