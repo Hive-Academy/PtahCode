@@ -24,6 +24,7 @@ import { startUntilAdmitted } from '../codex-app-server/codex-chat-admission';
 import type { NativeChatAdapter } from '../codex-app-server/routing-agent-adapter';
 import type { SessionApprovalRouter } from '../codex-app-server/session-approval-router';
 import type { SessionTurnStateRegistry } from '../helpers/session-turn-state.registry';
+import type { SessionEndCallbackRegistry } from '../helpers/session-end-callback-registry';
 import type { SessionIdResolvedCallbackRegistry } from '../helpers/session-id-resolved-callback-registry';
 import { SessionAdmissionRefusedError } from '../errors/session-admission-refused.error';
 import type { RestoredChildLimit } from '../permission/restore-child-limit';
@@ -124,6 +125,10 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       SessionIdResolvedCallbackRegistry,
       'notifyAll'
     >,
+    private readonly sessionEndRegistry?: Pick<
+      SessionEndCallbackRegistry,
+      'notifyAll'
+    >,
   ) {
     this.controls = new ProviderSessionSessionControls({
       sessions: this.sessions,
@@ -134,6 +139,15 @@ export class ProviderSessionChatAdapter implements NativeChatAdapter {
       acquire: (session) => this.live(session),
       turnDependencies: () => this.turnDeps,
       onIdle: (session) => this.drain(session),
+      ended: (session, cause) => {
+        // The Pi host announces the end itself when its session is released.
+        if (session.prepared.seed.profile === 'pi') return;
+        this.sessionEndRegistry?.notifyAll({
+          sessionId: session.id,
+          workspaceRoot: session.prepared.seed.workspacePath,
+          cause,
+        });
+      },
       onStop: (session) => {
         session.preAdmissionAbort?.abort();
         this.followUps.noteStop(session);

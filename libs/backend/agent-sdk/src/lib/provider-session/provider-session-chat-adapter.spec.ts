@@ -299,9 +299,12 @@ function setup(
       throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
     return links.get(path) ?? path;
   });
+  const sessionEnds = { notifyAll: jest.fn() };
   const adapter = new ProviderSessionChatAdapter(
     { ...ports, logger, approvals, realpath, ...extra },
     turnState,
+    undefined,
+    sessionEnds,
   );
   const resolved = jest.fn();
   adapter.setSessionIdResolvedCallback(resolved);
@@ -318,6 +321,7 @@ function setup(
     published,
     approvals,
     cancelled,
+    sessionEnds,
     resolved,
     stats,
     followUps,
@@ -2207,6 +2211,100 @@ describe('ProviderSessionChatAdapter', () => {
     expect(h.ports.release).toHaveBeenCalledWith(id, 'tab-closed');
     expect(h.adapter.owns(id)).toBe(false);
     await expectCode(h.adapter.sendMessageToSession(id, 'late'), 'unavailable');
+  });
+
+  describe('tab close', () => {
+    const ended = (id: SessionId) => ({
+      sessionId: id,
+      workspaceRoot: seed.workspacePath,
+      cause: 'tab-close',
+    });
+
+    async function busy() {
+      const h = setup();
+      const stream = await h.adapter.startChatSession({
+        tabId: 'tab',
+        prompt: 'long',
+      });
+      const events = collect(stream).catch(() => undefined);
+      const live = h.lives[0];
+      await promptedTurn(live);
+      const id = h.resolved.mock.calls[0][1] as SessionId;
+      return { h, id, live, events };
+    }
+
+    it('ends an idle session and announces the end once', async () => {
+      const h = setup();
+      const { id } = await startCompleted(h);
+
+      await h.adapter.interruptSession(id, 'tab-close');
+      await h.adapter.interruptSession(id, 'tab-close');
+
+      expect(h.adapter.isSessionActive(id)).toBe(false);
+      expect(h.ports.release).toHaveBeenCalledWith(id, 'tab-closed');
+      expect(h.sessionEnds.notifyAll.mock.calls).toEqual([[ended(id)]]);
+    });
+
+    it.each([
+      ['accepted', async () => true],
+      ['refused', async () => false],
+    ])(
+      'ends a busy session when the interrupt is %s',
+      async (_name, interrupt) => {
+        const { h, id, live, events } = await busy();
+        live.interrupt.mockImplementationOnce(interrupt);
+
+        await h.adapter.interruptSession(id, 'tab-close');
+
+        expect(live.interrupt).toHaveBeenCalledWith('turn-1');
+        expect(h.adapter.isSessionActive(id)).toBe(false);
+        expect(h.ports.release).toHaveBeenCalledWith(id, 'tab-closed');
+        expect(h.sessionEnds.notifyAll.mock.calls).toEqual([[ended(id)]]);
+        live.exit();
+        await events;
+      },
+    );
+
+    it('ends a busy session when the interrupt fails', async () => {
+      const { h, id, live, events } = await busy();
+      live.interrupt.mockRejectedValueOnce(new Error('pipe broken'));
+
+      await expect(
+        h.adapter.interruptSession(id, 'tab-close'),
+      ).rejects.toThrow();
+
+      expect(h.adapter.isSessionActive(id)).toBe(false);
+      expect(h.sessionEnds.notifyAll.mock.calls).toEqual([[ended(id)]]);
+      live.exit();
+      await events;
+    });
+
+    it('leaves the announcement to the Pi host', async () => {
+      const h = setup();
+      (h.ports.prepare as jest.Mock).mockResolvedValue({
+        seed: { ...seed, profile: 'pi', providerId: 'ptah-pi' },
+      });
+      const { id } = await startCompleted(h);
+
+      await h.adapter.interruptSession(id, 'tab-close');
+
+      expect(h.adapter.isSessionActive(id)).toBe(false);
+      expect(h.ports.release).toHaveBeenCalledWith(id, 'tab-closed');
+      expect(h.sessionEnds.notifyAll).not.toHaveBeenCalled();
+    });
+
+    it.each(['user-stop', 'internal-abort'] as const)(
+      'keeps an idle session for the cause %s',
+      async (cause) => {
+        const h = setup();
+        const { id } = await startCompleted(h);
+
+        await h.adapter.interruptSession(id, cause);
+
+        expect(h.adapter.isSessionActive(id)).toBe(true);
+        expect(h.sessionEnds.notifyAll).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it('gives a history-only process back when its tab closes (no adapter record)', async () => {

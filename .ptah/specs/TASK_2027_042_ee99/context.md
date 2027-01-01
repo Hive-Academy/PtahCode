@@ -25,7 +25,7 @@ workspace hint is the workspace of the child. It writes once per child.
 
 **B. Closed tab.** `tab-close` now closes a Codex session, like the two stop causes.
 After that the adapter sends one session-end event with the cause `tab-close`, like
-Claude and Pi do. The spawner then ends the child after its normal 30 s grace.
+Claude does. Pi and Antigravity now do the same (see "Bot findings"). The spawner then ends the child after its normal 30 s grace.
 `listUiDescriptors` no longer offers a child whose session is gone, except for a
 child that has not finished a first turn or a paused child. This covers the grace
 time, and a Codex child that the user first stopped and then closed.
@@ -34,8 +34,8 @@ time, and a Codex child that the user first stopped and then closed.
 close dialog says "Closing it ends the session", and the renderer comment says that
 the backend must stop so that it does not burn tokens. Claude interrupts the turn
 and ends the session. Codex interrupted the turn but kept the idle session live.
-Now Codex also ends the session after the interrupt. If another tab still shows an
-idle session, the renderer does not send the abort, so that session stays live.
+Now Codex also ends the session after the interrupt. If another view still shows the
+session, idle or busy, only the closed view is released and the session stays live.
 
 ## Decisions
 
@@ -44,7 +44,7 @@ idle session, the renderer does not send the abort, so that session stays live.
 | D1 | Write the parent where a kept handoff binds the SDK id, not in `onReparent` | `onReparent` also fires for the provisional move and for a revert; the recorder takes SDK ids only | Listen to `onReparent` | Yes |
 | D2 | Skip a child with no SDK id or with an inferred one | The spawner stores the child with its current parent when its own id event arrives; an inferred id can name another session | Write the inferred id | Yes |
 | D3 | End a busy Codex session on `tab-close` | Close dialog text, `closeTab` comment, `ClosedTabSessionEnderService`, Claude `interruptSession` | Keep it live and only hide it | Yes |
-| D4 | Send the session-end event only for `tab-close` | The child registry learns an end only from this event; Pi maps `tab-closed` to the same cause. Other causes keep today's behaviour | Send it for `user-stop` too | Yes |
+| D4 | Send the session-end event only for `tab-close` | The child registry learns an end only from this event; Pi maps the release reason `tab-closed` to the same cause. Other causes keep today's behaviour | Send it for `user-stop` too | Yes |
 | D5 | Do not archive a closed or cleared child (fact 3) | See below | Archive through the organization service | Yes |
 
 ### D5: why closed children are not archived
@@ -121,8 +121,8 @@ from the family that wrote the code, so this is weaker evidence.
 - Fixed: a tab that closes while a resumed session waits for its first turn now
   ends that session. Before, the stop was lost.
 - Added tests: both cases, the refused interrupt and the registration.
-- Accepted: closing one of two views during a Codex turn ends the session. Claude
-  does the same, and the next message resumes the session.
+- First accepted, now fixed (bot finding 3): closing one of two views during a turn
+  ended the session.
 - Accepted: the stored parent after a reverted handoff, see the open points.
 
 ## Re-review of 8e3d5f3379
@@ -130,3 +130,26 @@ from the family that wrote the code, so this is weaker evidence.
 - Fixed: a first open that fails after its tab closed no longer removes a session
   that resumed the same thread (finding 4). The new spec fails without the guard.
 - Added a test for a turn that ends on its own during the interrupt (finding 5).
+
+## Bot findings on 4b81f13653
+
+All four were valid. Each has a test that failed before the fix.
+
+1. Codex: a closed tab stayed active until its first-turn admission settled.
+   `isSessionActive` now follows the published session, not the open.
+2. Pi and Antigravity: `chat:abort` with `tab-close` only interrupted a held session.
+   It now releases it with the reason `tab-closed`. The Pi host announces that
+   release itself; for Antigravity nothing did, so the adapter now announces it.
+   `chat:tab-closed` still releases only one view and never ends a session.
+3. `abortSession` now releases only the closed view when `stillDisplayed` is true, on
+   every runtime. This also changes Claude and Pi, which ended or interrupted the
+   turn before. Reason: the rule in `ClosedTabSessionEnderService` names no runtime,
+   and with fix 2 a Pi session would end for its other views. `tab-reset` is unchanged.
+4. Codex: one end event for the session held when the request began, also when a
+   failed terminal closes it first; none if the thread resumed or is resuming.
+
+Checks: Jest `codex-chat-*`, `provider-session/*`, `di/register*` (20 suites, 833
+passed, 1 skipped); `rpc-handlers` `chat/session` (59 of 61 suites; the two
+cross-process driver-lock specs fail on a ts-node option error, also without the
+`rpc-handlers` source change); the two session-children specs pass; `tsc` lib and spec
+of both projects and ESLint have no errors.

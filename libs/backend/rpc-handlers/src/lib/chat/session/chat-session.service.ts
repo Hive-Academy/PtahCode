@@ -5613,6 +5613,15 @@ export class ChatSessionService {
         source: params.source ?? 'unspecified',
         cause,
       });
+      // A view that another tab, tile or surface still shows never ends the
+      // session, on any runtime (same rule as ClosedTabSessionEnderService).
+      if (
+        cause === 'tab-close' &&
+        params.stillDisplayed === true &&
+        params.tabId
+      ) {
+        return await this.noteTabClosed({ sessionId, tabId: params.tabId });
+      }
       // During cold admission the stream can still point at the previous
       // tab. Only the renderer knows which view closed and which remain.
       if (

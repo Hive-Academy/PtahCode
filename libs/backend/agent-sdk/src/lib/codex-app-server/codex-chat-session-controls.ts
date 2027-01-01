@@ -23,6 +23,8 @@ export type TrackedSession = Session & {
   tabId?: string;
   /** Releases the page-questions hold acquired for this session, if any. */
   releasePageQuestions?: () => void;
+  /** Set when the end of this session was announced for a closed tab. */
+  endAnnounced?: boolean;
 };
 
 export interface OpeningSession {
@@ -79,10 +81,12 @@ export class CodexChatSessionControls {
     return this.deps.sessions.has(id) || this.deps.opening.has(id);
   }
   isSessionActive(id: SessionId): boolean {
-    return (
-      this.deps.sessions.has(id) ||
-      this.deps.opening.get(id)?.cancelled === false
-    );
+    if (this.deps.sessions.has(id)) return true;
+    const opening = this.deps.opening.get(id);
+    // A published open can outlive its session while the first turn waits.
+    if (opening?.session)
+      return this.deps.sessions.get(opening.session.id) === opening.session;
+    return opening?.cancelled === false;
   }
   canSendFollowUp(id: SessionId): boolean {
     const session = this.deps.sessions.get(id);
@@ -196,6 +200,8 @@ export class CodexChatSessionControls {
     }
     const session = opening?.session ?? this.deps.sessions.get(id);
     if (!session) return;
+    // A published open can name a session that already ended.
+    if (this.deps.sessions.get(session.id) !== session) return session.closing;
     if (!session.busy) {
       session.context.cancelPendingUserInput?.();
       if (hardStop) await this.closeFor(session, cause);
@@ -229,16 +235,28 @@ export class CodexChatSessionControls {
       throw error;
     }
   }
-  /** Close for an interrupt. Only a closed tab is announced as a session end. */
+  /**
+   * Close for an interrupt of a session that was held when the request began.
+   * Only a closed tab is announced as a session end, once per session.
+   */
   private async closeFor(
     session: TrackedSession,
     cause?: SessionEndCause,
   ): Promise<void> {
-    const held = this.deps.sessions.get(session.id) === session;
+    // The turn can have closed the session during the interrupt, and the same
+    // thread can have resumed since: an end event would then end that session.
+    const current = this.deps.sessions.get(session.id);
+    const opening = this.deps.opening.get(session.id);
+    const resumed = current
+      ? current !== session
+      : !!opening && opening.session !== session;
     const closing = this.deps.close(session);
     // Not after the wait: the same thread can resume while the context closes,
     // and a late event would end the new session.
-    if (held && cause === 'tab-close') this.deps.ended?.(session, cause);
+    if (cause === 'tab-close' && !resumed && !session.endAnnounced) {
+      session.endAnnounced = true;
+      this.deps.ended?.(session, cause);
+    }
     await closing;
   }
   async executeSlashCommand(

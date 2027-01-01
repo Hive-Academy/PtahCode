@@ -46,6 +46,8 @@ interface SessionControlsDependencies {
   acquire(session: Session): Promise<ProviderSession>;
   turnDependencies(): ProviderSessionTurnDependencies;
   onIdle(session: Session): void;
+  /** Told when a closed tab ends a session this adapter still held. */
+  ended?(session: Session, cause: SessionEndCause): void;
   onStop?(session: Session): void;
   session(id: SessionId): Session;
   /** The cached process while the pool still holds it (else forgotten). */
@@ -101,7 +103,7 @@ function isProviderSessionPermission(
 /**
  * Session lifecycle and live controls of the provider-session chat. A user
  * Stop interrupts the turn and keeps the process (the host pool owns idle
- * close); only an explicit end releases the session to the pool.
+ * close); only an explicit end or a closed tab releases the session to the pool.
  */
 export class ProviderSessionSessionControls {
   private readonly permissionChanges = new WeakMap<Session, Promise<void>>();
@@ -238,7 +240,6 @@ export class ProviderSessionSessionControls {
       if (cause === 'tab-close') await this.releaseUnowned(id);
       return;
     }
-    const hardStop = cause === 'parent-stop';
     if (session.busy && !session.stopRequested) {
       session.stopRequested = true;
       this.deps.onStop?.(session);
@@ -248,7 +249,7 @@ export class ProviderSessionSessionControls {
         accepted = await this.interruptCurrentTurn(session.id);
       } catch (error) {
         // A refused interrupt leaves a turn nobody can stop: drop the process.
-        await this.close(session, 'broken');
+        await this.closeFor(session, 'broken', cause);
         throw error;
       }
       // A refusal counts only while that turn still runs: a Stop that races
@@ -258,11 +259,26 @@ export class ProviderSessionSessionControls {
           '[ProviderSessionChatAdapter] turn interrupt was refused; releasing the session.',
           { sessionId: session.id },
         );
-        await this.close(session, 'broken');
+        await this.closeFor(session, 'broken', cause);
         return;
       }
     }
-    if (hardStop) await this.close(session, 'session-ended');
+    if (cause === 'parent-stop' || cause === 'tab-close')
+      await this.closeFor(session, 'session-ended', cause);
+  }
+
+  /** Close for an interrupt; a closed tab is always released as one. */
+  private async closeFor(
+    session: Session,
+    reason: ProviderSessionReleaseReason,
+    cause?: SessionEndCause,
+  ): Promise<void> {
+    if (cause !== 'tab-close') return this.close(session, reason);
+    const held = this.deps.sessions.get(session.id) === session;
+    const closing = this.close(session, 'tab-closed');
+    // Before the wait: the session can resume while the host releases it.
+    if (held) this.deps.ended?.(session, cause);
+    await closing;
   }
 
   async executeSlashCommand(

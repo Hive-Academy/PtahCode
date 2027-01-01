@@ -322,4 +322,142 @@ describe('Codex chat tab close', () => {
     expect(h.adapter.isSessionActive(id)).toBe(false);
     expect(h.notifyAll.mock.calls).toEqual([[ended]]);
   });
+
+  it('reports a closed tab as inactive while its first turn still waits', async () => {
+    const h = setup();
+    let drop!: (error: Error) => void;
+    h.context.startTurn.mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        drop = reject;
+      }),
+    );
+    const outcome = h.adapter
+      .startChatSession({
+        tabId,
+        prompt: 'go',
+        checkBeforeDispatch: () => undefined,
+      })
+      .then(
+        () => 'opened',
+        () => 'refused',
+      );
+    while (!h.context.startTurn.mock.calls.length)
+      await new Promise((resolve) => setImmediate(resolve));
+    expect(h.adapter.isSessionActive(tabId)).toBe(true);
+
+    await h.adapter.interruptSession(tabId, 'tab-close');
+
+    expect(h.adapter.isSessionActive(tabId)).toBe(false);
+    expect(h.adapter.isSessionActive(id)).toBe(false);
+    drop(new Error('closed'));
+    await expect(outcome).resolves.toBe('refused');
+  });
+
+  /** A busy session whose interrupt waits; a failed terminal closes it first. */
+  async function closedByTerminal() {
+    const h = setup();
+    let fail!: () => void;
+    const failed = new Promise<void>((resolve) => {
+      fail = resolve;
+    });
+    h.context.events.mockImplementation(async function* () {
+      yield {
+        ...identity,
+        turnId: 'turn',
+        sequence: 1,
+        type: 'textDelta',
+        itemId: 'item',
+        delta: 'hello',
+      };
+      await failed;
+      yield {
+        ...identity,
+        turnId: 'turn',
+        sequence: 2,
+        type: 'terminal',
+        status: 'failed',
+      };
+    });
+    const events = (await h.adapter.startChatSession({ tabId }))[
+      Symbol.asyncIterator
+    ]();
+    await events.next();
+    let answer!: (accepted: boolean) => void;
+    h.context.interrupt.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const closing = h.adapter.interruptSession(id, 'tab-close');
+    fail();
+    await expect(
+      (async () => {
+        while (!(await events.next()).done);
+      })(),
+    ).rejects.toMatchObject({ code: 'cancelled' });
+    expect(h.adapter.isSessionActive(id)).toBe(false);
+    return { ...h, closing, answer };
+  }
+
+  it('announces the end once when a failed terminal closes the session first', async () => {
+    const h = await closedByTerminal();
+
+    h.answer(true);
+    await h.closing;
+
+    expect(h.context.close).toHaveBeenCalledTimes(1);
+    expect(h.notifyAll.mock.calls).toEqual([[ended]]);
+  });
+
+  it('announces no end for a session that resumed after the failed terminal', async () => {
+    const h = await closedByTerminal();
+    await h.adapter.resumeSession(id, { tabId });
+
+    h.answer(true);
+    await h.closing;
+
+    expect(h.adapter.isSessionActive(id)).toBe(true);
+    expect(h.notifyAll).not.toHaveBeenCalled();
+    await h.adapter.closeSession(id);
+  });
+
+  it('announces no end while a resume after the failed terminal still opens', async () => {
+    const h = await closedByTerminal();
+    let admit!: () => void;
+    Object.assign(h.ports.driver, {
+      admit: () =>
+        new Promise((resolve) => {
+          admit = () => resolve({ release: jest.fn() });
+        }),
+    });
+    const resumed = h.adapter.resumeSession(id, { tabId });
+    while (!admit) await new Promise((resolve) => setImmediate(resolve));
+
+    h.answer(true);
+    await h.closing;
+    admit();
+    await resumed;
+
+    expect(h.adapter.isSessionActive(id)).toBe(true);
+    expect(h.notifyAll).not.toHaveBeenCalled();
+    await h.adapter.closeSession(id);
+  });
+
+  it('announces the end once for two tab closes of one busy session', async () => {
+    const h = await busySession();
+    let answer!: (accepted: boolean) => void;
+    h.context.interrupt.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const first = h.adapter.interruptSession(id, 'tab-close');
+    await h.adapter.interruptSession(id, 'tab-close');
+    answer(true);
+    await first;
+
+    expect(h.notifyAll.mock.calls).toEqual([[ended]]);
+  });
 });

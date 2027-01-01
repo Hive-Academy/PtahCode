@@ -1436,6 +1436,11 @@ export function registerCodexChatServices(
               SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY,
             )
           : undefined,
+        c.isRegistered(SDK_TOKENS.SDK_SESSION_END_CALLBACK_REGISTRY, true)
+          ? c.resolve<SessionEndCallbackRegistry>(
+              SDK_TOKENS.SDK_SESSION_END_CALLBACK_REGISTRY,
+            )
+          : undefined,
       );
     }),
   });
