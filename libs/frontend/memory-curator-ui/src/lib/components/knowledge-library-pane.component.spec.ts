@@ -76,6 +76,7 @@ const reviewDoc = (
   duplicateOfDocumentId: null,
   containmentRatio: null,
   redactedSecretCount: 0,
+  hiddenCharacterCount: 0,
   decision: null,
   preview: 'A short extract.',
   ...overrides,

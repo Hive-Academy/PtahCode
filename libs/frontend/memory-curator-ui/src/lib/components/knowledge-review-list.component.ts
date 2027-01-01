@@ -53,7 +53,10 @@ export interface KnowledgeReviewVerdict {
       />
     } @else {
       <div class="space-y-3" data-testid="knowledge-review-list">
-        <p class="text-xs text-base-content-muted" data-testid="knowledge-review-summary">
+        <p
+          class="text-xs text-base-content-muted"
+          data-testid="knowledge-review-summary"
+        >
           {{ summary() }}
         </p>
         <ul class="divide-y divide-base-300">
@@ -65,16 +68,38 @@ export interface KnowledgeReviewVerdict {
             >
               <div class="min-w-0 space-y-1">
                 <div class="flex flex-wrap items-center gap-2">
-                  <span class="truncate text-sm font-medium">{{ doc.title }}</span>
-                  <span ptahBadge size="xs" [tone]="qualityTone(doc.qualityStatus)">{{
-                    qualityLabel(doc.qualityStatus)
+                  <span class="truncate text-sm font-medium">{{
+                    doc.title
                   }}</span>
+                  <span
+                    ptahBadge
+                    size="xs"
+                    [tone]="qualityTone(doc.qualityStatus)"
+                    >{{ qualityLabel(doc.qualityStatus) }}</span
+                  >
                   @if (doc.decision === 'exclude') {
                     <span ptahBadge size="xs" tone="err">Excluded</span>
                   }
                   @if (doc.redactedSecretCount > 0) {
                     <span ptahBadge size="xs" tone="warn"
                       >{{ doc.redactedSecretCount }} redacted</span
+                    >
+                  }
+                  @if (doc.hiddenCharacterCount > 0) {
+                    <span
+                      ptahBadge
+                      size="xs"
+                      tone="warn"
+                      [attr.title]="hiddenCharactersHint"
+                      [attr.data-testid]="'knowledge-review-hidden-' + doc.id"
+                      >{{ doc.hiddenCharacterCount }} hidden
+                      {{
+                        doc.hiddenCharacterCount === 1
+                          ? 'character'
+                          : 'characters'
+                      }}<span class="sr-only"
+                        >. {{ hiddenCharactersHint }}</span
+                      ></span
                     >
                   }
                   @if (doc.duplicateOfDocumentId !== null) {
@@ -101,7 +126,9 @@ export interface KnowledgeReviewVerdict {
                   [variant]="doc.decision === 'exclude' ? 'ghost' : 'outline'"
                   [attr.aria-pressed]="doc.decision !== 'exclude'"
                   [attr.data-testid]="'knowledge-review-keep-' + doc.id"
-                  (click)="verdict.emit({ documentId: doc.id, decision: 'keep' })"
+                  (click)="
+                    verdict.emit({ documentId: doc.id, decision: 'keep' })
+                  "
                 >
                   Keep
                 </button>
@@ -112,7 +139,9 @@ export interface KnowledgeReviewVerdict {
                   [variant]="doc.decision === 'exclude' ? 'danger' : 'outline'"
                   [attr.aria-pressed]="doc.decision === 'exclude'"
                   [attr.data-testid]="'knowledge-review-exclude-' + doc.id"
-                  (click)="verdict.emit({ documentId: doc.id, decision: 'exclude' })"
+                  (click)="
+                    verdict.emit({ documentId: doc.id, decision: 'exclude' })
+                  "
                 >
                   Exclude
                 </button>
@@ -125,7 +154,11 @@ export interface KnowledgeReviewVerdict {
   `,
 })
 export class KnowledgeReviewListComponent {
-  public readonly documents = input.required<readonly KnowledgeReviewDocument[]>();
+  protected readonly hiddenCharactersHint =
+    'Invisible characters were shown as codes. Read the preview before you store this source.';
+
+  public readonly documents =
+    input.required<readonly KnowledgeReviewDocument[]>();
   public readonly loading = input(false);
   /** Documents the pipeline rejected outright, so they never reach the list. */
   public readonly rejectedCount = input(0);

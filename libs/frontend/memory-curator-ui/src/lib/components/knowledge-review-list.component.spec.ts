@@ -21,6 +21,7 @@ const doc = (
   duplicateOfDocumentId: null,
   containmentRatio: null,
   redactedSecretCount: 0,
+  hiddenCharacterCount: 0,
   decision: null,
   preview: 'A short extract.',
   ...overrides,
@@ -53,7 +54,9 @@ describe('KnowledgeReviewListComponent', () => {
 
     expect(fixture.nativeElement.textContent).toContain('Nothing to review');
     expect(
-      fixture.nativeElement.querySelector('[data-testid="knowledge-review-list"]'),
+      fixture.nativeElement.querySelector(
+        '[data-testid="knowledge-review-list"]',
+      ),
     ).toBeNull();
   });
 
@@ -83,7 +86,9 @@ describe('KnowledgeReviewListComponent', () => {
     ['rejected', 'Rejected'],
   ])('labels a %s document as %s', (status, label) => {
     const fixture = render([
-      doc({ qualityStatus: status as KnowledgeReviewDocument['qualityStatus'] }),
+      doc({
+        qualityStatus: status as KnowledgeReviewDocument['qualityStatus'],
+      }),
     ]);
 
     expect(fixture.nativeElement.textContent).toContain(label);
@@ -91,10 +96,15 @@ describe('KnowledgeReviewListComponent', () => {
 
   it('shows the reason a document is flagged', () => {
     const fixture = render([
-      doc({ qualityStatus: 'flagged', qualityReason: 'Mostly a table of links' }),
+      doc({
+        qualityStatus: 'flagged',
+        qualityReason: 'Mostly a table of links',
+      }),
     ]);
 
-    expect(fixture.nativeElement.textContent).toContain('Mostly a table of links');
+    expect(fixture.nativeElement.textContent).toContain(
+      'Mostly a table of links',
+    );
   });
 
   it('marks redacted secrets and duplicates', () => {
@@ -104,6 +114,30 @@ describe('KnowledgeReviewListComponent', () => {
 
     expect(fixture.nativeElement.textContent).toContain('2 redacted');
     expect(fixture.nativeElement.textContent).toContain('Duplicate');
+  });
+
+  it('shows no hidden-character warning when there are none', () => {
+    const none = render([doc({ hiddenCharacterCount: 0 })]);
+    expect(
+      none.nativeElement.querySelector(
+        '[data-testid="knowledge-review-hidden-d1"]',
+      ),
+    ).toBeNull();
+    expect(none.nativeElement.textContent).not.toContain('hidden characters');
+  });
+
+  it('warns about hidden characters and says how to read them', () => {
+    const some = render([doc({ hiddenCharacterCount: 3 })]);
+    const badge = some.nativeElement.querySelector(
+      '[data-testid="knowledge-review-hidden-d1"]',
+    ) as HTMLElement;
+    expect(badge.textContent).toContain('3 hidden characters');
+    expect(badge.getAttribute('title')).toBe(
+      'Invisible characters were shown as codes. Read the preview before you store this source.',
+    );
+    expect(badge.textContent).toContain(
+      'Invisible characters were shown as codes.',
+    );
   });
 
   it('marks an excluded row and presses its Exclude button', () => {

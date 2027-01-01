@@ -65,6 +65,7 @@ const reviewDoc = (id: string, decision: 'keep' | 'exclude' | null = null) => ({
   duplicateOfDocumentId: null,
   containmentRatio: null,
   redactedSecretCount: 0,
+  hiddenCharacterCount: 0,
   decision,
   preview: 'A short extract.',
 });

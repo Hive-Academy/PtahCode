@@ -210,6 +210,11 @@ export interface KnowledgeReviewDocument {
   readonly containmentRatio: number | null;
   /** Credential-shaped text was found and redacted before storage. */
   readonly redactedSecretCount: number;
+  /**
+   * Invisible characters in the whole text (tag, zero-width, bidirectional and
+   * other format characters). The preview shows them as codes.
+   */
+  readonly hiddenCharacterCount: number;
   /** The user's standing verdict, when one was recorded. */
   readonly decision: KnowledgeReviewDecisionWire | null;
   /** A short extract, so the user can judge without opening the file. */

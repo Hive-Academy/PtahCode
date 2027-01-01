@@ -45,6 +45,7 @@ import {
 import {
   KNOWLEDGE_RPC_METHOD_NAMES,
   REDACTED,
+  revealHiddenCharacters,
   type KnowledgeBaseEntry,
   type KnowledgeCoverageRow,
   type KnowledgeGetBindingParams,
@@ -597,7 +598,13 @@ export class KnowledgeRpcHandlers {
       containmentRatio: doc.containmentRatio,
       redactedSecretCount: doc.extractedText.split(REDACTED).length - 1,
       decision: this.store.effectiveDecision(sourceId, doc.id),
-      preview: display(doc.extractedText.slice(0, 400)),
+      // The count covers the whole text; the preview shows its hidden
+      // characters as codes, so the user sees what they accept.
+      hiddenCharacterCount: revealHiddenCharacters(
+        doc.extractedText,
+      ).hidden.reduce((sum, { count }) => sum + count, 0),
+      preview: revealHiddenCharacters(display(doc.extractedText.slice(0, 400)))
+        .text,
     }));
     return {
       sourceId,

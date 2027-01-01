@@ -491,6 +491,55 @@ describe('KnowledgeRpcHandlers', () => {
         '"sourceUrl":"https://docs.example.com/handbook"',
       );
     });
+
+    describe('invisible characters in a review document', () => {
+      // U+E0041 is a tag-block character: it renders as nothing.
+      const TAG = String.fromCodePoint(0xe0041);
+
+      async function reviewOf(extractedText: string) {
+        const baseId = seedBase();
+        const sourceId = store.addSource({
+          baseId,
+          kind: 'markdown-folder',
+          title: 'Docs',
+          rootPath: '/projects/docs',
+          capturedDate: '2026-01-01',
+        }).id;
+        store.upsertDocument({
+          sourceId,
+          relativePath: 'notes.md',
+          title: 'Notes',
+          contentHash: 'h',
+          extractedText,
+          language: 'en',
+          origin: 'unknown',
+          qualityStatus: 'pass',
+        });
+        const review = (await call('knowledge:getReview', {
+          sourceId,
+        })) as {
+          documents: { preview: string; hiddenCharacterCount: number }[];
+        };
+        return review.documents[0];
+      }
+
+      it('counts hidden characters in the whole text, not the preview', async () => {
+        const doc = await reviewOf(`${'a'.repeat(450)}${TAG}${TAG}b`);
+        expect(doc.hiddenCharacterCount).toBe(2);
+        expect(doc.preview).toBe('a'.repeat(400));
+      });
+
+      it('shows a hidden character of the preview as a visible code', async () => {
+        const doc = await reviewOf(`ab${TAG}cd`);
+        expect(doc.hiddenCharacterCount).toBe(1);
+        expect(doc.preview).toBe('ab⟦U+E0041⟧cd');
+      });
+
+      it('reports none for plain text', async () => {
+        const doc = await reviewOf('Every page starts at one.\n\tIndented.');
+        expect(doc.hiddenCharacterCount).toBe(0);
+      });
+    });
   });
 
   it('hides an internal failure from the caller and the log', async () => {

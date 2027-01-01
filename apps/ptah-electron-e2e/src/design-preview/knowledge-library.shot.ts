@@ -154,6 +154,7 @@ const KNOWLEDGE_MOCKS = {
         duplicateOfDocumentId: null,
         containmentRatio: null,
         redactedSecretCount: 0,
+        hiddenCharacterCount: 0,
         decision: null,
         preview:
           'Every plan is billed per seat, per month. Annual plans are billed once and carry a two month discount.',
@@ -171,6 +172,7 @@ const KNOWLEDGE_MOCKS = {
         duplicateOfDocumentId: null,
         containmentRatio: null,
         redactedSecretCount: 0,
+        hiddenCharacterCount: 0,
         decision: null,
         preview: '# Onboarding\n\n## Step one\n\nTODO\n\n## Step two\n\nTODO',
       },
@@ -186,6 +188,7 @@ const KNOWLEDGE_MOCKS = {
         duplicateOfDocumentId: 'doc-pricing',
         containmentRatio: 0.97,
         redactedSecretCount: 0,
+        hiddenCharacterCount: 0,
         decision: 'exclude',
         preview:
           'Every plan is billed per seat, per month. Annual plans are billed once and carry a two month discount.',
@@ -202,6 +205,7 @@ const KNOWLEDGE_MOCKS = {
         duplicateOfDocumentId: null,
         containmentRatio: null,
         redactedSecretCount: 2,
+        hiddenCharacterCount: 0,
         decision: null,
         preview:
           'Page the on-call engineer through the rota tool. The staging credentials in this file were redacted before storage.',
