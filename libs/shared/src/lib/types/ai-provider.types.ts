@@ -209,6 +209,13 @@ export interface AIMessageOptions {
   readonly checkBeforeDispatch?: () => void;
   /** Called once synchronously when the queue hands the message to the model. */
   readonly renderAtDelivery?: () => string | undefined;
+  /**
+   * In-process only. Called once when a peer message sent during a running
+   * turn is held in the session's FIFO for a later turn. The send still
+   * settles at admission; a caller may stop waiting here. An adapter whose
+   * send already resolves when the message is held ignores it.
+   */
+  readonly onQueued?: () => void;
 }
 
 /**

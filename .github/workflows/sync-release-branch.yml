@@ -1,7 +1,9 @@
-# Sync a release/* branch to main, then dispatch its pipeline. Never force pushes.
+# Open a pull request that syncs a release/* branch to main. This workflow
+# NEVER merges: a person merges the pull request by hand after review. Never
+# force pushes. Read "WHAT MERGING THE PULL REQUEST STARTS" before merging.
 #
 # WHY THIS EXISTS
-# The release branches carry no unique work — they are deploy triggers that
+# The release branches carry no unique work -- they are deploy triggers that
 # only ever receive main. They used to be updated by opening a PR from main and
 # merging it, which quietly rotted them:
 #
@@ -12,23 +14,23 @@
 #      commit now differs from main in files nobody edited.
 #   4. Next time main touches one of those files, both sides have changed, so
 #      it CONFLICTS. Hand-resolving produces content that exists nowhere in
-#      main, and it sticks — every later merge re-conflicts on it.
+#      main, and it sticks -- every later merge re-conflicts on it.
 #
 # That is how release/electron ended up holding the pre-open-source premium
 # gating in gateway-chat-bridge.ts months after main deleted it (PR #443).
 #
 # A fast-forward has no merge commit, runs no hook, and has nothing to
-# resolve, so steps 3 and 4 cannot happen — this job still tries that first.
+# resolve, so steps 3 and 4 cannot happen -- this job still tries that first.
 # When the branch is NOT an ancestor of main (it picked up a merge-back commit,
 # a hand resolution, or a hotfix), the remedy used to be `git push
 # --force-with-lease`, which silently destroys whatever made it diverge. We
 # never force push. Instead this job checks whether a NEUTRAL merge of main
-# into the branch — no side preferred, done entirely with `git merge-tree
+# into the branch -- no side preferred, done entirely with `git merge-tree
 # --write-tree` plumbing so there is never a working-tree checkout for
-# husky/lint-staged to reformat — produces main's tree exactly. If that merge
+# husky/lint-staged to reformat -- produces main's tree exactly. If that merge
 # hits a real conflict, or if it resolves cleanly but the result still differs
 # from main (a line the branch changed that main never touched, so nothing
-# conflicted — this is how release/electron's independent reformatting used
+# conflicted -- this is how release/electron's independent reformatting used
 # to survive), the job fails closed and pushes nothing, printing the
 # conflicting files (if any) and the release-only patch (the branch's content
 # since the merge base) so it can be reviewed. In that default mode
@@ -39,9 +41,56 @@
 # entirely (a modify/delete or rename conflict could abort one anyway) and
 # rebuilds the branch tip straight from main's tree with `git commit-tree`
 # plumbing, discarding whatever the branch carried that main does not have
-# — including content that would have conflicted.
-# Either way the push is always a fast-forward for the branch (its first
-# parent is the branch's own previous tip), so it still needs no force.
+# -- including content that would have conflicted.
+#
+# HOW THE UPDATE REACHES THE BRANCH
+# A direct push to a release branch is rejected: the `release` ruleset
+# requires a pull request and GITHUB_TOKEN cannot bypass it (GH013 on run
+# 47395045729). So the commit built above -- or main itself when the branch is
+# simply behind -- is pushed to a throwaway
+# `sync/release-<target>-<run_id>-<run_attempt>` branch, and a PR is opened
+# into release/<target> with the subject
+# `chore(release): resync release/<target> with main @ <short main SHA>`.
+# The PR head carries main's tree at the pinned main SHA, re-verified before
+# the PR is opened.
+#
+# WHAT THIS WORKFLOW NEVER DOES
+# It never merges the pull request: no `gh pr merge` of any kind, no
+# administrator bypass, no auto-merge. It never pushes to release/*. It never
+# dispatches a deploy, publish or store workflow.
+#
+# WHAT MERGING THE PULL REQUEST STARTS (the person who merges decides this)
+# Each release branch has a `push` trigger, so the merge itself can start work:
+#   * release/docs and release/landing: deploy-docs and deploy-landing deploy
+#     on every push. Merging the pull request is the deploy.
+#   * release/electron: publish-electron has a `push` trigger. Its `gate` job
+#     decides the push. It reads the pull request that the pushed commit merged and never the commit message: the
+#     merge of a pull request from a `sync/release-electron-<n>-<n>` branch of
+#     this repository ends there without publishing, and a failed or unclear
+#     lookup stops the run. The release is started by hand with the Publish
+#     Electron workflow on the branch release/electron (`--ref
+#     release/electron`), the way release 2.2.0 was started. The gate is in the
+#     publish workflow of main, and the sync commit carries main's tree, so a
+#     sync merge brings it along. This was not proven by a real run.
+# The pull request body repeats this.
+#
+# STALE PULL REQUESTS
+# Every run uses a new sync branch, so an earlier sync PR would stay open
+# pinned to an older main SHA, and merging it after a newer one would move
+# release/<target> back to older content. After the new PR is open, the run
+# closes every other open sync PR for the same target (the branches are left
+# in place and listed in the step summary).
+#
+# TOKENS
+# Only the default GITHUB_TOKEN is used (job permissions: contents write,
+# pull-requests write): checkout, the push of the throwaway sync branch, the
+# closing of stale PRs and the creation of the PR. No credential is persisted in
+# .git/config. No repository secret is read. Pull requests and pushes made with
+# GITHUB_TOKEN do not trigger other workflows; none is needed: no workflow runs
+# on a pull request into release/*, and the `release` ruleset requires a pull
+# request and one review, not status checks. (An earlier draft used
+# RELEASE_TOKEN for the PR creation so that checks would start; with no check
+# to start, that only widened the secret's reach.)
 name: Sync Release Branch
 
 on:
@@ -55,20 +104,6 @@ on:
           - landing
           - docs
           - electron
-      trigger_pipeline:
-        description: 'Dispatch the deploy/publish workflow after syncing'
-        required: false
-        type: boolean
-        default: true
-      bump:
-        description: 'Version bump (electron only, ignored otherwise)'
-        required: false
-        type: choice
-        options:
-          - patch
-          - minor
-          - major
-        default: patch
       discard_release_only_changes:
         description: >-
           Default false fails closed and prints the conflicting files and
@@ -86,23 +121,50 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
-  actions: write
+  contents: read
 
 jobs:
   sync:
+    if: github.repository == 'Hive-Academy/PtahCode'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    # Least privilege for the one job: contents to push the throwaway sync
+    # branch, pull-requests to open the PR and close superseded
+    # sync PRs. No actions: write -- this workflow dispatches nothing.
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
+          # Default GITHUB_TOKEN, and nothing written to .git/config: the next
+          # step hands git an in-memory credential for this run only.
+          persist-credentials: false
 
-      - name: Sync release/${{ inputs.target }} with main
+      - name: Configure git credentials for this run only
+        env:
+          GITHUB_TOKEN_VALUE: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          AUTH="$(printf 'x-access-token:%s' "$GITHUB_TOKEN_VALUE" | base64 -w0)"
+          echo "::add-mask::$AUTH"
+          {
+            echo "GIT_CONFIG_COUNT=1"
+            echo "GIT_CONFIG_KEY_0=http.https://github.com/.extraheader"
+            echo "GIT_CONFIG_VALUE_0=AUTHORIZATION: basic $AUTH"
+          } >> "$GITHUB_ENV"
+
+      - name: Build the sync commit for release/${{ inputs.target }}
         id: sync
         env:
           BRANCH: release/${{ inputs.target }}
+          # run_attempt keeps a re-run off the previous attempt's branch: the
+          # sync commit is rebuilt with a new timestamp, so pushing it over the
+          # old branch would be a non-fast-forward, and this workflow never
+          # force pushes.
+          SYNC_BRANCH: sync/release-${{ inputs.target }}-${{ github.run_id }}-${{ github.run_attempt }}
           DISCARD_RELEASE_ONLY_CHANGES: ${{ inputs.discard_release_only_changes }}
         run: |
           set -euo pipefail
@@ -110,166 +172,317 @@ jobs:
 
           MAIN_SHA="$(git rev-parse origin/main)"
           BRANCH_SHA="$(git rev-parse "origin/$BRANCH")"
+          MAIN_TREE="$(git rev-parse "$MAIN_SHA^{tree}")"
+          BRANCH_TREE="$(git rev-parse "$BRANCH_SHA^{tree}")"
           echo "main_sha=$MAIN_SHA" >> "$GITHUB_OUTPUT"
+          echo "sync_branch=$SYNC_BRANCH" >> "$GITHUB_OUTPUT"
 
           if [ "$MAIN_SHA" = "$BRANCH_SHA" ]; then
-            echo "$BRANCH is already at main ($MAIN_SHA). Nothing to push."
+            echo "$BRANCH is already at main ($MAIN_SHA). Nothing to sync."
+            echo "nothing_to_do=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # A previous sync leaves the release branch with main's tree and a
+          # merge commit of its own, so the SHAs differ while the content is
+          # identical. A PR for that would have an empty diff and nothing to
+          # discard or review, so stop here.
+          if [ "$MAIN_TREE" = "$BRANCH_TREE" ]; then
+            echo "$BRANCH already carries main's tree ($MAIN_SHA); only its history differs. Nothing to sync."
+            echo "nothing_to_do=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           set +e
-          git merge-base --is-ancestor "origin/$BRANCH" origin/main
+          git merge-base --is-ancestor "$BRANCH_SHA" "$MAIN_SHA"
           IS_ANCESTOR=$?
           set -e
 
           if [ "$IS_ANCESTOR" -eq 0 ]; then
-            echo "Fast-forwarding $BRANCH: $BRANCH_SHA -> $MAIN_SHA"
-            git push origin "$MAIN_SHA:refs/heads/$BRANCH"
-            exit 0
+            # Fast-forward: the PR head can be main itself. Merging the PR
+            # adds the release tip as first parent, so the result is main's
+            # tree without rewriting the branch.
+            echo "$BRANCH is behind main; proposing the fast-forward to $MAIN_SHA."
+            SYNC_SHA="$MAIN_SHA"
           elif [ "$IS_ANCESTOR" -ne 1 ]; then
             echo "::error::git merge-base --is-ancestor exited $IS_ANCESTOR checking $BRANCH against main."
             exit "$IS_ANCESTOR"
-          fi
+          else
+            # $BRANCH has picked up commits main lacks -- reformatted merge-back
+            # commits, a hand-resolved conflict, a hotfix landed directly. A
+            # force push would destroy that silently, which is how the rot
+            # started. Never force push.
+            echo "$BRANCH is not an ancestor of main -- resyncing it (no force push)."
+            echo "Commits on $BRANCH that main does not have:"
+            git log --oneline "origin/main..origin/$BRANCH"
 
-          # $BRANCH has picked up commits main lacks -- reformatted merge-back
-          # commits, a hand-resolved conflict, a hotfix landed directly. A
-          # force push would destroy that silently, which is how the rot
-          # started. Never force push.
-          echo "$BRANCH is not an ancestor of main -- resyncing it (no force push)."
-          echo "Commits on $BRANCH that main does not have:"
-          git log --oneline "origin/main..origin/$BRANCH"
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
+            MERGE_BASE="$(git merge-base "origin/$BRANCH" origin/main)"
 
-          MAIN_TREE="$(git rev-parse origin/main^{tree})"
-          MERGE_BASE="$(git merge-base "origin/$BRANCH" origin/main)"
-
-          print_release_only_patch() {
-            local patch_file="$RUNNER_TEMP/release-only.patch"
-            local patch_lines
-            git diff "$MERGE_BASE" "origin/$BRANCH" > "$patch_file"
-            patch_lines="$(wc -l < "$patch_file")"
-            {
-              echo
-              echo "Release-only changes since the merge base (\`git diff $MERGE_BASE origin/$BRANCH\`):"
-              echo '```'
-              git diff --stat "$MERGE_BASE" "origin/$BRANCH"
-              echo
-              head -n 400 "$patch_file"
-              if [ "$patch_lines" -gt 400 ]; then
+            print_release_only_patch() {
+              local patch_file="$RUNNER_TEMP/release-only.patch"
+              local patch_lines
+              git diff "$MERGE_BASE" "origin/$BRANCH" > "$patch_file"
+              patch_lines="$(wc -l < "$patch_file")"
+              {
                 echo
-                echo "(patch truncated: $patch_lines lines total)"
+                echo "Release-only changes since the merge base (\`git diff $MERGE_BASE origin/$BRANCH\`):"
+                echo '```'
+                git diff --stat "$MERGE_BASE" "origin/$BRANCH"
+                echo
+                head -n 400 "$patch_file"
+                if [ "$patch_lines" -gt 400 ]; then
+                  echo
+                  echo "(patch truncated: $patch_lines lines total)"
+                fi
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+            }
+
+            if [ "$DISCARD_RELEASE_ONLY_CHANGES" = "true" ]; then
+              echo "::warning::discard_release_only_changes is set -- rebuilding $BRANCH to main's tree exactly, no merge attempted."
+              {
+                echo "### :warning: Discarding content unique to \`$BRANCH\`"
+                echo
+                echo "\`discard_release_only_changes\` was set, so no merge was attempted"
+                echo "(a modify/delete or rename conflict could abort one anyway)."
+                echo "\`$BRANCH\` is being rebuilt to main's tree exactly; anything it"
+                echo "carries that main does not have is discarded, not ported:"
+              } >> "$GITHUB_STEP_SUMMARY"
+              print_release_only_patch
+              SYNC_SHA="$(git commit-tree "$MAIN_TREE" -p "origin/$BRANCH" -p origin/main -m "chore(release): resync $BRANCH with main (discard release-only changes)")"
+            else
+              set +e
+              MERGE_OUTPUT="$(git merge-tree --write-tree "origin/$BRANCH" origin/main)"
+              MERGE_EXIT=$?
+              set -e
+
+              if [ "$MERGE_EXIT" -gt 1 ]; then
+                echo "::error::git merge-tree exited $MERGE_EXIT merging $BRANCH with main."
+                exit "$MERGE_EXIT"
               fi
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-          }
 
-          if [ "$DISCARD_RELEASE_ONLY_CHANGES" = "true" ]; then
-            echo "::warning::discard_release_only_changes is set -- rebuilding $BRANCH to main's tree exactly, no merge attempted."
-            {
-              echo "### :warning: Discarding content unique to \`$BRANCH\`"
-              echo
-              echo "\`discard_release_only_changes\` was set, so no merge was attempted"
-              echo "(a modify/delete or rename conflict could abort one anyway)."
-              echo "\`$BRANCH\` is being rebuilt to main's tree exactly; anything it"
-              echo "carries that main does not have is discarded, not ported:"
-            } >> "$GITHUB_STEP_SUMMARY"
-            print_release_only_patch
-            NEW_SHA="$(git commit-tree "$MAIN_TREE" -p "origin/$BRANCH" -p origin/main -m "chore(release): resync $BRANCH with main (discard release-only changes)")"
-            echo "Pushing $BRANCH: $BRANCH_SHA -> $NEW_SHA"
-            git push origin "$NEW_SHA:refs/heads/$BRANCH"
-            exit 0
+              if [ "$MERGE_EXIT" -eq 1 ]; then
+                CONFLICTS="$(printf '%s\n' "$MERGE_OUTPUT" | grep -E $'^[0-7]{6} [0-9a-f]{40} [1-3]\t' | cut -f2- | sort -u || true)"
+                {
+                  echo "### :x: \`$BRANCH\` cannot be synced to main without dropping content"
+                  echo
+                  echo "A neutral merge of main into \`$BRANCH\` (no side preferred) hit a"
+                  echo "real conflict, so this job refuses to push -- doing so would silently"
+                  echo "pick one side. Resolve it by hand: port anything real from"
+                  echo "\`$BRANCH\` onto main through a reviewed pull request, then run this"
+                  echo "workflow again (with discard_release_only_changes if the rest of"
+                  echo "\`$BRANCH\` is to be dropped). Never force push."
+                  echo
+                  echo ":warning: Do not merge \`$BRANCH\` into main and do not open a pull"
+                  echo "request into \`$BRANCH\` by hand: this workflow is the only way back."
+                  echo "A pull request that this workflow did not make is not recognised by"
+                  echo "the Publish Electron gate, and merging it into release/electron"
+                  echo "publishes (bump patch, Store commit)."
+                  echo
+                  echo "Conflicting files:"
+                  echo '```'
+                  echo "$CONFLICTS"
+                  echo '```'
+                } >> "$GITHUB_STEP_SUMMARY"
+                print_release_only_patch
+                echo "::error::$BRANCH has a real conflict with main -- refusing to push."
+                exit 1
+              fi
+
+              MERGE_TREE="$(printf '%s\n' "$MERGE_OUTPUT" | head -n1)"
+
+              if [ "$MERGE_TREE" = "$MAIN_TREE" ]; then
+                SYNC_SHA="$(git commit-tree "$MAIN_TREE" -p "origin/$BRANCH" -p origin/main -m "chore(release): resync $BRANCH with main")"
+              else
+                {
+                  echo "### :x: \`$BRANCH\` carries content main does not have"
+                  echo
+                  echo "A neutral merge of main into \`$BRANCH\` succeeded with no conflicts,"
+                  echo "but its tree still differs from main: some of its lines never"
+                  echo "conflicted with main (main never touched them), so the merge kept"
+                  echo "them as-is. Discarding that difference would lose it silently, so"
+                  echo "this job refuses to push by default."
+                  echo
+                  echo "Review the difference below. If it is real, port it onto main first."
+                  echo "If it is not (stale formatting, dead code already superseded on"
+                  echo "main), re-run this workflow with \`discard_release_only_changes: true\`"
+                  echo "to rebuild \`$BRANCH\` to main's tree exactly."
+                } >> "$GITHUB_STEP_SUMMARY"
+                print_release_only_patch
+                echo "::error::$BRANCH still differs from main after a clean merge -- refusing to push."
+                exit 1
+              fi
+            fi
           fi
 
-          set +e
-          MERGE_OUTPUT="$(git merge-tree --write-tree "origin/$BRANCH" origin/main)"
-          MERGE_EXIT=$?
-          set -e
-
-          if [ "$MERGE_EXIT" -gt 1 ]; then
-            echo "::error::git merge-tree exited $MERGE_EXIT merging $BRANCH with main."
-            exit "$MERGE_EXIT"
-          fi
-
-          if [ "$MERGE_EXIT" -eq 1 ]; then
-            CONFLICTS="$(printf '%s\n' "$MERGE_OUTPUT" | grep -E $'^[0-7]{6} [0-9a-f]{40} [1-3]\t' | cut -f2- | sort -u || true)"
-            {
-              echo "### :x: \`$BRANCH\` cannot be synced to main without dropping content"
-              echo
-              echo "A neutral merge of main into \`$BRANCH\` (no side preferred) hit a"
-              echo "real conflict, so this job refuses to push -- doing so would silently"
-              echo "pick one side. Resolve it by hand: port anything real from"
-              echo "\`$BRANCH\` onto main, then merge main into \`$BRANCH\` locally and"
-              echo "push that merge commit (never force push)."
-              echo
-              echo "Conflicting files:"
-              echo '```'
-              echo "$CONFLICTS"
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-            print_release_only_patch
-            echo "::error::$BRANCH has a real conflict with main -- refusing to push."
+          # Create only: a name that already exists on the remote is never moved.
+          LS_EXIT=0
+          git ls-remote --exit-code --heads origin "refs/heads/$SYNC_BRANCH" >/dev/null 2>&1 || LS_EXIT=$?
+          if [ "$LS_EXIT" -eq 0 ]; then
+            echo "::error::$SYNC_BRANCH already exists on the remote. Nothing was pushed."
+            exit 1
+          elif [ "$LS_EXIT" -ne 2 ]; then
+            echo "::error::Could not check whether $SYNC_BRANCH exists on the remote (git exit $LS_EXIT). Nothing was pushed."
             exit 1
           fi
-
-          MERGE_TREE="$(printf '%s\n' "$MERGE_OUTPUT" | head -n1)"
-
-          if [ "$MERGE_TREE" = "$MAIN_TREE" ]; then
-            NEW_SHA="$(git commit-tree "$MAIN_TREE" -p "origin/$BRANCH" -p origin/main -m "chore(release): resync $BRANCH with main")"
-            echo "Pushing $BRANCH: $BRANCH_SHA -> $NEW_SHA"
-            git push origin "$NEW_SHA:refs/heads/$BRANCH"
-            exit 0
+          if ! git push origin "$SYNC_SHA:refs/heads/$SYNC_BRANCH"; then
+            echo "::error::Could not push $SYNC_BRANCH. If the message above mentions the workflows permission, the proposed commit changes files under .github/workflows and GITHUB_TOKEN may not push those. Nothing was pushed. A project owner decides whether to give this push a token that may."
+            exit 1
           fi
+          echo "sync_sha=$SYNC_SHA" >> "$GITHUB_OUTPUT"
+          echo "Pushed $SYNC_SHA to $SYNC_BRANCH; $BRANCH moves only when the PR merges."
 
-          {
-            echo "### :x: \`$BRANCH\` carries content main does not have"
-            echo
-            echo "A neutral merge of main into \`$BRANCH\` succeeded with no conflicts,"
-            echo "but its tree still differs from main: some of its lines never"
-            echo "conflicted with main (main never touched them), so the merge kept"
-            echo "them as-is. Discarding that difference would lose it silently, so"
-            echo "this job refuses to push by default."
-            echo
-            echo "Review the difference below. If it is real, port it onto main first."
-            echo "If it is not (stale formatting, dead code already superseded on"
-            echo "main), re-run this workflow with \`discard_release_only_changes: true\`"
-            echo "to rebuild \`$BRANCH\` to main's tree exactly."
-          } >> "$GITHUB_STEP_SUMMARY"
-          print_release_only_patch
-          echo "::error::$BRANCH still differs from main after a clean merge -- refusing to push."
-          exit 1
-
-      - name: Verify the branch now matches main exactly
+      - name: Verify the proposed commit carries main's tree
+        id: verify
+        if: steps.sync.outputs.nothing_to_do != 'true'
         env:
-          BRANCH: release/${{ inputs.target }}
           MAIN_SHA: ${{ steps.sync.outputs.main_sha }}
+          SYNC_SHA: ${{ steps.sync.outputs.sync_sha }}
+          SYNC_BRANCH: ${{ steps.sync.outputs.sync_branch }}
         run: |
           set -euo pipefail
-          git fetch origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
-          MAIN_TREE="$(git rev-parse "${MAIN_SHA}^{tree}")"
-          BRANCH_TREE="$(git rev-parse "origin/$BRANCH^{tree}")"
-          if [ "$MAIN_TREE" != "$BRANCH_TREE" ]; then
-            echo "::error::$BRANCH still differs from main ($MAIN_SHA) after the push."
-            git diff --stat "$MAIN_SHA" "origin/$BRANCH"
+          REMOTE_SHA="$(git ls-remote --heads origin "refs/heads/$SYNC_BRANCH" | cut -f1)"
+          if [ "$REMOTE_SHA" != "$SYNC_SHA" ]; then
+            echo "::error::$SYNC_BRANCH is at '$REMOTE_SHA' on the remote, expected $SYNC_SHA."
             exit 1
           fi
-          echo ":white_check_mark: \`$BRANCH\` matches main ($MAIN_SHA) exactly." >> "$GITHUB_STEP_SUMMARY"
+          MAIN_TREE="$(git rev-parse "${MAIN_SHA}^{tree}")"
+          SYNC_TREE="$(git rev-parse "${SYNC_SHA}^{tree}")"
+          if [ "$MAIN_TREE" != "$SYNC_TREE" ]; then
+            echo "::error::$SYNC_BRANCH ($SYNC_SHA) does not carry main's tree ($MAIN_SHA)."
+            git diff --stat "$MAIN_SHA" "$SYNC_SHA"
+            exit 1
+          fi
+          echo ":white_check_mark: \`$SYNC_BRANCH\` ($SYNC_SHA) carries main's tree ($MAIN_SHA)." >> "$GITHUB_STEP_SUMMARY"
 
-      # A push made with GITHUB_TOKEN does not trigger other workflows, so the
-      # deploy/publish job that listens on `push: release/*` will NOT fire on
-      # its own. Dispatch it explicitly.
-      - name: Dispatch the pipeline for release/${{ inputs.target }}
-        if: ${{ inputs.trigger_pipeline }}
+      # Creates the PR with the default GITHUB_TOKEN (the repository allows
+      # Actions to create pull requests). Nothing in this workflow merges it.
+      - name: Open the sync pull request into release/${{ inputs.target }}
+        id: pr
+        if: steps.sync.outputs.nothing_to_do != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET: ${{ inputs.target }}
-          BUMP: ${{ inputs.bump }}
+          BRANCH: release/${{ inputs.target }}
+          SYNC_BRANCH: ${{ steps.sync.outputs.sync_branch }}
+          MAIN_SHA: ${{ steps.sync.outputs.main_sha }}
+          DISCARD: ${{ inputs.discard_release_only_changes }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          case "$TARGET" in
-            landing)  gh workflow run deploy-landing.yml  --ref "release/landing" ;;
-            docs)     gh workflow run deploy-docs.yml     --ref "release/docs" ;;
-            electron) gh workflow run publish-electron.yml --ref "release/electron" -f "bump=$BUMP" ;;
-          esac
-          echo "Dispatched the pipeline for release/$TARGET." >> "$GITHUB_STEP_SUMMARY"
+          SUBJECT="chore(release): resync $BRANCH with main @ ${MAIN_SHA:0:10}"
+          BODY_FILE="$RUNNER_TEMP/sync-pr.md"
+          cat > "$BODY_FILE" <<EOF
+          Automated resync of $BRANCH to main at $MAIN_SHA, built by the
+          [Sync Release Branch]($RUN_URL) workflow.
+
+          - The head commit's tree is exactly main's tree at the pinned SHA above.
+          - discard_release_only_changes: $DISCARD
+
+          This workflow never merges. Review this pull request and merge it by
+          hand, with the merge method (the only one the ruleset allows).
+
+          **What merging this pull request starts:**
+          - release/docs and release/landing deploy on every push: merging is
+            the deploy.
+          - release/electron: the \`gate\` job of Publish Electron looks up the
+            pull request that the pushed commit merged. A merge of this pull
+            request (a \`sync/release-electron-<n>-<n>\` branch of this
+            repository) ends there without publishing, whatever the merge
+            message says. If the lookup fails or is unclear, the run stops with
+            an error and publishes nothing. Start Publish Electron by hand after
+            the merge, on the branch \`release/electron\` ("Use workflow from" in
+            the GitHub UI, or \`--ref release/electron\`); a run from main would
+            publish main's code. Choose the \`bump\` type: \`none\` releases the
+            committed version unchanged (it stops with a "Tag already exists"
+            error if that version is already tagged), the default \`patch\`
+            raises it. The gate is in main's publish workflow, and this pull
+            request carries main's tree, so the merge brings it along. A real
+            run has not proven the lookup yet.
+
+          If $BRANCH moved after this pull request was opened, do not merge it:
+          run the workflow again. The tree check covers the head of this pull
+          request, not the later merge result. A newer run closes this pull
+          request if it is superseded; do not merge an older sync pull
+          request after a newer one exists.
+
+          Do not edit this branch by hand; $SYNC_BRANCH is a throwaway sync branch.
+          Delete it after the merge (the repository does not delete merged branches);
+          this workflow never deletes a branch.
+          EOF
+          PR_URL="$(gh pr create --base "$BRANCH" --head "$SYNC_BRANCH" --title "$SUBJECT" --body-file "$BODY_FILE")"
+          PR_NUMBER="${PR_URL##*/}"
+          echo "number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "subject=$SUBJECT" >> "$GITHUB_OUTPUT"
+          echo "Pull request #$PR_NUMBER: $PR_URL" >> "$GITHUB_STEP_SUMMARY"
+
+      # Runs after the new PR exists, so a failure to open it never leaves the
+      # release branch without a proposal. Only the sync branch of a PREVIOUS
+      # run can be stale; the branches are left in place. Also runs
+      # when there is nothing to sync, because then every older sync PR is moot.
+      - name: Close superseded sync pull requests for release/${{ inputs.target }}
+        id: close
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: release/${{ inputs.target }}
+          TARGET: ${{ inputs.target }}
+          REPO: ${{ github.repository }}
+          CURRENT: ${{ steps.sync.outputs.sync_branch }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # Close only what this workflow made itself: a pull request of this
+          # repository (not a fork), opened by the Actions bot, from a branch
+          # of the exact generated form for this target. The branch name alone
+          # is not trusted, and no editable text (title, body, label) is read.
+          PATTERN="^sync/release-${TARGET}-[0-9]+-[0-9]+\$"
+          OPEN="$(gh api --paginate "repos/$REPO/pulls?state=open&base=$BRANCH&per_page=100" \
+            | jq -c --arg p "$PATTERN" --arg c "$CURRENT" --arg repo "$REPO" --arg base "$BRANCH" '
+                select(type == "array") | .[]
+                | select(.head.repo.full_name == $repo and .base.ref == $base
+                    and (.head.ref | test($p)) and .head.ref != $c)
+                | {number, head: .head.ref, bot: (.user.login == "github-actions[bot]")}')"
+          # A pull request with a generated-looking branch name that this
+          # workflow did not open is left alone, and the run stops: it cannot
+          # be told apart from a sync PR, and two open sync PRs are unsafe.
+          FOREIGN="$(jq -r 'select(.bot | not) | .number' <<<"$OPEN")"
+          if [ -n "$FOREIGN" ]; then
+            echo "::error::Pull request(s) $(echo $FOREIGN) use a sync branch name but were not opened by this workflow. Nothing was closed. The new pull request for this run is already open: close or rename the look-alike by hand, merge only the newest sync pull request, or run this workflow again."
+            exit 1
+          fi
+          STALE="$(jq -r 'select(.bot) | .number' <<<"$OPEN")"
+          FAILED=""
+          for NUM in $STALE; do
+            echo "Closing superseded sync pull request #$NUM."
+            if gh pr close "$NUM" --comment "Superseded by a newer run of the Sync Release Branch workflow: $RUN_URL. Merging an older sync pull request could move $BRANCH back to older content."; then
+              HEAD_REF="$(jq -r --argjson n "$NUM" 'select(.number == $n) | .head' <<<"$OPEN")"
+              echo "- Closed superseded pull request #$NUM (branch \`$HEAD_REF\` left in place, delete it by hand)." >> "$GITHUB_STEP_SUMMARY"
+            else
+              FAILED="$FAILED #$NUM"
+            fi
+          done
+          # Fail loudly: two open sync PRs are the state this step exists to
+          # prevent. The new PR is already open at this point.
+          if [ -n "$FAILED" ]; then
+            echo "- Could not close pull request(s):$FAILED. The new pull request is open." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Could not close the superseded sync pull request(s):$FAILED. The new pull request for this run is already open: close the old ones by hand and merge only the newest."
+            exit 1
+          fi
+
+      - name: Report the open pull request
+        if: steps.pr.outputs.number != ''
+        env:
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          {
+            echo ":information_source: Pull request #$PR_NUMBER is open. This workflow never merges it and dispatches no pipeline."
+            if [ "$TARGET" = "electron" ]; then
+              echo ":warning: Merging it pushes to release/electron. The Publish Electron gate ends that push without publishing, after a lookup of the merged pull request. Start Publish Electron by hand afterwards, on the branch release/electron."
+            else
+              echo ":warning: Merging it pushes to release/$TARGET, which deploys on every push. Merging is the deploy."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1705,7 +1705,7 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
       expect(result.delivered).toBe(true);
       if (!result.delivered) return;
       expect(result.envelope.text).toContain(
-        'Not delivered: 1 held message(s)',
+        'Not delivered: handed off to successor-tab, but 1 held message(s)',
       );
       expect(result.envelope.text).toContain('#2 "fix the lint [1 file(s)]"');
     });

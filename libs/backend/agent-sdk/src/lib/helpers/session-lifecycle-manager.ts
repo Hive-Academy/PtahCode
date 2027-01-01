@@ -29,6 +29,7 @@ import {
   MESSAGE_TYPES,
   type AIMessageOptions,
   type HeldPeerMessage,
+  type HeldPeerMessagesDropped,
   type QueuedFollowUpSnapshot,
   type QueuedFollowUpStateChange,
   type SteerQueuedFollowUpResult,
@@ -1206,6 +1207,12 @@ export class SessionLifecycleManager {
       images,
       options,
     );
+  }
+
+  onHeldPeerMessagesDropped(
+    listener: (event: HeldPeerMessagesDropped) => void,
+  ): () => void {
+    return this._streamPump.onHeldPeerMessagesDropped(listener);
   }
 
   queuedInputCount(sessionId: SessionId): number {
