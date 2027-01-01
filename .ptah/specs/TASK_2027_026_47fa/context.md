@@ -12,6 +12,19 @@ guard for it. That workflow has its own path filter, so it is easy to miss local
 - `scripts/preflight.test.mjs`: the sync tests now also read `content-manifest.yml`, so a new line in
   that job fails before CI; one test checks the guard order (self-test first).
 
+## Review fix: git-ignored files
+
+A bot found that the two walks count git-ignored files (`.DS_Store`, `Thumbs.db`), so preflight
+could fail on a commit that a clean CI checkout passes.
+
+- `scripts/git-ignored.cjs`: one `git ls-files --others --ignored` call gives the ignored paths.
+  Tracked files and new files that git does not ignore are still seen. Without git or outside a
+  repository nothing is left out, as before.
+- `scripts/generate-content-manifest.js` and `scripts/validate-skill-mirrors.mjs` skip ignored paths.
+- `scripts/git-ignored.test.mjs` and two cases in `scripts/validate-skill-mirrors.test.mjs`: an
+  ignored file is left out, a new unignored file is seen. The workflow and the guard run the new test.
+- The content hash of `content-manifest.json` does not change.
+
 ## Checked
 
 With a changed hash in `content-manifest.json`, `npm run preflight -- --only content-manifest` exits

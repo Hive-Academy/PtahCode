@@ -324,13 +324,18 @@ export const GUARDS = [
     ciCommands: [
       'npm run manifest:self-test',
       'npm run manifest:check',
-      'node --test scripts/validate-skill-mirrors.test.mjs',
+      'node --test scripts/validate-skill-mirrors.test.mjs scripts/git-ignored.test.mjs',
       'npm run validate-skill-mirrors',
     ],
     commands: [
       ['npm', 'run', 'manifest:self-test'],
       ['npm', 'run', 'manifest:check'],
-      ['node', '--test', 'scripts/validate-skill-mirrors.test.mjs'],
+      [
+        'node',
+        '--test',
+        'scripts/validate-skill-mirrors.test.mjs',
+        'scripts/git-ignored.test.mjs',
+      ],
       ['npm', 'run', 'validate-skill-mirrors'],
     ],
   },
