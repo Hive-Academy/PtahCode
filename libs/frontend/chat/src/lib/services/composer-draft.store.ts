@@ -128,7 +128,7 @@ export class ComposerDraftStore {
     const stored = this.remoteDrafts?.readDraft(tabId);
     if (stored === undefined) return undefined;
     // The page died during a send. When the chat already shows the text as its
-    // last message, the host took it; else it comes back, and is never sent.
+    // message sent since, the host took it; else it comes back, and is never sent.
     if (
       stored.sending &&
       this.isLastUserMessage(tabId, stored.text, stored.updatedAt)
@@ -311,9 +311,9 @@ export class ComposerDraftStore {
   }
 
   /**
-   * The chat shows `text` as its last message of the user, sent since the text
-   * was stored (a minute of difference between the clocks is allowed). An
-   * older message of the same words, such as "continue", is not that send.
+   * The chat shows `text` as a message of the user, sent since the text was
+   * stored (a minute of difference between the clocks is allowed). An older
+   * message of the same words, such as "continue", is not that send.
    */
   private isLastUserMessage(
     tabId: string,
@@ -322,10 +322,13 @@ export class ComposerDraftStore {
   ): boolean {
     const messages =
       this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.messages ?? [];
-    const last = messages.filter((message) => message.role === 'user').at(-1);
-    return (
-      last?.rawContent?.trim() === text.trim() &&
-      last.timestamp >= storedAt - CLOCK_DIFFERENCE_MS
+    // Any user message since the text was stored: another message can have
+    // followed the accepted one before this page came back.
+    return messages.some(
+      (message) =>
+        message.role === 'user' &&
+        message.rawContent?.trim() === text.trim() &&
+        message.timestamp >= storedAt - CLOCK_DIFFERENCE_MS,
     );
   }
 

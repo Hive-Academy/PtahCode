@@ -478,13 +478,28 @@ describe('ComposerDraftStore', () => {
         expect(stored('a')).toBeUndefined();
       });
 
-      it('brings the text back when the chat shows it, but not as the last message', () => {
-        put('a', 'again', Date.now(), true);
+      it('drops the text when another message of the user followed the taken one', () => {
+        put('a', 'taken text', Date.now(), true);
         chatMessages['a'] = [
-          { role: 'user', rawContent: 'again', timestamp: Date.now() },
-          { role: 'user', rawContent: 'newer', timestamp: Date.now() },
+          { role: 'user', rawContent: 'taken text', timestamp: Date.now() },
+          { role: 'assistant', rawContent: 'answer', timestamp: Date.now() },
+          {
+            role: 'user',
+            rawContent: 'sent from the desktop',
+            timestamp: Date.now(),
+          },
         ];
-        expect(create(true).restoreFor('a')?.text).toBe('again');
+        expect(create(true).restoreFor('a')).toBeUndefined();
+      });
+
+      it('keeps the stored copy when a text that goes out is too long to rewrite', () => {
+        const store = create(true);
+        store.save('a', draft('short first'));
+        jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+        const long = 'x'.repeat(REMOTE_DRAFT_MAX_CHARS + 1);
+        store.save('a', draft(long));
+        store.beginSend('a', [long]);
+        expect(stored('a')).toBe('short first');
       });
 
       it('brings the text back when the same words were sent long before', () => {

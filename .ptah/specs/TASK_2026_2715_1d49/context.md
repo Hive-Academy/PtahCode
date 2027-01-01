@@ -33,6 +33,9 @@
 - A voice send for a chat without a composer keeps stored text that the spoken words did not build on (the words must start with it and continue at a word boundary); the attachments of that draft go out with the words and leave it. Limits of that case (it needs a second page or composer that changed the text): a refused send followed by the end of voice stores the voice words over that text; a composer that binds during such a send can replace it with the voice draft.
 - Restore of a marked copy reads the messages of the tab when the composer is created. Messages that are not loaded yet, or a message that waits in the follow-up queue, are not seen: the text then comes back in the composer (shown, never sent), so the user can send it twice.
 - A send whose text has not reached the draft store yet (no save since the last keystroke) has no marked copy: a refused send and a dead page lose that text.
+- A message that the chat queues behind a running turn counts as accepted when it is queued. The follow-up queue is in memory only (same on main), so a page that dies before the queue drains loses it; the draft feature does not change that.
+- Drafts that another chat loses because a new draft needs their room are removed without a notice in that chat. A blocked storage, or a page whose pairing is gone, stores nothing and shows no notice.
+- A text that goes out and is too long or does not fit keeps the older copy of that chat until the send ends (a refused send then brings back the older text, not the longest one).
 - Every write reads the other drafts of the pairing to keep the budget (up to 1 000 000 characters); it is a few milliseconds and happens at most every 300 ms.
 - The token and the pairing id are read when the draft store is created, not when the bridge connects.
 - Newer text kept by a voice send, then shown by a composer that returns while voice stays on, is replaced by the empty voice draft (same on main; see follow-ups).

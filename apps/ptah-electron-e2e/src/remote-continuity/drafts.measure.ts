@@ -161,6 +161,9 @@ test('unsent remote text survives reload and a closed tab, and leaves with sign-
   // The phone composer at two widths, in both themes.
   for (const width of [320, 390]) {
     await reopened.setViewportSize({ width, height: 844 });
+    await expect(notice).toBeVisible();
+    const box = await notice.boundingBox();
+    expect(box && box.x >= 0 && box.x + box.width <= width).toBe(true);
     await shootBothThemes(reopened, `not-kept-notice-${width}`);
   }
   await reopened.setViewportSize({ width: 390, height: 844 });

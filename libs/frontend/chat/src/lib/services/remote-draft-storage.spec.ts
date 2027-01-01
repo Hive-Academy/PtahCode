@@ -424,6 +424,22 @@ describe('RemoteDraftStorage', () => {
     expect(other.read('a')).toBe('newer text of another page');
   });
 
+  it('keeps the older copy when a text that goes out cannot be stored', () => {
+    storage.put('a', entry('older copy'));
+    const page = openPage(storage);
+    expect(page.read('a')).toBe('older copy');
+    expect(
+      page.write('a', 'x'.repeat(REMOTE_DRAFT_MAX_CHARS + 1), {
+        sending: true,
+      }),
+    ).toBe(false);
+    jest.spyOn(storage, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    expect(page.write('a', 'going out', { sending: true })).toBe(false);
+    expect(openPage(storage).read('a')).toBe('older copy');
+  });
+
   it('says so when the storage fails while it is read', () => {
     const page = openPage(storage);
     jest.spyOn(storage, 'key').mockImplementation(() => {

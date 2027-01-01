@@ -107,7 +107,9 @@ export class RemoteDraftStorage {
   /**
    * Stores the text of a chat. Returns false when it is not stored although it
    * is not blank: too long, or the storage is full even after the oldest other
-   * drafts went. An older version never stays then: it must not return.
+   * drafts went. An older version never stays then: it must not return. The
+   * exception is a text that goes out (`sending`): the older copy stays, so a
+   * refused send and a dead page still leave a text to restore.
    */
   write(tabId: string, text: string, options?: { sending?: boolean }): boolean {
     if (text.trim() === '') {
@@ -115,7 +117,7 @@ export class RemoteDraftStorage {
       return true;
     }
     if (text.length > REMOTE_DRAFT_MAX_CHARS) {
-      this.remove(tabId);
+      if (!options?.sending) this.remove(tabId);
       return false;
     }
     return (
@@ -140,9 +142,9 @@ export class RemoteDraftStorage {
           // it is read; the draft stays in memory
         }
         if (!written) {
-          // The older version of this page must not return; a newer text of
-          // another page stays (see `remove`).
-          this.remove(tabId);
+          // The older version of this page must not return, unless the text
+          // goes out; a newer text of another page stays (see `remove`).
+          if (!options?.sending) this.remove(tabId);
           return false;
         }
         this.ownText.set(tabId, text);
