@@ -542,6 +542,7 @@ export class CodexSource implements UsageSource {
             file,
             (lines) => this.parse(lines, file, signal),
             signal,
+            MODEL_RECORD_RE,
           );
           scannedFiles++;
           malformed += parsed.malformed;

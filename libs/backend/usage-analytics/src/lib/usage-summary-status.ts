@@ -410,8 +410,10 @@ export function validContribution(
 }
 
 /**
- * The rollout collector stores a cache-write count and leaves out the model only when that turn
- * has none, so the model at the head of the file is not evidence for such a row.
+ * The rollout collector stores a cache-write count. It leaves out the model when a record withdrew
+ * it, or when no record within its search bound decides it. The stored row does not tell these
+ * apart. In both cases an unseen switch is possible, so the model at the head of the file is not
+ * evidence for such a row, and the row stays unattributed.
  */
 export function hasWithdrawnModel(
   row: Pick<ValuationRows[number], 'producer' | 'cacheWriteTokens'>,

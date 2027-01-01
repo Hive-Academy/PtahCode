@@ -1168,6 +1168,19 @@ describe('CodexSource', () => {
       ),
       'gpt-5',
     ],
+    ...['turn_context', 'session_meta'].map((type) => [
+      `withdraws the model after an oversized torn record that hides a ${type}`,
+      `{"type":"response_item","text":"${padding}{"type" : "${type}","payload":{}}`,
+      '',
+    ]),
+    [
+      'keeps the model after an oversized record that only quotes a model record',
+      JSON.stringify({
+        type: 'response_item',
+        payload: { text: `${padding}{"type":"turn_context"}` },
+      }),
+      'gpt-5',
+    ],
   ])('%s', async (_name, oversized, expected) => {
     await fs.writeFile(
       path.join(await rolloutFolder(), rolloutName('wanted')),

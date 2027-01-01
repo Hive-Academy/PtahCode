@@ -21,10 +21,12 @@ export class FileFactsCache<T extends ParsedFile = ParsedFile> {
   private readonly entries = new Map<string, T>();
   private factCount = 0;
 
+  /** `marker` is text that a parser must still see when it is past the head of an oversized line. */
   async read(
     file: string,
     parse: (lines: AsyncIterable<string>, mtimeMs: number) => Promise<T>,
     signal?: AbortSignal,
+    marker?: RegExp,
   ): Promise<T | ParsedFile> {
     const stat = await fs.stat(file);
     if (stat.size > MAX_FILE_BYTES)
@@ -38,7 +40,7 @@ export class FileFactsCache<T extends ParsedFile = ParsedFile> {
       crlfDelay: Infinity,
     });
     try {
-      const lines = boundedLines(reader);
+      const lines = boundedLines(reader, marker);
       const parsed = await parse(lines, stat.mtimeMs);
       if (signal?.aborted || parsed.facts.length > MAX_CACHED_FACTS)
         return parsed;
@@ -76,16 +78,21 @@ export function fileVersionKey(
 }
 
 /**
- * Cuts an oversized line to its head, so a parser can still see the record type. The NUL is invalid
+ * Cuts an oversized line to its head, so a parser can still see the record type, and the first match
+ * of `marker` in the whole line, without its whitespace, which has no bound. The NUL is invalid
  * anywhere in JSON, so a head that happens to be a complete record is malformed too, never a fact.
  */
 async function* boundedLines(
   reader: readline.Interface,
+  marker?: RegExp,
 ): AsyncGenerator<string> {
   for await (const line of reader) {
-    yield Buffer.byteLength(line) <= MAX_LINE_BYTES
-      ? line
-      : `${line.slice(0, OVERSIZED_HEAD_CHARS)}\0`;
+    if (Buffer.byteLength(line) <= MAX_LINE_BYTES) {
+      yield line;
+      continue;
+    }
+    const found = marker?.exec(line)?.[0].replace(/\s+/g, '') ?? '';
+    yield `${line.slice(0, OVERSIZED_HEAD_CHARS)}\0${found}`;
   }
 }
 
