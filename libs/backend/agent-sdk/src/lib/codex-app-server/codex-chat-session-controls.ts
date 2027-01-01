@@ -25,12 +25,16 @@ export type TrackedSession = Session & {
   releasePageQuestions?: () => void;
 };
 
+export interface OpeningSession {
+  cancelled: boolean;
+  readonly abortController: AbortController;
+  /** Set once published: the open can still wait for the first turn. */
+  session?: TrackedSession;
+}
+
 interface SessionControlsDependencies {
   readonly sessions: Map<SessionId, TrackedSession>;
-  readonly opening: Map<
-    string,
-    { cancelled: boolean; abortController: AbortController }
-  >;
+  readonly opening: Map<string, OpeningSession>;
   readonly ports: Pick<
     CodexChatAdapterPorts,
     | 'sessions'
@@ -185,12 +189,12 @@ export class CodexChatSessionControls {
     const hardStop =
       cause === 'parent-stop' || cause === 'user-stop' || cause === 'tab-close';
     const opening = this.deps.opening.get(id);
-    if (opening) {
+    if (opening && !opening.session) {
       opening.cancelled = true;
       opening.abortController.abort();
       return;
     }
-    const session = this.deps.sessions.get(id);
+    const session = opening?.session ?? this.deps.sessions.get(id);
     if (!session) return;
     if (!session.busy) {
       session.context.cancelPendingUserInput?.();
@@ -204,7 +208,7 @@ export class CodexChatSessionControls {
     }
     session.stopRequested = true;
     try {
-      const accepted = await this.deps.interruptCurrentTurn(id);
+      const accepted = await this.deps.interruptCurrentTurn(session.id);
       if (!accepted) {
         if (!session.busy) {
           // The turn ended on its own first: treat it as the idle case.
@@ -218,7 +222,7 @@ export class CodexChatSessionControls {
         await this.closeFor(session, cause);
         return;
       }
-      if (session.turnId) session.sink.endTurn(id, session.turnId);
+      if (session.turnId) session.sink.endTurn(session.id, session.turnId);
       if (hardStop) await this.closeFor(session, cause);
     } catch (error) {
       await this.closeFor(session, cause);
@@ -231,11 +235,11 @@ export class CodexChatSessionControls {
     cause?: SessionEndCause,
   ): Promise<void> {
     const held = this.deps.sessions.get(session.id) === session;
-    try {
-      await this.deps.close(session);
-    } finally {
-      if (held && cause === 'tab-close') this.deps.ended?.(session, cause);
-    }
+    const closing = this.deps.close(session);
+    // Not after the wait: the same thread can resume while the context closes,
+    // and a late event would end the new session.
+    if (held && cause === 'tab-close') this.deps.ended?.(session, cause);
+    await closing;
   }
   async executeSlashCommand(
     ...[id, command]: Parameters<IAgentAdapter['executeSlashCommand']>

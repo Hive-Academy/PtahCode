@@ -61,6 +61,7 @@ import { CodexChatAdapterError } from './codex-chat-adapter-error';
 import {
   CodexChatSessionControls,
   type TrackedSession as ControlledSession,
+  type OpeningSession,
 } from './codex-chat-session-controls';
 import { z } from 'zod';
 import type { RestoredChildLimit } from '../permission/restore-child-limit';
@@ -268,10 +269,7 @@ export interface CodexChatDriverGate {
 export class CodexChatAdapter implements NativeChatAdapter {
   private readonly sessions = new Map<SessionId, TrackedSession>();
   private readonly runtimeContexts = new WeakMap<CodexContext, CodexContext>();
-  private readonly opening = new Map<
-    string,
-    { cancelled: boolean; abortController: AbortController }
-  >();
+  private readonly opening = new Map<string, OpeningSession>();
   private disposed = false;
   private generation = 0;
   private resolved?: Parameters<
@@ -565,7 +563,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
       throw new CodexChatAdapterError('unavailable', 'open');
     if (this.opening.has(key) || (resumeId && this.opening.has(resumeId)))
       throw new CodexChatAdapterError('busy', 'open');
-    const opening = {
+    const opening: OpeningSession = {
       cancelled: false,
       abortController: new AbortController(),
     };
@@ -822,6 +820,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
         config.tabId,
       );
       session = published;
+      opening.session = published;
       session.releasePageQuestions = releasePageQuestions;
       context.setUserInputAnswerHandler?.((answer) =>
         this.deliverUserInputAnswerWithNotice(published, answer.text),

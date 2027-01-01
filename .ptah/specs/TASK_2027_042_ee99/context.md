@@ -103,9 +103,24 @@ Not run: nx, build, e2e, a real Electron app with a real database.
 - The ended parent itself keeps its row with the status `active`. Only its children
   move.
 - If a child gets its SDK id while the handoff is provisional and the handoff then
-  reverts, its stored parent can stay empty. This gap is older than this change.
+  reverts, its stored parent can stay empty or name the successor that did not
+  start. This gap is older than this change.
 - A Codex child that the user stops with the Stop button still sends no session-end
   event. Its tab does not reopen now, but it stays in the child list of the parent
   until the parent closes it or the app restarts.
 - Removing a workspace (`workspace-close`) or `/clear` still leaves an idle Codex
   session live.
+
+## Reviews of 5930d9db9b
+
+`review-logic.md` (Claude subagent) and `review-lane.md` (Claude lane). Both are
+from the family that wrote the code, so this is weaker evidence.
+
+- Fixed: the end event now goes out before the wait for the close, so it cannot
+  end a session that resumed in the meantime.
+- Fixed: a tab that closes while a resumed session waits for its first turn now
+  ends that session. Before, the stop was lost.
+- Added tests: both cases, the refused interrupt and the registration.
+- Accepted: closing one of two views during a Codex turn ends the session. Claude
+  does the same, and the next message resumes the session.
+- Accepted: the stored parent after a reverted handoff, see the open points.

@@ -50,7 +50,8 @@ function setup() {
     checkOptions: jest.fn(),
     logger: createMockLogger(),
     resolveBilling: async () => ({ billingMode: 'subscription' }),
-    profile: async () => ({
+    profile: async (_config: unknown, resumeId?: SessionId) => ({
+      ...(resumeId ? { resume: identity } : {}),
       profile: {
         ...identity,
         consumer: 'chat',
@@ -187,5 +188,74 @@ describe('Codex chat tab close', () => {
 
     expect(adapter.isSessionActive(id)).toBe(false);
     expect(notifyAll).not.toHaveBeenCalled();
+  });
+
+  it('sends no late end event to a session that resumed during the close', async () => {
+    const h = await idleSession();
+    let closed!: () => void;
+    h.context.close.mockReturnValueOnce(
+      new Promise<undefined>((resolve) => {
+        closed = () => resolve(undefined);
+      }),
+    );
+    const closing = h.adapter.interruptSession(id, 'tab-close');
+    expect(h.notifyAll.mock.calls).toEqual([[ended]]);
+
+    await h.adapter.resumeSession(id, { tabId });
+    closed();
+    await closing;
+
+    expect(h.adapter.isSessionActive(id)).toBe(true);
+    expect(h.notifyAll).toHaveBeenCalledTimes(1);
+    await h.adapter.closeSession(id);
+  });
+
+  it.each([
+    ['session', id],
+    ['tab', tabId],
+  ])(
+    'ends a session by its %s id while its first turn waits for admission',
+    async (_name, key) => {
+      const h = setup();
+      // A closed App Server context rejects the request that still waits.
+      let drop!: (error: Error) => void;
+      h.context.startTurn.mockReturnValueOnce(
+        new Promise((_resolve, reject) => {
+          drop = reject;
+        }),
+      );
+      h.context.close.mockImplementation(async () => {
+        drop(new Error('closed'));
+        return undefined;
+      });
+      const opened = h.adapter.startChatSession({
+        tabId,
+        prompt: 'go',
+        checkBeforeDispatch: () => undefined,
+      });
+      const outcome = opened.then(
+        () => 'opened',
+        () => 'refused',
+      );
+      while (!h.context.startTurn.mock.calls.length)
+        await new Promise((resolve) => setImmediate(resolve));
+
+      await h.adapter.interruptSession(key, 'tab-close');
+
+      expect(h.adapter.isSessionActive(id)).toBe(false);
+      expect(h.context.close).toHaveBeenCalled();
+      expect(h.notifyAll.mock.calls).toEqual([[ended]]);
+      await expect(outcome).resolves.toBe('refused');
+    },
+  );
+
+  it('ends a busy session when the interrupt is refused', async () => {
+    const h = await busySession();
+    h.context.interrupt.mockResolvedValue(false);
+
+    await h.adapter.interruptSession(id, 'tab-close');
+
+    expect(h.adapter.isSessionActive(id)).toBe(false);
+    expect(h.notifyAll.mock.calls).toEqual([[ended]]);
   });
 });
