@@ -101,6 +101,8 @@ let recovered: RecoveryOwner[];
 let answered: Array<{ ref: Ref; requestId: Id; value: Answer }>;
 /** Runs where the engine opens its gate for edits under the new mode. */
 let onGateOpen: ((mode: Live['confirmed']['mode']) => void) | undefined;
+/** Runs between the acknowledgement of a change and its record. */
+let beforeRecord: ((next: Live) => Promise<void>) | undefined;
 let submitGate: ReturnType<typeof gate<void>> | undefined;
 let submitEntered: ReturnType<typeof gate<void>> | undefined;
 const unavailable = async (): Promise<never> => {
@@ -164,6 +166,7 @@ async function boot(limit = 1) {
               revision: current.revision + 1,
               changedBy: { mine: false, displayName: 'Controller' },
             };
+            await beforeRecord?.(next);
             if (onGateOpen) {
               await confirm?.(next);
               onGateOpen(mode);
@@ -242,6 +245,7 @@ beforeEach(async () => {
   answered = [];
   ready = gate<Live>();
   onGateOpen = undefined;
+  beforeRecord = undefined;
   submitGate = undefined;
   submitEntered = undefined;
   await boot();
@@ -416,6 +420,49 @@ describe('the record of a mode change', () => {
       revision: 1,
       confirmed: { mode: 'ask' },
     });
+  });
+
+  /** Another state of the engine arrives while the client's change runs. */
+  async function overtaken(state: (next: Live) => Live) {
+    const ref = await start();
+    await emit({ kind: 'ownership', form: 'windows-job' });
+    await submit(ref);
+    const opened: string[] = [];
+    onGateOpen = (mode) => opened.push(mode);
+    beforeRecord = (next) => emit(state(next));
+    const change = handlers()['session.mode.set'](
+      { ...command('mode'), target: ref, mode: 'auto-edit', revision: 1 },
+      peer,
+    );
+    return { ref, opened, change };
+  }
+
+  it.each([
+    ['the same number', 0],
+    ['a later number', 1],
+  ])('fails when another state holds %s', async (_name, ahead) => {
+    const { ref, opened, change } = await overtaken((next) => ({
+      ...next,
+      revision: next.revision + ahead,
+      confirmed: { ...next.confirmed, mode: 'ask' },
+      planning: true,
+    }));
+    await expect(change).rejects.toThrow('was not recorded');
+    expect(opened).toEqual([]);
+    expect(work(ref).live).toMatchObject({
+      revision: 2 + ahead,
+      confirmed: { mode: 'ask' },
+    });
+  });
+
+  it('accepts a state that the engine already published', async () => {
+    const { ref, opened, change } = await overtaken((next) => next);
+    expect(await change).toMatchObject({
+      state: 'applied',
+      result: { revision: 2 },
+    });
+    expect(opened).toEqual(['auto-edit']);
+    expect(work(ref).live).toMatchObject({ confirmed: { mode: 'auto-edit' } });
   });
 });
 

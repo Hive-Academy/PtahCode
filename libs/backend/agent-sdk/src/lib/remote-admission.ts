@@ -452,6 +452,12 @@ class RemoteWork implements EngineHandle {
   private asked: { mode: Mode; confirm?: ConfirmLive } | null = null;
   /** The newest revision given out. One that was not recorded is not reused. */
   private revision = 1;
+  /**
+   * The state whose record runs, or ended without its commit. The plan state
+   * that the CLI reports meanwhile waits here, so that the commit keeps it.
+   */
+  private recording: { readonly next: Live; planning: boolean | null } | null =
+    null;
   private sessionId: Id | null;
   private turnOpen = false;
   private cycle = 0;
@@ -607,13 +613,19 @@ class RemoteWork implements EngineHandle {
     void this.send(item).catch(this.wiring.onError);
   }
 
+  /** The only source of a new revision, so that no two states share a number. */
+  private nextRevision(): number {
+    this.revision = Math.max(this.revision, this.live?.revision ?? 0) + 1;
+    return this.revision;
+  }
+
   /** The state after a change. It applies only from its {@link commit}. */
   private nextLive(mode: Mode, byClient: boolean): Live {
     const { live } = this;
     if (!live) throw new RemoteAdmissionError('The work is not ready');
     return {
       ...live,
-      revision: ++this.revision,
+      revision: this.nextRevision(),
       confirmed: { ...live.confirmed, mode },
       planning: mode === 'plan',
       // The worker replaces the name and derives `mine` for each reader.
@@ -625,6 +637,39 @@ class RemoteWork implements EngineHandle {
     this.mode = live.confirmed.mode;
     this.live = live;
     return live;
+  }
+
+  /** After a failure, the plan state that came meanwhile goes to the old state. */
+  private async record(
+    next: Live,
+    confirm: (live: Live) => Promise<void>,
+  ): Promise<void> {
+    this.recording = { next, planning: null };
+    try {
+      await confirm(next);
+    } catch (error) {
+      this.endRecording(next);
+      throw error;
+    }
+  }
+
+  private endRecording(next: Live): void {
+    const { recording } = this;
+    if (recording?.next !== next) return;
+    this.recording = null;
+    if (recording.planning !== null) this.reportPlanning(recording.planning);
+  }
+
+  /** The agent entered or left plan mode by itself. The chosen mode stays. */
+  private reportPlanning(planning: boolean): void {
+    if (this.recording) {
+      this.recording.planning = planning;
+      return;
+    }
+    const { live } = this;
+    if (!live || live.planning === planning) return;
+    this.live = { ...live, revision: this.nextRevision(), planning };
+    this.notify(this.live);
   }
 
   // --- Binding ---
@@ -699,7 +744,9 @@ class RemoteWork implements EngineHandle {
       send,
       (outcome) => {
         settle?.(outcome);
-        if (outcome === 'acknowledged' && next) this.commit(next);
+        if (outcome !== 'acknowledged' || !next) return;
+        this.commit(next);
+        this.endRecording(next);
       },
       async () => {
         if (!this.live) {
@@ -709,7 +756,7 @@ class RemoteWork implements EngineHandle {
         }
         next = this.nextLive(level, own !== null);
         // The worker records the change that it asked for, with its author.
-        await (own?.confirm ? own.confirm(next) : this.send(next));
+        await this.record(next, own?.confirm ?? ((state) => this.send(state)));
       },
     );
   }
@@ -809,16 +856,8 @@ class RemoteWork implements EngineHandle {
         }
         return;
       case 'status':
-        if (message.permissionMode && this.live) {
-          const planning = message.permissionMode === 'plan';
-          if (planning === this.live.planning) return;
-          this.live = {
-            ...this.live,
-            revision: this.live.revision + 1,
-            planning,
-          };
-          this.notify(this.live);
-        }
+        if (message.permissionMode)
+          this.reportPlanning(message.permissionMode === 'plan');
         return;
       default:
         return;

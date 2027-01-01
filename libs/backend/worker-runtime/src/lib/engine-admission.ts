@@ -690,6 +690,17 @@ export class EngineAdmission {
           await this.events.run(refKey(route.ref), async () => {
             if (this.route(p.target) !== route || route.stopping)
               throw new Error('Mode target changed');
+            // `confirm` skips a number it already holds. For this change that
+            // is a record only when the number holds the same mode.
+            const stored = this.registry.getWork(route.ref)?.live;
+            if (
+              stored &&
+              stored.revision >= live.revision &&
+              (stored.revision !== live.revision ||
+                stored.confirmed.mode !== live.confirmed.mode ||
+                stored.planning !== live.planning)
+            )
+              throw new Error('Mode change was not recorded');
             if (context.actorKey)
               this.actors.set(
                 JSON.stringify([live.generation, live.revision]),

@@ -53,6 +53,9 @@ const message = (value: object) =>
   ({ session_id: SESSION, ...value }) as unknown as SDKMessage;
 const state = (value: 'idle' | 'running') =>
   message({ type: 'system', subtype: 'session_state_changed', state: value });
+/** The CLI reports its own mode, for example after the agent entered plan mode. */
+const cliMode = (permissionMode: string) =>
+  message({ type: 'system', subtype: 'status', status: null, permissionMode });
 const result = () => message({ type: 'result', subtype: 'success' });
 const tasks = (...ids: string[]) =>
   message({
@@ -462,6 +465,74 @@ describe('permission changes', () => {
       confirmed: { mode: 'plan' },
       changedBy: null,
     });
+  });
+
+  const states = (items: readonly EngineItem[]) =>
+    items.filter((item): item is Live => !('kind' in item));
+  const edit = { tool_name: 'Edit', tool_use_id: 'after' };
+
+  it('numbers a change after a plan state that the CLI reported', async () => {
+    const h = await running();
+    h.bound().observe(cliMode('plan'));
+    await flush();
+    expect(states(h.items)).toEqual([
+      expect.objectContaining({ revision: 2, planning: true }),
+    ]);
+    const confirm = jest.fn(async (live: Live) => {
+      // The check of the worker, whose client knows revision 2.
+      if (live.revision <= 2) throw new Error('Unverified mode change');
+    });
+    await expect(
+      h.handle.change('yolo', id('op'), confirm),
+    ).resolves.toMatchObject({ revision: 3, planning: false });
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(await h.hook('PreToolUse', edit)).toEqual({ systemMessage: 'yolo' });
+
+    h.bound().observe(cliMode('plan'));
+    h.bound().observe(cliMode('default'));
+    await flush();
+    expect(states(h.items).map((live) => live.revision)).toEqual([2, 4, 5]);
+  });
+
+  it('keeps a plan state that came during the record of a change', async () => {
+    const h = await running();
+    const record = stalled();
+    const change = h.handle.change('yolo', id('op'), record.confirm);
+    await flush();
+    h.bound().observe(cliMode('plan'));
+    await flush();
+    expect(states(h.items)).toEqual([]);
+    record.resolve();
+    const merged = {
+      revision: 3,
+      planning: true,
+      confirmed: { ...picked, mode: 'yolo' },
+    };
+    expect(await change).toMatchObject(merged);
+    await flush();
+    expect(record.confirm.mock.calls.map(([live]) => live)).toEqual([
+      expect.objectContaining({ revision: 2, planning: false }),
+    ]);
+    expect(states(h.items)).toEqual([expect.objectContaining(merged)]);
+    expect(await h.hook('PreToolUse', edit)).toEqual({ systemMessage: 'yolo' });
+  });
+
+  it('applies that plan state to the earlier mode when the record fails', async () => {
+    const h = await running();
+    const record = stalled();
+    const change = h.handle.change('yolo', id('op'), record.confirm);
+    await flush();
+    h.bound().observe(cliMode('plan'));
+    record.reject(new Error('disk full'));
+    await expect(change).rejects.toThrow('disk full');
+    await flush();
+    expect(states(h.items)).toEqual([
+      expect.objectContaining({
+        revision: 3,
+        planning: true,
+        confirmed: picked,
+      }),
+    ]);
   });
 });
 
