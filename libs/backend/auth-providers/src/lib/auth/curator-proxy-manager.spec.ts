@@ -37,6 +37,12 @@ class StubTranslationProxy extends TranslationProxyBase {
   }
 }
 
+/** Waits on real I/O: the fake clock does not move it. */
+async function waitUntil(done: () => boolean): Promise<void> {
+  for (let i = 0; i < 200 && !done(); i++)
+    await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
 function createIdleProxy(): jest.Mocked<ITranslationProxy> {
   return {
     start: jest
@@ -91,11 +97,35 @@ describe('CuratorProxyManager', () => {
     expect(startSpy).toHaveBeenCalledTimes(1);
   });
 
+  // Only the idle timer is faked, so a slow runner cannot change the order of
+  // the steps. The proxy itself still starts and stops on a real port.
+  const fakeIdleTimer = (): void => {
+    jest.useFakeTimers({
+      doNotFake: [
+        'Date',
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+      ],
+    });
+  };
+
   it('idle-disposes the proxy after the TTL elapses', async () => {
-    await manager.ensureProxy('openrouter');
-    expect(openRouterProxy.isRunning()).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 120));
-    expect(openRouterProxy.isRunning()).toBe(false);
+    fakeIdleTimer();
+    try {
+      await manager.ensureProxy('openrouter');
+      expect(openRouterProxy.isRunning()).toBe(true);
+      await jest.advanceTimersByTimeAsync(60);
+      await waitUntil(() => !openRouterProxy.isRunning());
+      expect(openRouterProxy.isRunning()).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('getRunningProxy returns null without starting anything (#1715)', async () => {
@@ -123,14 +153,19 @@ describe('CuratorProxyManager', () => {
     // Review finding: without rearming, the 10-minute idle TTL disposes a
     // proxy that every spawn is still resolving against, leaving callers
     // holding a dead 127.0.0.1:<port>. The TTL here is 50 ms.
-    await manager.ensureProxy('openrouter');
-    for (let i = 0; i < 5; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      expect(manager.getRunningProxy('openrouter')).not.toBeNull();
+    fakeIdleTimer();
+    try {
+      await manager.ensureProxy('openrouter');
+      for (let i = 0; i < 5; i++) {
+        await jest.advanceTimersByTimeAsync(30);
+        expect(manager.getRunningProxy('openrouter')).not.toBeNull();
+      }
+      // Total elapsed is well past the TTL, yet it is still up because each
+      // lookup counted as activity.
+      expect(openRouterProxy.isRunning()).toBe(true);
+    } finally {
+      jest.useRealTimers();
     }
-    // Total elapsed is well past the TTL, yet it is still up because each
-    // lookup counted as activity.
-    expect(openRouterProxy.isRunning()).toBe(true);
   });
 
   it('disposeAll stops every running curator proxy', async () => {
