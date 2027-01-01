@@ -12,6 +12,9 @@ describe('DelegateFirstHintService', () => {
   };
 
   beforeEach(() => localStorage.removeItem(KEY));
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
   afterAll(() => localStorage.removeItem(KEY));
 
   it('offers the switch in an ordinary chat where Delegate first is off', () => {
@@ -57,15 +60,31 @@ describe('DelegateFirstHintService', () => {
     expect(create().offerFor({}, 'anthropic')).toBe(false);
   });
 
-  it('keeps working when storage is blocked', () => {
+  it('offers the hint and reports a blocked read without error details', () => {
+    const warn = jest
+      .spyOn(console, 'warn')
+      .mockImplementation(() => undefined);
+    jest.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('blocked');
+    });
+    expect(create().offerFor({}, 'anthropic')).toBe(true);
+    expect(warn).toHaveBeenCalledWith(
+      '[DelegateFirstHintService] could not read dismissal',
+    );
+  });
+
+  it('keeps the dismissal in memory and reports a blocked write', () => {
     const service = create();
-    const blocked = jest
-      .spyOn(Storage.prototype, 'setItem')
-      .mockImplementation(() => {
-        throw new Error('blocked');
-      });
+    const warn = jest
+      .spyOn(console, 'warn')
+      .mockImplementation(() => undefined);
+    jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('blocked');
+    });
     expect(() => service.dismiss()).not.toThrow();
     expect(service.offerFor({}, 'anthropic')).toBe(false);
-    blocked.mockRestore();
+    expect(warn).toHaveBeenCalledWith(
+      '[DelegateFirstHintService] could not save dismissal',
+    );
   });
 });

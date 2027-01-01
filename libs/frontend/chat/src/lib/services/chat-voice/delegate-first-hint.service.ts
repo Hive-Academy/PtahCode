@@ -39,7 +39,8 @@ export class DelegateFirstHintService {
     try {
       localStorage.setItem(STORAGE_KEY, 'true');
     } catch {
-      // Storage can be blocked; the hint then stays hidden until the app restarts.
+      // degradation-audit: reported - the hint stays hidden for this session.
+      console.warn('[DelegateFirstHintService] could not save dismissal');
     }
   }
 }
@@ -48,6 +49,8 @@ function readFlag(): boolean {
   try {
     return localStorage.getItem(STORAGE_KEY) === 'true';
   } catch {
+    // degradation-audit: reported - offer the hint when dismissal is unknown.
+    console.warn('[DelegateFirstHintService] could not read dismissal');
     return false;
   }
 }

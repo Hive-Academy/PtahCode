@@ -529,6 +529,7 @@ describe('ChatInputComponent live voice', () => {
       byId('chat-voice-delegate-hint-enable')?.click();
       await settle();
       expect(setDelegateFirst).toHaveBeenCalledWith('a', true);
+      expect(localStorage.getItem(KEY)).toBe('true');
       expect(hint()).toBeNull();
       await toggle();
       await toggle();
