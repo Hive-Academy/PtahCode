@@ -525,6 +525,95 @@ describe('MemoryQuarantineStateService', () => {
     expect(service.error()).toBeNull();
   });
 
+  it('shows a load failure when the re-read after an old restore fails, and a later read clears it', async () => {
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('a', '/ws')],
+      total: 1,
+    });
+    let finishRestore: (v: unknown) => void = () => undefined;
+    restoreQuarantined.mockImplementationOnce(
+      () => new Promise((resolve) => (finishRestore = resolve)),
+    );
+    await service.load();
+    const restoring = service.restoreOne('a');
+    scope.set('all');
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('a', '/ws'), row('z', '/ws')],
+      total: 2,
+    });
+    await service.load();
+    listQuarantined.mockRejectedValueOnce(new Error('host down'));
+    finishRestore({ restored: 1 });
+    await restoring;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(service.error()).toBe(QUARANTINE_MESSAGES.loadFailed);
+    // No message about the old restore in the new scope.
+    expect(service.notice()).toBeNull();
+    expect(service.items().map((i) => i.id)).toEqual(['a', 'z']);
+    // A later read that works clears the failure.
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('z', '/ws')],
+      total: 1,
+    });
+    await service.reread();
+    expect(service.error()).toBeNull();
+    expect(service.items().map((i) => i.id)).toEqual(['z']);
+  });
+
+  it('shows a load failure when the re-read after a pending load fails', async () => {
+    let resolveLoad: (v: unknown) => void = () => undefined;
+    listQuarantined.mockImplementationOnce(
+      () => new Promise((resolve) => (resolveLoad = resolve)),
+    );
+    const loading = service.load();
+    await service.reread();
+    listQuarantined.mockRejectedValueOnce(new Error('host down'));
+    resolveLoad({ items: [row('a', '/ws'), row('b', '/ws')], total: 2 });
+    await loading;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(service.status()).toBe('ready');
+    expect(service.error()).toBe(QUARANTINE_MESSAGES.loadFailed);
+    expect(service.items().map((i) => i.id)).toEqual(['a', 'b']);
+  });
+
+  it('stays silent when the context changes again before a background re-read fails', async () => {
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('a', '/ws')],
+      total: 1,
+    });
+    let finishRestore: (v: unknown) => void = () => undefined;
+    restoreQuarantined.mockImplementationOnce(
+      () => new Promise((resolve) => (finishRestore = resolve)),
+    );
+    await service.load();
+    const restoring = service.restoreOne('a');
+    scope.set('all');
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('z', '/ws')],
+      total: 1,
+    });
+    await service.load();
+    // The background re-read of the old restore starts, then the scope changes
+    // again and the old read fails late.
+    let failRead: (e: unknown) => void = () => undefined;
+    listQuarantined.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (failRead = reject)),
+    );
+    finishRestore({ restored: 1 });
+    await restoring;
+    scope.set('workspace');
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('w', '/ws')],
+      total: 1,
+    });
+    await service.load();
+    failRead(new Error('host down'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(service.error()).toBeNull();
+    expect(service.notice()).toBeNull();
+    expect(service.items().map((i) => i.id)).toEqual(['w']);
+  });
+
   it('re-reads once after a pending load when a purge ends meanwhile', async () => {
     let resolveLoad: (v: unknown) => void = () => undefined;
     listQuarantined.mockImplementationOnce(

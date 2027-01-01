@@ -146,9 +146,9 @@ export class MemoryQuarantineStateService {
       this._status.set('ready');
       if (this.rereadAfterLoad) {
         // A restore or a purge ended while this read was pending: its answer
-        // may predate the change. One silent re-read settles it.
+        // may predate the change. One re-read settles it; it shows a failure.
         this.rereadAfterLoad = false;
-        void this.refreshInPlace();
+        void this.rereadInBackground();
       }
       return 'ok';
     } catch (err: unknown) {
@@ -215,9 +215,23 @@ export class MemoryQuarantineStateService {
   }
 
   /**
+   * A re-read that nobody waits for (after an old restore, or after a pending
+   * load). It shows a load failure so that the list is not left silently stale.
+   * 'failed' only comes from a read that no newer read replaced, so the context
+   * is still the one it started in: a stale read stays silent. It never
+   * overwrites a message that is already shown.
+   */
+  private async rereadInBackground(): Promise<void> {
+    const outcome = await this.refreshInPlace();
+    if (outcome === 'failed' && this._error() === null) {
+      this._error.set(QUARANTINE_MESSAGES.loadFailed);
+    }
+  }
+
+  /**
    * Re-read after a change from outside the list (for example a purge), and
    * show a failed read. A running restore re-reads when it ends (in place for
-   * the same context, silently after the newer load for a changed one), and a
+   * the same context, in the background after the newer load for a changed one), and a
    * pending load is followed by one re-read.
    */
   public async reread(): Promise<void> {
@@ -383,7 +397,7 @@ export class MemoryQuarantineStateService {
         // the restore), and the newer read's answer may predate the restore or
         // the purge, so the list is read once more whatever the count was
         // (after that read, when it is still pending).
-        void this.refreshInPlace();
+        void this.rereadInBackground();
       } else {
         const outcome = await this.refreshInPlace();
         if (epoch === this.contextEpoch) {
