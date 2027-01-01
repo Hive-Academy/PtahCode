@@ -184,6 +184,8 @@ const POLICY: { readonly [M in RpcMethodName]: DesktopGrantRpcClass } = {
   'provider:renameAccount': 'settings',
   'provider:setAccountDefault': 'settings',
   'provider:setAccountSelection': 'settings',
+  // It changes which account later turns use, so it waits like the other
+  // account changes.
   'provider:signOutAccount': 'settings',
   'provider:startAccountSignIn': 'settings',
   'provider:updateCustomEntry': 'settings',
@@ -291,8 +293,8 @@ const POLICY: { readonly [M in RpcMethodName]: DesktopGrantRpcClass } = {
   'bots:upload-avatar': 'approval',
   'gateway:approveBinding': 'approval',
   'gateway:attachSession': 'approval',
-  // `status: 'rejected'` or `'revoked'` passes. The handler hands any other
-  // `status` to the binding store, which can also approve the binding.
+  // `status: 'rejected'` or `'revoked'` passes. Any other `status` is refused
+  // here, and the handler refuses it too.
   'gateway:blockBinding': 'approval',
   'gateway:registerDiscordCommands': 'approval',
   'gateway:setAllowList': 'approval',

@@ -126,8 +126,8 @@ const BACKGROUND_PIN_ROLES: ReadonlyMap<string, BackgroundRole> = new Map([
  * - `setup.provider` and `setup.model`: validated and saved together by
  *   `wizard:set-setup-model`.
  * - `provider.ptah-pi.selection`: checked and saved by `provider:piSettings`.
- * - `desktopControl.enabled`: only the user turns desktop control on, in its
- *   own settings row of the desktop window. No generic write may change it.
+ * - `desktopControl.enabled`: only the user may turn desktop control on. It has no
+ *   screen yet, and no generic write may change it.
  *
  * The keys of the real-profile browser policy are refused too
  * (`isBrowserPolicySettingKey`): `browserProfile:save` writes them.
@@ -665,7 +665,7 @@ export class SettingsRpcHandlers {
                 }
                 if (key === 'desktopControl.enabled') {
                   importResult.errors.push(
-                    `config:${key}: Change desktop control in its own settings row.`,
+                    `config:${key}: Desktop control cannot be changed by a settings import.`,
                   );
                   continue;
                 }
