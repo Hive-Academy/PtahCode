@@ -28,6 +28,7 @@ import {
   IDE_CAPABILITIES_TOKEN,
   McpCallerWorkspaceResolver,
   ARTIFACT_NOTIFICATION_TOKEN,
+  getCallerSessionId,
   PROJECT_STATE_NOTIFICATION_TOKEN,
   type ProjectStateNotification,
 } from '@ptah-extension/vscode-lm-tools';
@@ -52,6 +53,10 @@ import {
 import { registerBrowserProfileHost } from './browser-profile-composition';
 import { registerDesktopControl } from './desktop-control-composition';
 import { ElectronIDECapabilities } from '../services/electron-ide-capabilities';
+import {
+  SDK_TOKENS,
+  type SessionLifecycleManager,
+} from '@ptah-extension/agent-sdk';
 import { ElectronWebviewManagerAdapter } from '../ipc/webview-manager-adapter';
 import { CRON_TOKENS } from '@ptah-extension/cron-scheduler';
 
@@ -267,6 +272,8 @@ export function registerPhase3Storage(
         astAnalysis,
         treeSitter,
         logger,
+        undefined,
+        () => callerSessionWorkspaceRoots(container),
       ),
     });
     logger.info(
@@ -279,4 +286,25 @@ export function registerPhase3Storage(
       { error: error instanceof Error ? error.message : String(error) },
     );
   }
+}
+
+/**
+ * The workspace the host recorded for the session that made the current MCP
+ * call, as the AST tools' host roots include it. Empty off an MCP call, or
+ * before the session manager is registered.
+ */
+function callerSessionWorkspaceRoots(
+  container: DependencyContainer,
+): readonly string[] {
+  const callerId = getCallerSessionId();
+  if (
+    !callerId ||
+    !container.isRegistered(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, true)
+  ) {
+    return [];
+  }
+  const root = container
+    .resolve<SessionLifecycleManager>(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER)
+    .getSessionWorkspace(callerId);
+  return root ? [root] : [];
 }

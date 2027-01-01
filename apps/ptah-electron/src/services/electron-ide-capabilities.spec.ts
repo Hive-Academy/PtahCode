@@ -234,6 +234,7 @@ function build(overrides: {
   treeSitter?: TreeSitter;
   realpath?: (p: string) => Promise<string>;
   ignoreResolver?: unknown;
+  sessionRoots?: readonly string[];
 }) {
   const reader = overrides.reader;
   // Default: no workspace ignore files.
@@ -281,6 +282,7 @@ function build(overrides: {
     treeSitter as never,
     logger as never,
     realpath,
+    () => overrides.sessionRoots ?? [],
   );
   return {
     cap,
@@ -593,6 +595,8 @@ describe('ElectronIDECapabilities', () => {
           '',
         ].join('\n'),
         'outside/secret.ts': 'export class Secret {}\n',
+        'outside/notes.ts': 'export class Notes {}\n',
+        'ws/src/notes.ts': 'export class Notes {}\n',
         // Revision 1 fixtures (batch-8-code-logic-review-r1.md).
         'ws/src/junction-consumer.ts': [
           "import { Secret } from '../linked/secret';",
@@ -691,12 +695,15 @@ describe('ElectronIDECapabilities', () => {
       reader: Reader | undefined,
       realpath: (p: string) => Promise<string> = (p) => nodeFs.realpath(p),
       folders?: string[],
+      workspaceRoot: string = root,
+      sessionRoots?: readonly string[],
     ) {
       const fs = diskFs();
       const { cap } = build({
         reader,
         fs,
-        workspace: makeWorkspace(root, folders),
+        sessionRoots,
+        workspace: makeWorkspace(workspaceRoot, folders),
         ast: ast as unknown as Ast,
         treeSitter: parser as unknown as TreeSitter,
         realpath,
@@ -778,9 +785,9 @@ describe('ElectronIDECapabilities', () => {
         const { cap, fs } = buildOnDisk(emptyReader());
 
         const result = await cap.lsp.getDefinition(
-          `${tmp}/outside/secret.ts`,
-          1,
-          13,
+          `${tmp}/outside/notes.ts`,
+          0,
+          14,
         );
 
         expect(result).toEqual([]);
@@ -792,9 +799,9 @@ describe('ElectronIDECapabilities', () => {
 
         // Lexically inside the workspace, physically outside it.
         const result = await cap.lsp.getReferences(
-          `${root}/linked/secret.ts`,
-          1,
-          13,
+          `${root}/linked/notes.ts`,
+          0,
+          14,
         );
 
         expect(result).toEqual([]);
@@ -808,17 +815,80 @@ describe('ElectronIDECapabilities', () => {
           outside,
         ]);
 
-        // cursor on "Secret" in `export class Secret {}` (line 0, col 14)
+        // cursor on "Notes" in `export class Notes {}` (line 0, col 14)
         const result = await cap.lsp.getDefinition(
-          `${outside}/secret.ts`,
+          `${outside}/notes.ts`,
           0,
           14,
         );
 
         expect(result).toEqual([
-          { file: `${outside}/secret.ts`, line: 0, column: 13 },
+          { file: `${outside}/notes.ts`, line: 0, column: 13 },
         ]);
         expect(fs.readFile).toHaveBeenCalledTimes(1);
+      });
+
+      it('reads a cursor file in the workspace recorded for the session', async () => {
+        const outside = nodePath.join(tmp, 'outside').replace(/\\/g, '/');
+        const { cap, fs } = buildOnDisk(
+          emptyReader(),
+          undefined,
+          [root],
+          root,
+          [outside],
+        );
+
+        const result = await cap.lsp.getDefinition(
+          `${outside}/notes.ts`,
+          0,
+          14,
+        );
+
+        expect(result).toEqual([
+          { file: `${outside}/notes.ts`, line: 0, column: 13 },
+        ]);
+        expect(fs.readFile).toHaveBeenCalledTimes(1);
+      });
+
+      it('reads a file named by its real path when the folder was opened through a symlink', async () => {
+        const alias = `${tmp}/alias`;
+        await nodeFs.symlink(nodePath.join(tmp, 'ws'), alias, 'junction');
+        try {
+          const { cap, fs } = buildOnDisk(
+            emptyReader(),
+            undefined,
+            [alias],
+            alias,
+          );
+
+          const result = await cap.lsp.getDefinition(
+            `${root}/src/notes.ts`,
+            0,
+            14,
+          );
+
+          expect(result).toEqual([
+            { file: `${root}/src/notes.ts`, line: 0, column: 13 },
+          ]);
+          expect(fs.readFile).toHaveBeenCalledTimes(1);
+        } finally {
+          await nodeFs.unlink(alias);
+        }
+      });
+
+      it('does not resolve a UNC cursor path outside every root', async () => {
+        const realpath = jest.fn((p: string) => nodeFs.realpath(p));
+        const { cap, fs } = buildOnDisk(emptyReader(), realpath);
+
+        const result = await cap.lsp.getDefinition(
+          '//other/share/notes.ts',
+          0,
+          14,
+        );
+
+        expect(result).toEqual([]);
+        expect(realpath).not.toHaveBeenCalledWith('//other/share/notes.ts');
+        expect(fs.readFile).not.toHaveBeenCalled();
       });
 
       it('names the refusal in the definition report', async () => {
@@ -827,7 +897,7 @@ describe('ElectronIDECapabilities', () => {
         const lookup = cap.lsp.getDefinitionReport;
         if (!lookup) throw new Error('getDefinitionReport is not implemented');
 
-        await expect(lookup(`${tmp}/outside/secret.ts`, 1, 13)).rejects.toThrow(
+        await expect(lookup(`${tmp}/outside/notes.ts`, 0, 14)).rejects.toThrow(
           /outside the workspace/,
         );
       });

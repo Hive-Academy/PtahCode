@@ -87,7 +87,10 @@ import { buildServerInstructions } from './server-instructions';
 import { APPS_ONLY_TOOL_NAMES } from './mcp-tool-profile';
 import { isSpaceTool } from './space-tools';
 import { getExecutionAbortSignal } from './code-execution.engine';
-import { buildHelpMethod } from '../namespace-builders/system-namespace.builders';
+import {
+  buildFilesNamespace,
+  buildHelpMethod,
+} from '../namespace-builders/system-namespace.builders';
 import {
   getCallerToolProfile,
   getCallerAgentId,
@@ -103,6 +106,7 @@ import type {
 } from '../types';
 import { buildCodeNamespace } from '../namespace-builders/code-namespace.builder';
 import { buildAgentNamespace } from '../namespace-builders/agent-namespace.builder';
+import { buildMemoryNamespace } from '../namespace-builders/memory-namespace.builder';
 import { buildSessionOrganizationNamespace } from '../namespace-builders/session-organization-namespace.builder';
 import { buildSessionNamespace } from '../namespace-builders/session-namespace.builder';
 import type {
@@ -3395,6 +3399,74 @@ describe('protocol-handlers › tools/call individual tool routing', () => {
 
     expect(read).toHaveBeenCalledWith(path.join('src', 'a.ts'));
   });
+
+  (process.platform === 'win32' ? it.skip : it)(
+    'ptah_count_tokens reads a linked node_modules file of an open folder for a session caller',
+    async () => {
+      const base = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-count-nm-')),
+      );
+      try {
+        const main = path.join(base, 'main');
+        const sessionRoot = path.join(main, '.wt', 'x');
+        const pkg = path.join(main, 'node_modules', 'pkg');
+        fs.mkdirSync(pkg, { recursive: true });
+        fs.writeFileSync(path.join(pkg, 'package.json'), '{ "name": "pkg" }');
+        fs.mkdirSync(sessionRoot, { recursive: true });
+        fs.symlinkSync(
+          path.join(main, 'node_modules'),
+          path.join(sessionRoot, 'node_modules'),
+          'dir',
+        );
+        const files = buildFilesNamespace({
+          fileSystemManager: {},
+          workspaceProvider: {
+            getWorkspaceRoot: () => sessionRoot,
+            getWorkspaceFolders: () => [main],
+          },
+          fileSystemProvider: {
+            exists: async (target: string) => fs.existsSync(target),
+            readFile: async (target: string) => fs.readFileSync(target, 'utf8'),
+          },
+        } as unknown as Parameters<typeof buildFilesNamespace>[0]);
+        const countTokens = jest.fn().mockResolvedValue(5);
+        const deps = buildDeps({
+          ptahAPI: buildPtahAPIStub({
+            files,
+            context: { countTokens } as unknown as PtahAPI['context'],
+            workspace: {
+              getInfo: jest.fn(),
+            } as unknown as PtahAPI['workspace'],
+          }),
+        });
+
+        const res = await handleMCPRequest(
+          makeRequest({
+            id: 'count-linked',
+            method: 'tools/call',
+            _callerSessionId: 'session-1',
+            _callerBinding: {
+              kind: 'session',
+              sessionId: 'session-1',
+              capability: 'privileged',
+            },
+            params: {
+              name: 'ptah_count_tokens',
+              arguments: { file: 'node_modules/pkg/package.json' },
+            },
+          }),
+          deps,
+        );
+
+        const result = res.result as { isError?: boolean };
+        expect(res.error).toBeUndefined();
+        expect(result.isError).not.toBe(true);
+        expect(countTokens).toHaveBeenCalledWith('{ "name": "pkg" }');
+      } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('ptah_get_diagnostics passes the files scope to the namespace and formats its payload: requested first, siblings capped (TASK_2026_559)', async () => {
     const requested = 'D:/ws/libs/a/src/changed.ts';
@@ -14359,6 +14431,104 @@ describe('protocol-handlers › memory search scope', () => {
     expect(search).toHaveBeenCalledWith('q', {
       workspace: true,
       maxResults: 3,
+    });
+  });
+
+  describe('with the memory namespace', () => {
+    async function searchThroughNamespace(
+      capability: 'read-only' | 'lane-report' | 'privileged',
+      args: Record<string, unknown>,
+    ): Promise<{ reader: jest.Mock; text: string; isError?: boolean }> {
+      const reader = jest.fn().mockResolvedValue({ hits: [], bm25Only: false });
+      const memory = buildMemoryNamespace({
+        getMemorySearch: () => ({ search: reader }),
+        getMemoryStore: () => undefined,
+        getMemoryWriter: () => undefined,
+        getWorkspaceRoot: () => '/ws',
+      });
+      const res = await handleMCPRequest(
+        makeRequest({
+          id: 'memory-scope-namespace',
+          method: 'tools/call',
+          _callerCapability: capability,
+          params: { name: 'ptah_memory_search', arguments: args },
+        }),
+        buildDeps({ ptahAPI: buildPtahAPIStub({ memory }) }),
+      );
+      const result = res.result as {
+        content: Array<{ text: string }>;
+        isError?: boolean;
+      };
+      return { reader, text: result.content[0].text, isError: result.isError };
+    }
+
+    it.each(['read-only', 'lane-report'] as const)(
+      'refuses maxResults 100 for a %s caller and runs no search',
+      async (capability) => {
+        const { reader, text, isError } = await searchThroughNamespace(
+          capability,
+          { query: 'q', maxResults: 100 },
+        );
+        expect(isError).toBe(true);
+        expect(text).toContain('"maxResults" must be an integer from 1 to 50');
+        expect(reader).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ['a string', '5'],
+      ['zero', 0],
+      ['a fraction', 2.5],
+    ])('refuses %s as maxResults', async (_label, maxResults) => {
+      const { reader, isError } = await searchThroughNamespace('read-only', {
+        query: 'q',
+        maxResults,
+      });
+      expect(isError).toBe(true);
+      expect(reader).not.toHaveBeenCalled();
+    });
+
+    it.each(['read-only', 'lane-report'] as const)(
+      'searches the active workspace for a %s caller that asks for every workspace, and says so',
+      async (capability) => {
+        const { reader, text } = await searchThroughNamespace(capability, {
+          query: 'q',
+          global: true,
+          maxResults: 100,
+        });
+        expect(reader).not.toHaveBeenCalled();
+        expect(text).toContain('must be an integer');
+
+        const narrowed = await searchThroughNamespace(capability, {
+          query: 'q',
+          global: true,
+        });
+        expect(narrowed.reader).toHaveBeenCalledWith('q', 10, '/ws');
+        const body = JSON.parse(narrowed.text) as {
+          scope: string;
+          note?: string;
+        };
+        expect(body.scope).toBe('workspace');
+        expect(body.note).toMatch(/^Searched the active workspace/);
+      },
+    );
+
+    it('keeps maxResults inside the cap in the active workspace', async () => {
+      const { reader, text } = await searchThroughNamespace('read-only', {
+        query: 'q',
+        maxResults: 50,
+      });
+      expect(reader).toHaveBeenCalledWith('q', 50, '/ws');
+      expect(JSON.parse(text)).not.toHaveProperty('note');
+    });
+
+    it('searches every workspace for a privileged caller, with no note', async () => {
+      const { reader, text } = await searchThroughNamespace('privileged', {
+        query: 'q',
+        global: true,
+      });
+      expect(reader).toHaveBeenCalledWith('q', 10, undefined);
+      expect(JSON.parse(text)).not.toHaveProperty('note');
     });
   });
 });

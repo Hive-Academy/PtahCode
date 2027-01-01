@@ -428,6 +428,11 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     private readonly logger: Logger,
     private readonly realpath: RealpathFn = (filePath) =>
       nodeFs.realpath(filePath),
+    /**
+     * Workspace roots the host recorded for the calling session (its
+     * worktree), which may not be open folders. Empty off an MCP call.
+     */
+    private readonly getSessionWorkspaceRoots: () => readonly string[] = () => [],
   ) {}
 
   readonly lsp: IIDECapabilities['lsp'] = {
@@ -1299,7 +1304,13 @@ export class ElectronIDECapabilities implements IIDECapabilities {
    *
    * Every open folder is a root, not the active one alone: with several
    * folders open, a lookup in a folder that is not the active one still reads
-   * its own file.
+   * its own file. The workspace the host recorded for the calling session is
+   * a root too, as for the AST tools.
+   *
+   * The canonical form decides, so a folder opened through a symlink accepts
+   * the real-path spelling of its files. A UNC path is resolved only when it
+   * lies lexically inside a root, so only a share the host already has open
+   * is touched.
    */
   private async cursorFilePath(
     file: string,
@@ -1312,11 +1323,10 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     if (roots.length === 0) {
       return { unavailable: 'no workspace root is open' };
     }
+    const unc = isUncPath(resolved);
     for (const root of roots) {
-      if (
-        isInsideDirectory(resolved, root) &&
-        (await this.canonicalPathInside(resolved, root)) !== null
-      ) {
+      if (unc && !isInsideDirectory(resolved, root)) continue;
+      if ((await this.canonicalPathInside(resolved, root)) !== null) {
         return { path: resolved };
       }
     }
@@ -1325,10 +1335,13 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     };
   }
 
-  /** Open folders of the host, plus the active root, normalized. */
+  /**
+   * The active root, the open folders of the host and the session-recorded
+   * roots, normalized.
+   */
   private workspaceRoots(): string[] {
     const active = this.normalize(this.workspaceProvider.getWorkspaceRoot());
-    let folders: string[];
+    let folders: readonly string[];
     try {
       folders = this.workspaceProvider.getWorkspaceFolders();
     } catch {
@@ -1336,7 +1349,18 @@ export class ElectronIDECapabilities implements IIDECapabilities {
       // leaves the active root as the only root.
       folders = [];
     }
-    const normalized = (Array.isArray(folders) ? folders : [])
+    let sessionRoots: readonly string[];
+    try {
+      sessionRoots = this.getSessionWorkspaceRoots();
+    } catch {
+      // degradation-audit: reported — without the session record only the
+      // active root and the open folders remain roots.
+      sessionRoots = [];
+    }
+    const normalized = [
+      ...(Array.isArray(folders) ? folders : []),
+      ...(Array.isArray(sessionRoots) ? sessionRoots : []),
+    ]
       .map((folder) => this.normalize(folder))
       .filter((folder): folder is string => !!folder && folder.trim() !== '');
     return [...(active ? [active] : []), ...normalized];
@@ -1602,6 +1626,11 @@ function comparablePath(p: string): string {
   return windows || process.platform === 'win32'
     ? normalized.toLowerCase()
     : normalized;
+}
+
+/** A UNC (`//server/share`) or device (`//?/`) path, in either separator. */
+function isUncPath(p: string): boolean {
+  return /^[\\/]{2}/.test(p);
 }
 
 /** Whether an absolute path lies strictly inside `dir`. */

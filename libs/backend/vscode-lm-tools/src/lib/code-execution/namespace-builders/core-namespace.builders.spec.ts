@@ -24,12 +24,17 @@ jest.mock('@ptah-extension/workspace-intelligence', () => ({
 
 import 'reflect-metadata';
 
+import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import type {
   WorkspaceAnalyzerService,
   ContextOrchestrationService,
 } from '@ptah-extension/workspace-intelligence';
-import { withCoverageVerdict } from '@ptah-extension/platform-core';
+import {
+  walkGlobMatches,
+  withCoverageVerdict,
+} from '@ptah-extension/platform-core';
 import type {
   IDiagnosticsProvider,
   IWorkspaceProvider,
@@ -345,7 +350,7 @@ describe('buildSearchNamespace', () => {
       createDeps(
         createWorkspaceAnalyzerMock(),
         createContextOrchestrationMock(),
-        createWorkspaceProviderMock(),
+        createWorkspaceProviderMock('D:/workspace'),
         fsProvider,
       ),
     );
@@ -379,7 +384,7 @@ describe('buildSearchNamespace', () => {
       createDeps(
         createWorkspaceAnalyzerMock(),
         createContextOrchestrationMock(),
-        createWorkspaceProviderMock(),
+        createWorkspaceProviderMock('D:/workspace'),
         fsProvider,
       ),
     );
@@ -395,7 +400,7 @@ describe('buildSearchNamespace', () => {
       createDeps(
         createWorkspaceAnalyzerMock(),
         createContextOrchestrationMock(),
-        createWorkspaceProviderMock(),
+        createWorkspaceProviderMock('D:/workspace'),
         fsProvider,
       ),
     );
@@ -421,6 +426,174 @@ describe('buildSearchNamespace', () => {
 
     const paths = await ns.findFiles('**/*.ts');
     expect(paths).toEqual(['src/a.ts', 'lib/b.ts']);
+  });
+
+  it('findFiles() refuses to search when no workspace root resolves', async () => {
+    const fsProvider = createFileSystemProviderMock(['/elsewhere/a.ts']);
+    const ns = buildSearchNamespace(
+      createDeps(
+        createWorkspaceAnalyzerMock(),
+        createContextOrchestrationMock(),
+        createWorkspaceProviderMock(),
+        fsProvider,
+      ),
+    );
+
+    const refusal = ns.findFiles('**/*.ts');
+    await expect(refusal).rejects.toThrow('No workspace folder open');
+    await expect(refusal).rejects.toThrow('Open a workspace folder');
+    await expect(refusal).rejects.not.toThrow(/MCP URL/);
+    expect(fsProvider.findFiles).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['0', 0],
+    ['-1', -1],
+    ['null', null],
+    ['NaN', Number.NaN],
+    ['2.5', 2.5],
+  ])(
+    'findFiles() refuses a limit of %s without searching',
+    async (_label, limit) => {
+      const fsProvider = createFileSystemProviderMock();
+      // Returns no match, and stops a search that asks more than a few times.
+      fsProvider.findFiles.mockImplementation(async () => {
+        if (fsProvider.findFiles.mock.calls.length > 5) {
+          throw new Error('provider asked too often');
+        }
+        return [];
+      });
+      const ns = buildSearchNamespace(
+        createDeps(
+          createWorkspaceAnalyzerMock(),
+          createContextOrchestrationMock(),
+          createWorkspaceProviderMock('/workspace'),
+          fsProvider,
+        ),
+      );
+
+      await expect(
+        ns.findFiles('**/*.ts', limit as unknown as number),
+      ).rejects.toThrow('"limit" must be a positive integer');
+      expect(fsProvider.findFiles.mock.calls.length).toBeLessThanOrEqual(1);
+    },
+  );
+
+  it('findFiles() drops a provider result that is not under the root', async () => {
+    const fsProvider = createFileSystemProviderMock([
+      'D:/workspace/src/a.ts',
+      'D:/other/b.ts',
+    ]);
+    const ns = buildSearchNamespace(
+      createDeps(
+        createWorkspaceAnalyzerMock(),
+        createContextOrchestrationMock(),
+        createWorkspaceProviderMock('D:/workspace'),
+        fsProvider,
+      ),
+    );
+
+    await expect(ns.findFiles('**/*.ts')).resolves.toEqual(['src/a.ts']);
+  });
+
+  const skipOnWindows = process.platform === 'win32' ? describe.skip : describe;
+
+  skipOnWindows('findFiles() with a linked directory', () => {
+    let base: string;
+    let root: string;
+
+    /**
+     * A provider that walks the real tree and follows directory links, as
+     * the desktop provider does. Matches are sorted before the limit so the
+     * order does not depend on the directory read order.
+     */
+    function walkingProvider(): jest.Mocked<IFileSystemProvider> {
+      const provider = createFileSystemProviderMock();
+      provider.findFiles.mockImplementation(
+        async (pattern, exclude, maxResults, cwd) => {
+          const found: string[] = [];
+          for await (const file of walkGlobMatches(pattern, {
+            cwd,
+            exclude,
+            dot: true,
+            onFailure: () => undefined,
+          })) {
+            found.push(file);
+          }
+          found.sort();
+          return maxResults === undefined ? found : found.slice(0, maxResults);
+        },
+      );
+      return provider;
+    }
+
+    function namespaceFor(provider: IFileSystemProvider) {
+      return buildSearchNamespace(
+        createDeps(
+          createWorkspaceAnalyzerMock(),
+          createContextOrchestrationMock(),
+          createWorkspaceProviderMock(root),
+          provider as jest.Mocked<IFileSystemProvider>,
+        ),
+      );
+    }
+
+    beforeEach(() => {
+      base = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-find-files-')),
+      );
+      root = path.join(base, 'ws');
+      const outside = path.join(base, 'outside');
+      fs.mkdirSync(root, { recursive: true });
+      fs.mkdirSync(outside, { recursive: true });
+      fs.writeFileSync(path.join(root, 'z.txt'), 'inside\n');
+      for (const name of ['n.txt', 'o.txt', 'p.txt']) {
+        fs.writeFileSync(path.join(outside, name), 'outside\n');
+      }
+      fs.symlinkSync('../outside', path.join(root, 'linked'), 'dir');
+    });
+
+    afterEach(() => {
+      fs.rmSync(base, { recursive: true, force: true });
+    });
+
+    it.each([
+      ['**/*.txt', ['z.txt']],
+      ['linked/*.txt', []],
+      ['linked/n.txt', []],
+    ])('lists only files inside the root for %s', async (pattern, expected) => {
+      const provider = walkingProvider();
+      const files = await namespaceFor(provider).findFiles(pattern, 50);
+      expect(files).toEqual(expected);
+    });
+
+    it.each([
+      ['with a "." segment', (ws: string) => `${ws}/./`],
+      ['with a doubled separator', (ws: string) => ws.replace(/\/ws$/, '//ws')],
+      ['with a ".." segment', (ws: string) => `${ws}/../ws`],
+    ])('lists the files inside a root spelled %s', async (_label, spell) => {
+      const spelledRoot = spell(root);
+      const provider = walkingProvider();
+      const ns = buildSearchNamespace(
+        createDeps(
+          createWorkspaceAnalyzerMock(),
+          createContextOrchestrationMock(),
+          createWorkspaceProviderMock(spelledRoot),
+          provider,
+        ),
+      );
+
+      await expect(ns.findFiles('**/*.txt', 50)).resolves.toEqual(['z.txt']);
+      expect(provider.findFiles.mock.calls[0][3]).toBe(spelledRoot);
+    });
+
+    it('fills the page from files inside the root before the limit applies', async () => {
+      const provider = walkingProvider();
+      // The sorted walk lists the three linked files before `z.txt`.
+      const files = await namespaceFor(provider).findFiles('**/*.txt', 1);
+      expect(files).toEqual(['z.txt']);
+      expect(provider.findFiles.mock.calls.length).toBeGreaterThan(1);
+    });
   });
 
   it('getRelevantFiles() delegates to contextOrchestration (fuzzy) and propagates failures', async () => {

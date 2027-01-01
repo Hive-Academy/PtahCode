@@ -4,12 +4,20 @@
  * real symlinks, because the guard decides on the canonical form of a path.
  */
 
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  mkdtemp,
+  mkdir,
+  realpath as realpathNative,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   NO_WORKSPACE_MESSAGE,
   resolveContainedReadPath,
+  rootContainmentCheck,
   type WorkspaceReadGuardProvider,
 } from './workspace-read-guard';
 
@@ -85,9 +93,9 @@ describe('resolveContainedReadPath', () => {
   skipOnWindows(
     'refuses a path that reaches outside through a symlinked directory',
     async () => {
-      await symlink(outside, path.join(root, 'escape'), 'dir');
+      await symlink(outside, path.join(root, 'linked'), 'dir');
       await expect(
-        resolveContainedReadPath('escape/notes.txt', provider(root)),
+        resolveContainedReadPath('linked/notes.txt', provider(root)),
       ).rejects.toThrow('resolves outside the workspace');
     },
   );
@@ -109,9 +117,9 @@ describe('resolveContainedReadPath', () => {
       // A shallow directory symlink inside the root, as a worktree's
       // `node_modules` link is. The canonical form is taken AFTER `..` is
       // collapsed, so the returned path must be collapsed as well.
-      await symlink(base, path.join(root, 'escape'), 'dir');
+      await symlink(base, path.join(root, 'linked'), 'dir');
       const resolved = await resolveContainedReadPath(
-        'escape/../outside/notes.txt',
+        'linked/../outside/notes.txt',
         provider(root),
       );
       expect(resolved).toBe(path.join(root, 'outside', 'notes.txt'));
@@ -122,9 +130,9 @@ describe('resolveContainedReadPath', () => {
   skipOnWindows(
     'collapses .. so the path judged is the path returned (absolute)',
     async () => {
-      await symlink(base, path.join(root, 'escape'), 'dir');
+      await symlink(base, path.join(root, 'linked'), 'dir');
       const resolved = await resolveContainedReadPath(
-        `${root}/escape/../outside/notes.txt`,
+        `${root}/linked/../outside/notes.txt`,
         provider(root),
       );
       expect(resolved).toBe(path.join(root, 'outside', 'notes.txt'));
@@ -220,12 +228,141 @@ describe('resolveContainedReadPath', () => {
     ).rejects.toThrow('A file path is required.');
   });
 
+  describe('UNC, device and unresolvable paths', () => {
+    const share = '//host/share';
+
+    function enoent(target: string): NodeJS.ErrnoException {
+      return Object.assign(new Error(`ENOENT: ${target}`), { code: 'ENOENT' });
+    }
+
+    it.each([
+      ['a UNC path', '\\\\other\\share\\a.ts'],
+      ['a forward-slash UNC path', '//other/share/a.ts'],
+      ['a device path', '\\\\?\\C:\\other\\a.ts'],
+    ])(
+      'refuses %s outside every root without resolving it',
+      async (_label, target) => {
+        const realpath = jest.fn(async (p: string) => p);
+        await expect(
+          resolveContainedReadPath(target, provider(root), { realpath }),
+        ).rejects.toThrow('resolves outside the workspace');
+        expect(realpath).not.toHaveBeenCalled();
+      },
+    );
+
+    it('resolves a UNC path that lies inside a UNC root', async () => {
+      const target = `${share}/src/a.ts`;
+      const realpath = jest.fn(async (p: string) => p);
+      await expect(
+        resolveContainedReadPath(target, provider(undefined, []), {
+          realpath,
+          getHostWorkspaceRoots: () => [share],
+        }),
+      ).resolves.toBe(path.normalize(target));
+      expect(realpath).toHaveBeenCalled();
+    });
+
+    it('accepts the real-path spelling of a root reached by a symlink', async () => {
+      // A local path is judged on its canonical form only.
+      const alias = '/alias/ws';
+      const real = '/data/ws';
+      const realpath = jest.fn(async (p: string) =>
+        p.startsWith(alias) ? `${real}${p.slice(alias.length)}` : p,
+      );
+      await expect(
+        resolveContainedReadPath(`${real}/src/a.ts`, provider(alias), {
+          realpath,
+        }),
+      ).resolves.toBe(path.normalize(`${real}/src/a.ts`));
+    });
+
+    it('falls back to the parent when a segment is missing', async () => {
+      const realpath = jest.fn(async (p: string) => {
+        if (p.endsWith('missing.ts')) throw enoent(p);
+        return p;
+      });
+      await expect(
+        resolveContainedReadPath('src/missing.ts', provider(root), {
+          realpath,
+          lstat: async (p: string) => {
+            throw enoent(p);
+          },
+        }),
+      ).resolves.toBe(path.join(root, 'src', 'missing.ts'));
+    });
+
+    it('refuses a path whose resolution fails for another reason', async () => {
+      const realpath = jest.fn(async (p: string) => {
+        if (p.endsWith('a.ts')) {
+          throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+        }
+        return p;
+      });
+      await expect(
+        resolveContainedReadPath('src/a.ts', provider(root), { realpath }),
+      ).rejects.toThrow('could not be resolved');
+    });
+  });
+
+  skipOnWindows('refuses a link whose target does not exist', async () => {
+    await symlink(
+      path.join(outside, 'missing.txt'),
+      path.join(root, 'src', 'dangling.txt'),
+    );
+    await expect(
+      resolveContainedReadPath('src/dangling.txt', provider(root)),
+    ).rejects.toThrow('could not be resolved');
+  });
+
   it('names no other path in its refusal', async () => {
     const target = path.join(outside, 'notes.txt');
     await expect(
       resolveContainedReadPath(target, provider(root)),
     ).rejects.toThrow(
       new RegExp(`^"${target.replace(/\\/g, '\\\\')}" resolves`),
+    );
+  });
+});
+
+describe('rootContainmentCheck', () => {
+  let base: string;
+  let root: string;
+
+  beforeEach(async () => {
+    base = await mkdtemp(path.join(os.tmpdir(), 'ptah-root-check-'));
+    root = path.join(base, 'ws');
+    await mkdir(path.join(root, 'src'), { recursive: true });
+    await writeFile(path.join(root, 'src', 'a.ts'), 'export const a = 1;\n');
+  });
+
+  afterEach(async () => {
+    await rm(base, { recursive: true, force: true });
+  });
+
+  it('reads the canonical form of the root once for every target it judges', async () => {
+    const realpath = jest.fn((target: string) => realpathNative(target));
+    const insideRoot = await rootContainmentCheck(root, { realpath });
+
+    await expect(insideRoot(path.join(root, 'src', 'a.ts'))).resolves.toBe(
+      true,
+    );
+    await expect(insideRoot(path.join(root, 'src'))).resolves.toBe(true);
+    await expect(insideRoot(path.join(base, 'elsewhere.ts'))).resolves.toBe(
+      false,
+    );
+    expect(
+      realpath.mock.calls.filter(([target]) => target === path.resolve(root)),
+    ).toHaveLength(1);
+  });
+
+  it('answers false for every target when the root cannot be resolved', async () => {
+    const realpath = jest.fn(async (): Promise<string> => {
+      throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    });
+    const insideRoot = await rootContainmentCheck(root, { realpath });
+
+    await expect(insideRoot(path.join(root, 'src', 'a.ts'))).resolves.toBe(
+      false,
     );
   });
 });

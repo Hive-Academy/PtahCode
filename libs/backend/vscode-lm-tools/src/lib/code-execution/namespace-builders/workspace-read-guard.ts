@@ -18,19 +18,17 @@
  *     judged by where its `..` segments and symlinks lead. The canonical form
  *     of a path that does not exist is that of its nearest existing ancestor
  *     plus the remaining segments, so a workspace under a symlinked parent
- *     (`/tmp` on macOS) still matches.
+ *     (`/tmp` on macOS) still matches. Only a missing segment falls back to
+ *     the parent; a link whose target is missing, or any other `realpath`
+ *     error, refuses the path. A UNC or device path is resolved only when it
+ *     lies lexically inside an allowed root.
  *  3. The LEXICAL path is returned, not the canonical one, so the caller reads
  *     the file it named. Only the decision uses the canonical form. The
  *     returned path is normalized, so it holds no `..` segment: the path that
  *     was judged and the path that is opened are the same string.
- *
- * The canonical form is read before the caller opens the file.
- * `readContainedWorkspaceFile` (`browser-file-url.ts`) re-checks `dev` and
- * `ino` after the open; the namespaces here read through their own providers
- * and keep the check-then-open form.
  */
 
-import { realpath as nodeRealpath } from 'node:fs/promises';
+import { lstat as nodeLstat, realpath as nodeRealpath } from 'node:fs/promises';
 import * as path from 'node:path';
 import { canonicalPathInsideRoot } from './browser-file-url';
 
@@ -45,9 +43,11 @@ export interface WorkspaceReadGuardProvider {
 /**
  * The roots the HOST recorded: the session-derived root (caller session, then
  * platform provider) and the open folders, with the caller-declared tier left
- * out (`getHostWorkspaceRoots`, `ptah-api-builder.service.ts`). A lane whose
- * working directory is its own git worktree is reachable this way even when
- * that worktree is not an open folder.
+ * out (`getHostWorkspaceRoots`, `ptah-api-builder.service.ts`). The session
+ * root is included only for a caller that carries a session id: the workspace
+ * the host recorded for that session is then an allowed root even when it is
+ * not an open folder. A caller without a session id (a CLI lane URL carries
+ * none) gets the open folders and the platform root only.
  */
 export type HostWorkspaceRootsFn = () => readonly string[];
 
@@ -70,15 +70,52 @@ export function isAbsoluteFileArg(filePath: string): boolean {
   );
 }
 
+/** A path that cannot be resolved, so it cannot be shown to be inside. */
+export function unresolvablePathMessage(target: string): string {
+  return `"${target}" could not be resolved, so it was not read; only paths inside an open workspace folder can be read.`;
+}
+
+/** `lstat`, as a seam beside {@link RealpathFn}. */
+export type LstatFn = (target: string) => Promise<unknown>;
+
+/** A UNC (`\\server\share`, `//server/share`) or device (`\\?\`, `\\.\`) path. */
+function isNetworkOrDevicePath(target: string): boolean {
+  return /^[\\/]{2}/.test(target);
+}
+
+/** The `code` of a file-system error, when it has one. */
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) {
+    return undefined;
+  }
+  const code = (error as { readonly code?: unknown }).code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+/** Whether an entry exists at `target` itself, without following a link. */
+async function entryExists(target: string, lstat: LstatFn): Promise<boolean> {
+  try {
+    await lstat(target);
+    return true;
+  } catch {
+    // degradation-audit: optional-capability — no entry at this path, so
+    // the canonical form moves on to the parent.
+    return false;
+  }
+}
+
 /**
  * The canonical form of `target`: `realpath` where the path exists, and the
  * canonical form of its nearest existing ancestor plus the remaining segments
- * where it does not.
+ * where it does not. `undefined` when the path cannot be resolved: an entry
+ * that exists but has no real path (a link whose target is missing), or a
+ * `realpath` error other than a missing segment.
  */
 async function canonicalize(
   target: string,
   realpath: RealpathFn,
-): Promise<string> {
+  lstat: LstatFn,
+): Promise<string | undefined> {
   const resolved = path.resolve(target);
   const pending: string[] = [];
   let current = resolved;
@@ -88,7 +125,16 @@ async function canonicalize(
       return pending.length === 0
         ? real
         : path.join(real, ...[...pending].reverse());
-    } catch {
+    } catch (error: unknown) {
+      const code = errorCode(error);
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        // degradation-audit: reported — the caller refuses the path with
+        // `unresolvablePathMessage`, so nothing is read.
+        return undefined;
+      }
+      if (await entryExists(current, lstat)) {
+        return undefined;
+      }
       // A missing segment is expected for a file that does not exist yet;
       // its nearest existing ancestor decides.
       const parent = path.dirname(current);
@@ -132,6 +178,100 @@ function lexicalPathInsideRootList(
 }
 
 /**
+ * Whether the canonical form of `target` lies inside the canonical form of
+ * `root` (rule 2). A UNC or device `target` is resolved only when it lies
+ * lexically inside `root`. False when either end cannot be resolved.
+ */
+export async function pathResolvesInsideRoot(
+  target: string,
+  root: string,
+  options: { readonly realpath?: RealpathFn; readonly lstat?: LstatFn } = {},
+): Promise<boolean> {
+  if (
+    isNetworkOrDevicePath(target) &&
+    !lexicalPathInsideRootList(target, [root])
+  ) {
+    return false;
+  }
+  const insideRoot = await rootContainmentCheck(root, options);
+  return insideRoot(target);
+}
+
+/**
+ * {@link pathResolvesInsideRoot} bound to one `root`, for a caller that
+ * judges many targets against it. The canonical form of `root` is read once,
+ * here; each call of the returned check reads the canonical form of its
+ * target only. A check whose root cannot be resolved answers false.
+ */
+export async function rootContainmentCheck(
+  root: string,
+  options: { readonly realpath?: RealpathFn; readonly lstat?: LstatFn } = {},
+): Promise<(target: string) => Promise<boolean>> {
+  const realpath = options.realpath ?? nodeRealpath;
+  const lstat = options.lstat ?? nodeLstat;
+  const canonicalRoot = await canonicalize(root, realpath, lstat);
+  return async (target: string): Promise<boolean> => {
+    if (canonicalRoot === undefined) {
+      return false;
+    }
+    if (
+      isNetworkOrDevicePath(target) &&
+      !lexicalPathInsideRootList(target, [root])
+    ) {
+      return false;
+    }
+    const canonicalTarget = await canonicalize(target, realpath, lstat);
+    return (
+      canonicalTarget !== undefined &&
+      canonicalPathInsideRoot(canonicalTarget, canonicalRoot)
+    );
+  };
+}
+
+/** The segments of a relative path, split on either separator. */
+function pathSegments(relative: string): string[] {
+  return relative.split(/[\\/]/).filter((segment) => segment !== '');
+}
+
+/**
+ * Whether the canonical form of `target` lies at or below a `node_modules`
+ * directory of a folder the host has open. Each open folder is canonicalised
+ * before the comparison, and the `node_modules` segment must appear in the
+ * target's path relative to that same folder, so a link to any other content
+ * of an open folder answers false. False when `target` cannot be resolved.
+ *
+ * Only the files namespace (`ptah.files.read`, `readJson`, `list`) calls this,
+ * for a path that names a `node_modules` segment inside the session root
+ * (a git worktree links its `node_modules` to the main checkout). Every other
+ * check keeps {@link pathResolvesInsideRoot}.
+ */
+export async function canonicalPathInOpenFolderNodeModules(
+  target: string,
+  provider: WorkspaceReadGuardProvider,
+  options: { readonly realpath?: RealpathFn; readonly lstat?: LstatFn } = {},
+): Promise<boolean> {
+  const realpath = options.realpath ?? nodeRealpath;
+  const lstat = options.lstat ?? nodeLstat;
+  const canonicalTarget = await canonicalize(target, realpath, lstat);
+  if (canonicalTarget === undefined) {
+    return false;
+  }
+  for (const folder of openFolders(provider)) {
+    const canonicalFolder = await canonicalize(folder, realpath, lstat);
+    if (
+      canonicalFolder !== undefined &&
+      canonicalPathInsideRoot(canonicalTarget, canonicalFolder) &&
+      pathSegments(path.relative(canonicalFolder, canonicalTarget)).includes(
+        'node_modules',
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Resolve a tool-supplied path and confirm it stays inside the workspace.
  *
  * @returns the lexical absolute path to read.
@@ -144,6 +284,7 @@ export async function resolveContainedReadPath(
   options: {
     readonly explicitRoot?: string;
     readonly realpath?: RealpathFn;
+    readonly lstat?: LstatFn;
     readonly getHostWorkspaceRoots?: HostWorkspaceRootsFn;
   } = {},
 ): Promise<string> {
@@ -201,10 +342,28 @@ export async function resolveContainedReadPath(
     ? path.normalize(target)
     : path.join(base, target);
 
-  const canonicalTarget = await canonicalize(candidate, realpath);
+  // A UNC or device path is resolved only when it lies lexically inside an
+  // allowed root, so only a share the host already has open is touched.
+  // Local paths skip this rule: the real-path spelling of a symlinked root
+  // is not lexically inside it and must still be accepted.
+  if (
+    (isNetworkOrDevicePath(target) || isNetworkOrDevicePath(candidate)) &&
+    !lexicalPathInsideRootList(candidate, roots)
+  ) {
+    throw new Error(outsideWorkspaceMessage(target));
+  }
+
+  const lstat = options.lstat ?? nodeLstat;
+  const canonicalTarget = await canonicalize(candidate, realpath, lstat);
+  if (canonicalTarget === undefined) {
+    throw new Error(unresolvablePathMessage(target));
+  }
   for (const root of roots) {
-    const canonicalRoot = await canonicalize(root, realpath);
-    if (canonicalPathInsideRoot(canonicalTarget, canonicalRoot)) {
+    const canonicalRoot = await canonicalize(root, realpath, lstat);
+    if (
+      canonicalRoot !== undefined &&
+      canonicalPathInsideRoot(canonicalTarget, canonicalRoot)
+    ) {
       return candidate;
     }
   }

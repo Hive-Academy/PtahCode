@@ -2399,7 +2399,7 @@ export function buildMemorySearchTool(): MCPToolDefinition {
         global: {
           type: 'boolean',
           description:
-            'Search across all workspaces instead of just the active one (default: false)',
+            'Search across all workspaces instead of just the active one (default: false). Only a privileged caller searches all workspaces; any other caller searches the active one.',
         },
       },
       required: ['query'],

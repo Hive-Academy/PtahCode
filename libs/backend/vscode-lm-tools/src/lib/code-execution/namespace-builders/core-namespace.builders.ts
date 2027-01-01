@@ -30,6 +30,10 @@ import {
   DiagnosticsPayload,
   DiagnosticInfo,
 } from '../types';
+import {
+  NO_WORKSPACE_MESSAGE,
+  rootContainmentCheck,
+} from './workspace-read-guard';
 
 /**
  * Dependencies required for core namespaces
@@ -71,21 +75,88 @@ function resolveRootPerCall(
 }
 
 /**
- * Normalize an absolute path to a workspace-relative path with forward slashes.
- * Returns the original path (forward-slashed) if the root prefix is not present.
+ * The path rules of `root`: Windows rules for a drive or UNC root on any
+ * host, the host's own rules otherwise. The provider reports results in the
+ * form of the root it was given.
  */
-function toWorkspaceRelative(
+function pathApiFor(root: string): path.PlatformPath {
+  return /^(?:[A-Za-z]:[\\/]|\\\\)/.test(root) ? path.win32 : path;
+}
+
+/**
+ * `absolutePath` relative to the resolved root `base`, with forward slashes.
+ * `undefined` for the root itself and for a path that is not under it.
+ */
+function relativeUnderRoot(
   absolutePath: string,
-  root: string | undefined,
-): string {
-  const normPath = absolutePath.replace(/\\/g, '/');
-  if (!root) return normPath;
-  const normRoot = root.replace(/\\/g, '/').replace(/\/$/, '');
-  if (normPath.startsWith(normRoot + '/')) {
-    return normPath.slice(normRoot.length + 1);
+  base: string,
+  pathApi: path.PlatformPath,
+): string | undefined {
+  const relative = pathApi.relative(base, pathApi.resolve(absolutePath));
+  if (
+    relative === '' ||
+    relative === '..' ||
+    relative.startsWith(`..${pathApi.sep}`) ||
+    pathApi.isAbsolute(relative)
+  ) {
+    return undefined;
   }
-  if (normPath === normRoot) return '';
-  return normPath;
+  return relative.split(pathApi.sep).join('/');
+}
+
+/** Files `findFiles` returns when the caller names no limit. */
+const FIND_FILES_DEFAULT_LIMIT = 20;
+
+/** Most paths one `findFiles` call asks the provider for, across retries. */
+const FIND_FILES_MAX_REQUEST = 10_000;
+
+/**
+ * The first `limit` files that match `pattern` under `root` and whose
+ * canonical path lies inside `root`, as workspace-relative paths. The provider
+ * follows directory links, so each result is checked on its canonical form
+ * before the limit is applied. When results are dropped and the provider was
+ * capped, it is asked again for more (four times as many, up to
+ * {@link FIND_FILES_MAX_REQUEST}), so a full page stays full. `limit` is a
+ * positive integer.
+ */
+async function findFilesInsideRoot(
+  pattern: string,
+  limit: number,
+  root: string,
+  fileSystemProvider: IFileSystemProvider,
+): Promise<string[]> {
+  const pathApi = pathApiFor(root);
+  const base = pathApi.resolve(root);
+  const insideRoot = await rootContainmentCheck(base);
+  const excludes = searchExcludes(pattern);
+  let request = limit;
+  for (;;) {
+    const absolutePaths = await fileSystemProvider.findFiles(
+      pattern,
+      excludes,
+      request,
+      root,
+    );
+    const kept: string[] = [];
+    for (const absolutePath of absolutePaths) {
+      const relative = relativeUnderRoot(absolutePath, base, pathApi);
+      if (relative === undefined) {
+        continue;
+      }
+      if (await insideRoot(path.join(base, relative))) {
+        kept.push(relative);
+      }
+      if (kept.length === limit) {
+        return kept;
+      }
+    }
+    const providerCapped = absolutePaths.length >= request;
+    const nextRequest = Math.min(request * 4, FIND_FILES_MAX_REQUEST);
+    if (!providerCapped || nextRequest <= request) {
+      return kept;
+    }
+    request = nextRequest;
+  }
 }
 
 /**
@@ -160,17 +231,19 @@ export function buildSearchNamespace(
   const { contextOrchestration, workspaceProvider, fileSystemProvider } = deps;
 
   return {
-    findFiles: async (pattern: string, limit = 20) => {
-      const root = resolveRootPerCall(workspaceProvider);
-      const absolutePaths = await fileSystemProvider.findFiles(
-        pattern,
-        searchExcludes(pattern),
-        limit,
-        root,
-      );
-      return absolutePaths
-        .map((p) => toWorkspaceRelative(p, root))
-        .filter((p) => p.length > 0);
+    findFiles: async (pattern: string, limit = FIND_FILES_DEFAULT_LIMIT) => {
+      if (!Number.isInteger(limit) || limit < 1) {
+        throw new Error(
+          `"limit" must be a positive integer (omit it for the default ${FIND_FILES_DEFAULT_LIMIT}).`,
+        );
+      }
+      const root = resolveRootPerCall(workspaceProvider)?.trim();
+      if (!root) {
+        throw new Error(
+          `${NO_WORKSPACE_MESSAGE}, so no file was searched. Open a workspace folder and search again.`,
+        );
+      }
+      return findFilesInsideRoot(pattern, limit, root, fileSystemProvider);
     },
     getRelevantFiles: async (query: string, maxFiles = 10) => {
       const result = await contextOrchestration.getFileSuggestions({

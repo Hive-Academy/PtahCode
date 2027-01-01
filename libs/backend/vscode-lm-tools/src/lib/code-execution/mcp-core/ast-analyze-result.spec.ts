@@ -199,8 +199,8 @@ function isTable(value: unknown): value is [string[], ...unknown[][]] {
 describe('ptah_ast_analyze result text (real parser)', () => {
   const files = new Map<string, string>();
   /**
-   * Open folders of the host. `analyze` reads a file only inside one of them
-   *, so a suite with its own temporary tree adds that tree.
+   * Open folders of the host. `analyze` reads a file only inside one of
+   * them, so a suite with its own temporary tree adds that tree.
    */
   const workspaceFolders: string[] = [ROOT];
   let parser: TreeSitterParserService;

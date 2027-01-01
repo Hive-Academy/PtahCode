@@ -828,6 +828,13 @@ function gatewayCallContext(
 /** Label the telemetry uses for a requested name that is not a registered tool. */
 const UNKNOWN_TOOL_LABEL = '<unknown>';
 
+/** Largest `maxResults` of `ptah_memory_search`, the memory namespace's cap. */
+const MEMORY_SEARCH_MAX_RESULTS = 50;
+
+/** Added to a `ptah_memory_search` result whose `global: true` was not applied. */
+const MEMORY_SEARCH_WORKSPACE_ONLY_NOTE =
+  'Searched the active workspace: searching all workspaces needs a privileged caller.';
+
 /**
  * The tool identity the telemetry may log: a registered tool name (every
  * name the dispatcher serves, see `hostToolNames`), else
@@ -3714,6 +3721,18 @@ async function handleIndividualTool(
         if (!query || typeof query !== 'string' || !query.trim()) {
           return missingStringArgResponse(request, 'query');
         }
+        if (
+          maxResults !== undefined &&
+          (typeof maxResults !== 'number' ||
+            !Number.isInteger(maxResults) ||
+            maxResults < 1 ||
+            maxResults > MEMORY_SEARCH_MAX_RESULTS)
+        ) {
+          return toolErrorResponse(
+            request,
+            `Error: "maxResults" must be an integer from 1 to ${MEMORY_SEARCH_MAX_RESULTS} (omit it for the default 10).`,
+          );
+        }
         // Only a privileged caller searches every workspace; a read-only or
         // lane-report caller always searches the active workspace.
         const searchAllWorkspaces =
@@ -3724,9 +3743,13 @@ async function handleIndividualTool(
             ? { maxResults }
             : { workspace: true, maxResults },
         );
+        const answer =
+          globalScope === true && !searchAllWorkspaces
+            ? { ...result, note: MEMORY_SEARCH_WORKSPACE_ONLY_NOTE }
+            : result;
         return await createToolSuccessResponse(
           request,
-          JSON.stringify(result),
+          JSON.stringify(answer),
           deps,
         );
       }

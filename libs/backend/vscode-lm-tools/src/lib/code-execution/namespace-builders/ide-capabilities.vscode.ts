@@ -20,6 +20,10 @@ import type {
   VisibleRange,
 } from '../types';
 import type { IIDECapabilities } from './ide-namespace.builder';
+import {
+  outsideWorkspaceMessage,
+  resolveContainedReadPath,
+} from './workspace-read-guard';
 
 /**
  * Resolve a file path relative to workspace root if it's not absolute.
@@ -28,12 +32,14 @@ import type { IIDECapabilities } from './ide-namespace.builder';
  * Reads stay inside the workspace folders: the result must lie inside an open
  * workspace folder. The file argument of `ptah_lsp_definitions` and
  * `ptah_lsp_references` is caller input that this host hands to VS Code's own
- * language server, so a path outside every folder is refused here. The check
- * is lexical (`isPathWithinRoots`), the containment this host can decide
- * without a file-system call; the Electron host, which reads the bytes itself,
- * also checks the canonical form.
+ * language server, so a path outside every folder is refused here. A `file`
+ * URI is judged by the shared guard (`resolveContainedReadPath`) on the
+ * canonical form of both ends, so a symlink is judged by where it leads and a
+ * folder opened through a symlink accepts the real-path spelling of its
+ * files. A relative path under a folder of another scheme (a virtual
+ * workspace) has no local canonical form and is checked lexically.
  */
-function resolveFilePath(filePath: string): vscode.Uri {
+async function resolveFilePath(filePath: string): Promise<vscode.Uri> {
   const normalizedPath = filePath.replace(/\\/g, '/');
   const isAbsolute =
     /^[a-zA-Z]:/.test(normalizedPath) || normalizedPath.startsWith('/');
@@ -43,16 +49,22 @@ function resolveFilePath(filePath: string): vscode.Uri {
       'No workspace folder open. Cannot resolve path: ' + filePath,
     );
   }
-  const roots = workspaceFolders.map((folder) => folder.uri.fsPath);
-  const uri = isAbsolute
-    ? vscode.Uri.file(normalizedPath)
-    : vscode.Uri.joinPath(workspaceFolders[0].uri, normalizedPath);
-  if (!isPathWithinRoots(uri.fsPath, roots)) {
-    throw new Error(
-      `"${filePath}" resolves outside the workspace; only paths inside an open workspace folder can be read.`,
-    );
+  if (!isAbsolute && workspaceFolders[0].uri.scheme !== 'file') {
+    const uri = vscode.Uri.joinPath(workspaceFolders[0].uri, normalizedPath);
+    const roots = workspaceFolders.map((folder) => folder.uri.fsPath);
+    if (!isPathWithinRoots(uri.fsPath, roots)) {
+      throw new Error(outsideWorkspaceMessage(filePath));
+    }
+    return uri;
   }
-  return uri;
+  const fileRoots = workspaceFolders
+    .filter((folder) => folder.uri.scheme === 'file')
+    .map((folder) => folder.uri.fsPath);
+  const contained = await resolveContainedReadPath(normalizedPath, {
+    getWorkspaceRoot: () => fileRoots[0],
+    getWorkspaceFolders: () => fileRoots,
+  });
+  return vscode.Uri.file(contained);
 }
 
 /**
@@ -76,7 +88,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
       col: number,
     ): Promise<Location[]> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file);
         const position = new vscode.Position(line, col);
 
         const definitions = await vscode.commands.executeCommand<
@@ -113,7 +125,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
       col: number,
     ): Promise<Location[]> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file);
         const position = new vscode.Position(line, col);
 
         const references = await vscode.commands.executeCommand<
@@ -150,7 +162,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
       col: number,
     ): Promise<HoverInfo | null> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file);
         const position = new vscode.Position(line, col);
 
         const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
@@ -209,7 +221,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
       col: number,
     ): Promise<Location[]> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file);
         const position = new vscode.Position(line, col);
 
         const typeDefinitions = await vscode.commands.executeCommand<
@@ -246,7 +258,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
       col: number,
     ): Promise<SignatureHelp | null> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file);
         const position = new vscode.Position(line, col);
 
         const signatureHelp =
@@ -400,7 +412,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
      */
     getAvailable: async (file: string, line: number): Promise<CodeAction[]> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file);
         const position = new vscode.Position(line, 0);
         const range = new vscode.Range(position, position);
 
@@ -436,7 +448,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
       actionTitle: string,
     ): Promise<boolean> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file);
         const position = new vscode.Position(line, 0);
         const range = new vscode.Range(position, position);
         const actions = await vscode.commands.executeCommand<
@@ -482,7 +494,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
       newName: string,
     ): Promise<boolean> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file);
         const position = new vscode.Position(line, col);
 
         await vscode.commands.executeCommand(
@@ -508,7 +520,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
      */
     organizeImports: async (file: string): Promise<boolean> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file);
 
         await vscode.commands.executeCommand(
           'editor.action.organizeImports',
@@ -529,7 +541,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
      */
     fixAll: async (file: string, kind?: string): Promise<boolean> => {
       try {
-        const uri = resolveFilePath(file);
+        const uri = await resolveFilePath(file);
 
         if (kind) {
           await vscode.commands.executeCommand('editor.action.fixAll', {

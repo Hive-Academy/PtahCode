@@ -251,6 +251,10 @@ import {
 import { buildDesktopNamespace } from './namespace-builders';
 import { describeApi, executeCode } from './mcp-core/code-execution.engine';
 import { runWithMcpRequestContext } from './mcp-core/mcp-request-context';
+import {
+  resolveContainedReadPath,
+  type WorkspaceReadGuardProvider,
+} from './namespace-builders/workspace-read-guard';
 import type { DiagnosticsCacheInvalidator } from '../diagnostics/diagnostics-cache-invalidator.service';
 import type { SurfaceStateService } from '../surface';
 import type {
@@ -890,6 +894,80 @@ describe('PtahAPIBuilder lane outcome reader caller-root gate', () => {
     );
     expect(laneEvidenceOutcomes).toHaveBeenCalledTimes(1);
   });
+});
+
+describe('PtahAPIBuilder read boundary of the AST and enrich namespaces', () => {
+  const OPEN_FOLDER = '/open-folder';
+  const SESSION_WORKTREE = '/session-worktree';
+  const OUTSIDE = '/elsewhere';
+
+  afterEach(() => jest.clearAllMocks());
+
+  /** The deps bag the builder hands to `builderName`, built in `context`. */
+  function depsOf(builderName: 'buildAstNamespace' | 'buildContextNamespace'): {
+    workspaceProvider: WorkspaceReadGuardProvider;
+    getHostWorkspaceRoots?: () => readonly string[];
+  } {
+    const mock = namespaceBuilders[builderName] as unknown as jest.Mock;
+    return mock.mock.calls[0][0];
+  }
+
+  function builderWithSession(): PtahAPIBuilder {
+    const rawProvider = makeRawWorkspaceProvider();
+    (rawProvider.getWorkspaceRoot as jest.Mock).mockReturnValue(OPEN_FOLDER);
+    (rawProvider.getWorkspaceFolders as jest.Mock).mockReturnValue([
+      OPEN_FOLDER,
+    ]);
+    const sessionManager = makeSessionManager();
+    sessionManager.getSessionWorkspace.mockImplementation((id: string) =>
+      id === 'tab-worktree' ? SESSION_WORKTREE : undefined,
+    );
+    return buildTestBuilder(rawProvider, sessionManager);
+  }
+
+  it.each(['buildAstNamespace', 'buildContextNamespace'] as const)(
+    '%s reads inside the workspace recorded for the calling session',
+    async (builderName) => {
+      const builder = builderWithSession();
+      await runWithMcpRequestContext(
+        { callerSessionId: 'tab-worktree' },
+        async () => {
+          builder.build();
+          const deps = depsOf(builderName);
+          await expect(
+            resolveContainedReadPath(
+              `${SESSION_WORKTREE}/src/a.ts`,
+              deps.workspaceProvider,
+              {
+                realpath: async (p) => p,
+                getHostWorkspaceRoots: deps.getHostWorkspaceRoots,
+              },
+            ),
+          ).resolves.toBe(`${SESSION_WORKTREE}/src/a.ts`);
+        },
+      );
+    },
+  );
+
+  it.each(['buildAstNamespace', 'buildContextNamespace'] as const)(
+    '%s refuses a root the caller declared outside the workspace',
+    async (builderName) => {
+      const builder = builderWithSession();
+      await runWithMcpRequestContext(
+        { callerWorkspaceRoot: OUTSIDE },
+        async () => {
+          builder.build();
+          const deps = depsOf(builderName);
+          await expect(
+            resolveContainedReadPath('src/a.ts', deps.workspaceProvider, {
+              realpath: async (p) => p,
+              getHostWorkspaceRoots: deps.getHostWorkspaceRoots,
+            }),
+          ).rejects.toThrow('resolves outside the workspace');
+        },
+      );
+    },
+  );
 });
 
 function makeRawWorkspaceProvider(): IWorkspaceProvider {
