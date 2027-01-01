@@ -12,6 +12,39 @@ import { join, resolve } from 'path';
 import { parse as parseYaml } from 'yaml';
 
 /**
+ * The shell steps run here need a POSIX `bash`, and some of them `jq`. Git for
+ * Windows has bash but no jq, so on such a computer the tests that run those
+ * steps would fail for a change that has nothing to do with them. There they
+ * are skipped, with the reason in their name. In CI (`CI` is set) they are
+ * never skipped: a runner that lacks the tool fails them with a clear message.
+ */
+const hasTool = (command: string): boolean =>
+  spawnSync('bash', ['-c', command], { stdio: 'ignore' }).status === 0;
+const HAS_BASH = hasTool('true');
+const HAS_JQ = HAS_BASH && hasTool('command -v jq');
+const IN_CI = !!process.env['CI'] && process.env['CI'] !== 'false';
+const shellIt = (tools: { jq: boolean }): typeof it => {
+  const missing = !HAS_BASH ? 'bash' : tools.jq && !HAS_JQ ? 'jq' : '';
+  if (!missing) return it;
+  return ((name: string, _fn?: unknown, timeout?: number) =>
+    IN_CI
+      ? it(
+          name,
+          () => {
+            throw new Error(
+              `${missing} is not installed on this CI runner, but this test runs a workflow shell step that needs it. CI never skips this test: install ${missing} on the runner.`,
+            );
+          },
+          timeout,
+        )
+      : it.skip(
+          `${name} [skipped: ${missing} not found on this computer; CI runs it]`,
+          () => undefined,
+          timeout,
+        )) as unknown as typeof it;
+};
+
+/**
  * `sync-release-branch.yml` only opens a pull request. It never merges one,
  * never pushes to a release branch, and never reads a repository secret.
  *
@@ -204,6 +237,9 @@ describe('sync-release-branch workflow: what it may do', () => {
 });
 
 describe('publish-electron gate: a merged sync pull request publishes nothing', () => {
+  // Skipped, with the reason in the name, when the shell step's tools are missing (never in CI).
+  const it = shellIt({ jq: true });
+
   const SHA = '0123456789abcdef0123456789abcdef01234567';
   const REPO = 'Hive-Academy/PtahCode';
   const GATE = PUBLISH.jobs['gate'];
@@ -428,7 +464,7 @@ esac
     }
   });
 
-  it('takes its inputs from the event: the exact expressions', () => {
+  test('takes its inputs from the event: the exact expressions', () => {
     expect(lookup.env?.['EVENT_NAME']).toBe('${{ github.event_name }}');
     expect(lookup.env?.['SHA']).toBe('${{ github.sha }}');
     expect(lookup.env?.['REPO']).toBe('${{ github.repository }}');
@@ -447,7 +483,7 @@ esac
     expect(broken.output).not.toContain('proceed=true');
   });
 
-  it('is read only: the token, the scopes and no checkout or secret', () => {
+  test('is read only: the token, the scopes and no checkout or secret', () => {
     expect(GATE.permissions).toEqual({
       contents: 'read',
       'pull-requests': 'read',
@@ -458,7 +494,7 @@ esac
     expect(JSON.stringify(GATE)).not.toContain('secrets.');
   });
 
-  it('uses the branch form that the sync workflow generates', () => {
+  test('uses the branch form that the sync workflow generates', () => {
     const pattern = new RegExp(lookup.env?.['SYNC_HEAD_PATTERN'] ?? '(');
     const generated = (step('sync').env?.['SYNC_BRANCH'] as string)
       .replace('${{ inputs.target }}', 'electron')
@@ -487,7 +523,7 @@ esac
       );
     };
 
-    it('lists the jobs, and every job except the gate needs it, directly or not', () => {
+    test('lists the jobs, and every job except the gate needs it, directly or not', () => {
       expect(Object.keys(PUBLISH.jobs)).toEqual([
         'gate',
         'prepare',
@@ -506,7 +542,7 @@ esac
       );
     });
 
-    it('lets no job run when its needed job was skipped or failed', () => {
+    test('lets no job run when its needed job was skipped or failed', () => {
       for (const job of Object.values(PUBLISH.jobs)) {
         expect(job.if ?? '').not.toMatch(
           /always\(\)|cancelled\(\)|failure\(\)|success\(\)/,
@@ -519,7 +555,7 @@ esac
     });
   });
 
-  it('skips the version-bump commit, a manual start and the schedule as before', () => {
+  test('skips the version-bump commit, a manual start and the schedule as before', () => {
     const gateIf = GATE.if as string;
     // The condition that `prepare` had on main, word for word.
     expect(gateIf.replace(/\s+/g, ' ').trim()).toBe(
@@ -535,11 +571,11 @@ esac
     expect(runs('', 'schedule')).toBe(true);
   });
 
-  it('does not decide by commit message text any more', () => {
+  test('does not decide by commit message text any more', () => {
     expect(PUBLISH_RAW).not.toContain('resync release/electron');
   });
 
-  it('keeps the concurrency group of main and says the known limit', () => {
+  test('keeps the concurrency group of main and says the known limit', () => {
     expect(PUBLISH.concurrency.group).toBe(
       "publish-electron-${{ (github.event_name == 'schedule' || github.event.inputs.dry-run == 'true') && 'dry-run' || 'publish' }}",
     );
@@ -548,6 +584,9 @@ esac
 });
 
 describe('sync-release-branch workflow: opening the pull request', () => {
+  // Skipped, with the reason in the name, when the shell step's tools are missing (never in CI).
+  const it = shellIt({ jq: false });
+
   const run = (nodeBody = '') => {
     const dir = mkdtempSync(join(tmpdir(), 'sync-pr-spec-'));
     try {
@@ -629,6 +668,9 @@ echo "https://github.com/Hive-Academy/PtahCode/pull/4242"
 });
 
 describe('sync-release-branch workflow: closing superseded pull requests', () => {
+  // Skipped, with the reason in the name, when the shell step's tools are missing (never in CI).
+  const it = shellIt({ jq: true });
+
   interface Pull {
     number: number;
     ref: string;
@@ -753,6 +795,9 @@ exit 2
 });
 
 describe('sync-release-branch workflow: the sync step on real git', () => {
+  // Skipped, with the reason in the name, when the shell step's tools are missing (never in CI).
+  const it = shellIt({ jq: false });
+
   let dir: string;
   let origin: string;
   let clone: string;
