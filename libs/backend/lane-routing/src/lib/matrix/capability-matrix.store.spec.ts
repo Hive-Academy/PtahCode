@@ -9,7 +9,10 @@ import {
   type Observation,
   type SourceRegistry,
 } from '@ptah-extension/shared';
-import type { IFileSystemProvider, IWorkspaceProvider } from '@ptah-extension/platform-core';
+import type {
+  IFileSystemProvider,
+  IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
 import {
   NEUTRAL_SCORE,
@@ -50,15 +53,33 @@ const SEED_NOTE = 'Test benchmark result';
 const SEED_SOURCE_REF = 'https://example.test/benchmark';
 
 function seedFixture(score = 80, effort?: 'high') {
-  const key = { sourceId: 'test', benchmarkModel: 'GLM-5', benchmarkEffort: effort ?? null };
+  const key = {
+    sourceId: 'test',
+    benchmarkModel: 'GLM-5',
+    benchmarkEffort: effort ?? null,
+  };
   return {
     schemaVersion: 1,
-    rows: [{
-      ...key, sourceRef: SEED_SOURCE_REF, sourceRow: effort ?? 'model', taskKind: 'implement',
-      asOf: '2026-02-17', fetchedAt: '2026-02-18', note: SEED_NOTE,
-      licenseId: 'NOASSERTION', value: { score },
-    }],
-    aliases: [{ ...key, evidenceRef: SEED_SOURCE_REF, targets: [{ family: 'z-ai', model: 'glm-5', effort }] }],
+    rows: [
+      {
+        ...key,
+        sourceRef: SEED_SOURCE_REF,
+        sourceRow: effort ?? 'model',
+        taskKind: 'implement',
+        asOf: '2026-02-17',
+        fetchedAt: '2026-02-18',
+        note: SEED_NOTE,
+        licenseId: 'NOASSERTION',
+        value: { score },
+      },
+    ],
+    aliases: [
+      {
+        ...key,
+        evidenceRef: SEED_SOURCE_REF,
+        targets: [{ family: 'z-ai', model: 'glm-5', effort }],
+      },
+    ],
   };
 }
 
@@ -112,11 +133,19 @@ class MemoryFiles implements IFileSystemProvider {
     return unsupported('stat');
   }
 
-  lstat(_path: string): Promise<never> { return unsupported('lstat'); }
-  realpath(_path: string): Promise<string> { return unsupported('realpath'); }
-  readFileBoundedNoFollow(_path: string, _maxBytes: number): Promise<never> { return unsupported('readFileBoundedNoFollow'); }
+  lstat(_path: string): Promise<never> {
+    return unsupported('lstat');
+  }
+  realpath(_path: string): Promise<string> {
+    return unsupported('realpath');
+  }
+  readFileBoundedNoFollow(_path: string, _maxBytes: number): Promise<never> {
+    return unsupported('readFileBoundedNoFollow');
+  }
 
-  rename(_source: string, _destination: string): Promise<void> { return unsupported('rename'); }
+  rename(_source: string, _destination: string): Promise<void> {
+    return unsupported('rename');
+  }
 
   delete(_path: string, _options?: { recursive?: boolean }): Promise<void> {
     return unsupported('delete');
@@ -291,7 +320,10 @@ function harness(
   warnings: string[];
 } {
   const files = new MemoryFiles();
-  files.files.set(join(options.home ?? HOME, 'routing', 'capability-seed.json'), JSON.stringify(seedFixture()));
+  files.files.set(
+    join(options.home ?? HOME, 'routing', 'capability-seed.json'),
+    JSON.stringify(seedFixture()),
+  );
   const { logger, warnings } = warningsOf();
   const store = new CapabilityMatrixStore({
     fileSystem: files,
@@ -349,21 +381,55 @@ function valueCell(cell: MatrixCell): ValueMatrixCell {
   return cell;
 }
 
+/**
+ * Pin the clock that `readMergedView()` reads. The store takes its own
+ * `Date.now()` there, while the fixtures are dated to `now`. On the real
+ * clock the local-derivation window (90 days) eventually drops every fixture
+ * run and the seed ages past its staleness limit.
+ */
+function pinClock(now: number): void {
+  let clock: jest.SpyInstance<number, []>;
+  beforeEach(() => {
+    clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+  });
+  afterEach(() => {
+    clock.mockRestore();
+  });
+}
+
 describe('CapabilityMatrixStore', () => {
+  pinClock(NOW);
+
   it('shows learned cells on a fresh read and does not create the user template', async () => {
-    const { store, files } = harness({ reader: outcomeReader({ summaries: deliveredRuns(5) }).reader });
+    const { store, files } = harness({
+      reader: outcomeReader({ summaries: deliveredRuns(5) }).reader,
+    });
     const view = await store.readMergedView();
-    const profile = view.profiles.find((entry) => entry.family === 'z-ai' && entry.model === 'glm-5');
-    expect(profile?.cells.implement).toMatchObject({ kind: 'value', source: 'local', sampleCount: 5 });
+    const profile = view.profiles.find(
+      (entry) => entry.family === 'z-ai' && entry.model === 'glm-5',
+    );
+    expect(profile?.cells.implement).toMatchObject({
+      kind: 'value',
+      source: 'local',
+      sampleCount: 5,
+    });
     expect(files.writes).toEqual([]);
   });
   it('reads a typed merged view with unknown cells and local sample counts', async () => {
-    const { store } = harness({ reader: outcomeReader({ summaries: deliveredRuns(5) }).reader });
+    const { store } = harness({
+      reader: outcomeReader({ summaries: deliveredRuns(5) }).reader,
+    });
     await load(store, [{ laneId: 'codex', subagent: false }]);
     const view = await store.readMergedView();
-    const profile = view.profiles.find((entry) => entry.family === 'z-ai' && entry.model === 'glm-5');
+    const profile = view.profiles.find(
+      (entry) => entry.family === 'z-ai' && entry.model === 'glm-5',
+    );
     expect(profile?.cells.plan).toEqual({ kind: 'unknown' });
-    expect(profile?.cells.implement).toMatchObject({ kind: 'value', source: 'local', sampleCount: 5 });
+    expect(profile?.cells.implement).toMatchObject({
+      kind: 'value',
+      source: 'local',
+      sampleCount: 5,
+    });
   });
   it('resolves an unseen family to the neutral score (Req 6.4)', async () => {
     const { store } = harness();
@@ -425,7 +491,11 @@ describe('CapabilityMatrixStore', () => {
     const exact = snapshot.resolve('z-ai', 'glm-5', 'implement');
     expect(exact.layers).toEqual({
       user: expect.objectContaining({ source: 'user', score: 42 }),
-      local: expect.objectContaining({ source: 'local', score: 87, sampleCount: 5 }),
+      local: expect.objectContaining({
+        source: 'local',
+        score: 87,
+        sampleCount: 5,
+      }),
       seed: expect.objectContaining({ source: 'seed', score: 80 }),
     });
     expect(exact.cell).toEqual(exact.layers?.user);
@@ -433,7 +503,9 @@ describe('CapabilityMatrixStore', () => {
       profileModel: FAMILY_PROFILE_MODEL,
       layers: { user: expect.objectContaining({ score: 70 }) },
     });
-    expect(snapshot.resolve('z-ai', 'missing', 'implement').layers?.seed).toBeUndefined();
+    expect(
+      snapshot.resolve('z-ai', 'missing', 'implement').layers?.seed,
+    ).toBeUndefined();
     expect(snapshot.resolve('z-ai', 'glm-5', 'plan').layers).toEqual({});
   });
 
@@ -441,46 +513,80 @@ describe('CapabilityMatrixStore', () => {
     const { store, files } = harness();
     const base = seedFixture();
     const high = seedFixture(95, 'high');
-    files.files.set(SEED_PATH, JSON.stringify({
-      ...base, rows: [...base.rows, ...high.rows], aliases: [...base.aliases, ...high.aliases],
-    }));
+    files.files.set(
+      SEED_PATH,
+      JSON.stringify({
+        ...base,
+        rows: [...base.rows, ...high.rows],
+        aliases: [...base.aliases, ...high.aliases],
+      }),
+    );
     writeUser(files, [
       profile('z-ai', 'glm-5', { implement: userCell(42), plan: userCell(73) }),
-      { ...profile('z-ai', 'glm-5', { implement: userCell(64) }), effort: 'high' },
-      { ...profile('z-ai', 'glm-5', { implement: userCell(35) }), effort: 'low' },
-      { ...profile('z-ai', 'effort-only', { implement: userCell(71) }), effort: 'high' },
+      {
+        ...profile('z-ai', 'glm-5', { implement: userCell(64) }),
+        effort: 'high',
+      },
+      {
+        ...profile('z-ai', 'glm-5', { implement: userCell(35) }),
+        effort: 'low',
+      },
+      {
+        ...profile('z-ai', 'effort-only', { implement: userCell(71) }),
+        effort: 'high',
+      },
     ]);
 
     const off = await load(store);
     const before = files.files.get(VIEW_PATH);
-    const on = await store.load({ nowMs: NOW, outcomeQueries: [], choice: true });
-    expect(on.resolvePair?.('z-ai', 'glm-5', 'implement', 'high')?.layers).toMatchObject({
+    const on = await store.load({
+      nowMs: NOW,
+      outcomeQueries: [],
+      choice: true,
+    });
+    expect(
+      on.resolvePair?.('z-ai', 'glm-5', 'implement', 'high')?.layers,
+    ).toMatchObject({
       user: { score: 64 },
       seed: { score: 95 },
     });
-    expect(on.resolvePair?.('z-ai', 'glm-5', 'plan', 'high')?.layers).toMatchObject({
+    expect(
+      on.resolvePair?.('z-ai', 'glm-5', 'plan', 'high')?.layers,
+    ).toMatchObject({
       user: { score: 73 },
     });
-    expect(on.resolvePair?.('z-ai', 'glm-5', 'implement', 'low')?.layers).toMatchObject({
+    expect(
+      on.resolvePair?.('z-ai', 'glm-5', 'implement', 'low')?.layers,
+    ).toMatchObject({
       user: { score: 35 },
       seed: { score: 80 },
     });
-    expect(on.resolvePair?.('z-ai', 'glm-5', 'implement', 'medium')?.layers).toMatchObject({
+    expect(
+      on.resolvePair?.('z-ai', 'glm-5', 'implement', 'medium')?.layers,
+    ).toMatchObject({
       user: { score: 42 },
       seed: { score: 80 },
     });
-    expect(on.resolvePair?.('z-ai', 'effort-only', 'implement', 'high')).toMatchObject({
+    expect(
+      on.resolvePair?.('z-ai', 'effort-only', 'implement', 'high'),
+    ).toMatchObject({
       score: 71,
       profileModel: 'effort-only',
     });
     expect(on.resolve('z-ai', 'effort-only', 'implement').noProfile).toBe(true);
     const ordinary = on.resolve('z-ai', 'glm-5', 'implement');
-    expect(ordinary.layers).toMatchObject({ user: { score: 42 }, seed: { score: 80 } });
+    expect(ordinary.layers).toMatchObject({
+      user: { score: 42 },
+      seed: { score: 80 },
+    });
     expect(off.resolve('z-ai', 'glm-5', 'implement')).toEqual(ordinary);
     expect(files.files.get(VIEW_PATH)).toBe(before);
     const view = await store.readMergedView();
     expect(view.profiles.map(({ model }) => model)).toEqual(['glm-5']);
-    expect(view.profiles[0]?.cells.implement).toMatchObject({ source: 'user', score: 42 });
+    expect(view.profiles[0]?.cells.implement).toMatchObject({
+      source: 'user',
+      score: 42,
+    });
     expect(on.evidence?.cells()).toEqual([]);
   });
 
@@ -824,7 +930,10 @@ describe('CapabilityMatrixStore', () => {
     ];
     const { reader, calls } = outcomeReader({ summaries });
     const { store } = harness({ reader });
-    const input = { nowMs: NOW, outcomeQueries: [{ laneId: 'codex', subagent: false }] };
+    const input = {
+      nowMs: NOW,
+      outcomeQueries: [{ laneId: 'codex', subagent: false }],
+    };
     const off = await store.load(input);
     const explicitOff = await store.load({ ...input, choice: false });
     const on = await store.load({ ...input, choice: true });
@@ -834,23 +943,47 @@ describe('CapabilityMatrixStore', () => {
       expect(snapshot.evidence).toBeUndefined();
       expect(snapshot.resolvePair).toBeDefined();
       expect(snapshot.outcomeFigures('codex', 'implement')).toEqual({
-        laneId: 'codex', taskKind: 'implement', delivered: 1, failed: 1,
+        laneId: 'codex',
+        taskKind: 'implement',
+        delivered: 1,
+        failed: 1,
       });
     }
     expect(on.outcomeFigures('codex', 'implement')).toBeNull();
     expect(on.outcomeFigures('codex', 'implement', 'glm-5', 'high')).toEqual({
-      laneId: 'codex', taskKind: 'implement', model: 'glm-5', effort: 'high', delivered: 1, failed: 0,
+      laneId: 'codex',
+      taskKind: 'implement',
+      model: 'glm-5',
+      effort: 'high',
+      delivered: 1,
+      failed: 0,
     });
     expect(on.outcomeFigures('codex', 'implement', 'glm-5', 'medium')).toEqual({
-      laneId: 'codex', taskKind: 'implement', model: 'glm-5', effort: 'medium', delivered: 0, failed: 1,
+      laneId: 'codex',
+      taskKind: 'implement',
+      model: 'glm-5',
+      effort: 'medium',
+      delivered: 0,
+      failed: 1,
     });
-    expect(on.evidence?.cell({ family: 'z-ai', model: 'glm-5', effort: 'high', taskKind: 'implement' })?.funnel)
-      .toMatchObject({ delivered: 1, failed: 0 });
+    expect(
+      on.evidence?.cell({
+        family: 'z-ai',
+        model: 'glm-5',
+        effort: 'high',
+        taskKind: 'implement',
+      })?.funnel,
+    ).toMatchObject({ delivered: 1, failed: 0 });
     expect(on.evidence?.routedRuns('codex', 'implement')).toBe(2);
-    expect(on.resolve('z-ai', 'glm-5', 'implement')).toEqual(off.resolve('z-ai', 'glm-5', 'implement'));
-    expect(calls).toEqual(Array.from({ length: 3 }, () => ({
-      laneId: 'codex', sinceMs: NOW - OUTCOME_WINDOW_MS,
-    })));
+    expect(on.resolve('z-ai', 'glm-5', 'implement')).toEqual(
+      off.resolve('z-ai', 'glm-5', 'implement'),
+    );
+    expect(calls).toEqual(
+      Array.from({ length: 3 }, () => ({
+        laneId: 'codex',
+        sinceMs: NOW - OUTCOME_WINDOW_MS,
+      })),
+    );
   });
 
   it('skips local cells when the outcome store is not persistent', async () => {
@@ -870,29 +1003,49 @@ describe('CapabilityMatrixStore', () => {
 
   it('flags seedStale only when a seed cell is past the staleness age (R10.3)', async () => {
     const { files } = harness();
-    const store = new CapabilityMatrixStore({ fileSystem: files, ptahHomeDir: HOME });
+    const store = new CapabilityMatrixStore({
+      fileSystem: files,
+      ptahHomeDir: HOME,
+    });
     const fresh = Date.parse('2026-02-20T00:00:00.000Z');
     expect(isStale('2026-02-17', fresh)).toBe(false);
     expect(isStale('2026-02-17', NOW)).toBe(true);
-    expect((await store.load({ nowMs: fresh, outcomeQueries: [] })).seedStale).toBe(false);
-    expect((await store.load({ nowMs: NOW, outcomeQueries: [] })).seedStale).toBe(true);
+    expect(
+      (await store.load({ nowMs: fresh, outcomeQueries: [] })).seedStale,
+    ).toBe(false);
+    expect(
+      (await store.load({ nowMs: NOW, outcomeQueries: [] })).seedStale,
+    ).toBe(true);
   });
 
   it('reports the unmatched seed profile in both direct catalog results and debug logs', async () => {
     const { files } = harness();
     const { logger } = warningsOf();
     const debug = jest.spyOn(logger, 'debug');
-    const store = new CapabilityMatrixStore({ fileSystem: files, ptahHomeDir: HOME, logger });
+    const store = new CapabilityMatrixStore({
+      fileSystem: files,
+      ptahHomeDir: HOME,
+      logger,
+    });
     files.files.set(SEED_PATH, JSON.stringify(seedFixture(80, 'high')));
     const result = await store.load({
       nowMs: NOW,
       outcomeQueries: [],
-      catalogLanes: [{ family: 'z-ai', modelIds: ['glm-5'], effortsByModel: new Map([['glm-5', ['medium']]]) }],
+      catalogLanes: [
+        {
+          family: 'z-ai',
+          modelIds: ['glm-5'],
+          effortsByModel: new Map([['glm-5', ['medium']]]),
+        },
+      ],
     });
     expect(result.reasons).toContain('seed-catalog-unmatched: z-ai/glm-5/high');
-    expect(debug).toHaveBeenCalledWith('[lane-routing] seed profiles with no installed lane', {
-      unmatched: ['z-ai/glm-5/high'],
-    });
+    expect(debug).toHaveBeenCalledWith(
+      '[lane-routing] seed profiles with no installed lane',
+      {
+        unmatched: ['z-ai/glm-5/high'],
+      },
+    );
   });
 
   it('names a missing or throwing outcome reader and still uses the seed', async () => {
@@ -960,23 +1113,36 @@ describe('CapabilityMatrixStore', () => {
     const { store, files, warnings } = harness();
     for (const score of [31, 65]) {
       const seed = seedFixture(score);
-      files.files.set(SEED_PATH, JSON.stringify({ ...seed, rows: [...seed.rows, {}, null] }));
+      files.files.set(
+        SEED_PATH,
+        JSON.stringify({ ...seed, rows: [...seed.rows, {}, null] }),
+      );
       const snapshot = await load(store);
       expect(snapshot.resolve('z-ai', 'glm-5', 'implement').score).toBe(score);
-      expect(snapshot.reasons).toContain('seed-invalid: capability-seed.json invalidRow=2');
-      expect(snapshot.reasons.some(reason => reason.includes('rows[1]'))).toBe(true);
+      expect(snapshot.reasons).toContain(
+        'seed-invalid: capability-seed.json invalidRow=2',
+      );
+      expect(
+        snapshot.reasons.some((reason) => reason.includes('rows[1]')),
+      ).toBe(true);
     }
-    expect(warnings.filter(message => message.includes('seed-invalid:'))).toHaveLength(1);
+    expect(
+      warnings.filter((message) => message.includes('seed-invalid:')),
+    ).toHaveLength(1);
   });
 
   it('retains the last user score across an invalid edit and reloads a repair', async () => {
     const { files, store } = harness();
     files.files.set(SEED_PATH, JSON.stringify(seedFixture(31)));
-    expect((await load(store)).resolve('z-ai', 'glm-5', 'implement').score).toBe(31);
+    expect(
+      (await load(store)).resolve('z-ai', 'glm-5', 'implement').score,
+    ).toBe(31);
     files.files.set(SEED_PATH, '{');
     const invalid = await load(store);
     expect(invalid.resolve('z-ai', 'glm-5', 'implement').score).toBe(31);
-    expect(invalid.reasons).toContain('seed-invalid: capability-seed.json unparseable JSON');
+    expect(invalid.reasons).toContain(
+      'seed-invalid: capability-seed.json unparseable JSON',
+    );
     files.files.set(SEED_PATH, JSON.stringify(seedFixture(65)));
     const repaired = await load(store);
     expect(repaired.resolve('z-ai', 'glm-5', 'implement').score).toBe(65);
@@ -987,26 +1153,44 @@ describe('CapabilityMatrixStore', () => {
     const { files, store } = harness();
     const profile = packagedMeasurements(NOW).profiles[0];
     if (!profile) throw new Error('expected packaged profile');
-    const taskKinds: readonly OutcomeTaskKind[] = ['implement', 'review', 'research', 'plan', 'docs'];
-    const task = taskKinds.find(kind => profile.cells[kind].kind === 'value');
+    const taskKinds: readonly OutcomeTaskKind[] = [
+      'implement',
+      'review',
+      'research',
+      'plan',
+      'docs',
+    ];
+    const task = taskKinds.find((kind) => profile.cells[kind].kind === 'value');
     if (!task) throw new Error('expected packaged score');
-    const resolvePackaged = (snapshot: CapabilityMatrixSnapshot) => profile.effort
-      ? snapshot.resolvePair?.(profile.family, profile.model, task, profile.effort)?.cell
-      : snapshot.resolve(profile.family, profile.model, task).cell;
+    const resolvePackaged = (snapshot: CapabilityMatrixSnapshot) =>
+      profile.effort
+        ? snapshot.resolvePair?.(
+            profile.family,
+            profile.model,
+            task,
+            profile.effort,
+          )?.cell
+        : snapshot.resolve(profile.family, profile.model, task).cell;
     const input = { nowMs: NOW, outcomeQueries: [], choice: true };
     files.files.set(SEED_PATH, '{');
     const first = await store.load(input);
-    expect(first.reasons).toContain('seed-invalid: capability-seed.json unparseable JSON');
+    expect(first.reasons).toContain(
+      'seed-invalid: capability-seed.json unparseable JSON',
+    );
     expect(resolvePackaged(first)).toEqual(profile.cells[task]);
     files.files.set(SEED_PATH, JSON.stringify(seedFixture(31)));
-    expect((await store.load(input)).resolve('z-ai', 'glm-5', 'implement').score).toBe(31);
+    expect(
+      (await store.load(input)).resolve('z-ai', 'glm-5', 'implement').score,
+    ).toBe(31);
     files.files.delete(SEED_PATH);
     const missing = await store.load(input);
     expect(missing.reasons).toEqual([OUTCOMES_READER_ABSENT_REASON]);
     expect(resolvePackaged(missing)).toEqual(profile.cells[task]);
     files.files.set(SEED_PATH, '{');
     const invalid = await store.load(input);
-    expect(invalid.reasons).toContain('seed-invalid: capability-seed.json unparseable JSON');
+    expect(invalid.reasons).toContain(
+      'seed-invalid: capability-seed.json unparseable JSON',
+    );
     expect(resolvePackaged(invalid)).toEqual(profile.cells[task]);
   });
 
@@ -1085,12 +1269,20 @@ function sources(
     version: 1,
     sources: [
       { id: 'ptah', kind: 'packaged', enabled: packaged, weight: 1 },
-      { id: 'local-file', kind: 'local', enabled, weight, document: { schemaVersion: 1, name: 'Private', rows } },
+      {
+        id: 'local-file',
+        kind: 'local',
+        enabled,
+        weight,
+        document: { schemaVersion: 1, name: 'Private', rows },
+      },
     ],
   };
 }
 
 describe('benchmark seed generations', () => {
+  pinClock(BENCHMARK_NOW);
+
   function generationHarness(reader?: LaneOutcomeReader) {
     const workspace = createMockWorkspaceProvider();
     let generation = 0;
@@ -1104,52 +1296,62 @@ describe('benchmark seed generations', () => {
     return { ...deps, workspace, set };
   }
 
-  const resolvePair = (snapshot: CapabilityMatrixSnapshot, task: OutcomeTaskKind = 'implement') =>
-    snapshot.resolvePair?.('codex', MODEL, task, 'max');
+  const resolvePair = (
+    snapshot: CapabilityMatrixSnapshot,
+    task: OutcomeTaskKind = 'implement',
+  ) => snapshot.resolvePair?.('codex', MODEL, task, 'max');
   const read = (store: CapabilityMatrixStore) => load(store, [], BENCHMARK_NOW);
 
   it('reports packaged coverage and the active override from the same read-only snapshot', async () => {
     const { store, files, workspace, set } = generationHarness();
     const registry = sources([], { packaged: false });
     await set(registry);
-    const packagedRows = CAPABILITY_SEED.priors.map(({ modelId, taskKind, asOf }) => ({
-      modelId, taskKind, asOf,
-    }));
-    const clock = jest.spyOn(Date, 'now').mockReturnValue(BENCHMARK_NOW);
-    try {
-      const disabled = await store.readMergedView();
-      expect(disabled.profiles).toEqual([]);
-      expect(disabled.benchmarkSources).toEqual(registry);
-      expect(disabled.packagedRows).toEqual(packagedRows);
-      expect(disabled.hasSeedOverride).toBe(false);
-      expect(disabled.staleBeforeMs).toBe(BENCHMARK_NOW - STALENESS_AGE_MS);
+    const packagedRows = CAPABILITY_SEED.priors.map(
+      ({ modelId, taskKind, asOf }) => ({
+        modelId,
+        taskKind,
+        asOf,
+      }),
+    );
+    const disabled = await store.readMergedView();
+    expect(disabled.profiles).toEqual([]);
+    expect(disabled.benchmarkSources).toEqual(registry);
+    expect(disabled.packagedRows).toEqual(packagedRows);
+    expect(disabled.hasSeedOverride).toBe(false);
+    expect(disabled.staleBeforeMs).toBe(BENCHMARK_NOW - STALENESS_AGE_MS);
 
-      files.files.set(SEED_PATH, JSON.stringify(seedFixture(91)));
-      const active = await store.readMergedView();
-      expect(active.hasSeedOverride).toBe(true);
-      expect(active.packagedRows).toEqual(packagedRows);
-      files.files.set(SEED_PATH, '{');
-      expect(await store.readMergedView()).toEqual(active);
-      files.files.delete(SEED_PATH);
-      expect(await store.readMergedView()).toEqual(disabled);
-      expect(workspace.getConfiguration).toHaveBeenCalledTimes(1);
-      expect(files.writes).toEqual([]);
-    } finally {
-      clock.mockRestore();
-    }
+    files.files.set(SEED_PATH, JSON.stringify(seedFixture(91)));
+    const active = await store.readMergedView();
+    expect(active.hasSeedOverride).toBe(true);
+    expect(active.packagedRows).toEqual(packagedRows);
+    files.files.set(SEED_PATH, '{');
+    expect(await store.readMergedView()).toEqual(active);
+    files.files.delete(SEED_PATH);
+    expect(await store.readMergedView()).toEqual(disabled);
+    expect(workspace.getConfiguration).toHaveBeenCalledTimes(1);
+    expect(files.writes).toEqual([]);
   });
 
   it('reads the registry once per generation and invalidates both matrix views', async () => {
     const { store, files, workspace, set } = generationHarness();
-    await set(sources([observation(), observation({ modelId: 'unrecognized-model', row: 'unknown' })]));
+    await set(
+      sources([
+        observation(),
+        observation({ modelId: 'unrecognized-model', row: 'unknown' }),
+      ]),
+    );
     const first = await read(store);
     const firstView = await store.readMergedView();
     expect(resolvePair(first)?.score).toBe(35);
     expect(firstView.benchmarkSources).toEqual(first.benchmarkSources);
     expect(firstView.unmatchedBySource).toEqual({ ptah: 0, 'local-file': 1 });
-    expect(firstView.profiles.map(({ model }) => model)).not.toContain('unrecognized-model');
+    expect(firstView.profiles.map(({ model }) => model)).not.toContain(
+      'unrecognized-model',
+    );
     const firstText = files.files.get(VIEW_PATH);
-    expect(firstText).not.toMatch(/private-row|private-source|benchmarkSources|unmatchedBySource|hasSeedOverride|packagedRows|staleBeforeMs/);
+    expect(firstText).not.toMatch(
+      /private-row|private-source|benchmarkSources|unmatchedBySource|hasSeedOverride|packagedRows|staleBeforeMs/,
+    );
     expect(workspace.getConfiguration).toHaveBeenCalledTimes(1);
 
     await set(sources([observation()], { weight: 1 }));
@@ -1157,7 +1359,9 @@ describe('benchmark seed generations', () => {
     expect(resolvePair(second)?.score).toBe(50);
     expect(resolvePair(first)?.score).toBe(35);
     expect(files.files.get(VIEW_PATH)).not.toBe(firstText);
-    expect((await store.readMergedView()).profiles).not.toEqual(firstView.profiles);
+    expect((await store.readMergedView()).profiles).not.toEqual(
+      firstView.profiles,
+    );
     expect(workspace.getConfiguration).toHaveBeenCalledTimes(2);
   });
 
@@ -1175,7 +1379,10 @@ describe('benchmark seed generations', () => {
       expect(resolvePair(invalid)).toEqual(resolvePair(accepted));
     }
     expect(files.writes).toHaveLength(writes);
-    expect(warnings).toEqual(['Packaged benchmark seed is due for review', INVALID_BENCHMARK_SOURCES]);
+    expect(warnings).toEqual([
+      'Packaged benchmark seed is due for review',
+      INVALID_BENCHMARK_SOURCES,
+    ]);
     expect(workspace.getConfiguration).toHaveBeenCalledTimes(2);
 
     await set(sources([observation()], { enabled: false }));
@@ -1209,35 +1416,60 @@ describe('benchmark seed generations', () => {
       return readFile(path);
     });
     await read(store);
-    expect(viewCell(files.files.get(VIEW_PATH) ?? '', 'codex', MODEL, 'review')['score']).toBe(90);
+    expect(
+      viewCell(files.files.get(VIEW_PATH) ?? '', 'codex', MODEL, 'review')[
+        'score'
+      ],
+    ).toBe(90);
   });
 
   it('keeps family review overrides alongside inherited implement benchmarks', async () => {
     const { store, files } = generationHarness();
-    const family = profile('codex', FAMILY_PROFILE_MODEL, { review: userCell(90) });
+    const family = profile('codex', FAMILY_PROFILE_MODEL, {
+      review: userCell(90),
+    });
     const model = 'gpt-6.3-astra';
     const input = { nowMs: BENCHMARK_NOW, outcomeQueries: [], choice: true };
     writeUser(files, [family]);
     const snapshot = await store.load(input);
-    expect(snapshot.resolve('codex', model, 'implement').strength).toBeDefined();
+    expect(
+      snapshot.resolve('codex', model, 'implement').strength,
+    ).toBeDefined();
     expect(snapshot.resolve('codex', model, 'review').score).toBe(90);
-    expect(snapshot.resolvePair?.('codex', model, 'review', 'max')?.score).toBe(90);
-    writeUser(files, [family, profile('codex', model, { review: userCell(72) })]);
-    expect((await store.load(input)).resolve('codex', model, 'review').score).toBe(72);
+    expect(snapshot.resolvePair?.('codex', model, 'review', 'max')?.score).toBe(
+      90,
+    );
+    writeUser(files, [
+      family,
+      profile('codex', model, { review: userCell(72) }),
+    ]);
+    expect(
+      (await store.load(input)).resolve('codex', model, 'review').score,
+    ).toBe(72);
   });
 
   it('ignores a late finalizer even when the newer view needed no write', async () => {
     const { store, files } = generationHarness();
-    const score = (value: number) => writeUser(files, [profile('codex', MODEL, { review: userCell(value) })]);
+    const score = (value: number) =>
+      writeUser(files, [profile('codex', MODEL, { review: userCell(value) })]);
     score(90);
     await read(store);
     score(60);
-    const finalize = await store.prepareRoute({ nowMs: BENCHMARK_NOW, outcomeQueries: [] });
+    const finalize = await store.prepareRoute({
+      nowMs: BENCHMARK_NOW,
+      outcomeQueries: [],
+    });
     score(90);
     await read(store);
-    expect(finalize(undefined).resolve('codex', MODEL, 'review').score).toBe(60);
+    expect(finalize(undefined).resolve('codex', MODEL, 'review').score).toBe(
+      60,
+    );
     await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(viewCell(files.files.get(VIEW_PATH) ?? '', 'codex', MODEL, 'review')['score']).toBe(90);
+    expect(
+      viewCell(files.files.get(VIEW_PATH) ?? '', 'codex', MODEL, 'review')[
+        'score'
+      ],
+    ).toBe(90);
   });
 
   it('preserves the weak packaged prior only in off-mode ranking', async () => {
@@ -1247,21 +1479,29 @@ describe('benchmark seed generations', () => {
     const off = await store.load({ ...input, choice: false });
     const on = await store.load({ ...input, choice: true });
     expect(off.resolve('codex', model, 'implement').score).toBe(35);
-    expect(off.resolvePair?.('codex', model, 'implement', 'max')?.score).toBe(35);
+    expect(off.resolvePair?.('codex', model, 'implement', 'max')?.score).toBe(
+      35,
+    );
     expect(on.resolve('codex', model, 'implement').score).toBe(43);
-    expect(on.resolvePair?.('codex', model, 'implement', 'max')?.score).toBe(35);
+    expect(on.resolvePair?.('codex', model, 'implement', 'max')?.score).toBe(
+      35,
+    );
   });
 
   it('keeps an older in-flight load from overwriting the new registry view', async () => {
-    let complete: (rows: readonly LaneOutcomeSummary[]) => void = () => undefined;
-    const pending = new Promise<readonly LaneOutcomeSummary[]>((resolve) => { complete = resolve; });
+    let complete: (rows: readonly LaneOutcomeSummary[]) => void = () =>
+      undefined;
+    const pending = new Promise<readonly LaneOutcomeSummary[]>((resolve) => {
+      complete = resolve;
+    });
     const { store, set, files } = generationHarness({
       ...outcomeReader({}).reader,
       recentOutcomes: () => pending,
     });
     await set(sources([observation()]));
     const first = store.load({
-      nowMs: BENCHMARK_NOW, outcomeQueries: [{ laneId: 'codex', subagent: false }],
+      nowMs: BENCHMARK_NOW,
+      outcomeQueries: [{ laneId: 'codex', subagent: false }],
     });
     await store.readMergedView();
     await set(sources([], { packaged: false }));
@@ -1278,10 +1518,13 @@ describe('benchmark seed generations', () => {
     await set(sources([row], { packaged: false }));
     const cutoff = Date.parse(row.asOf) + STALENESS_AGE_MS;
     expect(resolvePair(await load(store, [], cutoff))).toMatchObject({
-      score: 80, strength: { confidence: 1, tags: ['backend'] },
+      score: 80,
+      strength: { confidence: 1, tags: ['backend'] },
     });
     expect(resolvePair(await load(store, [], cutoff + 1))).toMatchObject({
-      score: 58, strength: { confidence: 0.25, tags: [] }, cell: { stale: true },
+      score: 58,
+      strength: { confidence: 0.25, tags: [] },
+      cell: { stale: true },
     });
     expect(workspace.getConfiguration).toHaveBeenCalledTimes(1);
   });
@@ -1291,11 +1534,21 @@ describe('benchmark seed generations', () => {
     const input = { nowMs: BENCHMARK_NOW, outcomeQueries: [] };
     const supported = await store.load({
       ...input,
-      catalogLanes: [{ family: 'codex', modelIds: [MODEL], effortsByModel: new Map([[MODEL, ['low']]]) }],
+      catalogLanes: [
+        {
+          family: 'codex',
+          modelIds: [MODEL],
+          effortsByModel: new Map([[MODEL, ['low']]]),
+        },
+      ],
     });
-    expect(supported.resolvePair?.('codex', MODEL, 'implement', 'low')).toMatchObject({ score: 50, noProfile: true });
+    expect(
+      supported.resolvePair?.('codex', MODEL, 'implement', 'low'),
+    ).toMatchObject({ score: 50, noProfile: true });
     const unrestricted = await store.load(input);
-    expect(unrestricted.resolvePair?.('codex', MODEL, 'implement', 'low')).toMatchObject({ score: 65 });
+    expect(
+      unrestricted.resolvePair?.('codex', MODEL, 'implement', 'low'),
+    ).toMatchObject({ score: 65 });
   });
 
   it('loads changes on hosts that expose only configuration events', async () => {
@@ -1303,7 +1556,11 @@ describe('benchmark seed generations', () => {
     const { store, files } = harness({ workspace });
     files.files.delete(SEED_PATH);
     expect(resolvePair(await read(store))?.score).toBe(80);
-    await workspace.setConfiguration('ptah', BENCHMARK_KEY, sources([], { packaged: false }));
+    await workspace.setConfiguration(
+      'ptah',
+      BENCHMARK_KEY,
+      sources([], { packaged: false }),
+    );
     workspace.__state.fireConfigurationChange('ptah.unrelated');
     expect(resolvePair(await read(store))?.score).toBe(80);
     workspace.__state.fireConfigurationChange(`ptah.${BENCHMARK_KEY}`);
@@ -1313,17 +1570,34 @@ describe('benchmark seed generations', () => {
 
   it('keeps an override wildcard ahead of pair imports and restores configured weights on deletion', async () => {
     const { store, files, set } = generationHarness();
-    await set(sources([
-      observation(),
-      observation({ taskKind: 'review', rank: 1, row: 'review', tags: ['review'] }),
-    ]));
+    await set(
+      sources([
+        observation(),
+        observation({
+          taskKind: 'review',
+          rank: 1,
+          row: 'review',
+          tags: ['review'],
+        }),
+      ]),
+    );
     const override = seedFixture(91);
-    override.aliases[0].targets = [{ family: 'codex', model: MODEL, effort: undefined }];
+    override.aliases[0].targets = [
+      { family: 'codex', model: MODEL, effort: undefined },
+    ];
     files.files.set(SEED_PATH, JSON.stringify(override));
     const first = await read(store);
-    expect(resolvePair(first)).toMatchObject({ score: 91, cell: { sourceRef: SEED_SOURCE_REF } });
-    expect(resolvePair(first, 'review')).toMatchObject({ score: 80, strength: { tags: ['review'] } });
-    expect(first.resolve('codex', 'gpt-6.2-sol', 'implement').noProfile).toBe(true);
+    expect(resolvePair(first)).toMatchObject({
+      score: 91,
+      cell: { sourceRef: SEED_SOURCE_REF },
+    });
+    expect(resolvePair(first, 'review')).toMatchObject({
+      score: 80,
+      strength: { tags: ['review'] },
+    });
+    expect(first.resolve('codex', 'gpt-6.2-sol', 'implement').noProfile).toBe(
+      true,
+    );
     files.files.set(SEED_PATH, '{');
     expect(resolvePair(await read(store))?.score).toBe(91);
     files.files.delete(SEED_PATH);
@@ -1335,17 +1609,41 @@ describe('benchmark seed generations', () => {
   it('feeds the same pair prior into local smoothing and suppresses strength metadata under a user cell', async () => {
     const model = { family: 'codex', model: MODEL };
     const run = summary({
-      ...model, runId: 'imported-prior', taskKind: 'implement', verdict: 'delivered',
-      endedAt: BENCHMARK_NOW - 1000, effort: 'max',
+      ...model,
+      runId: 'imported-prior',
+      taskKind: 'implement',
+      verdict: 'delivered',
+      endedAt: BENCHMARK_NOW - 1000,
+      effort: 'max',
     });
-    const { store, files, set } = generationHarness(outcomeReader({ summaries: [run] }).reader);
-    await set(sources([observation({ rank: 1, tags: ['backend'] })], { packaged: false }));
-    const input = { nowMs: BENCHMARK_NOW, outcomeQueries: [{ laneId: 'codex', subagent: false }], choice: true };
+    const { store, files, set } = generationHarness(
+      outcomeReader({ summaries: [run] }).reader,
+    );
+    await set(
+      sources([observation({ rank: 1, tags: ['backend'] })], {
+        packaged: false,
+      }),
+    );
+    const input = {
+      nowMs: BENCHMARK_NOW,
+      outcomeQueries: [{ laneId: 'codex', subagent: false }],
+      choice: true,
+    };
     const snapshot = await store.load(input);
-    expect(resolvePair(snapshot)).toMatchObject({ score: 80, strength: { tags: ['backend'] } });
-    expect(snapshot.evidence?.cell({ ...model, effort: 'max', taskKind: 'implement' })?.local?.score)
-      .toBeGreaterThan(80);
-    writeUser(files, [{ ...model, cells: { ...unknownCells(), implement: userCell(25) } }]);
+    expect(resolvePair(snapshot)).toMatchObject({
+      score: 80,
+      strength: { tags: ['backend'] },
+    });
+    expect(
+      snapshot.evidence?.cell({
+        ...model,
+        effort: 'max',
+        taskKind: 'implement',
+      })?.local?.score,
+    ).toBeGreaterThan(80);
+    writeUser(files, [
+      { ...model, cells: { ...unknownCells(), implement: userCell(25) } },
+    ]);
     const explicit = resolvePair(await store.load(input));
     expect(explicit).toMatchObject({ score: 25, cell: { source: 'user' } });
     expect(explicit?.strength).toBeUndefined();
