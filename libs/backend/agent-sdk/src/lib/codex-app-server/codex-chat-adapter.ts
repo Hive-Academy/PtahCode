@@ -5,6 +5,7 @@ import {
 } from './codex-chat-turn-stream';
 import type { NativeChatAdapter } from './routing-agent-adapter';
 import type { SessionTurnStateRegistry } from '../helpers/session-turn-state.registry';
+import type { SessionEndCallbackRegistry } from '../helpers/session-end-callback-registry';
 import type { SessionIdResolvedCallbackRegistry } from '../helpers/session-id-resolved-callback-registry';
 import type { SdkAdapterEvents } from '../helpers/sdk-adapter-events.service';
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -370,7 +371,11 @@ export class CodexChatAdapter implements NativeChatAdapter {
     private readonly ports: CodexChatAdapterPorts,
     private readonly turnState: Pick<
       SessionTurnStateRegistry,
-      'markGenerating' | 'settleTurn' | 'recordFailure' | 'forceIdle' | 'openTurn'
+      | 'markGenerating'
+      | 'settleTurn'
+      | 'recordFailure'
+      | 'forceIdle'
+      | 'openTurn'
     >,
     private readonly sessionIdResolvedRegistry?: Pick<
       SessionIdResolvedCallbackRegistry,
@@ -385,6 +390,11 @@ export class CodexChatAdapter implements NativeChatAdapter {
       SdkAdapterEvents,
       'emitTurnEnded' | 'emitTurnFailed'
     >,
+    /** Told when a closed tab ends a session, as Claude and Pi sessions do. */
+    private readonly sessionEndRegistry?: Pick<
+      SessionEndCallbackRegistry,
+      'notifyAll'
+    >,
   ) {
     this.peerQueue = new CodexChatPeerQueue(this.ports.logger);
     this.controls = new CodexChatSessionControls({
@@ -398,6 +408,12 @@ export class CodexChatAdapter implements NativeChatAdapter {
       close: (session) => this.close(session),
       interruptCurrentTurn: (id) => this.interruptCurrentTurn(id),
       compactionStart: () => this.compactionStart,
+      ended: (session, cause) =>
+        this.sessionEndRegistry?.notifyAll({
+          sessionId: session.id,
+          workspaceRoot: session.profile.cwd,
+          cause,
+        }),
     });
   }
   get providerId() {
@@ -1520,8 +1536,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
         ...(this.turnLifecycle
           ? {
               turnLifecycle: {
-                turnEnded: (event) =>
-                  this.turnLifecycle?.emitTurnEnded(event),
+                turnEnded: (event) => this.turnLifecycle?.emitTurnEnded(event),
                 turnFailed: (event) =>
                   this.turnLifecycle?.emitTurnFailed(event),
               },

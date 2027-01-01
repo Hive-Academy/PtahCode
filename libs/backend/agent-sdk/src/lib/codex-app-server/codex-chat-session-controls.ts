@@ -27,10 +27,18 @@ export type TrackedSession = Session & {
 
 interface SessionControlsDependencies {
   readonly sessions: Map<SessionId, TrackedSession>;
-  readonly opening: Map<string, { cancelled: boolean; abortController: AbortController }>;
+  readonly opening: Map<
+    string,
+    { cancelled: boolean; abortController: AbortController }
+  >;
   readonly ports: Pick<
     CodexChatAdapterPorts,
-    'sessions' | 'callbacks' | 'publish' | 'logger' | 'persistChildUserLevel' | 'notifyLevelChange'
+    | 'sessions'
+    | 'callbacks'
+    | 'publish'
+    | 'logger'
+    | 'persistChildUserLevel'
+    | 'notifyLevelChange'
   >;
   session(id: SessionId): TrackedSession;
   unsupported(operation: string): never;
@@ -40,6 +48,7 @@ interface SessionControlsDependencies {
   interruptCurrentTurn(id: SessionId): Promise<boolean>;
   compactionStart():
     Parameters<IAgentAdapter['setCompactionStartCallback']>[0] | undefined;
+  ended?(session: TrackedSession, cause: SessionEndCause): void;
 }
 
 /** Session lifecycle and native controls; the adapter retains the public surface. */
@@ -167,8 +176,14 @@ export class CodexChatSessionControls {
     if (accepted) session.blocked = false;
     return accepted;
   }
-  async interruptSession(id: SessionId, cause?: SessionEndCause): Promise<void> {
-    const hardStop = cause === 'parent-stop' || cause === 'user-stop';
+  async interruptSession(
+    id: SessionId,
+    cause?: SessionEndCause,
+  ): Promise<void> {
+    // Closing the tab ends the session on every runtime: nobody is left to
+    // drive it, and a session that stays live opens its tab again on a reload.
+    const hardStop =
+      cause === 'parent-stop' || cause === 'user-stop' || cause === 'tab-close';
     const opening = this.deps.opening.get(id);
     if (opening) {
       opening.cancelled = true;
@@ -179,27 +194,47 @@ export class CodexChatSessionControls {
     if (!session) return;
     if (!session.busy) {
       session.context.cancelPendingUserInput?.();
-      if (hardStop) await this.deps.close(session);
+      if (hardStop) await this.closeFor(session, cause);
       return;
     }
-    if (session.stopRequested) return;
+    if (session.stopRequested) {
+      // An earlier soft stop keeps the session; a closed tab must not.
+      if (cause === 'tab-close') await this.closeFor(session, cause);
+      return;
+    }
     session.stopRequested = true;
     try {
       const accepted = await this.deps.interruptCurrentTurn(id);
       if (!accepted) {
-        if (!session.busy) return;
+        if (!session.busy) {
+          // The turn ended on its own first: treat it as the idle case.
+          if (hardStop) await this.closeFor(session, cause);
+          return;
+        }
         this.deps.ports.logger.warn(
           '[CodexChatAdapter] turn interrupt was refused; closing context.',
           { sessionId: id },
         );
-        await this.deps.close(session);
+        await this.closeFor(session, cause);
         return;
       }
       if (session.turnId) session.sink.endTurn(id, session.turnId);
-      if (hardStop) await this.deps.close(session);
+      if (hardStop) await this.closeFor(session, cause);
     } catch (error) {
-      await this.deps.close(session);
+      await this.closeFor(session, cause);
       throw error;
+    }
+  }
+  /** Close for an interrupt. Only a closed tab is announced as a session end. */
+  private async closeFor(
+    session: TrackedSession,
+    cause?: SessionEndCause,
+  ): Promise<void> {
+    const held = this.deps.sessions.get(session.id) === session;
+    try {
+      await this.deps.close(session);
+    } finally {
+      if (held && cause === 'tab-close') this.deps.ended?.(session, cause);
     }
   }
   async executeSlashCommand(
@@ -271,7 +306,10 @@ export class CodexChatSessionControls {
     this.deps.ports.notifyLevelChange?.(session.id, permissionLevel, source);
     if (source !== 'user') return;
     try {
-      await this.deps.ports.persistChildUserLevel?.(session.id, permissionLevel);
+      await this.deps.ports.persistChildUserLevel?.(
+        session.id,
+        permissionLevel,
+      );
     } catch (error) {
       // degradation-audit: reported - the live level applies; only its persistence failed.
       this.deps.ports.logger.warn(

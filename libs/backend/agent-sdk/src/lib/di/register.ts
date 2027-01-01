@@ -1506,6 +1506,11 @@ export function registerCodexChatServices(
         c.isRegistered(SDK_TOKENS.SDK_ADAPTER_EVENTS, true)
           ? c.resolve<SdkAdapterEvents>(SDK_TOKENS.SDK_ADAPTER_EVENTS)
           : undefined,
+        c.isRegistered(SDK_TOKENS.SDK_SESSION_END_CALLBACK_REGISTRY, true)
+          ? c.resolve<SessionEndCallbackRegistry>(
+              SDK_TOKENS.SDK_SESSION_END_CALLBACK_REGISTRY,
+            )
+          : undefined,
       );
     }),
   });

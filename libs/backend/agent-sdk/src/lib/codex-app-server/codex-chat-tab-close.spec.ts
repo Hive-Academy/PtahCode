@@ -1,0 +1,191 @@
+import 'reflect-metadata';
+import { SessionId, type SessionEndCause } from '@ptah-extension/shared';
+import { createMockLogger } from '@ptah-extension/shared/testing';
+import { SessionTurnStateRegistry } from '../helpers/session-turn-state.registry';
+import {
+  CodexChatAdapter,
+  type CodexChatAdapterPorts,
+} from './codex-chat-adapter';
+
+const id = SessionId.from('11111111-1111-4111-8111-111111111111');
+const tabId = SessionId.from('22222222-2222-4222-8222-222222222222');
+const identity = {
+  contextId: 'context',
+  threadId: id,
+  processGeneration: 1,
+  normalizedHome: '/home',
+  workspaceId: '/workspace',
+  providerId: 'openai-codex',
+  profileFingerprint: 'fp',
+};
+
+/** Only the ports that one open, one turn and one close use. */
+function setup() {
+  const context = {
+    identity,
+    turnPermissionLevel: 'ask',
+    events: jest.fn(async function* (): AsyncGenerator<unknown> {
+      yield {
+        ...identity,
+        turnId: 'turn',
+        sequence: 2,
+        type: 'terminal',
+        status: 'completed',
+      };
+    }),
+    startTurn: jest.fn(async () => ({
+      threadId: id,
+      turnId: 'turn',
+      revision: 1,
+    })),
+    interrupt: jest.fn(async () => true),
+    updateNextTurn: jest.fn(),
+    compact: jest.fn(),
+    steer: jest.fn(),
+    listModels: jest.fn(),
+    close: jest.fn(async () => undefined),
+  };
+  const ports = {
+    driver: { admit: async () => ({ release: jest.fn() }) },
+    checkOptions: jest.fn(),
+    logger: createMockLogger(),
+    resolveBilling: async () => ({ billingMode: 'subscription' }),
+    profile: async () => ({
+      profile: {
+        ...identity,
+        consumer: 'chat',
+        cwd: '/workspace/worktree',
+        model: 'gpt',
+        permissionLevel: 'ask',
+        instructionSources: [],
+        mcpServers: [],
+        attachments: [],
+      },
+    }),
+    createScope: () => ({ container: {}, dispose: jest.fn() }),
+    resolveRuntime: () => ({ open: async () => context }),
+    metadata: { save: jest.fn(), completedTurn: jest.fn() },
+    approvals: { register: jest.fn(), unregister: jest.fn() },
+    callbacks: () => ({
+      result: jest.fn(),
+      live: jest.fn(),
+      content: jest.fn(),
+      error: jest.fn(),
+    }),
+    publish: jest.fn(),
+  } as unknown as CodexChatAdapterPorts;
+  const notifyAll = jest.fn();
+  const adapter = new CodexChatAdapter(
+    ports,
+    new SessionTurnStateRegistry(),
+    undefined,
+    undefined,
+    { notifyAll },
+  );
+  return { adapter, context, notifyAll };
+}
+
+async function idleSession() {
+  const h = setup();
+  for await (const event of await h.adapter.startChatSession({ tabId }))
+    void event;
+  expect(h.adapter.isSessionActive(id)).toBe(true);
+  return h;
+}
+
+const ended = {
+  sessionId: id,
+  workspaceRoot: '/workspace/worktree',
+  cause: 'tab-close',
+};
+
+describe('Codex chat tab close', () => {
+  it('ends an idle session and announces the end once', async () => {
+    const { adapter, context, notifyAll } = await idleSession();
+
+    await adapter.interruptSession(id, 'tab-close');
+    await adapter.interruptSession(id, 'tab-close');
+
+    expect(adapter.isSessionActive(id)).toBe(false);
+    expect(context.close).toHaveBeenCalledTimes(1);
+    expect(notifyAll.mock.calls).toEqual([[ended]]);
+  });
+
+  async function busySession() {
+    const h = setup();
+    h.context.events.mockImplementation(async function* () {
+      yield {
+        ...identity,
+        turnId: 'turn',
+        sequence: 1,
+        type: 'textDelta',
+        itemId: 'item',
+        delta: 'hello',
+      };
+      await new Promise<void>(() => undefined);
+    });
+    const stream = await h.adapter.startChatSession({ tabId });
+    await stream[Symbol.asyncIterator]().next();
+    expect(h.adapter.canSendFollowUp(id)).toBe(false);
+    return h;
+  }
+
+  it('interrupts the turn of a busy session and then ends the session', async () => {
+    const h = await busySession();
+
+    await h.adapter.interruptSession(id, 'tab-close');
+
+    expect(h.context.interrupt).toHaveBeenCalledWith('turn');
+    expect(h.context.close).toHaveBeenCalledTimes(1);
+    expect(h.adapter.isSessionActive(id)).toBe(false);
+    expect(h.notifyAll.mock.calls).toEqual([[ended]]);
+  });
+
+  it('ends a busy session whose soft stop is still pending', async () => {
+    const h = await busySession();
+    h.context.interrupt.mockImplementation(
+      () => new Promise<boolean>(() => undefined),
+    );
+    void h.adapter.interruptSession(id, 'internal-abort');
+
+    await h.adapter.interruptSession(id, 'tab-close');
+
+    expect(h.adapter.isSessionActive(id)).toBe(false);
+    expect(h.notifyAll.mock.calls).toEqual([[ended]]);
+  });
+
+  it('announces the end once when the close itself fails', async () => {
+    const h = await busySession();
+    h.context.close.mockRejectedValue(new Error('pipe broken'));
+
+    await expect(
+      h.adapter.interruptSession(id, 'tab-close'),
+    ).rejects.toMatchObject({ code: 'runtime-failed' });
+
+    expect(h.adapter.isSessionActive(id)).toBe(false);
+    expect(h.notifyAll.mock.calls).toEqual([[ended]]);
+  });
+
+  it.each<SessionEndCause | undefined>([undefined, 'internal-abort'])(
+    'keeps an idle session live for the cause %s',
+    async (cause) => {
+      const { adapter, context, notifyAll } = await idleSession();
+
+      await adapter.interruptSession(id, cause);
+
+      expect(adapter.isSessionActive(id)).toBe(true);
+      expect(context.close).not.toHaveBeenCalled();
+      expect(notifyAll).not.toHaveBeenCalled();
+      await adapter.closeSession(id);
+    },
+  );
+
+  it('does not announce a stop that is not a tab close', async () => {
+    const { adapter, notifyAll } = await idleSession();
+
+    await adapter.interruptSession(id, 'user-stop');
+
+    expect(adapter.isSessionActive(id)).toBe(false);
+    expect(notifyAll).not.toHaveBeenCalled();
+  });
+});
