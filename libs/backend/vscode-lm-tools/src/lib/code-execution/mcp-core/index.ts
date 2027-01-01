@@ -9,7 +9,10 @@
 
 export * from './types/mcp-protocol.types';
 export * from './types/mcp-transport.types';
-export { composeEffectiveToolList, type EffectiveToolListDependencies } from './effective-tool-list';
+export {
+  composeEffectiveToolList,
+  type EffectiveToolListDependencies,
+} from './effective-tool-list';
 
 export {
   buildExecuteCodeTool,
@@ -37,6 +40,7 @@ export {
 export {
   runWithMcpRequestContext,
   getCallerSessionId,
+  getCallerSpawnRoot,
   getCallerWorkspaceRoot,
   isMcpRequestInFlight,
   type McpRequestContext,

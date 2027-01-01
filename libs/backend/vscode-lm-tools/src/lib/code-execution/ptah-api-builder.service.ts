@@ -149,6 +149,7 @@ import { withAppsNamespaceProfile } from './mcp-core/mcp-tool-profile';
 import {
   getCallerToolProfile,
   getCallerSessionId,
+  getCallerSpawnRoot,
   getCallerWorkspaceRoot,
 } from './mcp-core/mcp-request-context';
 import { resolveSessionWorkspaceRoot as resolveWorkspaceRootWithPrecedence } from './workspace-root-resolver';
@@ -754,9 +755,10 @@ export class PtahAPIBuilder {
       contextEnrichment: this.contextEnrichment,
       dependencyGraph: this.dependencyGraph,
       workspaceProvider: sessionAwareWorkspaceProvider,
-      // Containment boundary of `enrichFile`: the host's own roots, so a root
-      // the caller declared in its MCP URL never widens it.
-      getHostWorkspaceRoots: () => this.getHostWorkspaceRoots(),
+      // Containment boundary of `enrichFile`: the host's own roots plus the
+      // root the host bound to the caller's lane credential, so a root the
+      // caller declared in its MCP URL never widens it.
+      getHostWorkspaceRoots: () => this.getCallerReadRoots(),
       fileSystemProvider: this.fileSystemProvider,
       logger: this.logger,
     };
@@ -767,7 +769,7 @@ export class PtahAPIBuilder {
       fileSystemProvider: this.fileSystemProvider,
       workspaceProvider: sessionAwareWorkspaceProvider,
       // As in `analysisDeps`: the containment boundary of every AST read.
-      getHostWorkspaceRoots: () => this.getHostWorkspaceRoots(),
+      getHostWorkspaceRoots: () => this.getCallerReadRoots(),
     };
     const getWorkspaceRootLazy = () => this.getWorkspaceRoot();
     const orchestrationDeps = {
@@ -1423,6 +1425,18 @@ export class PtahAPIBuilder {
       ...(sessionRoot ? [sessionRoot] : []),
       ...this.workspaceProvider.getWorkspaceFolders(),
     ].filter((root) => typeof root === 'string' && root.trim() !== '');
+  }
+
+  /**
+   * Roots the path-taking AST and context reads may read for the current
+   * caller: {@link getHostWorkspaceRoots} plus the working directory the host
+   * bound to the caller's lane credential at spawn time. That root is read
+   * from the call's own context, so another lane's root is never included.
+   */
+  private getCallerReadRoots(): string[] {
+    const spawnRoot = getCallerSpawnRoot();
+    const hostRoots = this.getHostWorkspaceRoots();
+    return spawnRoot ? [...hostRoots, spawnRoot] : hostRoots;
   }
 
   /**

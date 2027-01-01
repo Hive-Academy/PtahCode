@@ -49,6 +49,8 @@ export interface McpRequestContext {
    * stdio calls, which stay privileged. Later checks read this value.
    */
   readonly callerBinding?: McpCallerBinding;
+  /** Canonical agent cwd checked against open folders and their worktrees. */
+  readonly validatedSpawnRoot?: string;
   /** Privilege copied from the binding. Absent means privileged. */
   readonly callerCapability?: McpCallerCapability;
   /** Authenticated HTTP connection owner, stamped by the transport. */
@@ -109,6 +111,16 @@ export function getCallerWorkspaceRoot(): string | undefined {
   return storage.getStore()?.callerWorkspaceRoot;
 }
 
+/** Pin a search provider to the directory that passed the navigation check. */
+export function withCheckedSearchRoot<T>(
+  root: string | undefined,
+  search: () => T,
+): T {
+  return root === undefined
+    ? search()
+    : storage.run({ ...storage.getStore(), callerWorkspaceRoot: root }, search);
+}
+
 /**
  * The spawned-agent id of the in-flight MCP tool call, or `undefined` when the
  * URL named no agent or when not running inside `runWithMcpRequestContext`.
@@ -120,6 +132,17 @@ export function getCallerAgentId(): string | undefined {
 /** Credential binding of the in-flight call, if the HTTP gate stamped one. */
 export function getCallerBinding(): McpCallerBinding | undefined {
   return storage.getStore()?.callerBinding;
+}
+
+/**
+ * Only the dispatcher validates an agent's working directory. The credential
+ * alone records where it ran, which can include a caller-selected directory.
+ */
+export function getCallerSpawnRoot(): string | undefined {
+  const context = storage.getStore();
+  return context?.callerBinding?.kind === 'agent'
+    ? context.validatedSpawnRoot
+    : undefined;
 }
 
 export function getAuthenticatedExternalOwner(): ExternalOwnerKey | undefined {

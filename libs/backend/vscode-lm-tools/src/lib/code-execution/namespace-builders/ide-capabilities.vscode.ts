@@ -20,36 +20,39 @@ import type {
   VisibleRange,
 } from '../types';
 import type { IIDECapabilities } from './ide-namespace.builder';
+import { getCallerSpawnRoot } from '../mcp-core/mcp-request-context';
 import {
   outsideWorkspaceMessage,
   resolveContainedReadPath,
 } from './workspace-read-guard';
 
 /**
- * Resolve a file path relative to workspace root if it's not absolute.
- * Handles relative paths like 'src/contexts/AuthContext.tsx' by prepending workspace root.
- *
- * Reads stay inside the workspace folders: the result must lie inside an open
- * workspace folder. The file argument of `ptah_lsp_definitions` and
- * `ptah_lsp_references` is caller input that this host hands to VS Code's own
- * language server, so a path outside every folder is refused here. A `file`
- * URI is judged by the shared guard (`resolveContainedReadPath`) on the
- * canonical form of both ends, so a symlink is judged by where it leads and a
- * folder opened through a symlink accepts the real-path spelling of its
- * files. A relative path under a folder of another scheme (a virtual
- * workspace) has no local canonical form and is checked lexically.
+ * Resolve local paths against canonical workspace folders. Only definition and
+ * reference lookups supply a validated lane directory as an extra read root.
+ * Relative paths use that directory first and require an open workspace.
+ * Virtual workspace paths have no local canonical form and are checked lexically.
  */
-async function resolveFilePath(filePath: string): Promise<vscode.Uri> {
+async function resolveFilePath(
+  filePath: string,
+  spawnRoot?: string,
+): Promise<vscode.Uri> {
   const normalizedPath = filePath.replace(/\\/g, '/');
   const isAbsolute =
     /^[a-zA-Z]:/.test(normalizedPath) || normalizedPath.startsWith('/');
-  const workspaceFolders = vscode.workspace.workspaceFolders;
-  if (!workspaceFolders || workspaceFolders.length === 0) {
+  const workspaceFolders = vscode.workspace.workspaceFolders ?? [];
+  if (
+    workspaceFolders.length === 0 &&
+    (spawnRoot === undefined || !isAbsolute)
+  ) {
     throw new Error(
       'No workspace folder open. Cannot resolve path: ' + filePath,
     );
   }
-  if (!isAbsolute && workspaceFolders[0].uri.scheme !== 'file') {
+  if (
+    !isAbsolute &&
+    spawnRoot === undefined &&
+    workspaceFolders[0].uri.scheme !== 'file'
+  ) {
     const uri = vscode.Uri.joinPath(workspaceFolders[0].uri, normalizedPath);
     const roots = workspaceFolders.map((folder) => folder.uri.fsPath);
     if (!isPathWithinRoots(uri.fsPath, roots)) {
@@ -57,9 +60,12 @@ async function resolveFilePath(filePath: string): Promise<vscode.Uri> {
     }
     return uri;
   }
-  const fileRoots = workspaceFolders
-    .filter((folder) => folder.uri.scheme === 'file')
-    .map((folder) => folder.uri.fsPath);
+  const fileRoots = [
+    ...(spawnRoot === undefined ? [] : [spawnRoot]),
+    ...workspaceFolders
+      .filter((folder) => folder.uri.scheme === 'file')
+      .map((folder) => folder.uri.fsPath),
+  ];
   const contained = await resolveContainedReadPath(normalizedPath, {
     getWorkspaceRoot: () => fileRoots[0],
     getWorkspaceFolders: () => fileRoots,
@@ -88,7 +94,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
       col: number,
     ): Promise<Location[]> => {
       try {
-        const uri = await resolveFilePath(file);
+        const uri = await resolveFilePath(file, getCallerSpawnRoot());
         const position = new vscode.Position(line, col);
 
         const definitions = await vscode.commands.executeCommand<
@@ -125,7 +131,7 @@ export class VscodeIDECapabilities implements IIDECapabilities {
       col: number,
     ): Promise<Location[]> => {
       try {
-        const uri = await resolveFilePath(file);
+        const uri = await resolveFilePath(file, getCallerSpawnRoot());
         const position = new vscode.Position(line, col);
 
         const references = await vscode.commands.executeCommand<

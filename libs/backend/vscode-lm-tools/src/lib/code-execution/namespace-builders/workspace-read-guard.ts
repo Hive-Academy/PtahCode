@@ -11,7 +11,9 @@
  *  1. The allowed roots are the ones the HOST recorded. With a host-roots
  *     reader (`getHostWorkspaceRoots`) they are its open folders and the
  *     session root it recorded, even when no open folder holds that root.
- *     Without one, they are the open folders, plus the session root when that
+ *     For a CLI lane it also holds its validated working directory, for
+ *     that caller only. Without one, they are the open folders, plus the
+ *     session root when that
  *     root lies inside one of them. The session root can come from the
  *     `/workspace/{root}` segment of the caller's MCP URL, so it never widens
  *     the set on its own. With no open folder there is no root
@@ -51,7 +53,10 @@ export interface WorkspaceReadGuardProvider {
  * root is included only for a caller that carries a session id: the workspace
  * the host recorded for that session is then an allowed root even when it is
  * not an open folder. A caller without a session id (a CLI lane URL carries
- * none) gets the open folders and the platform root only.
+ * none) gets the open folders and the platform root, plus the working
+ * directory the host bound to its own credential when it spawned the lane
+ * (`getCallerSpawnRoot`). A root named in the URL or a tool argument is never
+ * added.
  */
 export type HostWorkspaceRootsFn = () => readonly string[];
 

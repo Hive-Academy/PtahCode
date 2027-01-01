@@ -22,6 +22,7 @@
 
 import { buildUnavailableNamespace } from '../unavailable-namespace';
 import 'reflect-metadata';
+import * as spawnRoots from './validated-spawn-root';
 import {
   DecisionGuard,
   DecisionModelConfig,
@@ -12012,6 +12013,258 @@ describe('protocol-handlers › navigation tools bind workspaceRoot to a known r
     const wider = await grepAsCaller(sub, root);
     expect(wider.isError).toBe(true);
     expect(wider.text).toContain('"workspaceRoot" is not inside');
+  });
+
+  describe('root bound to a lane credential at spawn time', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    function registerWorktree(): void {
+      jest
+        .spyOn(spawnRoots, 'validatedSpawnRoot')
+        .mockImplementation(async (cwd, folders) =>
+          cwd === outside && folders.includes(root) ? outside : undefined,
+        );
+    }
+
+    const agentBinding = (workspaceRoot: string) => ({
+      kind: 'agent' as const,
+      agentId: 'lane-1',
+      workspaceRoot,
+      capability: 'read-only' as const,
+    });
+
+    /** One nav tool call; the open folder of the host is `root`. */
+    async function callNav(
+      name: 'ptah_grep' | 'ptah_search_files',
+      declared: string,
+      binding: MCPRequest['_callerBinding'],
+      findFiles: jest.Mock = jest.fn(async () => ['b.txt']),
+    ): Promise<{ text: string; isError: boolean }> {
+      const res = await handleMCPRequest(
+        makeRequest({
+          id: 'nav-spawn-root',
+          method: 'tools/call',
+          params: {
+            name,
+            arguments:
+              name === 'ptah_grep'
+                ? { pattern: 'needle' }
+                : { pattern: '**/*' },
+          },
+          _callerWorkspaceRoot: declared,
+          ...(binding?.kind === 'agent' ? { _callerAgentId: 'lane-1' } : {}),
+          ...(binding ? { _callerBinding: binding } : {}),
+        }),
+        buildDeps({
+          workspaceProvider: knownFolders(root),
+          ptahAPI: buildPtahAPIStub({
+            workspace: { getInfo: async () => ({ path: declared }) },
+            search: { findFiles },
+          }),
+        }),
+      );
+      const result = res.result as {
+        content: Array<{ text: string }>;
+        isError?: boolean;
+      };
+      return { text: result.content[0].text, isError: result.isError === true };
+    }
+
+    it('refuses a caller-selected cwd outside open folders and registered worktrees', async () => {
+      const findFiles = jest.fn(async () => ['b.txt']);
+      const search = await callNav(
+        'ptah_search_files',
+        outside,
+        agentBinding(outside),
+        findFiles,
+      );
+      expect(search.isError).toBe(true);
+      expect(findFiles).not.toHaveBeenCalled();
+      expect(
+        (await callNav('ptah_grep', outside, agentBinding(outside))).isError,
+      ).toBe(true);
+    });
+
+    it('pins file search to the checked directory even if the declared link changes', async () => {
+      registerWorktree();
+      const alias = path.join(root, 'alias');
+      fs.symlinkSync(outside, alias, 'junction');
+      const findFiles = jest.fn(async () => {
+        fs.unlinkSync(alias);
+        fs.symlinkSync(root, alias, 'junction');
+        return [getCallerWorkspaceRoot()];
+      });
+      const result = await callNav(
+        'ptah_search_files',
+        alias,
+        agentBinding(outside),
+        findFiles,
+      );
+      expect(result.isError).toBe(false);
+      expect(await findFiles.mock.results[0].value).toEqual([outside]);
+    });
+
+    const posixIt = process.platform === 'win32' ? it.skip : it;
+
+    posixIt(
+      'refuses an alias whose checked directory would be trimmed by search',
+      async () => {
+        registerWorktree();
+        const alias = path.join(outside, 'alias');
+        const directory = path.join(outside, 'child ');
+        fs.mkdirSync(directory);
+        fs.symlinkSync(directory, alias, 'dir');
+        fs.symlinkSync(root, directory.trim(), 'dir');
+        const findFiles = jest.fn(async () => ['b.txt']);
+        const result = await callNav(
+          'ptah_search_files',
+          alias,
+          agentBinding(outside),
+          findFiles,
+        );
+        expect(result.isError).toBe(true);
+        expect(findFiles).not.toHaveBeenCalled();
+      },
+    );
+
+    posixIt(
+      'keeps a trailing POSIX backslash distinct during navigation',
+      async () => {
+        registerWorktree();
+        const sibling = outside + '\\';
+        fs.mkdirSync(sibling);
+        try {
+          const result = await callNav(
+            'ptah_search_files',
+            sibling,
+            agentBinding(outside),
+          );
+          expect(result.isError).toBe(true);
+        } finally {
+          fs.rmdirSync(sibling);
+        }
+      },
+    );
+
+    it('accepts the spawn root of the calling lane for ptah_search_files and ptah_grep', async () => {
+      registerWorktree();
+      const findFiles = jest.fn(async () => ['b.txt']);
+      const search = await callNav(
+        'ptah_search_files',
+        outside,
+        agentBinding(outside),
+        findFiles,
+      );
+      expect(search.isError).toBe(false);
+      expect(search.text).toContain('b.txt');
+      expect(findFiles).toHaveBeenCalledTimes(1);
+
+      const grepReply = await callNav(
+        'ptah_grep',
+        outside,
+        agentBinding(outside),
+      );
+      expect(grepReply.isError).toBe(false);
+      expect(grepReply.text).toContain('b.txt');
+    });
+
+    it('accepts a directory inside the spawn root by its real path', async () => {
+      registerWorktree();
+      fs.mkdirSync(path.join(outside, 'inner'));
+      fs.writeFileSync(path.join(outside, 'inner', 'c.txt'), 'needle inner\n');
+      const reply = await callNav(
+        'ptah_grep',
+        path.join(outside, 'inner'),
+        agentBinding(outside),
+      );
+      expect(reply.isError).toBe(false);
+      expect(reply.text).toContain('c.txt');
+      expect(reply.text).not.toContain('b.txt');
+    });
+
+    it('refuses the same root when only the caller declares it', async () => {
+      for (const binding of [
+        undefined,
+        {
+          kind: 'session' as const,
+          sessionId: 'sess-1',
+          workspaceRoot: outside,
+          capability: 'privileged' as const,
+        },
+      ]) {
+        const findFiles = jest.fn(async () => ['b.txt']);
+        const search = await callNav(
+          'ptah_search_files',
+          outside,
+          binding,
+          findFiles,
+        );
+        expect(search.isError).toBe(true);
+        expect(search.text).toContain('not an open folder of this host');
+        expect(findFiles).not.toHaveBeenCalled();
+        const grepReply = await callNav('ptah_grep', outside, binding);
+        expect(grepReply.isError).toBe(true);
+        expect(grepReply.text).not.toContain('needle there');
+      }
+    });
+
+    it('refuses a declared root inside the spawn root of another lane', async () => {
+      const laneA = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-nav-lane-a-')),
+      );
+      try {
+        const findFiles = jest.fn(async () => ['b.txt']);
+        const search = await callNav(
+          'ptah_search_files',
+          outside,
+          agentBinding(laneA),
+          findFiles,
+        );
+        expect(search.isError).toBe(true);
+        expect(findFiles).not.toHaveBeenCalled();
+        const grepReply = await callNav(
+          'ptah_grep',
+          outside,
+          agentBinding(laneA),
+        );
+        expect(grepReply.isError).toBe(true);
+        expect(grepReply.text).not.toContain('needle there');
+      } finally {
+        fs.rmSync(laneA, { recursive: true, force: true });
+      }
+    });
+
+    it('refuses a declared root reached through a link inside the spawn root that leads outside it', async () => {
+      registerWorktree();
+      const elsewhere = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-nav-elsewhere-')),
+      );
+      try {
+        fs.writeFileSync(path.join(elsewhere, 'd.txt'), 'needle elsewhere\n');
+        const link = path.join(outside, 'escape');
+        fs.symlinkSync(elsewhere, link, 'junction');
+        const findFiles = jest.fn(async () => ['d.txt']);
+        const search = await callNav(
+          'ptah_search_files',
+          link,
+          agentBinding(outside),
+          findFiles,
+        );
+        expect(search.isError).toBe(true);
+        expect(findFiles).not.toHaveBeenCalled();
+        const grepReply = await callNav(
+          'ptah_grep',
+          link,
+          agentBinding(outside),
+        );
+        expect(grepReply.isError).toBe(true);
+        expect(grepReply.text).not.toContain('needle elsewhere');
+      } finally {
+        fs.rmSync(elsewhere, { recursive: true, force: true });
+      }
+    });
   });
 
   // UNC keys compare lexically, but the handlers use the real path of the

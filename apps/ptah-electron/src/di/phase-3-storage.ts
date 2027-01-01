@@ -28,7 +28,7 @@ import {
   IDE_CAPABILITIES_TOKEN,
   McpCallerWorkspaceResolver,
   ARTIFACT_NOTIFICATION_TOKEN,
-  getCallerSessionId,
+  getCallerSpawnRoot,
   PROJECT_STATE_NOTIFICATION_TOKEN,
   type ProjectStateNotification,
 } from '@ptah-extension/vscode-lm-tools';
@@ -53,6 +53,7 @@ import {
 import { registerBrowserProfileHost } from './browser-profile-composition';
 import { registerDesktopControl } from './desktop-control-composition';
 import { ElectronIDECapabilities } from '../services/electron-ide-capabilities';
+import { callerWorkspaceRoots } from '../services/caller-workspace-roots';
 import {
   SDK_TOKENS,
   type SessionLifecycleManager,
@@ -274,6 +275,7 @@ export function registerPhase3Storage(
         logger,
         undefined,
         () => callerSessionWorkspaceRoots(container),
+        getCallerSpawnRoot,
       ),
     });
     logger.info(
@@ -289,22 +291,21 @@ export function registerPhase3Storage(
 }
 
 /**
- * The workspace the host recorded for the session that made the current MCP
- * call, as the AST tools' host roots include it. Empty off an MCP call, or
- * before the session manager is registered.
+ * The host-recorded roots of the current MCP caller (`callerWorkspaceRoots`):
+ * the calling session's workspace, once the session manager is registered,
+ * and a CLI lane's spawn root. Empty off an MCP call.
  */
 function callerSessionWorkspaceRoots(
   container: DependencyContainer,
 ): readonly string[] {
-  const callerId = getCallerSessionId();
-  if (
-    !callerId ||
-    !container.isRegistered(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, true)
-  ) {
-    return [];
-  }
-  const root = container
-    .resolve<SessionLifecycleManager>(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER)
-    .getSessionWorkspace(callerId);
-  return root ? [root] : [];
+  return callerWorkspaceRoots(
+    container.isRegistered(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, true)
+      ? (sessionId) =>
+          container
+            .resolve<SessionLifecycleManager>(
+              SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
+            )
+            .getSessionWorkspace(sessionId)
+      : undefined,
+  );
 }

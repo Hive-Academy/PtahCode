@@ -433,6 +433,7 @@ export class ElectronIDECapabilities implements IIDECapabilities {
      * worktree), which may not be open folders. Empty off an MCP call.
      */
     private readonly getSessionWorkspaceRoots: () => readonly string[] = () => [],
+    private readonly getSpawnRoot: () => string | undefined = () => undefined,
   ) {}
 
   readonly lsp: IIDECapabilities['lsp'] = {
@@ -1377,7 +1378,9 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     const isAbsolute =
       /^[a-zA-Z]:/.test(normalized) || normalized.startsWith('/');
     if (isAbsolute) return normalized;
-    const wsRoot = this.normalize(this.workspaceProvider.getWorkspaceRoot());
+    const wsRoot = this.normalize(
+      this.getSpawnRoot() ?? this.workspaceProvider.getWorkspaceRoot(),
+    );
     if (!wsRoot) return null;
     return `${wsRoot}/${normalized}`;
   }

@@ -37,6 +37,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
+import { validatedSpawnRoot } from './validated-spawn-root';
 import type {
   HangBreadcrumbs,
   Logger,
@@ -297,6 +298,8 @@ import {
   getCallerToolProfile,
   getCallerAgentId,
   getCallerSessionId,
+  getCallerSpawnRoot,
+  withCheckedSearchRoot,
   getCallerWorkspaceRoot,
   getRequestAbortSignal,
   isMcpRequestInFlight,
@@ -549,6 +552,20 @@ export interface ProtocolHandlerDependencies {
   ) => string | null | undefined | Promise<string | null | undefined>;
 }
 
+// Only these tools consult the agent's additional read root. In particular,
+// a status or reporting call must never wait for a Git worktree probe.
+const SPAWN_ROOT_READERS = new Set([
+  'execute_code',
+  'ptah_search_files',
+  'ptah_lsp_references',
+  'ptah_lsp_definitions',
+  'ptah_ast_analyze',
+  'ptah_context_enrich_file',
+  READ_SYMBOL_TOOL_NAME,
+  GREP_TOOL_NAME,
+  INSPECT_TOOL_NAME,
+]);
+
 /**
  * Handle MCP JSON-RPC 2.0 request
  * Routes to appropriate handler based on method
@@ -579,6 +596,21 @@ export async function handleMCPRequest(
 
       case 'tools/call': {
         const caller = resolveMcpCaller(request);
+        const binding = request._callerBinding;
+        const tool = (request.params as { name?: unknown } | undefined)?.name;
+        const spawnRoot =
+          binding?.kind === 'agent' &&
+          binding.workspaceRoot &&
+          caller.agentId &&
+          caller.agentId === binding.agentId &&
+          typeof tool === 'string' &&
+          SPAWN_ROOT_READERS.has(tool)
+            ? await validatedSpawnRoot(
+                binding.workspaceRoot,
+                knownWorkspaceFolders(deps),
+                request._abortSignal,
+              )
+            : undefined;
         // The session and workspace fields stay the transport's raw values:
         // the workspace resolvers and the spool root already judge them (a
         // declared root that is not open is refused by name, not dropped).
@@ -591,6 +623,7 @@ export async function handleMCPRequest(
             callerAgentId: caller.agentId,
             callerToolProfile: resolveMcpToolProfile(request),
             callerBinding: request._callerBinding,
+            validatedSpawnRoot: spawnRoot,
             externalOwner: request._externalOwner,
             callerCapability: requestCapability(request),
             signal: request._abortSignal,
@@ -1626,7 +1659,9 @@ async function handleIndividualTool(
           if ('error' in searchCallerRoot) {
             return toolErrorResponse(request, searchCallerRoot.error);
           }
-          files = await ptahAPI.search.findFiles(pattern, limit + 1);
+          files = await withCheckedSearchRoot(searchCallerRoot.root, () =>
+            ptahAPI.search.findFiles(pattern, limit + 1),
+          );
         }
         return await createToolSuccessResponse(
           request,
@@ -5045,8 +5080,11 @@ function clampRunCheckWaitSummary(text: string): string {
  * `{ root: undefined }` (the host's open workspace applies). A declared root
  * (a URL segment, so caller input) is used only when it is an open folder of
  * the host or an existing directory inside one, and then by its validated
- * path; otherwise the call is refused, so a declared `/` cannot widen the
- * containment boundary of `ptah_grep` or `ptah_read_symbol`.
+ * path. For a CLI lane it is also used when it is an existing directory at or
+ * inside the working directory the host bound to that lane's credential at
+ * spawn time (`getCallerSpawnRoot`), compared by real path, and then by its
+ * real path. Otherwise the call is refused, so a declared `/` cannot widen
+ * the containment boundary of `ptah_grep` or `ptah_read_symbol`.
  */
 async function resolveNavCallerRoot(
   deps: ProtocolHandlerDependencies,
@@ -5056,10 +5094,14 @@ async function resolveNavCallerRoot(
     return { root: undefined };
   }
   const known = knownWorkspaceFolders(deps);
+  const spawnRoot = getCallerSpawnRoot();
+  if (spawnRoot) known.push(spawnRoot);
   const match =
     (await findKnownWorkspaceFolder(declared, known)) ??
     (await findDirectoryInsideKnownFolder(declared, known));
-  if (match !== undefined) {
+  // Search trims its base. A link can resolve to a directory whose name
+  // ends in whitespace even though the declared alias itself does not.
+  if (match !== undefined && match.trim() === match) {
     return { root: match };
   }
   return {
@@ -5300,7 +5342,10 @@ async function canonicalFolderKey(folder: string): Promise<string> {
 
 /** `resolved` without trailing separators, case folded on win32. */
 function folderKeyOf(resolved: string): string {
-  const trimmed = resolved.replace(/[\\/]+$/, '');
+  const trimmed =
+    process.platform === 'win32'
+      ? resolved.replace(/[\\/]+$/, '')
+      : resolved.replace(/\/+$/, '');
   return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed;
 }
 

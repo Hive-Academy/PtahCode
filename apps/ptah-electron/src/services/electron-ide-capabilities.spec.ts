@@ -16,7 +16,12 @@ import {
   IgnorePatternResolverService,
   TreeSitterParserService,
 } from '@ptah-extension/workspace-intelligence';
+import {
+  getCallerSpawnRoot,
+  runWithMcpRequestContext,
+} from '@ptah-extension/vscode-lm-tools';
 import { ElectronIDECapabilities } from './electron-ide-capabilities';
+import { callerWorkspaceRoots } from './caller-workspace-roots';
 
 /*
  * The index-independent definition guard below runs the REAL tree-sitter
@@ -235,6 +240,7 @@ function build(overrides: {
   realpath?: (p: string) => Promise<string>;
   ignoreResolver?: unknown;
   sessionRoots?: readonly string[];
+  getSessionRoots?: () => readonly string[];
 }) {
   const reader = overrides.reader;
   // Default: no workspace ignore files.
@@ -282,7 +288,8 @@ function build(overrides: {
     treeSitter as never,
     logger as never,
     realpath,
-    () => overrides.sessionRoots ?? [],
+    overrides.getSessionRoots ?? (() => overrides.sessionRoots ?? []),
+    getCallerSpawnRoot,
   );
   return {
     cap,
@@ -848,6 +855,110 @@ describe('ElectronIDECapabilities', () => {
           { file: `${outside}/notes.ts`, line: 0, column: 13 },
         ]);
         expect(fs.readFile).toHaveBeenCalledTimes(1);
+      });
+
+      describe('root bound to a lane credential at spawn time', () => {
+        const laneBinding = (workspaceRoot: string) => ({
+          validatedSpawnRoot: workspaceRoot,
+          callerAgentId: 'lane-1',
+          callerBinding: {
+            kind: 'agent' as const,
+            agentId: 'lane-1',
+            workspaceRoot,
+            capability: 'read-only' as const,
+          },
+        });
+
+        // The production wiring of the roots reader (`phase-3-storage.ts`).
+        const buildForCaller = () => {
+          const fs = diskFs();
+          const { cap } = build({
+            reader: emptyReader(),
+            fs,
+            getSessionRoots: () => callerWorkspaceRoots(undefined),
+            workspace: makeWorkspace(root, [root]),
+            ast: ast as unknown as Ast,
+            treeSitter: parser as unknown as TreeSitter,
+            realpath: (p) => nodeFs.realpath(p),
+          });
+          return { cap, fs };
+        };
+
+        it.each(['absolute', 'relative'])(
+          'reads a %s cursor file inside the spawn root of the calling lane',
+          async (kind) => {
+            const outside = `${tmp}/outside`;
+            const { cap, fs } = buildForCaller();
+
+            const result = await runWithMcpRequestContext(
+              laneBinding(outside),
+              () =>
+                cap.lsp.getDefinition(
+                  kind === 'relative' ? 'notes.ts' : `${outside}/notes.ts`,
+                  0,
+                  14,
+                ),
+            );
+
+            expect(result).toEqual([
+              { file: `${outside}/notes.ts`, line: 0, column: 13 },
+            ]);
+            expect(fs.readFile).toHaveBeenCalledTimes(1);
+          },
+        );
+
+        it('refuses the same root when only the caller URL declares it', async () => {
+          const outside = `${tmp}/outside`;
+          const { cap, fs } = buildForCaller();
+
+          const result = await runWithMcpRequestContext(
+            {
+              callerWorkspaceRoot: outside,
+              callerBinding: {
+                kind: 'session',
+                sessionId: 'sess-1',
+                workspaceRoot: outside,
+                capability: 'privileged',
+              },
+            },
+            () => cap.lsp.getDefinition(`${outside}/notes.ts`, 0, 14),
+          );
+
+          expect(result).toEqual([]);
+          expect(fs.readFile).not.toHaveBeenCalled();
+        });
+
+        it('refuses a file inside the spawn root of another lane', async () => {
+          const laneA = `${tmp}/lane-a`;
+          await nodeFs.mkdir(laneA, { recursive: true });
+          const { cap, fs } = buildForCaller();
+
+          const result = await runWithMcpRequestContext(
+            laneBinding(laneA),
+            () => cap.lsp.getDefinition(`${tmp}/outside/notes.ts`, 0, 14),
+          );
+
+          expect(result).toEqual([]);
+          expect(fs.readFile).not.toHaveBeenCalled();
+        });
+
+        it('refuses a file reached through a link inside the spawn root that leads outside it', async () => {
+          const lane = `${tmp}/lane-link`;
+          await nodeFs.mkdir(lane, { recursive: true });
+          await nodeFs.symlink(
+            nodePath.join(tmp, 'outside'),
+            nodePath.join(lane, 'escape'),
+            'junction',
+          );
+          const { cap, fs } = buildForCaller();
+
+          const result = await runWithMcpRequestContext(laneBinding(lane), () =>
+            cap.lsp.getReferences(`${lane}/escape/notes.ts`, 0, 14),
+          );
+
+          expect(result).toEqual([]);
+          expect(fs.readFile).not.toHaveBeenCalled();
+        });
       });
 
       it('reads a file named by its real path when the folder was opened through a symlink', async () => {

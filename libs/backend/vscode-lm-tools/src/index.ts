@@ -40,6 +40,7 @@ export { buildSandboxFlags } from './lib/code-execution/mcp-core/sandbox-process
 export { buildSessionNamespace } from './lib/code-execution/namespace-builders/session-namespace.builder';
 export {
   getCallerSessionId,
+  getCallerSpawnRoot,
   runWithMcpRequestContext,
 } from './lib/code-execution/mcp-core/mcp-request-context';
 // The `ptah_agent_list` Plan limits rows; the `$limits` host read builds its

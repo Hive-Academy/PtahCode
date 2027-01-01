@@ -1,7 +1,6 @@
 /**
- * Specs for the workspace check of the VS Code IDE host: an LSP lookup reads
- * only files inside an open workspace folder. Real directories and real
- * symlinks, because the check decides on the canonical form of a path.
+ * The VS Code IDE host checks canonical paths, so these workspace and lane
+ * tests use real directories and symlinks.
  */
 
 import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
@@ -40,6 +39,7 @@ jest.mock('vscode', () => ({
 }));
 
 import { VscodeIDECapabilities } from './ide-capabilities.vscode';
+import { runWithMcpRequestContext } from '../mcp-core/mcp-request-context';
 
 const skipOnWindows = process.platform === 'win32' ? it.skip : it;
 
@@ -137,5 +137,107 @@ describe('VscodeIDECapabilities file check', () => {
       capabilities.lsp.getDefinition(path.join(root, 'src', 'a.ts'), 0, 0),
     ).rejects.toThrow('No workspace folder open');
     expect(mockExecuteCommand).not.toHaveBeenCalled();
+  });
+
+  describe('validated lane root', () => {
+    const lane = (workspaceRoot: string) => ({
+      validatedSpawnRoot: workspaceRoot,
+      callerAgentId: 'lane-1',
+      callerBinding: {
+        kind: 'agent' as const,
+        agentId: 'lane-1',
+        workspaceRoot,
+        capability: 'read-only' as const,
+      },
+    });
+
+    it('accepts a file inside the spawn root of the calling lane', async () => {
+      const target = path.join(outside, 'notes.ts');
+      await expect(
+        runWithMcpRequestContext(lane(outside), () => definitionTarget(target)),
+      ).resolves.toBe(target);
+    });
+
+    it('prefers the lane directory for relative definitions and references', async () => {
+      await writeFile(path.join(root, 'notes.ts'), 'export const other = 2;\n');
+      const target = path.join(outside, 'notes.ts');
+      await runWithMcpRequestContext(lane(outside), async () => {
+        expect(await definitionTarget('notes.ts')).toBe(target);
+        await capabilities.lsp.getReferences('notes.ts', 0, 0);
+      });
+      expect(mockExecuteCommand).toHaveBeenLastCalledWith(
+        'vscode.executeReferenceProvider',
+        expect.objectContaining({ fsPath: target }),
+        expect.anything(),
+      );
+    });
+
+    it('keeps lane-only files outside code actions and edits', async () => {
+      const target = path.join(outside, 'notes.ts');
+      await runWithMcpRequestContext(lane(outside), async () => {
+        await expect(
+          capabilities.actions.getAvailable(target, 0),
+        ).rejects.toThrow('resolves outside the workspace');
+        await expect(
+          capabilities.actions.apply(target, 0, 'Fix'),
+        ).rejects.toThrow('resolves outside the workspace');
+        await expect(
+          capabilities.actions.rename(target, 0, 0, 'other'),
+        ).rejects.toThrow('resolves outside the workspace');
+      });
+      expect(mockExecuteCommand).not.toHaveBeenCalled();
+    });
+
+    it('accepts an absolute path inside the spawn root with no folder open, and no relative one', async () => {
+      mockWorkspace.workspaceFolders = undefined;
+      const target = path.join(outside, 'notes.ts');
+      await expect(
+        runWithMcpRequestContext(lane(outside), () => definitionTarget(target)),
+      ).resolves.toBe(target);
+      await expect(
+        runWithMcpRequestContext(lane(outside), () =>
+          capabilities.lsp.getDefinition('notes.ts', 0, 0),
+        ),
+      ).rejects.toThrow('No workspace folder open');
+    });
+
+    it('refuses the same root when only the caller URL declares it', async () => {
+      await expect(
+        runWithMcpRequestContext({ callerWorkspaceRoot: outside }, () =>
+          capabilities.lsp.getDefinition(path.join(outside, 'notes.ts'), 0, 0),
+        ),
+      ).rejects.toThrow('resolves outside the workspace');
+      expect(mockExecuteCommand).not.toHaveBeenCalled();
+    });
+
+    it('refuses a file inside the spawn root of another lane', async () => {
+      const laneA = path.join(base, 'lane-a');
+      await mkdir(laneA);
+      await expect(
+        runWithMcpRequestContext(lane(laneA), () =>
+          capabilities.lsp.getDefinition(path.join(outside, 'notes.ts'), 0, 0),
+        ),
+      ).rejects.toThrow('resolves outside the workspace');
+      expect(mockExecuteCommand).not.toHaveBeenCalled();
+    });
+
+    skipOnWindows(
+      'refuses a link inside the spawn root that leads outside it',
+      async () => {
+        const laneDir = path.join(base, 'lane-link');
+        await mkdir(laneDir);
+        await symlink(outside, path.join(laneDir, 'escape'), 'dir');
+        await expect(
+          runWithMcpRequestContext(lane(laneDir), () =>
+            capabilities.lsp.getDefinition(
+              path.join(laneDir, 'escape', 'notes.ts'),
+              0,
+              0,
+            ),
+          ),
+        ).rejects.toThrow('resolves outside the workspace');
+        expect(mockExecuteCommand).not.toHaveBeenCalled();
+      },
+    );
   });
 });
