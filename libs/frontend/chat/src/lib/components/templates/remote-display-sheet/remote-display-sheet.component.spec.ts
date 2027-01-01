@@ -209,6 +209,21 @@ describe('RemoteDisplaySheetComponent', () => {
       expect(goToChat()?.classList).toContain('!min-h-11');
     });
 
+    it('shows only while the sheet covers the chat', async () => {
+      fixture.componentInstance.overlay.set(false);
+      await open({ questions: 1, permissions: 0 });
+      const region = status();
+      expect(region?.textContent?.trim()).toBe('');
+      expect(region?.parentElement?.className).toBe('');
+      expect(goToChat()).toBeNull();
+
+      fixture.componentInstance.overlay.set(true);
+      await settle();
+      expect(status()).toBe(region);
+      expect(region?.textContent).toContain('a question is waiting');
+      expect(goToChat()).not.toBeNull();
+    });
+
     it('announces a request that arrives while the sheet is open', async () => {
       await open();
       const region = status();

@@ -4500,8 +4500,8 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
           timeoutAt: 0,
         });
 
-        function covered() {
-          const opened = view({ hostWidth: 390 });
+        function covered(hostWidth = 390) {
+          const opened = view({ hostWidth });
           const { h, dock } = opened;
           const row = (): string => {
             h.fixture.detectChanges();
@@ -4551,6 +4551,17 @@ describe('ChatViewComponent — compact card gate (forced only)', () => {
           expect(row()).toBe('');
           h.questionRequestsSig.set([question('q-3', h.sessionId)]);
           expect(row()).toBe('Ptah needs you: a question is waiting.');
+        });
+
+        it('shows no row beside a wide chat, where the card is visible', () => {
+          const { h, sheet, inertChat, row, openDisplay } = covered(1200);
+          h.questionRequestsSig.set([question('q-1', h.sessionId)]);
+          openDisplay();
+          expect(row()).toBe('');
+          expect(
+            sheet()?.querySelector('[data-testid="remote-display-go-to-chat"]'),
+          ).toBeNull();
+          expect(inertChat()).toBeNull();
         });
 
         it('shows a permission request with an inline tool card', () => {

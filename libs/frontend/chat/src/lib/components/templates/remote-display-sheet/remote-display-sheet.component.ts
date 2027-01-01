@@ -101,10 +101,7 @@ export interface RemoteDisplayNeedsYou {
       <p
         role="status"
         aria-live="polite"
-        class="m-0 min-w-0 flex-1"
-        [class.text-sm]="overlay()"
-        [class.font-semibold]="overlay()"
-        [class.text-xs]="!overlay()"
+        class="m-0 min-w-0 flex-1 text-sm font-semibold"
       >
         {{ needsYouText() }}
       </p>
@@ -182,7 +179,7 @@ export class RemoteDisplaySheetComponent {
   readonly tabId = input.required<string>();
   /** Cover the whole chat view (a phone) instead of taking a right column. */
   readonly overlay = input(false);
-  /** The sheet can hide the cards of these requests, so it names them. */
+  /** A cover hides the cards of these requests, so it names them. */
   readonly needsYou = input<RemoteDisplayNeedsYou>({
     questions: 0,
     permissions: 0,
@@ -209,7 +206,9 @@ export class RemoteDisplaySheetComponent {
       return selectionForKey(selectedKey)?.kind === 'artifact';
     return artifacts.length > 0 && this.otherKey() === null;
   });
+  /** Only for a cover: beside the chat, the cards stay visible and usable. */
   protected readonly needsYouText = computed(() => {
+    if (!this.overlay()) return null;
     const { questions, permissions } = this.needsYou();
     const total = questions + permissions;
     if (total === 0) return null;
