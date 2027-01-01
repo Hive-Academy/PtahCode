@@ -115,11 +115,11 @@ for (const theme of ['light', 'dark'] as const) {
           expect(
             box.width,
             `${key}/${theme}: ${name} button width`,
-          ).toBeLessThanOrEqual(40.5);
+          ).toBeCloseTo(40, 0);
           expect(
             box.height,
             `${key}/${theme}: ${name} button height`,
-          ).toBeLessThanOrEqual(40.5);
+          ).toBeCloseTo(40, 0);
         }
         // The details button keeps its 36 px look, with a 40 px hit area that
         // reaches up and to the right, and not left over the lane tabs.
