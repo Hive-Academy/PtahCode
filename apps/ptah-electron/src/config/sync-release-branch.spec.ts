@@ -48,6 +48,7 @@ interface Workflow {
 }
 
 interface PublishJob {
+  'timeout-minutes'?: number;
   needs?: string | string[];
   if?: string;
   permissions?: Record<string, string>;
@@ -237,7 +238,7 @@ describe('publish-electron gate: a merged sync pull request publishes nothing', 
    * list of responses (the last one repeats); `error` makes a call fail.
    */
   const run = (
-    responses: Array<Pull[] | 'error'>,
+    responses: Array<Pull[] | { pages: Pull[][] } | 'error'>,
     event = 'push',
     attempts = '3',
   ) => {
@@ -248,7 +249,11 @@ describe('publish-electron gate: a merged sync pull request publishes nothing', 
       responses.forEach((r, n) =>
         writeFileSync(
           join(dir, `resp-${n}`),
-          r === 'error' ? 'ERROR' : page(r),
+          r === 'error'
+            ? 'ERROR'
+            : Array.isArray(r)
+              ? page(r)
+              : r.pages.map(page).join('\n'),
         ),
       );
       writeFileSync(join(dir, 'calls'), '0');
@@ -308,6 +313,21 @@ cat "${dir}/resp-$I"
     expect(result.output).toContain('proceed=false');
     expect(result.summary).toContain('Nothing was published');
     expect(result.url).toContain(`commits/${SHA}/pulls`);
+    // All pages are read, and each page is as large as the API allows.
+    expect(result.url).toContain('--paginate');
+    expect(result.url).toContain('per_page=100');
+  });
+
+  it('reads every page: a sync PR on the second page is found, an ordinary one counts too', () => {
+    const second = run([
+      { pages: [[{ head: 'feat/a', sha: 'f'.repeat(40) }], [SYNC]] },
+    ]);
+    expect(second.status).toBe(0);
+    expect(second.output).toContain('proceed=false');
+    // Two matching pull requests on two pages fail the gate.
+    const both = run([{ pages: [[{ head: 'feat/a' }], [SYNC]] }]);
+    expect(both.status).not.toBe(0);
+    expect(both.out).toContain('expected exactly one');
   });
 
   it('does not read the commit message, so an edited title or body changes nothing', () => {
@@ -429,6 +449,7 @@ cat "${dir}/resp-$I"
       'pull-requests': 'read',
     });
     expect(GATE.steps).toHaveLength(1);
+    expect(GATE['timeout-minutes']).toBe(5);
     expect(lookup.env?.['GH_TOKEN']).toBe('${{ github.token }}');
     expect(JSON.stringify(GATE)).not.toContain('secrets.');
   });
@@ -496,6 +517,10 @@ cat "${dir}/resp-$I"
 
   it('skips the version-bump commit, a manual start and the schedule as before', () => {
     const gateIf = GATE.if as string;
+    // The condition that `prepare` had on main, word for word.
+    expect(gateIf.replace(/\s+/g, ' ').trim()).toBe(
+      "github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || !startsWith(github.event.head_commit.message, 'chore(release):')",
+    );
     const runs = (message: string, event = 'push') =>
       evaluate(gateIf, { message, event });
     expect(runs('chore(release): bump version to 2.3.0')).toBe(false);

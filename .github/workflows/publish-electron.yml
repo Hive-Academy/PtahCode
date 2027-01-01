@@ -143,6 +143,8 @@ jobs:
   # request is judged as that sync pull request.
   gate:
     runs-on: ubuntu-latest
+    # A hung lookup must fail the gate, not hold the publish concurrency group.
+    timeout-minutes: 5
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'schedule' ||
