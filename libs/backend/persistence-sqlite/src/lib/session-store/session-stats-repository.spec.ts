@@ -466,6 +466,59 @@ describe('SessionStatsRepository', () => {
     }
   });
 
+  it.each(['workspace', 'other worktree'])(
+    'leaves Codex replay rows with a withdrawn model out of the %s valuation',
+    async (read) => {
+      const store = openTestStore();
+      try {
+        const repository = new SessionStatsRepository(store);
+        for (const [eventKey, producer, modelId, cacheWriteTokens] of [
+          ['withdrawn-zero', 'transcript-replay', UNATTRIBUTED_MODEL_ID, 0],
+          ['withdrawn-writes', 'transcript-replay', UNATTRIBUTED_MODEL_ID, 40],
+          ['legacy', 'transcript-replay', UNATTRIBUTED_MODEL_ID, null],
+          ['checkpoint', 'codex-checkpoint', UNATTRIBUTED_MODEL_ID, 0],
+          ['attributed', 'transcript-replay', 'gpt-5', 0],
+        ] as const)
+          await repository.recordUsage({
+            ...contribution,
+            // Separate sessions, so no live row owns a replay row.
+            sessionId: eventKey,
+            runId: eventKey,
+            eventKey,
+            producer,
+            modelId,
+            cacheWriteTokens,
+            providerId: 'codex',
+            source: producer === 'transcript-replay' ? 'replay' : 'live',
+            workspaceKey: '/work/a',
+            repositoryId: 'repo-a',
+            knownCostMicroUsd: null,
+            costAuthority: 'unpriced',
+          });
+        const rows =
+          read === 'workspace'
+            ? await repository.getAnalyticsValuationRows(
+                '/work/a',
+                0,
+                172_800_000,
+              )
+            : await repository.getOtherWorktreeValuationRows(
+                '/work/b',
+                'repo-a',
+                0,
+                172_800_000,
+              );
+        expect(rows.map((row) => row.nativeSessionId).sort()).toEqual([
+          'attributed',
+          'checkpoint',
+          'legacy',
+        ]);
+      } finally {
+        store.close();
+      }
+    },
+  );
+
   it.each(['replay first', 'live first'])(
     'deduplicates mismatched provider ids with %s',
     async (arrivalOrder) => {
