@@ -57,6 +57,7 @@ import { ComposerRestoreService } from '../../../services/composer-restore.servi
 import { ComposerInputController } from '../../../services/composer-input.controller';
 import { FilePickerService } from '../../../services/file-picker.service';
 import { SESSION_CONTEXT } from '../../../tokens/session-context.token';
+import { AudioLines, Mic } from 'lucide-angular';
 import { ChatInputComponent } from './chat-input.component';
 import { ChatVoiceStageComponent } from './chat-voice-stage.component';
 import { ComposerTypeToExpandDirective } from './composer-type-to-expand.directive';
@@ -270,9 +271,26 @@ describe('ChatInputComponent live voice', () => {
     expect(off?.closest('.ptah-composer-extras')).not.toBeNull();
     expect(off?.closest('.ptah-composer-toolbar-start')).toBeNull();
     expect(off?.closest('.ptah-composer-model-group')).toBeNull();
+    // A user can see that voice is on: the icon is the audio-lines icon (not
+    // a mic), the state colour is set, the button is pressed and its label
+    // offers the off switch.
+    const icon = () =>
+      (
+        fixture.componentInstance as unknown as {
+          voiceToggleIcon(): unknown;
+        }
+      ).voiceToggleIcon();
+    expect(icon()).toBe(AudioLines);
+    expect(off?.getAttribute('aria-pressed')).toBe('true');
+    expect(off?.style.color).toContain('--ptah-state-you');
+    expect(off?.getAttribute('aria-label')).toBe('Turn off live voice');
 
     await toggle();
     expect(bar()?.hasAttribute('data-voice-on')).toBe(false);
+    expect(icon()).toBe(Mic);
+    expect(byId('chat-live-voice-toggle')?.getAttribute('aria-pressed')).toBe(
+      'false',
+    );
   });
 
   it('moves focus to the options button when the phone mic is used to turn voice off with the tray closed', async () => {

@@ -92,6 +92,63 @@ for (const theme of ['light', 'dark'] as const) {
         await expect(toggle).toHaveCount(0);
         await expect(attach).toBeVisible();
       }
+      // Top bar on a phone: 41 px with its border, every button 40 px.
+      const topBar = page.locator('[data-testid="compact-top-bar"]');
+      const barBox = await topBar.boundingBox();
+      const barButtons: Record<string, { w: number; h: number }> = {};
+      if (isPhone) {
+        expect(
+          barBox?.height ?? 0,
+          `${key}/${theme}: top bar height`,
+        ).toBeLessThanOrEqual(41.5);
+        for (const [name, selector] of Object.entries({
+          nav: '[data-testid="compact-nav-menu-button"]',
+          bell: '[data-testid="notification-center-bell"]',
+          more: '[data-testid="compact-more-menu-button"]',
+        })) {
+          const box = await topBar.locator(selector).first().boundingBox();
+          if (!box) throw new Error(`No box for the ${name} button`);
+          barButtons[name] = {
+            w: Math.round(box.width),
+            h: Math.round(box.height),
+          };
+          expect(
+            box.width,
+            `${key}/${theme}: ${name} button width`,
+          ).toBeLessThanOrEqual(40.5);
+          expect(
+            box.height,
+            `${key}/${theme}: ${name} button height`,
+          ).toBeLessThanOrEqual(40.5);
+        }
+        // The details button keeps its 36 px look, with a 40 px hit area that
+        // reaches up and to the right, and not left over the lane tabs.
+        const details = page.locator('[data-details-trigger]:visible').first();
+        const detailsBox = await details.boundingBox();
+        if (!detailsBox) throw new Error('No box for the details button');
+        const hitAt = (x: number, y: number) =>
+          page.evaluate(
+            ([px, py]) =>
+              !!document
+                .elementFromPoint(px, py)
+                ?.closest('[data-details-trigger]'),
+            [x, y],
+          );
+        const midY = detailsBox.y + detailsBox.height / 2;
+        const right = detailsBox.x + detailsBox.width;
+        expect(
+          await hitAt(right + 3, midY),
+          `${key}/${theme}: details hit area right of the button`,
+        ).toBe(true);
+        expect(
+          await hitAt(detailsBox.x + detailsBox.width / 2, detailsBox.y - 3),
+          `${key}/${theme}: details hit area above the button`,
+        ).toBe(true);
+        expect(
+          await hitAt(detailsBox.x - 3, midY),
+          `${key}/${theme}: details hit area does not cover the lane tabs`,
+        ).toBe(false);
+      }
       await shot('closed');
 
       // Open tray.
@@ -291,6 +348,7 @@ for (const theme of ['light', 'dark'] as const) {
       await shot('longagent');
 
       log[key] = {
+        bar: { height: barBox?.height, buttons: barButtons },
         stop: stopBox && {
           x: Math.round(stopBox.x),
           width: Math.round(stopBox.width),
