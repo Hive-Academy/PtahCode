@@ -24,7 +24,10 @@ import {
   DisplayDockRegistry,
 } from '../../services/display-dock/display-dock.state';
 import { connectDisplayWindowSource } from './display-window-wiring';
-import { RemoteDisplaySheetComponent } from './remote-display-sheet/remote-display-sheet.component';
+import {
+  RemoteDisplaySheetComponent,
+  type RemoteDisplayNeedsYou,
+} from './remote-display-sheet/remote-display-sheet.component';
 import { ChatInputComponent } from '../molecules/chat-input/chat-input.component';
 import { BackgroundTaskTilesContainerComponent } from '../molecules/background-task-tiles/background-task-tiles-container.component';
 import { ChatSessionLayoutComponent } from './chat-session-layout.component';
@@ -1550,6 +1553,28 @@ export class ChatViewComponent implements OnDestroy {
     const tabId = this.resolvedTabId();
     if (!tabId) return [];
     return this.chatStore.unmatchedPermissionsForTab(tabId);
+  });
+
+  /**
+   * Requests whose cards the remote display sheet can cover. Permissions with
+   * an inline tool card count too, so this reads all prompts routed to the tab
+   * and not only {@link resolvedUnmatchedPermissions}.
+   */
+  protected readonly remoteNeedsYou = computed<RemoteDisplayNeedsYou>(() => {
+    const tabId = this.resolvedTabId();
+    this.chatStore.routingTargetRevision();
+    const permissions =
+      tabId === null || this.readOnly
+        ? []
+        : this.chatStore
+            .permissionRequests()
+            .filter(({ id }) =>
+              this.chatStore.permissionTargetTabsFor(id).includes(tabId),
+            );
+    return {
+      questions: this.resolvedQuestionRequests().length,
+      permissions: permissions.length,
+    };
   });
 
   constructor() {
