@@ -257,7 +257,11 @@ interface ToolCallOptions {
 type RemotePromptOptions = Pick<
   PermissionPrompt,
   'hookWindow' | 'laneMs' | 'routeMs'
-> & { readonly signal?: AbortSignal };
+> & {
+  readonly signal?: AbortSignal;
+  /** The child session that asks through its parent's work item. */
+  readonly childRoutingId?: string;
+};
 
 /**
  * Lifecycle of one user-facing permission prompt, observed out-of-band by
@@ -948,6 +952,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
           signal: options.signal,
           hookWindow: options.hookWindow,
           routeMs: Math.max(1, denyWindowMs),
+          childRoutingId: remote ? undefined : routingHint,
         });
       return this.requestUserPermission(
         toolName,
@@ -2159,26 +2164,57 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     };
   }
 
+  /** Asks the remote parent and reports the wait as the child's own. */
+  private async askForChild(
+    parent: WorkPrompts,
+    prompt: PermissionPrompt,
+    routingHint: string,
+    signal?: AbortSignal,
+  ): ReturnType<WorkPrompts['permission']> {
+    const shared = {
+      requestId: generateRequestId(),
+      routingHint,
+      toolName: prompt.tool,
+    };
+    this.emitLifecycle({
+      ...shared,
+      phase: 'requested',
+      description: generateDescription(prompt.tool, prompt.input),
+      routable: true,
+      timeoutMs: prompt.routeMs,
+    });
+    let outcome: 'allowed' | 'denied' | 'timed-out' | 'aborted' = 'aborted';
+    try {
+      const card = await parent.permission(prompt, signal);
+      if (card.outcome?.kind === 'permission')
+        outcome = card.outcome.value.decision === 'deny' ? 'denied' : 'allowed';
+      else if (card.outcome?.kind === 'expired') outcome = 'timed-out';
+      return card;
+    } finally {
+      this.emitLifecycle({ ...shared, phase: 'resolved', outcome });
+    }
+  }
+
   /** Asks through a remote work item and maps its settled card to the CLI. */
   private async requestRemotePermission(
     remote: WorkPrompts,
     toolName: string,
     input: Record<string, unknown>,
-    { signal, ...limits }: RemotePromptOptions,
+    { signal, childRoutingId, ...limits }: RemotePromptOptions,
   ): Promise<PermissionResult> {
-    const { outcome, cause } = await remote.permission(
-      {
-        ...limits,
-        tool: toolName,
-        input: sanitizeToolInput(input, toolName),
-        always:
-          limits.routeMs === undefined &&
-          toolName !== 'ExitPlanMode' &&
-          !isCronMutatingTool(toolName) &&
-          !isDesktopControlTool(toolName),
-      },
-      signal,
-    );
+    const prompt: PermissionPrompt = {
+      ...limits,
+      tool: toolName,
+      input: sanitizeToolInput(input, toolName),
+      always:
+        limits.routeMs === undefined &&
+        toolName !== 'ExitPlanMode' &&
+        !isCronMutatingTool(toolName) &&
+        !isDesktopControlTool(toolName),
+    };
+    const { outcome, cause } = await (childRoutingId === undefined
+      ? remote.permission(prompt, signal)
+      : this.askForChild(remote, prompt, childRoutingId, signal));
     if (outcome?.kind === 'permission') {
       if (outcome.value.decision !== 'deny')
         return { behavior: 'allow' as const, updatedInput: input };

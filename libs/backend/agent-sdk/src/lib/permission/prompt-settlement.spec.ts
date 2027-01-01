@@ -32,7 +32,10 @@ import {
   type RemoteQueryBinding,
   type Respondent,
 } from '../remote-admission.types';
-import { SdkPermissionHandler } from '../sdk-permission-handler';
+import {
+  SdkPermissionHandler,
+  type PermissionPromptLifecycleEvent,
+} from '../sdk-permission-handler';
 import type {
   CanUseTool,
   HookCallbackMatcher,
@@ -828,6 +831,7 @@ describe('remote questions', () => {
       return h.callbackFor(CHILD);
     };
     const command = { command: 'rm -rf build' };
+    let stop: AbortController;
 
     it('asks through the work of a remote parent', async () => {
       const h = setup();
@@ -856,6 +860,49 @@ describe('remote questions', () => {
         message: expect.stringContaining('Prompt outcome:'),
       });
       expect(h.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, (h: ReturnType<typeof setup>) => Promise<unknown>]>([
+      [
+        'allowed',
+        (h) => h.prompts.answer(h.last().requestId, { decision: 'allow' }, by),
+      ],
+      [
+        'denied',
+        (h) => h.prompts.answer(h.last().requestId, { decision: 'deny' }, by),
+      ],
+      ['timed-out', () => jest.advanceTimersByTimeAsync(DENY_MS)],
+      ['aborted', async () => stop.abort()],
+      ['aborted', (h) => h.prompts.cancel('The work ended')],
+    ])('reports one %s prompt of the child', async (outcome, end) => {
+      stop = new AbortController();
+      const h = setup();
+      const events: PermissionPromptLifecycleEvent[] = [];
+      h.handler.onPromptLifecycle((event) => events.push(event));
+      const { signal } = stop;
+      const result = h.run('Bash', command, { signal }, childOf(h, TAB));
+      await flush();
+      const shared = {
+        requestId: expect.any(String),
+        routingHint: CHILD,
+        toolName: 'Bash',
+      };
+      const requested = {
+        ...shared,
+        phase: 'requested',
+        description: expect.any(String),
+        routable: true,
+        timeoutMs: DENY_MS,
+      };
+      expect(events).toEqual([requested]);
+      await end(h);
+      await result;
+      await jest.advanceTimersByTimeAsync(DENY_MS);
+      expect(events).toEqual([
+        requested,
+        { ...shared, phase: 'resolved', outcome },
+      ]);
+      expect(events[1].requestId).toBe(events[0].requestId);
     });
 
     it('asks in the local window when the parent is a local tab', async () => {
