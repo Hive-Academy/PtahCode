@@ -14,8 +14,9 @@ describe('CanvasRunningCapService with the real ClaudeRpcService', () => {
   let consoleError: jest.SpyInstance;
 
   const rpc = () => TestBed.inject(ClaudeRpcService);
-  const pendingCalls = () =>
-    (rpc() as unknown as { pendingCalls: Map<string, unknown> }).pendingCalls
+  /** Reads a private map of the RPC service: the only way to see an unreleased call. */
+  const pendingCalls = (client: ClaudeRpcService = rpc()) =>
+    (client as unknown as { pendingCalls: Map<string, unknown> }).pendingCalls
       .size;
   const create = () => TestBed.inject(CanvasRunningCapService);
   const flush = async () => {
@@ -77,10 +78,12 @@ describe('CanvasRunningCapService with the real ClaudeRpcService', () => {
 
   it('releases the pending call and every timer when the service is destroyed', async () => {
     const service = create();
-    expect(pendingCalls()).toBe(1);
+    // Keep the instance: after the reset, rpc() would build a new, empty one.
+    const client = rpc();
+    expect(pendingCalls(client)).toBe(1);
     TestBed.resetTestingModule();
     await flush();
-    expect(pendingCalls()).toBe(0);
+    expect(pendingCalls(client)).toBe(0);
     expect(jest.getTimerCount()).toBe(0);
     expect(service.limit()).toBe(15);
     expect(consoleError).not.toHaveBeenCalled();
