@@ -127,6 +127,18 @@ describe('resolveCodexChatThreadLimits', () => {
     expect(readMetadata).toHaveBeenCalledWith('session');
   });
 
+  it('keeps the sub-agents of a new chat in the tab of an old child', async () => {
+    container.register(SessionChildRegistry, {
+      useValue: { isChild: () => true } as never,
+    });
+    container.register(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, {
+      useValue: { sessionState: () => ({ kind: 'chat' }) },
+    });
+    await expect(
+      resolveCodexChatThreadLimits({ container, readMetadata, tabId: 'tab' }),
+    ).resolves.toEqual({ autoCompactTokens: 127_500, toolOutputTokens: 2_500 });
+  });
+
   it.each([
     ['child', { nativeSubagents: false }],
     ['chat', {}],

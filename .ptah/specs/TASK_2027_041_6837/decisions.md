@@ -22,3 +22,7 @@
 - Fixed after the re-review of c9055b4b91: a resume goes by the session id only,
   so a chat in the former tab of a child keeps its sub-agents (N1). The wiring
   guard spec names the wrapper (N2). The docs say when a chat compacts (N3).
+- Fixed after the bot reviews of fd7a48b68b: for a new session the kind that the
+  start records decides, so a new chat in the former tab of a child keeps its
+  sub-agents (PtahCode Review). The help text of both settings says when an open
+  Codex chat uses a new value (CodeRabbit).

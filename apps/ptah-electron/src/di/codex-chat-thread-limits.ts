@@ -65,6 +65,18 @@ async function isChildSession({
   // A tab can show another session later, so a resume goes by the session id.
   const id = sessionId ?? tabId;
   if (id === undefined) return false;
+  // Each start records its kind here first. For a new session that record is
+  // newer than a child record that an earlier session left under the tab id.
+  const started = container.isRegistered(
+    SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE,
+    true,
+  )
+    ? container
+        .resolve<DelegateFirstService>(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE)
+        .sessionState(sessionId === undefined ? { tabId: id } : { sessionId })
+    : undefined;
+  if (started?.kind === 'child') return true;
+  if (started && sessionId === undefined) return false;
   if (
     container.isRegistered(SessionChildRegistry, true) &&
     container.resolve(SessionChildRegistry).isChild(id)
@@ -75,15 +87,6 @@ async function isChildSession({
     container
       .resolve<ISessionSpawner>(CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER)
       .isChildSession(id)
-  )
-    return true;
-  // The successor of a child after a chat handoff is in neither of them yet.
-  if (
-    container.isRegistered(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, true) &&
-    container
-      .resolve<DelegateFirstService>(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE)
-      .sessionState(sessionId === undefined ? { tabId: id } : { sessionId })
-      ?.kind === 'child'
   )
     return true;
   if (sessionId === undefined) return false;
