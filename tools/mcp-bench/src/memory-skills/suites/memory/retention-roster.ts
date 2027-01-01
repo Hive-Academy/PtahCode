@@ -26,7 +26,10 @@ export const RANKING_ROSTER_SUITE_ID = 'mem.ranking.roster';
 /** The roster the product injects holds 10 subjects by default (`memory-prompt-injector.ts:71`). */
 export const ROSTER_K = 10;
 
-/** The subjects of the roster block's memory list, in rank order. */
+/**
+ * The entries of the roster block's memory list, in rank order. An entry is
+ * the subject, followed by ` — ` and a one-line fact when the memory has one.
+ */
 export function parseRosterSubjects(block: string): string[] {
   const lines = block.split('\n');
   const start = lines.findIndex((line) =>
@@ -63,7 +66,12 @@ export async function runRankingRoster(
     clock.restore();
   }
   const bySubject = new Map(seed.map((row) => [row.subject, row]));
-  const ranked = parseRosterSubjects(block).map((subject) => {
+  const ranked = parseRosterSubjects(block).map((entry) => {
+    const subject =
+      [...bySubject.keys()].find(
+        (candidate) =>
+          entry === candidate || entry.startsWith(`${candidate} — `),
+      ) ?? entry;
     const row = bySubject.get(subject);
     if (row === undefined) {
       throw new Error(
