@@ -117,11 +117,17 @@ export class RemoteDraftStorage {
    * unseen, while the composer of this text can report it. Only a send in
    * flight keeps an older copy of this page's text on failure, so a refused
    * send and a dead page still leave a draft to restore.
+   * `sameSend`: a rewrite during a send keeps the time its text was marked, so
+   * that the message of this send is not older than the stored text.
    */
   write(
     tabId: string,
     text: string,
-    options?: { sending?: boolean; onlyIfUnchanged?: boolean },
+    options?: {
+      sending?: boolean;
+      onlyIfUnchanged?: boolean;
+      sameSend?: boolean;
+    },
   ): boolean {
     if (text.trim() === '') {
       this.remove(tabId);
@@ -137,14 +143,20 @@ export class RemoteDraftStorage {
         // A save effect can also repeat the same text during a send. Like a
         // mark change, that is not a new edit that may replace another page's.
         const own = this.ownText.get(tabId);
+        const previous = readEntry(storage, key);
         if (
           (options?.onlyIfUnchanged || text === own) &&
-          readEntry(storage, key)?.text !== own
+          previous?.text !== own
         )
           return false;
+        const keepsTime =
+          options?.sending &&
+          options.sameSend &&
+          previous?.sending &&
+          previous.text === text;
         const draft: StoredDraft = {
           text,
-          updatedAt: Date.now(),
+          updatedAt: keepsTime ? previous.updatedAt : Date.now(),
           ...(options?.sending && { sending: true as const }),
         };
         let written = false;

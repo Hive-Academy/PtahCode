@@ -199,7 +199,7 @@ describe('ComposerDraftStore', () => {
       store.save('kept', draft('kept'));
       window.localStorage.setItem(REMOTE_DEVICE_TOKEN_STORAGE_KEY, 'token-2');
       store.beginSend('kept', ['kept']);
-      expect(store.notKept().has('kept')).toBe(false);
+      expect(store.notKept().has('kept')).toBe(true);
       put('new', 'text of the new pairing');
 
       jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
@@ -581,6 +581,33 @@ describe('ComposerDraftStore', () => {
         expect(stored('a')).toBe('pending');
       });
 
+      it('drops a taken text whose attachments changed during the send', () => {
+        const first = create(true);
+        first.save('a', draft('taken'));
+        first.beginSend('a', ['taken']);
+        chatMessages['a'] = [
+          { role: 'user', rawContent: 'taken', timestamp: Date.now() },
+        ];
+        jest.advanceTimersByTime(1000);
+        first.save('a', draft('taken'));
+        jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+        expect(marked('a')).toBe(true);
+        expect(create(true).restoreFor('a')).toBeUndefined();
+      });
+
+      it('brings back a second send of a text whose first copy was taken', () => {
+        const first = create(true);
+        first.save('a', draft('continue'));
+        first.beginSend('a', ['continue']);
+        chatMessages['a'] = [
+          { role: 'user', rawContent: 'continue', timestamp: Date.now() },
+        ];
+        jest.advanceTimersByTime(1000);
+        // The same words again, a new send: the older message proves nothing.
+        first.beginSend('a', ['continue']);
+        expect(create(true).restoreFor('a')?.text).toBe('continue');
+      });
+
       it('drops the text when the host accepted its bubble before the page died', () => {
         const first = create(true);
         first.save('a', draft('taken'));
@@ -738,14 +765,36 @@ describe('ComposerDraftStore', () => {
         expect(store.notKept().has('a')).toBe(true);
       });
 
-      it('is not reported while the too long text is leaving, only when a refused send keeps it', () => {
+      it('is reported while a text that cannot be stored goes out', () => {
         const store = create(true);
         const long = 'x'.repeat(REMOTE_DRAFT_MAX_CHARS + 1);
         store.save('a', draft(long));
         store.beginSend('a', [long]);
-        expect(store.notKept().has('a')).toBe(false);
+        expect(store.notKept().has('a')).toBe(true);
         store.endSend('a', [long]);
         expect(store.notKept().has('a')).toBe(true);
+      });
+
+      it('is reported for voice words sent with no composer, until they are taken', () => {
+        for (let i = 0; i < REMOTE_DRAFTS_MAX; i++) put(`old-${i}`, 'kept');
+        const store = create(true);
+        store.beginSend('a', ['spoken words']);
+        expect(store.notKept().has('a')).toBe(true);
+        store.settleSend('a', draft('spoken words'), store.revisionOf('a'));
+        store.endSend('a', ['spoken words']);
+        expect(store.notKept().has('a')).toBe(false);
+      });
+
+      it('is not reported when only the mark of a stored text cannot be written', () => {
+        const store = create(true);
+        store.save('a', draft('text'));
+        jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+        jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+          throw new DOMException('full', 'QuotaExceededError');
+        });
+        store.beginSend('a', ['text']);
+        expect(stored('a')).toBe('text');
+        expect(store.notKept().has('a')).toBe(false);
       });
 
       it('is cleared when the text is sent or the chat is closed', () => {

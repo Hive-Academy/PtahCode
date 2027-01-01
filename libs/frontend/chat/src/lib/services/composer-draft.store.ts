@@ -271,7 +271,7 @@ export class ComposerDraftStore {
     const current = this.get(tabId)?.text.trim();
     const submitted = texts[0];
     if (submitted?.trim() && (!current || marks.includes(current)))
-      this.store(tabId, submitted, true);
+      this.store(tabId, submitted, true, true);
   }
 
   /**
@@ -305,23 +305,30 @@ export class ComposerDraftStore {
     });
   }
 
-  /** Writes `text` and keeps track of a text that the storage cannot keep. */
-  private store(tabId: string, text: string, sending: boolean): void {
+  /**
+   * Writes `text` and keeps track of a text that the storage cannot keep.
+   * `newSend`: a send of this text starts now, so its time is new, too.
+   */
+  private store(
+    tabId: string,
+    text: string,
+    sending: boolean,
+    newSend = false,
+  ): void {
     if (!this.remoteDrafts) return;
     // Without a pending edit, only the send mark is changing. A different
     // draft written by another page must survive both marking and unmarking.
     const onlyIfUnchanged = !this.pendingPersists.has(tabId);
     this.cancelPersist(tabId);
-    const kept = this.remoteDrafts.write(tabId, text, {
-      sending,
-      onlyIfUnchanged,
-    });
-    // Text that is leaving gets no new warning (a refused send stores it again),
-    // but one that shows stays: a page that dies now loses the text.
-    this.setNotKept(
-      tabId,
-      !kept && (!sending || this.notKeptTabs().has(tabId)),
-    );
+    const kept =
+      this.remoteDrafts.write(tabId, text, {
+        sending,
+        onlyIfUnchanged,
+        sameSend: !newSend,
+      }) ||
+      // Only the mark could not be written: the text itself is still stored.
+      this.remoteDrafts.peekDraft(tabId)?.text === text;
+    this.setNotKept(tabId, !kept);
   }
 
   private setNotKept(tabId: string, notKept: boolean): void {
