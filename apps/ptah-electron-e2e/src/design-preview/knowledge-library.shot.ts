@@ -172,9 +172,10 @@ const KNOWLEDGE_MOCKS = {
         duplicateOfDocumentId: null,
         containmentRatio: null,
         redactedSecretCount: 0,
-        hiddenCharacterCount: 0,
+        hiddenCharacterCount: 2,
         decision: null,
-        preview: '# Onboarding\n\n## Step one\n\nTODO\n\n## Step two\n\nTODO',
+        preview:
+          '# Onboarding\n\n## Step one\n\nTODO⟦U+E0041⟧\n\n## Step two\n\nTODO',
       },
       {
         id: 'doc-pricing-copy',
