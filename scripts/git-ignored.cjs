@@ -40,14 +40,20 @@ function createIgnoredPredicate(repoRoot, pathspecs) {
   );
   if (result.error || result.status !== 0) return () => false;
 
-  // A tracked OS file is content: the name rule below must not hide it.
-  const listed = spawnSync('git', ['ls-files', '-z', '--', ...pathspecs], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  const tracked = new Set(
-    listed.error || listed.status !== 0 ? [] : listed.stdout.split('\0'),
+  // Untracked files, ignored or not. An OS file counts as junk only when git lists this exact
+  // path as untracked: a tracked file, or a file inside a tracked folder of that name, is content.
+  // When this call fails the set is empty and nothing is hidden.
+  const others = spawnSync(
+    'git',
+    ['ls-files', '-z', '--others', '--', ...pathspecs],
+    {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  );
+  const untracked = new Set(
+    others.error || others.status !== 0 ? [] : others.stdout.split('\0'),
   );
 
   // Fully ignored folders come back once with a trailing slash.
@@ -55,8 +61,8 @@ function createIgnoredPredicate(repoRoot, pathspecs) {
   return (relativePath) => {
     const path = relativePath.replace(/\\/g, '/');
     if (
-      OS_FILES.has(path.slice(path.lastIndexOf('/') + 1)) &&
-      !tracked.has(path)
+      untracked.has(path) &&
+      OS_FILES.has(path.slice(path.lastIndexOf('/') + 1))
     ) {
       return true;
     }

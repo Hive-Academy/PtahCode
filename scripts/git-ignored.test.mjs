@@ -151,3 +151,48 @@ test('OS files under a re-included folder are left out, with the real .gitignore
   assert.equal(isIgnored('.claude/skills/a/new.md'), false);
   assert.equal(isIgnored('.claude/skills/a/SKILL.md'), false);
 });
+
+test('a folder named like an OS file, with tracked files inside, stays visible', (t) => {
+  const root = repo();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  write(path.join(root, 'plugins/ptah-core/Thumbs.db/inner.md'));
+  git(root, 'add', '-f', 'plugins/ptah-core/Thumbs.db/inner.md');
+
+  const isIgnored = createIgnoredPredicate(root, ['plugins']);
+  // The walk asks about the folder itself first.
+  assert.equal(isIgnored('plugins/ptah-core/Thumbs.db'), false);
+  assert.equal(isIgnored('plugins/ptah-core/Thumbs.db/inner.md'), false);
+});
+
+test(
+  'when the untracked listing fails, a tracked OS file is not hidden',
+  { skip: process.platform === 'win32' },
+  (t) => {
+    // A fake git makes the plain `--others` listing fail and lets every other call through.
+    const root = repo();
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-git-'));
+    t.after(() => {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(bin, { recursive: true, force: true });
+    });
+    write(path.join(root, 'plugins/ptah-core/Thumbs.db'));
+    git(root, 'add', '-f', 'plugins/ptah-core/Thumbs.db');
+    const realGit = spawnSync('which', ['git'], {
+      encoding: 'utf8',
+    }).stdout.trim();
+    write(
+      path.join(bin, 'git'),
+      `#!/bin/sh\ncase " $* " in *" --ignored "*) ;; *" --others "*) exit 1;; esac\nexec "${realGit}" "$@"\n`,
+    );
+    fs.chmodSync(path.join(bin, 'git'), 0o755);
+
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${saved}`;
+    try {
+      const isIgnored = createIgnoredPredicate(root, ['plugins']);
+      assert.equal(isIgnored('plugins/ptah-core/Thumbs.db'), false);
+    } finally {
+      process.env.PATH = saved;
+    }
+  },
+);
