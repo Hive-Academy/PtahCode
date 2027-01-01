@@ -143,6 +143,12 @@ test('unsent remote text survives reload and a closed tab, and leaves with sign-
   await expect(notice).toBeVisible({ timeout: 5_000 });
   await expect(notice).toContainText('will not be kept after a reload');
   expect(await storedDrafts(reopened)).toBeNull();
+  // The isolated host shows an unrelated toast over the notice: close it.
+  await reopened
+    .locator('[role="alert"] button')
+    .first()
+    .click({ timeout: 2_000 })
+    .catch(() => undefined);
   await shootBothThemes(reopened, 'not-kept-notice');
   await reopened.locator(COMPOSER).first().fill('');
   await expect(notice).toBeHidden({ timeout: 5_000 });
