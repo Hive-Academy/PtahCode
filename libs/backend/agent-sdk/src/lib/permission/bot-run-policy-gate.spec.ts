@@ -747,6 +747,54 @@ describe('createBotRunPolicyGate', () => {
       expect(prompt).not.toHaveBeenCalled();
     });
 
+    const autoEditPolicy = {
+      delegated: true,
+      mode: 'auto',
+      initialLevel: 'ask',
+      callerCap: cap({ level: 'auto-edit' }),
+    } as const;
+
+    it.each(['Edit', 'Write', 'NotebookEdit'])(
+      'lets an automatic bot use %s under an auto-edit cap without a prompt',
+      async (tool) => {
+        const { hook, call, next, prompt } = setup(
+          autoEditPolicy,
+          'auto-edit',
+          { isAttended: () => false },
+        );
+        await expect(hook(tool)).resolves.toEqual(hookDecision('ask'));
+        await expect(call(tool)).resolves.toMatchObject({ behavior: 'allow' });
+        expect(next).not.toHaveBeenCalled();
+        expect(prompt).not.toHaveBeenCalled();
+      },
+    );
+
+    it('retains caller prompts and denials under an auto-edit cap', async () => {
+      const shell = setup(autoEditPolicy, 'yolo');
+      await expect(shell.hook('Bash')).resolves.toEqual(hookDecision('ask'));
+      await shell.call('Bash');
+      expect(shell.prompt).toHaveBeenCalledTimes(1);
+
+      const ask = setup(autoEditPolicy, 'ask');
+      await expect(ask.hook('Edit')).resolves.toEqual(hookDecision('ask'));
+      await ask.call('Edit');
+      expect(ask.prompt).toHaveBeenCalledTimes(1);
+
+      for (const denied of [
+        setup(autoEditPolicy, 'plan'),
+        setup({ ...autoEditPolicy, deny: ['Edit'] }, 'auto-edit'),
+        setup({ ...autoEditPolicy, hostDeny: ['Edit'] }, 'auto-edit'),
+      ]) {
+        await expect(denied.hook('Edit')).resolves.toEqual(
+          hookDecision('deny'),
+        );
+        await expect(denied.call('Edit')).resolves.toMatchObject({
+          behavior: 'deny',
+        });
+        expect(denied.prompt).not.toHaveBeenCalled();
+      }
+    });
+
     it('a full-auto bot without a caller ask gives no hook decision', async () => {
       const fullAuto = { mode: 'auto', initialLevel: 'yolo' } as const;
       await expect(setup(fullAuto).hook('Bash')).resolves.toEqual({});

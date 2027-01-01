@@ -108,6 +108,8 @@ export interface SessionRecord {
   realSessionId: string | null;
   /** SDK Query handle; null during pre-registration before executeQuery starts. */
   query: Query | null;
+  /** Tool restrictions captured when the SDK query starts, including built-in opt-outs. */
+  launchDisallowedTools?: readonly string[];
   /** Session configuration (model, workspace, etc.). Immutable after register. */
   readonly config: AISessionConfig;
   /** Abort controller for this session. Immutable after register. */

@@ -128,10 +128,12 @@ export class ChatSessionCallerCapProvider implements CallerCapProvider {
 
   private readDeny(record: CallerRecord): readonly string[] | undefined {
     const phaseDeny = this.readPhaseDeny(record);
-    if (phaseDeny === undefined) return undefined;
+    const launchDeny = record.launchDisallowedTools;
+    if (phaseDeny === undefined || launchDeny === undefined) return undefined;
     return [
       ...new Set([
         ...phaseDeny,
+        ...launchDeny,
         ...(record.config.sessionRole === 'command-center'
           ? COMMAND_CENTER_DISALLOWED_TOOLS
           : []),

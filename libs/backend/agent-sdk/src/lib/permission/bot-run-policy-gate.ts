@@ -44,7 +44,7 @@ import {
   type BotRunPolicyProvider,
 } from './bot-run-policy.provider';
 import { parseBotRunPolicySnapshot } from './bot-run-policy-snapshot';
-import { SAFE_TOOLS } from './permission-tool-classifier';
+import { AUTO_EDIT_TOOLS, SAFE_TOOLS } from './permission-tool-classifier';
 
 export type BotToolCallSeam = 'pre-tool-use' | 'can-use-tool';
 
@@ -360,8 +360,15 @@ export function decideBotToolCall(
     if (caller === 'ask') {
       return { outcome: 'ask', needsAnswer: true, ...active };
     }
+    // The SDK starts at ask for an auto-edit cap. Both caller limits have
+    // allowed this call, so an automatic bot can still perform file edits.
+    const autoEdit =
+      policy.delegated === true &&
+      policy.mode === 'auto' &&
+      policy.callerCap?.level === 'auto-edit' &&
+      AUTO_EDIT_TOOLS.includes(toolName);
     const directlyAllowed =
-      explicitlyAllowed && isDirectAllowEligible(toolName);
+      (explicitlyAllowed || autoEdit) && isDirectAllowEligible(toolName);
     if (seam === 'pre-tool-use') {
       return isDelegatedBotPolicy(policy) &&
         botPolicyInitialLevel(policy) !== 'yolo'

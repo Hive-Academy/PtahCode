@@ -40,6 +40,7 @@ function makeRecord(overrides: Record<string, unknown> = {}): CallerRecord {
     tabId: 'tab-1',
     realSessionId: 'sdk-1',
     query: {},
+    launchDisallowedTools: [],
     config: {},
     abortController: new AbortController(),
     permissionLevel: 'auto-edit',
@@ -119,6 +120,20 @@ describe('ChatSessionCallerCapProvider', () => {
     expect(provider.current('sdk-1')?.level).toBe('plan');
   });
 
+  it('keeps built-in opt-outs from the caller launch alongside phase restrictions', () => {
+    const record = makeRecord({
+      config: { phase: PHASE },
+      launchDisallowedTools: ['PushNotification', 'Bash'],
+    });
+    const { provider, port } = setup({ record });
+    const deny = ['Bash', 'PushNotification'];
+    expect(provider.current('tab-1')?.deny).toEqual(deny);
+    expect(port.resolveCaller('sdk-1')).toMatchObject({
+      ok: true,
+      cap: { deny },
+    });
+  });
+
   it('reads the stored phase of a resumed session when its turn starts', async () => {
     const s = setup({ record: makeRecord(), metadata: { phase: PHASE } });
     expect(s.provider.current('tab-1')).toBeUndefined();
@@ -161,6 +176,10 @@ describe('ChatSessionCallerCapProvider', () => {
     ['an ending', makeRecord({ ending: true })],
     ['a retired', makeRecord({ retired: true })],
     ['a not started', makeRecord({ query: null })],
+    [
+      'a missing launch snapshot of a',
+      makeRecord({ launchDisallowedTools: undefined }),
+    ],
     ['an unreadable level of a', makeRecord({ permissionLevel: 'other' })],
   ])('returns undefined for %s session', async (_name, record) => {
     const s = setup({ record });
