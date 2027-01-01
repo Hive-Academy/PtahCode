@@ -6413,24 +6413,40 @@ export class SessionSpawnerService implements ISessionSpawner {
     stopped: boolean,
   ): Promise<void> {
     if (claimed.length === 0) return;
-    let lost = claimed;
+    const reason = `the handoff to ${successorId} failed`;
     // A stopped handoff retires the predecessor, so nothing can go back to it.
-    if (!stopped) {
-      runtime.returningHeld = true;
-      try {
-        const undelivered = await replayHeldPeerMessages(
+    if (stopped) {
+      this.reportLostHeld(child, claimed, reason);
+      return;
+    }
+    runtime.returningHeld = true;
+    try {
+      // The calling turn must finish before its held messages can run. Wait
+      // only for FIFO placement, then report losses once all admissions settle.
+      await new Promise<void>((queued, reject) => {
+        void replayHeldPeerMessages(
           adapter,
           claimed,
           child.childSessionId as SessionId,
           (message) => this.log(message),
-        );
-        lost = undelivered.map(({ index }) => claimed[index - 1]);
-      } finally {
-        runtime.returningHeld = false;
-      }
+          queued,
+        )
+          .then((undelivered) => {
+            if (undelivered.length === 0) return;
+            const lost = undelivered.map(({ index }) => claimed[index - 1]);
+            this.reportLostHeld(child, lost, reason);
+          })
+          .catch((error: unknown) => {
+            // After placement the handoff has already returned to the child.
+            this.log(
+              `${child.childSessionId} held message replay failed: ${errorMessage(error)}`,
+            );
+            reject(error);
+          });
+      });
+    } finally {
+      runtime.returningHeld = false;
     }
-    if (lost.length > 0)
-      this.reportLostHeld(child, lost, `the handoff to ${successorId} failed`);
   }
 
   retireAcknowledgedPredecessor(
