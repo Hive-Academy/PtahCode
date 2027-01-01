@@ -177,3 +177,30 @@ No blocking or serious finding remains. N1 is a small fix for the false positive
 was asked to rule out.
 
 REVISE
+
+## Re-review of eac225a412
+
+Scope: `git diff -w c9055b4b91..eac225a412`. `codex-chat-thread-limits.spec.ts` and
+`surface-composition.spec.ts` passed (28/28). Typecheck and lint were run by the coordinator, not
+by me.
+
+- **N1: closed.** A resume now asks the registry, the spawner and the delegate-first service by
+  session id only (`codex-chat-thread-limits.ts:65-88`). A new spec covers a stale child tab.
+- **N2: closed.** `surface-composition.spec.ts:547-552` pins the wrapper and its only use of
+  `ports.profile`. It checks source text, not behaviour, which is enough for this wiring.
+- **N3: closed.** Both paragraphs now say that a Codex chat compacts when its context reaches
+  127,500 tokens.
+
+No real child is missed by going by the session id (from code reading):
+
+| Case | Detected by |
+| --- | --- |
+| Live child resumed in the same run | `SessionChildRegistry.get` resolves the SDK id through `bySdkId`; the stored record also applies |
+| Limited child after a restart | stored `childLimit` or `isChildSession` |
+| Full-auto child after a restart | stored `childLimit`, which is written with level `unlimited` |
+| Handoff successor, first open | no session id, so the tab id: registry (spawned) or delegate-first `child` (chat handoff) |
+| Handoff successor, later resume | registry SDK id, delegate-first record by session id, or the stored flag |
+
+No open finding.
+
+APPROVED

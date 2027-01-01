@@ -1,6 +1,6 @@
 ---
 id: TASK_2027_041_6837
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Give Codex chat sessions the limits that CLI lanes have
 depends_on: []
