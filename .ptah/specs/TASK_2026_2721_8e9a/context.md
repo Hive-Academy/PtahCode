@@ -51,6 +51,14 @@ Also recorded after the final review (not fixed here):
 - Minor structure notes: one busy signal for the exchange state, one confirm pattern in the pane,
   one wrapper in the exchange RPC helper, one shared control-character pattern.
 
+- From the review of the hardening fixes: the first bad item of a memory section decides the error
+  code, so a cap breach in an earlier item reports `too-large` before a later invalid item; a
+  foreign JSON file with over two million lists or objects is reported as too large, not as "not a
+  knowledge file"; the export chunks every kept document a second time to apply the import's
+  budget; the hidden-character badge also counts no-break spaces and other space separators.
+- A file of plain values only (no lists or objects) is not bounded before `JSON.parse`; it is
+  bounded by the 64 MiB cap alone.
+
 Also deferred: `knowledge:addSource` on a base that an import still runs (not refused), and the
 size of `knowledge-rpc.handlers.spec.ts` (split it by area).
 
