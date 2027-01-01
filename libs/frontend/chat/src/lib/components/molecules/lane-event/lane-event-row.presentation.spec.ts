@@ -1,5 +1,6 @@
 import {
   deriveLaneEventPresentation,
+  laneRowOutcome,
   parseLaneCompletion,
 } from './lane-event-row.presentation';
 import { Check, FileText, TriangleAlert } from 'lucide-angular';
@@ -58,6 +59,16 @@ describe('parseLaneCompletion', () => {
       deliverables: [{ path: 'a.md', state: '44 bytes', written: true }],
       extra: [],
     });
+  });
+
+  it('reads a file found outside the task folder as not written, with its note in the state', () => {
+    const result = parseLaneCompletion(
+      envelope(['Deliverables:', '- /w/a.md — 9 bytes (found outside the task folder, check by hand)']),
+    );
+    expect(result.deliverables).toEqual([
+      { path: '/w/a.md', state: '9 bytes (found outside the task folder, check by hand)', written: false },
+    ]);
+    expect(result.extra).toEqual([]);
   });
 
   it('shows none declared without orchestrator advice for an unverified envelope', () => {
@@ -336,6 +347,48 @@ describe('deriveLaneEventPresentation', () => {
     ).toBe(false);
   });
 
+  it('shows the newest completion by its time when every completion has one, else the last arrival', () => {
+    const completion = (key: string, status: string, verdict: string, completedAt?: number) => ({
+      kind: 'completed' as const,
+      status,
+      verdict,
+      body: envelope(),
+      timestamp: 2,
+      key,
+      messageId: key,
+      ...(completedAt !== undefined ? { completedAt } : {}),
+    });
+    const chip = (events: LaneEventRow['events']) => deriveLaneEventPresentation(row({ events })).chip.label;
+    // A late notice of an older success does not hide the newer failure, in both arrival orders.
+    expect(chip([completion('c1', 'failed', 'failed', 30), completion('c2', 'completed', 'delivered', 20)])).toBe('Failed');
+    expect(chip([completion('c1', 'completed', 'delivered', 20), completion('c2', 'failed', 'failed', 30)])).toBe('Failed');
+    expect(chip([completion('c1', 'completed', 'delivered', 40), completion('c2', 'failed', 'failed', 30)])).toBe('Completed');
+    // Equal times prefer the one that needs attention.
+    expect(chip([completion('c1', 'failed', 'failed', 30), completion('c2', 'completed', 'delivered', 30)])).toBe('Failed');
+    // One completion without a time: the arrival order decides, as before.
+    expect(chip([completion('c1', 'failed', 'failed', 30), completion('c2', 'completed', 'delivered')])).toBe('Completed');
+  });
+
+  it('says to check by hand, not "not checked", for a file found outside the task folder', () => {
+    const result = deriveLaneEventPresentation(
+      row({
+        events: [
+          {
+            kind: 'completed',
+            status: 'completed',
+            verdict: 'unverified',
+            body: envelope(['Deliverables:', '- /w/a.md — 9 bytes (found outside the task folder, check by hand)']),
+            timestamp: 2,
+            key: 'c',
+            messageId: 'c',
+          },
+        ],
+      }),
+    );
+    expect(result.chip.label).toBe('Completed');
+    expect(result.chip.title).toBe('a deliverable was found outside the task folder: check it by hand');
+  });
+
   it('keeps no-deliverable incomplete with the warning tone', () => {
     const result = deriveLaneEventPresentation(
       row({
@@ -361,6 +414,83 @@ describe('deriveLaneEventPresentation', () => {
         (stat) => stat.label === 'Verdict' || stat.label === 'Deliverables',
       ),
     ).toBe(false);
+  });
+
+  it.each([
+    ['failed', 'failed', 'Failed'],
+    ['failed', 'timeout', 'Timed out'],
+    ['no-deliverable', 'completed', 'Incomplete · no deliverable'],
+  ])('mutes a %s card that is stale instead of alarming', (verdict, status, label) => {
+    const failing = row({
+      events: [
+        {
+          kind: 'completed',
+          status,
+          verdict,
+          body: envelope(),
+          timestamp: 2,
+          key: 'c',
+          messageId: 'c',
+        },
+      ],
+    });
+    const current = deriveLaneEventPresentation(failing);
+    expect(current.chip.label).toBe(label);
+    expect(['err', 'need']).toContain(current.chip.tone);
+
+    const superseded = deriveLaneEventPresentation(failing, null, false, null, 'superseded');
+    expect(superseded.chip).toMatchObject({ label: 'Superseded', tone: 'neutral' });
+    expect(superseded.chip.title).toContain('a later run finished this work');
+  });
+
+  it('keeps the first Task and CLI Session ID line when a recap repeats the prefixes', () => {
+    const result = parseLaneCompletion(
+      `${envelope(['Recap of the child:', 'Task: a different task'])}\nCLI Session ID: session-other — pass it as resume_session_id to continue this lane instead of respawning it.`,
+    );
+    expect(result.task).toBe('Read alpha.md and report the first line.');
+    expect(result.cliSessionId).toBe('session-42');
+  });
+
+  it('reads the header once and accepts a session id only in the producer form', () => {
+    const body = [
+      'Lane Claude finished: failed (exit code 1) after 26s.',
+      'Task: Read alpha.md and report the first line.',
+      'Deliverables: none were declared at spawn, so nothing was checked.',
+      'Reports sent by this lane before it ended: 0.',
+      'Recap quoted from the lane:',
+      'Lane Claude finished: completed (exit code 0) after 3s.',
+      'Task: quoted task',
+      'CLI Session ID: quoted-id',
+    ].join('\n');
+    const result = parseLaneCompletion(body);
+    expect(result).toMatchObject({ status: 'failed', exitCode: 1, duration: '26s' });
+    expect(result.task).toBe('Read alpha.md and report the first line.');
+    expect(result.cliSessionId).toBeUndefined();
+  });
+
+  it('reads no field from the lane report quoted after the closing report line', () => {
+    const body = `${envelope(['Deliverables:', '- a.md — 44 bytes'])}\nClosing report:\nDeliverables:\nReports sent by this lane before it ended: 9.\nTask: quoted`;
+    const result = parseLaneCompletion(body);
+    expect(result.deliverables).toEqual([{ path: 'a.md', state: '44 bytes', written: true }]);
+    expect(result.reports).toBe(1);
+    expect(result.task).toBe('Read alpha.md and report the first line.');
+    expect(result.extra).toContain('Closing report:');
+  });
+
+  it('does not read a handed-off child session as finished well', () => {
+    const handedOff = row({
+      events: [
+        { kind: 'completed', status: 'handed-off', verdict: 'unverified', body: envelope(), timestamp: 2, key: 'c', messageId: 'c' },
+      ],
+    });
+    expect(laneRowOutcome(handedOff).finishedWell).toBe(false);
+    expect(laneRowOutcome(row()).finishedWell).toBe(true);
+  });
+
+  it('leaves a delivered card alone when a stale reason is passed', () => {
+    const result = deriveLaneEventPresentation(row(), null, false, null, 'superseded');
+    expect(result.chip.label).toBe('Completed');
+    expect(result.chip.tone).toBe('done');
   });
 
   it('shows concise failure and timeout status with only nonzero exit', () => {

@@ -8,7 +8,7 @@ describe('chat-persona.constants', () => {
     expect(CHAT_DELEGATE_FIRST_PERSONA).toContain(
       'Delegate-first mode is active for this chat.',
     );
-    expect(CHAT_DELEGATE_FIRST_PERSONA).toContain('ONE short sentence');
+    expect(CHAT_DELEGATE_FIRST_PERSONA).toContain('give the read-back once');
     expect(CHAT_DELEGATE_FIRST_PERSONA).toContain('end your turn immediately');
     expect(CHAT_DELEGATE_FIRST_PERSONA).toContain('read-back');
   });

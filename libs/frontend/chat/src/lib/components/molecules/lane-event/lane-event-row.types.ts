@@ -1,4 +1,4 @@
-import type { LaneEnvelopeKind, LaneStopReason } from '@ptah-extension/shared';
+import type { LaneDeliverableCheckFact, LaneEnvelopeKind, LaneStopReason } from '@ptah-extension/shared';
 
 export interface LaneEventItem {
   /** Unique per event; the events of one joined batch share a `messageId`. */
@@ -7,6 +7,12 @@ export interface LaneEventItem {
   readonly status?: string;
   readonly verdict?: string;
   readonly stopReason?: LaneStopReason;
+  /** The message arrived from the sender its envelope names; only then may its host facts count. */
+  readonly senderFits?: boolean;
+  /** Facts the host wrote into the opening tag (`LaneEnvelope`); absent in older history. */
+  readonly cliSessionId?: string;
+  readonly completedAt?: number;
+  readonly deliverableChecks?: readonly LaneDeliverableCheckFact[];
   readonly body: string;
   readonly timestamp: number;
   readonly messageId: string;

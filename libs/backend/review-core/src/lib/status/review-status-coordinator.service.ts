@@ -20,6 +20,7 @@ import {
   type ReviewSeverity,
   type ReviewStatusCoverage,
 } from './review-status-conclusion';
+import { fitStatusDescription } from './review-status-description';
 
 const HEAD_MOVED = 'Review superseded by a newer head';
 /** A requeued attempt waits in the queue again; its status says so instead of keeping the last progress row. */
@@ -273,8 +274,10 @@ export class ReviewStatusCoordinatorService {
   private async update(
     attempt: ReviewQueueAttempt,
     state: ReviewStatusSyncRecord['state'],
-    description: string,
+    fullDescription: string,
   ): Promise<void> {
+    // The one place that shortens the text: the stored record holds the text that is sent.
+    const description = fitStatusDescription(fullDescription);
     await this.serialize(attempt.repo, attempt.prNumber, async () => {
       const generation = attempt.generation ?? 0;
       if (
@@ -443,6 +446,11 @@ export class ReviewStatusCoordinatorService {
       }
       return;
     }
+    // A record stored before the text was shortened can be over the limit: the schema would
+    // refuse it at every retry. Shorten it here, so the saved text equals the sent text.
+    const fitted = fitStatusDescription(record.description);
+    if (fitted !== record.description)
+      record = { ...record, description: fitted };
     const repoKey = `${target.repo.owner.toLowerCase()}/${target.repo.name.toLowerCase()}`;
     const block = this.blocked.get(repoKey);
     if (block && block.until > Date.now()) {

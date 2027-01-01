@@ -2429,7 +2429,7 @@ describe('MessageSenderService', () => {
       expect(startPayload['delegateFirst']).toBe('delegate-first');
       expect(
         (startPayload['options'] as Record<string, unknown>)['systemPrompt'],
-      ).toContain('ONE short sentence');
+      ).toContain('give the read-back once');
 
       rpcCall.mockClear();
       tabsSignal.set([

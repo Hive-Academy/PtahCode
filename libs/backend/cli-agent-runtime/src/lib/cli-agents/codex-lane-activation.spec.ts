@@ -14,6 +14,7 @@ import {
   type CodexTurnInput,
   type CodexTurnReceipt,
 } from '@ptah-extension/codex-runtime';
+import { FileType } from '@ptah-extension/platform-core';
 import type { CliOutputSegment, QuotaOwnerRef } from '@ptah-extension/shared';
 import type { IAgentAdapter } from '@ptah-extension/shared';
 import { AgentMessageRouter } from './agent-message-router.service';
@@ -175,7 +176,7 @@ function activationHarness(
     stat: jest.fn(async (path: string) => {
       const entry = disk.get(path);
       if (!entry) throw new Error(`Missing fixture: ${path}`);
-      return entry;
+      return { type: FileType.File, ctime: entry.mtime, ...entry };
     }),
   }) as NotifierArgs[1];
   const chatSend = jest.fn(async () => undefined);

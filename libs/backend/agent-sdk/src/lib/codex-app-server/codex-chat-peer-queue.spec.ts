@@ -298,4 +298,90 @@ describe('CodexChatPeerQueue', () => {
     expect(queue.hasPending(session)).toBe(true);
     expect(queue.pendingCount(session)).toBe(0);
   });
+
+  it('reports a held peer once, at the send, when a turn runs', async () => {
+    const { queue, session } = setup();
+    session.busy = true;
+    const onQueued = jest.fn();
+    const run = jest.fn(async () => undefined);
+    const send = queue.send(session, run, undefined, onQueued);
+    expect(onQueued).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
+
+    session.busy = false;
+    queue.onIdle(session);
+    await send;
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(onQueued).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not report a peer that starts at once, but reports the one behind it', async () => {
+    const { queue, session } = setup();
+    const firstQueued = jest.fn();
+    const secondQueued = jest.fn();
+    const first = queue.send(session, async () => undefined, undefined, firstQueued);
+    const second = queue.send(session, async () => undefined, undefined, secondQueued);
+    expect(firstQueued).not.toHaveBeenCalled();
+    expect(secondQueued).toHaveBeenCalledTimes(1);
+    await Promise.all([first, second]);
+    expect(firstQueued).not.toHaveBeenCalled();
+  });
+
+  it('reports a started peer that another turn sends back to the queue', async () => {
+    const { queue, session } = setup();
+    const onQueued = jest.fn();
+    const run = jest.fn(async () => undefined);
+    run.mockImplementationOnce(async () => {
+      session.busy = true;
+      throw new CodexChatAdapterError('busy', 'turn');
+    });
+    const send = queue.send(session, run, undefined, onQueued);
+    expect(onQueued).not.toHaveBeenCalled();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(onQueued).toHaveBeenCalledTimes(1);
+
+    session.busy = false;
+    queue.onIdle(session);
+    await send;
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(onQueued).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs two peers held behind a busy turn in the order sent', async () => {
+    const { queue, session } = setup();
+    session.busy = true;
+    const started: string[] = [];
+    const send = (name: string) => queue.send(session, async () => {
+      started.push(name);
+      session.busy = true;
+    });
+    const first = send('first');
+    const second = send('second');
+    expect(started).toEqual([]);
+
+    session.busy = false;
+    queue.onIdle(session);
+    await first;
+    expect(started).toEqual(['first']);
+
+    session.busy = false;
+    queue.onIdle(session);
+    await second;
+    expect(started).toEqual(['first', 'second']);
+  });
+
+  it('keeps a held peer when its onQueued callback throws', async () => {
+    const { queue, session } = setup();
+    session.busy = true;
+    const onQueued = jest.fn(() => { throw new Error('callback failed'); });
+    const run = jest.fn(async () => undefined);
+    const send = queue.send(session, run, undefined, onQueued);
+    expect(onQueued).toHaveBeenCalledTimes(1);
+    expect(queue.pendingCount(session)).toBe(1);
+
+    session.busy = false;
+    queue.onIdle(session);
+    await expect(send).resolves.toBeUndefined();
+    expect(run).toHaveBeenCalledTimes(1);
+  });
 });

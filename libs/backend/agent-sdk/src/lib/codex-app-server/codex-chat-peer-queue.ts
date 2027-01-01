@@ -12,6 +12,7 @@ interface PeerMessage {
   resolve(): void;
   reject(error: Error): void;
   admissionId: string | undefined;
+  onQueued?: () => void;
   admitted: boolean;
   idle: boolean;
   followUp?: QueuedFollowUpSnapshot;
@@ -127,7 +128,16 @@ export class CodexChatPeerQueue {
     return this.queued.get(session)?.find((entry) => entry.followUp?.clientMessageId === id);
   }
 
-  send(session: QueueSession, run: () => Promise<void>, admissionId?: string): Promise<void> {
+  /**
+   * `onQueued` runs once, only when the message waits behind a turn or earlier
+   * input. The promise still settles at admission.
+   */
+  send(
+    session: QueueSession,
+    run: () => Promise<void>,
+    admissionId?: string,
+    onQueued?: () => void,
+  ): Promise<void> {
     if (session.closing || session.abort.signal.aborted) {
       return Promise.reject(admissionId
         ? new SessionAdmissionRefusedError('session-ended', admissionId)
@@ -141,12 +151,30 @@ export class CodexChatPeerQueue {
         ? new SessionAdmissionRefusedError('busy', admissionId)
         : new CodexChatAdapterError('busy', 'peerQueueFull'));
 
+    let entry!: PeerMessage;
     const result = new Promise<void>((resolve, reject) => {
-      pending.push({ run, resolve, reject, admitted: false, idle: false, admissionId });
+      entry = { run, resolve, reject, admitted: false, idle: false, admissionId, onQueued };
     });
+    pending.push(entry);
     this.queued.set(session, pending);
     this.startNext(session);
+    this.reportHeld(session, entry);
     return result;
+  }
+
+  private reportHeld(session: QueueSession, entry: PeerMessage): void {
+    if (!this.queued.get(session)?.includes(entry)) return;
+    const onQueued = entry.onQueued;
+    entry.onQueued = undefined;
+    try {
+      onQueued?.();
+    } catch (error: unknown) {
+      // degradation-audit: reported - a failing callback must not reject or lose
+      // the held message.
+      this.logger.warn('[CodexChatAdapter] onQueued callback failed', {
+        error: error instanceof Error ? error.message : 'unknown',
+      });
+    }
   }
 
   onIdle(session: QueueSession): void {
@@ -222,6 +250,7 @@ export class CodexChatPeerQueue {
           entry.idle = false;
           this.queued.get(session)?.unshift(entry);
           this.startNext(session);
+          this.reportHeld(session, entry);
           return;
         }
         entry.admitted = true;
