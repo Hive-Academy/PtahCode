@@ -215,7 +215,7 @@ export async function startTaskEndHook(
             // One timer per root. A shorter delay replaces a longer pending one
             // (a 5-minute lookup retry must not wait behind the 30-minute held
             // recheck); a longer or equal delay never replaces a pending one.
-            const dueAt = Date.now() + delayMs;
+            const dueAt = performance.now() + delayMs;
             if (pending !== undefined) {
               if (dueAt >= pending.dueAt) return;
               clearTimeout(pending.timer);
