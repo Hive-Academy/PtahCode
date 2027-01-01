@@ -329,9 +329,7 @@ export class MemoryQuarantineStateService {
         const outcome = await this.refreshInPlace(
           this._items().length + QUARANTINE_PAGE_SIZE,
         );
-        if (outcome === 'failed') {
-          this._error.set(QUARANTINE_MESSAGES.loadFailed);
-        }
+        if (outcome === 'failed') this.showLoadFailure();
         return;
       }
       this._items.update((items) => [...items, ...fresh]);
@@ -343,7 +341,7 @@ export class MemoryQuarantineStateService {
       // degradation-audit: reported - shown to the user through _error.
       if (seq !== this.listSeq) return;
       console.warn('[memory-quarantine] list more failed', err);
-      this._error.set(QUARANTINE_MESSAGES.loadFailed);
+      this.showLoadFailure();
     } finally {
       if (seq === this.listSeq) this._loadingMore.set(false);
     }
@@ -501,8 +499,17 @@ export class MemoryQuarantineStateService {
     return restored > 0;
   }
 
+  /**
+   * A read that works clears the load failure. A restore failure stays, and
+   * the combined text goes back to the restore failure alone.
+   */
   private clearLoadError(): void {
-    if (this._error() === QUARANTINE_MESSAGES.loadFailed) this._error.set(null);
+    const current = this._error();
+    if (current === QUARANTINE_MESSAGES.loadFailed) {
+      this._error.set(null);
+    } else if (current === QUARANTINE_MESSAGES.restoreAndLoadFailed) {
+      this._error.set(QUARANTINE_MESSAGES.restoreFailed);
+    }
   }
 
   private buildRequest(

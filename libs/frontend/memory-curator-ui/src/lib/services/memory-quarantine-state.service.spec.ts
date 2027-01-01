@@ -965,6 +965,53 @@ describe('MemoryQuarantineStateService', () => {
     expect(service.error()).toBe(QUARANTINE_MESSAGES.restoreFailed);
   });
 
+  it('shows both failures when the read that replaced the restore read fails before the restore read answers', async () => {
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('a', '/ws')],
+      total: 1,
+    });
+    restoreQuarantined.mockRejectedValueOnce(new Error('down'));
+    await service.load();
+    const first = await startRestoreWithPendingRead();
+    listQuarantined.mockRejectedValueOnce(new Error('down'));
+    await service.reread();
+    first.answerRestoreRead({ items: [row('a', '/ws')], total: 1 });
+    await first.restoring;
+    expect(service.error()).toBe(QUARANTINE_MESSAGES.restoreAndLoadFailed);
+  });
+
+  it('keeps the restore failure on screen when the next page fails to load', async () => {
+    const size = QUARANTINE_PAGE_SIZE;
+    listQuarantined.mockResolvedValueOnce({ items: rows(0, size), total: 300 });
+    restoreQuarantined.mockRejectedValueOnce(new Error('down'));
+    await service.load();
+    listQuarantined.mockResolvedValueOnce({ items: rows(0, size), total: 300 });
+    await service.restoreOne('r0');
+    expect(service.error()).toBe(QUARANTINE_MESSAGES.restoreFailed);
+    listQuarantined.mockRejectedValueOnce(new Error('down'));
+    await service.loadMore();
+    expect(service.error()).toBe(QUARANTINE_MESSAGES.restoreAndLoadFailed);
+  });
+
+  it('goes back to the restore failure alone when a later read works', async () => {
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('a', '/ws')],
+      total: 1,
+    });
+    restoreQuarantined.mockRejectedValueOnce(new Error('down'));
+    await service.load();
+    const first = await startRestoreWithPendingRead();
+    first.rejectRestoreRead(new Error('down'));
+    await first.restoring;
+    expect(service.error()).toBe(QUARANTINE_MESSAGES.restoreAndLoadFailed);
+    listQuarantined.mockResolvedValueOnce({
+      items: [row('a', '/ws')],
+      total: 1,
+    });
+    await service.reread();
+    expect(service.error()).toBe(QUARANTINE_MESSAGES.restoreFailed);
+  });
+
   it.each([0, 1, 2, 3, 4, 5, 6])(
     'reads for a purge that ends %i microtasks after the restore read answered',
     async (ticks) => {
