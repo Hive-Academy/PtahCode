@@ -112,6 +112,16 @@ describe('the exchange redactor', () => {
     );
   });
 
+  it('removes home-folder shapes of places no caller named, and no route', () => {
+    const { text } = redact.body(
+      'see /Users/someone/work/notes.md, /mnt/c/Users/someone/x, ' +
+        '/home/other/.ssh/config, D:\\clients\\acme\\x.cs, ' +
+        '\\\\nas\\team\\x, file:///Users/someone/y and GET /api/users/1',
+    );
+    expect(text).not.toMatch(/someone|other|acme|nas|clients/);
+    expect(text).toContain('GET /api/users/1');
+  });
+
   it('reduces unsafe relative paths and keeps safe ones', () => {
     expect(redact.relativePath('guides/./a.md')).toBe('guides/a.md');
     expect(redact.relativePath('../../etc/a.md')).toBe('a.md');
@@ -1049,6 +1059,20 @@ maybe('the knowledge exchange file', () => {
       for (const table of ['base', 'source', 'document', 'chunk']) {
         expect(rowCount(receiver, `knowledge_${table}`)).toBe(0);
       }
+    });
+
+    it('reports the import error when the cleanup fails too', async () => {
+      const text = explosive('h'.repeat(10_000), 'text');
+      const file = forge(exportFile((await seed()).baseId), ({ sources }) => {
+        sources.push(structuredClone({ ...sources[0], ref: 's2' }));
+        sources[1].documents[0].text = text;
+      });
+      jest.spyOn(receiver.store, 'deleteBase').mockImplementation(() => {
+        throw new Error('database is locked');
+      });
+      await expect(importKnowledgeExport(receiver, file)).rejects.toMatchObject(
+        { code: 'too-large' },
+      );
     });
 
     it('applies the same limits to a rejected text that the user keeps later', async () => {

@@ -19,6 +19,25 @@ import {
 } from './exchange-format';
 
 const PATH_MARKER = '[path]';
+const PATH_TAIL = '[^\\s"\'`<>|,;)\\]}]*';
+
+/**
+ * Places of a person's machine that no caller named, for example a document
+ * written on another computer. Only shapes that name a home folder, a drive or
+ * a share: a generic rule for a leading `/` would also replace a route such as
+ * `/api/users`. The POSIX rule is case-sensitive for the same reason.
+ */
+const UNKNOWN_LOCAL_PATHS: readonly RegExp[] = [
+  new RegExp(
+    `(?<![A-Za-z0-9])[A-Za-z]:[\\\\/]+(?=[^\\s\\\\/])${PATH_TAIL}`,
+    'g',
+  ),
+  new RegExp(`\\\\\\\\[\\w.$-]{2,}\\\\${PATH_TAIL}`, 'g'),
+  new RegExp(
+    `(?<![\\w.\\]~-])\\/(?:mnt\\/[a-z]\\/)?(?:home|Users)\\/${PATH_TAIL}`,
+    'g',
+  ),
+];
 
 /** A root that names a real place. A bare `/` or `C:` would match everything. */
 function isKnownRoot(root: string): boolean {
@@ -75,14 +94,23 @@ export class ExchangeRedactor {
     return this.roots ? text.replace(this.roots, PATH_MARKER) : text;
   }
 
+  private withoutUnknownPaths(text: string): string {
+    let result = this.withoutRoots(text);
+    for (const pattern of UNKNOWN_LOCAL_PATHS) {
+      result = result.replace(pattern, PATH_MARKER);
+    }
+    return result;
+  }
+
   /**
-   * A document body. Only KNOWN roots are removed: the generic path rule would
-   * turn `/api/users` in a code sample into `[path]`.
+   * A document body. Known roots and the shapes of a home folder, a drive or a
+   * share are removed: the generic path rule would turn `/api/users` in a code
+   * sample into `[path]`.
    */
   body(text: string): RedactedBody {
     const stripped = stripControlCharacters(text);
     return {
-      ...scanSecrets(this.withoutRoots(stripped.text)),
+      ...scanSecrets(this.withoutUnknownPaths(stripped.text)),
       removedControlCharacters: stripped.removed,
     };
   }

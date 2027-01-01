@@ -362,7 +362,12 @@ export async function importKnowledgeExport(
       renamed,
     };
   } catch (error) {
-    store.deleteBase(baseId);
+    try {
+      store.deleteBase(baseId);
+    } catch {
+      // The import error is the one to report. The base keeps its visible
+      // "(import not finished)" name, so the user can tell what is left.
+    }
     throw error;
   }
 }
