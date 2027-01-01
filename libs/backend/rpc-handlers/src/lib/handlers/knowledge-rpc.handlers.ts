@@ -83,11 +83,17 @@ function scopeKey({
   return workspaceRoot ?? (sessionId ? 'session:' + sessionId : 'global');
 }
 
-/** The first 400 characters of a text, never ending inside a surrogate pair. */
+/**
+ * The first 400 characters of a text. A surrogate pair that the cut would
+ * split is left out whole; a lone surrogate stays, so the preview shows it.
+ */
 function previewOf(text: string): string {
   const head = text.slice(0, 400);
   const last = head.charCodeAt(head.length - 1);
-  return last >= 0xd800 && last <= 0xdbff ? head.slice(0, -1) : head;
+  const next = text.charCodeAt(400);
+  const splitsPair =
+    last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+  return splitsPair ? head.slice(0, -1) : head;
 }
 
 /** Why storing an imported source failed: redacted first, then cut. */
