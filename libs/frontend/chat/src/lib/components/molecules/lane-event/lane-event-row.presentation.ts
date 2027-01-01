@@ -195,7 +195,11 @@ export function deriveLaneEventPresentation(row: LaneEventRow, metrics: LaneEven
     : stopped ? { label: 'Stopped', tone: 'neutral', icon: FileText }
     : completed && noDeliverable ? { label: 'Incomplete · no deliverable', tone: 'need', icon: TriangleAlert }
     : completed ? { label: 'Completed', tone: 'done', icon: Check,
-      ...(unverified ? { title: 'deliverables not checked' } : {}) }
+      ...(unverified
+        ? { title: completion?.deliverables?.some(file => /found outside the task folder/.test(file.state))
+          ? 'a deliverable was found outside the task folder: check it by hand'
+          : 'deliverables not checked' }
+        : {}) }
     : monitorStatus === 'running' && !laterCompleted
       ? { label: 'Running', tone: 'run', icon: LoaderCircle }
       : { label: 'Report', tone: 'neutral', icon: FileText };

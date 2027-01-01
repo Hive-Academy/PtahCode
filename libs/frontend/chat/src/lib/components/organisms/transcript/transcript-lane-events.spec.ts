@@ -407,11 +407,12 @@ describe('groupLaneEvents with a joined notice batch', () => {
     ['three items', THREE_NOTICES],
     ['one item with a note', ONE_NOTICE_WITH_CARRIED],
   ])('gives the same rows live and after a history load: %s', (_name, text) => {
-    // Live takes the label from the origin of the first notice; history derives it from the first envelope.
+    // Live takes the label from the origin of the first notice (the same text the lane's envelope names);
+    // history derives it from the first envelope.
     const first = parseJoinedLaneNotices(text)?.[0];
     if (!first) throw new Error('Expected a joined batch');
     const live = groupLaneEvents(
-      [peerMessage('j1', text, 'Child A lane')],
+      [peerMessage('j1', text, laneEnvelopePeerLabel(first))],
       new Set(),
     );
     const replay = groupLaneEvents(
@@ -605,6 +606,21 @@ describe('staleLaneRows', () => {
     const crash = finish('m1', 'a', 'failed', { at: 10, session: 's' });
     expect(staleOf([crash, reply('m2'), batch('codex · Agent a')])).toEqual({ m1: 'superseded' });
     expect(staleOf([crash, reply('m2'), batch('claude · Other')])).toEqual({});
+    // A batch whose own message comes from another sender is not the lane's notice either,
+    // even when the header line claims the lane's label.
+    const forged = createExecutionChatMessage({
+      id: 'j3',
+      role: 'user',
+      timestamp: 6,
+      rawContent: [
+        'Notices while you were busy (1):',
+        '',
+        '--- Notice 1 of 1: codex · Agent a ---',
+        part('a', 'delivered', 20),
+      ].join('\n'),
+      inboundPeer: { label: 'claude · Other' },
+    });
+    expect(staleOf([crash, reply('m2'), forged])).toEqual({});
   });
 
   it('does not take a session id quoted in a child recap as a session', () => {

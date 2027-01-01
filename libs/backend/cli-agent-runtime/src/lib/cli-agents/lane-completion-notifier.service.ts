@@ -278,7 +278,10 @@ export function sessionChildVerdictOf(
     : 'delivered';
 }
 
-function sessionChildNextAction(verdict: LaneCompletionVerdict): string {
+function sessionChildNextAction(
+  verdict: LaneCompletionVerdict,
+  deliverables: readonly LaneDeliverableCheck[] = [],
+): string {
   const keepOpen =
     'The child stays open in its tab and holds a slot until ' +
     'ptah_session_stop; the user owns merge, PR and worktree cleanup.';
@@ -305,6 +308,14 @@ function sessionChildNextAction(verdict: LaneCompletionVerdict): string {
       );
     case 'unverified':
     default:
+      if (deliverables.some((check) => check.foundOutsideTaskFolder)) {
+        return (
+          'Next: a deliverable was found only outside the task folder, so nothing ties it ' +
+          'to this child. Read it by hand, inspect the child with ptah_session_read and ' +
+          'check its claims against the project tests. ' +
+          keepOpen
+        );
+      }
       return (
         'Next: no deliverables were declared, so nothing was checked. Inspect ' +
         'the child with ptah_session_read and check its claims against the ' +
@@ -434,7 +445,7 @@ export function buildSessionChildCompletionEnvelope(
   lines.push(
     subject.neverStartedReason
       ? 'Next: review the reason and start a new child if the task still needs work; this admission holds no slot.'
-      : sessionChildNextAction(verdict),
+      : sessionChildNextAction(verdict, deliverables),
   );
 
   const baseText = `<agent-lane-completed ${attrs}>\n${lines.join(

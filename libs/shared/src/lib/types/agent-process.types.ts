@@ -1102,8 +1102,9 @@ export interface LaneDeliverableCheck {
  *   least one declared deliverable is missing or empty. The lane ended without
  *   doing the work it was given.
  * - `unverified` — terminal status `completed` (or a host stop) and nothing
- *   was declared, so there is nothing to check. Read the output before you
- *   trust it.
+ *   was declared, so there is nothing to check, or every deliverable was
+ *   found but one only outside the task folder (`foundOutsideTaskFolder`),
+ *   where nothing ties it to this lane. Read the output before you trust it.
  * - `stopped` — the caller (the user's Stop or `ptah_agent_stop`) stopped the
  *   lane: status `stopped` with no host `stopReason`. Not a failure; the work
  *   is unfinished and can be resumed.

@@ -137,7 +137,7 @@ export function groupLaneEvents(
           envelope,
           message,
           0,
-          message.inboundPeer?.label.trim() === laneEnvelopePeerLabel(envelope),
+          senderFitsEnvelope(message.inboundPeer?.label, envelope),
         ),
         message.inboundPeer?.label.trim() ?? '',
       );
@@ -163,7 +163,9 @@ export function groupLaneEvents(
           part,
           message,
           index,
-          batch.labels[index] === laneEnvelopePeerLabel(part),
+          // The batch message is labelled with its first sender, so that label must name part 1.
+          senderFitsEnvelope(message.inboundPeer?.label, batch.envelopes[0]) &&
+            senderFitsEnvelope(batch.labels[index], part),
         ),
         laneEnvelopePeerLabel(part),
       );
@@ -178,6 +180,11 @@ export function groupLaneEvents(
     if (batch.carried) previousRow = undefined;
   }
   return slots;
+}
+
+/** The sender label is the one the envelope names (a peer that only carries the text is not the lane). */
+function senderFitsEnvelope(label: string | undefined, envelope: LaneEnvelope): boolean {
+  return label !== undefined && label.trim() === laneEnvelopePeerLabel(envelope).trim();
 }
 
 /** Only the first part of a batch takes the attachments: the message has one attachment list. */

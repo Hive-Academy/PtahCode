@@ -369,6 +369,26 @@ describe('deriveLaneEventPresentation', () => {
     expect(chip([completion('c1', 'failed', 'failed', 30), completion('c2', 'completed', 'delivered')])).toBe('Completed');
   });
 
+  it('says to check by hand, not "not checked", for a file found outside the task folder', () => {
+    const result = deriveLaneEventPresentation(
+      row({
+        events: [
+          {
+            kind: 'completed',
+            status: 'completed',
+            verdict: 'unverified',
+            body: envelope(['Deliverables:', '- /w/a.md — 9 bytes (found outside the task folder, check by hand)']),
+            timestamp: 2,
+            key: 'c',
+            messageId: 'c',
+          },
+        ],
+      }),
+    );
+    expect(result.chip.label).toBe('Completed');
+    expect(result.chip.title).toBe('a deliverable was found outside the task folder: check it by hand');
+  });
+
   it('keeps no-deliverable incomplete with the warning tone', () => {
     const result = deriveLaneEventPresentation(
       row({

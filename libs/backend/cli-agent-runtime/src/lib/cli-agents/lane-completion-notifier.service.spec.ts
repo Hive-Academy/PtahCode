@@ -2703,6 +2703,17 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
       });
     });
 
+    it('tells the parent to check a deliverable found outside the task folder by hand', () => {
+      const envelope = buildSessionChildCompletionEnvelope(
+        subject({ deliverables: ['/wt/auth-fix/a.md'] }),
+        settle(),
+        [{ path: '/wt/auth-fix/a.md', exists: true, bytes: 5, writtenAfterSpawn: true, foundOutsideTaskFolder: true }],
+      );
+      expect(envelope.verdict).toBe('unverified');
+      expect(envelope.text).toContain('found only outside the task folder');
+      expect(envelope.text).not.toContain('no deliverables were declared');
+    });
+
     it('escapes attribute values', () => {
       const envelope = buildSessionChildCompletionEnvelope(
         subject({ label: 'a"b<c>' }),
