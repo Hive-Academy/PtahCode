@@ -437,22 +437,29 @@ describe('the record of a mode change', () => {
     return { ref, opened, change };
   }
 
-  it.each([
-    ['the same number', 0],
-    ['a later number', 1],
-  ])('fails when another state holds %s', async (_name, ahead) => {
-    const { ref, opened, change } = await overtaken((next) => ({
-      ...next,
-      revision: next.revision + ahead,
-      confirmed: { ...next.confirmed, mode: 'ask' },
-      planning: true,
-    }));
+  // Each state differs from the change in one field only.
+  it.each<[string, (next: Live) => Live]>([
+    [
+      'the same number with another mode',
+      (next) => ({ ...next, confirmed: { ...next.confirmed, mode: 'ask' } }),
+    ],
+    [
+      'the same number with another planning flag',
+      (next) => ({ ...next, planning: !next.planning }),
+    ],
+    [
+      'a later number with the same settings',
+      (next) => ({ ...next, revision: next.revision + 1 }),
+    ],
+  ])('fails when another state holds %s', async (_name, state) => {
+    let stored: Live | undefined;
+    const { ref, opened, change } = await overtaken(
+      (next) => (stored = state(next)),
+    );
     await expect(change).rejects.toThrow('was not recorded');
     expect(opened).toEqual([]);
-    expect(work(ref).live).toMatchObject({
-      revision: 2 + ahead,
-      confirmed: { mode: 'ask' },
-    });
+    expect(stored).toBeDefined();
+    expect(work(ref).live).toEqual(stored);
   });
 
   it('accepts a state that the engine already published', async () => {
