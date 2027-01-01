@@ -5975,10 +5975,15 @@ describe('VoiceSessionLoop', () => {
         h.loop.toggleOutputMute();
         h.loop.speakStreamChunk('m1:0', 'The first one.', false, token);
         h.loop.toggleOutputMute();
-        h.loop.onTurnBoundary('Plain answer of the last message.', token, true, {
-          blocks: [],
-          heardAny: false,
-        });
+        h.loop.onTurnBoundary(
+          'Plain answer of the last message.',
+          token,
+          true,
+          {
+            blocks: [],
+            heardAny: false,
+          },
+        );
         await flush();
         await flush();
         expect(synthesizedTexts(h)).toContain(
@@ -6024,6 +6029,54 @@ describe('VoiceSessionLoop', () => {
         await flush();
         await flush();
         expect(synthesizedTexts(h)).toEqual([]);
+      });
+
+      it('speaks the rest of a later block that starts like a block the listener skipped', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        const token = armUserTurn(h);
+        h.loop.speakStreamChunk('m1:0', 'The build passed.', false, token);
+        h.loop.interruptSpeech();
+        await flush();
+        h.loop.speakStreamChunk('m2:0', 'The build passed.', false, token);
+        await flush();
+        await flush();
+        h.loop.onTurnBoundary(
+          `${WRITTEN}\n\n<!-- spoken: The build passed. Two tests need a look`,
+          token,
+          true,
+          { blocks: [], heardAny: true },
+        );
+        await flush();
+        await flush();
+        expect(synthesizedTexts(h)).toContain('Two tests need a look');
+        expect(synthesizedTexts(h)).not.toContain(WRITTEN);
+      });
+
+      it('reads the visible text when a later block failed after the listener muted an earlier one', async () => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        const token = armUserTurn(h);
+        h.loop.toggleOutputMute();
+        h.loop.speakStreamChunk('m1:0', 'The first one.', false, token);
+        h.loop.toggleOutputMute();
+        // Empty audio: the synthesis of this sentence fails.
+        h.rpc.call.mockImplementationOnce(async () => ({
+          success: true,
+          data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+        }));
+        h.loop.speakStreamChunk('m2:0', 'The build passed.', false, token);
+        await flush();
+        await flush();
+        h.loop.onTurnBoundary(
+          `${WRITTEN}\n\n<!-- spoken: The build passed. Two tests need a look`,
+          token,
+          true,
+          { blocks: [], heardAny: true },
+        );
+        await flush();
+        await flush();
+        expect(synthesizedTexts(h)).toContain(WRITTEN);
       });
 
       it('reads the block itself when a reply holds only a block that never closed', async () => {

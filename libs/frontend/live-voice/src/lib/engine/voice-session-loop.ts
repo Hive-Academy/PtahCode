@@ -1807,12 +1807,14 @@ export class VoiceSessionLoop {
    * the listener stopped it). A block the listener cut is silent whether or
    * not it was heard. Null when that block did not play, and also when
    * the played text does not lead the block: the rest cannot be told safely,
-   * so the visible text is read, not lost.
+   * so the visible text is read, not lost. The newest block is tried first:
+   * the unclosed block of the text belongs to the last message.
    */
   private heardUnclosedBlock(text: string): { rest: string } | null {
     const blocks = this.unclosedBlocks(text);
     let mutedByListener = false;
-    for (const entry of this.streamBlocks.values()) {
+    let matchedUnplayed = false;
+    for (const entry of [...this.streamBlocks.values()].reverse()) {
       if (entry.closed) continue;
       const offered = entry.sentences
         .map((sentence) => sentence.text)
@@ -1828,11 +1830,17 @@ export class VoiceSessionLoop {
       if (rest === undefined || rest === null) continue;
       // The listener cut this block: it stays silent, heard or not.
       if (entry.userCut) return { rest: '' };
-      if (!this.streamBlockPlayed(entry)) continue;
+      if (!this.streamBlockPlayed(entry)) {
+        matchedUnplayed = true;
+        continue;
+      }
       return { rest: entry.cut ? '' : rest };
     }
     // Only when no block matched, and only for a block that is there to silence.
-    return mutedByListener && blocks.length > 0 ? { rest: '' } : null;
+    // A block that matched but did not play is not that block: its text is read.
+    return mutedByListener && !matchedUnplayed && blocks.length > 0
+      ? { rest: '' }
+      : null;
   }
 
   public abandonTurn(
