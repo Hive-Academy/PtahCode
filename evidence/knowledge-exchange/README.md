@@ -8,3 +8,12 @@ The **before** images show the Knowledge library in Electron built from main at 
 | ----- | ---------------------------------------------------- | --------------------------------------------------------------- | ----------------------------------------------------- |
 | Light | [Library](knowledge-library-window-light-before.jpg) | [Confirmation](knowledge-export-receipt-window-light-final.jpg) | [Review](knowledge-imported-memories-light-final.jpg) |
 | Dark  | [Library](knowledge-library-window-dark-before.jpg)  | [Confirmation](knowledge-export-receipt-window-dark-final.jpg)  | [Review](knowledge-imported-memories-dark-final.jpg)  |
+
+## Partial memory import
+
+These Electron captures use the same synthetic workspace and mocked host replies at 1200 × 800. On the earlier build (`bc36b7ee34`), an error leaves the original base selected. The revised receipt selects the saved base, lists completed counts and warns that repeating the import creates another base. These images show renderer behavior only. No native dialog, disk failure or real import was involved.
+
+| Theme | Earlier error                                | Revised warning                            |
+| ----- | -------------------------------------------- | ------------------------------------------ |
+| Light | [Before](knowledge-partial-light-before.jpg) | [After](knowledge-partial-light-after.jpg) |
+| Dark  | [Before](knowledge-partial-dark-before.jpg)  | [After](knowledge-partial-dark-after.jpg)  |
