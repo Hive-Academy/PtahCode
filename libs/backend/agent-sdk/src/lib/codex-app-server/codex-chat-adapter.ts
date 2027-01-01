@@ -1879,10 +1879,9 @@ export class CodexChatAdapter implements NativeChatAdapter {
         } catch (error: unknown) {
           if (error instanceof CodexRequestRejectedError)
             return { ok: false, code: 'TURN_CHANGED' };
-          // Nothing was written. Keep it queued: as the next turn it is
-          // refused with the visible reason instead of vanishing here.
+          // Nothing was written. Keep the queued input and explain the limit.
           if (error instanceof CodexTurnTooLargeError)
-            return { ok: false, code: 'TURN_CHANGED' };
+            return { ok: false, code: 'TURN_TOO_LARGE' };
           this.ports.logger.warn(
             '[CodexChatAdapter] Steer outcome uncertain; consuming follow-up to prevent duplicate delivery.',
             error instanceof Error ? error : new Error(String(error)),

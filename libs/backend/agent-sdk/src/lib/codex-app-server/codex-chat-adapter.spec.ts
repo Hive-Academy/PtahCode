@@ -455,19 +455,22 @@ describe('CodexChatAdapter', () => {
     const iterator = stream[Symbol.asyncIterator]();
     await iterator.next();
     const clientMessageId = 'too-large';
+    const images = [{ data: 'AA==', mediaType: 'image/png' }];
     await h.adapter.sendMessageToSession(id, 'next', {
       clientMessageId,
       queueIntent: 'next-turn',
+      images,
     });
     const refusal = new CodexTurnTooLargeError('images', 24 * 1024 * 1024);
     h.context.steer.mockRejectedValueOnce(refusal);
     expect(await h.adapter.steerQueuedFollowUp(id, clientMessageId)).toEqual({
       ok: false,
-      code: 'TURN_CHANGED',
+      code: 'TURN_TOO_LARGE',
     });
     expect(h.adapter.listQueuedFollowUps(id)).toEqual([
-      expect.objectContaining({ clientMessageId }),
+      expect.objectContaining({ clientMessageId, content: 'next', images }),
     ]);
+    expect(states).toEqual(['queued']);
     h.context.startTurn.mockRejectedValueOnce(refusal);
     await iterator.return?.();
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -577,16 +580,19 @@ describe('CodexChatAdapter', () => {
     expect(h.adapter.listQueuedFollowUps(id)).toEqual([
       expect.objectContaining({ clientMessageId: 'steer-throws' }),
     ]);
-    // A turn too large to write was never sent: it stays queued.
+    // The complete frame can exceed the cap even with a small prompt.
     h.context.steer.mockRejectedValueOnce(
-      new CodexTurnTooLargeError('images', 24 * 1024 * 1024),
+      new CodexTurnTooLargeError('frame', 24 * 1024 * 1024),
     );
     expect(await h.adapter.steerQueuedFollowUp(id, 'steer-throws')).toEqual({
       ok: false,
-      code: 'TURN_CHANGED',
+      code: 'TURN_TOO_LARGE',
     });
     expect(h.adapter.listQueuedFollowUps(id)).toEqual([
-      expect.objectContaining({ clientMessageId: 'steer-throws' }),
+      expect.objectContaining({
+        clientMessageId: 'steer-throws',
+        content: 'steer me',
+      }),
     ]);
     // An uncertain outcome (transport/timeout) consumes it: never sent twice.
     const failure = new Error('steer transport lost');
@@ -602,6 +608,8 @@ describe('CodexChatAdapter', () => {
     expect(h.adapter.listQueuedFollowUps(id)).toEqual([]);
     release.resolve();
     await iterator.return?.();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(h.context.startTurn).toHaveBeenCalledTimes(1);
     await h.adapter.dispose();
   });
 

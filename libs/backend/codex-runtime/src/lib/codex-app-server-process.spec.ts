@@ -31,6 +31,7 @@ import type {
   IProcessSpawner,
 } from './codex-runtime-ports';
 import type { CodexExecutionProfile } from './codex-runtime.types';
+import { CodexTurnTooLargeError } from './codex-turn-too-large-error';
 import {
   CODEX_INBOUND_FRAME_BYTES,
   CODEX_OUTBOUND_FRAME_BYTES,
@@ -1819,21 +1820,99 @@ describe('CodexAppServerProcess', () => {
     await expect(pending).resolves.toMatchObject({ turn: { id: 'turn-1' } });
   });
 
-  it('refuses a frame above the outbound limit without writing it', async () => {
+  it('refuses one byte over the JSON limit and sends the exact limit plus its newline', async () => {
     await start();
-    const before = child.frames.length;
-    await expect(
+    const pending = runtime
+      .request('turn/interrupt', ids)
+      .catch((error: unknown) => error);
+    await flush();
+    const pendingId = runtime['nextId'];
+    const timers = jest.getTimerCount();
+    const id = pendingId + 1;
+    const method = 'turn/start';
+    // The input alone fits easily. Count escaped text and UTF-8 bytes, then
+    // fill the rest of the serialized frame with ASCII schema metadata.
+    const params = (size: number) => ({
+      threadId: 'thread',
+      input: [{ type: 'text' as const, text: 'café\n' }],
+      outputSchema: { type: 'string', description: 'x'.repeat(size) },
+    });
+    const overhead = Buffer.byteLength(
+      JSON.stringify({ id, method, params: params(0) }),
+    );
+    const padding = CODEX_OUTBOUND_FRAME_BYTES - overhead;
+    // Measure the actual pipe write without parsing a second large JSON copy.
+    const writes: { length: number; lastByte: number | undefined }[] = [];
+    jest
+      .spyOn(child.stdin, '_write')
+      .mockImplementation((bytes: Buffer, _encoding, done) => {
+        writes.push({ length: bytes.length, lastByte: bytes.at(-1) });
+        done();
+      });
+    logger.debug.mockClear();
+    logger.warn.mockClear();
+    const refused = runtime.request(method, params(padding + 1));
+    await expect(refused).rejects.toBeInstanceOf(CodexTurnTooLargeError);
+    await expect(refused).rejects.toMatchObject({
+      reason: 'frame',
+      limitBytes: CODEX_OUTBOUND_FRAME_BYTES,
+    });
+    expect(writes).toEqual([]);
+    expect(runtime['nextId']).toBe(pendingId);
+    expect([...runtime['pending'].keys()]).toEqual([pendingId]);
+    expect(jest.getTimerCount()).toBe(timers);
+    expect(logger.debug).not.toHaveBeenCalled();
+    expect(JSON.stringify(logger.warn.mock.calls).length).toBeLessThan(512);
+    expect(logger.warn.mock.calls).toStrictEqual([
+      [
+        'Codex turn refused',
+        {
+          method,
+          stage: 'frame',
+          byteSize: CODEX_OUTBOUND_FRAME_BYTES + 1,
+          limitBytes: CODEX_OUTBOUND_FRAME_BYTES,
+          category: 'frame-too-large',
+        },
+      ],
+    ]);
+
+    child.send({ id: pendingId, result: {} });
+    await expect(pending).resolves.toEqual({});
+    const accepted = runtime.request(method, params(padding));
+    child.send({
+      id,
+      result: {
+        turn: { id: 'turn', status: 'inProgress', items: [], error: null },
+      },
+    });
+    await expect(accepted).resolves.toMatchObject({ turn: { id: 'turn' } });
+    await flush();
+    expect(writes).toEqual([
+      { length: CODEX_OUTBOUND_FRAME_BYTES + 1, lastByte: 10 },
+    ]);
+  });
+
+  it('treats a failed stdin write as fatal and never retries the turn', async () => {
+    await start();
+    await flush();
+    const write = jest
+      .spyOn(child.stdin, '_write')
+      .mockImplementationOnce((_bytes, _encoding, done) =>
+        done(new Error('synthetic pipe failure')),
+      );
+    const send = () =>
       runtime.request('turn/start', {
         threadId: 'thread',
-        input: [
-          {
-            type: 'image',
-            url: `data:image/png;base64,${'A'.repeat(33 * 1024 * 1024)}`,
-          },
-        ],
-      }),
-    ).rejects.toThrow('Codex request write failed');
-    expect(child.frames).toHaveLength(before);
+        input: [{ type: 'text', text: 'send once' }],
+      });
+    const rejected = expect(send()).rejects.toBeInstanceOf(
+      CodexProcessFailureError,
+    );
+    await flush();
+    await rejected;
+    await expect(send()).rejects.toBeInstanceOf(CodexProcessFailureError);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(spawner.spawnProcess).toHaveBeenCalledTimes(1);
   });
 
   it('validates server requests and responses and uses the five minute approval deadline', async () => {

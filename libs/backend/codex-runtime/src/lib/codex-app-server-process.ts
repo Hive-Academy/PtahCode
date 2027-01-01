@@ -3,6 +3,7 @@ import { MAX_IMAGE_SIZE_BYTES } from '@ptah-extension/shared';
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CodexStderrTail, redactCodexDiagnostics } from './codex-stderr-tail';
+import { CodexTurnTooLargeError } from './codex-turn-too-large-error';
 import { normalizeCodexHomeKey } from './codex-home-path';
 import {
   killProcessTree,
@@ -78,6 +79,17 @@ const MAX_UNKNOWN_NOTIFICATION_METHODS = 64;
 export const CODEX_INITIALIZE_TIMEOUT_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 type RequestMethod = Exclude<keyof typeof codexRequestSchemas, 'initialize'>;
+
+interface SerializedFrame {
+  readonly json: string;
+  readonly byteSize: number;
+}
+
+function serializeFrame(frame: unknown): SerializedFrame {
+  const json = JSON.stringify(frame);
+  return { json, byteSize: Buffer.byteLength(json) };
+}
+
 type ServerRequest = Extract<
   CodexProtocolFrame,
   { method: string; id: string | number }
@@ -504,8 +516,29 @@ export class CodexAppServerProcess {
       return Promise.reject(new Error('Codex request limit reached'));
     const optional = requestLocalTimeout || method === 'skills/list';
     const id = optional ? this.lastOptionalRequestId - 1 : this.nextId + 1;
-    // Reject invalid caller input without putting it on the wire or retaining a timer.
-    validateCodexFrame({ id, method, params });
+    const frame = { id, method, params };
+    validateCodexFrame(frame);
+    // Measure the exact JSON we will write, including the proposed ID, before
+    // registering the request. Only an oversized turn is a local refusal.
+    const serialized = serializeFrame(frame);
+    if (serialized.byteSize > CODEX_OUTBOUND_FRAME_BYTES) {
+      if (method !== 'turn/start' && method !== 'turn/steer') {
+        this.fail(
+          'Codex request write failed',
+          new Error('Codex outbound queue limit reached'),
+          method,
+        );
+        throw this.failure;
+      }
+      this.logger?.warn('Codex turn refused', {
+        method,
+        stage: 'frame',
+        byteSize: serialized.byteSize,
+        limitBytes: CODEX_OUTBOUND_FRAME_BYTES,
+        category: 'frame-too-large',
+      });
+      throw new CodexTurnTooLargeError('frame', CODEX_OUTBOUND_FRAME_BYTES);
+    }
     if (optional) this.lastOptionalRequestId = id;
     else this.nextId = id;
     return new Promise((resolve, reject) => {
@@ -525,7 +558,7 @@ export class CodexAppServerProcess {
       }, timeout);
       this.pending.set(id, { method, resolve, reject, timer });
       try {
-        this.write({ id, method, params });
+        this.writeSerialized(serialized);
       } catch (error) {
         this.fail('Codex request write failed', error, method);
       }
@@ -789,13 +822,20 @@ export class CodexAppServerProcess {
   private write(frame: unknown, responseMethod?: string): void {
     this.assertOpen();
     validateCodexFrame(frame, responseMethod);
-    const bytes = Buffer.from(JSON.stringify(frame) + '\n');
+    this.writeSerialized(serializeFrame(frame), responseMethod);
+  }
+
+  private writeSerialized(
+    { json, byteSize }: SerializedFrame,
+    responseMethod?: string,
+  ): void {
+    this.assertOpen();
+    if (byteSize > OUTBOUND_FRAME_BYTES)
+      throw new Error('Codex outbound queue limit reached');
+    const bytes = Buffer.from(json + '\n');
     if (this.#activeSecret && bytes.includes(this.#activeSecret))
       throw new Error('codexApiConfigRejected');
-    if (
-      bytes.length - 1 > OUTBOUND_FRAME_BYTES ||
-      this.queuedBytes + bytes.length > QUEUED_BYTES
-    )
+    if (this.queuedBytes + bytes.length > QUEUED_BYTES)
       throw new Error('Codex outbound queue limit reached');
     if (!this.child?.stdin) throw new Error('Codex stdin unavailable');
     this.queuedBytes += bytes.length;

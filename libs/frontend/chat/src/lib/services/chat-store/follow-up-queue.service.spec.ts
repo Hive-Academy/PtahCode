@@ -2285,6 +2285,30 @@ describe('FollowUpQueueService', () => {
       );
     });
 
+    it('keeps the text and images queued with size guidance after an oversized steer', async () => {
+      patchTab('tab-1', { providerId: 'openai-codex' });
+      const images = [{ data: 'AA==', mediaType: 'image/png' as const }];
+      const ref = service.enqueue('tab-1', 'inspect this', { images });
+      if (!ref) throw new Error('Expected a queued follow-up');
+      await flush();
+      rpcCall.mockClear();
+      rpcCall.mockResolvedValueOnce({
+        success: true,
+        data: { ok: false, code: 'TURN_TOO_LARGE' },
+      });
+
+      await service.sendNow(ref);
+
+      expect(rpcCall).toHaveBeenCalledTimes(1);
+      expect(store.get(ref.clientMessageId)).toMatchObject({
+        phase: 'queued',
+        content: 'inspect this',
+        options: { images },
+        note: 'Too large to send now. It stays queued. Shorten the message or use smaller images.',
+      });
+      expect(tab().messages).toHaveLength(0);
+    });
+
     it('steers into the running turn, or keeps it queued with a note on TURN_CHANGED', async () => {
       patchTab('tab-1', { providerId: 'openai-codex' });
       const a = service.enqueue('tab-1', 'steer me')!;
