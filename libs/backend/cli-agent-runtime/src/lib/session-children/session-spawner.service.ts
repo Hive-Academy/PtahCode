@@ -2569,7 +2569,7 @@ export class SessionSpawnerService implements ISessionSpawner {
    * Resolves `true` once the adapter holds the message in the child's FIFO, or
    * `false` when the send settles without holding it. A held message that is
    * lost later is logged; the parent gets a notice only if it is live and the
-   * child is still registered. `onQueued` after the send settled is ignored.
+   * child is still registered.
    */
   private sendUntilHeld(
     adapter: IAgentAdapter,
@@ -2580,21 +2580,17 @@ export class SessionSpawnerService implements ISessionSpawner {
   ): Promise<boolean> {
     return new Promise<boolean>((resolve, reject) => {
       let held = false;
-      let settled = false;
       const send = async (): Promise<void> => {
         try {
           await adapter.sendMessageToSession(target, message, {
             origin,
             onQueued: () => {
-              if (settled) return;
               held = true;
               resolve(true);
             },
           });
-          settled = true;
           resolve(held);
         } catch (error: unknown) {
-          settled = true;
           if (!held) {
             reject(error);
             return;

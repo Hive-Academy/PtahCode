@@ -5860,33 +5860,6 @@ describe('SessionSpawnerService.send', () => {
       expect(h.adapter.sendMessageToSession).toHaveBeenCalledTimes(1);
     });
 
-    it('ignores a late held report after the send was rejected', async () => {
-      const { h, send } = await setup('generating');
-      let report: (() => void) | undefined;
-      h.adapter.sendMessageToSession.mockImplementationOnce(
-        (_id: string, _text: string, options: SendOptions) => {
-          report = options.onQueued;
-          return Promise.reject(new Error('queue full'));
-        },
-      );
-
-      const result = await send('queue');
-      expect(report).toBeDefined();
-      report?.();
-      await flush();
-      await flush();
-
-      expect(result).toEqual({
-        delivered: false,
-        reason: 'delivery-failed',
-        detail: 'queue full',
-      });
-      expect(h.adapter.sendMessageToSession).toHaveBeenCalledTimes(1);
-      expect(
-        h.lines.filter((line) => line.includes('was held but not delivered')),
-      ).toEqual([]);
-    });
-
     it('tells the parent once when a held message is lost', async () => {
       const { h, id, send } = await setup('generating');
       let lose!: (error: Error) => void;
