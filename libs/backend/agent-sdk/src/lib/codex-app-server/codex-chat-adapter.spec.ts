@@ -2224,10 +2224,14 @@ describe('CodexChatAdapter', () => {
     );
     const notices: string[] = [];
     const messageIds: string[] = [];
+    const deltaIds: string[] = [];
     jest.mocked(h.ports.publish).mockImplementation(async (_id, stream) => {
       try {
         for await (const event of stream) {
-          if (event.eventType === 'text_delta') notices.push(event.delta);
+          if (event.eventType === 'text_delta') {
+            notices.push(event.delta);
+            deltaIds.push(event.messageId);
+          }
           if (event.eventType === 'message_start')
             messageIds.push(event.messageId);
         }
@@ -2250,6 +2254,14 @@ describe('CodexChatAdapter', () => {
     await h.adapter.sendMessageToSession(id, 'follow-up');
     expect(messageIds).toHaveLength(2);
     expect(new Set(messageIds).size).toBe(2);
+    expect(deltaIds).toEqual(messageIds);
+    // A restored transcript may already contain the previous host's first refusal.
+    expect(messageIds).not.toContain(`codex-error:${id}:start-1`);
+    for (const messageId of messageIds) {
+      expect(messageId).toMatch(
+        /:start-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      );
+    }
     await h.adapter.dispose();
   });
 

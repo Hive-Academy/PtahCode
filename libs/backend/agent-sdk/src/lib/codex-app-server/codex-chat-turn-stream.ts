@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   CodexContext,
@@ -86,17 +87,15 @@ export interface CodexChatSession {
   lastSessionStats?: SessionStatsEntry;
 }
 
-let noticeSequence = 0;
-
 function failureNotice(
   session: CodexChatSession,
   turnId: string | undefined,
   notice = CODEX_FAILURE_NOTICE,
 ): FlatStreamEventUnion[] {
   if (session.consumer === 'gateway') return [];
-  // A refusal before any turn id exists can repeat in one session; each one
-  // needs its own id, or the renderer drops the later ones as already shown.
-  const messageId = `codex-error:${session.id}:${turnId ?? `start-${++noticeSequence}`}`;
+  // Restored sessions keep finalized message IDs across host restarts.
+  // Give each refusal before turn admission a fresh ID across restarts too.
+  const messageId = `codex-error:${session.id}:${turnId ?? `start-${randomUUID()}`}`;
   const base = {
     timestamp: Date.now(),
     sessionId: session.id,
