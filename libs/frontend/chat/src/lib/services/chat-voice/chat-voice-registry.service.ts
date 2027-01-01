@@ -72,9 +72,10 @@ const NO_SPACE_SCRIPT =
  * character starts a new word ("use" is not the start of "user guide"). Scripts
  * that are written without spaces always count as a new word.
  */
-function wordsBuildOn(words: string, stored: string): boolean {
+function wordsBuildOn(words: string, stored?: string): boolean {
+  const prefix = stored?.trim();
+  if (!prefix) return true;
   const start = words.trim();
-  const prefix = stored.trim();
   if (!start.startsWith(prefix)) return false;
   const next = start.slice(prefix.length);
   if (NO_SPACE_SCRIPT.test(next)) return true;
@@ -697,10 +698,14 @@ export class ChatVoiceRegistry {
     // Typed text keeps the chat behavior: it queues behind the open request.
     if (pending && source === 'voice') {
       if (pending.answer) {
+        const builds =
+          this.composers.has(tabId) ||
+          wordsBuildOn(text, this.drafts.get(tabId)?.text);
         pending.answer(text);
-        this.forgetSentText(session, text, revision);
-        // Only the words went out: without a composer the stored text is stale.
-        if (!this.composers.has(tabId)) this.storeText(tabId, '');
+        this.forgetSentText(session, text, revision, builds);
+        // An answer sends only the words. Keep any separate note and attachments.
+        if (!this.composers.has(tabId) && !this.newerStored.has(session))
+          this.storeText(tabId, '');
         return 'answered';
       }
       store.setSendError(pending.kind);
@@ -739,7 +744,7 @@ export class ChatVoiceRegistry {
     session: ChatVoiceSession,
     text: string,
     revision: number,
-    builds = true,
+    builds: boolean,
   ): void {
     if (session.store.micMode() === 'hands-free')
       session.textBeforeCapture.set('');
@@ -769,7 +774,7 @@ export class ChatVoiceRegistry {
     const revision = this.drafts.revisionOf(tabId);
     // The composer saved the words typed so far, and the voice words build on
     // them. Any other stored text is an edit that the voice words do not hold.
-    const builds = !stored?.text.trim() || wordsBuildOn(text, stored.text);
+    const builds = wordsBuildOn(text, stored?.text);
     const marks = builds ? [text, stored?.text ?? ''] : [text];
     // Nothing went out: the words stay unsent, all of them, unless the user
     // has edited the draft since or the stored text is another one.

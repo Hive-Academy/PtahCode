@@ -399,6 +399,19 @@ describe('RemoteDraftStorage', () => {
     expect(storage.tabIds()).toEqual(expect.arrayContaining(['a', 'c', 'd']));
   });
 
+  it('keeps other drafts when a write is blocked at the draft limit', () => {
+    for (let i = 0; i < REMOTE_DRAFTS_MAX; i++)
+      storage.put(`tab-${i}`, entry('text', NOW - i));
+    const before = storage.tabIds();
+    const write = jest.spyOn(storage, 'setItem').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError');
+    });
+
+    expect(openPage(storage).write('new', 'unsaved')).toBe(false);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(storage.tabIds()).toEqual(before);
+  });
+
   it('says so and keeps no older version when nothing helps against a full storage', () => {
     storage.put('a', entry('older'));
     storage.put('b', entry('other'));

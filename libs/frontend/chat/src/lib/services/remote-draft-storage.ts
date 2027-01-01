@@ -66,7 +66,7 @@ export class RemoteDraftStorage {
   private readonly pairingToken: string | null = null;
   private readonly pairingId: string | null = null;
   private readonly ownPrefix: string | null = null;
-  /** Per chat, the text this page last wrote or read: the only text it removes. */
+  /** Per chat, the text this page last wrote or read: the only text it marks or removes. */
   private readonly ownText = new Map<string, string>();
 
   constructor(host: { readonly localStorage: DraftStorage } = window) {
@@ -105,13 +105,16 @@ export class RemoteDraftStorage {
   }
 
   /**
-   * Stores the text of a chat. Returns false when it is not stored although it
-   * is not blank: too long, or the storage is full even after the oldest other
-   * drafts went. An older version never stays then: it must not return. The
-   * exception is a text that goes out (`sending`): the older copy stays, so a
-   * refused send and a dead page still leave a text to restore.
+   * Returns false if another page replaced the text before a mark change, or
+   * if the text exceeds the limit or the available storage. Only a send in
+   * flight keeps an older copy of this page's text on failure, so a refused
+   * send and a dead page still leave a draft to restore.
    */
-  write(tabId: string, text: string, options?: { sending?: boolean }): boolean {
+  write(
+    tabId: string,
+    text: string,
+    options?: { sending?: boolean; onlyIfUnchanged?: boolean },
+  ): boolean {
     if (text.trim() === '') {
       this.remove(tabId);
       return true;
@@ -123,6 +126,14 @@ export class RemoteDraftStorage {
     return (
       this.whilePaired((storage, ownPrefix) => {
         const key = ownPrefix + tabId;
+        // A save effect can also repeat the same text during a send. Like a
+        // mark change, that is not a new edit that may replace another page's.
+        const own = this.ownText.get(tabId);
+        if (
+          (options?.onlyIfUnchanged || text === own) &&
+          readEntry(storage, key)?.text !== own
+        )
+          return false;
         const draft: StoredDraft = {
           text,
           updatedAt: Date.now(),
@@ -138,8 +149,8 @@ export class RemoteDraftStorage {
             text.length,
           );
         } catch {
-          // degradation-audit: optional-capability — the storage fails while
-          // it is read; the draft stays in memory
+          // degradation-audit: optional-capability — browser storage failed.
+          // The draft stays in memory and the composer can report the failure.
         }
         if (!written) {
           // The older version of this page must not return, unless the text
@@ -272,6 +283,24 @@ function setWithRoom(
       Number(b.sending) - Number(a.sending) || b.updatedAt - a.updatedAt,
   );
   let total = others.reduce((sum, entry) => sum + entry.size, 0) + size;
+  // Try the write before enforcing our own limits. A blocked write cannot
+  // be fixed by deleting drafts, even if we are at the draft count limit.
+  for (;;) {
+    try {
+      storage.setItem(key, value);
+      break;
+    } catch (error) {
+      if (
+        !(error instanceof DOMException) ||
+        error.name !== 'QuotaExceededError'
+      )
+        throw error;
+    }
+    const oldest = others.pop();
+    if (!oldest) return false;
+    storage.removeItem(oldest.key);
+    total -= oldest.size;
+  }
   while (
     others.length > REMOTE_DRAFTS_MAX - 1 ||
     (total > REMOTE_DRAFTS_TOTAL_CHARS && others.length > 0)
@@ -281,16 +310,7 @@ function setWithRoom(
     storage.removeItem(oldest.key);
     total -= oldest.size;
   }
-  for (;;) {
-    try {
-      storage.setItem(key, value);
-      return true;
-    } catch {
-      const oldest = others.pop();
-      if (!oldest) return false;
-      storage.removeItem(oldest.key);
-    }
-  }
+  return true;
 }
 
 function parseJson(raw: string): unknown {

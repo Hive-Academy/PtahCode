@@ -3,7 +3,7 @@
 ## Design notes
 
 - Scope: only the remote browser client (`VSCodeService.isRemoteClient`). The desktop app writes nothing new.
-- Storage: one localStorage entry per chat, key `ptah.remote.drafts.v1.<uuid>.<tabId>`, where `<uuid>` is a UUIDv5 of `[pairingId, token]`, value `{ text, updatedAt }`.
+- Each chat has one localStorage entry keyed by `ptah.remote.drafts.v1.<uuid>.<tabId>`, where `<uuid>` is a UUIDv5 of `[pairingId, token]`. The value holds `text` and `updatedAt`, with an optional `sending: true` marker.
   Tab ids are stored with the tab set, so they are stable over a reload. localStorage is per origin, so drafts are separate per host.
 - Text only. Debounced write (300 ms), plus a flush on `visibilitychange` (hidden) and `pagehide`.
   The write reads the draft in memory at write time, so a late timer cannot bring back a sent draft.
@@ -15,13 +15,13 @@
   Drafts typed before that do not exist (the feature is unreleased).
 - Pairing: a page reads the device token and the pairing id once at start (the token in memory only, never stored or logged) and uses storage only while the browser still
   holds both. After a new pairing or a sign-out in another tab, that page stores, restores and removes nothing more.
-- Removal (in the same call, not at the next render): send (also a send in flight, text and voice), an accepted voice answer, erasing the text, clear or blank text, tab close, the bridge when the device token is removed
-  (sign-out, revoked, expired, access turned off from this browser), and the pair page on a new pairing (old drafts out, new id, new token, old drafts out again; if a step fails the device is not paired and no new id or token stays).
-  Both remove every key with the prefix; the bridge also removes the pairing id. No other key is touched.
-- Two browser tabs on one chat: last write wins. A write or removal touches only its own chat.
-- One rule for what is stored: the entry holds the newest unsent text. A page removes only text that it wrote or read itself, and only the text of a send in flight is special: its stored copy is marked "being sent" and stays until the host answers. An accepted send removes it. If the page dies and the host refused the send, a reload brings the text back into the composer (shown, never sent), unless the loaded chat shows it as its last message of the user, sent since it was stored. So a late acknowledgement of a send cannot delete a newer edit of another tab, and text typed during a send is stored.
+- An accepted text or voice send, an accepted voice answer, or clearing the text to blank removes the matching draft immediately. Closing the chat discards its entry regardless of which page wrote it.
+- The bridge clears all draft keys and the pairing id when it removes the device token (sign-out, revoked, expired, access turned off from this browser). On a new pairing, the pair page clears all draft keys before and after saving the new id and token. If a step fails the device remains unpaired and no new id or token stays.
+- For two browser tabs on one chat, the last edit written wins. Changing only the send marker, saving the same text again or removing a draft requires the stored text to match what that page last read or wrote. This protects a different draft saved by the other tab.
+- Starting a send marks the outgoing draft and keeps it in storage while the host decides. If the marked write fails, the previous copy stays. Edits made during a send are saved as usual. When the send ends, any remaining draft is saved immediately.
+- After a reload, the composer restores a marked draft without sending it unless any loaded user message matches its trimmed text and has a timestamp at or after `updatedAt`. This comparison uses the host and browser clocks. A slow host clock can bring back accepted text, and a fast one can make an earlier identical message look like acceptance.
 - A failed or withdrawn voice send for a chat without a composer stores all the submitted words, unless the tab is gone or the user edited the draft since.
-- A running page follows its pairing: after a sign-out or a new pairing in another tab, or a reconnect with another token or pairing id, the bridge reloads the page before it re-synchronises.
+- On every successful authentication, including startup, the bridge reloads before starting or updating the renderer if the stored token differs from the socket's token. A running page also reloads on a token change in another tab or a reconnect with a different token or pairing id.
 
 ## Accepted limits
 

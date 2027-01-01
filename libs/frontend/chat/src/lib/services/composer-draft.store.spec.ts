@@ -384,6 +384,35 @@ describe('ComposerDraftStore', () => {
       expect(marked('a')).toBe(false);
     });
 
+    it('marks a voice send with no prior draft until it succeeds', () => {
+      const store = create(true);
+      const revision = store.revisionOf('a');
+      const marks = ['voice only', ''];
+      store.beginSend('a', marks);
+      expect(stored('a')).toBe('voice only');
+      expect(marked('a')).toBe(true);
+      expect(store.revisionOf('a')).toBe(revision);
+
+      store.settleSend('a', draft('voice only'), revision);
+      store.endSend('a', marks);
+      expect(stored('a')).toBeUndefined();
+    });
+
+    it('keeps refused voice words that started with only an attachment', () => {
+      const store = create(true);
+      const files = [{ path: '/ws/a.ts' }] as unknown as ComposerDraft['files'];
+      store.save('a', { ...draft(''), files });
+      const marks = ['voice words', ''];
+      store.beginSend('a', marks);
+      expect(stored('a')).toBe('voice words');
+      expect(marked('a')).toBe(true);
+
+      store.save('a', { ...draft('voice words'), files });
+      store.endSend('a', marks);
+      expect(marked('a')).toBe(false);
+      expect(create(true).restoreFor('a')).toEqual(draft('voice words'));
+    });
+
     it('stores text typed during a send, which a reload restores', () => {
       const store = create(true);
       store.save('a', draft('sent'));
@@ -414,6 +443,52 @@ describe('ComposerDraftStore', () => {
       /** A second page of the same pairing, with the first one's storage. */
       const secondPage = (): ComposerDraftStore =>
         TestBed.runInInjectionContext(() => new ComposerDraftStore());
+
+      it('keeps a draft on another page through a refused voice-only send', () => {
+        const first = create(true);
+        secondPage().save('a', draft('other text'));
+        jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+        first.beginSend('a', ['voice only', '']);
+        expect(stored('a')).toBe('other text');
+        expect(marked('a')).toBe(false);
+        first.save('a', draft('voice only'));
+        first.endSend('a', ['voice only', '']);
+        expect(first.get('a')?.text).toBe('voice only');
+        expect(secondPage().restoreFor('a')?.text).toBe('other text');
+      });
+
+      it('leaves a newer draft written before the other page starts sending', () => {
+        const first = create(true);
+        first.save('a', draft('sent'));
+        jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+        secondPage().save('a', draft('newer text'));
+        jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+
+        first.beginSend('a', ['sent']);
+        expect(stored('a')).toBe('newer text');
+        expect(marked('a')).toBe(false);
+        first.settleSend('a', draft('sent'), first.revisionOf('a'));
+        first.endSend('a', ['sent']);
+        expect(secondPage().restoreFor('a')?.text).toBe('newer text');
+      });
+
+      it('leaves a newer draft when a pending send is refused', () => {
+        const first = create(true);
+        first.save('a', draft('refused'));
+        first.beginSend('a', ['refused']);
+        expect(marked('a')).toBe(true);
+        secondPage().save('a', draft('newer text'));
+        jest.advanceTimersByTime(REMOTE_DRAFT_DEBOUNCE_MS);
+
+        // The composer's save effect runs while the request is in flight.
+        first.save('a', draft('refused'));
+        window.dispatchEvent(new Event('pagehide'));
+        expect(stored('a')).toBe('newer text');
+        first.endSend('a', ['refused']);
+        expect(first.get('a')?.text).toBe('refused');
+        expect(first.notKept().has('a')).toBe(true);
+        expect(secondPage().restoreFor('a')?.text).toBe('newer text');
+      });
 
       it('an accepted send does not remove the newer text of the other page', () => {
         const first = create(true);
@@ -500,6 +575,20 @@ describe('ComposerDraftStore', () => {
         store.save('a', draft(long));
         store.beginSend('a', [long]);
         expect(stored('a')).toBe('short first');
+      });
+
+      it('restores a refused repeat of a message sent twenty seconds earlier', () => {
+        chatMessages['a'] = [
+          { role: 'user', rawContent: 'continue', timestamp: Date.now() },
+        ];
+        jest.advanceTimersByTime(20_000);
+        const first = create(true);
+        first.save('a', draft('continue'));
+        first.beginSend('a', ['continue']);
+        expect(marked('a')).toBe(true);
+
+        expect(create(true).restoreFor('a')?.text).toBe('continue');
+        expect(stored('a')).toBe('continue');
       });
 
       it('brings the text back when the same words were sent long before', () => {

@@ -1218,12 +1218,22 @@ describe('ambiguous failures and the session check', () => {
       expect(env.location.reload).not.toHaveBeenCalled();
     });
 
-    it('does nothing before the renderer started', () => {
-      const env = load({ modules: ['./main-BBBB.js'] });
-      window.localStorage.setItem(TOKEN_KEY, 'token-of-the-new-pairing');
-      storageEvent(TOKEN_KEY);
-      expect(env.location.reload).not.toHaveBeenCalled();
-    });
+    it.each(['sign-out', 'new pairing'])(
+      'rejects the first auth reply after a %s in another tab',
+      (change) => {
+        const env = load({ modules: ['./main-BBBB.js'] });
+        const socket = lastSocket();
+        if (change === 'sign-out') window.localStorage.removeItem(TOKEN_KEY);
+        else window.localStorage.setItem(TOKEN_KEY, 'token-of-the-new-pairing');
+        storageEvent(TOKEN_KEY);
+        expect(env.location.reload).not.toHaveBeenCalled();
+
+        authOk(socket);
+        expect(env.location.reload).toHaveBeenCalledTimes(1);
+        expect(socket.readyState).toBe(3);
+        expect(document.head.querySelector('script[type="module"]')).toBeNull();
+      },
+    );
   });
 
   it('queues remote:reconnected when a reconnect finishes before the main module loads', async () => {

@@ -447,6 +447,30 @@ describe('ChatVoiceRegistry', () => {
       expectMarkReleased(drafts);
     });
 
+    it('marks a voice-only send with no prior draft until acceptance', async () => {
+      const { registry, rpc, chat, drafts } = setup({ isRemoteClient: true });
+      await registry.turnOn('a', () => '');
+      const session = registry.activeFor('a');
+      if (!session) throw new Error('live voice is off');
+      await speakClip(session);
+      rpc.transcriptions[0]('use main');
+      await flush();
+      expect(drafts.get('a')).toBeUndefined();
+      let settle: (outcome: object) => void = () => undefined;
+      chat.sendOrQueueMessage.mockReturnValueOnce(
+        new Promise((resolve) => (settle = resolve)),
+      );
+      const sent = session.loop.finishDraft();
+      await flush();
+      expect(new RemoteDraftStorage().readDraft('a')).toMatchObject({
+        text: 'use main',
+        sending: true,
+      });
+      settle({ success: true });
+      expect(await sent).toBe('sent');
+      expect(stored()).toBeUndefined();
+    });
+
     it('nothing when a composer showed the text for a moment during the send', async () => {
       const { drafts, finish, settle } = await sending();
       const sent = finish();
@@ -820,6 +844,30 @@ describe('ChatVoiceRegistry', () => {
         window.dispatchEvent(new Event('pagehide'));
         expect(read()).toBe(kept);
       });
+    });
+
+    it('keeps an unrelated note and attachments after a spoken answer without a composer', async () => {
+      const { registry, questions, rpc, session, drafts, files } =
+        await sending();
+      questions.set([
+        {
+          id: 'q1',
+          tabId: 'a',
+          questions: [{ question: 'Which branch?', options: [] }],
+        },
+      ]);
+      await speakClip(session);
+      rpc.transcriptions[0]('please');
+      await flush();
+      const note = { text: 'other note', files, images: [] };
+      drafts.save('a', note);
+      expect(stored()).toBe(note.text);
+      expect(await session.loop.finishDraft()).toBe('answered');
+      expect(drafts.get('a')).toEqual(note);
+      expect(new RemoteDraftStorage().read('a')).toBe(note.text);
+      await registry.turnOff();
+      expect(drafts.get('a')).toEqual(note);
+      expect(stored()).toBe(note.text);
     });
 
     it('no text, but the attachments in memory, after a spoken answer', async () => {

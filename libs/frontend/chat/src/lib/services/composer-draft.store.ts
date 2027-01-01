@@ -7,9 +7,6 @@ import {
   RemoteDraftStorage,
 } from './remote-draft-storage';
 
-/** The clock of the chat host can differ from the clock of this browser. */
-const CLOCK_DIFFERENCE_MS = 60_000;
-
 export interface ComposerDraftImage {
   id: string;
   data: string;
@@ -90,7 +87,7 @@ export class ComposerDraftStore {
   private readonly notKeptTabs = signal<ReadonlySet<string>>(new Set());
   /**
    * Remote client only: the tabs whose text is not kept for a reload, because
-   * it is too long or the browser storage is full. The composer says so.
+   * it is too long, storage is full or another page kept a newer draft.
    */
   readonly notKept = this.notKeptTabs.asReadonly();
 
@@ -131,7 +128,7 @@ export class ComposerDraftStore {
     // message sent since, the host took it; else it comes back, and is never sent.
     if (
       stored.sending &&
-      this.isLastUserMessage(tabId, stored.text, stored.updatedAt)
+      this.wasSentSince(tabId, stored.text, stored.updatedAt)
     ) {
       this.remoteDrafts?.remove(tabId);
       return undefined;
@@ -259,11 +256,12 @@ export class ComposerDraftStore {
     if (!this.remoteDrafts) return;
     const marks = texts.map((text) => text.trim()).filter(Boolean);
     this.sending.set(tabId, [...(this.sending.get(tabId) ?? []), ...marks]);
-    // Only the text that goes out is marked; any other stored text stays as it is.
-    if (marks.includes(this.get(tabId)?.text.trim() ?? '')) {
-      this.cancelPersist(tabId);
-      this.store(tabId, texts[0] ?? '', true);
-    }
+    // Voice can submit its first words without a typed draft. Never replace
+    // unrelated text that a composer already holds.
+    const current = this.get(tabId)?.text.trim();
+    const submitted = texts[0];
+    if (submitted?.trim() && (!current || marks.includes(current)))
+      this.store(tabId, submitted, true);
   }
 
   /**
@@ -280,7 +278,12 @@ export class ComposerDraftStore {
       }
       if (marks.length === 0) this.sending.delete(tabId);
     }
-    if (this.get(tabId)) this.persistNow(tabId);
+    const current = this.get(tabId);
+    if (!current) return;
+    // A refused voice send saves the words before ending the send. That
+    // save only clears the mark; it must not replace another page's draft.
+    if (current.text === texts[0]) this.cancelPersist(tabId);
+    this.persistNow(tabId);
   }
 
   private setDraft(tabId: string, draft: ComposerDraft): void {
@@ -295,7 +298,14 @@ export class ComposerDraftStore {
   /** Writes `text` and keeps track of a text that the storage cannot keep. */
   private store(tabId: string, text: string, sending: boolean): void {
     if (!this.remoteDrafts) return;
-    const kept = this.remoteDrafts.write(tabId, text, { sending });
+    // Without a pending edit, only the send mark is changing. A different
+    // draft written by another page must survive both marking and unmarking.
+    const onlyIfUnchanged = !this.pendingPersists.has(tabId);
+    this.cancelPersist(tabId);
+    const kept = this.remoteDrafts.write(tabId, text, {
+      sending,
+      onlyIfUnchanged,
+    });
     // Text that is leaving is not a loss; a refused send stores it again.
     this.setNotKept(tabId, !kept && !sending);
   }
@@ -312,14 +322,10 @@ export class ComposerDraftStore {
 
   /**
    * The chat shows `text` as a message of the user, sent since the text was
-   * stored (a minute of difference between the clocks is allowed). An older
-   * message of the same words, such as "continue", is not that send.
+   * stored. If the host clock runs behind, prefer showing the draft again
+   * over discarding a refused repeat of a recent message such as "continue".
    */
-  private isLastUserMessage(
-    tabId: string,
-    text: string,
-    storedAt: number,
-  ): boolean {
+  private wasSentSince(tabId: string, text: string, storedAt: number): boolean {
     const messages =
       this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.messages ?? [];
     // Any user message since the text was stored: another message can have
@@ -328,7 +334,7 @@ export class ComposerDraftStore {
       (message) =>
         message.role === 'user' &&
         message.rawContent?.trim() === text.trim() &&
-        message.timestamp >= storedAt - CLOCK_DIFFERENCE_MS,
+        message.timestamp >= storedAt,
     );
   }
 
@@ -357,7 +363,6 @@ export class ComposerDraftStore {
 
   /** Stores the current text, not the text at the time of the save. */
   private persistNow(tabId: string): void {
-    this.cancelPersist(tabId);
     // Not `draftForClose`: with two composers on one tab, that is the value of
     // the last one registered, not of the last one edited.
     const text = this.get(tabId)?.text ?? '';

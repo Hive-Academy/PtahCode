@@ -915,18 +915,19 @@
   function onAuthOk(frame) {
     const nextConfig = buildConfig(frame.config, frame.capabilities);
     if (
-      modulesStarted &&
-      (pairingChanged() ||
-        (window.ptahConfig &&
-          capabilitiesKey(window.ptahConfig.remoteCapabilities) !==
-            capabilitiesKey(nextConfig.remoteCapabilities)))
+      readToken() !== authToken ||
+      pairingChanged() ||
+      (modulesStarted &&
+        window.ptahConfig &&
+        capabilitiesKey(window.ptahConfig.remoteCapabilities) !==
+          capabilitiesKey(nextConfig.remoteCapabilities))
     ) {
-      // Also another pairing: the renderer keeps the unsent text of the old one.
+      // Another tab can change the token even before the first auth reply.
+      // Never start a renderer with a socket from a different pairing.
       // Another permission snapshot means another host build or setting. The
       // loaded renderer code and its mounted controls read the old one, so
       // start clean. Nothing reaches the old page and no reconnect push goes to
       // it. `stopped` (set by reloadPage) keeps this bridge from reconnecting.
-      // After the reload `modulesStarted` is false, so the reload cannot repeat.
       cancelSessionCheck();
       clearTimers();
       resetRetryState();
